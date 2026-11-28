@@ -953,6 +953,59 @@ fn a_delete_says_how_many_markers_on_takes_use_the_technique() {
     );
 }
 
+// The question waits for the marker count, so it no longer covered the
+// cards at once: each press before the count landed asked again, and a
+// count that landed after the technique's page opened, or after the
+// technique went, asked over that page or for nothing.
+#[test]
+fn delete_presses_before_the_count_lands_ask_once_and_a_stale_count_asks_nothing() {
+    let repo = FakeRepo::with(vec![technique("a", "A", &[]), technique("b", "B", &[])]);
+    let mut h = Harness::fake(&repo);
+    h.settle();
+    let delete = |id: &str| Message::Delete {
+        id: id.into(),
+        name: id.to_uppercase(),
+    };
+    // Lands each pending effect, counting the questions asked.
+    let asked = |h: &mut Harness| {
+        let mut asked = 0;
+        while let Some(effect) = h.pending.pop_front() {
+            h.dialog = None;
+            let (done, _) = effect.run();
+            h.send(Message::Landed(done));
+            asked += usize::from(h.dialog.is_some());
+        }
+        asked
+    };
+    h.send(delete("a"));
+    h.send(delete("a"));
+    h.send(delete("b"));
+    assert_eq!(asked(&mut h), 1);
+    h.answer(DialogResult::Confirmed(false));
+
+    // The technique's page opened meanwhile.
+    h.send(delete("a"));
+    h.send(Message::Open("a".into()));
+    assert_eq!(asked(&mut h), 0, "not over the technique's page");
+    h.screen.opening = false;
+
+    // Deleted meanwhile, on another device.
+    h.send(delete("a"));
+    let count = h.pending.pop_front().expect("the count");
+    repo.set(vec![technique("b", "B", &[])]);
+    h.send(Message::RemoteApplied(remote(
+        &[("techniques", "a")],
+        &[],
+        &["a"],
+    )));
+    h.settle();
+    assert_eq!(h.names(), ["B"]);
+    h.pending.push_back(count);
+    assert_eq!(asked(&mut h), 0, "for a technique that is gone");
+    h.send(delete("b"));
+    assert_eq!(asked(&mut h), 1, "and Delete asks again");
+}
+
 // The command dropped the second as re-entry: the technique stayed and the
 // page said it couldn't be deleted.
 #[test]

@@ -161,6 +161,10 @@ pub struct TechniqueLibraryScreen {
     remote_applied: Arc<RemoteAppliedBroadcast>,
     /// Whether the tag filter's menu is open.
     tag_menu: bool,
+    /// The technique whose Delete is counting its markers. The question
+    /// waits for the count, so it no longer covered the cards at once: a
+    /// second press stacked a second question.
+    counting: Option<String>,
     /// Deletes confirmed while another still ran, in order: each runs once
     /// the one before it is done (Dart's `while (running) await
     /// _nextChange(...)`).
@@ -305,6 +309,7 @@ impl TechniqueLibraryScreen {
             grid_scroll: 0.0,
             remote_applied: services.library.remote_applied.clone(),
             tag_menu: false,
+            counting: None,
             queued_deletes: VecDeque::new(),
             snacks: SnackQueue::new(),
         };
@@ -362,16 +367,33 @@ impl TechniqueLibraryScreen {
             },
             // The markers on takes that use it counted first, which the
             // question gives.
-            Message::Delete { id, name } => Step::effect(Some(self.vm.count_markers(id, name))),
-            Message::Landed(Done::MarkersCounted { id, name, markers }) => Update::dialog(
-                ConfirmDialog::new(format!("Delete \u{201c}{name}\u{201d}?"))
-                    .body(delete_body(markers)),
-                move |result| Message::DeleteConfirmed {
-                    id,
-                    confirmed: result.confirmed(),
-                },
-            )
-            .into(),
+            Message::Delete { id, name } => {
+                if self.counting.is_some() {
+                    return Step::none();
+                }
+                self.counting = Some(id.clone());
+                Step::effect(Some(self.vm.count_markers(id, name)))
+            }
+            Message::Landed(Done::MarkersCounted { id, name, markers }) => {
+                if self.counting.as_ref() != Some(&id) {
+                    return Step::none();
+                }
+                self.counting = None;
+                // Not over the technique's page opened meanwhile, nor for a
+                // technique deleted meanwhile (on another device, say).
+                if self.opening || !self.vm.all().iter().any(|t| t.id == id) {
+                    return Step::none();
+                }
+                Update::dialog(
+                    ConfirmDialog::new(format!("Delete \u{201c}{name}\u{201d}?"))
+                        .body(delete_body(markers)),
+                    move |result| Message::DeleteConfirmed {
+                        id,
+                        confirmed: result.confirmed(),
+                    },
+                )
+                .into()
+            }
             Message::DeleteConfirmed { id, confirmed } => {
                 if !confirmed {
                     return Step::none();

@@ -524,6 +524,12 @@ pub struct TechniqueDetailScreen {
     header_settling: bool,
     /// Tags the settle timer, so a stale one ends nothing.
     settle_seq: u64,
+    /// A Delete's marker count is in flight, or a confirmed delete runs.
+    /// The question waits for the count, so it no longer covered the trash
+    /// button at once: a second press stacked a second question, and both
+    /// confirmed popped two pages.
+    counting: bool,
+    deleting: bool,
     /// The edit form, while editing (boxed: every page sits in one enum).
     form: Option<Box<EditForm>>,
     /// The examples as last shown.
@@ -584,6 +590,8 @@ impl TechniqueDetailScreen {
             editing: false,
             header_settling: false,
             settle_seq: 0,
+            counting: false,
+            deleting: false,
             form: None,
             shown: Shown::default(),
             snacks: SnackQueue::new(),
@@ -705,7 +713,8 @@ impl TechniqueDetailScreen {
             Message::Save => self.save(&mut step),
             Message::Delete => self.delete(&mut step),
             Message::DeleteConfirmed(confirmed) => {
-                if confirmed {
+                if confirmed && !self.deleting {
+                    self.deleting = true;
                     let next = self.vm.delete();
                     self.absorb(next, &mut step);
                 }
@@ -846,12 +855,17 @@ impl TechniqueDetailScreen {
             }
             Answer::Deleted(ok) => {
                 if ok {
+                    // Still deleting: the page is leaving.
                     step.update.navigation = Some(Navigation::PopOrGo(Route::Techniques));
                 } else {
+                    self.deleting = false;
                     self.snack_into(DELETE_FAILED);
                 }
             }
-            Answer::MarkersCounted(markers) => self.confirm_delete(markers, step),
+            Answer::MarkersCounted(markers) => {
+                self.counting = false;
+                self.confirm_delete(markers, step);
+            }
         }
     }
 
@@ -1039,9 +1053,10 @@ impl TechniqueDetailScreen {
     /// `_delete`: the markers on takes that use the technique counted, then
     /// confirm ([`Self::confirm_delete`]), then delete.
     fn delete(&mut self, step: &mut Step) {
-        if self.editing || self.vm.technique().is_none() {
+        if self.editing || self.counting || self.deleting || self.vm.technique().is_none() {
             return;
         }
+        self.counting = true;
         let next = self.vm.count_markers();
         self.absorb(next, step);
     }
