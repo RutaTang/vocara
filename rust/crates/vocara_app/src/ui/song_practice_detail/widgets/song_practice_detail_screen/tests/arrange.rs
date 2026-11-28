@@ -437,6 +437,21 @@ fn a_mixer_strips_menu_runs_its_lanes_actions() {
         .any(|b| b.color_value == Some(0xFFB48FD0)));
 }
 
+// A double click on a take's name in its header asks for its new name.
+#[test]
+fn a_double_click_on_a_takes_name_asks_to_rename_it() {
+    let mut h = two_takes();
+    h.send(Message::Row {
+        track_id: "t2".into(),
+        message: track_row::Message::Rename,
+    });
+    let Dialog::Prompt(rename) = h.dialog.take().expect("a dialog").dialog else {
+        panic!("a prompt");
+    };
+    assert_eq!(rename.title, "Rename take");
+    assert_eq!(rename.initial.as_deref(), Some("Take 2"));
+}
+
 // "Delete this clip?" did not say which, over overlapping clips.
 #[test]
 fn the_delete_clip_question_names_the_clip_by_its_take_and_start() {

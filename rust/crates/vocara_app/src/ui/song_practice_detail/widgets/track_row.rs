@@ -102,6 +102,7 @@ use super::track_context_menu::argb;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, clip, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::controls::{icon_button, labelled, msr_button, MsrKind};
+use crate::ui::core::widgets::gesture::{DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, line_icon_inherit};
 use crate::ui::core::widgets::opacity_layer::{opacity_layer, Effects as _};
 use crate::ui::core::widgets::studio_controls::studio_fader;
@@ -463,6 +464,8 @@ pub enum Message {
     /// A right-click on the lane, or the ⋯ button: the lane menu, at the
     /// press.
     ContextMenu,
+    /// A double click on the header's name: rename the take, as in a DAW.
+    Rename,
     /// A note marker (the note's id) was tapped, to edit it.
     EditNote(String),
     AddNote,
@@ -789,8 +792,19 @@ fn header<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
                 }
             }
             _ => {
-                if state.update(event, bounds, cursor, shell.is_event_captured()) {
-                    shell.publish(Message::Select);
+                if let Some(at) = state.update(event, bounds, cursor, shell.is_event_captured()) {
+                    // A double click on the name's row renames the take, as
+                    // in a DAW; it only selected it. Its first click selects.
+                    let on_name = at.y < bounds.y + bounds.height / 2.0;
+                    let double = state.last_tap.take().is_some_and(|(p, t)| {
+                        t.elapsed() <= DOUBLE_TAP_TIMEOUT && p.distance(at) <= DOUBLE_TAP_SLOP
+                    });
+                    if double && on_name {
+                        shell.publish(Message::Rename);
+                    } else {
+                        state.last_tap = Some((at, Instant::now()));
+                        shell.publish(Message::Select);
+                    }
                 }
             }
         }),
@@ -824,23 +838,27 @@ fn header_button<'a>(
 #[derive(Debug, Default)]
 struct TapState {
     down: Option<Point>,
+    /// The last tap: where it went down and when it completed (for a
+    /// double click).
+    last_tap: Option<(Point, Instant)>,
 }
 
 impl TapState {
-    /// Follows the primary button; true when a tap completed. A press a
-    /// child took (a button, the fader) is not this tap; a release with no
-    /// cursor (the reorder drag let the pointer go) completes nothing.
+    /// Follows the primary button; where a tap went down when one
+    /// completed. A press a child took (a button, the fader) is not this
+    /// tap; a release with no cursor (the reorder drag let the pointer go)
+    /// completes nothing.
     fn update(
         &mut self,
         event: &Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
         captured: bool,
-    ) -> bool {
+    ) -> Option<Point> {
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 self.down = cursor.position_over(bounds).filter(|_| !captured);
-                false
+                None
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 if let (Some(down), Some(p)) = (self.down, cursor.position()) {
@@ -848,12 +866,12 @@ impl TapState {
                         self.down = None;
                     }
                 }
-                false
+                None
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                self.down.take().is_some() && cursor.position().is_some()
+                self.down.take().filter(|_| cursor.position().is_some())
             }
-            _ => false,
+            _ => None,
         }
     }
 }

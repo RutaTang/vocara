@@ -461,6 +461,7 @@ impl SongPracticeDetailScreen {
                 self.menu = Some(OpenMenu::Clip { track_id, clip_id });
                 return;
             }
+            track_row::Message::Rename => return self.rename_track(id, step),
             track_row::Message::ContextMenu => {
                 // A clip selected on the take stays so.
                 if self.vm.selected_track_id() != Some(id) || self.vm.selected_bus_id().is_some() {
