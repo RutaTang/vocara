@@ -34,7 +34,8 @@
 //! The window is closed through the quit guard: a close request, or a quit
 //! macOS sends through `terminate:` (Cmd+Q, the app-menu Quit, a Dock quit,
 //! logout; [`vocara_services::quit_request`]), kills the separation
-//! sidecars, finalizes the recordings ([`quit::QuitHooks`]), then exits —
+//! sidecars, finalizes the recordings ([`quit::QuitHooks`]), writes the
+//! dock's layout and the notes' clips still waiting to be, then exits —
 //! once, however many requests arrive meanwhile. An installed update quits
 //! the same way: once the self-update has staged it and started the helper
 //! that swaps the bundle when this process is gone
@@ -787,7 +788,10 @@ impl App {
     }
 
     /// The quit guard: kill the separation sidecars (synchronously), then
-    /// finalize the recordings off the UI thread, then exit — whatever
+    /// finalize the recordings off the UI thread and write the documents
+    /// still waiting to be (the dock's layout and the notes' clips are
+    /// written a moment after they change, from a thread the exit does not
+    /// wait for: a change in that moment was lost), then exit — whatever
     /// happened (a panic in a hook still quits: a guard left set made every
     /// later close click do nothing). Once only.
     fn quit(&mut self) -> Task<Message> {
@@ -800,8 +804,29 @@ impl App {
             hooks.kill_separation_sidecars();
             Ok(())
         });
+        let kept = match &self.state {
+            State::Running(running) => Some((
+                Arc::clone(&running.services.dock_layout),
+                Arc::clone(&running.services.note_owners),
+            )),
+            _ => None,
+        };
         Task::perform(
-            crate::util::blocking(move || hooks.finalize_recordings()),
+            crate::util::blocking(move || {
+                let _ = crate::util::run_caught::<_, ()>(|| {
+                    hooks.finalize_recordings();
+                    Ok(())
+                });
+                if let Some((dock_layout, note_owners)) = kept {
+                    let log = DiagnosticsLog::instance();
+                    if let Err(e) = dock_layout.save() {
+                        log.log("dock", &format!("layout not saved: {}", e.kind()));
+                    }
+                    if let Err(e) = note_owners.flush() {
+                        log.log("note-owners", &format!("not saved: {}", e.kind()));
+                    }
+                }
+            }),
             |_| Message::QuitGuardDone,
         )
     }
