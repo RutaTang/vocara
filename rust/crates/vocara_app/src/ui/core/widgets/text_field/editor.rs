@@ -223,23 +223,24 @@ impl<'a, Message> TextEditor<'a, Message> {
     }
 
     /// The caret's rectangle down the text (a pixel above and below its
-    /// line), or the line box of the selection's moving end (its first
-    /// line's when it was extended back); across, the text box: in layout
-    /// coordinates, what the view around is asked to show.
+    /// line), or the line box of the selection's moving end; across, the
+    /// text box: in layout coordinates, what the view around is asked to
+    /// show.
     fn caret_line(&self, layout: Layout<'_>, renderer: &Renderer) -> Rectangle {
         let text_bounds = layout.bounds().shrink(self.padding);
         let line = self.line_height_px(renderer);
         let internal = self.content.0.borrow();
-        let cursor = internal.editor.cursor();
-        let back = cursor.selection.is_some_and(|base| {
-            (cursor.position.line, cursor.position.column) < (base.line, base.column)
-        });
         let (top, height) = match selection(&internal.editor) {
             Selection::Caret(position) => {
                 (position.y - caret::OVERHANG, line + 2.0 * caret::OVERHANG)
             }
-            Selection::Range(ranges) => if back { ranges.first() } else { ranges.last() }
-                .map_or((0.0, line), |range| (range.y, range.height)),
+            // The moving end's own line, not the highlight's: iced's leaves
+            // out a line the selection covers none of, so a selection
+            // ending at a line's start was shown by the line above, and
+            // one of line breaks alone by the field's first line.
+            Selection::Range(_) => {
+                line_of(&internal.editor, internal.editor.cursor().position).unwrap_or((0.0, line))
+            }
         };
         Rectangle {
             y: text_bounds.y + top,
@@ -594,6 +595,49 @@ fn line_box(buffer: &Buffer, line: &LayoutLine) -> LineBox {
     line.line_box(buffer.metrics().line_height, buffer.is_empty_paragraph())
 }
 
+/// Which of a line's visual lines `layout` the text position `column` (a
+/// byte) lies on: the last that starts at or before it (at a wrap, the
+/// line it starts).
+fn visual_line(layout: &[LayoutLine], column: usize) -> usize {
+    layout
+        .iter()
+        .rposition(|line| line.glyphs.first().map_or(0, |g| g.start) <= column)
+        .unwrap_or(0)
+}
+
+/// The top (from the text box's) and the height of the visual line of
+/// `editor` that `position` lies on ([`visual_line`]), where the buffer
+/// lays it out, as [`selection`] puts iced's lines: `None` when its line
+/// is not laid out.
+fn line_of(editor: &RendererEditor, position: Position) -> Option<(f32, f32)> {
+    let buffer = editor.buffer();
+    let layout = buffer.lines.get(position.line)?.layout_opt()?;
+    let visual = visual_line(layout, position.column);
+    let at = layout.get(visual)?;
+    let tall =
+        |lines: &[LayoutLine]| -> f32 { lines.iter().map(|v| line_box(buffer, v).height).sum() };
+    // The lines from the scroll's line to it (back to it, above the
+    // scroll), a line not laid out counting none, as iced counts it.
+    let laid_out = |lines: &[cosmic_text::BufferLine]| -> f32 {
+        lines
+            .iter()
+            .filter_map(cosmic_text::BufferLine::layout_opt)
+            .map(|layout| tall(layout))
+            .sum()
+    };
+    let scroll = buffer.scroll();
+    let from = scroll.line.min(buffer.lines.len());
+    let above = if position.line >= from {
+        laid_out(&buffer.lines[from..position.line])
+    } else {
+        -laid_out(&buffer.lines[position.line..from])
+    };
+    Some((
+        above + tall(&layout[..visual]) - scroll.vertical,
+        line_box(buffer, at).height,
+    ))
+}
+
 /// Whether `editor` has text out of a box `height` tall: scrolled, or its
 /// lines (a line not laid out counting `line` tall) taller than the box
 /// (`_hasVisualOverflow`).
@@ -794,12 +838,8 @@ impl Content {
         else {
             return motion;
         };
-        // The visual line the caret is on: the last that starts at or
-        // before it (at a wrap, the line the caret starts).
-        let visual = layout
-            .iter()
-            .rposition(|line| line.glyphs.first().map_or(0, |g| g.start) <= position.column)
-            .unwrap_or(0);
+        // The visual line the caret is on.
+        let visual = visual_line(layout, position.column);
         let at_edge = if up {
             position.line == 0 && visual == 0
         } else {

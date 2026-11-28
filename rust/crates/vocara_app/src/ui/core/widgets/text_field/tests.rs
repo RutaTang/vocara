@@ -815,6 +815,86 @@ fn a_shift_click_in_a_multi_line_field_grows_the_selection_to_it() {
     assert_eq!(content.selection().as_deref(), Some(" beta gamma\nsec"));
 }
 
+impl Window {
+    /// What the fields in `view` last asked the view around them to show.
+    fn requests<'a, M>(&mut self, view: impl Into<Element<'a, M>>) -> Vec<show_on_screen::Request> {
+        let mut ui = UserInterface::build(
+            view,
+            self.size,
+            std::mem::take(&mut self.cache),
+            &mut self.renderer,
+        );
+        let mut take = show_on_screen::Take::default();
+        ui.operate(&self.renderer, &mut take);
+        self.cache = ui.into_cache();
+        take.0
+    }
+}
+
+/// A selection grown by the keyboard asks the view around to show the
+/// line its moving end is on. One ending at a line's start was shown by
+/// the line above it (iced's highlight has nothing on its last line), and
+/// one of a line break alone by the field's first line.
+#[test]
+fn a_keyboard_selection_reveals_the_line_its_moving_end_is_on() {
+    let mut content = Content::with_text("line zero\nline one\nline two\nline three");
+    let mut window = window();
+    let at = Point::new(TEXT_X + 1.0, MIDDLE);
+    let run = |window: &mut Window, content: &mut Content, events: &[Event]| {
+        let (messages, _) = window.run(prose(content, false), at, events, Instant::now());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        // The frame that lays out what the owner did, after which the
+        // field asks.
+        window.run(prose(content, false), at, &[], Instant::now());
+    };
+    // The top of what the field asks to show at once.
+    let jumped = |window: &mut Window, content: &Content| -> f32 {
+        let requests = window.requests(prose(content, false));
+        let jump = requests.iter().find(|r| !r.animate).expect("a jump");
+        jump.rect.y
+    };
+    run(&mut window, &mut content, &click());
+    let shift = keyboard::Modifiers::SHIFT;
+    let none = keyboard::Modifiers::empty();
+    // The caret on each line, for where its line box lies.
+    let mut caret_tops = Vec::new();
+    for _ in 0..3 {
+        run(&mut window, &mut content, &held(none, Named::ArrowDown));
+        caret_tops.push(jumped(&mut window, &content) + caret::OVERHANG);
+    }
+    let top_of = |line: usize| caret_tops[line - 1];
+
+    // The caret put at `column` of `line` (as an empty selection there: a
+    // move without one keeps the selection before).
+    let caret_at = |content: &mut Content, line, column| {
+        let at = Position { line, column };
+        content.move_to(editor::Cursor {
+            position: at,
+            selection: Some(at),
+        });
+    };
+
+    // From line one's start, ⇧↓ to line two's start.
+    caret_at(&mut content, 1, 0);
+    run(&mut window, &mut content, &held(shift, Named::ArrowDown));
+    assert_eq!(content.selection().as_deref(), Some("line one\n"));
+    assert_eq!(jumped(&mut window, &content), top_of(2));
+    // From line one's end, ⇧→ over its line break alone.
+    caret_at(&mut content, 1, "line one".len());
+    run(&mut window, &mut content, &held(shift, Named::ArrowRight));
+    assert_eq!(content.selection().as_deref(), Some("\n"));
+    assert_eq!(jumped(&mut window, &content), top_of(2));
+    // Back from line three's start over line two's break: line two.
+    caret_at(&mut content, 3, 0);
+    run(&mut window, &mut content, &held(shift, Named::ArrowLeft));
+    assert_eq!(content.selection().as_deref(), Some("\n"));
+    assert_eq!(jumped(&mut window, &content), top_of(2));
+}
+
 #[test]
 fn a_read_only_field_selects_and_copies_and_shows_no_caret() {
     let content = Content::with_text("https://example.com/download");
