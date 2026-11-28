@@ -2156,37 +2156,48 @@ impl iced::advanced::Widget<Message, Theme, Renderer> for RowBand<'_> {
         else {
             return;
         };
+        let Some(shown) = b.intersection(viewport) else {
+            return;
+        };
         let texts = &tree.state.downcast_ref::<RowTexts>().0;
         let x0 = TIMELINE_H_MARGIN + TRACK_HEADER_W;
-        let mut fill = |bounds: Rectangle, color: Color| {
-            renderer.fill_quad(
-                iced::advanced::renderer::Quad {
-                    bounds,
-                    ..iced::advanced::renderer::Quad::default()
-                },
-                color,
-            );
-        };
-        fill(
-            Rectangle::new(
-                Point::new(b.x + x0 + left as f32, b.y),
-                Size::new((right - left) as f32, b.height),
-            ),
-            alpha(Studio::ACCENT, LOOP_TINT),
-        );
-        // Its edges, faint, where they are in the view.
-        for edge in edges {
-            let x = crisp(x0 + edge);
-            for (top, bottom) in line_runs(x, b.height, texts, LINES_CLEARANCE) {
-                fill(
-                    Rectangle::new(
-                        Point::new(b.x + x - 0.5, b.y + top),
-                        Size::new(1.0, bottom - top),
-                    ),
-                    alpha(Studio::ACCENT_BRIGHT, LOOP_EDGE_ALPHA),
+        // In a layer of its own over the row, as the row's `stack![row,
+        // canvas]` drew it: drawn into the row's layer after the row, it went
+        // under all the row draws in layers of its own (each clip, the
+        // spectrogram, the marker chips, the playhead) and, within the
+        // layer, under its meshes and text (the grid, the pitch curves), so
+        // the tint and the edges showed only between a take's clips.
+        renderer.with_layer(shown, |renderer| {
+            let mut fill = |bounds: Rectangle, color: Color| {
+                renderer.fill_quad(
+                    iced::advanced::renderer::Quad {
+                        bounds,
+                        ..iced::advanced::renderer::Quad::default()
+                    },
+                    color,
                 );
+            };
+            fill(
+                Rectangle::new(
+                    Point::new(b.x + x0 + left as f32, b.y),
+                    Size::new((right - left) as f32, b.height),
+                ),
+                alpha(Studio::ACCENT, LOOP_TINT),
+            );
+            // Its edges, faint, where they are in the view.
+            for edge in edges {
+                let x = crisp(x0 + edge);
+                for (top, bottom) in line_runs(x, b.height, texts, LINES_CLEARANCE) {
+                    fill(
+                        Rectangle::new(
+                            Point::new(b.x + x - 0.5, b.y + top),
+                            Size::new(1.0, bottom - top),
+                        ),
+                        alpha(Studio::ACCENT_BRIGHT, LOOP_EDGE_ALPHA),
+                    );
+                }
             }
-        }
+        });
     }
 
     fn operate(

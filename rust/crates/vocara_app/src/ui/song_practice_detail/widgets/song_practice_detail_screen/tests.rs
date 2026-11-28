@@ -1473,6 +1473,55 @@ fn a_rows_loop_edges_break_around_its_text() {
     assert!((19..32).all(|y| !drawn(y)), "no edge across the label");
 }
 
+// The loop's tint and edges went under a take's clips, its spectrogram and
+// its lanes' canvases, each drawn in a layer of its own over the row's: they
+// showed only between the clips.
+#[test]
+fn a_rows_loop_band_draws_over_what_the_row_draws_in_layers() {
+    use crate::ui::core::theme::fill;
+    use crate::ui::song_practice_detail::widgets::live_ui::LiveUi;
+    use crate::ui::song_practice_detail::widgets::track_row::TIMELINE_H_MARGIN;
+    use iced::widget::{container, stack, Space};
+    use iced::{Color, Length};
+    let x0 = TIMELINE_H_MARGIN + track_row::TRACK_HEADER_W;
+    let size = Size::new(x0 + 1000.0, 60.0);
+    // An opaque box over the whole row, in a stack's layer as a clip is,
+    // under a loop from 400 px into the timeline part (1 px a 10 ms).
+    let view = |looping: bool| -> Element<'static, Message> {
+        let clip = container(Space::new())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(fill(Color::from_rgb8(0x40, 0x48, 0x50)));
+        view::banded(
+            stack![Space::new().width(Length::Fill).height(Length::Fill), clip].into(),
+            view::SectionPlayhead {
+                position_ms: -1,
+                span_ms: 10_000,
+                view_start_ms: 0,
+                loop_range: looping.then_some((4_000, 9_000)),
+            },
+        )
+    };
+    let plain = LiveUi::new(size).snapshot(view(false));
+    let looped = LiveUi::new(size).snapshot(view(true));
+    let (edge, inside, outside) = (
+        (x0 + 400.0) as usize,
+        (x0 + 600.0) as usize,
+        (x0 + 200.0) as usize,
+    );
+    assert_ne!(
+        looped.pixel(inside, 30),
+        plain.pixel(inside, 30),
+        "the tint over the box"
+    );
+    assert_ne!(
+        looped.pixel(edge, 30),
+        looped.pixel(inside, 30),
+        "the edge over the box"
+    );
+    assert_eq!(looped.pixel(outside, 30), plain.pixel(outside, 30));
+}
+
 // The playhead and the loop's edges ran through a section row's controls
 // ("Accompaniment | Original", "New take", the interpretation pop-up):
 // they now pass under the row, clear of its controls.
