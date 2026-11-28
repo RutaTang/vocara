@@ -815,6 +815,42 @@ fn a_shift_click_in_a_multi_line_field_grows_the_selection_to_it() {
     assert_eq!(content.selection().as_deref(), Some(" beta gamma\nsec"));
 }
 
+/// A ⇧-click after a triple click grows the line's selection to it: the
+/// line stays selected whole. The ⇧-click grew it from where the line was
+/// clicked (iced's cursor for a line selection), which dropped the line's
+/// start.
+#[test]
+fn a_shift_click_after_a_triple_click_keeps_the_whole_line_selected() {
+    let mut content = Content::with_text("alpha beta gamma\nsecond line here\nthird one");
+    let mut window = window();
+    let run = |window: &mut Window, content: &mut Content, at: Point, events: &[Event]| {
+        let (messages, _) = window.run(prose(content, false), at, events, Instant::now());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+    };
+    let line = |n: f32, text: &str| Point::new(TEXT_X + width(text), LINE_TOP + LINE * n + 7.0);
+    for _ in 0..3 {
+        run(&mut window, &mut content, line(1.0, "second li"), &click());
+    }
+    assert_eq!(content.selection().as_deref(), Some("second line here"));
+    let shift = |modifiers| Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers));
+    let [down, up] = click();
+    let shift_click = [
+        shift(keyboard::Modifiers::SHIFT),
+        down,
+        up,
+        shift(keyboard::Modifiers::empty()),
+    ];
+    run(&mut window, &mut content, line(2.0, "third"), &shift_click);
+    assert_eq!(
+        content.selection().as_deref(),
+        Some("second line here\nthird")
+    );
+}
+
 impl Window {
     /// What the fields in `view` last asked the view around them to show.
     fn requests<'a, M>(&mut self, view: impl Into<Element<'a, M>>) -> Vec<show_on_screen::Request> {

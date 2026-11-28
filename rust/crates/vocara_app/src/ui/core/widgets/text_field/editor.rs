@@ -438,8 +438,13 @@ impl<'a, Message> TextEditor<'a, Message> {
             column: hit.index,
         };
         let (base, extent) = if focused {
-            let cursor = internal.editor.cursor();
-            (cursor.selection.unwrap_or(cursor.position), cursor.position)
+            // The selection's ends as drawn: after a triple click the
+            // cursor is where the line was clicked, and a ⇧-click dropped
+            // the start of the line.
+            selection_bounds(&internal.editor).unwrap_or_else(|| {
+                let caret = internal.editor.cursor().position;
+                (caret, caret)
+            })
         } else {
             let start = Position { line: 0, column: 0 };
             (start, start)
@@ -636,6 +641,74 @@ fn line_of(editor: &RendererEditor, position: Position) -> Option<(f32, f32)> {
         above + tall(&layout[..visual]) - scroll.vertical,
         line_box(buffer, at).height,
     ))
+}
+
+/// The ends of `editor`'s selection in text order, as cosmic-text's
+/// `selection_bounds` has them; `None` with none. iced's cursor gives a
+/// line or a word selection (a triple click's, iced's `SelectWord`) by
+/// where it was made, not by the lines or the words it covers, and iced's
+/// editor does not hand out cosmic-text's own: the kind is told by the
+/// text the selection copies.
+fn selection_bounds(editor: &RendererEditor) -> Option<(Position, Position)> {
+    let cursor = editor.cursor();
+    let base = cursor.selection?;
+    let key = |p: Position| (p.line, p.column);
+    let (start, end) = if key(base) <= key(cursor.position) {
+        (base, cursor.position)
+    } else {
+        (cursor.position, base)
+    };
+    let text = |line: usize| -> String {
+        editor
+            .line(line)
+            .map(|l| l.text.into_owned())
+            .unwrap_or_default()
+    };
+    let (first, last) = (text(start.line), text(end.line));
+    // What cosmic-text copies between `from` and `to`.
+    let copied = |from: Position, to: Position| -> String {
+        if from.line == to.line {
+            return first
+                .get(from.column..to.column)
+                .unwrap_or_default()
+                .to_string();
+        }
+        let mut copied = first.get(from.column..).unwrap_or_default().to_string();
+        for line in from.line + 1..to.line {
+            copied.push('\n');
+            copied.push_str(&text(line));
+        }
+        copied.push('\n');
+        copied.push_str(last.get(..to.column).unwrap_or_default());
+        copied
+    };
+    let at = |line, column| Position { line, column };
+    // A line selection covers its lines whole; a word selection, the words
+    // its ends are in.
+    let lines = (at(start.line, 0), at(end.line, last.len()));
+    let words = (
+        at(
+            start.line,
+            first
+                .unicode_word_indices()
+                .rev()
+                .map(|(i, _)| i)
+                .find(|&i| i < start.column)
+                .unwrap_or(0),
+        ),
+        at(
+            end.line,
+            last.unicode_word_indices()
+                .map(|(i, word)| i + word.len())
+                .find(|&i| i > end.column)
+                .unwrap_or(last.len()),
+        ),
+    );
+    let selected = editor.copy().unwrap_or_default();
+    [(start, end), lines, words]
+        .into_iter()
+        .find(|&(from, to)| copied(from, to) == selected)
+        .or(Some((start, end)))
 }
 
 /// Whether `editor` has text out of a box `height` tall: scrolled, or its
