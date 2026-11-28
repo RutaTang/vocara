@@ -340,6 +340,22 @@ pub fn ruler_tick_label(ms: i64, interval_ms: i64) -> String {
     format!("{label}.{}", ms.max(0) % 1000 / 100)
 }
 
+/// A time that names one of several things by when it is (a clip by its
+/// start, a note by where it is pinned), as the ruler reads it: its tenth
+/// too ("0:00.9", the ruler's format at that precision) where it is off
+/// the whole second or another of them (at `others`) is in the same
+/// second. To the second alone, a clip at 0:00.9 read "0:00", and two
+/// clips starting in one second read alike.
+pub fn time_label_among(ms: i64, mut others: impl Iterator<Item = i64>) -> String {
+    let second = |ms: i64| ms.max(0) / 1000;
+    let off_the_second = ms.max(0) % 1000 >= 100;
+    if off_the_second || others.any(|o| second(o) == second(ms)) {
+        ruler_tick_label(ms, 100)
+    } else {
+        ruler_label(ms)
+    }
+}
+
 /// How many parts the ruler's minor ticks cut a major `interval` (ms) into:
 /// whole, round steps (10 s into 2 s, 30 s into 5 s, a minute into 10 s).
 pub fn minor_divisions(interval_ms: i64) -> i64 {
@@ -392,6 +408,35 @@ pub fn ruler_label(ms: i64) -> String {
     } else {
         format!("{m}:{s:02}")
     }
+}
+
+/// A line down at `x` over a box `height` tall, as the runs it is drawn in
+/// (`(top, bottom)`, from the box's top): broken where it would cross one of
+/// the `clear` boxes, `clearance` beside, above and below each. A line drawn
+/// through a text cut its letters in two ("Tec|hniques").
+pub fn line_runs(x: f32, height: f32, clear: &[Rectangle], clearance: f32) -> Vec<(f32, f32)> {
+    let mut gaps: Vec<(f32, f32)> = clear
+        .iter()
+        .filter(|c| x >= c.x - clearance && x <= c.x + c.width + clearance)
+        .map(|c| (c.y - clearance, c.y + c.height + clearance))
+        .collect();
+    gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut runs = Vec::new();
+    let mut top = 0.0f32;
+    for (from, to) in gaps {
+        if from > top {
+            runs.push((top, from.min(height)));
+        }
+        top = top.max(to);
+        if top >= height {
+            break;
+        }
+    }
+    if top < height {
+        runs.push((top, height));
+    }
+    runs.retain(|(a, b)| b > a);
+    runs
 }
 
 /// `x` moved to the middle of its pixel column, where a 1 px line draws
@@ -756,21 +801,30 @@ impl<M> canvas::Program<M> for TimeRulerPainter {
             for x in minor_tick_xs(self.timeline_duration_ms, self.start_ms, w) {
                 line(frame, x as f32, h - MINOR_TICK_HEIGHT, self.minor_color);
             }
-            let interval = ruler_interval_ms(self.timeline_duration_ms, w);
-            for (x, t) in ruler_ticks(self.timeline_duration_ms, self.start_ms, w) {
-                let x = x as f32;
-                line(frame, x, 0.0, self.tick_color);
+            for (x, _) in ruler_ticks(self.timeline_duration_ms, self.start_ms, w) {
+                line(frame, x as f32, 0.0, self.tick_color);
+            }
+            let font = system_font::font(Weight::Normal);
+            let measure = |label: &str| {
+                let natural = crate::ui::core::text::NATURAL;
+                super::studio_text::line(label, RULER_LABEL_SIZE, natural, font, true)
+                    .1
+                    .width
+            };
+            for (left, content) in
+                ruler_labels(self.timeline_duration_ms, self.start_ms, w, measure)
+            {
                 // A `TextPainter`'s line (no height: the font's own, a
                 // whole pixel tall), in the system UI font (no family).
                 fill_tabular_text(
                     frame,
                     canvas::Text {
-                        content: ruler_tick_label(t, interval),
-                        position: Point::new(crisp(x) + 4.5, 7.0),
+                        content,
+                        position: Point::new(left, 7.0),
                         color: self.text_color,
-                        size: Pixels(10.0),
+                        size: Pixels(RULER_LABEL_SIZE),
                         line_height: crate::ui::core::text::NATURAL,
-                        font: system_font::font(Weight::Normal),
+                        font,
                         align_y: Vertical::Top,
                         ..canvas::Text::default()
                     },
@@ -778,6 +832,32 @@ impl<M> canvas::Program<M> for TimeRulerPainter {
             }
         })]
     }
+}
+
+/// A ruler tick label's size.
+const RULER_LABEL_SIZE: f32 = 10.0;
+
+/// The labels `TimeRulerPainter` draws in a `width`-wide view: each major
+/// tick's ([`ruler_tick_label`]) from 5 px right of its line, as `(left,
+/// label)`, where it fits whole (`measure` gives a label's width). One that
+/// does not is left out, its tick standing alone: clipped at the edge, the
+/// last label zoomed in read "0:" for 0:12.
+pub fn ruler_labels(
+    timeline_duration_ms: i64,
+    start_ms: i64,
+    width: f64,
+    measure: impl Fn(&str) -> f32,
+) -> Vec<(f32, String)> {
+    let interval = ruler_interval_ms(timeline_duration_ms, width);
+    ruler_ticks(timeline_duration_ms, start_ms, width)
+        .into_iter()
+        .filter_map(|(x, t)| {
+            let left = crisp(x as f32) + 4.5;
+            let label = ruler_tick_label(t, interval);
+            let fits = left >= 0.0 && f64::from(left + measure(&label)) <= width;
+            fits.then_some((left, label))
+        })
+        .collect()
 }
 
 /// `PlayheadPainter` (mounted as Dart's `PlayheadLayer`: its own layer,
@@ -1186,6 +1266,30 @@ mod tests {
         assert_eq!(ruler_interval_ms(10_000, 800.0), 2000);
         assert_eq!(ruler_interval_ms(5000, 800.0), 1000);
         assert_eq!(ruler_tick_label(12_000, 1000), "0:12");
+    }
+
+    #[test]
+    fn a_ruler_label_that_would_run_past_the_edge_is_left_out_whole() {
+        // Clipped at the edge, the last label zoomed in read "0:" for 0:12.
+        let measure = |label: &str| 6.0 * label.chars().count() as f32;
+        let ticks = ruler_ticks(12_200, 0, 800.0);
+        let last = ticks.last().expect("ticks");
+        assert_eq!(last.1, 12_000, "{ticks:?}");
+        let labels = ruler_labels(12_200, 0, 800.0, measure);
+        let texts: Vec<&str> = labels.iter().map(|(_, l)| l.as_str()).collect();
+        assert_eq!(texts.last(), Some(&"0:10"), "0:12 runs past the edge");
+        assert_eq!(texts.len(), ticks.len() - 1);
+        for (left, label) in &labels {
+            assert!(*left >= 0.0 && left + measure(label) <= 800.0, "{label}");
+        }
+        // With room for it, it is drawn.
+        let roomy = ruler_labels(12_500, 0, 800.0, measure);
+        assert_eq!(roomy.last().map(|(_, l)| l.as_str()), Some("0:12"));
+        assert_eq!(
+            roomy[0],
+            (5.0, "0:00".to_string()),
+            "5 px right of its line"
+        );
     }
 
     #[test]

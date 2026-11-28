@@ -108,6 +108,8 @@ pub enum Message {
     /// The back chevron (`onBack`: the screen finalizes an in-flight take,
     /// then pops or goes Home).
     Back,
+    /// A double click on the title: rename the practice.
+    RenamePractice,
     /// Go to start: the playhead to the timeline's start (`vm.seek(0)`).
     GoToStart,
     /// Play/pause (`playback.togglePlay`).
@@ -301,7 +303,7 @@ pub fn detail_transport_bar<'a>(bar: TransportBar<'a>) -> Element<'a, Message> {
         Space::new().width(8).into(),
         toolbar::back_button(Message::Back).into(),
         Space::new().width(14).into(),
-        toolbar::title(practice.title.clone()),
+        toolbar::renamable_title(practice.title.clone(), Message::RenamePractice),
         Space::new().width(8).into(),
         studio_text(counts_label(takes, bar.visible_note_count))
             .size(type_scale::BODY)

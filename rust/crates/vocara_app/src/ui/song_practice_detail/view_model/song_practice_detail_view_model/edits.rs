@@ -1708,6 +1708,25 @@ impl SongPracticeDetailViewModel {
         self.finish()
     }
 
+    /// Retitles the practice (the toolbar title's double click), saved as
+    /// every edit is; a blank or unchanged title changes nothing.
+    #[must_use]
+    pub fn rename_practice(&mut self, title: &str) -> Vec<Effect> {
+        let trimmed = vocara_model::util::dart_string::trim(title).to_string();
+        let Some(practice) = self.c.practice.clone() else {
+            return self.finish();
+        };
+        if trimmed.is_empty() || trimmed == practice.title {
+            return self.finish();
+        }
+        self.c.set_practice(SongPractice {
+            title: trimmed,
+            ..(*practice).clone()
+        });
+        self.save(SaveThen::Nothing);
+        self.finish()
+    }
+
     #[must_use]
     pub fn rename_track(&mut self, track_id: &str, name: &str) -> Vec<Effect> {
         let trimmed = vocara_model::util::dart_string::trim(name).to_string();

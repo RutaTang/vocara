@@ -33,6 +33,8 @@ pub enum Effect {
     Create(Run<SongPractice, String>),
     /// The delete of practice `id` (`deleteProject`).
     Delete { id: String, run: Run<(), String> },
+    /// The retitle of a practice: the saved practice.
+    Rename(Run<SongPractice, String>),
 }
 
 impl std::fmt::Debug for Effect {
@@ -41,6 +43,7 @@ impl std::fmt::Debug for Effect {
             Effect::Load(_) => f.write_str("Effect::Load"),
             Effect::Create(_) => f.write_str("Effect::Create"),
             Effect::Delete { id, .. } => write!(f, "Effect::Delete({id})"),
+            Effect::Rename(_) => f.write_str("Effect::Rename"),
         }
     }
 }
@@ -56,6 +59,7 @@ impl Effect {
                 id,
                 outcome: run.run(),
             },
+            Effect::Rename(run) => Landing::Renamed(Box::new(run.run())),
         }
     }
 }
@@ -70,6 +74,8 @@ pub enum Landing {
         id: String,
         outcome: Outcome<(), String>,
     },
+    /// Boxed, as a create's.
+    Renamed(Box<Outcome<SongPractice, String>>),
 }
 
 /// The home screen's view model (see the module docs).
@@ -83,6 +89,9 @@ pub struct HomeViewModel {
 
     /// Deletes a practice by id.
     delete_project: Command1<(), String>,
+
+    /// Retitles a practice: `(id, title)`.
+    rename_project: Command1<SongPractice, (String, String)>,
 
     projects: Vec<PracticeSummary>,
 
@@ -133,7 +142,8 @@ impl HomeViewModel {
     pub fn new(repository: Arc<dyn SongPracticeRepository>) -> (Self, Effect) {
         let list = Arc::clone(&repository);
         let create = Arc::clone(&repository);
-        let delete = repository;
+        let delete = Arc::clone(&repository);
+        let rename = repository;
         let mut vm = HomeViewModel {
             load: Command0::new(move || list.list_practice_summaries().map_err(|e| e.to_string())),
             create_project: Command1::new(move |title: String| {
@@ -141,6 +151,9 @@ impl HomeViewModel {
             }),
             delete_project: Command1::new(move |id: String| {
                 delete.delete_practice(&id).map_err(|e| e.to_string())
+            }),
+            rename_project: Command1::new(move |(id, title): (String, String)| {
+                rename_practice(rename.as_ref(), &id, &title).map_err(|e| e.to_string())
             }),
             projects: Vec::new(),
             disposed: false,
@@ -175,6 +188,11 @@ impl HomeViewModel {
         &self.delete_project
     }
 
+    /// The retitle's state.
+    pub fn rename_project(&self) -> &Command<SongPractice> {
+        &self.rename_project
+    }
+
     /// `load.execute()`: starts a list read (Retry, and every reload); `None`
     /// while one runs (the command drops a call made while it runs).
     pub fn execute_load(&mut self) -> Option<Effect> {
@@ -192,6 +210,16 @@ impl HomeViewModel {
     pub fn execute_delete(&mut self, id: String) -> Option<Effect> {
         let run = self.delete_project.execute(id.clone())?;
         Some(Effect::Delete { id, run })
+    }
+
+    /// Retitles practice `id` to `title` (trimmed); `None` for a blank
+    /// title, or while a retitle runs.
+    pub fn execute_rename(&mut self, id: String, title: String) -> Option<Effect> {
+        let title = vocara_model::util::dart_string::trim(&title).to_string();
+        if title.is_empty() {
+            return None;
+        }
+        self.rename_project.execute((id, title)).map(Effect::Rename)
     }
 
     /// Freshness-only reload when sync applied remote changes to any
@@ -219,7 +247,10 @@ impl HomeViewModel {
     }
 
     fn busy(&self) -> bool {
-        self.load.running() || self.create_project.running() || self.delete_project.running()
+        self.load.running()
+            || self.create_project.running()
+            || self.delete_project.running()
+            || self.rename_project.running()
     }
 
     /// Loads again for what [`missed_remote`](Self::missed_remote) owes, once
@@ -265,6 +296,21 @@ impl HomeViewModel {
                 }
                 self.delete_project.finish(outcome);
             }
+            Landing::Renamed(outcome) => {
+                let outcome = *outcome;
+                if let Ok(practice) = &outcome {
+                    // The card reads its new title at once; a load then
+                    // brings the list in its order, the retitled practice
+                    // now the most recently changed.
+                    self.list_epoch += 1;
+                    if let Some(card) = self.projects.iter_mut().find(|p| p.id == practice.id) {
+                        card.title = practice.title.clone();
+                        card.updated_at = practice.updated_at;
+                    }
+                    self.missed_remote = true;
+                }
+                self.rename_project.finish(outcome);
+            }
         }
         self.replay_missed()
     }
@@ -283,11 +329,35 @@ impl HomeViewModel {
         self.replay_missed()
     }
 
+    /// The retitle's `clearResult()`; see
+    /// [`HomeViewModel::clear_create_result`].
+    pub fn clear_rename_result(&mut self) -> Option<Effect> {
+        self.rename_project.clear_result();
+        self.replay_missed()
+    }
+
     /// The screen is gone: nothing more is started (the remote-applied
     /// subscription ends with the page).
     pub fn dispose(&mut self) {
         self.disposed = true;
     }
+}
+
+/// Retitles practice `id` through the store's save: read for editing, the
+/// title set, saved as a three-way merge against what was read, so only the
+/// practice's own row changes (`practices.title` syncs as it is).
+fn rename_practice(
+    repository: &dyn SongPracticeRepository,
+    id: &str,
+    title: &str,
+) -> vocara_store::Result<SongPractice> {
+    let loaded = repository.load_practice(id)?;
+    let practice = SongPractice {
+        title: title.to_string(),
+        ..loaded.aggregate
+    };
+    let saved = repository.save_practice_with_base(&practice, &loaded.base_hashes)?;
+    Ok(saved.aggregate)
 }
 
 #[cfg(test)]

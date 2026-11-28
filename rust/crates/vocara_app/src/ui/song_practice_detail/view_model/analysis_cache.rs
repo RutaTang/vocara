@@ -1884,6 +1884,40 @@ impl AnalysisCache {
         self.finish(host)
     }
 
+    /// The takes folded out, in the order they were, and the lanes each
+    /// shows (what the arrange keeps between openings).
+    pub fn fold_out(&self) -> (&[String], &HashMap<String, BTreeSet<AnalysisLane>>) {
+        (&self.expanded_tracks, &self.track_lanes)
+    }
+
+    /// Folds out `expanded` with `lanes` as an opening restores them, but
+    /// only the takes `host` still has: a take deleted elsewhere since
+    /// stays gone. Each lane folded out fetches what it shows.
+    #[must_use]
+    pub fn restore_fold_out(
+        &mut self,
+        expanded: Vec<String>,
+        lanes: HashMap<String, BTreeSet<AnalysisLane>>,
+        host: &dyn AnalysisHost,
+    ) -> Vec<AnalysisEffect> {
+        let live = |id: &str| host.track_by_id(id).is_some();
+        self.track_lanes = lanes.into_iter().filter(|(id, _)| live(id)).collect();
+        self.expanded_tracks.clear();
+        for id in expanded {
+            if live(&id) && !self.expanded_tracks.contains(&id) {
+                self.track_lanes
+                    .entry(id.clone())
+                    .or_insert_with(|| BTreeSet::from([AnalysisLane::Pitch]));
+                self.expanded_tracks.push(id);
+            }
+        }
+        for id in self.expanded_tracks.clone() {
+            self.ensure_lane_data(&id, host);
+        }
+        self.notify();
+        self.finish(host)
+    }
+
     /// Drops the fold-out state of a lane that no longer exists (deleted
     /// track, merged-away take, removed interpretation).
     pub fn drop_lane_state(&mut self, track_id: &str) {

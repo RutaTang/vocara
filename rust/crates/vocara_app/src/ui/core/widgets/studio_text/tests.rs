@@ -369,3 +369,42 @@ fn a_word_longer_than_its_line_breaks_inside_it() {
         assert!(bounds.height >= 10.0 * 13.0, "{which}: {bounds:?}");
     }
 }
+
+// A bus and its copy, cut at the end, read alike ("Long Reverb H…"): cut in
+// the middle, the end that tells them apart shows.
+#[test]
+fn a_middle_ellipsis_keeps_the_start_and_the_end() {
+    super::testing::load_fonts();
+    let name = "Long Reverb Hall Bus Name For Testing Ellipsis copy";
+    let middle = |width: f32| {
+        let mut font_system = font_system().write().expect("Write font system");
+        lay_out_middle(
+            font_system.raw(),
+            &spec(name, 13.0, font::REGULAR),
+            Size::new(width, f32::INFINITY),
+        )
+    };
+    let natural = width_of(&spec(name, 13.0, font::REGULAR));
+    assert_eq!(middle(natural + 1.0).shown, None, "it fits");
+    let cut = middle(160.0);
+    let shown = cut.shown.expect("cut");
+    let (head, tail) = shown.split_once(ELLIPSIS).expect("one ellipsis");
+    assert!(name.starts_with(head) && !head.is_empty(), "{shown}");
+    assert!(name.ends_with(tail) && tail.ends_with("copy"), "{shown}");
+    assert!(!head.ends_with(' ') && !tail.starts_with(' '), "{shown}");
+    assert!(cut.min_bounds.width <= 160.0 + 0.01, "{:?}", cut.min_bounds);
+    assert!(
+        head.len().abs_diff(tail.len()) <= 6,
+        "about half each: {shown}"
+    );
+}
+
+#[test]
+fn a_middle_cut_splits_the_room_and_never_a_cluster() {
+    // Ten clusters of 10 px, a byte each: the start takes whole clusters
+    // within half the room, the end what is left.
+    let clusters: Vec<(usize, usize, f32)> = (0..10).map(|i| (i, i + 1, 10.0)).collect();
+    assert_eq!(middle_cut(&clusters, 45.0), (2, 8));
+    assert_eq!(middle_cut(&clusters, 80.0), (4, 6));
+    assert_eq!(middle_cut(&clusters, 0.0), (0, 10));
+}

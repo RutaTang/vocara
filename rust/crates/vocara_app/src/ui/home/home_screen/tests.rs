@@ -157,6 +157,26 @@ fn song(id: &str) -> Navigation {
     Navigation::Push(Route::Song { id: id.to_string() })
 }
 
+/// The `n`-th text reading `label` (0 first), in tree order.
+fn nth(
+    label: &str,
+    n: usize,
+) -> impl FnMut(iced_test::selector::Candidate<'_>) -> Option<iced_test::selector::Target> + Send {
+    use iced_test::selector::{Candidate, Target};
+    let label = label.to_string();
+    let mut seen = 0;
+    move |candidate: Candidate<'_>| {
+        let Candidate::Text { content, .. } = &candidate else {
+            return None;
+        };
+        if *content != label {
+            return None;
+        }
+        seen += 1;
+        (seen == n + 1).then(|| Target::from(candidate))
+    }
+}
+
 // ----------------------------------------------------------- the page
 
 #[test]
@@ -169,6 +189,42 @@ fn an_empty_library_shows_the_empty_state_and_the_header() {
     assert!(home.shows("New practice"));
     assert!(home.shows("Techniques"));
     assert!(home.shows("Settings"));
+}
+
+// The toolbar's small + was the only way to create a practice from an empty
+// page; the technique library's empty page has a button of its own.
+#[test]
+fn an_empty_library_offers_a_new_practice_button_under_its_line() {
+    let mut home = Home::over(FakePractices::with(Vec::new()));
+    let (line, button) = {
+        let mut ui = iced_test::simulator(home.screen.view());
+        let line = ui.find("No practices yet").expect("the line").bounds();
+        // (The first "New practice" is the toolbar's + tooltip.)
+        let button = ui
+            .find(nth(NEW_PRACTICE, 1))
+            .expect("the empty page's button")
+            .bounds();
+        (line, button)
+    };
+    assert!(button.y > line.y, "{button:?} under {line:?}");
+    let messages: Vec<Message> = {
+        let mut ui = iced_test::simulator(home.screen.view());
+        ui.click(nth(NEW_PRACTICE, 1)).expect("the button");
+        ui.into_messages().collect()
+    };
+    assert!(
+        matches!(messages[..], [Message::NewPractice]),
+        "{messages:?}"
+    );
+    home.send(Message::NewPractice);
+    let Some(DialogRequest {
+        dialog: Dialog::Prompt(prompt),
+        ..
+    }) = &home.dialog
+    else {
+        panic!("the new practice prompt")
+    };
+    assert_eq!(prompt.title, "New song practice");
 }
 
 #[test]
@@ -241,6 +297,55 @@ fn the_grid_fits_cards_at_most_280_wide() {
     assert_eq!(grid_columns(297.0), 2);
     assert_eq!(grid_columns(592.0), 2);
     assert_eq!(grid_columns(976.0), 4);
+}
+
+// ------------------------------------------------------------- rename
+
+// A practice could not be renamed anywhere: a typo in a title was fixed
+// only by deleting the practice and its recordings.
+#[test]
+fn a_cards_rename_retitles_the_practice_in_the_store() {
+    let library = Library::in_memory();
+    let repo = library.song_repo.clone();
+    let typo = repo.create_practice("Bohemian Rapsody").expect("create");
+    repo.create_practice("Later").expect("create");
+    let mut home = Home::over(repo.clone());
+    assert_eq!(home.titles(), ["Later", "Bohemian Rapsody"]);
+    home.send(Message::Rename {
+        id: typo.id.clone(),
+        title: typo.title.clone(),
+    });
+    let Some(DialogRequest {
+        dialog: Dialog::Prompt(prompt),
+        ..
+    }) = &home.dialog
+    else {
+        panic!("the rename prompt")
+    };
+    assert_eq!(prompt.title, "Rename practice");
+    assert_eq!(prompt.initial.as_deref(), Some("Bohemian Rapsody"));
+    assert_eq!(prompt.confirm_label, "Rename");
+    home.answer(DialogResult::Text(Some("  Bohemian Rhapsody ".into())));
+    assert_eq!(
+        repo.get_practice(&typo.id).expect("kept").title,
+        "Bohemian Rhapsody"
+    );
+    assert!(home.shows("Bohemian Rhapsody"));
+    assert_eq!(
+        home.titles(),
+        ["Bohemian Rhapsody", "Later"],
+        "now the most recently changed"
+    );
+    // Cancelled, or blank, nothing changes.
+    home.send(Message::Rename {
+        id: typo.id.clone(),
+        title: "Bohemian Rhapsody".into(),
+    });
+    home.answer(DialogResult::Text(None));
+    assert_eq!(
+        repo.get_practice(&typo.id).expect("kept").title,
+        "Bohemian Rhapsody"
+    );
 }
 
 // ------------------------------------------------------------- create

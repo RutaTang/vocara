@@ -424,6 +424,84 @@ pub fn clip_context_menu<'a>(can_export: bool) -> Element<'a, ClipAction> {
     menu_card(rows, MENU_WIDTH)
 }
 
+/// What the marker lanes' menus report: a cluster's list and a technique
+/// marker's menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MarkerAction {
+    /// Open the note with this id.
+    EditNote(String),
+    /// Open the menu of the technique marker with this id.
+    ShowMarker(String),
+    /// Open the technique with this id in the library.
+    OpenTechnique(String),
+    /// Ask to remove the technique marker with this id.
+    RemoveMarker(String),
+}
+
+/// The marker menu's actions.
+pub const OPEN_IN_LIBRARY: &str = "Open in library";
+pub const REMOVE_MARKER: &str = "Remove marker\u{2026}";
+
+/// A cluster's list: a row per note or marker drawn together on its lane
+/// (its time and the start of its text), each opening it.
+pub fn cluster_menu<'a>(entries: Vec<(String, MarkerAction)>) -> Element<'a, MarkerAction> {
+    let mut rows = Column::new();
+    for (label, action) in entries {
+        rows = rows.push(menu_row(None, &label, action));
+    }
+    menu_card(rows, STUDIO_MENU_WIDTH)
+}
+
+/// A technique marker's menu, at the marker: its technique's name and its
+/// time as a header, then Open in library (when the technique is still in
+/// the library: `technique_id`) and Remove marker…. A click on a marker went
+/// straight to "Remove …?", with no way to see or open it.
+pub fn technique_marker_menu<'a>(
+    name: &str,
+    time: &str,
+    marker_id: &str,
+    technique_id: Option<&str>,
+) -> Element<'a, MarkerAction> {
+    let header = container(
+        row![
+            studio_text(name.to_string())
+                .size(type_scale::BODY)
+                .line_height(Pixels(type_scale::LINE))
+                .font(font::MEDIUM)
+                .color(Studio::TEXT_PRIMARY)
+                .width(Length::Fill)
+                .ellipsis(1),
+            studio_text(time.to_string())
+                .size(type_scale::LABEL)
+                .line_height(Pixels(type_scale::LINE))
+                .tabular()
+                .color(Studio::TEXT_FAINT),
+        ]
+        .spacing(ICON_GAP)
+        .align_y(Vertical::Center),
+    )
+    .height(MENU_ROW_HEIGHT)
+    .padding([0.0, ROW_PADDING_X])
+    .center_y(MENU_ROW_HEIGHT);
+    let mut rows = column![header, menu_divider()];
+    if let Some(id) = technique_id {
+        rows = rows.push(menu_row(
+            Some(Icon::Library),
+            OPEN_IN_LIBRARY,
+            MarkerAction::OpenTechnique(id.to_string()),
+        ));
+    }
+    rows = rows.push(
+        MenuRow::new(
+            REMOVE_MARKER,
+            MarkerAction::RemoveMarker(marker_id.to_string()),
+        )
+        .icon(Icon::Trash2)
+        .danger(true),
+    );
+    menu_card(rows, STUDIO_MENU_WIDTH)
+}
+
 /// One entry in a [`studio_menu`] popup.
 #[derive(Debug, Clone)]
 pub struct StudioMenuItem<M> {
@@ -481,7 +559,44 @@ impl<M> StudioMenuItem<M> {
 /// ([`STUDIO_MENU_WIDTH`] by default) — used by the in-app dropdowns so
 /// every menu opens the same way.
 pub fn studio_menu<'a, M: Clone + 'a>(items: Vec<StudioMenuItem<M>>, width: f32) -> Element<'a, M> {
+    let width = studio_menu_width(&items, width);
     menu_card(studio_rows(items), width)
+}
+
+/// The widest a studio menu grows to fit its longest row (the window holds
+/// it narrower still).
+pub const STUDIO_MENU_MAX_WIDTH: f32 = 360.0;
+
+/// The width a studio menu of `items` takes: `width`, or wider, up to
+/// [`STUDIO_MENU_MAX_WIDTH`], where its longest row needs it (its label,
+/// icon and check, its insets and the card's). At a fixed 180 px the
+/// inspector's Output menu read "Long Reverb Hall Bus Na…" for a bus and
+/// its copy alike.
+pub fn studio_menu_width<M>(items: &[StudioMenuItem<M>], width: f32) -> f32 {
+    let longest = items
+        .iter()
+        .map(|it| {
+            let row = MenuRow::new("", ()).selected(it.selected);
+            let label = crate::ui::core::widgets::studio_text::line_width(
+                &it.label,
+                type_scale::BODY,
+                row.font(),
+            );
+            let icon = if it.icon.is_some() {
+                MENU_ICON + ICON_GAP
+            } else {
+                0.0
+            };
+            let check = if it.selected {
+                ICON_GAP + MENU_ICON
+            } else {
+                0.0
+            };
+            label + icon + check
+        })
+        .fold(0.0f32, f32::max);
+    let chrome = 2.0 * (ROW_PADDING_X + MENU_PADDING) + 2.0;
+    (longest.ceil() + chrome).clamp(width, STUDIO_MENU_MAX_WIDTH.max(width))
 }
 
 /// [`studio_menu`] with `actions` (one-line rows) held under its `items`:
@@ -679,13 +794,14 @@ impl<'a, M: Clone + 'a> From<MenuRow<M>> for Element<'a, M> {
                     .center_y(MENU_ICON),
             );
         }
-        // One line, ellipsized.
+        // One line, cut in the middle where too long: its end tells a name
+        // from another ("Bus copy").
         let mut labels = column![studio_text(r.label)
             .size(type_scale::BODY)
             .line_height(Pixels(type_scale::LINE))
             .font(weight)
             .color(color)
-            .ellipsis(1)]
+            .ellipsis_middle()]
         .width(Length::Fill);
         let two_lines = r.subtitle.is_some();
         if let Some(subtitle) = r.subtitle {

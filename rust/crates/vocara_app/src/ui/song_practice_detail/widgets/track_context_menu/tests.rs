@@ -696,3 +696,24 @@ fn a_dropdown_opens_under_its_trigger() {
         "{tender:?}"
     );
 }
+
+// The inspector's Output menu, 180 px whatever it held, read "Long Reverb
+// Hall Bus Na…" for a bus and its copy alike: it grows to its longest row,
+// up to a cap.
+#[test]
+fn a_studio_menu_grows_to_its_longest_row_up_to_a_cap() {
+    crate::ui::core::theme::font::install();
+    let short = [
+        StudioMenuItem::new("Master", ()),
+        StudioMenuItem::new("Bus 1", ()),
+    ];
+    assert_eq!(studio_menu_width(&short, 180.0), 180.0, "as it was");
+    let long = [
+        StudioMenuItem::new("Master", ()).selected(true),
+        StudioMenuItem::new("Long Reverb Hall Bus Name copy", ()),
+    ];
+    let grown = studio_menu_width(&long, 180.0);
+    assert!(grown > 180.0 && grown < STUDIO_MENU_MAX_WIDTH, "{grown}");
+    let longer = [StudioMenuItem::new("Long ".repeat(40), ())];
+    assert_eq!(studio_menu_width(&longer, 180.0), STUDIO_MENU_MAX_WIDTH);
+}

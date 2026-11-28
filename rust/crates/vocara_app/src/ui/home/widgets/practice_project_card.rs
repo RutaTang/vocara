@@ -2,7 +2,8 @@
 //! `ui/home/widgets/practice_project_card.dart`, drawn as `DESIGN.md`'s
 //! library card and the approved `Home.dc.html` mockup). Tapping opens the
 //! workspace; the trash button, shown while the card is hovered, requests
-//! deletion (confirmation handled by the caller).
+//! deletion (confirmation handled by the caller); a right click opens a
+//! menu at the click with Rename… and Delete….
 //!
 //! The card: radius 8, `#18181C` with an inset `Studio::BORDER` outline; a
 //! 76 px waveform band (`Studio::WELL`) over a 1 px line, holding the
@@ -36,6 +37,10 @@ use crate::ui::core::theme::{alpha, bare_button, boxed, font, type_scale, Studio
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::controls::icon_button;
 use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::song_practice_detail::widgets::mixer_shared::{Opens, PopupMenu};
+use crate::ui::song_practice_detail::widgets::track_context_menu::{
+    studio_menu, StudioMenuItem, STUDIO_MENU_WIDTH,
+};
 use crate::ui::song_practice_detail::widgets::track_row::lane_color;
 
 /// How long the card takes to lift (`AnimatedContainer`).
@@ -149,13 +154,21 @@ pub fn waveform_color(preview: &PracticePreview, source: PreviewSource) -> Color
     )
 }
 
+/// The card menu's items: a right click on a card offers them (the hover
+/// trash was the only action, and a title could not be fixed at all).
+pub const RENAME: &str = "Rename\u{2026}";
+pub const DELETE: &str = "Delete\u{2026}";
+
 /// `PracticeProjectCard(practice: ..., onOpen: ..., onDelete: ...)`, with
-/// its `preview` once it has come, dated relative to `now`.
+/// its `preview` once it has come, dated relative to `now`; a right click
+/// opens its menu at the click ([`RENAME`], `on_rename`; [`DELETE`],
+/// `on_delete`).
 pub fn practice_project_card<'a, M: Clone + 'a>(
     practice: &PracticeSummary,
     preview: Option<&PracticePreview>,
     now: &DateTime,
     on_open: M,
+    on_rename: M,
     on_delete: M,
 ) -> Element<'a, M> {
     let body = column![
@@ -211,14 +224,23 @@ pub fn practice_project_card<'a, M: Clone + 'a>(
         .style(card_look);
     // The trash at the band's top right, over the waveform.
     let trash = container(
-        icon_button(Icon::Trash2, on_delete)
+        icon_button(Icon::Trash2, on_delete.clone())
             .panel()
             .tooltip("Delete practice"),
     )
     .padding(6)
     .width(Length::Fill)
     .align_x(Horizontal::Right);
-    hover(card, trash)
+    let menu = studio_menu(
+        vec![
+            StudioMenuItem::new(RENAME, on_rename).icon(Icon::Pencil),
+            StudioMenuItem::new(DELETE, on_delete)
+                .icon(Icon::Trash2)
+                .danger(true),
+        ],
+        STUDIO_MENU_WIDTH,
+    );
+    PopupMenu::with_menu(hover(card, trash), menu, |m| m, Opens::AtSecondaryPress).into()
 }
 
 /// The waveform band: the practice's waveform (or "No recordings yet") and
@@ -374,6 +396,7 @@ mod tests {
     #[derive(Debug, Clone, PartialEq)]
     enum Msg {
         Open,
+        Rename,
         Delete,
     }
 
@@ -411,6 +434,7 @@ mod tests {
             preview,
             &now(),
             Msg::Open,
+            Msg::Rename,
             Msg::Delete,
         ))
         .width(262)
@@ -550,6 +574,33 @@ mod tests {
             ui.into_messages().collect::<Vec<_>>(),
             vec![Msg::Open, Msg::Delete]
         );
+    }
+
+    // A right click on a card did nothing: the hover trash was its only
+    // action, and a title could not be fixed but by deleting the practice.
+    #[test]
+    fn a_right_click_opens_the_cards_menu_with_rename_and_delete() {
+        use iced::{mouse, Event};
+        let p = summary(2, 1, true);
+        let mut ui = iced_test::simulator(card(&p, None));
+        assert!(ui.find(RENAME).is_err(), "closed");
+        let at = Point::new(131.0, 120.0);
+        ui.point_at(at);
+        let _ = ui.simulate([
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Right)),
+        ]);
+        assert!(ui.find(DELETE).is_ok(), "open at the click");
+        ui.click(RENAME).expect("Rename…");
+        assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![Msg::Rename]);
+
+        let mut ui = iced_test::simulator(card(&p, None));
+        ui.point_at(at);
+        let _ = ui.simulate([Event::Mouse(mouse::Event::ButtonPressed(
+            mouse::Button::Right,
+        ))]);
+        ui.click(DELETE).expect("Delete…");
+        assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![Msg::Delete]);
     }
 
     #[test]

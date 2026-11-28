@@ -459,8 +459,14 @@ struct Raster {
 }
 
 /// Renders `element` in a `size` window through `iced_test`'s headless
-/// renderer and reads the pixels back.
+/// renderer and reads the pixels back, with the app's faces loaded first,
+/// as the app loads them before it draws. The font system is every test's:
+/// without them, the cents labels were set in whatever it held, so another
+/// test installing Inter between a comparison's two renders changed the
+/// labels of the second, and the comparison failed under a full parallel
+/// run only.
 fn raster(element: Element<'_, ()>, size: Size) -> Raster {
+    crate::ui::core::theme::font::install();
     let dir = tempfile::tempdir().expect("temp dir");
     let mut ui = iced_test::Simulator::with_size(Settings::default(), size, element);
     let snapshot = ui.snapshot(&app_theme()).expect("snapshot");

@@ -690,6 +690,77 @@ fn a_notes_label_stops_where_the_next_note_starts_and_each_opens() {
     }
 }
 
+// An empty take's lanes drew no playhead, while the loop's band crossed
+// them; drawn, it must not cut "No audio in this take yet." in two.
+#[test]
+fn an_empty_lanes_hint_has_the_playhead_broken_around_it() {
+    crate::ui::core::theme::font::install();
+    let size = Size::new(600.0, 80.0);
+    let white = |px: [u8; 4]| px[..3].iter().all(|&c| c > 200);
+    let column = |position_ms: i64, x: usize| {
+        let frame = LiveUi::new(size).snapshot(hint_with_playhead::<Message>(
+            NO_AUDIO_HINT,
+            position_ms,
+            10_000,
+            0,
+        ));
+        (0..80)
+            .map(|y| white(frame.pixel(x, y)))
+            .collect::<Vec<bool>>()
+    };
+    let text = hint_box(NO_AUDIO_HINT, size);
+    // Through the hint (x 300): above and below it only.
+    let through = column(5_000, 300);
+    assert!(text.x < 300.0 && text.x + text.width > 300.0, "{text:?}");
+    for (y, lit) in through.iter().enumerate() {
+        let inside = (y as f32) >= text.y - 4.0 && (y as f32) < text.y + text.height + 4.0;
+        assert_eq!(*lit, !inside, "y {y}: {text:?}");
+    }
+    // Clear of it (x 60): the lane's whole height.
+    assert!(column(1_000, 60).iter().all(|lit| *lit));
+}
+
+// A note at 8.1 s and two at 8.8 s: the 8.1 s pill was moved back to end at
+// its diamond, and the two at 8.8 s drew as two pills over each other.
+#[test]
+fn crowded_notes_start_at_their_notes_and_share_a_cluster_that_lists_them() {
+    let mut t = track(0, 10000);
+    t.notes = vec![
+        note("early", 8100, None, "Breath"),
+        note("first", 8800, None, "Flat"),
+        note("second", 8800, None, "Jaw"),
+    ];
+    let dur = 30_000;
+    let body = f64::from(LANE_W - TRACK_HEADER_W);
+    let x = |ms: i64| TRACK_HEADER_W + lane_x_of(ms, dur, 0, body) as f32;
+    let view = || notes_lane(&t, dur, 0, 0);
+    let mut ui = LiveUi::new(Size::new(LANE_W, 56.0));
+    let early = ui.find(view(), "Breath").expect("8.1 s's label").bounds();
+    assert!(
+        early.x > x(8100),
+        "{early:?} starts at its note, {}",
+        x(8100)
+    );
+    assert!(ui.find(view(), "Flat").is_none() && ui.find(view(), "Jaw").is_none());
+    let cluster = ui.find(view(), "2").expect("the cluster's count").bounds();
+    assert!(
+        cluster.x > x(8800) && cluster.x < x(8800) + CLUSTER_WIDTH,
+        "{cluster:?} at the first one's time, {}",
+        x(8800)
+    );
+    let messages = ui.run(
+        view(),
+        [move_to(cluster.center_x(), LANE_CY), press(), release()],
+    );
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [Message::NoteCluster(ids)] if ids == &["first".to_string(), "second".to_string()]
+        ),
+        "{messages:?}"
+    );
+}
+
 // --------------------------------------------------- pure geometry
 
 #[test]
@@ -1292,9 +1363,11 @@ fn the_lane_tabs_fade_out_at_an_edge_with_more_beyond() {
 #[test]
 fn chips_stop_at_the_next_and_stay_inside_the_lane() {
     let places = |chips: &[(f32, Option<f32>, f32)]| chip_places(chips, 1000.0);
-    // Near the end and at it: held inside, whole.
-    assert_eq!(places(&[(980.0, None, 80.0)]), [(920.0, 80.0)]);
-    assert_eq!(places(&[(1000.0, None, 80.0)]), [(920.0, 80.0)]);
+    // Near the end and at it: held inside by its glyph; with room for a
+    // few letters, at its note, cut at the end.
+    assert_eq!(places(&[(980.0, None, 80.0)]), [(978.0, CHIP_ICON_ONLY)]);
+    assert_eq!(places(&[(1000.0, None, 80.0)]), [(978.0, CHIP_ICON_ONLY)]);
+    assert_eq!(places(&[(950.0, None, 80.0)]), [(950.0, 50.0)]);
     // Out of the view: left where it is.
     assert_eq!(places(&[(1010.0, None, 80.0)]), [(1010.0, 80.0)]);
     // A label stops at the next chip's start.
@@ -1302,10 +1375,10 @@ fn chips_stop_at_the_next_and_stay_inside_the_lane() {
         places(&[(100.0, None, 120.0), (150.0, None, 60.0)]),
         [(100.0, 50.0), (150.0, 60.0)]
     );
-    // No room for a letter: the glyph alone, moved back to end there.
+    // No room for a letter: the glyph alone, where its note is.
     assert_eq!(
-        places(&[(100.0, None, 120.0), (110.0, None, 60.0)]),
-        [(88.0, CHIP_ICON_ONLY), (110.0, 60.0)]
+        places(&[(100.0, None, 120.0), (130.0, None, 60.0)]),
+        [(100.0, CHIP_ICON_ONLY), (130.0, 60.0)]
     );
     // A range's label stops at a chip on its bar; the bar stays put.
     assert_eq!(
@@ -1316,9 +1389,31 @@ fn chips_stop_at_the_next_and_stay_inside_the_lane() {
         places(&[(100.0, Some(300.0), 200.0), (120.0, None, 60.0)]),
         [(100.0, CHIP_ICON_ONLY), (120.0, 60.0)]
     );
-    // A chip held inside at the end moves the one before it on.
+    // A chip held inside at the end keeps the one before it at its note.
     assert_eq!(
-        places(&[(950.0, None, 40.0), (1000.0, None, 80.0)]),
-        [(898.0, CHIP_ICON_ONLY), (920.0, 80.0)]
+        places(&[(890.0, None, 40.0), (1000.0, None, 80.0)]),
+        [(890.0, 40.0), (978.0, CHIP_ICON_ONLY)]
     );
+}
+
+// H's rule moved a crowded pill back to end at the next note's start, so the
+// icons no longer lined up with their diamonds on the clip row: 8.1 s ended
+// at its diamond instead of starting there.
+#[test]
+fn points_too_close_to_draw_apart_share_one_cluster_at_the_first_ones_time() {
+    // Apart: each its own.
+    assert_eq!(
+        point_groups(&[100.0, 130.0, 200.0], 1000.0),
+        [vec![0], vec![1], vec![2]]
+    );
+    // Too close for the first one's glyph, or at the same time: one cluster,
+    // which takes in what starts under its own pill.
+    assert_eq!(
+        point_groups(&[100.0, 110.0, 110.0, 130.0, 200.0], 1000.0),
+        [vec![0, 1, 2, 3], vec![4]]
+    );
+    // At the lane's end, where the pills are held inside it.
+    assert_eq!(point_groups(&[985.0, 1000.0], 1000.0), [vec![0, 1]]);
+    // Past either edge: left as they are.
+    assert_eq!(point_groups(&[-15.0, 1015.0], 1000.0), [vec![0], vec![1]]);
 }

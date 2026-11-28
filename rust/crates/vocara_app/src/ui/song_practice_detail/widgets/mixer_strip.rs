@@ -83,7 +83,7 @@ use vocara_model::models::fx_bus::FxBus;
 use vocara_services::app_settings_service::AppSettingsService;
 
 use super::left_panel::MASTER;
-use super::mixer_shared::{keyed_row, tap, MenuItem, Opens, PopupMenu};
+use super::mixer_shared::{keyed_row, menu_width, tap, MenuItem, Opens, PopupMenu};
 use super::track_context_menu::{
     bus_context_menu, strip_track_menu, BusAction, BusMenu, TrackAction, TrackMenu,
 };
@@ -526,10 +526,12 @@ fn fader_slot<'a>(squeezed: bool, child: Element<'a, Message>) -> Element<'a, Me
         .into()
 }
 
-/// A strip's name: 26 px, 11 px medium, centred, ellipsized (white when
-/// the strip is selected).
+/// A strip's name: 26 px, 11 px medium, centred, cut in the middle where
+/// it is too long, so its end still tells a bus from its copy (white when
+/// the strip is selected); cut, it shows whole in a tooltip. Cut at the
+/// end, "Long Reverb Hall Bus Name" and its copy both read "Long Rever…".
 fn title<'a>(label: &str, selected: bool) -> Element<'a, Message> {
-    container(
+    let face = container(
         studio_text(label.to_string())
             .size(type_scale::LABEL)
             .font(font::MEDIUM)
@@ -541,13 +543,24 @@ fn title<'a>(label: &str, selected: bool) -> Element<'a, Message> {
             })
             .align_x(Horizontal::Center)
             .width(Length::Fill)
-            .ellipsis(1),
+            .ellipsis_middle(),
     )
     .width(Length::Fill)
     .height(26)
     .padding(Padding::from([0, 6]))
-    .center_y(26)
-    .into()
+    .center_y(26);
+    if title_is_cut(label) {
+        material_tooltip(face, label, 6.0).max_width(280.0).into()
+    } else {
+        face.into()
+    }
+}
+
+/// Whether a take's or a bus's strip cuts its name `label` short (its
+/// room the strip's, less the title's 6 px either side).
+pub fn title_is_cut(label: &str) -> bool {
+    crate::ui::core::widgets::studio_text::line_width(label, type_scale::LABEL, font::MEDIUM)
+        > STRIP_WIDTH - 12.0
 }
 
 /// A strip's buttons row (M / S, R / I): 22 × 18, 3 px apart, 8 px above
@@ -625,14 +638,15 @@ fn output_row<'a>(output: Option<Element<'a, Message>>) -> Element<'a, Message> 
 /// A strip's output pop-up's face: 20 px, radius 4, `SURFACE_RAISED` with
 /// an inset `BORDER_STRONG` outline (`CONTROL_ACTIVE` under the pointer
 /// when it opens a menu), 10 px `TEXT_SECONDARY`, 8 px in; as wide as the
-/// strip allows, ellipsized.
+/// strip allows, a bus's name cut in the middle (its end tells it from its
+/// copy).
 fn output_face<'a>(label: &str, live: bool) -> Element<'a, Message> {
     animated_container(
         studio_text(label.to_string())
             .size(type_scale::AXIS)
             .line_height(iced::Pixels(14.0))
             .color(Studio::TEXT_SECONDARY)
-            .ellipsis(1),
+            .ellipsis_middle(),
         std::time::Duration::ZERO,
     )
     .height(20)
@@ -654,12 +668,14 @@ fn output_face<'a>(label: &str, live: bool) -> Element<'a, Message> {
 }
 
 /// The output's pop-up, opening its destinations (Master first) in a menu
-/// just below it.
+/// just below it, at least [`ROUTE_MENU_WIDTH`] wide and as wide as its
+/// longest name needs ([`menu_width`]).
 fn route_popup<'a>(label: &str, options: Vec<MenuItem<Message>>) -> Element<'a, Message> {
+    let width = menu_width(&options, ROUTE_MENU_WIDTH);
     container(PopupMenu::new(
         output_face(label, true),
         options,
-        ROUTE_MENU_WIDTH,
+        width,
         Opens::BelowOnTap,
     ))
     .padding(Padding::from([0, 6]))

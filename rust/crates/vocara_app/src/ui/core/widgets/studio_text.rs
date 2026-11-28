@@ -30,6 +30,10 @@
 //!   longest prefix that fits followed by "…". A `Text` with an ellipsis and
 //!   no `maxLines` is one line too (SkParagraph ends the paragraph at its
 //!   first line then), so `ellipsis(1)` ports it.
+//! - **Middle ellipsis** ([`StudioText::ellipsis_middle`]): one line,
+//!   which, when too long, keeps its start and its end and puts the "…"
+//!   between them, as Finder cuts a long file name ("Long Reverb…Ellipsis
+//!   copy"): a name and its copy cut at the end read alike.
 //! - **Lines**: SkParagraph's, as every text's (the vendored cosmic-text
 //!   lays the buffer out so: [`crate::ui::core::text`]): each a whole
 //!   pixel tall, its baseline a whole pixel below its top, at the style's
@@ -90,6 +94,8 @@ pub struct StudioText<'a> {
     letter_spacing: f32,
     tabular: bool,
     max_lines: Option<usize>,
+    /// Cut in the middle rather than at the end ([`StudioText::ellipsis_middle`]).
+    middle: bool,
 }
 
 /// Text with the app's defaults: the renderer's font and size, Flutter's
@@ -112,6 +118,7 @@ pub fn studio_text<'a>(content: impl Into<Cow<'a, str>>) -> StudioText<'a> {
         letter_spacing: 0.0,
         tabular: false,
         max_lines: None,
+        middle: false,
     }
 }
 
@@ -187,6 +194,16 @@ impl<'a> StudioText<'a> {
     /// for one line, and for an ellipsis with no `maxLines`).
     pub fn ellipsis(mut self, max_lines: usize) -> Self {
         self.max_lines = Some(max_lines.max(1));
+        self.middle = false;
+        self
+    }
+
+    /// One line, which, when too long, keeps its start and its end with
+    /// "…" between them (see the module docs): for a name, whose end tells
+    /// it from another ("Bus copy").
+    pub fn ellipsis_middle(mut self) -> Self {
+        self.max_lines = Some(1);
+        self.middle = true;
         self
     }
 }
@@ -437,6 +454,138 @@ pub(crate) fn lay_out(font_system: &mut FontSystem, spec: &Spec<'_>, bounds: Siz
     }
 }
 
+/// Where a line of `clusters` (each its byte range and advance) too long
+/// for `room` is cut for a middle ellipsis: the byte its head ends at and
+/// the byte its tail starts at, the head taking half the room and the tail
+/// what the head leaves. Whole clusters only, so a glyph is never split.
+pub(crate) fn middle_cut(clusters: &[(usize, usize, f32)], room: f32) -> (usize, usize) {
+    let head = fitting_prefix(clusters, room / 2.0);
+    let used: f32 = clusters
+        .iter()
+        .take_while(|c| c.1 <= head)
+        .map(|c| c.2)
+        .sum();
+    let mut left = room - used;
+    let mut tail = clusters.last().map_or(head, |c| c.1);
+    for &(start, _, advance) in clusters.iter().rev() {
+        if start < head || advance > left + EPSILON {
+            break;
+        }
+        left -= advance;
+        tail = start;
+    }
+    (head, tail.max(head))
+}
+
+/// [`lay_out`] for a middle ellipsis: one line, whole when it fits, else
+/// its start and its end around "…" ([`middle_cut`]), the spaces either
+/// side of the "…" dropped.
+pub(crate) fn lay_out_middle(font_system: &mut FontSystem, spec: &Spec<'_>, bounds: Size) -> Laid {
+    let one_line = Spec {
+        max_lines: Some(1),
+        ..spec.clone()
+    };
+    if !bounds.width.is_finite() {
+        return lay_out(font_system, &one_line, bounds);
+    }
+    let styled = attributes(spec.font, spec.size, spec.letter_spacing, spec.tabular);
+    let unwrapped = buffer(
+        font_system,
+        spec,
+        Size::INFINITE,
+        Wrap::None,
+        &[(spec.content, styled.clone())],
+    );
+    let fits = lines(&unwrapped)
+        .first()
+        .is_none_or(|line| line.width <= bounds.width + EPSILON);
+    if fits || spec.content.contains('\n') {
+        return lay_out(font_system, &one_line, bounds);
+    }
+    let solid = attributes(spec.font, spec.size, 0.0, false);
+    let ellipsis = buffer(
+        font_system,
+        spec,
+        Size::INFINITE,
+        Wrap::None,
+        &[(ELLIPSIS, solid.clone())],
+    );
+    let ellipsis_width = lines(&ellipsis).first().map_or(0.0, |line| line.width);
+    let all = clusters(&unwrapped);
+    let mut room = bounds.width - ellipsis_width;
+    loop {
+        let (head, tail) = middle_cut(&all, room.max(0.0));
+        let head_text = spec.content[..head].trim_end();
+        let tail_text = spec.content[tail..].trim_start();
+        let shown = buffer(
+            font_system,
+            spec,
+            bounds,
+            Wrap::None,
+            &[
+                (head_text, styled.clone()),
+                (ELLIPSIS, solid.clone()),
+                (tail_text, styled.clone()),
+            ],
+        );
+        // Shaped together, the cut line can kern a hair wider than its
+        // clusters summed: give back a pixel of room until it fits.
+        let too_wide = lines(&shown)
+            .first()
+            .is_some_and(|line| line.width > bounds.width + EPSILON);
+        if too_wide && room > 1.0 {
+            room -= 1.0;
+            continue;
+        }
+        let mut shown = shown;
+        let min_bounds = graphics_text::align(&mut shown, font_system, spec.align_x);
+        return Laid {
+            buffer: shown,
+            min_bounds,
+            shown: Some(format!("{head_text}{ELLIPSIS}{tail_text}")),
+        };
+    }
+}
+
+/// The width of `content` on one line as [`StudioText`] sets it in `font`
+/// at `size`: what a menu measures its rows by. Remembered per text for the
+/// font system's version, as a menu is built with every view. Takes the
+/// font system's lock: never call it with that lock held.
+pub(crate) fn line_width(content: &str, size: f32, font: Font) -> f32 {
+    type Measured = (String, u32, Font, Version, f32);
+    thread_local! {
+        static WIDTHS: std::cell::RefCell<Vec<Measured>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let version = font_system().read().expect("Read font system").version();
+    let known = WIDTHS.with(|w| {
+        w.borrow()
+            .iter()
+            .find(|(c, s, f, v, _)| {
+                c == content && *s == size.to_bits() && *f == font && *v == version
+            })
+            .map(|m| m.4)
+    });
+    if let Some(width) = known {
+        return width;
+    }
+    let (_, measured) = line(content, size, LineHeight::Relative(1.0), font, false);
+    WIDTHS.with(|w| {
+        let mut w = w.borrow_mut();
+        if w.len() >= 256 {
+            w.clear();
+        }
+        w.push((
+            content.to_string(),
+            size.to_bits(),
+            font,
+            version,
+            measured.width,
+        ));
+    });
+    measured.width
+}
+
 /// One unwrapped line of `content` laid out as [`StudioText`] lays it out,
 /// for a widget that places its own text: the buffer to draw with
 /// [`draw_line`], and its size.
@@ -627,6 +776,7 @@ struct Key {
     letter_spacing: f32,
     tabular: bool,
     max_lines: Option<usize>,
+    middle: bool,
     version: Version,
 }
 
@@ -691,10 +841,15 @@ impl<M> Widget<M, Theme, Renderer> for StudioText<'_> {
                 letter_spacing: spec.letter_spacing,
                 tabular: spec.tabular,
                 max_lines: spec.max_lines,
+                middle: self.middle,
                 version: font_system.version(),
             };
             if state.key.as_ref() != Some(&key) {
-                let laid = lay_out(font_system.raw(), &spec, bounds);
+                let laid = if self.middle {
+                    lay_out_middle(font_system.raw(), &spec, bounds)
+                } else {
+                    lay_out(font_system.raw(), &spec, bounds)
+                };
                 state.buffer = Some(Arc::new(laid.buffer));
                 state.min_bounds = laid.min_bounds;
                 state.shown = laid.shown;
