@@ -1492,9 +1492,10 @@ impl SongPracticeDetailScreen {
         // clip?" did not say which.
         let clip = self.vm.track_by_id(&track_id).and_then(|t| {
             let start = t.clip_by_id(&clip_id)?.start_ms;
+            let others = t.clips.iter().filter(|c| c.id != clip_id);
             Some(format!(
                 "the clip at {} on \"{}\"",
-                lyrics_panel::lyric_time(start),
+                clip_start_label(start, others.map(|c| c.start_ms)),
                 t.display_name
             ))
         });
@@ -2087,4 +2088,20 @@ impl SongPracticeDetailScreen {
 /// `Duration(milliseconds: ms)`, never before 0.
 fn millis(ms: i64) -> Duration {
     Duration::from_millis(u64::try_from(ms).unwrap_or(0))
+}
+
+/// Where a clip starting at `start_ms` starts, as the ruler reads it: its
+/// tenth too ("0:00.9", the ruler's format at that precision) where it is
+/// off the whole second or another clip of its take (starting at `others`)
+/// starts in the same second. To the second alone, a clip at 0:00.9 read
+/// "0:00", and two clips starting in one second read alike.
+pub(super) fn clip_start_label(start_ms: i64, mut others: impl Iterator<Item = i64>) -> String {
+    use crate::ui::core::widgets::waveform_painter::{ruler_label, ruler_tick_label};
+    let second = |ms: i64| ms.max(0) / 1000;
+    let off_the_second = start_ms.max(0) % 1000 >= 100;
+    if off_the_second || others.any(|o| second(o) == second(start_ms)) {
+        ruler_tick_label(start_ms, 100)
+    } else {
+        ruler_label(start_ms)
+    }
 }

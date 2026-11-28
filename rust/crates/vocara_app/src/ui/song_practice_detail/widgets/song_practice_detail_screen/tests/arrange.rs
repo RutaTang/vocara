@@ -80,6 +80,53 @@ fn a_takes_colour_menu_rings_its_colour_and_offers_no_auto() {
     );
 }
 
+// The question read the clip's start to the second: a clip dragged to
+// 0:00.9 read "0:00", and two clips starting in one second read alike.
+#[test]
+fn the_delete_clip_question_reads_tenths_where_the_second_is_not_enough() {
+    let mut t1 = take("t1", "Take 1");
+    t1.clips = vec![
+        AudioClip {
+            start_ms: 900,
+            ..AudioClip::new("c1", "/pool/c1.wav", 5_000)
+        },
+        AudioClip {
+            start_ms: 12_000,
+            ..AudioClip::new("c2", "/pool/c2.wav", 5_000)
+        },
+        AudioClip {
+            start_ms: 12_400,
+            ..AudioClip::new("c3", "/pool/c3.wav", 5_000)
+        },
+        AudioClip {
+            start_ms: 20_000,
+            ..AudioClip::new("c4", "/pool/c4.wav", 2_000)
+        },
+    ];
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![t1]),
+        ..Setup::default()
+    });
+    for (clip, said) in [
+        ("c1", "This removes the clip at 0:00.9 on \"Take 1\""),
+        ("c2", "This removes the clip at 0:12.0 on \"Take 1\""),
+        ("c3", "This removes the clip at 0:12.4 on \"Take 1\""),
+        ("c4", "This removes the clip at 0:20 on \"Take 1\""),
+    ] {
+        h.send(Message::Row {
+            track_id: "t1".into(),
+            message: track_row::Message::ClipContextMenu(clip.into()),
+        });
+        h.click("Delete clip");
+        let Dialog::Confirm(confirm) = h.dialog() else {
+            panic!("a confirmation");
+        };
+        let body = confirm.body.clone().unwrap_or_default();
+        assert!(body.starts_with(said), "{clip}: {body}");
+        h.answer(DialogResult::Confirmed(false));
+    }
+}
+
 /// The dialog `action` on `track`'s lane menu asks.
 fn asked(h: &mut Harness, track: &str, action: TrackAction) -> Dialog {
     h.send(Message::Row {
