@@ -1116,3 +1116,59 @@ fn a_playhead_tick_redraws_the_playheads_and_the_power_spectrum_not_the_envelope
     let again = analyzed(&sine(48000, 220.0, SR as f64)).metrics;
     assert_eq!(frames.draw(view(260, again)), 1, "a new analysis redraws");
 }
+
+// At 1100 px with the side panels open the lane tabs ran past the lane,
+// the last one cut to "Tec" with no sign the strip scrolled on.
+#[test]
+fn the_lane_tabs_fade_out_at_an_edge_with_more_beyond() {
+    assert_eq!(
+        more_beyond(
+            Rectangle::new(Point::ORIGIN, Size::new(200.0, 28.0)),
+            Rectangle::new(Point::ORIGIN, Size::new(390.0, 28.0)),
+            Vector::ZERO
+        ),
+        (false, true)
+    );
+    assert_eq!(
+        more_beyond(
+            Rectangle::new(Point::ORIGIN, Size::new(200.0, 28.0)),
+            Rectangle::new(Point::ORIGIN, Size::new(390.0, 28.0)),
+            Vector::new(190.0, 0.0)
+        ),
+        (true, false)
+    );
+    // The lit Spectrogram tab, cut by the strip's right edge, is faded to
+    // the arrange's background there; the lit Pitch tab, whole at the left,
+    // is not.
+    let lanes: BTreeSet<AnalysisLane> = [AnalysisLane::Pitch, AnalysisLane::Spectrogram].into();
+    let view = |width: f32| -> Element<'static, Message> {
+        container(lane_toolbar(&lanes, "t1"))
+            .width(width)
+            .style(fill(Studio::BACKGROUND))
+            .into()
+    };
+    let mut wide = LiveUi::new(Size::new(600.0, LANE_TOOLBAR_HEIGHT));
+    let spectrogram = wide
+        .find(view(600.0), "Spectrogram")
+        .expect("the tab")
+        .bounds();
+    let pitch = wide.find(view(600.0), "Pitch").expect("the tab").bounds();
+    let width = spectrogram.center_x().round();
+    let mut ui = LiveUi::new(Size::new(width, LANE_TOOLBAR_HEIGHT));
+    let frame = ui.snapshot(view(width));
+    let y = (LANE_TOOLBAR_HEIGHT / 2.0) as usize;
+    let near = |px: [u8; 4], c: Color| {
+        let c = c.into_rgba8();
+        (0..3).all(|i| px[i].abs_diff(c[i]) <= 6)
+    };
+    let edge = frame.pixel(width as usize - 1, y);
+    assert!(
+        near(edge, Studio::BACKGROUND),
+        "faded at the edge: {edge:?}"
+    );
+    let lit = frame.pixel((pitch.x - 4.0) as usize, y);
+    assert!(
+        near(lit, Studio::CONTROL_ACTIVE),
+        "the first tab whole: {lit:?}"
+    );
+}

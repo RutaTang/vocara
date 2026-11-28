@@ -526,7 +526,9 @@ pub fn lane_toolbar<'a>(active: &BTreeSet<AnalysisLane>, track_id: &str) -> Elem
             },
         ));
     }
-    // Scroll rather than overflow if the center area is dragged narrow.
+    // Scroll rather than overflow where the lane is narrower than its tabs
+    // (1100 px and below, with the side panels open), as the dock's strip
+    // does, the tabs faded out at an edge with more beyond it.
     let strip = scrollable(
         container(tabs)
             .padding([0, 8])
@@ -536,10 +538,246 @@ pub fn lane_toolbar<'a>(active: &BTreeSet<AnalysisLane>, track_id: &str) -> Elem
     .horizontal()
     .width(Length::Fill)
     .height(Length::Fill);
-    column![strip, rule(true)]
+    column![edge_faded(strip.into(), Studio::BACKGROUND), rule(true)]
         .width(Length::Fill)
         .height(LANE_TOOLBAR_HEIGHT)
         .into()
+}
+
+/// How far in from an edge a sideways strip's tabs fade out.
+pub const EDGE_FADE: f32 = 24.0;
+
+/// Which edges of a sideways scroll view showing `translation` into
+/// `content` (in `bounds`) have more beyond them: `(left, right)`.
+pub fn more_beyond(bounds: Rectangle, content: Rectangle, translation: Vector) -> (bool, bool) {
+    let hidden = content.width - bounds.width;
+    (translation.x > 0.5, hidden - translation.x > 0.5)
+}
+
+/// `strip` (a sideways scroll view on `background`), its content faded out
+/// over [`EDGE_FADE`] at an edge with more beyond it. Cut at the lane's
+/// edge with no sign that it scrolled, the last tab read "Tec".
+fn edge_faded<'a>(strip: Element<'a, Message>, background: Color) -> Element<'a, Message> {
+    Element::new(EdgeFaded { strip, background })
+}
+
+/// [`edge_faded`]'s widget.
+struct EdgeFaded<'a> {
+    strip: Element<'a, Message>,
+    background: Color,
+}
+
+/// Which edges of the strip had more beyond them at its last event:
+/// `(left, right)`.
+#[derive(Default)]
+struct Seen((bool, bool));
+
+impl EdgeFaded<'_> {
+    /// Reads the scroll view's bounds, content and scroll.
+    fn read(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+    ) -> Option<(Rectangle, Rectangle, Vector)> {
+        #[derive(Default)]
+        struct Read(Option<(Rectangle, Rectangle, Vector)>);
+        impl Operation for Read {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+            fn scrollable(
+                &mut self,
+                _id: Option<&iced::advanced::widget::Id>,
+                bounds: Rectangle,
+                content_bounds: Rectangle,
+                translation: Vector,
+                _state: &mut dyn iced::advanced::widget::operation::Scrollable,
+            ) {
+                self.0.get_or_insert((bounds, content_bounds, translation));
+            }
+        }
+        let mut read = Read::default();
+        self.strip
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, &mut read);
+        read.0
+    }
+}
+
+impl Widget<Message, Theme, Renderer> for EdgeFaded<'_> {
+    fn size(&self) -> Size<Length> {
+        self.strip.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.strip.as_widget().size_hint()
+    }
+
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Seen>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(Seen::default())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.strip)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.strip));
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.strip
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.strip
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.strip.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+        // After the strip took the event: a scroll it made shows at once.
+        let seen = self
+            .read(tree, layout, renderer)
+            .map_or((false, false), |(b, c, t)| more_beyond(b, c, t));
+        let state = tree.state.downcast_mut::<Seen>();
+        if state.0 != seen {
+            state.0 = seen;
+            shell.request_redraw();
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        use iced::advanced::Renderer as _;
+        self.strip.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+        let (left, right) = tree.state.downcast_ref::<Seen>().0;
+        if !left && !right {
+            return;
+        }
+        let bounds = layout.bounds();
+        let Some(shown) = bounds.intersection(viewport) else {
+            return;
+        };
+        // Over the tabs' text (a layer of its own: within one, quads draw
+        // under text), in steps, opaque at the edge, clear EDGE_FADE in.
+        renderer.with_layer(shown, |renderer| {
+            const STEPS: u16 = 12;
+            let step = EDGE_FADE / f32::from(STEPS);
+            for i in 0..STEPS {
+                let a = 1.0 - (f32::from(i) + 0.5) / f32::from(STEPS);
+                let color = alpha(self.background, a);
+                let mut slice = |x: f32| {
+                    renderer.fill_quad(
+                        renderer::Quad {
+                            bounds: Rectangle::new(
+                                Point::new(x, bounds.y),
+                                Size::new(step, bounds.height),
+                            ),
+                            border: Border::default(),
+                            shadow: Shadow::default(),
+                            snap: false,
+                        },
+                        color,
+                    );
+                };
+                if left {
+                    slice(bounds.x + f32::from(i) * step);
+                }
+                if right {
+                    slice(bounds.x + bounds.width - f32::from(i + 1) * step);
+                }
+            }
+        });
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.strip.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        self.strip.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
 }
 
 // ------------------------------------------------------------ the shell
