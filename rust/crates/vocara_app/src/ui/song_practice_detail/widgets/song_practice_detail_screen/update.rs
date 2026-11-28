@@ -1284,12 +1284,26 @@ impl SongPracticeDetailScreen {
             }
             return;
         };
-        let Some((editor, target)) = self.note_editor.take() else {
+        // Delete is asked first, as removing a technique marker is (the
+        // note went at once, with nothing to go back to), over the editor:
+        // cancelled, the editor is as it was, its unsaved text with it.
+        // Closed first, a cancel lost the text typed into it.
+        if let (
+            Some(note_editor::NoteEditorResult { deleted: true, .. }),
+            Some((_, NoteTarget::Edit { track_id, note_id })),
+        ) = (&result, &self.note_editor)
+        {
+            let asked = Asked::DeleteNote {
+                track_id: track_id.clone(),
+                note_id: note_id.clone(),
+            };
+            let dialog = ConfirmDialog::new("Delete this note?")
+                .body("This removes the note from this take. This cannot be undone.");
+            return self.ask(dialog, asked, step);
+        }
+        let Some(target) = self.close_note_editor() else {
             return;
         };
-        let mut motion = self.editor_motion.clone();
-        motion.close(Instant::now());
-        self.closing_editor = Some(Box::new((editor, motion)));
         let Some(result) = result else {
             return;
         };
@@ -1302,21 +1316,21 @@ impl SongPracticeDetailScreen {
                 Some(content) => self.vm.add_note(&track_id, start_ms, end_ms, &content),
                 None => return,
             },
-            NoteTarget::Edit { track_id, note_id } => {
-                if result.deleted {
-                    // Asked first, as removing a technique marker is: the
-                    // note went at once, with nothing to go back to.
-                    let dialog = ConfirmDialog::new("Delete this note?")
-                        .body("This removes the note from this take. This cannot be undone.");
-                    return self.ask(dialog, Asked::DeleteNote { track_id, note_id }, step);
-                } else if let Some(content) = result.content {
-                    self.vm.update_note_content(&track_id, &note_id, &content)
-                } else {
-                    return;
-                }
-            }
+            NoteTarget::Edit { track_id, note_id } => match result.content {
+                Some(content) => self.vm.update_note_content(&track_id, &note_id, &content),
+                None => return,
+            },
         };
         self.absorb(fx, step);
+    }
+
+    /// The note editor closes, fading out where it was: what it edited.
+    fn close_note_editor(&mut self) -> Option<NoteTarget> {
+        let (editor, target) = self.note_editor.take()?;
+        let mut motion = self.editor_motion.clone();
+        motion.close(Instant::now());
+        self.closing_editor = Some(Box::new((editor, motion)));
+        Some(target)
     }
 
     /// `_addTechniqueAt`: the picker, titled as the technique will be kept
@@ -1698,8 +1712,17 @@ impl SongPracticeDetailScreen {
                 }
                 return;
             }
+            // Asked over the note editor: it goes with the note; kept, it
+            // takes the keyboard back, which the dialog's press took.
             Asked::DeleteNote { track_id, note_id } if confirmed => {
+                self.close_note_editor();
                 self.vm.delete_note(&track_id, &note_id)
+            }
+            Asked::DeleteNote { .. } => {
+                if let Some((editor, _)) = &self.note_editor {
+                    step.task(editor.focus());
+                }
+                return;
             }
             _ => return,
         };

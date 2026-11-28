@@ -2259,6 +2259,57 @@ fn deleting_a_note_asks_first() {
     h.answer(DialogResult::Confirmed(true));
     h.settle();
     assert_eq!(notes(&h), 0);
+    assert!(h.screen.note_editor().is_none(), "it goes with the note");
+}
+
+// Cancelling "Delete this note?" (its button or Escape) closed the note
+// editor too, the text typed into it lost: the question was asked after
+// the editor closed. It is asked over the editor, which takes the keyboard
+// back with its text as it was.
+#[test]
+fn cancelling_a_notes_delete_goes_back_to_its_editor_with_its_edits() {
+    let mut t = take("t1", "Take 1");
+    t.notes = vec![PracticeNote {
+        id: "n1".into(),
+        position_ms: 3_000,
+        end_ms: None,
+        content: "flat here".into(),
+        created_at: at(),
+        updated_at: at(),
+    }];
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![t]),
+        ..Setup::default()
+    });
+    h.send(Message::Lyrics(lyrics_panel::Message::EditNote {
+        track_id: "t1".into(),
+        note_id: "n1".into(),
+    }));
+    h.send(Message::NoteEditor(note_editor::Message::Edit(
+        iced::widget::text_editor::Action::Move(iced::widget::text_editor::Motion::DocumentEnd),
+    )));
+    h.send(Message::NoteEditor(note_editor::Message::Edit(
+        iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(Arc::new(
+            " extra".into(),
+        ))),
+    )));
+    let field = h.screen.note_editor().expect("open").input_id();
+    for cancel in [DialogResult::Confirmed(false), DialogResult::Closed] {
+        h.send(Message::NoteEditor(note_editor::Message::Delete));
+        assert!(h.dialog.is_some(), "Delete this note?");
+        let editor = h.screen.note_editor().expect("open under the question");
+        assert_eq!(editor.text(), "flat here extra");
+        assert_eq!(h.answer_focusing(cancel), Some(field.clone()));
+        let editor = h.screen.note_editor().expect("still open");
+        assert_eq!(editor.text(), "flat here extra", "its edit kept");
+    }
+    // Saved, the edit is kept.
+    h.click("Save");
+    h.settle();
+    assert_eq!(
+        h.repo.stored().vocal_tracks[0].notes[0].content,
+        "flat here extra"
+    );
 }
 
 #[test]
