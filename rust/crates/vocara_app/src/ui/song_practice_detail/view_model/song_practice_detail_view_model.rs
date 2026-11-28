@@ -145,7 +145,7 @@ mod persist;
 mod tests;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -1371,6 +1371,10 @@ pub struct SongPracticeDetailViewModel {
     recording: RecordingController,
     /// Interpretations. (Named `versions` — `interpretations` is the list.)
     versions: InterpretationsController,
+    /// The arrange's view as last kept for the next opening; `None` until
+    /// the opening restored it (kept before, the defaults would have
+    /// replaced what was kept).
+    view_kept: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 impl fmt::Debug for SongPracticeDetailViewModel {
@@ -1535,6 +1539,7 @@ impl SongPracticeDetailViewModel {
             analysis,
             recording,
             versions,
+            view_kept: None,
         };
         vm.start_load();
         // Probe the separation engine once so the UI can hide "Separate"
@@ -1545,6 +1550,96 @@ impl SongPracticeDetailViewModel {
         });
         let effects = vm.finish();
         (vm, effects)
+    }
+
+    // --- The arrange's view, kept between openings -----------------------------
+
+    /// The arrange's view as it is: which takes are folded out (in order)
+    /// and the lanes each shows, and the loop with its region. The kept
+    /// document (`NoteOwnerStore::keep_view`):
+    /// `{"expanded": [<take id>], "lanes": {<take id>: [<lane>]}, "loop":
+    /// {"on", "start", "end", "follows"}}`.
+    fn view_state(&self) -> serde_json::Map<String, serde_json::Value> {
+        use serde_json::{json, Map, Value};
+        let (expanded, lanes) = self.analysis.fold_out();
+        let mut by_take = Map::new();
+        for (id, set) in lanes {
+            let names: Vec<Value> = set.iter().map(|l| Value::from(lane_key(*l))).collect();
+            by_take.insert(id.clone(), Value::Array(names));
+        }
+        let (on, start, end, follows) = self.playback.loop_state();
+        let Value::Object(doc) = json!({
+            "expanded": expanded,
+            "lanes": by_take,
+            "loop": {"on": on, "start": start, "end": end, "follows": follows},
+        }) else {
+            unreachable!("an object")
+        };
+        doc
+    }
+
+    /// Restores the arrange's view from `doc`, as kept when the practice was
+    /// last left, against the practice as read: takes no longer there, a
+    /// lane this build does not know and a loop past the audio are left
+    /// out or held to it, and anything unreadable keeps the defaults.
+    pub(super) fn restore_view_state(&mut self, doc: Option<&serde_json::Map<String, serde_json::Value>>) {
+        if self.c.disposed || self.c.practice.is_none() {
+            return;
+        }
+        if let Some(doc) = doc {
+            let ids = |v: Option<&serde_json::Value>| -> Vec<String> {
+                v.and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|id| id.as_str().map(str::to_string)).collect())
+                    .unwrap_or_default()
+            };
+            let expanded = ids(doc.get("expanded"));
+            let lanes: HashMap<String, BTreeSet<AnalysisLane>> = doc
+                .get("lanes")
+                .and_then(|v| v.as_object())
+                .map(|by_take| {
+                    by_take
+                        .iter()
+                        .map(|(id, names)| {
+                            let set = ids(Some(names))
+                                .iter()
+                                .filter_map(|n| lane_of_key(n))
+                                .collect();
+                            (id.clone(), set)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.analysis_call(|a, h| a.restore_fold_out(expanded, lanes, h));
+            if let Some(l) = doc.get("loop").and_then(|v| v.as_object()) {
+                let flag = |k: &str| l.get(k).and_then(|v| v.as_bool());
+                let ms = |k: &str| l.get(k).and_then(|v| v.as_i64());
+                if let (Some(on), Some(start), Some(end), Some(follows)) =
+                    (flag("on"), ms("start"), ms("end"), flag("follows"))
+                {
+                    let mut host = PlaybackView {
+                        c: &mut self.c,
+                        recording: &self.recording,
+                    };
+                    self.playback
+                        .restore_loop(&mut host, on, start, end, follows);
+                }
+            }
+        }
+        self.view_kept = Some(self.view_state());
+    }
+
+    /// Keeps the arrange's view for the next opening when it changed since
+    /// it was last kept (written a moment later, off the UI thread). Nothing
+    /// before the opening restored it, nor once the page is gone.
+    pub fn keep_view_state(&mut self) {
+        if self.c.disposed || self.view_kept.is_none() {
+            return;
+        }
+        let now = self.view_state();
+        if self.view_kept.as_ref() != Some(&now) {
+            self.c.note_owners.keep_view(&self.c.practice_id, now.clone());
+            self.view_kept = Some(now);
+        }
     }
 
     /// The effects gathered so far.
@@ -2640,4 +2735,21 @@ impl AnalysisSource for SongPracticeDetailViewModel {
     fn vocal_tract_loading(&self) -> bool {
         self.with_analysis(|a, h| a.vocal_tract_loading(h))
     }
+}
+
+/// A lane's name in the kept view (`SongPracticeDetailViewModel::view_state`).
+fn lane_key(lane: AnalysisLane) -> &'static str {
+    match lane {
+        AnalysisLane::Pitch => "pitch",
+        AnalysisLane::Loudness => "loudness",
+        AnalysisLane::Spectrogram => "spectrogram",
+        AnalysisLane::Power => "power",
+        AnalysisLane::Notes => "notes",
+        AnalysisLane::Technique => "techniques",
+    }
+}
+
+/// The lane `key` names; `None` for one this build does not know.
+fn lane_of_key(key: &str) -> Option<AnalysisLane> {
+    AnalysisLane::ALL.into_iter().find(|l| lane_key(*l) == key)
 }

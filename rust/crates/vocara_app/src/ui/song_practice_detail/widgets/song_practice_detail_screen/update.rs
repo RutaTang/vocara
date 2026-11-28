@@ -43,8 +43,16 @@ use crate::ui::technique_library::widgets::technique_detail_screen::DISCARD_TITL
 use crate::ui::Update;
 
 impl SongPracticeDetailScreen {
-    /// Handles one message; what it asked of the runtime.
+    /// Handles one message; what it asked of the runtime. The arrange's
+    /// view as it then is is kept for the next opening
+    /// (`SongPracticeDetailViewModel::keep_view_state`).
     pub(super) fn handle(&mut self, message: Message) -> Step {
+        let step = self.handle_message(message);
+        self.vm.keep_view_state();
+        step
+    }
+
+    fn handle_message(&mut self, message: Message) -> Step {
         let mut step = Step::new();
         if let Message::SnackFrame(at) = message {
             // Only the snack bar's drawing moves.

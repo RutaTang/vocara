@@ -823,6 +823,83 @@ fn after_a_reopen_a_clip_dropped_over_a_note_in_silence_leaves_it_when_dragged_b
     );
 }
 
+// The arrange forgot which takes were folded out, the lanes each showed and
+// the loop with its region as soon as the page was left.
+#[test]
+fn a_reopen_restores_the_folded_takes_their_lanes_and_the_loop() {
+    use crate::ui::song_practice_detail::view_model::analysis_cache::AnalysisLane;
+    use std::collections::BTreeSet;
+    let (f, mut s) = Fixture::open(Setup::default());
+    s.act(|vm| vm.analysis_do(|a, h| a.toggle_track_expanded("multi", h)));
+    s.act(|vm| vm.analysis_do(|a, h| a.toggle_track_expanded("single", h)));
+    s.act(|vm| vm.analysis_do(|a, h| a.toggle_lane("single", AnalysisLane::Notes, h)));
+    s.act(|vm| vm.playback_do(|p, h| p.toggle_loop(h)));
+    s.act(|vm| vm.playback_do(|p, h| p.set_loop_start(h, 200)));
+    s.act(|vm| vm.playback_do(|p, h| p.set_loop_end(h, 800)));
+    // What the screen does after each message.
+    s.vm.keep_view_state();
+    let mut s = reopen(&f, s);
+    let a = s.vm.analysis();
+    assert_eq!(a.fold_out().0, ["multi", "single"], "in the order folded");
+    assert_eq!(
+        a.lanes_for("single"),
+        BTreeSet::from([AnalysisLane::Pitch, AnalysisLane::Notes])
+    );
+    assert_eq!(a.lanes_for("multi"), BTreeSet::from([AnalysisLane::Pitch]));
+    assert_eq!(s.vm.playback().loop_state(), (true, 200, 800, false));
+    // Folded again and the loop off: so the next opening finds it.
+    s.act(|vm| vm.analysis_do(|a, h| a.toggle_track_expanded("multi", h)));
+    s.act(|vm| vm.playback_do(|p, h| p.toggle_loop(h)));
+    s.vm.keep_view_state();
+    let s = reopen(&f, s);
+    assert_eq!(s.vm.analysis().fold_out().0, ["single"]);
+    assert!(!s.vm.playback().loop_state().0);
+}
+
+#[test]
+fn a_kept_view_is_held_to_the_practice_as_it_is_now() {
+    use crate::ui::song_practice_detail::view_model::analysis_cache::AnalysisLane;
+    use std::collections::BTreeSet;
+    let owners = Arc::new(NoteOwnerStore::new(Arc::new(MemoryStorage::default())));
+    let doc = serde_json::json!({
+        "expanded": ["gone", "single", "single", 7],
+        "lanes": {"single": ["pitch", "a lane from later", "notes"], "gone": ["pitch"]},
+        "loop": {"on": true, "start": 500, "end": 99_999, "follows": false},
+    });
+    let serde_json::Value::Object(doc) = doc else {
+        unreachable!()
+    };
+    owners.keep_view("p1", doc);
+    let (_f, s) = Fixture::open(Setup {
+        note_owners: Some(owners),
+        ..Setup::default()
+    });
+    let a = s.vm.analysis();
+    assert_eq!(a.fold_out().0, ["single"], "the deleted take left out");
+    assert!(!a.fold_out().1.contains_key("gone"));
+    assert_eq!(
+        a.lanes_for("single"),
+        BTreeSet::from([AnalysisLane::Pitch, AnalysisLane::Notes])
+    );
+    let (on, start, end, _) = s.vm.playback().loop_state();
+    assert!(on);
+    assert_eq!(start, 500);
+    let content = s.practice().content_end_ms();
+    assert_eq!(end, content, "held to the end of the audio");
+    // Unreadable: the defaults.
+    let owners = Arc::new(NoteOwnerStore::new(Arc::new(MemoryStorage::default())));
+    let serde_json::Value::Object(junk) = serde_json::json!({"expanded": 3, "loop": "on"}) else {
+        unreachable!()
+    };
+    owners.keep_view("p1", junk);
+    let (_f, s) = Fixture::open(Setup {
+        note_owners: Some(owners),
+        ..Setup::default()
+    });
+    assert!(s.vm.analysis().fold_out().0.is_empty());
+    assert!(!s.vm.playback().loop_state().0);
+}
+
 /// Clip b (0.5–3.5 s) over clip a (0–3 s), and every mark under b, as
 /// another device left them.
 fn b_over_a() -> AudioTrack {

@@ -667,6 +667,38 @@ impl PlaybackController {
         self.viewport_changed(); // a handle drag: the region only (see the module doc)
     }
 
+    /// Whether the loop is on, its start and end, and whether its end
+    /// follows the content (what the arrange keeps between openings).
+    pub fn loop_state(&self) -> (bool, i64, i64, bool) {
+        (
+            self.loop_enabled,
+            self.loop_start_ms,
+            self.loop_end_ms,
+            self.loop_end_follows_content,
+        )
+    }
+
+    /// The loop as an opening restores it, held to the practice as it is
+    /// now ([`ensure_loop_range`](Self::ensure_loop_range)): an end past the
+    /// audio comes back to its end, a start too close to the end moves off
+    /// it, and an end that followed the content follows it still.
+    pub fn restore_loop(
+        &mut self,
+        host: &dyn PlaybackHost,
+        enabled: bool,
+        start_ms: i64,
+        end_ms: i64,
+        end_follows_content: bool,
+    ) {
+        self.loop_enabled = enabled;
+        self.loop_start_ms = start_ms;
+        self.loop_end_ms = end_ms;
+        self.loop_end_follows_content = end_follows_content;
+        self.ensure_loop_range(host);
+        self.snap_playhead_into_loop(host);
+        self.notify();
+    }
+
     pub fn toggle_loop(&mut self, host: &dyn PlaybackHost) {
         self.loop_enabled = !self.loop_enabled;
         self.push_loop(host);
