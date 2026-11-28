@@ -5,9 +5,10 @@
 //! are iced's, for plain text (no highlighter, no custom key bindings).
 //!
 //! As iced's, it publishes what the user does as [`Action`]s, which the
-//! owner performs on its [`Content`]. Two things it changes on the content
+//! owner performs on its [`Content`]. What it changes on the content
 //! itself, as the cursor moves iced's own field does not report: the word a
-//! right-click or a double click selects, and the focus.
+//! right-click or a double click selects, the selection a ⇧-click grows
+//! (macOS's `_expandSelection`), and the focus.
 //!
 //! Besides the caret and the menu, it differs from iced's editor where
 //! Flutter's `TextField` did:
@@ -415,6 +416,55 @@ impl<'a, Message> TextEditor<'a, Message> {
         true
     }
 
+    /// A ⇧-click at `text_position` (a point in the text's box) on the
+    /// content itself, as macOS's `_expandSelection` took it: the end of
+    /// the selection (or the caret) nearer the click goes there, so the
+    /// selection only grows, never turning round; an unfocused field's
+    /// grows from the start of the text. Whether there is a selection:
+    /// a click on the caret is a click.
+    fn expand_selection(&self, text_position: Point, focused: bool) -> bool {
+        let mut internal = self.content.0.borrow_mut();
+        let Some(hit) = internal
+            .editor
+            .buffer()
+            .hit(text_position.x, text_position.y)
+        else {
+            return false;
+        };
+        let tapped = Position {
+            line: hit.line,
+            column: hit.index,
+        };
+        let (base, extent) = if focused {
+            let cursor = internal.editor.cursor();
+            (cursor.selection.unwrap_or(cursor.position), cursor.position)
+        } else {
+            let start = Position { line: 0, column: 0 };
+            (start, start)
+        };
+        // Offsets into the text, each line break one.
+        let offset = |position: Position| -> usize {
+            (0..position.line)
+                .map(|i| internal.editor.line(i).map_or(0, |line| line.text.len()) + 1)
+                .sum::<usize>()
+                + position.column
+        };
+        let to = offset(tapped);
+        let base = if to.abs_diff(offset(base)) < to.abs_diff(offset(extent)) {
+            extent
+        } else {
+            base
+        };
+        if base == tapped {
+            return false;
+        }
+        internal.editor.move_to(Cursor {
+            position: tapped,
+            selection: Some(base),
+        });
+        true
+    }
+
     /// A right-click came up at `position`, pressed there:
     /// `TextSelectionGestureDetectorBuilder.onSecondaryTap` on macOS.
     fn secondary_tap(
@@ -809,6 +859,8 @@ pub struct State {
     /// It can be neither edited nor selected from: it takes no focus from
     /// the keyboard's traversal.
     disabled: bool,
+    /// The modifiers held, for a ⇧-click.
+    modifiers: keyboard::Modifiers,
     /// The keyboard's traversal focused it, or a key moved its caret or
     /// changed its text: after the frame that shows it, the view around
     /// it is asked to show its caret.
@@ -1208,6 +1260,9 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
         }
 
         match event {
+            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                state.modifiers = *modifiers;
+            }
             Event::Window(window::Event::Unfocused) => {
                 if let Some(focus) = &mut state.focus {
                     focus.is_window_focused = false;
@@ -1287,7 +1342,13 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
         {
             match update {
                 Update::Click(click) => {
+                    // ⇧ held, the selection grows to the click, which a
+                    // drag then carries on; without, iced's editor put the
+                    // caret there (the single-line field's grew).
+                    let expanded = state.modifiers.shift()
+                        && self.expand_selection(click.position(), state.focus.is_some());
                     let action = match click.kind() {
+                        _ if expanded => None,
                         mouse::click::Kind::Single => Some(Action::Click(click.position())),
                         // The word a right-click selects, so a double click
                         // at a word's start selects that word alone (as the
@@ -1302,7 +1363,11 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
 
                     state.focus = Some(Focus::now());
                     state.last_click = Some(click);
-                    state.drag_click = Some(click.kind());
+                    state.drag_click = Some(if expanded {
+                        mouse::click::Kind::Single
+                    } else {
+                        click.kind()
+                    });
 
                     match action {
                         Some(action) => sink.act(action, shell),

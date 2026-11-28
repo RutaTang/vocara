@@ -737,6 +737,84 @@ fn a_double_click_at_a_words_start_in_a_multi_line_field_selects_that_word_alone
     assert_eq!(double_click(&mut content, past).as_deref(), Some("one"));
 }
 
+/// A ⇧-click in a multi-line field grows the selection to it, as a macOS
+/// text view's and the single-line field's do: from the caret; after a
+/// double click, from the word's end farther from the click, so the word
+/// stays selected; a ⇧-drag carries its end on. iced's editor put the
+/// caret at the click.
+#[test]
+fn a_shift_click_in_a_multi_line_field_grows_the_selection_to_it() {
+    let shift = |down: bool| {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(if down {
+            keyboard::Modifiers::SHIFT
+        } else {
+            keyboard::Modifiers::empty()
+        }))
+    };
+    let mut content = Content::with_text("alpha beta gamma\nsecond line here");
+    let mut window = window();
+    // Each press handled, and what it published performed, before the next.
+    let run = |window: &mut Window, content: &mut Content, at: Point, events: &[Event]| {
+        let (messages, _) = window.run(prose(content, false), at, events, Instant::now());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+    };
+    let second = |text: &str| Point::new(TEXT_X + width(text), LINE_TOP + LINE + 7.0);
+    let first = |text: &str| Point::new(TEXT_X + width(text), MIDDLE);
+    // From the caret after "alpha" to after "second".
+    run(&mut window, &mut content, first("alpha"), &click());
+    let [down, up] = click();
+    let shift_click = [shift(true), down.clone(), up.clone(), shift(false)];
+    run(&mut window, &mut content, second("second"), &shift_click);
+    assert_eq!(content.selection().as_deref(), Some(" beta gamma\nsecond"));
+    // Further back than the selection's start: it grows from its end.
+    run(&mut window, &mut content, first("al"), &shift_click);
+    assert_eq!(
+        content.selection().as_deref(),
+        Some("pha beta gamma\nsecond")
+    );
+
+    // A double click on "beta", then a ⇧-click after "gamma" and one in
+    // "alpha": the word stays in the selection.
+    let beta = first("alpha be");
+    let mut window = self::window();
+    for _ in 0..2 {
+        run(&mut window, &mut content, beta, &click());
+    }
+    assert_eq!(content.selection().as_deref(), Some("beta"));
+    run(
+        &mut window,
+        &mut content,
+        first("alpha beta gam"),
+        &shift_click,
+    );
+    assert_eq!(content.selection().as_deref(), Some("beta gam"));
+    run(&mut window, &mut content, first("al"), &shift_click);
+    assert_eq!(content.selection().as_deref(), Some("pha beta gam"));
+
+    // A ⇧-drag: the selection's end follows the pointer from the press.
+    let mut window = self::window();
+    run(&mut window, &mut content, first("alpha"), &click());
+    run(
+        &mut window,
+        &mut content,
+        first("alpha beta"),
+        &[shift(true), down],
+    );
+    assert_eq!(content.selection().as_deref(), Some(" beta"));
+    run(&mut window, &mut content, second("sec"), &[]);
+    run(
+        &mut window,
+        &mut content,
+        second("sec"),
+        &[up, shift(false)],
+    );
+    assert_eq!(content.selection().as_deref(), Some(" beta gamma\nsec"));
+}
+
 #[test]
 fn a_read_only_field_selects_and_copies_and_shows_no_caret() {
     let content = Content::with_text("https://example.com/download");
