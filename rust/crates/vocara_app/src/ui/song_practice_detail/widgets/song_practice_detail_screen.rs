@@ -365,8 +365,9 @@ pub enum Message {
     /// A horizontal swipe over the lanes, or the scrollbar's thumb dragged:
     /// pan the view by this many ms (`vm.playback.panView`).
     PanView(i64),
-    /// Cmd+wheel over the lanes: zoom the view by `factor`, keeping the
-    /// time `anchor` across it (0 its left edge, 1 its right) in place.
+    /// Cmd+wheel or a trackpad's pinch over the lanes: zoom the view by
+    /// `factor`, keeping the time `anchor` across it (0 its left edge, 1
+    /// its right) in place.
     ZoomView {
         factor: f64,
         anchor: f64,
