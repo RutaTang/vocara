@@ -1831,6 +1831,97 @@ fn every_keyboard_move_and_edit_shows_a_multi_line_fields_caret() {
     assert_eq!(rows(&window), [0], "deleted");
 }
 
+/// `field` with a layer over it that takes every key while `dialog` (as
+/// the app's dialogs do), under the app's root.
+fn under_a_dialog(field: Element<'_, Msg>, dialog: bool) -> Element<'_, Msg> {
+    use crate::ui::core::widgets::{held_modifiers, holds_keyboard::holds_keyboard};
+    let mut layers = iced::widget::stack![field];
+    if dialog {
+        layers = layers.push(holds_keyboard(Space::new()));
+    }
+    held_modifiers::track(layers)
+}
+
+/// The single-line field's selection.
+struct ReadSelection(Option<Option<(usize, usize)>>, Value);
+
+impl iced::advanced::widget::Operation for ReadSelection {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
+        operate(self);
+    }
+
+    fn custom(
+        &mut self,
+        _id: Option<&iced::widget::Id>,
+        _bounds: iced::Rectangle,
+        state: &mut dyn std::any::Any,
+    ) {
+        if let Some(state) = state.downcast_ref::<input::State>() {
+            self.0.get_or_insert(state.cursor().selection(&self.1));
+        }
+    }
+}
+
+/// ⇧ let go while a dialog over a field took the keys left the field
+/// holding it: a plain click in it afterwards grew the selection.
+#[test]
+fn shift_let_go_under_a_dialog_is_let_go_for_the_field_beneath() {
+    let modifiers = |m| Event::Keyboard(keyboard::Event::ModifiersChanged(m));
+    // A click at `first`, ⇧ held, a dialog up and ⇧ let go under it, the
+    // dialog gone, and a plain click at `then`.
+    let steps = |first: Point, then: Point| -> [(Point, Vec<Event>, bool); 4] {
+        [
+            (first, click().to_vec(), false),
+            (first, vec![modifiers(keyboard::Modifiers::SHIFT)], false),
+            (first, vec![modifiers(keyboard::Modifiers::empty())], true),
+            (then, click().to_vec(), false),
+        ]
+    };
+
+    let mut content = Content::with_text("alpha beta gamma\nsecond line here");
+    let mut window = window();
+    for (at, events, dialog) in steps(
+        Point::new(TEXT_X + width("alpha"), MIDDLE),
+        Point::new(TEXT_X + width("alpha beta"), MIDDLE),
+    ) {
+        let (messages, _) = window.run(
+            under_a_dialog(prose(&content, false), dialog),
+            at,
+            &events,
+            Instant::now(),
+        );
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+    }
+    assert_eq!(content.selection(), None, "the multi-line field");
+
+    let value = "one two three";
+    let mut window = self::window();
+    for (at, events, dialog) in steps(
+        Point::new(TEXT_X + width("one"), MIDDLE),
+        Point::new(TEXT_X + width("one two"), MIDDLE),
+    ) {
+        window.run(
+            under_a_dialog(field(value), dialog),
+            at,
+            &events,
+            Instant::now(),
+        );
+    }
+    let mut ui = UserInterface::build(
+        under_a_dialog(field(value), false),
+        window.size,
+        std::mem::take(&mut window.cache),
+        &mut window.renderer,
+    );
+    let mut read = ReadSelection(None, Value::new(value));
+    ui.operate(&window.renderer, &mut read);
+    assert_eq!(read.0, Some(None), "the single-line field");
+}
+
 /// ⌘↑ and ⌘↓ go to the start and the end of the text, as a macOS text
 /// view's do; iced's editor moved a line. (Only macOS holds ⌘ for them:
 /// the mapping is checked here with it held.)

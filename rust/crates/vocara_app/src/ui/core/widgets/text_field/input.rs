@@ -46,6 +46,7 @@ pub use cursor::Cursor;
 use editor::Editor;
 use scroll::{Geometry, Reveal, Scroll};
 
+use super::super::held_modifiers;
 use super::super::pan_zoom::{self, Scroll as Wheel, TOUCH_SLOP};
 use super::super::scroll_fling::{self, MacOsVelocityTracker};
 use super::show_on_screen::{self, Request};
@@ -660,6 +661,12 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                 self.line_height,
             );
         };
+
+        // The modifiers the window holds, not those of the last change the
+        // field saw: a dialog over it took the change when ⇧ was let go
+        // under it, and a click here afterwards grew the selection.
+        held_modifiers::saw(event);
+        state(tree).keyboard_modifiers = held_modifiers::held();
 
         if !matches!(event, Event::Window(window::Event::RedrawRequested(_))) {
             // A reveal whose frame has been drawn ran at that frame's end,
@@ -1329,11 +1336,6 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                 }
 
                 state.is_pasting = None;
-            }
-            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
-                let state = state(tree);
-
-                state.keyboard_modifiers = *modifiers;
             }
             Event::InputMethod(event) => match event {
                 input_method::Event::Opened | input_method::Event::Closed => {

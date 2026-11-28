@@ -60,6 +60,7 @@ pub use iced::widget::text_editor::{
     Action, Cursor, Edit, Line, LineEnding, Motion, Position, Selection,
 };
 
+use super::super::held_modifiers;
 use super::super::pan_zoom::{self, Scroll, TOUCH_SLOP};
 use super::show_on_screen::{self, Request};
 use super::toolbar::{self, Item};
@@ -973,8 +974,6 @@ pub struct State {
     /// It can be neither edited nor selected from: it takes no focus from
     /// the keyboard's traversal.
     disabled: bool,
-    /// The modifiers held, for a ⇧-click.
-    modifiers: keyboard::Modifiers,
     /// The keyboard's traversal focused it, or a key moved its caret or
     /// changed its text: after the frame that shows it, the view around
     /// it is asked to show its caret.
@@ -1374,9 +1373,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
         }
 
         match event {
-            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
-                state.modifiers = *modifiers;
-            }
+            Event::Keyboard(keyboard::Event::ModifiersChanged(_)) => held_modifiers::saw(event),
             Event::Window(window::Event::Unfocused) => {
                 if let Some(focus) = &mut state.focus {
                     focus.is_window_focused = false;
@@ -1458,8 +1455,10 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                 Update::Click(click) => {
                     // ⇧ held, the selection grows to the click, which a
                     // drag then carries on; without, iced's editor put the
-                    // caret there (the single-line field's grew).
-                    let expanded = state.modifiers.shift()
+                    // caret there (the single-line field's grew). Held as
+                    // the window has it: a dialog over the field took the
+                    // change when ⇧ was let go under it.
+                    let expanded = held_modifiers::held().shift()
                         && self.expand_selection(click.position(), state.focus.is_some());
                     let action = match click.kind() {
                         _ if expanded => None,
