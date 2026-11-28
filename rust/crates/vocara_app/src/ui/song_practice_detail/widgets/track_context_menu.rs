@@ -183,12 +183,16 @@ pub struct TrackMenu {
     /// When true the backing was already separated, so the action
     /// re-separates the kept original (different label).
     pub reseparate: bool,
-    /// The track's current custom tint (ARGB), or `None` when it uses the
-    /// default.
+    /// The colour the lane shows (ARGB), which the grid rings: a take's
+    /// stored colour, or the one it derives from its id; a backing's tint,
+    /// or `None` when it shows its automatic colour.
     pub current_color_value: Option<i64>,
-    /// The colour the track shows with no tint of its own (the screen's
-    /// `track_row::take_color`), for the automatic swatch.
-    pub default_color: Color,
+    /// The colour a backing shows with no tint of its own
+    /// (`track_row::lane_color`), for the grid's automatic swatch; `None`
+    /// for a take, which offers none. A new take stores the next colour of
+    /// the sequence, and its "Auto" was a colour hashed from its id, which
+    /// could be the one the take before it wears.
+    pub auto_color: Option<Color>,
 }
 
 /// What the track menu's rows report (the callbacks of `TrackMenuActions`).
@@ -218,7 +222,7 @@ pub fn track_context_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
     let mut rows = column![
         color_grid(
             menu.current_color_value,
-            menu.default_color,
+            menu.auto_color,
             TrackAction::PickColor
         ),
         menu_divider(),
@@ -314,7 +318,8 @@ pub fn track_context_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
 pub struct BusMenu {
     pub current_color_value: Option<i64>,
     /// The colour the bus shows with no tint of its own
-    /// (`track_row::bus_color`), for the automatic swatch.
+    /// (`track_row::bus_color`), for the automatic swatch: a new bus stores
+    /// no colour, so "Auto" is the one it shows until one is picked.
     pub default_color: Color,
 }
 
@@ -333,7 +338,7 @@ pub fn bus_context_menu<'a>(menu: &BusMenu) -> Element<'a, BusAction> {
     let rows = column![
         color_grid(
             menu.current_color_value,
-            menu.default_color,
+            Some(menu.default_color),
             BusAction::PickColor
         ),
         menu_divider(),
@@ -688,17 +693,20 @@ pub struct Swatch {
 }
 
 /// The colour grid's swatches, in order: the automatic one, in the lane's
-/// `default` colour; the palette's; and a stored tint the palette does not
-/// hold (an earlier palette's), so the lane's colour is always on the grid.
-/// The one the lane shows is ringed: its stored tint's, else the automatic
-/// one. (No swatch was ringed for a lane in its default colour, and none
-/// could restore it.)
-pub fn swatches(current: Option<i64>, default: Color) -> Vec<Swatch> {
-    let mut out = vec![Swatch {
-        color: default,
-        value: None,
-        selected: current.is_none(),
-    }];
+/// `auto` colour, when it has one; the palette's; and a stored tint the
+/// palette does not hold (an earlier palette's), so the lane's colour is
+/// always on the grid. The one the lane shows is ringed: `current`'s, else
+/// the automatic one. (No swatch was ringed for a lane in its default
+/// colour, and none could restore it.)
+pub fn swatches(current: Option<i64>, auto: Option<Color>) -> Vec<Swatch> {
+    let mut out: Vec<Swatch> = auto
+        .map(|color| Swatch {
+            color,
+            value: None,
+            selected: current.is_none(),
+        })
+        .into_iter()
+        .collect();
     out.extend(TRACK_COLOR_PALETTE.iter().map(|&value| Swatch {
         color: argb(value),
         value: Some(value),
@@ -716,13 +724,14 @@ pub fn swatches(current: Option<i64>, default: Color) -> Vec<Swatch> {
 
 /// `_ColorGrid`: the inline lane-color picker — a "Color" section label
 /// (11 px semibold `TEXT_SECONDARY`) over the [`swatches`], eight to a row.
-/// `default` is the colour the lane shows with no tint of its own.
+/// `auto` is the colour the lane shows with no tint of its own, if it has
+/// an automatic swatch.
 fn color_grid<'a, M: Clone + 'a>(
     current: Option<i64>,
-    default: Color,
+    auto: Option<Color>,
     on_pick: impl Fn(Option<i64>) -> M,
 ) -> Element<'a, M> {
-    let all = swatches(current, default);
+    let all = swatches(current, auto);
     let rows = all.chunks(SWATCHES_A_ROW).map(|chunk| {
         Row::with_children(chunk.iter().map(|s| color_swatch(*s, on_pick(s.value))))
             .spacing(SWATCH_GAP)

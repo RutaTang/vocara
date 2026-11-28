@@ -18,7 +18,7 @@ use iced::{
     keyboard, mouse, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size,
     Theme,
 };
-use vocara_model::models::audio_track::AudioTrack;
+use vocara_model::models::audio_track::{self, AudioTrack};
 use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::song_practice::SongPractice;
 use vocara_model::util::dart_num::round_to_i64;
@@ -715,10 +715,21 @@ impl SongPracticeDetailScreen {
             can_separate: track.is_reference() && vm.separation_available(),
             can_export: track.has_clip(),
             reseparate: vm.can_reseparate(),
-            current_color_value: track.color_value,
-            // The lane's colour with its tint cleared, through the one rule
-            // every surface draws a channel's colour by.
-            default_color: lane_color(&track.id, None, track.is_backing()),
+            // A take's colour is always one of its own: a new take stores
+            // the next of the sequence, and one from before that shows the
+            // colour its id derives, which the grid rings.
+            current_color_value: if track.is_backing() {
+                track.color_value
+            } else {
+                Some(track.color_value.unwrap_or(
+                    audio_track::TAKE_COLORS[audio_track::default_take_color_index(&track.id)],
+                ))
+            },
+            // The backing's colour with its tint cleared, through the one
+            // rule every surface draws a channel's colour by.
+            auto_color: track
+                .is_backing()
+                .then(|| lane_color(&track.id, None, true)),
         }
     }
 

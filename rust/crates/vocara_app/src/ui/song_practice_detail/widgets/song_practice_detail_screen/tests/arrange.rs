@@ -45,11 +45,14 @@ fn a_take_keeps_its_colour_as_takes_are_duplicated_or_reordered() {
     assert_eq!(stripe(&h, "Take 1"), one);
 }
 
-// The colour menu's Auto swatch is the colour the lane draws untinted: one
-// rule (`track_row::take_color`) for the lane, the strip, the inspector,
-// Home's card and the menu.
+// A take's colour menu offered "Auto", a colour hashed from its id: a new
+// take stores the next colour of the sequence, so Auto could turn it the
+// colour of the take before it. A take has no Auto; the menu rings the
+// colour it shows, stored or derived, by the one rule
+// (`track_row::take_color`) the lane, the strip, the inspector and Home's
+// card draw it by. A backing keeps its Auto, its own grey.
 #[test]
-fn the_colour_menus_auto_swatch_is_the_lanes_own_default() {
+fn a_takes_colour_menu_rings_its_colour_and_offers_no_auto() {
     let mut tinted = take("t2", "Take 2");
     tinted.color_value = Some(0xFF8FA3D9);
     let mut p = practice(vec![take("t1", "Take 1"), tinted]);
@@ -58,23 +61,23 @@ fn the_colour_menus_auto_swatch_is_the_lanes_own_default() {
         practice: p,
         ..Setup::default()
     });
-    let auto = |id: &str| {
-        h.screen
-            .track_menu(&h.track(id), h.practice())
-            .default_color
-    };
-    let t1 = h.track("t1");
-    assert_eq!(auto("t1"), track_row::take_color(&t1));
+    let menu = |id: &str| h.screen.track_menu(&h.track(id), h.practice());
+    let t1 = menu("t1");
+    assert_eq!(t1.auto_color, None);
+    let ringed = t1.current_color_value.expect("a take's colour");
     assert_eq!(
-        auto("t1"),
-        crate::ui::core::theme::Studio::default_track_color("t1")
+        crate::ui::song_practice_detail::widgets::track_context_menu::argb(ringed),
+        track_row::take_color(&h.track("t1")),
+        "the colour its id derives"
     );
-    // A tinted take's Auto is the colour it goes back to, not its tint.
+    assert_eq!(menu("t2").current_color_value, Some(0xFF8FA3D9));
+    assert_eq!(menu("t2").auto_color, None);
+    let acc = menu("acc");
+    assert_eq!(acc.current_color_value, None);
     assert_eq!(
-        auto("t2"),
-        crate::ui::core::theme::Studio::default_track_color("t2")
+        acc.auto_color,
+        Some(crate::ui::core::theme::Studio::TRACK_BACKING)
     );
-    assert_eq!(auto("acc"), crate::ui::core::theme::Studio::TRACK_BACKING);
 }
 
 /// The dialog `action` on `track`'s lane menu asks.
