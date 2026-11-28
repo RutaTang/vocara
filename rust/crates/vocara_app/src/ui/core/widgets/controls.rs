@@ -1559,6 +1559,16 @@ impl MsrKind {
             MsrKind::Record => "R",
         }
     }
+
+    /// The tooltip its letter stands for (none for record arm, whose
+    /// buttons say what they start or stop themselves).
+    pub fn tip(self) -> Option<&'static str> {
+        match self {
+            MsrKind::Mute => Some("Mute"),
+            MsrKind::Solo => Some("Solo"),
+            MsrKind::Record => None,
+        }
+    }
 }
 
 /// An M / S / R button's `(fill, letter)` colours.
@@ -1586,7 +1596,9 @@ pub fn msr_colors(kind: MsrKind, on: bool, hovered: bool) -> (Color, Color) {
 
 /// An M / S / R button (`DESIGN.md`): 22 × 18, radius 4, a 10 px semibold
 /// letter; off `CONTROL` / `TEXT_SECONDARY`, on per [`MsrKind`]. A press
-/// sends `on_press` (`None`: disabled, drawn off and dimmed). Build with
+/// sends `on_press` (`None`: disabled, drawn off and dimmed). M and S say
+/// what they are in a tooltip below, as the icon buttons beside them do
+/// (a button given another letter says nothing). Build with
 /// [`msr_button`].
 pub struct MsrButton<'a, M> {
     kind: MsrKind,
@@ -1624,11 +1636,12 @@ impl<'a, M> MsrButton<'a, M> {
 impl<'a, M: Clone + 'a> From<MsrButton<'a, M>> for Element<'a, M> {
     fn from(b: MsrButton<'a, M>) -> Self {
         let (kind, on) = (b.kind, b.on);
+        let tip = kind.tip().filter(|_| b.label.is_none());
         let letter = studio_text(b.label.unwrap_or(kind.letter()))
             .size(10)
             .line_height(1.0)
             .font(font::SEMIBOLD);
-        button(
+        let target = button(
             container(letter)
                 .center_x(b.size.width)
                 .center_y(b.size.height),
@@ -1643,8 +1656,11 @@ impl<'a, M: Clone + 'a> From<MsrButton<'a, M>> for Element<'a, M> {
                 text
             };
             styled(Some(fill), text, radius::SMALL, None)
-        })
-        .into()
+        });
+        match tip {
+            Some(tip) => material_tooltip(target, tip, 6.0).into(),
+            None => target.into(),
+        }
     }
 }
 
@@ -2292,5 +2308,26 @@ mod tests {
             Studio::METER_LOW
         ));
         assert!(near(window.pixel(Point::new(32.0, 20.0)), Studio::INSET));
+    }
+
+    // M and S had no tooltip while the icon buttons beside them did.
+    #[test]
+    fn m_and_s_say_what_they_are_in_a_tooltip() {
+        use crate::ui::core::widgets::material_tooltip::testing::shows_tip;
+        fn view(kind: MsrKind, label: Option<&'static str>) -> impl Fn() -> Element<'static, Msg> {
+            move || {
+                let b = msr_button(kind, false, Some(Msg::Go));
+                let b = match label {
+                    Some(label) => b.label(label),
+                    None => b,
+                };
+                container(b).padding(20).into()
+            }
+        }
+        let (size, at) = (Size::new(200.0, 120.0), Point::new(31.0, 29.0));
+        assert!(shows_tip(size, at, view(MsrKind::Mute, None)), "M");
+        assert!(shows_tip(size, at, view(MsrKind::Solo, None)), "S");
+        // One given another letter (the input strip's "I") says nothing.
+        assert!(!shows_tip(size, at, view(MsrKind::Solo, Some("I"))));
     }
 }

@@ -38,6 +38,7 @@ use iced::{
 
 use super::animated::{animated_container, Decoration};
 use super::gesture::{Gesture, PanDoubleTap};
+use super::material_tooltip::material_tooltip;
 use super::studio_text::{self, studio_text};
 use super::wrap::Wrap;
 use crate::ui::core::icons::{self, Icon};
@@ -155,7 +156,7 @@ impl<'a, M: Clone + 'a> From<StudioPanKnob<'a, M>> for Element<'a, M> {
         let value = knob.value;
         let on_changed = knob.on_changed;
         let on_commit = knob.on_commit;
-        Wrap::<M, KnobState>::new(
+        let knob = Wrap::<M, KnobState>::new(
             content,
             Box::new(move |state, event, bounds, cursor, shell| {
                 let now = Instant::now();
@@ -202,10 +203,15 @@ impl<'a, M: Clone + 'a> From<StudioPanKnob<'a, M>> for Element<'a, M> {
             cursor
                 .is_over(bounds)
                 .then_some(mouse::Interaction::ResizingHorizontally)
-        }))
-        .into()
+        }));
+        // What it is, as the controls beside it say theirs: in the
+        // inspector it shows no label.
+        material_tooltip(knob, PAN_TIP, 6.0).into()
     }
 }
+
+/// The pan knob's tooltip.
+pub const PAN_TIP: &str = "Pan";
 
 /// Paints the knob (`DESIGN.md`, Pan knob; drawn in a 26-unit box scaled
 /// to the knob's size): a 270° track (radius 10, 2.2 wide, `#2A2A31`), the
@@ -1322,5 +1328,26 @@ mod tests {
         ui.point_at(Point::new(20.0, 20.0));
         let _ = ui.simulate([press(), release()]);
         assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![Msg::Commit]);
+    }
+
+    // The inspector's pan knob, which shows no label, had no tooltip while
+    // M and S beside it did.
+    #[test]
+    fn the_pan_knob_says_what_it_is_in_a_tooltip() {
+        use crate::ui::core::widgets::material_tooltip::testing::shows_tip;
+        let view = || -> Element<'static, Msg> {
+            container(
+                studio_pan_knob(0.0, Msg::Pan, Msg::Commit)
+                    .size(24.0)
+                    .show_label(false),
+            )
+            .padding(20)
+            .into()
+        };
+        assert!(shows_tip(
+            Size::new(200.0, 120.0),
+            Point::new(32.0, 32.0),
+            view
+        ));
     }
 }
