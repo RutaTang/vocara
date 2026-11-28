@@ -130,6 +130,23 @@ pub const CURRENT_LINE: Color = Color::from_rgb8(0x24, 0x24, 0x2A);
 /// The lyrics still to come.
 pub const UPCOMING_LINE: Color = Color::from_rgb8(0xC4, 0xC4, 0xCE);
 
+/// A lyric line's colour in both readers, the panel's and Focus's, for the
+/// line `i` of lyrics whose current line is `active` (−1 for none): where
+/// the song is (`DESIGN.md`, Lyrics) — the current line white, the lines
+/// sung `TEXT_FAINT`, those to come [`UPCOMING_LINE`]. Focus lit the lines
+/// with a time and dimmed those without, so its brightness meant something
+/// else than the panel's.
+pub fn lyric_color(i: usize, active: i64) -> Color {
+    let i = i as i64;
+    if i == active {
+        Color::WHITE
+    } else if active >= 0 && i < active {
+        Studio::TEXT_FAINT
+    } else {
+        UPCOMING_LINE
+    }
+}
+
 /// The lyric rows' time column.
 pub const TIME_COLUMN: f32 = 34.0;
 
@@ -1359,13 +1376,7 @@ fn lyrics_reader<'a>(
             })
             .font(if is_active { font::BOLD } else { font::MEDIUM })
             .line_height(1.35)
-            .color(if is_active {
-                Studio::ACCENT_BRIGHT
-            } else if l.is_synced() {
-                Studio::TEXT_PRIMARY
-            } else {
-                Studio::TEXT_SECONDARY
-            })
+            .color(lyric_color(i, active))
             .align_x(if large {
                 Alignment::Center
             } else {
@@ -1424,9 +1435,9 @@ fn panel_reader<'a>(
             );
             continue;
         }
+        let words_color = lyric_color(i, active);
         let i = i as i64;
         let current = i == active;
-        let sung = active >= 0 && i < active;
         let time = studio_text(l.time_ms.map(lyric_time).unwrap_or_default())
             .size(type_scale::AXIS)
             .line_height(iced::Pixels(20.0))
@@ -1441,13 +1452,7 @@ fn panel_reader<'a>(
             .size(type_scale::TITLE)
             .line_height(iced::Pixels(20.0))
             .font(if current { font::MEDIUM } else { font::REGULAR })
-            .color(if current {
-                Color::WHITE
-            } else if sung {
-                Studio::TEXT_FAINT
-            } else {
-                UPCOMING_LINE
-            })
+            .color(words_color)
             .width(Length::Fill);
         let face = container(if timed {
             row![container(time).width(TIME_COLUMN), words]

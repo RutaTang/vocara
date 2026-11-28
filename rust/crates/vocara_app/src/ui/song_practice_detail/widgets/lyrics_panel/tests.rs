@@ -618,6 +618,54 @@ fn focus_on_screen(ui: &mut PanelUi, state: &LyricsPanelState, vm: &Vm, label: &
     with_data!(vm, data, { ui.on_screen(focus_view(state, data), label) })
 }
 
+// The panel dimmed the lines sung; Focus lit the lines with a time and
+// dimmed those without, so in a synced song its past and future read the
+// same. Both now show where the song is (`DESIGN.md`, Lyrics): the
+// current line white, the lines sung faint, those to come light grey.
+#[test]
+fn focus_dims_the_lines_sung_as_the_panel_does() {
+    use crate::ui::core::widgets::animated::testing::Frames;
+    use iced_test::core::Rectangle;
+
+    let mut vm = Vm::reading(timed(1000));
+    vm.focus = true;
+    vm.position_ms = 1500;
+    let mut state = LyricsPanelState::new();
+    // The reader latches the line the playhead is in.
+    with_data!(vm, data, {
+        let _ = state.sync_requests(&data);
+    });
+    let state = state;
+    let mut frames = Frames::new(Size::new(900.0, 600.0));
+    with_data!(vm, data, {
+        frames.frame(focus_view(&state, data), &[], std::time::Instant::now());
+    });
+    let mut bounds = |label: &str| -> Rectangle {
+        let mut op = Selector::find(label);
+        with_data!(vm, data, {
+            frames.operate(focus_view(&state, data), &mut operation::black_box(&mut op));
+        });
+        match op.finish() {
+            Outcome::Some(Some(target)) => target.bounds(),
+            _ => panic!("{label} is shown"),
+        }
+    };
+    let (sung, current, coming) = (bounds("line 0"), bounds("line 1"), bounds("line 2"));
+    let ink = |r: Rectangle| frames.ink(r.position(), Point::new(r.x + r.width, r.y + r.height));
+    assert!(ink(sung) < ink(coming), "{} {}", ink(sung), ink(coming));
+    assert!(
+        ink(coming) < ink(current),
+        "{} {}",
+        ink(coming),
+        ink(current)
+    );
+    assert!(ink(sung) <= 0x90, "faint: {}", ink(sung));
+    assert_eq!(lyric_color(0, 1), Studio::TEXT_FAINT);
+    assert_eq!(lyric_color(1, 1), Color::WHITE);
+    assert_eq!(lyric_color(2, 1), UPCOMING_LINE);
+    assert_eq!(lyric_color(0, -1), UPCOMING_LINE, "nothing sung yet");
+}
+
 #[test]
 fn the_karaoke_reader_follows_the_playhead_after_a_seek() {
     let mut vm = Vm::reading(timed(1000));
