@@ -938,6 +938,8 @@ pub struct PitchLane {
     metrics: Option<Arc<VoiceMetrics>>,
     height: f32,
     take_local: bool,
+    /// Whether the take has audio (a clip) at all.
+    has_audio: bool,
 }
 
 /// The lane for `track` on a `timeline_duration_ms` timeline, its header
@@ -962,6 +964,7 @@ pub fn pitch_lane(
         metrics,
         height: PITCH_LANE_HEIGHT,
         take_local: false,
+        has_audio: track.has_clip(),
     }
 }
 
@@ -1140,6 +1143,9 @@ fn body<'a, M: 'a>(
     worst: Arc<BTreeSet<usize>>,
     range: SemitoneRange,
 ) -> Element<'a, M> {
+    if !lane.has_audio {
+        return hint(super::analysis_lanes::NO_AUDIO_HINT);
+    }
     if lane.loading {
         return hint("Analyzing pitch…");
     }

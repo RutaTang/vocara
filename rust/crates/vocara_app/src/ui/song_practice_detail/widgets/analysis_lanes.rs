@@ -949,6 +949,11 @@ pub const NO_LOUDNESS_HINT: &str = "Loudness is available for recorded WAV takes
 /// A lane's hint while its analysis computes.
 pub const ANALYZING_HINT: &str = "Analyzing…";
 
+/// An analysis lane's hint for a take with no audio (its only clip
+/// deleted, or an empty take): the "available for recorded WAV takes" hints
+/// read as a format problem.
+pub const NO_AUDIO_HINT: &str = "No audio in this take yet.";
+
 /// `SpectrogramLane`: a take's spectrogram, time-aligned under its waveform.
 /// `image` is the take's [`LaneImage`] (nothing is drawn until it renders,
 /// nor while it is another spectrogram's).
@@ -988,7 +993,9 @@ fn spectrogram_part<'a>(
         .as_ref()
         .filter(|_| !loading)
         .map(|spec| format!("Up to {} kHz", round_to_i64(spec.max_hz / 1000.0)));
-    let body = if loading {
+    let body = if !track.has_clip() {
+        well_hint(NO_AUDIO_HINT)
+    } else if loading {
         well_hint(ANALYZING_HINT)
     } else if let Some(spec) = spectrogram {
         let dur = timeline_duration_ms;
@@ -1093,7 +1100,9 @@ fn power_part<'a>(
     spectrogram: Option<&Spectrogram>,
     metrics: Option<&VoiceMetrics>,
 ) -> LanePart<'a> {
-    let body = if loading {
+    let body = if !track.has_clip() {
+        well_hint(NO_AUDIO_HINT)
+    } else if loading {
         well_hint(ANALYZING_HINT)
     } else if let Some(spec) = spectrogram {
         let (column, formants) = playhead_power(
@@ -1165,6 +1174,7 @@ fn loudness_part<'a>(
         .and_then(loudness_peak_of)
         .map(|db| format!("Peak {} dB", signed_db(db)));
     let body = match metrics {
+        _ if !track.has_clip() => well_hint(NO_AUDIO_HINT),
         _ if loading => well_hint(ANALYZING_HINT),
         Some(m) if m.frames > 0 => stack![
             well_fill(),

@@ -368,6 +368,45 @@ fn the_lanes_show_their_labels_and_chips() {
     assert!(ui.find("Loudness").is_ok(), "every tab, on or off");
 }
 
+// A take whose only clip was deleted read "Pitch is available for recorded
+// WAV takes." in its Pitch lane, as if its format were the trouble; its
+// other analysis lanes alike.
+#[test]
+fn an_empty_takes_analysis_lanes_say_it_has_no_audio() {
+    use crate::ui::song_practice_detail::widgets::mixer_shared::testing::nth;
+    let empty = AudioTrack::new("t1", AudioTrackKind::Vocal, "Take 1", at());
+    let lanes = [
+        AnalysisLane::Pitch,
+        AnalysisLane::Loudness,
+        AnalysisLane::Spectrogram,
+        AnalysisLane::Power,
+    ];
+    let mut ui = Simulator::with_size(
+        Settings::default(),
+        Size::new(1440.0, 900.0),
+        Element::from(analysis_lanes(&empty, lanes.into_iter().collect(), 2000, 0)),
+    );
+    for n in 0..lanes.len() {
+        assert!(ui.find(nth(NO_AUDIO_HINT, n)).is_ok(), "lane {n} says so");
+    }
+    for hint in [NO_SPECTROGRAM_HINT, NO_POWER_HINT, NO_LOUDNESS_HINT] {
+        assert!(ui.find(hint).is_err(), "{hint}");
+    }
+    assert!(ui
+        .find("Pitch is available for recorded WAV takes.")
+        .is_err());
+    // A take with audio but no analysis still says what it is available
+    // for.
+    let t = track(0, 1000);
+    let mut ui = Simulator::with_size(
+        Settings::default(),
+        Size::new(1440.0, 900.0),
+        Element::from(analysis_lanes(&t, lanes.into_iter().collect(), 2000, 0)),
+    );
+    assert!(ui.find(NO_AUDIO_HINT).is_err());
+    assert!(ui.find(NO_LOUDNESS_HINT).is_ok());
+}
+
 #[test]
 fn a_chip_toggles_its_lane() {
     let t = track(0, 1000);
