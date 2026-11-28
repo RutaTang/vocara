@@ -1520,9 +1520,9 @@ impl SongPracticeDetailViewModel {
     }
 
     /// Deletes a single clip from a lane (Logic / Cubase style), keeping the
-    /// lane and its other clips. Notes anchored inside the clip's span are
-    /// dropped. Use [`SongPracticeDetailViewModel::delete_track`] to remove
-    /// a whole lane.
+    /// lane and its other clips. The notes and technique markers it owns
+    /// (see `ClipOwners`) go with it, as the dialog says. Use
+    /// [`SongPracticeDetailViewModel::delete_track`] to remove a whole lane.
     #[must_use]
     pub fn delete_clip(&mut self, track_id: &str, clip_id: &str) -> Vec<Effect> {
         let Some(track) = self.c.track_by_id(track_id) else {
@@ -1552,17 +1552,21 @@ impl SongPracticeDetailViewModel {
             .filter(|c| c.id != clip_id)
             .cloned()
             .collect();
-        // Drop markers anchored where the lane falls silent; for a range that
-        // starts before such a gap, clamp its end to the gap's edge so it
-        // doesn't overhang it. Only the gaps: what another clip of the lane
-        // still covers keeps its notes.
+        // Drop the marks the clip owns, wherever another clip of the lane
+        // still sounds over them: a clip dropped over another's notes takes
+        // its own and leaves those. Kept by where the lane falls silent, a
+        // clip's notes over another clip's audio stayed, annotating audio
+        // they were never written for. For a kept range that starts before
+        // such a gap, clamp its end to the gap's edge so it doesn't overhang
+        // it.
+        self.c.settle_clip_owners();
+        let owners = &self.c.clip_owners;
         let gaps = uncovered_spans(&clip, &remaining);
-        let silenced = |ms: i64| gaps.iter().any(|g| ms >= g.0 && ms < g.1);
         let next_gap = |ms: i64| gaps.iter().find(|g| g.0 > ms).map(|g| g.0);
         let kept_notes: Vec<PracticeNote> = track
             .notes
             .iter()
-            .filter(|n| !silenced(n.position_ms))
+            .filter(|n| !owners.owns_note(&track, &n.id, clip_id))
             .map(|n| match next_gap(n.position_ms) {
                 Some(edge) => clamp_note_end(n, edge),
                 None => n.clone(),
@@ -1571,7 +1575,7 @@ impl SongPracticeDetailViewModel {
         let kept_markers: Vec<TechniqueMarker> = track
             .technique_markers
             .iter()
-            .filter(|m| !silenced(m.position_ms))
+            .filter(|m| !owners.owns_marker(&track, &m.id, clip_id))
             .map(|m| match next_gap(m.position_ms) {
                 Some(edge) => clamp_marker_end(m, edge),
                 None => m.clone(),
@@ -1613,9 +1617,8 @@ impl SongPracticeDetailViewModel {
     }
 
     /// Moves a single clip along the timeline live (model only) while
-    /// dragging, and with it the notes and technique markers on its audio
-    /// (see `ClipRiders`: what lay on the clip when the drag began, a range
-    /// by where it starts). Persist once on release with
+    /// dragging, and with it the notes and technique markers it owns (see
+    /// `ClipRiders` and `ClipOwners`). Persist once on release with
     /// [`SongPracticeDetailViewModel::commit_track_move`], which saves the
     /// clip and its notes together, as the lane shows them all along.
     pub fn move_clip_start_live(&mut self, track_id: &str, clip_id: &str, start_ms: i64) {
@@ -1641,10 +1644,13 @@ impl SongPracticeDetailViewModel {
         // drag found it.
         let riders = match self.c.clip_riders.take() {
             Some(r) if r.track_id == track_id && r.clip_id == clip_id => r,
-            _ => match ClipRiders::of(&track, clip_id) {
-                Some(r) => r,
-                None => return,
-            },
+            _ => {
+                self.c.settle_clip_owners();
+                match ClipRiders::of(&track, clip_id, &self.c.clip_owners) {
+                    Some(r) => r,
+                    None => return,
+                }
+            }
         };
         let delta = clamped - riders.start_ms;
         let clip_id = clip_id.to_string();
@@ -2547,6 +2553,8 @@ impl SongPracticeDetailViewModel {
             notes.sort_by_key(|n| n.position_ms);
             AudioTrack { notes, ..t.clone() }
         });
+        // It belongs to the clip heard where it starts, from now on.
+        self.c.settle_clip_owners();
         self.save(SaveThen::Nothing);
         self.finish()
     }
@@ -2653,6 +2661,8 @@ impl SongPracticeDetailViewModel {
                 ..t.clone()
             }
         });
+        // As a note's (see add_note).
+        self.c.settle_clip_owners();
         self.save(SaveThen::Nothing);
         self.finish()
     }

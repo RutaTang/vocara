@@ -527,6 +527,8 @@ impl SongPracticeDetailViewModel {
         };
         self.c.set_practice(next);
         self.c.base_hashes = loaded.base_hashes;
+        // Marks loaded for the first time belong where they lie.
+        self.c.settle_clip_owners();
         let play_reference = self.mixer.play_reference();
         self.c.ensure_selection(play_reference);
         self.c.ensure_timeline();
