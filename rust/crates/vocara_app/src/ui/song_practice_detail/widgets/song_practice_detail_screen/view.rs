@@ -523,15 +523,16 @@ impl SongPracticeDetailScreen {
         } else {
             practice.accompaniment.as_deref()
         };
+        // A drop hint draws its own lines (`hint_lines`), clear of its line.
         let backing_lane = match backing {
-            Some(track) => self.lane(
+            Some(track) => banded(self.lane(
                 track,
                 take_color(track),
                 DropZone::Backing,
                 dur,
                 view_start,
                 practice,
-            ),
+            )),
             None => self.drop_hint_zone(
                 playhead,
                 DropZone::Backing,
@@ -544,17 +545,17 @@ impl SongPracticeDetailScreen {
             ),
         };
         list = list
-            .push(LaneKey::Backing, banded(backing_lane))
+            .push(LaneKey::Backing, backing_lane)
             .push(LaneKey::TakesHeader, self.takes_header(practice, playhead));
         if self.shown.vocal_takes.is_empty() && !vm.is_recording() {
             list = list.push(
                 LaneKey::NewTakeZone,
-                banded(self.drop_hint_zone(
+                self.drop_hint_zone(
                     playhead,
                     DropZone::NewTake,
                     Icon::Mic,
                     "Record a take, drag in vocal audio, or click to browse",
-                )),
+                ),
             );
         } else {
             // Each take is its own drop zone: dropping audio onto a take's
@@ -769,25 +770,8 @@ impl SongPracticeDetailScreen {
         hint: &'static str,
     ) -> Element<'a, Message> {
         let hover = self.drop_hover.as_ref() == Some(&zone);
-        let tap = button(drop_hint(icon, hint, hover))
-            .padding(0)
-            .style(bare_button)
-            .width(Length::Fill)
-            .on_press(Message::Browse(zone.clone()));
-        // As tall as the lane it stands in for: 4 px taller, the switch
-        // between an empty Original and a set Accompaniment (or a first
-        // take landing) moved every row below it.
-        let inset = (TRACK_ROW_HEIGHT - DROP_HINT_HEIGHT) / 2.0;
-        let padded = container(tap)
-            .padding(Padding {
-                top: inset,
-                right: 10.0,
-                bottom: inset,
-                left: 14.0,
-            })
-            .height(TRACK_ROW_HEIGHT);
-        // The playhead goes on across the box, as across the rows.
-        drop_zone(with_playhead(padded.into(), playhead), zone)
+        let row = hint_row(icon, hint, hover, Message::Browse(zone.clone()));
+        drop_zone(hint_lines(row, playhead), zone)
     }
 
     /// `TakesHeader`: the "Vocal takes" section row, with the "New take"
@@ -1239,6 +1223,7 @@ fn section_row<'a>(
         container(Element::new(SectionLines {
             content: content.into(),
             lines: playhead,
+            clear: last_control,
         }))
         .height(Length::Fill),
         container(Space::new())
@@ -1249,27 +1234,6 @@ fn section_row<'a>(
     .width(Length::Fill)
     .height(SECTION_ROW_HEIGHT)
     .into()
-}
-
-/// `content` with the playhead over its timeline part (right of the header
-/// column), taking no input.
-fn with_playhead(content: Element<'_, Message>, playhead: SectionPlayhead) -> Element<'_, Message> {
-    let line = container(row![
-        Space::new().width(TIMELINE_H_MARGIN + TRACK_HEADER_W),
-        canvas_widget(PlayheadPainter {
-            position_ms: playhead.position_ms,
-            timeline_duration_ms: playhead.span_ms,
-            color: Studio::PLAYHEAD,
-            show_head: false,
-            start_ms: playhead.view_start_ms,
-        })
-        .width(Length::Fill)
-        .height(Length::Fill),
-        Space::new().width(TIMELINE_H_MARGIN),
-    ])
-    .width(Length::Fill)
-    .height(Length::Fill);
-    stack![content, line].into()
 }
 
 /// `_BackingHeader`: the section row with the Accompaniment ⇄ Original
@@ -1328,6 +1292,55 @@ pub const DROP_HINT_HEIGHT: f32 = 52.0;
 /// eases only its opacity) and while a file is over it.
 pub const DROP_HINT_REST: Color = alpha(Studio::ACCENT, 0.0);
 pub const DROP_HINT_LIT: Color = alpha(Studio::ACCENT, 0.06);
+
+/// A drop hint's row: its box ([`drop_hint`]), a click on which sends
+/// `browse`, inset in a row as tall as the lane it stands in for (4 px
+/// taller, the switch between an empty Original and a set Accompaniment, or
+/// a first take landing, moved every row below it).
+fn hint_row<'a>(
+    icon: Icon,
+    hint: &'static str,
+    highlighted: bool,
+    browse: Message,
+) -> Element<'a, Message> {
+    let tap = button(drop_hint(icon, hint, highlighted))
+        .padding(0)
+        .style(bare_button)
+        .width(Length::Fill)
+        .on_press(browse);
+    let inset = (TRACK_ROW_HEIGHT - DROP_HINT_HEIGHT) / 2.0;
+    container(tap)
+        .padding(Padding {
+            top: inset,
+            right: 10.0,
+            bottom: inset,
+            left: 14.0,
+        })
+        .height(TRACK_ROW_HEIGHT)
+        .into()
+}
+
+/// A drop hint's `row` ([`hint_row`]) with the playhead and the loop going
+/// on across it, as across the lanes, but under its box and clear of its
+/// icon and line, as a section row's are of its controls: drawn over it
+/// (the playhead) and over the whole row (the loop's band and edges), they
+/// ran through "Drag a backing track here, or click to browse".
+fn hint_lines(row: Element<'_, Message>, playhead: SectionPlayhead) -> Element<'_, Message> {
+    Element::new(SectionLines {
+        content: row,
+        lines: playhead,
+        clear: hint_line,
+    })
+}
+
+/// Where a drop hint's icon and line lie in its row's layout: the row's
+/// button, the button's stack, the stack's box, the box's row.
+fn hint_line(row: iced::advanced::Layout<'_>) -> Option<Rectangle> {
+    let button = row.children().next()?;
+    let stack = button.children().next()?;
+    let boxed = stack.children().next()?;
+    boxed.children().next().map(|line| line.bounds())
+}
 
 /// `_DropHint`: a dashed box with an icon and a line, lit up (an accent
 /// tint and outline) while a file is dragged over the area, so the drop
@@ -1709,6 +1722,19 @@ fn banded<'a>(row: Element<'a, Message>, lines: SectionPlayhead) -> Element<'a, 
 struct SectionLines<'a> {
     content: Element<'a, Message>,
     lines: SectionPlayhead,
+    /// Where in the content's layout the box the lines stay clear of is
+    /// ([`last_control`], [`hint_line`]).
+    clear: fn(iced::advanced::Layout<'_>) -> Option<Rectangle>,
+}
+
+/// A section row's controls: the last of its content's row, if any.
+fn last_control(content: iced::advanced::Layout<'_>) -> Option<Rectangle> {
+    content
+        .children()
+        .next()
+        .and_then(|row| row.children().last())
+        .map(|c| c.bounds())
+        .filter(|c| c.width > 0.0)
 }
 
 /// How far either side of a section row's controls its lines stop.
@@ -1795,13 +1821,7 @@ impl iced::advanced::Widget<Message, Theme, Renderer> for SectionLines<'_> {
         let b = layout.bounds();
         let x0 = b.x + TIMELINE_H_MARGIN + TRACK_HEADER_W;
         let w = f64::from(b.width - TRACK_HEADER_W - 2.0 * TIMELINE_H_MARGIN);
-        // The controls: the last of the content's row.
-        let controls = layout
-            .children()
-            .next()
-            .and_then(|row| row.children().last())
-            .map(|c| c.bounds())
-            .filter(|c| c.width > 0.0);
+        let controls = (self.clear)(layout);
         for (x, width, color) in section_marks(self.lines, x0, w, controls) {
             renderer.fill_quad(
                 iced::advanced::renderer::Quad {
@@ -2205,6 +2225,51 @@ mod animations {
         window.point_at(Point::new(400.0, 50.0));
         let (_, panned) = window.frame_sent(view(), &[pad.changed(-6.0, 0.0, t0)], t0 + 3 * MS);
         assert!(panned.is_empty(), "{panned:?}");
+    }
+
+    // The playhead was drawn over a drop hint's box, through its line ("Drag
+    // a backing track here, or click to browse"). It goes on across the box,
+    // under it, but stops clear of its icon and line, as a section row's
+    // stops clear of its controls.
+    #[test]
+    fn a_drop_hints_playhead_goes_on_across_its_box_but_not_through_its_line() {
+        const HINT: &str = "Drag a backing track here, or click to browse";
+        let x0 = TIMELINE_H_MARGIN + TRACK_HEADER_W;
+        let w = 1000.0;
+        let size = Size::new(x0 + w + TIMELINE_H_MARGIN, TRACK_ROW_HEIGHT);
+        let view = |position_ms: i64| {
+            hint_lines(
+                hint_row(Icon::Music, HINT, false, Message::Browse(DropZone::Backing)),
+                SectionPlayhead {
+                    position_ms,
+                    span_ms: 10_000,
+                    view_start_ms: 0,
+                    loop_range: None,
+                },
+            )
+        };
+        let line = iced_test::Simulator::with_size(iced::Settings::default(), size, view(0))
+            .find(HINT)
+            .expect("the hint's line")
+            .bounds();
+        // Where the playhead at `ms` draws, and whether it does at `y`.
+        let x_of = |ms: i64| crisp(x0 + playhead_x(ms, 0, 10_000, f64::from(w)).unwrap() as f32);
+        let drawn = |ms: i64, y: f32| {
+            let mut window = Frames::new(size);
+            window.frame(view(ms), &[], Instant::now());
+            near(window.pixel(Point::new(x_of(ms), y)), Studio::PLAYHEAD)
+        };
+        let ms_at = |x: f32| ((x - x0) * 10.0) as i64;
+        let middle = TRACK_ROW_HEIGHT / 2.0;
+        // Across the line: not drawn, above it either.
+        let over_line = ms_at(line.center_x());
+        assert!(!drawn(over_line, middle));
+        assert!(!drawn(over_line, 2.0));
+        // Clear of it: drawn down the whole row, across the box.
+        let clear = ms_at(x0 + 10.0);
+        assert!(x_of(clear) < line.x - 10.0, "{line:?}");
+        assert!(drawn(clear, middle));
+        assert!(drawn(clear, 2.0));
     }
 
     // A lane's tab strip scrolls sideways itself (on a narrow lane): a swipe
