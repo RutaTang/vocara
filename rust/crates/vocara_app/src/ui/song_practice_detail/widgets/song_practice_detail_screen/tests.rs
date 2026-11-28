@@ -1676,6 +1676,33 @@ fn the_vocal_tract_tab_reads_no_take_from_the_backing() {
     assert!(h.shows("Select a recorded take, or switch to Live."));
 }
 
+/// An empty take selected: the Vocal tract tab said "No take selected" of
+/// it. It names the take and says it has no audio yet, as every tab does.
+#[test]
+fn the_vocal_tract_tab_says_an_empty_take_has_no_audio_yet() {
+    let mut empty = take("t2", "Take 2");
+    empty.clips.clear();
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![take("t1", "Take 1"), empty]),
+        ..Setup::default()
+    });
+    h.send(Message::Row {
+        track_id: "t2".into(),
+        message: track_row::Message::Select,
+    });
+    h.click("Vocal tract");
+    h.settle();
+    h.send(Message::Dock(bottom_dock::Message::VocalTract(
+        vocal_tract_view::Message::SetView(vocal_tract_view::TractView::TwoD),
+    )));
+    assert_eq!(
+        h.screen.vocal_tract.readouts().status,
+        vocal_tract_view::readouts::Status::NoAudio
+    );
+    assert!(h.shows("No audio in this take yet. Switch to Live."));
+    assert!(!h.shows("No take selected"));
+}
+
 // playhead_repaint_test: 'a dock taller than the window leaves the timeline
 // whole'. The dragged height is clamped to a fixed range, not to the window:
 // on a short window a tall dock collapsed the timeline.
@@ -1945,9 +1972,7 @@ fn a_clip_dragged_on_a_folded_out_take_is_analyzed_where_it_lands() {
     assert!(vm.with_analysis(|a, host| a.spectrogram_loading_for("t0", host)));
     assert!(vm.spectrogram_loading() && vm.metrics_loading());
     assert!(!h.shows(analysis_lanes::NO_LOUDNESS_HINT));
-    assert!(
-        !h.shows(crate::ui::song_practice_detail::widgets::voiceprint_view::NO_SPECTROGRAM_HINT)
-    );
+    assert!(!h.shows(crate::ui::song_practice_detail::widgets::voiceprint_view::NO_ANALYSIS_HINT));
 
     h.send(row(track_row::Message::MoveCommit));
     h.settle();

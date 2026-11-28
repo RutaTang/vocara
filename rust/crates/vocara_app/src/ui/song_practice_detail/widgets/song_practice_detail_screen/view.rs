@@ -422,7 +422,9 @@ impl SongPracticeDetailScreen {
                 live: a.live_monitor(),
                 source: match selected {
                     _ if a.live_monitor() => vocal_tract_view::Source::Live,
-                    Some(t) if vocal_tract_engine::readable_take(t) => {
+                    // An empty take is the take still (its status says it
+                    // has no audio).
+                    Some(t) if vocal_tract_engine::readable_take(t) || !t.is_backing() => {
                         vocal_tract_view::Source::Take(&t.display_name, take_color(t))
                     }
                     _ => vocal_tract_view::Source::NoTake,

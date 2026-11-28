@@ -286,6 +286,13 @@ impl VocalTractState {
         self.why_none = Some(Status::Unavailable);
     }
 
+    /// Takes in that the take selected has no audio in it yet: it said "No
+    /// take selected". The figure rests.
+    pub fn feed_no_audio(&mut self, clock: f64, now: Instant) {
+        self.feed(None, clock, now);
+        self.why_none = Some(Status::NoAudio);
+    }
+
     /// Takes in whose voice the estimates are from now on: Live's, or the
     /// selected take's (the screen, as it feeds). Another voice than the
     /// last carries nothing over from it ([`VocalTractState::feed`]): not

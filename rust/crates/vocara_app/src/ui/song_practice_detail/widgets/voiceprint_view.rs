@@ -139,12 +139,31 @@ pub const SELECT_TAKE_HINT: &str = "Select a recorded take to analyze.";
 /// computing.
 pub const ANALYZING_HINT: &str = "Analyzing…";
 
-/// The hint of a spectrogram tab whose take has no spectrogram.
-pub const NO_SPECTROGRAM_HINT: &str = "Analysis is available for recorded takes (WAV).\n\
-                                       Switch to Live to watch your voice as you sing.";
+/// What a take-based tab says of a take with audio it has no analysis of:
+/// one not recorded as WAV.
+pub const NO_ANALYSIS_HINT: &str = "Analysis is available for recorded takes (WAV).";
 
-/// The hint of a metrics tab whose take has no (or empty) metrics.
-pub const NO_METRICS_HINT: &str = "Analysis is available for recorded takes (WAV).";
+/// What a tab that shows the mic too adds under a take's empty state.
+pub const LIVE_HINT: &str = "Switch to Live to watch your voice as you sing.";
+
+/// What a take-based tab says of a take it has nothing to show for: no
+/// audio in it yet (as its analysis lanes say), or none it could analyze;
+/// under it, on a tab that shows the mic too (`live`), that it does. Every
+/// tab said its own of an empty take: an analysis "available for recorded
+/// takes", with the Live hint or without, "Sing a passage…", the Vocal
+/// tract "No take selected".
+pub fn nothing_to_show(track: &AudioTrack, live: bool) -> String {
+    let why = if track.has_clip() {
+        NO_ANALYSIS_HINT
+    } else {
+        super::analysis_lanes::NO_AUDIO_HINT
+    };
+    if live {
+        format!("{why}\n{LIVE_HINT}")
+    } else {
+        why.to_string()
+    }
+}
 
 /// What the voiceprint tabs ask their host to do.
 #[derive(Debug, Clone)]
@@ -363,14 +382,15 @@ fn with_spectrogram<'a>(
     src: &dyn AnalysisSource,
     build: impl FnOnce(Arc<Spectrogram>, Option<Arc<VoiceMetrics>>) -> Element<'a, Message>,
 ) -> Element<'a, Message> {
-    if !src.selected_track().is_some_and(|t| !t.is_backing()) {
-        return studio_hint(SELECT_TAKE_HINT).into();
-    }
+    let track = match src.selected_track() {
+        Some(track) if !track.is_backing() => track,
+        _ => return studio_hint(SELECT_TAKE_HINT).into(),
+    };
     if src.spectrogram_loading() {
         return studio_hint(ANALYZING_HINT).spinner(true).into();
     }
     let Some(spec) = src.selected_spectrogram() else {
-        return studio_hint(NO_SPECTROGRAM_HINT).into();
+        return studio_hint(nothing_to_show(&track, true)).into();
     };
     build(spec, src.selected_metrics())
 }
@@ -389,7 +409,7 @@ fn with_metrics<'a>(
     }
     match src.selected_metrics() {
         Some(m) if m.frames > 0 => build(m, track),
-        _ => studio_hint(NO_METRICS_HINT).into(),
+        _ => studio_hint(nothing_to_show(&track, true)).into(),
     }
 }
 

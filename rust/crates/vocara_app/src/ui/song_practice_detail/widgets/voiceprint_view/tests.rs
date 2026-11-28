@@ -363,10 +363,34 @@ fn a_take_without_analysis_says_what_can_be_analyzed() {
         ..Source::default()
     };
     let state = VoiceprintState::new();
-    let mut ui = simulator(spectrogram, &src, &state, DOCK);
-    assert!(ui.find(NO_SPECTROGRAM_HINT).is_ok());
-    let mut ui = simulator(timbre, &src, &state, DOCK);
-    assert!(ui.find(NO_METRICS_HINT).is_ok());
+    let said = format!("{NO_ANALYSIS_HINT}\n{LIVE_HINT}");
+    for (name, tab) in TABS {
+        let mut ui = simulator(tab, &src, &state, DOCK);
+        assert!(ui.find(said.as_str()).is_ok(), "{name}");
+    }
+}
+
+// An empty take read "Analysis is available for recorded takes (WAV)." on
+// some tabs, with the Live hint on others; every tab now says it has no
+// audio, as its lanes do, and that it shows the mic too.
+#[test]
+fn an_empty_take_says_it_has_no_audio_yet_on_every_tab() {
+    let empty = Arc::new(AudioTrack::new(
+        "t1",
+        AudioTrackKind::Vocal,
+        "Take 2",
+        DateTime::utc_ymd(2026, 1, 1),
+    ));
+    let src = Source {
+        track: Some(empty),
+        ..Source::default()
+    };
+    let state = VoiceprintState::new();
+    let said = "No audio in this take yet.\nSwitch to Live to watch your voice as you sing.";
+    for (name, tab) in TABS {
+        let mut ui = simulator(tab, &src, &state, DOCK);
+        assert!(ui.find(said).is_ok(), "{name}");
+    }
 }
 
 #[test]

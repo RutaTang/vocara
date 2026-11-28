@@ -931,12 +931,15 @@ impl SongPracticeDetailScreen {
             }
             return;
         }
-        let readable = self
-            .vm
-            .selected_track()
-            .is_some_and(|t| vocal_tract_engine::readable_take(&t));
+        let selected = self.vm.selected_track();
+        let readable = selected
+            .as_ref()
+            .is_some_and(|t| vocal_tract_engine::readable_take(t));
         if !readable {
-            self.vocal_tract.feed(None, clock, now);
+            match selected {
+                Some(take) if !take.is_backing() => self.vocal_tract.feed_no_audio(clock, now),
+                _ => self.vocal_tract.feed(None, clock, now),
+            }
             return;
         }
         let fx = self.vm.analysis_do(|a, h| a.ensure_vocal_tract(h));
