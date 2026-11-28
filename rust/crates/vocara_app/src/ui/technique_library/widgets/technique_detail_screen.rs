@@ -1054,8 +1054,8 @@ impl TechniqueDetailScreen {
         let Some(t) = self.vm.technique() else {
             return;
         };
-        let dialog =
-            ConfirmDialog::new(format!("Delete \"{}\"?", t.name)).body(delete_body(markers));
+        let dialog = ConfirmDialog::new(format!("Delete \u{201c}{}\u{201d}?", t.name))
+            .body(delete_body(markers));
         step.update.dialog =
             Update::dialog(dialog, |r| Message::DeleteConfirmed(r.confirmed())).dialog;
     }

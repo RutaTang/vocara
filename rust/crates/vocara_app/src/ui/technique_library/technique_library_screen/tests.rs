@@ -864,7 +864,7 @@ fn a_delete_asks_first_and_a_cancel_deletes_nothing() {
     else {
         panic!("a confirmation")
     };
-    assert_eq!(confirm.title, "Delete \"Twang\"?");
+    assert_eq!(confirm.title, "Delete \u{201c}Twang\u{201d}?");
     assert_eq!(
         confirm.body.as_deref(),
         Some("This removes the technique and its example clips. This cannot be undone.")

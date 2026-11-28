@@ -2484,7 +2484,7 @@ fn the_technique_picker_lists_the_library_and_adds_the_pick() {
     let Dialog::Confirm(confirm) = h.dialog() else {
         panic!("a confirmation");
     };
-    assert_eq!(confirm.title, "Remove \"Twang\"?");
+    assert_eq!(confirm.title, "Remove \u{201c}Twang\u{201d}?");
     h.answer(DialogResult::Confirmed(true));
     h.settle();
     assert!(h.track("t1").technique_markers.is_empty());
@@ -2535,7 +2535,10 @@ fn a_marker_reads_its_techniques_name_now_and_says_when_it_was_deleted() {
         h.answer(DialogResult::Confirmed(false));
         title
     };
-    assert_eq!(remove_title(&mut h, "m1"), "Remove \"Falsetto\"?");
+    assert_eq!(
+        remove_title(&mut h, "m1"),
+        "Remove \u{201c}Falsetto\u{201d}?"
+    );
 
     // Renamed again in the library the picker opened: back on the page,
     // the marker reads the new name.
@@ -2546,7 +2549,10 @@ fn a_marker_reads_its_techniques_name_now_and_says_when_it_was_deleted() {
     h.absorb(step);
     h.settle();
     assert!(h.shows("Head register"));
-    assert_eq!(remove_title(&mut h, "m1"), "Remove \"Head register\"?");
+    assert_eq!(
+        remove_title(&mut h, "m1"),
+        "Remove \u{201c}Head register\u{201d}?"
+    );
     assert_eq!(
         h.screen
             .shown
@@ -3197,7 +3203,7 @@ fn deleting_the_backings_clip_asks_to_delete_the_backing() {
     let Dialog::Confirm(confirm) = h.dialog() else {
         panic!("a confirmation");
     };
-    assert_eq!(confirm.title, "Delete \"Backing\"?");
+    assert_eq!(confirm.title, "Delete \u{201c}Backing\u{201d}?");
     h.answer(DialogResult::Confirmed(true));
     h.settle();
     assert!(h.practice().accompaniment.is_none());
@@ -3314,7 +3320,7 @@ fn deleting_an_interpretation_says_it_cannot_be_undone() {
     let Dialog::Confirm(confirm) = h.dialog() else {
         panic!("a confirmation");
     };
-    assert_eq!(confirm.title, "Delete \"Interpretation 1\"?");
+    assert_eq!(confirm.title, "Delete \u{201c}Interpretation 1\u{201d}?");
     assert_eq!(
         confirm.body.as_deref(),
         Some("This removes the interpretation and all of its takes. This cannot be undone.")

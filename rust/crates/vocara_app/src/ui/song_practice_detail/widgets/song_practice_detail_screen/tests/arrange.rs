@@ -108,10 +108,22 @@ fn the_delete_clip_question_reads_tenths_where_the_second_is_not_enough() {
         ..Setup::default()
     });
     for (clip, said) in [
-        ("c1", "This removes the clip at 0:00.9 on \"Take 1\""),
-        ("c2", "This removes the clip at 0:12.0 on \"Take 1\""),
-        ("c3", "This removes the clip at 0:12.4 on \"Take 1\""),
-        ("c4", "This removes the clip at 0:20 on \"Take 1\""),
+        (
+            "c1",
+            "This removes the clip at 0:00.9 on \u{201c}Take 1\u{201d}",
+        ),
+        (
+            "c2",
+            "This removes the clip at 0:12.0 on \u{201c}Take 1\u{201d}",
+        ),
+        (
+            "c3",
+            "This removes the clip at 0:12.4 on \u{201c}Take 1\u{201d}",
+        ),
+        (
+            "c4",
+            "This removes the clip at 0:20 on \u{201c}Take 1\u{201d}",
+        ),
     ] {
         h.send(Message::Row {
             track_id: "t1".into(),
@@ -457,8 +469,14 @@ fn a_double_click_on_a_takes_name_asks_to_rename_it() {
 fn the_delete_clip_question_names_the_clip_by_its_take_and_start() {
     let mut h = two_takes();
     for (clip, said) in [
-        ("c1", "This removes the clip at 0:00 on \"Take 1\""),
-        ("c2", "This removes the clip at 0:12 on \"Take 1\""),
+        (
+            "c1",
+            "This removes the clip at 0:00 on \u{201c}Take 1\u{201d}",
+        ),
+        (
+            "c2",
+            "This removes the clip at 0:12 on \u{201c}Take 1\u{201d}",
+        ),
     ] {
         h.send(Message::Row {
             track_id: "t1".into(),

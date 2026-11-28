@@ -1495,7 +1495,7 @@ impl SongPracticeDetailScreen {
         };
         // By its technique's name now, as the marker reads.
         let name = self.shown.technique_names.of(&marker).name;
-        let dialog = ConfirmDialog::new(format!("Remove \"{name}\"?"))
+        let dialog = ConfirmDialog::new(format!("Remove \u{201c}{name}\u{201d}?"))
             .body("This removes the technique marker from this take. This cannot be undone.")
             .confirm_label("Remove");
         self.ask(
@@ -1525,7 +1525,8 @@ impl SongPracticeDetailScreen {
         } else {
             "This removes the take, its audio and its notes."
         };
-        let dialog = ConfirmDialog::new(format!("Delete \"{}\"?", track.display_name)).body(body);
+        let dialog = ConfirmDialog::new(format!("Delete \u{201c}{}\u{201d}?", track.display_name))
+            .body(body);
         self.ask(dialog, Asked::DeleteTrack(track.id.clone()), step);
     }
 
@@ -1542,7 +1543,7 @@ impl SongPracticeDetailScreen {
             let start = t.clip_by_id(&clip_id)?.start_ms;
             let others = t.clips.iter().filter(|c| c.id != clip_id);
             Some(format!(
-                "the clip at {} on \"{}\"",
+                "the clip at {} on \u{201c}{}\u{201d}",
                 clip_start_label(start, others.map(|c| c.start_ms)),
                 t.display_name
             ))
@@ -1916,7 +1917,8 @@ impl SongPracticeDetailScreen {
                 if self.refused(step) {
                     return;
                 }
-                let dialog = ConfirmDialog::new(format!("Delete \"{}\"?", a.name)).body(
+                let dialog = ConfirmDialog::new(format!("Delete \u{201c}{}\u{201d}?", a.name))
+                    .body(
                     "This removes the interpretation and all of its takes. This cannot be undone.",
                 );
                 self.ask(dialog, Asked::DeleteInterpretation(a.id.clone()), step);

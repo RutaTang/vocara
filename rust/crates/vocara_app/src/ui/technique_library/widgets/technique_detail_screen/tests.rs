@@ -454,7 +454,7 @@ fn the_header_ignores_a_double_click_across_a_mode_switch() {
     h.settle_header();
     h.click("Delete");
     h.settle();
-    assert!(matches!(h.dialog(), Dialog::Confirm(d) if d.title == "Delete \"Twang\"?"));
+    assert!(matches!(h.dialog(), Dialog::Confirm(d) if d.title == "Delete \u{201c}Twang\u{201d}?"));
 }
 
 // technique_detail_layout_test: 'dropping only unsupported files reports
@@ -897,7 +897,7 @@ fn delete_confirms_then_goes_back_to_the_library() {
     let Dialog::Confirm(d) = h.dialog() else {
         panic!("a confirm dialog")
     };
-    assert_eq!(d.title, "Delete \"Twang\"?");
+    assert_eq!(d.title, "Delete \u{201c}Twang\u{201d}?");
     assert_eq!(
         d.body.as_deref(),
         Some("This removes the technique and its example clips. This cannot be undone.")

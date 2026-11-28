@@ -657,7 +657,8 @@ impl Screen for HomeScreen {
                 _ => Update::none(),
             },
             Message::Delete { id, title } => Update::dialog(
-                ConfirmDialog::new(format!("Delete \"{title}\"?")).body(DELETE_PRACTICE_BODY),
+                ConfirmDialog::new(format!("Delete \u{201c}{title}\u{201d}?"))
+                    .body(DELETE_PRACTICE_BODY),
                 move |r| Message::DeleteConfirmed {
                     id,
                     confirmed: r.confirmed(),

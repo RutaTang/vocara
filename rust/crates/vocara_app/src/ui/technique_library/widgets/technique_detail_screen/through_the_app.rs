@@ -217,7 +217,7 @@ fn a_deep_linked_technique_deleted_lands_on_the_library() {
 
     click(&mut app, "Delete");
     assert_eq!(app.dialogs(), 1);
-    assert!(shows(&app, "Delete \"Twang\"?"));
+    assert!(shows(&app, "Delete \u{201c}Twang\u{201d}?"));
     // The dialog's own Delete (the header's is the first).
     click_nth(&mut app, "Delete", 1);
     assert_eq!(app.dialogs(), 0);

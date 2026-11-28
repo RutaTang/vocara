@@ -974,7 +974,7 @@ fn routing_the_output_to_a_bus_takes_the_send_into_it_away() {
     assert_eq!(h.s.toasts, [send_removed_by_output("c")]);
     assert_eq!(
         send_removed_by_output("Bus 1"),
-        "Removed the send to \"Bus 1\": the output feeds it now."
+        "Removed the send to \u{201c}Bus 1\u{201d}: the output feeds it now."
     );
 }
 

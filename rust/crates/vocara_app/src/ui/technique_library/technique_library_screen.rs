@@ -364,7 +364,8 @@ impl TechniqueLibraryScreen {
             // question gives.
             Message::Delete { id, name } => Step::effect(Some(self.vm.count_markers(id, name))),
             Message::Landed(Done::MarkersCounted { id, name, markers }) => Update::dialog(
-                ConfirmDialog::new(format!("Delete \"{name}\"?")).body(delete_body(markers)),
+                ConfirmDialog::new(format!("Delete \u{201c}{name}\u{201d}?"))
+                    .body(delete_body(markers)),
                 move |result| Message::DeleteConfirmed {
                     id,
                     confirmed: result.confirmed(),
