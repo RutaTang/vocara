@@ -46,6 +46,7 @@ fn metrics_with(frames: usize, hop: i64, f0: impl Fn(usize) -> f64) -> VoiceMetr
         f2: nan.clone(),
         f3: nan.clone(),
         h1h2: nan,
+        h1h2_avg: f64::NAN,
         ring_avg: 0.0,
         tilt_avg: 0.0,
         cpp_avg: 0.0,

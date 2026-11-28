@@ -901,6 +901,7 @@ fn metrics_with(frames: usize, f0: impl Fn(usize) -> f64) -> Arc<VoiceMetrics> {
         f2: nan.clone(),
         f3: nan.clone(),
         h1h2: nan,
+        h1h2_avg: f64::NAN,
         ring_avg: 0.0,
         tilt_avg: 0.0,
         cpp_avg: 12.345,

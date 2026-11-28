@@ -783,6 +783,7 @@ fn step_metrics() -> Arc<VoiceMetrics> {
         h1h2: vec![f32::NAN; n],
         steady: None,
         active: vec![1; n],
+        h1h2_avg: f64::NAN,
         ring_avg: -10.0,
         tilt_avg: -5.0,
         cpp_avg: 10.0,
@@ -1119,6 +1120,41 @@ fn at_a_notes_edge_the_timbre_readouts_read_what_the_curve_does() {
     }
     let shown = texts(&mut simulator(timbre, &src(at(50)), &state, DOCK));
     assert!(shown.iter().any(|t| t == "−10.0"), "{shown:?}");
+}
+
+#[test]
+fn the_timbre_tab_reads_h1h2_as_it_reads_the_curves_it_lists() {
+    // The legend listed H1−H2 and the tab drew it, but no readout said its
+    // value or average, as Ring, Tilt and CPP's do. It reads by their rule:
+    // steady frames only, and the take's average over them.
+    let mut m = notes_with_edges();
+    m.h1h2 = (0..m.frames)
+        .map(|f| if m.ring[f] < -30.0 { 25.0 } else { 3.5 })
+        .collect();
+    m.h1h2_avg = m.h1h2_average();
+    assert_eq!(m.h1h2_avg, 3.5, "the edges left out");
+    let m = Arc::new(m);
+    let at = |f: i64| Duration::from_millis(round_to_i64(m.time_of_frame(f) * 1000.0) as u64);
+    let src = |position| Source {
+        track: Some(track(3000)),
+        metrics: Some(Arc::clone(&m)),
+        duration_ms: 3000,
+        position,
+        ..Source::default()
+    };
+    let state = VoiceprintState::new();
+    let shown = texts(&mut simulator(timbre, &src(at(50)), &state, DOCK));
+    for want in ["H1−H2", "3.5 dB", "avg 3.5"] {
+        assert!(shown.iter().any(|t| t == want), "{want}: {shown:?}");
+    }
+    let shown = texts(&mut simulator(timbre, &src(at(92)), &state, DOCK));
+    assert!(!shown.iter().any(|t| t.contains("25.0")), "{shown:?}");
+    // Live, with the session's average.
+    let live = live(&sine(24000, 220.0, SR as f64));
+    let shown = texts(&mut simulator(timbre, &live, &state, DOCK));
+    let avg = live.monitor.as_ref().unwrap().read().h1h2_avg();
+    assert!(avg.is_finite());
+    assert!(shown.iter().any(|t| t == "H1−H2"), "{shown:?}");
 }
 
 #[test]

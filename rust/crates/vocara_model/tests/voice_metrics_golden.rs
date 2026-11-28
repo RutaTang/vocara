@@ -68,6 +68,7 @@ fn metrics(j: &Value) -> VoiceMetrics {
             .iter()
             .map(|a| a.as_u64().unwrap() as u8)
             .collect(),
+        h1h2_avg: f64::NAN,
         ring_avg: 0.0,
         tilt_avg: 0.0,
         cpp_avg: 0.0,
@@ -185,6 +186,7 @@ fn rust_analysis_summaries_match_dart_bit_for_bit() {
                     h1h2: vec![f32::NAN; frames],
                     steady: None,
                     active,
+                    h1h2_avg: f64::NAN,
                     ring_avg: 0.0,
                     tilt_avg: 0.0,
                     cpp_avg: 0.0,

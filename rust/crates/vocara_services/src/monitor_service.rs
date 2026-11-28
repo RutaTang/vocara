@@ -127,10 +127,15 @@ pub struct MonitorState {
     /// note change from it cuts the run, as a take's is cut
     /// (`is_pitch_step`).
     last_f0: f64,
-    /// The current run's (ring, tilt, cpp) past its first [timbre_edge]
-    /// frames and not counted yet: each counts once [timbre_edge] more
-    /// follow it, and those left when the run ends were its end.
-    held: VecDeque<(f64, f64, f64)>,
+    /// The current run's (ring, tilt, cpp, H1−H2) past its first
+    /// [timbre_edge] frames and not counted yet: each counts once
+    /// [timbre_edge] more follow it, and those left when the run ends were
+    /// its end.
+    held: VecDeque<(f64, f64, f64, f64)>,
+    /// The H1−H2 sum over the same frames, and how many had one (H1−H2
+    /// needs its harmonics found), as a take's average counts it.
+    h1h2_sum: f64,
+    h1h2_n: usize,
     // Running LTAS accumulator: per-bin power sum (10^(dB/10)) over voiced
     // columns, plus the voiced-column count, for the live average spectrum.
     ltas_pow: Option<Vec<f64>>,
@@ -197,6 +202,8 @@ impl MonitorState {
             timbre_edge,
             run_len: 0,
             held: VecDeque::new(),
+            h1h2_sum: 0.0,
+            h1h2_n: 0,
             last_f0: f64::NAN,
             ltas_pow: None,
             ltas_n: 0,
@@ -373,6 +380,16 @@ impl MonitorState {
         self.average(self.cpp_sum)
     }
 
+    /// The session's H1−H2 average over the frames the other averages
+    /// count that have one; NaN until one has.
+    pub fn h1h2_avg(&self) -> f64 {
+        if self.h1h2_n == 0 {
+            f64::NAN
+        } else {
+            self.h1h2_sum / self.h1h2_n as f64
+        }
+    }
+
     fn average(&self, sum: f64) -> f64 {
         if self.active_n == 0 {
             f64::NAN
@@ -455,6 +472,8 @@ impl MonitorState {
         self.tilt_sum = 0.0;
         self.cpp_sum = 0.0;
         self.active_n = 0;
+        self.h1h2_sum = 0.0;
+        self.h1h2_n = 0;
         self.run_len = 0;
         self.held.clear();
         self.last_f0 = f64::NAN;
@@ -558,13 +577,17 @@ impl MonitorState {
                 self.last_f0 = f.f0;
                 self.run_len += 1;
                 if self.run_len > self.timbre_edge {
-                    self.held.push_back((f.ring, f.tilt, f.cpp));
+                    self.held.push_back((f.ring, f.tilt, f.cpp, f.h1h2));
                     if self.held.len() > self.timbre_edge {
-                        if let Some((ring, tilt, cpp)) = self.held.pop_front() {
+                        if let Some((ring, tilt, cpp, h1h2)) = self.held.pop_front() {
                             self.ring_sum += ring;
                             self.tilt_sum += tilt;
                             self.cpp_sum += cpp;
                             self.active_n += 1;
+                            if h1h2.is_finite() {
+                                self.h1h2_sum += h1h2;
+                                self.h1h2_n += 1;
+                            }
                         }
                     }
                 }
@@ -848,7 +871,7 @@ mod tests {
         frames
             .iter()
             .zip(steady_frames_between(&voiced, &steps, edge))
-            .filter(|(_, steady)| *steady)
+            .filter(|(f, steady)| *steady && value(f).is_finite())
             .fold((0.0, 0), |(sum, n), (f, _)| (sum + value(f), n + 1))
     }
 
@@ -880,6 +903,10 @@ mod tests {
         assert_eq!(m.tilt_avg(), tilt / n as f64);
         let (cpp, _) = steady_sum(&frames, |f| f.cpp);
         assert_eq!(m.cpp_avg(), cpp / n as f64);
+        // H1−H2 likewise, over those frames that have one.
+        let (h1h2, with) = steady_sum(&frames, |f| f.h1h2);
+        assert!(with > 0);
+        assert_eq!(m.h1h2_avg(), h1h2 / with as f64);
     }
 
     // A note change inside a phrase cuts it, as a take's is cut: the frames
@@ -1072,6 +1099,7 @@ mod tests {
             m.tilt(),
             m.cpp(),
             m.current_h1h2(),
+            m.h1h2_avg(),
             m.tuner_f0(),
             m.ring_avg(),
             m.tilt_avg(),

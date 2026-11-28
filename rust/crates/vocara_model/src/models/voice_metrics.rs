@@ -69,6 +69,10 @@ pub struct VoiceMetrics {
     pub ring_avg: f64,
     pub tilt_avg: f64,
     pub cpp_avg: f64,
+    /// H1−H2 over the same steady frames ([`VoiceMetrics::h1h2_average`]):
+    /// the take's balance of its first two harmonics, a phonation measure
+    /// voice research averages over sustained notes as these are.
+    pub h1h2_avg: f64,
     /// Peak sample level of the clip in dBFS (0 = full scale). NaN when unknown
     /// (the Dart default).
     pub peak_dbfs: f64,
@@ -186,6 +190,13 @@ impl VoiceMetrics {
             steady_average(&self.tilt, &steady),
             steady_average(&self.cpp, &steady),
         )
+    }
+
+    /// The H1−H2 average over the take's steady frames, as
+    /// [`VoiceMetrics::timbre_averages`]: NaN when none has a value (H1−H2
+    /// needs its harmonics found).
+    pub fn h1h2_average(&self) -> f64 {
+        steady_average(&self.h1h2, &self.steady_frames())
     }
 }
 
@@ -440,6 +451,7 @@ pub fn merge_voice_metrics(parts: &[VoiceMetricsPart]) -> Option<Arc<VoiceMetric
         h1h2,
         active,
         steady: Some(steady),
+        h1h2_avg: f64::NAN,
         ring_avg: f64::NAN,
         tilt_avg: f64::NAN,
         cpp_avg: f64::NAN,
@@ -458,6 +470,7 @@ pub fn merge_voice_metrics(parts: &[VoiceMetricsPart]) -> Option<Arc<VoiceMetric
     // another, the lower clip's frames keep its own file's verdict, as its
     // audio went on under the upper one.
     (merged.ring_avg, merged.tilt_avg, merged.cpp_avg) = merged.timbre_averages();
+    merged.h1h2_avg = merged.h1h2_average();
     Some(Arc::new(merged))
 }
 

@@ -104,6 +104,7 @@ pub fn canned_analysis() -> TechniqueAnalysis {
         h1h2: flat(f32::NAN),
         steady: None,
         active: vec![0; 4],
+        h1h2_avg: f64::NAN,
         ring_avg: 0.0,
         tilt_avg: 0.0,
         cpp_avg: 0.0,

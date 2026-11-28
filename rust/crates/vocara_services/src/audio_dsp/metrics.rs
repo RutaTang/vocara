@@ -467,6 +467,7 @@ impl MetricsPass {
             h1h2,
             steady: None,
             active,
+            h1h2_avg: f64::NAN,
             ring_avg: f64::NAN,
             tilt_avg: f64::NAN,
             cpp_avg: f64::NAN,
@@ -482,6 +483,7 @@ impl MetricsPass {
         // monitor's averages answer). A 0.0 read as a measurement (CPP "0.0",
         // a technique gap of several dB to the reference).
         (metrics.ring_avg, metrics.tilt_avg, metrics.cpp_avg) = metrics.timbre_averages();
+        metrics.h1h2_avg = metrics.h1h2_average();
         (metrics, spectrogram)
     }
 }
