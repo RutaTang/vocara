@@ -2936,6 +2936,36 @@ fn a_cancelled_dialog_from_the_lyrics_editor_gives_it_the_keyboard_back() {
     assert_eq!(h.answer_focusing(DialogResult::Confirmed(false)), None);
 }
 
+// Leaving lyrics Focus (Escape, Exit focus) with the editor open left the
+// editor without the keyboard, which the press on Focus had taken out of
+// it: what was typed next went nowhere. It takes the keyboard back.
+#[test]
+fn leaving_lyrics_focus_gives_the_open_editor_the_keyboard_back() {
+    use vocara_model::models::lyric_line::LyricLine;
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.lyrics = vec![LyricLine::new("First line", None)];
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    let panel = Message::Lyrics;
+    h.send(panel(lyrics_panel::Message::SetLyricsMode(
+        lyrics_panel::LyricsMode::Edit,
+    )));
+    let editor = h.screen.lyrics.editor_id();
+    h.send(panel(lyrics_panel::Message::SetLyricsFocus(true)));
+    let mut step = h
+        .screen
+        .handle(panel(lyrics_panel::Message::SetLyricsFocus(false)));
+    let task = std::mem::replace(&mut step.update.task, Task::none());
+    h.absorb(step);
+    assert!(!h.vm().lyrics_focus());
+    assert_eq!(
+        crate::ui::home::testing::focused_after(h.screen.view(), h.size, task),
+        Some(editor)
+    );
+}
+
 // The lyrics editor's Cancel threw typed edits away without a word: over
 // text that differs from the lyrics it asks first, as the technique
 // editor's Cancel does, and "Keep editing" keeps the draft and gives the

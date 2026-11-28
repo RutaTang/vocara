@@ -710,10 +710,11 @@ impl LyricsPanelState {
     }
 
     /// A dialog the editor's own controls opened (Save's, Cancel's, an
-    /// import's into it) was answered with the editor still open: it takes
-    /// the keyboard back once the page is on top again, as its press on
-    /// the button took it away. Typing went nowhere after it, and the
-    /// page's keys took what was meant for it (Backspace deleting a clip).
+    /// import's into it) was answered, or the Focus view its Focus button
+    /// opened was left, with the editor still open: it takes the keyboard
+    /// back once the page is on top again, as its press on the button took
+    /// it away. Typing went nowhere after it, and the page's keys took what
+    /// was meant for it (Backspace deleting a clip).
     pub fn give_focus_back(&mut self) {
         if let Some(editor) = &mut self.editor {
             editor.focus_owed = true;

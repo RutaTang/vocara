@@ -963,6 +963,12 @@ impl SongPracticeDetailScreen {
             P::SetLyricsMode(mode) => return self.set_lyrics_mode(mode, step),
             P::SetLyricsFocus(on) => {
                 self.vm.set_lyrics_focus(on);
+                // Left with the editor open (Escape, Exit focus): it takes
+                // the keyboard back, which the press on Focus took out of
+                // it. What was typed after went nowhere.
+                if !on {
+                    self.lyrics.give_focus_back();
+                }
                 return;
             }
             P::TogglePlay => return self.transport(transport::Message::TogglePlay, step),
