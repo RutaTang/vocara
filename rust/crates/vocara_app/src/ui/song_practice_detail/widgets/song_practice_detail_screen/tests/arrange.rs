@@ -452,6 +452,86 @@ fn a_double_click_on_a_takes_name_asks_to_rename_it() {
     assert_eq!(rename.initial.as_deref(), Some("Take 2"));
 }
 
+/// A take with notes at 8.1 s and two at 8.8 s, and a Twang marker at 5 s
+/// whose technique is in the library.
+fn crowded_take() -> Harness {
+    use vocara_model::models::practice_note::PracticeNote;
+    use vocara_model::models::technique::Technique;
+    use vocara_model::models::technique_marker::TechniqueMarker;
+    let note = |id: &str, position_ms: i64, content: &str| PracticeNote {
+        id: id.into(),
+        position_ms,
+        end_ms: None,
+        content: content.into(),
+        created_at: at(),
+        updated_at: at(),
+    };
+    let mut t1 = take("t1", "Take 1");
+    t1.notes = vec![
+        note("early", 8_100, "Breath before the phrase"),
+        note("first", 8_800, "Flat on the high note again and again, as before"),
+        note("second", 8_800, "Jaw"),
+    ];
+    t1.technique_markers = vec![TechniqueMarker {
+        id: "m1".into(),
+        position_ms: 5_000,
+        end_ms: None,
+        technique_id: "T1".into(),
+        technique_name: "Twang".into(),
+        created_at: at(),
+        updated_at: at(),
+    }];
+    Harness::open(Setup {
+        practice: practice(vec![t1]),
+        techniques: vec![Technique::new("T1", "Twang", at(), at())],
+        ..Setup::default()
+    })
+}
+
+// Notes too close to draw apart are one cluster pill; its list opens each.
+#[test]
+fn a_cluster_of_notes_lists_them_by_time_and_first_words_and_opens_each() {
+    let mut h = crowded_take();
+    h.send(Message::Lanes {
+        track_id: "t1".into(),
+        message: analysis_lanes::Message::NoteCluster(vec!["first".into(), "second".into()]),
+    });
+    assert!(h.shows("0:08.8  Flat on the high note again\u{2026}"));
+    assert!(h.shows("0:08.8  Jaw"));
+    h.click("0:08.8  Jaw");
+    assert!(h.screen.open_menu().is_none(), "the list closed");
+    let editor = h.screen.note_editor().expect("the note opened");
+    assert_eq!(editor.text(), "Jaw");
+}
+
+// A click on a technique marker went straight to "Remove …?": there was no
+// way to see or open it without being asked to delete it.
+#[test]
+fn a_technique_markers_menu_names_it_opens_it_in_the_library_or_removes_it() {
+    use crate::ui::song_practice_detail::widgets::track_context_menu::{
+        OPEN_IN_LIBRARY, REMOVE_MARKER,
+    };
+    let mut h = crowded_take();
+    let open = |h: &mut Harness| {
+        h.send(Message::Lanes {
+            track_id: "t1".into(),
+            message: analysis_lanes::Message::EditTechnique("m1".into()),
+        })
+    };
+    open(&mut h);
+    assert!(h.dialog.is_none(), "asked nothing yet");
+    assert!(h.shows("Twang") && h.shows("0:05"), "its name and time");
+    h.click(OPEN_IN_LIBRARY);
+    assert_eq!(
+        h.navigations,
+        vec![Navigation::Push(Route::Technique { id: "T1".into() })]
+    );
+    assert!(h.screen.open_menu().is_none());
+    open(&mut h);
+    h.click(REMOVE_MARKER);
+    assert!(matches!(h.dialog(), Dialog::Confirm(_)), "the confirmation");
+}
+
 // A practice could not be renamed anywhere; its toolbar title's double click
 // now asks for a new title, as Home's card menu does.
 #[test]

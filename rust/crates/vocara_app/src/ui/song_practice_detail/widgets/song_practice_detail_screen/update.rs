@@ -33,7 +33,7 @@ use crate::ui::song_practice_detail::widgets::note_editor::{self, NoteEditor};
 use crate::ui::song_practice_detail::widgets::ruler_bar;
 use crate::ui::song_practice_detail::widgets::technique_picker::{self, TechniquePicker};
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
-    confirm_delete_bus, rename_dialog, BusAction, ClipAction, TrackAction,
+    confirm_delete_bus, rename_dialog, BusAction, ClipAction, MarkerAction, TrackAction,
 };
 use crate::ui::song_practice_detail::widgets::track_row;
 use crate::ui::song_practice_detail::widgets::vocal_tract_engine;
@@ -165,6 +165,7 @@ impl SongPracticeDetailScreen {
             Message::RefusedDrop(text) => self.toast(text.to_string()),
             Message::TrackMenu(action) => self.track_action(action, &mut step),
             Message::ClipMenu(action) => self.clip_action(action, &mut step),
+            Message::MarkerMenu(action) => self.marker_action(action, &mut step),
             Message::BusMenu(action) => self.bus_action(action, &mut step),
             Message::InterpretationMenu(action) => self.interpretation_action(action, &mut step),
             Message::DismissMenu => self.menu = None,
@@ -541,8 +542,21 @@ impl SongPracticeDetailScreen {
             analysis_lanes::Message::AddTechnique { start_ms, end_ms } => {
                 return self.add_technique_at(track_id, start_ms, end_ms, step);
             }
+            // Its menu, at the marker: it went straight to "Remove …?".
             analysis_lanes::Message::EditTechnique(marker_id) => {
-                return self.edit_technique(track_id, &marker_id, step);
+                self.menu = Some(OpenMenu::Marker {
+                    track_id,
+                    marker_id,
+                });
+                return;
+            }
+            analysis_lanes::Message::NoteCluster(ids) => {
+                self.menu = Some(OpenMenu::NoteCluster { track_id, ids });
+                return;
+            }
+            analysis_lanes::Message::TechniqueCluster(ids) => {
+                self.menu = Some(OpenMenu::MarkerCluster { track_id, ids });
+                return;
             }
             analysis_lanes::Message::ImageRendered(done) => {
                 if let Some(image) = self.lane_images.get_mut(&track_id) {
@@ -1798,6 +1812,37 @@ impl SongPracticeDetailScreen {
                 let fx = self.vm.export_clip_audio(&track_id, &clip_id);
                 self.absorb(fx, step);
             }
+        }
+    }
+
+    /// A row of a marker lane's menu: a cluster's entry opens its note, or
+    /// its marker's menu; a marker's menu opens its technique in the
+    /// library (as the rest of the app reaches it, so Back returns here) or
+    /// asks to remove it.
+    fn marker_action(&mut self, action: MarkerAction, step: &mut Step) {
+        let track_id = match self.menu.take() {
+            Some(
+                OpenMenu::NoteCluster { track_id, .. }
+                | OpenMenu::MarkerCluster { track_id, .. }
+                | OpenMenu::Marker { track_id, .. },
+            ) => track_id,
+            other => {
+                self.menu = other;
+                return;
+            }
+        };
+        match action {
+            MarkerAction::EditNote(id) => self.edit_note(track_id, &id, step),
+            MarkerAction::ShowMarker(marker_id) => {
+                self.menu = Some(OpenMenu::Marker {
+                    track_id,
+                    marker_id,
+                });
+            }
+            MarkerAction::OpenTechnique(id) => {
+                step.update.navigation = Some(Navigation::Push(Route::Technique { id }));
+            }
+            MarkerAction::RemoveMarker(id) => self.edit_technique(track_id, &id, step),
         }
     }
 

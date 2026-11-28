@@ -50,7 +50,7 @@ use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::toolbar::window_backdrop;
 use crate::ui::core::widgets::visible_drop_target::{unclaimed_drop, visible_drop_target};
 use crate::ui::core::widgets::waveform_painter::{
-    crisp, playhead_x, PlayheadPainter, TimelineGridPainter,
+    crisp, playhead_x, time_label_among, PlayheadPainter, TimelineGridPainter,
 };
 use crate::ui::core::widgets::wrap::Wrap;
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
@@ -76,8 +76,9 @@ use crate::ui::song_practice_detail::widgets::timeline::{
     timeline_envelope_painter, timeline_scroll_thumb,
 };
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
-    bus_context_menu, clip_context_menu, menu_host, studio_menu_with_actions, track_context_menu,
-    BusMenu, MenuAnchor, StudioMenuItem, TrackMenu, MENU_ANCHOR_BELOW_DY,
+    bus_context_menu, clip_context_menu, cluster_menu, menu_host, studio_menu_with_actions,
+    technique_marker_menu, track_context_menu, BusMenu, MarkerAction, MenuAnchor, StudioMenuItem,
+    TrackMenu, MENU_ANCHOR_BELOW_DY,
 };
 use crate::ui::song_practice_detail::widgets::track_row::bus_color;
 use crate::ui::song_practice_detail::widgets::track_row::{
@@ -699,9 +700,88 @@ impl SongPracticeDetailScreen {
             Some(OpenMenu::Clip { track_id, .. }) if *track_id == track.id => {
                 Some(clip_context_menu(true).map(Message::ClipMenu))
             }
+            Some(
+                OpenMenu::NoteCluster { track_id, .. }
+                | OpenMenu::MarkerCluster { track_id, .. }
+                | OpenMenu::Marker { track_id, .. },
+            ) if *track_id == track.id => self
+                .marker_menu(track)
+                .map(|m| m.map(Message::MarkerMenu)),
             _ => None,
         };
         menu_host(row, menu, Message::DismissMenu).into()
+    }
+
+    /// The open marker lane menu of `track`, if its marks are still there:
+    /// a cluster's list (each entry its time and the start of its text), or
+    /// a technique marker's menu.
+    fn marker_menu<'a>(&self, track: &AudioTrack) -> Option<Element<'a, MarkerAction>> {
+        let entry = |at: i64, others: &mut dyn Iterator<Item = i64>, text: &str| {
+            format!("{}  {}", time_label_among(at, others), first_words(text))
+        };
+        match self.menu.as_ref()? {
+            OpenMenu::NoteCluster { ids, .. } => {
+                let notes: Vec<_> = ids
+                    .iter()
+                    .filter_map(|id| track.notes.iter().find(|n| n.id == *id))
+                    .collect();
+                let entries = notes
+                    .iter()
+                    .map(|n| {
+                        let mut others = notes
+                            .iter()
+                            .filter(|o| o.id != n.id)
+                            .map(|o| o.position_ms);
+                        (
+                            entry(n.position_ms, &mut others, &n.content),
+                            MarkerAction::EditNote(n.id.clone()),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                (!entries.is_empty()).then(|| cluster_menu(entries))
+            }
+            OpenMenu::MarkerCluster { ids, .. } => {
+                let markers: Vec<_> = ids
+                    .iter()
+                    .filter_map(|id| track.technique_markers.iter().find(|m| m.id == *id))
+                    .collect();
+                let entries = markers
+                    .iter()
+                    .map(|m| {
+                        let mut others = markers
+                            .iter()
+                            .filter(|o| o.id != m.id)
+                            .map(|o| o.position_ms);
+                        (
+                            entry(m.position_ms, &mut others, &m.technique_name),
+                            MarkerAction::ShowMarker(m.id.clone()),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                (!entries.is_empty()).then(|| cluster_menu(entries))
+            }
+            OpenMenu::Marker { marker_id, .. } => {
+                let m = track
+                    .technique_markers
+                    .iter()
+                    .find(|m| m.id == *marker_id)?;
+                let time = match m.end_ms {
+                    Some(end) if end > m.position_ms => format!(
+                        "{} \u{2192} {}",
+                        time_label_among(m.position_ms, std::iter::empty()),
+                        time_label_among(end, std::iter::empty())
+                    ),
+                    _ => time_label_among(m.position_ms, std::iter::empty()),
+                };
+                Some(technique_marker_menu(
+                    &m.technique_name,
+                    &time,
+                    &m.id,
+                    Some(m.technique_id.as_str()),
+                ))
+            }
+            _ => None,
+        }
     }
 
     /// `_showTrackMenu`'s flags, for the take as the practice holds it now.
@@ -2324,4 +2404,32 @@ mod animations {
             "{sent:?}"
         );
     }
+}
+
+/// The start of a note's text for a menu row: its first words, up to six
+/// and 32 characters, then an ellipsis where it goes on.
+pub(super) fn first_words(text: &str) -> String {
+    const WORDS: usize = 6;
+    const CHARS: usize = 32;
+    let whole = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    for word in whole.split(' ').take(WORDS) {
+        let next = if out.is_empty() {
+            word.to_string()
+        } else {
+            format!("{out} {word}")
+        };
+        if next.chars().count() > CHARS {
+            break;
+        }
+        out = next;
+    }
+    if out.is_empty() {
+        // One word longer than the room: its start.
+        out = whole.chars().take(CHARS).collect();
+    }
+    if out.len() < whole.len() {
+        out.push('\u{2026}');
+    }
+    out
 }

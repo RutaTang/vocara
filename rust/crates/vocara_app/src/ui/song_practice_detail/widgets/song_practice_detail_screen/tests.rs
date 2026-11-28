@@ -2425,6 +2425,7 @@ fn the_technique_picker_lists_the_library_and_adds_the_pick() {
         track_id: "t1".into(),
         message: analysis_lanes::Message::EditTechnique(marker),
     });
+    h.click(crate::ui::song_practice_detail::widgets::track_context_menu::REMOVE_MARKER);
     let Dialog::Confirm(confirm) = h.dialog() else {
         panic!("a confirmation");
     };
