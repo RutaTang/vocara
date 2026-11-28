@@ -19,7 +19,7 @@ use crate::router::{Navigation, Route};
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, Dialog, DialogMotion, DialogResult};
 use crate::ui::snack::{SnackBar, SnackStyle};
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
-    normalize_marker_range, DockTab, Effect, LyricsMode, Reply, RightTab, Started,
+    normalize_marker_range, DockTab, Effect, LyricsMode, Reply, RightTab, Started, TechniqueNames,
 };
 use crate::ui::song_practice_detail::widgets::analysis_lanes;
 use crate::ui::song_practice_detail::widgets::bottom_dock::{self, resized_height};
@@ -211,6 +211,8 @@ impl SongPracticeDetailScreen {
             Message::RemoteApplied(event) => {
                 let fx = self.vm.on_remote_applied(&event);
                 self.absorb(fx, &mut step);
+                // A technique renamed or deleted on another device.
+                self.read_technique_names(&mut step);
             }
             Message::SnackExpired(seq) => self.snacks.expired(seq, Instant::now()),
             Message::SnackSwiped(seq) => self.snacks.swiped(seq, Instant::now()),
@@ -271,6 +273,13 @@ impl SongPracticeDetailScreen {
         self.absorb(started.effects, step);
     }
 
+    /// Reads the technique library for the names the markers read (a
+    /// picker's read takes them in too).
+    pub(super) fn read_technique_names(&mut self, step: &mut Step) {
+        let started = self.vm.available_techniques();
+        self.await_call(started, Awaited::TechniqueNames, step);
+    }
+
     fn reply(&mut self, reply: Reply, step: &mut Step) {
         let call = match &reply {
             Reply::Done(call)
@@ -302,9 +311,18 @@ impl SongPracticeDetailScreen {
                 self.continue_run(run, step);
             }
             (Awaited::Techniques(seq), Reply::Techniques { techniques, .. }) => {
+                if techniques.is_some() {
+                    self.shown.technique_names = TechniqueNames::new(techniques.as_deref());
+                }
                 // A list for a picker that is gone has nowhere to land.
                 if let Some(open) = self.picker.as_mut().filter(|p| p.seq == seq) {
                     open.picker.loaded(techniques);
+                }
+            }
+            (Awaited::TechniqueNames, Reply::Techniques { techniques, .. }) => {
+                // A read that failed leaves the names as they were.
+                if techniques.is_some() {
+                    self.shown.technique_names = TechniqueNames::new(techniques.as_deref());
                 }
             }
             (Awaited::LyricsImport(ticket), _) => {
@@ -1472,7 +1490,9 @@ impl SongPracticeDetailScreen {
         }) else {
             return;
         };
-        let dialog = ConfirmDialog::new(format!("Remove \"{}\"?", marker.technique_name))
+        // By its technique's name now, as the marker reads.
+        let name = self.shown.technique_names.of(&marker).name;
+        let dialog = ConfirmDialog::new(format!("Remove \"{name}\"?"))
             .body("This removes the technique marker from this take. This cannot be undone.")
             .confirm_label("Remove");
         self.ask(
@@ -1909,7 +1929,12 @@ impl SongPracticeDetailScreen {
     pub(super) fn refresh(&mut self, step: &mut Step) {
         self.vm.drain_engine_events();
         if self.vm.practice().is_none() {
-            self.shown = super::Shown::default();
+            // The library's names are not the practice's: read before it
+            // loaded, they stay.
+            self.shown = super::Shown {
+                technique_names: std::mem::take(&mut self.shown.technique_names),
+                ..super::Shown::default()
+            };
             self.lane_images.clear();
             self.voiceprint.clear();
             return;

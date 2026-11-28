@@ -127,7 +127,9 @@ use crate::ui::song_practice_detail::widgets::voiceprint_view::{
 use crate::ui::technique_library::view_model::technique_detail_view_model::{
     Answer, Done, Effect, Job, Next, TechniqueDetailDeps, TechniqueDetailViewModel,
 };
-use crate::ui::technique_library::view_model::technique_library_view_model::name_taken_message;
+use crate::ui::technique_library::view_model::technique_library_view_model::{
+    delete_body, name_taken_message,
+};
 use crate::ui::{Screen, SnackBar, Update};
 
 /// The header's title while editing.
@@ -849,6 +851,7 @@ impl TechniqueDetailScreen {
                     self.snack_into(DELETE_FAILED);
                 }
             }
+            Answer::MarkersCounted(markers) => self.confirm_delete(markers, step),
         }
     }
 
@@ -1033,16 +1036,26 @@ impl TechniqueDetailScreen {
         self.snack_into(&why);
     }
 
-    /// `_delete`: confirm, then delete.
+    /// `_delete`: the markers on takes that use the technique counted, then
+    /// confirm ([`Self::confirm_delete`]), then delete.
     fn delete(&mut self, step: &mut Step) {
+        if self.editing || self.vm.technique().is_none() {
+            return;
+        }
+        let next = self.vm.count_markers();
+        self.absorb(next, step);
+    }
+
+    /// The delete's question, saying how many markers use the technique.
+    fn confirm_delete(&mut self, markers: usize, step: &mut Step) {
         if self.editing {
             return;
         }
         let Some(t) = self.vm.technique() else {
             return;
         };
-        let dialog = ConfirmDialog::new(format!("Delete \"{}\"?", t.name))
-            .body("This removes the technique and its example clips. This cannot be undone.");
+        let dialog =
+            ConfirmDialog::new(format!("Delete \"{}\"?", t.name)).body(delete_body(markers));
         step.update.dialog =
             Update::dialog(dialog, |r| Message::DeleteConfirmed(r.confirmed())).dialog;
     }

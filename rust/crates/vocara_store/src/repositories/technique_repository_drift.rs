@@ -666,4 +666,17 @@ impl TechniqueRepository for TechniqueRepositoryDrift {
                 .journal("techniques", id, op::TOMBSTONE, &s.hlc, "", None)
         })
     }
+
+    fn marker_count(&self, id: &str) -> Result<usize> {
+        let count: i64 = self.db.query_row(
+            "SELECT COUNT(*) FROM technique_markers m \
+             JOIN tracks t ON t.id = m.track_id \
+             JOIN practices p ON p.id = t.practice_id \
+             WHERE m.technique_id = ?1 AND m.deleted_at IS NULL \
+             AND t.deleted_at IS NULL AND p.deleted_at IS NULL",
+            [id],
+            |row| row.get(0),
+        )?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
 }

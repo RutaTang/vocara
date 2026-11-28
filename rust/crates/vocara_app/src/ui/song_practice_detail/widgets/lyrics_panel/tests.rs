@@ -221,6 +221,7 @@ struct Vm {
     revision: u64,
     track: Option<AudioTrack>,
     all_notes: Vec<NoteRef>,
+    technique_names: TechniqueNames,
 }
 
 impl Vm {
@@ -253,6 +254,7 @@ impl Vm {
             revision: 0,
             track: None,
             all_notes: Vec::new(),
+            technique_names: TechniqueNames::default(),
         }
     }
 
@@ -317,6 +319,7 @@ impl Vm {
             selected_track: self.track.as_ref(),
             selected_track_notes: self.track.as_ref().map_or(&[], |t| &t.notes),
             selected_track_techniques: self.track.as_ref().map_or(&[], |t| &t.technique_markers),
+            technique_names: &self.technique_names,
             all_notes: &self.all_notes,
             under_dialog: self.under_dialog,
             revision: self.revision,

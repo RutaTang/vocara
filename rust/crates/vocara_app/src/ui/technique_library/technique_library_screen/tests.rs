@@ -229,6 +229,8 @@ impl Harness {
                 name: name.to_string()
             }]
         );
+        // The markers that use it counted: the question is asked.
+        self.run_effects();
     }
 }
 
@@ -851,6 +853,69 @@ fn a_delete_asks_first_and_a_cancel_deletes_nothing() {
         .unwrap()
         .is_empty());
     assert_eq!(h.screen.snack(), None);
+}
+
+// Deleting a technique that markers on takes use said nothing of them, and
+// they went on with a name the library no longer had: the question says
+// how many, and that they keep its name.
+#[test]
+fn a_delete_says_how_many_markers_on_takes_use_the_technique() {
+    use vocara_model::models::audio_track::{AudioTrack, AudioTrackKind};
+    use vocara_model::models::song_practice::SongPractice;
+    use vocara_model::models::technique_marker::TechniqueMarker;
+    use vocara_model::util::dart_date_time::DateTime;
+
+    let twang = stored("Twang", &[]);
+    let mut h = Harness::library(vec![twang.clone(), stored("Belting", &[])]);
+    let songs = Arc::clone(&h.services.song_repo);
+    let practice = songs.create_practice("Song").expect("created");
+    let now = DateTime::now();
+    let marker = |at| TechniqueMarker {
+        id: new_id(),
+        position_ms: at,
+        end_ms: None,
+        technique_id: twang.id.clone(),
+        technique_name: "Twang".into(),
+        created_at: now,
+        updated_at: now,
+    };
+    let mut take = AudioTrack::new(new_id(), AudioTrackKind::Vocal, "Take 1", now);
+    take.technique_markers = vec![marker(0), marker(1000)];
+    songs
+        .save_practice(&SongPractice {
+            vocal_tracks: vec![Arc::new(take)],
+            ..practice
+        })
+        .expect("saved");
+    h.settle();
+    let body = |h: &Harness| match &h.dialog {
+        Some(DialogRequest {
+            dialog: Dialog::Confirm(confirm),
+            ..
+        }) => confirm.body.clone(),
+        _ => panic!("a confirmation"),
+    };
+
+    h.delete_card("Twang");
+    assert_eq!(
+        body(&h).as_deref(),
+        Some(
+            "This removes the technique and its example clips. 2 markers on your takes use it; \
+             they keep its name, shown as deleted. This cannot be undone."
+        )
+    );
+    h.answer(DialogResult::Confirmed(false));
+    // None use Belting: nothing is said of markers.
+    h.delete_card("Belting");
+    assert_eq!(
+        body(&h).as_deref(),
+        Some("This removes the technique and its example clips. This cannot be undone.")
+    );
+    assert_eq!(
+        delete_body(1),
+        "This removes the technique and its example clips. 1 marker on your takes uses it; it \
+         keeps its name, shown as deleted. This cannot be undone."
+    );
 }
 
 // The command dropped the second as re-entry: the technique stayed and the

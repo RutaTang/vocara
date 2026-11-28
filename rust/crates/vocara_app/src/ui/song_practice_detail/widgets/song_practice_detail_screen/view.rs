@@ -148,6 +148,7 @@ pub(super) fn panel_data<'a>(
             .map(|t| &**t),
         selected_track_notes: &shown.notes,
         selected_track_techniques: &shown.techniques,
+        technique_names: &shown.technique_names,
         all_notes: &shown.all_notes,
         under_dialog,
         revision: vm.revision(),
@@ -742,6 +743,7 @@ impl SongPracticeDetailScreen {
         let lanes = analysis_lanes(track, vm.analysis().lanes_for(id), dur, ms(vm.position()))
             .view_start_ms(view_start)
             .color(color)
+            .technique_names(&self.shown.technique_names)
             .metrics(metrics_loading, metrics)
             .spectrogram(spectrogram_loading, spectrogram, image)
             .lacks_data(!vm.analysis().live_monitor() && lacks, vm.revision());

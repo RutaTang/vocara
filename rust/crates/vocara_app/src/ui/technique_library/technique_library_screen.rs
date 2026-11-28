@@ -65,7 +65,7 @@ use crate::app::library::RemoteAppliedBroadcast;
 
 use self::anchored::Anchored;
 use super::view_model::technique_library_view_model::{
-    Done, Effect, TechniqueLibraryViewModel, UNTAGGED_FILTER,
+    delete_body, Done, Effect, TechniqueLibraryViewModel, UNTAGGED_FILTER,
 };
 use super::widgets::technique_dialogs::NewTechniqueDialog;
 use crate::router::{Navigation, Route};
@@ -359,10 +359,11 @@ impl TechniqueLibraryScreen {
                 Some(navigation) => Update::navigate(navigation).into(),
                 None => Step::none(),
             },
-            Message::Delete { id, name } => Update::dialog(
-                ConfirmDialog::new(format!("Delete \"{name}\"?")).body(
-                    "This removes the technique and its example clips. This cannot be undone.",
-                ),
+            // The markers on takes that use it counted first, which the
+            // question gives.
+            Message::Delete { id, name } => Step::effect(Some(self.vm.count_markers(id, name))),
+            Message::Landed(Done::MarkersCounted { id, name, markers }) => Update::dialog(
+                ConfirmDialog::new(format!("Delete \"{name}\"?")).body(delete_body(markers)),
                 move |result| Message::DeleteConfirmed {
                     id,
                     confirmed: result.confirmed(),

@@ -2903,6 +2903,25 @@ impl TechniqueDetailViewModel {
         );
     }
 
+    /// How many markers on takes use the technique, for its delete's
+    /// question: answered as [`Answer::MarkersCounted`].
+    pub fn count_markers(&mut self) -> Next {
+        let mut next = Next::default();
+        let repository = Arc::clone(&self.repository);
+        let id = self.technique_id.clone();
+        self.spawn(
+            &mut next,
+            JobKind::CountMarkers,
+            &Keep::default(),
+            move || repository.marker_count(&id).unwrap_or(0),
+            |_, count, next| {
+                next.answers
+                    .push(Answer::MarkersCounted(count.unwrap_or(0)))
+            },
+        );
+        next
+    }
+
     /// Deletes this technique and its example files. Answers
     /// ([`Answer::Deleted`]) whether it persisted (the caller navigates back
     /// on success).

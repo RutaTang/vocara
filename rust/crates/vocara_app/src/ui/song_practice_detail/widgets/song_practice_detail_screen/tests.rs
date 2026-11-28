@@ -253,6 +253,11 @@ impl TechniqueRepository for MemTechniques {
     }
 
     fn save_technique(&self, technique: &Technique) -> vocara_store::Result<Technique> {
+        let mut list = guard(&self.0);
+        match list.iter_mut().find(|t| t.id == technique.id) {
+            Some(kept) => *kept = technique.clone(),
+            None => list.push(technique.clone()),
+        }
         Ok(technique.clone())
     }
 
@@ -264,7 +269,8 @@ impl TechniqueRepository for MemTechniques {
         Err(store_error("not faked"))
     }
 
-    fn delete_technique(&self, _id: &str) -> vocara_store::Result<()> {
+    fn delete_technique(&self, id: &str) -> vocara_store::Result<()> {
+        guard(&self.0).retain(|t| t.id != id);
         Ok(())
     }
 }
@@ -1051,6 +1057,8 @@ struct Harness {
     navigations: Vec<Navigation>,
     dialog: Option<DialogRequest<Message>>,
     size: Size,
+    /// The technique library the page reads.
+    techniques: Arc<dyn TechniqueRepository>,
 }
 
 /// The app's fonts (Inter, and the Lucide icons), so text measures as it
@@ -1099,6 +1107,7 @@ impl Harness {
             deps,
             options,
         } = Fakes::new(setup, &services);
+        let techniques = Arc::clone(&deps.technique_repository);
         let (screen, step) = SongPracticeDetailScreen::open("p1".into(), &services, deps, options);
         let (tx, rx) = mpsc::channel();
         let mut h = Harness {
@@ -1116,6 +1125,7 @@ impl Harness {
             navigations: Vec::new(),
             dialog: None,
             size: Size::new(1440.0, 1000.0),
+            techniques,
         };
         h.absorb(step);
         if settle {
@@ -2451,6 +2461,76 @@ fn the_technique_picker_lists_the_library_and_adds_the_pick() {
     h.answer(DialogResult::Confirmed(true));
     h.settle();
     assert!(h.track("t1").technique_markers.is_empty());
+}
+
+// A technique renamed in the library left its markers on the old name, and
+// one deleted left them reading like a newer technique of that name: a
+// marker reads its technique's name now, and one whose technique is gone
+// keeps the name it was made with, faint, saying so under the pointer.
+#[test]
+fn a_marker_reads_its_techniques_name_now_and_says_when_it_was_deleted() {
+    use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::DELETED_TECHNIQUE;
+    use vocara_model::models::technique_marker::TechniqueMarker;
+    let marker = |id: &str, technique_id: &str, name: &str, at_ms| TechniqueMarker {
+        id: id.into(),
+        position_ms: at_ms,
+        end_ms: None,
+        technique_id: technique_id.into(),
+        technique_name: name.into(),
+        created_at: at(),
+        updated_at: at(),
+    };
+    let mut t = take("t1", "Take 1");
+    t.technique_markers = vec![
+        marker("m1", "T1", "Head voice", 1000),
+        marker("m2", "T2", "Twang voice", 3000),
+    ];
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![t]),
+        techniques: vec![Technique::new("T1", "Falsetto", at(), at())],
+        ..Setup::default()
+    });
+    h.send(Message::Lyrics(lyrics_panel::Message::SetRightTab(
+        lyrics_panel::RightTab::Techniques,
+    )));
+    assert!(h.shows("Falsetto"), "by its name now");
+    assert!(!h.shows("Head voice"));
+    assert!(h.shows("Twang voice"), "gone: the name it was made with");
+    let remove_title = |h: &mut Harness, marker: &str| {
+        h.send(Message::Lanes {
+            track_id: "t1".into(),
+            message: analysis_lanes::Message::EditTechnique(marker.into()),
+        });
+        let Dialog::Confirm(confirm) = h.dialog() else {
+            panic!("a confirmation");
+        };
+        let title = confirm.title.clone();
+        h.answer(DialogResult::Confirmed(false));
+        title
+    };
+    assert_eq!(remove_title(&mut h, "m1"), "Remove \"Falsetto\"?");
+
+    // Renamed again in the library the picker opened: back on the page,
+    // the marker reads the new name.
+    h.techniques
+        .save_technique(&Technique::new("T1", "Head register", at(), at()))
+        .expect("renamed");
+    let step = h.screen.on_returned();
+    h.absorb(step);
+    h.settle();
+    assert!(h.shows("Head register"));
+    assert_eq!(remove_title(&mut h, "m1"), "Remove \"Head register\"?");
+    assert_eq!(
+        h.screen
+            .shown
+            .technique_names
+            .of(&marker("m2", "T2", "Twang voice", 0)),
+        crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::MarkerName {
+            name: "Twang voice",
+            deleted: true,
+        }
+    );
+    assert!(DELETED_TECHNIQUE.contains("deleted from the library"));
 }
 
 /// The characters the open note editor's field took.

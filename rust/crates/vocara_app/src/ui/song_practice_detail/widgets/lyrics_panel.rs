@@ -100,10 +100,14 @@ use crate::ui::core::widgets::controls::{
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, Glyph, Part};
+use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::text_field::editor::{self as text_editor, text_editor};
 use crate::ui::core::widgets::visible_drop_target::visible_drop_target;
 use crate::ui::core::widgets::wrap::Wrap;
+use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
+    MarkerName, TechniqueNames, DELETED_TECHNIQUE,
+};
 
 #[cfg(test)]
 mod tests;
@@ -284,6 +288,8 @@ pub struct RightPanelData<'a> {
     pub selected_track_notes: &'a [PracticeNote],
     /// `vm.selectedTrackTechniques`.
     pub selected_track_techniques: &'a [TechniqueMarker],
+    /// The library's names, which the markers read.
+    pub technique_names: &'a TechniqueNames,
     /// `vm.allNotes`.
     pub all_notes: &'a [NoteRef],
     /// A dialog is over the page (Dart's `!ModalRoute.isCurrentOf(context)`):
@@ -1966,6 +1972,7 @@ fn techniques_view<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
         for m in data.selected_track_techniques {
             items = items.push(technique_tile(
                 m,
+                data.technique_names.of(m),
                 seek(m.position_ms),
                 Message::EditTechnique {
                     track_id: track.id.clone(),
@@ -1980,10 +1987,13 @@ fn techniques_view<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
 /// The remove button's tooltip (and label) on a technique card.
 pub const REMOVE_TECHNIQUE: &str = "Remove technique";
 
-/// `_TechniqueTile`: the marker's time, glyph and technique, and a remove
-/// button.
+/// `_TechniqueTile`: the marker's time, glyph and technique (by its name
+/// now), and a remove button. A marker whose technique was deleted from the
+/// library reads faint and says so under the pointer: it is not the
+/// technique a newer one of its name is.
 fn technique_tile<'a>(
     marker: &'a TechniqueMarker,
+    name: MarkerName<'a>,
     on_tap: Message,
     on_remove: Message,
 ) -> Element<'a, Message> {
@@ -1991,17 +2001,37 @@ fn technique_tile<'a>(
         .panel()
         .icon_size(13.0)
         .tooltip(REMOVE_TECHNIQUE);
+    let label = studio_text(name.name)
+        .size(type_scale::BODY)
+        .line_height(iced::Pixels(type_scale::LINE))
+        .color(if name.deleted {
+            Studio::TEXT_FAINT
+        } else {
+            Studio::TEXT_PRIMARY
+        })
+        .width(Length::Fill)
+        .ellipsis(1);
+    let label: Element<'a, Message> = if name.deleted {
+        material_tooltip(label, DELETED_TECHNIQUE, 6.0)
+            .max_width(240.0)
+            .into()
+    } else {
+        label.into()
+    };
     let content = row![
         time_chip(marker.position_ms, marker.end_ms),
         Space::new().width(8),
-        line_icon(glyphs::PULSE, 12.0, Studio::TEXT_SECONDARY),
+        line_icon(
+            glyphs::PULSE,
+            12.0,
+            if name.deleted {
+                Studio::TEXT_FAINT
+            } else {
+                Studio::TEXT_SECONDARY
+            }
+        ),
         Space::new().width(6),
-        studio_text(marker.technique_name.as_str())
-            .size(type_scale::BODY)
-            .line_height(iced::Pixels(type_scale::LINE))
-            .color(Studio::TEXT_PRIMARY)
-            .width(Length::Fill)
-            .ellipsis(1),
+        label,
         remove,
     ]
     .align_y(Vertical::Center);

@@ -449,9 +449,11 @@ fn the_header_ignores_a_double_click_across_a_mode_switch() {
     assert!(!h.screen.editing(), "saved, back in the read view");
     // The second click of a double-click on Save lands on Delete.
     h.click("Delete");
+    h.settle();
     assert!(h.dialog.is_none(), "no Delete dialog");
     h.settle_header();
     h.click("Delete");
+    h.settle();
     assert!(matches!(h.dialog(), Dialog::Confirm(d) if d.title == "Delete \"Twang\"?"));
 }
 
@@ -866,6 +868,8 @@ fn keep_editing_gives_the_keyboard_back_to_the_field_in_use() {
 fn delete_confirms_then_goes_back_to_the_library() {
     let mut h = Harness::loaded(Setup::new(twang(ID, vec![])));
     h.click("Delete");
+    // The markers that use it counted (none here), then the question.
+    h.settle();
     let Dialog::Confirm(d) = h.dialog() else {
         panic!("a confirm dialog")
     };
@@ -878,6 +882,7 @@ fn delete_confirms_then_goes_back_to_the_library() {
     assert_eq!(h.setup.repo.st().deletes, 0);
 
     h.click("Delete");
+    h.settle();
     h.answer(DialogResult::Confirmed(true));
     h.settle();
     assert_eq!(h.setup.repo.st().deletes, 1);

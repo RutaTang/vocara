@@ -77,6 +77,7 @@ use crate::ui::core::theme::{alpha, boxed, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::controls::{tab, tab_strip, TabSize};
 use crate::ui::core::widgets::fading_scrollbar::scrollable;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, Glyph};
+use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::painter::{KeyedCache, Same};
 use crate::ui::core::widgets::spectrogram_painter::{
     FrequencyGridPainter, PowerSpectrumPainter, RenderRequest, Rendered, SpectrogramImage,
@@ -85,6 +86,9 @@ use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::waveform_painter::PlayheadPainter;
 use crate::ui::core::widgets::wrap::Wrap;
 pub use crate::ui::song_practice_detail::view_model::analysis_cache::AnalysisLane;
+use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
+    TechniqueNames, DELETED_TECHNIQUE,
+};
 
 #[cfg(test)]
 mod tests;
@@ -332,6 +336,7 @@ pub struct AnalysisLanes<'a> {
     spectrogram: Option<Arc<Spectrogram>>,
     image: Option<&'a LaneImage>,
     lacks_data: Option<u64>,
+    technique_names: Option<&'a TechniqueNames>,
 }
 
 /// The lanes of `track` (`vm.analysis.lanesFor(id)`: `lanes`) on a lane
@@ -357,10 +362,18 @@ pub fn analysis_lanes(
         spectrogram: None,
         image: None,
         lacks_data: None,
+        technique_names: None,
     }
 }
 
 impl<'a> AnalysisLanes<'a> {
+    /// The library's names, which the technique markers read (without, the
+    /// names they were made with).
+    pub fn technique_names(mut self, names: &'a TechniqueNames) -> Self {
+        self.technique_names = Some(names);
+        self
+    }
+
     /// The take's colour (`track_row::take_color`), which its loudness
     /// envelope and technique chips are drawn in.
     pub fn color(mut self, color: Color) -> Self {
@@ -466,7 +479,14 @@ impl<'a> From<AnalysisLanes<'a>> for Element<'a, Message> {
             parts.push(notes_part(track, dur, view_start, position));
         }
         if l.lanes.contains(&AnalysisLane::Technique) {
-            parts.push(technique_part(track, l.color, dur, view_start, position));
+            parts.push(technique_part(
+                track,
+                l.technique_names,
+                l.color,
+                dur,
+                view_start,
+                position,
+            ));
         }
         // The header column: the first lane's cell reaches up beside the
         // tab bar; the bodies sit under it.
@@ -1550,6 +1570,18 @@ impl MarkerStyle {
             label_font: font::MEDIUM,
         }
     }
+
+    /// The style faint: for a marker of a technique deleted from the
+    /// library, which is not the technique a newer one of its name is.
+    pub fn faint(self) -> MarkerStyle {
+        MarkerStyle {
+            icon_color: alpha(self.icon_color, 0.45),
+            fill: alpha(self.fill, 0.45),
+            border: alpha(self.border, 0.45),
+            label_color: Studio::TEXT_FAINT,
+            ..self
+        }
+    }
 }
 
 /// One marker to render on a marker lane (`_LaneItem`) — a point (when
@@ -1561,6 +1593,9 @@ pub struct LaneItem {
     pub end_ms: Option<i64>,
     pub label: String,
     pub on_tap: Message,
+    /// What it marks is gone (a technique deleted from the library): its
+    /// chip is faint and says this under the pointer.
+    pub gone: Option<&'static str>,
 }
 
 impl LaneItem {
@@ -1603,6 +1638,7 @@ fn notes_part<'a>(
             end_ms: n.end_ms,
             label: n.content.clone(),
             on_tap: Message::EditNote(n.id.clone()),
+            gone: None,
         })
         .collect();
     marker_lane(
@@ -1629,6 +1665,7 @@ pub fn technique_lane<'a>(
 ) -> Element<'a, Message> {
     technique_part(
         track,
+        None,
         Studio::track_color(0),
         timeline_duration_ms,
         view_start_ms,
@@ -1637,22 +1674,31 @@ pub fn technique_lane<'a>(
     .row()
 }
 
-/// The technique lane's [`LanePart`], its chips in the take's `color`.
+/// The technique lane's [`LanePart`], its chips in the take's `color`, each
+/// by its technique's name now (`names`; without, the name it was made
+/// with), faint for a technique deleted from the library.
 fn technique_part<'a>(
     track: &AudioTrack,
+    names: Option<&TechniqueNames>,
     color: Color,
     timeline_duration_ms: i64,
     view_start_ms: i64,
     position_ms: i64,
 ) -> LanePart<'a> {
+    let unread = TechniqueNames::default();
+    let names = names.unwrap_or(&unread);
     let items = track
         .technique_markers
         .iter()
-        .map(|m| LaneItem {
-            start_ms: m.position_ms,
-            end_ms: m.end_ms,
-            label: m.technique_name.clone(),
-            on_tap: Message::EditTechnique(m.id.clone()),
+        .map(|m| {
+            let name = names.of(m);
+            LaneItem {
+                start_ms: m.position_ms,
+                end_ms: m.end_ms,
+                label: name.name.to_string(),
+                on_tap: Message::EditTechnique(m.id.clone()),
+                gone: name.deleted.then_some(DELETED_TECHNIQUE),
+            }
         })
         .collect();
     marker_lane(
@@ -1717,17 +1763,26 @@ fn marker_lane<'a>(
         let mut chips: Vec<Chip<'a>> = items
             .iter()
             .filter_map(|it| {
+                let style = if it.gone.is_some() {
+                    style.faint()
+                } else {
+                    style
+                };
+                let tip = |label: Element<'a, Message>| match it.gone {
+                    Some(tip) => material_tooltip(label, tip, 6.0).max_width(240.0).into(),
+                    None => label,
+                };
                 Some(
                     match marker_box(it.start_ms, it.end_ms, dur, view_start, w)? {
                         MarkerBox::Range { left, width } => Chip {
                             left: left as f32,
                             bar: Some((width as f32, range_bar(style, it.on_tap.clone()))),
-                            label: range_label(style, &it.label, it.on_tap.clone()),
+                            label: tip(range_label(style, &it.label, it.on_tap.clone())),
                         },
                         MarkerBox::Point { left } => Chip {
                             left: left as f32,
                             bar: None,
-                            label: marker_chip(style, &it.label, it.on_tap.clone()),
+                            label: tip(marker_chip(style, &it.label, it.on_tap.clone())),
                         },
                     },
                 )
