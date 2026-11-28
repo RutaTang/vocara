@@ -2916,6 +2916,55 @@ fn the_interpretation_switcher_opens_its_menu_and_creates_one() {
     assert!(h.shows("Tender"), "the chip shows the new interpretation");
 }
 
+// With twenty interpretations at the smallest window the menu opened at
+// its top: the current one (the twentieth) was checked out of sight, and
+// New, Rename and Delete lay below the fold with no sign the menu scrolled.
+#[test]
+fn a_long_interpretation_menu_opens_on_the_current_one_with_its_actions_in_sight() {
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.versions = (1..=20)
+        .map(|n| {
+            Arc::new(TakeVersion::new(
+                format!("v{n}"),
+                format!("Interpretation {n}"),
+                at(),
+            ))
+        })
+        .collect();
+    p.active_version_id = Some("v20".into());
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    h.size = Size::new(1100.0, 720.0);
+    h.click("Interpretation 20");
+    assert_eq!(h.screen.open_menu(), Some(&OpenMenu::Interpretations));
+    let shown = |h: &Harness, label: &str, n: usize| {
+        let target = h.ui().find(nth(label, n)).ok()?;
+        target.visible_bounds().map(|v| (v, target.bounds()))
+    };
+    // The chip reads it too: the menu's row is the second.
+    let (row, whole) = shown(&h, "Interpretation 20", 1).expect("the current row in view");
+    assert_eq!(row.height, whole.height, "whole, not cut at an edge");
+    assert!(
+        shown(&h, "Interpretation 1", 0).is_none(),
+        "the list opened scrolled to it"
+    );
+    for action in ["New interpretation", "Rename", "Delete"] {
+        let (seen, whole) = shown(&h, action, 0).unwrap_or_else(|| panic!("{action} in sight"));
+        assert_eq!(seen.height, whole.height, "{action} whole");
+        assert!(seen.y > row.y, "{action} under the list");
+    }
+    // The list's edge cuts a row half through: it reads as one that scrolls.
+    let (top, whole) = (1..20)
+        .find_map(|n| shown(&h, &format!("Interpretation {n}"), 0))
+        .expect("rows above the current one");
+    assert!(
+        top.height < whole.height,
+        "the topmost row shown is cut: {top:?} of {whole:?}"
+    );
+}
+
 // The interpretation's delete was the one delete dialog that did not say
 // it cannot be undone.
 #[test]

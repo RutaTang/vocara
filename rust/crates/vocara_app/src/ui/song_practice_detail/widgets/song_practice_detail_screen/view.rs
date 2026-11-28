@@ -71,8 +71,8 @@ use crate::ui::song_practice_detail::widgets::timeline::{
     timeline_envelope_painter, timeline_scroll_thumb,
 };
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
-    bus_context_menu, clip_context_menu, menu_host, studio_menu, track_context_menu, BusMenu,
-    MenuAnchor, StudioMenuItem, TrackMenu, MENU_ANCHOR_BELOW_DY,
+    bus_context_menu, clip_context_menu, menu_host, studio_menu_with_actions, track_context_menu,
+    BusMenu, MenuAnchor, StudioMenuItem, TrackMenu, MENU_ANCHOR_BELOW_DY,
 };
 use crate::ui::song_practice_detail::widgets::track_row::bus_color;
 use crate::ui::song_practice_detail::widgets::track_row::{
@@ -830,7 +830,7 @@ impl SongPracticeDetailScreen {
     /// new / rename / delete (delete only while there is more than one).
     fn interpretations_menu<'a>(&'a self, practice: &'a SongPractice) -> Element<'a, Message> {
         let active = practice.active_version().map(|v| v.id.as_str());
-        let mut items: Vec<StudioMenuItem<InterpretationAction>> = practice
+        let items: Vec<StudioMenuItem<InterpretationAction>> = practice
             .versions
             .iter()
             .map(|v| {
@@ -841,20 +841,20 @@ impl SongPracticeDetailScreen {
                 .selected(Some(v.id.as_str()) == active)
             })
             .collect();
-        items.push(
+        let mut actions = vec![
             StudioMenuItem::new("New interpretation", InterpretationAction::Create)
-                .divider(true)
                 .icon(Icon::Plus),
-        );
-        items.push(StudioMenuItem::new("Rename", InterpretationAction::Rename).icon(Icon::Pencil));
+            StudioMenuItem::new("Rename", InterpretationAction::Rename).icon(Icon::Pencil),
+        ];
         if practice.versions.len() > 1 {
-            items.push(
+            actions.push(
                 StudioMenuItem::new("Delete", InterpretationAction::Delete)
                     .icon(Icon::Trash2)
                     .danger(true),
             );
         }
-        studio_menu(items, 224.0).map(Message::InterpretationMenu)
+        // Many interpretations scroll on their own, under the actions.
+        studio_menu_with_actions(items, actions, 224.0).map(Message::InterpretationMenu)
     }
 
     /// `_BusRow`: an FX bus lane — its header (the stripe, name and ⋯; mute,

@@ -39,11 +39,12 @@ use iced::{
     Rectangle, Renderer, Size, Theme, Vector,
 };
 
+use super::mixer_shared::{current_row, reveal_current};
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{self, font, type_scale, Studio};
 use crate::ui::core::widgets::cap_label::cap_label;
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, StudioPrompt};
-use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable};
+use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, no_scrollbar, scrollable};
 use crate::ui::core::widgets::gesture::{any_tap_event, AnyTap};
 use crate::ui::core::widgets::studio_text::studio_text;
 
@@ -444,6 +445,37 @@ impl<M> StudioMenuItem<M> {
 /// ([`STUDIO_MENU_WIDTH`] by default) — used by the in-app dropdowns so
 /// every menu opens the same way.
 pub fn studio_menu<'a, M: Clone + 'a>(items: Vec<StudioMenuItem<M>>, width: f32) -> Element<'a, M> {
+    menu_card(studio_rows(items), width)
+}
+
+/// [`studio_menu`] with `actions` (one-line rows) held under its `items`:
+/// the items scroll on their own, under the app's scrollbar, and the
+/// actions stay in sight below a divider. A long list (twenty
+/// interpretations) ran its New, Rename and Delete below the menu's fold.
+/// The list's cap ends half a row into the next row, so a list that
+/// scrolls reads as one where it is cut.
+pub fn studio_menu_with_actions<'a, M: Clone + 'a>(
+    items: Vec<StudioMenuItem<M>>,
+    actions: Vec<StudioMenuItem<M>>,
+    width: f32,
+) -> Element<'a, M> {
+    let held = actions.len() as f32 * MENU_ROW_HEIGHT + MENU_DIVIDER_HEIGHT;
+    let room = MENU_MAX_HEIGHT - 2.0 * MENU_PADDING - held;
+    let list_max = ((room / MENU_ROW_HEIGHT - 0.5).floor().max(0.0) + 0.5) * MENU_ROW_HEIGHT;
+    let list = container(fading_scrollbar(scrollable(
+        studio_rows(items).width(Length::Fill),
+    )))
+    .max_height(list_max);
+    container(column![list, menu_divider(), studio_rows(actions)])
+        .width(width)
+        .padding(MENU_PADDING)
+        .style(theme::menu)
+        .clip(true)
+        .into()
+}
+
+/// The rows of a studio menu's `items`, each divider above its item.
+fn studio_rows<'a, M: Clone + 'a>(items: Vec<StudioMenuItem<M>>) -> Column<'a, M> {
     let mut rows = Column::new();
     for it in items {
         if it.divider {
@@ -456,7 +488,7 @@ pub fn studio_menu<'a, M: Clone + 'a>(items: Vec<StudioMenuItem<M>>, width: f32)
         entry.subtitle = it.subtitle;
         rows = rows.push(entry);
     }
-    menu_card(rows, width)
+    rows
 }
 
 /// `showRenameDialog`: the modal text prompt used to name/rename something —
@@ -497,6 +529,9 @@ fn menu_card<'a, M: 'a>(rows: Column<'a, M>, width: f32) -> Element<'a, M> {
     .into()
 }
 
+/// A [`menu_divider`]'s height.
+const MENU_DIVIDER_HEIGHT: f32 = 9.0;
+
 /// `_MenuDivider`: a 1 px `BORDER` separator, 4 px clear of the rows each
 /// side and as wide as the rows' hover.
 fn menu_divider<'a, M: 'a>() -> Element<'a, M> {
@@ -507,7 +542,7 @@ fn menu_divider<'a, M: 'a>() -> Element<'a, M> {
             .style(theme::fill(Studio::BORDER)),
     )
     .width(Length::Fill)
-    .height(9)
+    .height(MENU_DIVIDER_HEIGHT)
     .align_y(Vertical::Center)
     .into()
 }
@@ -644,7 +679,12 @@ impl<'a, M: Clone + 'a> From<MenuRow<M>> for Element<'a, M> {
             ]))
             .style(menu_row_style)
             .on_press(r.on_tap);
-        row.into()
+        // The menu opens scrolled to show it (`MenuHost`).
+        if r.selected {
+            current_row(row)
+        } else {
+            row.into()
+        }
     }
 }
 
@@ -879,6 +919,13 @@ struct HostState {
     /// within the tap slop dismisses (Flutter's barrier dismisses on
     /// a tap's up, of any button).
     barrier: AnyTap,
+    /// Whether the menu was open at the last rebuild.
+    open: bool,
+    /// The menu just opened: its next layout scrolls its current item into
+    /// view (`mixer_shared::reveal_current`), as the inspector's menus
+    /// open. The interpretations' opened at their top, the current one
+    /// (the twentieth) checked out of sight.
+    reveal: bool,
 }
 
 impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for MenuHost<'a, M> {
@@ -895,7 +942,12 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for MenuHost<'a, M> {
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(HostState::default())
+        let open = self.menu.is_some();
+        tree::State::new(HostState {
+            open,
+            reveal: open,
+            ..HostState::default()
+        })
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -906,6 +958,10 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for MenuHost<'a, M> {
     }
 
     fn diff(&self, tree: &mut Tree) {
+        let state = tree.state.downcast_mut::<HostState>();
+        let open = self.menu.is_some();
+        state.reveal |= open && !state.open;
+        state.open = open;
         tree.children.resize_with(2, Tree::empty);
         tree.children[0].diff(&self.content);
         match &self.menu {
@@ -1044,6 +1100,7 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for MenuHost<'a, M> {
                     tree: menu_tree,
                     at,
                     barrier: &mut host.barrier,
+                    reveal: &mut host.reveal,
                     on_dismiss: self.on_dismiss.clone(),
                 })))
             }
@@ -1070,6 +1127,7 @@ struct OpenMenu<'a, 'b, M> {
     tree: &'b mut Tree,
     at: Point,
     barrier: &'b mut AnyTap,
+    reveal: &'b mut bool,
     on_dismiss: M,
 }
 
@@ -1089,8 +1147,12 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for OpenMenu<'_, '_, M> {
             .as_widget_mut()
             .layout(self.tree, renderer, &limits);
         let at = menu_position(self.at, node.size(), bounds);
+        let node = node.move_to(at);
+        if std::mem::take(self.reveal) {
+            reveal_current(self.menu, self.tree, &node, renderer);
+        }
         // The node spans the window (the barrier); its one child is the menu.
-        layout::Node::with_children(bounds, vec![node.move_to(at)])
+        layout::Node::with_children(bounds, vec![node])
     }
 
     fn draw(

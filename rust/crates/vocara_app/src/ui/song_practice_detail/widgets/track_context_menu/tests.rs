@@ -10,7 +10,7 @@ use iced_test::simulator;
 
 use super::*;
 use crate::ui::song_practice_detail::widgets::live_ui::{
-    move_to, press, release, right_click, LiveUi,
+    self, move_to, press, release, right_click, LiveUi,
 };
 
 fn vocal() -> TrackMenu {
@@ -569,6 +569,37 @@ fn the_host_pops_the_menu_where_it_was_right_clicked() {
         ui.run(host_view(true), iced_test::simulator::click()),
         vec![Host::Menu(TrackAction::Rename)]
     );
+}
+
+#[test]
+fn a_studio_menu_opens_scrolled_to_its_current_item_each_time() {
+    // Opened at its top, a current item far down a long list was checked
+    // out of sight (the interpretations' menu).
+    let mut ui = LiveUi::new(Size::new(1000.0, 800.0));
+    let view = |open: bool| {
+        let target = iced::widget::mouse_area(container(text("target")).width(200).height(60))
+            .on_right_press(Host::Open);
+        let items = (1..=40)
+            .map(|n| {
+                StudioMenuItem::new(format!("Item {n}"), TrackAction::Rename).selected(n == 33)
+            })
+            .collect();
+        let menu = open.then(|| studio_menu(items, STUDIO_MENU_WIDTH).map(Host::Menu));
+        Element::from(menu_host(target, menu, Host::Dismiss))
+    };
+    let shown = |ui: &mut LiveUi, open: bool, label: &str| {
+        ui.find(view(open), label)
+            .and_then(|t| t.visible_bounds().map(|v| (v, t.bounds())))
+    };
+    ui.point_at(Point::new(50.0, 30.0));
+    for _ in 0..2 {
+        assert_eq!(ui.run(view(false), right_click()), vec![Host::Open]);
+        let (seen, whole) = shown(&mut ui, true, "Item 33").expect("the current item in view");
+        assert_eq!(seen.height, whole.height, "whole");
+        assert!(shown(&mut ui, true, "Item 1").is_none(), "scrolled to it");
+        // Closed, and opened again: shown again.
+        let _ = ui.run(view(false), [live_ui::redraw()]);
+    }
 }
 
 #[test]
