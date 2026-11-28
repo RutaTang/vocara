@@ -133,8 +133,9 @@ impl VoiceMetrics {
         self.active.get(fr) == Some(&1) && f0.is_finite() && f0 > 0.0
     }
 
-    /// Per frame, whether it measures its note's timbre ([`steady_frames`]
-    /// of the voiced frames, or the [steady] mask a merge placed): what the
+    /// Per frame, whether it measures its note's timbre
+    /// ([`steady_frames_between`] the voiced frames and the note changes
+    /// inside their runs, or the [steady] mask a merge placed): what the
     /// timbre curves draw, the readouts read and [ring_avg]/[tilt_avg]/
     /// [cpp_avg] average.
     pub fn steady_frames(&self) -> Vec<bool> {
@@ -144,7 +145,8 @@ impl VoiceMetrics {
                 .collect();
         }
         let voiced: Vec<bool> = (0..self.frames).map(|fr| self.is_voiced(fr)).collect();
-        steady_frames(&voiced, timbre_edge_frames(self.hop, self.fft_size))
+        let steps: Vec<bool> = (0..self.frames).map(|fr| self.steps_into(fr)).collect();
+        steady_frames_between(&voiced, &steps, timbre_edge_frames(self.hop, self.fft_size))
     }
 
     /// Whether frame [fr] is one of [`VoiceMetrics::steady_frames`], without
@@ -154,7 +156,24 @@ impl VoiceMetrics {
             return fr < self.frames && steady.get(fr) == Some(&true);
         }
         let edge = timbre_edge_frames(self.hop, self.fft_size);
-        fr >= edge && fr + edge < self.frames && (fr - edge..=fr + edge).all(|i| self.is_voiced(i))
+        fr >= edge
+            && fr + edge < self.frames
+            && (fr - edge..=fr + edge).all(|i| self.is_voiced(i))
+            && !(fr + 1 - edge..=fr + edge).any(|i| self.steps_into(i))
+    }
+
+    /// Whether the pitch steps into frame [fr] from the voiced frame before
+    /// it ([`is_pitch_step`]): a note change inside a phrase.
+    fn steps_into(&self, fr: usize) -> bool {
+        fr > 0
+            && self.is_voiced(fr - 1)
+            && self.is_voiced(fr)
+            && is_pitch_step(
+                f64::from(self.f0[fr - 1]),
+                f64::from(self.f0[fr]),
+                self.hop,
+                self.sample_rate,
+            )
     }
 
     /// The ring, tilt and CPP averages over the take's steady frames: NaN
@@ -189,13 +208,47 @@ pub fn timbre_edge_frames(hop: i64, fft_size: i64) -> usize {
     ((fft_size.max(1) + hop - 1) / hop) as usize
 }
 
+/// How fast the pitch may move, in semitones a second, for the frames around
+/// it to still measure their note: a faster move between two voiced frames
+/// is a note change, which cuts the run of voiced frames there as a silence
+/// does ([`steady_frames_between`]). The windows that hold the change read
+/// two notes at once, the harmonics smeared as the pitch moves under them:
+/// a tone with no partials over 2 kHz rings at −98 dB on each note and at
+/// −66 and −62 dB across a legato step of 1.7 semitones, and the spike set
+/// the Ring curve's range, squashing both notes flat. The widest vibrato a
+/// singer uses (a semitone either way, 7 times a second) moves at most
+/// 2π·7 ≈ 44 semitones a second; that step moved at 58 and 72 over the two
+/// frames it took. At the default framing (512 samples at 48 kHz) this is
+/// 0.48 semitone a frame. A slower glide smears less, and is left in.
+pub const PITCH_STEP_SEMITONES_PER_SECOND: f64 = 45.0;
+
+/// Whether the pitch moving from [from_hz] to [to_hz] over one frame ([hop]
+/// samples at [sample_rate]) is a note change
+/// ([`PITCH_STEP_SEMITONES_PER_SECOND`]). Never for an unvoiced pitch.
+pub fn is_pitch_step(from_hz: f64, to_hz: f64, hop: i64, sample_rate: i64) -> bool {
+    if !(from_hz > 0.0 && to_hz > 0.0) || hop <= 0 || sample_rate <= 0 {
+        return false;
+    }
+    let semitones = 12.0 * (to_hz / from_hz).log2();
+    let most = PITCH_STEP_SEMITONES_PER_SECOND * hop as f64 / sample_rate as f64;
+    semitones.abs() > most
+}
+
 /// Per frame of [voiced], whether it measures its note's timbre: voiced,
 /// with at least [edge] voiced frames before and after it in its run (the
 /// take's ends counting as silence). A run of 2·[edge] frames or fewer has
 /// none.
 pub fn steady_frames(voiced: &[bool], edge: usize) -> Vec<bool> {
+    steady_frames_between(voiced, &[], edge)
+}
+
+/// [`steady_frames`], with each run also cut before every frame [steps]
+/// marks (the pitch stepping into it: [`is_pitch_step`]), the frames on
+/// either side of the cut its edges as at a silence.
+pub fn steady_frames_between(voiced: &[bool], steps: &[bool], edge: usize) -> Vec<bool> {
     let n = voiced.len();
     let mut steady = vec![false; n];
+    let step = |fr: usize| steps.get(fr) == Some(&true);
     let mut fr = 0;
     while fr < n {
         if !voiced[fr] {
@@ -203,7 +256,8 @@ pub fn steady_frames(voiced: &[bool], edge: usize) -> Vec<bool> {
             continue;
         }
         let start = fr;
-        while fr < n && voiced[fr] {
+        fr += 1;
+        while fr < n && voiced[fr] && !step(fr) {
             fr += 1;
         }
         // The run is start..fr.

@@ -41,7 +41,7 @@ use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use vocara_model::models::voice_metrics::{
-    finalize_ltas, register_score, timbre_edge_frames, Ltas, RegisterOptions,
+    finalize_ltas, is_pitch_step, register_score, timbre_edge_frames, Ltas, RegisterOptions,
 };
 use vocara_model::util::dart_num::{clamp_f64, compare_f64, floor_to_i64, pow_f64};
 
@@ -123,6 +123,10 @@ pub struct MonitorState {
     timbre_edge: usize,
     /// Voiced frames in the current run so far.
     run_len: usize,
+    /// The pitch of the last frame, while it was voiced (NaN otherwise): a
+    /// note change from it cuts the run, as a take's is cut
+    /// (`is_pitch_step`).
+    last_f0: f64,
     /// The current run's (ring, tilt, cpp) past its first [timbre_edge]
     /// frames and not counted yet: each counts once [timbre_edge] more
     /// follow it, and those left when the run ends were its end.
@@ -193,6 +197,7 @@ impl MonitorState {
             timbre_edge,
             run_len: 0,
             held: VecDeque::new(),
+            last_f0: f64::NAN,
             ltas_pow: None,
             ltas_n: 0,
             reg_chest: 0,
@@ -452,6 +457,7 @@ impl MonitorState {
         self.active_n = 0;
         self.run_len = 0;
         self.held.clear();
+        self.last_f0 = f64::NAN;
         self.ltas_pow = None;
         self.ltas_n = 0;
         self.reg_chest = 0;
@@ -496,6 +502,7 @@ impl MonitorState {
         // The frame callback updates every field but the analyzer (Dart's
         // closure over the fields); the closure borrows those fields alone.
         let frame_rate = self.analyzer.frame_rate();
+        let hop = self.analyzer.hop() as i64;
         self.analyzer.add_samples(&pcm, |f| {
             if let Some(t) = &mut self.tract {
                 if t.tracker.is_none() {
@@ -541,7 +548,14 @@ impl MonitorState {
             if voiced {
                 // The take's edge rule, as the frames come: one counts once
                 // it is past its run's first edge frames and as many follow
-                // it, so a run's last edge frames never do (see `held`).
+                // it, so a run's last edge frames never do (see `held`). A
+                // note change ends a run and starts the next, as a silence
+                // between them would.
+                if is_pitch_step(self.last_f0, f.f0, hop, SAMPLE_RATE) {
+                    self.run_len = 0;
+                    self.held.clear();
+                }
+                self.last_f0 = f.f0;
                 self.run_len += 1;
                 if self.run_len > self.timbre_edge {
                     self.held.push_back((f.ring, f.tilt, f.cpp));
@@ -579,6 +593,7 @@ impl MonitorState {
                 // The run ended: the frames still held were its end.
                 self.run_len = 0;
                 self.held.clear();
+                self.last_f0 = f64::NAN;
             }
 
             self.tuner_f0 = self.tuner.add(f.f0, f.f0_confidence);
@@ -814,16 +829,25 @@ mod tests {
     /// voiced frames less its edges, as a take's averages count them), in
     /// frame order, and how many there are.
     fn steady_sum(frames: &[LiveFrame], value: impl Fn(&LiveFrame) -> f64) -> (f64, usize) {
-        use vocara_model::models::voice_metrics::steady_frames;
+        use vocara_model::models::voice_metrics::steady_frames_between;
         let params = AnalysisParams::default();
-        let edge = timbre_edge_frames(params.hop as i64, params.fft_size as i64);
+        let hop = params.hop as i64;
+        let edge = timbre_edge_frames(hop, params.fft_size as i64);
         let voiced: Vec<bool> = frames
             .iter()
             .map(|f| f.active && f.f0_confidence > 0.0)
             .collect();
+        let steps: Vec<bool> = (0..frames.len())
+            .map(|i| {
+                i > 0
+                    && voiced[i - 1]
+                    && voiced[i]
+                    && is_pitch_step(frames[i - 1].f0, frames[i].f0, hop, SR)
+            })
+            .collect();
         frames
             .iter()
-            .zip(steady_frames(&voiced, edge))
+            .zip(steady_frames_between(&voiced, &steps, edge))
             .filter(|(_, steady)| *steady)
             .fold((0.0, 0), |(sum, n), (f, _)| (sum + value(f), n + 1))
     }
@@ -856,6 +880,35 @@ mod tests {
         assert_eq!(m.tilt_avg(), tilt / n as f64);
         let (cpp, _) = steady_sum(&frames, |f| f.cpp);
         assert_eq!(m.cpp_avg(), cpp / n as f64);
+    }
+
+    // A note change inside a phrase cuts it, as a take's is cut: the frames
+    // whose window holds the change read both notes.
+    #[test]
+    fn live_averages_leave_out_a_note_change_inside_a_phrase() {
+        let mut phase = 0.0f64;
+        let mut data: Vec<f32> = Vec::new();
+        for f0 in [444.0, 489.5] {
+            for _ in 0..24000 {
+                phase += 2.0 * PI * f0 / SR as f64;
+                data.push((0.25 * phase.sin() + 0.1 * (2.0 * phase).sin()) as f32);
+            }
+        }
+        data.extend(vec![0.0; 9600]);
+        let monitor = live(&data);
+        let mut analyzer = LiveVoiceAnalyzer::new(SAMPLE_RATE, AnalysisParams::default());
+        let mut frames: Vec<LiveFrame> = Vec::new();
+        for chunk in data.chunks(512) {
+            analyzer.add_samples(chunk, |f| frames.push(f));
+        }
+        let stepped = frames
+            .windows(2)
+            .filter(|w| is_pitch_step(w[0].f0, w[1].f0, 512, SR))
+            .count();
+        assert!(stepped > 0, "the change is a step");
+        let m = monitor.read();
+        let (ring, n) = steady_sum(&frames, |f| f.ring);
+        assert_eq!(m.ring_avg(), ring / n as f64);
     }
 
     // The live averages and dynamics are over voiced frames. The live

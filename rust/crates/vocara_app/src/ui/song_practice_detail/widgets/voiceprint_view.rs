@@ -2271,8 +2271,8 @@ fn voiced_value_at(m: &VoiceMetrics, c: &[f32], fr: usize) -> f64 {
 
 /// Curve `c`'s value at frame `fr` where the timbre curves draw it, the
 /// readouts read it and the take's averages count it: a steady frame
-/// ([`VoiceMetrics::is_steady`], a voiced frame away from its run's ends),
-/// else NaN.
+/// ([`VoiceMetrics::is_steady`], a voiced frame away from its run's ends and
+/// from a note change inside it), else NaN.
 fn steady_value_at(m: &VoiceMetrics, c: &[f32], fr: usize) -> f64 {
     if m.is_steady(fr) {
         value_at(c, fr)
@@ -2283,10 +2283,11 @@ fn steady_value_at(m: &VoiceMetrics, c: &[f32], fr: usize) -> f64 {
 
 /// The polylines of curve `c` of `m` in a `size` box spanning `duration_ms`:
 /// one per run of steady frames with finite values
-/// ([`VoiceMetrics::steady_frames`]: each run of voiced frames less the
-/// frames at its ends; an unvoiced frame or a non-finite value breaks the
-/// line: the gaps between notes drew as full-height blocks; a note's ends
-/// drew as spikes to the top, and set a range that squashed the note flat),
+/// ([`VoiceMetrics::steady_frames`]: each run of voiced frames, cut at each
+/// note change inside it, less the frames at its ends and the change's; an
+/// unvoiced frame or a non-finite value breaks the line: the gaps between
+/// notes drew as full-height blocks; a note's ends and a legato change drew
+/// as spikes to the top, and set a range that squashed the note flat),
 /// each point at its frame's time, the curve scaled to its own range over
 /// those frames with 7% top/bottom padding so it doesn't touch the edges.
 /// Nothing for a flat or empty curve.

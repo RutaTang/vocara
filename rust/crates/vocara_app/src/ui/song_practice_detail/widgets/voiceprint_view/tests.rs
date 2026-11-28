@@ -977,6 +977,9 @@ fn a_timbre_curve_breaks_at_gaps_and_a_flat_one_draws_nothing() {
     m.ring = (0..40)
         .map(|f| if f == 10 { f32::NAN } else { f as f32 })
         .collect();
+    // One note: the fixture's change from A3 to C4 would cut the run too
+    // (`VoiceMetrics::steady_frames`).
+    m.f0 = vec![220.0; 40];
     let size = Size::new(500.0, 100.0);
     let runs = timbre_curve(&m, &m.ring, 500, size);
     // A non-finite value breaks the line, but is no silence: the frames

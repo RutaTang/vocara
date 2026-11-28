@@ -7,8 +7,8 @@ use vocara_model::models::spectrogram::{
     merge_spectrograms, AnalysisFraming, Spectrogram, SpectrogramPart, MAX_MERGED_LANE_FRAMES,
 };
 use vocara_model::models::voice_metrics::{
-    merge_voice_metrics, steady_average, steady_frames, timbre_edge_frames, VoiceMetrics,
-    VoiceMetricsPart,
+    is_pitch_step, merge_voice_metrics, steady_average, steady_frames, steady_frames_between,
+    timbre_edge_frames, VoiceMetrics, VoiceMetricsPart,
 };
 
 // Test framing: hop=100 @ 1 kHz → one frame per 100 ms, so an offset of
@@ -292,6 +292,44 @@ fn a_runs_edge_frames_stay_out_of_the_timbre_averages() {
     assert!(steady[21..26].iter().all(|&s| s) && !steady[26..30].iter().any(|&s| s));
     assert!((0..r.frames).all(|fr| steady[fr] == r.is_steady(fr)));
     assert_eq!(r.timbre_averages().0, r.ring_avg);
+}
+
+#[test]
+fn a_note_change_cuts_a_run_as_a_silence_does() {
+    // A legato step from one note to the next inside a phrase: the frames
+    // whose window holds it read both notes.
+    let mut steps = [false; 12];
+    steps[6] = true;
+    let steady = steady_frames_between(&[true; 12], &steps, 2);
+    let want: Vec<bool> = (0..12)
+        .map(|fr| (2..4).contains(&fr) || (8..10).contains(&fr))
+        .collect();
+    assert_eq!(steady, want);
+    // A vibrato is no change; a legato step of 1.7 semitones over two
+    // frames is (512 samples at 48 kHz).
+    assert!(!is_pitch_step(
+        440.0,
+        440.0 * 2f64.powf(0.47 / 12.0),
+        512,
+        48000
+    ));
+    assert!(is_pitch_step(444.0, 460.3, 512, 48000));
+    assert!(is_pitch_step(460.3, 444.0, 512, 48000), "down as well");
+    assert!(!is_pitch_step(f64::NAN, 460.3, 512, 48000), "from no pitch");
+    // In a take's metrics: the same frames, and `is_steady` agrees.
+    let f0: Vec<f32> = (0..12)
+        .map(|fr| if fr < 6 { 444.0 } else { 489.5 })
+        .collect();
+    let r = M {
+        hop: 512,
+        fft_size: 1024,
+        sample_rate: 48000,
+        f0: Some(f0),
+        ..m(&[0.0; 12], &[1; 12])
+    }
+    .build();
+    assert_eq!(r.steady_frames(), want);
+    assert!((0..12).all(|fr| r.is_steady(fr) == want[fr]));
 }
 
 #[test]
