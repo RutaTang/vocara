@@ -4,7 +4,9 @@
 //! separation progress, the note editor, the technique picker, the snack
 //! bar).
 
+use std::cell::Cell;
 use std::convert::Infallible;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::ui::core::text;
@@ -468,8 +470,13 @@ impl SongPracticeDetailScreen {
             song_end_ms: practice.timeline_duration_ms,
         })
         .map(Message::Ruler);
+        let taken = Rc::new(Cell::new(false));
         let list = scrollable(
-            container(self.lane_list(practice, dur, view_start)).padding(Padding {
+            container(wheel_taken(
+                self.lane_list(practice, dur, view_start),
+                Rc::clone(&taken),
+            ))
+            .padding(Padding {
                 bottom: 16.0,
                 ..Padding::ZERO
             }),
@@ -477,7 +484,7 @@ impl SongPracticeDetailScreen {
         .width(Length::Fill)
         .height(Length::Fill)
         .fading();
-        let lanes = container(pan_area(list.into(), dur))
+        let lanes = container(pan_area(list.into(), dur, taken))
             .width(Length::Fill)
             .height(Length::Fill)
             .style(fill(Studio::BACKGROUND));
@@ -1561,8 +1568,16 @@ pub(super) fn wheel_pan_ms(x: f32, y: f32, shift: bool, width: f32, span: i64) -
 /// pan-zoom gesture that started over it; not its momentum, which
 /// reached no widget) or a scroll signal's horizontal delta, the vertical
 /// one with Shift (`onPointerSignal`); the vertical scroll goes on to the
-/// list as well.
-fn pan_area(content: Element<'_, Message>, span: i64) -> Element<'_, Message> {
+/// list as well. Not a scroll a lane's own content took (`taken`, set by
+/// [`wheel_taken`] around the lanes): a sideways swipe over a lane's tab
+/// strip scrolled the strip and panned the timeline too. The list's own
+/// vertical scroll is no such take: it scrolls on a diagonal swipe while
+/// the timeline pans.
+fn pan_area(
+    content: Element<'_, Message>,
+    span: i64,
+    taken: Rc<Cell<bool>>,
+) -> Element<'_, Message> {
     Wrap::<Message, PanState>::new(
         content,
         Box::new(move |state, event, bounds, cursor, shell| match event {
@@ -1574,7 +1589,9 @@ fn pan_area(content: Element<'_, Message>, span: i64) -> Element<'_, Message> {
                 // column and the insets.
                 let width = bounds.width - TRACK_HEADER_W - 2.0 * TIMELINE_H_MARGIN;
                 let over = cursor.position_over(bounds).is_some();
+                let used = taken.replace(false);
                 let ms = match pan_zoom::current() {
+                    _ if used => None,
                     Scroll::Signal if over => {
                         let (x, y) = match *delta {
                             mouse::ScrollDelta::Lines { x, y } => (x * LINE_PX, y * LINE_PX),
@@ -1603,6 +1620,22 @@ fn pan_area(content: Element<'_, Message>, span: i64) -> Element<'_, Message> {
                 }
             }
             _ => {}
+        }),
+    )
+    .into()
+}
+
+/// `lanes`, noting in `taken` whether they took the scroll they were just
+/// handed (a lane's tab strip scrolling sideways), for the [`pan_area`]
+/// around the list to leave it be. Inside the list's scroll view, so the
+/// list's own scroll, which comes after, is not counted.
+fn wheel_taken(lanes: Element<'_, Message>, taken: Rc<Cell<bool>>) -> Element<'_, Message> {
+    Wrap::<Message, ()>::new(
+        lanes,
+        Box::new(move |_, event, _, _, shell| {
+            if let Event::Mouse(mouse::Event::WheelScrolled { .. }) = event {
+                taken.set(shell.is_event_captured());
+            }
         }),
     )
     .into()
@@ -2137,6 +2170,7 @@ mod animations {
             pan_area(
                 Space::new().width(Length::Fill).height(Length::Fill).into(),
                 60_000,
+                Rc::new(Cell::new(false)),
             )
         };
         let mut window = Frames::new(Size::new(width, 100.0));
@@ -2171,5 +2205,58 @@ mod animations {
         window.point_at(Point::new(400.0, 50.0));
         let (_, panned) = window.frame_sent(view(), &[pad.changed(-6.0, 0.0, t0)], t0 + 3 * MS);
         assert!(panned.is_empty(), "{panned:?}");
+    }
+
+    // A lane's tab strip scrolls sideways itself (on a narrow lane): a swipe
+    // over it scrolled the strip and panned the timeline too. A swipe over
+    // the lanes still pans, the list's own scroll view around them.
+    #[test]
+    fn a_sideways_swipe_over_a_lanes_tab_strip_scrolls_the_strip_and_pans_nothing() {
+        use crate::ui::core::widgets::pan_zoom::testing::Trackpad;
+
+        let width = 600.0 + TRACK_HEADER_W + 2.0 * TIMELINE_H_MARGIN;
+        let view = || {
+            let taken = Rc::new(Cell::new(false));
+            // A strip of tabs wider than the lane, as `lane_toolbar`'s, over
+            // the lane's body.
+            let strip = scrollable(Space::new().width(3000).height(24))
+                .horizontal()
+                .width(Length::Fill)
+                .height(24);
+            let lanes = iced::widget::column![strip, Space::new().width(Length::Fill).height(300)];
+            let list = scrollable(wheel_taken(lanes.into(), Rc::clone(&taken)))
+                .width(Length::Fill)
+                .height(Length::Fill);
+            pan_area(list.into(), 60_000, taken)
+        };
+        let mut window = Frames::new(Size::new(width, 100.0));
+        let t0 = Instant::now();
+        let mut pad = Trackpad::new();
+        // Over the strip.
+        window.point_at(Point::new(400.0, 12.0));
+        let swipe = [pad.began(t0), pad.changed(-6.0, 0.0, t0)];
+        let (_, sent) = window.frame_sent(view(), &swipe, t0);
+        assert!(sent.is_empty(), "{sent:?}");
+        let (_, sent) = window.frame_sent(view(), &[pad.pixels(-3.0, 0.0, t0)], t0 + MS);
+        assert!(sent.is_empty(), "{sent:?}");
+        // Over the lanes, under it.
+        window.point_at(Point::new(400.0, 60.0));
+        let swipe = [pad.ended(t0), pad.began(t0), pad.changed(-6.0, 0.0, t0)];
+        let (_, sent) = window.frame_sent(view(), &swipe, t0 + 2 * MS);
+        assert!(
+            matches!(sent.as_slice(), [Message::PanView(600)]),
+            "{sent:?}"
+        );
+        let (_, sent) = window.frame_sent(view(), &[pad.pixels(-3.0, 0.0, t0)], t0 + 3 * MS);
+        assert!(
+            matches!(sent.as_slice(), [Message::PanView(300)]),
+            "{sent:?}"
+        );
+        // A diagonal one scrolls the list too (which takes it), and pans.
+        let (_, sent) = window.frame_sent(view(), &[pad.pixels(-3.0, -20.0, t0)], t0 + 4 * MS);
+        assert!(
+            matches!(sent.as_slice(), [Message::PanView(300)]),
+            "{sent:?}"
+        );
     }
 }
