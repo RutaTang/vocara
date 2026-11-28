@@ -335,9 +335,12 @@ fn a_notes_edge_frames_measure_its_boundary_and_stay_out_of_the_timbre_averages(
         let tail = (end - edge..end).filter(|&fr| far(fr)).count();
         assert!(head >= 2 && tail >= 2, "{start}..{end}: {head} {tail}");
         // None further in than a window.
-        for fr in start + edge..end - edge {
-            assert!(steady[fr] && !far(fr), "frame {fr}: {}", m.ring[fr]);
-        }
+        let inner = start + edge..end - edge;
+        assert!(
+            inner.clone().all(|fr| steady[fr] && !far(fr)),
+            "{start}..{end}: {:?}",
+            &m.ring[inner]
+        );
         // At the note's level, near enough: no level gate tells them apart.
         let quiet = (start..end)
             .filter(|&fr| far(fr))

@@ -1023,7 +1023,7 @@ fn the_caveat_shows_whole_beside_the_vowel_map_whatever_the_status() {
         assert!(!readouts::metrics(h).scrolls, "{h}");
         for status in &statuses {
             let mut r = st.readouts();
-            r.status = status.clone();
+            r.status = *status;
             let mut ui = iced_test::Simulator::with_size(
                 settings.clone(),
                 Size::new(readouts::WIDTH, h),
