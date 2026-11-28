@@ -1362,6 +1362,64 @@ fn a_scroll_signal_across_the_field_scrolls_it_and_one_down_is_the_pages() {
     assert!((window.scroll(field(&text)) - max).abs() < 0.01);
 }
 
+/// A prose field's text as the technique editor sets it (12 px on 16 px
+/// lines), at most `lines` lines tall (it scrolls past them).
+fn prose_lines(content: &Content, lines: f32) -> Element<'_, Msg> {
+    container(
+        text_editor(content)
+            .on_action(Msg::Edit)
+            .font(font::REGULAR)
+            .size(12)
+            .line_height(iced::Pixels(16.0))
+            .padding(theme::FIELD_PADDING)
+            .max_height(16.0 * lines + theme::FIELD_PADDING.y())
+            .caret_color(Studio::ACCENT),
+    )
+    .width(280)
+    .padding(Padding {
+        top: 20.0,
+        left: 20.0,
+        ..Padding::ZERO
+    })
+    .into()
+}
+
+#[test]
+fn a_wheel_over_a_multi_line_field_with_more_text_than_shows_scrolls_it() {
+    // A field at its top read as fitting (the editor measures only the
+    // lines in view), so the wheel scrolled the page around it, and the
+    // field's last lines could not be reached but with the caret.
+    let content = Content::with_text(&"Supercalifragilistic word ".repeat(30));
+    let mut window = window();
+    let at = Point::new(150.0, MIDDLE);
+    let t0 = Instant::now();
+    let mut pad = Trackpad::new();
+    window.run(prose_lines(&content, 2.0), at, &[], t0);
+    let (messages, statuses) = window.run_sent(
+        prose_lines(&content, 2.0),
+        at,
+        &[pad.lines(0.0, -1.0, t0)],
+        t0,
+    );
+    assert_eq!(statuses, vec![event::Status::Captured]);
+    assert!(
+        messages
+            .iter()
+            .any(|m| matches!(m, Msg::Edit(Action::Scroll { lines }) if *lines > 0)),
+        "{messages:?}"
+    );
+    // A field its text fits leaves the wheel to the view around it.
+    let short = Content::with_text("Supercalifragilistic");
+    let (messages, statuses) = window.run_sent(
+        prose_lines(&short, 2.0),
+        at,
+        &[pad.lines(0.0, -1.0, t0)],
+        t0,
+    );
+    assert_eq!(statuses, vec![event::Status::Ignored]);
+    assert!(messages.is_empty(), "{messages:?}");
+}
+
 #[test]
 fn a_two_finger_swipe_alone_on_the_field_drags_it_and_flings_it() {
     caret::set_scale_factor(1.0);

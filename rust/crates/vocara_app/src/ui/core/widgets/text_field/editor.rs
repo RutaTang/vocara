@@ -277,10 +277,14 @@ impl<'a, Message> TextEditor<'a, Message> {
         sink: Sink<'_, Message>,
         shell: &mut Shell<'_, Message>,
     ) -> bool {
+        // Whether it has lines out of view: the editor's measure counts
+        // only the lines in view, so a field scrolled to its top read as
+        // fitting and the wheel scrolled the page instead.
         let overflows = {
             let internal = self.content.0.borrow();
             let laid = internal.editor.bounds().height;
-            laid < i32::MAX as f32 && internal.editor.min_bounds().height > laid + 0.5
+            laid < i32::MAX as f32
+                && overflows(&internal.editor, self.line_height_px(renderer), laid)
         };
         match pan_zoom::current() {
             Scroll::Signal => !overflows,
@@ -529,6 +533,27 @@ pub(super) fn word_at(
 /// buffer laid it out and draws it (`crate::ui::core::text`).
 fn line_box(buffer: &Buffer, line: &LayoutLine) -> LineBox {
     line.line_box(buffer.metrics().line_height, buffer.is_empty_paragraph())
+}
+
+/// Whether `editor` has text out of a box `height` tall: scrolled, or its
+/// lines (a line not laid out counting `line` tall) taller than the box
+/// (`_hasVisualOverflow`).
+fn overflows(editor: &RendererEditor, line: f32, height: f32) -> bool {
+    let buffer = editor.buffer();
+    let scroll = buffer.scroll();
+    let laid_out: f32 = buffer
+        .lines
+        .iter()
+        .map(|text_line| {
+            text_line.layout_opt().map_or(line, |layout| {
+                layout
+                    .iter()
+                    .map(|visual| line_box(buffer, visual).height)
+                    .sum()
+            })
+        })
+        .sum();
+    scroll.line > 0 || scroll.vertical != 0.0 || laid_out > height + 0.01
 }
 
 /// `editor`'s selection (or caret) with its lines where the buffer lays
@@ -1070,11 +1095,19 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                 layout::Node::new(limits.max())
             }
             Length::Shrink => {
+                // The text's height, no taller than the box it is laid out
+                // and scrolled in. The editor's measure counts each line in
+                // view whole, and a line scrolled out above counts too when
+                // its descent still reaches the top (SkParagraph's
+                // baselines lie on whole pixels). Held only to
+                // `max_height`, which takes the padding as well, a field
+                // scrolled to its end grew by up to its padding past its
+                // most lines: an empty band under its last line.
                 let min_bounds = internal.editor.min_bounds();
 
                 layout::Node::new(
                     limits
-                        .height(min_bounds.height)
+                        .height(min_bounds.height.min(text_box.height))
                         .max()
                         .expand(Size::new(0.0, self.padding.y())),
                 )
@@ -1545,23 +1578,11 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
         // (`_hasVisualOverflow`): otherwise the caret's pixel above and
         // below the line shows.
         if let Some(rect) = caret {
-            let buffer = internal.editor.buffer();
-            let scroll = buffer.scroll();
-            let line = self.line_height_px(renderer);
-            let laid_out: f32 = buffer
-                .lines
-                .iter()
-                .map(|text_line| {
-                    text_line.layout_opt().map_or(line, |layout| {
-                        layout
-                            .iter()
-                            .map(|visual| line_box(buffer, visual).height)
-                            .sum()
-                    })
-                })
-                .sum();
-            let overflows =
-                scroll.line > 0 || scroll.vertical != 0.0 || laid_out > text_bounds.height + 0.01;
+            let overflows = overflows(
+                &internal.editor,
+                self.line_height_px(renderer),
+                text_bounds.height,
+            );
             caret::draw(
                 renderer,
                 rect + translation,

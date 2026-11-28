@@ -424,6 +424,99 @@ mod tests {
         assert!(ink > 0x60, "the caption is drawn: {ink:#x}");
     }
 
+    /// The bounds of the field `id` in a view, as an operation reads them.
+    struct BoundsOf(widget::Id, Option<iced::Rectangle>);
+
+    impl iced::advanced::widget::Operation for BoundsOf {
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+        ) {
+            operate(self);
+        }
+
+        fn focusable(
+            &mut self,
+            id: Option<&widget::Id>,
+            bounds: iced::Rectangle,
+            _state: &mut dyn iced::advanced::widget::operation::Focusable,
+        ) {
+            if id == Some(&self.0) {
+                self.1 = Some(bounds);
+            }
+        }
+    }
+
+    // A long paragraph pasted into Summary (one to two lines) or
+    // Description (three to eight), the caret at its end: the field grew by
+    // its padding past its most lines, an empty band under the caret's
+    // line, and the line over its text was drawn across its top border and
+    // onto its caption.
+    #[test]
+    fn a_long_paragraph_at_its_end_fills_the_fields_lines_and_stays_inside_it() {
+        use crate::ui::core::widgets::animated::testing::Frames;
+        use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
+        use iced::time::Instant;
+        use iced::{Point, Size};
+
+        fn view<'c>(
+            content: &'c text_editor::Content,
+            id: &widget::Id,
+            min: u16,
+            max: u16,
+        ) -> Element<'c, Msg> {
+            scrollable(
+                iced::widget::column![studio_prose_field("Summary", content, min, max)
+                    .id(id.clone())
+                    .on_action(edit_or_move)]
+                .width(600),
+            )
+            .height(400)
+            .fading()
+            .into()
+        }
+
+        crate::ui::core::widgets::studio_text::testing::load_fonts();
+        let words: Vec<String> = (0..60)
+            .map(|i| format!("Supercalifragilistic word{i}"))
+            .collect();
+        let text = format!("{}END", words.join(" "));
+        let line = field_line();
+        for (min, max) in [(1, 2), (3, 8)] {
+            let mut content = text_editor::Content::with_text(&text);
+            let id = widget::Id::unique();
+            let mut window = Frames::new(Size::new(600.0, 400.0));
+            window.frame(view(&content, &id, min, max), &[], Instant::now());
+            content.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+            for _ in 0..2 {
+                window.frame(view(&content, &id, min, max), &[], Instant::now());
+            }
+            let mut bounds = BoundsOf(id.clone(), None);
+            window.operate(view(&content, &id, min, max), &mut bounds);
+            let field = bounds.1.expect("the field");
+            assert_eq!(
+                field.height,
+                line * f32::from(max) + PROSE_PADDING.y(),
+                "{max} lines: {field:?}"
+            );
+            // Between the caption and the field's text: the gap, the
+            // border and the padding, no text.
+            let top = type_scale::LINE + 1.0;
+            let ink = window.ink(
+                Point::new(0.0, top),
+                Point::new(600.0, field.y + PROSE_PADDING.top),
+            );
+            assert!(ink <= 0x40, "{max} lines: text over the border ({ink:#x})");
+            // The caret's line is the field's last.
+            let last = field.y + PROSE_PADDING.top + line * f32::from(max - 1);
+            let ink = window.ink(
+                Point::new(20.0, last + 2.0),
+                Point::new(580.0, last + line - 2.0),
+            );
+            assert!(ink > 0x60, "{max} lines: the last line is drawn ({ink:#x})");
+        }
+    }
+
     #[test]
     fn typing_edits_and_return_submits_a_single_line_field() {
         let id = widget::Id::unique();
