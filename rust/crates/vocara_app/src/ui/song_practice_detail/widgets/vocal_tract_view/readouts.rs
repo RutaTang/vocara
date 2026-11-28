@@ -191,6 +191,12 @@ const GAP: f32 = 10.0;
 pub const BOTTOM: f32 = 92.0;
 /// The bottom row's least height (the text with tighter gaps).
 pub const BOTTOM_MIN: f32 = 88.0;
+/// The lines of text beside the vowel map, which [`BOTTOM`] and
+/// [`BOTTOM_MIN`] hold with their gaps: the fit, its line (each status's
+/// is one line at the column's width) and the caveat's three.
+const STATUS_LINES: f32 = 5.0;
+/// The space over that text where the row has room for it.
+const STATUS_TOP: f32 = 2.0;
 /// The mockup's row height, and the least ones: first as the panel keeps
 /// its space above the card, then without it.
 pub const ROW: f32 = 30.0;
@@ -268,7 +274,11 @@ pub fn panel<'a>(r: &Readouts, height: f32) -> Element<'a, Message> {
     .height(m.bottom.min(MAP_MAX))
     .style(|_: &Theme| boxed(Some(CARD), 10.0, Some(CARD_EDGE)));
     let map = labelled(map, vowel_map_label(r.vowel));
-    let bottom = row![map, status_column(&r.status, m.text_gap)]
+    // The space over the text only where the text leaves room for it: on
+    // the rows' least heights it cut the caveat's last line.
+    let text = STATUS_LINES * type_scale::LINE + 2.0 * m.text_gap;
+    let top = (m.bottom - text).clamp(0.0, STATUS_TOP);
+    let bottom = row![map, status_column(&r.status, m.text_gap, top)]
         .spacing(10)
         .height(m.bottom);
     let body = column![
@@ -658,7 +668,7 @@ pub fn formants_line(f: [f32; 3]) -> String {
     )
 }
 
-fn status_column<'a>(status: &Status, gap: f32) -> Element<'a, Message> {
+fn status_column<'a>(status: &Status, gap: f32, top: f32) -> Element<'a, Message> {
     let line = |s: String, color: Color| {
         studio_text(s)
             .size(type_scale::LABEL)
@@ -682,7 +692,9 @@ fn status_column<'a>(status: &Status, gap: f32) -> Element<'a, Message> {
             Studio::TEXT_FAINT,
             Studio::TEXT_SECONDARY,
             false,
-            "No voice yet: sing into the mic to see your shape.".to_string(),
+            // One line, as every status's: on two, the caveat under it
+            // lost its last.
+            "Sing into the mic to see your shape.".to_string(),
         ),
         Status::NotSung { live: false } => (
             "Resting",
@@ -754,7 +766,7 @@ fn status_column<'a>(status: &Status, gap: f32) -> Element<'a, Message> {
     ]
     .spacing(gap)
     .padding(Padding {
-        top: 2.0,
+        top,
         ..Padding::ZERO
     })
     .width(Length::Fill)
