@@ -1639,14 +1639,21 @@ impl SongPracticeDetailViewModel {
     /// last left, against the practice as read: takes no longer there, a
     /// lane this build does not know and a loop past the audio are left
     /// out or held to it, and anything unreadable keeps the defaults.
-    pub(super) fn restore_view_state(&mut self, doc: Option<&serde_json::Map<String, serde_json::Value>>) {
+    pub(super) fn restore_view_state(
+        &mut self,
+        doc: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) {
         if self.c.disposed || self.c.practice.is_none() {
             return;
         }
         if let Some(doc) = doc {
             let ids = |v: Option<&serde_json::Value>| -> Vec<String> {
                 v.and_then(|v| v.as_array())
-                    .map(|a| a.iter().filter_map(|id| id.as_str().map(str::to_string)).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|id| id.as_str().map(str::to_string))
+                            .collect()
+                    })
                     .unwrap_or_default()
             };
             let expanded = ids(doc.get("expanded"));
@@ -1673,12 +1680,11 @@ impl SongPracticeDetailViewModel {
                 if let (Some(on), Some(start), Some(end), Some(follows)) =
                     (flag("on"), ms("start"), ms("end"), flag("follows"))
                 {
-                    let mut host = PlaybackView {
+                    let host = PlaybackView {
                         c: &mut self.c,
                         recording: &self.recording,
                     };
-                    self.playback
-                        .restore_loop(&mut host, on, start, end, follows);
+                    self.playback.restore_loop(&host, on, start, end, follows);
                 }
             }
         }
@@ -1694,7 +1700,9 @@ impl SongPracticeDetailViewModel {
         }
         let now = self.view_state();
         if self.view_kept.as_ref() != Some(&now) {
-            self.c.note_owners.keep_view(&self.c.practice_id, now.clone());
+            self.c
+                .note_owners
+                .keep_view(&self.c.practice_id, now.clone());
             self.view_kept = Some(now);
         }
     }

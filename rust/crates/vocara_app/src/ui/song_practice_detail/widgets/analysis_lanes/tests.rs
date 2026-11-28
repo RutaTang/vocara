@@ -698,9 +698,15 @@ fn an_empty_lanes_hint_has_the_playhead_broken_around_it() {
     let size = Size::new(600.0, 80.0);
     let white = |px: [u8; 4]| px[..3].iter().all(|&c| c > 200);
     let column = |position_ms: i64, x: usize| {
-        let frame = LiveUi::new(size)
-            .snapshot(hint_with_playhead::<Message>(NO_AUDIO_HINT, position_ms, 10_000, 0));
-        (0..80).map(|y| white(frame.pixel(x, y))).collect::<Vec<bool>>()
+        let frame = LiveUi::new(size).snapshot(hint_with_playhead::<Message>(
+            NO_AUDIO_HINT,
+            position_ms,
+            10_000,
+            0,
+        ));
+        (0..80)
+            .map(|y| white(frame.pixel(x, y)))
+            .collect::<Vec<bool>>()
     };
     let text = hint_box(NO_AUDIO_HINT, size);
     // Through the hint (x 300): above and below it only.
@@ -730,7 +736,11 @@ fn crowded_notes_start_at_their_notes_and_share_a_cluster_that_lists_them() {
     let view = || notes_lane(&t, dur, 0, 0);
     let mut ui = LiveUi::new(Size::new(LANE_W, 56.0));
     let early = ui.find(view(), "Breath").expect("8.1 s's label").bounds();
-    assert!(early.x > x(8100), "{early:?} starts at its note, {}", x(8100));
+    assert!(
+        early.x > x(8100),
+        "{early:?} starts at its note, {}",
+        x(8100)
+    );
     assert!(ui.find(view(), "Flat").is_none() && ui.find(view(), "Jaw").is_none());
     let cluster = ui.find(view(), "2").expect("the cluster's count").bounds();
     assert!(
@@ -1403,10 +1413,7 @@ fn points_too_close_to_draw_apart_share_one_cluster_at_the_first_ones_time() {
         [vec![0, 1, 2, 3], vec![4]]
     );
     // At the lane's end, where the pills are held inside it.
-    assert_eq!(
-        point_groups(&[985.0, 1000.0], 1000.0),
-        [vec![0, 1]]
-    );
+    assert_eq!(point_groups(&[985.0, 1000.0], 1000.0), [vec![0, 1]]);
     // Past either edge: left as they are.
     assert_eq!(point_groups(&[-15.0, 1015.0], 1000.0), [vec![0], vec![1]]);
 }

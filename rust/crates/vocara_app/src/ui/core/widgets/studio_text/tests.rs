@@ -393,7 +393,10 @@ fn a_middle_ellipsis_keeps_the_start_and_the_end() {
     assert!(name.ends_with(tail) && tail.ends_with("copy"), "{shown}");
     assert!(!head.ends_with(' ') && !tail.starts_with(' '), "{shown}");
     assert!(cut.min_bounds.width <= 160.0 + 0.01, "{:?}", cut.min_bounds);
-    assert!(head.len().abs_diff(tail.len()) <= 6, "about half each: {shown}");
+    assert!(
+        head.len().abs_diff(tail.len()) <= 6,
+        "about half each: {shown}"
+    );
 }
 
 #[test]

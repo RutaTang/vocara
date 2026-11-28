@@ -120,7 +120,10 @@ fn a_rename_saves_the_title_and_a_blank_or_failed_one_keeps_it() {
     let p = repo.create_practice("Frist").expect("create");
     let (mut vm, first) = HomeViewModel::new(repo.clone());
     settle(&mut vm, Some(first));
-    assert!(vm.execute_rename(p.id.clone(), "   ".into()).is_none(), "blank");
+    assert!(
+        vm.execute_rename(p.id.clone(), "   ".into()).is_none(),
+        "blank"
+    );
     let rename = vm.execute_rename(p.id.clone(), " First ".into());
     assert!(vm.rename_project().running());
     settle(&mut vm, rename);

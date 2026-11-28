@@ -486,7 +486,11 @@ fn crowded_take_with(techniques: Vec<vocara_model::models::technique::Technique>
     let mut t1 = take("t1", "Take 1");
     t1.notes = vec![
         note("early", 8_100, "Breath before the phrase"),
-        note("first", 8_800, "Flat on the high note again and again, as before"),
+        note(
+            "first",
+            8_800,
+            "Flat on the high note again and again, as before",
+        ),
         note("second", 8_800, "Jaw"),
     ];
     t1.technique_markers = vec![TechniqueMarker {
@@ -573,18 +577,24 @@ fn a_deleted_techniques_marker_menu_offers_no_open_in_library() {
 fn a_double_click_on_the_practice_title_renames_the_practice() {
     let mut h = two_takes();
     let title = h.practice().title.clone();
-    h.send(Message::Transport(detail_transport_bar::Message::RenamePractice));
+    h.send(Message::Transport(
+        detail_transport_bar::Message::RenamePractice,
+    ));
     let Dialog::Prompt(rename) = h.dialog.take().expect("a dialog").dialog else {
         panic!("a prompt");
     };
     assert_eq!(rename.title, "Rename practice");
     assert_eq!(rename.initial.as_deref(), Some(title.as_str()));
     // Cancelled, or the same title: nothing to save.
-    h.send(Message::Transport(detail_transport_bar::Message::RenamePractice));
+    h.send(Message::Transport(
+        detail_transport_bar::Message::RenamePractice,
+    ));
     h.answer(DialogResult::Text(None));
     h.settle();
     assert_eq!(h.repo.stored().title, title);
-    h.send(Message::Transport(detail_transport_bar::Message::RenamePractice));
+    h.send(Message::Transport(
+        detail_transport_bar::Message::RenamePractice,
+    ));
     h.answer(DialogResult::Text(Some(" Hai Kuo Tian Kong ".into())));
     h.settle();
     assert_eq!(h.practice().title, "Hai Kuo Tian Kong");

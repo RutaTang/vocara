@@ -707,9 +707,9 @@ impl SongPracticeDetailScreen {
                 OpenMenu::NoteCluster { track_id, .. }
                 | OpenMenu::MarkerCluster { track_id, .. }
                 | OpenMenu::Marker { track_id, .. },
-            ) if *track_id == track.id => self
-                .marker_menu(track)
-                .map(|m| m.map(Message::MarkerMenu)),
+            ) if *track_id == track.id => {
+                self.marker_menu(track).map(|m| m.map(Message::MarkerMenu))
+            }
             _ => None,
         };
         menu_host(row, menu, Message::DismissMenu).into()
@@ -732,10 +732,8 @@ impl SongPracticeDetailScreen {
                 let entries = notes
                     .iter()
                     .map(|n| {
-                        let mut others = notes
-                            .iter()
-                            .filter(|o| o.id != n.id)
-                            .map(|o| o.position_ms);
+                        let mut others =
+                            notes.iter().filter(|o| o.id != n.id).map(|o| o.position_ms);
                         (
                             entry(n.position_ms, &mut others, &n.content),
                             MarkerAction::EditNote(n.id.clone()),
@@ -1845,7 +1843,10 @@ const LOOP_EDGE_ALPHA: f32 = 0.35;
 /// the row's text ([`RowBand`]), as a section row's lines do around its
 /// controls: they ran through a folded-out take's lane tabs ("Tec|hniques")
 /// and through "No audio in this take yet.".
-pub(super) fn banded<'a>(row: Element<'a, Message>, lines: SectionPlayhead) -> Element<'a, Message> {
+pub(super) fn banded<'a>(
+    row: Element<'a, Message>,
+    lines: SectionPlayhead,
+) -> Element<'a, Message> {
     Element::new(RowBand {
         content: row,
         range: lines.loop_range,
@@ -1869,10 +1870,7 @@ struct RowBand<'a> {
 struct RowTexts(Vec<Rectangle>);
 
 impl iced::advanced::widget::Operation for RowTexts {
-    fn traverse(
-        &mut self,
-        operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
-    ) {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
         operate(self);
     }
 
@@ -2442,6 +2440,34 @@ impl<M> canvas::Program<M> for ProgressBar {
     }
 }
 
+/// The start of a note's text for a menu row: its first words, up to six
+/// and 32 characters, then an ellipsis where it goes on.
+pub(super) fn first_words(text: &str) -> String {
+    const WORDS: usize = 6;
+    const CHARS: usize = 32;
+    let whole = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    for word in whole.split(' ').take(WORDS) {
+        let next = if out.is_empty() {
+            word.to_string()
+        } else {
+            format!("{out} {word}")
+        };
+        if next.chars().count() > CHARS {
+            break;
+        }
+        out = next;
+    }
+    if out.is_empty() {
+        // One word longer than the room: its start.
+        out = whole.chars().take(CHARS).collect();
+    }
+    if out.len() < whole.len() {
+        out.push('\u{2026}');
+    }
+    out
+}
+
 #[cfg(test)]
 mod animations {
     use iced::time::Instant;
@@ -2575,10 +2601,7 @@ mod animations {
         // Shift+wheel: the pan, as before.
         window.frame_sent(view(), &[(modifiers(Modifiers::SHIFT), None)], t0 + 3 * MS);
         let (_, sent) = window.frame_sent(view(), &[pad.lines(0.0, 1.0, t0)], t0 + 4 * MS);
-        assert!(
-            matches!(sent.as_slice(), [Message::PanView(_)]),
-            "{sent:?}"
-        );
+        assert!(matches!(sent.as_slice(), [Message::PanView(_)]), "{sent:?}");
     }
 
     #[test]
@@ -2691,32 +2714,4 @@ mod animations {
             "{sent:?}"
         );
     }
-}
-
-/// The start of a note's text for a menu row: its first words, up to six
-/// and 32 characters, then an ellipsis where it goes on.
-pub(super) fn first_words(text: &str) -> String {
-    const WORDS: usize = 6;
-    const CHARS: usize = 32;
-    let whole = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut out = String::new();
-    for word in whole.split(' ').take(WORDS) {
-        let next = if out.is_empty() {
-            word.to_string()
-        } else {
-            format!("{out} {word}")
-        };
-        if next.chars().count() > CHARS {
-            break;
-        }
-        out = next;
-    }
-    if out.is_empty() {
-        // One word longer than the room: its start.
-        out = whole.chars().take(CHARS).collect();
-    }
-    if out.len() < whole.len() {
-        out.push('\u{2026}');
-    }
-    out
 }

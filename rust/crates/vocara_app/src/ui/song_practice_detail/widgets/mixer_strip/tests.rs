@@ -836,9 +836,10 @@ fn a_long_bus_name_in_the_output_menu_is_one_whole_line() {
     // Whole: the row shows no cut of it.
     let cut_on_row = ui
         .find(|candidate: Candidate<'_>| match &candidate {
-            Candidate::Text { content, bounds, .. }
-                if content.contains('\u{2026}')
-                    && (bounds.center_y() - row.center_y()).abs() < 1.0 =>
+            Candidate::Text {
+                content, bounds, ..
+            } if content.contains('\u{2026}')
+                && (bounds.center_y() - row.center_y()).abs() < 1.0 =>
             {
                 Some(Target::from(candidate))
             }
@@ -864,7 +865,10 @@ fn a_long_bus_and_its_copy_read_apart_in_their_menus_and_on_their_strips() {
         MenuItem::new(copy.clone(), Vec::new()),
     ];
     let width = menu_width(&items, ROUTE_MENU_WIDTH);
-    assert!(width > ROUTE_MENU_WIDTH && width <= MENU_MAX_WIDTH, "{width}");
+    assert!(
+        width > ROUTE_MENU_WIDTH && width <= MENU_MAX_WIDTH,
+        "{width}"
+    );
     assert!(title_is_cut(name) && title_is_cut(&copy));
     assert!(!title_is_cut("Bus 1"));
     let mut ui = simulator(Size::new(1200.0, 400.0), desk(&tracks, &buses, true).view());

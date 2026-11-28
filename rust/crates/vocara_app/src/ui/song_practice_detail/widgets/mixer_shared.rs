@@ -577,7 +577,13 @@ pub const MENU_MAX_WIDTH: f32 = 360.0;
 /// Hall Bus Name" and its copy both read "Long Reverb H…".
 pub fn menu_width<M>(items: &[MenuItem<M>], width: f32) -> f32 {
     let checks = items.iter().any(|i| i.selected);
-    let chrome = 2.0 * 14.0 + 2.0 + if checks { CHECK_COLUMN + CHECK_GAP } else { 0.0 };
+    let chrome = 2.0 * 14.0
+        + 2.0
+        + if checks {
+            CHECK_COLUMN + CHECK_GAP
+        } else {
+            0.0
+        };
     let longest = items
         .iter()
         .map(|item| {

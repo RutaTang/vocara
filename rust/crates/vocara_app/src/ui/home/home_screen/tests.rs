@@ -161,8 +161,7 @@ fn song(id: &str) -> Navigation {
 fn nth(
     label: &str,
     n: usize,
-) -> impl FnMut(iced_test::selector::Candidate<'_>) -> Option<iced_test::selector::Target> + Send
-{
+) -> impl FnMut(iced_test::selector::Candidate<'_>) -> Option<iced_test::selector::Target> + Send {
     use iced_test::selector::{Candidate, Target};
     let label = label.to_string();
     let mut seen = 0;
@@ -213,7 +212,10 @@ fn an_empty_library_offers_a_new_practice_button_under_its_line() {
         ui.click(nth(NEW_PRACTICE, 1)).expect("the button");
         ui.into_messages().collect()
     };
-    assert!(matches!(messages[..], [Message::NewPractice]), "{messages:?}");
+    assert!(
+        matches!(messages[..], [Message::NewPractice]),
+        "{messages:?}"
+    );
     home.send(Message::NewPractice);
     let Some(DialogRequest {
         dialog: Dialog::Prompt(prompt),
@@ -324,7 +326,10 @@ fn a_cards_rename_retitles_the_practice_in_the_store() {
     assert_eq!(prompt.initial.as_deref(), Some("Bohemian Rapsody"));
     assert_eq!(prompt.confirm_label, "Rename");
     home.answer(DialogResult::Text(Some("  Bohemian Rhapsody ".into())));
-    assert_eq!(repo.get_practice(&typo.id).expect("kept").title, "Bohemian Rhapsody");
+    assert_eq!(
+        repo.get_practice(&typo.id).expect("kept").title,
+        "Bohemian Rhapsody"
+    );
     assert!(home.shows("Bohemian Rhapsody"));
     assert_eq!(
         home.titles(),
@@ -337,7 +342,10 @@ fn a_cards_rename_retitles_the_practice_in_the_store() {
         title: "Bohemian Rhapsody".into(),
     });
     home.answer(DialogResult::Text(None));
-    assert_eq!(repo.get_practice(&typo.id).expect("kept").title, "Bohemian Rhapsody");
+    assert_eq!(
+        repo.get_practice(&typo.id).expect("kept").title,
+        "Bohemian Rhapsody"
+    );
 }
 
 // ------------------------------------------------------------- create

@@ -561,7 +561,9 @@ pub(crate) fn line_width(content: &str, size: f32, font: Font) -> f32 {
     let known = WIDTHS.with(|w| {
         w.borrow()
             .iter()
-            .find(|(c, s, f, v, _)| c == content && *s == size.to_bits() && *f == font && *v == version)
+            .find(|(c, s, f, v, _)| {
+                c == content && *s == size.to_bits() && *f == font && *v == version
+            })
             .map(|m| m.4)
     });
     if let Some(width) = known {
@@ -573,7 +575,13 @@ pub(crate) fn line_width(content: &str, size: f32, font: Font) -> f32 {
         if w.len() >= 256 {
             w.clear();
         }
-        w.push((content.to_string(), size.to_bits(), font, version, measured.width));
+        w.push((
+            content.to_string(),
+            size.to_bits(),
+            font,
+            version,
+            measured.width,
+        ));
     });
     measured.width
 }

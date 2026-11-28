@@ -703,7 +703,10 @@ fn a_dropdown_opens_under_its_trigger() {
 #[test]
 fn a_studio_menu_grows_to_its_longest_row_up_to_a_cap() {
     crate::ui::core::theme::font::install();
-    let short = [StudioMenuItem::new("Master", ()), StudioMenuItem::new("Bus 1", ())];
+    let short = [
+        StudioMenuItem::new("Master", ()),
+        StudioMenuItem::new("Bus 1", ()),
+    ];
     assert_eq!(studio_menu_width(&short, 180.0), 180.0, "as it was");
     let long = [
         StudioMenuItem::new("Master", ()).selected(true),

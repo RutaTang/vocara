@@ -811,7 +811,8 @@ impl<M> canvas::Program<M> for TimeRulerPainter {
                     .1
                     .width
             };
-            for (left, content) in ruler_labels(self.timeline_duration_ms, self.start_ms, w, measure)
+            for (left, content) in
+                ruler_labels(self.timeline_duration_ms, self.start_ms, w, measure)
             {
                 // A `TextPainter`'s line (no height: the font's own, a
                 // whole pixel tall), in the system UI font (no family).
@@ -1284,7 +1285,11 @@ mod tests {
         // With room for it, it is drawn.
         let roomy = ruler_labels(12_500, 0, 800.0, measure);
         assert_eq!(roomy.last().map(|(_, l)| l.as_str()), Some("0:12"));
-        assert_eq!(roomy[0], (5.0, "0:00".to_string()), "5 px right of its line");
+        assert_eq!(
+            roomy[0],
+            (5.0, "0:00".to_string()),
+            "5 px right of its line"
+        );
     }
 
     #[test]
