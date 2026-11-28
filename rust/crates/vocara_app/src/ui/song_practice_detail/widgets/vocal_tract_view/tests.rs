@@ -562,25 +562,49 @@ fn the_callouts_never_overlap_and_keep_their_order() {
         ["Velum", "Pharynx", "Spine", "Epiglottis", "Vocal folds"]
     );
     let steps = (period() / 0.25) as usize;
+    // The dock at its heights and the window at its widths: at its least
+    // height (a well about 100 px tall), "Nasal cavity" was set above the
+    // well, over its border and the header, and at 1100 px a name sat on
+    // the legend's "Airway".
     for size in [
         Size::new(988.0, 291.0),
         Size::new(828.0, 244.0),
         Size::new(700.0, 180.0),
         Size::new(1400.0, 560.0),
+        Size::new(1408.0, 100.0),
+        Size::new(1068.0, 100.0),
+        Size::new(1068.0, 84.0),
     ] {
         let fit = Fit2d::new(size);
+        let keepouts = draw2d::corner_boxes(size);
+        let roomy = size.height >= 180.0;
         for i in 0..steps {
             let pose = TractPose::demo(i as f64 * 0.25);
-            let placed = callouts::place(&callouts::anchors(&pose), &fit, size);
-            assert_eq!(placed.len(), 12);
+            let anchors = callouts::anchors(&pose);
+            let placed = callouts::place(&anchors, &fit, size, &draw2d::callout_width, &keepouts);
+            if roomy {
+                assert_eq!(placed.len(), 12, "all at {size:?}");
+            }
             for side in [Side::Left, Side::Right] {
                 let column: Vec<&callouts::Placed> =
                     placed.iter().filter(|c| c.side == side).collect();
-                assert_eq!(
-                    column.iter().map(|c| c.text).collect::<Vec<_>>(),
-                    order(side),
-                    "the order holds"
-                );
+                let shown: Vec<&str> = column.iter().map(|c| c.text).collect();
+                let kept: Vec<&str> = order(side)
+                    .into_iter()
+                    .filter(|t| shown.contains(t))
+                    .collect();
+                assert_eq!(shown, kept, "the order holds");
+                // A moving part's name goes only once every bone's has.
+                let gone = |moving: bool| {
+                    anchors
+                        .iter()
+                        .filter(|a| a.side == side && a.moving == moving)
+                        .any(|a| !shown.contains(&a.text))
+                };
+                let still_static = anchors
+                    .iter()
+                    .any(|a| a.side == side && !a.moving && shown.contains(&a.text));
+                assert!(!(gone(true) && still_static), "{shown:?} at {size:?}");
                 for pair in column.windows(2) {
                     let (a, b) = (pair[0].span(), pair[1].span());
                     assert!(
@@ -594,9 +618,25 @@ fn the_callouts_never_overlap_and_keep_their_order() {
                     let (top, bottom) = c.span();
                     assert!(
                         top >= 0.0 && bottom <= size.height,
-                        "{} in the well",
+                        "{} in the well at {size:?}",
                         c.text
                     );
+                    let width = draw2d::callout_width(c.text);
+                    let x = match c.side {
+                        Side::Left => c.label.x - width,
+                        Side::Right => c.label.x,
+                    };
+                    let name = iced::Rectangle::new(
+                        iced::Point::new(x, top),
+                        Size::new(width, bottom - top),
+                    );
+                    for k in &keepouts {
+                        assert!(
+                            name.intersection(k).is_none(),
+                            "{} on the legend or the note at {size:?}",
+                            c.text
+                        );
+                    }
                 }
             }
             // The columns stand apart, either side of the head.
@@ -614,6 +654,20 @@ fn the_callouts_never_overlap_and_keep_their_order() {
             assert!(left < head.start && right > head.end);
         }
     }
+    // At the least height, the moving parts keep their names.
+    let size = Size::new(1408.0, 100.0);
+    let placed = callouts::place(
+        &callouts::anchors(&ah()),
+        &Fit2d::new(size),
+        size,
+        &draw2d::callout_width,
+        &draw2d::corner_boxes(size),
+    );
+    let shown: Vec<&str> = placed.iter().map(|c| c.text).collect();
+    assert!(
+        ["Tongue", "Lips", "Jaw"].iter().all(|t| shown.contains(t)),
+        "{shown:?}"
+    );
 }
 
 #[test]

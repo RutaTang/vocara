@@ -8,15 +8,69 @@ use iced::alignment::Vertical;
 use iced::widget::canvas::{
     self, gradient, Frame, Gradient, LineCap, LineDash, LineJoin, Path, Stroke,
 };
-use iced::widget::text::Alignment;
-use iced::{Color, Pixels, Point, Size};
+use iced::widget::text::{Alignment, LineHeight};
+use iced::{Color, Pixels, Point, Rectangle, Size};
 
 use super::anatomy::{anatomy, Anatomy};
 use super::callouts::{self, Side};
 use super::geometry::{bounds, catmull, dorsum};
 use super::pose::{Cm, TractPose};
 use crate::ui::core::text;
-use crate::ui::core::theme::{alpha, font, Studio};
+use crate::ui::core::theme::{alpha, font, type_scale, Studio};
+use crate::ui::core::widgets::studio_text;
+
+/// The well's legend, its bottom left: a swatch and a name each.
+pub const LEGEND: [&str; 3] = ["Moves as you sing", "Bone", "Airway"];
+/// The well's note, its bottom right.
+pub const NOTE: &str = "Drawn to scale \u{b7} adult model";
+/// How far in from the well's sides, and up from its foot, the legend and
+/// the note sit.
+pub const CORNER_SIDE: f32 = 14.0;
+pub const CORNER_FOOT: f32 = 12.0;
+/// A legend swatch's side, the gap after it, and the gap between items.
+pub const SWATCH: f32 = 8.0;
+pub const SWATCH_GAP: f32 = 6.0;
+pub const ITEM_GAP: f32 = 14.0;
+
+/// The boxes the legend and the note take in a well of `size`, which the
+/// callouts keep clear of (at 1100 px a name was set over "Airway").
+pub fn corner_boxes(size: Size) -> [Rectangle; 2] {
+    let width = |s: &str| {
+        studio_text::line(
+            s,
+            type_scale::AXIS,
+            LineHeight::Absolute(Pixels(type_scale::LINE)),
+            font::REGULAR,
+            false,
+        )
+        .1
+        .width
+    };
+    let legend = LEGEND
+        .iter()
+        .map(|s| SWATCH + SWATCH_GAP + width(s))
+        .sum::<f32>()
+        + ITEM_GAP * (LEGEND.len() - 1) as f32;
+    let note = width(NOTE);
+    let y = size.height - CORNER_FOOT - type_scale::LINE;
+    [
+        Rectangle::new(
+            Point::new(CORNER_SIDE, y),
+            Size::new(legend, type_scale::LINE),
+        ),
+        Rectangle::new(
+            Point::new(size.width - CORNER_SIDE - note, y),
+            Size::new(note, type_scale::LINE),
+        ),
+    ]
+}
+
+/// A callout's name's width: 11 px, as drawn.
+pub fn callout_width(name: &str) -> f32 {
+    studio_text::line(name, 11.0, text::NATURAL, font::REGULAR, false)
+        .1
+        .width
+}
 
 /// The part of the head the well frames (cm): the mockup's view box, wide
 /// enough for the callouts either side, from below the larynx to just under
@@ -403,7 +457,13 @@ fn draw_folds(frame: &mut Frame, fit: &Fit2d, a: &Anatomy, lift: Cm, rest: f32) 
 
 /// The callouts: leaders, dots and names.
 fn draw_callouts(frame: &mut Frame, fit: &Fit2d, size: Size, pose: &TractPose) {
-    let placed = callouts::place(&callouts::anchors(pose), fit, size);
+    let placed = callouts::place(
+        &callouts::anchors(pose),
+        fit,
+        size,
+        &callout_width,
+        &corner_boxes(size),
+    );
     for c in &placed {
         let [dot, elbow, end] = c.leader;
         frame.stroke(
