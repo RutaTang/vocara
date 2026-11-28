@@ -20,7 +20,7 @@ use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, Dialog, DialogMoti
 use crate::ui::home::widgets::new_practice_dialog::rename_practice_dialog;
 use crate::ui::snack::{SnackBar, SnackStyle};
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
-    normalize_marker_range, DockTab, Effect, LyricsMode, Reply, RightTab, Started,
+    normalize_marker_range, DockTab, Effect, LyricsMode, Reply, RightTab, Started, TechniqueNames,
 };
 use crate::ui::song_practice_detail::widgets::analysis_lanes;
 use crate::ui::song_practice_detail::widgets::bottom_dock::{self, resized_height};
@@ -227,6 +227,8 @@ impl SongPracticeDetailScreen {
             Message::RemoteApplied(event) => {
                 let fx = self.vm.on_remote_applied(&event);
                 self.absorb(fx, &mut step);
+                // A technique renamed or deleted on another device.
+                self.read_technique_names(&mut step);
             }
             Message::SnackExpired(seq) => self.snacks.expired(seq, Instant::now()),
             Message::SnackSwiped(seq) => self.snacks.swiped(seq, Instant::now()),
@@ -287,6 +289,13 @@ impl SongPracticeDetailScreen {
         self.absorb(started.effects, step);
     }
 
+    /// Reads the technique library for the names the markers read (a
+    /// picker's read takes them in too).
+    pub(super) fn read_technique_names(&mut self, step: &mut Step) {
+        let started = self.vm.available_techniques();
+        self.await_call(started, Awaited::TechniqueNames, step);
+    }
+
     fn reply(&mut self, reply: Reply, step: &mut Step) {
         let call = match &reply {
             Reply::Done(call)
@@ -318,9 +327,18 @@ impl SongPracticeDetailScreen {
                 self.continue_run(run, step);
             }
             (Awaited::Techniques(seq), Reply::Techniques { techniques, .. }) => {
+                if techniques.is_some() {
+                    self.shown.technique_names = TechniqueNames::new(techniques.as_deref());
+                }
                 // A list for a picker that is gone has nowhere to land.
                 if let Some(open) = self.picker.as_mut().filter(|p| p.seq == seq) {
                     open.picker.loaded(techniques);
+                }
+            }
+            (Awaited::TechniqueNames, Reply::Techniques { techniques, .. }) => {
+                // A read that failed leaves the names as they were.
+                if techniques.is_some() {
+                    self.shown.technique_names = TechniqueNames::new(techniques.as_deref());
                 }
             }
             (Awaited::LyricsImport(ticket), _) => {
@@ -943,12 +961,15 @@ impl SongPracticeDetailScreen {
             }
             return;
         }
-        let readable = self
-            .vm
-            .selected_track()
-            .is_some_and(|t| vocal_tract_engine::readable_take(&t));
+        let selected = self.vm.selected_track();
+        let readable = selected
+            .as_ref()
+            .is_some_and(|t| vocal_tract_engine::readable_take(t));
         if !readable {
-            self.vocal_tract.feed(None, clock, now);
+            match selected {
+                Some(take) if !take.is_backing() => self.vocal_tract.feed_no_audio(clock, now),
+                _ => self.vocal_tract.feed(None, clock, now),
+            }
             return;
         }
         let fx = self.vm.analysis_do(|a, h| a.ensure_vocal_tract(h));
@@ -993,6 +1014,12 @@ impl SongPracticeDetailScreen {
             P::SetLyricsMode(mode) => return self.set_lyrics_mode(mode, step),
             P::SetLyricsFocus(on) => {
                 self.vm.set_lyrics_focus(on);
+                // Left with the editor open (Escape, Exit focus): it takes
+                // the keyboard back, which the press on Focus took out of
+                // it. What was typed after went nowhere.
+                if !on {
+                    self.lyrics.give_focus_back();
+                }
                 return;
             }
             P::TogglePlay => return self.transport(transport::Message::TogglePlay, step),
@@ -1326,12 +1353,26 @@ impl SongPracticeDetailScreen {
             }
             return;
         };
-        let Some((editor, target)) = self.note_editor.take() else {
+        // Delete is asked first, as removing a technique marker is (the
+        // note went at once, with nothing to go back to), over the editor:
+        // cancelled, the editor is as it was, its unsaved text with it.
+        // Closed first, a cancel lost the text typed into it.
+        if let (
+            Some(note_editor::NoteEditorResult { deleted: true, .. }),
+            Some((_, NoteTarget::Edit { track_id, note_id })),
+        ) = (&result, &self.note_editor)
+        {
+            let asked = Asked::DeleteNote {
+                track_id: track_id.clone(),
+                note_id: note_id.clone(),
+            };
+            let dialog = ConfirmDialog::new("Delete this note?")
+                .body("This removes the note from this take. This cannot be undone.");
+            return self.ask(dialog, asked, step);
+        }
+        let Some(target) = self.close_note_editor() else {
             return;
         };
-        let mut motion = self.editor_motion.clone();
-        motion.close(Instant::now());
-        self.closing_editor = Some(Box::new((editor, motion)));
         let Some(result) = result else {
             return;
         };
@@ -1344,21 +1385,21 @@ impl SongPracticeDetailScreen {
                 Some(content) => self.vm.add_note(&track_id, start_ms, end_ms, &content),
                 None => return,
             },
-            NoteTarget::Edit { track_id, note_id } => {
-                if result.deleted {
-                    // Asked first, as removing a technique marker is: the
-                    // note went at once, with nothing to go back to.
-                    let dialog = ConfirmDialog::new("Delete this note?")
-                        .body("This removes the note from this take. This cannot be undone.");
-                    return self.ask(dialog, Asked::DeleteNote { track_id, note_id }, step);
-                } else if let Some(content) = result.content {
-                    self.vm.update_note_content(&track_id, &note_id, &content)
-                } else {
-                    return;
-                }
-            }
+            NoteTarget::Edit { track_id, note_id } => match result.content {
+                Some(content) => self.vm.update_note_content(&track_id, &note_id, &content),
+                None => return,
+            },
         };
         self.absorb(fx, step);
+    }
+
+    /// The note editor closes, fading out where it was: what it edited.
+    fn close_note_editor(&mut self) -> Option<NoteTarget> {
+        let (editor, target) = self.note_editor.take()?;
+        let mut motion = self.editor_motion.clone();
+        motion.close(Instant::now());
+        self.closing_editor = Some(Box::new((editor, motion)));
+        Some(target)
     }
 
     /// `_addTechniqueAt`: the picker, titled as the technique will be kept
@@ -1494,7 +1535,9 @@ impl SongPracticeDetailScreen {
         }) else {
             return;
         };
-        let dialog = ConfirmDialog::new(format!("Remove \"{}\"?", marker.technique_name))
+        // By its technique's name now, as the marker reads.
+        let name = self.shown.technique_names.of(&marker).name;
+        let dialog = ConfirmDialog::new(format!("Remove \u{201c}{name}\u{201d}?"))
             .body("This removes the technique marker from this take. This cannot be undone.")
             .confirm_label("Remove");
         self.ask(
@@ -1524,7 +1567,8 @@ impl SongPracticeDetailScreen {
         } else {
             "This removes the take, its audio and its notes."
         };
-        let dialog = ConfirmDialog::new(format!("Delete \"{}\"?", track.display_name)).body(body);
+        let dialog = ConfirmDialog::new(format!("Delete \u{201c}{}\u{201d}?", track.display_name))
+            .body(body);
         self.ask(dialog, Asked::DeleteTrack(track.id.clone()), step);
     }
 
@@ -1541,7 +1585,7 @@ impl SongPracticeDetailScreen {
             let start = t.clip_by_id(&clip_id)?.start_ms;
             let others = t.clips.iter().filter(|c| c.id != clip_id);
             Some(format!(
-                "the clip at {} on \"{}\"",
+                "the clip at {} on \u{201c}{}\u{201d}",
                 clip_start_label(start, others.map(|c| c.start_ms)),
                 t.display_name
             ))
@@ -1753,8 +1797,17 @@ impl SongPracticeDetailScreen {
                 }
                 return;
             }
+            // Asked over the note editor: it goes with the note; kept, it
+            // takes the keyboard back, which the dialog's press took.
             Asked::DeleteNote { track_id, note_id } if confirmed => {
+                self.close_note_editor();
                 self.vm.delete_note(&track_id, &note_id)
+            }
+            Asked::DeleteNote { .. } => {
+                if let Some((editor, _)) = &self.note_editor {
+                    step.task(editor.focus());
+                }
+                return;
             }
             _ => return,
         };
@@ -1950,7 +2003,8 @@ impl SongPracticeDetailScreen {
                 if self.refused(step) {
                     return;
                 }
-                let dialog = ConfirmDialog::new(format!("Delete \"{}\"?", a.name)).body(
+                let dialog = ConfirmDialog::new(format!("Delete \u{201c}{}\u{201d}?", a.name))
+                    .body(
                     "This removes the interpretation and all of its takes. This cannot be undone.",
                 );
                 self.ask(dialog, Asked::DeleteInterpretation(a.id.clone()), step);
@@ -1966,7 +2020,12 @@ impl SongPracticeDetailScreen {
     pub(super) fn refresh(&mut self, step: &mut Step) {
         self.vm.drain_engine_events();
         if self.vm.practice().is_none() {
-            self.shown = super::Shown::default();
+            // The library's names are not the practice's: read before it
+            // loaded, they stay.
+            self.shown = super::Shown {
+                technique_names: std::mem::take(&mut self.shown.technique_names),
+                ..super::Shown::default()
+            };
             self.lane_images.clear();
             self.voiceprint.clear();
             return;

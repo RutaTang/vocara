@@ -51,6 +51,9 @@ pub enum JobKind {
     Commit,
     /// The technique's delete: its rows, then its media folder.
     Delete,
+    /// The count of the markers on takes that use the technique, which
+    /// its delete's question gives.
+    CountMarkers,
     /// An example's export: the save panel and the copy.
     Export,
     /// An example file's delete, its failure logged.
@@ -206,6 +209,9 @@ pub enum Answer {
     DraftDiscarded(bool),
     /// `delete`: whether it persisted (the screen navigates back on `true`).
     Deleted(bool),
+    /// `count_markers`: how many markers on takes use the technique (none
+    /// when the count failed).
+    MarkersCounted(usize),
 }
 
 /// What a call on the view model asks of the screen.

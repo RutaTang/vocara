@@ -151,6 +151,7 @@ pub(super) fn panel_data<'a>(
             .map(|t| &**t),
         selected_track_notes: &shown.notes,
         selected_track_techniques: &shown.techniques,
+        technique_names: &shown.technique_names,
         all_notes: &shown.all_notes,
         under_dialog,
         revision: vm.revision(),
@@ -422,7 +423,9 @@ impl SongPracticeDetailScreen {
                 live: a.live_monitor(),
                 source: match selected {
                     _ if a.live_monitor() => vocal_tract_view::Source::Live,
-                    Some(t) if vocal_tract_engine::readable_take(t) => {
+                    // An empty take is the take still (its status says it
+                    // has no audio).
+                    Some(t) if vocal_tract_engine::readable_take(t) || !t.is_backing() => {
                         vocal_tract_view::Source::Take(&t.display_name, take_color(t))
                     }
                     _ => vocal_tract_view::Source::NoTake,
@@ -719,6 +722,7 @@ impl SongPracticeDetailScreen {
         let entry = |at: i64, others: &mut dyn Iterator<Item = i64>, text: &str| {
             format!("{}  {}", time_label_among(at, others), first_words(text))
         };
+        let names = &self.shown.technique_names;
         match self.menu.as_ref()? {
             OpenMenu::NoteCluster { ids, .. } => {
                 let notes: Vec<_> = ids
@@ -753,7 +757,7 @@ impl SongPracticeDetailScreen {
                             .filter(|o| o.id != m.id)
                             .map(|o| o.position_ms);
                         (
-                            entry(m.position_ms, &mut others, &m.technique_name),
+                            entry(m.position_ms, &mut others, names.of(m).name),
                             MarkerAction::ShowMarker(m.id.clone()),
                         )
                     })
@@ -773,11 +777,14 @@ impl SongPracticeDetailScreen {
                     ),
                     _ => time_label_among(m.position_ms, std::iter::empty()),
                 };
+                // By its technique's name now; a technique deleted from
+                // the library has nothing to open.
+                let name = names.of(m);
                 Some(technique_marker_menu(
-                    &m.technique_name,
+                    name.name,
                     &time,
                     &m.id,
-                    Some(m.technique_id.as_str()),
+                    (!name.deleted).then_some(m.technique_id.as_str()),
                 ))
             }
             _ => None,
@@ -830,6 +837,7 @@ impl SongPracticeDetailScreen {
         let lanes = analysis_lanes(track, vm.analysis().lanes_for(id), dur, ms(vm.position()))
             .view_start_ms(view_start)
             .color(color)
+            .technique_names(&self.shown.technique_names)
             .metrics(metrics_loading, metrics)
             .spectrogram(spectrogram_loading, spectrogram, image)
             .lacks_data(!vm.analysis().live_monitor() && lacks, vm.revision());

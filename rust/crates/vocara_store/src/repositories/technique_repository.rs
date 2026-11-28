@@ -64,5 +64,15 @@ pub trait TechniqueRepository: Send + Sync {
 
     /// Tombstones the technique [id] and its media. Deleting a technique
     /// that is already deleted, or was never there, writes nothing.
+    /// Technique markers that point at it are left as they are: a marker
+    /// keeps the name it was made with, and its technique id refers to no
+    /// row the store or the sync checks.
     fn delete_technique(&self, id: &str) -> Result<()>;
+
+    /// How many live technique markers, on live takes of live practices,
+    /// point at the technique [id]: what deleting it leaves pointing at a
+    /// technique that is gone. A repository that cannot tell counts none.
+    fn marker_count(&self, _id: &str) -> Result<usize> {
+        Ok(0)
+    }
 }

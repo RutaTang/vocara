@@ -253,6 +253,11 @@ impl TechniqueRepository for MemTechniques {
     }
 
     fn save_technique(&self, technique: &Technique) -> vocara_store::Result<Technique> {
+        let mut list = guard(&self.0);
+        match list.iter_mut().find(|t| t.id == technique.id) {
+            Some(kept) => *kept = technique.clone(),
+            None => list.push(technique.clone()),
+        }
         Ok(technique.clone())
     }
 
@@ -264,7 +269,8 @@ impl TechniqueRepository for MemTechniques {
         Err(store_error("not faked"))
     }
 
-    fn delete_technique(&self, _id: &str) -> vocara_store::Result<()> {
+    fn delete_technique(&self, id: &str) -> vocara_store::Result<()> {
+        guard(&self.0).retain(|t| t.id != id);
         Ok(())
     }
 }
@@ -1053,6 +1059,8 @@ struct Harness {
     navigations: Vec<Navigation>,
     dialog: Option<DialogRequest<Message>>,
     size: Size,
+    /// The technique library the page reads.
+    techniques: Arc<dyn TechniqueRepository>,
 }
 
 /// The app's fonts (Inter, and the Lucide icons), so text measures as it
@@ -1101,6 +1109,7 @@ impl Harness {
             deps,
             options,
         } = Fakes::new(setup, &services);
+        let techniques = Arc::clone(&deps.technique_repository);
         let (screen, step) = SongPracticeDetailScreen::open("p1".into(), &services, deps, options);
         let (tx, rx) = mpsc::channel();
         let mut h = Harness {
@@ -1118,6 +1127,7 @@ impl Harness {
             navigations: Vec::new(),
             dialog: None,
             size: Size::new(1440.0, 1000.0),
+            techniques,
         };
         h.absorb(step);
         if settle {
@@ -1709,6 +1719,33 @@ fn the_vocal_tract_tab_reads_no_take_from_the_backing() {
     assert!(h.shows("Select a recorded take, or switch to Live."));
 }
 
+/// An empty take selected: the Vocal tract tab said "No take selected" of
+/// it. It names the take and says it has no audio yet, as every tab does.
+#[test]
+fn the_vocal_tract_tab_says_an_empty_take_has_no_audio_yet() {
+    let mut empty = take("t2", "Take 2");
+    empty.clips.clear();
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![take("t1", "Take 1"), empty]),
+        ..Setup::default()
+    });
+    h.send(Message::Row {
+        track_id: "t2".into(),
+        message: track_row::Message::Select,
+    });
+    h.click("Vocal tract");
+    h.settle();
+    h.send(Message::Dock(bottom_dock::Message::VocalTract(
+        vocal_tract_view::Message::SetView(vocal_tract_view::TractView::TwoD),
+    )));
+    assert_eq!(
+        h.screen.vocal_tract.readouts().status,
+        vocal_tract_view::readouts::Status::NoAudio
+    );
+    assert!(h.shows("No audio in this take yet. Switch to Live."));
+    assert!(!h.shows("No take selected"));
+}
+
 // playhead_repaint_test: 'a dock taller than the window leaves the timeline
 // whole'. The dragged height is clamped to a fixed range, not to the window:
 // on a short window a tall dock collapsed the timeline.
@@ -1978,9 +2015,7 @@ fn a_clip_dragged_on_a_folded_out_take_is_analyzed_where_it_lands() {
     assert!(vm.with_analysis(|a, host| a.spectrogram_loading_for("t0", host)));
     assert!(vm.spectrogram_loading() && vm.metrics_loading());
     assert!(!h.shows(analysis_lanes::NO_LOUDNESS_HINT));
-    assert!(
-        !h.shows(crate::ui::song_practice_detail::widgets::voiceprint_view::NO_SPECTROGRAM_HINT)
-    );
+    assert!(!h.shows(crate::ui::song_practice_detail::widgets::voiceprint_view::NO_ANALYSIS_HINT));
 
     h.send(row(track_row::Message::MoveCommit));
     h.settle();
@@ -2334,6 +2369,57 @@ fn deleting_a_note_asks_first() {
     h.answer(DialogResult::Confirmed(true));
     h.settle();
     assert_eq!(notes(&h), 0);
+    assert!(h.screen.note_editor().is_none(), "it goes with the note");
+}
+
+// Cancelling "Delete this note?" (its button or Escape) closed the note
+// editor too, the text typed into it lost: the question was asked after
+// the editor closed. It is asked over the editor, which takes the keyboard
+// back with its text as it was.
+#[test]
+fn cancelling_a_notes_delete_goes_back_to_its_editor_with_its_edits() {
+    let mut t = take("t1", "Take 1");
+    t.notes = vec![PracticeNote {
+        id: "n1".into(),
+        position_ms: 3_000,
+        end_ms: None,
+        content: "flat here".into(),
+        created_at: at(),
+        updated_at: at(),
+    }];
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![t]),
+        ..Setup::default()
+    });
+    h.send(Message::Lyrics(lyrics_panel::Message::EditNote {
+        track_id: "t1".into(),
+        note_id: "n1".into(),
+    }));
+    h.send(Message::NoteEditor(note_editor::Message::Edit(
+        iced::widget::text_editor::Action::Move(iced::widget::text_editor::Motion::DocumentEnd),
+    )));
+    h.send(Message::NoteEditor(note_editor::Message::Edit(
+        iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(Arc::new(
+            " extra".into(),
+        ))),
+    )));
+    let field = h.screen.note_editor().expect("open").input_id();
+    for cancel in [DialogResult::Confirmed(false), DialogResult::Closed] {
+        h.send(Message::NoteEditor(note_editor::Message::Delete));
+        assert!(h.dialog.is_some(), "Delete this note?");
+        let editor = h.screen.note_editor().expect("open under the question");
+        assert_eq!(editor.text(), "flat here extra");
+        assert_eq!(h.answer_focusing(cancel), Some(field.clone()));
+        let editor = h.screen.note_editor().expect("still open");
+        assert_eq!(editor.text(), "flat here extra", "its edit kept");
+    }
+    // Saved, the edit is kept.
+    h.click("Save");
+    h.settle();
+    assert_eq!(
+        h.repo.stored().vocal_tracks[0].notes[0].content,
+        "flat here extra"
+    );
 }
 
 #[test]
@@ -2472,10 +2558,87 @@ fn the_technique_picker_lists_the_library_and_adds_the_pick() {
     let Dialog::Confirm(confirm) = h.dialog() else {
         panic!("a confirmation");
     };
-    assert_eq!(confirm.title, "Remove \"Twang\"?");
+    assert_eq!(confirm.title, "Remove \u{201c}Twang\u{201d}?");
     h.answer(DialogResult::Confirmed(true));
     h.settle();
     assert!(h.track("t1").technique_markers.is_empty());
+}
+
+// A technique renamed in the library left its markers on the old name, and
+// one deleted left them reading like a newer technique of that name: a
+// marker reads its technique's name now, and one whose technique is gone
+// keeps the name it was made with, faint, saying so under the pointer.
+#[test]
+fn a_marker_reads_its_techniques_name_now_and_says_when_it_was_deleted() {
+    use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::DELETED_TECHNIQUE;
+    use vocara_model::models::technique_marker::TechniqueMarker;
+    let marker = |id: &str, technique_id: &str, name: &str, at_ms| TechniqueMarker {
+        id: id.into(),
+        position_ms: at_ms,
+        end_ms: None,
+        technique_id: technique_id.into(),
+        technique_name: name.into(),
+        created_at: at(),
+        updated_at: at(),
+    };
+    let mut t = take("t1", "Take 1");
+    t.technique_markers = vec![
+        marker("m1", "T1", "Head voice", 1000),
+        marker("m2", "T2", "Twang voice", 3000),
+    ];
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![t]),
+        techniques: vec![Technique::new("T1", "Falsetto", at(), at())],
+        ..Setup::default()
+    });
+    h.send(Message::Lyrics(lyrics_panel::Message::SetRightTab(
+        lyrics_panel::RightTab::Techniques,
+    )));
+    assert!(h.shows("Falsetto"), "by its name now");
+    assert!(!h.shows("Head voice"));
+    assert!(h.shows("Twang voice"), "gone: the name it was made with");
+    let remove_title = |h: &mut Harness, marker: &str| {
+        h.send(Message::Lanes {
+            track_id: "t1".into(),
+            message: analysis_lanes::Message::EditTechnique(marker.into()),
+        });
+        h.click(crate::ui::song_practice_detail::widgets::track_context_menu::REMOVE_MARKER);
+        let Dialog::Confirm(confirm) = h.dialog() else {
+            panic!("a confirmation");
+        };
+        let title = confirm.title.clone();
+        h.answer(DialogResult::Confirmed(false));
+        title
+    };
+    assert_eq!(
+        remove_title(&mut h, "m1"),
+        "Remove \u{201c}Falsetto\u{201d}?"
+    );
+
+    // Renamed again in the library the picker opened: back on the page,
+    // the marker reads the new name.
+    h.techniques
+        .save_technique(&Technique::new("T1", "Head register", at(), at()))
+        .expect("renamed");
+    let step = h.screen.on_returned();
+    h.absorb(step);
+    h.settle();
+    assert!(h.shows("Head register"));
+    assert_eq!(
+        remove_title(&mut h, "m1"),
+        "Remove \u{201c}Head register\u{201d}?"
+    );
+    assert_eq!(
+        h.screen
+            .shown
+            .technique_names
+            .of(&marker("m2", "T2", "Twang voice", 0)),
+        crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::MarkerName {
+            name: "Twang voice",
+            deleted: true,
+        }
+    );
+    assert!(DELETED_TECHNIQUE.contains("deleted from the library"));
 }
 
 /// The characters the open note editor's field took.
@@ -2961,6 +3124,36 @@ fn a_cancelled_dialog_from_the_lyrics_editor_gives_it_the_keyboard_back() {
     assert_eq!(h.answer_focusing(DialogResult::Confirmed(false)), None);
 }
 
+// Leaving lyrics Focus (Escape, Exit focus) with the editor open left the
+// editor without the keyboard, which the press on Focus had taken out of
+// it: what was typed next went nowhere. It takes the keyboard back.
+#[test]
+fn leaving_lyrics_focus_gives_the_open_editor_the_keyboard_back() {
+    use vocara_model::models::lyric_line::LyricLine;
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.lyrics = vec![LyricLine::new("First line", None)];
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    let panel = Message::Lyrics;
+    h.send(panel(lyrics_panel::Message::SetLyricsMode(
+        lyrics_panel::LyricsMode::Edit,
+    )));
+    let editor = h.screen.lyrics.editor_id();
+    h.send(panel(lyrics_panel::Message::SetLyricsFocus(true)));
+    let mut step = h
+        .screen
+        .handle(panel(lyrics_panel::Message::SetLyricsFocus(false)));
+    let task = std::mem::replace(&mut step.update.task, Task::none());
+    h.absorb(step);
+    assert!(!h.vm().lyrics_focus());
+    assert_eq!(
+        crate::ui::home::testing::focused_after(h.screen.view(), h.size, task),
+        Some(editor)
+    );
+}
+
 // The lyrics editor's Cancel threw typed edits away without a word: over
 // text that differs from the lyrics it asks first, as the technique
 // editor's Cancel does, and "Keep editing" keeps the draft and gives the
@@ -3085,7 +3278,7 @@ fn deleting_the_backings_clip_asks_to_delete_the_backing() {
     let Dialog::Confirm(confirm) = h.dialog() else {
         panic!("a confirmation");
     };
-    assert_eq!(confirm.title, "Delete \"Backing\"?");
+    assert_eq!(confirm.title, "Delete \u{201c}Backing\u{201d}?");
     h.answer(DialogResult::Confirmed(true));
     h.settle();
     assert!(h.practice().accompaniment.is_none());
@@ -3202,7 +3395,7 @@ fn deleting_an_interpretation_says_it_cannot_be_undone() {
     let Dialog::Confirm(confirm) = h.dialog() else {
         panic!("a confirmation");
     };
-    assert_eq!(confirm.title, "Delete \"Interpretation 1\"?");
+    assert_eq!(confirm.title, "Delete \u{201c}Interpretation 1\u{201d}?");
     assert_eq!(
         confirm.body.as_deref(),
         Some("This removes the interpretation and all of its takes. This cannot be undone.")

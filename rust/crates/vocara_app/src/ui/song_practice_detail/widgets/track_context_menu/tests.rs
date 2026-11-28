@@ -407,7 +407,7 @@ fn the_rename_and_delete_bus_prompts_say_what_dart_said() {
     assert_eq!(p.cancel_label, "Cancel");
 
     let d = confirm_delete_bus("Verb");
-    assert_eq!(d.title, "Delete \"Verb\"?");
+    assert_eq!(d.title, "Delete \u{201c}Verb\u{201d}?");
     assert_eq!(
         d.body.as_deref(),
         Some("Removing this FX bus re-routes anything feeding it to Master.")

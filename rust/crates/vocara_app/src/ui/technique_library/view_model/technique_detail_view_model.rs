@@ -360,8 +360,9 @@ pub struct TechniqueDetailViewModel {
     /// interleave with it (the save returns the fresh aggregate + base
     /// itself).
     saving: bool,
-    /// The name the last save refused as another technique's, until the
-    /// screen takes it ([`TechniqueDetailViewModel::take_refused_name`]).
+    /// The other technique's name, which the last save's new name was,
+    /// until the screen takes it
+    /// ([`TechniqueDetailViewModel::take_refused_name`]).
     refused_name: Option<String>,
 
     /// Bumped when a save or a newer remote reload starts so an older
@@ -1262,8 +1263,9 @@ impl TechniqueDetailViewModel {
         self.saving
     }
 
-    /// The name the last save refused because another technique has it
-    /// (taken once: the save's `Answer::Saved(false)` is the screen's cue).
+    /// The other technique's name, as the store has it, when the last save
+    /// refused its new name as that one's (taken once: the save's
+    /// `Answer::Saved(false)` is the screen's cue).
     pub fn take_refused_name(&mut self) -> Option<String> {
         self.refused_name.take()
     }
@@ -2903,6 +2905,25 @@ impl TechniqueDetailViewModel {
         );
     }
 
+    /// How many markers on takes use the technique, for its delete's
+    /// question: answered as [`Answer::MarkersCounted`].
+    pub fn count_markers(&mut self) -> Next {
+        let mut next = Next::default();
+        let repository = Arc::clone(&self.repository);
+        let id = self.technique_id.clone();
+        self.spawn(
+            &mut next,
+            JobKind::CountMarkers,
+            &Keep::default(),
+            move || repository.marker_count(&id).unwrap_or(0),
+            |_, count, next| {
+                next.answers
+                    .push(Answer::MarkersCounted(count.unwrap_or(0)))
+            },
+        );
+        next
+    }
+
     /// Deletes this technique and its example files. Answers
     /// ([`Answer::Deleted`]) whether it persisted (the caller navigates back
     /// on success).
@@ -3312,7 +3333,6 @@ impl TechniqueDetailViewModel {
             .as_ref()
             .filter(|p| !same_name(&p.name, &technique.name))
             .map(|_| technique.name.clone());
-        let refused = renamed.clone();
         // Three-way save against the base captured at load / the previous
         // save, so a stale technique can't revert or tombstone concurrent
         // (synced-in) changes; the returned fresh base replaces ours for the
@@ -3328,11 +3348,11 @@ impl TechniqueDetailViewModel {
                     let others = repository
                         .list_techniques()
                         .map_err(|_| CommitError::Failed)?;
-                    if others
+                    if let Some(other) = others
                         .iter()
-                        .any(|t| t.id != technique.id && same_name(&t.name, name))
+                        .find(|t| t.id != technique.id && same_name(&t.name, name))
                     {
-                        return Err(CommitError::NameTaken);
+                        return Err(CommitError::NameTaken(other.name.clone()));
                     }
                 }
                 repository
@@ -3340,8 +3360,8 @@ impl TechniqueDetailViewModel {
                     .map_err(|_| CommitError::Failed)
             },
             move |vm, result, next| {
-                if matches!(result, Ok(Err(CommitError::NameTaken))) {
-                    vm.refused_name = refused;
+                if let Ok(Err(CommitError::NameTaken(other))) = &result {
+                    vm.refused_name = Some(other.clone());
                 }
                 let ok = match result {
                     Ok(Ok(loaded)) => {
@@ -3377,8 +3397,9 @@ impl TechniqueDetailViewModel {
 
 /// Why a technique's commit wrote nothing.
 enum CommitError {
-    /// Its new name is another technique's.
-    NameTaken,
+    /// Its new name is another technique's: that one's, as the store has
+    /// it.
+    NameTaken(String),
     /// The store failed.
     Failed,
 }

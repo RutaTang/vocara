@@ -178,7 +178,7 @@ fn delete_confirms_over_the_window_and_the_empty_state_returns() {
     let mut app = boot(library, Services::detached);
     click(&mut app, &char::from(Icon::Trash2).to_string());
     assert_eq!(app.dialogs(), 1);
-    assert!(shows(&app, "Delete \"Doomed practice\"?"));
+    assert!(shows(&app, "Delete \u{201c}Doomed practice\u{201d}?"));
     click(&mut app, "Delete");
     assert_eq!(app.dialogs(), 0);
     assert!(!shows(&app, "Doomed practice"));

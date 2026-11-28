@@ -16,7 +16,10 @@ pub mod widgets;
 /// slot `height: 1`. So a line is the font size tall, rounded to a whole
 /// pixel as SkParagraph rounded it (see [`text`](mod@text)'s module docs),
 /// unless the Dart style set its own `height` (which the port sets with
-/// `.line_height`); iced's own default is 1.3.
+/// `.line_height`); iced's own default is 1.3. It wraps at words and breaks
+/// a word longer than its line inside it, as SkParagraph did: iced's wraps
+/// at words only, so a pasted URL in a note, a lyric or a technique's text
+/// ran on past its card and its panel.
 pub fn text<'a, Theme, Renderer>(
     content: impl text::IntoFragment<'a>,
 ) -> text::Text<'a, Theme, Renderer>
@@ -24,5 +27,7 @@ where
     Theme: text::Catalog + 'a,
     Renderer: iced::advanced::text::Renderer,
 {
-    iced::widget::text(content).line_height(1.0)
+    iced::widget::text(content)
+        .line_height(1.0)
+        .wrapping(text::Wrapping::WordOrGlyph)
 }

@@ -394,7 +394,7 @@ pub fn bus_context_menu<'a>(menu: &BusMenu) -> Element<'a, BusAction> {
 /// strip's menu and trash icon) goes through this one prompt: a delete takes
 /// the bus's FX chain and every send into it with it, and there is no undo.
 pub fn confirm_delete_bus(bus_name: &str) -> ConfirmDialog {
-    ConfirmDialog::new(format!("Delete \"{bus_name}\"?"))
+    ConfirmDialog::new(format!("Delete \u{201c}{bus_name}\u{201d}?"))
         .body("Removing this FX bus re-routes anything feeding it to Master.")
 }
 

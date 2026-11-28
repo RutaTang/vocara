@@ -341,3 +341,31 @@ fn a_tabular_copy_of_a_face_shapes_its_own_tabular_figures() {
     let generic = Font::DEFAULT;
     assert_eq!(tabular_font(generic), generic);
 }
+
+// A word longer than its line breaks inside it, in the app's `text` and in
+// `studio_text`, as SkParagraph broke it: iced's wrap at words only, so a
+// pasted URL in a note card, a lyric or a technique's prose ran on past its
+// card and its panel, its end out of sight.
+#[test]
+fn a_word_longer_than_its_line_breaks_inside_it() {
+    use iced::widget::container;
+    super::testing::load_fonts();
+    let words = format!(
+        "Breath runs out at https://example.com/{} end",
+        "A".repeat(300)
+    );
+    let bounds = |element: Element<'_, ()>| {
+        let id = iced::widget::Id::unique();
+        let mut ui = iced_test::simulator(Element::from(
+            container(container(element).id(id.clone())).width(200),
+        ));
+        ui.find(id).expect("the text").bounds()
+    };
+    let app_text = bounds(crate::ui::core::text(&words).size(13).into());
+    let studio = bounds(studio_text(&words).size(13.0).into());
+    // At words only: three lines, the middle one 2,700 px wide. Broken:
+    // the 300 A's alone take a dozen lines of 200 px.
+    for (which, bounds) in [("text", app_text), ("studio_text", studio)] {
+        assert!(bounds.height >= 10.0 * 13.0, "{which}: {bounds:?}");
+    }
+}

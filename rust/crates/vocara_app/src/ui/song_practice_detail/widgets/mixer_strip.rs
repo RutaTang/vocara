@@ -1068,7 +1068,7 @@ pub fn monitor_lock_message(mic: &MicInput) -> Option<&'static str> {
     } else if mic.suggest_headphones_mark {
         Some(
             "Hearing yourself is off here so speakers can't feed back. Listening on \
-             headphones? Turn on \"Headphones only\" in Settings.",
+             headphones? Turn on \u{201c}Headphones only\u{201d} in Settings.",
         )
     } else {
         Some("Hearing yourself is off on this output so speakers can't feed back.")
@@ -1077,6 +1077,13 @@ pub fn monitor_lock_message(mic: &MicInput) -> Option<&'static str> {
 
 /// The monitor knob's tooltip while it is allowed.
 pub const MONITOR_TIP: &str = "Monitor level";
+
+/// The input strip's R: a take to start, or the one in flight to stop.
+pub const RECORD_TIP: &str = "Record";
+pub const STOP_RECORDING_TIP: &str = "Stop recording";
+
+/// The input strip's I, as the transport's toggle of it is called.
+pub const INPUT_MONITOR_TIP: &str = "Input monitoring";
 
 /// `_MicInputChannel`, the input strip (72 px, the record colour's cap):
 /// R starts a take (or ends the one in flight, lit while it is) and I arms
@@ -1105,6 +1112,8 @@ fn input_channel<'a>(mic: MicInput) -> Element<'a, Message> {
         vec![
             title("Input", false),
             buttons_row(vec![
+                // R and I say what they do, as M and S do: "I" is not
+                // self-explanatory, and R starts or stops a take.
                 msr_button(
                     MsrKind::Record,
                     mic.taking,
@@ -1114,6 +1123,11 @@ fn input_channel<'a>(mic: MicInput) -> Element<'a, Message> {
                         Message::StartRecording
                     }),
                 )
+                .tip(if mic.taking {
+                    STOP_RECORDING_TIP
+                } else {
+                    RECORD_TIP
+                })
                 .into(),
                 // Lit as solo is (`WARN`) while the mic is armed.
                 msr_button(
@@ -1122,6 +1136,7 @@ fn input_channel<'a>(mic: MicInput) -> Element<'a, Message> {
                     Some(Message::ToggleInputMonitor),
                 )
                 .label("I")
+                .tip(INPUT_MONITOR_TIP)
                 .into(),
             ]),
             knob_slot(knob),

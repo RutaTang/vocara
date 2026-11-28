@@ -1004,7 +1004,18 @@ fn the_summary_says_why_it_shows_nothing() {
         ..summary(&take)
     };
     assert!(summary_texts(loading).contains(&"Analyzing…".to_string()));
-    assert!(summary_texts(summary(&take)).contains(&"No analysis for this take.".to_string()));
+    // As every tab says it, in the middle as theirs is (it said "No
+    // analysis for this take." at the top), and with no Live hint: the
+    // summary does not show the mic.
+    assert!(summary_texts(summary(&take))
+        .contains(&"Analysis is available for recorded takes (WAV).".to_string()));
+    let empty = AudioTrack::new(
+        "t2",
+        AudioTrackKind::Vocal,
+        "Take 2",
+        DateTime::utc_ymd(2026, 1, 1),
+    );
+    assert!(summary_texts(summary(&empty)).contains(&"No audio in this take yet.".to_string()));
 }
 
 #[test]

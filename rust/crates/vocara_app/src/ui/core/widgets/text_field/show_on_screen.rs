@@ -17,9 +17,11 @@
 //! outer views); no screen has a field in nested views.
 //!
 //! The single-line field asks at every reveal ([`input::scroll`]). The
-//! multi-line one asks only when the keyboard's traversal focuses it: its
-//! edits and moves scroll its own text as iced's editor does, and do not
-//! yet ask the view around it to follow its caret, as Flutter's did.
+//! multi-line one asks after the frame that shows its keyboard's traversal
+//! focusing it, an edit or a keyboard move: its owner performs those, so
+//! only that frame has its text laid out anew, the field grown with it and
+//! scrolled to its caret. Without, a field growing past a page's bottom
+//! as one typed hid the line being typed.
 
 use std::any::Any;
 use std::cell::Cell;

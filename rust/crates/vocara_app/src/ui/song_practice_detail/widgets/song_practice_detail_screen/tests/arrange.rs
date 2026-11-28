@@ -108,10 +108,22 @@ fn the_delete_clip_question_reads_tenths_where_the_second_is_not_enough() {
         ..Setup::default()
     });
     for (clip, said) in [
-        ("c1", "This removes the clip at 0:00.9 on \"Take 1\""),
-        ("c2", "This removes the clip at 0:12.0 on \"Take 1\""),
-        ("c3", "This removes the clip at 0:12.4 on \"Take 1\""),
-        ("c4", "This removes the clip at 0:20 on \"Take 1\""),
+        (
+            "c1",
+            "This removes the clip at 0:00.9 on \u{201c}Take 1\u{201d}",
+        ),
+        (
+            "c2",
+            "This removes the clip at 0:12.0 on \u{201c}Take 1\u{201d}",
+        ),
+        (
+            "c3",
+            "This removes the clip at 0:12.4 on \u{201c}Take 1\u{201d}",
+        ),
+        (
+            "c4",
+            "This removes the clip at 0:20 on \u{201c}Take 1\u{201d}",
+        ),
     ] {
         h.send(Message::Row {
             track_id: "t1".into(),
@@ -455,8 +467,13 @@ fn a_double_click_on_a_takes_name_asks_to_rename_it() {
 /// A take with notes at 8.1 s and two at 8.8 s, and a Twang marker at 5 s
 /// whose technique is in the library.
 fn crowded_take() -> Harness {
-    use vocara_model::models::practice_note::PracticeNote;
     use vocara_model::models::technique::Technique;
+    crowded_take_with(vec![Technique::new("T1", "Twang", at(), at())])
+}
+
+/// [`crowded_take`] over a library of `techniques`.
+fn crowded_take_with(techniques: Vec<vocara_model::models::technique::Technique>) -> Harness {
+    use vocara_model::models::practice_note::PracticeNote;
     use vocara_model::models::technique_marker::TechniqueMarker;
     let note = |id: &str, position_ms: i64, content: &str| PracticeNote {
         id: id.into(),
@@ -483,7 +500,7 @@ fn crowded_take() -> Harness {
     }];
     Harness::open(Setup {
         practice: practice(vec![t1]),
-        techniques: vec![Technique::new("T1", "Twang", at(), at())],
+        techniques,
         ..Setup::default()
     })
 }
@@ -532,6 +549,24 @@ fn a_technique_markers_menu_names_it_opens_it_in_the_library_or_removes_it() {
     assert!(matches!(h.dialog(), Dialog::Confirm(_)), "the confirmation");
 }
 
+// A marker whose technique was deleted from the library has nothing to open
+// there: its menu offers the remove alone, under the name it was made with.
+#[test]
+fn a_deleted_techniques_marker_menu_offers_no_open_in_library() {
+    use crate::ui::song_practice_detail::widgets::track_context_menu::{
+        OPEN_IN_LIBRARY, REMOVE_MARKER,
+    };
+    let mut h = crowded_take_with(Vec::new());
+    h.settle();
+    h.send(Message::Lanes {
+        track_id: "t1".into(),
+        message: analysis_lanes::Message::EditTechnique("m1".into()),
+    });
+    assert!(h.shows("Twang"), "the name it was made with");
+    assert!(h.shows(REMOVE_MARKER));
+    assert!(!h.shows(OPEN_IN_LIBRARY));
+}
+
 // A practice could not be renamed anywhere; its toolbar title's double click
 // now asks for a new title, as Home's card menu does.
 #[test]
@@ -562,8 +597,14 @@ fn a_double_click_on_the_practice_title_renames_the_practice() {
 fn the_delete_clip_question_names_the_clip_by_its_take_and_start() {
     let mut h = two_takes();
     for (clip, said) in [
-        ("c1", "This removes the clip at 0:00 on \"Take 1\""),
-        ("c2", "This removes the clip at 0:12 on \"Take 1\""),
+        (
+            "c1",
+            "This removes the clip at 0:00 on \u{201c}Take 1\u{201d}",
+        ),
+        (
+            "c2",
+            "This removes the clip at 0:12 on \u{201c}Take 1\u{201d}",
+        ),
     ] {
         h.send(Message::Row {
             track_id: "t1".into(),

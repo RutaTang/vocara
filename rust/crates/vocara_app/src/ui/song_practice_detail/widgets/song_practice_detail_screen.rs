@@ -139,7 +139,7 @@ use crate::ui::song_practice_detail::view_model::recording_controller::{
     self, RecordingController, RecordingOp, StartDone, StartJob, StartOutcome, TakeSetupRequest,
 };
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
-    Call, Deps, Effect, JobDone, Options, SongPracticeDetailViewModel,
+    Call, Deps, Effect, JobDone, Options, SongPracticeDetailViewModel, TechniqueNames,
 };
 use crate::ui::{Screen, SnackBar, Update};
 use crate::util::busy_gate::BusyOutcome;
@@ -472,6 +472,8 @@ enum Awaited {
     Drop(u64),
     /// The technique list for the picker opened `seq`.
     Techniques(u64),
+    /// The technique list, for the names the markers read.
+    TechniqueNames,
     /// A lyrics file's import (`_importDrop`).
     LyricsImport(lyrics_panel::ImportTicket),
     /// The lyrics editor's Save.
@@ -563,6 +565,8 @@ struct Shown {
     mixer_tracks: Vec<Arc<AudioTrack>>,
     notes: Vec<PracticeNote>,
     techniques: Vec<TechniqueMarker>,
+    /// The library's names, as last read (the markers read them).
+    technique_names: TechniqueNames,
     all_notes: Vec<NoteRef>,
     summary: SummaryData,
     /// The FX panel's EQ analyzer input, for the selected take.
@@ -898,8 +902,16 @@ impl SongPracticeDetailScreen {
         };
         let mut step = Step::new();
         screen.absorb(effects, &mut step);
+        screen.read_technique_names(&mut step);
         screen.refresh(&mut step);
         (screen, step)
+    }
+
+    /// [`Screen::returned`]: the library's names read again.
+    fn on_returned(&mut self) -> Step {
+        let mut step = Step::new();
+        self.read_technique_names(&mut step);
+        step
     }
 
     /// The practice the page shows.
@@ -1031,6 +1043,12 @@ impl Screen for SongPracticeDetailScreen {
                 .map(|at| Message::Lyrics(lyrics_panel::Message::ScrollFrame(at))),
         );
         Subscription::batch(subscriptions)
+    }
+
+    /// A page it pushed was popped: the library its picker opened, where a
+    /// technique may have been renamed or deleted, as the markers then read.
+    fn returned(&mut self, _services: &Services) -> Update<Message> {
+        self.on_returned().into_update()
     }
 
     /// The page left the stack: a drag whose release will never come is

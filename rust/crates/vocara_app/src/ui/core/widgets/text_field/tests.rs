@@ -737,6 +737,84 @@ fn a_double_click_at_a_words_start_in_a_multi_line_field_selects_that_word_alone
     assert_eq!(double_click(&mut content, past).as_deref(), Some("one"));
 }
 
+/// A ⇧-click in a multi-line field grows the selection to it, as a macOS
+/// text view's and the single-line field's do: from the caret; after a
+/// double click, from the word's end farther from the click, so the word
+/// stays selected; a ⇧-drag carries its end on. iced's editor put the
+/// caret at the click.
+#[test]
+fn a_shift_click_in_a_multi_line_field_grows_the_selection_to_it() {
+    let shift = |down: bool| {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(if down {
+            keyboard::Modifiers::SHIFT
+        } else {
+            keyboard::Modifiers::empty()
+        }))
+    };
+    let mut content = Content::with_text("alpha beta gamma\nsecond line here");
+    let mut window = window();
+    // Each press handled, and what it published performed, before the next.
+    let run = |window: &mut Window, content: &mut Content, at: Point, events: &[Event]| {
+        let (messages, _) = window.run(prose(content, false), at, events, Instant::now());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+    };
+    let second = |text: &str| Point::new(TEXT_X + width(text), LINE_TOP + LINE + 7.0);
+    let first = |text: &str| Point::new(TEXT_X + width(text), MIDDLE);
+    // From the caret after "alpha" to after "second".
+    run(&mut window, &mut content, first("alpha"), &click());
+    let [down, up] = click();
+    let shift_click = [shift(true), down.clone(), up.clone(), shift(false)];
+    run(&mut window, &mut content, second("second"), &shift_click);
+    assert_eq!(content.selection().as_deref(), Some(" beta gamma\nsecond"));
+    // Further back than the selection's start: it grows from its end.
+    run(&mut window, &mut content, first("al"), &shift_click);
+    assert_eq!(
+        content.selection().as_deref(),
+        Some("pha beta gamma\nsecond")
+    );
+
+    // A double click on "beta", then a ⇧-click after "gamma" and one in
+    // "alpha": the word stays in the selection.
+    let beta = first("alpha be");
+    let mut window = self::window();
+    for _ in 0..2 {
+        run(&mut window, &mut content, beta, &click());
+    }
+    assert_eq!(content.selection().as_deref(), Some("beta"));
+    run(
+        &mut window,
+        &mut content,
+        first("alpha beta gam"),
+        &shift_click,
+    );
+    assert_eq!(content.selection().as_deref(), Some("beta gam"));
+    run(&mut window, &mut content, first("al"), &shift_click);
+    assert_eq!(content.selection().as_deref(), Some("pha beta gam"));
+
+    // A ⇧-drag: the selection's end follows the pointer from the press.
+    let mut window = self::window();
+    run(&mut window, &mut content, first("alpha"), &click());
+    run(
+        &mut window,
+        &mut content,
+        first("alpha beta"),
+        &[shift(true), down],
+    );
+    assert_eq!(content.selection().as_deref(), Some(" beta"));
+    run(&mut window, &mut content, second("sec"), &[]);
+    run(
+        &mut window,
+        &mut content,
+        second("sec"),
+        &[up, shift(false)],
+    );
+    assert_eq!(content.selection().as_deref(), Some(" beta gamma\nsec"));
+}
+
 #[test]
 fn a_read_only_field_selects_and_copies_and_shows_no_caret() {
     let content = Content::with_text("https://example.com/download");
@@ -1449,6 +1527,211 @@ fn a_wheel_over_a_multi_line_field_with_more_text_than_shows_scrolls_it() {
     );
     assert_eq!(statuses, vec![event::Status::Ignored]);
     assert!(messages.is_empty(), "{messages:?}");
+}
+
+/// A wheel's notch scrolls a multi-line field as far as it scrolls the
+/// app's scroll views, 40 px (in the field's whole lines, the rest carried
+/// on), but never more than the lines it shows less one; a precise delta
+/// scrolls it as far as it is. iced's editor took a notch as 4 lines and
+/// 4 px as one: a two-line summary skipped six lines a notch.
+#[test]
+fn a_wheels_notch_scrolls_a_multi_line_field_as_far_as_the_apps_views_skipping_no_line() {
+    let content = Content::with_text(&"Supercalifragilistic word ".repeat(60));
+    let at = Point::new(150.0, MIDDLE);
+    let t0 = Instant::now();
+    let mut pad = Trackpad::new();
+    let scrolled = |messages: Vec<Msg>| -> Vec<i32> {
+        messages
+            .into_iter()
+            .filter_map(|m| match m {
+                Msg::Edit(Action::Scroll { lines }) => Some(lines),
+                _ => None,
+            })
+            .collect()
+    };
+    // Two lines of 16 px: one a notch.
+    let mut window = window();
+    window.run(prose_lines(&content, 2.0), at, &[], t0);
+    let (messages, _) = window.run_sent(
+        prose_lines(&content, 2.0),
+        at,
+        &[pad.lines(0.0, -1.0, t0)],
+        t0,
+    );
+    assert_eq!(scrolled(messages), [1]);
+    // Six: 2.5 lines a notch, the half carried to the next.
+    let mut window = self::window();
+    window.run(prose_lines(&content, 6.0), at, &[], t0);
+    let mut notches = Vec::new();
+    for _ in 0..2 {
+        let (messages, _) = window.run_sent(
+            prose_lines(&content, 6.0),
+            at,
+            &[pad.lines(0.0, -1.0, t0)],
+            t0,
+        );
+        notches.extend(scrolled(messages));
+    }
+    assert_eq!(notches, [2, 3]);
+    // A precise device's 32 px: two lines.
+    let (messages, _) = window.run_sent(
+        prose_lines(&content, 6.0),
+        at,
+        &[pad.pixels(0.0, -32.0, t0)],
+        t0,
+    );
+    assert_eq!(scrolled(messages), [2]);
+}
+
+/// `named` pressed with `modifiers` held, as winit reports it: the
+/// modifiers, the key with them and no text, the modifiers let go.
+fn held(modifiers: keyboard::Modifiers, named: Named) -> [Event; 3] {
+    [
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(named),
+            modified_key: keyboard::Key::Named(named),
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        }),
+        Event::Keyboard(keyboard::Event::ModifiersChanged(
+            keyboard::Modifiers::empty(),
+        )),
+    ]
+}
+
+/// The keys to the end of the text (to its start with `start`), ⇧ held
+/// with `shift`: ⌘↓ on macOS, ⌃End elsewhere.
+fn document_key(start: bool, shift: bool) -> [Event; 3] {
+    let (jump, named) = if cfg!(target_os = "macos") {
+        let named = if start {
+            Named::ArrowUp
+        } else {
+            Named::ArrowDown
+        };
+        (keyboard::Modifiers::LOGO, named)
+    } else {
+        let named = if start { Named::Home } else { Named::End };
+        (keyboard::Modifiers::CTRL, named)
+    };
+    let shift = if shift {
+        keyboard::Modifiers::SHIFT
+    } else {
+        keyboard::Modifiers::empty()
+    };
+    held(jump | shift, named)
+}
+
+/// Every keyboard move and edit shows a multi-line field's caret in its
+/// own text. ⌃End (⌘↓) after ↓ left the field showing its first lines,
+/// and typing there too, and ← from a paragraph's start to the end of a
+/// long one above showed that one's first line: cosmic-text laid out a
+/// caret at a line's end that ↓ or ← had left `After` at its line's start.
+/// A forward delete with the caret scrolled away left it there.
+#[test]
+fn every_keyboard_move_and_edit_shows_a_multi_line_fields_caret() {
+    caret::set_scale_factor(1.0);
+    let words: Vec<String> = (0..200).map(|i| format!("note{i}")).collect();
+    let paragraph = words.join(" ");
+    let mut content = Content::with_text(&format!("{paragraph}\n{paragraph}"));
+    let mut window = window();
+    let at = Point::new(TEXT_X + 1.0, LINE_TOP + 8.0);
+    let run = |window: &mut Window, content: &mut Content, events: &[Event]| {
+        let (messages, _) = window.run(prose_lines(content, 4.0), at, events, Instant::now());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        // The frame that lays out what the owner did.
+        window.run(prose_lines(content, 4.0), at, &[], Instant::now());
+    };
+    // Which of the field's four 16 px rows the caret is drawn on.
+    let rows = |window: &Window| -> Vec<u32> {
+        (0..4)
+            .filter(|row| {
+                let y = (LINE_TOP + 16.0 * *row as f32 + 8.0) as u32;
+                (TEXT_X as u32..(TEXT_X + BOX) as u32)
+                    .any(|x| near(window.pixel(x, y), Studio::ACCENT))
+            })
+            .collect()
+    };
+    run(&mut window, &mut content, &click());
+    assert_eq!(rows(&window), [0]);
+    for row in 1..4 {
+        run(&mut window, &mut content, &[key(Named::ArrowDown)]);
+        assert_eq!(rows(&window), [row]);
+    }
+    run(&mut window, &mut content, &document_key(false, false));
+    assert_eq!(rows(&window), [3], "the end");
+    run(&mut window, &mut content, &[typed("Q")]);
+    assert!(content.text().ends_with("note199Q"));
+    assert_eq!(rows(&window), [3], "typed at the end");
+    run(&mut window, &mut content, &[key(Named::PageUp)]);
+    assert_eq!(rows(&window).len(), 1, "page up");
+    run(&mut window, &mut content, &document_key(false, false));
+    assert_eq!(rows(&window), [3], "the end after page up");
+    run(&mut window, &mut content, &document_key(true, false));
+    assert_eq!(rows(&window), [0], "the start");
+    run(&mut window, &mut content, &[key(Named::PageDown)]);
+    assert_eq!(rows(&window).len(), 1, "page down");
+    for named in [Named::End, Named::Home] {
+        run(&mut window, &mut content, &[key(named)]);
+        assert_eq!(rows(&window).len(), 1, "{named:?}");
+    }
+
+    // ← from the second paragraph's start: the end of the first.
+    content.move_to(editor::Cursor {
+        position: Position { line: 1, column: 0 },
+        selection: None,
+    });
+    run(&mut window, &mut content, &[]);
+    assert_eq!(rows(&window).len(), 1);
+    run(&mut window, &mut content, &[key(Named::ArrowLeft)]);
+    assert_eq!(content.cursor().position.line, 0);
+    assert_eq!(rows(&window).len(), 1, "the first paragraph's end");
+
+    // ⇧⌃End (⇧⌘↓) after ↓ selects to the end and shows it: the field's
+    // top row is in the selection.
+    run(&mut window, &mut content, &document_key(true, false));
+    let field = window.pixel(TEXT_X as u32 + 1, LINE_TOP as u32 + 1);
+    run(&mut window, &mut content, &[key(Named::ArrowDown)]);
+    run(&mut window, &mut content, &document_key(false, true));
+    let top = window.pixel(TEXT_X as u32 + 1, LINE_TOP as u32 + 1);
+    assert!(!near(top, field), "{top:?} on {field:?}");
+
+    // A forward delete at the start, scrolled out of view, shows it.
+    run(&mut window, &mut content, &document_key(true, false));
+    content.perform(Action::Scroll { lines: 12 });
+    run(&mut window, &mut content, &[]);
+    assert_eq!(rows(&window), Vec::<u32>::new(), "scrolled away");
+    run(&mut window, &mut content, &[key(Named::Delete)]);
+    assert!(content.text().starts_with("ote0 "));
+    assert_eq!(rows(&window), [0], "deleted");
+}
+
+/// ⌘↑ and ⌘↓ go to the start and the end of the text, as a macOS text
+/// view's do; iced's editor moved a line. (Only macOS holds ⌘ for them:
+/// the mapping is checked here with it held.)
+#[test]
+fn command_up_and_down_go_to_a_multi_line_fields_start_and_end() {
+    use editor::{command_motion, Motion};
+    let named = |named| keyboard::Key::Named(named);
+    assert_eq!(
+        command_motion(&named(Named::ArrowUp), true),
+        Some(Motion::DocumentStart)
+    );
+    assert_eq!(
+        command_motion(&named(Named::ArrowDown), true),
+        Some(Motion::DocumentEnd)
+    );
+    assert_eq!(command_motion(&named(Named::ArrowDown), false), None);
+    assert_eq!(command_motion(&named(Named::ArrowLeft), true), None);
 }
 
 #[test]
