@@ -334,7 +334,8 @@ fn live(dur: i64, w: f64) -> bool {
     dur > 0 && w > 0.0
 }
 
-/// The loop band, under the ticks (`IgnorePointer(ColoredBox)`).
+/// The loop band and its edges, under the ticks (`IgnorePointer(ColoredBox)`):
+/// over them, an edge ran through a tick's label ("0:20.4").
 struct LoopBand {
     ruler: RulerBar,
 }
@@ -368,6 +369,21 @@ impl<M> canvas::Program<M> for LoopBand {
                     Size::new((right - left) as f32, bounds.height),
                     loop_fill_color(r.loop_enabled),
                 );
+            }
+            if r.loop_enabled {
+                for edge in [
+                    x_of(r.loop_start_ms, r.view_start_ms, dur, w),
+                    x_of(r.loop_end_ms, r.view_start_ms, dur, w),
+                ] {
+                    // A 1 px edge down the ruler, where it is inside it.
+                    if (0.0..=w).contains(&edge) {
+                        let x = crisp((edge as f32).min(bounds.width - 0.5));
+                        frame.stroke(
+                            &Path::line(Point::new(x, 0.0), Point::new(x, bounds.height)),
+                            Stroke::default().with_color(LOOP_EDGE).with_width(1.0),
+                        );
+                    }
+                }
             }
         }
         vec![frame.into_geometry()]
@@ -556,30 +572,17 @@ impl canvas::Program<Message> for Handles {
         }
     }
 
+    // The handles draw nothing of their own: their edges are the band's,
+    // under the ticks' labels.
     fn draw(
         &self,
         _: &RulerDrag,
-        renderer: &Renderer,
+        _: &Renderer,
         _: &Theme,
-        bounds: Rectangle,
+        _: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let w = f64::from(bounds.width);
-        let mut frame = Frame::new(renderer, bounds.size());
-        if self.ruler.loop_enabled && live(self.ruler.timeline_duration_ms, w) {
-            let (start_x, end_x) = self.xs(w);
-            for edge in [start_x, end_x] {
-                // A 1 px edge down the ruler, where it is inside it.
-                if (0.0..=w).contains(&edge) {
-                    let x = crisp((edge as f32).min(bounds.width - 0.5));
-                    frame.stroke(
-                        &Path::line(Point::new(x, 0.0), Point::new(x, bounds.height)),
-                        Stroke::default().with_color(LOOP_EDGE).with_width(1.0),
-                    );
-                }
-            }
-        }
-        vec![frame.into_geometry()]
+        Vec::new()
     }
 
     fn mouse_interaction(

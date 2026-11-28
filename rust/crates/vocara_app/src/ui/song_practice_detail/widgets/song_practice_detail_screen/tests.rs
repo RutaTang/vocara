@@ -1413,6 +1413,57 @@ fn a_muted_or_solo_silenced_bus_lane_dims_as_a_muted_take() {
     assert_eq!(view::envelope_opacity(false), view::ENVELOPE_OPACITY);
 }
 
+// The playhead and the loop's edges ran through a section row's controls
+// ("Accompaniment | Original", "New take", the interpretation pop-up):
+// they now pass under the row, clear of its controls.
+#[test]
+fn a_section_rows_lines_stay_clear_of_its_controls() {
+    use crate::ui::core::theme::Studio;
+    use iced::{Color, Rectangle};
+    let lines = |position_ms: i64| view::SectionPlayhead {
+        position_ms,
+        span_ms: 10_000,
+        view_start_ms: 0,
+        loop_range: Some((2000, 9000)),
+    };
+    // The timeline part from x 100, 1000 px wide; the controls at 580..640.
+    let controls = Some(Rectangle::new(
+        Point::new(580.0, 4.0),
+        Size::new(60.0, 22.0),
+    ));
+    let playheads = |marks: &[(f32, f32, Color)]| {
+        marks
+            .iter()
+            .filter(|m| m.2 == Studio::PLAYHEAD)
+            .map(|m| m.0)
+            .collect::<Vec<_>>()
+    };
+    // Under the controls (x 600): not drawn; clear of them (x 200): drawn.
+    let under = view::section_marks(lines(5000), 100.0, 1000.0, controls);
+    assert!(playheads(&under).is_empty(), "{under:?}");
+    let clear = view::section_marks(lines(1000), 100.0, 1000.0, controls);
+    assert_eq!(playheads(&clear), [200.0]);
+    // The loop's edges (x 300 and 1000) and its tint, clear of them too.
+    let edges: Vec<f32> = clear
+        .iter()
+        .filter(|m| m.1 == 1.0 && m.2 != Studio::PLAYHEAD)
+        .map(|m| m.0)
+        .collect();
+    assert_eq!(edges, [300.0, 1000.0]);
+    let looped = view::SectionPlayhead {
+        loop_range: Some((2000, 5000)),
+        ..lines(1000)
+    };
+    let marks = view::section_marks(looped, 100.0, 1000.0, controls);
+    assert!(
+        !marks.iter().any(|m| m.1 == 1.0 && m.0 == 600.0),
+        "the edge under the controls: {marks:?}"
+    );
+    // A row with no controls (Master's) draws every line.
+    let marks = view::section_marks(lines(5000), 100.0, 1000.0, None);
+    assert_eq!(playheads(&marks), [600.0]);
+}
+
 // ------------------------------------------------- loading and its errors
 
 // home_reopen_test: 'a practice that cannot be loaded still has a way back'

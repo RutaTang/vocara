@@ -357,6 +357,27 @@ fn a_press_that_strays_up_or_down_is_neither_a_tap_nor_a_scrub() {
     assert!(ui.into_messages().next().is_none());
 }
 
+// At high zoom the loop's edge ran through a tick's label ("0:20.4"): the
+// label is drawn over it now, and its glyphs stay whole.
+#[test]
+fn a_ticks_label_draws_over_a_loop_edge() {
+    use crate::ui::song_practice_detail::widgets::live_ui::LiveUi;
+    let size = Size::new(SCREEN_W, RULER_HEIGHT);
+    let view = |end_ms: i64| container(ruler_bar(ruler(0, TIMELINE_MS, 0, end_ms))).width(SCREEN_W);
+    let edge = LOOP_EDGE.into_rgba8();
+    let left = TIMELINE_H_MARGIN + TRACK_HEADER_W;
+    // The "0:00" label: 4.5 px right of its tick, 10 px type from 7 px down.
+    let covered = (left as usize + 6..left as usize + 20).any(|col| {
+        let ms = ((col as f32 + 0.5 - left) / LANE_W * TIMELINE_MS as f32).round() as i64;
+        let frame = LiveUi::new(size).snapshot(view(ms));
+        (8..17).any(|y| {
+            let px = frame.pixel(col, y);
+            (0..3).any(|i| px[i].abs_diff(edge[i]) > 24)
+        })
+    });
+    assert!(covered, "a glyph over the edge somewhere across the label");
+}
+
 #[test]
 fn with_no_span_the_ruler_takes_no_input() {
     let messages = run(ruler(0, 0, 0, 0), at(0.0), vec![press(), release()]);
