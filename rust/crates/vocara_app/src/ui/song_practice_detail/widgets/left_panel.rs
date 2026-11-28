@@ -677,11 +677,14 @@ pub fn summary_cells(
             tab: DockTab::Timbre,
         },
         SummaryCell {
-            label: "Ring",
+            // The average spectrum's singer's formant, by the name the LTAS
+            // tab it opens gives it: as "Ring" it read −63 dB beside the
+            // Timbre tab's Ring average of −96 for the same take, another
+            // measure (each frame's 2–4 kHz peak over its 0–2 kHz peak,
+            // averaged) under the same name.
+            label: "Singer's formant",
             value: ltas.map_or_else(|| "—".to_string(), |l| whole_db(l.singers_formant_db)),
-            // The average spectrum's, not the Timbre tab's Ring at the
-            // playhead: another measure under the same name.
-            sub: "avg singer's formant".to_string(),
+            sub: "avg spectrum".to_string(),
             dot: None,
             level: ltas.and_then(|l| metric_level(l.singers_formant_db, METRIC_RANGES[3])),
             tab: DockTab::Ltas,

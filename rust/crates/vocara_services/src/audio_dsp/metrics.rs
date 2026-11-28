@@ -369,23 +369,16 @@ impl MetricsPass {
         // nulled on every non-voiced frame so the overlay never draws
         // pitch/formant dots on noise or breath.
         let gate = max_energy * 1e-3;
-        let (mut r_sum, mut t_sum, mut c_sum, mut n) = (0.0f64, 0.0f64, 0.0f64, 0usize);
         for fr in 0..n_frames {
             let audible = energy[fr] >= gate;
             let voiced = audible && f64::from(per[fr]) >= VOICED_CONFIDENCE;
-            // [active] tracks audible frames (LTAS), but the ring/tilt/CPP
-            // timbre averages use only VOICED frames — averaging over
-            // breath/consonant noise dilutes them and mismatched the live
-            // readout's voiced-only average.
+            // [active] tracks audible frames (LTAS); the ring/tilt/CPP timbre
+            // averages (below) use only VOICED frames.
             if audible {
                 active[fr] = 1;
             }
             if voiced {
                 voiced_mask[fr] = 1;
-                r_sum += f64::from(ring[fr]);
-                t_sum += f64::from(tilt[fr]);
-                c_sum += f64::from(cpp[fr]);
-                n += 1;
             } else {
                 rf0[fr] = f32::NAN;
                 rf1[fr] = f32::NAN;
@@ -424,12 +417,6 @@ impl MetricsPass {
                 f3[fr] = c as f32;
             }
         }
-        // No voiced frame means no timbre average: NaN, the readouts' "—"
-        // (and what the live monitor's averages answer). A 0.0 read as a
-        // measurement (CPP "0.0", a technique gap of several dB to the
-        // reference).
-        let inv = if n == 0 { f64::NAN } else { 1.0 / n as f64 };
-
         // --- Input quality: peak level, clipping, SNR ---------------------
         let peak_dbfs = if len == 0 {
             f64::NAN
@@ -464,7 +451,7 @@ impl MetricsPass {
             snr_db = signal - noise;
         }
 
-        let metrics = VoiceMetrics {
+        let mut metrics = VoiceMetrics {
             frames: n_frames,
             hop: hop as i64,
             fft_size: fft_size as i64,
@@ -479,13 +466,21 @@ impl MetricsPass {
             f3,
             h1h2,
             active,
-            ring_avg: r_sum * inv,
-            tilt_avg: t_sum * inv,
-            cpp_avg: c_sum * inv,
+            ring_avg: f64::NAN,
+            tilt_avg: f64::NAN,
+            cpp_avg: f64::NAN,
             peak_dbfs,
             clipped_fraction,
             snr_db,
         };
+        // The timbre averages: over the VOICED frames (breath and consonant
+        // noise diluted them), less the frames at each end of a run of them,
+        // which measure the note's boundary (`timbre_edge_frames`) and which
+        // the Timbre tab's curves and readouts leave out too. No such frame
+        // means no average: NaN, the readouts' "—" (and what the live
+        // monitor's averages answer). A 0.0 read as a measurement (CPP "0.0",
+        // a technique gap of several dB to the reference).
+        (metrics.ring_avg, metrics.tilt_avg, metrics.cpp_avg) = metrics.timbre_averages();
         (metrics, spectrogram)
     }
 }

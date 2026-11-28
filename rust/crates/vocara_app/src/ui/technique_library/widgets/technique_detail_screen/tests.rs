@@ -377,7 +377,7 @@ fn an_empty_technique_shows_every_field_with_a_placeholder() {
 }
 
 // The acoustic signature's placeholder read "RING", where the app writes
-// "Ring" (the Timbre tab, the Summary, the technique's own analysis).
+// "Ring" (the Timbre tab, the technique's own analysis).
 #[test]
 fn the_acoustic_signature_placeholder_names_ring_as_the_app_does() {
     assert_eq!(ACOUSTIC_HINT, "How it reads in Ring, tilt, CPP, formants");

@@ -979,16 +979,17 @@ fn a_timbre_curve_breaks_at_gaps_and_a_flat_one_draws_nothing() {
     let size = Size::new(500.0, 100.0);
     let runs = timbre_curve(&m, &m.ring, 500, size);
     // A non-finite value breaks the line, but is no silence: the frames
-    // beside it are drawn (the take's first and last frame are not).
+    // beside it are drawn (the take's first and last four are not, a
+    // window's worth at its ends).
     assert_eq!(runs.len(), 2);
-    assert_eq!(runs[0].len(), 9);
-    assert_eq!(runs[1].len(), 28);
+    assert_eq!(runs[0].len(), 6);
+    assert_eq!(runs[1].len(), 25);
     // The extremes sit 7% in from the edges.
     let ys: Vec<f32> = runs.iter().flatten().map(|p| p.y).collect();
     assert!((ys[0] - 93.0).abs() < 1e-3);
     assert!((ys.last().unwrap() - 7.0).abs() < 1e-3);
     // Frames at their window centres on the time axis.
-    assert!((runs[0][0].x as f64 - m.time_of_frame(1) * 1000.0).abs() < 1e-3);
+    assert!((runs[0][0].x as f64 - m.time_of_frame(4) * 1000.0).abs() < 1e-3);
     // The step's flat RING... here CPP: one value, no range.
     assert!(timbre_curve(&m, &m.cpp, 500, size).is_empty());
     assert!(timbre_curve(&m, &m.f3, 500, size).is_empty());
@@ -1017,7 +1018,7 @@ fn a_timbre_curve_breaks_where_there_is_no_voice_and_scales_to_the_voice() {
         .collect();
     let size = Size::new(500.0, 100.0);
     let runs = timbre_curve(&m, &m.ring, 500, size);
-    assert_eq!(runs.iter().map(Vec::len).collect::<Vec<_>>(), [13, 13]);
+    assert_eq!(runs.iter().map(Vec::len).collect::<Vec<_>>(), [7, 7]);
     // The voiced extremes fill the plot, 7% in from its edges.
     let ys: Vec<f32> = runs.iter().flatten().map(|p| p.y).collect();
     assert!((ys[0] - 93.0).abs() < 1e-3, "{}", ys[0]);
@@ -1027,17 +1028,16 @@ fn a_timbre_curve_breaks_where_there_is_no_voice_and_scales_to_the_voice() {
     assert_eq!(timbre_curve(&m, &m.ring, 500, size).len(), 2);
 }
 
-#[test]
-fn a_notes_first_and_last_frames_neither_draw_nor_set_a_timbre_curves_scale() {
-    // Each note's first and last frame (their window partly over the
-    // silence beside the note) read far past the rest: each drew as a
-    // spike to the top, and the voice between them lay flat in the bottom
-    // tenth.
+/// Two notes on the production framing, frames 0..95 and 105..200, whose
+/// ring reads -10 dB or so, but -40 dB over the frames whose window holds
+/// the step into or out of the silence between them: the first 2 and the
+/// last 4 of each, as the analysis read a take's.
+fn notes_with_edges() -> VoiceMetrics {
     let n = 200;
     let mut m = VoiceMetrics::clone(&step_metrics());
     m.frames = n;
     let silent = |f: usize| (95..105).contains(&f);
-    let edge = |f: usize| [0, 94, 105, n - 1].contains(&f);
+    let edge = |f: usize| matches!(f, 0..=1 | 91..=94 | 105..=106 | 196..=199);
     m.active = (0..n).map(|f| u8::from(!silent(f))).collect();
     m.f0 = (0..n)
         .map(|f| if silent(f) { f32::NAN } else { 220.0 })
@@ -1045,26 +1045,76 @@ fn a_notes_first_and_last_frames_neither_draw_nor_set_a_timbre_curves_scale() {
     m.ring = (0..n)
         .map(|f| {
             if edge(f) {
-                40.0
+                -40.0
             } else {
                 -10.0 + (f % 10) as f32 * 0.1
             }
         })
         .collect();
+    m.loudness = vec![-12.0; n];
+    m
+}
+
+#[test]
+fn a_notes_edge_frames_neither_draw_nor_set_a_timbre_curves_scale() {
+    // The frames at a note's ends (their window over the step into the
+    // silence beside it) read far past the rest: each drew as a spike, and
+    // the voice between them lay flat in a tenth of the plot. Leaving out
+    // only a note's first and last frame left the spikes the next frames in
+    // drew.
+    let m = notes_with_edges();
     // A millisecond a pixel.
     let size = Size::new(3000.0, 100.0);
     let runs = timbre_curve(&m, &m.ring, 3000, size);
-    // Each note from its second frame to the one before its last.
-    assert_eq!(runs.iter().map(Vec::len).collect::<Vec<_>>(), [93, 93]);
+    // Each note less a window's worth (4 frames) at each end.
+    assert_eq!(runs.iter().map(Vec::len).collect::<Vec<_>>(), [87, 87]);
     let x = |f: usize| (m.time_of_frame(f as i64) * 1000.0) as f32;
-    assert!((runs[0][0].x - x(1)).abs() < 1e-3);
-    assert!((runs[0][92].x - x(93)).abs() < 1e-3);
-    assert!((runs[1][0].x - x(106)).abs() < 1e-3);
+    assert!((runs[0][0].x - x(4)).abs() < 1e-3);
+    assert!((runs[0][86].x - x(90)).abs() < 1e-3);
+    assert!((runs[1][0].x - x(109)).abs() < 1e-3);
     // The voice fills the plot, 7% in from its edges.
     let ys: Vec<f32> = runs.iter().flatten().map(|p| p.y).collect();
     let top = ys.iter().copied().fold(f32::INFINITY, f32::min);
     let bottom = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     assert!((top - 7.0).abs() < 1e-3 && (bottom - 93.0).abs() < 1e-3);
+}
+
+#[test]
+fn at_a_notes_edge_the_timbre_readouts_read_what_the_curve_does() {
+    // At the playhead on a note's edge frames the Ring readout read the
+    // extreme the curve leaves out, far from the average under it.
+    let mut m = notes_with_edges();
+    (m.ring_avg, m.tilt_avg, m.cpp_avg) = m.timbre_averages();
+    assert!((m.ring_avg - -9.55).abs() < 0.01, "{}", m.ring_avg);
+    let avg = format!(
+        "avg {}",
+        to_string_as_fixed(m.ring_avg, 1).replacen('-', "−", 1)
+    );
+    let m = Arc::new(m);
+    let at = |f: i64| Duration::from_millis(round_to_i64(m.time_of_frame(f) * 1000.0) as u64);
+    let src = |position| Source {
+        track: Some(track(3000)),
+        metrics: Some(Arc::clone(&m)),
+        duration_ms: 3000,
+        position,
+        ..Source::default()
+    };
+    let state = VoiceprintState::new();
+    for edge in [1, 3, 92, 105, 106, 198] {
+        let shown = texts(&mut simulator(timbre, &src(at(edge)), &state, DOCK));
+        assert!(
+            !shown.iter().any(|t| t.contains("40.0")),
+            "frame {edge}: {shown:?}"
+        );
+        // The pitch holds to the note's ends.
+        assert!(
+            shown.iter().any(|t| t == "220 Hz"),
+            "frame {edge}: {shown:?}"
+        );
+        assert!(shown.contains(&avg), "frame {edge}: {shown:?}");
+    }
+    let shown = texts(&mut simulator(timbre, &src(at(50)), &state, DOCK));
+    assert!(shown.iter().any(|t| t == "−10.0"), "{shown:?}");
 }
 
 #[test]

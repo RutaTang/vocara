@@ -1426,13 +1426,15 @@ fn metrics_bar<'a>(
     let t = local_seconds(position, duration_ms, start_ms);
     // Outside the subject's span every readout reads "—" (NaN), and on an
     // unvoiced frame too, as the curves break there: it read silence's
-    // placeholder ("Ring −100.8 dB").
-    let at = |series: &[f32]| {
-        t.filter(|_| m.frames > 0)
-            .map_or(f64::NAN, |t| voiced_value_at(m, series, m.frame_at_time(t)))
-    };
+    // placeholder ("Ring −100.8 dB"). The timbre reads only where its curves
+    // draw and its averages count (a steady frame): at a note's ends it read
+    // the edge's extreme the curve leaves out. The pitch holds to the note's
+    // ends.
+    let frame = t.filter(|_| m.frames > 0).map(|t| m.frame_at_time(t));
+    let pitch = frame.map_or(f64::NAN, |fr| voiced_value_at(m, &m.f0, fr));
+    let at = |series: &[f32]| frame.map_or(f64::NAN, |fr| steady_value_at(m, series, fr));
     row![
-        f0_chip(at(&m.f0)),
+        f0_chip(pitch),
         metric_chip(
             "Ring",
             "Singer's-formant ring (3 kHz projection): higher carries more",
@@ -2257,60 +2259,53 @@ struct TimbreCurvesPainter {
     timeline_duration_ms: i64,
 }
 
-/// Whether frame `fr` of `m` is voiced (audible, with a pitch): the frames
-/// the take's timbre averages are taken over. The analysis measures ring,
-/// tilt and CPP on every frame, silence and breath included, where they
-/// read as finite extremes (a ring of −100 dB, a CPP at the floor).
-fn voiced_frame(m: &VoiceMetrics, fr: usize) -> bool {
-    let f0 = value_at(&m.f0, fr);
-    m.active.get(fr) == Some(&1) && f0.is_finite() && f0 > 0.0
-}
-
-/// Whether frame `fr` of `m` is the first or the last of a run of voiced
-/// frames (the take's ends counting as silence): its analysis window lies
-/// partly over the silence or breath beside the note, and its timbre reads
-/// far past the rest of the note (a ring at the top of the scale at both
-/// ends of every note).
-fn voiced_run_edge(m: &VoiceMetrics, fr: usize) -> bool {
-    voiced_frame(m, fr)
-        && (fr == 0 || !voiced_frame(m, fr - 1) || fr + 1 >= m.frames || !voiced_frame(m, fr + 1))
-}
-
-/// Curve `c`'s value at frame `fr` where the frame is voiced, else NaN.
+/// Curve `c`'s value at frame `fr` where the frame is voiced
+/// ([`VoiceMetrics::is_voiced`]), else NaN.
 fn voiced_value_at(m: &VoiceMetrics, c: &[f32], fr: usize) -> f64 {
-    if voiced_frame(m, fr) {
+    if m.is_voiced(fr) {
         value_at(c, fr)
     } else {
         f64::NAN
     }
 }
 
-/// Curve `c`'s value at frame `fr` where the timbre curves draw it: a
-/// voiced frame inside its run ([`voiced_run_edge`]); else NaN.
-fn drawn_value_at(m: &VoiceMetrics, c: &[f32], fr: usize) -> f64 {
-    if voiced_run_edge(m, fr) {
-        f64::NAN
+/// Curve `c`'s value at frame `fr` where the timbre curves draw it, the
+/// readouts read it and the take's averages count it: a steady frame
+/// ([`VoiceMetrics::is_steady`], a voiced frame away from its run's ends),
+/// else NaN.
+fn steady_value_at(m: &VoiceMetrics, c: &[f32], fr: usize) -> f64 {
+    if m.is_steady(fr) {
+        value_at(c, fr)
     } else {
-        voiced_value_at(m, c, fr)
+        f64::NAN
     }
 }
 
 /// The polylines of curve `c` of `m` in a `size` box spanning `duration_ms`:
-/// one per run of voiced frames with finite values, less each run's first
-/// and last frame (an unvoiced frame or a non-finite value breaks the line:
-/// the gaps between notes drew as full-height blocks; a note's ends drew as
-/// spikes to the top, and set a range that squashed the note flat), each
-/// point at its frame's time, the curve scaled to its own range over those
-/// frames with 7% top/bottom padding so it doesn't touch the edges. Nothing
-/// for a flat or empty curve.
+/// one per run of steady frames with finite values
+/// ([`VoiceMetrics::steady_frames`]: each run of voiced frames less the
+/// frames at its ends; an unvoiced frame or a non-finite value breaks the
+/// line: the gaps between notes drew as full-height blocks; a note's ends
+/// drew as spikes to the top, and set a range that squashed the note flat),
+/// each point at its frame's time, the curve scaled to its own range over
+/// those frames with 7% top/bottom padding so it doesn't touch the edges.
+/// Nothing for a flat or empty curve.
 pub fn timbre_curve(m: &VoiceMetrics, c: &[f32], duration_ms: i64, size: Size) -> Vec<Vec<Point>> {
     let frames = m.frames;
     if frames == 0 || duration_ms <= 0 {
         return Vec::new();
     }
+    let steady = m.steady_frames();
+    let drawn_value_at = |fr: usize| {
+        if steady[fr] {
+            value_at(c, fr)
+        } else {
+            f64::NAN
+        }
+    };
     let (mut mn, mut mx) = (f64::INFINITY, f64::NEG_INFINITY);
     for fr in 0..frames {
-        let v = drawn_value_at(m, c, fr);
+        let v = drawn_value_at(fr);
         if v.is_finite() {
             mn = mn.min(v);
             mx = mx.max(v);
@@ -2325,7 +2320,7 @@ pub fn timbre_curve(m: &VoiceMetrics, c: &[f32], duration_ms: i64, size: Size) -
     let mut runs: Vec<Vec<Point>> = Vec::new();
     let mut started = false;
     for fr in 0..frames {
-        let v = drawn_value_at(m, c, fr);
+        let v = drawn_value_at(fr);
         if !v.is_finite() {
             started = false;
             continue;
