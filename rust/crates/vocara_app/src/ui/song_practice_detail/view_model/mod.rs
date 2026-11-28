@@ -6,6 +6,7 @@
 
 pub mod analysis_cache;
 pub mod analysis_source;
+pub mod dock_layout;
 pub mod interpretations_controller;
 pub mod mixer_controller;
 pub mod playback_controller;

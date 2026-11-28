@@ -65,6 +65,7 @@ use vocara_services::vocal_tract::{suggested_body, VocalTractState, VocalTractTr
 use vocara_tract::anatomy::BodyMix;
 
 use super::analysis_source::AnalysisSource;
+use super::dock_layout::DockLayout;
 
 mod job;
 
@@ -131,6 +132,11 @@ impl DockTab {
             DockTab::VocalTract => "vocalTract",
             DockTab::Mixer => "mixer",
         }
+    }
+
+    /// The tab [`DockTab::name`] names, if this build has it.
+    pub fn from_name(name: &str) -> Option<DockTab> {
+        DockTab::ALL.into_iter().find(|t| t.name() == name)
     }
 }
 
@@ -966,6 +972,37 @@ impl AnalysisCache {
         } else {
             MIN_DOCK_HEIGHT
         }
+    }
+
+    /// The dock as it is now: open or not, its tab and its height as
+    /// dragged (what `dock_layout` keeps for the next practice).
+    pub fn dock_layout(&self) -> DockLayout {
+        DockLayout {
+            open: self.dock_open,
+            tab: self.dock_tab,
+            height: self.dock_height,
+        }
+    }
+
+    /// Puts the dock as the user left it (`dock_layout`, kept app-wide):
+    /// its tab, its height held to the range a drag has (the window's room
+    /// holds it as it is drawn) and, open, the analysis its tab shows.
+    #[must_use]
+    pub fn restore_dock(
+        &mut self,
+        layout: DockLayout,
+        host: &dyn AnalysisHost,
+    ) -> Vec<AnalysisEffect> {
+        self.dock_tab = layout.tab;
+        self.dock_height = clamp_f64(layout.height, MIN_DOCK_HEIGHT, MAX_DOCK_HEIGHT);
+        if !layout.open {
+            self.dock_open = false;
+            self.live_off();
+            self.notify();
+            return self.finish(host);
+        }
+        self.dock_open = false;
+        self.set_dock_open(true, host)
     }
 
     /// Resizes the dock by dragging its top edge (clamped to a sane range,

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use iced::Task;
+use vocara_model::config::app_config::AppConfig;
 
 use super::{
     backing_set_toast, is_audio_path, ms, panel_data, Asked, Awaited, DropRun, DropZone,
@@ -1868,6 +1869,7 @@ impl SongPracticeDetailScreen {
             return;
         }
         self.settle_owed(false, step);
+        self.keep_dock_layout(step);
         if self.inspector_menu_stale() {
             self.menu = None;
         }
@@ -1917,6 +1919,30 @@ impl SongPracticeDetailScreen {
         self.read_fx_panel(step);
         self.sync_images(step);
         self.sync_lyrics(step);
+    }
+
+    /// The dock as the user left it (`dock_layout`): put back once the
+    /// practice has loaded (it came back closed, its height and tab lost,
+    /// on every practice opened and after every relaunch), then kept as it
+    /// changes, for the next practice and the next run.
+    fn keep_dock_layout(&mut self, step: &mut Step) {
+        let now = self.vm.analysis().dock_layout();
+        match self.dock_seen {
+            None => {
+                // The compile-time demo hooks open a dock of their own.
+                let demo = AppConfig::VOICEPRINT_DEMO || !AppConfig::DOCK_TAB.is_empty();
+                if let Some(layout) = self.dock_layout.layout().filter(|_| !demo) {
+                    let fx = self.vm.analysis_do(|a, h| a.restore_dock(layout, h));
+                    self.absorb(fx, step);
+                }
+                self.dock_seen = Some(self.vm.analysis().dock_layout());
+            }
+            Some(seen) if seen != now => {
+                self.dock_seen = Some(now);
+                self.dock_layout.set(now);
+            }
+            Some(_) => {}
+        }
     }
 
     /// The FX panel's EQ analyzer input and compressor reading, for the
