@@ -1383,6 +1383,36 @@ fn a_horizontal_swipe_or_shift_wheel_pans_the_view() {
     assert_eq!(view::wheel_pan_ms(-60.0, 0.0, false, 0.0, 60000), None);
 }
 
+// A muted bus's lane kept the full-strength waveform of what fed it while
+// the master went silent; a muted take's clips dim.
+#[test]
+fn a_muted_or_solo_silenced_bus_lane_dims_as_a_muted_take() {
+    use crate::ui::song_practice_detail::view_model::mixer_controller::resolve_solo;
+    use vocara_model::models::audio_fx::TrackFx;
+    use vocara_model::models::fx_bus::FxBus;
+    let bus = |id: &str, muted: bool, soloed: bool| FxBus {
+        muted,
+        soloed,
+        ..FxBus::new(id, id, TrackFx::flat())
+    };
+    let none: [AudioTrack; 0] = [];
+    let buses = [bus("a", true, false), bus("b", false, false)];
+    let solo = resolve_solo(&none, &buses);
+    assert!(view::bus_unheard(&buses[0], &solo), "muted");
+    assert!(!view::bus_unheard(&buses[1], &solo));
+    // Another bus soloed silences it, as a solo silences the other takes.
+    let buses = [bus("a", false, false), bus("b", false, true)];
+    let solo = resolve_solo(&none, &buses);
+    assert!(view::bus_unheard(&buses[0], &solo), "silenced by b's solo");
+    assert!(!view::bus_unheard(&buses[1], &solo));
+    // Dimmed by as much as a muted take's waveform.
+    use crate::ui::core::theme::clip;
+    let take = (clip::WAVEFORM_MUTED * clip::MUTED_OPACITY) / clip::WAVEFORM;
+    let lane = view::envelope_opacity(true) / view::envelope_opacity(false);
+    assert!((lane - take).abs() < 1e-6, "{lane} vs {take}");
+    assert_eq!(view::envelope_opacity(false), view::ENVELOPE_OPACITY);
+}
+
 // ------------------------------------------------- loading and its errors
 
 // home_reopen_test: 'a practice that cannot be loaded still has a way back'

@@ -51,6 +51,7 @@ use crate::ui::core::widgets::waveform_painter::{crisp, PlayheadPainter, Timelin
 use crate::ui::core::widgets::wrap::Wrap;
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
 use crate::ui::song_practice_detail::view_model::interpretations_controller::InterpretationsController;
+use crate::ui::song_practice_detail::view_model::mixer_controller::SoloResolution;
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
     LyricsMode, RightTab, SongPracticeDetailViewModel,
 };
@@ -931,6 +932,10 @@ impl SongPracticeDetailScreen {
             .map(Message::BusMenu)
         });
         let peaks = vm.with_mixer(|m, h| m.bus_waveform_peaks(h, &bus.id));
+        // Muted, or silenced by a solo elsewhere, it dims as a take's clips
+        // do: its lane kept the full-strength waveform of what fed it while
+        // the master went silent.
+        let unheard = bus_unheard(bus, &vm.with_mixer(|m, h| m.resolve_solo(h)));
         // Its lane takes clicks as a take's empty lane does: a click selects
         // the bus, a right click opens its menu there (the host wraps the
         // whole row, so the menu opens at either press). Only the header
@@ -943,6 +948,7 @@ impl SongPracticeDetailScreen {
             accent,
             ms(vm.position()),
             4.0,
+            envelope_opacity(unheard),
         ))
         .on_press(Message::SelectBus(id.clone()))
         .on_right_press(Message::OpenBusMenu(id.clone()));
@@ -992,6 +998,7 @@ impl SongPracticeDetailScreen {
             Studio::TRACK_MASTER,
             ms(vm.position()),
             8.0,
+            ENVELOPE_OPACITY,
         );
         timeline_row(header, lane)
     }
@@ -1469,8 +1476,27 @@ fn timeline_row<'a>(
 /// The envelope's opacity on a bus or master lane.
 pub const ENVELOPE_OPACITY: f32 = 0.55;
 
+/// A bus lane's envelope opacity, `unheard` ([`bus_unheard`]) or not: dimmed
+/// by as much as a muted take's waveform is (its own opacity and its
+/// clip's, `theme::clip`).
+pub fn envelope_opacity(unheard: bool) -> f32 {
+    if unheard {
+        ENVELOPE_OPACITY * theme::clip::WAVEFORM_MUTED * theme::clip::MUTED_OPACITY
+            / theme::clip::WAVEFORM
+    } else {
+        ENVELOPE_OPACITY
+    }
+}
+
+/// Whether `bus` is unheard: muted, or silenced by a solo elsewhere (as a
+/// take another lane's solo silences).
+pub fn bus_unheard(bus: &FxBus, solo: &SoloResolution) -> bool {
+    bus.muted || !solo.bus_in_solo(&bus.id)
+}
+
 /// The timeline area of the master or a bus lane: the bar lines, the
 /// envelope in `color` (inset `inset` px top and bottom) and the playhead.
+#[allow(clippy::too_many_arguments)]
 fn envelope_lane<'a>(
     peaks: Arc<[f64]>,
     extent_ms: i64,
@@ -1479,6 +1505,7 @@ fn envelope_lane<'a>(
     color: Color,
     position_ms: i64,
     inset: f32,
+    opacity: f32,
 ) -> Element<'a, Message> {
     container(stack![
         canvas_widget(TimelineGridPainter {
@@ -1490,7 +1517,7 @@ fn envelope_lane<'a>(
         .height(Length::Fill),
         container(
             timeline_envelope_painter(peaks, extent_ms, view_start, span, color)
-                .opacity(ENVELOPE_OPACITY)
+                .opacity(opacity)
                 .into_canvas()
         )
         .width(Length::Fill)
