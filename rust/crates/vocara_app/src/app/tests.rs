@@ -458,6 +458,41 @@ fn a_quit_from_the_menu_or_the_dock_runs_the_same_guard_once() {
     assert!(app.closing);
 }
 
+#[test]
+fn a_quit_writes_the_dock_layout_and_the_notes_clips_still_waiting_to_be() {
+    // Each is written a moment after it changes, from a thread the exit
+    // does not wait for: a dock closed just before Cmd+Q opened again on
+    // the next launch.
+    use crate::ui::song_practice_detail::view_model::dock_layout::{DockLayout, DockLayoutStore};
+    use crate::ui::song_practice_detail::view_model::kept_docs::testing::MemoryStorage;
+    use crate::ui::song_practice_detail::view_model::note_owners::NoteOwnerStore;
+    let mut app = boot(None);
+    let disk = Arc::new(MemoryStorage::default());
+    let State::Running(running) = &mut app.state else {
+        panic!("running")
+    };
+    running.services.dock_layout = Arc::new(DockLayoutStore::new(disk.clone()));
+    running.services.note_owners = Arc::new(NoteOwnerStore::new(disk.clone()));
+    let layout = DockLayout {
+        open: true,
+        tab: crate::ui::song_practice_detail::view_model::analysis_cache::DockTab::Mixer,
+        height: 420.0,
+    };
+    running.services.dock_layout.set(layout);
+    running
+        .services
+        .note_owners
+        .keep("p1", serde_json::Map::new());
+    let done = crate::ui::home::testing::run_task(app.update(Message::QuitRequested));
+    assert!(matches!(done.as_slice(), [Message::QuitGuardDone]));
+    assert_eq!(
+        disk.doc("settings", "dock")
+            .map(|d| DockLayout::from_json(&d)),
+        Some(layout)
+    );
+    assert_eq!(disk.doc("note_owners", "p1"), Some(serde_json::Map::new()));
+}
+
 // The app's half of `vocara_services::quit_request`: what the intercepted
 // `terminate:` asks arrives as the app's quit requests.
 #[test]

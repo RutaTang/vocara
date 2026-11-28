@@ -695,6 +695,29 @@ fn an_edit_that_keeps_a_shared_name_saves() {
     assert_eq!(h.setup.repo.st().base_saves, 1);
 }
 
+// A stored name with surrounding spaces ("belt ", synced from another
+// device) comes back trimmed from the form: compared exactly, keeping it
+// read as a rename to "belt", which "Belt" refused, so no edit to it could
+// be saved.
+#[test]
+fn an_edit_that_keeps_a_name_but_its_spaces_is_no_rename_and_saves() {
+    let setup = Setup::new(Technique {
+        name: "belt ".into(),
+        ..twang(ID, vec![])
+    });
+    setup.repo.st().others = vec![Technique {
+        name: "Belt".into(),
+        ..twang("other", vec![])
+    }];
+    let mut h = Harness::loaded(setup);
+    h.edit();
+    h.send(Message::Field(LineField::Aliases, "Edge".into()));
+    let _ = save_and_land(&mut h);
+    assert!(!h.screen.editing(), "saved");
+    assert_eq!(h.screen.snack(), None);
+    assert_eq!(h.setup.repo.st().base_saves, 1);
+}
+
 /// Whether the edit form takes typing (its Name and Summary fields).
 fn fields_enabled(h: &Harness) -> bool {
     let name = !h.typing(LineField::Name.id(), "x").is_empty();

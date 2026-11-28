@@ -3324,10 +3324,12 @@ impl TechniqueDetailViewModel {
         // two of one name apart only by their tag line), as the store has
         // them when the save runs. A name kept is not checked: techniques
         // synced in from another device may already share one, and that
-        // must not block every other edit to them.
+        // must not block every other edit to them. Kept means the same
+        // name as read (`same_name`): Save trims it, so compared exactly, a
+        // stored name with spaces around it read as a rename on every save.
         let renamed = previous
             .as_ref()
-            .filter(|p| p.name != technique.name)
+            .filter(|p| !same_name(&p.name, &technique.name))
             .map(|_| technique.name.clone());
         let refused = renamed.clone();
         // Three-way save against the base captured at load / the previous

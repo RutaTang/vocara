@@ -151,6 +151,23 @@ impl LocalStorageService {
         self.write_atomic(collection, id, json)
     }
 
+    /// Removes the document `<collection>/<id>.json`, serialized with the
+    /// writes of it; nothing to do when there is none. Never creates the
+    /// collection's directory.
+    pub fn remove(&self, collection: &str, id: &str) -> io::Result<()> {
+        let key = format!("{collection}/{id}");
+        let lock = {
+            let mut locks = self.write_locks.lock().unwrap_or_else(|e| e.into_inner());
+            locks.entry(key).or_default().clone()
+        };
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let file = self.root()?.join(collection).join(format!("{id}.json"));
+        match fs::remove_file(file) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
+    }
+
     /// Writes to a unique temp file then atomically renames over the target,
     /// so a reader (or a crash) never observes a half-written document.
     /// Unique across processes too: a second running instance shares this
@@ -310,6 +327,22 @@ mod tests {
             .unwrap();
         let text = fs::read_to_string(tmp.path().join("settings/app.json")).unwrap();
         assert_eq!(text, r#"{"volume":1.0,"name":"x","n":3}"#);
+    }
+
+    #[test]
+    fn a_removed_document_is_gone_and_removing_none_is_no_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let storage = LocalStorageService::with_root(tmp.path());
+        storage.remove("note_owners", "p1").unwrap();
+        assert!(!tmp.path().join("note_owners").exists(), "not created");
+        storage
+            .write("note_owners", "p1", &map(json!({"a": 1})))
+            .unwrap();
+        storage.remove("note_owners", "p1").unwrap();
+        assert_eq!(storage.read("note_owners", "p1").unwrap(), None);
+        assert!(file_names(&tmp.path().join("note_owners"))
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

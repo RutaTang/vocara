@@ -721,6 +721,41 @@ fn the_new_technique_dialog_refuses_a_name_the_library_has() {
     );
 }
 
+// The dialog checks the list as loaded: before the first read lands (or
+// after it failed) it is empty, and any name passed, so a second "Twang"
+// was made. The create checks the store, and the dialog comes back over the
+// name, marked.
+#[test]
+fn a_create_refuses_a_name_the_store_has_that_the_list_did_not_yet() {
+    let mut h = Harness::library(vec![stored("Twang", &[])]);
+    assert!(h.screen.vm.all().is_empty(), "not read yet");
+    h.send(Message::NewTechnique);
+    h.answer(DialogResult::Text(Some("twang".into())));
+    h.settle();
+    let Some(DialogRequest {
+        dialog: Dialog::NewTechnique(d),
+        ..
+    }) = &h.dialog
+    else {
+        panic!("the new-technique dialog again");
+    };
+    assert_eq!(d.name(), "twang");
+    assert_eq!(
+        d.error(),
+        Some("A technique named \u{201c}twang\u{201d} already exists.")
+    );
+    assert!(h.navigations.is_empty());
+    assert_eq!(h.screen.snack(), None, "said on the field");
+    assert_eq!(h.names(), ["Twang"]);
+    // Another name from there creates it.
+    h.answer(DialogResult::Text(Some("Belt".into())));
+    h.settle();
+    assert_eq!(h.navigations.len(), 1);
+    let mut names = h.names();
+    names.sort();
+    assert_eq!(names, ["Belt", "Twang"]);
+}
+
 #[test]
 fn a_cancelled_new_technique_creates_nothing() {
     let mut h = Harness::library(Vec::new());

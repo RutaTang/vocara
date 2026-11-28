@@ -65,7 +65,7 @@ use crate::app::library::RemoteAppliedBroadcast;
 
 use self::anchored::Anchored;
 use super::view_model::technique_library_view_model::{
-    delete_body, Done, Effect, TechniqueLibraryViewModel, UNTAGGED_FILTER,
+    delete_body, CreateError, Done, Effect, TechniqueLibraryViewModel, UNTAGGED_FILTER,
 };
 use super::widgets::technique_dialogs::NewTechniqueDialog;
 use crate::router::{Navigation, Route};
@@ -85,6 +85,7 @@ use crate::ui::core::widgets::toolbar;
 use crate::ui::home::widgets::practice_project_card::{card_look, FILL_HOVERED};
 use crate::ui::snack::{fixed_bar, SnackEvent, SnackQueue, SnackStyle};
 use crate::ui::{Screen, SnackBar, Update};
+use crate::util::ActionError;
 
 /// The snack bar after a create that did not happen.
 pub const CREATE_FAILED: &str = "Couldn't create the technique.";
@@ -405,10 +406,19 @@ impl TechniqueLibraryScreen {
     /// `showNewTechniqueDialog(context)`, on the app's dialog stack; the
     /// name comes back as [`Message::NewTechniqueNamed`].
     fn show_new_technique_dialog(&mut self) -> Update<Message> {
+        self.new_technique_dialog(None)
+    }
+
+    /// The new-technique dialog, refusing the library's names, on the app's
+    /// dialog stack; over `refused`, marked, when the create refused that
+    /// name.
+    fn new_technique_dialog(&self, refused: Option<&str>) -> Update<Message> {
         let taken = self.vm.all().iter().map(|t| t.name.clone());
-        Update::dialog(NewTechniqueDialog::new().taken(taken), |result| {
-            Message::NewTechniqueNamed(result.text())
-        })
+        let mut dialog = NewTechniqueDialog::new().taken(taken);
+        if let Some(name) = refused {
+            dialog = dialog.refused(name);
+        }
+        Update::dialog(dialog, |result| Message::NewTechniqueNamed(result.text()))
     }
 
     /// `_createTechnique` once the dialog gave a name: create it; the rest
@@ -457,6 +467,13 @@ impl TechniqueLibraryScreen {
                     if let Some(navigation) = self.open_detail(id) {
                         step.update = step.update.and_navigate(navigation);
                     }
+                }
+                // Another technique has the name after all: the dialog
+                // again, its field marked and focused, as Create refuses a
+                // name the list has.
+                Some(Err(ActionError::Failed(CreateError::NameTaken(name)))) => {
+                    let name = name.clone();
+                    step.update.dialog = self.new_technique_dialog(Some(&name)).dialog;
                 }
                 _ => self.show_snack(CREATE_FAILED),
             }

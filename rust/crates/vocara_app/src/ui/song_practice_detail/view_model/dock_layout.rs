@@ -8,15 +8,14 @@
 //! not part of it: a practice never opens listening.
 
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
 
 use serde_json::{Map, Value};
 use vocara_model::diagnostics::DiagnosticsLog;
 use vocara_services::app_settings_service::SettingsStorage;
 
 use super::analysis_cache::DockTab;
+use super::kept_docs::KeptDocs;
 
 /// Where the layout is kept: `settings/dock.json`.
 const COLLECTION: &str = "settings";
@@ -24,10 +23,6 @@ const DOC: &str = "dock";
 const K_OPEN: &str = "open";
 const K_TAB: &str = "tab";
 const K_HEIGHT: &str = "height";
-
-/// How long a change waits before it is written: a resize drag's moves
-/// within it share one write.
-pub const SAVE_DELAY: Duration = Duration::from_millis(400);
 
 /// The dock as the user left it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,15 +80,12 @@ impl DockLayout {
 
 /// The layout kept for the app (one per run, shared by every practice).
 pub struct DockLayoutStore {
-    /// Where it is kept; `None` keeps it in memory only (a test's).
-    storage: Option<Arc<dyn SettingsStorage>>,
+    /// Where it is kept and written a moment after it changes (a resize
+    /// drag's moves share one write).
+    docs: Arc<KeptDocs>,
     /// The layout as last read or kept: the outer `None` until it has been
     /// read, the inner while none ever was.
     layout: Mutex<Option<Option<DockLayout>>>,
-    /// Whether a write is waiting to run.
-    save_due: AtomicBool,
-    /// Held by each write, so the last one written is the last one kept.
-    save_order: Mutex<()>,
 }
 
 impl DockLayoutStore {
@@ -101,20 +93,16 @@ impl DockLayoutStore {
     /// first time it is asked for.
     pub fn new(storage: Arc<dyn SettingsStorage>) -> Self {
         Self {
-            storage: Some(storage),
+            docs: KeptDocs::new(storage, COLLECTION, "dock"),
             layout: Mutex::new(None),
-            save_due: AtomicBool::new(false),
-            save_order: Mutex::new(()),
         }
     }
 
     /// A layout kept in memory only, none yet (a test's services).
     pub fn in_memory() -> Self {
         Self {
-            storage: None,
+            docs: KeptDocs::in_memory(COLLECTION, "dock"),
             layout: Mutex::new(Some(None)),
-            save_due: AtomicBool::new(false),
-            save_order: Mutex::new(()),
         }
     }
 
@@ -130,10 +118,7 @@ impl DockLayoutStore {
         if let Some(known) = *self.lock() {
             return known;
         }
-        let Some(storage) = &self.storage else {
-            return None;
-        };
-        let read = match storage.read(COLLECTION, DOC) {
+        let read = match self.docs.read(DOC) {
             Ok(doc) => doc.as_ref().map(DockLayout::from_json),
             Err(e) => {
                 DiagnosticsLog::instance().log("dock", &format!("layout unreadable: {}", e.kind()));
@@ -145,76 +130,27 @@ impl DockLayoutStore {
     }
 
     /// Keeps `layout` (at once: the next practice opens on it) and has it
-    /// written [`SAVE_DELAY`] later, off the UI thread, unless a write is
-    /// already waiting (it will write this one).
-    pub fn set(self: &Arc<Self>, layout: DockLayout) {
+    /// written a moment later, off the UI thread ([`KeptDocs::put`]).
+    pub fn set(&self, layout: DockLayout) {
         *self.lock() = Some(Some(layout));
-        if self.storage.is_none() || self.save_due.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let store = Arc::clone(self);
-        let spawned = std::thread::Builder::new()
-            .name("dock-layout-save".into())
-            .spawn(move || {
-                std::thread::sleep(SAVE_DELAY);
-                if let Err(e) = store.save() {
-                    DiagnosticsLog::instance()
-                        .log("dock", &format!("layout not saved: {}", e.kind()));
-                }
-            });
-        if spawned.is_err() {
-            self.save_due.store(false, Ordering::SeqCst);
-        }
+        self.docs.put(DOC, layout.to_json());
     }
 
-    /// Writes the layout as it stands now. Blocking. Nothing to write while
-    /// none is kept, or for a store in memory.
+    /// Writes the layout if its write is still waiting. Blocking (the quit
+    /// calls it off the UI thread). Nothing to write for a store in memory.
     pub fn save(&self) -> io::Result<()> {
-        let _turn = self.save_order.lock().unwrap_or_else(|e| e.into_inner());
-        // A layout kept from here on waits for a write of its own.
-        self.save_due.store(false, Ordering::SeqCst);
-        let Some(Some(layout)) = *self.lock() else {
-            return Ok(());
-        };
-        let Some(storage) = &self.storage else {
-            return Ok(());
-        };
-        storage.write(COLLECTION, DOC, &layout.to_json())
+        self.docs.flush()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
+    use super::super::kept_docs::testing::MemoryStorage;
     use super::*;
-
-    /// A settings storage in memory, as the app's keeps it on disk.
-    #[derive(Default)]
-    struct Docs(Mutex<HashMap<String, Map<String, Value>>>);
-
-    impl SettingsStorage for Docs {
-        fn read(&self, collection: &str, id: &str) -> io::Result<Option<Map<String, Value>>> {
-            Ok(self
-                .0
-                .lock()
-                .unwrap()
-                .get(&format!("{collection}/{id}"))
-                .cloned())
-        }
-
-        fn write(&self, collection: &str, id: &str, json: &Map<String, Value>) -> io::Result<()> {
-            self.0
-                .lock()
-                .unwrap()
-                .insert(format!("{collection}/{id}"), json.clone());
-            Ok(())
-        }
-    }
 
     #[test]
     fn the_layout_is_kept_in_settings_dock_and_read_back_by_the_next_run() {
-        let docs = Arc::new(Docs::default());
+        let docs = Arc::new(MemoryStorage::default());
         let store = Arc::new(DockLayoutStore::new(docs.clone()));
         assert_eq!(store.layout(), None, "none kept yet");
         let layout = DockLayout {
@@ -225,7 +161,7 @@ mod tests {
         store.set(layout);
         assert_eq!(store.layout(), Some(layout), "kept at once");
         store.save().expect("written");
-        let doc = docs.0.lock().unwrap()["settings/dock"].clone();
+        let doc = docs.doc("settings", "dock").expect("written");
         assert_eq!(doc["tab"], "mixer");
         // The next run reads it.
         let next = DockLayoutStore::new(docs);

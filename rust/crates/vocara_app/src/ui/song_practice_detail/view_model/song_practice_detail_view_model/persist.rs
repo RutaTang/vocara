@@ -137,7 +137,7 @@ pub(in super::super) struct RunningSave {
 
 fn loaded_of(output: Output) -> Result<Loaded<SongPractice>, String> {
     match output {
-        Output::Loaded(r) | Output::Saved(r) => r,
+        Output::Loaded(r) | Output::Saved(r) | Output::Opened(r, _) => r,
         Output::Panicked(m) => Err(m),
         _ => Err("unexpected job output".into()),
     }
@@ -207,7 +207,14 @@ impl SongPracticeDetailViewModel {
                 }
                 self.load_read();
             }
-            Pending::LoadRead => self.load_landed(loaded_of(output)),
+            Pending::LoadRead => {
+                if let Output::Opened(_, Some(kept)) = &output {
+                    // Before the load settles the marks, which checks each
+                    // kept decision against the practice as read.
+                    self.c.clip_owners.restore(kept);
+                }
+                self.load_landed(loaded_of(output));
+            }
             Pending::CatchUpSettled => {
                 if let Some(cu) = self.c.catch_up.as_mut() {
                     cu.settled = true;
@@ -304,12 +311,15 @@ impl SongPracticeDetailViewModel {
     }
 
     /// Load through the base-hash path: the hashes captured here are what
-    /// every later save three-way merges against.
+    /// every later save three-way merges against. Which clip each note
+    /// belongs to, as this device last left it, is read with it.
     fn load_read(&mut self) {
         let repo = Arc::clone(&self.c.repository);
+        let owners = Arc::clone(&self.c.note_owners);
         let id = self.c.practice_id.clone();
         self.c.job(JobKind::Load, Pending::LoadRead, move || {
-            Output::Loaded(repo.load_practice(&id).map_err(|e| e.to_string()))
+            let loaded = repo.load_practice(&id).map_err(|e| e.to_string());
+            Output::Opened(loaded, owners.read(&id))
         });
     }
 
