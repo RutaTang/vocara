@@ -894,6 +894,7 @@ fn metrics_with(frames: usize, f0: impl Fn(usize) -> f64) -> Arc<VoiceMetrics> {
         tilt: vec![0.0; frames],
         cpp: vec![0.0; frames],
         loudness: vec![-20.0; frames],
+        steady: None,
         active: f0.iter().map(|hz| u8::from(hz.is_finite())).collect(),
         f0,
         f1: nan.clone(),

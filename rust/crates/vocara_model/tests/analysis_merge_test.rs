@@ -70,6 +70,7 @@ impl M {
             f2: flat(f32::NAN),
             f3: flat(f32::NAN),
             h1h2: flat(f32::NAN),
+            steady: None,
             active: self.active,
             ring_avg: 0.0,
             tilt_avg: 0.0,
@@ -154,9 +155,41 @@ fn back_to_back_clips_concatenate_and_recompute_the_averages() {
     assert_eq!(r.frames, 6);
     assert_eq!(r.ring, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
     assert_eq!(r.active, [1, 1, 1, 1, 1, 0]);
-    // ring_avg over the active voiced frames (0–4) less the run's ends:
-    // (2+3+4)/3, one run across the clips' seam.
-    assert!(close(r.ring_avg, 3.0));
+    // ring_avg over each clip's steady frames, decided within its own file:
+    // a's run is frames 0–2 (frame 1 steady), b's is 3–4, no longer than its
+    // two ends. Counted as one run across the clips' seam, a's last frame and
+    // b's first were steady (an average of 3), though each reads past the
+    // end of its own file.
+    assert!(close(r.ring_avg, 2.0));
+}
+
+#[test]
+fn the_frames_at_a_seam_within_a_window_of_either_files_end_are_not_steady() {
+    // Two abutting voiced clips at a window of four hops (edge 4): each
+    // clip's last four frames read past the end of its file, and its first
+    // four before the start; both stayed in the curves and averages, as the
+    // lane's voicing ran on across the seam.
+    let edge = timbre_edge_frames(HOP, 4 * HOP);
+    assert_eq!(edge, 4);
+    let clip = |ring: f32| {
+        M {
+            fft_size: 4 * HOP,
+            ..m(&[ring; 20], &[1; 20])
+        }
+        .build()
+    };
+    let (a, b) = (clip(1.0), clip(3.0));
+    let r = merge_voice_metrics(&[m_at(0, &a), m_at(2000, &b)]).unwrap();
+    assert_eq!(r.frames, 40);
+    let steady = r.steady_frames();
+    let want: Vec<bool> = (0..40)
+        .map(|fr| (4..16).contains(&fr) || (24..36).contains(&fr))
+        .collect();
+    assert_eq!(steady, want);
+    assert!((0..r.frames).all(|fr| steady[fr] == r.is_steady(fr)));
+    // The averages run over the same frames: 12 of each clip's.
+    assert!(close(r.ring_avg, 2.0));
+    assert_eq!(r.timbre_averages().0, r.ring_avg);
 }
 
 #[test]
@@ -188,9 +221,11 @@ fn overlapping_clips_the_clip_stacked_above_wins_tails_survive() {
     assert_eq!(r.frames, 6);
     assert_eq!(r.ring, [1.0, 9.0, 9.0, 4.0, 5.0, 6.0]);
     assert_eq!(r.active, [1, 0, 0, 1, 1, 1]);
-    // Overwritten frames don't count toward the average, and cut a's run:
-    // only frame 4 is inside a run.
-    assert!(close(r.ring_avg, 5.0));
+    // Overwritten frames don't count toward the average. a's frames after
+    // b keep a's own verdict: its audio went on under b, so frame 3 is
+    // inside a's run (frames 0–5, steady 1–4), and frame 5 is its end.
+    assert!(close(r.ring_avg, (4.0 + 5.0) / 2.0));
+    assert_eq!(r.steady_frames(), [false, false, false, true, true, false]);
 }
 
 #[test]

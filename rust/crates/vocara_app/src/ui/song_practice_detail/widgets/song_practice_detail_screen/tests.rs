@@ -395,6 +395,7 @@ fn small_metrics() -> Arc<VoiceMetrics> {
         f2: flat(f32::NAN),
         f3: flat(f32::NAN),
         h1h2: flat(f32::NAN),
+        steady: None,
         active: vec![1; frames],
         ring_avg: 0.0,
         tilt_avg: 0.0,

@@ -781,6 +781,7 @@ fn step_metrics() -> Arc<VoiceMetrics> {
         f2: curve(2300.0, 1150.0),
         f3: vec![f32::NAN; n],
         h1h2: vec![f32::NAN; n],
+        steady: None,
         active: vec![1; n],
         ring_avg: -10.0,
         tilt_avg: -5.0,

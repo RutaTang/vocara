@@ -904,6 +904,7 @@ fn loudness_metrics(frames: usize) -> VoiceMetrics {
         f2: vec![f32::NAN; frames],
         f3: vec![f32::NAN; frames],
         h1h2: vec![f32::NAN; frames],
+        steady: None,
         active: (0..frames).map(|i| u8::from(voiced(i))).collect(),
         ring_avg: 0.0,
         tilt_avg: 0.0,

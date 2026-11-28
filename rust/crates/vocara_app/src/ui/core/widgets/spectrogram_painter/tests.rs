@@ -464,6 +464,7 @@ fn tracks(frames: usize) -> VoiceMetrics {
         f2: curve(1500.0),
         f3: curve(2600.0),
         h1h2: nan,
+        steady: None,
         active: vec![0; frames],
         ring_avg: f64::NAN,
         tilt_avg: f64::NAN,

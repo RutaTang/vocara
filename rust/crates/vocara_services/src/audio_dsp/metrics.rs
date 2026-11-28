@@ -465,6 +465,7 @@ impl MetricsPass {
             f2,
             f3,
             h1h2,
+            steady: None,
             active,
             ring_avg: f64::NAN,
             tilt_avg: f64::NAN,

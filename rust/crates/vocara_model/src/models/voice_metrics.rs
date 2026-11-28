@@ -57,6 +57,11 @@ pub struct VoiceMetrics {
     pub h1h2: Vec<f32>,
     /// 1 where the frame carries enough energy to be voice (drives the averages).
     pub active: Vec<u8>,
+    /// Per frame, whether it is steady ([`VoiceMetrics::steady_frames`]),
+    /// where the frames come from several files (a multi-clip lane's
+    /// [`merge_voice_metrics`]): each clip's own, decided within its own
+    /// file. `None` for one file's frames, decided from their voicing.
+    pub steady: Option<Vec<bool>>,
     /// Averages over the steady voiced frames ([`VoiceMetrics::timbre_averages`]:
     /// each run of voiced frames less the frames at its ends, which measure
     /// the note's boundary); NaN when there are none (breath, a whisper, a
@@ -93,10 +98,11 @@ impl AnalysisFraming for VoiceMetrics {
 
 impl VoiceMetrics {
     /// Resident bytes one frame costs: the nine Float32 curves below plus the
-    /// one-byte [active] mask. Everything that budgets metrics by size measures
-    /// with this, so adding a curve here is what moves those budgets — there is
-    /// no second copy of the number to forget.
-    pub const BYTES_PER_FRAME: usize = 9 * 4 + 1;
+    /// one-byte [active] mask and the one-byte [steady] mask a multi-clip
+    /// lane's carries. Everything that budgets metrics by size measures with
+    /// this, so adding a curve here is what moves those budgets — there is no
+    /// second copy of the number to forget.
+    pub const BYTES_PER_FRAME: usize = 9 * 4 + 2;
 
     /// True when the recording is clipped enough to distort the analysis.
     pub fn is_clipped(&self) -> bool {
@@ -128,9 +134,15 @@ impl VoiceMetrics {
     }
 
     /// Per frame, whether it measures its note's timbre ([`steady_frames`]
-    /// of the voiced frames): what the timbre curves draw, the readouts read
-    /// and [ring_avg]/[tilt_avg]/[cpp_avg] average.
+    /// of the voiced frames, or the [steady] mask a merge placed): what the
+    /// timbre curves draw, the readouts read and [ring_avg]/[tilt_avg]/
+    /// [cpp_avg] average.
     pub fn steady_frames(&self) -> Vec<bool> {
+        if let Some(steady) = &self.steady {
+            return (0..self.frames)
+                .map(|fr| steady.get(fr) == Some(&true))
+                .collect();
+        }
         let voiced: Vec<bool> = (0..self.frames).map(|fr| self.is_voiced(fr)).collect();
         steady_frames(&voiced, timbre_edge_frames(self.hop, self.fft_size))
     }
@@ -138,6 +150,9 @@ impl VoiceMetrics {
     /// Whether frame [fr] is one of [`VoiceMetrics::steady_frames`], without
     /// working them all out.
     pub fn is_steady(&self, fr: usize) -> bool {
+        if let Some(steady) = &self.steady {
+            return fr < self.frames && steady.get(fr) == Some(&true);
+        }
         let edge = timbre_edge_frames(self.hop, self.fft_size);
         fr >= edge && fr + edge < self.frames && (fr - edge..=fr + edge).all(|i| self.is_voiced(i))
     }
@@ -242,8 +257,9 @@ pub struct VoiceMetricsPart {
 /// first is skipped, as are frameless parts. Returns `None` when nothing
 /// survives or when two or more parts span past the merged-lane budget, and a
 /// lone survivor starting at the lane origin unchanged (the very same [`Arc`]).
-/// [ring_avg]/[tilt_avg]/[cpp_avg] are recomputed over the placed steady
-/// voiced frames and the input-quality gate keeps the worst clip's values.
+/// Each part's steady frames are placed as its curves are ([steady]), and
+/// [ring_avg]/[tilt_avg]/[cpp_avg] are recomputed over them; the
+/// input-quality gate keeps the worst clip's values.
 /// Pure.
 pub fn merge_voice_metrics(parts: &[VoiceMetricsPart]) -> Option<Arc<VoiceMetrics>> {
     debug_assert!(
@@ -308,6 +324,13 @@ pub fn merge_voice_metrics(parts: &[VoiceMetricsPart]) -> Option<Arc<VoiceMetric
     let mut f3 = gap_filled();
     let mut h1h2 = gap_filled();
     let mut active = vec![0u8; total];
+    // Each clip's steady frames, decided within its own file: a clip's last
+    // frames read past the end of its file (its windows run into the zero
+    // padding) wherever the lane goes on after it — the next clip abutting
+    // it, or the clip under a punch-in resuming. Decided over the merged
+    // voicing, a run going on across that seam counted them as steady: a
+    // spike at each seam, in the averages and squashing the curves.
+    let mut steady = vec![false; total];
 
     for i in order {
         let p = &kept[i].metrics;
@@ -324,6 +347,7 @@ pub fn merge_voice_metrics(parts: &[VoiceMetricsPart]) -> Option<Arc<VoiceMetric
         place(&mut f3, &p.f3);
         place(&mut h1h2, &p.h1h2);
         active[off..off + n].copy_from_slice(&p.active[..n]);
+        steady[off..off + n].copy_from_slice(&p.steady_frames()[..n]);
     }
 
     // Aggregate the quality gate across clips so a multi-clip take still flags a
@@ -361,6 +385,7 @@ pub fn merge_voice_metrics(parts: &[VoiceMetricsPart]) -> Option<Arc<VoiceMetric
         f3,
         h1h2,
         active,
+        steady: Some(steady),
         ring_avg: f64::NAN,
         tilt_avg: f64::NAN,
         cpp_avg: f64::NAN,
@@ -372,11 +397,12 @@ pub fn merge_voice_metrics(parts: &[VoiceMetricsPart]) -> Option<Arc<VoiceMetric
             f64::NAN
         },
     };
-    // Recompute the timbre averages over the placed frames, by the same rule
-    // as computeVoiceMetrics's single-clip averages, so the same audio reads
-    // the same as a multi-clip aggregate as it does as one clip. f0 is NaN on
-    // unvoiced frames AND in the gaps, so gap frames never count, and a run
-    // a gap cuts loses its edges there as at a silence.
+    // Recompute the timbre averages over the placed steady frames, each
+    // clip's by the same rule as computeVoiceMetrics's single-clip averages,
+    // so each clip's audio reads the same in a multi-clip aggregate as on
+    // its own. Gap frames are never steady; around a clip stacked over
+    // another, the lower clip's frames keep its own file's verdict, as its
+    // audio went on under the upper one.
     (merged.ring_avg, merged.tilt_avg, merged.cpp_avg) = merged.timbre_averages();
     Some(Arc::new(merged))
 }
