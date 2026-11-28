@@ -304,6 +304,9 @@ pub fn clip_heard_at(clips: &[AudioClip], ms: i64) -> Option<usize> {
         .map(|v| v.clip)
 }
 
+/// A note's or technique marker's take and id.
+type MarkKey = (String, String);
+
 /// Which clip a note or technique marker belongs to, as [`ClipOwners`]
 /// decided it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -496,11 +499,7 @@ impl ClipOwners {
     /// was new to the lane. A mark on a clip is decided again by where it
     /// lies, on the part made from its clip. The old entries stay until
     /// the marks are gone, so a failed save's revert finds them again.
-    fn carry(
-        &mut self,
-        moved: &[((String, String), (String, String))],
-        made: &[(String, String, String)],
-    ) {
+    fn carry(&mut self, moved: &[(MarkKey, MarkKey)], made: &[(String, String, String)]) {
         for map in [&mut self.notes, &mut self.markers] {
             for (old, new) in moved {
                 if let Some(owner) = map.get(old).cloned() {
@@ -1015,7 +1014,7 @@ impl Core {
     /// [`ClipOwners::carry`]).
     fn carry_clip_owners(
         &mut self,
-        moved: &[((String, String), (String, String))],
+        moved: &[(MarkKey, MarkKey)],
         made: &[(String, String, String)],
     ) {
         self.clip_owners.carry(moved, made);
@@ -1032,7 +1031,7 @@ impl Core {
 
     /// Each of `keys` (an old (take, id) a split or merge moved) with where
     /// it moved to ([`Core::moved_marks`]).
-    fn moved_pairs(&self, keys: &[(String, String)]) -> Vec<((String, String), (String, String))> {
+    fn moved_pairs(&self, keys: &[(String, String)]) -> Vec<(MarkKey, MarkKey)> {
         keys.iter()
             .filter_map(|k| self.moved_marks.get(k).map(|to| (k.clone(), to.clone())))
             .collect()
