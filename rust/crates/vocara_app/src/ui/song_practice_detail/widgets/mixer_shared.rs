@@ -566,6 +566,28 @@ impl<'a, M: Clone + 'a> PopupMenu<'a, M> {
     }
 }
 
+/// The widest a menu grows to fit its longest row (the window holds it
+/// narrower still): past it, a row is cut in the middle.
+pub const MENU_MAX_WIDTH: f32 = 360.0;
+
+/// The width a menu of `items` takes: `width`, or wider, up to
+/// [`MENU_MAX_WIDTH`], where its longest row needs it (a row's label, its
+/// 14 px inset either side, the check column on a menu with a current item,
+/// and the card's outline). At a fixed 160 px, a bus named "Long Reverb
+/// Hall Bus Name" and its copy both read "Long Reverb H…".
+pub fn menu_width<M>(items: &[MenuItem<M>], width: f32) -> f32 {
+    let checks = items.iter().any(|i| i.selected);
+    let chrome = 2.0 * 14.0 + 2.0 + if checks { CHECK_COLUMN + CHECK_GAP } else { 0.0 };
+    let longest = items
+        .iter()
+        .map(|item| {
+            let (_, font) = label_style(item);
+            crate::ui::core::widgets::studio_text::line_width(&item.label, 13.0, font)
+        })
+        .fold(0.0f32, f32::max);
+    (longest.ceil() + chrome).clamp(width, MENU_MAX_WIDTH.max(width))
+}
+
 /// The menu card (`_showStudioMenu`'s `Material` + `Container`): rows in a
 /// scroll view capped at [`MENU_MAX_HEIGHT`], on `Studio.surfaceRaised`,
 /// radius 10, a `Studio.border` outline.
@@ -1222,15 +1244,16 @@ impl<'a, M: Clone + 'a> MenuRow<'a, M> {
     /// gives every row the check's column.
     fn new(item: MenuItem<M>, picked: Rc<Cell<bool>>, checks: bool) -> Self {
         let (color, font) = label_style(&item);
-        // One line, ellipsized, as the inspector's menus set a name: a long
-        // bus name ("Long Reverb Hall Bus Name") was cut without one.
+        // One line, as the inspector's menus set a name: a long bus name
+        // ("Long Reverb Hall Bus Name") was cut without an ellipsis; cut at
+        // its end, it read as its copy did. Cut in the middle, the end shows.
         let mut labels = column![container(
             studio_text(item.label)
                 .size(13.0)
                 .line_height(iced::Pixels(LABEL_LINE))
                 .font(font)
                 .color(color)
-                .ellipsis(1)
+                .ellipsis_middle()
         )
         .width(Length::Fill)
         .clip(true)];

@@ -559,7 +559,44 @@ impl<M> StudioMenuItem<M> {
 /// ([`STUDIO_MENU_WIDTH`] by default) — used by the in-app dropdowns so
 /// every menu opens the same way.
 pub fn studio_menu<'a, M: Clone + 'a>(items: Vec<StudioMenuItem<M>>, width: f32) -> Element<'a, M> {
+    let width = studio_menu_width(&items, width);
     menu_card(studio_rows(items), width)
+}
+
+/// The widest a studio menu grows to fit its longest row (the window holds
+/// it narrower still).
+pub const STUDIO_MENU_MAX_WIDTH: f32 = 360.0;
+
+/// The width a studio menu of `items` takes: `width`, or wider, up to
+/// [`STUDIO_MENU_MAX_WIDTH`], where its longest row needs it (its label,
+/// icon and check, its insets and the card's). At a fixed 180 px the
+/// inspector's Output menu read "Long Reverb Hall Bus Na…" for a bus and
+/// its copy alike.
+pub fn studio_menu_width<M>(items: &[StudioMenuItem<M>], width: f32) -> f32 {
+    let longest = items
+        .iter()
+        .map(|it| {
+            let row = MenuRow::new("", ()).selected(it.selected);
+            let label = crate::ui::core::widgets::studio_text::line_width(
+                &it.label,
+                type_scale::BODY,
+                row.font(),
+            );
+            let icon = if it.icon.is_some() {
+                MENU_ICON + ICON_GAP
+            } else {
+                0.0
+            };
+            let check = if it.selected {
+                ICON_GAP + MENU_ICON
+            } else {
+                0.0
+            };
+            label + icon + check
+        })
+        .fold(0.0f32, f32::max);
+    let chrome = 2.0 * (ROW_PADDING_X + MENU_PADDING) + 2.0;
+    (longest.ceil() + chrome).clamp(width, STUDIO_MENU_MAX_WIDTH.max(width))
 }
 
 /// [`studio_menu`] with `actions` (one-line rows) held under its `items`:
@@ -757,13 +794,14 @@ impl<'a, M: Clone + 'a> From<MenuRow<M>> for Element<'a, M> {
                     .center_y(MENU_ICON),
             );
         }
-        // One line, ellipsized.
+        // One line, cut in the middle where too long: its end tells a name
+        // from another ("Bus copy").
         let mut labels = column![studio_text(r.label)
             .size(type_scale::BODY)
             .line_height(Pixels(type_scale::LINE))
             .font(weight)
             .color(color)
-            .ellipsis(1)]
+            .ellipsis_middle()]
         .width(Length::Fill);
         let two_lines = r.subtitle.is_some();
         if let Some(subtitle) = r.subtitle {
