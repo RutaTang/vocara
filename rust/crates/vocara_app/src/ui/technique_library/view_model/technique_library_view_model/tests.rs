@@ -461,7 +461,11 @@ fn the_library_shows_no_lone_new_card_when_the_read_it_overtook_fails() {
     settle(&mut vm, held);
     assert!(vm.load().error());
     assert!(vm.all().is_empty(), "the error still shows");
-    assert_eq!(repo.reads.load(Ordering::SeqCst), 2, "the owed read ran");
+    assert_eq!(
+        repo.reads.load(Ordering::SeqCst),
+        3,
+        "the first read, the create's check of the name, and the read owed"
+    );
 }
 
 // list_remote_refresh_test: skipped while any command ran and forgotten, the

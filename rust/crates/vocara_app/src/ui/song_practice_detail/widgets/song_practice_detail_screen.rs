@@ -836,8 +836,11 @@ impl SongPracticeDetailScreen {
         practice_id: String,
         services: &Services,
         deps: Deps,
-        options: Options,
+        mut options: Options,
     ) -> (Self, Step) {
+        options
+            .note_owners
+            .get_or_insert_with(|| Arc::clone(&services.note_owners));
         let (mut vm, effects) =
             SongPracticeDetailViewModel::new(deps, practice_id.clone(), options);
         let quit_feed = Arc::new(WakeFeed::default());

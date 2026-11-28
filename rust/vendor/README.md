@@ -37,11 +37,15 @@ comments) and the files named below; `LICENSE` is the upstream project's
   it draws every other text: upstream drew it through the mask the text
   before it in the layer had left, so a label after a text editor taller
   than its box (a prose field in a scroll view) was not drawn. It also
-  draws an editor's text through the mask set to its clip always, as wgpu
-  clips every text: upstream drew it unmasked when the editor's bounds lay
-  within the clip, but an editor draws past them (the part of a line
-  scrolled out above that is still in view), which drew across a scrolled
-  prose field's border and caption.
+  draws an editor's text through the mask set to its clip wherever its
+  lines lie past the clip (`src/text.rs`' `editor_extent`: each line in
+  view, across its glyphs), as wgpu clips every text: upstream drew it
+  unmasked when the editor's bounds lay within the clip, but an editor
+  draws past them (the part of a line scrolled out above that is still in
+  view), which drew across a scrolled prose field's border and caption.
+  An editor whose lines lie inside its clip (most: the clip is its own
+  box) draws unmasked, as upstream's did, sparing a window-sized fill of
+  the mask for each editor on each draw.
 - `iced_renderer` 0.14.0 (MIT, <https://github.com/iced-rs/iced>):
   `src/effects.rs` (new) is the `Effects` trait the app's widgets call,
   implemented by both renderers and by the fallback renderer that is

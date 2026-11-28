@@ -2095,15 +2095,16 @@ impl SongPracticeDetailViewModel {
             let id = move_to(self, &m.id);
             second_markers.push(TechniqueMarker { id, ..m.clone() });
         }
+        // A FRESH clip id — otherwise the new take and the surviving
+        // `first` take would share one clip primary key and the save
+        // transaction would roll back on the duplicate INSERT, silently
+        // losing the split (and the original file is already deleted by
+        // then).
+        let second_clip_id = new_id();
         let second = AudioTrack {
             id: second_id.clone(),
-            // A FRESH clip id — otherwise the new take and the surviving
-            // `first` take would share one clip primary key and the save
-            // transaction would roll back on the duplicate INSERT, silently
-            // losing the split (and the original file is already deleted by
-            // then).
             clips: vec![AudioClip {
-                id: new_id(),
+                id: second_clip_id.clone(),
                 audio_file_path: split.second.clone(),
                 duration_ms: second_analysis.duration_ms,
                 start_ms: cut_ms,
@@ -2127,6 +2128,19 @@ impl SongPracticeDetailViewModel {
         if split.follow_selection {
             self.c.selected_clip_id = Some(first_clip_id.clone());
         }
+        // Both halves are the clip's audio, where it was.
+        let moved = self.c.moved_pairs(&moved_keys);
+        self.c.carry_clip_owners(
+            &moved,
+            &[
+                (
+                    track_id.clone(),
+                    split.clip.id.clone(),
+                    first_clip_id.clone(),
+                ),
+                (second_id.clone(), split.clip.id.clone(), second_clip_id),
+            ],
+        );
         split.first_clip_id = first_clip_id;
         split.moved_keys = moved_keys;
         // Persist BEFORE deleting any old audio, so a failed save can't leave
@@ -2392,6 +2406,24 @@ impl SongPracticeDetailViewModel {
         if merge.moved_clip {
             self.c.selected_clip_id = Some(merged_clip_id.clone());
         }
+        // The merged clip is both takes' audio: the lower one's moves with
+        // its marks, as a drag would move it.
+        let moved = self.c.moved_pairs(&moved_keys);
+        self.c.carry_clip_owners(
+            &moved,
+            &[
+                (
+                    top_id.clone(),
+                    merge.top_clip.id.clone(),
+                    merged_clip_id.clone(),
+                ),
+                (
+                    top_id.clone(),
+                    merge.bottom_clip.id.clone(),
+                    merged_clip_id.clone(),
+                ),
+            ],
+        );
         merge.merged_clip_id = merged_clip_id;
         merge.moved_keys = moved_keys;
         // Persist BEFORE deleting any old audio, so a failed save can't leave

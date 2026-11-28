@@ -151,6 +151,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use indexmap::IndexMap;
+use serde_json::Value;
 use vocara_model::models::audio_track::{
     lane_visible_spans, AudioClip, AudioTrack, AudioTrackKind,
 };
@@ -188,6 +189,7 @@ use super::interpretations_controller::{
     InterpretationsController, InterpretationsEffect, InterpretationsHost, VersionsOp,
 };
 use super::mixer_controller::{EngineHandle, MixerController, MixerHost, SaveRequest};
+use super::note_owners::NoteOwnerStore;
 use super::playback_controller::{PlaybackController, PlaybackHost};
 use super::recording_controller::{
     self, RecordingController, RecordingControllerOptions, RecordingEffect, RecordingHost,
@@ -302,13 +304,17 @@ pub fn clip_heard_at(clips: &[AudioClip], ms: i64) -> Option<usize> {
         .map(|v| v.clip)
 }
 
+/// A note's or technique marker's take and id.
+type MarkKey = (String, String);
+
 /// Which clip a note or technique marker belongs to, as [`ClipOwners`]
 /// decided it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Owner {
     /// It lies on this clip's audio.
     Clip(String),
-    /// It lay in silence, on a lane of these clips (their ids, sorted).
+    /// It lay in silence, on a lane whose clips (their ids, sorted) were all
+    /// away from it.
     Silence(Vec<String>),
 }
 
@@ -318,73 +324,201 @@ impl Owner {
     fn at(track: &AudioTrack, ms: i64) -> Owner {
         match clip_heard_at(&track.clips, ms) {
             Some(i) => Owner::Clip(track.clips[i].id.clone()),
-            None => Owner::Silence(lane_clip_ids(track)),
+            None => Owner::Silence(Vec::new()).confirmed(track, ms),
         }
     }
 
     /// Whether the decision still stands for a mark starting at `ms` on
-    /// `track`: its clip is still on the lane and the mark starts inside it,
-    /// or, for silence, the lane still has the clips it had then. A split or
-    /// a merge (new clip ids), new audio on the lane, or a reload that moved
-    /// the clip puts the mark back to the positional rule. A drag changes
-    /// neither, so a clip dropped over a mark doesn't adopt it.
+    /// `track`.
+    /// - On a clip: the clip is still on the lane and the mark starts
+    ///   inside it. Audio recorded over it later (a punch-in) leaves it the
+    ///   clip's, as it was written on that clip's audio. A split or merge
+    ///   (new clip ids) or a reload that moved the clip puts it back to the
+    ///   positional rule, which finds the part made from the clip.
+    /// - In silence: no clip new to the lane since is heard at it. Only new
+    ///   audio over it (a punch-in, a clip synced in) gives it a clip. A
+    ///   clip of the lane dragged over it, or a clip deleted or added
+    ///   elsewhere on the lane, leaves it where it was: checked against the
+    ///   lane's whole set of clips, any other clip's delete handed it to a
+    ///   clip dropped over it, which then took it on its next drag or
+    ///   delete.
     fn holds(&self, track: &AudioTrack, ms: i64) -> bool {
         match self {
             Owner::Clip(id) => track
                 .clips
                 .iter()
                 .any(|c| c.id == *id && ms >= c.start_ms && ms < c.end_ms()),
-            Owner::Silence(ids) => *ids == lane_clip_ids(track),
+            Owner::Silence(ids) => clip_heard_at(&track.clips, ms)
+                .is_none_or(|i| ids.binary_search(&track.clips[i].id).is_ok()),
+        }
+    }
+
+    /// The decision once it holds again on `track`: a mark in silence also
+    /// knows the lane's clips away from it now (a take recorded elsewhere
+    /// on the lane, say), so none of them adopts it by being dragged over
+    /// it later.
+    fn confirmed(self, track: &AudioTrack, ms: i64) -> Owner {
+        match self {
+            Owner::Silence(mut ids) => {
+                for c in &track.clips {
+                    let away = ms < c.start_ms || ms >= c.end_ms();
+                    if away && ids.binary_search(&c.id).is_err() {
+                        ids.push(c.id.clone());
+                        ids.sort();
+                    }
+                }
+                Owner::Silence(ids)
+            }
+            clip => clip,
         }
     }
 }
 
-fn lane_clip_ids(track: &AudioTrack) -> Vec<String> {
-    let mut ids: Vec<String> = track.clips.iter().map(|c| c.id.clone()).collect();
-    ids.sort();
-    ids
-}
-
-/// Which clip each note and technique marker belongs to while the screen is
-/// open: what a dragged clip carries and what a deleted clip takes. The
-/// store keeps no owner, so a mark is first decided by where it lies (the
-/// positional rule, [`Owner::at`]): when the practice loads, and when the
-/// page creates it. A decision then stands as long as [`Owner::holds`].
-/// Decided again at each drag's start, by position, a clip dropped over
-/// another clip's notes, or over notes in silence, took them along on its
-/// next drag, and a drag away and back moved notes that were never on it.
+/// Which clip each note and technique marker belongs to: what a dragged
+/// clip carries and what a deleted clip takes. The synced store keeps no
+/// owner, so a mark is first decided by where it lies (the positional rule,
+/// [`Owner::at`]): the first time this device loads it, and when the page
+/// creates it. A decision then stands as long as [`Owner::holds`], and is
+/// kept on this device between openings ([`NoteOwnerStore`]). Decided again
+/// at each drag's start, by position, a clip dropped over another clip's
+/// notes, or over notes in silence, took them along on its next drag, and a
+/// drag away and back moved notes that were never on it; decided again at
+/// each opening, it did so after a reopen.
 #[derive(Default)]
 struct ClipOwners {
     notes: HashMap<(String, String), Owner>,
     markers: HashMap<(String, String), Owner>,
 }
 
+const K_NOTES: &str = "notes";
+const K_MARKERS: &str = "markers";
+const K_TRACK: &str = "track";
+const K_MARK: &str = "mark";
+const K_CLIP: &str = "clip";
+const K_SILENCE: &str = "silence";
+
 impl ClipOwners {
+    /// The document [`NoteOwnerStore`] keeps (its module doc has the
+    /// format), entries in key order.
+    fn to_json(&self) -> serde_json::Map<String, Value> {
+        let entries = |map: &HashMap<(String, String), Owner>| {
+            let mut keys: Vec<&(String, String)> = map.keys().collect();
+            keys.sort();
+            let list = keys.into_iter().map(|key| {
+                let mut entry = serde_json::Map::new();
+                entry.insert(K_TRACK.into(), Value::String(key.0.clone()));
+                entry.insert(K_MARK.into(), Value::String(key.1.clone()));
+                match &map[key] {
+                    Owner::Clip(id) => {
+                        entry.insert(K_CLIP.into(), Value::String(id.clone()));
+                    }
+                    Owner::Silence(ids) => {
+                        let ids = ids.iter().cloned().map(Value::String).collect();
+                        entry.insert(K_SILENCE.into(), Value::Array(ids));
+                    }
+                }
+                Value::Object(entry)
+            });
+            Value::Array(list.collect())
+        };
+        let mut doc = serde_json::Map::new();
+        doc.insert(K_NOTES.into(), entries(&self.notes));
+        doc.insert(K_MARKERS.into(), entries(&self.markers));
+        doc
+    }
+
+    /// Takes the decisions `doc` keeps ([`ClipOwners::to_json`]), each entry
+    /// read on its own: one this build cannot read is left out, and its mark
+    /// goes by where it lies. The next settle checks each against the
+    /// practice.
+    fn restore(&mut self, doc: &serde_json::Map<String, Value>) {
+        let read = |kind: &str| -> HashMap<(String, String), Owner> {
+            let Some(list) = doc.get(kind).and_then(Value::as_array) else {
+                return HashMap::new();
+            };
+            list.iter()
+                .filter_map(|entry| {
+                    let text = |k: &str| entry.get(k).and_then(Value::as_str).map(str::to_string);
+                    let key = (text(K_TRACK)?, text(K_MARK)?);
+                    let owner = match (text(K_CLIP), entry.get(K_SILENCE)) {
+                        (Some(id), None) => Owner::Clip(id),
+                        (None, Some(Value::Array(ids))) => {
+                            let mut ids: Vec<String> = ids
+                                .iter()
+                                .map(|v| v.as_str().map(str::to_string))
+                                .collect::<Option<_>>()?;
+                            ids.sort();
+                            ids.dedup();
+                            Owner::Silence(ids)
+                        }
+                        _ => return None,
+                    };
+                    Some((key, owner))
+                })
+                .collect()
+        };
+        self.notes = read(K_NOTES);
+        self.markers = read(K_MARKERS);
+    }
+
     /// Decides the marks of `tracks` not decided yet, or whose decision no
     /// longer holds, by the positional rule, and forgets the marks gone.
-    fn settle<'a>(&mut self, tracks: impl IntoIterator<Item = &'a AudioTrack>) {
+    /// Returns whether any decision changed.
+    fn settle<'a>(&mut self, tracks: impl IntoIterator<Item = &'a AudioTrack>) -> bool {
         let mut notes = HashMap::new();
         let mut markers = HashMap::new();
+        let decide = |old: Option<&Owner>, t: &AudioTrack, ms: i64| match old {
+            Some(o) if o.holds(t, ms) => o.clone().confirmed(t, ms),
+            _ => Owner::at(t, ms),
+        };
         for t in tracks {
             for n in &t.notes {
                 let key = (t.id.clone(), n.id.clone());
-                let owner = match self.notes.remove(&key) {
-                    Some(o) if o.holds(t, n.position_ms) => o,
-                    _ => Owner::at(t, n.position_ms),
-                };
+                let owner = decide(self.notes.get(&key), t, n.position_ms);
                 notes.insert(key, owner);
             }
             for m in &t.technique_markers {
                 let key = (t.id.clone(), m.id.clone());
-                let owner = match self.markers.remove(&key) {
-                    Some(o) if o.holds(t, m.position_ms) => o,
-                    _ => Owner::at(t, m.position_ms),
-                };
+                let owner = decide(self.markers.get(&key), t, m.position_ms);
                 markers.insert(key, owner);
             }
         }
+        let changed = notes != self.notes || markers != self.markers;
         self.notes = notes;
         self.markers = markers;
+        changed
+    }
+
+    /// Carries the decisions over a split or a merge, which make new clips
+    /// of audio already on the lanes and give the marks they move to
+    /// another take new ids: `moved` maps each such mark's old (take, id)
+    /// to its new one, and `made` lists each new clip as (its take, the
+    /// clip it was made from, its id). Nothing new is heard over a mark,
+    /// so a mark in silence stays in silence: decided again, a clip dragged
+    /// over it and then split adopted it, as the part made from the clip
+    /// was new to the lane. A mark on a clip is decided again by where it
+    /// lies, on the part made from its clip. The old entries stay until
+    /// the marks are gone, so a failed save's revert finds them again.
+    fn carry(&mut self, moved: &[(MarkKey, MarkKey)], made: &[(String, String, String)]) {
+        for map in [&mut self.notes, &mut self.markers] {
+            for (old, new) in moved {
+                if let Some(owner) = map.get(old).cloned() {
+                    map.insert(new.clone(), owner);
+                }
+            }
+            for ((take, _), owner) in map.iter_mut() {
+                let Owner::Silence(ids) = owner else {
+                    continue;
+                };
+                for (on, from, to) in made {
+                    let known = |id: &String| ids.binary_search(id).is_ok();
+                    if on == take && known(from) && !known(to) {
+                        ids.push(to.clone());
+                        ids.sort();
+                    }
+                }
+            }
+        }
     }
 
     /// Whether `clip_id` owns note `id` of `track` (settled).
@@ -631,6 +765,9 @@ pub struct Options {
     pub analysis: AnalysisCacheOptions,
     /// The recording controller's settings (default: the app settings).
     pub recording_settings: Option<Arc<dyn RecordingSettings>>,
+    /// Where which clip each note belongs to is kept (default: in memory
+    /// only; the screen passes the app's).
+    pub note_owners: Option<Arc<NoteOwnerStore>>,
 }
 
 /// What [`SongPracticeDetailViewModel::all_notes`] lists: a note with its
@@ -674,6 +811,8 @@ pub(super) struct Core {
     /// disposed); controllers only borrow it.
     engine: EngineHandle,
     monitor: Arc<MonitorService>,
+    /// Where [`Core::clip_owners`] is kept between openings.
+    note_owners: Arc<NoteOwnerStore>,
     practice_id: String,
 
     revision: u64,
@@ -866,7 +1005,36 @@ impl Core {
             .iter()
             .chain(p.reference.iter())
             .chain(p.vocal_tracks.iter());
-        self.clip_owners.settle(tracks.map(|t| &**t));
+        if self.clip_owners.settle(tracks.map(|t| &**t)) {
+            self.keep_clip_owners();
+        }
+    }
+
+    /// Carries [`ClipOwners`] over a split or a merge (see
+    /// [`ClipOwners::carry`]).
+    fn carry_clip_owners(
+        &mut self,
+        moved: &[(MarkKey, MarkKey)],
+        made: &[(String, String, String)],
+    ) {
+        self.clip_owners.carry(moved, made);
+        self.keep_clip_owners();
+    }
+
+    /// Has [`ClipOwners`] as it is now kept for the next opening.
+    fn keep_clip_owners(&self) {
+        if !self.disposed {
+            self.note_owners
+                .keep(&self.practice_id, self.clip_owners.to_json());
+        }
+    }
+
+    /// Each of `keys` (an old (take, id) a split or merge moved) with where
+    /// it moved to ([`Core::moved_marks`]).
+    fn moved_pairs(&self, keys: &[(String, String)]) -> Vec<(MarkKey, MarkKey)> {
+        keys.iter()
+            .filter_map(|k| self.moved_marks.get(k).map(|to| (k.clone(), to.clone())))
+            .collect()
     }
 
     fn track_by_id(&self, track_id: &str) -> Option<Arc<AudioTrack>> {
@@ -1238,7 +1406,9 @@ impl SongPracticeDetailViewModel {
             recording: mut recording_options,
             analysis: analysis_options,
             recording_settings,
+            note_owners,
         } = options;
+        let note_owners = note_owners.unwrap_or_else(|| Arc::new(NoteOwnerStore::in_memory()));
         let engine = engine.unwrap_or_else(|| EngineHandle::Graph(create_playback_engine()));
         let finalizer = finalizer.unwrap_or_else(RecordingFinalizer::instance);
         let monitor = monitor.unwrap_or_else(|| Arc::new(MonitorService::default()));
@@ -1308,6 +1478,7 @@ impl SongPracticeDetailViewModel {
             finalizer,
             engine,
             monitor,
+            note_owners,
             practice_id,
             revision: 0,
             disposed: false,

@@ -386,15 +386,32 @@ impl Engine {
                     return;
                 }
 
-                // vocara: always through the mask set to its clip, as wgpu
-                // clips every text. An editor draws past its own bounds:
-                // the part of a line scrolled out above that is still in
-                // view, and the glyphs that overhang a line's box. Upstream
-                // drew it unmasked whenever its bounds lay within the clip,
-                // so the line over a scrolled prose field's text was drawn
-                // across its border and its caption.
-                adjust_clip_mask(clip_mask, clip_bounds);
-                let clip_mask = Some(clip_mask as &_);
+                // vocara: through the mask set to its clip wherever its
+                // text draws past the clip, as wgpu clips every text. An
+                // editor draws past its own bounds (the part of a line
+                // scrolled out above that is still in view): upstream drew
+                // it unmasked whenever its bounds lay within the clip, so
+                // the line over a scrolled prose field's text was drawn
+                // across its border and its caption. Judged by where its
+                // lines lie rather than set for every editor: filling the
+                // mask is a pass over the whole window, for each editor on
+                // each draw, and most editors' text lies inside their box
+                // (their clip).
+                let Some(extent) = text::editor_extent(editor) else {
+                    return;
+                };
+                let drawn = Rectangle::new(
+                    *position + Vector::new(extent.x, extent.y),
+                    extent.size(),
+                ) * transformation;
+
+                let clip_mask = match drawn.is_within(&clip_bounds) {
+                    true => None,
+                    false => {
+                        adjust_clip_mask(clip_mask, clip_bounds);
+                        Some(clip_mask as &_)
+                    }
+                };
 
                 self.text_pipeline.draw_editor(
                     editor,

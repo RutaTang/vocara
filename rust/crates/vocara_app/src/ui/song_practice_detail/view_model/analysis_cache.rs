@@ -294,7 +294,7 @@ fn metrics_bytes(m: &VoiceMetrics) -> usize {
 
 // Whole-lane aggregate analysis for multi-clip takes: spectrogram and metrics
 // share ONE entry so eviction can never keep half a subject: a merged
-// spectrogram costs ~856 B per frame against the metrics' 41, so any split
+// spectrogram costs ~856 B per frame against the metrics' 42, so any split
 // budget drops the spectrogram first and leaves behind a half that still
 // answers `contains_key` — which the ready latch reads as "done", so the
 // missing half was never recomputed and the view stayed empty without even a

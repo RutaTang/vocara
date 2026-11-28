@@ -180,6 +180,38 @@ impl Pipeline {
     }
 }
 
+/// vocara: where `editor`'s text draws, from its position: the box of each
+/// line it lays out in view (one scrolled partly out above or below
+/// included) across its glyphs; `None` while it draws nothing.
+pub fn editor_extent(editor: &editor::Weak) -> Option<Rectangle> {
+    let editor = editor.upgrade()?;
+    let mut extent: Option<Rectangle> = None;
+
+    for run in editor.buffer().layout_runs() {
+        let (left, right) = run
+            .glyphs
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, r), g| {
+                (l.min(g.x), r.max(g.x + g.w))
+            });
+
+        if left > right {
+            continue;
+        }
+
+        let line = Rectangle {
+            x: left,
+            y: run.line_top,
+            width: right - left,
+            height: run.line_height,
+        };
+
+        extent = Some(extent.map_or(line, |e| e.union(&line)));
+    }
+
+    extent
+}
+
 fn draw(
     font_system: &mut cosmic_text::FontSystem,
     glyph_cache: &mut GlyphCache,

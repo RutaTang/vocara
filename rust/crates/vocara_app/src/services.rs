@@ -32,6 +32,7 @@ use vocara_services::update_check_service::{FetchError, UpdateCheckService};
 use vocara_store::repositories::{SongPracticeRepository, TechniqueRepository};
 
 use crate::ui::song_practice_detail::view_model::dock_layout::DockLayoutStore;
+use crate::ui::song_practice_detail::view_model::note_owners::NoteOwnerStore;
 
 /// Everything a screen reads from the app (`context.read<...>()`).
 #[derive(Clone)]
@@ -87,6 +88,10 @@ pub struct Services {
     /// practice opens on it (`settings/dock.json`, read as the app starts).
     pub dock_layout: Arc<DockLayoutStore>,
 
+    /// Which clip each note and technique marker belongs to, per practice
+    /// opened on this device (`note_owners/<practice>.json`).
+    pub note_owners: Arc<NoteOwnerStore>,
+
     /// A library this launch left in an older Vocara's sandbox folder
     /// (`sandbox_migration::library_left_behind`), for Home to tell the
     /// user about; `None` in tests and nearly always in the app.
@@ -118,6 +123,7 @@ impl Services {
         start_update_preference_load(&update_check);
         let dock_layout = Arc::new(DockLayoutStore::new(local_storage.clone()));
         start_dock_layout_load(&dock_layout);
+        let note_owners = Arc::new(NoteOwnerStore::new(local_storage.clone()));
         let mut services = Self::with_parts(
             library,
             environment,
@@ -130,6 +136,7 @@ impl Services {
         services.left_behind = vocara_services::sandbox_migration::library_left_behind()
             .map(|folder| Arc::new(LeftBehind::new(folder)));
         services.dock_layout = dock_layout;
+        services.note_owners = note_owners;
         services
     }
 
@@ -139,7 +146,7 @@ impl Services {
     /// memory), a self-update that cannot replace a test binary, and a
     /// separation fake that reports unavailable — what Dart's widget tests
     /// overrode (`separationOverride`, the stub fetcher) — and a dock layout
-    /// kept in memory, none yet.
+    /// kept in memory, none yet, as are the notes' clips.
     pub fn detached(library: Arc<Library>, environment: AppEnvironment) -> Self {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let root: PathBuf = std::env::temp_dir().join(format!(
@@ -196,6 +203,7 @@ impl Services {
             separation,
             app_settings,
             dock_layout: Arc::new(DockLayoutStore::in_memory()),
+            note_owners: Arc::new(NoteOwnerStore::in_memory()),
             library,
             environment,
             left_behind: None,

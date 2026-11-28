@@ -112,6 +112,10 @@ const TIMBRE_TILT: Color = Studio::TRACK_PERIWINKLE;
 const TIMBRE_CPP: Color = Studio::TRACK_SAGE;
 const TIMBRE_H1H2: Color = Studio::TRACK_CORAL;
 
+/// The H1−H2 readout's tooltip, Live and Take.
+const H1H2_TIP: &str =
+    "First harmonic over the second: higher = lighter, breathier (toward head voice), lower = fuller (chest)";
+
 const CHEST_COLOR: Color = Studio::REGISTER_CHEST; // warm = chest
 const HEAD_COLOR: Color = Studio::REGISTER_HEAD; // cool = head
 
@@ -1380,7 +1384,7 @@ fn live_tuner<'a>(m: &MonitorState) -> Element<'a, Message> {
         .into()
 }
 
-/// `_LiveMetricsBar`: the live ring / tilt / CPP readouts with their
+/// `_LiveMetricsBar`: the live ring / tilt / CPP / H1−H2 readouts with their
 /// session averages. F0 is shown prominently by the tuner, so it's dropped
 /// here.
 fn live_metrics_bar<'a>(m: &MonitorState) -> Element<'a, Message> {
@@ -1406,6 +1410,13 @@ fn live_metrics_bar<'a>(m: &MonitorState) -> Element<'a, Message> {
             m.cpp_avg(),
             TIMBRE_CPP,
         ),
+        metric_chip(
+            "H1−H2",
+            H1H2_TIP,
+            m.current_h1h2(),
+            m.h1h2_avg(),
+            TIMBRE_H1H2
+        ),
     ]
     .spacing(READOUT_GAP)
     .align_y(Vertical::Top)
@@ -1415,8 +1426,9 @@ fn live_metrics_bar<'a>(m: &MonitorState) -> Element<'a, Message> {
 // ------------------------------------------------------------ the readouts
 
 /// `_MetricsBar`: a compact readout of the take's timbre metrics — ring,
-/// tilt and CPP — each showing the value at the playhead plus the take
-/// average, after the F0 at the playhead.
+/// tilt, CPP and H1−H2, the curves the tab draws and its legend lists — each
+/// showing the value at the playhead plus the take average, after the F0 at
+/// the playhead. H1−H2 had a curve and no readout.
 fn metrics_bar<'a>(
     position: Duration,
     m: &VoiceMetrics,
@@ -1456,6 +1468,7 @@ fn metrics_bar<'a>(
             m.cpp_avg,
             TIMBRE_CPP,
         ),
+        metric_chip("H1−H2", H1H2_TIP, at(&m.h1h2), m.h1h2_avg, TIMBRE_H1H2),
     ]
     .spacing(READOUT_GAP)
     .align_y(Vertical::Top)
@@ -2271,8 +2284,8 @@ fn voiced_value_at(m: &VoiceMetrics, c: &[f32], fr: usize) -> f64 {
 
 /// Curve `c`'s value at frame `fr` where the timbre curves draw it, the
 /// readouts read it and the take's averages count it: a steady frame
-/// ([`VoiceMetrics::is_steady`], a voiced frame away from its run's ends),
-/// else NaN.
+/// ([`VoiceMetrics::is_steady`], a voiced frame away from its run's ends and
+/// from a note change inside it), else NaN.
 fn steady_value_at(m: &VoiceMetrics, c: &[f32], fr: usize) -> f64 {
     if m.is_steady(fr) {
         value_at(c, fr)
@@ -2283,10 +2296,11 @@ fn steady_value_at(m: &VoiceMetrics, c: &[f32], fr: usize) -> f64 {
 
 /// The polylines of curve `c` of `m` in a `size` box spanning `duration_ms`:
 /// one per run of steady frames with finite values
-/// ([`VoiceMetrics::steady_frames`]: each run of voiced frames less the
-/// frames at its ends; an unvoiced frame or a non-finite value breaks the
-/// line: the gaps between notes drew as full-height blocks; a note's ends
-/// drew as spikes to the top, and set a range that squashed the note flat),
+/// ([`VoiceMetrics::steady_frames`]: each run of voiced frames, cut at each
+/// note change inside it, less the frames at its ends and the change's; an
+/// unvoiced frame or a non-finite value breaks the line: the gaps between
+/// notes drew as full-height blocks; a note's ends and a legato change drew
+/// as spikes to the top, and set a range that squashed the note flat),
 /// each point at its frame's time, the curve scaled to its own range over
 /// those frames with 7% top/bottom padding so it doesn't touch the edges.
 /// Nothing for a flat or empty curve.

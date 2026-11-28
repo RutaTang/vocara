@@ -289,6 +289,79 @@ fn gated_notes(sr: i64, f0s: &[f64], on: f64, off: f64) -> Vec<f32> {
     out
 }
 
+/// Notes at [f0s] sung legato in one phrase between [off] s of silence,
+/// each [on] s with a light vibrato (5.5 Hz, ±15 cents), the pitch stepping
+/// from one to the next at once without a break in the wave; the timbre of
+/// [`gated_notes`] (nothing over 2 kHz), 16-bit as a recorded file is.
+fn legato_notes(sr: i64, f0s: &[f64], on: f64, off: f64) -> Vec<f32> {
+    let sr_f = sr as f64;
+    let (on_n, off_n) = ((on * sr_f) as usize, (off * sr_f) as usize);
+    let mut out = vec![0.0f32; off_n];
+    let mut phase = 0.0f64;
+    for &f0 in f0s {
+        out.extend((0..on_n).map(|i| {
+            let t = i as f64 / sr_f;
+            let cents = 15.0 * (2.0 * PI * 5.5 * t).sin();
+            phase += 2.0 * PI * f0 * pow2(cents / 1200.0) / sr_f;
+            let v = 0.25 * phase.sin() + 0.1 * (2.0 * phase).sin() + 0.05 * (3.0 * phase).sin();
+            ((v * 32767.0).round() / 32768.0) as f32
+        }));
+    }
+    out.extend(std::iter::repeat_n(0.0, off_n));
+    out
+}
+
+fn pow2(x: f64) -> f64 {
+    vocara_model::util::dart_num::pow_f64(2.0, x)
+}
+
+#[test]
+fn a_note_change_inside_a_phrase_stays_out_of_the_timbre_curves_and_averages() {
+    // The tester's vocal2.wav: two notes a phrase, sung legato. The frames
+    // whose window holds the change read both notes, the harmonics smeared
+    // as the pitch moves under them: Ring jumped some 35 dB there, set the
+    // Ring curve's range, and squashed both notes flat at its bottom.
+    let m = metrics(&legato_notes(48000, &[444.0, 489.5], 0.8, 0.3), 48000);
+    let voiced: Vec<usize> = (0..m.frames).filter(|&fr| m.is_voiced(fr)).collect();
+    assert!(
+        voiced.windows(2).all(|w| w[1] == w[0] + 1),
+        "one phrase: no silence between the notes"
+    );
+    let steady = m.steady_frames();
+    let steady_ring: Vec<f32> = (0..m.frames)
+        .filter(|&fr| steady[fr])
+        .map(|fr| m.ring[fr])
+        .collect();
+    let note_ring = median(&steady_ring);
+    // The spike is the analysis's, not a bug: it is there in the frames.
+    let spiked = voiced
+        .iter()
+        .filter(|&&fr| f64::from(m.ring[fr]) - note_ring > 20.0)
+        .count();
+    assert!(spiked >= 2, "{spiked} frames over the notes' ring");
+    // None of them is steady, so the curves, the readouts and the averages
+    // all leave them out, and the curve spans the notes alone.
+    let (lo, hi) = steady_ring
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &r| {
+            (lo.min(f64::from(r)), hi.max(f64::from(r)))
+        });
+    assert!(
+        hi - note_ring < 10.0,
+        "the steady ring spans {lo}..{hi} over notes at {note_ring}"
+    );
+    assert!(
+        (m.ring_avg - note_ring).abs() < 1.0,
+        "avg {} over notes at {note_ring}",
+        m.ring_avg
+    );
+    // The change cuts the phrase in two, each note keeping its own steady
+    // frames: the vibrato is no change.
+    let runs = steady.windows(2).filter(|w| !w[0] && w[1]).count();
+    assert_eq!(runs, 2);
+    assert!((0..m.frames).all(|fr| steady[fr] == m.is_steady(fr)));
+}
+
 #[test]
 fn a_notes_edge_frames_measure_its_boundary_and_stay_out_of_the_timbre_averages() {
     // The frames whose analysis window holds a note's step into or out of

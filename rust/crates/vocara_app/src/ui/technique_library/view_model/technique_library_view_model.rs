@@ -65,6 +65,16 @@ pub fn name_taken_message(name: &str) -> String {
     )
 }
 
+/// Why a new technique was not saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CreateError {
+    /// Another technique has the name (trimmed, as typed), as the store had
+    /// them when the create ran.
+    NameTaken(String),
+    /// The store failed.
+    Failed(String),
+}
+
 /// Work a view model method started, to run off the UI thread.
 pub enum Effect {
     /// A read of the list (`load`), started at list generation `epoch`.
@@ -73,7 +83,7 @@ pub enum Effect {
         run: Run<Vec<Technique>, String>,
     },
     /// The save of a new technique (`createTechnique`).
-    Create(Run<Technique, String>),
+    Create(Run<Technique, CreateError>),
     /// A technique's delete (`deleteTechnique`): its rows, then — once they
     /// are gone — its media, a [`MediaCleanup`] that runs even when the
     /// page has gone meanwhile, as the Dart method ran on.
@@ -122,7 +132,7 @@ impl Effect {
     /// What the effect reports when its work never came back (the worker
     /// was lost): a failed run, so its command does not stay running.
     pub fn lost(&self, why: &str) -> Done {
-        fn lost<T>(why: &str) -> Outcome<T, String> {
+        fn lost<T, E>(why: &str) -> Outcome<T, E> {
             Err(ActionError::Panicked(why.to_string()))
         }
         match self {
@@ -203,7 +213,7 @@ pub enum Done {
         outcome: Outcome<Vec<Technique>, String>,
     },
     /// The new technique's save.
-    Created(Box<Outcome<Technique, String>>),
+    Created(Box<Outcome<Technique, CreateError>>),
     /// The rows of technique `id` deleted (or not).
     Deleted {
         id: String,
@@ -221,7 +231,7 @@ pub struct TechniqueLibraryViewModel {
     /// detail).
     load: Command0<Vec<Technique>>,
     /// Creates a named technique; its result carries the created technique.
-    create_technique: Command1<Technique, String>,
+    create_technique: Command1<Technique, String, CreateError>,
     /// Deletes a technique by id (also removes its media files).
     delete_technique: Command1<(), String>,
 
@@ -275,17 +285,27 @@ impl TechniqueLibraryViewModel {
             create_technique: Command1::new(move |name: String| {
                 let now = DateTime::now();
                 let trimmed = dart_string::trim(&name);
-                let technique = Technique::new(
-                    new_id(),
-                    if trimmed.is_empty() {
-                        DEFAULT_NAME
-                    } else {
-                        trimmed
-                    },
-                    now,
-                    now,
-                );
-                save.save_technique(&technique).map_err(|e| e.to_string())
+                let name = if trimmed.is_empty() {
+                    DEFAULT_NAME
+                } else {
+                    trimmed
+                };
+                // Checked against the store as the create runs, as a rename
+                // is: the dialog checks the list as loaded, which is empty
+                // before the first read lands or after it failed, and misses
+                // a technique synced in while it was open. A list that
+                // cannot be read checks nothing, unlike a rename's: the
+                // create goes on, as it did before the check (a library
+                // whose list read fails still takes new techniques, which
+                // show once it reads again).
+                if let Ok(others) = save.list_techniques() {
+                    if others.iter().any(|t| same_name(&t.name, name)) {
+                        return Err(CreateError::NameTaken(name.to_string()));
+                    }
+                }
+                let technique = Technique::new(new_id(), name, now, now);
+                save.save_technique(&technique)
+                    .map_err(|e| CreateError::Failed(e.to_string()))
             }),
             delete_technique: Command1::new(move |id: String| {
                 delete.delete_technique(&id).map_err(|e| e.to_string())
@@ -308,7 +328,7 @@ impl TechniqueLibraryViewModel {
     }
 
     /// The create command's state.
-    pub fn create_technique(&self) -> &Command<Technique> {
+    pub fn create_technique(&self) -> &Command<Technique, CreateError> {
         &self.create_technique
     }
 

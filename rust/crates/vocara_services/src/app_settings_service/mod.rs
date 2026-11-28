@@ -57,6 +57,16 @@ pub trait SettingsStorage: Send + Sync {
 
     /// Writes the whole document.
     fn write(&self, collection: &str, id: &str, json: &Map<String, Value>) -> io::Result<()>;
+
+    /// Removes the document; nothing to do when there is none. A storage
+    /// that cannot (the settings tests' fakes, which never remove one) says
+    /// so.
+    fn remove(&self, _collection: &str, _id: &str) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this storage does not remove documents",
+        ))
+    }
 }
 
 impl SettingsStorage for LocalStorageService {
@@ -66,6 +76,10 @@ impl SettingsStorage for LocalStorageService {
 
     fn write(&self, collection: &str, id: &str, json: &Map<String, Value>) -> io::Result<()> {
         LocalStorageService::write(self, collection, id, json)
+    }
+
+    fn remove(&self, collection: &str, id: &str) -> io::Result<()> {
+        LocalStorageService::remove(self, collection, id)
     }
 }
 
