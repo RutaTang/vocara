@@ -1220,7 +1220,7 @@ fn the_monitor_readout_and_its_lock() {
     assert_eq!(monitor_readout(&mic(true, 0.355, false)), "36%");
     assert_eq!(monitor_lock_message(&mic(true, 0.5, true)), None);
     assert!(monitor_lock_message(&mic(false, 0.5, true))
-        .is_some_and(|m| m.contains("\"Headphones only\" in Settings")));
+        .is_some_and(|m| m.contains("\u{201c}Headphones only\u{201d} in Settings")));
     assert_eq!(
         monitor_lock_message(&mic(false, 0.5, false)),
         Some("Hearing yourself is off on this output so speakers can't feed back.")

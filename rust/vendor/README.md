@@ -117,6 +117,13 @@ comments) and the files named below; `LICENSE` is the upstream project's
   Lucide asks for its typographic line gap of 90 units, `hhea`'s is 0):
   what CoreText gave Skia. The `syntect` and `vi` editors (features the
   workspace does not enable) still step by the line height.
+  `Buffer::layout_cursor` (`src/buffer.rs`) lays out a cursor at a glyph
+  edge of the other affinity than the edge's at that edge: upstream put
+  it at its line's start, so a cursor at a line's end `After` (where
+  `BufferEnd` and `Left` from the next line's start leave it) scrolled
+  the editor to a wrapped line's first row while the caret was at its
+  end. A forward delete (`Action::Delete`, `src/edit/editor.rs`) marks
+  the cursor moved, so the editor scrolls to the caret it leaves in place.
 
 Moving to a new cosmic-text release: carry the marked lines over (or drop
 the patch if upstream comes to take a face's variation coordinates and to

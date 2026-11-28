@@ -449,10 +449,12 @@ fn the_header_ignores_a_double_click_across_a_mode_switch() {
     assert!(!h.screen.editing(), "saved, back in the read view");
     // The second click of a double-click on Save lands on Delete.
     h.click("Delete");
+    h.settle();
     assert!(h.dialog.is_none(), "no Delete dialog");
     h.settle_header();
     h.click("Delete");
-    assert!(matches!(h.dialog(), Dialog::Confirm(d) if d.title == "Delete \"Twang\"?"));
+    h.settle();
+    assert!(matches!(h.dialog(), Dialog::Confirm(d) if d.title == "Delete \u{201c}Twang\u{201d}?"));
 }
 
 // technique_detail_layout_test: 'dropping only unsupported files reports
@@ -665,7 +667,8 @@ fn renaming_to_another_techniques_name_is_refused_and_says_why() {
     h.edit();
     h.send(Message::Field(LineField::Name, " twang voice ".into()));
     assert_eq!(refused_save(&mut h), Some(NAME_FIELD));
-    let why = "A technique named \u{201c}twang voice\u{201d} already exists.";
+    // Which technique it is: its own name, not what was typed.
+    let why = "A technique named \u{201c}Twang voice\u{201d} already exists.";
     assert_eq!(h.screen.snack(), Some(why));
     assert!(name_marked(&h, why));
     assert!(h.screen.editing(), "kept editing");
@@ -889,10 +892,12 @@ fn keep_editing_gives_the_keyboard_back_to_the_field_in_use() {
 fn delete_confirms_then_goes_back_to_the_library() {
     let mut h = Harness::loaded(Setup::new(twang(ID, vec![])));
     h.click("Delete");
+    // The markers that use it counted (none here), then the question.
+    h.settle();
     let Dialog::Confirm(d) = h.dialog() else {
         panic!("a confirm dialog")
     };
-    assert_eq!(d.title, "Delete \"Twang\"?");
+    assert_eq!(d.title, "Delete \u{201c}Twang\u{201d}?");
     assert_eq!(
         d.body.as_deref(),
         Some("This removes the technique and its example clips. This cannot be undone.")
@@ -901,6 +906,7 @@ fn delete_confirms_then_goes_back_to_the_library() {
     assert_eq!(h.setup.repo.st().deletes, 0);
 
     h.click("Delete");
+    h.settle();
     h.answer(DialogResult::Confirmed(true));
     h.settle();
     assert_eq!(h.setup.repo.st().deletes, 1);

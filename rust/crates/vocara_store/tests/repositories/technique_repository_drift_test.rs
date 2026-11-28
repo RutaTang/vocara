@@ -353,3 +353,53 @@ fn a_save_whose_reread_fails_still_reports_what_it_committed() {
     assert_eq!(row.name, "Belt 2");
     assert_eq!(row.summary, "Bright, forward");
 }
+
+// Deleting a technique that takes' markers use: the dialog says how many,
+// and the markers are left as they were, keeping its name (no row of the
+// store or the sync refers to the technique by its id).
+#[test]
+fn the_markers_on_live_takes_that_use_a_technique_are_counted_and_outlive_its_delete() {
+    use vocara_model::models::song_practice::SongPractice;
+    use vocara_model::models::technique_marker::TechniqueMarker;
+    use vocara_store::repositories::SongPracticeRepository;
+
+    let f = Fixture::new();
+    let twang = f.save_technique(&technique("Twang", Vec::new()));
+    let uses = |name: &str| TechniqueMarker {
+        technique_id: twang.id.clone(),
+        ..super::marker(1000, name)
+    };
+    let practice = f.create("Song");
+    let mut one = super::take("Take 1", None);
+    one.technique_markers = vec![uses("Twang"), super::marker(2000, "Belt")];
+    let mut two = super::take("Take 2", None);
+    two.technique_markers = vec![uses("Twang")];
+    let saved = f.save(&super::with_takes(&practice, vec![one, two.clone()]));
+    assert_eq!(f.techs.marker_count(&twang.id).unwrap(), 2);
+    assert_eq!(f.techs.marker_count("no-such-technique").unwrap(), 0);
+
+    // A take deleted takes its markers with it; a practice deleted, all.
+    f.save(&SongPractice {
+        vocal_tracks: saved
+            .vocal_tracks
+            .iter()
+            .filter(|t| t.id != two.id)
+            .cloned()
+            .collect(),
+        ..saved.clone()
+    });
+    assert_eq!(f.techs.marker_count(&twang.id).unwrap(), 1);
+
+    f.techs.delete_technique(&twang.id).unwrap();
+    let kept = f.songs.get_practice(&practice.id).unwrap();
+    let names: Vec<&str> = kept.vocal_tracks[0]
+        .technique_markers
+        .iter()
+        .map(|m| m.technique_name.as_str())
+        .collect();
+    assert_eq!(names, ["Twang", "Belt"], "the markers keep their names");
+    assert_eq!(f.techs.marker_count(&twang.id).unwrap(), 1);
+
+    f.songs.delete_practice(&practice.id).unwrap();
+    assert_eq!(f.techs.marker_count(&twang.id).unwrap(), 0);
+}

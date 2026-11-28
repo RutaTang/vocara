@@ -221,6 +221,7 @@ struct Vm {
     revision: u64,
     track: Option<AudioTrack>,
     all_notes: Vec<NoteRef>,
+    technique_names: TechniqueNames,
 }
 
 impl Vm {
@@ -253,6 +254,7 @@ impl Vm {
             revision: 0,
             track: None,
             all_notes: Vec::new(),
+            technique_names: TechniqueNames::default(),
         }
     }
 
@@ -317,6 +319,7 @@ impl Vm {
             selected_track: self.track.as_ref(),
             selected_track_notes: self.track.as_ref().map_or(&[], |t| &t.notes),
             selected_track_techniques: self.track.as_ref().map_or(&[], |t| &t.technique_markers),
+            technique_names: &self.technique_names,
             all_notes: &self.all_notes,
             under_dialog: self.under_dialog,
             revision: self.revision,
@@ -613,6 +616,54 @@ fn sync_focus(ui: &mut PanelUi, state: &mut LyricsPanelState, vm: &Vm) {
 
 fn focus_on_screen(ui: &mut PanelUi, state: &LyricsPanelState, vm: &Vm, label: &str) -> bool {
     with_data!(vm, data, { ui.on_screen(focus_view(state, data), label) })
+}
+
+// The panel dimmed the lines sung; Focus lit the lines with a time and
+// dimmed those without, so in a synced song its past and future read the
+// same. Both now show where the song is (`DESIGN.md`, Lyrics): the
+// current line white, the lines sung faint, those to come light grey.
+#[test]
+fn focus_dims_the_lines_sung_as_the_panel_does() {
+    use crate::ui::core::widgets::animated::testing::Frames;
+    use iced_test::core::Rectangle;
+
+    let mut vm = Vm::reading(timed(1000));
+    vm.focus = true;
+    vm.position_ms = 1500;
+    let mut state = LyricsPanelState::new();
+    // The reader latches the line the playhead is in.
+    with_data!(vm, data, {
+        let _ = state.sync_requests(&data);
+    });
+    let state = state;
+    let mut frames = Frames::new(Size::new(900.0, 600.0));
+    with_data!(vm, data, {
+        frames.frame(focus_view(&state, data), &[], std::time::Instant::now());
+    });
+    let mut bounds = |label: &str| -> Rectangle {
+        let mut op = Selector::find(label);
+        with_data!(vm, data, {
+            frames.operate(focus_view(&state, data), &mut operation::black_box(&mut op));
+        });
+        match op.finish() {
+            Outcome::Some(Some(target)) => target.bounds(),
+            _ => panic!("{label} is shown"),
+        }
+    };
+    let (sung, current, coming) = (bounds("line 0"), bounds("line 1"), bounds("line 2"));
+    let ink = |r: Rectangle| frames.ink(r.position(), Point::new(r.x + r.width, r.y + r.height));
+    assert!(ink(sung) < ink(coming), "{} {}", ink(sung), ink(coming));
+    assert!(
+        ink(coming) < ink(current),
+        "{} {}",
+        ink(coming),
+        ink(current)
+    );
+    assert!(ink(sung) <= 0x90, "faint: {}", ink(sung));
+    assert_eq!(lyric_color(0, 1), Studio::TEXT_FAINT);
+    assert_eq!(lyric_color(1, 1), Color::WHITE);
+    assert_eq!(lyric_color(2, 1), UPCOMING_LINE);
+    assert_eq!(lyric_color(0, -1), UPCOMING_LINE, "nothing sung yet");
 }
 
 #[test]
@@ -1260,6 +1311,25 @@ fn a_technique_tile_seeks_and_only_its_button_removes() {
             marker_id: "m1".into()
         }]
     );
+}
+
+// The empty Notes and Techniques tabs said to "tap and drag" the timeline
+// lane: a touch screen's words. They say "click or drag", as a Mac's are.
+#[test]
+fn an_empty_notes_or_techniques_tab_says_how_to_add_one_in_a_macs_words() {
+    for (tab, hint) in [
+        (RightTab::Notes, NO_NOTES_HINT),
+        (RightTab::Techniques, NO_TECHNIQUES_HINT),
+    ] {
+        let mut vm = Vm::reading(Vec::new());
+        vm.tab = tab;
+        vm.track = Some(AudioTrack::new("t1", AudioTrackKind::Vocal, "Take 1", at()));
+        let state = LyricsPanelState::new();
+        let mut ui = PanelUi::new(Size::new(300.0, 600.0));
+        assert!(bounds_of(&mut ui, &state, &vm, hint).is_some(), "{tab:?}");
+        assert!(hint.contains("click or drag in the timeline lane"));
+        assert!(!hint.to_lowercase().contains("tap"), "{hint}");
+    }
 }
 
 #[test]

@@ -57,12 +57,27 @@ pub fn same_name(a: &str, b: &str) -> bool {
     dart_string::trim(a).to_lowercase() == dart_string::trim(b).to_lowercase()
 }
 
-/// What a create or a rename to another technique's name says.
+/// What a create or a rename to another technique's name says, `name`
+/// that technique's as the library has it: quoting what was typed ("twang
+/// VOICE") did not say which technique it clashed with ("Twang voice").
 pub fn name_taken_message(name: &str) -> String {
     format!(
         "A technique named \u{201c}{}\u{201d} already exists.",
         dart_string::trim(name)
     )
+}
+
+/// What a technique's delete asks first, when `markers` markers on takes
+/// use it: they stay, by its name, shown as deleted
+/// (`TechniqueNames::of`), which the question says. Before, it said nothing
+/// of them, and they kept a name the library no longer had.
+pub fn delete_body(markers: usize) -> String {
+    let markers = match markers {
+        0 => String::new(),
+        1 => "1 marker on your takes uses it; it keeps its name, shown as deleted. ".to_string(),
+        n => format!("{n} markers on your takes use it; they keep its name, shown as deleted. "),
+    };
+    format!("This removes the technique and its example clips. {markers}This cannot be undone.")
 }
 
 /// Why a new technique was not saved.
@@ -92,6 +107,13 @@ pub enum Effect {
         run: Run<(), String>,
         media: Arc<dyn TechniqueMediaFiles>,
     },
+    /// The count of the markers on takes that use technique `id` (named
+    /// `name`), which its delete's question gives.
+    CountMarkers {
+        id: String,
+        name: String,
+        repository: Arc<dyn TechniqueRepository>,
+    },
 }
 
 impl std::fmt::Debug for Effect {
@@ -100,6 +122,9 @@ impl std::fmt::Debug for Effect {
             Effect::Load { epoch, .. } => f.debug_struct("Load").field("epoch", epoch).finish(),
             Effect::Create(_) => f.write_str("Create"),
             Effect::Delete { id, .. } => f.debug_struct("Delete").field("id", id).finish(),
+            Effect::CountMarkers { id, .. } => {
+                f.debug_struct("CountMarkers").field("id", id).finish()
+            }
         }
     }
 }
@@ -126,6 +151,18 @@ impl Effect {
                 });
                 (Done::Deleted { id, outcome }, cleanup)
             }
+            // A failed count counts none: the question then says nothing
+            // of markers.
+            Effect::CountMarkers {
+                id,
+                name,
+                repository,
+            } => {
+                let markers = run_caught(|| repository.marker_count(&id))
+                    .ok()
+                    .unwrap_or(0);
+                (Done::MarkersCounted { id, name, markers }, None)
+            }
         }
     }
 
@@ -144,6 +181,11 @@ impl Effect {
             Effect::Delete { id, .. } => Done::Deleted {
                 id: id.clone(),
                 outcome: lost(why),
+            },
+            Effect::CountMarkers { id, name, .. } => Done::MarkersCounted {
+                id: id.clone(),
+                name: name.clone(),
+                markers: 0,
             },
         }
     }
@@ -221,11 +263,19 @@ pub enum Done {
     },
     /// The media cleanup after technique `id`'s delete finished.
     MediaCleaned { id: String },
+    /// How many markers on takes use technique `id` (named `name`).
+    MarkersCounted {
+        id: String,
+        name: String,
+        markers: usize,
+    },
 }
 
 /// ViewModel for the technique library home (see the module docs).
 pub struct TechniqueLibraryViewModel {
     media: Arc<dyn TechniqueMediaFiles>,
+    /// The library, for the markers a delete would leave (counted).
+    repository: Arc<dyn TechniqueRepository>,
 
     /// Loads all techniques (runs once on creation; re-run on return from
     /// detail).
@@ -278,9 +328,10 @@ impl TechniqueLibraryViewModel {
     ) -> (Self, Option<Effect>) {
         let list = Arc::clone(&repository);
         let save = Arc::clone(&repository);
-        let delete = repository;
+        let delete = Arc::clone(&repository);
         let mut vm = Self {
             media,
+            repository,
             load: Command0::new(move || list.list_techniques().map_err(|e| e.to_string())),
             create_technique: Command1::new(move |name: String| {
                 let now = DateTime::now();
@@ -472,6 +523,16 @@ impl TechniqueLibraryViewModel {
             .map(Effect::Create)
     }
 
+    /// Counts the markers on takes that use technique `id` (named `name`),
+    /// for its delete's question ([`Done::MarkersCounted`]).
+    pub fn count_markers(&self, id: String, name: String) -> Effect {
+        Effect::CountMarkers {
+            id,
+            name,
+            repository: Arc::clone(&self.repository),
+        }
+    }
+
     /// `deleteTechnique.execute(id)`: deletes technique `id` and then its
     /// media, unless a delete runs already.
     pub fn execute_delete(&mut self, id: impl Into<String>) -> Option<Effect> {
@@ -561,6 +622,8 @@ impl TechniqueLibraryViewModel {
                 // The cleanup follows only a delete whose rows went.
                 self.delete_technique.finish(Ok(()));
             }
+            // The screen's question; nothing of the list's.
+            Done::MarkersCounted { .. } => return None,
         }
         self.replay_missed()
     }

@@ -286,6 +286,13 @@ impl VocalTractState {
         self.why_none = Some(Status::Unavailable);
     }
 
+    /// Takes in that the take selected has no audio in it yet: it said "No
+    /// take selected". The figure rests.
+    pub fn feed_no_audio(&mut self, clock: f64, now: Instant) {
+        self.feed(None, clock, now);
+        self.why_none = Some(Status::NoAudio);
+    }
+
     /// Takes in whose voice the estimates are from now on: Live's, or the
     /// selected take's (the screen, as it feeds). Another voice than the
     /// last carries nothing over from it ([`VocalTractState::feed`]): not
@@ -681,8 +688,8 @@ fn well(state: &VocalTractState) -> Element<'_, Message> {
     };
     let swatch = |background: Background, radius: f32, border: Option<(Color, f32)>| {
         container(Space::new())
-            .width(8)
-            .height(8)
+            .width(draw2d::SWATCH)
+            .height(draw2d::SWATCH)
             .style(move |_: &Theme| container::Style {
                 background: Some(background),
                 border: Border {
@@ -695,7 +702,7 @@ fn well(state: &VocalTractState) -> Element<'_, Message> {
     };
     let item = |sw: Element<'static, Message>, s: &'static str| -> Element<'static, Message> {
         row![sw, small(s, Studio::TEXT_FAINT)]
-            .spacing(6)
+            .spacing(draw2d::SWATCH_GAP)
             .align_y(Vertical::Center)
             .into()
     };
@@ -706,9 +713,9 @@ fn well(state: &VocalTractState) -> Element<'_, Message> {
                 .height(Length::Fill)
                 .padding(Padding {
                     top: 10.0,
-                    right: 14.0,
-                    bottom: 12.0,
-                    left: 14.0,
+                    right: draw2d::CORNER_SIDE,
+                    bottom: draw2d::CORNER_FOOT,
+                    left: draw2d::CORNER_SIDE,
                 });
             let c = if left {
                 c.align_left(Length::Fill)
@@ -730,22 +737,24 @@ fn well(state: &VocalTractState) -> Element<'_, Message> {
                     .add_stop(0.0, draw2d::TONGUE_TOP)
                     .add_stop(1.0, draw2d::TONGUE_FOOT),
             ));
+            // The callouts keep clear of these (`draw2d::corner_boxes`).
+            let [moves_name, bone, airway] = draw2d::LEGEND;
             let legend = row![
-                item(swatch(moves, 2.0, None).into(), "Moves as you sing"),
+                item(swatch(moves, 2.0, None).into(), moves_name),
                 item(
                     swatch(Background::Color(draw2d::BONE_TOP), 2.0, None).into(),
-                    "Bone"
+                    bone
                 ),
                 item(
                     swatch(Background::Color(alpha(Studio::IN_TUNE, 0.45)), 2.0, None).into(),
-                    "Airway"
+                    airway
                 ),
             ]
-            .spacing(14)
+            .spacing(draw2d::ITEM_GAP)
             .align_y(Vertical::Center);
             layers.push(corner(legend.into(), true, false));
             layers.push(corner(
-                small("Drawn to scale \u{b7} adult model", Studio::TEXT_DISABLED),
+                small(draw2d::NOTE, Studio::TEXT_DISABLED),
                 false,
                 false,
             ));

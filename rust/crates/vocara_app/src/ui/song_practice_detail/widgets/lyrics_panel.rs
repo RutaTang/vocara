@@ -100,10 +100,14 @@ use crate::ui::core::widgets::controls::{
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, Glyph, Part};
+use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::text_field::editor::{self as text_editor, text_editor};
 use crate::ui::core::widgets::visible_drop_target::visible_drop_target;
 use crate::ui::core::widgets::wrap::Wrap;
+use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
+    MarkerName, TechniqueNames, DELETED_TECHNIQUE,
+};
 
 #[cfg(test)]
 mod tests;
@@ -125,6 +129,23 @@ pub const CURRENT_LINE: Color = Color::from_rgb8(0x24, 0x24, 0x2A);
 
 /// The lyrics still to come.
 pub const UPCOMING_LINE: Color = Color::from_rgb8(0xC4, 0xC4, 0xCE);
+
+/// A lyric line's colour in both readers, the panel's and Focus's, for the
+/// line `i` of lyrics whose current line is `active` (−1 for none): where
+/// the song is (`DESIGN.md`, Lyrics) — the current line white, the lines
+/// sung `TEXT_FAINT`, those to come [`UPCOMING_LINE`]. Focus lit the lines
+/// with a time and dimmed those without, so its brightness meant something
+/// else than the panel's.
+pub fn lyric_color(i: usize, active: i64) -> Color {
+    let i = i as i64;
+    if i == active {
+        Color::WHITE
+    } else if active >= 0 && i < active {
+        Studio::TEXT_FAINT
+    } else {
+        UPCOMING_LINE
+    }
+}
 
 /// The lyric rows' time column.
 pub const TIME_COLUMN: f32 = 34.0;
@@ -208,6 +229,15 @@ pub const EDITOR_COMPACT_BELOW: f32 = 120.0;
 /// open).
 pub const PINNED_HINT_MIN_HEIGHT: f32 = 176.0;
 
+/// The Notes tab of a take with none: how to add one, in a Mac's words
+/// (it said to "tap and drag" the lane, a touch screen's).
+pub const NO_NOTES_HINT: &str = "No notes on this take yet.\nUse + to pin one at the playhead, \
+                                 or click or drag in the timeline lane.";
+
+/// The Techniques tab of a take with none, as [`NO_NOTES_HINT`].
+pub const NO_TECHNIQUES_HINT: &str = "No techniques on this take yet.\nUse + to pin one at the \
+                                      playhead, or click or drag in the timeline lane.";
+
 /// The sync view's how-to hint.
 pub const SYNC_HINT: &str = "Play, then press Space (or Tap) on each line as you reach it. \
                              Click a line to re-time it.";
@@ -284,6 +314,8 @@ pub struct RightPanelData<'a> {
     pub selected_track_notes: &'a [PracticeNote],
     /// `vm.selectedTrackTechniques`.
     pub selected_track_techniques: &'a [TechniqueMarker],
+    /// The library's names, which the markers read.
+    pub technique_names: &'a TechniqueNames,
     /// `vm.allNotes`.
     pub all_notes: &'a [NoteRef],
     /// A dialog is over the page (Dart's `!ModalRoute.isCurrentOf(context)`):
@@ -710,10 +742,11 @@ impl LyricsPanelState {
     }
 
     /// A dialog the editor's own controls opened (Save's, Cancel's, an
-    /// import's into it) was answered with the editor still open: it takes
-    /// the keyboard back once the page is on top again, as its press on
-    /// the button took it away. Typing went nowhere after it, and the
-    /// page's keys took what was meant for it (Backspace deleting a clip).
+    /// import's into it) was answered, or the Focus view its Focus button
+    /// opened was left, with the editor still open: it takes the keyboard
+    /// back once the page is on top again, as its press on the button took
+    /// it away. Typing went nowhere after it, and the page's keys took what
+    /// was meant for it (Backspace deleting a clip).
     pub fn give_focus_back(&mut self) {
         if let Some(editor) = &mut self.editor {
             editor.focus_owed = true;
@@ -1352,13 +1385,7 @@ fn lyrics_reader<'a>(
             })
             .font(if is_active { font::BOLD } else { font::MEDIUM })
             .line_height(1.35)
-            .color(if is_active {
-                Studio::ACCENT_BRIGHT
-            } else if l.is_synced() {
-                Studio::TEXT_PRIMARY
-            } else {
-                Studio::TEXT_SECONDARY
-            })
+            .color(lyric_color(i, active))
             .align_x(if large {
                 Alignment::Center
             } else {
@@ -1376,6 +1403,7 @@ fn lyrics_reader<'a>(
             container(line)
                 .padding([if large { 9 } else { 5 }, 0])
                 .width(Length::Fill)
+                .clip(true)
                 .id(id),
         );
     }
@@ -1416,9 +1444,9 @@ fn panel_reader<'a>(
             );
             continue;
         }
+        let words_color = lyric_color(i, active);
         let i = i as i64;
         let current = i == active;
-        let sung = active >= 0 && i < active;
         let time = studio_text(l.time_ms.map(lyric_time).unwrap_or_default())
             .size(type_scale::AXIS)
             .line_height(iced::Pixels(20.0))
@@ -1433,13 +1461,7 @@ fn panel_reader<'a>(
             .size(type_scale::TITLE)
             .line_height(iced::Pixels(20.0))
             .font(if current { font::MEDIUM } else { font::REGULAR })
-            .color(if current {
-                Color::WHITE
-            } else if sung {
-                Studio::TEXT_FAINT
-            } else {
-                UPCOMING_LINE
-            })
+            .color(words_color)
             .width(Length::Fill);
         let face = container(if timed {
             row![container(time).width(TIME_COLUMN), words]
@@ -1450,6 +1472,8 @@ fn panel_reader<'a>(
         })
         .padding([6, 8])
         .width(Length::Fill)
+        // A lyric draws inside its row, never past the panel.
+        .clip(true)
         .style(move |_| {
             if current {
                 boxed(Some(CURRENT_LINE), radius::WELL, None)
@@ -1794,10 +1818,7 @@ fn notes_view<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
         if !can_annotate {
             items = items.push(hint("Notes apply to vocal takes only."));
         } else if data.selected_track_notes.is_empty() {
-            items = items.push(hint(
-                "No notes on this take yet.\nUse + to pin one at the playhead, or tap and drag \
-                 the timeline lane.",
-            ));
+            items = items.push(hint(NO_NOTES_HINT));
         } else {
             for n in data.selected_track_notes {
                 items = items.push(note_tile(
@@ -1895,6 +1916,8 @@ fn tile<'a>(content: Element<'a, Message>, padding: Padding) -> Element<'a, Mess
         container(content)
             .padding(padding)
             .width(Length::Fill)
+            // Nothing the user wrote draws past the card.
+            .clip(true)
             .style(|_| boxed(Some(Studio::SURFACE), radius::CARD, Some(Studio::BORDER))),
     )
     .padding(Padding {
@@ -1952,14 +1975,12 @@ fn techniques_view<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
     if !can_annotate {
         items = items.push(hint("Techniques apply to vocal takes only."));
     } else if data.selected_track_techniques.is_empty() {
-        items = items.push(hint(
-            "No techniques on this take yet.\nUse + to pin one at the playhead, or tap and drag \
-             the timeline lane.",
-        ));
+        items = items.push(hint(NO_TECHNIQUES_HINT));
     } else {
         for m in data.selected_track_techniques {
             items = items.push(technique_tile(
                 m,
+                data.technique_names.of(m),
                 seek(m.position_ms),
                 Message::EditTechnique {
                     track_id: track.id.clone(),
@@ -1974,10 +1995,13 @@ fn techniques_view<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
 /// The remove button's tooltip (and label) on a technique card.
 pub const REMOVE_TECHNIQUE: &str = "Remove technique";
 
-/// `_TechniqueTile`: the marker's time, glyph and technique, and a remove
-/// button.
+/// `_TechniqueTile`: the marker's time, glyph and technique (by its name
+/// now), and a remove button. A marker whose technique was deleted from the
+/// library reads faint and says so under the pointer: it is not the
+/// technique a newer one of its name is.
 fn technique_tile<'a>(
     marker: &'a TechniqueMarker,
+    name: MarkerName<'a>,
     on_tap: Message,
     on_remove: Message,
 ) -> Element<'a, Message> {
@@ -1985,17 +2009,37 @@ fn technique_tile<'a>(
         .panel()
         .icon_size(13.0)
         .tooltip(REMOVE_TECHNIQUE);
+    let label = studio_text(name.name)
+        .size(type_scale::BODY)
+        .line_height(iced::Pixels(type_scale::LINE))
+        .color(if name.deleted {
+            Studio::TEXT_FAINT
+        } else {
+            Studio::TEXT_PRIMARY
+        })
+        .width(Length::Fill)
+        .ellipsis(1);
+    let label: Element<'a, Message> = if name.deleted {
+        material_tooltip(label, DELETED_TECHNIQUE, 6.0)
+            .max_width(240.0)
+            .into()
+    } else {
+        label.into()
+    };
     let content = row![
         time_chip(marker.position_ms, marker.end_ms),
         Space::new().width(8),
-        line_icon(glyphs::PULSE, 12.0, Studio::TEXT_SECONDARY),
+        line_icon(
+            glyphs::PULSE,
+            12.0,
+            if name.deleted {
+                Studio::TEXT_FAINT
+            } else {
+                Studio::TEXT_SECONDARY
+            }
+        ),
         Space::new().width(6),
-        studio_text(marker.technique_name.as_str())
-            .size(type_scale::BODY)
-            .line_height(iced::Pixels(type_scale::LINE))
-            .color(Studio::TEXT_PRIMARY)
-            .width(Length::Fill)
-            .ellipsis(1),
+        label,
         remove,
     ]
     .align_y(Vertical::Center);

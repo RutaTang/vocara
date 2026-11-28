@@ -547,7 +547,7 @@ fn delete_asks_first_then_removes_the_card() {
     else {
         panic!("a delete confirmation")
     };
-    assert_eq!(confirm.title, "Delete \"Doomed practice\"?");
+    assert_eq!(confirm.title, "Delete \u{201c}Doomed practice\u{201d}?");
     assert_eq!(
         confirm.body.as_deref(),
         Some("This removes the practice with its takes, recordings and notes. This cannot be undone.")

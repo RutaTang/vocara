@@ -1597,12 +1597,13 @@ pub fn msr_colors(kind: MsrKind, on: bool, hovered: bool) -> (Color, Color) {
 /// An M / S / R button (`DESIGN.md`): 22 × 18, radius 4, a 10 px semibold
 /// letter; off `CONTROL` / `TEXT_SECONDARY`, on per [`MsrKind`]. A press
 /// sends `on_press` (`None`: disabled, drawn off and dimmed). M and S say
-/// what they are in a tooltip below, as the icon buttons beside them do
-/// (a button given another letter says nothing). Build with
-/// [`msr_button`].
+/// what they are in a tooltip below, as the icon buttons beside them do;
+/// a button given another letter, or record arm, says what it is given
+/// ([`MsrButton::tip`]). Build with [`msr_button`].
 pub struct MsrButton<'a, M> {
     kind: MsrKind,
     label: Option<&'a str>,
+    tip: Option<&'a str>,
     on: bool,
     on_press: Option<M>,
     size: Size,
@@ -1613,6 +1614,7 @@ pub fn msr_button<'a, M>(kind: MsrKind, on: bool, on_press: Option<M>) -> MsrBut
     MsrButton {
         kind,
         label: None,
+        tip: None,
         on,
         on_press,
         size: Size::new(22.0, 18.0),
@@ -1626,6 +1628,13 @@ impl<'a, M> MsrButton<'a, M> {
         self
     }
 
+    /// What its tooltip says, for a button its kind's letter does not name
+    /// (another letter, or record arm, which says what it starts or stops).
+    pub fn tip(mut self, tip: &'a str) -> Self {
+        self.tip = Some(tip);
+        self
+    }
+
     /// Its size (20–22 × 18–20).
     pub fn size(mut self, width: f32, height: f32) -> Self {
         self.size = Size::new(width, height);
@@ -1636,7 +1645,7 @@ impl<'a, M> MsrButton<'a, M> {
 impl<'a, M: Clone + 'a> From<MsrButton<'a, M>> for Element<'a, M> {
     fn from(b: MsrButton<'a, M>) -> Self {
         let (kind, on) = (b.kind, b.on);
-        let tip = kind.tip().filter(|_| b.label.is_none());
+        let tip = b.tip.or_else(|| kind.tip().filter(|_| b.label.is_none()));
         let letter = studio_text(b.label.unwrap_or(kind.letter()))
             .size(10)
             .line_height(1.0)
@@ -2327,7 +2336,20 @@ mod tests {
         let (size, at) = (Size::new(200.0, 120.0), Point::new(31.0, 29.0));
         assert!(shows_tip(size, at, view(MsrKind::Mute, None)), "M");
         assert!(shows_tip(size, at, view(MsrKind::Solo, None)), "S");
-        // One given another letter (the input strip's "I") says nothing.
+        // One given another letter (the input strip's "I") says only what
+        // it is given.
         assert!(!shows_tip(size, at, view(MsrKind::Solo, Some("I"))));
+        let tipped = |kind: MsrKind, label: Option<&'static str>| {
+            move || -> Element<'static, Msg> {
+                let b = msr_button(kind, false, Some(Msg::Go)).tip("Input monitoring");
+                let b = match label {
+                    Some(label) => b.label(label),
+                    None => b,
+                };
+                container(b).padding(20).into()
+            }
+        };
+        assert!(shows_tip(size, at, tipped(MsrKind::Solo, Some("I"))), "I");
+        assert!(shows_tip(size, at, tipped(MsrKind::Record, None)), "R");
     }
 }

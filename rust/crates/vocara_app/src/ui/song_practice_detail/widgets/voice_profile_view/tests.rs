@@ -271,6 +271,36 @@ fn both_views_render_a_silent_take() {
     assert!(simulator(range, &src).find(RANGE_EMPTY_HINT).is_ok());
 }
 
+// An empty take read "Sing a passage…" on Range and Dynamics, as if it had
+// been sung silent: it says it has no audio, as every tab does, without
+// the Live hint (these tabs read takes only); one with audio but no
+// analysis says what can be analyzed.
+#[test]
+fn both_views_say_an_empty_take_has_no_audio_yet() {
+    let empty = Source {
+        track: Some(Arc::new(AudioTrack::new(
+            "t1",
+            AudioTrackKind::Vocal,
+            "Take 2",
+            DateTime::utc_ymd(2026, 1, 1),
+        ))),
+        ..Source::default()
+    };
+    let unanalyzed = Source {
+        track: Some(track(1000)),
+        duration_ms: 1000,
+        ..Source::default()
+    };
+    for view in [range, dynamics] {
+        assert!(simulator(view, &empty)
+            .find("No audio in this take yet.")
+            .is_ok());
+        assert!(simulator(view, &unanalyzed)
+            .find("Analysis is available for recorded takes (WAV).")
+            .is_ok());
+    }
+}
+
 #[test]
 fn both_views_render_a_take_stopped_after_one_buffer() {
     pump_views(&analyzed(&sine(256, 220.0, SR as f64)));

@@ -70,11 +70,18 @@ impl NewTechniqueDialog {
     /// the field marked with why, as Create marks one it refuses itself.
     pub fn refused(mut self, name: &str) -> Self {
         self.name = name.to_string();
-        self.error = Some(name_taken_message(name));
+        self.error = Some(self.taken_message(name));
         if !self.taken.iter().any(|t| same_name(t, name)) {
             self.taken.push(name.to_string());
         }
         self
+    }
+
+    /// Why Create refuses `name`: the technique it is, by its own name
+    /// (what was typed, when the list does not have it).
+    fn taken_message(&self, name: &str) -> String {
+        let other = self.taken.iter().find(|t| same_name(t, name));
+        name_taken_message(other.map_or(name, String::as_str))
     }
 
     /// Why Create refused the name, if it did.
@@ -119,7 +126,7 @@ impl NewTechniqueDialog {
             Message::Confirm => {
                 let name = self.trimmed()?.to_string();
                 if self.taken.iter().any(|t| same_name(t, &name)) {
-                    self.error = Some(name_taken_message(&name));
+                    self.error = Some(self.taken_message(&name));
                     return None;
                 }
                 Some(DialogResult::Text(Some(name)))
@@ -281,7 +288,8 @@ mod tests {
             ui.click("Create").expect("the create button");
         });
         assert_eq!(results, vec![None], "it stays open");
-        let why = "A technique named \u{201c}twang VOICE\u{201d} already exists.";
+        // Which technique it is: its own name, not what was typed.
+        let why = "A technique named \u{201c}Twang voice\u{201d} already exists.";
         assert_eq!(dialog.error(), Some(why));
         {
             let mut ui = iced_test::simulator(dialog.view());

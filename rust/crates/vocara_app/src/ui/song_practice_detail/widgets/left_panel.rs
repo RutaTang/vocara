@@ -76,6 +76,7 @@ use super::track_context_menu::{
     menu_host, studio_menu, MenuAnchor, StudioMenuItem, MENU_ANCHOR_BELOW_DY,
 };
 use super::track_row::{bus_color, take_color};
+use super::voiceprint_view;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, fill, font, height, type_scale, Studio};
 use crate::ui::core::widgets::cap_label::cap_label;
@@ -87,7 +88,7 @@ use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::line_icon::{self, glyphs, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::studio_controls::{fader_db, studio_pan_knob};
-use crate::ui::core::widgets::studio_hint::spinner;
+use crate::ui::core::widgets::studio_hint::{spinner, studio_hint};
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::song_practice_detail::view_model::analysis_cache::DockTab;
 use crate::ui::song_practice_detail::view_model::mixer_controller::bus_route_would_cycle;
@@ -1476,12 +1477,27 @@ use crate::ui::core::theme as studio_theme;
 /// heading, the range and register cards side by side, then the six metric
 /// cards in a row (three or two a row on a narrower dock, see
 /// [`summary_columns`]). Each card opens its dock tab.
+///
+/// What it says when it has no summary to show is the other tabs' and sits
+/// where theirs does, in the middle: an empty take read "No analysis for
+/// this take." at the top while every other tab said its own centred.
 pub fn voice_summary_view<'a>(summary: VoiceSummary<'a>) -> Element<'a, Message> {
     let Some(track) = summary.selected_track else {
-        return empty("Select a take to see its analysis.", true, false);
+        return studio_hint("Select a take to see its analysis.").into();
     };
     if track.is_backing() {
-        return empty("Backing track has no voice analysis.", true, false);
+        return studio_hint("Backing track has no voice analysis.").into();
+    }
+    if summary.spectrogram_loading || summary.metrics_loading {
+        return studio_hint(voiceprint_view::ANALYZING_HINT)
+            .spinner(true)
+            .into();
+    }
+    match (summary.metrics, summary.profile) {
+        (Some(_), Some(_)) => {}
+        (Some(_), None) => return studio_hint(SUMMARY_EMPTY_HINT).into(),
+        // The summary does not show the mic.
+        (None, _) => return studio_hint(voiceprint_view::nothing_to_show(track, false)).into(),
     }
     responsive(move |size| {
         let columns = summary_columns(size.width - 2.0 * SUMMARY_INSET);
@@ -1502,6 +1518,9 @@ pub fn voice_summary_view<'a>(summary: VoiceSummary<'a>) -> Element<'a, Message>
     })
     .into()
 }
+
+/// The summary of a take analyzed with nothing sung in it.
+pub const SUMMARY_EMPTY_HINT: &str = "Sing a passage to see your voice summary.";
 
 /// The summary's inset from the dock's edges, and the gap between cards.
 const SUMMARY_INSET: f32 = 16.0;

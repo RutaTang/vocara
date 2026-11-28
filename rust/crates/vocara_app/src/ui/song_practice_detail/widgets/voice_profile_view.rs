@@ -28,7 +28,8 @@ use vocara_services::monitor_service::MonitorService;
 
 use super::analysis_lanes::LoudnessLanePainter;
 use super::voiceprint_view::{
-    header_row, plot_well, readout, scrolls_when_short, Readout, Swatch, READOUT_GAP, TAB_PADDING,
+    header_row, nothing_to_show, plot_well, readout, scrolls_when_short, Readout, Swatch,
+    READOUT_GAP, TAB_PADDING,
 };
 use crate::ui::core::theme::{alpha, boxed, font, type_scale, Studio};
 use crate::ui::core::widgets::studio_hint::studio_hint;
@@ -90,7 +91,11 @@ fn profile_guard<'a, M: 'a>(
     }
     match (src.selected_profile(), src.selected_metrics()) {
         (Some(p), Some(m)) => build(p, m, track),
-        _ => studio_hint(empty_hint).into(),
+        // Analyzed, with nothing sung to read.
+        (_, Some(_)) => studio_hint(empty_hint).into(),
+        // Nothing to analyze, or no analysis: as every tab says it; the
+        // profile tabs do not show the mic.
+        (_, None) => studio_hint(nothing_to_show(&track, false)).into(),
     }
 }
 

@@ -168,7 +168,7 @@ fn reachable_buses<'a>(
 /// into it the move removed (see [`without_sends_to`]): the send's row and
 /// level went without a word.
 pub fn send_removed_by_output(bus_name: &str) -> String {
-    format!("Removed the send to \"{bus_name}\": the output feeds it now.")
+    format!("Removed the send to \u{201c}{bus_name}\u{201d}: the output feeds it now.")
 }
 
 /// The name of the bus `bus_id`, when `sends` hold a send into it that an

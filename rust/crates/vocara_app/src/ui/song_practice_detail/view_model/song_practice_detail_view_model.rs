@@ -635,6 +635,63 @@ pub fn clamp_marker_end(m: &TechniqueMarker, boundary_ms: i64) -> TechniqueMarke
     }
 }
 
+/// What a technique marker whose technique was deleted from the library
+/// says under the pointer.
+pub const DELETED_TECHNIQUE: &str =
+    "This technique was deleted from the library. The marker keeps its name.";
+
+/// The technique library's names by id, as last read: what a technique
+/// marker reads. A marker keeps the name its technique had when it was
+/// made (`technique_name`), which a rename in the library left behind, and
+/// a technique made later under a deleted one's name would have looked
+/// like it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TechniqueNames(Option<HashMap<String, String>>);
+
+/// How a technique marker reads ([`TechniqueNames::of`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MarkerName<'a> {
+    /// Its technique's name now; with the technique gone from the
+    /// library, the name it was made with.
+    pub name: &'a str,
+    /// Its technique was deleted from the library.
+    pub deleted: bool,
+}
+
+impl TechniqueNames {
+    /// The library as read: `None` when it could not be, and the markers
+    /// read as they were made.
+    pub fn new(techniques: Option<&[Technique]>) -> Self {
+        Self(techniques.map(|list| {
+            list.iter()
+                .map(|t| (t.id.clone(), t.name.clone()))
+                .collect()
+        }))
+    }
+
+    /// How `marker` reads. Before the library is read (or with a marker
+    /// that names no technique), the name it was made with.
+    pub fn of<'a>(&'a self, marker: &'a TechniqueMarker) -> MarkerName<'a> {
+        let made = MarkerName {
+            name: &marker.technique_name,
+            deleted: false,
+        };
+        let Some(names) = self.0.as_ref().filter(|_| !marker.technique_id.is_empty()) else {
+            return made;
+        };
+        match names.get(&marker.technique_id) {
+            Some(name) => MarkerName {
+                name,
+                deleted: false,
+            },
+            None => MarkerName {
+                deleted: true,
+                ..made
+            },
+        }
+    }
+}
+
 /// A call whose completion the screen awaits (see [`Reply`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Call(u64);
