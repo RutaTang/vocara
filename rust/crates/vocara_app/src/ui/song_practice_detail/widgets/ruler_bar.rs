@@ -185,6 +185,16 @@ pub fn handle_at(x: f64, w: f64, start_x: f64, end_x: f64) -> Option<Edge> {
     }
 }
 
+/// Whether `handle`, under a press, is the end's grip lying over the
+/// start's (a loop narrower than a handle): that grip is the end's even on
+/// the playhead marker's head. Loop on snaps the playhead to the loop's
+/// start, so at the shortest loop its head covered the end's grip too and
+/// took every press there: the end could not be grabbed. (A drag leftward
+/// from it still moves the start, [`end_takes_leftward`].)
+pub fn overlapping_end_grip(handle: Option<Edge>, start_x: f64, end_x: f64) -> bool {
+    handle == Some(Edge::End) && end_x - start_x < f64::from(LOOP_HANDLE_WIDTH)
+}
+
 /// How far either side of the playhead its marker's head takes a press: the
 /// 11 px triangle and a pixel to spare.
 pub const MARKER_HIT_HALF_WIDTH: f64 = 6.5;
@@ -411,19 +421,24 @@ impl Handles {
 
     /// The handle under `p` on ticks `w` wide: none while the loop is off,
     /// when its handles are not drawn (see the module docs), nor on the
-    /// playhead marker's head ([`on_marker`]).
+    /// playhead marker's head ([`on_marker`]) — except the end's grip where
+    /// it overlaps the start's ([`overlapping_end_grip`]).
     fn handle_at(&self, p: Point, w: f64) -> Option<Edge> {
         if !self.ruler.loop_enabled {
             return None;
         }
         let r = self.ruler;
+        let (start_x, end_x) = self.xs(w);
+        let handle = handle_at(f64::from(p.x), w, start_x, end_x);
+        if overlapping_end_grip(handle, start_x, end_x) {
+            return handle;
+        }
         let position = i64::try_from(r.position.as_millis()).unwrap_or(i64::MAX);
         let playhead = playhead_x(position, r.view_start_ms, r.timeline_duration_ms, w);
         if on_marker(p, playhead) {
             return None;
         }
-        let (start_x, end_x) = self.xs(w);
-        handle_at(f64::from(p.x), w, start_x, end_x)
+        handle
     }
 
     fn seek_at(&self, dx: f64, w: f64) -> Message {

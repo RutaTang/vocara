@@ -239,6 +239,39 @@ fn a_loop_narrower_than_a_handle_still_moves_left() {
     assert!(*ends(&right).last().unwrap() > 5100, "{right:?}");
 }
 
+// At the shortest loop (0.2 s of 24 s) the playhead, snapped to the
+// loop's start, laid its marker's head over the end's grip as well: a press
+// there scrubbed, and the end could not be grabbed.
+#[test]
+fn at_the_shortest_loop_the_end_handle_is_grabbed_under_the_playhead_marker() {
+    let r = RulerBar {
+        position: Duration::from_millis(20200),
+        ..ruler(0, 24000, 20200, 20400)
+    };
+    let end = at_of(20400.0, 24000);
+    for dx in [-2.0, 0.0, 2.0, 5.0] {
+        let from = Point::new(end.x + dx, 4.0);
+        let right = run(r, from, drag(from, &[10.0, 20.0, 30.0]));
+        assert!(seeks(&right).is_empty(), "{dx}: {right:?}");
+        assert!(*ends(&right).last().expect("the end moves") > 20400, "{dx}");
+        // Leftward, it still moves the start.
+        let left = run(r, from, drag(from, &[-10.0, -20.0]));
+        assert!(
+            *starts(&left).last().expect("the start moves") < 20200,
+            "{dx}"
+        );
+    }
+    // The start's own grip, left of the end's, is still the marker's on
+    // its head (a drag there scrubs), and the start's below it.
+    let start = at_of(20200.0, 24000);
+    let head = Point::new(start.x - 4.0, 4.0);
+    let scrub = run(r, head, drag(head, &[-10.0, -20.0]));
+    assert!(!seeks(&scrub).is_empty(), "{scrub:?}");
+    let below = Point::new(start.x - 4.0, MID_Y);
+    let moved = run(r, below, drag(below, &[-10.0, -20.0]));
+    assert!(!starts(&moved).is_empty(), "{moved:?}");
+}
+
 #[test]
 fn a_narrow_loop_whose_start_grip_shows_still_shrinks_from_the_end() {
     // 12 px wide: the end's handle covers part of the start's, not its grip.
