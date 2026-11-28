@@ -791,6 +791,38 @@ fn after_a_reopen_a_clip_dropped_over_another_leaves_its_notes_when_dragged_back
     assert_eq!(marker_times(lane), [("a-mark", 1500), ("b-mark", 4500)]);
 }
 
+#[test]
+fn after_a_reopen_a_clip_dropped_over_a_note_in_silence_leaves_it_when_dragged_back() {
+    // A note on the clip and one written in the silence past it; the clip
+    // dropped over the second, the practice reopened, the clip dragged
+    // back. Decided again by where it lay, the silence's note was the
+    // clip's after the reopen and rode back with it.
+    let lane = AudioTrack {
+        clips: vec![clip("a", "/pool/a.wav", 0, 10_000)],
+        notes: vec![note("own", 5000, None), note("after", 20_000, None)],
+        ..AudioTrack::new("lane", AudioTrackKind::Vocal, "Take 1", at())
+    };
+    let mut p = seed_practice(Some(vec![lane]));
+    p.timeline_duration_ms = 30_000;
+    let (f, mut s) = Fixture::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    drag(&mut s, "lane", "a", 15_000);
+    assert_eq!(
+        note_times(&s.track("lane")),
+        [("own", 20_000), ("after", 20_000)],
+        "the clip now lies over the silence's note"
+    );
+    let mut s = reopen(&f, s);
+    drag(&mut s, "lane", "a", 0);
+    let stored = f.repo.stored();
+    assert_eq!(
+        note_times(&stored.vocal_tracks[0]),
+        [("own", 5000), ("after", 20_000)]
+    );
+}
+
 /// Clip b (0.5–3.5 s) over clip a (0–3 s), and every mark under b, as
 /// another device left them.
 fn b_over_a() -> AudioTrack {
