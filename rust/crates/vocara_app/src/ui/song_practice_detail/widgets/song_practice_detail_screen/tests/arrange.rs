@@ -452,6 +452,31 @@ fn a_double_click_on_a_takes_name_asks_to_rename_it() {
     assert_eq!(rename.initial.as_deref(), Some("Take 2"));
 }
 
+// A practice could not be renamed anywhere; its toolbar title's double click
+// now asks for a new title, as Home's card menu does.
+#[test]
+fn a_double_click_on_the_practice_title_renames_the_practice() {
+    let mut h = two_takes();
+    let title = h.practice().title.clone();
+    h.send(Message::Transport(detail_transport_bar::Message::RenamePractice));
+    let Dialog::Prompt(rename) = h.dialog.take().expect("a dialog").dialog else {
+        panic!("a prompt");
+    };
+    assert_eq!(rename.title, "Rename practice");
+    assert_eq!(rename.initial.as_deref(), Some(title.as_str()));
+    // Cancelled, or the same title: nothing to save.
+    h.send(Message::Transport(detail_transport_bar::Message::RenamePractice));
+    h.answer(DialogResult::Text(None));
+    h.settle();
+    assert_eq!(h.repo.stored().title, title);
+    h.send(Message::Transport(detail_transport_bar::Message::RenamePractice));
+    h.answer(DialogResult::Text(Some(" Hai Kuo Tian Kong ".into())));
+    h.settle();
+    assert_eq!(h.practice().title, "Hai Kuo Tian Kong");
+    assert_eq!(h.repo.stored().title, "Hai Kuo Tian Kong", "saved");
+    assert!(h.shows("Hai Kuo Tian Kong"), "the toolbar reads it");
+}
+
 // "Delete this clip?" did not say which, over overlapping clips.
 #[test]
 fn the_delete_clip_question_names_the_clip_by_its_take_and_start() {

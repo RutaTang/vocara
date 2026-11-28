@@ -297,6 +297,49 @@ fn the_grid_fits_cards_at_most_280_wide() {
     assert_eq!(grid_columns(976.0), 4);
 }
 
+// ------------------------------------------------------------- rename
+
+// A practice could not be renamed anywhere: a typo in a title was fixed
+// only by deleting the practice and its recordings.
+#[test]
+fn a_cards_rename_retitles_the_practice_in_the_store() {
+    let library = Library::in_memory();
+    let repo = library.song_repo.clone();
+    let typo = repo.create_practice("Bohemian Rapsody").expect("create");
+    repo.create_practice("Later").expect("create");
+    let mut home = Home::over(repo.clone());
+    assert_eq!(home.titles(), ["Later", "Bohemian Rapsody"]);
+    home.send(Message::Rename {
+        id: typo.id.clone(),
+        title: typo.title.clone(),
+    });
+    let Some(DialogRequest {
+        dialog: Dialog::Prompt(prompt),
+        ..
+    }) = &home.dialog
+    else {
+        panic!("the rename prompt")
+    };
+    assert_eq!(prompt.title, "Rename practice");
+    assert_eq!(prompt.initial.as_deref(), Some("Bohemian Rapsody"));
+    assert_eq!(prompt.confirm_label, "Rename");
+    home.answer(DialogResult::Text(Some("  Bohemian Rhapsody ".into())));
+    assert_eq!(repo.get_practice(&typo.id).expect("kept").title, "Bohemian Rhapsody");
+    assert!(home.shows("Bohemian Rhapsody"));
+    assert_eq!(
+        home.titles(),
+        ["Bohemian Rhapsody", "Later"],
+        "now the most recently changed"
+    );
+    // Cancelled, or blank, nothing changes.
+    home.send(Message::Rename {
+        id: typo.id.clone(),
+        title: "Bohemian Rhapsody".into(),
+    });
+    home.answer(DialogResult::Text(None));
+    assert_eq!(repo.get_practice(&typo.id).expect("kept").title, "Bohemian Rhapsody");
+}
+
 // ------------------------------------------------------------- create
 
 #[test]

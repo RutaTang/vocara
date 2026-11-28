@@ -17,6 +17,7 @@ use super::{
 };
 use crate::router::{Navigation, Route};
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, Dialog, DialogMotion, DialogResult};
+use crate::ui::home::widgets::new_practice_dialog::rename_practice_dialog;
 use crate::ui::snack::{SnackBar, SnackStyle};
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
     normalize_marker_range, DockTab, Effect, LyricsMode, Reply, RightTab, Started,
@@ -379,6 +380,7 @@ impl SongPracticeDetailScreen {
     fn transport(&mut self, m: transport::Message, step: &mut Step) {
         let fx = match m {
             transport::Message::Back => return self.back(step),
+            transport::Message::RenamePractice => return self.rename_practice(step),
             // Guarded while a take is in flight, as a ruler click is.
             transport::Message::GoToStart => {
                 self.vm.seek(std::time::Duration::ZERO);
@@ -1648,6 +1650,15 @@ impl SongPracticeDetailScreen {
         self.await_call(started, Awaited::LyricsImport(ticket), step);
     }
 
+    /// Asks for the practice's new title, as Home's card menu does.
+    fn rename_practice(&mut self, step: &mut Step) {
+        let Some(practice) = self.vm.practice() else {
+            return;
+        };
+        let prompt = rename_practice_dialog(&practice.title);
+        self.ask(prompt, Asked::RenamePractice, step);
+    }
+
     fn rename_bus(&mut self, bus_id: String, current: &str, step: &mut Step) {
         let mut prompt = rename_dialog(current);
         prompt.title = "Rename bus".to_string();
@@ -1675,6 +1686,10 @@ impl SongPracticeDetailScreen {
             }
             Asked::RenameTrack(id) => match result.text() {
                 Some(name) => self.vm.rename_track(&id, &name),
+                None => return,
+            },
+            Asked::RenamePractice => match result.text() {
+                Some(title) => self.vm.rename_practice(&title),
                 None => return,
             },
             Asked::Separate(id) if confirmed => self.vm.separate_backing(&id),

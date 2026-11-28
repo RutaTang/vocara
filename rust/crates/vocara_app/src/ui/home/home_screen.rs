@@ -71,7 +71,7 @@ use vocara_store::repositories::SongPracticeRepository;
 use vocara_store::sync::sync_engine::RemoteApplied;
 
 use super::view_model::{Effect, HomeViewModel, Landing};
-use super::widgets::new_practice_dialog::new_practice_dialog;
+use super::widgets::new_practice_dialog::{new_practice_dialog, rename_practice_dialog};
 use super::widgets::practice_project_card::practice_project_card;
 use super::widgets::update_notice::{self, update_notice_banner};
 use crate::app::library::RemoteAppliedBroadcast;
@@ -157,6 +157,7 @@ pub const DELETE_PRACTICE_BODY: &str =
 
 const CREATE_FAILED: &str = "Could not create the practice. Please try again.";
 const DELETE_FAILED: &str = "Could not delete the practice. Please try again.";
+const RENAME_FAILED: &str = "Could not rename the practice. Please try again.";
 
 /// A delay the screen is waiting out (see the module docs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -214,6 +215,16 @@ pub enum Message {
     DeleteConfirmed {
         id: String,
         confirmed: bool,
+    },
+    /// A card menu's Rename…: ask for the practice's new title.
+    Rename {
+        id: String,
+        title: String,
+    },
+    /// The rename prompt closed: the trimmed title, or nothing.
+    Renamed {
+        id: String,
+        title: Option<String>,
     },
     /// The error state's Retry.
     Retry,
@@ -355,6 +366,7 @@ fn run(effect: Effect) -> Task<Message> {
         Effect::Delete { id, run } => {
             run.into_task(move |outcome| Message::Landed(Landing::Deleted { id, outcome }))
         }
+        Effect::Rename(run) => run.into_task(|o| Message::Landed(Landing::Renamed(Box::new(o)))),
     }
 }
 
@@ -488,6 +500,10 @@ impl HomeScreen {
         if self.vm.delete_project().error() {
             self.show_error(DELETE_FAILED);
             effects.push(self.vm.clear_delete_result());
+        }
+        if self.vm.rename_project().error() {
+            self.show_error(RENAME_FAILED);
+            effects.push(self.vm.clear_rename_result());
         }
         effects
     }
@@ -684,6 +700,17 @@ impl Screen for HomeScreen {
                     run_all([self.vm.execute_delete(id)]).into()
                 }
             }
+            Message::Rename { id, title } => {
+                Update::dialog(rename_practice_dialog(&title), move |r| Message::Renamed {
+                    id,
+                    title: r.text(),
+                })
+            }
+            Message::Renamed { title: None, .. } => Update::none(),
+            Message::Renamed {
+                id,
+                title: Some(title),
+            } => run_all([self.vm.execute_rename(id, title)]).into(),
             Message::Retry => run_all([self.vm.execute_load()]).into(),
             Message::Landed(landing) => self.landed(landing),
             Message::Previews(previews) => {
@@ -992,6 +1019,10 @@ fn practice_grid<'a>(
                         previews.get(&practice.id),
                         &now,
                         Message::Open(practice.id.clone()),
+                        Message::Rename {
+                            id: practice.id.clone(),
+                            title: practice.title.clone(),
+                        },
                         Message::Delete {
                             id: practice.id.clone(),
                             title: practice.title.clone(),

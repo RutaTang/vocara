@@ -259,6 +259,7 @@ pub enum Asked {
         clip_id: String,
     },
     RenameTrack(String),
+    RenamePractice,
     Separate(String),
     RemoveTechnique {
         track_id: String,
