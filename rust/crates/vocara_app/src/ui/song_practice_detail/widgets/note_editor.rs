@@ -183,11 +183,16 @@ impl NoteEditor {
             existing.map_or(end.map(in_millis), |n| n.end_ms),
         );
         let initial = existing.map_or("", |n| n.content.as_str());
+        // The caret at the end of the note, as macOS and Flutter put it in a
+        // field opened on text: at its start, what was typed went in front
+        // of the note ("XA note").
+        let mut content = text_editor::Content::with_text(initial);
+        content.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
         Self {
             title: note_editor_title(position_ms, end_ms),
             editing: existing.is_some(),
             initial: initial.to_string(),
-            content: text_editor::Content::with_text(initial),
+            content,
             input: widget::Id::unique(),
         }
     }

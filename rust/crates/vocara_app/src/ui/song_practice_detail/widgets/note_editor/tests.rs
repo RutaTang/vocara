@@ -261,6 +261,23 @@ fn typing_goes_through_the_field_and_return_breaks_the_line() {
 }
 
 #[test]
+fn an_existing_note_opens_with_the_caret_at_its_end() {
+    // At its start, what was typed went in front of the note: "XA note".
+    let existing = note(0, None, "breath\nruns out");
+    let mut editor = NoteEditor::new(Some(&existing), Duration::ZERO, None, normalize);
+    assert_eq!(
+        editor.content.cursor().position,
+        text_editor::Position { line: 1, column: 8 }
+    );
+    assert_eq!(editor.content.cursor().selection, None, "nothing selected");
+    let typed = editor.update(Message::Edit(text_editor::Action::Edit(
+        text_editor::Edit::Insert('X'),
+    )));
+    assert_eq!(typed, Step::Stay);
+    assert_eq!(editor.text(), "breath\nruns outX");
+}
+
+#[test]
 fn a_save_with_nothing_to_save_closes_with_nothing() {
     // `_save`: the button is dead then, but the path pops null.
     let mut editor = NoteEditor::new(None, Duration::ZERO, None, normalize);
