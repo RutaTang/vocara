@@ -239,6 +239,39 @@ fn a_loop_narrower_than_a_handle_still_moves_left() {
     assert!(*ends(&right).last().unwrap() > 5100, "{right:?}");
 }
 
+// At the shortest loop (0.2 s of 24 s) the playhead, snapped to the
+// loop's start, laid its marker's head over the end's grip as well: a press
+// there scrubbed, and the end could not be grabbed.
+#[test]
+fn at_the_shortest_loop_the_end_handle_is_grabbed_under_the_playhead_marker() {
+    let r = RulerBar {
+        position: Duration::from_millis(20200),
+        ..ruler(0, 24000, 20200, 20400)
+    };
+    let end = at_of(20400.0, 24000);
+    for dx in [-2.0, 0.0, 2.0, 5.0] {
+        let from = Point::new(end.x + dx, 4.0);
+        let right = run(r, from, drag(from, &[10.0, 20.0, 30.0]));
+        assert!(seeks(&right).is_empty(), "{dx}: {right:?}");
+        assert!(*ends(&right).last().expect("the end moves") > 20400, "{dx}");
+        // Leftward, it still moves the start.
+        let left = run(r, from, drag(from, &[-10.0, -20.0]));
+        assert!(
+            *starts(&left).last().expect("the start moves") < 20200,
+            "{dx}"
+        );
+    }
+    // The start's own grip, left of the end's, is still the marker's on
+    // its head (a drag there scrubs), and the start's below it.
+    let start = at_of(20200.0, 24000);
+    let head = Point::new(start.x - 4.0, 4.0);
+    let scrub = run(r, head, drag(head, &[-10.0, -20.0]));
+    assert!(!seeks(&scrub).is_empty(), "{scrub:?}");
+    let below = Point::new(start.x - 4.0, MID_Y);
+    let moved = run(r, below, drag(below, &[-10.0, -20.0]));
+    assert!(!starts(&moved).is_empty(), "{moved:?}");
+}
+
 #[test]
 fn a_narrow_loop_whose_start_grip_shows_still_shrinks_from_the_end() {
     // 12 px wide: the end's handle covers part of the start's, not its grip.
@@ -322,6 +355,27 @@ fn a_press_that_strays_up_or_down_is_neither_a_tap_nor_a_scrub() {
         release(),
     ]);
     assert!(ui.into_messages().next().is_none());
+}
+
+// At high zoom the loop's edge ran through a tick's label ("0:20.4"): the
+// label is drawn over it now, and its glyphs stay whole.
+#[test]
+fn a_ticks_label_draws_over_a_loop_edge() {
+    use crate::ui::song_practice_detail::widgets::live_ui::LiveUi;
+    let size = Size::new(SCREEN_W, RULER_HEIGHT);
+    let view = |end_ms: i64| container(ruler_bar(ruler(0, TIMELINE_MS, 0, end_ms))).width(SCREEN_W);
+    let edge = LOOP_EDGE.into_rgba8();
+    let left = TIMELINE_H_MARGIN + TRACK_HEADER_W;
+    // The "0:00" label: 4.5 px right of its tick, 10 px type from 7 px down.
+    let covered = (left as usize + 6..left as usize + 20).any(|col| {
+        let ms = ((col as f32 + 0.5 - left) / LANE_W * TIMELINE_MS as f32).round() as i64;
+        let frame = LiveUi::new(size).snapshot(view(ms));
+        (8..17).any(|y| {
+            let px = frame.pixel(col, y);
+            (0..3).any(|i| px[i].abs_diff(edge[i]) > 24)
+        })
+    });
+    assert!(covered, "a glyph over the edge somewhere across the label");
 }
 
 #[test]

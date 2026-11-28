@@ -86,7 +86,10 @@ use iced::widget::{canvas as canvas_widget, column, container, row, Column, Spac
 use iced::{
     mouse, window, Color, Element, Length, Padding, Point, Rectangle, Renderer, Size, Theme,
 };
-use vocara_model::models::audio_fx::{EqBand, FxKind, ReverbSettings, TrackFx};
+use vocara_model::models::audio_fx::{
+    CompSettings, DeEsserSettings, DelaySettings, DoublerSettings, EqBand, FxKind, GateSettings,
+    LimiterSettings, ReverbSettings, SaturationSettings, TrackFx,
+};
 use vocara_model::models::fx_presets::FxPresets;
 
 pub use eq::EqInput;
@@ -97,7 +100,8 @@ use super::mixer_shared::{keyed_row, popup_face, tap, MenuItem, Opens, PopupMenu
 use crate::ui::core::theme::{self, font, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::controls::{
-    draw_thin_slider, parameter_row, power_colors, KNOB, POWER_SIZE, SLIDER_FILL,
+    draw_thin_slider, parameter_row, power_colors, thin_slider_knob_x, thin_slider_value,
+    SliderGrip, KNOB, KNOB_GRAB_SLACK, POWER_SIZE, SLIDER_FILL,
 };
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
@@ -356,11 +360,13 @@ impl<'a> FxPanel<'a> {
         set: &Rc<Setter>,
     ) -> Element<'a, Message> {
         let f = fx.as_ref();
-        // A param slider over `fx`, its change built by `with`.
+        // A param slider over `fx`, its change built by `with`; a double
+        // click sets `default`, the module's own. An effect's Mix goes to
+        // the mix its power button switches it on with: the 0 % it is
+        // stored with while off would silence it.
         let slider = |label: &'static str,
                       value: f64,
-                      min: f64,
-                      max: f64,
+                      (min, max, default): (f64, f64, f64),
                       unit: &'static str,
                       with: fn(&TrackFx, f64) -> TrackFx|
          -> Element<'a, Message> {
@@ -369,6 +375,8 @@ impl<'a> FxPanel<'a> {
             fx_slider(label, value, min, max, unit, move |v| {
                 set.live(with(&fx, v))
             })
+            .reset_to(default)
+            .into()
         };
         // The power button's committed edit.
         let toggle = |on: bool, with: fn(&TrackFx, bool) -> TrackFx| set.committed(with(f, !on));
@@ -418,8 +426,7 @@ impl<'a> FxPanel<'a> {
                     slider(
                         "Threshold",
                         f.comp.threshold_db,
-                        -48.0,
-                        0.0,
+                        (-48.0, 0.0, CompSettings::DEFAULT.threshold_db),
                         "dB",
                         |fx, v| {
                             let mut n = fx.clone();
@@ -427,16 +434,28 @@ impl<'a> FxPanel<'a> {
                             n
                         },
                     ),
-                    slider("Ratio", f.comp.ratio, 1.0, 12.0, ":1", |fx, v| {
-                        let mut n = fx.clone();
-                        n.comp.ratio = v;
-                        n
-                    }),
-                    slider("Makeup", f.comp.makeup_db, 0.0, 18.0, "dB", |fx, v| {
-                        let mut n = fx.clone();
-                        n.comp.makeup_db = v;
-                        n
-                    }),
+                    slider(
+                        "Ratio",
+                        f.comp.ratio,
+                        (1.0, 12.0, CompSettings::DEFAULT.ratio),
+                        ":1",
+                        |fx, v| {
+                            let mut n = fx.clone();
+                            n.comp.ratio = v;
+                            n
+                        },
+                    ),
+                    slider(
+                        "Makeup",
+                        f.comp.makeup_db,
+                        (0.0, 18.0, CompSettings::DEFAULT.makeup_db),
+                        "dB",
+                        |fx, v| {
+                            let mut n = fx.clone();
+                            n.comp.makeup_db = v;
+                            n
+                        },
+                    ),
                 ],
                 Vec::new(),
             ),
@@ -451,8 +470,7 @@ impl<'a> FxPanel<'a> {
                     slider(
                         "Frequency",
                         f.de_esser.freq,
-                        2000.0,
-                        16000.0,
+                        (2000.0, 16000.0, DeEsserSettings::DEFAULT.freq),
                         "Hz",
                         |fx, v| {
                             let mut n = fx.clone();
@@ -463,8 +481,7 @@ impl<'a> FxPanel<'a> {
                     slider(
                         "Threshold",
                         f.de_esser.threshold_db,
-                        -60.0,
-                        0.0,
+                        (-60.0, 0.0, DeEsserSettings::DEFAULT.threshold_db),
                         "dB",
                         |fx, v| {
                             let mut n = fx.clone();
@@ -472,11 +489,17 @@ impl<'a> FxPanel<'a> {
                             n
                         },
                     ),
-                    slider("Range", f.de_esser.range_db, 0.0, 24.0, "dB", |fx, v| {
-                        let mut n = fx.clone();
-                        n.de_esser.range_db = v;
-                        n
-                    }),
+                    slider(
+                        "Range",
+                        f.de_esser.range_db,
+                        (0.0, 24.0, DeEsserSettings::DEFAULT.range_db),
+                        "dB",
+                        |fx, v| {
+                            let mut n = fx.clone();
+                            n.de_esser.range_db = v;
+                            n
+                        },
+                    ),
                 ],
             ),
             FxKind::Gate => simple_insert(
@@ -490,8 +513,7 @@ impl<'a> FxPanel<'a> {
                     slider(
                         "Threshold",
                         f.gate.threshold_db,
-                        -80.0,
-                        0.0,
+                        (-80.0, 0.0, GateSettings::DEFAULT.threshold_db),
                         "dB",
                         |fx, v| {
                             let mut n = fx.clone();
@@ -499,21 +521,39 @@ impl<'a> FxPanel<'a> {
                             n
                         },
                     ),
-                    slider("Range", f.gate.range_db, 0.0, 80.0, "dB", |fx, v| {
-                        let mut n = fx.clone();
-                        n.gate.range_db = v;
-                        n
-                    }),
-                    slider("Attack", f.gate.attack_ms, 0.1, 50.0, "ms", |fx, v| {
-                        let mut n = fx.clone();
-                        n.gate.attack_ms = v;
-                        n
-                    }),
-                    slider("Release", f.gate.release_ms, 10.0, 500.0, "ms", |fx, v| {
-                        let mut n = fx.clone();
-                        n.gate.release_ms = v;
-                        n
-                    }),
+                    slider(
+                        "Range",
+                        f.gate.range_db,
+                        (0.0, 80.0, GateSettings::DEFAULT.range_db),
+                        "dB",
+                        |fx, v| {
+                            let mut n = fx.clone();
+                            n.gate.range_db = v;
+                            n
+                        },
+                    ),
+                    slider(
+                        "Attack",
+                        f.gate.attack_ms,
+                        (0.1, 50.0, GateSettings::DEFAULT.attack_ms),
+                        "ms",
+                        |fx, v| {
+                            let mut n = fx.clone();
+                            n.gate.attack_ms = v;
+                            n
+                        },
+                    ),
+                    slider(
+                        "Release",
+                        f.gate.release_ms,
+                        (10.0, 500.0, GateSettings::DEFAULT.release_ms),
+                        "ms",
+                        |fx, v| {
+                            let mut n = fx.clone();
+                            n.gate.release_ms = v;
+                            n
+                        },
+                    ),
                 ],
             ),
             FxKind::Delay => simple_insert(
@@ -528,21 +568,39 @@ impl<'a> FxPanel<'a> {
                     n
                 }),
                 vec![
-                    slider("Time", f.delay.time_ms, 1.0, 1500.0, "ms", |fx, v| {
-                        let mut n = fx.clone();
-                        n.delay.time_ms = v;
-                        n
-                    }),
-                    slider("Feedback", f.delay.feedback, 0.0, 0.95, "", |fx, v| {
-                        let mut n = fx.clone();
-                        n.delay.feedback = v;
-                        n
-                    }),
-                    slider("Mix", f.delay.mix, 0.0, 1.0, "", |fx, v| {
-                        let mut n = fx.clone();
-                        n.delay.mix = v;
-                        n
-                    }),
+                    slider(
+                        "Time",
+                        f.delay.time_ms,
+                        (1.0, 1500.0, DelaySettings::DEFAULT.time_ms),
+                        "ms",
+                        |fx, v| {
+                            let mut n = fx.clone();
+                            n.delay.time_ms = v;
+                            n
+                        },
+                    ),
+                    slider(
+                        "Feedback",
+                        f.delay.feedback,
+                        (0.0, 0.95, DelaySettings::DEFAULT.feedback),
+                        "",
+                        |fx, v| {
+                            let mut n = fx.clone();
+                            n.delay.feedback = v;
+                            n
+                        },
+                    ),
+                    slider(
+                        "Mix",
+                        f.delay.mix,
+                        (0.0, 1.0, AUDIBLE_DELAY_MIX),
+                        "",
+                        |fx, v| {
+                            let mut n = fx.clone();
+                            n.delay.mix = v;
+                            n
+                        },
+                    ),
                 ],
             ),
             FxKind::Saturation => simple_insert(
@@ -557,16 +615,28 @@ impl<'a> FxPanel<'a> {
                     n
                 }),
                 vec![
-                    slider("Drive", f.saturation.drive_db, 0.0, 36.0, "dB", |fx, v| {
-                        let mut n = fx.clone();
-                        n.saturation.drive_db = v;
-                        n
-                    }),
-                    slider("Mix", f.saturation.mix, 0.0, 1.0, "", |fx, v| {
-                        let mut n = fx.clone();
-                        n.saturation.mix = v;
-                        n
-                    }),
+                    slider(
+                        "Drive",
+                        f.saturation.drive_db,
+                        (0.0, 36.0, SaturationSettings::DEFAULT.drive_db),
+                        "dB",
+                        |fx, v| {
+                            let mut n = fx.clone();
+                            n.saturation.drive_db = v;
+                            n
+                        },
+                    ),
+                    slider(
+                        "Mix",
+                        f.saturation.mix,
+                        (0.0, 1.0, AUDIBLE_SATURATION_MIX),
+                        "",
+                        |fx, v| {
+                            let mut n = fx.clone();
+                            n.saturation.mix = v;
+                            n
+                        },
+                    ),
                 ],
             ),
             FxKind::Doubler => simple_insert(
@@ -581,26 +651,50 @@ impl<'a> FxPanel<'a> {
                     n
                 }),
                 vec![
-                    slider("Delay", f.doubler.delay_ms, 1.0, 50.0, "ms", |fx, v| {
-                        let mut n = fx.clone();
-                        n.doubler.delay_ms = v;
-                        n
-                    }),
-                    slider("Depth", f.doubler.depth_ms, 0.0, 20.0, "ms", |fx, v| {
-                        let mut n = fx.clone();
-                        n.doubler.depth_ms = v;
-                        n
-                    }),
-                    slider("Rate", f.doubler.rate_hz, 0.05, 8.0, "Hz", |fx, v| {
-                        let mut n = fx.clone();
-                        n.doubler.rate_hz = v;
-                        n
-                    }),
-                    slider("Mix", f.doubler.mix, 0.0, 1.0, "", |fx, v| {
-                        let mut n = fx.clone();
-                        n.doubler.mix = v;
-                        n
-                    }),
+                    slider(
+                        "Delay",
+                        f.doubler.delay_ms,
+                        (1.0, 50.0, DoublerSettings::DEFAULT.delay_ms),
+                        "ms",
+                        |fx, v| {
+                            let mut n = fx.clone();
+                            n.doubler.delay_ms = v;
+                            n
+                        },
+                    ),
+                    slider(
+                        "Depth",
+                        f.doubler.depth_ms,
+                        (0.0, 20.0, DoublerSettings::DEFAULT.depth_ms),
+                        "ms",
+                        |fx, v| {
+                            let mut n = fx.clone();
+                            n.doubler.depth_ms = v;
+                            n
+                        },
+                    ),
+                    slider(
+                        "Rate",
+                        f.doubler.rate_hz,
+                        (0.05, 8.0, DoublerSettings::DEFAULT.rate_hz),
+                        "Hz",
+                        |fx, v| {
+                            let mut n = fx.clone();
+                            n.doubler.rate_hz = v;
+                            n
+                        },
+                    ),
+                    slider(
+                        "Mix",
+                        f.doubler.mix,
+                        (0.0, 1.0, AUDIBLE_DOUBLER_MIX),
+                        "",
+                        |fx, v| {
+                            let mut n = fx.clone();
+                            n.doubler.mix = v;
+                            n
+                        },
+                    ),
                 ],
             ),
             FxKind::Limiter => simple_insert(
@@ -614,8 +708,7 @@ impl<'a> FxPanel<'a> {
                     slider(
                         "Ceiling",
                         f.limiter.ceiling_db,
-                        -12.0,
-                        0.0,
+                        (-12.0, 0.0, LimiterSettings::DEFAULT.ceiling_db),
                         "dB",
                         |fx, v| {
                             let mut n = fx.clone();
@@ -626,8 +719,7 @@ impl<'a> FxPanel<'a> {
                     slider(
                         "Release",
                         f.limiter.release_ms,
-                        1.0,
-                        500.0,
+                        (1.0, 500.0, LimiterSettings::DEFAULT.release_ms),
                         "ms",
                         |fx, v| {
                             let mut n = fx.clone();
@@ -674,21 +766,39 @@ impl<'a> FxPanel<'a> {
                             "",
                         )
                     },
-                    slider("Size", f.reverb.room_size, 0.0, 1.0, "", |fx, v| {
-                        let mut n = fx.clone();
-                        n.reverb.room_size = v;
-                        n
-                    }),
-                    slider("Damping", f.reverb.damping, 0.0, 1.0, "", |fx, v| {
-                        let mut n = fx.clone();
-                        n.reverb.damping = v;
-                        n
-                    }),
-                    slider("Mix", f.reverb.wet, 0.0, 1.0, "", |fx, v| {
-                        let mut n = fx.clone();
-                        n.reverb.wet = v;
-                        n
-                    }),
+                    slider(
+                        "Size",
+                        f.reverb.room_size,
+                        (0.0, 1.0, ReverbSettings::DEFAULT.room_size),
+                        "",
+                        |fx, v| {
+                            let mut n = fx.clone();
+                            n.reverb.room_size = v;
+                            n
+                        },
+                    ),
+                    slider(
+                        "Damping",
+                        f.reverb.damping,
+                        (0.0, 1.0, ReverbSettings::DEFAULT.damping),
+                        "",
+                        |fx, v| {
+                            let mut n = fx.clone();
+                            n.reverb.damping = v;
+                            n
+                        },
+                    ),
+                    slider(
+                        "Mix",
+                        f.reverb.wet,
+                        (0.0, 1.0, ReverbSettings::DEFAULT.wet),
+                        "",
+                        |fx, v| {
+                            let mut n = fx.clone();
+                            n.reverb.wet = v;
+                            n
+                        },
+                    ),
                 ],
             ),
         }
@@ -1004,7 +1114,15 @@ pub fn fx_value_label(v: f64, unit: &str) -> String {
 }
 
 /// `_slider`: a parameter row (`controls::parameter_row`) — the 62 px
-/// label, the thin slider, the value in its 54 px column.
+/// label, the thin slider, the value in its 54 px column. Build with
+/// [`fx_slider`]; [`FxSliderRow::reset_to`] gives it a double click's value.
+pub struct FxSliderRow<'a> {
+    label: &'static str,
+    unit: &'static str,
+    slider: FxSlider<'a>,
+}
+
+/// An FX parameter's row at `value`, from `min` to `max`.
 fn fx_slider<'a>(
     label: &'static str,
     value: f64,
@@ -1012,47 +1130,81 @@ fn fx_slider<'a>(
     max: f64,
     unit: &'static str,
     on_changed: impl Fn(f64) -> Message + 'a,
-) -> Element<'a, Message> {
-    parameter_row(
+) -> FxSliderRow<'a> {
+    FxSliderRow {
         label,
-        canvas_widget(FxSlider {
+        unit,
+        slider: FxSlider {
             value,
             min,
             max,
+            reset: None,
             on_changed: Box::new(on_changed),
             on_commit: Message::CommitFx,
-        })
-        .width(Length::Fill)
-        .height(SLIDER_HEIGHT),
-        fx_value_label(value, unit),
-    )
+        },
+    }
+}
+
+impl FxSliderRow<'_> {
+    /// A double click sets `value` (the module's default), as a press would.
+    pub fn reset_to(mut self, value: f64) -> Self {
+        let (min, max) = (self.slider.min, self.slider.max);
+        self.slider.reset = Some(value.clamp(min.min(max), max.max(min)));
+        self
+    }
+}
+
+impl<'a> From<FxSliderRow<'a>> for Element<'a, Message> {
+    fn from(row: FxSliderRow<'a>) -> Self {
+        let value = fx_value_label(row.slider.value, row.unit);
+        parameter_row(
+            row.label,
+            canvas_widget(row.slider)
+                .width(Length::Fill)
+                .height(SLIDER_HEIGHT),
+            value,
+        )
+    }
 }
 
 /// The slider's hit row (`controls::SLIDER_HEIGHT`).
 pub const SLIDER_HEIGHT: f32 = crate::ui::core::widgets::controls::SLIDER_HEIGHT;
 
 /// The value a slider `width` wide from `min` to `max` sets at `dx` from
-/// its left edge.
+/// its left edge: inset by the knob's radius at each end, as the knob is
+/// drawn (`controls::thin_slider_value`). Over the full width, a press on
+/// the knob's centre read another value anywhere but mid-travel.
 pub fn fx_slider_value(dx: f32, width: f32, min: f64, max: f64) -> f64 {
-    min + (f64::from(dx) / f64::from(width)).clamp(0.0, 1.0) * (max - min)
+    min + f64::from(thin_slider_value(dx, width, KNOB)) * (max - min)
 }
 
 /// `_FxSlider`: the design's thin slider (`controls::draw_thin_slider`: a
-/// 2 px track, the neutral fill, a 10 px knob); press or drag anywhere on
-/// it to set the value. Every press and every move while held sets the
-/// value from the pointer's x; the release commits it once.
+/// 2 px track, the neutral fill, a 10 px knob), pressed as the other thin
+/// sliders are (`controls::SliderGrip`): a press on the knob holds it where
+/// it was grabbed and moves nothing; elsewhere it sets the value from the
+/// pointer's x. Every move while held sets it from there; the release
+/// commits once if the press changed it. A double click sets `reset`, when
+/// it has one.
 struct FxSlider<'a> {
     value: f64,
     min: f64,
     max: f64,
+    reset: Option<f64>,
     on_changed: Box<dyn Fn(f64) -> Message + 'a>,
     on_commit: Message,
 }
 
-/// A slider's hold: a press or drag that set the value and owes its commit.
+impl FxSlider<'_> {
+    /// Where `v` sits along the track, 0 to 1.
+    fn fraction(&self, v: f64) -> f32 {
+        ((v - self.min) / (self.max - self.min)).clamp(0.0, 1.0) as f32
+    }
+}
+
+/// A slider's hold ([`SliderGrip`]) and its drawing.
 #[derive(Default)]
 struct SliderState {
-    active: bool,
+    grip: SliderGrip,
     cache: KeyedCache<(u64, u32, u32)>,
 }
 
@@ -1066,22 +1218,53 @@ impl canvas::Program<Message> for FxSlider<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
-        let value_at = |p: Point| fx_slider_value(p.x - bounds.x, bounds.width, self.min, self.max);
+        let width = bounds.width;
+        let set = |x: f32| {
+            canvas::Action::publish((self.on_changed)(fx_slider_value(
+                x, width, self.min, self.max,
+            )))
+            .and_capture()
+        };
         match event {
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let p = cursor.position_over(bounds)?;
-                state.active = true;
-                Some(canvas::Action::publish((self.on_changed)(value_at(p))).and_capture())
+                let knob_x = thin_slider_knob_x(self.fraction(self.value), width, KNOB);
+                let reset = self
+                    .reset
+                    .map(|r| (r, thin_slider_knob_x(self.fraction(r), width, KNOB)));
+                let pressed = state.grip.press(
+                    p,
+                    p.x - bounds.x,
+                    knob_x,
+                    knob_x,
+                    KNOB / 2.0 + KNOB_GRAB_SLACK,
+                    reset.map(|(_, x)| x),
+                );
+                Some(match (pressed, reset) {
+                    // The reset sets the module's value itself, not the one
+                    // read back from its pixel.
+                    (Some(x), Some((r, reset_x))) if x == reset_x => {
+                        canvas::Action::publish((self.on_changed)(r)).and_capture()
+                    }
+                    (Some(x), _) => set(x),
+                    (None, _) => canvas::Action::capture(),
+                })
             }
-            canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) if state.active => {
-                let p = held_pointer(cursor)?;
-                Some(canvas::Action::publish((self.on_changed)(value_at(p))).and_capture())
-            }
-            canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-                if state.active =>
+            canvas::Event::Mouse(mouse::Event::CursorMoved { position })
+                if state.grip.is_held() =>
             {
-                state.active = false;
-                Some(canvas::Action::publish(self.on_commit.clone()).and_capture())
+                Some(match state.grip.moved(*position, position.x - bounds.x) {
+                    Some(x) => set(x),
+                    None => canvas::Action::capture(),
+                })
+            }
+            canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                let changed = state.grip.release()?;
+                Some(if changed {
+                    canvas::Action::publish(self.on_commit.clone()).and_capture()
+                } else {
+                    canvas::Action::capture()
+                })
             }
             _ => None,
         }
@@ -1095,13 +1278,17 @@ impl canvas::Program<Message> for FxSlider<'_> {
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let t = ((self.value - self.min) / (self.max - self.min)).clamp(0.0, 1.0);
+        let t = self.fraction(self.value);
         let size = bounds.size();
         vec![state.cache.draw(
             renderer,
             size,
-            (t.to_bits(), size.width.to_bits(), size.height.to_bits()),
-            |frame| draw_thin_slider(frame, size, t as f32, KNOB, SLIDER_FILL),
+            (
+                u64::from(t.to_bits()),
+                size.width.to_bits(),
+                size.height.to_bits(),
+            ),
+            |frame| draw_thin_slider(frame, size, t, KNOB, SLIDER_FILL),
         )]
     }
 
@@ -1111,20 +1298,11 @@ impl canvas::Program<Message> for FxSlider<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
-        if state.active || cursor.is_over(bounds) {
+        if state.grip.is_held() || cursor.is_over(bounds) {
             mouse::Interaction::Pointer
         } else {
             mouse::Interaction::default()
         }
-    }
-}
-
-/// The cursor's position while a control is held (even over a layer
-/// above).
-fn held_pointer(cursor: mouse::Cursor) -> Option<Point> {
-    match cursor {
-        mouse::Cursor::Available(p) | mouse::Cursor::Levitating(p) => Some(p),
-        mouse::Cursor::Unavailable => None,
     }
 }
 

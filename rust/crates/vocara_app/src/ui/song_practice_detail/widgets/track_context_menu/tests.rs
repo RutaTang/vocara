@@ -10,7 +10,7 @@ use iced_test::simulator;
 
 use super::*;
 use crate::ui::song_practice_detail::widgets::live_ui::{
-    move_to, press, release, right_click, LiveUi,
+    self, move_to, press, release, right_click, LiveUi,
 };
 
 fn vocal() -> TrackMenu {
@@ -224,38 +224,52 @@ fn menu_ui(menu: &TrackMenu) -> iced_test::Simulator<'static, TrackAction> {
     )
 }
 
+/// A backing's menu, its automatic colour the backing's grey.
+fn backing() -> TrackMenu {
+    TrackMenu {
+        auto_color: Some(Studio::TRACK_BACKING),
+        ..TrackMenu::default()
+    }
+}
+
 #[test]
 fn the_color_grid_is_auto_then_the_palette_and_a_swatch_picks_its_tint() {
-    // The grid's first swatch, the automatic pill, sits under the caption,
+    // A backing's first swatch, the automatic pill, sits under the caption,
     // the menu's padding and the grid's own in; each palette swatch after
-    // it a swatch and its gap on.
-    let mut ui = menu_ui(&vocal());
-    let caption = ui.find("Color").expect("the caption").bounds();
-    let top = caption.y + caption.height + 8.0;
-    let left = MENU_PADDING + COLOR_GRID_PADDING.left;
-    let row = top + SWATCH / 2.0;
-    let auto = ui.find(AUTO).expect("the automatic swatch").bounds();
-    assert!((auto.center_x() - (left + AUTO_SWATCH_WIDTH / 2.0)).abs() < 1.0);
-    assert!((auto.center_y() - row).abs() < 1.0);
-    let swatch = |i: usize| {
-        let x = left + AUTO_SWATCH_WIDTH + SWATCH_GAP + i as f32 * (SWATCH + SWATCH_GAP);
-        Point::new(x + SWATCH / 2.0, row)
-    };
-    for (i, &value) in TRACK_COLOR_PALETTE.iter().enumerate() {
-        let mut ui = menu_ui(&vocal());
-        // Probe the swatch's centre.
-        ui.point_at(swatch(i));
-        let _ = ui.simulate(iced_test::simulator::click());
-        assert_eq!(
-            ui.into_messages().collect::<Vec<_>>(),
-            vec![TrackAction::PickColor(Some(value))],
-            "swatch {i}"
-        );
+    // it a swatch and its gap on. A take's grid is the palette alone.
+    for (menu, first) in [(backing(), AUTO_SWATCH_WIDTH + SWATCH_GAP), (vocal(), 0.0)] {
+        let mut ui = menu_ui(&menu);
+        let caption = ui.find("Color").expect("the caption").bounds();
+        let top = caption.y + caption.height + 8.0;
+        let left = MENU_PADDING + COLOR_GRID_PADDING.left;
+        let row = top + SWATCH / 2.0;
+        if menu.auto_color.is_some() {
+            let auto = ui.find(AUTO).expect("the automatic swatch").bounds();
+            assert!((auto.center_x() - (left + AUTO_SWATCH_WIDTH / 2.0)).abs() < 1.0);
+            assert!((auto.center_y() - row).abs() < 1.0);
+        } else {
+            assert!(ui.find(AUTO).is_err(), "a take offers no Auto");
+        }
+        let swatch = |i: usize| {
+            let x = left + first + i as f32 * (SWATCH + SWATCH_GAP);
+            Point::new(x + SWATCH / 2.0, row)
+        };
+        for (i, &value) in TRACK_COLOR_PALETTE.iter().enumerate() {
+            let mut ui = menu_ui(&menu);
+            // Probe the swatch's centre.
+            ui.point_at(swatch(i));
+            let _ = ui.simulate(iced_test::simulator::click());
+            assert_eq!(
+                ui.into_messages().collect::<Vec<_>>(),
+                vec![TrackAction::PickColor(Some(value))],
+                "swatch {i}"
+            );
+        }
     }
     // The automatic swatch clears the tint.
     let mut ui = menu_ui(&TrackMenu {
         current_color_value: Some(TRACK_COLOR_PALETTE[2]),
-        ..vocal()
+        ..backing()
     });
     ui.click(AUTO).expect("the automatic swatch");
     assert_eq!(
@@ -285,18 +299,24 @@ fn the_lanes_colour_is_ringed_whether_stored_or_the_default() {
             .map(|(i, _)| i)
             .collect()
     };
+    let auto = Some(Studio::TRACK_BACKING);
     // No tint: the automatic swatch, in the lane's default colour.
-    let s = swatches(None, Studio::TRACK_SAGE);
+    let s = swatches(None, auto);
     assert_eq!(selected(&s), [0]);
-    assert_eq!((s[0].color, s[0].value), (Studio::TRACK_SAGE, None));
+    assert_eq!((s[0].color, s[0].value), (Studio::TRACK_BACKING, None));
     assert_eq!(s.len(), 1 + TRACK_COLOR_PALETTE.len());
     // A palette tint: its swatch.
-    let s = swatches(Some(TRACK_COLOR_PALETTE[3]), Studio::TRACK_SAGE);
+    let s = swatches(Some(TRACK_COLOR_PALETTE[3]), auto);
     assert_eq!(selected(&s), [4]);
     // A tint an earlier palette stored: shown, ringed, after the palette.
-    let s = swatches(Some(0xFF5B8DEF), Studio::TRACK_SAGE);
+    let s = swatches(Some(0xFF5B8DEF), auto);
     assert_eq!(selected(&s), [1 + TRACK_COLOR_PALETTE.len()]);
     assert_eq!(s.last().map(|s| s.value), Some(Some(0xFF5B8DEF)));
+    // A take: no automatic swatch, its colour ringed on the palette.
+    let s = swatches(Some(TRACK_COLOR_PALETTE[1]), None);
+    assert_eq!(s.len(), TRACK_COLOR_PALETTE.len());
+    assert!(s.iter().all(|s| s.value.is_some()));
+    assert_eq!(selected(&s), [1]);
 }
 
 #[test]
@@ -415,7 +435,7 @@ fn argb_reads_dart_color_ints() {
 
 // A take's default tint is the one the lanes draw by: the palette's colour
 // at a hash of its id (FNV-1a of its bytes, `Studio::default_track_color`),
-// so the menu's Auto swatch, the lane, the strip, the inspector and Home's
+// so the menu's ringed swatch, the lane, the strip, the inspector and Home's
 // card agree.
 #[test]
 fn a_take_keeps_its_default_tint_by_a_hash_of_its_id() {
@@ -549,6 +569,37 @@ fn the_host_pops_the_menu_where_it_was_right_clicked() {
         ui.run(host_view(true), iced_test::simulator::click()),
         vec![Host::Menu(TrackAction::Rename)]
     );
+}
+
+#[test]
+fn a_studio_menu_opens_scrolled_to_its_current_item_each_time() {
+    // Opened at its top, a current item far down a long list was checked
+    // out of sight (the interpretations' menu).
+    let mut ui = LiveUi::new(Size::new(1000.0, 800.0));
+    let view = |open: bool| {
+        let target = iced::widget::mouse_area(container(text("target")).width(200).height(60))
+            .on_right_press(Host::Open);
+        let items = (1..=40)
+            .map(|n| {
+                StudioMenuItem::new(format!("Item {n}"), TrackAction::Rename).selected(n == 33)
+            })
+            .collect();
+        let menu = open.then(|| studio_menu(items, STUDIO_MENU_WIDTH).map(Host::Menu));
+        Element::from(menu_host(target, menu, Host::Dismiss))
+    };
+    let shown = |ui: &mut LiveUi, open: bool, label: &str| {
+        ui.find(view(open), label)
+            .and_then(|t| t.visible_bounds().map(|v| (v, t.bounds())))
+    };
+    ui.point_at(Point::new(50.0, 30.0));
+    for _ in 0..2 {
+        assert_eq!(ui.run(view(false), right_click()), vec![Host::Open]);
+        let (seen, whole) = shown(&mut ui, true, "Item 33").expect("the current item in view");
+        assert_eq!(seen.height, whole.height, "whole");
+        assert!(shown(&mut ui, true, "Item 1").is_none(), "scrolled to it");
+        // Closed, and opened again: shown again.
+        let _ = ui.run(view(false), [live_ui::redraw()]);
+    }
 }
 
 #[test]

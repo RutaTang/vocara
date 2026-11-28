@@ -47,10 +47,13 @@ use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::toolbar::window_backdrop;
 use crate::ui::core::widgets::visible_drop_target::{unclaimed_drop, visible_drop_target};
-use crate::ui::core::widgets::waveform_painter::{crisp, PlayheadPainter, TimelineGridPainter};
+use crate::ui::core::widgets::waveform_painter::{
+    crisp, playhead_x, PlayheadPainter, TimelineGridPainter,
+};
 use crate::ui::core::widgets::wrap::Wrap;
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
 use crate::ui::song_practice_detail::view_model::interpretations_controller::InterpretationsController;
+use crate::ui::song_practice_detail::view_model::mixer_controller::SoloResolution;
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
     LyricsMode, RightTab, SongPracticeDetailViewModel,
 };
@@ -66,18 +69,18 @@ use crate::ui::song_practice_detail::widgets::lyrics_panel::{
 };
 use crate::ui::song_practice_detail::widgets::mixer_shared::keyed_column;
 use crate::ui::song_practice_detail::widgets::mixer_strip::{MicInput, MixerStrip};
-use crate::ui::song_practice_detail::widgets::ruler_bar::{ruler_bar, RulerBar, RULER_HEIGHT};
+use crate::ui::song_practice_detail::widgets::ruler_bar::{ruler_bar, RulerBar};
 use crate::ui::song_practice_detail::widgets::timeline::{
     timeline_envelope_painter, timeline_scroll_thumb,
 };
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
-    bus_context_menu, clip_context_menu, menu_host, studio_menu, track_context_menu, BusMenu,
-    MenuAnchor, StudioMenuItem, TrackMenu, MENU_ANCHOR_BELOW_DY,
+    bus_context_menu, clip_context_menu, menu_host, studio_menu_with_actions, track_context_menu,
+    BusMenu, MenuAnchor, StudioMenuItem, TrackMenu, MENU_ANCHOR_BELOW_DY,
 };
 use crate::ui::song_practice_detail::widgets::track_row::bus_color;
 use crate::ui::song_practice_detail::widgets::track_row::{
-    header_frame, header_name, lane_color, take_color, track_menu_button, track_row,
-    TIMELINE_H_MARGIN, TRACK_HEADER_W, TRACK_ROW_HEIGHT,
+    bus_auto_color, colour_menu, header_frame, header_name, take_color, track_menu_button,
+    track_row, TIMELINE_H_MARGIN, TRACK_HEADER_W, TRACK_ROW_HEIGHT,
 };
 use crate::ui::song_practice_detail::widgets::vocal_tract_engine;
 use crate::ui::song_practice_detail::widgets::vocal_tract_view::{self, VocalTract};
@@ -445,8 +448,8 @@ impl SongPracticeDetailScreen {
 
     // ------------------------------------------------------- the arrange
 
-    /// `_Center`: the ruler over the lane list and the timeline scrollbar,
-    /// with the loop band across the timeline while looping.
+    /// `_Center`: the ruler over the lane list and the timeline scrollbar;
+    /// the rows draw the loop band across the timeline while looping.
     fn center<'a>(&'a self, practice: &'a SongPractice) -> Element<'a, Message> {
         let vm = &*self.vm;
         let playback = vm.playback();
@@ -478,22 +481,8 @@ impl SongPracticeDetailScreen {
             .width(Length::Fill)
             .height(Length::Fill)
             .style(fill(Studio::BACKGROUND));
-        let column = column![ruler, lanes, self.scrollbar(practice, dur, view_start)];
-        let mut layers = stack![column];
-        // Loop region band across the timeline area (only while looping).
-        if playback.loop_enabled() && dur > 0 {
-            layers = layers.push(
-                canvas_widget(LoopBand {
-                    start_ms: playback.loop_start_ms(),
-                    end_ms: playback.loop_end_ms(),
-                    view_start_ms: view_start,
-                    span_ms: dur,
-                })
-                .width(Length::Fill)
-                .height(Length::Fill),
-            );
-        }
-        layers.into()
+        // The loop band is each row's (see `banded`), as its playhead is.
+        column![ruler, lanes, self.scrollbar(practice, dur, view_start)].into()
     }
 
     /// The `ListView` of lanes: the backing, the vocal takes, the FX buses
@@ -506,11 +495,16 @@ impl SongPracticeDetailScreen {
     ) -> Element<'a, Message> {
         let vm = &*self.vm;
         let reference = vm.mixer().play_reference();
+        let playback = vm.playback();
         let playhead = SectionPlayhead {
             position_ms: ms(vm.position()),
             span_ms: dur,
             view_start_ms: view_start,
+            loop_range: playback
+                .loop_enabled()
+                .then(|| (playback.loop_start_ms(), playback.loop_end_ms())),
         };
+        let banded = |row: Element<'a, Message>| banded(row, playhead);
         let mut list = keyed_column::<LaneKey, Message>()
             .width(Length::Fill)
             .push(LaneKey::BackingHeader, backing_header(reference, playhead));
@@ -543,17 +537,17 @@ impl SongPracticeDetailScreen {
             ),
         };
         list = list
-            .push(LaneKey::Backing, backing_lane)
+            .push(LaneKey::Backing, banded(backing_lane))
             .push(LaneKey::TakesHeader, self.takes_header(practice, playhead));
         if self.shown.vocal_takes.is_empty() && !vm.is_recording() {
             list = list.push(
                 LaneKey::NewTakeZone,
-                self.drop_hint_zone(
+                banded(self.drop_hint_zone(
                     playhead,
                     DropZone::NewTake,
                     Icon::Mic,
                     "Record a take, drag in vocal audio, or click to browse",
-                ),
+                )),
             );
         } else {
             // Each take is its own drop zone: dropping audio onto a take's
@@ -563,14 +557,14 @@ impl SongPracticeDetailScreen {
             for t in &self.shown.vocal_takes {
                 list = list.push(
                     LaneKey::Take(id_key(&t.id)),
-                    self.lane(
+                    banded(self.lane(
                         t,
                         take_color(t),
                         DropZone::Take(t.id.clone()),
                         dur,
                         view_start,
                         practice,
-                    ),
+                    )),
                 );
             }
         }
@@ -584,7 +578,7 @@ impl SongPracticeDetailScreen {
             for b in &practice.fx_buses {
                 list = list.push(
                     LaneKey::Bus(id_key(&b.id)),
-                    self.bus_row(b, practice, dur, view_start),
+                    banded(self.bus_row(b, practice, dur, view_start)),
                 );
             }
         }
@@ -595,7 +589,10 @@ impl SongPracticeDetailScreen {
             LaneKey::MasterHeader,
             section_row(section_label("Master"), Space::new().into(), playhead),
         )
-        .push(LaneKey::Master, self.master_row(practice, dur, view_start))
+        .push(
+            LaneKey::Master,
+            banded(self.master_row(practice, dur, view_start)),
+        )
         .into()
     }
 
@@ -704,6 +701,7 @@ impl SongPracticeDetailScreen {
         let vm = &*self.vm;
         let vocals = practice.active_vocal_tracks();
         let idx = vocals.iter().position(|t| t.id == track.id);
+        let (current_color_value, auto_color) = colour_menu(track);
         TrackMenu {
             is_vocal: !track.is_backing(),
             can_merge_down: idx.is_some_and(|i| i + 1 < vocals.len()),
@@ -715,10 +713,8 @@ impl SongPracticeDetailScreen {
             can_separate: track.is_reference() && vm.separation_available(),
             can_export: track.has_clip(),
             reseparate: vm.can_reseparate(),
-            current_color_value: track.color_value,
-            // The lane's colour with its tint cleared, through the one rule
-            // every surface draws a channel's colour by.
-            default_color: lane_color(&track.id, None, track.is_backing()),
+            current_color_value,
+            auto_color,
         }
     }
 
@@ -819,7 +815,7 @@ impl SongPracticeDetailScreen {
     /// new / rename / delete (delete only while there is more than one).
     fn interpretations_menu<'a>(&'a self, practice: &'a SongPractice) -> Element<'a, Message> {
         let active = practice.active_version().map(|v| v.id.as_str());
-        let mut items: Vec<StudioMenuItem<InterpretationAction>> = practice
+        let items: Vec<StudioMenuItem<InterpretationAction>> = practice
             .versions
             .iter()
             .map(|v| {
@@ -830,20 +826,20 @@ impl SongPracticeDetailScreen {
                 .selected(Some(v.id.as_str()) == active)
             })
             .collect();
-        items.push(
+        let mut actions = vec![
             StudioMenuItem::new("New interpretation", InterpretationAction::Create)
-                .divider(true)
                 .icon(Icon::Plus),
-        );
-        items.push(StudioMenuItem::new("Rename", InterpretationAction::Rename).icon(Icon::Pencil));
+            StudioMenuItem::new("Rename", InterpretationAction::Rename).icon(Icon::Pencil),
+        ];
         if practice.versions.len() > 1 {
-            items.push(
+            actions.push(
                 StudioMenuItem::new("Delete", InterpretationAction::Delete)
                     .icon(Icon::Trash2)
                     .danger(true),
             );
         }
-        studio_menu(items, 224.0).map(Message::InterpretationMenu)
+        // Many interpretations scroll on their own, under the actions.
+        studio_menu_with_actions(items, actions, 224.0).map(Message::InterpretationMenu)
     }
 
     /// `_BusRow`: an FX bus lane — its header (the stripe, name and ⋯; mute,
@@ -912,14 +908,15 @@ impl SongPracticeDetailScreen {
         let menu = (self.menu.as_ref() == Some(&OpenMenu::Bus(bus.id.clone()))).then(|| {
             bus_context_menu(&BusMenu {
                 current_color_value: bus.color_value,
-                default_color: bus_color(&FxBus {
-                    color_value: None,
-                    ..FxBus::clone(bus)
-                }),
+                default_color: bus_auto_color(bus),
             })
             .map(Message::BusMenu)
         });
         let peaks = vm.with_mixer(|m, h| m.bus_waveform_peaks(h, &bus.id));
+        // Muted, or silenced by a solo elsewhere, it dims as a take's clips
+        // do: its lane kept the full-strength waveform of what fed it while
+        // the master went silent.
+        let unheard = bus_unheard(bus, &vm.with_mixer(|m, h| m.resolve_solo(h)));
         // Its lane takes clicks as a take's empty lane does: a click selects
         // the bus, a right click opens its menu there (the host wraps the
         // whole row, so the menu opens at either press). Only the header
@@ -932,6 +929,7 @@ impl SongPracticeDetailScreen {
             accent,
             ms(vm.position()),
             4.0,
+            envelope_opacity(unheard),
         ))
         .on_press(Message::SelectBus(id.clone()))
         .on_right_press(Message::OpenBusMenu(id.clone()));
@@ -981,6 +979,7 @@ impl SongPracticeDetailScreen {
             Studio::TRACK_MASTER,
             ms(vm.position()),
             8.0,
+            ENVELOPE_OPACITY,
         );
         timeline_row(header, lane)
     }
@@ -1186,12 +1185,15 @@ pub(super) fn snack_bar(message: &str) -> Element<'_, Infallible> {
 /// A section row's height (`DESIGN.md`, Section rows).
 pub const SECTION_ROW_HEIGHT: f32 = 30.0;
 
-/// What a section row needs to carry the playhead across its timeline part.
+/// What a section row needs to carry the playhead and the loop across its
+/// timeline part.
 #[derive(Debug, Clone, Copy)]
-struct SectionPlayhead {
-    position_ms: i64,
-    span_ms: i64,
-    view_start_ms: i64,
+pub(super) struct SectionPlayhead {
+    pub(super) position_ms: i64,
+    pub(super) span_ms: i64,
+    pub(super) view_start_ms: i64,
+    /// The loop's start and end while looping.
+    pub(super) loop_range: Option<(i64, i64)>,
 }
 
 /// A section label of the lane list ("Accompaniment", "Vocal takes", "FX
@@ -1207,7 +1209,8 @@ fn section_label<'a>(label: &'static str) -> Element<'a, Message> {
 
 /// A section row (`DESIGN.md`): 30 px, its `label` 14 px in, `controls` on
 /// the right 10 px in, a 1 px `BORDER_SUBTLE` line under it; the playhead
-/// crosses its timeline part, over the controls, taking no input.
+/// and the loop cross its timeline part under it, clear of the controls
+/// ([`SectionLines`]), taking no input.
 fn section_row<'a>(
     label: Element<'a, Message>,
     controls: Element<'a, Message>,
@@ -1226,7 +1229,11 @@ fn section_row<'a>(
     .height(Length::Fill)
     .align_y(Vertical::Center);
     column![
-        container(with_playhead(content.into(), playhead)).height(Length::Fill),
+        container(Element::new(SectionLines {
+            content: content.into(),
+            lines: playhead,
+        }))
+        .height(Length::Fill),
         container(Space::new())
             .width(Length::Fill)
             .height(1)
@@ -1458,8 +1465,27 @@ fn timeline_row<'a>(
 /// The envelope's opacity on a bus or master lane.
 pub const ENVELOPE_OPACITY: f32 = 0.55;
 
+/// A bus lane's envelope opacity, `unheard` ([`bus_unheard`]) or not: dimmed
+/// by as much as a muted take's waveform is (its own opacity and its
+/// clip's, `theme::clip`).
+pub fn envelope_opacity(unheard: bool) -> f32 {
+    if unheard {
+        ENVELOPE_OPACITY * theme::clip::WAVEFORM_MUTED * theme::clip::MUTED_OPACITY
+            / theme::clip::WAVEFORM
+    } else {
+        ENVELOPE_OPACITY
+    }
+}
+
+/// Whether `bus` is unheard: muted, or silenced by a solo elsewhere (as a
+/// take another lane's solo silences).
+pub fn bus_unheard(bus: &FxBus, solo: &SoloResolution) -> bool {
+    bus.muted || !solo.bus_in_solo(&bus.id)
+}
+
 /// The timeline area of the master or a bus lane: the bar lines, the
 /// envelope in `color` (inset `inset` px top and bottom) and the playhead.
+#[allow(clippy::too_many_arguments)]
 fn envelope_lane<'a>(
     peaks: Arc<[f64]>,
     extent_ms: i64,
@@ -1468,6 +1494,7 @@ fn envelope_lane<'a>(
     color: Color,
     position_ms: i64,
     inset: f32,
+    opacity: f32,
 ) -> Element<'a, Message> {
     container(stack![
         canvas_widget(TimelineGridPainter {
@@ -1479,7 +1506,7 @@ fn envelope_lane<'a>(
         .height(Length::Fill),
         container(
             timeline_envelope_painter(peaks, extent_ms, view_start, span, color)
-                .opacity(ENVELOPE_OPACITY)
+                .opacity(opacity)
                 .into_canvas()
         )
         .width(Length::Fill)
@@ -1588,10 +1615,248 @@ fn pan_area(content: Element<'_, Message>, span: i64) -> Element<'_, Message> {
 /// that starts before the visible window must not paint over the
 /// track-header column, nor overshoot past the right edge.
 struct LoopBand {
-    start_ms: i64,
-    end_ms: i64,
+    /// The loop's start and end while looping; nothing is drawn otherwise.
+    range: Option<(i64, i64)>,
     view_start_ms: i64,
     span_ms: i64,
+}
+
+/// The loop's marks across a timeline part `w` wide, showing `span_ms`
+/// from `view_start_ms`: its band's `(left, right)` (clamped to the part)
+/// and the x of each of its edges in the view, from the part's left.
+fn loop_marks(
+    (start_ms, end_ms): (i64, i64),
+    view_start_ms: i64,
+    span_ms: i64,
+    w: f64,
+) -> Option<((f64, f64), Vec<f32>)> {
+    if w <= 0.0 || span_ms <= 0 {
+        return None;
+    }
+    let x = |at: i64| ((at - view_start_ms) as f64 / span_ms as f64 * w).clamp(0.0, w);
+    let (left, right) = (x(start_ms), x(end_ms));
+    if right <= left {
+        return None;
+    }
+    let edges = [(left, start_ms), (right, end_ms)]
+        .into_iter()
+        .filter(|&(_, at)| at >= view_start_ms && at <= view_start_ms + span_ms)
+        .map(|(edge, _)| (edge as f32).min(w as f32 - 0.5))
+        .collect();
+    Some(((left, right), edges))
+}
+
+/// The loop band's tint and its edges' colour.
+const LOOP_TINT: f32 = 0.05;
+const LOOP_EDGE_ALPHA: f32 = 0.35;
+
+/// `row` with the loop band over its timeline part (nothing while not
+/// looping, and always the same layers, so the row keeps its state as Loop
+/// is turned on and off). Each row draws its own, as it draws its playhead:
+/// drawn across the whole arrange over the rows, its edges ran through the
+/// section rows' controls.
+fn banded<'a>(row: Element<'a, Message>, lines: SectionPlayhead) -> Element<'a, Message> {
+    stack![
+        row,
+        canvas_widget(LoopBand {
+            range: lines.loop_range,
+            view_start_ms: lines.view_start_ms,
+            span_ms: lines.span_ms,
+        })
+        .width(Length::Fill)
+        .height(Length::Fill)
+    ]
+    .into()
+}
+
+/// A section row's content with the playhead and the loop (its tint and
+/// edges) across its timeline part, under the content and clear of its
+/// controls (the last of its row): drawn over them, the lines ran through
+/// "Accompaniment | Original", "New take" and the interpretation pop-up.
+struct SectionLines<'a> {
+    content: Element<'a, Message>,
+    lines: SectionPlayhead,
+}
+
+/// How far either side of a section row's controls its lines stop.
+const LINES_CLEARANCE: f32 = 4.0;
+
+/// What a section row draws under its content, as `(x, width, colour)`
+/// strips down the row, on a timeline part `w` wide from `x0`: the loop's
+/// tint, then its edges and the playhead, each a 1 px line, but none
+/// across the `controls`' box (and [`LINES_CLEARANCE`] beside it).
+pub(super) fn section_marks(
+    lines: SectionPlayhead,
+    x0: f32,
+    w: f64,
+    controls: Option<Rectangle>,
+) -> Vec<(f32, f32, Color)> {
+    let clear = |x: f32| {
+        controls.is_some_and(|c| x >= c.x - LINES_CLEARANCE && x <= c.x + c.width + LINES_CLEARANCE)
+    };
+    let mut marks = Vec::new();
+    if let Some(((left, right), edges)) = lines
+        .loop_range
+        .and_then(|range| loop_marks(range, lines.view_start_ms, lines.span_ms, w))
+    {
+        marks.push((
+            x0 + left as f32,
+            (right - left) as f32,
+            alpha(Studio::ACCENT, LOOP_TINT),
+        ));
+        for edge in edges {
+            let x = crisp(x0 + edge);
+            if !clear(x) {
+                marks.push((x - 0.5, 1.0, alpha(Studio::ACCENT_BRIGHT, LOOP_EDGE_ALPHA)));
+            }
+        }
+    }
+    if let Some(px) = playhead_x(lines.position_ms, lines.view_start_ms, lines.span_ms, w) {
+        let x = crisp(x0 + px as f32);
+        if !clear(x) {
+            marks.push((x - 0.5, 1.0, Studio::PLAYHEAD));
+        }
+    }
+    marks
+}
+
+impl iced::advanced::Widget<Message, Theme, Renderer> for SectionLines<'_> {
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
+        vec![iced::advanced::widget::Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        use iced::advanced::Renderer as _;
+        let b = layout.bounds();
+        let x0 = b.x + TIMELINE_H_MARGIN + TRACK_HEADER_W;
+        let w = f64::from(b.width - TRACK_HEADER_W - 2.0 * TIMELINE_H_MARGIN);
+        // The controls: the last of the content's row.
+        let controls = layout
+            .children()
+            .next()
+            .and_then(|row| row.children().last())
+            .map(|c| c.bounds())
+            .filter(|c| c.width > 0.0);
+        for (x, width, color) in section_marks(self.lines, x0, w, controls) {
+            renderer.fill_quad(
+                iced::advanced::renderer::Quad {
+                    bounds: Rectangle::new(Point::new(x, b.y), Size::new(width, b.height)),
+                    ..iced::advanced::renderer::Quad::default()
+                },
+                color,
+            );
+        }
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &Event,
+        layout: iced::advanced::Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: iced::Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, Message, Theme, Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
 }
 
 impl<M> canvas::Program<M> for LoopBand {
@@ -1607,30 +1872,25 @@ impl<M> canvas::Program<M> for LoopBand {
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let w = f64::from(bounds.width - TRACK_HEADER_W - 2.0 * TIMELINE_H_MARGIN);
-        if w > 0.0 && self.span_ms > 0 {
-            let x = |at: i64| {
-                ((at - self.view_start_ms) as f64 / self.span_ms as f64 * w).clamp(0.0, w)
-            };
-            let (left, right) = (x(self.start_ms), x(self.end_ms));
-            if right > left {
-                let x0 = TIMELINE_H_MARGIN + TRACK_HEADER_W;
-                frame.fill_rectangle(
-                    Point::new(x0 + left as f32, RULER_HEIGHT),
-                    Size::new((right - left) as f32, bounds.height - RULER_HEIGHT),
-                    alpha(Studio::ACCENT, 0.05),
+        if let Some(((left, right), edges)) = self
+            .range
+            .and_then(|range| loop_marks(range, self.view_start_ms, self.span_ms, w))
+        {
+            let x0 = TIMELINE_H_MARGIN + TRACK_HEADER_W;
+            frame.fill_rectangle(
+                Point::new(x0 + left as f32, 0.0),
+                Size::new((right - left) as f32, bounds.height),
+                alpha(Studio::ACCENT, LOOP_TINT),
+            );
+            // Its edges, faint, where they are in the view.
+            for edge in edges {
+                let x = crisp(x0 + edge);
+                frame.stroke(
+                    &Path::line(Point::new(x, 0.0), Point::new(x, bounds.height)),
+                    canvas::Stroke::default()
+                        .with_color(alpha(Studio::ACCENT_BRIGHT, LOOP_EDGE_ALPHA))
+                        .with_width(1.0),
                 );
-                // Its edges, faint, where they are in the view.
-                for (edge, at) in [(left, self.start_ms), (right, self.end_ms)] {
-                    if at >= self.view_start_ms && at <= self.view_start_ms + self.span_ms {
-                        let x = crisp(x0 + (edge as f32).min(w as f32 - 0.5));
-                        frame.stroke(
-                            &Path::line(Point::new(x, RULER_HEIGHT), Point::new(x, bounds.height)),
-                            canvas::Stroke::default()
-                                .with_color(alpha(Studio::ACCENT_BRIGHT, 0.35))
-                                .with_width(1.0),
-                        );
-                    }
-                }
             }
         }
         vec![frame.into_geometry()]

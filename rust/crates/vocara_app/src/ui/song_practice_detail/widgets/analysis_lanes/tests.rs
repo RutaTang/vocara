@@ -368,6 +368,45 @@ fn the_lanes_show_their_labels_and_chips() {
     assert!(ui.find("Loudness").is_ok(), "every tab, on or off");
 }
 
+// A take whose only clip was deleted read "Pitch is available for recorded
+// WAV takes." in its Pitch lane, as if its format were the trouble; its
+// other analysis lanes alike.
+#[test]
+fn an_empty_takes_analysis_lanes_say_it_has_no_audio() {
+    use crate::ui::song_practice_detail::widgets::mixer_shared::testing::nth;
+    let empty = AudioTrack::new("t1", AudioTrackKind::Vocal, "Take 1", at());
+    let lanes = [
+        AnalysisLane::Pitch,
+        AnalysisLane::Loudness,
+        AnalysisLane::Spectrogram,
+        AnalysisLane::Power,
+    ];
+    let mut ui = Simulator::with_size(
+        Settings::default(),
+        Size::new(1440.0, 900.0),
+        Element::from(analysis_lanes(&empty, lanes.into_iter().collect(), 2000, 0)),
+    );
+    for n in 0..lanes.len() {
+        assert!(ui.find(nth(NO_AUDIO_HINT, n)).is_ok(), "lane {n} says so");
+    }
+    for hint in [NO_SPECTROGRAM_HINT, NO_POWER_HINT, NO_LOUDNESS_HINT] {
+        assert!(ui.find(hint).is_err(), "{hint}");
+    }
+    assert!(ui
+        .find("Pitch is available for recorded WAV takes.")
+        .is_err());
+    // A take with audio but no analysis still says what it is available
+    // for.
+    let t = track(0, 1000);
+    let mut ui = Simulator::with_size(
+        Settings::default(),
+        Size::new(1440.0, 900.0),
+        Element::from(analysis_lanes(&t, lanes.into_iter().collect(), 2000, 0)),
+    );
+    assert!(ui.find(NO_AUDIO_HINT).is_err());
+    assert!(ui.find(NO_LOUDNESS_HINT).is_ok());
+}
+
 #[test]
 fn a_chip_toggles_its_lane() {
     let t = track(0, 1000);
@@ -574,6 +613,81 @@ fn a_press_on_a_chip_is_the_chips_not_the_lanes() {
         [move_to(x, LANE_CY), press(), release()],
     );
     assert!(matches!(messages.as_slice(), [Message::EditNote(id)] if id == "n1"));
+}
+
+// A note at the lane's end was placed wholly past it: neither seen nor
+// opened there. One near the end showed its glyph and a letter.
+#[test]
+fn a_note_at_the_lanes_end_shows_its_label_inside_the_lane_and_opens() {
+    let mut t = track(0, 10000);
+    t.notes = vec![
+        note("near", 9600, None, "Sharp on the last word"),
+        note("end", 10000, None, "Breath"),
+    ];
+    let mut ui = LiveUi::new(Size::new(LANE_W, 56.0));
+    for (id, label) in [("near", "Sharp on the last word"), ("end", "Breath")] {
+        let shown = ui
+            .find(notes_view(&t, 0), label)
+            .unwrap_or_else(|| panic!("{label}"))
+            .bounds();
+        assert!(
+            shown.x >= TRACK_HEADER_W && shown.x + shown.width <= LANE_W,
+            "{label} inside the lane: {shown:?}"
+        );
+        let messages = ui.run(
+            notes_view(&t, 0),
+            [move_to(shown.center_x(), LANE_CY), press(), release()],
+        );
+        assert!(
+            matches!(messages.as_slice(), [Message::EditNote(n)] if n == id),
+            "{label}: {messages:?}"
+        );
+    }
+}
+
+// Notes close together drew their labels over each other, down to
+// fragments ("E", "ʋ"), some notes hidden whole.
+#[test]
+fn a_notes_label_stops_where_the_next_note_starts_and_each_opens() {
+    let mut t = track(0, 10000);
+    t.notes = vec![
+        note("a", 1000, None, "First note with a long label"),
+        note("b", 1500, Some(3000), "A range that runs on"),
+        note("c", 1520, None, "Squeezed"),
+        note("d", 2000, None, "Last"),
+    ];
+    let body = f64::from(LANE_W - TRACK_HEADER_W);
+    let x = |ms: i64| TRACK_HEADER_W + lane_x_of(ms, 10000, 0, body) as f32;
+    let mut ui = LiveUi::new(Size::new(LANE_W, 56.0));
+    let text = |ui: &mut LiveUi, label: &str| {
+        ui.find(notes_view(&t, 0), label)
+            .unwrap_or_else(|| panic!("{label}"))
+            .bounds()
+    };
+    let a = text(&mut ui, "First note with a long label");
+    assert!(a.x + a.width <= x(1500) + 0.5, "{a:?} stops at b");
+    // c starts 2 px into b: b's label has no room, its glyph alone shows.
+    let b = text(&mut ui, "A range that runs on");
+    assert_eq!(b.width, 0.0, "{b:?} shows no text");
+    let c = text(&mut ui, "Squeezed");
+    assert!(c.x + c.width <= x(2000) + 0.5, "{c:?} stops at d");
+    // Each opens from where it shows: a and d by their labels, b by its
+    // bar past c, c by its glyph.
+    for (id, at) in [
+        ("a", a.x + 4.0),
+        ("b", x(2800)),
+        ("c", x(1520) + 10.0),
+        ("d", x(2000) + 10.0),
+    ] {
+        let messages = ui.run(
+            notes_view(&t, 0),
+            [move_to(at, LANE_CY), press(), release()],
+        );
+        assert!(
+            matches!(messages.as_slice(), [Message::EditNote(n)] if n == id),
+            "{id}: {messages:?}"
+        );
+    }
 }
 
 // --------------------------------------------------- pure geometry
@@ -1115,4 +1229,94 @@ fn a_playhead_tick_redraws_the_playheads_and_the_power_spectrum_not_the_envelope
     // A new analysis (a new Arc) is drawn again.
     let again = analyzed(&sine(48000, 220.0, SR as f64)).metrics;
     assert_eq!(frames.draw(view(260, again)), 1, "a new analysis redraws");
+}
+
+// At 1100 px with the side panels open the lane tabs ran past the lane,
+// the last one cut to "Tec" with no sign the strip scrolled on.
+#[test]
+fn the_lane_tabs_fade_out_at_an_edge_with_more_beyond() {
+    assert_eq!(
+        more_beyond(
+            Rectangle::new(Point::ORIGIN, Size::new(200.0, 28.0)),
+            Rectangle::new(Point::ORIGIN, Size::new(390.0, 28.0)),
+            Vector::ZERO
+        ),
+        (false, true)
+    );
+    assert_eq!(
+        more_beyond(
+            Rectangle::new(Point::ORIGIN, Size::new(200.0, 28.0)),
+            Rectangle::new(Point::ORIGIN, Size::new(390.0, 28.0)),
+            Vector::new(190.0, 0.0)
+        ),
+        (true, false)
+    );
+    // The lit Spectrogram tab, cut by the strip's right edge, is faded to
+    // the arrange's background there; the lit Pitch tab, whole at the left,
+    // is not.
+    let lanes: BTreeSet<AnalysisLane> = [AnalysisLane::Pitch, AnalysisLane::Spectrogram].into();
+    let view = |width: f32| -> Element<'static, Message> {
+        container(lane_toolbar(&lanes, "t1"))
+            .width(width)
+            .style(fill(Studio::BACKGROUND))
+            .into()
+    };
+    let mut wide = LiveUi::new(Size::new(600.0, LANE_TOOLBAR_HEIGHT));
+    let spectrogram = wide
+        .find(view(600.0), "Spectrogram")
+        .expect("the tab")
+        .bounds();
+    let pitch = wide.find(view(600.0), "Pitch").expect("the tab").bounds();
+    let width = spectrogram.center_x().round();
+    let mut ui = LiveUi::new(Size::new(width, LANE_TOOLBAR_HEIGHT));
+    let frame = ui.snapshot(view(width));
+    let y = (LANE_TOOLBAR_HEIGHT / 2.0) as usize;
+    let near = |px: [u8; 4], c: Color| {
+        let c = c.into_rgba8();
+        (0..3).all(|i| px[i].abs_diff(c[i]) <= 6)
+    };
+    let edge = frame.pixel(width as usize - 1, y);
+    assert!(
+        near(edge, Studio::BACKGROUND),
+        "faded at the edge: {edge:?}"
+    );
+    let lit = frame.pixel((pitch.x - 4.0) as usize, y);
+    assert!(
+        near(lit, Studio::CONTROL_ACTIVE),
+        "the first tab whole: {lit:?}"
+    );
+}
+
+#[test]
+fn chips_stop_at_the_next_and_stay_inside_the_lane() {
+    let places = |chips: &[(f32, Option<f32>, f32)]| chip_places(chips, 1000.0);
+    // Near the end and at it: held inside, whole.
+    assert_eq!(places(&[(980.0, None, 80.0)]), [(920.0, 80.0)]);
+    assert_eq!(places(&[(1000.0, None, 80.0)]), [(920.0, 80.0)]);
+    // Out of the view: left where it is.
+    assert_eq!(places(&[(1010.0, None, 80.0)]), [(1010.0, 80.0)]);
+    // A label stops at the next chip's start.
+    assert_eq!(
+        places(&[(100.0, None, 120.0), (150.0, None, 60.0)]),
+        [(100.0, 50.0), (150.0, 60.0)]
+    );
+    // No room for a letter: the glyph alone, moved back to end there.
+    assert_eq!(
+        places(&[(100.0, None, 120.0), (110.0, None, 60.0)]),
+        [(88.0, CHIP_ICON_ONLY), (110.0, 60.0)]
+    );
+    // A range's label stops at a chip on its bar; the bar stays put.
+    assert_eq!(
+        places(&[(100.0, Some(300.0), 200.0), (150.0, None, 60.0)]),
+        [(100.0, 50.0), (150.0, 60.0)]
+    );
+    assert_eq!(
+        places(&[(100.0, Some(300.0), 200.0), (120.0, None, 60.0)]),
+        [(100.0, CHIP_ICON_ONLY), (120.0, 60.0)]
+    );
+    // A chip held inside at the end moves the one before it on.
+    assert_eq!(
+        places(&[(950.0, None, 40.0), (1000.0, None, 80.0)]),
+        [(898.0, CHIP_ICON_ONLY), (920.0, 80.0)]
+    );
 }

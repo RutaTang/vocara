@@ -462,6 +462,7 @@ impl SongPracticeDetailScreen {
                 self.menu = Some(OpenMenu::Clip { track_id, clip_id });
                 return;
             }
+            track_row::Message::Rename => return self.rename_track(id, step),
             track_row::Message::ContextMenu => {
                 // A clip selected on the take stays so.
                 if self.vm.selected_track_id() != Some(id) || self.vm.selected_bus_id().is_some() {
@@ -755,7 +756,7 @@ impl SongPracticeDetailScreen {
             X::SetTrackBus { id, bus_id } => self
                 .vm
                 .mixer_do(|m, h| m.set_track_bus(h, &id, bus_id.as_deref())),
-            X::DeleteTrack { id } => return self.delete_track(&id, step),
+            X::TrackMenu { id, action } => return self.track_action_on(id, action, step),
             X::ToggleBusMute { id } => self.vm.mixer_do(|m, h| m.toggle_bus_mute(h, &id)),
             X::ToggleBusSolo { id } => self.vm.mixer_do(|m, h| m.toggle_bus_solo(h, &id)),
             X::SetBusVolumeLive { id, volume } => {
@@ -775,11 +776,7 @@ impl SongPracticeDetailScreen {
             X::SetBusOutput { id, output_bus_id } => self
                 .vm
                 .mixer_do(|m, h| m.set_bus_output(h, &id, output_bus_id.as_deref())),
-            X::RenameBus { id, current } => return self.rename_bus(id, &current, step),
-            X::DeleteBus { id, name } => {
-                self.ask(confirm_delete_bus(&name), Asked::DeleteBus(id), step);
-                return;
-            }
+            X::BusMenu { id, action } => return self.bus_action_on(id, action, step),
             X::CreateBus => self.vm.mixer_do(|m, h| m.create_bus(h, "")),
             X::SetMasterVolumeLive { gain } => {
                 self.owe(Owed::MasterVolume(Source::Mixer(None)));
@@ -1500,9 +1497,10 @@ impl SongPracticeDetailScreen {
         // clip?" did not say which.
         let clip = self.vm.track_by_id(&track_id).and_then(|t| {
             let start = t.clip_by_id(&clip_id)?.start_ms;
+            let others = t.clips.iter().filter(|c| c.id != clip_id);
             Some(format!(
                 "the clip at {} on \"{}\"",
-                lyrics_panel::lyric_time(start),
+                clip_start_label(start, others.map(|c| c.start_ms)),
                 t.display_name
             ))
         });
@@ -1718,6 +1716,12 @@ impl SongPracticeDetailScreen {
         let Some(OpenMenu::Track(id)) = self.menu.take() else {
             return;
         };
+        self.track_action_on(id, action, step);
+    }
+
+    /// A lane menu's `action` on take `id`: from its lane's menu, or its
+    /// mixer strip's (`mixer_strip::Message::TrackMenu`).
+    fn track_action_on(&mut self, id: String, action: TrackAction, step: &mut Step) {
         let Some(track) = self.vm.track_by_id(&id) else {
             return;
         };
@@ -1789,6 +1793,12 @@ impl SongPracticeDetailScreen {
         let Some(OpenMenu::Bus(id)) = self.menu.take() else {
             return;
         };
+        self.bus_action_on(id, action, step);
+    }
+
+    /// A bus menu's `action` on bus `id`: from its lane's menu, or its mixer
+    /// strip's (`mixer_strip::Message::BusMenu`).
+    fn bus_action_on(&mut self, id: String, action: BusAction, step: &mut Step) {
         let Some(bus) = self
             .vm
             .practice()
@@ -2120,4 +2130,20 @@ impl SongPracticeDetailScreen {
 /// `Duration(milliseconds: ms)`, never before 0.
 fn millis(ms: i64) -> Duration {
     Duration::from_millis(u64::try_from(ms).unwrap_or(0))
+}
+
+/// Where a clip starting at `start_ms` starts, as the ruler reads it: its
+/// tenth too ("0:00.9", the ruler's format at that precision) where it is
+/// off the whole second or another clip of its take (starting at `others`)
+/// starts in the same second. To the second alone, a clip at 0:00.9 read
+/// "0:00", and two clips starting in one second read alike.
+pub(super) fn clip_start_label(start_ms: i64, mut others: impl Iterator<Item = i64>) -> String {
+    use crate::ui::core::widgets::waveform_painter::{ruler_label, ruler_tick_label};
+    let second = |ms: i64| ms.max(0) / 1000;
+    let off_the_second = start_ms.max(0) % 1000 >= 100;
+    if off_the_second || others.any(|o| second(o) == second(start_ms)) {
+        ruler_tick_label(start_ms, 100)
+    } else {
+        ruler_label(start_ms)
+    }
 }

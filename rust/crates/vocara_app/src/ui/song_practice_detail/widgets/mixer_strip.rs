@@ -50,8 +50,10 @@
 //!   showing mid-drag owes its commit to the screen.
 //! - No pointer cancel or second finger reaches a desktop mouse control, so
 //!   those Dart cases have no counterpart.
-//! - The rename and delete prompts are the host's: the desk reports
-//!   [`Message::RenameBus`] / [`Message::DeleteBus`] where the Dart desk
+//! - A strip's right-click menu is its lane's (colour, rename, duplicate,
+//!   delete; `track_context_menu`), and the desk reports its rows as the
+//!   lane menu's actions ([`Message::TrackMenu`] / [`Message::BusMenu`]):
+//!   the rename and delete prompts are the host's, where the Dart desk
 //!   opened `showRenameDialog` / `confirmDeleteBus` and then called the
 //!   mixer. A take's delete moved from its strip's trash icon to its right
 //!   click menu (the bus's always had one).
@@ -82,7 +84,10 @@ use vocara_services::app_settings_service::AppSettingsService;
 
 use super::left_panel::MASTER;
 use super::mixer_shared::{keyed_row, tap, MenuItem, Opens, PopupMenu};
-use super::track_row::{bus_color, take_color};
+use super::track_context_menu::{
+    bus_context_menu, strip_track_menu, BusAction, BusMenu, TrackAction, TrackMenu,
+};
+use super::track_row::{bus_auto_color, bus_color, colour_menu, take_color};
 use crate::ui::core::theme::{self, alpha, font, radius, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::controls::{
@@ -183,9 +188,10 @@ pub enum Message {
     SetTrackPanLive { id: String, pan: f64 },
     /// `vm.mixer.setTrackBus(id, busId)`: a take's output (`None` = master).
     SetTrackBus { id: String, bus_id: Option<String> },
-    /// `onDeleteTrack(track)`: the take strip's menu's "Delete take" (a
-    /// right click on the strip).
-    DeleteTrack { id: String },
+    /// A row of a take strip's right-click menu
+    /// (`track_context_menu::strip_track_menu`): the lane menu's action on
+    /// take `id`, as the host runs it from the lane.
+    TrackMenu { id: String, action: TrackAction },
     /// `vm.mixer.toggleBusMute(id)`.
     ToggleBusMute { id: String },
     /// `vm.mixer.toggleBusSolo(id)`.
@@ -202,14 +208,12 @@ pub enum Message {
         id: String,
         output_bus_id: Option<String>,
     },
-    /// The bus menu's Rename: the host asks for a name
-    /// (`showRenameDialog(current: name, title: 'Rename bus', hint: 'Bus
-    /// name')`) and, unless cancelled, calls `vm.mixer.renameBus(id, name)`.
-    RenameBus { id: String, current: String },
-    /// The bus strip's menu's "Delete bus": the host asks first (`confirmDeleteBus(name)`, as the timeline lane's Delete does:
-    /// the bus's FX chain and every send into it go with it, with no undo)
-    /// and, confirmed, calls `vm.mixer.deleteBus(id)`.
-    DeleteBus { id: String, name: String },
+    /// A row of a bus strip's right-click menu, the bus lane's
+    /// (`track_context_menu::bus_context_menu`): its action on bus `id`,
+    /// as the host runs it from the lane (Rename asks for a name, Delete
+    /// asks first: the bus's FX chain and every send into it go with it,
+    /// with no undo).
+    BusMenu { id: String, action: BusAction },
     /// `vm.mixer.createBus()`: the add-bus tile.
     CreateBus,
     /// `vm.mixer.setMasterVolumeLive(gain)`.
@@ -795,18 +799,20 @@ fn track_channel<'a>(
         vec![Message::SelectTrack { id: id.to_string() }],
         None,
     );
-    PopupMenu::new(
+    let (current_color_value, auto_color) = colour_menu(t);
+    let menu = strip_track_menu(&TrackMenu {
+        is_vocal: !t.is_backing(),
+        current_color_value,
+        auto_color,
+        ..TrackMenu::default()
+    });
+    PopupMenu::with_menu(
         selectable,
-        vec![MenuItem::new(
-            if t.is_backing() {
-                "Delete"
-            } else {
-                "Delete take"
-            },
-            vec![Message::DeleteTrack { id: id.to_string() }],
-        )
-        .danger(true)],
-        ROUTE_MENU_WIDTH,
+        menu,
+        move |action| Message::TrackMenu {
+            id: id.to_string(),
+            action,
+        },
         Opens::AtSecondaryPress,
     )
     .on_open(vec![Message::SelectTrackForMenu { id: id.to_string() }])
@@ -896,31 +902,23 @@ fn bus_channel<'a>(b: &'a FxBus, selected: bool, buses: &'a [Arc<FxBus>]) -> Ele
     });
     let frame = strip_frame(body, STRIP_WIDTH, bus_accent(b), selected);
     let selectable = tap(frame, vec![Message::SelectBus { id: id.to_string() }], None);
-    PopupMenu::new(
+    // The bus lane's menu: its colour, Rename, Duplicate and Delete. The
+    // strip offered Rename and Delete alone.
+    let menu = bus_context_menu(&BusMenu {
+        current_color_value: b.color_value,
+        default_color: bus_auto_color(b),
+    });
+    PopupMenu::with_menu(
         selectable,
-        vec![
-            MenuItem::new(
-                "Rename",
-                vec![Message::RenameBus {
-                    id: id.to_string(),
-                    current: b.name.clone(),
-                }],
-            ),
-            MenuItem::new("Delete bus", vec![delete_bus(b)]).danger(true),
-        ],
-        ROUTE_MENU_WIDTH,
+        menu,
+        move |action| Message::BusMenu {
+            id: id.to_string(),
+            action,
+        },
         Opens::AtSecondaryPress,
     )
     .on_open(vec![Message::SelectBus { id: id.to_string() }])
     .into()
-}
-
-/// Deleting `b` (asked first by the host, see [`Message::DeleteBus`]).
-fn delete_bus(b: &FxBus) -> Message {
-    Message::DeleteBus {
-        id: b.id.clone(),
-        name: b.name.clone(),
-    }
 }
 
 /// The add-bus tile that adds a new FX bus to the mixer: 40 px wide,

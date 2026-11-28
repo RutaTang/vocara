@@ -29,7 +29,6 @@ use iced::advanced::widget::{operation, tree, Id, Operation, Tree};
 use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
 use iced::alignment::Vertical;
 use iced::widget::scrollable::AbsoluteOffset;
-use iced::widget::text::Wrapping;
 use iced::widget::{column, container, row, Column, Space};
 use iced::{
     keyboard, mouse, Alignment, Background, Border, Element, Event, Length, Padding, Point,
@@ -536,6 +535,29 @@ impl<'a, M: Clone + 'a> PopupMenu<'a, M> {
         }
     }
 
+    /// `trigger`, opening `menu` (a menu card of its own, as the arrange's
+    /// lane menus are) as `opens` says; whatever it reports is `on_pick`'s,
+    /// and closes it.
+    pub fn with_menu<A: 'a>(
+        trigger: impl Into<Element<'a, M>>,
+        menu: Element<'a, A>,
+        on_pick: impl Fn(A) -> M + 'a,
+        opens: Opens,
+    ) -> Self {
+        let picked = Rc::new(Cell::new(false));
+        let close = Rc::clone(&picked);
+        Self {
+            trigger: trigger.into(),
+            menu: menu.map(move |a| {
+                close.set(true);
+                on_pick(a)
+            }),
+            picked,
+            opens,
+            on_open: Vec::new(),
+        }
+    }
+
     /// Reports `messages` as the menu opens, before any pick (a strip
     /// selects its channel as its right-click menu opens).
     pub fn on_open(mut self, messages: Vec<M>) -> Self {
@@ -976,10 +998,127 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for MenuOverlay<'_, '_, M> {
 /// Marks a menu's current row for [`reveal_current`].
 struct CurrentRow;
 
+/// `content`, marked as its menu's current row for [`reveal_current`] (the
+/// studio menus' rows, `track_context_menu::MenuRow`, which are buttons).
+pub(super) fn current_row<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    Element::new(Current {
+        content: content.into(),
+    })
+}
+
+/// [`current_row`]'s widget: its content, reporting [`CurrentRow`].
+struct Current<'a, M> {
+    content: Element<'a, M>,
+}
+
+impl<M> Widget<M, Theme, Renderer> for Current<'_, M> {
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        operation.custom(None, layout.bounds(), &mut CurrentRow);
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+}
+
 /// Scrolls the menu laid out as `node` so its current row shows, centred
 /// where the list allows; a menu with no current row, or one that fits,
-/// stays at its top.
-fn reveal_current<M>(
+/// stays at its top. The studio menus (`track_context_menu::MenuHost`)
+/// open this way too.
+pub(super) fn reveal_current<M>(
     menu: &mut Element<'_, M>,
     tree: &mut Tree,
     node: &layout::Node,
@@ -1083,12 +1222,15 @@ impl<'a, M: Clone + 'a> MenuRow<'a, M> {
     /// gives every row the check's column.
     fn new(item: MenuItem<M>, picked: Rc<Cell<bool>>, checks: bool) -> Self {
         let (color, font) = label_style(&item);
+        // One line, ellipsized, as the inspector's menus set a name: a long
+        // bus name ("Long Reverb Hall Bus Name") was cut without one.
         let mut labels = column![container(
-            text(item.label)
-                .size(13)
+            studio_text(item.label)
+                .size(13.0)
+                .line_height(iced::Pixels(LABEL_LINE))
                 .font(font)
                 .color(color)
-                .wrapping(Wrapping::None)
+                .ellipsis(1)
         )
         .width(Length::Fill)
         .clip(true)];

@@ -1388,6 +1388,87 @@ fn a_horizontal_swipe_or_shift_wheel_pans_the_view() {
     assert_eq!(view::wheel_pan_ms(-60.0, 0.0, false, 0.0, 60000), None);
 }
 
+// A muted bus's lane kept the full-strength waveform of what fed it while
+// the master went silent; a muted take's clips dim.
+#[test]
+fn a_muted_or_solo_silenced_bus_lane_dims_as_a_muted_take() {
+    use crate::ui::song_practice_detail::view_model::mixer_controller::resolve_solo;
+    use vocara_model::models::audio_fx::TrackFx;
+    use vocara_model::models::fx_bus::FxBus;
+    let bus = |id: &str, muted: bool, soloed: bool| FxBus {
+        muted,
+        soloed,
+        ..FxBus::new(id, id, TrackFx::flat())
+    };
+    let none: [AudioTrack; 0] = [];
+    let buses = [bus("a", true, false), bus("b", false, false)];
+    let solo = resolve_solo(&none, &buses);
+    assert!(view::bus_unheard(&buses[0], &solo), "muted");
+    assert!(!view::bus_unheard(&buses[1], &solo));
+    // Another bus soloed silences it, as a solo silences the other takes.
+    let buses = [bus("a", false, false), bus("b", false, true)];
+    let solo = resolve_solo(&none, &buses);
+    assert!(view::bus_unheard(&buses[0], &solo), "silenced by b's solo");
+    assert!(!view::bus_unheard(&buses[1], &solo));
+    // Dimmed by as much as a muted take's waveform.
+    use crate::ui::core::theme::clip;
+    let take = (clip::WAVEFORM_MUTED * clip::MUTED_OPACITY) / clip::WAVEFORM;
+    let lane = view::envelope_opacity(true) / view::envelope_opacity(false);
+    assert!((lane - take).abs() < 1e-6, "{lane} vs {take}");
+    assert_eq!(view::envelope_opacity(false), view::ENVELOPE_OPACITY);
+}
+
+// The playhead and the loop's edges ran through a section row's controls
+// ("Accompaniment | Original", "New take", the interpretation pop-up):
+// they now pass under the row, clear of its controls.
+#[test]
+fn a_section_rows_lines_stay_clear_of_its_controls() {
+    use crate::ui::core::theme::Studio;
+    use iced::{Color, Rectangle};
+    let lines = |position_ms: i64| view::SectionPlayhead {
+        position_ms,
+        span_ms: 10_000,
+        view_start_ms: 0,
+        loop_range: Some((2000, 9000)),
+    };
+    // The timeline part from x 100, 1000 px wide; the controls at 580..640.
+    let controls = Some(Rectangle::new(
+        Point::new(580.0, 4.0),
+        Size::new(60.0, 22.0),
+    ));
+    let playheads = |marks: &[(f32, f32, Color)]| {
+        marks
+            .iter()
+            .filter(|m| m.2 == Studio::PLAYHEAD)
+            .map(|m| m.0)
+            .collect::<Vec<_>>()
+    };
+    // Under the controls (x 600): not drawn; clear of them (x 200): drawn.
+    let under = view::section_marks(lines(5000), 100.0, 1000.0, controls);
+    assert!(playheads(&under).is_empty(), "{under:?}");
+    let clear = view::section_marks(lines(1000), 100.0, 1000.0, controls);
+    assert_eq!(playheads(&clear), [200.0]);
+    // The loop's edges (x 300 and 1000) and its tint, clear of them too.
+    let edges: Vec<f32> = clear
+        .iter()
+        .filter(|m| m.1 == 1.0 && m.2 != Studio::PLAYHEAD)
+        .map(|m| m.0)
+        .collect();
+    assert_eq!(edges, [300.0, 1000.0]);
+    let looped = view::SectionPlayhead {
+        loop_range: Some((2000, 5000)),
+        ..lines(1000)
+    };
+    let marks = view::section_marks(looped, 100.0, 1000.0, controls);
+    assert!(
+        !marks.iter().any(|m| m.1 == 1.0 && m.0 == 600.0),
+        "the edge under the controls: {marks:?}"
+    );
+    // A row with no controls (Master's) draws every line.
+    let marks = view::section_marks(lines(5000), 100.0, 1000.0, None);
+    assert_eq!(playheads(&marks), [600.0]);
+}
+
 // ------------------------------------------------- loading and its errors
 
 // home_reopen_test: 'a practice that cannot be loaded still has a way back'
@@ -2984,6 +3065,55 @@ fn the_interpretation_switcher_opens_its_menu_and_creates_one() {
         .collect();
     assert_eq!(names, ["Interpretation 1", "Tender"]);
     assert!(h.shows("Tender"), "the chip shows the new interpretation");
+}
+
+// With twenty interpretations at the smallest window the menu opened at
+// its top: the current one (the twentieth) was checked out of sight, and
+// New, Rename and Delete lay below the fold with no sign the menu scrolled.
+#[test]
+fn a_long_interpretation_menu_opens_on_the_current_one_with_its_actions_in_sight() {
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.versions = (1..=20)
+        .map(|n| {
+            Arc::new(TakeVersion::new(
+                format!("v{n}"),
+                format!("Interpretation {n}"),
+                at(),
+            ))
+        })
+        .collect();
+    p.active_version_id = Some("v20".into());
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    h.size = Size::new(1100.0, 720.0);
+    h.click("Interpretation 20");
+    assert_eq!(h.screen.open_menu(), Some(&OpenMenu::Interpretations));
+    let shown = |h: &Harness, label: &str, n: usize| {
+        let target = h.ui().find(nth(label, n)).ok()?;
+        target.visible_bounds().map(|v| (v, target.bounds()))
+    };
+    // The chip reads it too: the menu's row is the second.
+    let (row, whole) = shown(&h, "Interpretation 20", 1).expect("the current row in view");
+    assert_eq!(row.height, whole.height, "whole, not cut at an edge");
+    assert!(
+        shown(&h, "Interpretation 1", 0).is_none(),
+        "the list opened scrolled to it"
+    );
+    for action in ["New interpretation", "Rename", "Delete"] {
+        let (seen, whole) = shown(&h, action, 0).unwrap_or_else(|| panic!("{action} in sight"));
+        assert_eq!(seen.height, whole.height, "{action} whole");
+        assert!(seen.y > row.y, "{action} under the list");
+    }
+    // The list's edge cuts a row half through: it reads as one that scrolls.
+    let (top, whole) = (1..20)
+        .find_map(|n| shown(&h, &format!("Interpretation {n}"), 0))
+        .expect("rows above the current one");
+    assert!(
+        top.height < whole.height,
+        "the topmost row shown is cut: {top:?} of {whole:?}"
+    );
 }
 
 // The interpretation's delete was the one delete dialog that did not say

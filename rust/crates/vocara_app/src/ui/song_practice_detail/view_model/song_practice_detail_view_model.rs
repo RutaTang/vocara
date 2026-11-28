@@ -264,10 +264,9 @@ pub fn clamp_note_end(n: &PracticeNote, boundary_ms: i64) -> PracticeNote {
 }
 
 /// The parts of `deleted`'s span that no clip in `remaining` still covers:
-/// where the lane falls silent once it goes, in timeline order. A take's
-/// notes are the lane's, at absolute times, so only what lies there goes
-/// with the clip — a punch-in deleted from over its original took the notes
-/// the original still played under.
+/// where the lane falls silent once it goes, in timeline order. A range
+/// note the delete keeps is clamped at the first of them after its start,
+/// so it doesn't run on into silence.
 pub fn uncovered_spans(deleted: &AudioClip, remaining: &[AudioClip]) -> Vec<(i64, i64)> {
     let mut spans = vec![(deleted.start_ms, deleted.end_ms())];
     for c in remaining {
@@ -303,14 +302,111 @@ pub fn clip_heard_at(clips: &[AudioClip], ms: i64) -> Option<usize> {
         .map(|v| v.clip)
 }
 
-/// What rides a clip being dragged: the notes and technique markers that
-/// lay on its audio when the drag began ([`clip_heard_at`]), as they were
-/// then, and the clip's start then. Each live move puts them where they
-/// were, moved by the clip's travel since: a note the clip passes over is
-/// not swept along, and a drag back returns everything where it was. The
-/// notes stayed at their times while the clip moved away, so its delete,
-/// which takes "the notes inside it", took other audio's notes and left its
-/// own.
+/// Which clip a note or technique marker belongs to, as [`ClipOwners`]
+/// decided it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Owner {
+    /// It lies on this clip's audio.
+    Clip(String),
+    /// It lay in silence, on a lane of these clips (their ids, sorted).
+    Silence(Vec<String>),
+}
+
+impl Owner {
+    /// The positional rule: the clip heard at `ms` on `track`
+    /// ([`clip_heard_at`]), or silence.
+    fn at(track: &AudioTrack, ms: i64) -> Owner {
+        match clip_heard_at(&track.clips, ms) {
+            Some(i) => Owner::Clip(track.clips[i].id.clone()),
+            None => Owner::Silence(lane_clip_ids(track)),
+        }
+    }
+
+    /// Whether the decision still stands for a mark starting at `ms` on
+    /// `track`: its clip is still on the lane and the mark starts inside it,
+    /// or, for silence, the lane still has the clips it had then. A split or
+    /// a merge (new clip ids), new audio on the lane, or a reload that moved
+    /// the clip puts the mark back to the positional rule. A drag changes
+    /// neither, so a clip dropped over a mark doesn't adopt it.
+    fn holds(&self, track: &AudioTrack, ms: i64) -> bool {
+        match self {
+            Owner::Clip(id) => track
+                .clips
+                .iter()
+                .any(|c| c.id == *id && ms >= c.start_ms && ms < c.end_ms()),
+            Owner::Silence(ids) => *ids == lane_clip_ids(track),
+        }
+    }
+}
+
+fn lane_clip_ids(track: &AudioTrack) -> Vec<String> {
+    let mut ids: Vec<String> = track.clips.iter().map(|c| c.id.clone()).collect();
+    ids.sort();
+    ids
+}
+
+/// Which clip each note and technique marker belongs to while the screen is
+/// open: what a dragged clip carries and what a deleted clip takes. The
+/// store keeps no owner, so a mark is first decided by where it lies (the
+/// positional rule, [`Owner::at`]): when the practice loads, and when the
+/// page creates it. A decision then stands as long as [`Owner::holds`].
+/// Decided again at each drag's start, by position, a clip dropped over
+/// another clip's notes, or over notes in silence, took them along on its
+/// next drag, and a drag away and back moved notes that were never on it.
+#[derive(Default)]
+struct ClipOwners {
+    notes: HashMap<(String, String), Owner>,
+    markers: HashMap<(String, String), Owner>,
+}
+
+impl ClipOwners {
+    /// Decides the marks of `tracks` not decided yet, or whose decision no
+    /// longer holds, by the positional rule, and forgets the marks gone.
+    fn settle<'a>(&mut self, tracks: impl IntoIterator<Item = &'a AudioTrack>) {
+        let mut notes = HashMap::new();
+        let mut markers = HashMap::new();
+        for t in tracks {
+            for n in &t.notes {
+                let key = (t.id.clone(), n.id.clone());
+                let owner = match self.notes.remove(&key) {
+                    Some(o) if o.holds(t, n.position_ms) => o,
+                    _ => Owner::at(t, n.position_ms),
+                };
+                notes.insert(key, owner);
+            }
+            for m in &t.technique_markers {
+                let key = (t.id.clone(), m.id.clone());
+                let owner = match self.markers.remove(&key) {
+                    Some(o) if o.holds(t, m.position_ms) => o,
+                    _ => Owner::at(t, m.position_ms),
+                };
+                markers.insert(key, owner);
+            }
+        }
+        self.notes = notes;
+        self.markers = markers;
+    }
+
+    /// Whether `clip_id` owns note `id` of `track` (settled).
+    fn owns_note(&self, track: &AudioTrack, id: &str, clip_id: &str) -> bool {
+        let key = (track.id.clone(), id.to_string());
+        matches!(self.notes.get(&key), Some(Owner::Clip(c)) if c == clip_id)
+    }
+
+    /// Like [`ClipOwners::owns_note`], for a technique marker.
+    fn owns_marker(&self, track: &AudioTrack, id: &str, clip_id: &str) -> bool {
+        let key = (track.id.clone(), id.to_string());
+        matches!(self.markers.get(&key), Some(Owner::Clip(c)) if c == clip_id)
+    }
+}
+
+/// What rides a clip being dragged: the notes and technique markers it owns
+/// ([`ClipOwners`]) when the drag begins, as they were then, and the clip's
+/// start then. Each live move puts them where they were, moved by the
+/// clip's travel since: a note the clip passes over is not swept along, and
+/// a drag back returns everything where it was. The notes stayed at their
+/// times while the clip moved away, so its delete, which takes "the notes
+/// inside it", took other audio's notes and left its own.
 struct ClipRiders {
     track_id: String,
     clip_id: String,
@@ -320,24 +416,23 @@ struct ClipRiders {
 }
 
 impl ClipRiders {
-    /// What lies on `clip_id`'s audio on `track` as it is now.
-    fn of(track: &AudioTrack, clip_id: &str) -> Option<ClipRiders> {
-        let index = track.clips.iter().position(|c| c.id == clip_id)?;
-        let on_clip = |ms: i64| clip_heard_at(&track.clips, ms) == Some(index);
+    /// What `clip_id` owns on `track` as it is now (`owners` settled).
+    fn of(track: &AudioTrack, clip_id: &str, owners: &ClipOwners) -> Option<ClipRiders> {
+        let clip = track.clip_by_id(clip_id)?;
         Some(ClipRiders {
             track_id: track.id.clone(),
             clip_id: clip_id.to_string(),
-            start_ms: track.clips[index].start_ms,
+            start_ms: clip.start_ms,
             notes: track
                 .notes
                 .iter()
-                .filter(|n| on_clip(n.position_ms))
+                .filter(|n| owners.owns_note(track, &n.id, clip_id))
                 .cloned()
                 .collect(),
             markers: track
                 .technique_markers
                 .iter()
-                .filter(|m| on_clip(m.position_ms))
+                .filter(|m| owners.owns_marker(track, &m.id, clip_id))
                 .cloned()
                 .collect(),
         })
@@ -685,6 +780,8 @@ pub(super) struct Core {
     /// What rides the clip dragged now, from its first live move to the
     /// commit.
     clip_riders: Option<ClipRiders>,
+    /// Which clip each note and technique marker belongs to.
+    clip_owners: ClipOwners,
     /// Where a split or merge moved a note or technique marker, by its old
     /// (take, id): both give what they move to another take a fresh id. A
     /// note editor or marker menu opened before such an edit landed still
@@ -756,6 +853,20 @@ impl Core {
 
     fn is_current(&self, sent: &Arc<SongPractice>) -> bool {
         self.practice.as_ref().is_some_and(|p| Arc::ptr_eq(p, sent))
+    }
+
+    /// Settles [`ClipOwners`] on the model as it is now: every lane's marks,
+    /// in every interpretation.
+    fn settle_clip_owners(&mut self) {
+        let Some(p) = self.practice.as_deref() else {
+            return;
+        };
+        let tracks = p
+            .accompaniment
+            .iter()
+            .chain(p.reference.iter())
+            .chain(p.vocal_tracks.iter());
+        self.clip_owners.settle(tracks.map(|t| &**t));
     }
 
     fn track_by_id(&self, track_id: &str) -> Option<Arc<AudioTrack>> {
@@ -1239,6 +1350,7 @@ impl SongPracticeDetailViewModel {
             reverts: 0,
             moving_live: HashSet::new(),
             clip_riders: None,
+            clip_owners: ClipOwners::default(),
             moved_marks: HashMap::new(),
             save_queue: VecDeque::new(),
             running_save: None,

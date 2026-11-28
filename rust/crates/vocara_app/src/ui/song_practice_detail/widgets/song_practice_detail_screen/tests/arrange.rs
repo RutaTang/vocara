@@ -45,11 +45,14 @@ fn a_take_keeps_its_colour_as_takes_are_duplicated_or_reordered() {
     assert_eq!(stripe(&h, "Take 1"), one);
 }
 
-// The colour menu's Auto swatch is the colour the lane draws untinted: one
-// rule (`track_row::take_color`) for the lane, the strip, the inspector,
-// Home's card and the menu.
+// A take's colour menu offered "Auto", a colour hashed from its id: a new
+// take stores the next colour of the sequence, so Auto could turn it the
+// colour of the take before it. A take has no Auto; the menu rings the
+// colour it shows, stored or derived, by the one rule
+// (`track_row::take_color`) the lane, the strip, the inspector and Home's
+// card draw it by. A backing keeps its Auto, its own grey.
 #[test]
-fn the_colour_menus_auto_swatch_is_the_lanes_own_default() {
+fn a_takes_colour_menu_rings_its_colour_and_offers_no_auto() {
     let mut tinted = take("t2", "Take 2");
     tinted.color_value = Some(0xFF8FA3D9);
     let mut p = practice(vec![take("t1", "Take 1"), tinted]);
@@ -58,23 +61,70 @@ fn the_colour_menus_auto_swatch_is_the_lanes_own_default() {
         practice: p,
         ..Setup::default()
     });
-    let auto = |id: &str| {
-        h.screen
-            .track_menu(&h.track(id), h.practice())
-            .default_color
-    };
-    let t1 = h.track("t1");
-    assert_eq!(auto("t1"), track_row::take_color(&t1));
+    let menu = |id: &str| h.screen.track_menu(&h.track(id), h.practice());
+    let t1 = menu("t1");
+    assert_eq!(t1.auto_color, None);
+    let ringed = t1.current_color_value.expect("a take's colour");
     assert_eq!(
-        auto("t1"),
-        crate::ui::core::theme::Studio::default_track_color("t1")
+        crate::ui::song_practice_detail::widgets::track_context_menu::argb(ringed),
+        track_row::take_color(&h.track("t1")),
+        "the colour its id derives"
     );
-    // A tinted take's Auto is the colour it goes back to, not its tint.
+    assert_eq!(menu("t2").current_color_value, Some(0xFF8FA3D9));
+    assert_eq!(menu("t2").auto_color, None);
+    let acc = menu("acc");
+    assert_eq!(acc.current_color_value, None);
     assert_eq!(
-        auto("t2"),
-        crate::ui::core::theme::Studio::default_track_color("t2")
+        acc.auto_color,
+        Some(crate::ui::core::theme::Studio::TRACK_BACKING)
     );
-    assert_eq!(auto("acc"), crate::ui::core::theme::Studio::TRACK_BACKING);
+}
+
+// The question read the clip's start to the second: a clip dragged to
+// 0:00.9 read "0:00", and two clips starting in one second read alike.
+#[test]
+fn the_delete_clip_question_reads_tenths_where_the_second_is_not_enough() {
+    let mut t1 = take("t1", "Take 1");
+    t1.clips = vec![
+        AudioClip {
+            start_ms: 900,
+            ..AudioClip::new("c1", "/pool/c1.wav", 5_000)
+        },
+        AudioClip {
+            start_ms: 12_000,
+            ..AudioClip::new("c2", "/pool/c2.wav", 5_000)
+        },
+        AudioClip {
+            start_ms: 12_400,
+            ..AudioClip::new("c3", "/pool/c3.wav", 5_000)
+        },
+        AudioClip {
+            start_ms: 20_000,
+            ..AudioClip::new("c4", "/pool/c4.wav", 2_000)
+        },
+    ];
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![t1]),
+        ..Setup::default()
+    });
+    for (clip, said) in [
+        ("c1", "This removes the clip at 0:00.9 on \"Take 1\""),
+        ("c2", "This removes the clip at 0:12.0 on \"Take 1\""),
+        ("c3", "This removes the clip at 0:12.4 on \"Take 1\""),
+        ("c4", "This removes the clip at 0:20 on \"Take 1\""),
+    ] {
+        h.send(Message::Row {
+            track_id: "t1".into(),
+            message: track_row::Message::ClipContextMenu(clip.into()),
+        });
+        h.click("Delete clip");
+        let Dialog::Confirm(confirm) = h.dialog() else {
+            panic!("a confirmation");
+        };
+        let body = confirm.body.clone().unwrap_or_default();
+        assert!(body.starts_with(said), "{clip}: {body}");
+        h.answer(DialogResult::Confirmed(false));
+    }
 }
 
 /// The dialog `action` on `track`'s lane menu asks.
@@ -342,6 +392,64 @@ fn a_right_press_on_a_mixer_strip_selects_its_take_as_the_arrange_does() {
     h.send(menu_of("t1"));
     assert_eq!(h.vm().selected_track_id(), Some("t1"));
     assert_eq!(h.vm().selected_clip_id(), Some("c2"));
+}
+
+// A take strip's menu offered Delete alone, a bus strip's Rename and
+// Delete: they now run their lane menu's actions, on the strip's channel.
+#[test]
+fn a_mixer_strips_menu_runs_its_lanes_actions() {
+    let mut h = two_takes();
+    let strip = |m: mixer_strip::Message| Message::Dock(bottom_dock::Message::Mixer(m));
+    h.send(strip(mixer_strip::Message::TrackMenu {
+        id: "t2".into(),
+        action: TrackAction::Rename,
+    }));
+    let Dialog::Prompt(rename) = h.dialog.take().expect("a dialog").dialog else {
+        panic!("a prompt");
+    };
+    assert_eq!(rename.title, "Rename take");
+    assert_eq!(rename.initial.as_deref(), Some("Take 2"));
+    h.send(strip(mixer_strip::Message::TrackMenu {
+        id: "t2".into(),
+        action: TrackAction::PickColor(Some(0xFF8FA3D9)),
+    }));
+    h.settle();
+    assert_eq!(h.track("t2").color_value, Some(0xFF8FA3D9));
+    let before = h.practice().fx_buses.len();
+    h.send(Message::NewBus);
+    h.settle();
+    let bus = h.practice().fx_buses.last().expect("a bus").id.clone();
+    h.send(strip(mixer_strip::Message::BusMenu {
+        id: bus.clone(),
+        action: BusAction::Duplicate,
+    }));
+    h.settle();
+    assert_eq!(h.practice().fx_buses.len(), before + 2, "duplicated");
+    h.send(strip(mixer_strip::Message::BusMenu {
+        id: bus,
+        action: BusAction::PickColor(Some(0xFFB48FD0)),
+    }));
+    h.settle();
+    assert!(h
+        .practice()
+        .fx_buses
+        .iter()
+        .any(|b| b.color_value == Some(0xFFB48FD0)));
+}
+
+// A double click on a take's name in its header asks for its new name.
+#[test]
+fn a_double_click_on_a_takes_name_asks_to_rename_it() {
+    let mut h = two_takes();
+    h.send(Message::Row {
+        track_id: "t2".into(),
+        message: track_row::Message::Rename,
+    });
+    let Dialog::Prompt(rename) = h.dialog.take().expect("a dialog").dialog else {
+        panic!("a prompt");
+    };
+    assert_eq!(rename.title, "Rename take");
+    assert_eq!(rename.initial.as_deref(), Some("Take 2"));
 }
 
 // "Delete this clip?" did not say which, over overlapping clips.

@@ -520,16 +520,22 @@ fn an_editor_still_edits_the_moved_note_after_a_split() {
 }
 
 #[test]
-fn deleting_a_clip_keeps_the_notes_another_clip_still_covers() {
+fn deleting_a_clip_takes_the_notes_it_owns_and_keeps_the_others() {
+    // The dialog says the delete takes "the notes inside it". It kept every
+    // note another clip still covered, though the drag carries them: the
+    // punch-in's notes stayed on the original's audio.
     let lane = AudioTrack {
         clips: vec![
             clip("orig", "/pool/o.wav", 0, 3000),
             clip("punch", "/pool/p.wav", 1000, 3000),
         ],
         notes: vec![
+            // The original's, running on past its end into the punch-in.
+            note("orig-range", 500, Some(3800)),
+            // Heard here is the punch-in, on top.
             note("under-both", 1500, None),
             note("punch-only", 3500, None),
-            note("range", 2000, Some(3800)),
+            note("punch-range", 2000, Some(3800)),
         ],
         ..AudioTrack::new("lane", AudioTrackKind::Vocal, "Take 1", at())
     };
@@ -540,10 +546,135 @@ fn deleting_a_clip_keeps_the_notes_another_clip_still_covers() {
     s.act(|vm| vm.delete_clip("lane", "punch"));
     s.settle();
     let lane = s.track("lane");
-    // 1000..3000 is still the original's; only 3000..4000 falls silent.
     let ids: Vec<&str> = lane.notes.iter().map(|n| n.id.as_str()).collect();
-    assert_eq!(ids, ["under-both", "range"]);
-    assert_eq!(lane.notes[1].end_ms, Some(3000), "clamped at the gap");
+    assert_eq!(ids, ["orig-range"]);
+    // 3000..4000 falls silent.
+    assert_eq!(lane.notes[0].end_ms, Some(3000), "clamped at the gap");
+}
+
+/// Take 2 of the tester's: clip `a` at 0..3000 and `b` at 3000..6000, `b`
+/// on top, with a note and a marker on each.
+fn two_clip_lane() -> AudioTrack {
+    AudioTrack {
+        clips: vec![
+            clip("a", "/pool/a.wav", 0, 3000),
+            clip("b", "/pool/b.wav", 3000, 3000),
+        ],
+        notes: vec![note("a-note", 1000, None), note("b-note", 4000, None)],
+        technique_markers: vec![marker("a-mark", 1500), marker("b-mark", 4500)],
+        ..AudioTrack::new("lane", AudioTrackKind::Vocal, "Take 2", at())
+    }
+}
+
+fn drag(s: &mut Screen, track_id: &str, clip_id: &str, to_ms: i64) {
+    s.vm.move_clip_start_live(track_id, clip_id, to_ms);
+    s.act(|vm| vm.commit_track_move());
+    s.settle();
+}
+
+fn note_times(track: &AudioTrack) -> Vec<(&str, i64)> {
+    track
+        .notes
+        .iter()
+        .map(|n| (n.id.as_str(), n.position_ms))
+        .collect()
+}
+
+fn marker_times(track: &AudioTrack) -> Vec<(&str, i64)> {
+    track
+        .technique_markers
+        .iter()
+        .map(|m| (m.id.as_str(), m.position_ms))
+        .collect()
+}
+
+#[test]
+fn a_note_in_silence_a_clip_was_dropped_over_stays_when_the_clip_goes_back() {
+    // The clip covered the note after the first drag, so the second took it
+    // along: the note written in silence at 2 s ended up on the clip.
+    let lane = AudioTrack {
+        clips: vec![clip("c", "/pool/c.wav", 0, 1000)],
+        notes: vec![note("on", 500, None)],
+        ..AudioTrack::new("lane", AudioTrackKind::Vocal, "Take 1", at())
+    };
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![lane])),
+        ..Setup::default()
+    });
+    s.act(|vm| vm.add_note("lane", 2000, None, "after"));
+    s.settle();
+    let after_id = s.track("lane").notes[1].id.clone();
+    drag(&mut s, "lane", "c", 1500);
+    let lane = s.track("lane");
+    assert_eq!(note_times(&lane), [("on", 2000), (after_id.as_str(), 2000)]);
+    drag(&mut s, "lane", "c", 0);
+    let stored = f.repo.stored();
+    let lane = &stored.vocal_tracks[0];
+    let mut times = note_times(lane);
+    times.sort();
+    let mut expected = vec![("on", 500), (after_id.as_str(), 2000)];
+    expected.sort();
+    assert_eq!(times, expected, "everything back where it started");
+}
+
+#[test]
+fn a_clip_dropped_over_another_clips_notes_leaves_them_when_dragged_back() {
+    // Clip b dropped over a's note and marker, then dragged back, took them
+    // along: a was left with none.
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![two_clip_lane()])),
+        ..Setup::default()
+    });
+    drag(&mut s, "lane", "b", 500);
+    let lane = s.track("lane");
+    assert_eq!(note_times(&lane), [("a-note", 1000), ("b-note", 1500)]);
+    assert_eq!(marker_times(&lane), [("a-mark", 1500), ("b-mark", 2000)]);
+    drag(&mut s, "lane", "b", 3000);
+    let stored = f.repo.stored();
+    let lane = &stored.vocal_tracks[0];
+    assert_eq!(note_times(lane), [("a-note", 1000), ("b-note", 4000)]);
+    assert_eq!(marker_times(lane), [("a-mark", 1500), ("b-mark", 4500)]);
+}
+
+#[test]
+fn deleting_a_clip_dropped_over_another_takes_only_its_own_notes() {
+    // Kept by where the lane falls silent, b's note over a's audio stayed
+    // and a's own were at risk wherever b had been dropped.
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![two_clip_lane()])),
+        ..Setup::default()
+    });
+    drag(&mut s, "lane", "b", 500);
+    s.act(|vm| vm.delete_clip("lane", "b"));
+    s.settle();
+    let stored = f.repo.stored();
+    let lane = &stored.vocal_tracks[0];
+    assert_eq!(note_times(lane), [("a-note", 1000)]);
+    assert_eq!(marker_times(lane), [("a-mark", 1500)]);
+}
+
+#[test]
+fn after_a_split_each_half_carries_its_own_notes() {
+    // The first half's notes were the old clip's, whose id is gone; the
+    // second half's are new marks on a new take.
+    let mut single = take("single", "Take 1", "/pool/take1.wav");
+    single.notes = vec![note("n1", 100, None), note("n2", 800, None)];
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![single])),
+        ..Setup::default()
+    });
+    set_position(&mut s, 500);
+    s.act(|vm| vm.split_track_at_playhead("single"));
+    s.settle();
+    let second = Arc::clone(&s.practice().vocal_tracks[1]);
+    drag(&mut s, &second.id, &second.clips[0].id, 1000);
+    let first_clip = s.track("single").clips[0].id.clone();
+    drag(&mut s, "single", &first_clip, 200);
+    let stored = f.repo.stored();
+    assert_eq!(note_times(&stored.vocal_tracks[0]), [("n1", 300)]);
+    let moved = &stored.vocal_tracks[1];
+    assert_eq!(moved.notes.len(), 1);
+    assert_eq!(moved.notes[0].position_ms, 1300, "rode the second half");
 }
 
 #[test]

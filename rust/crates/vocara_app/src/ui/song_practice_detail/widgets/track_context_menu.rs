@@ -39,11 +39,12 @@ use iced::{
     Rectangle, Renderer, Size, Theme, Vector,
 };
 
+use super::mixer_shared::{current_row, reveal_current};
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{self, font, type_scale, Studio};
 use crate::ui::core::widgets::cap_label::cap_label;
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, StudioPrompt};
-use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable};
+use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, no_scrollbar, scrollable};
 use crate::ui::core::widgets::gesture::{any_tap_event, AnyTap};
 use crate::ui::core::widgets::studio_text::studio_text;
 
@@ -183,12 +184,16 @@ pub struct TrackMenu {
     /// When true the backing was already separated, so the action
     /// re-separates the kept original (different label).
     pub reseparate: bool,
-    /// The track's current custom tint (ARGB), or `None` when it uses the
-    /// default.
+    /// The colour the lane shows (ARGB), which the grid rings: a take's
+    /// stored colour, or the one it derives from its id; a backing's tint,
+    /// or `None` when it shows its automatic colour.
     pub current_color_value: Option<i64>,
-    /// The colour the track shows with no tint of its own (the screen's
-    /// `track_row::take_color`), for the automatic swatch.
-    pub default_color: Color,
+    /// The colour a backing shows with no tint of its own
+    /// (`track_row::lane_color`), for the grid's automatic swatch; `None`
+    /// for a take, which offers none. A new take stores the next colour of
+    /// the sequence, and its "Auto" was a colour hashed from its id, which
+    /// could be the one the take before it wears.
+    pub auto_color: Option<Color>,
 }
 
 /// What the track menu's rows report (the callbacks of `TrackMenuActions`).
@@ -218,7 +223,7 @@ pub fn track_context_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
     let mut rows = column![
         color_grid(
             menu.current_color_value,
-            menu.default_color,
+            menu.auto_color,
             TrackAction::PickColor
         ),
         menu_divider(),
@@ -307,6 +312,42 @@ pub fn track_context_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
     menu_card(rows, MENU_WIDTH)
 }
 
+/// A mixer strip's take menu: the lane menu's colour grid, Rename,
+/// Duplicate (a vocal take's) and Delete, its rows and actions the lane
+/// menu's. The strip offered Delete alone: no rename, colour or duplicate,
+/// though a bus strip could be renamed.
+pub fn strip_track_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
+    let mut rows = column![
+        color_grid(
+            menu.current_color_value,
+            menu.auto_color,
+            TrackAction::PickColor
+        ),
+        menu_divider(),
+        menu_row(Some(Icon::Pencil), "Rename", TrackAction::Rename),
+    ];
+    if menu.is_vocal {
+        rows = rows.push(menu_row(
+            Some(Icon::Copy),
+            "Duplicate",
+            TrackAction::Duplicate,
+        ));
+    }
+    rows = rows.push(menu_divider()).push(
+        MenuRow::new(
+            if menu.is_vocal {
+                "Delete take"
+            } else {
+                "Delete"
+            },
+            TrackAction::Delete,
+        )
+        .icon(Icon::Trash2)
+        .danger(true),
+    );
+    menu_card(rows, MENU_WIDTH)
+}
+
 /// The FX-bus menu's flags — a slimmer cousin of [`TrackMenu`]: a bus has no
 /// notes, clips, split/merge or re-analyze, so it offers just color, rename,
 /// duplicate and delete.
@@ -314,7 +355,8 @@ pub fn track_context_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
 pub struct BusMenu {
     pub current_color_value: Option<i64>,
     /// The colour the bus shows with no tint of its own
-    /// (`track_row::bus_color`), for the automatic swatch.
+    /// (`track_row::bus_color`), for the automatic swatch: a new bus stores
+    /// no colour, so "Auto" is the one it shows until one is picked.
     pub default_color: Color,
 }
 
@@ -333,7 +375,7 @@ pub fn bus_context_menu<'a>(menu: &BusMenu) -> Element<'a, BusAction> {
     let rows = column![
         color_grid(
             menu.current_color_value,
-            menu.default_color,
+            Some(menu.default_color),
             BusAction::PickColor
         ),
         menu_divider(),
@@ -439,6 +481,37 @@ impl<M> StudioMenuItem<M> {
 /// ([`STUDIO_MENU_WIDTH`] by default) — used by the in-app dropdowns so
 /// every menu opens the same way.
 pub fn studio_menu<'a, M: Clone + 'a>(items: Vec<StudioMenuItem<M>>, width: f32) -> Element<'a, M> {
+    menu_card(studio_rows(items), width)
+}
+
+/// [`studio_menu`] with `actions` (one-line rows) held under its `items`:
+/// the items scroll on their own, under the app's scrollbar, and the
+/// actions stay in sight below a divider. A long list (twenty
+/// interpretations) ran its New, Rename and Delete below the menu's fold.
+/// The list's cap ends half a row into the next row, so a list that
+/// scrolls reads as one where it is cut.
+pub fn studio_menu_with_actions<'a, M: Clone + 'a>(
+    items: Vec<StudioMenuItem<M>>,
+    actions: Vec<StudioMenuItem<M>>,
+    width: f32,
+) -> Element<'a, M> {
+    let held = actions.len() as f32 * MENU_ROW_HEIGHT + MENU_DIVIDER_HEIGHT;
+    let room = MENU_MAX_HEIGHT - 2.0 * MENU_PADDING - held;
+    let list_max = ((room / MENU_ROW_HEIGHT - 0.5).floor().max(0.0) + 0.5) * MENU_ROW_HEIGHT;
+    let list = container(fading_scrollbar(scrollable(
+        studio_rows(items).width(Length::Fill),
+    )))
+    .max_height(list_max);
+    container(column![list, menu_divider(), studio_rows(actions)])
+        .width(width)
+        .padding(MENU_PADDING)
+        .style(theme::menu)
+        .clip(true)
+        .into()
+}
+
+/// The rows of a studio menu's `items`, each divider above its item.
+fn studio_rows<'a, M: Clone + 'a>(items: Vec<StudioMenuItem<M>>) -> Column<'a, M> {
     let mut rows = Column::new();
     for it in items {
         if it.divider {
@@ -451,7 +524,7 @@ pub fn studio_menu<'a, M: Clone + 'a>(items: Vec<StudioMenuItem<M>>, width: f32)
         entry.subtitle = it.subtitle;
         rows = rows.push(entry);
     }
-    menu_card(rows, width)
+    rows
 }
 
 /// `showRenameDialog`: the modal text prompt used to name/rename something —
@@ -492,6 +565,9 @@ fn menu_card<'a, M: 'a>(rows: Column<'a, M>, width: f32) -> Element<'a, M> {
     .into()
 }
 
+/// A [`menu_divider`]'s height.
+const MENU_DIVIDER_HEIGHT: f32 = 9.0;
+
 /// `_MenuDivider`: a 1 px `BORDER` separator, 4 px clear of the rows each
 /// side and as wide as the rows' hover.
 fn menu_divider<'a, M: 'a>() -> Element<'a, M> {
@@ -502,7 +578,7 @@ fn menu_divider<'a, M: 'a>() -> Element<'a, M> {
             .style(theme::fill(Studio::BORDER)),
     )
     .width(Length::Fill)
-    .height(9)
+    .height(MENU_DIVIDER_HEIGHT)
     .align_y(Vertical::Center)
     .into()
 }
@@ -639,7 +715,12 @@ impl<'a, M: Clone + 'a> From<MenuRow<M>> for Element<'a, M> {
             ]))
             .style(menu_row_style)
             .on_press(r.on_tap);
-        row.into()
+        // The menu opens scrolled to show it (`MenuHost`).
+        if r.selected {
+            current_row(row)
+        } else {
+            row.into()
+        }
     }
 }
 
@@ -688,17 +769,20 @@ pub struct Swatch {
 }
 
 /// The colour grid's swatches, in order: the automatic one, in the lane's
-/// `default` colour; the palette's; and a stored tint the palette does not
-/// hold (an earlier palette's), so the lane's colour is always on the grid.
-/// The one the lane shows is ringed: its stored tint's, else the automatic
-/// one. (No swatch was ringed for a lane in its default colour, and none
-/// could restore it.)
-pub fn swatches(current: Option<i64>, default: Color) -> Vec<Swatch> {
-    let mut out = vec![Swatch {
-        color: default,
-        value: None,
-        selected: current.is_none(),
-    }];
+/// `auto` colour, when it has one; the palette's; and a stored tint the
+/// palette does not hold (an earlier palette's), so the lane's colour is
+/// always on the grid. The one the lane shows is ringed: `current`'s, else
+/// the automatic one. (No swatch was ringed for a lane in its default
+/// colour, and none could restore it.)
+pub fn swatches(current: Option<i64>, auto: Option<Color>) -> Vec<Swatch> {
+    let mut out: Vec<Swatch> = auto
+        .map(|color| Swatch {
+            color,
+            value: None,
+            selected: current.is_none(),
+        })
+        .into_iter()
+        .collect();
     out.extend(TRACK_COLOR_PALETTE.iter().map(|&value| Swatch {
         color: argb(value),
         value: Some(value),
@@ -716,13 +800,14 @@ pub fn swatches(current: Option<i64>, default: Color) -> Vec<Swatch> {
 
 /// `_ColorGrid`: the inline lane-color picker — a "Color" section label
 /// (11 px semibold `TEXT_SECONDARY`) over the [`swatches`], eight to a row.
-/// `default` is the colour the lane shows with no tint of its own.
+/// `auto` is the colour the lane shows with no tint of its own, if it has
+/// an automatic swatch.
 fn color_grid<'a, M: Clone + 'a>(
     current: Option<i64>,
-    default: Color,
+    auto: Option<Color>,
     on_pick: impl Fn(Option<i64>) -> M,
 ) -> Element<'a, M> {
-    let all = swatches(current, default);
+    let all = swatches(current, auto);
     let rows = all.chunks(SWATCHES_A_ROW).map(|chunk| {
         Row::with_children(chunk.iter().map(|s| color_swatch(*s, on_pick(s.value))))
             .spacing(SWATCH_GAP)
@@ -870,6 +955,13 @@ struct HostState {
     /// within the tap slop dismisses (Flutter's barrier dismisses on
     /// a tap's up, of any button).
     barrier: AnyTap,
+    /// Whether the menu was open at the last rebuild.
+    open: bool,
+    /// The menu just opened: its next layout scrolls its current item into
+    /// view (`mixer_shared::reveal_current`), as the inspector's menus
+    /// open. The interpretations' opened at their top, the current one
+    /// (the twentieth) checked out of sight.
+    reveal: bool,
 }
 
 impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for MenuHost<'a, M> {
@@ -886,7 +978,12 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for MenuHost<'a, M> {
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(HostState::default())
+        let open = self.menu.is_some();
+        tree::State::new(HostState {
+            open,
+            reveal: open,
+            ..HostState::default()
+        })
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -897,6 +994,10 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for MenuHost<'a, M> {
     }
 
     fn diff(&self, tree: &mut Tree) {
+        let state = tree.state.downcast_mut::<HostState>();
+        let open = self.menu.is_some();
+        state.reveal |= open && !state.open;
+        state.open = open;
         tree.children.resize_with(2, Tree::empty);
         tree.children[0].diff(&self.content);
         match &self.menu {
@@ -1035,6 +1136,7 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for MenuHost<'a, M> {
                     tree: menu_tree,
                     at,
                     barrier: &mut host.barrier,
+                    reveal: &mut host.reveal,
                     on_dismiss: self.on_dismiss.clone(),
                 })))
             }
@@ -1061,6 +1163,7 @@ struct OpenMenu<'a, 'b, M> {
     tree: &'b mut Tree,
     at: Point,
     barrier: &'b mut AnyTap,
+    reveal: &'b mut bool,
     on_dismiss: M,
 }
 
@@ -1080,8 +1183,12 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for OpenMenu<'_, '_, M> {
             .as_widget_mut()
             .layout(self.tree, renderer, &limits);
         let at = menu_position(self.at, node.size(), bounds);
+        let node = node.move_to(at);
+        if std::mem::take(self.reveal) {
+            reveal_current(self.menu, self.tree, &node, renderer);
+        }
         // The node spans the window (the barrier); its one child is the menu.
-        layout::Node::with_children(bounds, vec![node.move_to(at)])
+        layout::Node::with_children(bounds, vec![node])
     }
 
     fn draw(
