@@ -1038,7 +1038,11 @@ impl State {
     fn schedule(&mut self, animate: bool) {
         let pending = self.reveal.take().unwrap_or_default();
         self.reveal = Some(Reveal {
-            drawn: false,
+            // One that waits past a drawn frame goes on waiting for the
+            // next alone, which lays this out too: put back to waiting for
+            // a frame, a key repeating faster than the frames held it off
+            // until the key was let go.
+            drawn: pending.drawn,
             animate: pending.animate || animate,
             jump: pending.jump || !animate,
         });

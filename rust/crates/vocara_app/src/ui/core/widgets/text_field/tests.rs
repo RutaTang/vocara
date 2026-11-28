@@ -1831,6 +1831,40 @@ fn every_keyboard_move_and_edit_shows_a_multi_line_fields_caret() {
     assert_eq!(rows(&window), [0], "deleted");
 }
 
+/// A key repeating faster than the frames still has the view around follow
+/// the caret: each key put the reveal back to waiting for a frame, so none
+/// came until the key was let go.
+#[test]
+fn a_key_in_every_frame_still_reveals_the_caret() {
+    let lines: Vec<String> = (0..20).map(|i| format!("line {i}")).collect();
+    let mut content = Content::with_text(&lines.join("\n"));
+    let mut window = window();
+    let at = Point::new(TEXT_X + 1.0, MIDDLE);
+    // One frame: its events, its redraw, then the owner performs what the
+    // field published.
+    let frame = |window: &mut Window, content: &mut Content, events: &[Event]| {
+        let (messages, _) = window.run(prose(content, false), at, events, Instant::now());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+    };
+    frame(&mut window, &mut content, &click());
+    frame(&mut window, &mut content, &[]);
+    let mut revealed = Vec::new();
+    for _ in 0..6 {
+        frame(&mut window, &mut content, &[key(Named::ArrowDown)]);
+        let requests = window.requests(prose(&content, false));
+        revealed.push(requests.iter().any(|r| !r.animate));
+    }
+    assert_eq!(content.cursor().position.line, 6);
+    assert!(
+        revealed.chunks(2).all(|two| two.contains(&true)),
+        "{revealed:?}"
+    );
+}
+
 /// `field` with a layer over it that takes every key while `dialog` (as
 /// the app's dialogs do), under the app's root.
 fn under_a_dialog(field: Element<'_, Msg>, dialog: bool) -> Element<'_, Msg> {
