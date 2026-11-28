@@ -1376,6 +1376,7 @@ fn lyrics_reader<'a>(
             container(line)
                 .padding([if large { 9 } else { 5 }, 0])
                 .width(Length::Fill)
+                .clip(true)
                 .id(id),
         );
     }
@@ -1450,6 +1451,8 @@ fn panel_reader<'a>(
         })
         .padding([6, 8])
         .width(Length::Fill)
+        // A lyric draws inside its row, never past the panel.
+        .clip(true)
         .style(move |_| {
             if current {
                 boxed(Some(CURRENT_LINE), radius::WELL, None)
@@ -1895,6 +1898,8 @@ fn tile<'a>(content: Element<'a, Message>, padding: Padding) -> Element<'a, Mess
         container(content)
             .padding(padding)
             .width(Length::Fill)
+            // Nothing the user wrote draws past the card.
+            .clip(true)
             .style(|_| boxed(Some(Studio::SURFACE), radius::CARD, Some(Studio::BORDER))),
     )
     .padding(Padding {

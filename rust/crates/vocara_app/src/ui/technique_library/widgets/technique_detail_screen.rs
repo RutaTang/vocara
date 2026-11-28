@@ -1468,12 +1468,17 @@ fn prose_section<'a>(label: &'a str, value: &'a str) -> Element<'a, Message> {
     let body: Element<'a, Message> = if dart_string::trim(value).is_empty() {
         empty_content(EMPTY_CONTENT, PROSE_SIZE, PROSE_LINE)
     } else {
-        text(value)
-            .size(PROSE_SIZE)
-            .line_height(Pixels(PROSE_LINE))
-            .color(Studio::TEXT_PRIMARY)
-            .width(Length::Fill)
-            .into()
+        // Inside the reading column, never past it.
+        container(
+            text(value)
+                .size(PROSE_SIZE)
+                .line_height(Pixels(PROSE_LINE))
+                .color(Studio::TEXT_PRIMARY)
+                .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .clip(true)
+        .into()
     };
     column![section_heading(label), Space::new().height(6), body]
         .width(Length::Fill)

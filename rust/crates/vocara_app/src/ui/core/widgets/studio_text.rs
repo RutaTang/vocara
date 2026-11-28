@@ -95,7 +95,8 @@ pub struct StudioText<'a> {
 /// Text with the app's defaults: the renderer's font and size, Flutter's
 /// line height under the app's Material theme (1.0, see
 /// [`crate::ui::core::text`]), no letter spacing, proportional figures, and
-/// no ellipsis (it wraps at words, as iced's does).
+/// no ellipsis (it wraps at words, breaking a word longer than its line
+/// inside it, as SkParagraph did: iced's wraps at words only).
 pub fn studio_text<'a>(content: impl Into<Cow<'a, str>>) -> StudioText<'a> {
     StudioText {
         content: content.into(),
@@ -106,7 +107,7 @@ pub fn studio_text<'a>(content: impl Into<Cow<'a, str>>) -> StudioText<'a> {
         height: Length::Shrink,
         align_x: Alignment::Default,
         align_y: Vertical::Top,
-        wrapping: Wrapping::default(),
+        wrapping: Wrapping::WordOrGlyph,
         color: None,
         letter_spacing: 0.0,
         tabular: false,
