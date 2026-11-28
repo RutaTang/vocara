@@ -29,7 +29,6 @@ use iced::advanced::widget::{operation, tree, Id, Operation, Tree};
 use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
 use iced::alignment::Vertical;
 use iced::widget::scrollable::AbsoluteOffset;
-use iced::widget::text::Wrapping;
 use iced::widget::{column, container, row, Column, Space};
 use iced::{
     keyboard, mouse, Alignment, Background, Border, Element, Event, Length, Padding, Point,
@@ -1200,12 +1199,15 @@ impl<'a, M: Clone + 'a> MenuRow<'a, M> {
     /// gives every row the check's column.
     fn new(item: MenuItem<M>, picked: Rc<Cell<bool>>, checks: bool) -> Self {
         let (color, font) = label_style(&item);
+        // One line, ellipsized, as the inspector's menus set a name: a long
+        // bus name ("Long Reverb Hall Bus Name") was cut without one.
         let mut labels = column![container(
-            text(item.label)
-                .size(13)
+            studio_text(item.label)
+                .size(13.0)
+                .line_height(iced::Pixels(LABEL_LINE))
                 .font(font)
                 .color(color)
-                .wrapping(Wrapping::None)
+                .ellipsis(1)
         )
         .width(Length::Fill)
         .clip(true)];

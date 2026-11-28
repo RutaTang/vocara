@@ -709,6 +709,46 @@ fn a_take_can_be_routed_through_its_chip_to_the_current_bus() {
     );
 }
 
+// The strip's output menu wrapped a long bus name and cut its second
+// line ("Long Reverb Hall"); the inspector's ellipsized it on one line.
+#[test]
+fn a_long_bus_name_in_the_output_menu_is_one_ellipsized_line() {
+    let tracks = takes(0..2);
+    let name = "Long Reverb Hall Bus Name";
+    let buses = vec![fx_bus("bus1", name)];
+    let mut ui = simulator(Size::new(1200.0, 400.0), desk(&tracks, &buses, true).view());
+    let titles = count(&mut ui, name);
+    ui.click(nth("Master", 1)).expect("t1's output");
+    let masters = count(&mut ui, "Master");
+    let master = ui
+        .find(nth("Master", masters - 1))
+        .expect("Master in the menu")
+        .bounds();
+    let row = ui
+        .find(nth(name, titles))
+        .expect("the bus in the menu")
+        .bounds();
+    assert!(
+        row.height <= master.height + 0.5,
+        "one line, as Master's: {row:?} vs {master:?}"
+    );
+    assert!(
+        row.x + row.width <= master.x + ROUTE_MENU_WIDTH,
+        "inside the menu: {row:?}"
+    );
+    // Cut with an ellipsis: some head of the name and "…" is what shows,
+    // on the menu's row (the bus strip's own name is cut too).
+    assert!(
+        (1..name.len()).any(|k| ui
+            .find(nth(&format!("{}\u{2026}", &name[..k]), 0))
+            .is_ok_and(|t| (t.bounds().center_y() - row.center_y()).abs() < 1.0)
+            || ui
+                .find(nth(&format!("{}\u{2026}", &name[..k]), 1))
+                .is_ok_and(|t| (t.bounds().center_y() - row.center_y()).abs() < 1.0)),
+        "ellipsized on the menu's row"
+    );
+}
+
 #[test]
 fn a_routed_take_reads_its_bus_and_goes_back_to_the_master() {
     let mut routed = (*take(0)).clone();
