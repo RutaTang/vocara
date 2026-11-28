@@ -92,6 +92,7 @@ use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::toolbar;
 use crate::ui::snack::{SnackEvent, SnackQueue, SnackStyle, SnackTimer};
+use crate::ui::song_practice_detail::view_model::note_owners::NoteOwnerStore;
 use crate::ui::{Screen, SnackBar, Update};
 
 /// How long after home mounts the once-per-run update auto-check fires: a
@@ -286,6 +287,9 @@ pub struct HomeScreen {
     updater: Arc<SelfUpdate>,
     remote_applied: Arc<RemoteAppliedBroadcast>,
     finalizer: Arc<RecordingFinalizer>,
+    /// Which clip each note belongs to, per practice: a deleted practice's
+    /// document goes with it.
+    note_owners: Arc<NoteOwnerStore>,
 
     /// Guards the open flow against a double-tap: without it a second tap
     /// shows a second dialog and the stale pop lands on the just-pushed
@@ -369,6 +373,7 @@ impl HomeScreen {
             updater: services.self_update.clone(),
             remote_applied: services.library.remote_applied.clone(),
             finalizer: RecordingFinalizer::instance(),
+            note_owners: Arc::clone(&services.note_owners),
             opening: None,
             opens: 0,
             update_check_pending: true,
@@ -543,6 +548,13 @@ impl HomeScreen {
             _ => None,
         };
         let mutation = !matches!(landing, Landing::Loaded(_));
+        if let Landing::Deleted {
+            id,
+            outcome: Ok(()),
+        } = &landing
+        {
+            self.note_owners.forget(id);
+        }
         let mut effects = vec![self.vm.land(landing)];
         if mutation {
             effects.extend(self.on_mutation_result());

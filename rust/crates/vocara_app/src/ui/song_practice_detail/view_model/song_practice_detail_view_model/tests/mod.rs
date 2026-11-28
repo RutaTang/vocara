@@ -61,6 +61,7 @@ use vocara_store::sync::sync_hashes::Loaded;
 
 use super::super::analysis_cache;
 use super::super::interpretations_controller::VersionsOp;
+pub(super) use super::super::kept_docs::testing::MemoryStorage;
 use super::super::mixer_controller::EngineHandle;
 use super::super::recording_controller::{self, RecordingOp, StartDone, TakeSetupRequest};
 use super::*;
@@ -968,6 +969,8 @@ pub(super) struct Fixture {
     pub engine: Arc<FakeEngine>,
     pub techs: Arc<FakeTechRepo>,
     pub finalizer: Arc<RecordingFinalizer>,
+    /// The notes' clips, kept for every screen on the practice.
+    pub note_owners: Arc<NoteOwnerStore>,
 }
 
 /// The parts of a [`Fixture`] screen that vary.
@@ -1002,6 +1005,9 @@ pub(super) struct Setup {
     pub first_load: Option<Arc<Gate>>,
     pub finalizer: Option<Arc<RecordingFinalizer>>,
     pub spectrograms: Option<Arc<dyn SpectrogramAnalyses>>,
+    /// Where the notes' clips are kept (default: a storage in memory, none
+    /// kept yet).
+    pub note_owners: Option<Arc<NoteOwnerStore>>,
 }
 
 impl Default for Setup {
@@ -1015,6 +1021,7 @@ impl Default for Setup {
             first_load: None,
             finalizer: None,
             spectrograms: None,
+            note_owners: None,
         }
     }
 }
@@ -1033,6 +1040,9 @@ impl Fixture {
         let finalizer = setup
             .finalizer
             .unwrap_or_else(|| Arc::new(RecordingFinalizer::for_testing()));
+        let note_owners = setup
+            .note_owners
+            .unwrap_or_else(|| Arc::new(NoteOwnerStore::new(Arc::new(MemoryStorage::default()))));
         let fixture = Fixture {
             events,
             repo,
@@ -1041,6 +1051,7 @@ impl Fixture {
             engine,
             techs,
             finalizer,
+            note_owners,
         };
         let mut screen = fixture.screen(Parts {
             analyze: setup.analyze,
@@ -1085,6 +1096,7 @@ impl Fixture {
             probe_duration: Some(probe.unwrap_or_else(|| Arc::new(|_: &str| Ok(None)))),
             save_location_picker: picker,
             analyze: Some(analyze),
+            note_owners: Some(Arc::clone(&self.note_owners)),
             ..Options::default()
         };
         Screen::open(deps, "p1", options)

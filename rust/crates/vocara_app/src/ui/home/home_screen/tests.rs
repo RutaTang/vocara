@@ -579,6 +579,31 @@ fn a_failed_delete_says_so_and_keeps_the_card() {
     assert!(home.screen.vm().delete_project().result().is_none());
 }
 
+#[test]
+fn a_deleted_practice_takes_its_notes_clips_document_with_it() {
+    // Which clip each note belongs to is kept per practice on this device;
+    // a failed delete keeps the practice, and so the document.
+    let repo = FakePractices::with(vec![summary("a", "Doomed"), summary("b", "Kept")]);
+    let services = services_over(repo.clone());
+    services.note_owners.keep("a", serde_json::Map::new());
+    services.note_owners.keep("b", serde_json::Map::new());
+    let mut home = Home::mount(services);
+    repo.state().undeletable = true;
+    home.send(Message::DeleteConfirmed {
+        id: "a".into(),
+        confirmed: true,
+    });
+    assert!(home.services.note_owners.read("a").is_some(), "kept");
+    repo.state().undeletable = false;
+    home.send(Message::DeleteConfirmed {
+        id: "a".into(),
+        confirmed: true,
+    });
+    assert!(!home.shows("Doomed"));
+    assert_eq!(home.services.note_owners.read("a"), None);
+    assert!(home.services.note_owners.read("b").is_some());
+}
+
 // home_delete_queue_test: a practice delete confirmed while another one
 // still runs: the command drops a call made while it runs, so the second
 // card stayed, with no word said.

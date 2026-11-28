@@ -115,6 +115,7 @@ fn a_practice_that_cannot_be_loaded_ends_its_load_with_nothing_to_show() {
         engine: Arc::new(FakeEngine::default()),
         techs: Arc::new(FakeTechRepo::default()),
         finalizer: Arc::new(RecordingFinalizer::for_testing()),
+        note_owners: Arc::new(NoteOwnerStore::in_memory()),
     };
     let mut s = f.screen(Parts::default());
     assert!(s.vm.load_running());

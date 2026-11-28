@@ -151,6 +151,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use indexmap::IndexMap;
+use serde_json::Value;
 use vocara_model::models::audio_track::{
     lane_visible_spans, AudioClip, AudioTrack, AudioTrackKind,
 };
@@ -188,6 +189,7 @@ use super::interpretations_controller::{
     InterpretationsController, InterpretationsEffect, InterpretationsHost, VersionsOp,
 };
 use super::mixer_controller::{EngineHandle, MixerController, MixerHost, SaveRequest};
+use super::note_owners::NoteOwnerStore;
 use super::playback_controller::{PlaybackController, PlaybackHost};
 use super::recording_controller::{
     self, RecordingController, RecordingControllerOptions, RecordingEffect, RecordingHost,
@@ -369,21 +371,93 @@ impl Owner {
     }
 }
 
-/// Which clip each note and technique marker belongs to while the screen is
-/// open: what a dragged clip carries and what a deleted clip takes. The
-/// store keeps no owner, so a mark is first decided by where it lies (the
-/// positional rule, [`Owner::at`]): when the practice loads, and when the
-/// page creates it. A decision then stands as long as [`Owner::holds`].
-/// Decided again at each drag's start, by position, a clip dropped over
-/// another clip's notes, or over notes in silence, took them along on its
-/// next drag, and a drag away and back moved notes that were never on it.
+/// Which clip each note and technique marker belongs to: what a dragged
+/// clip carries and what a deleted clip takes. The synced store keeps no
+/// owner, so a mark is first decided by where it lies (the positional rule,
+/// [`Owner::at`]): the first time this device loads it, and when the page
+/// creates it. A decision then stands as long as [`Owner::holds`], and is
+/// kept on this device between openings ([`NoteOwnerStore`]). Decided again
+/// at each drag's start, by position, a clip dropped over another clip's
+/// notes, or over notes in silence, took them along on its next drag, and a
+/// drag away and back moved notes that were never on it; decided again at
+/// each opening, it did so after a reopen.
 #[derive(Default)]
 struct ClipOwners {
     notes: HashMap<(String, String), Owner>,
     markers: HashMap<(String, String), Owner>,
 }
 
+const K_NOTES: &str = "notes";
+const K_MARKERS: &str = "markers";
+const K_TRACK: &str = "track";
+const K_MARK: &str = "mark";
+const K_CLIP: &str = "clip";
+const K_SILENCE: &str = "silence";
+
 impl ClipOwners {
+    /// The document [`NoteOwnerStore`] keeps (its module doc has the
+    /// format), entries in key order.
+    fn to_json(&self) -> serde_json::Map<String, Value> {
+        let entries = |map: &HashMap<(String, String), Owner>| {
+            let mut keys: Vec<&(String, String)> = map.keys().collect();
+            keys.sort();
+            let list = keys.into_iter().map(|key| {
+                let mut entry = serde_json::Map::new();
+                entry.insert(K_TRACK.into(), Value::String(key.0.clone()));
+                entry.insert(K_MARK.into(), Value::String(key.1.clone()));
+                match &map[key] {
+                    Owner::Clip(id) => {
+                        entry.insert(K_CLIP.into(), Value::String(id.clone()));
+                    }
+                    Owner::Silence(ids) => {
+                        let ids = ids.iter().cloned().map(Value::String).collect();
+                        entry.insert(K_SILENCE.into(), Value::Array(ids));
+                    }
+                }
+                Value::Object(entry)
+            });
+            Value::Array(list.collect())
+        };
+        let mut doc = serde_json::Map::new();
+        doc.insert(K_NOTES.into(), entries(&self.notes));
+        doc.insert(K_MARKERS.into(), entries(&self.markers));
+        doc
+    }
+
+    /// Takes the decisions `doc` keeps ([`ClipOwners::to_json`]), each entry
+    /// read on its own: one this build cannot read is left out, and its mark
+    /// goes by where it lies. The next settle checks each against the
+    /// practice.
+    fn restore(&mut self, doc: &serde_json::Map<String, Value>) {
+        let read = |kind: &str| -> HashMap<(String, String), Owner> {
+            let Some(list) = doc.get(kind).and_then(Value::as_array) else {
+                return HashMap::new();
+            };
+            list.iter()
+                .filter_map(|entry| {
+                    let text = |k: &str| entry.get(k).and_then(Value::as_str).map(str::to_string);
+                    let key = (text(K_TRACK)?, text(K_MARK)?);
+                    let owner = match (text(K_CLIP), entry.get(K_SILENCE)) {
+                        (Some(id), None) => Owner::Clip(id),
+                        (None, Some(Value::Array(ids))) => {
+                            let mut ids: Vec<String> = ids
+                                .iter()
+                                .map(|v| v.as_str().map(str::to_string))
+                                .collect::<Option<_>>()?;
+                            ids.sort();
+                            ids.dedup();
+                            Owner::Silence(ids)
+                        }
+                        _ => return None,
+                    };
+                    Some((key, owner))
+                })
+                .collect()
+        };
+        self.notes = read(K_NOTES);
+        self.markers = read(K_MARKERS);
+    }
+
     /// Decides the marks of `tracks` not decided yet, or whose decision no
     /// longer holds, by the positional rule, and forgets the marks gone.
     /// Returns whether any decision changed.
@@ -692,6 +766,9 @@ pub struct Options {
     pub analysis: AnalysisCacheOptions,
     /// The recording controller's settings (default: the app settings).
     pub recording_settings: Option<Arc<dyn RecordingSettings>>,
+    /// Where which clip each note belongs to is kept (default: in memory
+    /// only; the screen passes the app's).
+    pub note_owners: Option<Arc<NoteOwnerStore>>,
 }
 
 /// What [`SongPracticeDetailViewModel::all_notes`] lists: a note with its
@@ -735,6 +812,8 @@ pub(super) struct Core {
     /// disposed); controllers only borrow it.
     engine: EngineHandle,
     monitor: Arc<MonitorService>,
+    /// Where [`Core::clip_owners`] is kept between openings.
+    note_owners: Arc<NoteOwnerStore>,
     practice_id: String,
 
     revision: u64,
@@ -927,7 +1006,9 @@ impl Core {
             .iter()
             .chain(p.reference.iter())
             .chain(p.vocal_tracks.iter());
-        self.clip_owners.settle(tracks.map(|t| &**t));
+        if self.clip_owners.settle(tracks.map(|t| &**t)) {
+            self.keep_clip_owners();
+        }
     }
 
     /// Carries [`ClipOwners`] over a split or a merge (see
@@ -938,6 +1019,15 @@ impl Core {
         made: &[(String, String, String)],
     ) {
         self.clip_owners.carry(moved, made);
+        self.keep_clip_owners();
+    }
+
+    /// Has [`ClipOwners`] as it is now kept for the next opening.
+    fn keep_clip_owners(&self) {
+        if !self.disposed {
+            self.note_owners
+                .keep(&self.practice_id, self.clip_owners.to_json());
+        }
     }
 
     /// Each of `keys` (an old (take, id) a split or merge moved) with where
@@ -1317,7 +1407,9 @@ impl SongPracticeDetailViewModel {
             recording: mut recording_options,
             analysis: analysis_options,
             recording_settings,
+            note_owners,
         } = options;
+        let note_owners = note_owners.unwrap_or_else(|| Arc::new(NoteOwnerStore::in_memory()));
         let engine = engine.unwrap_or_else(|| EngineHandle::Graph(create_playback_engine()));
         let finalizer = finalizer.unwrap_or_else(RecordingFinalizer::instance);
         let monitor = monitor.unwrap_or_else(|| Arc::new(MonitorService::default()));
@@ -1387,6 +1479,7 @@ impl SongPracticeDetailViewModel {
             finalizer,
             engine,
             monitor,
+            note_owners,
             practice_id,
             revision: 0,
             disposed: false,
