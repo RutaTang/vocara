@@ -13,7 +13,7 @@ use std::time::Duration;
 use iced::time::Instant;
 use iced::widget::container;
 use iced::{window, Point, Rectangle, Size};
-use vocara_model::models::audio_fx::{FxKind, TrackFx, SEND_OFF_DB};
+use vocara_model::models::audio_fx::{CompSettings, FxKind, TrackFx, SEND_OFF_DB};
 use vocara_model::models::fx_presets::FxPresets;
 
 use super::chain::{reorder_target, reordered};
@@ -589,7 +589,8 @@ fn a_click_on_a_slider_sets_the_value_and_commits() {
 fn a_held_slider_press_that_turns_into_a_pan_commits_once() {
     let fx = with(|fx| fx.comp_on = true);
     let mut ui = simulator(SIZE, view(track(Some(&fx))));
-    let at = slider_at(&mut ui, "Ratio", 0.25);
+    // Left of the knob (at 3 : 1), which a press would hold instead.
+    let at = slider_at(&mut ui, "Ratio", 0.05);
     drive(
         &mut ui,
         &[
@@ -623,6 +624,92 @@ fn a_slider_drag_past_its_ends_clamps() {
     assert_eq!(fx_slider_value(-20.0, 154.0, -48.0, 0.0), -48.0);
     assert_eq!(fx_slider_value(400.0, 154.0, -48.0, 0.0), 0.0);
     assert!((fx_slider_value(77.0, 154.0, 1.0, 12.0) - 6.5).abs() < 1e-12);
+}
+
+/// The centre of the knob of the slider labelled `label` at `fraction`.
+fn knob_at(ui: &mut iced_test::Simulator<'_, Message>, label: &str, fraction: f32) -> Point {
+    let left = slider_at(ui, label, 0.0);
+    let right = slider_at(ui, label, 1.0);
+    let x = thin_slider_knob_x(fraction, right.x - left.x, KNOB);
+    Point::new(left.x + x, left.y)
+}
+
+#[test]
+fn an_fx_slider_reads_the_value_its_knob_is_drawn_at() {
+    // Read over the full width, a press on the knob's centre moved it
+    // anywhere but mid-travel.
+    let width = 103.0;
+    for t in [0.0, 0.25, 0.7, 1.0] {
+        let v = fx_slider_value(thin_slider_knob_x(t, width, KNOB), width, -48.0, 0.0);
+        assert!((v - (-48.0 + 48.0 * f64::from(t))).abs() < 1e-4, "{t}: {v}");
+    }
+}
+
+// A press 3 px either side of the Threshold knob's centre jumped the value
+// (-34 -> -31 -> -34 dB), and a double click set -33 dB.
+#[test]
+fn a_press_on_an_fx_sliders_knob_holds_it_and_a_double_click_resets_it() {
+    let fx = with(|fx| {
+        fx.comp_on = true;
+        fx.comp.threshold_db = -34.0;
+    });
+    let fraction = 14.0 / 48.0;
+    for dx in [3.0, -3.0, 0.0] {
+        let mut ui = simulator(SIZE, view(track(Some(&fx))));
+        let knob = knob_at(&mut ui, "Threshold", fraction);
+        ui.point_at(Point::new(knob.x + dx, knob.y));
+        let _ = ui.simulate([press(), release()]);
+        assert!(ui.into_messages().next().is_none(), "{dx}: a click holds");
+    }
+    // A drag from it moves the value by the pointer's travel alone.
+    let mut ui = simulator(SIZE, view(track(Some(&fx))));
+    let knob = knob_at(&mut ui, "Threshold", fraction);
+    let width = slider_at(&mut ui, "Threshold", 1.0).x - slider_at(&mut ui, "Threshold", 0.0).x;
+    let grabbed = Point::new(knob.x + 3.0, knob.y);
+    let to = Point::new(grabbed.x + 10.0, grabbed.y);
+    drive(&mut ui, &[(grabbed, press()), (to, move_to(to))]);
+    ui.point_at(to);
+    let _ = ui.simulate([release()]);
+    let messages: Vec<_> = ui.into_messages().collect();
+    let edits = track_edits(&messages);
+    assert_eq!(edits.len(), 1);
+    let expected = -34.0 + 48.0 * 10.0 / f64::from(width - KNOB);
+    assert!(
+        (edits[0].comp.threshold_db - expected).abs() < 1e-3,
+        "{}",
+        edits[0].comp.threshold_db
+    );
+    assert_eq!(commits(&messages), 1);
+    // A double click: the compressor's default.
+    let mut ui = simulator(SIZE, view(track(Some(&fx))));
+    let knob = knob_at(&mut ui, "Threshold", fraction);
+    ui.point_at(knob);
+    let _ = ui.simulate([press(), release(), press(), release()]);
+    let messages: Vec<_> = ui.into_messages().collect();
+    let edits = track_edits(&messages);
+    assert_eq!(edits.len(), 1);
+    assert_eq!(
+        edits[0].comp.threshold_db,
+        CompSettings::DEFAULT.threshold_db
+    );
+    assert_eq!(commits(&messages), 1);
+}
+
+#[test]
+fn a_double_click_on_an_effects_mix_sets_the_mix_it_is_switched_on_with() {
+    // The module's stored default Mix is 0 %, silence for an effect that
+    // is on.
+    let fx = with(|fx| {
+        fx.delay_on = true;
+        fx.delay.mix = 0.6;
+    });
+    let mut ui = simulator(SIZE, view(track(Some(&fx))));
+    let knob = knob_at(&mut ui, "Mix", 0.6);
+    ui.point_at(knob);
+    let _ = ui.simulate([press(), release(), press(), release()]);
+    let edits = track_edits(&ui.into_messages().collect::<Vec<_>>());
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].delay.mix, AUDIBLE_DELAY_MIX);
 }
 
 #[test]
