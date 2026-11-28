@@ -99,6 +99,9 @@ use crate::ui::{Screen, SnackBar, Update};
 /// beat later, so it never competes with first paint.
 pub const UPDATE_CHECK_DELAY: Duration = Duration::from_secs(5);
 
+/// The toolbar's + tooltip and the empty page's button.
+pub const NEW_PRACTICE: &str = "New practice";
+
 /// How long Home must have been on top, with nothing opening, before it
 /// asks whether to check for updates automatically (the question is due
 /// once the auto-check found it unanswered).
@@ -591,7 +594,7 @@ impl HomeScreen {
                     ..Padding::ZERO
                 }),
                 Space::new().width(Length::Fill),
-                icon_button(glyphs::PLUS, Message::NewPractice).tooltip("New practice"),
+                icon_button(glyphs::PLUS, Message::NewPractice).tooltip(NEW_PRACTICE),
                 icon_button(glyphs::TECHNIQUES, Message::OpenTechniques).tooltip("Techniques"),
                 icon_button(glyphs::SETTINGS, Message::OpenSettings).tooltip("Settings"),
             ]
@@ -1048,14 +1051,19 @@ fn state_message<'a>(
     center(content).into()
 }
 
-/// No practices yet. No inline button — the toolbar's "New practice" is the
-/// single, always-present way to create one.
+/// No practices yet, with a New practice button under the line, as the
+/// technique library's empty page has: the toolbar's small + was the only
+/// way to create one, and easy to miss on an empty page.
 fn empty_state<'a>() -> Element<'a, Message> {
     state_message(
         Icon::Music2,
         "No practices yet",
         "Create your first song practice to start recording and taking notes.",
-        None,
+        Some(
+            studio_button(NEW_PRACTICE, Message::NewPractice)
+                .icon(Icon::Plus)
+                .into(),
+        ),
     )
 }
 

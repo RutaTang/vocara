@@ -157,6 +157,27 @@ fn song(id: &str) -> Navigation {
     Navigation::Push(Route::Song { id: id.to_string() })
 }
 
+/// The `n`-th text reading `label` (0 first), in tree order.
+fn nth(
+    label: &str,
+    n: usize,
+) -> impl FnMut(iced_test::selector::Candidate<'_>) -> Option<iced_test::selector::Target> + Send
+{
+    use iced_test::selector::{Candidate, Target};
+    let label = label.to_string();
+    let mut seen = 0;
+    move |candidate: Candidate<'_>| {
+        let Candidate::Text { content, .. } = &candidate else {
+            return None;
+        };
+        if *content != label {
+            return None;
+        }
+        seen += 1;
+        (seen == n + 1).then(|| Target::from(candidate))
+    }
+}
+
 // ----------------------------------------------------------- the page
 
 #[test]
@@ -169,6 +190,39 @@ fn an_empty_library_shows_the_empty_state_and_the_header() {
     assert!(home.shows("New practice"));
     assert!(home.shows("Techniques"));
     assert!(home.shows("Settings"));
+}
+
+// The toolbar's small + was the only way to create a practice from an empty
+// page; the technique library's empty page has a button of its own.
+#[test]
+fn an_empty_library_offers_a_new_practice_button_under_its_line() {
+    let mut home = Home::over(FakePractices::with(Vec::new()));
+    let (line, button) = {
+        let mut ui = iced_test::simulator(home.screen.view());
+        let line = ui.find("No practices yet").expect("the line").bounds();
+        // (The first "New practice" is the toolbar's + tooltip.)
+        let button = ui
+            .find(nth(NEW_PRACTICE, 1))
+            .expect("the empty page's button")
+            .bounds();
+        (line, button)
+    };
+    assert!(button.y > line.y, "{button:?} under {line:?}");
+    let messages: Vec<Message> = {
+        let mut ui = iced_test::simulator(home.screen.view());
+        ui.click(nth(NEW_PRACTICE, 1)).expect("the button");
+        ui.into_messages().collect()
+    };
+    assert!(matches!(messages[..], [Message::NewPractice]), "{messages:?}");
+    home.send(Message::NewPractice);
+    let Some(DialogRequest {
+        dialog: Dialog::Prompt(prompt),
+        ..
+    }) = &home.dialog
+    else {
+        panic!("the new practice prompt")
+    };
+    assert_eq!(prompt.title, "New song practice");
 }
 
 #[test]
