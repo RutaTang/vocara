@@ -670,6 +670,37 @@ fn the_callouts_never_overlap_and_keep_their_order() {
     );
 }
 
+// A well of endless height overflowed its count of rows (a panic in a debug
+// build; in a release one, no names at all).
+#[test]
+fn every_callout_has_a_row_in_an_endless_well() {
+    let size = Size::new(988.0, f32::INFINITY);
+    let anchors = callouts::anchors(&ah());
+    let placed = callouts::place(
+        &anchors,
+        &Fit2d::new(size),
+        size,
+        &draw2d::callout_width,
+        &draw2d::corner_boxes(size),
+    );
+    assert_eq!(placed.len(), anchors.len());
+}
+
+// The names' widths are measured once, not on every frame: measured
+// again, each is what it was laid out at.
+#[test]
+fn a_callouts_measured_width_is_its_laid_out_width() {
+    use crate::ui::core::text::NATURAL;
+    use crate::ui::core::theme::font;
+    use crate::ui::core::widgets::studio_text;
+    for name in ["Tongue", "Vocal folds", "Tongue"] {
+        let laid = studio_text::line(name, 11.0, NATURAL, font::REGULAR, false)
+            .1
+            .width;
+        assert_eq!(draw2d::callout_width(name), laid);
+    }
+}
+
 #[test]
 fn the_panel_fits_the_dock() {
     let full = readouts::metrics(360.0);
