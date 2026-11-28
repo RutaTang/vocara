@@ -696,6 +696,29 @@ fn new_technique_asks_for_a_name_creates_it_and_opens_it() {
         .is_ok_and(|t| t.name == "Belt"));
 }
 
+// The library's names go to the dialog, which refuses them (its own tests):
+// a new "twang" beside "Twang" made two cards of one name.
+#[test]
+fn the_new_technique_dialog_refuses_a_name_the_library_has() {
+    use crate::ui::core::widgets::confirm_dialog::Message as DialogMessage;
+    let mut h = Harness::library(vec![stored("Twang", &[])]);
+    h.settle();
+    h.send(Message::NewTechnique);
+    let Some(DialogRequest {
+        dialog: Dialog::NewTechnique(mut d),
+        ..
+    }) = h.dialog.take()
+    else {
+        panic!("the new-technique dialog");
+    };
+    d.update(DialogMessage::Input("twang".into()));
+    assert_eq!(d.update(DialogMessage::Confirm), None, "refused");
+    assert_eq!(
+        d.error(),
+        Some("A technique named \u{201c}twang\u{201d} already exists.")
+    );
+}
+
 #[test]
 fn a_cancelled_new_technique_creates_nothing() {
     let mut h = Harness::library(Vec::new());

@@ -127,6 +127,7 @@ use crate::ui::song_practice_detail::widgets::voiceprint_view::{
 use crate::ui::technique_library::view_model::technique_detail_view_model::{
     Answer, Done, Effect, Job, Next, TechniqueDetailDeps, TechniqueDetailViewModel,
 };
+use crate::ui::technique_library::view_model::technique_library_view_model::name_taken_message;
 use crate::ui::{Screen, SnackBar, Update};
 
 /// The header's title while editing.
@@ -295,6 +296,9 @@ pub struct EditForm {
     /// keyboard as the form opens, until then): the one "Keep editing"
     /// gives the keyboard back to, which the press on Cancel or Back took.
     last_field: widget::Id,
+    /// Why Save refused the name (none, another technique's), until it is
+    /// edited: the Name field is marked with it.
+    name_error: Option<String>,
 }
 
 impl std::fmt::Debug for EditForm {
@@ -320,6 +324,7 @@ impl EditForm {
             exercises: text_editor::Content::with_text(&t.exercises),
             acoustic: text_editor::Content::with_text(&t.acoustic_signature),
             dirty: false,
+            name_error: None,
             last_field: NAME_FIELD,
         }
     }
@@ -714,7 +719,10 @@ impl TechniqueDetailScreen {
                 if let Some(form) = self.form.as_mut().filter(|_| !self.vm.saving()) {
                     form.last_field = field.id();
                     match field {
-                        LineField::Name => form.name = value,
+                        LineField::Name => {
+                            form.name = value;
+                            form.name_error = None;
+                        }
                         LineField::Aliases => form.aliases = value,
                         LineField::Tags => form.tags = value,
                     }
@@ -818,7 +826,10 @@ impl TechniqueDetailScreen {
                     // Stay in edit so the staged draft (and the files copied
                     // for it) isn't stranded; the user can retry. Leaving now
                     // would orphan those files.
-                    self.snack_into(SAVE_FAILED);
+                    match self.vm.take_refused_name() {
+                        Some(name) => self.refuse_name(name_taken_message(&name), step),
+                        None => self.snack_into(SAVE_FAILED),
+                    }
                     return;
                 }
                 self.close_editor(step);
@@ -997,7 +1008,7 @@ impl TechniqueDetailScreen {
         // Said, not quietly put back: Save kept the old name and closed the
         // editor as if the cleared one had been saved.
         if name.is_empty() {
-            self.snack_into(NAME_REQUIRED);
+            self.refuse_name(NAME_REQUIRED.to_string(), step);
             return;
         }
         // Built from the form BEFORE the save runs: an in-flight example
@@ -1008,6 +1019,18 @@ impl TechniqueDetailScreen {
         let built = form.build(base, name);
         let next = self.vm.save(built);
         self.absorb(next, step);
+    }
+
+    /// Save refused the name, saying `why`: in a snack bar, and on the Name
+    /// field, marked, which takes the keyboard (Save's press took it, and
+    /// nothing showed which field was wrong).
+    fn refuse_name(&mut self, why: String, step: &mut Step) {
+        if let Some(form) = self.form.as_deref_mut().filter(|_| self.editing) {
+            form.name_error = Some(why.clone());
+            form.last_field = NAME_FIELD;
+            step.task(widget::operation::focus(NAME_FIELD));
+        }
+        self.snack_into(&why);
     }
 
     /// `_delete`: confirm, then delete.
@@ -1218,12 +1241,17 @@ impl TechniqueDetailScreen {
     fn edit_form<'a>(&'a self, form: &'a EditForm) -> Element<'a, Message> {
         let enabled = !self.vm.saving();
         let line = |label: &str, value: &'a str, hint: &str, field: LineField| {
+            let error = match field {
+                LineField::Name => form.name_error.clone(),
+                LineField::Aliases | LineField::Tags => None,
+            };
             Element::from(
                 studio_field(label, value)
                     .hint(hint)
                     .on_input(move |v| Message::Field(field, v))
                     .id(field.id())
-                    .enabled(enabled),
+                    .enabled(enabled)
+                    .error(error),
             )
         };
         let prose = |label: &str,

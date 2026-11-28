@@ -191,6 +191,8 @@ pub struct RepoState {
     /// Like `resolveOrImport`: a save refuses media whose file is gone.
     pub require_files: bool,
     pub deletes: usize,
+    /// The library's other techniques, which the list reads after this one.
+    pub others: Vec<Technique>,
 }
 
 /// A technique repository a test edits as another device would.
@@ -245,7 +247,13 @@ fn pooled(t: &Technique, pool: &str) -> Technique {
 
 impl TechniqueRepository for FakeRepo {
     fn list_techniques(&self) -> vocara_store::Result<Vec<Technique>> {
-        Ok(self.st().technique.clone().into_iter().collect())
+        let st = self.st();
+        Ok(st
+            .technique
+            .clone()
+            .into_iter()
+            .chain(st.others.iter().cloned())
+            .collect())
     }
 
     fn get_technique(&self, _id: &str) -> vocara_store::Result<Technique> {

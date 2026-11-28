@@ -82,6 +82,7 @@ pub struct StudioField<'a, M> {
     input: Input<'a, M>,
     id: Option<widget::Id>,
     enabled: bool,
+    error: Option<String>,
 }
 
 /// A single-line field showing `value` (Flutter's default `minLines: 1,
@@ -97,6 +98,7 @@ pub fn studio_field<'a, M>(label: impl Into<String>, value: &'a str) -> StudioFi
         },
         id: None,
         enabled: true,
+        error: None,
     }
 }
 
@@ -119,6 +121,7 @@ pub fn studio_prose_field<'a, M>(
         },
         id: None,
         enabled: true,
+        error: None,
     }
 }
 
@@ -174,6 +177,26 @@ impl<'a, M> StudioField<'a, M> {
         self.enabled = enabled;
         self
     }
+
+    /// What is wrong with the field's value, if anything: its outline in
+    /// `RECORD` (focused or not) and the reason under it in `RECORD_TEXT`,
+    /// the app's warning colours (the take's quality banner's).
+    pub fn error(mut self, error: Option<String>) -> Self {
+        self.error = error;
+        self
+    }
+}
+
+/// [`theme::field`] marked as wrong: its outline `RECORD`, focused or not.
+fn field_error(theme: &Theme, status: widget::text_input::Status) -> widget::text_input::Style {
+    let style = theme::field(theme, status);
+    widget::text_input::Style {
+        border: Border {
+            color: Studio::RECORD,
+            ..style.border
+        },
+        ..style
+    }
 }
 
 /// The multi-line field drawing its own well: [`theme::field`]'s look for a
@@ -204,6 +227,7 @@ fn studio_editor(_: &Theme, status: text_editor::Status) -> text_editor::Style {
 impl<'a, M: Clone + 'a> From<StudioField<'a, M>> for Element<'a, M> {
     fn from(f: StudioField<'a, M>) -> Self {
         let enabled = f.enabled;
+        let marked = f.error.is_some();
         let field: Element<'a, M> = match f.input {
             Input::Line {
                 value,
@@ -215,7 +239,13 @@ impl<'a, M: Clone + 'a> From<StudioField<'a, M>> for Element<'a, M> {
                     .line_height(Pixels(type_scale::LINE))
                     .padding(theme::FIELD_PADDING)
                     .caret_color(Studio::ACCENT)
-                    .style(theme::field);
+                    .style(move |theme: &Theme, status| {
+                        if marked {
+                            field_error(theme, status)
+                        } else {
+                            theme::field(theme, status)
+                        }
+                    });
                 if let Some(id) = f.id {
                     input = input.id(id);
                 }
@@ -265,8 +295,9 @@ impl<'a, M: Clone + 'a> From<StudioField<'a, M>> for Element<'a, M> {
             }
         };
         // The caption: sentence case, 11 px `TEXT_SECONDARY` (`DESIGN.md`'s
-        // field labels), over the field, which draws its own well.
-        column![
+        // field labels), over the field, which draws its own well; what is
+        // wrong with it, under it, as the caption is set.
+        let mut col = column![
             studio_text(f.label)
                 .size(type_scale::LABEL)
                 .line_height(Pixels(type_scale::LINE))
@@ -274,8 +305,16 @@ impl<'a, M: Clone + 'a> From<StudioField<'a, M>> for Element<'a, M> {
             Space::new().height(CAPTION_GAP),
             field,
         ]
-        .width(Length::Fill)
-        .into()
+        .width(Length::Fill);
+        if let Some(error) = f.error {
+            col = col.push(Space::new().height(CAPTION_GAP)).push(
+                studio_text(error)
+                    .size(type_scale::LABEL)
+                    .line_height(Pixels(type_scale::LINE))
+                    .color(Studio::RECORD_TEXT),
+            );
+        }
+        col.into()
     }
 }
 

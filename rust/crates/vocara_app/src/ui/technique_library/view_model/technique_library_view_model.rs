@@ -50,6 +50,21 @@ pub const UNTAGGED_FILTER: &str = "\u{0}untagged";
 /// The name a technique created with a blank name gets.
 pub const DEFAULT_NAME: &str = "New technique";
 
+/// Whether two technique names are the same name as a user reads them:
+/// case and surrounding whitespace aside. Two techniques of one name could
+/// be told apart only by their tag line.
+pub fn same_name(a: &str, b: &str) -> bool {
+    dart_string::trim(a).to_lowercase() == dart_string::trim(b).to_lowercase()
+}
+
+/// What a create or a rename to another technique's name says.
+pub fn name_taken_message(name: &str) -> String {
+    format!(
+        "A technique named \u{201c}{}\u{201d} already exists.",
+        dart_string::trim(name)
+    )
+}
+
 /// Work a view model method started, to run off the UI thread.
 pub enum Effect {
     /// A read of the list (`load`), started at list generation `epoch`.

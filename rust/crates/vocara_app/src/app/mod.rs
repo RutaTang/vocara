@@ -833,6 +833,7 @@ impl App {
             }
             // The update dialog stays open: its URL is the fallback.
             DialogStep::OpenUrl(url) => open_url_task(url),
+            DialogStep::Refocus(id) => iced::widget::operation::focus(id),
             DialogStep::Stay => Task::none(),
         }
     }
