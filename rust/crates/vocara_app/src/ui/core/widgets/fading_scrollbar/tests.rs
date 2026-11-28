@@ -590,6 +590,82 @@ fn a_text_field_inside_has_its_caret_shown_with_its_scroll_padding() {
     assert_eq!(offset(&mut window), 0.0);
 }
 
+/// A multi-line field that grows past the view's bottom as one types, or
+/// whose caret a key moves out of the view, has the view show its caret
+/// after the frame that lays it out: typing, with its scroll padding over
+/// 100 ms; a keyboard move, the bare caret at once. Its line being typed
+/// went on below the view's bottom, out of sight.
+#[test]
+fn a_multi_line_field_has_its_caret_shown_as_it_grows_and_as_keys_move_it() {
+    use crate::ui::core::widgets::text_field::editor::{text_editor, Action, Content};
+    use iced::keyboard::{self, key::Named};
+
+    // A field growing with its 14 px lines, 60 px down a 100 px view,
+    // room below it.
+    fn view(content: &Content) -> Element<'_, Action> {
+        fading_scrollbar(
+            scrollable(column![
+                Space::new().height(60),
+                text_editor(content)
+                    .on_action(|action| action)
+                    .size(14)
+                    .line_height(1.0)
+                    .padding(0),
+                Space::new().height(300),
+            ])
+            .width(100)
+            .height(100),
+        )
+    }
+    let offset = |window: &mut Frames, content: &Content| {
+        let mut read = Read::default();
+        window.operate(view(content), &mut read);
+        read.offset.expect("a scrollable")
+    };
+    // `events`, what they published performed, then the frames after.
+    let run = |window: &mut Frames, content: &mut Content, events: &[Event], at: Instant| {
+        let (_, actions) = window.frame_messages(view(content), events, at);
+        for action in actions {
+            content.perform(action);
+        }
+        for after in [16, 32, 200] {
+            window.frame(view(content), &[], at + after * MS);
+        }
+    };
+    let key = |named| iced_test::simulator::press_key(keyboard::Key::Named(named), None);
+    let typed =
+        || iced_test::simulator::press_key(keyboard::Key::Character("a".into()), Some("a".into()));
+    let mut content = Content::new();
+    let mut window = window();
+    window.point_at(Point::new(40.0, 66.0));
+    let mut t = Instant::now();
+    run(&mut window, &mut content, &[press(), release()], t);
+    assert_eq!(offset(&mut window, &content), 0.0);
+    // Eight lines: the last is 158 to 172 down, its caret a pixel more
+    // each way, and 24 px of scroll padding below it show.
+    for _ in 0..7 {
+        t += 300 * MS;
+        run(&mut window, &mut content, &[typed(), key(Named::Enter)], t);
+    }
+    t += 300 * MS;
+    run(&mut window, &mut content, &[typed()], t);
+    assert_eq!(content.line_count(), 8);
+    assert_eq!(offset(&mut window, &content), 173.0 + 24.0 - 100.0);
+    // Up to the first line: the bare caret at the view's top.
+    for _ in 0..7 {
+        t += 300 * MS;
+        run(&mut window, &mut content, &[key(Named::ArrowUp)], t);
+    }
+    assert_eq!(content.cursor().position.line, 0);
+    assert_eq!(offset(&mut window, &content), 59.0);
+    // Down to the last: the bare caret at its bottom.
+    for _ in 0..7 {
+        t += 300 * MS;
+        run(&mut window, &mut content, &[key(Named::ArrowDown)], t);
+    }
+    assert_eq!(offset(&mut window, &content), 173.0 - 100.0);
+}
+
 // ------------------------------------------------- swipes, flings, wheels
 
 const RED: Color = Color::from_rgb(1.0, 0.0, 0.0);

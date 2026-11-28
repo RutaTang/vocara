@@ -1451,6 +1451,157 @@ fn a_wheel_over_a_multi_line_field_with_more_text_than_shows_scrolls_it() {
     assert!(messages.is_empty(), "{messages:?}");
 }
 
+/// `named` pressed with `modifiers` held, as winit reports it: the
+/// modifiers, the key with them and no text, the modifiers let go.
+fn held(modifiers: keyboard::Modifiers, named: Named) -> [Event; 3] {
+    [
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(named),
+            modified_key: keyboard::Key::Named(named),
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        }),
+        Event::Keyboard(keyboard::Event::ModifiersChanged(
+            keyboard::Modifiers::empty(),
+        )),
+    ]
+}
+
+/// The keys to the end of the text (to its start with `start`), ⇧ held
+/// with `shift`: ⌘↓ on macOS, ⌃End elsewhere.
+fn document_key(start: bool, shift: bool) -> [Event; 3] {
+    let (jump, named) = if cfg!(target_os = "macos") {
+        let named = if start {
+            Named::ArrowUp
+        } else {
+            Named::ArrowDown
+        };
+        (keyboard::Modifiers::LOGO, named)
+    } else {
+        let named = if start { Named::Home } else { Named::End };
+        (keyboard::Modifiers::CTRL, named)
+    };
+    let shift = if shift {
+        keyboard::Modifiers::SHIFT
+    } else {
+        keyboard::Modifiers::empty()
+    };
+    held(jump | shift, named)
+}
+
+/// Every keyboard move and edit shows a multi-line field's caret in its
+/// own text. ⌃End (⌘↓) after ↓ left the field showing its first lines,
+/// and typing there too, and ← from a paragraph's start to the end of a
+/// long one above showed that one's first line: cosmic-text laid out a
+/// caret at a line's end that ↓ or ← had left `After` at its line's start.
+/// A forward delete with the caret scrolled away left it there.
+#[test]
+fn every_keyboard_move_and_edit_shows_a_multi_line_fields_caret() {
+    caret::set_scale_factor(1.0);
+    let words: Vec<String> = (0..200).map(|i| format!("note{i}")).collect();
+    let paragraph = words.join(" ");
+    let mut content = Content::with_text(&format!("{paragraph}\n{paragraph}"));
+    let mut window = window();
+    let at = Point::new(TEXT_X + 1.0, LINE_TOP + 8.0);
+    let run = |window: &mut Window, content: &mut Content, events: &[Event]| {
+        let (messages, _) = window.run(prose_lines(content, 4.0), at, events, Instant::now());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        // The frame that lays out what the owner did.
+        window.run(prose_lines(content, 4.0), at, &[], Instant::now());
+    };
+    // Which of the field's four 16 px rows the caret is drawn on.
+    let rows = |window: &Window| -> Vec<u32> {
+        (0..4)
+            .filter(|row| {
+                let y = (LINE_TOP + 16.0 * *row as f32 + 8.0) as u32;
+                (TEXT_X as u32..(TEXT_X + BOX) as u32)
+                    .any(|x| near(window.pixel(x, y), Studio::ACCENT))
+            })
+            .collect()
+    };
+    run(&mut window, &mut content, &click());
+    assert_eq!(rows(&window), [0]);
+    for row in 1..4 {
+        run(&mut window, &mut content, &[key(Named::ArrowDown)]);
+        assert_eq!(rows(&window), [row]);
+    }
+    run(&mut window, &mut content, &document_key(false, false));
+    assert_eq!(rows(&window), [3], "the end");
+    run(&mut window, &mut content, &[typed("Q")]);
+    assert!(content.text().ends_with("note199Q"));
+    assert_eq!(rows(&window), [3], "typed at the end");
+    run(&mut window, &mut content, &[key(Named::PageUp)]);
+    assert_eq!(rows(&window).len(), 1, "page up");
+    run(&mut window, &mut content, &document_key(false, false));
+    assert_eq!(rows(&window), [3], "the end after page up");
+    run(&mut window, &mut content, &document_key(true, false));
+    assert_eq!(rows(&window), [0], "the start");
+    run(&mut window, &mut content, &[key(Named::PageDown)]);
+    assert_eq!(rows(&window).len(), 1, "page down");
+    for named in [Named::End, Named::Home] {
+        run(&mut window, &mut content, &[key(named)]);
+        assert_eq!(rows(&window).len(), 1, "{named:?}");
+    }
+
+    // ← from the second paragraph's start: the end of the first.
+    content.move_to(editor::Cursor {
+        position: Position { line: 1, column: 0 },
+        selection: None,
+    });
+    run(&mut window, &mut content, &[]);
+    assert_eq!(rows(&window).len(), 1);
+    run(&mut window, &mut content, &[key(Named::ArrowLeft)]);
+    assert_eq!(content.cursor().position.line, 0);
+    assert_eq!(rows(&window).len(), 1, "the first paragraph's end");
+
+    // ⇧⌃End (⇧⌘↓) after ↓ selects to the end and shows it: the field's
+    // top row is in the selection.
+    run(&mut window, &mut content, &document_key(true, false));
+    let field = window.pixel(TEXT_X as u32 + 1, LINE_TOP as u32 + 1);
+    run(&mut window, &mut content, &[key(Named::ArrowDown)]);
+    run(&mut window, &mut content, &document_key(false, true));
+    let top = window.pixel(TEXT_X as u32 + 1, LINE_TOP as u32 + 1);
+    assert!(!near(top, field), "{top:?} on {field:?}");
+
+    // A forward delete at the start, scrolled out of view, shows it.
+    run(&mut window, &mut content, &document_key(true, false));
+    content.perform(Action::Scroll { lines: 12 });
+    run(&mut window, &mut content, &[]);
+    assert_eq!(rows(&window), Vec::<u32>::new(), "scrolled away");
+    run(&mut window, &mut content, &[key(Named::Delete)]);
+    assert!(content.text().starts_with("ote0 "));
+    assert_eq!(rows(&window), [0], "deleted");
+}
+
+/// ⌘↑ and ⌘↓ go to the start and the end of the text, as a macOS text
+/// view's do; iced's editor moved a line. (Only macOS holds ⌘ for them:
+/// the mapping is checked here with it held.)
+#[test]
+fn command_up_and_down_go_to_a_multi_line_fields_start_and_end() {
+    use editor::{command_motion, Motion};
+    let named = |named| keyboard::Key::Named(named);
+    assert_eq!(
+        command_motion(&named(Named::ArrowUp), true),
+        Some(Motion::DocumentStart)
+    );
+    assert_eq!(
+        command_motion(&named(Named::ArrowDown), true),
+        Some(Motion::DocumentEnd)
+    );
+    assert_eq!(command_motion(&named(Named::ArrowDown), false), None);
+    assert_eq!(command_motion(&named(Named::ArrowLeft), true), None);
+}
+
 #[test]
 fn a_two_finger_swipe_alone_on_the_field_drags_it_and_flings_it() {
     caret::set_scale_factor(1.0);

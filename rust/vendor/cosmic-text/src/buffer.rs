@@ -518,6 +518,27 @@ impl Buffer {
             }
         }
 
+        // vocara: a cursor at a glyph edge of the other affinity than the
+        // edge has, as `BufferEnd` and `Left` from a line's start leave one
+        // at a line's end (`After`, where only a glyph's end is), is at
+        // that edge: it fell to the line's start, so the editor scrolled to
+        // a wrapped line's first row while the caret was at its end.
+        for (layout_i, layout_line) in layout.iter().enumerate() {
+            for (glyph_i, glyph) in layout_line.glyphs.iter().enumerate() {
+                let (left, right) = if glyph.level.is_ltr() {
+                    (glyph.start, glyph.end)
+                } else {
+                    (glyph.end, glyph.start)
+                };
+                if cursor.index == left {
+                    return Some(LayoutCursor::new(cursor.line, layout_i, glyph_i));
+                }
+                if cursor.index == right {
+                    return Some(LayoutCursor::new(cursor.line, layout_i, glyph_i + 1));
+                }
+            }
+        }
+
         // Fall back to start of line
         //TODO: should this be the end of the line?
         Some(LayoutCursor::new(cursor.line, 0, 0))

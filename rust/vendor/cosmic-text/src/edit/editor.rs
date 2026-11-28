@@ -691,6 +691,9 @@ impl<'buffer> Edit<'buffer> for Editor<'buffer> {
                     if start != end {
                         self.cursor = start;
                         self.delete_range(start, end);
+                        // vocara: the edit shows the caret, which it left
+                        // where it was (scrolled out of view, it stayed).
+                        self.cursor_moved = true;
                     }
                 }
             }

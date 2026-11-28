@@ -222,18 +222,22 @@ impl<'a, Message> TextEditor<'a, Message> {
     }
 
     /// The caret's rectangle down the text (a pixel above and below its
-    /// line), or the selection's last line box; across, the text box: in
-    /// layout coordinates, what the view around is asked to show.
+    /// line), or the line box of the selection's moving end (its first
+    /// line's when it was extended back); across, the text box: in layout
+    /// coordinates, what the view around is asked to show.
     fn caret_line(&self, layout: Layout<'_>, renderer: &Renderer) -> Rectangle {
         let text_bounds = layout.bounds().shrink(self.padding);
         let line = self.line_height_px(renderer);
         let internal = self.content.0.borrow();
+        let cursor = internal.editor.cursor();
+        let back = cursor.selection.is_some_and(|base| {
+            (cursor.position.line, cursor.position.column) < (base.line, base.column)
+        });
         let (top, height) = match selection(&internal.editor) {
             Selection::Caret(position) => {
                 (position.y - caret::OVERHANG, line + 2.0 * caret::OVERHANG)
             }
-            Selection::Range(ranges) => ranges
-                .last()
+            Selection::Range(ranges) => if back { ranges.first() } else { ranges.last() }
                 .map_or((0.0, line), |range| (range.y, range.height)),
         };
         Rectangle {
@@ -805,10 +809,10 @@ pub struct State {
     /// It can be neither edited nor selected from: it takes no focus from
     /// the keyboard's traversal.
     disabled: bool,
-    /// The keyboard's traversal focused it: after the frame that shows it,
-    /// the view around it is asked to show its caret (`true` once that
-    /// frame has been drawn).
-    reveal: Option<bool>,
+    /// The keyboard's traversal focused it, or a key moved its caret or
+    /// changed its text: after the frame that shows it, the view around
+    /// it is asked to show its caret.
+    reveal: Option<Reveal>,
     /// What it asks the scroll view around it to show
     /// (`show_on_screen`).
     pub(super) requests: Vec<Request>,
@@ -850,7 +854,7 @@ impl State {
     }
 
     /// Takes in that an edit of `kind` is published, the text and caret
-    /// `content`'s now.
+    /// `content`'s now; the view around shows the caret after it.
     fn record(&mut self, content: &Content, kind: Kind) {
         let before = Snapshot {
             text: content.text(),
@@ -858,7 +862,34 @@ impl State {
         };
         self.pending.get_or_insert_with(|| before.text.clone());
         self.history.record(before, kind, Instant::now());
+        self.schedule(true);
     }
+
+    /// Asks the view around it to show the caret after the next frame,
+    /// over the caret's animation (`_scheduleShowCaretOnScreen`, an edit's
+    /// and the focus's) or at once (`bringIntoView`, a keyboard move's).
+    /// Its text and its caret are its owner's: they are where the frame
+    /// lays them out, the field grown with its text, only then.
+    fn schedule(&mut self, animate: bool) {
+        let pending = self.reveal.take().unwrap_or_default();
+        self.reveal = Some(Reveal {
+            drawn: false,
+            animate: pending.animate || animate,
+            jump: pending.jump || !animate,
+        });
+    }
+}
+
+/// A reveal of the caret asked of the view around the field, to run after
+/// the next frame: with the field's scroll padding over the caret's
+/// animation, the bare caret at once, or both (the jump stopping the
+/// animation), as asked since the last.
+#[derive(Debug, Clone, Copy, Default)]
+struct Reveal {
+    /// The frame it waits for has been drawn.
+    drawn: bool,
+    animate: bool,
+    jump: bool,
 }
 
 /// A trackpad gesture that started on the field while its text could
@@ -925,7 +956,7 @@ impl crate::ui::core::widgets::focus_traversal::Traversable for State {
     /// (`_handleFocusChanged`'s `_scheduleShowCaretOnScreen`).
     fn focus_by_traversal(&mut self) {
         self.focus = Some(Focus::now());
-        self.reveal = Some(false);
+        self.schedule(true);
     }
 
     fn unfocus_by_traversal(&mut self) {
@@ -1148,17 +1179,28 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
         state.requests.clear();
         if is_redraw {
             match state.reveal {
-                Some(false) => {
-                    state.reveal = Some(true);
+                Some(Reveal { drawn: false, .. }) => {
+                    state.reveal = state.reveal.map(|reveal| Reveal {
+                        drawn: true,
+                        ..reveal
+                    });
                     shell.request_redraw();
                 }
-                Some(true) => {
+                Some(reveal) => {
                     state.reveal = None;
                     let rect = self.caret_line(layout, renderer);
-                    state.requests.push(Request {
-                        rect: rect.expand(show_on_screen::CARET_PADDING),
-                        animate: true,
-                    });
+                    if reveal.animate {
+                        state.requests.push(Request {
+                            rect: rect.expand(show_on_screen::CARET_PADDING),
+                            animate: true,
+                        });
+                    }
+                    if reveal.jump {
+                        state.requests.push(Request {
+                            rect,
+                            animate: false,
+                        });
+                    }
                     show_on_screen::ask();
                 }
                 None => {}
@@ -1314,6 +1356,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                                 shell,
                             );
                             state.restore = Some(step);
+                            state.schedule(true);
                             if let Some(focus) = &mut state.focus {
                                 focus.updated_at = Instant::now();
                             }
@@ -1392,19 +1435,27 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                                     );
                                 }
                             }
+                            // A keyboard move: the view around shows where
+                            // the caret went (its text scrolls to it on its
+                            // own).
                             Binding::Move(motion) => {
+                                state.schedule(false);
                                 sink.act(Action::Move(content.past_the_edge(motion)), shell);
                             }
                             Binding::Select(motion) => {
+                                state.schedule(false);
                                 sink.act(Action::Select(content.past_the_edge(motion)), shell);
                             }
                             Binding::SelectWord => {
+                                state.schedule(false);
                                 sink.act(Action::SelectWord, shell);
                             }
                             Binding::SelectLine => {
+                                state.schedule(false);
                                 sink.act(Action::SelectLine, shell);
                             }
                             Binding::SelectAll => {
+                                state.schedule(false);
                                 sink.act(Action::SelectAll, shell);
                             }
                             Binding::Insert(c) => {
@@ -1672,6 +1723,20 @@ impl<'a, Message: 'a> From<TextEditor<'a, Message>> for Element<'a, Message> {
     }
 }
 
+/// ⌘↑ and ⌘↓ (`command` held) as a macOS text view takes them: to the
+/// start and the end of the text, where iced's editor moved a line.
+pub(super) fn command_motion(key: &keyboard::Key, command: bool) -> Option<Motion> {
+    match key {
+        keyboard::Key::Named(keyboard::key::Named::ArrowUp) if command => {
+            Some(Motion::DocumentStart)
+        }
+        keyboard::Key::Named(keyboard::key::Named::ArrowDown) if command => {
+            Some(Motion::DocumentEnd)
+        }
+        _ => None,
+    }
+}
+
 enum Update<Message> {
     Click(mouse::Click),
     Drag(Point),
@@ -1780,6 +1845,13 @@ impl<Message> Update<Message> {
                 if state.focus.is_some() {
                     if let Some(redo) = undo::undo_key(key.to_latin(*physical_key), *modifiers) {
                         return Some(Self::History(redo));
+                    }
+                    if let Some(motion) = command_motion(key, modifiers.macos_command()) {
+                        return binding(if modifiers.shift() {
+                            Binding::Select(motion)
+                        } else {
+                            Binding::Move(motion)
+                        });
                     }
                 }
 
