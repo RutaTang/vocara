@@ -33,8 +33,8 @@
 use std::fmt;
 use std::time::Duration;
 
-use super::lyrics_panel::lyric_time;
 use crate::ui::core::text;
+use crate::ui::core::widgets::waveform_painter::time_label_among;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{button, center, column, container, opaque, row, stack, Space};
 use iced::{
@@ -125,16 +125,23 @@ pub enum Step {
 pub type NormalizeRange = fn(i64, Option<i64>) -> (i64, Option<i64>);
 
 /// The header for a note kept at `position_ms` (to `end_ms` for a range),
-/// its times `m:ss` as the notes panel and the lyrics read them (it wrote
-/// "00:12" where the panel beside it read "0:12").
-pub fn note_editor_title(position_ms: i64, end_ms: Option<i64>) -> String {
+/// beside the take's other notes (pinned at `others`): its times `m:ss` as
+/// the notes panel and the lyrics read them (it wrote "00:12" where the
+/// panel beside it read "0:12"), to the tenth where the second is not
+/// enough, as the delete-clip question names a clip (`time_label_among`).
+/// To the second alone, a note at 23.96 s read "Note at 0:23".
+pub fn note_editor_title(
+    position_ms: i64,
+    end_ms: Option<i64>,
+    others: impl Iterator<Item = i64>,
+) -> String {
+    let start = time_label_among(position_ms, others);
     match end_ms {
         Some(end) => format!(
-            "Note across {} → {}",
-            lyric_time(position_ms),
-            lyric_time(end)
+            "Note across {start} → {}",
+            time_label_among(end, std::iter::empty())
         ),
-        None => format!("Note at {}", lyric_time(position_ms)),
+        None => format!("Note at {start}"),
     }
 }
 
@@ -147,6 +154,8 @@ fn in_millis(d: Duration) -> i64 {
 /// the text as typed.
 pub struct NoteEditor {
     title: String,
+    /// Where the note is kept, as normalized.
+    range: (i64, Option<i64>),
     editing: bool,
     /// The text it opened on.
     initial: String,
@@ -183,13 +192,27 @@ impl NoteEditor {
             existing.map_or(end.map(in_millis), |n| n.end_ms),
         );
         let initial = existing.map_or("", |n| n.content.as_str());
+        // The caret at the end of the note, as macOS and Flutter put it in a
+        // field opened on text: at its start, what was typed went in front
+        // of the note ("XA note").
+        let mut content = text_editor::Content::with_text(initial);
+        content.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
         Self {
-            title: note_editor_title(position_ms, end_ms),
+            title: note_editor_title(position_ms, end_ms, std::iter::empty()),
+            range: (position_ms, end_ms),
             editing: existing.is_some(),
             initial: initial.to_string(),
-            content: text_editor::Content::with_text(initial),
+            content,
             input: widget::Id::unique(),
         }
+    }
+
+    /// The header named beside the take's other notes, pinned at `others`:
+    /// one in the note's second reads it to the tenth.
+    pub fn among(mut self, others: impl IntoIterator<Item = i64>) -> Self {
+        let (position_ms, end_ms) = self.range;
+        self.title = note_editor_title(position_ms, end_ms, others.into_iter());
+        self
     }
 
     pub fn title(&self) -> &str {

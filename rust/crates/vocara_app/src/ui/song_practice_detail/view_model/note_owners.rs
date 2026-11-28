@@ -17,6 +17,13 @@
 //! a clip, `{"track", "mark", "silence": [<clip ids>]}` for one in silence.
 //! Every entry is checked again as the practice loads, so a stale or wrong
 //! one only falls back to where the mark lies.
+//!
+//! The store keeps a second document per practice the same way, local for
+//! the same reason (`view_state/<practice id>.json`): the arrange as the
+//! user left it, which takes are folded out and the lanes each shows, and
+//! the loop with its region (`SongPracticeDetailViewModel::view_state`).
+//! Forgotten as the app quit or the page was left, the user found every
+//! take folded and the loop off each time they came back to a practice.
 
 use std::io;
 use std::sync::Arc;
@@ -29,16 +36,21 @@ use super::kept_docs::KeptDocs;
 
 const COLLECTION: &str = "note_owners";
 
+/// The arrange's view of each practice (see the module docs).
+const VIEW_COLLECTION: &str = "view_state";
+
 /// The documents of every practice opened on this device.
 pub struct NoteOwnerStore {
     docs: Arc<KeptDocs>,
+    views: Arc<KeptDocs>,
 }
 
 impl NoteOwnerStore {
     /// The documents kept in `storage`.
     pub fn new(storage: Arc<dyn SettingsStorage>) -> Self {
         Self {
-            docs: KeptDocs::new(storage, COLLECTION, "note-owners"),
+            docs: KeptDocs::new(Arc::clone(&storage), COLLECTION, "note-owners"),
+            views: KeptDocs::new(storage, VIEW_COLLECTION, "view-state"),
         }
     }
 
@@ -46,6 +58,30 @@ impl NoteOwnerStore {
     pub fn in_memory() -> Self {
         Self {
             docs: KeptDocs::in_memory(COLLECTION, "note-owners"),
+            views: KeptDocs::in_memory(VIEW_COLLECTION, "view-state"),
+        }
+    }
+
+    /// The arrange's view kept for `practice_id`, as [`read`](Self::read)
+    /// reads the owners.
+    pub fn read_view(&self, practice_id: &str) -> Option<Map<String, Value>> {
+        if !usable(practice_id) {
+            return None;
+        }
+        match self.views.read(practice_id) {
+            Ok(doc) => doc,
+            Err(e) => {
+                DiagnosticsLog::instance().log("view-state", &format!("unreadable: {}", e.kind()));
+                None
+            }
+        }
+    }
+
+    /// Keeps the arrange's view of `practice_id`, as [`keep`](Self::keep)
+    /// keeps the owners.
+    pub fn keep_view(&self, practice_id: &str, doc: Map<String, Value>) {
+        if usable(practice_id) {
+            self.views.put(practice_id, doc);
         }
     }
 
@@ -78,13 +114,15 @@ impl NoteOwnerStore {
     pub fn forget(&self, practice_id: &str) {
         if usable(practice_id) {
             self.docs.remove(practice_id);
+            self.views.remove(practice_id);
         }
     }
 
     /// Writes what is still waiting. Blocking (the quit calls it off the UI
     /// thread).
     pub fn flush(&self) -> io::Result<()> {
-        self.docs.flush()
+        let views = self.views.flush();
+        self.docs.flush().and(views)
     }
 }
 

@@ -17,6 +17,7 @@ use super::{
 };
 use crate::router::{Navigation, Route};
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, Dialog, DialogMotion, DialogResult};
+use crate::ui::home::widgets::new_practice_dialog::rename_practice_dialog;
 use crate::ui::snack::{SnackBar, SnackStyle};
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
     normalize_marker_range, DockTab, Effect, LyricsMode, Reply, RightTab, Started, TechniqueNames,
@@ -32,7 +33,7 @@ use crate::ui::song_practice_detail::widgets::note_editor::{self, NoteEditor};
 use crate::ui::song_practice_detail::widgets::ruler_bar;
 use crate::ui::song_practice_detail::widgets::technique_picker::{self, TechniquePicker};
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
-    confirm_delete_bus, rename_dialog, BusAction, ClipAction, TrackAction,
+    confirm_delete_bus, rename_dialog, BusAction, ClipAction, MarkerAction, TrackAction,
 };
 use crate::ui::song_practice_detail::widgets::track_row;
 use crate::ui::song_practice_detail::widgets::vocal_tract_engine;
@@ -42,8 +43,16 @@ use crate::ui::technique_library::widgets::technique_detail_screen::DISCARD_TITL
 use crate::ui::Update;
 
 impl SongPracticeDetailScreen {
-    /// Handles one message; what it asked of the runtime.
+    /// Handles one message; what it asked of the runtime. The arrange's
+    /// view as it then is is kept for the next opening
+    /// (`SongPracticeDetailViewModel::keep_view_state`).
     pub(super) fn handle(&mut self, message: Message) -> Step {
+        let step = self.handle_message(message);
+        self.vm.keep_view_state();
+        step
+    }
+
+    fn handle_message(&mut self, message: Message) -> Step {
         let mut step = Step::new();
         if let Message::SnackFrame(at) = message {
             // Only the snack bar's drawing moves.
@@ -138,6 +147,12 @@ impl SongPracticeDetailScreen {
                 let fx = self.vm.playback_do(|p, h| p.pan_view(h, delta));
                 self.absorb(fx, &mut step);
             }
+            Message::ZoomView { factor, anchor } => {
+                let fx = self
+                    .vm
+                    .playback_do(|p, h| p.zoom_timeline_at(h, factor, anchor));
+                self.absorb(fx, &mut step);
+            }
             Message::Drop { zone, paths } => {
                 self.drop_hover = None;
                 self.drop_files(zone, paths, None, &mut step);
@@ -164,6 +179,7 @@ impl SongPracticeDetailScreen {
             Message::RefusedDrop(text) => self.toast(text.to_string()),
             Message::TrackMenu(action) => self.track_action(action, &mut step),
             Message::ClipMenu(action) => self.clip_action(action, &mut step),
+            Message::MarkerMenu(action) => self.marker_action(action, &mut step),
             Message::BusMenu(action) => self.bus_action(action, &mut step),
             Message::InterpretationMenu(action) => self.interpretation_action(action, &mut step),
             Message::DismissMenu => self.menu = None,
@@ -408,6 +424,7 @@ impl SongPracticeDetailScreen {
     fn transport(&mut self, m: transport::Message, step: &mut Step) {
         let fx = match m {
             transport::Message::Back => return self.back(step),
+            transport::Message::RenamePractice => return self.rename_practice(step),
             // Guarded while a take is in flight, as a ruler click is.
             transport::Message::GoToStart => {
                 self.vm.seek(std::time::Duration::ZERO);
@@ -568,8 +585,21 @@ impl SongPracticeDetailScreen {
             analysis_lanes::Message::AddTechnique { start_ms, end_ms } => {
                 return self.add_technique_at(track_id, start_ms, end_ms, step);
             }
+            // Its menu, at the marker: it went straight to "Remove …?".
             analysis_lanes::Message::EditTechnique(marker_id) => {
-                return self.edit_technique(track_id, &marker_id, step);
+                self.menu = Some(OpenMenu::Marker {
+                    track_id,
+                    marker_id,
+                });
+                return;
+            }
+            analysis_lanes::Message::NoteCluster(ids) => {
+                self.menu = Some(OpenMenu::NoteCluster { track_id, ids });
+                return;
+            }
+            analysis_lanes::Message::TechniqueCluster(ids) => {
+                self.menu = Some(OpenMenu::MarkerCluster { track_id, ids });
+                return;
             }
             analysis_lanes::Message::ImageRendered(done) => {
                 if let Some(image) = self.lane_images.get_mut(&track_id) {
@@ -1264,12 +1294,18 @@ impl SongPracticeDetailScreen {
         end_ms: Option<i64>,
         step: &mut Step,
     ) {
+        let others: Vec<i64> = self
+            .vm
+            .track_by_id(&track_id)
+            .map(|t| t.notes.iter().map(|n| n.position_ms).collect())
+            .unwrap_or_default();
         let editor = NoteEditor::new(
             None,
             millis(start_ms),
             end_ms.map(millis),
             normalize_marker_range,
-        );
+        )
+        .among(others);
         step.task(editor.focus());
         self.open_editor();
         self.note_editor = Some((
@@ -1284,11 +1320,16 @@ impl SongPracticeDetailScreen {
 
     /// `_editNote`.
     fn edit_note(&mut self, track_id: String, note_id: &str, step: &mut Step) {
-        let Some(note) = self
-            .vm
-            .track_by_id(&track_id)
-            .and_then(|t| t.notes.iter().find(|n| n.id == note_id).cloned())
-        else {
+        let Some((note, others)) = self.vm.track_by_id(&track_id).and_then(|t| {
+            let note = t.notes.iter().find(|n| n.id == note_id).cloned()?;
+            let others: Vec<i64> = t
+                .notes
+                .iter()
+                .filter(|n| n.id != note_id)
+                .map(|n| n.position_ms)
+                .collect();
+            Some((note, others))
+        }) else {
             return;
         };
         let editor = NoteEditor::new(
@@ -1296,7 +1337,8 @@ impl SongPracticeDetailScreen {
             self.vm.position(),
             None,
             normalize_marker_range,
-        );
+        )
+        .among(others);
         step.task(editor.focus());
         self.open_editor();
         self.note_editor = Some((
@@ -1691,6 +1733,15 @@ impl SongPracticeDetailScreen {
         self.await_call(started, Awaited::LyricsImport(ticket), step);
     }
 
+    /// Asks for the practice's new title, as Home's card menu does.
+    fn rename_practice(&mut self, step: &mut Step) {
+        let Some(practice) = self.vm.practice() else {
+            return;
+        };
+        let prompt = rename_practice_dialog(&practice.title);
+        self.ask(prompt, Asked::RenamePractice, step);
+    }
+
     fn rename_bus(&mut self, bus_id: String, current: &str, step: &mut Step) {
         let mut prompt = rename_dialog(current);
         prompt.title = "Rename bus".to_string();
@@ -1718,6 +1769,10 @@ impl SongPracticeDetailScreen {
             }
             Asked::RenameTrack(id) => match result.text() {
                 Some(name) => self.vm.rename_track(&id, &name),
+                None => return,
+            },
+            Asked::RenamePractice => match result.text() {
+                Some(title) => self.vm.rename_practice(&title),
                 None => return,
             },
             Asked::Separate(id) if confirmed => self.vm.separate_backing(&id),
@@ -1835,6 +1890,37 @@ impl SongPracticeDetailScreen {
                 let fx = self.vm.export_clip_audio(&track_id, &clip_id);
                 self.absorb(fx, step);
             }
+        }
+    }
+
+    /// A row of a marker lane's menu: a cluster's entry opens its note, or
+    /// its marker's menu; a marker's menu opens its technique in the
+    /// library (as the rest of the app reaches it, so Back returns here) or
+    /// asks to remove it.
+    fn marker_action(&mut self, action: MarkerAction, step: &mut Step) {
+        let track_id = match self.menu.take() {
+            Some(
+                OpenMenu::NoteCluster { track_id, .. }
+                | OpenMenu::MarkerCluster { track_id, .. }
+                | OpenMenu::Marker { track_id, .. },
+            ) => track_id,
+            other => {
+                self.menu = other;
+                return;
+            }
+        };
+        match action {
+            MarkerAction::EditNote(id) => self.edit_note(track_id, &id, step),
+            MarkerAction::ShowMarker(marker_id) => {
+                self.menu = Some(OpenMenu::Marker {
+                    track_id,
+                    marker_id,
+                });
+            }
+            MarkerAction::OpenTechnique(id) => {
+                step.update.navigation = Some(Navigation::Push(Route::Technique { id }));
+            }
+            MarkerAction::RemoveMarker(id) => self.edit_technique(track_id, &id, step),
         }
     }
 
@@ -2202,18 +2288,9 @@ fn millis(ms: i64) -> Duration {
     Duration::from_millis(u64::try_from(ms).unwrap_or(0))
 }
 
-/// Where a clip starting at `start_ms` starts, as the ruler reads it: its
-/// tenth too ("0:00.9", the ruler's format at that precision) where it is
-/// off the whole second or another clip of its take (starting at `others`)
-/// starts in the same second. To the second alone, a clip at 0:00.9 read
-/// "0:00", and two clips starting in one second read alike.
-pub(super) fn clip_start_label(start_ms: i64, mut others: impl Iterator<Item = i64>) -> String {
-    use crate::ui::core::widgets::waveform_painter::{ruler_label, ruler_tick_label};
-    let second = |ms: i64| ms.max(0) / 1000;
-    let off_the_second = start_ms.max(0) % 1000 >= 100;
-    if off_the_second || others.any(|o| second(o) == second(start_ms)) {
-        ruler_tick_label(start_ms, 100)
-    } else {
-        ruler_label(start_ms)
-    }
+/// Where a clip starting at `start_ms` starts, beside the other clips of
+/// its take (starting at `others`): to the tenth where the second is not
+/// enough (`time_label_among`), as the note editor's header reads a note.
+pub(super) fn clip_start_label(start_ms: i64, others: impl Iterator<Item = i64>) -> String {
+    crate::ui::core::widgets::waveform_painter::time_label_among(start_ms, others)
 }

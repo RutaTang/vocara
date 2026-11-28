@@ -1454,6 +1454,49 @@ fn a_muted_or_solo_silenced_bus_lane_dims_as_a_muted_take() {
     assert_eq!(view::envelope_opacity(false), view::ENVELOPE_OPACITY);
 }
 
+// The loop's edges ran through a folded-out take's lane tabs ("Tec|hniques")
+// and its lanes' "No audio in this take yet.": a row's edges now break
+// around its text.
+#[test]
+fn a_rows_loop_edges_break_around_its_text() {
+    use crate::ui::core::widgets::studio_text::studio_text;
+    use crate::ui::song_practice_detail::widgets::live_ui::LiveUi;
+    use crate::ui::song_practice_detail::widgets::track_row::TIMELINE_H_MARGIN;
+    use iced::widget::{column, row, Space};
+    use iced::Length;
+    crate::ui::core::theme::font::install();
+    let x0 = TIMELINE_H_MARGIN + track_row::TRACK_HEADER_W;
+    let size = Size::new(x0 + 1000.0, 60.0);
+    // A label from 400 px into the timeline part, 20 px down, under a loop
+    // starting at `start_ms` (1 px a 10 ms).
+    let view = |start_ms: i64| -> Element<'static, Message> {
+        let label = row![
+            Space::new().width(x0 + 400.0),
+            studio_text("Techniques").size(11.0)
+        ];
+        view::banded(
+            column![Space::new().height(20), label]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            view::SectionPlayhead {
+                position_ms: -1,
+                span_ms: 10_000,
+                view_start_ms: 0,
+                loop_range: Some((start_ms, 9_000)),
+            },
+        )
+    };
+    // Its start edge 410 px in, through the label; and one 400 px in, which
+    // tints that column all the same but draws no edge down it.
+    let through = LiveUi::new(size).snapshot(view(4_100));
+    let beside = LiveUi::new(size).snapshot(view(4_000));
+    let edge = (x0 + 410.0) as usize;
+    let drawn = |y: usize| through.pixel(edge, y) != beside.pixel(edge, y);
+    assert!(drawn(5) && drawn(55), "the edge above and below the label");
+    assert!((19..32).all(|y| !drawn(y)), "no edge across the label");
+}
+
 // The playhead and the loop's edges ran through a section row's controls
 // ("Accompaniment | Original", "New take", the interpretation pop-up):
 // they now pass under the row, clear of its controls.
@@ -2253,6 +2296,36 @@ fn a_drop_hint_clicked_browses_for_its_zone() {
 
 // --------------------------------------------------------------- the editors
 
+// The header read a note to the second: "Note at 0:23" for one at 23.96 s,
+// and two notes in one second alike.
+#[test]
+fn a_notes_editor_reads_its_time_to_the_tenth_beside_a_note_in_its_second() {
+    let pinned = |id: &str, position_ms: i64| PracticeNote {
+        id: id.into(),
+        position_ms,
+        end_ms: None,
+        content: id.into(),
+        created_at: at(),
+        updated_at: at(),
+    };
+    let mut t = take("t1", "Take 1");
+    t.notes = vec![pinned("sharp", 23_000), pinned("breath", 23_960)];
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![t]),
+        ..Setup::default()
+    });
+    for (note, title) in [("sharp", "Note at 0:23.0"), ("breath", "Note at 0:23.9")] {
+        h.send(Message::Lyrics(lyrics_panel::Message::EditNote {
+            track_id: "t1".into(),
+            note_id: note.into(),
+        }));
+        let editor = h.screen.note_editor().expect("the note editor opened");
+        assert_eq!(editor.title(), title);
+        h.send(Message::NoteEditor(note_editor::Message::Cancel));
+        h.settle();
+    }
+}
+
 // detail_arrange_journey: 'adding a note via the take header persists it on
 // the take'.
 #[test]
@@ -2505,6 +2578,7 @@ fn the_technique_picker_lists_the_library_and_adds_the_pick() {
         track_id: "t1".into(),
         message: analysis_lanes::Message::EditTechnique(marker),
     });
+    h.click(crate::ui::song_practice_detail::widgets::track_context_menu::REMOVE_MARKER);
     let Dialog::Confirm(confirm) = h.dialog() else {
         panic!("a confirmation");
     };
@@ -2556,6 +2630,7 @@ fn a_marker_reads_its_techniques_name_now_and_says_when_it_was_deleted() {
             track_id: "t1".into(),
             message: analysis_lanes::Message::EditTechnique(marker.into()),
         });
+        h.click(crate::ui::song_practice_detail::widgets::track_context_menu::REMOVE_MARKER);
         let Dialog::Confirm(confirm) = h.dialog() else {
             panic!("a confirmation");
         };

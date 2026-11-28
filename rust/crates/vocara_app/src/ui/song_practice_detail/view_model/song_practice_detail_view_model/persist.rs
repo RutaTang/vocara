@@ -138,7 +138,7 @@ pub(in super::super) struct RunningSave {
 
 fn loaded_of(output: Output) -> Result<Loaded<SongPractice>, String> {
     match output {
-        Output::Loaded(r) | Output::Saved(r) | Output::Opened(r, _) => r,
+        Output::Loaded(r) | Output::Saved(r) | Output::Opened(r, _, _) => r,
         Output::Panicked(m) => Err(m),
         _ => Err("unexpected job output".into()),
     }
@@ -209,12 +209,18 @@ impl SongPracticeDetailViewModel {
                 self.load_read();
             }
             Pending::LoadRead => {
-                if let Output::Opened(_, Some(kept)) = &output {
+                if let Output::Opened(_, Some(kept), _) = &output {
                     // Before the load settles the marks, which checks each
                     // kept decision against the practice as read.
                     self.c.clip_owners.restore(kept);
                 }
+                let view = match &output {
+                    Output::Opened(_, _, view) => view.clone(),
+                    _ => None,
+                };
                 self.load_landed(loaded_of(output));
+                // Against the practice as read: what is gone is left out.
+                self.restore_view_state(view.as_ref());
             }
             Pending::CatchUpSettled => {
                 if let Some(cu) = self.c.catch_up.as_mut() {
@@ -327,7 +333,7 @@ impl SongPracticeDetailViewModel {
         let id = self.c.practice_id.clone();
         self.c.job(JobKind::Load, Pending::LoadRead, move || {
             let loaded = repo.load_practice(&id).map_err(|e| e.to_string());
-            Output::Opened(loaded, owners.read(&id))
+            Output::Opened(loaded, owners.read(&id), owners.read_view(&id))
         });
     }
 

@@ -122,7 +122,7 @@ use super::lyrics_panel::{self, LyricsPanelState, NoteRef};
 use super::note_editor::{self, NoteEditor};
 use super::ruler_bar;
 use super::technique_picker::{self, TechniquePicker};
-use super::track_context_menu::{BusAction, ClipAction, TrackAction};
+use super::track_context_menu::{BusAction, ClipAction, MarkerAction, TrackAction};
 use super::track_row;
 use super::vocal_tract_view::{self, VocalTractState};
 use super::voiceprint_view::VoiceprintState;
@@ -235,6 +235,12 @@ pub enum OpenMenu {
     Interpretations,
     /// One of the inspector's chips.
     Inspector(InspectorMenu),
+    /// The list of a cluster of notes on a take's Notes lane.
+    NoteCluster { track_id: String, ids: Vec<String> },
+    /// The list of a cluster of technique markers on a take's lane.
+    MarkerCluster { track_id: String, ids: Vec<String> },
+    /// A technique marker's menu.
+    Marker { track_id: String, marker_id: String },
 }
 
 /// A row of the interpretation dropdown.
@@ -259,6 +265,7 @@ pub enum Asked {
         clip_id: String,
     },
     RenameTrack(String),
+    RenamePractice,
     Separate(String),
     RemoveTechnique {
         track_id: String,
@@ -358,6 +365,12 @@ pub enum Message {
     /// A horizontal swipe over the lanes, or the scrollbar's thumb dragged:
     /// pan the view by this many ms (`vm.playback.panView`).
     PanView(i64),
+    /// Cmd+wheel over the lanes: zoom the view by `factor`, keeping the
+    /// time `anchor` across it (0 its left edge, 1 its right) in place.
+    ZoomView {
+        factor: f64,
+        anchor: f64,
+    },
     /// Files dropped on a drop zone.
     Drop {
         zone: DropZone,
@@ -383,6 +396,8 @@ pub enum Message {
     TrackMenu(TrackAction),
     /// A row of the open clip menu.
     ClipMenu(ClipAction),
+    /// A row of a marker lane's open menu.
+    MarkerMenu(MarkerAction),
     /// A row of the open bus menu.
     BusMenu(BusAction),
     /// A row of the interpretation dropdown.

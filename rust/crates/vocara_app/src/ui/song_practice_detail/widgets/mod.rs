@@ -8,7 +8,7 @@ pub mod fx_panel;
 pub mod left_panel;
 pub mod live_spectrogram;
 pub mod lyrics_panel;
-mod mixer_shared;
+pub(crate) mod mixer_shared;
 pub mod mixer_strip;
 pub mod note_editor;
 pub mod pitch_lane;

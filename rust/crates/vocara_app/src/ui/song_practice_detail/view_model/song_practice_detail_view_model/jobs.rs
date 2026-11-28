@@ -131,10 +131,11 @@ pub enum JobKind {
 /// A job's result (private: only the view model reads it).
 pub(super) enum Output {
     Loaded(Result<Loaded<SongPractice>, String>),
-    /// The first load's read, with the notes' clips kept on this device
-    /// (`NoteOwnerStore`).
+    /// The first load's read, with the notes' clips and the arrange's view
+    /// kept on this device (`NoteOwnerStore`).
     Opened(
         Result<Loaded<SongPractice>, String>,
+        Option<serde_json::Map<String, serde_json::Value>>,
         Option<serde_json::Map<String, serde_json::Value>>,
     ),
     Saved(Result<Loaded<SongPractice>, String>),

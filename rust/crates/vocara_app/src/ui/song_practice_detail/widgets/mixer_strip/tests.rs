@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use iced::{Point, Rectangle, Size};
+use iced_test::selector::{Candidate, Target};
 use iced_test::Simulator;
 use vocara_model::models::audio_fx::TrackFx;
 use vocara_model::models::audio_track::{AudioTrack, AudioTrackKind};
@@ -18,6 +19,7 @@ use vocara_model::util::dart_date_time::DateTime;
 use super::*;
 use crate::ui::core::widgets::pan_zoom::testing as pan_zoom;
 use crate::ui::song_practice_detail::widgets::mixer_shared::testing::*;
+use crate::ui::song_practice_detail::widgets::mixer_shared::MENU_MAX_WIDTH;
 
 fn take(n: usize) -> Arc<AudioTrack> {
     Arc::new(AudioTrack::new(
@@ -796,9 +798,10 @@ fn a_take_can_be_routed_through_its_chip_to_the_current_bus() {
 }
 
 // The strip's output menu wrapped a long bus name and cut its second
-// line ("Long Reverb Hall"); the inspector's ellipsized it on one line.
+// line ("Long Reverb Hall"); the inspector's ellipsized it on one line. The
+// menu now grows to the name, and shows it on one line, whole.
 #[test]
-fn a_long_bus_name_in_the_output_menu_is_one_ellipsized_line() {
+fn a_long_bus_name_in_the_output_menu_is_one_whole_line() {
     let tracks = takes(0..2);
     let name = "Long Reverb Hall Bus Name";
     let buses = vec![fx_bus("bus1", name)];
@@ -818,21 +821,73 @@ fn a_long_bus_name_in_the_output_menu_is_one_ellipsized_line() {
         row.height <= master.height + 0.5,
         "one line, as Master's: {row:?} vs {master:?}"
     );
+    let width = menu_width(
+        &[
+            MenuItem::new("Master", Vec::<Message>::new()),
+            MenuItem::new(name, Vec::new()),
+        ],
+        ROUTE_MENU_WIDTH,
+    );
+    assert!(width > ROUTE_MENU_WIDTH, "grown to the name: {width}");
     assert!(
-        row.x + row.width <= master.x + ROUTE_MENU_WIDTH,
+        row.x + row.width <= master.x + width,
         "inside the menu: {row:?}"
     );
-    // Cut with an ellipsis: some head of the name and "…" is what shows,
-    // on the menu's row (the bus strip's own name is cut too).
+    // Whole: the row shows no cut of it.
+    let cut_on_row = ui
+        .find(|candidate: Candidate<'_>| match &candidate {
+            Candidate::Text {
+                content, bounds, ..
+            } if content.contains('\u{2026}')
+                && (bounds.center_y() - row.center_y()).abs() < 1.0 =>
+            {
+                Some(Target::from(candidate))
+            }
+            _ => None,
+        })
+        .is_ok();
+    assert!(!cut_on_row, "whole on the menu's row");
+}
+
+// A bus and its copy read alike: "Long Reverb H…" in the strip's output
+// menu, "Long Rever…" on both strips. A menu grows to its longest name (up
+// to a cap), a name cut still keeps its end, and so does a strip's, whose
+// tooltip has it whole.
+#[test]
+fn a_long_bus_and_its_copy_read_apart_in_their_menus_and_on_their_strips() {
+    let tracks = takes(0..1);
+    let name = "Long Reverb Hall Bus Name For Testing Ellipsis";
+    let copy = format!("{name} copy");
+    let buses = vec![fx_bus("bus1", name), fx_bus("bus2", &copy)];
+    let items = [
+        MenuItem::new("Master", Vec::<Message>::new()),
+        MenuItem::new(name, Vec::new()),
+        MenuItem::new(copy.clone(), Vec::new()),
+    ];
+    let width = menu_width(&items, ROUTE_MENU_WIDTH);
     assert!(
-        (1..name.len()).any(|k| ui
-            .find(nth(&format!("{}\u{2026}", &name[..k]), 0))
-            .is_ok_and(|t| (t.bounds().center_y() - row.center_y()).abs() < 1.0)
-            || ui
-                .find(nth(&format!("{}\u{2026}", &name[..k]), 1))
-                .is_ok_and(|t| (t.bounds().center_y() - row.center_y()).abs() < 1.0)),
-        "ellipsized on the menu's row"
+        width > ROUTE_MENU_WIDTH && width <= MENU_MAX_WIDTH,
+        "{width}"
     );
+    assert!(title_is_cut(name) && title_is_cut(&copy));
+    assert!(!title_is_cut("Bus 1"));
+    let mut ui = simulator(Size::new(1200.0, 400.0), desk(&tracks, &buses, true).view());
+    // Each strip's name, cut in the middle: its start, "…", its end.
+    let cut_ending = |ui: &mut Simulator<'_, Message>, end: &'static str| {
+        ui.find(move |candidate: Candidate<'_>| match &candidate {
+            Candidate::Text { content, .. }
+                if content.contains('\u{2026}')
+                    && content.starts_with("Lo")
+                    && content.ends_with(end) =>
+            {
+                Some(Target::from(candidate))
+            }
+            _ => None,
+        })
+        .is_ok()
+    };
+    assert!(cut_ending(&mut ui, "copy"), "the copy's end shows");
+    assert!(cut_ending(&mut ui, "sis"), "the name's end shows");
 }
 
 #[test]

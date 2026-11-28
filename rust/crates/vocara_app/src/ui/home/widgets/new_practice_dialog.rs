@@ -15,6 +15,16 @@ pub fn new_practice_dialog() -> StudioPrompt {
         .confirm_label("Create")
 }
 
+/// The prompt that retitles a practice, from Home's card menu and the
+/// practice's toolbar: as a take's or an interpretation's rename prompt,
+/// prefilled with the title as it is (selected), Rename waiting for one.
+pub fn rename_practice_dialog(current: &str) -> StudioPrompt {
+    StudioPrompt::new("Rename practice")
+        .hint("Practice title")
+        .initial(current)
+        .confirm_label("Rename")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -114,6 +114,38 @@ fn a_failed_create_or_delete_keeps_the_list_and_reports_its_error() {
 }
 
 #[test]
+fn a_rename_saves_the_title_and_a_blank_or_failed_one_keeps_it() {
+    let library = Library::in_memory();
+    let repo = library.song_repo.clone();
+    let p = repo.create_practice("Frist").expect("create");
+    let (mut vm, first) = HomeViewModel::new(repo.clone());
+    settle(&mut vm, Some(first));
+    assert!(
+        vm.execute_rename(p.id.clone(), "   ".into()).is_none(),
+        "blank"
+    );
+    let rename = vm.execute_rename(p.id.clone(), " First ".into());
+    assert!(vm.rename_project().running());
+    settle(&mut vm, rename);
+    assert!(vm.rename_project().completed());
+    assert_eq!(titles(&vm), ["First"]);
+    assert_eq!(repo.get_practice(&p.id).expect("kept").title, "First");
+    // Saved through the store: the interpretation it had stays.
+    assert_eq!(
+        repo.get_practice(&p.id).expect("kept").versions.len(),
+        p.versions.len()
+    );
+    // A practice gone meanwhile: an error, the card as it was.
+    let fake = FakePractices::with(vec![summary("a", "A")]);
+    let mut vm = loaded(&fake);
+    let rename = vm.execute_rename("a".into(), "B".into());
+    settle(&mut vm, rename);
+    assert!(vm.rename_project().error());
+    assert_eq!(titles(&vm), ["A"]);
+    assert!(vm.clear_rename_result().is_none());
+}
+
+#[test]
 fn nothing_more_starts_once_disposed() {
     let repo = FakePractices::with(vec![summary("a", "A")]);
     let mut vm = loaded(&repo);

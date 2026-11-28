@@ -50,7 +50,7 @@ use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::toolbar::window_backdrop;
 use crate::ui::core::widgets::visible_drop_target::{unclaimed_drop, visible_drop_target};
 use crate::ui::core::widgets::waveform_painter::{
-    crisp, playhead_x, PlayheadPainter, TimelineGridPainter,
+    crisp, line_runs, playhead_x, time_label_among, PlayheadPainter, TimelineGridPainter,
 };
 use crate::ui::core::widgets::wrap::Wrap;
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
@@ -62,7 +62,7 @@ use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model
 use crate::ui::song_practice_detail::widgets::analysis_lanes::{analysis_lanes, LaneImage};
 use crate::ui::song_practice_detail::widgets::bottom_dock::{self, bottom_dock, BottomDock};
 use crate::ui::song_practice_detail::widgets::detail_transport_bar::{
-    controls, detail_transport_bar, TransportBar,
+    controls, detail_transport_bar, TransportBar, ZOOM_IN_FACTOR,
 };
 use crate::ui::song_practice_detail::widgets::fx_panel::{EqInput, FxPanel, FxTarget};
 use crate::ui::song_practice_detail::widgets::left_panel::{left_panel, Inspector};
@@ -76,8 +76,9 @@ use crate::ui::song_practice_detail::widgets::timeline::{
     timeline_envelope_painter, timeline_scroll_thumb,
 };
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
-    bus_context_menu, clip_context_menu, menu_host, studio_menu_with_actions, track_context_menu,
-    BusMenu, MenuAnchor, StudioMenuItem, TrackMenu, MENU_ANCHOR_BELOW_DY,
+    bus_context_menu, clip_context_menu, cluster_menu, menu_host, studio_menu_with_actions,
+    technique_marker_menu, track_context_menu, BusMenu, MarkerAction, MenuAnchor, StudioMenuItem,
+    TrackMenu, MENU_ANCHOR_BELOW_DY,
 };
 use crate::ui::song_practice_detail::widgets::track_row::bus_color;
 use crate::ui::song_practice_detail::widgets::track_row::{
@@ -702,9 +703,90 @@ impl SongPracticeDetailScreen {
             Some(OpenMenu::Clip { track_id, .. }) if *track_id == track.id => {
                 Some(clip_context_menu(true).map(Message::ClipMenu))
             }
+            Some(
+                OpenMenu::NoteCluster { track_id, .. }
+                | OpenMenu::MarkerCluster { track_id, .. }
+                | OpenMenu::Marker { track_id, .. },
+            ) if *track_id == track.id => {
+                self.marker_menu(track).map(|m| m.map(Message::MarkerMenu))
+            }
             _ => None,
         };
         menu_host(row, menu, Message::DismissMenu).into()
+    }
+
+    /// The open marker lane menu of `track`, if its marks are still there:
+    /// a cluster's list (each entry its time and the start of its text), or
+    /// a technique marker's menu.
+    fn marker_menu<'a>(&self, track: &AudioTrack) -> Option<Element<'a, MarkerAction>> {
+        let entry = |at: i64, others: &mut dyn Iterator<Item = i64>, text: &str| {
+            format!("{}  {}", time_label_among(at, others), first_words(text))
+        };
+        let names = &self.shown.technique_names;
+        match self.menu.as_ref()? {
+            OpenMenu::NoteCluster { ids, .. } => {
+                let notes: Vec<_> = ids
+                    .iter()
+                    .filter_map(|id| track.notes.iter().find(|n| n.id == *id))
+                    .collect();
+                let entries = notes
+                    .iter()
+                    .map(|n| {
+                        let mut others =
+                            notes.iter().filter(|o| o.id != n.id).map(|o| o.position_ms);
+                        (
+                            entry(n.position_ms, &mut others, &n.content),
+                            MarkerAction::EditNote(n.id.clone()),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                (!entries.is_empty()).then(|| cluster_menu(entries))
+            }
+            OpenMenu::MarkerCluster { ids, .. } => {
+                let markers: Vec<_> = ids
+                    .iter()
+                    .filter_map(|id| track.technique_markers.iter().find(|m| m.id == *id))
+                    .collect();
+                let entries = markers
+                    .iter()
+                    .map(|m| {
+                        let mut others = markers
+                            .iter()
+                            .filter(|o| o.id != m.id)
+                            .map(|o| o.position_ms);
+                        (
+                            entry(m.position_ms, &mut others, names.of(m).name),
+                            MarkerAction::ShowMarker(m.id.clone()),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                (!entries.is_empty()).then(|| cluster_menu(entries))
+            }
+            OpenMenu::Marker { marker_id, .. } => {
+                let m = track
+                    .technique_markers
+                    .iter()
+                    .find(|m| m.id == *marker_id)?;
+                let time = match m.end_ms {
+                    Some(end) if end > m.position_ms => format!(
+                        "{} \u{2192} {}",
+                        time_label_among(m.position_ms, std::iter::empty()),
+                        time_label_among(end, std::iter::empty())
+                    ),
+                    _ => time_label_among(m.position_ms, std::iter::empty()),
+                };
+                // By its technique's name now; a technique deleted from
+                // the library has nothing to open.
+                let name = names.of(m);
+                Some(technique_marker_menu(
+                    name.name,
+                    &time,
+                    &m.id,
+                    (!name.deleted).then_some(m.technique_id.as_str()),
+                ))
+            }
+            _ => None,
+        }
     }
 
     /// `_showTrackMenu`'s flags, for the take as the practice holds it now.
@@ -1596,7 +1678,7 @@ fn pan_area(
     taken: Rc<Cell<bool>>,
 ) -> Element<'_, Message> {
     Wrap::<Message, PanState>::new(
-        content,
+        zoom_wheel(content, Rc::clone(&taken)),
         Box::new(move |state, event, bounds, cursor, shell| match event {
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 state.shift = modifiers.shift();
@@ -1642,6 +1724,68 @@ fn pan_area(
     .into()
 }
 
+/// The zoom wheel's memory: whether Cmd (Ctrl off macOS) is held.
+#[derive(Debug, Default)]
+struct ZoomState {
+    command: bool,
+}
+
+/// The zoom for a scroll of `y` px under Cmd (iced's sign: positive scrolls
+/// up): a factor on the visible span, the zoom-in button's a line up and
+/// the zoom-out button's a line down. `None` for no vertical scroll.
+pub(super) fn wheel_zoom_factor(y: f32) -> Option<f64> {
+    (y != 0.0).then(|| ZOOM_IN_FACTOR.powf(f64::from(y / LINE_PX)))
+}
+
+/// Where across the timeline part of the lane list `bounds` the window x
+/// `x` is: 0 at its left edge, 1 at its right.
+pub(super) fn timeline_anchor(x: f32, bounds: Rectangle) -> f64 {
+    let left = bounds.x + TRACK_HEADER_W + TIMELINE_H_MARGIN;
+    let width = bounds.width - TRACK_HEADER_W - 2.0 * TIMELINE_H_MARGIN;
+    if width <= 0.0 {
+        return 0.0;
+    }
+    f64::from(((x - left) / width).clamp(0.0, 1.0))
+}
+
+/// `content` (the lane list) zoomed by Cmd+wheel (Ctrl+wheel off macOS),
+/// a mouse's or a trackpad's, anchored at the time under the pointer
+/// ([`Message::ZoomView`]): neither the wheel over the zoom slider nor
+/// Ctrl+wheel over the arrange zoomed. Taken before the list sees it, so the
+/// list does not scroll too, and noted in `taken` so the [`pan_area`] does
+/// not pan on it. A wheel without the modifier passes on (Shift+wheel and a
+/// sideways one still pan).
+fn zoom_wheel(content: Element<'_, Message>, taken: Rc<Cell<bool>>) -> Element<'_, Message> {
+    Wrap::<Message, ZoomState>::new(
+        content,
+        Box::new(move |state, event, bounds, cursor, shell| match event {
+            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                state.command = modifiers.command();
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) if state.command => {
+                let Some(at) = cursor.position_over(bounds) else {
+                    return;
+                };
+                let y = match *delta {
+                    mouse::ScrollDelta::Lines { y, .. } => y * LINE_PX,
+                    mouse::ScrollDelta::Pixels { y, .. } => y,
+                };
+                shell.capture_event();
+                taken.set(true);
+                if let Some(factor) = wheel_zoom_factor(y) {
+                    shell.publish(Message::ZoomView {
+                        factor,
+                        anchor: timeline_anchor(at.x, bounds),
+                    });
+                }
+            }
+            _ => {}
+        }),
+    )
+    .first()
+    .into()
+}
+
 /// `lanes`, noting in `taken` whether they took the scroll they were just
 /// handed (a lane's tab strip scrolling sideways), for the [`pan_area`]
 /// around the list to leave it be. Inside the list's scroll view, so the
@@ -1659,17 +1803,6 @@ fn wheel_taken(lanes: Element<'_, Message>, taken: Rc<Cell<bool>>) -> Element<'_
 }
 
 // ------------------------------------------------------------ painters
-
-/// The loop band across the timeline area (`Positioned` +
-/// `IgnorePointer(ColoredBox)`), clamped to the timeline viewport: a loop
-/// that starts before the visible window must not paint over the
-/// track-header column, nor overshoot past the right edge.
-struct LoopBand {
-    /// The loop's start and end while looping; nothing is drawn otherwise.
-    range: Option<(i64, i64)>,
-    view_start_ms: i64,
-    span_ms: i64,
-}
 
 /// The loop's marks across a timeline part `w` wide, showing `span_ms`
 /// from `view_start_ms`: its band's `(left, right)` (clamped to the part)
@@ -1701,22 +1834,51 @@ const LOOP_TINT: f32 = 0.05;
 const LOOP_EDGE_ALPHA: f32 = 0.35;
 
 /// `row` with the loop band over its timeline part (nothing while not
-/// looping, and always the same layers, so the row keeps its state as Loop
-/// is turned on and off). Each row draws its own, as it draws its playhead:
-/// drawn across the whole arrange over the rows, its edges ran through the
-/// section rows' controls.
-fn banded<'a>(row: Element<'a, Message>, lines: SectionPlayhead) -> Element<'a, Message> {
-    stack![
-        row,
-        canvas_widget(LoopBand {
-            range: lines.loop_range,
-            view_start_ms: lines.view_start_ms,
-            span_ms: lines.span_ms,
-        })
-        .width(Length::Fill)
-        .height(Length::Fill)
-    ]
-    .into()
+/// looping, and always the same widget, so the row keeps its state as Loop
+/// is turned on and off), clamped to the timeline viewport: a loop that
+/// starts before the visible window must not paint over the track-header
+/// column, nor overshoot past the right edge. Each row draws its own, as it
+/// draws its playhead: drawn across the whole arrange over the rows, its
+/// edges ran through the section rows' controls. Its edges break around
+/// the row's text ([`RowBand`]), as a section row's lines do around its
+/// controls: they ran through a folded-out take's lane tabs ("Tec|hniques")
+/// and through "No audio in this take yet.".
+pub(super) fn banded<'a>(
+    row: Element<'a, Message>,
+    lines: SectionPlayhead,
+) -> Element<'a, Message> {
+    Element::new(RowBand {
+        content: row,
+        range: lines.loop_range,
+        view_start_ms: lines.view_start_ms,
+        span_ms: lines.span_ms,
+    })
+}
+
+/// See [`banded`].
+struct RowBand<'a> {
+    content: Element<'a, Message>,
+    /// The loop's start and end while looping; nothing is drawn otherwise.
+    range: Option<(i64, i64)>,
+    view_start_ms: i64,
+    span_ms: i64,
+}
+
+/// The boxes of the texts a row lays out (from its top-left), which its
+/// loop edges break around.
+#[derive(Default)]
+struct RowTexts(Vec<Rectangle>);
+
+impl iced::advanced::widget::Operation for RowTexts {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
+        operate(self);
+    }
+
+    fn text(&mut self, _: Option<&iced::advanced::widget::Id>, bounds: Rectangle, _: &str) {
+        if bounds.width > 0.0 && bounds.height > 0.0 {
+            self.0.push(bounds);
+        }
+    }
 }
 
 /// A section row's content with the playhead and the loop (its tint and
@@ -1916,41 +2078,184 @@ impl iced::advanced::Widget<Message, Theme, Renderer> for SectionLines<'_> {
     }
 }
 
-impl<M> canvas::Program<M> for LoopBand {
-    type State = ();
+impl iced::advanced::Widget<Message, Theme, Renderer> for RowBand<'_> {
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<RowTexts>()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(RowTexts::default())
+    }
+
+    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
+        vec![iced::advanced::widget::Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        let node = self
+            .content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits);
+        // The texts as laid out, from the row's top-left (the node is at the
+        // origin until the parent places it).
+        let mut texts = RowTexts::default();
+        if self.range.is_some() {
+            self.content.as_widget_mut().operate(
+                &mut tree.children[0],
+                iced::advanced::Layout::new(&node),
+                renderer,
+                &mut texts,
+            );
+        }
+        *tree.state.downcast_mut::<RowTexts>() = texts;
+        node
+    }
 
     fn draw(
         &self,
-        _: &(),
-        renderer: &Renderer,
-        _: &Theme,
-        bounds: Rectangle,
-        _: mouse::Cursor,
-    ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let w = f64::from(bounds.width - TRACK_HEADER_W - 2.0 * TIMELINE_H_MARGIN);
-        if let Some(((left, right), edges)) = self
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        use iced::advanced::Renderer as _;
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+        let b = layout.bounds();
+        let w = f64::from(b.width - TRACK_HEADER_W - 2.0 * TIMELINE_H_MARGIN);
+        let Some(((left, right), edges)) = self
             .range
             .and_then(|range| loop_marks(range, self.view_start_ms, self.span_ms, w))
-        {
-            let x0 = TIMELINE_H_MARGIN + TRACK_HEADER_W;
-            frame.fill_rectangle(
-                Point::new(x0 + left as f32, 0.0),
-                Size::new((right - left) as f32, bounds.height),
-                alpha(Studio::ACCENT, LOOP_TINT),
+        else {
+            return;
+        };
+        let texts = &tree.state.downcast_ref::<RowTexts>().0;
+        let x0 = TIMELINE_H_MARGIN + TRACK_HEADER_W;
+        let mut fill = |bounds: Rectangle, color: Color| {
+            renderer.fill_quad(
+                iced::advanced::renderer::Quad {
+                    bounds,
+                    ..iced::advanced::renderer::Quad::default()
+                },
+                color,
             );
-            // Its edges, faint, where they are in the view.
-            for edge in edges {
-                let x = crisp(x0 + edge);
-                frame.stroke(
-                    &Path::line(Point::new(x, 0.0), Point::new(x, bounds.height)),
-                    canvas::Stroke::default()
-                        .with_color(alpha(Studio::ACCENT_BRIGHT, LOOP_EDGE_ALPHA))
-                        .with_width(1.0),
+        };
+        fill(
+            Rectangle::new(
+                Point::new(b.x + x0 + left as f32, b.y),
+                Size::new((right - left) as f32, b.height),
+            ),
+            alpha(Studio::ACCENT, LOOP_TINT),
+        );
+        // Its edges, faint, where they are in the view.
+        for edge in edges {
+            let x = crisp(x0 + edge);
+            for (top, bottom) in line_runs(x, b.height, texts, LINES_CLEARANCE) {
+                fill(
+                    Rectangle::new(
+                        Point::new(b.x + x - 0.5, b.y + top),
+                        Size::new(1.0, bottom - top),
+                    ),
+                    alpha(Studio::ACCENT_BRIGHT, LOOP_EDGE_ALPHA),
                 );
             }
         }
-        vec![frame.into_geometry()]
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &Event,
+        layout: iced::advanced::Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: iced::Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, Message, Theme, Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
     }
 }
 
@@ -2135,6 +2440,34 @@ impl<M> canvas::Program<M> for ProgressBar {
     }
 }
 
+/// The start of a note's text for a menu row: its first words, up to six
+/// and 32 characters, then an ellipsis where it goes on.
+pub(super) fn first_words(text: &str) -> String {
+    const WORDS: usize = 6;
+    const CHARS: usize = 32;
+    let whole = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    for word in whole.split(' ').take(WORDS) {
+        let next = if out.is_empty() {
+            word.to_string()
+        } else {
+            format!("{out} {word}")
+        };
+        if next.chars().count() > CHARS {
+            break;
+        }
+        out = next;
+    }
+    if out.is_empty() {
+        // One word longer than the room: its start.
+        out = whole.chars().take(CHARS).collect();
+    }
+    if out.len() < whole.len() {
+        out.push('\u{2026}');
+    }
+    out
+}
+
 #[cfg(test)]
 mod animations {
     use iced::time::Instant;
@@ -2229,6 +2562,59 @@ mod animations {
         window.point_at(Point::new(400.0, 50.0));
         let (_, panned) = window.frame_sent(view(), &[pad.changed(-6.0, 0.0, t0)], t0 + 3 * MS);
         assert!(panned.is_empty(), "{panned:?}");
+    }
+
+    // Neither the wheel over the zoom slider nor Ctrl+wheel over the arrange
+    // zoomed. Cmd+wheel (Ctrl off macOS) zooms about the pointer's time, and
+    // the list under it does not scroll; Shift+wheel still pans.
+    #[test]
+    fn a_command_wheel_over_the_lanes_zooms_about_the_pointer_and_pans_nothing() {
+        use crate::ui::core::widgets::pan_zoom::testing::Trackpad;
+        use iced::keyboard::Modifiers;
+
+        let width = 600.0 + TRACK_HEADER_W + 2.0 * TIMELINE_H_MARGIN;
+        let list = || {
+            scrollable(Space::new().width(Length::Fill).height(400))
+                .width(Length::Fill)
+                .height(Length::Fill)
+        };
+        let view = || pan_area(list().into(), 60_000, Rc::new(Cell::new(false)));
+        let modifiers = |m: Modifiers| Event::Keyboard(keyboard::Event::ModifiersChanged(m));
+        let mut window = Frames::new(Size::new(width, 100.0));
+        // A quarter across the timeline part.
+        let x = TIMELINE_H_MARGIN + TRACK_HEADER_W + 150.0;
+        window.point_at(Point::new(x, 50.0));
+        let t0 = Instant::now();
+        let mut pad = Trackpad::new();
+        window.frame_sent(view(), &[(modifiers(Modifiers::COMMAND), None)], t0);
+        let (_, sent) = window.frame_sent(view(), &[pad.lines(0.0, 1.0, t0)], t0 + MS);
+        let [Message::ZoomView { factor, anchor }] = sent.as_slice() else {
+            panic!("{sent:?}")
+        };
+        assert!((factor - ZOOM_IN_FACTOR).abs() < 1e-9, "a line up zooms in");
+        assert!((anchor - 0.25).abs() < 1e-6, "{anchor}");
+        let (_, sent) = window.frame_sent(view(), &[pad.lines(0.0, -1.0, t0)], t0 + 2 * MS);
+        assert!(
+            matches!(sent.as_slice(), [Message::ZoomView { factor, .. }] if *factor > 1.0),
+            "a line down zooms out: {sent:?}"
+        );
+        // Shift+wheel: the pan, as before.
+        window.frame_sent(view(), &[(modifiers(Modifiers::SHIFT), None)], t0 + 3 * MS);
+        let (_, sent) = window.frame_sent(view(), &[pad.lines(0.0, 1.0, t0)], t0 + 4 * MS);
+        assert!(matches!(sent.as_slice(), [Message::PanView(_)]), "{sent:?}");
+    }
+
+    #[test]
+    fn a_wheels_zoom_is_a_button_step_a_line() {
+        assert_eq!(wheel_zoom_factor(0.0), None);
+        let up = wheel_zoom_factor(LINE_PX).expect("a line up");
+        assert!((up - ZOOM_IN_FACTOR).abs() < 1e-9);
+        let down = wheel_zoom_factor(-2.0 * LINE_PX).expect("two lines down");
+        assert!((down - 1.0 / (ZOOM_IN_FACTOR * ZOOM_IN_FACTOR)).abs() < 1e-9);
+        let bounds = Rectangle::new(Point::new(10.0, 0.0), Size::new(1000.0, 50.0));
+        let left = 10.0 + TRACK_HEADER_W + TIMELINE_H_MARGIN;
+        assert_eq!(timeline_anchor(left - 50.0, bounds), 0.0);
+        assert_eq!(timeline_anchor(1200.0, bounds), 1.0);
     }
 
     // The playhead was drawn over a drop hint's box, through its line ("Drag

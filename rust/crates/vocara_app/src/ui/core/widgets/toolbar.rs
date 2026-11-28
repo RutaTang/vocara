@@ -136,6 +136,65 @@ pub fn title<'a, M: 'a>(text: impl Into<std::borrow::Cow<'a, str>>) -> Element<'
         .into()
 }
 
+/// A [`title`] that publishes `on_rename` on a double click, as a
+/// document's title renames it. The second press is the title's own (the
+/// toolbar's band would zoom the window on it); the first is left to the
+/// band, so a press on the title that pans still moves the window.
+pub fn renamable_title<'a, M: Clone + 'a>(
+    text: impl Into<std::borrow::Cow<'a, str>>,
+    on_rename: M,
+) -> Element<'a, M> {
+    use super::gesture::{DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT, PRECISE_PAN_SLOP};
+
+    /// The press on the title in flight (and whether it panned), and the
+    /// tap before it that a second press would make a double click of.
+    #[derive(Default)]
+    struct Taps {
+        down: Option<(Point, bool)>,
+        tap: Option<(Point, Instant)>,
+    }
+
+    Wrap::<M, Taps>::new(
+        title(text),
+        Box::new(move |taps, event, bounds, cursor, shell| match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let at = cursor
+                    .position_over(bounds)
+                    .filter(|_| !shell.is_event_captured());
+                let Some(at) = at else {
+                    *taps = Taps::default();
+                    return;
+                };
+                let double = taps.tap.take().is_some_and(|(p, up)| {
+                    up.elapsed() <= DOUBLE_TAP_TIMEOUT && p.distance(at) <= DOUBLE_TAP_SLOP
+                });
+                if double {
+                    taps.down = None;
+                    shell.capture_event();
+                    shell.publish(on_rename.clone());
+                } else {
+                    taps.down = Some((at, false));
+                }
+            }
+            // A press that pans moves the window: no tap.
+            Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                if let Some((at, panned)) = &mut taps.down {
+                    *panned |= at.distance(*position) > PRECISE_PAN_SLOP;
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                taps.tap = taps
+                    .down
+                    .take()
+                    .filter(|(_, panned)| !panned)
+                    .map(|(at, _)| (at, Instant::now()));
+            }
+            _ => {}
+        }),
+    )
+    .into()
+}
+
 /// A line after the title ("3 takes · 4 notes"): 12 px `TEXT_FAINT`.
 pub fn subtitle<'a, M: 'a>(text: impl Into<std::borrow::Cow<'a, str>>) -> Element<'a, M> {
     studio_text(text)
@@ -453,6 +512,46 @@ mod tests {
             ui.into_messages().collect::<Vec<_>>(),
             vec![Msg::Maximize, Msg::Drag]
         );
+    }
+
+    // A practice's title could not be renamed from its toolbar: a double
+    // click on it zoomed the window, as on the rest of the band.
+    #[test]
+    fn a_double_click_on_a_renamable_title_renames_and_a_pan_on_it_drags() {
+        let view = || -> Element<'_, Msg> {
+            drag_region(
+                column![
+                    page_toolbar(
+                        row![
+                            renamable_title("Song", Msg::Pressed),
+                            Space::new().width(Length::Fill),
+                        ]
+                        .align_y(Vertical::Center),
+                    ),
+                    Space::new().height(Length::Fill),
+                ],
+                Msg::Drag,
+                Msg::Maximize,
+            )
+        };
+        let mut ui = iced_test::simulator(view());
+        let at = ui.find("Song").expect("the title").bounds().center();
+        ui.point_at(at);
+        let _ = ui.simulate([press(), release()]);
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let _ = ui.simulate([press(), release()]);
+        assert_eq!(
+            ui.into_messages().collect::<Vec<_>>(),
+            vec![Msg::Pressed],
+            "renamed, the window left as it was"
+        );
+        // A press on it that pans moves the window, and is no first click.
+        let mut ui = iced_test::simulator(view());
+        ui.point_at(at);
+        let _ = ui.simulate([press(), move_to(at.x + 10.0, at.y), release()]);
+        ui.point_at(at);
+        let _ = ui.simulate([press(), release()]);
+        assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![Msg::Drag]);
     }
 
     #[test]
