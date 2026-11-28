@@ -2051,16 +2051,25 @@ struct SpectrumStrip {
     min_ceil_db: Option<f64>,
 }
 
+/// The band at the foot of a spectrum strip's well its kHz labels sit in,
+/// under the plot: the spectrum, its fill and its markers ran down through
+/// the labels and struck them through, worst at the dock's least height.
+pub const SPECTRUM_LABEL_BAND: f32 = 18.0;
+
 /// `_SpectrumStrip`: a power-spectrum panel — a rotated "dB" in the axis
-/// column, the spectrum and its kHz labels in a plot well.
+/// column, the spectrum and its kHz labels in a plot well, the spectrum in
+/// the well above its labels' band ([`SPECTRUM_LABEL_BAND`]).
 fn spectrum_strip<'a>(s: SpectrumStrip) -> Element<'a, Message> {
     let mut painter = PowerSpectrumPainter::new(s.column, s.bin_hz, s.max_hz);
     painter.formants = s.formants;
     painter.min_ceil_db = s.min_ceil_db;
     let well = stack![
-        canvas_widget(painter)
-            .width(Length::Fill)
-            .height(Length::Fill),
+        column![
+            canvas_widget(painter)
+                .width(Length::Fill)
+                .height(Length::Fill),
+            Space::new().height(SPECTRUM_LABEL_BAND),
+        ],
         canvas_widget(FreqAxisLabels { max_hz: s.max_hz })
             .width(Length::Fill)
             .height(Length::Fill),

@@ -1434,3 +1434,36 @@ fn the_live_spectrogram_panel_is_clipped_round() {
     window.frame(spectrogram(&src, &state), &[], iced::time::Instant::now());
     assert!(near(window.pixel(corner), Studio::SURFACE));
 }
+
+// LTAS and Power: the spectrum, its fill and its envelope ran down through
+// the kHz labels at the well's foot and struck them through, worst at the
+// dock's least height. They stop above the labels' band: what a loud
+// spectrum draws there is what a silent one does.
+#[test]
+fn a_spectrum_strip_draws_nothing_over_its_khz_labels() {
+    use crate::ui::core::widgets::animated::testing::Frames;
+    let size = Size::new(640.0, 70.0);
+    let draw = |bins: usize| {
+        let strip = SpectrumStrip {
+            column: Arc::from(vec![0.0; bins]),
+            bin_hz: 5000.0 / 256.0,
+            max_hz: 5000.0,
+            formants: vec![600.0, 1100.0, 2600.0],
+            min_ceil_db: None,
+        };
+        let mut frames = Frames::new(size);
+        frames.frame(spectrum_strip(strip), &[], iced::time::Instant::now());
+        frames
+    };
+    // A spectrum at its ceiling across, filling its plot; and none.
+    let (loud, silent) = (draw(256), draw(0));
+    let mid = Point::new(size.width / 2.0, size.height / 3.0);
+    assert_ne!(loud.pixel(mid), silent.pixel(mid), "a plot drawn");
+    let band = size.height - SPECTRUM_LABEL_BAND;
+    for y in band as u32 + 1..size.height as u32 - 1 {
+        for x in (AXIS_WIDTH as u32 + 2..size.width as u32 - 2).step_by(3) {
+            let at = Point::new(x as f32, y as f32);
+            assert_eq!(loud.pixel(at), silent.pixel(at), "({x}, {y})");
+        }
+    }
+}
