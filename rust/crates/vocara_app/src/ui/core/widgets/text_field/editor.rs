@@ -12,7 +12,8 @@
 //! Besides the caret and the menu, it differs from iced's editor where
 //! Flutter's `TextField` did:
 //! - its text wraps [`caret::MARGIN`] short of its width (`RenderEditable`
-//!   kept that room for the caret);
+//!   kept that room for the caret), and breaks a word longer than a line
+//!   inside it;
 //! - a press of any button outside it takes its focus away
 //!   (`TextFieldTapRegion`), not the primary button's only;
 //! - a wheel event is its own only while its text overflows, and a
@@ -108,7 +109,10 @@ impl<'a, Message> TextEditor<'a, Message> {
             min_height: 0.0,
             max_height: f32::INFINITY,
             padding: Padding::new(5.0),
-            wrapping: Wrapping::default(),
+            // At words, and a word longer than the line inside it, as
+            // `RenderEditable` broke one: iced's wraps at words only, and
+            // a pasted URL ran on past the field and the dialog round it.
+            wrapping: Wrapping::WordOrGlyph,
             style: Box::new(default),
             on_edit: None,
             read_only: false,

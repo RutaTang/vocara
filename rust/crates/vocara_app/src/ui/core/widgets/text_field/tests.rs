@@ -786,6 +786,37 @@ fn a_multi_line_field_wraps_its_text_short_of_its_width_by_the_carets_room() {
 }
 
 #[test]
+fn a_word_longer_than_a_multi_line_fields_line_breaks_inside_it() {
+    // A pasted URL or ID ran on in one line past the field, the dialog
+    // round it and the window's edge: iced's editor wraps at words only.
+    let content = Content::with_text(&format!("A note: {}", "A".repeat(300)));
+    let mut window = window();
+    window.run(prose(&content, false), Point::ORIGIN, &[], Instant::now());
+    // The field is 260 wide at (20, 20): nothing is drawn right of it.
+    for y in LINE_TOP as u32..(LINE_TOP + 3.0 * LINE) as u32 {
+        for x in 282..400 {
+            assert!(near(window.pixel(x, y), BACKGROUND), "({x}, {y})");
+        }
+    }
+    let id = iced::widget::Id::unique();
+    let mut ui = iced_test::simulator(Element::from(
+        container(
+            text_editor::<Msg>(&content)
+                .id(id.clone())
+                .on_action(Msg::Edit)
+                .font(font::REGULAR)
+                .size(14)
+                .line_height(1.0)
+                .padding(0),
+        )
+        .width(260),
+    ));
+    // "A note:" on the first line, the word across the next ten or more.
+    let height = ui.find(id).expect("the field").bounds().height;
+    assert!(height >= 11.0 * LINE, "{height}");
+}
+
+#[test]
 fn a_multi_line_field_draws_the_caret_on_its_line() {
     let content = Content::with_text("one\ntwo");
     let mut window = window();
