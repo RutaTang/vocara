@@ -11,7 +11,9 @@
 //! [`focus`](NewTechniqueDialog::focus) when it opens (`autofocus`), and
 //! feeds it the messages until [`update`](NewTechniqueDialog::update) says it
 //! closed. Unlike `showStudioPrompt`, a blank name keeps it open: closed, it
-//! created nothing and said nothing. (Dart owned the field's controller in
+//! created nothing and said nothing. So does another technique's name
+//! ([`NewTechniqueDialog::taken`]), the field marked with why. (Dart owned
+//! the field's controller in
 //! the dialog's state so it was disposed only after the exit transition; the
 //! state here is plain data and goes with the dialog.)
 
@@ -22,6 +24,9 @@ use vocara_model::util::dart_string;
 use super::studio_field::studio_field;
 use crate::ui::core::widgets::confirm_dialog::{buttons, card, modal, title, DialogResult, Fade};
 use crate::ui::core::widgets::controls::DialogButton;
+use crate::ui::technique_library::view_model::technique_library_view_model::{
+    name_taken_message, same_name,
+};
 
 pub use crate::ui::core::widgets::confirm_dialog::Message;
 
@@ -30,6 +35,10 @@ pub use crate::ui::core::widgets::confirm_dialog::Message;
 pub struct NewTechniqueDialog {
     name: String,
     input: widget::Id,
+    /// The library's names, which a new technique may not take.
+    taken: Vec<String>,
+    /// Why Create refused the name, until it is edited.
+    error: Option<String>,
 }
 
 impl Default for NewTechniqueDialog {
@@ -43,7 +52,22 @@ impl NewTechniqueDialog {
         Self {
             name: String::new(),
             input: widget::Id::unique(),
+            taken: Vec::new(),
+            error: None,
         }
+    }
+
+    /// The names the library's techniques have: Create refuses them (case
+    /// and surrounding whitespace aside), saying so under the field. Two
+    /// techniques of one name could be told apart only by their tag line.
+    pub fn taken(mut self, names: impl IntoIterator<Item = String>) -> Self {
+        self.taken = names.into_iter().collect();
+        self
+    }
+
+    /// Why Create refused the name, if it did.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
     }
 
     /// The name as typed.
@@ -74,14 +98,20 @@ impl NewTechniqueDialog {
         match message {
             Message::Input(name) => {
                 self.name = name;
+                self.error = None;
                 None
             }
             Message::Cancel | Message::Decline => Some(DialogResult::Text(None)),
             // A blank name keeps it open: closed, it created nothing and said
-            // nothing.
-            Message::Confirm => self
-                .trimmed()
-                .map(|name| DialogResult::Text(Some(name.to_string()))),
+            // nothing. Another technique's keeps it open too, saying so.
+            Message::Confirm => {
+                let name = self.trimmed()?.to_string();
+                if self.taken.iter().any(|t| same_name(t, &name)) {
+                    self.error = Some(name_taken_message(&name));
+                    return None;
+                }
+                Some(DialogResult::Text(Some(name)))
+            }
             // It has no second action.
             Message::Secondary => None,
         }
@@ -101,6 +131,7 @@ impl NewTechniqueDialog {
             studio_field("Name", &self.name)
                 .hint("e.g. Twang, Mixed voice, Curbing")
                 .id(self.input.clone())
+                .error(self.error.clone())
                 .on_input(Message::Input)
                 // Return creates, as in the app's other name dialogs.
                 .on_submit(Message::Confirm),
@@ -221,6 +252,47 @@ mod tests {
         assert_eq!(
             results,
             vec![Some(DialogResult::Text(Some("Mixed voice".into())))]
+        );
+    }
+
+    // A new technique could take another's name, and the library then
+    // showed two cards of it. Create refuses it (case and surrounding
+    // spaces aside), saying why under the field, which takes the keyboard
+    // back from the button; editing the name clears it.
+    #[test]
+    fn another_techniques_name_is_refused_and_says_why() {
+        use crate::ui::core::widgets::confirm_dialog::{DialogState, DialogStep};
+        let taken = || NewTechniqueDialog::new().taken(["Twang voice".to_string()]);
+        let mut dialog = taken();
+        dialog.update(Message::Input(" twang VOICE ".into()));
+        let results = drive(&mut dialog, |ui, _| {
+            ui.click("Create").expect("the create button");
+        });
+        assert_eq!(results, vec![None], "it stays open");
+        let why = "A technique named \u{201c}twang VOICE\u{201d} already exists.";
+        assert_eq!(dialog.error(), Some(why));
+        {
+            let mut ui = iced_test::simulator(dialog.view());
+            assert!(ui.find(why).is_ok(), "said under the field");
+        }
+        dialog.update(Message::Input("Twang voice, belted".into()));
+        assert_eq!(dialog.error(), None);
+        assert_eq!(
+            dialog.update(Message::Confirm),
+            Some(DialogResult::Text(Some("Twang voice, belted".into())))
+        );
+
+        // On the app's dialog stack, the refusal gives the field the
+        // keyboard back.
+        let dialog = taken();
+        let id = dialog.input_id();
+        let mut state = DialogState::new(dialog);
+        state.step(Message::Input("Twang voice".into()));
+        assert_eq!(state.step(Message::Confirm), DialogStep::Refocus(id));
+        state.step(Message::Input("Mixed voice".into()));
+        assert_eq!(
+            state.step(Message::Confirm),
+            DialogStep::Closed(DialogResult::Text(Some("Mixed voice".into())))
         );
     }
 }

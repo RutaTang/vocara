@@ -404,7 +404,8 @@ impl TechniqueLibraryScreen {
     /// `showNewTechniqueDialog(context)`, on the app's dialog stack; the
     /// name comes back as [`Message::NewTechniqueNamed`].
     fn show_new_technique_dialog(&mut self) -> Update<Message> {
-        Update::dialog(NewTechniqueDialog::new(), |result| {
+        let taken = self.vm.all().iter().map(|t| t.name.clone());
+        Update::dialog(NewTechniqueDialog::new().taken(taken), |result| {
             Message::NewTechniqueNamed(result.text())
         })
     }

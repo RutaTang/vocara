@@ -133,6 +133,7 @@ use crate::ui::core::widgets::confirm_dialog::{DialogMotion, DialogResult};
 use crate::ui::core::widgets::spectrogram_painter::{release_spectrogram_images, RenderRequest};
 use crate::ui::snack::{SnackEvent, SnackQueue};
 use crate::ui::song_practice_detail::view_model::analysis_cache::{self, EqInputColumn};
+use crate::ui::song_practice_detail::view_model::dock_layout::{DockLayout, DockLayoutStore};
 use crate::ui::song_practice_detail::view_model::interpretations_controller::VersionsOp;
 use crate::ui::song_practice_detail::view_model::recording_controller::{
     self, RecordingController, RecordingOp, StartDone, StartJob, StartOutcome, TakeSetupRequest,
@@ -781,6 +782,11 @@ pub struct SongPracticeDetailScreen {
     owed: Vec<Owed>,
     /// The snack bars (one at a time: each replaces the one up).
     snacks: SnackQueue,
+    /// The dock's layout kept for the app, which this practice opens on.
+    dock_layout: Arc<DockLayoutStore>,
+    /// The dock as it was last kept; `None` until it is put back as the
+    /// practice loads.
+    dock_seen: Option<DockLayout>,
 }
 
 impl fmt::Debug for SongPracticeDetailScreen {
@@ -872,6 +878,8 @@ impl SongPracticeDetailScreen {
             moving: None,
             owed: Vec::new(),
             snacks: SnackQueue::new(),
+            dock_layout: Arc::clone(&services.dock_layout),
+            dock_seen: None,
         };
         let mut step = Step::new();
         screen.absorb(effects, &mut step);

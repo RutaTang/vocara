@@ -7,7 +7,7 @@
 use std::f64::consts::PI;
 
 use vocara_model::models::voice_metrics::{
-    analyze_vibrato, compute_ltas, VibratoOptions, VoiceMetrics,
+    analyze_vibrato, compute_ltas, timbre_edge_frames, VibratoOptions, VoiceMetrics,
 };
 
 use super::super::lpc::ordered_formants;
@@ -267,6 +267,98 @@ fn a_take_with_no_voiced_frame_reports_its_timbre_averages_as_no_data() {
         assert!(m.tilt_avg.is_nan(), "{what} tiltAvg");
         assert!(m.cpp_avg.is_nan(), "{what} cppAvg");
     }
+}
+
+/// Notes of three partials, none over 2 kHz, each `on` seconds long and cut
+/// in and out of digital silence `off` seconds long, at `sr` and in 16 bits:
+/// the shape of the take the Timbre tab's spikes were seen on.
+fn gated_notes(sr: i64, f0s: &[f64], on: f64, off: f64) -> Vec<f32> {
+    let sr_f = sr as f64;
+    let (on_n, off_n) = ((on * sr_f) as usize, (off * sr_f) as usize);
+    let mut out = vec![0.0f32; off_n];
+    for &f0 in f0s {
+        out.extend((0..on_n).map(|i| {
+            let t = i as f64 / sr_f;
+            let v = 0.25 * (2.0 * PI * f0 * t).sin()
+                + 0.1 * (2.0 * PI * 2.0 * f0 * t).sin()
+                + 0.05 * (2.0 * PI * 3.0 * f0 * t).sin();
+            ((v * 32767.0).round() / 32768.0) as f32
+        }));
+        out.extend(std::iter::repeat_n(0.0, off_n));
+    }
+    out
+}
+
+#[test]
+fn a_notes_edge_frames_measure_its_boundary_and_stay_out_of_the_timbre_averages() {
+    // The frames whose analysis window holds a note's step into or out of
+    // silence read its splatter, not the note: up to a window's worth at
+    // each end (the voicing gate holds a frame while the note fills only
+    // the head of its window), at a level near the note's own. They pulled
+    // the take's Ring average 2 dB above every frame of the notes.
+    let m = metrics(
+        &gated_notes(48000, &[440.0, 523.25, 392.0], 1.7, 0.3),
+        48000,
+    );
+    let edge = timbre_edge_frames(m.hop, m.fft_size);
+    assert_eq!(edge, 4, "a 2048-sample window, 512 apart");
+    let steady = m.steady_frames();
+    let steady_ring: Vec<f32> = (0..m.frames)
+        .filter(|&fr| steady[fr])
+        .map(|fr| m.ring[fr])
+        .collect();
+    let note_ring = median(&steady_ring);
+    let note_level = median(
+        &(0..m.frames)
+            .filter(|&fr| steady[fr])
+            .map(|fr| m.loudness[fr])
+            .collect::<Vec<_>>(),
+    );
+    let mut runs = Vec::new();
+    let mut fr = 0;
+    while fr < m.frames {
+        if !m.is_voiced(fr) {
+            fr += 1;
+            continue;
+        }
+        let start = fr;
+        while fr < m.frames && m.is_voiced(fr) {
+            fr += 1;
+        }
+        runs.push((start, fr));
+    }
+    assert_eq!(runs.len(), 3, "{runs:?}");
+    let far = |fr: usize| f64::from(m.ring[fr]) - note_ring > 10.0;
+    for &(start, end) in &runs {
+        // Several frames at each end, not only the outermost one.
+        let head = (start..start + edge).filter(|&fr| far(fr)).count();
+        let tail = (end - edge..end).filter(|&fr| far(fr)).count();
+        assert!(head >= 2 && tail >= 2, "{start}..{end}: {head} {tail}");
+        // None further in than a window.
+        let inner = start + edge..end - edge;
+        assert!(
+            inner.clone().all(|fr| steady[fr] && !far(fr)),
+            "{start}..{end}: {:?}",
+            &m.ring[inner]
+        );
+        // At the note's level, near enough: no level gate tells them apart.
+        let quiet = (start..end)
+            .filter(|&fr| far(fr))
+            .map(|fr| note_level - f64::from(m.loudness[fr]))
+            .fold(f64::INFINITY, f64::min);
+        assert!(quiet < 1.0, "{start}..{end}: {quiet} dB under the note");
+    }
+    assert!(
+        (m.ring_avg - note_ring).abs() < 0.5,
+        "avg {} over notes at {note_ring}",
+        m.ring_avg
+    );
+    let (ring, tilt, cpp) = m.timbre_averages();
+    assert_eq!(
+        (m.ring_avg, m.tilt_avg, m.cpp_avg),
+        (ring, tilt, cpp),
+        "the curves' rule"
+    );
 }
 
 #[test]

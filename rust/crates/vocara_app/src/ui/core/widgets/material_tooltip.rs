@@ -425,6 +425,45 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for Tip<'_, '_, M> {
     }
 }
 
+/// What other modules' tests read of a tooltip.
+#[cfg(test)]
+pub mod testing {
+    use iced::time::Instant;
+    use iced::{Element, Point, Size};
+
+    use crate::ui::core::theme::Studio;
+    use crate::ui::core::widgets::animated::testing::{near, Frames, MS};
+
+    /// How many pixels of `window`'s last frame are a tip's fill.
+    fn tip_fill(window: &Frames, size: Size) -> usize {
+        let mut n = 0;
+        for y in 0..size.height as usize {
+            for x in 0..size.width as usize {
+                if near(
+                    window.pixel(Point::new(x as f32, y as f32)),
+                    Studio::SURFACE,
+                ) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// Whether a tooltip comes once the pointer rests at `at` over `view`,
+    /// drawn in a `size` window: its fill shows where it did not before.
+    pub fn shows_tip<'a, M: 'a>(size: Size, at: Point, view: impl Fn() -> Element<'a, M>) -> bool {
+        let mut window = Frames::new(size);
+        let t0 = Instant::now();
+        window.frame(view(), &[], t0);
+        let before = tip_fill(&window, size);
+        window.point_at(at);
+        window.frame(view(), &[], t0 + 16 * MS);
+        window.frame(view(), &[], t0 + 400 * MS);
+        tip_fill(&window, size) > before + 40
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use iced::widget::{container, Space};

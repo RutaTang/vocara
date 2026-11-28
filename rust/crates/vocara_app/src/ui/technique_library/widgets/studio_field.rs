@@ -82,6 +82,7 @@ pub struct StudioField<'a, M> {
     input: Input<'a, M>,
     id: Option<widget::Id>,
     enabled: bool,
+    error: Option<String>,
 }
 
 /// A single-line field showing `value` (Flutter's default `minLines: 1,
@@ -97,6 +98,7 @@ pub fn studio_field<'a, M>(label: impl Into<String>, value: &'a str) -> StudioFi
         },
         id: None,
         enabled: true,
+        error: None,
     }
 }
 
@@ -119,6 +121,7 @@ pub fn studio_prose_field<'a, M>(
         },
         id: None,
         enabled: true,
+        error: None,
     }
 }
 
@@ -174,6 +177,26 @@ impl<'a, M> StudioField<'a, M> {
         self.enabled = enabled;
         self
     }
+
+    /// What is wrong with the field's value, if anything: its outline in
+    /// `RECORD` (focused or not) and the reason under it in `RECORD_TEXT`,
+    /// the app's warning colours (the take's quality banner's).
+    pub fn error(mut self, error: Option<String>) -> Self {
+        self.error = error;
+        self
+    }
+}
+
+/// [`theme::field`] marked as wrong: its outline `RECORD`, focused or not.
+fn field_error(theme: &Theme, status: widget::text_input::Status) -> widget::text_input::Style {
+    let style = theme::field(theme, status);
+    widget::text_input::Style {
+        border: Border {
+            color: Studio::RECORD,
+            ..style.border
+        },
+        ..style
+    }
 }
 
 /// The multi-line field drawing its own well: [`theme::field`]'s look for a
@@ -204,6 +227,7 @@ fn studio_editor(_: &Theme, status: text_editor::Status) -> text_editor::Style {
 impl<'a, M: Clone + 'a> From<StudioField<'a, M>> for Element<'a, M> {
     fn from(f: StudioField<'a, M>) -> Self {
         let enabled = f.enabled;
+        let marked = f.error.is_some();
         let field: Element<'a, M> = match f.input {
             Input::Line {
                 value,
@@ -215,7 +239,13 @@ impl<'a, M: Clone + 'a> From<StudioField<'a, M>> for Element<'a, M> {
                     .line_height(Pixels(type_scale::LINE))
                     .padding(theme::FIELD_PADDING)
                     .caret_color(Studio::ACCENT)
-                    .style(theme::field);
+                    .style(move |theme: &Theme, status| {
+                        if marked {
+                            field_error(theme, status)
+                        } else {
+                            theme::field(theme, status)
+                        }
+                    });
                 if let Some(id) = f.id {
                     input = input.id(id);
                 }
@@ -265,8 +295,9 @@ impl<'a, M: Clone + 'a> From<StudioField<'a, M>> for Element<'a, M> {
             }
         };
         // The caption: sentence case, 11 px `TEXT_SECONDARY` (`DESIGN.md`'s
-        // field labels), over the field, which draws its own well.
-        column![
+        // field labels), over the field, which draws its own well; what is
+        // wrong with it, under it, as the caption is set.
+        let mut col = column![
             studio_text(f.label)
                 .size(type_scale::LABEL)
                 .line_height(Pixels(type_scale::LINE))
@@ -274,8 +305,16 @@ impl<'a, M: Clone + 'a> From<StudioField<'a, M>> for Element<'a, M> {
             Space::new().height(CAPTION_GAP),
             field,
         ]
-        .width(Length::Fill)
-        .into()
+        .width(Length::Fill);
+        if let Some(error) = f.error {
+            col = col.push(Space::new().height(CAPTION_GAP)).push(
+                studio_text(error)
+                    .size(type_scale::LABEL)
+                    .line_height(Pixels(type_scale::LINE))
+                    .color(Studio::RECORD_TEXT),
+            );
+        }
+        col.into()
     }
 }
 
@@ -422,6 +461,99 @@ mod tests {
             Point::new(80.0, top + type_scale::LINE),
         );
         assert!(ink > 0x60, "the caption is drawn: {ink:#x}");
+    }
+
+    /// The bounds of the field `id` in a view, as an operation reads them.
+    struct BoundsOf(widget::Id, Option<iced::Rectangle>);
+
+    impl iced::advanced::widget::Operation for BoundsOf {
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+        ) {
+            operate(self);
+        }
+
+        fn focusable(
+            &mut self,
+            id: Option<&widget::Id>,
+            bounds: iced::Rectangle,
+            _state: &mut dyn iced::advanced::widget::operation::Focusable,
+        ) {
+            if id == Some(&self.0) {
+                self.1 = Some(bounds);
+            }
+        }
+    }
+
+    // A long paragraph pasted into Summary (one to two lines) or
+    // Description (three to eight), the caret at its end: the field grew by
+    // its padding past its most lines, an empty band under the caret's
+    // line, and the line over its text was drawn across its top border and
+    // onto its caption.
+    #[test]
+    fn a_long_paragraph_at_its_end_fills_the_fields_lines_and_stays_inside_it() {
+        use crate::ui::core::widgets::animated::testing::Frames;
+        use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
+        use iced::time::Instant;
+        use iced::{Point, Size};
+
+        fn view<'c>(
+            content: &'c text_editor::Content,
+            id: &widget::Id,
+            min: u16,
+            max: u16,
+        ) -> Element<'c, Msg> {
+            scrollable(
+                iced::widget::column![studio_prose_field("Summary", content, min, max)
+                    .id(id.clone())
+                    .on_action(edit_or_move)]
+                .width(600),
+            )
+            .height(400)
+            .fading()
+            .into()
+        }
+
+        crate::ui::core::widgets::studio_text::testing::load_fonts();
+        let words: Vec<String> = (0..60)
+            .map(|i| format!("Supercalifragilistic word{i}"))
+            .collect();
+        let text = format!("{}END", words.join(" "));
+        let line = field_line();
+        for (min, max) in [(1, 2), (3, 8)] {
+            let mut content = text_editor::Content::with_text(&text);
+            let id = widget::Id::unique();
+            let mut window = Frames::new(Size::new(600.0, 400.0));
+            window.frame(view(&content, &id, min, max), &[], Instant::now());
+            content.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+            for _ in 0..2 {
+                window.frame(view(&content, &id, min, max), &[], Instant::now());
+            }
+            let mut bounds = BoundsOf(id.clone(), None);
+            window.operate(view(&content, &id, min, max), &mut bounds);
+            let field = bounds.1.expect("the field");
+            assert_eq!(
+                field.height,
+                line * f32::from(max) + PROSE_PADDING.y(),
+                "{max} lines: {field:?}"
+            );
+            // Between the caption and the field's text: the gap, the
+            // border and the padding, no text.
+            let top = type_scale::LINE + 1.0;
+            let ink = window.ink(
+                Point::new(0.0, top),
+                Point::new(600.0, field.y + PROSE_PADDING.top),
+            );
+            assert!(ink <= 0x40, "{max} lines: text over the border ({ink:#x})");
+            // The caret's line is the field's last.
+            let last = field.y + PROSE_PADDING.top + line * f32::from(max - 1);
+            let ink = window.ink(
+                Point::new(20.0, last + 2.0),
+                Point::new(580.0, last + line - 2.0),
+            );
+            assert!(ink > 0x60, "{max} lines: the last line is drawn ({ink:#x})");
+        }
     }
 
     #[test]

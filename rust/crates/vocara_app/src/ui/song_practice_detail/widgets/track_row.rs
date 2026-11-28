@@ -103,6 +103,7 @@ use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, clip, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::controls::{icon_button, labelled, msr_button, MsrKind};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, line_icon_inherit};
+use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::opacity_layer::{opacity_layer, Effects as _};
 use crate::ui::core::widgets::studio_controls::studio_fader;
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -864,7 +865,8 @@ fn disclose_button<'a>(expanded: bool, expandable: bool) -> Element<'a, Message>
             snap: false,
         })
         .on_press_maybe(expandable.then_some(Message::ToggleExpand));
-    labelled(target, if expanded { HIDE_LANES } else { SHOW_LANES })
+    let label = if expanded { HIDE_LANES } else { SHOW_LANES };
+    labelled(material_tooltip(target, label, 6.0), label)
 }
 
 /// The ⋯ button's label.
@@ -894,7 +896,7 @@ pub fn track_menu_button<'a, M: Clone + 'a>(on_tap: M) -> Element<'a, M> {
             .is_over(bounds)
             .then_some(mouse::Interaction::Pointer)
     }));
-    labelled(target, TRACK_MENU)
+    labelled(material_tooltip(target, TRACK_MENU, 6.0), TRACK_MENU)
 }
 
 // ---------------------------------------------------------------- the lane

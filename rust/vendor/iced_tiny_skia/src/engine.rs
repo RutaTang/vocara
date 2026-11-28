@@ -386,13 +386,15 @@ impl Engine {
                     return;
                 }
 
-                let clip_mask = match physical_bounds.is_within(&clip_bounds) {
-                    true => None,
-                    false => {
-                        adjust_clip_mask(clip_mask, clip_bounds);
-                        Some(clip_mask as &_)
-                    }
-                };
+                // vocara: always through the mask set to its clip, as wgpu
+                // clips every text. An editor draws past its own bounds:
+                // the part of a line scrolled out above that is still in
+                // view, and the glyphs that overhang a line's box. Upstream
+                // drew it unmasked whenever its bounds lay within the clip,
+                // so the line over a scrolled prose field's text was drawn
+                // across its border and its caption.
+                adjust_clip_mask(clip_mask, clip_bounds);
+                let clip_mask = Some(clip_mask as &_);
 
                 self.text_pipeline.draw_editor(
                     editor,

@@ -377,7 +377,7 @@ fn an_empty_technique_shows_every_field_with_a_placeholder() {
 }
 
 // The acoustic signature's placeholder read "RING", where the app writes
-// "Ring" (the Timbre tab, the Summary, the technique's own analysis).
+// "Ring" (the Timbre tab, the technique's own analysis).
 #[test]
 fn the_acoustic_signature_placeholder_names_ring_as_the_app_does() {
     assert_eq!(ACOUSTIC_HINT, "How it reads in Ring, tilt, CPP, formants");
@@ -602,6 +602,95 @@ fn saving_with_the_name_cleared_says_so_and_keeps_editing() {
     assert!(h.shows(EDIT_TITLE));
     assert_eq!(h.vm().technique().unwrap().name, "Twang");
     assert_eq!(h.setup.repo.st().base_saves, 0);
+}
+
+/// Whether the Name field is marked as wrong: its reason under it (and in
+/// the snack bar).
+fn name_marked(h: &Harness, why: &str) -> bool {
+    let form = h.screen.form().expect("the form");
+    form.name_error.as_deref() == Some(why) && h.count(why) == 2
+}
+
+/// Saves, as a tap on Save does, and runs what it started until the page
+/// lands the save's answer: the tasks it asked for.
+fn save_and_land(h: &mut Harness) -> Task<Message> {
+    let mut step = h.screen.handle(Message::Save);
+    let mut task = std::mem::replace(&mut step.update.task, Task::none());
+    h.absorb(step);
+    while let Some(job) = h.jobs.pop_front() {
+        let done = job.run();
+        let mut step = h.screen.handle(Message::Landed(done));
+        let landed = std::mem::replace(&mut step.update.task, Task::none());
+        task = Task::batch([task, landed]);
+        h.absorb(step);
+    }
+    task
+}
+
+/// [`save_and_land`] for a save the page refuses: where the keyboard goes.
+fn refused_save(h: &mut Harness) -> Option<widget::Id> {
+    let task = save_and_land(h);
+    crate::ui::home::testing::focused_after(h.screen.view(), h.size, task)
+}
+
+// Saving with the Name field cleared only showed the toast: the keyboard
+// left the field (Save's press took it) and nothing marked which field was
+// wrong. Typing in it again clears the mark.
+#[test]
+fn saving_with_the_name_cleared_marks_the_name_field_and_focuses_it() {
+    let mut h = Harness::loaded(Setup::new(twang(ID, vec![])));
+    h.edit();
+    h.send(Message::Field(LineField::Name, " ".into()));
+    assert_eq!(refused_save(&mut h), Some(NAME_FIELD));
+    assert_eq!(h.screen.snack(), Some(NAME_REQUIRED));
+    assert!(name_marked(&h, NAME_REQUIRED));
+    assert_eq!(h.setup.repo.st().base_saves, 0);
+    h.send(Message::Field(LineField::Name, "Twang".into()));
+    assert!(h.screen.form().expect("the form").name_error.is_none());
+    assert_eq!(h.count(NAME_REQUIRED), 1, "the snack bar's alone");
+}
+
+// Renamed to another technique's name ("twang voice " against "Twang
+// voice": case and surrounding spaces aside), it saved, and the library
+// showed two cards the picker could tell apart only by their tag line. It
+// is refused as the empty name is: said, marked, focused, nothing saved.
+#[test]
+fn renaming_to_another_techniques_name_is_refused_and_says_why() {
+    let setup = Setup::new(twang(ID, vec![]));
+    setup.repo.st().others = vec![Technique {
+        name: "Twang voice".into(),
+        ..twang("other", vec![])
+    }];
+    let mut h = Harness::loaded(setup);
+    h.edit();
+    h.send(Message::Field(LineField::Name, " twang voice ".into()));
+    assert_eq!(refused_save(&mut h), Some(NAME_FIELD));
+    let why = "A technique named \u{201c}twang voice\u{201d} already exists.";
+    assert_eq!(h.screen.snack(), Some(why));
+    assert!(name_marked(&h, why));
+    assert!(h.screen.editing(), "kept editing");
+    assert_eq!(h.setup.repo.st().base_saves, 0, "nothing saved");
+    assert_eq!(h.vm().technique().unwrap().name, "Twang");
+
+    // Another name saves.
+    h.send(Message::Field(LineField::Name, "Twang, bright".into()));
+    let _ = save_and_land(&mut h);
+    assert!(!h.screen.editing());
+    assert_eq!(h.setup.repo.technique().name, "Twang, bright");
+}
+
+// Two techniques can already share a name (each made on its own device,
+// then synced): an edit that keeps the name is no rename and saves.
+#[test]
+fn an_edit_that_keeps_a_shared_name_saves() {
+    let setup = Setup::new(twang(ID, vec![]));
+    setup.repo.st().others = vec![twang("synced", vec![])];
+    let mut h = Harness::loaded(setup);
+    h.edit();
+    h.send(Message::Field(LineField::Aliases, "Edge".into()));
+    let _ = save_and_land(&mut h);
+    assert!(!h.screen.editing(), "saved");
+    assert_eq!(h.setup.repo.st().base_saves, 1);
 }
 
 /// Whether the edit form takes typing (its Name and Summary fields).

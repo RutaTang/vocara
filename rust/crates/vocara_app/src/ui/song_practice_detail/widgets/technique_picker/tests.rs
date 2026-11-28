@@ -75,6 +75,30 @@ fn it_spins_until_the_library_arrives_then_says_when_it_is_empty() {
     ));
 }
 
+// "No techniques yet. Add some in the technique library first." had no way
+// there, where the app's other empty states offer their next step.
+#[test]
+fn an_empty_library_offers_a_button_to_the_library() {
+    let mut picker = loaded(Some(Vec::new()));
+    let messages: Vec<Message> = {
+        let mut ui = iced_test::simulator(picker.view());
+        ui.click(OPEN_LIBRARY).expect("the button");
+        ui.into_messages().collect()
+    };
+    assert_eq!(messages, vec![Message::OpenLibrary]);
+    assert!(!picker.opens_library());
+    assert_eq!(
+        picker.update(Message::OpenLibrary),
+        Some(None),
+        "closed, nothing picked"
+    );
+    assert!(picker.opens_library());
+    // Not while the page may not be left, nor once there is a library.
+    let picker = loaded(Some(Vec::new())).library_button(false);
+    assert!(shows(&picker, EMPTY_LIBRARY) && !shows(&picker, OPEN_LIBRARY));
+    assert!(!shows(&loaded(Some(library())), OPEN_LIBRARY));
+}
+
 #[test]
 fn each_technique_shows_its_name_and_its_tags() {
     let picker = loaded(Some(library()));

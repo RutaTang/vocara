@@ -6,7 +6,10 @@ use std::sync::Arc;
 use vocara_model::models::spectrogram::{
     merge_spectrograms, AnalysisFraming, Spectrogram, SpectrogramPart, MAX_MERGED_LANE_FRAMES,
 };
-use vocara_model::models::voice_metrics::{merge_voice_metrics, VoiceMetrics, VoiceMetricsPart};
+use vocara_model::models::voice_metrics::{
+    merge_voice_metrics, steady_average, steady_frames, timbre_edge_frames, VoiceMetrics,
+    VoiceMetricsPart,
+};
 
 // Test framing: hop=100 @ 1 kHz → one frame per 100 ms, so an offset of
 // N·100 ms lands exactly at frame N and the placement math stays readable.
@@ -34,6 +37,16 @@ fn m(ring: &[f32], active: &[u8]) -> M {
         clipped_fraction: 0.0,
         snr_db: f64::NAN,
         f0: None,
+    }
+}
+
+/// [`m`] with a window one hop long: the timbre averages leave out one
+/// frame at each end of a run of voiced frames (`timbre_edge_frames`), which
+/// keeps the runs these tests average short.
+fn hop_window(ring: &[f32], active: &[u8]) -> M {
+    M {
+        fft_size: HOP,
+        ..m(ring, active)
     }
 }
 
@@ -134,47 +147,50 @@ fn a_lone_part_off_the_lane_origin_is_padded_with_a_leading_gap() {
 
 #[test]
 fn back_to_back_clips_concatenate_and_recompute_the_averages() {
-    let a = m(&[1.0, 2.0], &[1, 1]).build();
-    let b = m(&[3.0, 4.0], &[1, 0]).build();
-    // b starts exactly where a ends (2 frames = 200 ms).
-    let r = merge_voice_metrics(&[m_at(0, &a), m_at(200, &b)]).unwrap();
-    assert_eq!(r.frames, 4);
-    assert_eq!(r.ring, [1.0, 2.0, 3.0, 4.0]);
-    assert_eq!(r.active, [1, 1, 1, 0]);
-    // ring_avg over active voiced frames (0,1,2) = (1+2+3)/3.
-    assert!(close(r.ring_avg, 2.0));
+    let a = hop_window(&[1.0, 2.0, 3.0], &[1, 1, 1]).build();
+    let b = hop_window(&[4.0, 5.0, 6.0], &[1, 1, 0]).build();
+    // b starts exactly where a ends (3 frames = 300 ms).
+    let r = merge_voice_metrics(&[m_at(0, &a), m_at(300, &b)]).unwrap();
+    assert_eq!(r.frames, 6);
+    assert_eq!(r.ring, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+    assert_eq!(r.active, [1, 1, 1, 1, 1, 0]);
+    // ring_avg over the active voiced frames (0–4) less the run's ends:
+    // (2+3+4)/3, one run across the clips' seam.
+    assert!(close(r.ring_avg, 3.0));
 }
 
 #[test]
 fn a_gap_between_clips_becomes_nan_inactive_frames() {
-    let a = m(&[1.0, 2.0], &[1, 1]).build();
-    let b = m(&[5.0, 6.0], &[1, 1]).build();
-    // a covers frames 0–1; b starts at 500 ms → frames 5–6; 2–4 are the gap.
+    let a = hop_window(&[1.0, 2.0, 3.0], &[1, 1, 1]).build();
+    let b = hop_window(&[5.0, 6.0, 7.0], &[1, 1, 1]).build();
+    // a covers frames 0–2; b starts at 500 ms → frames 5–7; 3–4 are the gap.
     let r = merge_voice_metrics(&[m_at(0, &a), m_at(500, &b)]).unwrap();
-    assert_eq!(r.frames, 7);
-    assert_eq!(r.ring[..2], [1.0, 2.0]);
-    for fr in 2..5 {
+    assert_eq!(r.frames, 8);
+    assert_eq!(r.ring[..3], [1.0, 2.0, 3.0]);
+    for fr in 3..5 {
         assert!(r.ring[fr].is_nan());
         assert!(r.f0[fr].is_nan());
         assert!(r.loudness[fr].is_nan());
         assert_eq!(r.active[fr], 0);
     }
-    assert_eq!(r.ring[5..], [5.0, 6.0]);
-    // The gap frames are unvoiced, so they don't dilute the average.
-    assert!(close(r.ring_avg, (1.0 + 2.0 + 5.0 + 6.0) / 4.0));
+    assert_eq!(r.ring[5..], [5.0, 6.0, 7.0]);
+    // The gap frames are unvoiced, so they don't dilute the average, and
+    // each clip's run loses its ends there as at a silence: frames 1 and 6.
+    assert!(close(r.ring_avg, (2.0 + 6.0) / 2.0));
 }
 
 #[test]
 fn overlapping_clips_the_clip_stacked_above_wins_tails_survive() {
-    let a = m(&[1.0, 2.0, 3.0, 4.0, 5.0], &[1, 1, 1, 1, 1]).build();
-    let b = m(&[9.0, 9.0], &[0, 0]).build();
-    // b overlaps a's frames 1–2; a's tail (frames 3–4) stays visible.
+    let a = hop_window(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[1; 6]).build();
+    let b = hop_window(&[9.0, 9.0], &[0, 0]).build();
+    // b overlaps a's frames 1–2; a's tail (frames 3–5) stays visible.
     let r = merge_voice_metrics(&[m_at(0, &a), m_at(100, &b)]).unwrap();
-    assert_eq!(r.frames, 5);
-    assert_eq!(r.ring, [1.0, 9.0, 9.0, 4.0, 5.0]);
-    assert_eq!(r.active, [1, 0, 0, 1, 1]);
-    // Overwritten frames don't count toward the average.
-    assert!(close(r.ring_avg, (1.0 + 4.0 + 5.0) / 3.0));
+    assert_eq!(r.frames, 6);
+    assert_eq!(r.ring, [1.0, 9.0, 9.0, 4.0, 5.0, 6.0]);
+    assert_eq!(r.active, [1, 0, 0, 1, 1, 1]);
+    // Overwritten frames don't count toward the average, and cut a's run:
+    // only frame 4 is inside a run.
+    assert!(close(r.ring_avg, 5.0));
 }
 
 #[test]
@@ -192,20 +208,66 @@ fn the_lanes_later_clip_wins_wherever_it_starts() {
 
 #[test]
 fn timbre_averages_gate_on_voiced_frames() {
-    // Frame 1 is audible but unvoiced (NaN F0) — it must NOT pull ring_avg.
+    // Each clip's last frame is audible but unvoiced (NaN F0): it must NOT
+    // pull ring_avg.
     let a = M {
-        f0: Some(vec![200.0, f32::NAN]),
-        ..m(&[2.0, 99.0], &[1, 1])
+        f0: Some(vec![200.0, 200.0, 200.0, f32::NAN]),
+        ..hop_window(&[2.0, 3.0, 4.0, 99.0], &[1; 4])
     }
     .build();
     let b = M {
-        f0: Some(vec![200.0, f32::NAN]),
-        ..m(&[4.0, 99.0], &[1, 1])
+        f0: Some(vec![200.0, 200.0, 200.0, f32::NAN]),
+        ..hop_window(&[6.0, 7.0, 8.0, 99.0], &[1; 4])
     }
     .build();
-    let r = merge_voice_metrics(&[m_at(0, &a), m_at(200, &b)]).unwrap();
-    // Only the two voiced frames (ring 2 and 4) count -> avg 3.
-    assert!(close(r.ring_avg, 3.0));
+    let r = merge_voice_metrics(&[m_at(0, &a), m_at(400, &b)]).unwrap();
+    // Only the voiced frames count, less each run's ends (ring 3 and 7).
+    assert!(close(r.ring_avg, 5.0));
+}
+
+#[test]
+fn a_runs_edge_frames_stay_out_of_the_timbre_averages() {
+    // At the production framing (a 2048-sample window, 512 apart) the frames
+    // within a window of a run's end measure its boundary: a note read 2
+    // frames high at its start and 4 at its end, and the take's average
+    // with them.
+    let edge = timbre_edge_frames(512, 2048);
+    assert_eq!(edge, 4);
+    let n = 30;
+    let ring: Vec<f32> = (0..n)
+        .map(|f| if f < 2 || f >= n - 4 { -30.0 } else { -98.0 })
+        .collect();
+    let mut f0 = vec![220.0; n];
+    f0[0] = f32::NAN; // breath before the note: audible, no pitch
+    let one = M {
+        hop: 512,
+        sample_rate: 48000,
+        f0: Some(f0),
+        ..m(&ring, &[1; 30])
+    }
+    .build();
+    let r = merge_voice_metrics(&[m_at(0, &one), m_at(2000, &one)]).unwrap();
+    assert!(close(r.ring_avg, -98.0), "{}", r.ring_avg);
+    // The rule is the timbre curves' and readouts'.
+    let steady = r.steady_frames();
+    assert_eq!(
+        steady[..12],
+        [false, false, false, false, false, true, true, true, true, true, true, true]
+    );
+    assert!(steady[21..26].iter().all(|&s| s) && !steady[26..30].iter().any(|&s| s));
+    assert!((0..r.frames).all(|fr| steady[fr] == r.is_steady(fr)));
+    assert_eq!(r.timbre_averages().0, r.ring_avg);
+}
+
+#[test]
+fn a_run_no_longer_than_its_two_edges_has_no_steady_frame() {
+    assert_eq!(steady_frames(&[true; 8], 4), [false; 8]);
+    let nine = steady_frames(&[true; 9], 4);
+    assert_eq!(nine.iter().filter(|&&s| s).count(), 1);
+    assert!(nine[4]);
+    assert!(steady_average(&[1.0; 8], &[false; 8]).is_nan());
+    // A non-finite value is skipped, not averaged.
+    assert_eq!(steady_average(&[1.0, f32::NAN, 3.0], &[true; 3]), 2.0);
 }
 
 #[test]

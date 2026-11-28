@@ -888,9 +888,7 @@ fn live_with_nothing_sung_yet_rests_neutral_and_reads_nothing() {
     assert_eq!(r.rest, 1.0);
     {
         let mut ui = iced_test::simulator(view_of(&st, true));
-        assert!(ui
-            .find("No voice yet: sing into the mic to see your shape.")
-            .is_ok());
+        assert!(ui.find("Sing into the mic to see your shape.").is_ok());
     }
     // Once sung, its own shape, held when the voice stops.
     st.feed(Some(ah()), 0.5, t0 + MS * 2200);
@@ -990,4 +988,70 @@ fn the_figure_draws_at_every_dock_size() {
             }
         }
     }
+}
+
+#[test]
+fn the_caveat_shows_whole_beside_the_vowel_map_whatever_the_status() {
+    // On Live the status ("No voice yet: sing into the mic to see your
+    // shape.") took two lines and the caveat lost its last ("an X-ray."),
+    // with nothing to scroll to it; elsewhere the column's 2 px top padding
+    // cut the foot of that line at the default dock.
+    let mut settings = crate::app::settings();
+    settings.fonts = crate::ui::core::theme::font::FACES
+        .iter()
+        .copied()
+        .map(std::borrow::Cow::Borrowed)
+        .collect();
+    let st = fed(1.0, 2.2);
+    let statuses = [
+        Status::NotSung { live: true },
+        Status::NotSung { live: false },
+        Status::Resting,
+        Status::NoTake,
+        Status::Preparing { live: true },
+        Status::Preparing { live: false },
+        Status::Unavailable,
+        Status::Voiced {
+            fit: Fit::Good,
+            formants: [640.0, 1190.0, 2620.0],
+        },
+    ];
+    let three_lines = 3.0 * crate::ui::core::theme::type_scale::LINE;
+    // The default dock's (274), a little taller ones, the mockup's (321),
+    // the natural gaps' least (350) and room to spare.
+    for h in [274.0, 290.0, 321.0, 350.0, 360.0, 500.0] {
+        assert!(!readouts::metrics(h).scrolls, "{h}");
+        for status in &statuses {
+            let mut r = st.readouts();
+            r.status = *status;
+            let mut ui = iced_test::Simulator::with_size(
+                settings.clone(),
+                Size::new(readouts::WIDTH, h),
+                readouts::panel(&r, h),
+            );
+            let caveat = ui.find(readouts::CAVEAT).expect("the caveat");
+            let (bounds, visible) = (caveat.bounds(), caveat.visible_bounds());
+            assert!(
+                bounds.height >= three_lines,
+                "{status:?} at {h}: {bounds:?}"
+            );
+            assert_eq!(visible, Some(bounds), "{status:?} at {h}");
+        }
+    }
+    // Shorter, the panel scrolls to it.
+    let h = 200.0;
+    let mut r = st.readouts();
+    r.status = Status::NotSung { live: true };
+    let mut ui = iced_test::Simulator::with_size(
+        settings,
+        Size::new(readouts::WIDTH, h),
+        readouts::panel(&r, h),
+    );
+    ui.point_at(iced::Point::new(300.0, 100.0));
+    let _ = ui.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
+        delta: iced::mouse::ScrollDelta::Pixels { x: 0.0, y: -400.0 },
+    })]);
+    let caveat = ui.find(readouts::CAVEAT).expect("the caveat");
+    let visible = caveat.visible_bounds().expect("scrolled into view");
+    assert!(visible.height >= three_lines, "{visible:?}");
 }

@@ -149,6 +149,7 @@ use vocara_store::sync::sync_row::FieldClocks as BaseHashes;
 
 use crate::services::Services;
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
+use crate::ui::technique_library::view_model::technique_library_view_model::same_name;
 use crate::util::command::{Command, Command0};
 use crate::util::ActionError;
 
@@ -359,6 +360,9 @@ pub struct TechniqueDetailViewModel {
     /// interleave with it (the save returns the fresh aggregate + base
     /// itself).
     saving: bool,
+    /// The name the last save refused as another technique's, until the
+    /// screen takes it ([`TechniqueDetailViewModel::take_refused_name`]).
+    refused_name: Option<String>,
 
     /// Bumped when a save or a newer remote reload starts so an older
     /// in-flight reload's result is discarded (stale-read-completes-last
@@ -666,6 +670,7 @@ impl TechniqueDetailViewModel {
             technique: None,
             base_hashes: BaseHashes::default(),
             saving: false,
+            refused_name: None,
             reload_epoch: 0,
             editing: false,
             missed_remote: false,
@@ -1255,6 +1260,12 @@ impl TechniqueDetailViewModel {
     /// guard is the invariant.
     pub fn saving(&self) -> bool {
         self.saving
+    }
+
+    /// The name the last save refused because another technique has it
+    /// (taken once: the save's `Answer::Saved(false)` is the screen's cue).
+    pub fn take_refused_name(&mut self) -> Option<String> {
+        self.refused_name.take()
     }
 
     /// True while example files are being copied into the sandbox.
@@ -3289,6 +3300,17 @@ impl TechniqueDetailViewModel {
         self.reload_epoch += 1;
         let previous = self.technique.replace(technique.clone());
         self.notify();
+        // A new name may not be another technique's (case and surrounding
+        // whitespace aside: the library and the practice's picker could tell
+        // two of one name apart only by their tag line), as the store has
+        // them when the save runs. A name kept is not checked: techniques
+        // synced in from another device may already share one, and that
+        // must not block every other edit to them.
+        let renamed = previous
+            .as_ref()
+            .filter(|p| p.name != technique.name)
+            .map(|_| technique.name.clone());
+        let refused = renamed.clone();
         // Three-way save against the base captured at load / the previous
         // save, so a stale technique can't revert or tombstone concurrent
         // (synced-in) changes; the returned fresh base replaces ours for the
@@ -3300,11 +3322,25 @@ impl TechniqueDetailViewModel {
             JobKind::Commit,
             keep,
             move || {
+                if let Some(name) = &renamed {
+                    let others = repository
+                        .list_techniques()
+                        .map_err(|_| CommitError::Failed)?;
+                    if others
+                        .iter()
+                        .any(|t| t.id != technique.id && same_name(&t.name, name))
+                    {
+                        return Err(CommitError::NameTaken);
+                    }
+                }
                 repository
                     .save_technique_with_base(&technique, &base)
-                    .map_err(|e| e.to_string())
+                    .map_err(|_| CommitError::Failed)
             },
             move |vm, result, next| {
+                if matches!(result, Ok(Err(CommitError::NameTaken))) {
+                    vm.refused_name = refused;
+                }
                 let ok = match result {
                     Ok(Ok(loaded)) => {
                         // Committed, but its re-read failed: what was sent
@@ -3335,6 +3371,14 @@ impl TechniqueDetailViewModel {
             },
         );
     }
+}
+
+/// Why a technique's commit wrote nothing.
+enum CommitError {
+    /// Its new name is another technique's.
+    NameTaken,
+    /// The store failed.
+    Failed,
 }
 
 /// [to] in milliseconds, clamped to `0..=max_ms`.

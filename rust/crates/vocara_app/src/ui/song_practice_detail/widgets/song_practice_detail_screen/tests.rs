@@ -1085,6 +1085,11 @@ fn nth(label: &str, n: usize) -> impl FnMut(Candidate<'_>) -> Option<Target> + S
 impl Harness {
     fn open(setup: Setup) -> Self {
         let services = Services::detached(Arc::new(Library::in_memory()), AppEnvironment::Dev);
+        Self::open_on(setup, services)
+    }
+
+    /// [`Harness::open`] over `services` (another page's: the app's).
+    fn open_on(setup: Setup, services: Services) -> Self {
         let settle = setup.settle;
         let Fakes {
             repo,
@@ -1638,6 +1643,59 @@ fn a_dock_resize_counts_every_move_even_several_in_one_frame() {
         cap: 250.0,
     }));
     assert_eq!(h.vm().analysis().dock_height(), 245.0);
+}
+
+// The dock came back closed on every practice opened and after every
+// relaunch, its height and tab lost. A DAW keeps its layout: the dock is
+// kept for the app (`settings/dock.json`), and each practice opens on it.
+#[test]
+fn a_practice_opens_on_the_dock_as_the_last_one_left_it() {
+    use crate::ui::song_practice_detail::view_model::dock_layout::DockLayout;
+    let mut h = Harness::open(Setup::default());
+    assert!(!h.vm().analysis().dock_open(), "nothing kept yet: closed");
+    assert_eq!(h.services.dock_layout.layout(), None);
+    h.send(Message::Dock(bottom_dock::Message::ShowDockTab(
+        DockTab::Mixer,
+    )));
+    h.send(Message::Dock(bottom_dock::Message::Resize {
+        dy: -60.0,
+        cap: 10_000.0,
+    }));
+    let left = h.vm().analysis().dock_layout();
+    assert!(left.open && left.tab == DockTab::Mixer && left.height > 300.0);
+    assert_eq!(h.services.dock_layout.layout(), Some(left), "kept");
+
+    // The next practice (or the next run, reading the file) opens on it.
+    let next = Harness::open_on(Setup::default(), h.services.clone());
+    assert_eq!(next.vm().analysis().dock_layout(), left);
+    // Closed there, it is kept closed, tab and height and all.
+    let mut next = next;
+    next.send(Message::Dock(bottom_dock::Message::ToggleDock));
+    assert_eq!(
+        h.services.dock_layout.layout(),
+        Some(DockLayout {
+            open: false,
+            ..left
+        })
+    );
+
+    // A height no window fits: held to the drag's range, and on a short
+    // window to the room the workspace has, the timeline whole.
+    h.services.dock_layout.set(DockLayout {
+        open: true,
+        tab: DockTab::Pitch,
+        height: 5000.0,
+    });
+    let mut tall = Harness::open_on(Setup::default(), h.services.clone());
+    assert_eq!(tall.vm().analysis().dock_height(), 760.0);
+    assert_eq!(tall.vm().analysis().dock_tab(), DockTab::Pitch);
+    tall.size = Size::new(1100.0, 720.0);
+    let transport = tall.find("Back").expect("the transport").bounds();
+    let tabs = tall.find("Mixer").expect("the dock's tab strip").bounds();
+    assert!(
+        tabs.y - (transport.y + transport.height) >= MIN_TIMELINE_HEIGHT,
+        "{transport:?} {tabs:?}"
+    );
 }
 
 #[test]
@@ -2211,6 +2269,18 @@ fn a_closed_dialog_whose_last_frame_came_late_still_goes() {
     h.send(Message::DialogFrame(late));
     assert!(h.screen.closing_editor.is_none(), "gone");
     assert!(!h.screen.wants_dialog_frames(late), "and the frames stop");
+}
+
+// The picker over an empty library had no way to it: its button opens the
+// library over the page, as Home's Techniques does, Back coming back.
+#[test]
+fn the_technique_pickers_empty_library_opens_the_library() {
+    let mut h = Harness::open(Setup::default());
+    h.click(track_row::ADD_TECHNIQUE);
+    h.settle();
+    h.click(technique_picker::OPEN_LIBRARY);
+    assert!(h.screen.technique_picker().is_none(), "closed");
+    assert_eq!(h.navigations, vec![Navigation::Push(Route::Techniques)]);
 }
 
 #[test]

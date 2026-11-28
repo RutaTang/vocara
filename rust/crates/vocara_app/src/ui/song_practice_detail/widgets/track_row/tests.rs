@@ -1222,3 +1222,16 @@ fn a_lane_dropped_on_another_reports_the_move_to_the_one_below_the_pointer() {
         ]
     );
 }
+
+// The chevron and the ⋯ menu had no tooltip while the header's other icon
+// buttons (add note, add technique) did.
+#[test]
+fn the_chevron_and_the_track_menu_say_what_they_are_in_a_tooltip() {
+    use crate::ui::core::widgets::material_tooltip::testing::shows_tip;
+    let track = take("t1", 5000, Vec::new());
+    let view = || -> Element<'_, Message> { row_of(&track).expand(true, false, true).into() };
+    for label in [SHOW_LANES, TRACK_MENU] {
+        let at = sim(view()).find(label).expect(label).bounds().center();
+        assert!(shows_tip(WINDOW, at, view), "{label}");
+    }
+}

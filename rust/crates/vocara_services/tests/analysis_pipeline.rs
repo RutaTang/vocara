@@ -339,9 +339,11 @@ fn a_buffer_shorter_than_the_fft_window_returns_one_padded_frame_no_crash() {
         "short-buffer metrics/spectrogram framing must match"
     );
 
-    // Aggregates are finite even when too short to be meaningful.
-    assert!(m.ring_avg.is_finite());
-    assert!(m.cpp_avg.is_finite());
+    // Too short for a frame clear of the note's ends (its window holds the
+    // whole take, padding and all): no timbre average, the readouts' "—",
+    // as its curves draw none. Not a crash, nor a 0.0.
+    assert!(m.ring_avg.is_nan());
+    assert!(m.cpp_avg.is_nan());
 
     // Profile/register/vibrato on a 1-frame-ish take: sane empties, no panic.
     let profile = analyze_voice_profile(&m, VoiceProfileOptions::default());

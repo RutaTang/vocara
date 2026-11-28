@@ -1023,7 +1023,8 @@ fn an_in_tune_straight_take_reads_as_such() {
             ("In tune", "100%", "of notes"),
             ("Vibrato", "straight", "no vibrato"),
             ("Clarity", "12.3 dB", "avg CPP"),
-            ("Ring", "8 dB", "avg singer's formant"),
+            // Not "Ring": the Timbre tab's Ring is another measure.
+            ("Singer's formant", "8 dB", "avg spectrum"),
             ("Dynamics", "20 dB", "soft → loud"),
             ("Brightness", "-13 dB", "α ratio"),
         ]

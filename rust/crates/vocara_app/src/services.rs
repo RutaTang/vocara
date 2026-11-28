@@ -31,6 +31,8 @@ use vocara_services::technique_media_service::{TechniqueMediaFiles, TechniqueMed
 use vocara_services::update_check_service::{FetchError, UpdateCheckService};
 use vocara_store::repositories::{SongPracticeRepository, TechniqueRepository};
 
+use crate::ui::song_practice_detail::view_model::dock_layout::DockLayoutStore;
+
 /// Everything a screen reads from the app (`context.read<...>()`).
 #[derive(Clone)]
 pub struct Services {
@@ -81,6 +83,10 @@ pub struct Services {
     /// set.
     pub app_settings: Arc<AppSettingsService>,
 
+    /// The bottom dock's layout as the user left it, one for the app: each
+    /// practice opens on it (`settings/dock.json`, read as the app starts).
+    pub dock_layout: Arc<DockLayoutStore>,
+
     /// A library this launch left in an older Vocara's sandbox folder
     /// (`sandbox_migration::library_left_behind`), for Home to tell the
     /// user about; `None` in tests and nearly always in the app.
@@ -110,6 +116,8 @@ impl Services {
         start_settings_load(&app_settings);
         let update_check = Arc::new(UpdateCheckService::new(local_storage.clone()));
         start_update_preference_load(&update_check);
+        let dock_layout = Arc::new(DockLayoutStore::new(local_storage.clone()));
+        start_dock_layout_load(&dock_layout);
         let mut services = Self::with_parts(
             library,
             environment,
@@ -121,6 +129,7 @@ impl Services {
         );
         services.left_behind = vocara_services::sandbox_migration::library_left_behind()
             .map(|folder| Arc::new(LeftBehind::new(folder)));
+        services.dock_layout = dock_layout;
         services
     }
 
@@ -129,7 +138,8 @@ impl Services {
     /// is always offline (its "check automatically?" unanswered, kept in
     /// memory), a self-update that cannot replace a test binary, and a
     /// separation fake that reports unavailable — what Dart's widget tests
-    /// overrode (`separationOverride`, the stub fetcher).
+    /// overrode (`separationOverride`, the stub fetcher) — and a dock layout
+    /// kept in memory, none yet.
     pub fn detached(library: Arc<Library>, environment: AppEnvironment) -> Self {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let root: PathBuf = std::env::temp_dir().join(format!(
@@ -185,6 +195,7 @@ impl Services {
             self_update,
             separation,
             app_settings,
+            dock_layout: Arc::new(DockLayoutStore::in_memory()),
             library,
             environment,
             left_behind: None,
@@ -228,6 +239,20 @@ fn start_update_preference_load(update_check: &Arc<UpdateCheckService>) {
         });
     if let Err(e) = spawned {
         DiagnosticsLog::instance().log("update", &format!("preference load failed: {e}"));
+    }
+}
+
+/// Reads the dock's layout on its own thread, so the first practice opened
+/// finds it read.
+fn start_dock_layout_load(dock_layout: &Arc<DockLayoutStore>) {
+    let dock_layout = dock_layout.clone();
+    let spawned = std::thread::Builder::new()
+        .name("dock-layout-load".into())
+        .spawn(move || {
+            let _ = dock_layout.layout();
+        });
+    if let Err(e) = spawned {
+        DiagnosticsLog::instance().log("dock", &format!("layout load failed: {e}"));
     }
 }
 

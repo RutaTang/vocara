@@ -289,6 +289,9 @@ pub enum DialogStep {
     /// update dialog's "Open Download Page": it stays open on purpose, so
     /// the URL it shows is the fallback if the launch fails).
     OpenUrl(String),
+    /// It stays open, refusing what was typed in its field `id`, which takes
+    /// the keyboard back (the press on the button took it).
+    Refocus(widget::Id),
     /// It closed with this result.
     Closed(DialogResult),
 }
@@ -336,7 +339,7 @@ impl DialogState {
     pub fn update(&mut self, message: Message) -> Option<DialogResult> {
         match self.step(message) {
             DialogStep::Closed(result) => Some(result),
-            DialogStep::Stay | DialogStep::OpenUrl(_) => None,
+            DialogStep::Stay | DialogStep::OpenUrl(_) | DialogStep::Refocus(_) => None,
         }
     }
 
@@ -353,7 +356,15 @@ impl DialogState {
             },
             // Only the update dialog has a second action.
             (Message::Secondary, _) => DialogStep::Stay,
-            (message, Dialog::NewTechnique(d)) => closed(d.update(message)),
+            (message, Dialog::NewTechnique(d)) => {
+                let confirm = message == Message::Confirm;
+                match d.update(message) {
+                    Some(result) => DialogStep::Closed(result),
+                    // Another technique's name: refused, the field marked.
+                    None if confirm && d.error().is_some() => DialogStep::Refocus(d.input_id()),
+                    None => DialogStep::Stay,
+                }
+            }
             (message, Dialog::RenameExample(d)) => closed(d.update(message)),
             (Message::Input(text), _) => {
                 self.text = text;

@@ -210,3 +210,17 @@ fn strip_scroll(ui: &mut LiveUi, view: Element<'_, Message>) -> f32 {
         other => panic!("the tab strip: {other:?}"),
     }
 }
+
+// The Mixer tab had no tooltip while the chevron beside it did.
+#[test]
+fn the_mixer_tab_says_what_it_opens_in_a_tooltip() {
+    use crate::ui::core::widgets::material_tooltip::testing::shows_tip;
+    let size = Size::new(1024.0, 300.0);
+    let view = || bottom_dock(dock(true, DockTab::Spectrogram, false));
+    let at = iced_test::Simulator::with_size(iced::Settings::default(), size, view())
+        .find("Mixer")
+        .expect("the Mixer tab")
+        .bounds()
+        .center();
+    assert!(shows_tip(size, at, view));
+}

@@ -226,9 +226,14 @@ fn rust_analysis_summaries_match_dart_bit_for_bit() {
                     .map(|a| a.as_u64().unwrap() as u8)
                     .collect();
                 assert_eq!(r.active, active);
-                assert_same(r.ring_avg, &out["ringAvg"], "ringAvg");
-                assert_same(r.tilt_avg, &out["tiltAvg"], "tiltAvg");
-                assert_same(r.cpp_avg, &out["cppAvg"], "cppAvg");
+                // Dart averaged every voiced frame; the averages now leave
+                // out the frames at each end of a run of them, which measure
+                // the note's boundary (analysis_merge_test pins the rule),
+                // so they are checked against the merged curves above.
+                let (ring, tilt, cpp) = r.timbre_averages();
+                assert!(same(r.ring_avg, ring), "ringAvg {} {ring}", r.ring_avg);
+                assert!(same(r.tilt_avg, tilt), "tiltAvg {} {tilt}", r.tilt_avg);
+                assert!(same(r.cpp_avg, cpp), "cppAvg {} {cpp}", r.cpp_avg);
                 assert_same(r.peak_dbfs, &out["peakDbfs"], "peakDbfs");
                 assert_same(r.clipped_fraction, &out["clippedFraction"], "clipped");
                 assert_same(r.snr_db, &out["snrDb"], "snrDb");

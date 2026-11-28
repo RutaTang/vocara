@@ -62,6 +62,7 @@ use super::voiceprint_view::{self as voiceprint, VoiceprintState};
 use crate::ui::core::theme::{boxed, fill, Studio};
 use crate::ui::core::widgets::controls::{icon_button, tab, tab_strip, Tab, TabSize};
 use crate::ui::core::widgets::line_icon::glyphs;
+use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::wrap::Wrap;
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::DockTab;
@@ -368,14 +369,16 @@ fn tab_bar<'a>(open: bool, tab: DockTab, shows_live: bool, live: bool) -> Elemen
                 .padding(Padding::from([0, 8])),
             );
     }
-    // Right: Mixer, apart from the analysis tabs, then the chevron.
+    // Right: Mixer, apart from the analysis tabs, then the chevron. The
+    // Mixer tab says what it opens, as the chevron does.
+    let mixer = tab_strip(
+        vec![self::tab(DockTab::Mixer, tab_label(DockTab::Mixer)).icon(glyphs::MIXER)],
+        selected,
+        TabSize::Dock,
+        Message::ShowDockTab,
+    );
     bar = bar
-        .push(tab_strip(
-            vec![self::tab(DockTab::Mixer, tab_label(DockTab::Mixer)).icon(glyphs::MIXER)],
-            selected,
-            TabSize::Dock,
-            Message::ShowDockTab,
-        ))
+        .push(material_tooltip(mixer, MIXER_TIP, 6.0))
         .push(Space::new().width(2))
         .push(
             icon_button(
@@ -392,6 +395,9 @@ fn tab_bar<'a>(open: bool, tab: DockTab, shows_live: bool, live: bool) -> Elemen
         );
     bar.into()
 }
+
+/// The Mixer tab's tooltip.
+pub const MIXER_TIP: &str = "Show mixer";
 
 /// A press of the grabber in flight.
 #[derive(Debug, Default)]

@@ -57,8 +57,10 @@ pub struct VoiceMetrics {
     pub h1h2: Vec<f32>,
     /// 1 where the frame carries enough energy to be voice (drives the averages).
     pub active: Vec<u8>,
-    /// Averages over the VOICED frames; NaN when no frame is voiced (breath, a
-    /// whisper, a muted mic), which every readout shows as "—".
+    /// Averages over the steady voiced frames ([`VoiceMetrics::timbre_averages`]:
+    /// each run of voiced frames less the frames at its ends, which measure
+    /// the note's boundary); NaN when there are none (breath, a whisper, a
+    /// muted mic), which every readout shows as "—".
     pub ring_avg: f64,
     pub tilt_avg: f64,
     pub cpp_avg: f64,
@@ -115,6 +117,105 @@ impl VoiceMetrics {
             f64::from(curve[self.frame_at_time(seconds)])
         }
     }
+
+    /// Whether frame [fr] is voiced: audible, with a pitch. The analysis
+    /// measures ring, tilt and CPP on every frame, silence and breath
+    /// included, where they read as finite extremes (a ring of −100 dB, a CPP
+    /// at the floor).
+    pub fn is_voiced(&self, fr: usize) -> bool {
+        let f0 = self.f0.get(fr).map_or(f64::NAN, |&v| f64::from(v));
+        self.active.get(fr) == Some(&1) && f0.is_finite() && f0 > 0.0
+    }
+
+    /// Per frame, whether it measures its note's timbre ([`steady_frames`]
+    /// of the voiced frames): what the timbre curves draw, the readouts read
+    /// and [ring_avg]/[tilt_avg]/[cpp_avg] average.
+    pub fn steady_frames(&self) -> Vec<bool> {
+        let voiced: Vec<bool> = (0..self.frames).map(|fr| self.is_voiced(fr)).collect();
+        steady_frames(&voiced, timbre_edge_frames(self.hop, self.fft_size))
+    }
+
+    /// Whether frame [fr] is one of [`VoiceMetrics::steady_frames`], without
+    /// working them all out.
+    pub fn is_steady(&self, fr: usize) -> bool {
+        let edge = timbre_edge_frames(self.hop, self.fft_size);
+        fr >= edge && fr + edge < self.frames && (fr - edge..=fr + edge).all(|i| self.is_voiced(i))
+    }
+
+    /// The ring, tilt and CPP averages over the take's steady frames: NaN
+    /// when it has none (breath, a whisper, a muted mic, notes too short to
+    /// outlast their edges), which every readout shows as "—".
+    pub fn timbre_averages(&self) -> (f64, f64, f64) {
+        let steady = self.steady_frames();
+        (
+            steady_average(&self.ring, &steady),
+            steady_average(&self.tilt, &steady),
+            steady_average(&self.cpp, &steady),
+        )
+    }
+}
+
+/// How many frames at each end of a run of voiced frames measure the run's
+/// boundary rather than its note: the frames whose analysis window can hold
+/// it, one window's worth (`fft_size / hop`, rounded up: 4 frames, 43 ms, at
+/// the defaults). The voicing gate keeps a frame voiced while the note fills
+/// as little as the head of its window (YIN integrates from the window's
+/// start), so a run's boundary can lie anywhere in its last frame's window,
+/// and each frame less than a window before it holds the step into silence or
+/// breath. Those frames read far past the note: a tone with no partials over
+/// 2 kHz rings at −98 dB, and at −83, −46, −36 and −27 dB over its last four
+/// frames, at a level within 0.2 to 7 dB of the note's, so no level gate
+/// tells them apart. Dropping only a run's first and last frame left the
+/// spikes in.
+pub fn timbre_edge_frames(hop: i64, fft_size: i64) -> usize {
+    if hop <= 0 {
+        return 1;
+    }
+    ((fft_size.max(1) + hop - 1) / hop) as usize
+}
+
+/// Per frame of [voiced], whether it measures its note's timbre: voiced,
+/// with at least [edge] voiced frames before and after it in its run (the
+/// take's ends counting as silence). A run of 2·[edge] frames or fewer has
+/// none.
+pub fn steady_frames(voiced: &[bool], edge: usize) -> Vec<bool> {
+    let n = voiced.len();
+    let mut steady = vec![false; n];
+    let mut fr = 0;
+    while fr < n {
+        if !voiced[fr] {
+            fr += 1;
+            continue;
+        }
+        let start = fr;
+        while fr < n && voiced[fr] {
+            fr += 1;
+        }
+        // The run is start..fr.
+        let (from, to) = (start + edge, fr.saturating_sub(edge));
+        if from < to {
+            steady[from..to].fill(true);
+        }
+    }
+    steady
+}
+
+/// The mean of [curve]'s finite values over the [steady] frames; NaN when
+/// there are none.
+pub fn steady_average(curve: &[f32], steady: &[bool]) -> f64 {
+    let (mut sum, mut n) = (0.0f64, 0usize);
+    for (&v, &s) in curve.iter().zip(steady) {
+        let v = f64::from(v);
+        if s && v.is_finite() {
+            sum += v;
+            n += 1;
+        }
+    }
+    if n == 0 {
+        f64::NAN
+    } else {
+        sum / n as f64
+    }
 }
 
 /// One clip's metrics and its start relative to the lane's span start
@@ -141,8 +242,9 @@ pub struct VoiceMetricsPart {
 /// first is skipped, as are frameless parts. Returns `None` when nothing
 /// survives or when two or more parts span past the merged-lane budget, and a
 /// lone survivor starting at the lane origin unchanged (the very same [`Arc`]).
-/// [ring_avg]/[tilt_avg]/[cpp_avg] are recomputed over the placed voiced frames
-/// and the input-quality gate keeps the worst clip's values. Pure.
+/// [ring_avg]/[tilt_avg]/[cpp_avg] are recomputed over the placed steady
+/// voiced frames and the input-quality gate keeps the worst clip's values.
+/// Pure.
 pub fn merge_voice_metrics(parts: &[VoiceMetricsPart]) -> Option<Arc<VoiceMetrics>> {
     debug_assert!(
         parts.iter().all(|p| p.offset_ms >= 0),
@@ -224,32 +326,6 @@ pub fn merge_voice_metrics(parts: &[VoiceMetricsPart]) -> Option<Arc<VoiceMetric
         active[off..off + n].copy_from_slice(&p.active[..n]);
     }
 
-    // Recompute the timbre averages over the placed frames, gated on VOICED
-    // frames (valid F0), to match computeVoiceMetrics's single-clip averages.
-    // `active` alone is the looser AUDIBLE set; averaging ring/tilt/cpp over it
-    // would dilute them with breath/consonant/onset noise, so the same audio
-    // would read differently as a multi-clip aggregate than as one clip. f0 is
-    // NaN on unvoiced frames AND in the gaps, so `f0 finite && > 0` closely
-    // tracks the voiced gate and gap frames never count.
-    let avg_voiced = |c: &[f32]| {
-        let mut sum = 0.0;
-        let mut n = 0;
-        for i in 0..total {
-            let f = f64::from(f0[i]);
-            let v = f64::from(c[i]);
-            if active[i] == 1 && f.is_finite() && f > 0.0 && v.is_finite() {
-                sum += v;
-                n += 1;
-            }
-        }
-        // Nothing voiced: no average (NaN, rendered "—"), as for a single clip.
-        if n == 0 {
-            f64::NAN
-        } else {
-            sum / f64::from(n)
-        }
-    };
-
     // Aggregate the quality gate across clips so a multi-clip take still flags a
     // clipped / noisy take (otherwise the merged metrics keep the NaN/0 defaults
     // and the quality banner never fires). Be protective: the loudest peak, the
@@ -270,10 +346,7 @@ pub fn merge_voice_metrics(parts: &[VoiceMetricsPart]) -> Option<Arc<VoiceMetric
         }
     }
 
-    let ring_avg = avg_voiced(&ring);
-    let tilt_avg = avg_voiced(&tilt);
-    let cpp_avg = avg_voiced(&cpp);
-    Some(Arc::new(VoiceMetrics {
+    let mut merged = VoiceMetrics {
         frames: total,
         hop: first.hop,
         fft_size: first.fft_size,
@@ -288,9 +361,9 @@ pub fn merge_voice_metrics(parts: &[VoiceMetricsPart]) -> Option<Arc<VoiceMetric
         f3,
         h1h2,
         active,
-        ring_avg,
-        tilt_avg,
-        cpp_avg,
+        ring_avg: f64::NAN,
+        tilt_avg: f64::NAN,
+        cpp_avg: f64::NAN,
         peak_dbfs: if peak.is_finite() { peak } else { f64::NAN },
         clipped_fraction: worst_clip,
         snr_db: if worst_snr.is_finite() {
@@ -298,7 +371,14 @@ pub fn merge_voice_metrics(parts: &[VoiceMetricsPart]) -> Option<Arc<VoiceMetric
         } else {
             f64::NAN
         },
-    }))
+    };
+    // Recompute the timbre averages over the placed frames, by the same rule
+    // as computeVoiceMetrics's single-clip averages, so the same audio reads
+    // the same as a multi-clip aggregate as it does as one clip. f0 is NaN on
+    // unvoiced frames AND in the gaps, so gap frames never count, and a run
+    // a gap cuts loses its edges there as at a silence.
+    (merged.ring_avg, merged.tilt_avg, merged.cpp_avg) = merged.timbre_averages();
+    Some(Arc::new(merged))
 }
 
 const NOTE_NAMES: [&str; 12] = [
