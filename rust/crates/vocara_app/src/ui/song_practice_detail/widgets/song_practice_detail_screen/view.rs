@@ -18,7 +18,7 @@ use iced::{
     keyboard, mouse, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size,
     Theme,
 };
-use vocara_model::models::audio_track::{self, AudioTrack};
+use vocara_model::models::audio_track::AudioTrack;
 use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::song_practice::SongPractice;
 use vocara_model::util::dart_num::round_to_i64;
@@ -77,8 +77,8 @@ use crate::ui::song_practice_detail::widgets::track_context_menu::{
 };
 use crate::ui::song_practice_detail::widgets::track_row::bus_color;
 use crate::ui::song_practice_detail::widgets::track_row::{
-    header_frame, header_name, lane_color, take_color, track_menu_button, track_row,
-    TIMELINE_H_MARGIN, TRACK_HEADER_W, TRACK_ROW_HEIGHT,
+    bus_auto_color, colour_menu, header_frame, header_name, take_color, track_menu_button,
+    track_row, TIMELINE_H_MARGIN, TRACK_HEADER_W, TRACK_ROW_HEIGHT,
 };
 use crate::ui::song_practice_detail::widgets::vocal_tract_engine;
 use crate::ui::song_practice_detail::widgets::vocal_tract_view::{self, VocalTract};
@@ -705,6 +705,7 @@ impl SongPracticeDetailScreen {
         let vm = &*self.vm;
         let vocals = practice.active_vocal_tracks();
         let idx = vocals.iter().position(|t| t.id == track.id);
+        let (current_color_value, auto_color) = colour_menu(track);
         TrackMenu {
             is_vocal: !track.is_backing(),
             can_merge_down: idx.is_some_and(|i| i + 1 < vocals.len()),
@@ -716,21 +717,8 @@ impl SongPracticeDetailScreen {
             can_separate: track.is_reference() && vm.separation_available(),
             can_export: track.has_clip(),
             reseparate: vm.can_reseparate(),
-            // A take's colour is always one of its own: a new take stores
-            // the next of the sequence, and one from before that shows the
-            // colour its id derives, which the grid rings.
-            current_color_value: if track.is_backing() {
-                track.color_value
-            } else {
-                Some(track.color_value.unwrap_or(
-                    audio_track::TAKE_COLORS[audio_track::default_take_color_index(&track.id)],
-                ))
-            },
-            // The backing's colour with its tint cleared, through the one
-            // rule every surface draws a channel's colour by.
-            auto_color: track
-                .is_backing()
-                .then(|| lane_color(&track.id, None, true)),
+            current_color_value,
+            auto_color,
         }
     }
 
@@ -924,10 +912,7 @@ impl SongPracticeDetailScreen {
         let menu = (self.menu.as_ref() == Some(&OpenMenu::Bus(bus.id.clone()))).then(|| {
             bus_context_menu(&BusMenu {
                 current_color_value: bus.color_value,
-                default_color: bus_color(&FxBus {
-                    color_value: None,
-                    ..FxBus::clone(bus)
-                }),
+                default_color: bus_auto_color(bus),
             })
             .map(Message::BusMenu)
         });

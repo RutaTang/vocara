@@ -312,6 +312,42 @@ pub fn track_context_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
     menu_card(rows, MENU_WIDTH)
 }
 
+/// A mixer strip's take menu: the lane menu's colour grid, Rename,
+/// Duplicate (a vocal take's) and Delete, its rows and actions the lane
+/// menu's. The strip offered Delete alone: no rename, colour or duplicate,
+/// though a bus strip could be renamed.
+pub fn strip_track_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
+    let mut rows = column![
+        color_grid(
+            menu.current_color_value,
+            menu.auto_color,
+            TrackAction::PickColor
+        ),
+        menu_divider(),
+        menu_row(Some(Icon::Pencil), "Rename", TrackAction::Rename),
+    ];
+    if menu.is_vocal {
+        rows = rows.push(menu_row(
+            Some(Icon::Copy),
+            "Duplicate",
+            TrackAction::Duplicate,
+        ));
+    }
+    rows = rows.push(menu_divider()).push(
+        MenuRow::new(
+            if menu.is_vocal {
+                "Delete take"
+            } else {
+                "Delete"
+            },
+            TrackAction::Delete,
+        )
+        .icon(Icon::Trash2)
+        .danger(true),
+    );
+    menu_card(rows, MENU_WIDTH)
+}
+
 /// The FX-bus menu's flags — a slimmer cousin of [`TrackMenu`]: a bus has no
 /// notes, clips, split/merge or re-analyze, so it offers just color, rename,
 /// duplicate and delete.

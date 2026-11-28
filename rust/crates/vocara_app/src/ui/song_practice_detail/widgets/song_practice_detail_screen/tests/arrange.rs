@@ -394,6 +394,49 @@ fn a_right_press_on_a_mixer_strip_selects_its_take_as_the_arrange_does() {
     assert_eq!(h.vm().selected_clip_id(), Some("c2"));
 }
 
+// A take strip's menu offered Delete alone, a bus strip's Rename and
+// Delete: they now run their lane menu's actions, on the strip's channel.
+#[test]
+fn a_mixer_strips_menu_runs_its_lanes_actions() {
+    let mut h = two_takes();
+    let strip = |m: mixer_strip::Message| Message::Dock(bottom_dock::Message::Mixer(m));
+    h.send(strip(mixer_strip::Message::TrackMenu {
+        id: "t2".into(),
+        action: TrackAction::Rename,
+    }));
+    let Dialog::Prompt(rename) = h.dialog.take().expect("a dialog").dialog else {
+        panic!("a prompt");
+    };
+    assert_eq!(rename.title, "Rename take");
+    assert_eq!(rename.initial.as_deref(), Some("Take 2"));
+    h.send(strip(mixer_strip::Message::TrackMenu {
+        id: "t2".into(),
+        action: TrackAction::PickColor(Some(0xFF8FA3D9)),
+    }));
+    h.settle();
+    assert_eq!(h.track("t2").color_value, Some(0xFF8FA3D9));
+    let before = h.practice().fx_buses.len();
+    h.send(Message::NewBus);
+    h.settle();
+    let bus = h.practice().fx_buses.last().expect("a bus").id.clone();
+    h.send(strip(mixer_strip::Message::BusMenu {
+        id: bus.clone(),
+        action: BusAction::Duplicate,
+    }));
+    h.settle();
+    assert_eq!(h.practice().fx_buses.len(), before + 2, "duplicated");
+    h.send(strip(mixer_strip::Message::BusMenu {
+        id: bus,
+        action: BusAction::PickColor(Some(0xFFB48FD0)),
+    }));
+    h.settle();
+    assert!(h
+        .practice()
+        .fx_buses
+        .iter()
+        .any(|b| b.color_value == Some(0xFFB48FD0)));
+}
+
 // "Delete this clip?" did not say which, over overlapping clips.
 #[test]
 fn the_delete_clip_question_names_the_clip_by_its_take_and_start() {

@@ -330,6 +330,32 @@ pub fn lane_color(id: &str, color_value: Option<i64>, backing: bool) -> Color {
     }
 }
 
+/// What a take's colour menu shows for `track`: the colour it rings (ARGB)
+/// and its automatic swatch's colour, if it has one
+/// (`track_context_menu::TrackMenu`). A take's colour is always one of its
+/// own: a new take stores the next of the sequence, and one from before
+/// that shows the colour its id derives, which the grid rings; it has no
+/// Auto. A backing's automatic colour is its grey, with its tint, if any,
+/// ringed.
+pub fn colour_menu(track: &AudioTrack) -> (Option<i64>, Option<Color>) {
+    use vocara_model::models::audio_track::{default_take_color_index, TAKE_COLORS};
+    if track.is_backing() {
+        (track.color_value, Some(lane_color(&track.id, None, true)))
+    } else {
+        let derived = TAKE_COLORS[default_take_color_index(&track.id)];
+        (Some(track.color_value.unwrap_or(derived)), None)
+    }
+}
+
+/// The colour a bus shows with no tint of its own: its colour menu's
+/// automatic swatch.
+pub fn bus_auto_color(bus: &vocara_model::models::fx_bus::FxBus) -> Color {
+    bus_color(&vocara_model::models::fx_bus::FxBus {
+        color_value: None,
+        ..bus.clone()
+    })
+}
+
 /// A bus's colour wherever it is drawn (its lane, its strip, the
 /// inspector): its tint, else periwinkle (`DESIGN.md`, track colours).
 pub fn bus_color(bus: &vocara_model::models::fx_bus::FxBus) -> Color {

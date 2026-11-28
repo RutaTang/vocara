@@ -654,9 +654,95 @@ fn a_strip_selects_its_take_and_its_buttons_reach_the_take() {
             Message::ToggleSolo { id: "t1".into() },
             // Selected as its menu opens.
             Message::SelectTrackForMenu { id: "t1".into() },
-            Message::DeleteTrack { id: "t1".into() },
+            Message::TrackMenu {
+                id: "t1".into(),
+                action: TrackAction::Delete
+            },
         ]
     );
+}
+
+// A take strip's menu offered Delete alone: no Rename, Colour or Duplicate
+// as on the take's lane, though a bus strip could be renamed.
+#[test]
+fn a_take_strips_menu_renames_colours_duplicates_and_deletes_as_its_lane() {
+    use crate::ui::song_practice_detail::widgets::track_context_menu::TRACK_COLOR_PALETTE;
+    let tracks = takes(0..2);
+    let open = |ui: &mut Simulator<'_, Message>| {
+        let title = text_at(ui, "Take 1", 0).expect("t1's title");
+        ui.point_at(title.center());
+        let _ = ui.simulate([right_press(), right_release()]);
+    };
+    for (row, action) in [
+        ("Rename", TrackAction::Rename),
+        ("Duplicate", TrackAction::Duplicate),
+        ("Delete take", TrackAction::Delete),
+    ] {
+        let mut ui = simulator(STRIP, desk(&tracks, &[], false).view());
+        open(&mut ui);
+        assert!(text_at(&mut ui, "Color", 0).is_some(), "the colour grid");
+        ui.click(nth(row, 0)).expect(row);
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert_eq!(
+            messages.last(),
+            Some(&Message::TrackMenu {
+                id: "t1".into(),
+                action
+            }),
+            "{row}"
+        );
+    }
+    // A swatch: the grid's first is the palette's first (a take has no
+    // Auto).
+    let mut ui = simulator(STRIP, desk(&tracks, &[], false).view());
+    open(&mut ui);
+    let caption = text_at(&mut ui, "Color", 0).expect("the colour grid");
+    let swatch = Point::new(
+        caption.x + crate::ui::song_practice_detail::widgets::track_context_menu::SWATCH / 2.0,
+        caption.y + caption.height + 8.0 + 10.0,
+    );
+    ui.point_at(swatch);
+    let _ = ui.simulate(iced_test::simulator::click());
+    assert_eq!(
+        ui.into_messages().last(),
+        Some(Message::TrackMenu {
+            id: "t1".into(),
+            action: TrackAction::PickColor(Some(TRACK_COLOR_PALETTE[0]))
+        })
+    );
+}
+
+// A bus strip's menu offered Rename and Delete bus; its lane's menu has
+// Colour and Duplicate too.
+#[test]
+fn a_bus_strips_menu_is_its_lanes() {
+    let buses = vec![fx_bus("b1", "Lead Vox")];
+    for (row, action) in [
+        ("Rename", BusAction::Rename),
+        ("Duplicate", BusAction::Duplicate),
+        ("Delete", BusAction::Delete),
+        (
+            crate::ui::song_practice_detail::widgets::track_context_menu::AUTO,
+            BusAction::PickColor(None),
+        ),
+    ] {
+        let mut ui = simulator(Size::new(900.0, 420.0), desk(&[], &buses, true).view());
+        let title = text_at(&mut ui, "Lead Vox", 0).expect("the bus strip");
+        ui.point_at(title.center());
+        let _ = ui.simulate([right_press(), right_release()]);
+        ui.click(nth(row, 0)).expect(row);
+        assert_eq!(
+            ui.into_messages().collect::<Vec<_>>(),
+            vec![
+                Message::SelectBus { id: "b1".into() },
+                Message::BusMenu {
+                    id: "b1".into(),
+                    action
+                }
+            ],
+            "{row}"
+        );
+    }
 }
 
 // A right click on a strip opened its menu with the selection left on
@@ -848,9 +934,9 @@ mod deleting_a_bus_asks_first {
     }
 
     fn delete() -> Message {
-        Message::DeleteBus {
+        Message::BusMenu {
             id: "b1".into(),
-            name: "Lead Vox".into(),
+            action: BusAction::Delete,
         }
     }
 
@@ -872,7 +958,7 @@ mod deleting_a_bus_asks_first {
         let title = text_at(&mut ui, "Lead Vox", 0).expect("the bus strip");
         ui.point_at(title.center());
         let _ = ui.simulate([right_press(), right_release()]);
-        ui.click(nth("Delete bus", 0)).expect("the menu's delete");
+        ui.click(nth("Delete", 0)).expect("the menu's delete");
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             vec![Message::SelectBus { id: "b1".into() }, delete()]
@@ -890,7 +976,8 @@ mod deleting_a_bus_asks_first {
             .center();
         ui.point_at(click);
         let _ = ui.simulate([right_press(), right_release()]);
-        let item = text_at(&mut ui, "Rename", 0).expect("the menu");
+        // Its first row, the colour grid's caption, by the click.
+        let item = text_at(&mut ui, "Color", 0).expect("the menu");
         assert!((item.y - click.y).abs() < 40.0, "{item:?} vs {click:?}");
     }
 
@@ -906,9 +993,9 @@ mod deleting_a_bus_asks_first {
             ui.into_messages().collect::<Vec<_>>(),
             vec![
                 Message::SelectBus { id: "b1".into() },
-                Message::RenameBus {
+                Message::BusMenu {
                     id: "b1".into(),
-                    current: "Lead Vox".into()
+                    action: BusAction::Rename
                 }
             ]
         );

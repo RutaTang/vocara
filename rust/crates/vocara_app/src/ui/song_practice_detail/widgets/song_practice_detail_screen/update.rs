@@ -754,7 +754,7 @@ impl SongPracticeDetailScreen {
             X::SetTrackBus { id, bus_id } => self
                 .vm
                 .mixer_do(|m, h| m.set_track_bus(h, &id, bus_id.as_deref())),
-            X::DeleteTrack { id } => return self.delete_track(&id, step),
+            X::TrackMenu { id, action } => return self.track_action_on(id, action, step),
             X::ToggleBusMute { id } => self.vm.mixer_do(|m, h| m.toggle_bus_mute(h, &id)),
             X::ToggleBusSolo { id } => self.vm.mixer_do(|m, h| m.toggle_bus_solo(h, &id)),
             X::SetBusVolumeLive { id, volume } => {
@@ -774,11 +774,7 @@ impl SongPracticeDetailScreen {
             X::SetBusOutput { id, output_bus_id } => self
                 .vm
                 .mixer_do(|m, h| m.set_bus_output(h, &id, output_bus_id.as_deref())),
-            X::RenameBus { id, current } => return self.rename_bus(id, &current, step),
-            X::DeleteBus { id, name } => {
-                self.ask(confirm_delete_bus(&name), Asked::DeleteBus(id), step);
-                return;
-            }
+            X::BusMenu { id, action } => return self.bus_action_on(id, action, step),
             X::CreateBus => self.vm.mixer_do(|m, h| m.create_bus(h, "")),
             X::SetMasterVolumeLive { gain } => {
                 self.owe(Owed::MasterVolume(Source::Mixer(None)));
@@ -1711,6 +1707,12 @@ impl SongPracticeDetailScreen {
         let Some(OpenMenu::Track(id)) = self.menu.take() else {
             return;
         };
+        self.track_action_on(id, action, step);
+    }
+
+    /// A lane menu's `action` on take `id`: from its lane's menu, or its
+    /// mixer strip's (`mixer_strip::Message::TrackMenu`).
+    fn track_action_on(&mut self, id: String, action: TrackAction, step: &mut Step) {
         let Some(track) = self.vm.track_by_id(&id) else {
             return;
         };
@@ -1782,6 +1784,12 @@ impl SongPracticeDetailScreen {
         let Some(OpenMenu::Bus(id)) = self.menu.take() else {
             return;
         };
+        self.bus_action_on(id, action, step);
+    }
+
+    /// A bus menu's `action` on bus `id`: from its lane's menu, or its mixer
+    /// strip's (`mixer_strip::Message::BusMenu`).
+    fn bus_action_on(&mut self, id: String, action: BusAction, step: &mut Step) {
         let Some(bus) = self
             .vm
             .practice()
