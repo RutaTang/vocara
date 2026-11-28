@@ -178,7 +178,7 @@ use vocara_services::source_separation_service::SourceSeparationService;
 use vocara_services::spectrogram_service::SpectrogramAnalyses;
 use vocara_services::vocal_tract::VocalTractTrack;
 use vocara_services::waveform_service::{self, WaveformResult, DEFAULT_TARGET_BUCKETS};
-use vocara_store::repositories::{SongPracticeRepository, TechniqueRepository};
+use vocara_store::repositories::{SongPracticeRepository, TechniqueName, TechniqueRepository};
 use vocara_store::sync::sync_engine::RemoteApplied;
 
 use super::analysis_cache::{
@@ -640,37 +640,36 @@ pub fn clamp_marker_end(m: &TechniqueMarker, boundary_ms: i64) -> TechniqueMarke
 pub const DELETED_TECHNIQUE: &str =
     "This technique was deleted from the library. The marker keeps its name.";
 
-/// The technique library's names by id, as last read: what a technique
-/// marker reads. A marker keeps the name its technique had when it was
-/// made (`technique_name`), which a rename in the library left behind, and
-/// a technique made later under a deleted one's name would have looked
-/// like it.
+/// The technique library's names by id, the deleted techniques' included,
+/// as last read ([`TechniqueRepository::technique_names`]): what a
+/// technique marker reads. A marker keeps the name its technique had when
+/// it was made (`technique_name`), which a rename in the library left
+/// behind, and a technique made later under a deleted one's name would
+/// have looked like it.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct TechniqueNames(Option<HashMap<String, String>>);
+pub struct TechniqueNames(Option<HashMap<String, TechniqueName>>);
 
 /// How a technique marker reads ([`TechniqueNames::of`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MarkerName<'a> {
-    /// Its technique's name now; with the technique gone from the
-    /// library, the name it was made with.
+    /// Its technique's name now, or the last it had when it was deleted;
+    /// for a technique this device has no row for (one whose marker synced
+    /// in before it), the name the marker was made with.
     pub name: &'a str,
     /// Its technique was deleted from the library.
     pub deleted: bool,
 }
 
 impl TechniqueNames {
-    /// The library as read: `None` when it could not be, and the markers
+    /// The names as read: `None` when they could not be, and the markers
     /// read as they were made.
-    pub fn new(techniques: Option<&[Technique]>) -> Self {
-        Self(techniques.map(|list| {
-            list.iter()
-                .map(|t| (t.id.clone(), t.name.clone()))
-                .collect()
-        }))
+    pub fn new(names: Option<HashMap<String, TechniqueName>>) -> Self {
+        Self(names)
     }
 
-    /// How `marker` reads. Before the library is read (or with a marker
-    /// that names no technique), the name it was made with.
+    /// How `marker` reads. Before the names are read (or with a marker
+    /// that names no technique, or one this device has no row for), the
+    /// name it was made with.
     pub fn of<'a>(&'a self, marker: &'a TechniqueMarker) -> MarkerName<'a> {
         let made = MarkerName {
             name: &marker.technique_name,
@@ -679,15 +678,14 @@ impl TechniqueNames {
         let Some(names) = self.0.as_ref().filter(|_| !marker.technique_id.is_empty()) else {
             return made;
         };
+        // A deleted technique's row stays, with its last name: one that is
+        // absent is not here yet, not deleted.
         match names.get(&marker.technique_id) {
-            Some(name) => MarkerName {
-                name,
-                deleted: false,
+            Some(technique) => MarkerName {
+                name: &technique.name,
+                deleted: technique.deleted,
             },
-            None => MarkerName {
-                deleted: true,
-                ..made
-            },
+            None => made,
         }
     }
 }
@@ -725,6 +723,12 @@ pub enum Reply {
     Techniques {
         call: Call,
         techniques: Option<Vec<Technique>>,
+    },
+    /// [`SongPracticeDetailViewModel::technique_names`]: the names the
+    /// markers read, or `None` when they could not be read.
+    TechniqueNames {
+        call: Call,
+        names: Option<HashMap<String, TechniqueName>>,
     },
 }
 

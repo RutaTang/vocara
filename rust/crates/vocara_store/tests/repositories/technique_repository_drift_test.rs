@@ -403,3 +403,75 @@ fn the_markers_on_live_takes_that_use_a_technique_are_counted_and_outlive_its_de
     f.songs.delete_practice(&practice.id).unwrap();
     assert_eq!(f.techs.marker_count(&twang.id).unwrap(), 0);
 }
+
+// A marker keeps the name its technique had when it was made. A rename
+// then a delete put the markers back on that first name, which the delete
+// dialog did not say: the names read the deleted technique's row, which
+// the delete keeps with its last name.
+#[test]
+fn a_renamed_then_deleted_technique_is_named_by_its_last_name_and_said_deleted() {
+    use vocara_model::models::technique_marker::TechniqueMarker;
+    use vocara_store::repositories::{SongPracticeRepository, TechniqueName};
+
+    let f = Fixture::new();
+    let made = f.save_technique(&technique("Head voice", Vec::new()));
+    let practice = f.create("Song");
+    let mut one = super::take("Take 1", None);
+    one.technique_markers = vec![TechniqueMarker {
+        technique_id: made.id.clone(),
+        ..super::marker(1000, "Head voice")
+    }];
+    f.save(&super::with_takes(&practice, vec![one]));
+    assert_eq!(
+        f.techs.technique_names().unwrap().get(&made.id),
+        Some(&TechniqueName {
+            name: "Head voice".into(),
+            deleted: false,
+        })
+    );
+
+    f.techs
+        .save_technique(&Technique {
+            name: "Falsetto".into(),
+            ..made.clone()
+        })
+        .unwrap();
+    f.techs.delete_technique(&made.id).unwrap();
+
+    assert_eq!(
+        f.techs.technique_names().unwrap().get(&made.id),
+        Some(&TechniqueName {
+            name: "Falsetto".into(),
+            deleted: true,
+        })
+    );
+    // The marker itself is not written: it still holds the name it was
+    // made with, the fallback for a technique this device has no row for.
+    let kept = f.songs.get_practice(&practice.id).unwrap();
+    assert_eq!(
+        kept.vocal_tracks[0].technique_markers[0].technique_name,
+        "Head voice"
+    );
+}
+
+// The list leaves out a row it cannot read, and the names were built from
+// the list: the markers of a technique that was there read as deleted.
+#[test]
+fn a_technique_the_list_cannot_read_is_named_and_not_taken_for_deleted() {
+    use vocara_store::repositories::TechniqueName;
+
+    let f = Fixture::new();
+    let bad = f.save_technique(&technique("Twang", Vec::new()));
+    f.raw(
+        "UPDATE techniques SET tags_json = ? WHERE id = ?",
+        ["not json", bad.id.as_str()],
+    );
+    assert!(f.techs.list_techniques().unwrap().is_empty());
+    assert_eq!(
+        f.techs.technique_names().unwrap().get(&bad.id),
+        Some(&TechniqueName {
+            name: "Twang".into(),
+            deleted: false,
+        })
+    );
+}

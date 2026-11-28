@@ -211,8 +211,15 @@ impl SongPracticeDetailScreen {
             Message::RemoteApplied(event) => {
                 let fx = self.vm.on_remote_applied(&event);
                 self.absorb(fx, &mut step);
-                // A technique renamed or deleted on another device.
-                self.read_technique_names(&mut step);
+                // A technique renamed or deleted on another device. Names
+                // change only on technique rows: read for every page, an
+                // initial sync's hundreds of pages queued as many reads
+                // beside the page's own load and saves. A marker that came
+                // before its technique reads its own name until the
+                // technique's page lands.
+                if !event.technique_ids.is_empty() {
+                    self.read_technique_names(&mut step);
+                }
             }
             Message::SnackExpired(seq) => self.snacks.expired(seq, Instant::now()),
             Message::SnackSwiped(seq) => self.snacks.swiped(seq, Instant::now()),
@@ -273,11 +280,12 @@ impl SongPracticeDetailScreen {
         self.absorb(started.effects, step);
     }
 
-    /// Reads the technique library for the names the markers read (a
-    /// picker's read takes them in too).
+    /// Reads the names the markers read.
     pub(super) fn read_technique_names(&mut self, step: &mut Step) {
-        let started = self.vm.available_techniques();
-        self.await_call(started, Awaited::TechniqueNames, step);
+        self.names_read += 1;
+        let read = self.names_read;
+        let started = self.vm.technique_names();
+        self.await_call(started, Awaited::TechniqueNames(read), step);
     }
 
     fn reply(&mut self, reply: Reply, step: &mut Step) {
@@ -285,7 +293,8 @@ impl SongPracticeDetailScreen {
             Reply::Done(call)
             | Reply::ClipAdded { call, .. }
             | Reply::LyricsSaved { call, .. }
-            | Reply::Techniques { call, .. } => *call,
+            | Reply::Techniques { call, .. }
+            | Reply::TechniqueNames { call, .. } => *call,
         };
         let Some(awaited) = self.awaiting.remove(&call) else {
             return;
@@ -311,18 +320,20 @@ impl SongPracticeDetailScreen {
                 self.continue_run(run, step);
             }
             (Awaited::Techniques(seq), Reply::Techniques { techniques, .. }) => {
-                if techniques.is_some() {
-                    self.shown.technique_names = TechniqueNames::new(techniques.as_deref());
-                }
-                // A list for a picker that is gone has nowhere to land.
+                // Not taken for the names: the list leaves out the deleted
+                // techniques, whose markers then read the names they were
+                // made with. A list for a picker that is gone has nowhere
+                // to land.
                 if let Some(open) = self.picker.as_mut().filter(|p| p.seq == seq) {
                     open.picker.loaded(techniques);
                 }
             }
-            (Awaited::TechniqueNames, Reply::Techniques { techniques, .. }) => {
-                // A read that failed leaves the names as they were.
-                if techniques.is_some() {
-                    self.shown.technique_names = TechniqueNames::new(techniques.as_deref());
+            (Awaited::TechniqueNames(read), Reply::TechniqueNames { names, .. }) => {
+                // A read that failed leaves the names as they were, and one
+                // older than those shown has nothing newer to say.
+                if names.is_some() && read > self.names_taken {
+                    self.names_taken = read;
+                    self.shown.technique_names = TechniqueNames::new(names);
                 }
             }
             (Awaited::LyricsImport(ticket), _) => {

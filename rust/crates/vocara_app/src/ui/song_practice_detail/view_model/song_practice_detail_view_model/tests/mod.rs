@@ -927,7 +927,8 @@ impl Screen {
             Reply::Done(c) => *c == call,
             Reply::ClipAdded { call: c, .. }
             | Reply::LyricsSaved { call: c, .. }
-            | Reply::Techniques { call: c, .. } => *c == call,
+            | Reply::Techniques { call: c, .. }
+            | Reply::TechniqueNames { call: c, .. } => *c == call,
         })
     }
 
