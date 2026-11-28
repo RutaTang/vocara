@@ -1529,6 +1529,60 @@ fn a_wheel_over_a_multi_line_field_with_more_text_than_shows_scrolls_it() {
     assert!(messages.is_empty(), "{messages:?}");
 }
 
+/// A wheel's notch scrolls a multi-line field as far as it scrolls the
+/// app's scroll views, 40 px (in the field's whole lines, the rest carried
+/// on), but never more than the lines it shows less one; a precise delta
+/// scrolls it as far as it is. iced's editor took a notch as 4 lines and
+/// 4 px as one: a two-line summary skipped six lines a notch.
+#[test]
+fn a_wheels_notch_scrolls_a_multi_line_field_as_far_as_the_apps_views_skipping_no_line() {
+    let content = Content::with_text(&"Supercalifragilistic word ".repeat(60));
+    let at = Point::new(150.0, MIDDLE);
+    let t0 = Instant::now();
+    let mut pad = Trackpad::new();
+    let scrolled = |messages: Vec<Msg>| -> Vec<i32> {
+        messages
+            .into_iter()
+            .filter_map(|m| match m {
+                Msg::Edit(Action::Scroll { lines }) => Some(lines),
+                _ => None,
+            })
+            .collect()
+    };
+    // Two lines of 16 px: one a notch.
+    let mut window = window();
+    window.run(prose_lines(&content, 2.0), at, &[], t0);
+    let (messages, _) = window.run_sent(
+        prose_lines(&content, 2.0),
+        at,
+        &[pad.lines(0.0, -1.0, t0)],
+        t0,
+    );
+    assert_eq!(scrolled(messages), [1]);
+    // Six: 2.5 lines a notch, the half carried to the next.
+    let mut window = self::window();
+    window.run(prose_lines(&content, 6.0), at, &[], t0);
+    let mut notches = Vec::new();
+    for _ in 0..2 {
+        let (messages, _) = window.run_sent(
+            prose_lines(&content, 6.0),
+            at,
+            &[pad.lines(0.0, -1.0, t0)],
+            t0,
+        );
+        notches.extend(scrolled(messages));
+    }
+    assert_eq!(notches, [2, 3]);
+    // A precise device's 32 px: two lines.
+    let (messages, _) = window.run_sent(
+        prose_lines(&content, 6.0),
+        at,
+        &[pad.pixels(0.0, -32.0, t0)],
+        t0,
+    );
+    assert_eq!(scrolled(messages), [2]);
+}
+
 /// `named` pressed with `modifiers` held, as winit reports it: the
 /// modifiers, the key with them and no text, the modifiers let go.
 fn held(modifiers: keyboard::Modifiers, named: Named) -> [Event; 3] {

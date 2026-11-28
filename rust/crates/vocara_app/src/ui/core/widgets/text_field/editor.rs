@@ -264,7 +264,8 @@ impl<'a, Message> TextEditor<'a, Message> {
     /// its `Scrollable` a vertical one that could drag, and take a
     /// scroll signal, only while its text overflowed (`setCanDrag`,
     /// `shouldAcceptUserOffset`); whether it is done with the event (iced's
-    /// handling below takes the rest: a signal it scrolls by its lines).
+    /// handling below takes the rest: a signal, scrolled by as far as the
+    /// app's scroll views go, in whole lines).
     ///
     /// - A swipe that starts on it enters the gesture's arena, as a
     ///   single-line field's does (`input::scroll`); won, each move scrolls
@@ -1381,14 +1382,18 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                 Update::Release => {
                     state.drag_click = None;
                 }
-                Update::Scroll(lines) => {
+                Update::Scroll(pixels) => {
                     let bounds = self.content.0.borrow().editor.bounds();
 
                     if bounds.height >= i32::MAX as f32 {
                         return;
                     }
 
-                    let lines = lines + state.partial_scroll;
+                    // In its lines, and never more than it shows less one,
+                    // so a wheel's notch skips no line of a short field.
+                    let line = self.line_height_px(renderer);
+                    let most = ((bounds.height / line).floor() - 1.0).max(1.0);
+                    let lines = (pixels / line + state.partial_scroll).clamp(-most, most);
                     state.partial_scroll = lines.fract();
 
                     sink.act(
@@ -1806,6 +1811,7 @@ enum Update<Message> {
     Click(mouse::Click),
     Drag(Point),
     Release,
+    /// A scroll signal, in pixels down.
     Scroll(f32),
     InputMethod(Ime),
     Binding(Binding<Message>),
@@ -1862,17 +1868,11 @@ impl<Message> Update<Message> {
                     }
                     _ => None,
                 },
+                // A signal's travel down as the app's scroll views take it
+                // (a wheel's line 40 px, a precise delta its own): iced's
+                // editor took a line as 4 of its own and 4 px as one.
                 mouse::Event::WheelScrolled { delta } if cursor.is_over(bounds) => {
-                    Some(Update::Scroll(match delta {
-                        mouse::ScrollDelta::Lines { y, .. } => {
-                            if y.abs() > 0.0 {
-                                y.signum() * -(y.abs() * 4.0).max(1.0)
-                            } else {
-                                0.0
-                            }
-                        }
-                        mouse::ScrollDelta::Pixels { y, .. } => -y / 4.0,
-                    }))
+                    Some(Update::Scroll(pan_zoom::scroll_delta(*delta, false).y))
                 }
                 _ => None,
             },
