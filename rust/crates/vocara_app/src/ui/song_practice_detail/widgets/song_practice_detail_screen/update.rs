@@ -139,6 +139,12 @@ impl SongPracticeDetailScreen {
                 let fx = self.vm.playback_do(|p, h| p.pan_view(h, delta));
                 self.absorb(fx, &mut step);
             }
+            Message::ZoomView { factor, anchor } => {
+                let fx = self
+                    .vm
+                    .playback_do(|p, h| p.zoom_timeline_at(h, factor, anchor));
+                self.absorb(fx, &mut step);
+            }
             Message::Drop { zone, paths } => {
                 self.drop_hover = None;
                 self.drop_files(zone, paths, None, &mut step);

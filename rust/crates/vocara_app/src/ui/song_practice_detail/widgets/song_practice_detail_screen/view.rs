@@ -62,7 +62,7 @@ use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model
 use crate::ui::song_practice_detail::widgets::analysis_lanes::{analysis_lanes, LaneImage};
 use crate::ui::song_practice_detail::widgets::bottom_dock::{self, bottom_dock, BottomDock};
 use crate::ui::song_practice_detail::widgets::detail_transport_bar::{
-    controls, detail_transport_bar, TransportBar,
+    controls, detail_transport_bar, TransportBar, ZOOM_IN_FACTOR,
 };
 use crate::ui::song_practice_detail::widgets::fx_panel::{EqInput, FxPanel, FxTarget};
 use crate::ui::song_practice_detail::widgets::left_panel::{left_panel, Inspector};
@@ -1672,7 +1672,7 @@ fn pan_area(
     taken: Rc<Cell<bool>>,
 ) -> Element<'_, Message> {
     Wrap::<Message, PanState>::new(
-        content,
+        zoom_wheel(content, Rc::clone(&taken)),
         Box::new(move |state, event, bounds, cursor, shell| match event {
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 state.shift = modifiers.shift();
@@ -1715,6 +1715,68 @@ fn pan_area(
             _ => {}
         }),
     )
+    .into()
+}
+
+/// The zoom wheel's memory: whether Cmd (Ctrl off macOS) is held.
+#[derive(Debug, Default)]
+struct ZoomState {
+    command: bool,
+}
+
+/// The zoom for a scroll of `y` px under Cmd (iced's sign: positive scrolls
+/// up): a factor on the visible span, the zoom-in button's a line up and
+/// the zoom-out button's a line down. `None` for no vertical scroll.
+pub(super) fn wheel_zoom_factor(y: f32) -> Option<f64> {
+    (y != 0.0).then(|| ZOOM_IN_FACTOR.powf(f64::from(y / LINE_PX)))
+}
+
+/// Where across the timeline part of the lane list `bounds` the window x
+/// `x` is: 0 at its left edge, 1 at its right.
+pub(super) fn timeline_anchor(x: f32, bounds: Rectangle) -> f64 {
+    let left = bounds.x + TRACK_HEADER_W + TIMELINE_H_MARGIN;
+    let width = bounds.width - TRACK_HEADER_W - 2.0 * TIMELINE_H_MARGIN;
+    if width <= 0.0 {
+        return 0.0;
+    }
+    f64::from(((x - left) / width).clamp(0.0, 1.0))
+}
+
+/// `content` (the lane list) zoomed by Cmd+wheel (Ctrl+wheel off macOS),
+/// a mouse's or a trackpad's, anchored at the time under the pointer
+/// ([`Message::ZoomView`]): neither the wheel over the zoom slider nor
+/// Ctrl+wheel over the arrange zoomed. Taken before the list sees it, so the
+/// list does not scroll too, and noted in `taken` so the [`pan_area`] does
+/// not pan on it. A wheel without the modifier passes on (Shift+wheel and a
+/// sideways one still pan).
+fn zoom_wheel(content: Element<'_, Message>, taken: Rc<Cell<bool>>) -> Element<'_, Message> {
+    Wrap::<Message, ZoomState>::new(
+        content,
+        Box::new(move |state, event, bounds, cursor, shell| match event {
+            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                state.command = modifiers.command();
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) if state.command => {
+                let Some(at) = cursor.position_over(bounds) else {
+                    return;
+                };
+                let y = match *delta {
+                    mouse::ScrollDelta::Lines { y, .. } => y * LINE_PX,
+                    mouse::ScrollDelta::Pixels { y, .. } => y,
+                };
+                shell.capture_event();
+                taken.set(true);
+                if let Some(factor) = wheel_zoom_factor(y) {
+                    shell.publish(Message::ZoomView {
+                        factor,
+                        anchor: timeline_anchor(at.x, bounds),
+                    });
+                }
+            }
+            _ => {}
+        }),
+    )
+    .first()
     .into()
 }
 
@@ -2466,6 +2528,62 @@ mod animations {
         window.point_at(Point::new(400.0, 50.0));
         let (_, panned) = window.frame_sent(view(), &[pad.changed(-6.0, 0.0, t0)], t0 + 3 * MS);
         assert!(panned.is_empty(), "{panned:?}");
+    }
+
+    // Neither the wheel over the zoom slider nor Ctrl+wheel over the arrange
+    // zoomed. Cmd+wheel (Ctrl off macOS) zooms about the pointer's time, and
+    // the list under it does not scroll; Shift+wheel still pans.
+    #[test]
+    fn a_command_wheel_over_the_lanes_zooms_about_the_pointer_and_pans_nothing() {
+        use crate::ui::core::widgets::pan_zoom::testing::Trackpad;
+        use iced::keyboard::Modifiers;
+
+        let width = 600.0 + TRACK_HEADER_W + 2.0 * TIMELINE_H_MARGIN;
+        let list = || {
+            scrollable(Space::new().width(Length::Fill).height(400))
+                .width(Length::Fill)
+                .height(Length::Fill)
+        };
+        let view = || pan_area(list().into(), 60_000, Rc::new(Cell::new(false)));
+        let modifiers = |m: Modifiers| Event::Keyboard(keyboard::Event::ModifiersChanged(m));
+        let mut window = Frames::new(Size::new(width, 100.0));
+        // A quarter across the timeline part.
+        let x = TIMELINE_H_MARGIN + TRACK_HEADER_W + 150.0;
+        window.point_at(Point::new(x, 50.0));
+        let t0 = Instant::now();
+        let mut pad = Trackpad::new();
+        window.frame_sent(view(), &[(modifiers(Modifiers::COMMAND), None)], t0);
+        let (_, sent) = window.frame_sent(view(), &[pad.lines(0.0, 1.0, t0)], t0 + MS);
+        let [Message::ZoomView { factor, anchor }] = sent.as_slice() else {
+            panic!("{sent:?}")
+        };
+        assert!((factor - ZOOM_IN_FACTOR).abs() < 1e-9, "a line up zooms in");
+        assert!((anchor - 0.25).abs() < 1e-6, "{anchor}");
+        let (_, sent) = window.frame_sent(view(), &[pad.lines(0.0, -1.0, t0)], t0 + 2 * MS);
+        assert!(
+            matches!(sent.as_slice(), [Message::ZoomView { factor, .. }] if *factor > 1.0),
+            "a line down zooms out: {sent:?}"
+        );
+        // Shift+wheel: the pan, as before.
+        window.frame_sent(view(), &[(modifiers(Modifiers::SHIFT), None)], t0 + 3 * MS);
+        let (_, sent) = window.frame_sent(view(), &[pad.lines(0.0, 1.0, t0)], t0 + 4 * MS);
+        assert!(
+            matches!(sent.as_slice(), [Message::PanView(_)]),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
+    fn a_wheels_zoom_is_a_button_step_a_line() {
+        assert_eq!(wheel_zoom_factor(0.0), None);
+        let up = wheel_zoom_factor(LINE_PX).expect("a line up");
+        assert!((up - ZOOM_IN_FACTOR).abs() < 1e-9);
+        let down = wheel_zoom_factor(-2.0 * LINE_PX).expect("two lines down");
+        assert!((down - 1.0 / (ZOOM_IN_FACTOR * ZOOM_IN_FACTOR)).abs() < 1e-9);
+        let bounds = Rectangle::new(Point::new(10.0, 0.0), Size::new(1000.0, 50.0));
+        let left = 10.0 + TRACK_HEADER_W + TIMELINE_H_MARGIN;
+        assert_eq!(timeline_anchor(left - 50.0, bounds), 0.0);
+        assert_eq!(timeline_anchor(1200.0, bounds), 1.0);
     }
 
     // The playhead was drawn over a drop hint's box, through its line ("Drag

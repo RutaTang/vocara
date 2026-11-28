@@ -478,6 +478,29 @@ impl PlaybackController {
         self.viewport_changed();
     }
 
+    /// Zooms by `factor`, as [`zoom_timeline`](Self::zoom_timeline) does,
+    /// keeping the time `anchor` across the visible window (0 its left
+    /// edge, 1 its right: the pointer's under Cmd+wheel) where it is. A view
+    /// placed so is a manual one: follow turns off, as a pan's does.
+    pub fn zoom_timeline_at(&mut self, host: &dyn PlaybackHost, factor: f64, anchor: f64) {
+        let span = self.view_span_ms(host);
+        let next = clamp_i64(
+            round_to_i64(span as f64 * factor),
+            VIEW_MIN_MS,
+            self.extent_ms(host),
+        );
+        if next == span {
+            return;
+        }
+        let anchor = clamp_f64(anchor, 0.0, 1.0);
+        let at = self.view_start_ms(host) as f64 + anchor * span as f64;
+        self.view_span_ms = next;
+        let max_start = self.max_view_start(host);
+        self.view_start_ms = clamp_i64(round_to_i64(at - anchor * next as f64), 0, max_start);
+        self.follow_cursor = false;
+        self.viewport_changed();
+    }
+
     // --- Viewport pan / follow -----------------------------------------------
 
     /// The left edge of the visible window, clamped so it never scrolls past

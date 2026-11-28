@@ -577,6 +577,30 @@ fn nothing_is_delivered_or_notified_after_dispose() {
     assert_eq!((c.revision(), c.viewport_revision()), (rev, view));
 }
 
+// Cmd+wheel zooms about the time under the pointer, through the zoom the
+// slider reads.
+#[test]
+fn a_zoom_at_an_anchor_keeps_the_time_there_in_place() {
+    let (mut c, _engine, h) = controller(300_000);
+    c.set_timeline_zoom_live(&h, 0.5);
+    let span = c.view_span_ms(&h);
+    c.pan_view(&h, 100_000);
+    let start = c.view_start_ms(&h);
+    let zoom = c.timeline_zoom(&h);
+    // A quarter across the window.
+    let at = start as f64 + 0.25 * span as f64;
+    c.zoom_timeline_at(&h, 0.5, 0.25);
+    let (next_span, next_start) = (c.view_span_ms(&h), c.view_start_ms(&h));
+    assert_eq!(next_span, (span as f64 * 0.5).round() as i64);
+    let kept = next_start as f64 + 0.25 * next_span as f64;
+    assert!((kept - at).abs() <= 1.0, "{kept} for {at}");
+    assert!(c.timeline_zoom(&h) > zoom, "the slider follows");
+    assert!(!c.follow_cursor(), "placed by hand");
+    // Out past fit-all: the whole extent, from its start.
+    c.zoom_timeline_at(&h, 100.0, 0.9);
+    assert_eq!((c.view_span_ms(&h), c.view_start_ms(&h)), (300_000, 0));
+}
+
 #[test]
 fn the_zoom_slider_round_trips_between_fit_all_and_a_one_second_window() {
     let (mut c, _engine, h) = controller(300_000);
