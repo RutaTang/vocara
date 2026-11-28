@@ -1420,6 +1420,49 @@ fn a_muted_or_solo_silenced_bus_lane_dims_as_a_muted_take() {
     assert_eq!(view::envelope_opacity(false), view::ENVELOPE_OPACITY);
 }
 
+// The loop's edges ran through a folded-out take's lane tabs ("Tec|hniques")
+// and its lanes' "No audio in this take yet.": a row's edges now break
+// around its text.
+#[test]
+fn a_rows_loop_edges_break_around_its_text() {
+    use crate::ui::core::widgets::studio_text::studio_text;
+    use crate::ui::song_practice_detail::widgets::live_ui::LiveUi;
+    use crate::ui::song_practice_detail::widgets::track_row::TIMELINE_H_MARGIN;
+    use iced::widget::{column, row, Space};
+    use iced::Length;
+    crate::ui::core::theme::font::install();
+    let x0 = TIMELINE_H_MARGIN + track_row::TRACK_HEADER_W;
+    let size = Size::new(x0 + 1000.0, 60.0);
+    // A label from 400 px into the timeline part, 20 px down, under a loop
+    // starting at `start_ms` (1 px a 10 ms).
+    let view = |start_ms: i64| -> Element<'static, Message> {
+        let label = row![
+            Space::new().width(x0 + 400.0),
+            studio_text("Techniques").size(11.0)
+        ];
+        view::banded(
+            column![Space::new().height(20), label]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            view::SectionPlayhead {
+                position_ms: -1,
+                span_ms: 10_000,
+                view_start_ms: 0,
+                loop_range: Some((start_ms, 9_000)),
+            },
+        )
+    };
+    // Its start edge 410 px in, through the label; and one 400 px in, which
+    // tints that column all the same but draws no edge down it.
+    let through = LiveUi::new(size).snapshot(view(4_100));
+    let beside = LiveUi::new(size).snapshot(view(4_000));
+    let edge = (x0 + 410.0) as usize;
+    let drawn = |y: usize| through.pixel(edge, y) != beside.pixel(edge, y);
+    assert!(drawn(5) && drawn(55), "the edge above and below the label");
+    assert!((19..32).all(|y| !drawn(y)), "no edge across the label");
+}
+
 // The playhead and the loop's edges ran through a section row's controls
 // ("Accompaniment | Original", "New take", the interpretation pop-up):
 // they now pass under the row, clear of its controls.

@@ -1124,25 +1124,25 @@ fn header<'a, M: 'a>(lane: &PitchLane, notes: &[PitchNote], in_tune: f64) -> Ele
     content.width(Length::Fill).into()
 }
 
-/// A hint on the well: 11 px `TEXT_FAINT`, centred.
-fn hint<'a, M: 'a>(label: &'static str) -> Element<'a, M> {
-    container(iced::widget::center(
-        text(label)
-            .size(type_scale::LABEL)
-            .color(Studio::TEXT_FAINT),
-    ))
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .style(fill(Studio::WELL))
-    .into()
-}
-
 fn body<'a, M: 'a>(
     lane: &PitchLane,
     notes: Arc<[PitchNote]>,
     worst: Arc<BTreeSet<usize>>,
     range: SemitoneRange,
 ) -> Element<'a, M> {
+    let playhead_start = if lane.take_local {
+        lane.track_start_ms
+    } else {
+        lane.view_start_ms
+    };
+    let hint = |label| {
+        super::analysis_lanes::hint_with_playhead(
+            label,
+            lane.position_ms,
+            lane.timeline_duration_ms,
+            playhead_start,
+        )
+    };
     if !lane.has_audio {
         return hint(super::analysis_lanes::NO_AUDIO_HINT);
     }

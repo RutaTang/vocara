@@ -925,6 +925,93 @@ pub fn well_hint<'a, M: 'a>(label: impl Into<String>) -> Element<'a, M> {
     .into()
 }
 
+/// A timeline lane's hint (`label`, as [`well_hint`] draws it) with the
+/// playhead down the lane, as the lane draws it with its analysis: the
+/// lanes of a take with no audio drew none, while the loop's band crossed
+/// them. The playhead breaks around the hint ([`HintPlayhead`]).
+pub(crate) fn hint_with_playhead<'a, M: 'a>(
+    label: &'static str,
+    position_ms: i64,
+    dur: i64,
+    start_ms: i64,
+) -> Element<'a, M> {
+    stack![
+        well_hint(label),
+        canvas_widget(HintPlayhead {
+            label,
+            position_ms,
+            dur,
+            start_ms,
+        })
+        .width(Length::Fill)
+        .height(Length::Fill),
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
+/// How far the playhead stops either side of a hint.
+const HINT_CLEARANCE: f32 = 4.0;
+
+/// The playhead over a lane's hint ([`hint_with_playhead`]): a 1 px line as
+/// `PlayheadPainter` draws it, broken where it would cross the hint, which
+/// [`well_hint`] centres in the lane.
+struct HintPlayhead {
+    label: &'static str,
+    position_ms: i64,
+    dur: i64,
+    start_ms: i64,
+}
+
+/// Where [`well_hint`] lays `label` out in a lane of `size`: centred.
+pub(crate) fn hint_box(label: &str, size: Size) -> Rectangle {
+    let (_, text) = crate::ui::core::widgets::studio_text::line(
+        label,
+        type_scale::LABEL,
+        text::LineHeight::default(),
+        font::REGULAR,
+        false,
+    );
+    Rectangle::new(
+        Point::new(
+            (size.width - text.width) / 2.0,
+            (size.height - text.height) / 2.0,
+        ),
+        text,
+    )
+}
+
+impl<M> canvas::Program<M> for HintPlayhead {
+    type State = ();
+
+    fn draw(
+        &self,
+        _: &(),
+        renderer: &Renderer,
+        _: &Theme,
+        bounds: Rectangle,
+        _: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        use crate::ui::core::widgets::waveform_painter::{crisp, line_runs, playhead_x};
+        let mut frame = Frame::new(renderer, bounds.size());
+        let w = f64::from(bounds.width);
+        if let Some(x) = playhead_x(self.position_ms, self.start_ms, self.dur, w) {
+            let x = crisp(x as f32);
+            let clear = [hint_box(self.label, bounds.size())];
+            for (top, bottom) in line_runs(x, bounds.height, &clear, HINT_CLEARANCE) {
+                frame.stroke(
+                    &Path::line(Point::new(x, top), Point::new(x, bottom)),
+                    Stroke::default()
+                        .with_color(Studio::PLAYHEAD)
+                        .with_width(1.0),
+                );
+            }
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
 /// `PlayheadLayer(position, timelineDurationMs, startMs: viewStartMs, color:
 /// Studio.playhead)`: its own canvas, taking no input.
 fn playhead_layer<'a>(position_ms: i64, dur: i64, view_start: i64) -> Element<'a, Message> {
@@ -998,10 +1085,11 @@ fn spectrogram_part<'a>(
         .as_ref()
         .filter(|_| !loading)
         .map(|spec| format!("Up to {} kHz", round_to_i64(spec.max_hz / 1000.0)));
+    let hint = |label| hint_with_playhead(label, position_ms, timeline_duration_ms, view_start_ms);
     let body = if !track.has_clip() {
-        well_hint(NO_AUDIO_HINT)
+        hint(NO_AUDIO_HINT)
     } else if loading {
-        well_hint(ANALYZING_HINT)
+        hint(ANALYZING_HINT)
     } else if let Some(spec) = spectrogram {
         let dur = timeline_duration_ms;
         let (track_start, track_dur) = (track.start_ms(), track.duration_ms());
@@ -1043,7 +1131,7 @@ fn spectrogram_part<'a>(
         })
         .into()
     } else {
-        well_hint(NO_SPECTROGRAM_HINT)
+        hint(NO_SPECTROGRAM_HINT)
     };
     LanePart {
         header: lane_header("Spectrogram", top_khz),
@@ -1178,9 +1266,10 @@ fn loudness_part<'a>(
         .filter(|m| !loading && m.frames > 0)
         .and_then(loudness_peak_of)
         .map(|db| format!("Peak {} dB", signed_db(db)));
+    let hint = |label| hint_with_playhead(label, position_ms, timeline_duration_ms, view_start_ms);
     let body = match metrics {
-        _ if !track.has_clip() => well_hint(NO_AUDIO_HINT),
-        _ if loading => well_hint(ANALYZING_HINT),
+        _ if !track.has_clip() => hint(NO_AUDIO_HINT),
+        _ if loading => hint(ANALYZING_HINT),
         Some(m) if m.frames > 0 => stack![
             well_fill(),
             TakeLoudness {
@@ -1198,7 +1287,7 @@ fn loudness_part<'a>(
         .width(Length::Fill)
         .height(Length::Fill)
         .into(),
-        _ => well_hint(NO_LOUDNESS_HINT),
+        _ => hint(NO_LOUDNESS_HINT),
     };
     LanePart {
         header: lane_header("Loudness", peak),

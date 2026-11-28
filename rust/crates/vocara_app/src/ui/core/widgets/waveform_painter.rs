@@ -410,6 +410,35 @@ pub fn ruler_label(ms: i64) -> String {
     }
 }
 
+/// A line down at `x` over a box `height` tall, as the runs it is drawn in
+/// (`(top, bottom)`, from the box's top): broken where it would cross one of
+/// the `clear` boxes, `clearance` beside, above and below each. A line drawn
+/// through a text cut its letters in two ("Tec|hniques").
+pub fn line_runs(x: f32, height: f32, clear: &[Rectangle], clearance: f32) -> Vec<(f32, f32)> {
+    let mut gaps: Vec<(f32, f32)> = clear
+        .iter()
+        .filter(|c| x >= c.x - clearance && x <= c.x + c.width + clearance)
+        .map(|c| (c.y - clearance, c.y + c.height + clearance))
+        .collect();
+    gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut runs = Vec::new();
+    let mut top = 0.0f32;
+    for (from, to) in gaps {
+        if from > top {
+            runs.push((top, from.min(height)));
+        }
+        top = top.max(to);
+        if top >= height {
+            break;
+        }
+    }
+    if top < height {
+        runs.push((top, height));
+    }
+    runs.retain(|(a, b)| b > a);
+    runs
+}
+
 /// `x` moved to the middle of its pixel column, where a 1 px line draws
 /// crisp.
 pub fn crisp(x: f32) -> f32 {

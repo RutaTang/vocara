@@ -690,6 +690,30 @@ fn a_notes_label_stops_where_the_next_note_starts_and_each_opens() {
     }
 }
 
+// An empty take's lanes drew no playhead, while the loop's band crossed
+// them; drawn, it must not cut "No audio in this take yet." in two.
+#[test]
+fn an_empty_lanes_hint_has_the_playhead_broken_around_it() {
+    crate::ui::core::theme::font::install();
+    let size = Size::new(600.0, 80.0);
+    let white = |px: [u8; 4]| px[..3].iter().all(|&c| c > 200);
+    let column = |position_ms: i64, x: usize| {
+        let frame = LiveUi::new(size)
+            .snapshot(hint_with_playhead::<Message>(NO_AUDIO_HINT, position_ms, 10_000, 0));
+        (0..80).map(|y| white(frame.pixel(x, y))).collect::<Vec<bool>>()
+    };
+    let text = hint_box(NO_AUDIO_HINT, size);
+    // Through the hint (x 300): above and below it only.
+    let through = column(5_000, 300);
+    assert!(text.x < 300.0 && text.x + text.width > 300.0, "{text:?}");
+    for (y, lit) in through.iter().enumerate() {
+        let inside = (y as f32) >= text.y - 4.0 && (y as f32) < text.y + text.height + 4.0;
+        assert_eq!(*lit, !inside, "y {y}: {text:?}");
+    }
+    // Clear of it (x 60): the lane's whole height.
+    assert!(column(1_000, 60).iter().all(|lit| *lit));
+}
+
 // A note at 8.1 s and two at 8.8 s: the 8.1 s pill was moved back to end at
 // its diamond, and the two at 8.8 s drew as two pills over each other.
 #[test]

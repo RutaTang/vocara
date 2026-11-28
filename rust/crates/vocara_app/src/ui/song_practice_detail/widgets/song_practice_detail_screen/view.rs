@@ -50,7 +50,7 @@ use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::toolbar::window_backdrop;
 use crate::ui::core::widgets::visible_drop_target::{unclaimed_drop, visible_drop_target};
 use crate::ui::core::widgets::waveform_painter::{
-    crisp, playhead_x, time_label_among, PlayheadPainter, TimelineGridPainter,
+    crisp, line_runs, playhead_x, time_label_among, PlayheadPainter, TimelineGridPainter,
 };
 use crate::ui::core::widgets::wrap::Wrap;
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
@@ -1736,17 +1736,6 @@ fn wheel_taken(lanes: Element<'_, Message>, taken: Rc<Cell<bool>>) -> Element<'_
 
 // ------------------------------------------------------------ painters
 
-/// The loop band across the timeline area (`Positioned` +
-/// `IgnorePointer(ColoredBox)`), clamped to the timeline viewport: a loop
-/// that starts before the visible window must not paint over the
-/// track-header column, nor overshoot past the right edge.
-struct LoopBand {
-    /// The loop's start and end while looping; nothing is drawn otherwise.
-    range: Option<(i64, i64)>,
-    view_start_ms: i64,
-    span_ms: i64,
-}
-
 /// The loop's marks across a timeline part `w` wide, showing `span_ms`
 /// from `view_start_ms`: its band's `(left, right)` (clamped to the part)
 /// and the x of each of its edges in the view, from the part's left.
@@ -1777,22 +1766,51 @@ const LOOP_TINT: f32 = 0.05;
 const LOOP_EDGE_ALPHA: f32 = 0.35;
 
 /// `row` with the loop band over its timeline part (nothing while not
-/// looping, and always the same layers, so the row keeps its state as Loop
-/// is turned on and off). Each row draws its own, as it draws its playhead:
-/// drawn across the whole arrange over the rows, its edges ran through the
-/// section rows' controls.
-fn banded<'a>(row: Element<'a, Message>, lines: SectionPlayhead) -> Element<'a, Message> {
-    stack![
-        row,
-        canvas_widget(LoopBand {
-            range: lines.loop_range,
-            view_start_ms: lines.view_start_ms,
-            span_ms: lines.span_ms,
-        })
-        .width(Length::Fill)
-        .height(Length::Fill)
-    ]
-    .into()
+/// looping, and always the same widget, so the row keeps its state as Loop
+/// is turned on and off), clamped to the timeline viewport: a loop that
+/// starts before the visible window must not paint over the track-header
+/// column, nor overshoot past the right edge. Each row draws its own, as it
+/// draws its playhead: drawn across the whole arrange over the rows, its
+/// edges ran through the section rows' controls. Its edges break around
+/// the row's text ([`RowBand`]), as a section row's lines do around its
+/// controls: they ran through a folded-out take's lane tabs ("Tec|hniques")
+/// and through "No audio in this take yet.".
+pub(super) fn banded<'a>(row: Element<'a, Message>, lines: SectionPlayhead) -> Element<'a, Message> {
+    Element::new(RowBand {
+        content: row,
+        range: lines.loop_range,
+        view_start_ms: lines.view_start_ms,
+        span_ms: lines.span_ms,
+    })
+}
+
+/// See [`banded`].
+struct RowBand<'a> {
+    content: Element<'a, Message>,
+    /// The loop's start and end while looping; nothing is drawn otherwise.
+    range: Option<(i64, i64)>,
+    view_start_ms: i64,
+    span_ms: i64,
+}
+
+/// The boxes of the texts a row lays out (from its top-left), which its
+/// loop edges break around.
+#[derive(Default)]
+struct RowTexts(Vec<Rectangle>);
+
+impl iced::advanced::widget::Operation for RowTexts {
+    fn traverse(
+        &mut self,
+        operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+    ) {
+        operate(self);
+    }
+
+    fn text(&mut self, _: Option<&iced::advanced::widget::Id>, bounds: Rectangle, _: &str) {
+        if bounds.width > 0.0 && bounds.height > 0.0 {
+            self.0.push(bounds);
+        }
+    }
 }
 
 /// A section row's content with the playhead and the loop (its tint and
@@ -1992,41 +2010,184 @@ impl iced::advanced::Widget<Message, Theme, Renderer> for SectionLines<'_> {
     }
 }
 
-impl<M> canvas::Program<M> for LoopBand {
-    type State = ();
+impl iced::advanced::Widget<Message, Theme, Renderer> for RowBand<'_> {
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<RowTexts>()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(RowTexts::default())
+    }
+
+    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
+        vec![iced::advanced::widget::Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        let node = self
+            .content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits);
+        // The texts as laid out, from the row's top-left (the node is at the
+        // origin until the parent places it).
+        let mut texts = RowTexts::default();
+        if self.range.is_some() {
+            self.content.as_widget_mut().operate(
+                &mut tree.children[0],
+                iced::advanced::Layout::new(&node),
+                renderer,
+                &mut texts,
+            );
+        }
+        *tree.state.downcast_mut::<RowTexts>() = texts;
+        node
+    }
 
     fn draw(
         &self,
-        _: &(),
-        renderer: &Renderer,
-        _: &Theme,
-        bounds: Rectangle,
-        _: mouse::Cursor,
-    ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let w = f64::from(bounds.width - TRACK_HEADER_W - 2.0 * TIMELINE_H_MARGIN);
-        if let Some(((left, right), edges)) = self
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        use iced::advanced::Renderer as _;
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+        let b = layout.bounds();
+        let w = f64::from(b.width - TRACK_HEADER_W - 2.0 * TIMELINE_H_MARGIN);
+        let Some(((left, right), edges)) = self
             .range
             .and_then(|range| loop_marks(range, self.view_start_ms, self.span_ms, w))
-        {
-            let x0 = TIMELINE_H_MARGIN + TRACK_HEADER_W;
-            frame.fill_rectangle(
-                Point::new(x0 + left as f32, 0.0),
-                Size::new((right - left) as f32, bounds.height),
-                alpha(Studio::ACCENT, LOOP_TINT),
+        else {
+            return;
+        };
+        let texts = &tree.state.downcast_ref::<RowTexts>().0;
+        let x0 = TIMELINE_H_MARGIN + TRACK_HEADER_W;
+        let mut fill = |bounds: Rectangle, color: Color| {
+            renderer.fill_quad(
+                iced::advanced::renderer::Quad {
+                    bounds,
+                    ..iced::advanced::renderer::Quad::default()
+                },
+                color,
             );
-            // Its edges, faint, where they are in the view.
-            for edge in edges {
-                let x = crisp(x0 + edge);
-                frame.stroke(
-                    &Path::line(Point::new(x, 0.0), Point::new(x, bounds.height)),
-                    canvas::Stroke::default()
-                        .with_color(alpha(Studio::ACCENT_BRIGHT, LOOP_EDGE_ALPHA))
-                        .with_width(1.0),
+        };
+        fill(
+            Rectangle::new(
+                Point::new(b.x + x0 + left as f32, b.y),
+                Size::new((right - left) as f32, b.height),
+            ),
+            alpha(Studio::ACCENT, LOOP_TINT),
+        );
+        // Its edges, faint, where they are in the view.
+        for edge in edges {
+            let x = crisp(x0 + edge);
+            for (top, bottom) in line_runs(x, b.height, texts, LINES_CLEARANCE) {
+                fill(
+                    Rectangle::new(
+                        Point::new(b.x + x - 0.5, b.y + top),
+                        Size::new(1.0, bottom - top),
+                    ),
+                    alpha(Studio::ACCENT_BRIGHT, LOOP_EDGE_ALPHA),
                 );
             }
         }
-        vec![frame.into_geometry()]
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &Event,
+        layout: iced::advanced::Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: iced::Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, Message, Theme, Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
     }
 }
 
