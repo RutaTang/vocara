@@ -35,7 +35,9 @@
 //!   child into the room left of its position, so a take box or a marker
 //!   reaching past the lane's edge would be squashed (and its time axis with
 //!   it). The lanes place them with [`Placed`], which lays the child out at
-//!   its own size wherever it lands, as Flutter did, and clip to the lane.
+//!   its own size wherever it lands, as Flutter did, and clip to the lane;
+//!   a marker lane's chips with [`MarkerChips`], which also keeps each
+//!   label clear of the next marker and a pill inside the lane's end.
 //! - The marker lanes' range drag lives in the lane's canvas state, in
 //!   TIMES, as Dart held it in its `State`.
 //!
@@ -1702,27 +1704,29 @@ fn marker_lane<'a>(
             .height(Length::Fill)
             .into(),
         ];
-        for it in &items {
-            let Some(b) = marker_box(it.start_ms, it.end_ms, dur, view_start, w) else {
-                continue;
-            };
-            let placed = match b {
-                MarkerBox::Range { left, width } => Placed::new(
-                    marker_chip(style, &it.label, it.on_tap.clone(), true),
-                    left as f32,
-                    CHIP_INSET,
-                    CHIP_INSET,
+        let mut chips: Vec<Chip<'a>> = items
+            .iter()
+            .filter_map(|it| {
+                Some(
+                    match marker_box(it.start_ms, it.end_ms, dur, view_start, w)? {
+                        MarkerBox::Range { left, width } => Chip {
+                            left: left as f32,
+                            bar: Some((width as f32, range_bar(style, it.on_tap.clone()))),
+                            label: range_label(style, &it.label, it.on_tap.clone()),
+                        },
+                        MarkerBox::Point { left } => Chip {
+                            left: left as f32,
+                            bar: None,
+                            label: marker_chip(style, &it.label, it.on_tap.clone()),
+                        },
+                    },
                 )
-                .width(width as f32),
-                MarkerBox::Point { left } => Placed::new(
-                    marker_chip(style, &it.label, it.on_tap.clone(), false),
-                    left as f32,
-                    CHIP_INSET,
-                    CHIP_INSET,
-                ),
-            };
-            layers.push(placed.into());
-        }
+            })
+            .collect();
+        // In timeline order: each label stops at the next marker's start,
+        // and a later marker draws over an earlier one's bar.
+        chips.sort_by(|a, b| a.left.total_cmp(&b.left));
+        layers.push(MarkerChips::new(chips, CHIP_INSET).into());
         layers.push(playhead_layer(position_ms, dur, view_start));
         Element::from(
             container(iced::widget::Stack::with_children(layers))
@@ -1738,46 +1742,332 @@ fn marker_lane<'a>(
     }
 }
 
-/// `_MarkerChip`: a content-sized point pill, or (when `fill`) a bar that
-/// stretches to its placed width to show a range span; a tap reports
-/// `on_tap`.
-fn marker_chip<'a>(
-    style: MarkerStyle,
-    label: &str,
-    on_tap: Message,
-    fill: bool,
-) -> Element<'a, Message> {
+/// A range's label on its bar: the glyph and the label, on no face of
+/// their own, as the bar draws them (the bar's own label is empty); a tap
+/// reports `on_tap`. A label of its own, so it can stop at the next
+/// marker's start while the bar runs on beneath it.
+fn range_label<'a>(style: MarkerStyle, label: &str, on_tap: Message) -> Element<'a, Message> {
+    let content = row![
+        line_icon(style.glyph, 10.0, style.icon_color),
+        Space::new().width(5),
+        // Clipped to its room: with none, not even the "…" shows.
+        container(
+            studio_text(label.to_string())
+                .size(type_scale::LABEL)
+                .line_height(iced::Pixels(type_scale::LINE))
+                .font(style.label_font)
+                .color(style.label_color)
+                .ellipsis(1),
+        )
+        .clip(true),
+    ]
+    .align_y(Vertical::Center);
+    let face = container(content)
+        .padding([0.0, 6.0])
+        .height(Length::Fill)
+        .align_y(Vertical::Center)
+        .clip(true);
+    chip_button(face.into(), on_tap)
+}
+
+/// A marker's chip on its lane: at `left`; a range's `bar` (its width and
+/// its face, with no label) under its `label`, or a point's pill alone.
+pub(crate) struct Chip<'a> {
+    left: f32,
+    bar: Option<(f32, Element<'a, Message>)>,
+    label: Element<'a, Message>,
+}
+
+/// A chip's glyph alone, in its 6 px padding: how narrow a chip gets.
+pub const CHIP_ICON_ONLY: f32 = 22.0;
+
+/// The narrowest a chip shows its label at, cut short with an ellipsis:
+/// the glyph, its gap and a letter or two. Narrower, it shows its glyph
+/// alone.
+pub const CHIP_MIN_LABELLED: f32 = CHIP_ICON_ONLY + 5.0 + 14.0;
+
+/// Where each of a lane's chips goes: `(left, label width)` for each of
+/// `chips` (in timeline order) — `(true left, a range's bar width or None
+/// for a point, the label's own width)` — on a lane `width` wide. A label
+/// stops at the next chip's start, ellipsized, its glyph alone where there
+/// is no room for a letter (labels drawn over each other read as fragments,
+/// "E", "ʋ"). A point pill past the lane's end is held inside it, as the
+/// note diamonds are: one at the lane's end was drawn wholly past it, and
+/// could be neither seen nor opened. One squeezed to its glyph before the
+/// next chip moves back to end there, so it stays in sight to click. A
+/// range's bar stays where its time is.
+pub fn chip_places(chips: &[(f32, Option<f32>, f32)], width: f32) -> Vec<(f32, f32)> {
+    let fit = |natural: f32, room: f32| {
+        if natural <= room {
+            natural
+        } else if room >= CHIP_MIN_LABELLED {
+            room
+        } else {
+            CHIP_ICON_ONLY.min(natural)
+        }
+    };
+    let mut out = vec![(0.0, 0.0); chips.len()];
+    // Where the next chip in sight starts.
+    let mut limit = width;
+    for (i, &(left, bar, natural)) in chips.iter().enumerate().rev() {
+        let (left, w) = match bar {
+            Some(bar) => (left, fit(natural, (limit - left).min(bar))),
+            None if !(0.0..=width).contains(&left) => (left, natural),
+            None if limit >= width => {
+                let w = natural.min(width);
+                (left.min(width - w).max(0.0), w)
+            }
+            None => {
+                let w = fit(natural, limit - left);
+                (left.min(limit - w).max(0.0), w)
+            }
+        };
+        out[i] = (left, w);
+        limit = limit.min(left);
+    }
+    out
+}
+
+/// A marker lane's chips, laid out together ([`chip_places`]), each wherever
+/// it lands, past either edge included (see [`Placed`]), `inset` in from
+/// the lane's top and bottom. The pointer reaches them only inside the
+/// lane, the topmost first.
+pub(crate) struct MarkerChips<'a> {
+    chips: Vec<(f32, Option<f32>)>,
+    /// Each chip's elements in drawing order: a range's bar, then its label.
+    elements: Vec<Element<'a, Message>>,
+    inset: f32,
+}
+
+impl<'a> MarkerChips<'a> {
+    pub(crate) fn new(chips: Vec<Chip<'a>>, inset: f32) -> Self {
+        let mut places = Vec::new();
+        let mut elements = Vec::new();
+        for chip in chips {
+            let bar = chip.bar.map(|(w, bar)| {
+                elements.push(bar);
+                w
+            });
+            elements.push(chip.label);
+            places.push((chip.left, bar));
+        }
+        Self {
+            chips: places,
+            elements,
+            inset,
+        }
+    }
+}
+
+impl Widget<Message, Theme, Renderer> for MarkerChips<'_> {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.elements.iter().map(Tree::new).collect()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(&self.elements);
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let size = limits.resolve(Length::Fill, Length::Fill, Size::ZERO);
+        let height = (size.height - 2.0 * self.inset).max(0.0);
+        let exactly = |w: f32| {
+            let w = w.max(0.0);
+            layout::Limits::new(Size::new(w, height), Size::new(w, height))
+        };
+        // Each label at its own width first.
+        let loose = layout::Limits::new(Size::new(0.0, height), Size::new(f32::INFINITY, height));
+        let mut at = 0;
+        let mut measured = Vec::with_capacity(self.chips.len());
+        for &(left, bar) in &self.chips {
+            if bar.is_some() {
+                at += 1;
+            }
+            let natural = self.elements[at]
+                .as_widget_mut()
+                .layout(&mut tree.children[at], renderer, &loose)
+                .size()
+                .width;
+            measured.push((left, bar, natural));
+            at += 1;
+        }
+        let places = chip_places(&measured, size.width);
+        let mut nodes = Vec::with_capacity(self.elements.len());
+        let mut at = 0;
+        for (&(left, bar), &(label_left, label_w)) in self.chips.iter().zip(&places) {
+            if let Some(bar_w) = bar {
+                nodes.push(
+                    self.elements[at]
+                        .as_widget_mut()
+                        .layout(&mut tree.children[at], renderer, &exactly(bar_w))
+                        .move_to(Point::new(left, self.inset)),
+                );
+                at += 1;
+            }
+            nodes.push(
+                self.elements[at]
+                    .as_widget_mut()
+                    .layout(&mut tree.children[at], renderer, &exactly(label_w))
+                    .move_to(Point::new(label_left, self.inset)),
+            );
+            at += 1;
+        }
+        layout::Node::with_children(size, nodes)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let cursor = Placed::cursor(cursor, layout.bounds());
+        for ((element, tree), child) in self
+            .elements
+            .iter()
+            .zip(&tree.children)
+            .zip(layout.children())
+        {
+            element
+                .as_widget()
+                .draw(tree, renderer, theme, style, child, cursor, viewport);
+        }
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        for ((element, tree), child) in self
+            .elements
+            .iter_mut()
+            .zip(&mut tree.children)
+            .zip(layout.children())
+        {
+            element
+                .as_widget_mut()
+                .operate(tree, child, renderer, operation);
+        }
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        let cursor = Placed::cursor(cursor, layout.bounds());
+        // The topmost first: a chip drawn over another takes the press.
+        let children: Vec<Layout<'_>> = layout.children().collect();
+        for ((element, tree), child) in self
+            .elements
+            .iter_mut()
+            .zip(&mut tree.children)
+            .zip(children)
+            .rev()
+        {
+            element.as_widget_mut().update(
+                tree, event, child, cursor, renderer, clipboard, shell, viewport,
+            );
+            if shell.is_event_captured() {
+                return;
+            }
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        let cursor = Placed::cursor(cursor, layout.bounds());
+        let children: Vec<Layout<'_>> = layout.children().collect();
+        self.elements
+            .iter()
+            .zip(&tree.children)
+            .zip(children)
+            .rev()
+            .map(|((element, tree), child)| {
+                element
+                    .as_widget()
+                    .mouse_interaction(tree, child, cursor, viewport, renderer)
+            })
+            .find(|i| *i != mouse::Interaction::None)
+            .unwrap_or(mouse::Interaction::None)
+    }
+}
+
+impl<'a> From<MarkerChips<'a>> for Element<'a, Message> {
+    fn from(chips: MarkerChips<'a>) -> Self {
+        Element::new(chips)
+    }
+}
+
+/// `_MarkerChip`: a content-sized point pill (its label bounded, so a long
+/// one ellipsizes, and cut shorter still where [`chip_places`] says); a tap
+/// reports `on_tap`.
+fn marker_chip<'a>(style: MarkerStyle, label: &str, on_tap: Message) -> Element<'a, Message> {
     let label_text = studio_text(label.to_string())
         .size(type_scale::LABEL)
         .line_height(iced::Pixels(type_scale::LINE))
         .font(style.label_font)
         .color(style.label_color)
         .ellipsis(1);
-    // A point pill is bounded so a long label ellipsizes; a range bar flexes
-    // to whatever width the span gives it (the label takes the rest of the
-    // row, as `Flexible` did).
-    let label_box: Element<'a, Message> = if fill {
-        label_text.into()
-    } else {
-        container(label_text).max_width(150).into()
-    };
     let content = row![
         line_icon(style.glyph, 10.0, style.icon_color),
         Space::new().width(5),
-        label_box,
+        // Clipped to its room: with none, not even the "…" shows.
+        container(label_text).max_width(150).clip(true),
     ]
     .align_y(Vertical::Center);
     let face = container(content)
         // 6 to the sides, inside the 1 px outline.
         .padding([0.0, 6.0])
         .height(Length::Fill)
-        .width(if fill { Length::Fill } else { Length::Shrink })
         .align_y(Vertical::Center)
         .clip(true)
         .style(move |_| boxed(Some(style.fill), 4.0, Some(style.border)));
+    chip_button(face.into(), on_tap)
+}
+
+/// `_MarkerChip` as a range's bar: the chip's face stretched to its placed
+/// width, the span; its glyph and label are [`range_label`]'s, on top.
+fn range_bar<'a>(style: MarkerStyle, on_tap: Message) -> Element<'a, Message> {
+    let face = container(Space::new())
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_| boxed(Some(style.fill), 4.0, Some(style.border)));
+    chip_button(face.into(), on_tap)
+}
+
+/// A chip's face as a button reporting `on_tap`, drawing nothing of its own.
+fn chip_button<'a>(face: Element<'a, Message>, on_tap: Message) -> Element<'a, Message> {
     button(face)
         .padding(0)
-        .width(if fill { Length::Fill } else { Length::Shrink })
         .height(Length::Fill)
         .style(|_: &Theme, _| button::Style {
             background: None,

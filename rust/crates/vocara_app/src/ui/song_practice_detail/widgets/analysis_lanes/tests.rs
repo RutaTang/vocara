@@ -576,6 +576,81 @@ fn a_press_on_a_chip_is_the_chips_not_the_lanes() {
     assert!(matches!(messages.as_slice(), [Message::EditNote(id)] if id == "n1"));
 }
 
+// A note at the lane's end was placed wholly past it: neither seen nor
+// opened there. One near the end showed its glyph and a letter.
+#[test]
+fn a_note_at_the_lanes_end_shows_its_label_inside_the_lane_and_opens() {
+    let mut t = track(0, 10000);
+    t.notes = vec![
+        note("near", 9600, None, "Sharp on the last word"),
+        note("end", 10000, None, "Breath"),
+    ];
+    let mut ui = LiveUi::new(Size::new(LANE_W, 56.0));
+    for (id, label) in [("near", "Sharp on the last word"), ("end", "Breath")] {
+        let shown = ui
+            .find(notes_view(&t, 0), label)
+            .unwrap_or_else(|| panic!("{label}"))
+            .bounds();
+        assert!(
+            shown.x >= TRACK_HEADER_W && shown.x + shown.width <= LANE_W,
+            "{label} inside the lane: {shown:?}"
+        );
+        let messages = ui.run(
+            notes_view(&t, 0),
+            [move_to(shown.center_x(), LANE_CY), press(), release()],
+        );
+        assert!(
+            matches!(messages.as_slice(), [Message::EditNote(n)] if n == id),
+            "{label}: {messages:?}"
+        );
+    }
+}
+
+// Notes close together drew their labels over each other, down to
+// fragments ("E", "ʋ"), some notes hidden whole.
+#[test]
+fn a_notes_label_stops_where_the_next_note_starts_and_each_opens() {
+    let mut t = track(0, 10000);
+    t.notes = vec![
+        note("a", 1000, None, "First note with a long label"),
+        note("b", 1500, Some(3000), "A range that runs on"),
+        note("c", 1520, None, "Squeezed"),
+        note("d", 2000, None, "Last"),
+    ];
+    let body = f64::from(LANE_W - TRACK_HEADER_W);
+    let x = |ms: i64| TRACK_HEADER_W + lane_x_of(ms, 10000, 0, body) as f32;
+    let mut ui = LiveUi::new(Size::new(LANE_W, 56.0));
+    let text = |ui: &mut LiveUi, label: &str| {
+        ui.find(notes_view(&t, 0), label)
+            .unwrap_or_else(|| panic!("{label}"))
+            .bounds()
+    };
+    let a = text(&mut ui, "First note with a long label");
+    assert!(a.x + a.width <= x(1500) + 0.5, "{a:?} stops at b");
+    // c starts 2 px into b: b's label has no room, its glyph alone shows.
+    let b = text(&mut ui, "A range that runs on");
+    assert_eq!(b.width, 0.0, "{b:?} shows no text");
+    let c = text(&mut ui, "Squeezed");
+    assert!(c.x + c.width <= x(2000) + 0.5, "{c:?} stops at d");
+    // Each opens from where it shows: a and d by their labels, b by its
+    // bar past c, c by its glyph.
+    for (id, at) in [
+        ("a", a.x + 4.0),
+        ("b", x(2800)),
+        ("c", x(1520) + 10.0),
+        ("d", x(2000) + 10.0),
+    ] {
+        let messages = ui.run(
+            notes_view(&t, 0),
+            [move_to(at, LANE_CY), press(), release()],
+        );
+        assert!(
+            matches!(messages.as_slice(), [Message::EditNote(n)] if n == id),
+            "{id}: {messages:?}"
+        );
+    }
+}
+
 // --------------------------------------------------- pure geometry
 
 #[test]
@@ -1170,5 +1245,39 @@ fn the_lane_tabs_fade_out_at_an_edge_with_more_beyond() {
     assert!(
         near(lit, Studio::CONTROL_ACTIVE),
         "the first tab whole: {lit:?}"
+    );
+}
+
+#[test]
+fn chips_stop_at_the_next_and_stay_inside_the_lane() {
+    let places = |chips: &[(f32, Option<f32>, f32)]| chip_places(chips, 1000.0);
+    // Near the end and at it: held inside, whole.
+    assert_eq!(places(&[(980.0, None, 80.0)]), [(920.0, 80.0)]);
+    assert_eq!(places(&[(1000.0, None, 80.0)]), [(920.0, 80.0)]);
+    // Out of the view: left where it is.
+    assert_eq!(places(&[(1010.0, None, 80.0)]), [(1010.0, 80.0)]);
+    // A label stops at the next chip's start.
+    assert_eq!(
+        places(&[(100.0, None, 120.0), (150.0, None, 60.0)]),
+        [(100.0, 50.0), (150.0, 60.0)]
+    );
+    // No room for a letter: the glyph alone, moved back to end there.
+    assert_eq!(
+        places(&[(100.0, None, 120.0), (110.0, None, 60.0)]),
+        [(88.0, CHIP_ICON_ONLY), (110.0, 60.0)]
+    );
+    // A range's label stops at a chip on its bar; the bar stays put.
+    assert_eq!(
+        places(&[(100.0, Some(300.0), 200.0), (150.0, None, 60.0)]),
+        [(100.0, 50.0), (150.0, 60.0)]
+    );
+    assert_eq!(
+        places(&[(100.0, Some(300.0), 200.0), (120.0, None, 60.0)]),
+        [(100.0, CHIP_ICON_ONLY), (120.0, 60.0)]
+    );
+    // A chip held inside at the end moves the one before it on.
+    assert_eq!(
+        places(&[(950.0, None, 40.0), (1000.0, None, 80.0)]),
+        [(898.0, CHIP_ICON_ONLY), (920.0, 80.0)]
     );
 }
