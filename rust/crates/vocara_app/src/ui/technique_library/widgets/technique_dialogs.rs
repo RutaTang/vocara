@@ -65,6 +65,18 @@ impl NewTechniqueDialog {
         self
     }
 
+    /// The dialog again over `name`, which the create refused as another
+    /// technique's (one the list it was checked against did not have yet):
+    /// the field marked with why, as Create marks one it refuses itself.
+    pub fn refused(mut self, name: &str) -> Self {
+        self.name = name.to_string();
+        self.error = Some(name_taken_message(name));
+        if !self.taken.iter().any(|t| same_name(t, name)) {
+            self.taken.push(name.to_string());
+        }
+        self
+    }
+
     /// Why Create refused the name, if it did.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
