@@ -1343,7 +1343,9 @@ impl SongPracticeDetailScreen {
         };
         self.picker_seq += 1;
         let seq = self.picker_seq;
-        let picker = TechniquePicker::new(title);
+        // An empty library offers the way to it, unless a take holds the
+        // page.
+        let picker = TechniquePicker::new(title).library_button(!self.vm.take_holds_screen());
         step.task(picker.focus());
         self.picker_motion = DialogMotion::opening(Instant::now());
         self.closing_picker = None;
@@ -1377,6 +1379,11 @@ impl SongPracticeDetailScreen {
             end_ms,
             ..
         } = open;
+        // Its empty state's button: the library over the page, as Home's
+        // Techniques opens it; Back comes back here.
+        if picker.opens_library() {
+            step.update.navigation = Some(Navigation::Push(Route::Techniques));
+        }
         let mut motion = self.picker_motion.clone();
         motion.close(Instant::now());
         self.closing_picker = Some(Box::new((picker, motion)));

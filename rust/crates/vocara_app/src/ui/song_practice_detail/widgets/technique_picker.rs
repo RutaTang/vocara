@@ -22,6 +22,10 @@
 //! they do, drawn at a fade ([`TechniquePicker::view_at`]) by the screen,
 //! which keeps its `DialogMotion`.
 //!
+//! An empty library says so with a button to the technique library, as the
+//! app's other empty states offer their next step: the picker closes and
+//! the screen opens the library over the page ([`TechniquePicker::opens_library`]).
+//!
 //! The keyboard picks too, as a macOS search list does: one row is
 //! highlighted (the first match, while the search changes), Up and Down
 //! move the highlight, and Return picks it. The card's top stays put while
@@ -47,6 +51,7 @@ use crate::ui::core::theme::{self, font, Studio};
 use crate::ui::core::widgets::confirm_dialog::{self, barrier, Fade};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::focus_traversal::focus_scope;
+use crate::ui::core::widgets::studio_button::studio_button;
 use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::text_field::text_input;
@@ -54,6 +59,10 @@ use crate::ui::core::widgets::wrap::Wrap;
 
 /// `showTechniquePicker`'s default title.
 pub const DEFAULT_TITLE: &str = "Add technique at playhead";
+
+/// An empty library's line, and its button to the library.
+pub const EMPTY_LIBRARY: &str = "No techniques yet. Add some in the technique library first.";
+pub const OPEN_LIBRARY: &str = "Open technique library";
 
 /// The card's width.
 pub const WIDTH: f32 = 420.0;
@@ -78,6 +87,8 @@ pub enum Message {
     Cancel,
     /// The list scrolled to this offset.
     Scrolled(f32),
+    /// An empty library's button: close, and open the library.
+    OpenLibrary,
 }
 
 /// An open picker: its title, the search as typed, and the library once it
@@ -98,6 +109,11 @@ pub struct TechniquePicker {
     list: widget::Id,
     list_offset: f32,
     reveal: Option<f32>,
+    /// Whether an empty library offers its button to the library (not while
+    /// the page may not be left: a take holds it).
+    library_button: bool,
+    /// The picker closed to open the library.
+    opens_library: bool,
 }
 
 impl TechniquePicker {
@@ -113,7 +129,22 @@ impl TechniquePicker {
             list: widget::Id::unique(),
             list_offset: 0.0,
             reveal: None,
+            library_button: true,
+            opens_library: false,
         }
+    }
+
+    /// Whether an empty library offers its button to the library (it does
+    /// unless told otherwise).
+    pub fn library_button(mut self, shown: bool) -> Self {
+        self.library_button = shown;
+        self
+    }
+
+    /// Whether it closed to open the technique library (its empty state's
+    /// button): the screen opens it.
+    pub fn opens_library(&self) -> bool {
+        self.opens_library
     }
 
     pub fn title(&self) -> &str {
@@ -224,6 +255,10 @@ impl TechniquePicker {
             }
             Message::PickHighlighted => self.highlighted().map(|t| Some(t.clone())),
             Message::Cancel => Some(None),
+            Message::OpenLibrary => {
+                self.opens_library = self.library_button;
+                Some(None)
+            }
             Message::Pick(id) => self
                 .all
                 .as_ref()
@@ -282,7 +317,20 @@ impl TechniquePicker {
             return hint("Couldn't open the technique library. Try again in a moment.");
         }
         if all.is_empty() {
-            return hint("No techniques yet. Add some in the technique library first.");
+            if !self.library_button {
+                return hint(EMPTY_LIBRARY);
+            }
+            return column![
+                hint(EMPTY_LIBRARY),
+                container(studio_button(OPEN_LIBRARY, Message::OpenLibrary).icon(Icon::Library))
+                    .width(Length::Fill)
+                    .align_x(Horizontal::Center)
+                    .padding(Padding {
+                        bottom: 24.0,
+                        ..Padding::ZERO
+                    }),
+            ]
+            .into();
         }
         let filtered = self.filtered();
         if filtered.is_empty() {

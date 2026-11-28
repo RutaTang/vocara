@@ -2271,6 +2271,18 @@ fn a_closed_dialog_whose_last_frame_came_late_still_goes() {
     assert!(!h.screen.wants_dialog_frames(late), "and the frames stop");
 }
 
+// The picker over an empty library had no way to it: its button opens the
+// library over the page, as Home's Techniques does, Back coming back.
+#[test]
+fn the_technique_pickers_empty_library_opens_the_library() {
+    let mut h = Harness::open(Setup::default());
+    h.click(track_row::ADD_TECHNIQUE);
+    h.settle();
+    h.click(technique_picker::OPEN_LIBRARY);
+    assert!(h.screen.technique_picker().is_none(), "closed");
+    assert_eq!(h.navigations, vec![Navigation::Push(Route::Techniques)]);
+}
+
 #[test]
 fn the_technique_picker_lists_the_library_and_adds_the_pick() {
     let twang = Technique::new("T1", "Twang", at(), at());
