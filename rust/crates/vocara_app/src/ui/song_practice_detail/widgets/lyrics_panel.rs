@@ -229,6 +229,15 @@ pub const EDITOR_COMPACT_BELOW: f32 = 120.0;
 /// open).
 pub const PINNED_HINT_MIN_HEIGHT: f32 = 176.0;
 
+/// The Notes tab of a take with none: how to add one, in a Mac's words
+/// (it said to "tap and drag" the lane, a touch screen's).
+pub const NO_NOTES_HINT: &str = "No notes on this take yet.\nUse + to pin one at the playhead, \
+                                 or click or drag in the timeline lane.";
+
+/// The Techniques tab of a take with none, as [`NO_NOTES_HINT`].
+pub const NO_TECHNIQUES_HINT: &str = "No techniques on this take yet.\nUse + to pin one at the \
+                                      playhead, or click or drag in the timeline lane.";
+
 /// The sync view's how-to hint.
 pub const SYNC_HINT: &str = "Play, then press Space (or Tap) on each line as you reach it. \
                              Click a line to re-time it.";
@@ -1809,10 +1818,7 @@ fn notes_view<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
         if !can_annotate {
             items = items.push(hint("Notes apply to vocal takes only."));
         } else if data.selected_track_notes.is_empty() {
-            items = items.push(hint(
-                "No notes on this take yet.\nUse + to pin one at the playhead, or tap and drag \
-                 the timeline lane.",
-            ));
+            items = items.push(hint(NO_NOTES_HINT));
         } else {
             for n in data.selected_track_notes {
                 items = items.push(note_tile(
@@ -1969,10 +1975,7 @@ fn techniques_view<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
     if !can_annotate {
         items = items.push(hint("Techniques apply to vocal takes only."));
     } else if data.selected_track_techniques.is_empty() {
-        items = items.push(hint(
-            "No techniques on this take yet.\nUse + to pin one at the playhead, or tap and drag \
-             the timeline lane.",
-        ));
+        items = items.push(hint(NO_TECHNIQUES_HINT));
     } else {
         for m in data.selected_track_techniques {
             items = items.push(technique_tile(

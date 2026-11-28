@@ -1313,6 +1313,25 @@ fn a_technique_tile_seeks_and_only_its_button_removes() {
     );
 }
 
+// The empty Notes and Techniques tabs said to "tap and drag" the timeline
+// lane: a touch screen's words. They say "click or drag", as a Mac's are.
+#[test]
+fn an_empty_notes_or_techniques_tab_says_how_to_add_one_in_a_macs_words() {
+    for (tab, hint) in [
+        (RightTab::Notes, NO_NOTES_HINT),
+        (RightTab::Techniques, NO_TECHNIQUES_HINT),
+    ] {
+        let mut vm = Vm::reading(Vec::new());
+        vm.tab = tab;
+        vm.track = Some(AudioTrack::new("t1", AudioTrackKind::Vocal, "Take 1", at()));
+        let state = LyricsPanelState::new();
+        let mut ui = PanelUi::new(Size::new(300.0, 600.0));
+        assert!(bounds_of(&mut ui, &state, &vm, hint).is_some(), "{tab:?}");
+        assert!(hint.contains("click or drag in the timeline lane"));
+        assert!(!hint.to_lowercase().contains("tap"), "{hint}");
+    }
+}
+
 #[test]
 fn a_backing_track_takes_no_notes_or_techniques() {
     for tab in [RightTab::Notes, RightTab::Techniques] {
