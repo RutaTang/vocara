@@ -717,7 +717,7 @@ fn the_new_technique_dialog_refuses_a_name_the_library_has() {
     assert_eq!(d.update(DialogMessage::Confirm), None, "refused");
     assert_eq!(
         d.error(),
-        Some("A technique named \u{201c}twang\u{201d} already exists.")
+        Some("A technique named \u{201c}Twang\u{201d} already exists.")
     );
 }
 
@@ -742,7 +742,7 @@ fn a_create_refuses_a_name_the_store_has_that_the_list_did_not_yet() {
     assert_eq!(d.name(), "twang");
     assert_eq!(
         d.error(),
-        Some("A technique named \u{201c}twang\u{201d} already exists.")
+        Some("A technique named \u{201c}Twang\u{201d} already exists.")
     );
     assert!(h.navigations.is_empty());
     assert_eq!(h.screen.snack(), None, "said on the field");

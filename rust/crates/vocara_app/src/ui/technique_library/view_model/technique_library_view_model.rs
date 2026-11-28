@@ -57,7 +57,9 @@ pub fn same_name(a: &str, b: &str) -> bool {
     dart_string::trim(a).to_lowercase() == dart_string::trim(b).to_lowercase()
 }
 
-/// What a create or a rename to another technique's name says.
+/// What a create or a rename to another technique's name says, `name`
+/// that technique's as the library has it: quoting what was typed ("twang
+/// VOICE") did not say which technique it clashed with ("Twang voice").
 pub fn name_taken_message(name: &str) -> String {
     format!(
         "A technique named \u{201c}{}\u{201d} already exists.",

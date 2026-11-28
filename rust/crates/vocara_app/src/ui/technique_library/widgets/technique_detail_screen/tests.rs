@@ -667,7 +667,8 @@ fn renaming_to_another_techniques_name_is_refused_and_says_why() {
     h.edit();
     h.send(Message::Field(LineField::Name, " twang voice ".into()));
     assert_eq!(refused_save(&mut h), Some(NAME_FIELD));
-    let why = "A technique named \u{201c}twang voice\u{201d} already exists.";
+    // Which technique it is: its own name, not what was typed.
+    let why = "A technique named \u{201c}Twang voice\u{201d} already exists.";
     assert_eq!(h.screen.snack(), Some(why));
     assert!(name_marked(&h, why));
     assert!(h.screen.editing(), "kept editing");
