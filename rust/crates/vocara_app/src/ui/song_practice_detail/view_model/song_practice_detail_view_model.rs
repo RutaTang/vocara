@@ -308,7 +308,8 @@ pub fn clip_heard_at(clips: &[AudioClip], ms: i64) -> Option<usize> {
 enum Owner {
     /// It lies on this clip's audio.
     Clip(String),
-    /// It lay in silence, on a lane of these clips (their ids, sorted).
+    /// It lay in silence, on a lane whose clips (their ids, sorted) were all
+    /// away from it.
     Silence(Vec<String>),
 }
 
@@ -318,31 +319,54 @@ impl Owner {
     fn at(track: &AudioTrack, ms: i64) -> Owner {
         match clip_heard_at(&track.clips, ms) {
             Some(i) => Owner::Clip(track.clips[i].id.clone()),
-            None => Owner::Silence(lane_clip_ids(track)),
+            None => Owner::Silence(Vec::new()).confirmed(track, ms),
         }
     }
 
     /// Whether the decision still stands for a mark starting at `ms` on
-    /// `track`: its clip is still on the lane and the mark starts inside it,
-    /// or, for silence, the lane still has the clips it had then. A split or
-    /// a merge (new clip ids), new audio on the lane, or a reload that moved
-    /// the clip puts the mark back to the positional rule. A drag changes
-    /// neither, so a clip dropped over a mark doesn't adopt it.
+    /// `track`.
+    /// - On a clip: the clip is still on the lane and the mark starts
+    ///   inside it. Audio recorded over it later (a punch-in) leaves it the
+    ///   clip's, as it was written on that clip's audio. A split or merge
+    ///   (new clip ids) or a reload that moved the clip puts it back to the
+    ///   positional rule, which finds the part made from the clip.
+    /// - In silence: no clip new to the lane since is heard at it. Only new
+    ///   audio over it (a punch-in, a clip synced in) gives it a clip. A
+    ///   clip of the lane dragged over it, or a clip deleted or added
+    ///   elsewhere on the lane, leaves it where it was: checked against the
+    ///   lane's whole set of clips, any other clip's delete handed it to a
+    ///   clip dropped over it, which then took it on its next drag or
+    ///   delete.
     fn holds(&self, track: &AudioTrack, ms: i64) -> bool {
         match self {
             Owner::Clip(id) => track
                 .clips
                 .iter()
                 .any(|c| c.id == *id && ms >= c.start_ms && ms < c.end_ms()),
-            Owner::Silence(ids) => *ids == lane_clip_ids(track),
+            Owner::Silence(ids) => clip_heard_at(&track.clips, ms)
+                .is_none_or(|i| ids.binary_search(&track.clips[i].id).is_ok()),
         }
     }
-}
 
-fn lane_clip_ids(track: &AudioTrack) -> Vec<String> {
-    let mut ids: Vec<String> = track.clips.iter().map(|c| c.id.clone()).collect();
-    ids.sort();
-    ids
+    /// The decision once it holds again on `track`: a mark in silence also
+    /// knows the lane's clips away from it now (a take recorded elsewhere
+    /// on the lane, say), so none of them adopts it by being dragged over
+    /// it later.
+    fn confirmed(self, track: &AudioTrack, ms: i64) -> Owner {
+        match self {
+            Owner::Silence(mut ids) => {
+                for c in &track.clips {
+                    let away = ms < c.start_ms || ms >= c.end_ms();
+                    if away && ids.binary_search(&c.id).is_err() {
+                        ids.push(c.id.clone());
+                        ids.sort();
+                    }
+                }
+                Owner::Silence(ids)
+            }
+            clip => clip,
+        }
+    }
 }
 
 /// Which clip each note and technique marker belongs to while the screen is
@@ -362,29 +386,66 @@ struct ClipOwners {
 impl ClipOwners {
     /// Decides the marks of `tracks` not decided yet, or whose decision no
     /// longer holds, by the positional rule, and forgets the marks gone.
-    fn settle<'a>(&mut self, tracks: impl IntoIterator<Item = &'a AudioTrack>) {
+    /// Returns whether any decision changed.
+    fn settle<'a>(&mut self, tracks: impl IntoIterator<Item = &'a AudioTrack>) -> bool {
         let mut notes = HashMap::new();
         let mut markers = HashMap::new();
+        let decide = |old: Option<&Owner>, t: &AudioTrack, ms: i64| match old {
+            Some(o) if o.holds(t, ms) => o.clone().confirmed(t, ms),
+            _ => Owner::at(t, ms),
+        };
         for t in tracks {
             for n in &t.notes {
                 let key = (t.id.clone(), n.id.clone());
-                let owner = match self.notes.remove(&key) {
-                    Some(o) if o.holds(t, n.position_ms) => o,
-                    _ => Owner::at(t, n.position_ms),
-                };
+                let owner = decide(self.notes.get(&key), t, n.position_ms);
                 notes.insert(key, owner);
             }
             for m in &t.technique_markers {
                 let key = (t.id.clone(), m.id.clone());
-                let owner = match self.markers.remove(&key) {
-                    Some(o) if o.holds(t, m.position_ms) => o,
-                    _ => Owner::at(t, m.position_ms),
-                };
+                let owner = decide(self.markers.get(&key), t, m.position_ms);
                 markers.insert(key, owner);
             }
         }
+        let changed = notes != self.notes || markers != self.markers;
         self.notes = notes;
         self.markers = markers;
+        changed
+    }
+
+    /// Carries the decisions over a split or a merge, which make new clips
+    /// of audio already on the lanes and give the marks they move to
+    /// another take new ids: `moved` maps each such mark's old (take, id)
+    /// to its new one, and `made` lists each new clip as (its take, the
+    /// clip it was made from, its id). Nothing new is heard over a mark,
+    /// so a mark in silence stays in silence: decided again, a clip dragged
+    /// over it and then split adopted it, as the part made from the clip
+    /// was new to the lane. A mark on a clip is decided again by where it
+    /// lies, on the part made from its clip. The old entries stay until
+    /// the marks are gone, so a failed save's revert finds them again.
+    fn carry(
+        &mut self,
+        moved: &[((String, String), (String, String))],
+        made: &[(String, String, String)],
+    ) {
+        for map in [&mut self.notes, &mut self.markers] {
+            for (old, new) in moved {
+                if let Some(owner) = map.get(old).cloned() {
+                    map.insert(new.clone(), owner);
+                }
+            }
+            for ((take, _), owner) in map.iter_mut() {
+                let Owner::Silence(ids) = owner else {
+                    continue;
+                };
+                for (on, from, to) in made {
+                    let known = |id: &String| ids.binary_search(id).is_ok();
+                    if on == take && known(from) && !known(to) {
+                        ids.push(to.clone());
+                        ids.sort();
+                    }
+                }
+            }
+        }
     }
 
     /// Whether `clip_id` owns note `id` of `track` (settled).
@@ -867,6 +928,24 @@ impl Core {
             .chain(p.reference.iter())
             .chain(p.vocal_tracks.iter());
         self.clip_owners.settle(tracks.map(|t| &**t));
+    }
+
+    /// Carries [`ClipOwners`] over a split or a merge (see
+    /// [`ClipOwners::carry`]).
+    fn carry_clip_owners(
+        &mut self,
+        moved: &[((String, String), (String, String))],
+        made: &[(String, String, String)],
+    ) {
+        self.clip_owners.carry(moved, made);
+    }
+
+    /// Each of `keys` (an old (take, id) a split or merge moved) with where
+    /// it moved to ([`Core::moved_marks`]).
+    fn moved_pairs(&self, keys: &[(String, String)]) -> Vec<((String, String), (String, String))> {
+        keys.iter()
+            .filter_map(|k| self.moved_marks.get(k).map(|to| (k.clone(), to.clone())))
+            .collect()
     }
 
     fn track_by_id(&self, track_id: &str) -> Option<Arc<AudioTrack>> {

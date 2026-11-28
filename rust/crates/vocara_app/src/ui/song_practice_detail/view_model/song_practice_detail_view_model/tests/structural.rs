@@ -653,6 +653,103 @@ fn deleting_a_clip_dropped_over_another_takes_only_its_own_notes() {
     assert_eq!(marker_times(lane), [("a-mark", 1500)]);
 }
 
+/// Clips a (0–2 s) and b (6–8 s), and note n in the silence between them at
+/// 3 s; a then dragged to 2.5 s, over n, and b deleted.
+fn a_dropped_over_silence_and_b_gone() -> (Fixture, Screen) {
+    let lane = AudioTrack {
+        clips: vec![
+            clip("a", "/pool/a.wav", 0, 2000),
+            clip("b", "/pool/b.wav", 6000, 2000),
+        ],
+        notes: vec![note("n", 3000, None)],
+        ..AudioTrack::new("lane", AudioTrackKind::Vocal, "Take 1", at())
+    };
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![lane])),
+        ..Setup::default()
+    });
+    drag(&mut s, "lane", "a", 2500);
+    assert_eq!(note_times(&s.track("lane")), [("n", 3000)], "it stays put");
+    s.act(|vm| vm.delete_clip("lane", "b"));
+    s.settle();
+    assert_eq!(note_times(&s.track("lane")), [("n", 3000)], "not b's");
+    (f, s)
+}
+
+#[test]
+fn a_note_in_silence_is_not_lost_with_a_clip_dropped_over_it_once_another_clip_goes() {
+    // Held while the lane kept the same clips, the silence went with b's
+    // delete: n became a's, and a's delete took it.
+    let (f, mut s) = a_dropped_over_silence_and_b_gone();
+    s.act(|vm| vm.delete_clip("lane", "a"));
+    s.settle();
+    let stored = f.repo.stored();
+    assert_eq!(note_times(&stored.vocal_tracks[0]), [("n", 3000)]);
+}
+
+#[test]
+fn a_note_in_silence_stays_put_when_a_clip_dropped_over_it_goes_back_once_another_clip_goes() {
+    let (f, mut s) = a_dropped_over_silence_and_b_gone();
+    drag(&mut s, "lane", "a", 0);
+    let stored = f.repo.stored();
+    assert_eq!(note_times(&stored.vocal_tracks[0]), [("n", 3000)]);
+}
+
+#[test]
+fn a_note_in_silence_is_taken_only_by_audio_recorded_over_it() {
+    // New audio over a note in silence is what it annotates from then on,
+    // and a take added elsewhere on the lane leaves it alone even when
+    // dragged over it later.
+    let lane = AudioTrack {
+        clips: vec![clip("a", "/pool/a.wav", 0, 1000)],
+        notes: vec![note("n", 3000, None), note("m", 6000, None)],
+        ..AudioTrack::new("lane", AudioTrackKind::Vocal, "Take 1", at())
+    };
+    let mut p = seed_practice(Some(vec![lane]));
+    p.timeline_duration_ms = 10_000;
+    let (f, mut s) = Fixture::open(Setup {
+        practice: p.clone(),
+        ..Setup::default()
+    });
+    // A punch-in over n (and away from m), as a reload brings one in.
+    let mut lane = (*p.vocal_tracks[0]).clone();
+    lane.clips.push(clip("p", "/pool/p.wav", 2500, 1000));
+    p.vocal_tracks = vec![Arc::new(lane)];
+    f.repo.s().stored = Some(p);
+    s.act(|vm| vm.on_remote_applied(&remote("p1")));
+    s.settle();
+    drag(&mut s, "lane", "p", 5500);
+    drag(&mut s, "lane", "p", 7000);
+    let stored = f.repo.stored();
+    assert_eq!(
+        note_times(&stored.vocal_tracks[0]),
+        [("n", 7500), ("m", 6000)],
+        "n rode the punch-in, m stayed where it was"
+    );
+}
+
+#[test]
+fn a_note_in_silence_a_clip_was_dropped_over_stays_out_of_its_halves_after_a_split() {
+    // The halves are new clips: decided again, the first half, heard over
+    // the note, took it along on its next drag.
+    let mut single = take("single", "Take 1", "/pool/take1.wav");
+    single.notes = vec![note("n", 2000, None)];
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![single])),
+        ..Setup::default()
+    });
+    let whole = s.track("single").clips[0].id.clone();
+    drag(&mut s, "single", &whole, 1500);
+    set_position(&mut s, 2200);
+    s.act(|vm| vm.split_track_at_playhead("single"));
+    s.settle();
+    assert_eq!(s.practice().vocal_tracks.len(), 2, "split");
+    let first_clip = s.track("single").clips[0].id.clone();
+    drag(&mut s, "single", &first_clip, 3000);
+    let stored = f.repo.stored();
+    assert_eq!(note_times(&stored.vocal_tracks[0]), [("n", 2000)]);
+}
+
 #[test]
 fn after_a_split_each_half_carries_its_own_notes() {
     // The first half's notes were the old clip's, whose id is gone; the
