@@ -211,6 +211,30 @@ fn strip_scroll(ui: &mut LiveUi, view: Element<'_, Message>) -> f32 {
     }
 }
 
+// The Mixer tab read "Show mixer" over the mixer it showed, and a click on
+// it did nothing. It hides the mixer then, as the chevron does, and says so.
+#[test]
+fn the_mixer_tab_hides_the_mixer_it_shows_and_says_which_it_does() {
+    let click = |open: bool, tab: DockTab| {
+        let mut ui = iced_test::simulator(bottom_dock(dock(open, tab, false)));
+        ui.click("Mixer").expect("the Mixer tab");
+        ui.into_messages()
+            .map(|m| format!("{m:?}"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(click(true, DockTab::Mixer), ["ToggleDock"]);
+    assert_eq!(mixer_tip(true, DockTab::Mixer), "Hide mixer");
+    assert_eq!(
+        mixer_tip(true, DockTab::Mixer),
+        toggle_label(true, DockTab::Mixer),
+        "what the chevron says"
+    );
+    for (open, tab) in [(true, DockTab::Spectrogram), (false, DockTab::Mixer)] {
+        assert_eq!(click(open, tab), ["ShowDockTab(Mixer)"], "{open} {tab:?}");
+        assert_eq!(mixer_tip(open, tab), "Show mixer");
+    }
+}
+
 // The Mixer tab had no tooltip while the chevron beside it did.
 #[test]
 fn the_mixer_tab_says_what_it_opens_in_a_tooltip() {

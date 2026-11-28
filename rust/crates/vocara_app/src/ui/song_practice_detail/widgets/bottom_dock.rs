@@ -370,15 +370,24 @@ fn tab_bar<'a>(open: bool, tab: DockTab, shows_live: bool, live: bool) -> Elemen
             );
     }
     // Right: Mixer, apart from the analysis tabs, then the chevron. The
-    // Mixer tab says what it opens, as the chevron does.
+    // Mixer tab shows the mixer, or hides it while it is the open tab, and
+    // says which, as the chevron does: it read "Show mixer" over the mixer
+    // it showed, and a click did nothing.
+    let mixer_open = open && tab == DockTab::Mixer;
     let mixer = tab_strip(
         vec![self::tab(DockTab::Mixer, tab_label(DockTab::Mixer)).icon(glyphs::MIXER)],
         selected,
         TabSize::Dock,
-        Message::ShowDockTab,
+        move |t| {
+            if mixer_open {
+                Message::ToggleDock
+            } else {
+                Message::ShowDockTab(t)
+            }
+        },
     );
     bar = bar
-        .push(material_tooltip(mixer, MIXER_TIP, 6.0))
+        .push(material_tooltip(mixer, mixer_tip(open, tab), 6.0))
         .push(Space::new().width(2))
         .push(
             icon_button(
@@ -396,8 +405,15 @@ fn tab_bar<'a>(open: bool, tab: DockTab, shows_live: bool, live: bool) -> Elemen
     bar.into()
 }
 
-/// The Mixer tab's tooltip.
-pub const MIXER_TIP: &str = "Show mixer";
+/// The Mixer tab's tooltip: what a click on it does, with the dock `open`
+/// (or not) on `tab`.
+pub fn mixer_tip(open: bool, tab: DockTab) -> &'static str {
+    if open && tab == DockTab::Mixer {
+        "Hide mixer"
+    } else {
+        "Show mixer"
+    }
+}
 
 /// A press of the grabber in flight.
 #[derive(Debug, Default)]
