@@ -2194,6 +2194,36 @@ fn a_drop_hint_clicked_browses_for_its_zone() {
 
 // --------------------------------------------------------------- the editors
 
+// The header read a note to the second: "Note at 0:23" for one at 23.96 s,
+// and two notes in one second alike.
+#[test]
+fn a_notes_editor_reads_its_time_to_the_tenth_beside_a_note_in_its_second() {
+    let pinned = |id: &str, position_ms: i64| PracticeNote {
+        id: id.into(),
+        position_ms,
+        end_ms: None,
+        content: id.into(),
+        created_at: at(),
+        updated_at: at(),
+    };
+    let mut t = take("t1", "Take 1");
+    t.notes = vec![pinned("sharp", 23_000), pinned("breath", 23_960)];
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![t]),
+        ..Setup::default()
+    });
+    for (note, title) in [("sharp", "Note at 0:23.0"), ("breath", "Note at 0:23.9")] {
+        h.send(Message::Lyrics(lyrics_panel::Message::EditNote {
+            track_id: "t1".into(),
+            note_id: note.into(),
+        }));
+        let editor = h.screen.note_editor().expect("the note editor opened");
+        assert_eq!(editor.title(), title);
+        h.send(Message::NoteEditor(note_editor::Message::Cancel));
+        h.settle();
+    }
+}
+
 // detail_arrange_journey: 'adding a note via the take header persists it on
 // the take'.
 #[test]

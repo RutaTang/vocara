@@ -340,6 +340,22 @@ pub fn ruler_tick_label(ms: i64, interval_ms: i64) -> String {
     format!("{label}.{}", ms.max(0) % 1000 / 100)
 }
 
+/// A time that names one of several things by when it is (a clip by its
+/// start, a note by where it is pinned), as the ruler reads it: its tenth
+/// too ("0:00.9", the ruler's format at that precision) where it is off
+/// the whole second or another of them (at `others`) is in the same
+/// second. To the second alone, a clip at 0:00.9 read "0:00", and two
+/// clips starting in one second read alike.
+pub fn time_label_among(ms: i64, mut others: impl Iterator<Item = i64>) -> String {
+    let second = |ms: i64| ms.max(0) / 1000;
+    let off_the_second = ms.max(0) % 1000 >= 100;
+    if off_the_second || others.any(|o| second(o) == second(ms)) {
+        ruler_tick_label(ms, 100)
+    } else {
+        ruler_label(ms)
+    }
+}
+
 /// How many parts the ruler's minor ticks cut a major `interval` (ms) into:
 /// whole, round steps (10 s into 2 s, 30 s into 5 s, a minute into 10 s).
 pub fn minor_divisions(interval_ms: i64) -> i64 {

@@ -1226,12 +1226,18 @@ impl SongPracticeDetailScreen {
         end_ms: Option<i64>,
         step: &mut Step,
     ) {
+        let others: Vec<i64> = self
+            .vm
+            .track_by_id(&track_id)
+            .map(|t| t.notes.iter().map(|n| n.position_ms).collect())
+            .unwrap_or_default();
         let editor = NoteEditor::new(
             None,
             millis(start_ms),
             end_ms.map(millis),
             normalize_marker_range,
-        );
+        )
+        .among(others);
         step.task(editor.focus());
         self.open_editor();
         self.note_editor = Some((
@@ -1246,11 +1252,16 @@ impl SongPracticeDetailScreen {
 
     /// `_editNote`.
     fn edit_note(&mut self, track_id: String, note_id: &str, step: &mut Step) {
-        let Some(note) = self
-            .vm
-            .track_by_id(&track_id)
-            .and_then(|t| t.notes.iter().find(|n| n.id == note_id).cloned())
-        else {
+        let Some((note, others)) = self.vm.track_by_id(&track_id).and_then(|t| {
+            let note = t.notes.iter().find(|n| n.id == note_id).cloned()?;
+            let others: Vec<i64> = t
+                .notes
+                .iter()
+                .filter(|n| n.id != note_id)
+                .map(|n| n.position_ms)
+                .collect();
+            Some((note, others))
+        }) else {
             return;
         };
         let editor = NoteEditor::new(
@@ -1258,7 +1269,8 @@ impl SongPracticeDetailScreen {
             self.vm.position(),
             None,
             normalize_marker_range,
-        );
+        )
+        .among(others);
         step.task(editor.focus());
         self.open_editor();
         self.note_editor = Some((
@@ -2132,18 +2144,9 @@ fn millis(ms: i64) -> Duration {
     Duration::from_millis(u64::try_from(ms).unwrap_or(0))
 }
 
-/// Where a clip starting at `start_ms` starts, as the ruler reads it: its
-/// tenth too ("0:00.9", the ruler's format at that precision) where it is
-/// off the whole second or another clip of its take (starting at `others`)
-/// starts in the same second. To the second alone, a clip at 0:00.9 read
-/// "0:00", and two clips starting in one second read alike.
-pub(super) fn clip_start_label(start_ms: i64, mut others: impl Iterator<Item = i64>) -> String {
-    use crate::ui::core::widgets::waveform_painter::{ruler_label, ruler_tick_label};
-    let second = |ms: i64| ms.max(0) / 1000;
-    let off_the_second = start_ms.max(0) % 1000 >= 100;
-    if off_the_second || others.any(|o| second(o) == second(start_ms)) {
-        ruler_tick_label(start_ms, 100)
-    } else {
-        ruler_label(start_ms)
-    }
+/// Where a clip starting at `start_ms` starts, beside the other clips of
+/// its take (starting at `others`): to the tenth where the second is not
+/// enough (`time_label_among`), as the note editor's header reads a note.
+pub(super) fn clip_start_label(start_ms: i64, others: impl Iterator<Item = i64>) -> String {
+    crate::ui::core::widgets::waveform_painter::time_label_among(start_ms, others)
 }

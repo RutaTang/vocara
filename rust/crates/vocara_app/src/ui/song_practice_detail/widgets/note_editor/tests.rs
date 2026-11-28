@@ -114,6 +114,26 @@ fn a_range_is_titled_by_its_span_earlier_edge_first() {
 }
 
 #[test]
+fn a_time_off_the_whole_second_or_shared_with_another_note_is_titled_to_the_tenth() {
+    // To the second alone, a note at 23.96 s read "Note at 0:23"; the
+    // delete-clip question reads a clip's start so.
+    let end_breath = note(23_960, None, "End breath");
+    let editor = NoteEditor::new(Some(&end_breath), ms(0), None, normalize);
+    assert_eq!(editor.title(), "Note at 0:23.9");
+    let whole = note(23_000, None, "Sharp ending");
+    let editor = NoteEditor::new(Some(&whole), ms(0), None, normalize);
+    assert_eq!(editor.title(), "Note at 0:23", "a whole second alone");
+    let editor = NoteEditor::new(Some(&whole), ms(0), None, normalize).among([23_960, 40_000]);
+    assert_eq!(
+        editor.title(),
+        "Note at 0:23.0",
+        "beside another note in its second"
+    );
+    let range = NoteEditor::new(None, ms(12_000), Some(ms(20_450)), normalize).among([5_000]);
+    assert_eq!(range.title(), "Note across 0:12 → 0:20.4");
+}
+
+#[test]
 fn an_existing_note_is_titled_by_its_own_range() {
     let existing = note(65_000, Some(70_000), "flat");
     let editor = NoteEditor::new(Some(&existing), ms(3_000), None, normalize);
