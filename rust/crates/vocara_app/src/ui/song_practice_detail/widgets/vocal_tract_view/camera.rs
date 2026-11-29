@@ -90,6 +90,15 @@ impl Camera {
     }
 
     /// Zoomed by a scroll of `lines` (up zooms in).
+    /// Zoomed by `factor` (a trackpad's pinch: its scale's ratio), held to
+    /// the zoom's range.
+    pub fn scaled(self, factor: f32) -> Self {
+        Self {
+            zoom: (self.zoom * factor).clamp(ZOOM_MIN, ZOOM_MAX),
+            ..self
+        }
+    }
+
     pub fn zoomed(self, lines: f32) -> Self {
         Self {
             zoom: (self.zoom * (lines * 0.12).exp()).clamp(ZOOM_MIN, ZOOM_MAX),

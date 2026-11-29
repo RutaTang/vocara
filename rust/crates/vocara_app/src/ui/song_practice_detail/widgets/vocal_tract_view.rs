@@ -78,6 +78,7 @@ use self::readouts::{Readouts, Row, Status};
 use self::spring::{PoseSpring, Spring};
 use crate::ui::core::theme::{alpha, boxed, font, type_scale, Studio};
 use crate::ui::core::widgets::controls::{labelled, segmented};
+use crate::ui::core::widgets::pan_zoom::{self, Scroll};
 use crate::ui::core::widgets::studio_hint::studio_hint;
 use crate::ui::core::widgets::studio_text::studio_text;
 
@@ -103,6 +104,9 @@ pub enum Message {
     Turn { dx: f32, dy: f32 },
     /// A scroll over the 3D view, by lines (up positive): zoom.
     Zoom(f32),
+    /// A trackpad's pinch over the 3D view, by its scale's ratio since the
+    /// last (over 1 apart): zoom by it.
+    Pinch(f32),
     /// A preset of the 3D view.
     Preset(Preset),
     /// A frame while something moves.
@@ -229,6 +233,10 @@ impl VocalTractState {
             }
             Message::Zoom(lines) => {
                 let z = self.camera().zoomed(lines).zoom;
+                self.camera[2].snap(z);
+            }
+            Message::Pinch(factor) => {
+                let z = self.camera().scaled(factor).zoom;
                 self.camera[2].snap(z);
             }
             Message::Preset(p) => {
@@ -888,10 +896,12 @@ struct Figure3d {
     camera: Camera,
 }
 
-/// A drag over the 3D view in flight: where the pointer was last.
+/// A drag over the 3D view in flight: where the pointer was last; and the
+/// trackpad gesture that started over it, with its scale so far.
 #[derive(Debug, Default)]
 pub struct Drag {
     last: Option<Point>,
+    pinch: Option<(u64, f64)>,
 }
 
 impl canvas::Program<Message> for Figure3d {
@@ -921,6 +931,32 @@ impl canvas::Program<Message> for Figure3d {
                 state.last.take().map(|_| canvas::Action::capture())
             }
             canvas::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                // A pinch zooms as the wheel does, by its scale, in a
+                // gesture that started over the view (as Flutter routed a
+                // gesture to what its start hit): the wheel zoomed, a
+                // pinch did nothing.
+                match pan_zoom::current() {
+                    Scroll::Start { gesture, .. } if cursor.is_over(bounds) => {
+                        state.pinch = Some((gesture, 1.0));
+                    }
+                    Scroll::Update { gesture, .. } => {
+                        if let Some((held, from)) = state.pinch.filter(|(g, _)| *g == gesture) {
+                            let to = pan_zoom::scale();
+                            let factor = to / from;
+                            if factor.is_finite() && factor > 0.0 && factor != 1.0 {
+                                state.pinch = Some((held, to));
+                                return Some(
+                                    canvas::Action::publish(Message::Pinch(factor as f32))
+                                        .and_capture(),
+                                );
+                            }
+                        }
+                    }
+                    Scroll::End { gesture } if state.pinch.is_some_and(|(g, _)| g == gesture) => {
+                        state.pinch = None;
+                    }
+                    _ => {}
+                }
                 cursor.position_over(bounds)?;
                 let lines = match delta {
                     mouse::ScrollDelta::Lines { y, .. } => *y,

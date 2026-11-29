@@ -425,6 +425,61 @@ fn dragging_the_3d_view_turns_the_head() {
     assert_eq!(messages, [Message::Zoom(2.0)]);
 }
 
+// The 3D view zoomed on the wheel, not on a trackpad's pinch. A pinch that
+// starts over it zooms by its scale, apart in and together out; one that
+// started elsewhere zooms nothing, as the arrange's.
+#[test]
+fn a_pinch_over_the_3d_view_zooms_it_by_its_scale() {
+    use crate::ui::core::widgets::animated::testing::Frames;
+    use crate::ui::core::widgets::pan_zoom::testing::Trackpad;
+    use iced_winit::gesture::Phase;
+    let mut st = fed(1.0, 2.0);
+    st.update(Message::SetView(TractView::ThreeD), Instant::now());
+    let zoom = st.camera().zoom;
+    let mut window = Frames::new(Size::new(1400.0, 340.0));
+    window.point_at(Point::new(400.0, 200.0));
+    let t0 = Instant::now();
+    let mut pad = Trackpad::new();
+    let pinch = [
+        pad.pinch(Phase::Began, 0.0, t0),
+        // Apart: twice the scale.
+        pad.pinch(Phase::Changed, 1.0, t0 + MS),
+        // Together, to √2 of it.
+        pad.pinch(Phase::Changed, -0.5, t0 + MS * 2),
+        pad.pinch(Phase::Ended, 0.0, t0 + MS * 3),
+    ];
+    let (_, sent) = window.frame_sent(view_of(&st, true), &pinch, t0 + MS * 3);
+    let factors: Vec<f32> = sent
+        .iter()
+        .map(|m| match m {
+            Message::Pinch(f) => *f,
+            other => panic!("a pinch zooms only: {other:?}"),
+        })
+        .collect();
+    let [apart, together] = factors.as_slice() else {
+        panic!("{factors:?}")
+    };
+    assert!(close(*apart, 2.0, 1e-5) && close(*together, 0.5f32.sqrt(), 1e-5));
+    st.update(Message::Pinch(*apart), t0);
+    assert!(close(st.camera().zoom, zoom * 2.0, 1e-5), "zoomed in");
+    st.update(Message::Pinch(*together), t0);
+    assert!(close(st.camera().zoom, zoom * 2f32.sqrt(), 1e-5), "and out");
+    // Started off the view: nothing.
+    window.point_at(Point::new(1390.0, 5.0));
+    window.frame_sent(
+        view_of(&st, true),
+        &[pad.pinch(Phase::Began, 0.0, t0)],
+        t0 + MS * 4,
+    );
+    window.point_at(Point::new(400.0, 200.0));
+    let (_, sent) = window.frame_sent(
+        view_of(&st, true),
+        &[pad.pinch(Phase::Changed, 1.0, t0 + MS * 5)],
+        t0 + MS * 5,
+    );
+    assert!(sent.is_empty(), "{sent:?}");
+}
+
 #[test]
 fn a_preset_turns_the_head_there_smoothly() {
     let mut st = VocalTractState::new();
@@ -693,11 +748,27 @@ fn a_callouts_measured_width_is_its_laid_out_width() {
     use crate::ui::core::text::NATURAL;
     use crate::ui::core::theme::font;
     use crate::ui::core::widgets::studio_text;
+    // Both at one version of the font system: the tests beside this one
+    // load faces into it as they run, and a width measured before a load
+    // is not one measured after it.
+    let version = || {
+        iced::advanced::graphics::text::font_system()
+            .read()
+            .expect("Read font system")
+            .version()
+    };
     for name in ["Tongue", "Vocal folds", "Tongue"] {
-        let laid = studio_text::line(name, 11.0, NATURAL, font::REGULAR, false)
-            .1
-            .width;
-        assert_eq!(draw2d::callout_width(name), laid);
+        loop {
+            let before = version();
+            let laid = studio_text::line(name, 11.0, NATURAL, font::REGULAR, false)
+                .1
+                .width;
+            let measured = draw2d::callout_width(name);
+            if version() == before {
+                assert_eq!(measured, laid);
+                break;
+            }
+        }
     }
 }
 
@@ -1015,12 +1086,9 @@ fn the_panel_says_when_the_estimate_is_being_worked_out() {
 fn an_empty_takes_message_is_in_view_at_every_dock_height() {
     use crate::ui::song_practice_detail::widgets::analysis_lanes::NO_AUDIO_HINT;
     use crate::ui::song_practice_detail::widgets::voiceprint_view::{backing_selected, LIVE_HINT};
-    let mut settings = crate::app::settings();
-    settings.fonts = crate::ui::core::theme::font::FACES
-        .iter()
-        .copied()
-        .map(std::borrow::Cow::Borrowed)
-        .collect();
+    // The app's settings without its faces: loading them again in every
+    // simulator moves the font system's version under the tests beside it.
+    let settings = crate::app::settings();
     let now = Instant::now();
     let mut no_audio = VocalTractState::new();
     no_audio.feed_no_audio(1.0, now);
