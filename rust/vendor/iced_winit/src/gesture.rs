@@ -12,6 +12,21 @@
 //!   `MayBegin`, `kPanZoomUpdate` on `Changed` (its pan the sum of the
 //!   `scrollingDelta`s), `kPanZoomEnd` on `Ended` or `Cancelled`; a start
 //!   while one is under way, or an end with none, was dropped;
+//! - a trackpad's pinch (`magnifyWithEvent:`, through the same
+//!   `dispatchGestureEvent:`) was part of the same pan-zoom gesture, by the
+//!   same phases ("Multiple gesture recognizers could be active at once, we
+//!   can't send multiple kPanZoomStart"): a pinch and a two-finger scroll
+//!   under way together made one gesture, its start the first one's. Each
+//!   kind kept the phase of its last start or end (`pan_gesture_phase`,
+//!   `scale_gesture_phase`), and an end was dropped while the other kind's
+//!   was `Began` ("a different type is still active"). A pinch's `Changed`
+//!   added its `magnification` to the gesture's (`_mouseState.scale`), and
+//!   each update of the gesture, a scroll's as well as a pinch's, carried 2
+//!   to the power of that sum as its `scale` (`pow(2.0, ...)`: the zoom
+//!   since the gesture's start, 1 before any pinch); a pinch's update moved
+//!   its pan by nothing. The end that went out reset the gesture
+//!   (`GestureReset`: its scale, whether one is under way, both phases).
+//!   Only a scroll's start cleared the momentum's stamp (below);
 //! - a scroll with neither phase nor momentum phase (a mouse wheel, or a
 //!   precise device that sends no phases) became a scroll signal, its
 //!   delta `scrollingDelta` (times 40 when not precise);
@@ -40,6 +55,18 @@
 //! reads it with [`current`] while it handles that `WheelScrolled`. Off
 //! macOS, and for an event whose `NSEvent` cannot be read back, there is
 //! none; the app takes such a wheel event as a scroll signal.
+//!
+//! winit reports a pinch itself (`WindowEvent::PinchGesture`, from the
+//! view's `magnifyWithEvent:`: its phase, `Began`, `Changed`, `Ended` or
+//! `Cancelled`, the others dropped, and its magnification), which iced
+//! drops. The run loop runs the same embedder over it ([`Embedder::pinch`];
+//! its time the `NSEvent`'s while AppKit is dispatching it) and hands it to
+//! the interface as a `WheelScrolled` of no delta with its gesture
+//! ([`pinch_event`]), hit tested at the cursor, which winit moves to the
+//! pinch's place first. A rotation (`rotateWithEvent:`) was the embedder's
+//! third kind of the gesture; the app has no use for its angle, and winit's
+//! `RotationGesture` is not read, so a rotation neither starts a gesture
+//! nor holds one open.
 //!
 //! winit reads no touches, so each window's view is set up as Flutter's
 //! was and its class given a `touchesBeganWithEvent:` that records each
@@ -111,7 +138,8 @@ pub enum Pointer {
     /// `kPanZoomStart`: a `PointerPanZoomStartEvent`.
     PanZoomStart,
     /// `kPanZoomUpdate`: a `PointerPanZoomUpdateEvent`, its `panDelta`
-    /// the event's [`Platform::delta`].
+    /// the event's [`Platform::delta`] (none for a pinch's), its `scale`
+    /// the [`Wheel::scale`].
     PanZoomUpdate,
     /// `kPanZoomEnd`: a `PointerPanZoomEndEvent`.
     PanZoomEnd,
@@ -129,10 +157,16 @@ pub enum Pointer {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Wheel {
     /// What AppKit said of it; for an inertia cancel, the touch's time
-    /// alone (no phases, no delta).
+    /// alone (no phases, no delta); for a pinch, its phase and time (no
+    /// delta).
     pub platform: Platform,
     /// What the embedder made of it.
     pub pointer: Pointer,
+    /// An update's `scale` (`PointerPanZoomUpdateEvent.scale`): how far its
+    /// gesture's pinch has zoomed since the gesture's start, 2 to the power
+    /// of the magnifications so far, 1 while it has not pinched; 1 for an
+    /// event that is no update.
+    pub scale: f64,
     /// The pan-zoom gesture it belongs to, counted from 1 (a new one at
     /// each start the embedder sends); an event after it (its momentum, a
     /// signal, an inertia cancel) carries the last one's, 0 before any.
@@ -182,18 +216,60 @@ pub fn cursor(cursor: mouse::Cursor) -> mouse::Cursor {
 
 /// The wheel event an inertia cancel reaches the widgets as: no delta.
 pub fn inertia_cancel_event() -> Event {
+    no_delta()
+}
+
+/// The wheel event a pinch reaches the widgets as: no delta (its zoom is
+/// its gesture's [`Wheel::scale`]).
+pub fn pinch_event() -> Event {
+    no_delta()
+}
+
+fn no_delta() -> Event {
     Event::Mouse(mouse::Event::WheelScrolled {
         delta: mouse::ScrollDelta::Pixels { x: 0.0, y: 0.0 },
     })
 }
 
-/// The embedder's state across scroll events (`FlutterViewController`'s
-/// `_mouseState`, its scroll fields): whether a pan-zoom has started, and
+/// A pinch on the trackpad, as winit reports it (`WindowEvent::PinchGesture`,
+/// made of an `NSEvent` of `NSEventTypeMagnify`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Magnify {
+    /// `NSEvent.phase`: `Began`, `Changed`, `Ended` or `Cancelled` (winit
+    /// passes on no other).
+    pub phase: Phase,
+    /// `NSEvent.magnification` (winit's `delta`): how far the fingers moved
+    /// apart (positive) or together since the event before, as a part of
+    /// the zoom.
+    pub magnification: f64,
+    /// When it happened (`NSEvent.timestamp`, on this process's clock).
+    pub time: Instant,
+}
+
+/// Which kind of the pan-zoom gesture an event is (`NSEvent.type`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// `NSEventTypeScrollWheel`: a two-finger scroll.
+    Scroll,
+    /// `NSEventTypeMagnify`: a pinch.
+    Magnify,
+}
+
+/// The embedder's state across scroll and pinch events
+/// (`FlutterViewController`'s `_mouseState`, its gesture fields): whether
+/// a pan-zoom has started, each kind's phase in it, its pinch so far, and
 /// when the momentum last changed.
 #[derive(Debug, Clone, Default)]
 pub struct Embedder {
     started: bool,
     gesture: u64,
+    /// `pan_gesture_phase`: the phase of the gesture's last scroll start or
+    /// end.
+    pan_phase: Phase,
+    /// `scale_gesture_phase`: the same of its last pinch start or end.
+    scale_phase: Phase,
+    /// `_mouseState.scale`: the gesture's magnifications added up.
+    magnification: f64,
     /// `last_scroll_momentum_changed_time`, while set (Flutter's 0 is
     /// none).
     momentum_changed: Option<Instant>,
@@ -207,26 +283,15 @@ impl Embedder {
                 // "Ensure scroll inertia cancel event is not sent
                 // afterwards", a dropped start too.
                 self.momentum_changed = None;
-                if self.started {
-                    // "Already started on a previous gesture type".
-                    Pointer::None
-                } else {
-                    self.started = true;
-                    self.gesture += 1;
-                    Pointer::PanZoomStart
-                }
+                self.start(Kind::Scroll, platform.phase)
             }
             Phase::Changed => Pointer::PanZoomUpdate,
             Phase::Ended | Phase::Cancelled => {
-                if self.started {
-                    self.started = false;
-                    Pointer::PanZoomEnd
-                } else {
-                    // "we have no active gesture to cancel".
-                    Pointer::None
-                }
+                self.end(Kind::Scroll, platform.phase)
             }
-            Phase::None if platform.momentum_phase == Phase::None => Pointer::Signal,
+            Phase::None if platform.momentum_phase == Phase::None => {
+                Pointer::Signal
+            }
             // "Skip momentum update events, the framework will generate
             // scroll momentum."
             Phase::None | Phase::Stationary => {
@@ -239,9 +304,100 @@ impl Embedder {
                 Pointer::None
             }
         };
+        self.made(platform, pointer)
+    }
+
+    /// `dispatchGestureEvent:` for a pinch: a start, an update that adds
+    /// its magnification to the gesture's, or an end, by the same rule as a
+    /// scroll's; its start leaves the momentum's stamp be.
+    pub fn magnify(&mut self, magnify: Magnify) -> Wheel {
+        let pointer = match magnify.phase {
+            Phase::Began | Phase::MayBegin => {
+                self.start(Kind::Magnify, magnify.phase)
+            }
+            Phase::Changed => {
+                // winit warns the magnification may be NaN, which would
+                // leave every later scale of the gesture NaN: it adds
+                // nothing.
+                if magnify.magnification.is_finite() {
+                    self.magnification += magnify.magnification;
+                }
+                Pointer::PanZoomUpdate
+            }
+            Phase::Ended | Phase::Cancelled => {
+                self.end(Kind::Magnify, magnify.phase)
+            }
+            // A hover to Flutter, no gesture's (winit passes on neither).
+            Phase::None | Phase::Stationary => Pointer::None,
+        };
+        let platform = Platform {
+            phase: magnify.phase,
+            momentum_phase: Phase::None,
+            precise: true,
+            delta: Vector::ZERO,
+            time: magnify.time,
+        };
+        self.made(platform, pointer)
+    }
+
+    /// `dispatchMouseEvent:phase:` for a `kPanZoomStart` of `kind` in
+    /// `phase`: the start, unless one is under way.
+    fn start(&mut self, kind: Kind, phase: Phase) -> Pointer {
+        *self.phase_of(kind) = phase;
+        if self.started {
+            // "Already started on a previous gesture type".
+            return Pointer::None;
+        }
+        self.started = true;
+        self.gesture += 1;
+        Pointer::PanZoomStart
+    }
+
+    /// `dispatchMouseEvent:phase:` for a `kPanZoomEnd` of `kind` in
+    /// `phase`: the end, if one is under way and the other kind is not
+    /// (its phase `Began`, or `Changed`, which no start or end records),
+    /// after which the gesture is reset (`GestureReset`).
+    fn end(&mut self, kind: Kind, phase: Phase) -> Pointer {
+        *self.phase_of(kind) = phase;
+        if !self.started {
+            // "we have no active gesture to cancel".
+            return Pointer::None;
+        }
+        let active =
+            |phase: Phase| matches!(phase, Phase::Began | Phase::Changed);
+        if active(self.pan_phase) || active(self.scale_phase) {
+            // "Even though this gesture type ended, a different type is
+            // still active."
+            return Pointer::None;
+        }
+        self.started = false;
+        self.pan_phase = Phase::None;
+        self.scale_phase = Phase::None;
+        self.magnification = 0.0;
+        Pointer::PanZoomEnd
+    }
+
+    /// The phase kept for `kind`.
+    fn phase_of(&mut self, kind: Kind) -> &mut Phase {
+        match kind {
+            Kind::Scroll => &mut self.pan_phase,
+            Kind::Magnify => &mut self.scale_phase,
+        }
+    }
+
+    /// The gesture of an event AppKit reported as `platform`, which the
+    /// embedder made `pointer` of: an update carries the gesture's scale
+    /// (`pow(2.0, _mouseState.scale)`).
+    fn made(&self, platform: Platform, pointer: Pointer) -> Wheel {
+        let scale = if pointer == Pointer::PanZoomUpdate {
+            2f64.powf(self.magnification)
+        } else {
+            1.0
+        };
         Wheel {
             platform,
             pointer,
+            scale,
             gesture: self.gesture,
             position: None,
         }
@@ -268,6 +424,7 @@ impl Embedder {
                 time,
             },
             pointer: Pointer::ScrollInertiaCancel,
+            scale: 1.0,
             gesture: self.gesture,
             position: None,
         })
@@ -312,6 +469,56 @@ impl Embedder {
         };
         platform(delta, backing_scale).map(|platform| self.dispatch(platform))
     }
+
+    /// The gesture of `event`, if it is a `PinchGesture`: its phase and
+    /// magnification as winit reported them, its time the `NSEvent`'s
+    /// AppKit is dispatching if that is the one winit made it of, else now.
+    pub fn pinch(
+        &mut self,
+        event: &winit::event::WindowEvent,
+    ) -> Option<Wheel> {
+        use winit::event::TouchPhase;
+
+        let winit::event::WindowEvent::PinchGesture { delta, phase, .. } =
+            *event
+        else {
+            return None;
+        };
+        let phase = match phase {
+            TouchPhase::Started => Phase::Began,
+            TouchPhase::Moved => Phase::Changed,
+            TouchPhase::Ended => Phase::Ended,
+            TouchPhase::Cancelled => Phase::Cancelled,
+        };
+        Some(self.magnify(Magnify {
+            phase,
+            magnification: delta,
+            time: magnify_time(delta).unwrap_or_else(Instant::now),
+        }))
+    }
+}
+
+/// When the magnify event AppKit is dispatching happened, if winit made
+/// `magnification` of it (`-[WinitView magnifyWithEvent:]`).
+#[cfg(target_os = "macos")]
+fn magnify_time(magnification: f64) -> Option<Instant> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSEventType};
+
+    let mtm = MainThreadMarker::new()?;
+    let event = NSApplication::sharedApplication(mtm).currentEvent()?;
+    // Another event's time is not this one's (a NaN matches none: the
+    // pinch is timed now).
+    let same = event.r#type() == NSEventType::Magnify
+        && event.magnification() == magnification;
+    same.then(|| event_time(event.timestamp()))
+}
+
+/// When the magnify event AppKit is dispatching happened: unknown, off
+/// macOS.
+#[cfg(not(target_os = "macos"))]
+fn magnify_time(_magnification: f64) -> Option<Instant> {
+    None
 }
 
 /// What AppKit says of the scroll event it is dispatching, if winit made
@@ -688,6 +895,245 @@ fn merge(
             }
         }
         _ => State::Outdated,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Duration, Embedder, Instant, Magnify, Phase, Platform, Pointer, Vector,
+        Wheel, pinch_event,
+    };
+    use crate::core::{Event, mouse};
+
+    const MS: Duration = Duration::from_millis(1);
+
+    /// A two-finger scroll of `dy` points in `phase` at `time`.
+    fn scroll(
+        embedder: &mut Embedder,
+        phase: Phase,
+        dy: f32,
+        time: Instant,
+    ) -> Wheel {
+        embedder.dispatch(Platform {
+            phase,
+            momentum_phase: Phase::None,
+            precise: true,
+            delta: Vector::new(0.0, dy),
+            time,
+        })
+    }
+
+    /// A pinch by `magnification` in `phase` at `time`.
+    fn pinch(
+        embedder: &mut Embedder,
+        phase: Phase,
+        magnification: f64,
+        time: Instant,
+    ) -> Wheel {
+        embedder.magnify(Magnify {
+            phase,
+            magnification,
+            time,
+        })
+    }
+
+    fn near(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-12
+    }
+
+    #[test]
+    fn a_pinch_is_a_pan_zoom_its_updates_scaled_by_its_magnifications() {
+        let t = Instant::now();
+        let mut embedder = Embedder::default();
+        let began = pinch(&mut embedder, Phase::Began, 0.0, t);
+        assert_eq!(began.pointer, Pointer::PanZoomStart);
+        assert_eq!((began.gesture, began.scale), (1, 1.0));
+        assert_eq!(began.platform.time, t);
+        // The zoom since the start: 2 to the power of the magnifications
+        // so far, the pan none.
+        let opened = pinch(&mut embedder, Phase::Changed, 0.5, t + MS);
+        assert_eq!(opened.pointer, Pointer::PanZoomUpdate);
+        assert!(near(opened.scale, 2f64.sqrt()), "{}", opened.scale);
+        assert_eq!(opened.platform.delta, Vector::ZERO);
+        assert_eq!(opened.platform.time, t + MS);
+        let wider = pinch(&mut embedder, Phase::Changed, 0.5, t + 2 * MS);
+        assert!(near(wider.scale, 2.0), "{}", wider.scale);
+        let closed = pinch(&mut embedder, Phase::Changed, -1.5, t + 3 * MS);
+        assert!(near(closed.scale, 0.5f64.sqrt()), "{}", closed.scale);
+        let ended = pinch(&mut embedder, Phase::Ended, 0.0, t + 4 * MS);
+        assert_eq!(ended.pointer, Pointer::PanZoomEnd);
+        assert_eq!((ended.gesture, ended.scale), (1, 1.0));
+        // The next pinch is a gesture of its own, zoomed from 1 again; a
+        // cancel ends it as an end does.
+        let again = pinch(&mut embedder, Phase::Began, 0.0, t + 5 * MS);
+        assert_eq!((again.pointer, again.gesture), (Pointer::PanZoomStart, 2));
+        let opened = pinch(&mut embedder, Phase::Changed, 1.0, t + 6 * MS);
+        assert!(near(opened.scale, 2.0), "{}", opened.scale);
+        let cancelled = pinch(&mut embedder, Phase::Cancelled, 0.0, t + 7 * MS);
+        assert_eq!(cancelled.pointer, Pointer::PanZoomEnd);
+        // An end with none under way: dropped.
+        let late = pinch(&mut embedder, Phase::Ended, 0.0, t + 8 * MS);
+        assert_eq!((late.pointer, late.gesture), (Pointer::None, 2));
+    }
+
+    #[test]
+    fn a_pinch_inside_a_scroll_is_one_gesture_ended_by_the_last_to_end() {
+        let t = Instant::now();
+        let mut embedder = Embedder::default();
+        let start = scroll(&mut embedder, Phase::Began, 0.0, t);
+        assert_eq!((start.pointer, start.gesture), (Pointer::PanZoomStart, 1));
+        let swiped = scroll(&mut embedder, Phase::Changed, 4.0, t);
+        assert_eq!(swiped.pointer, Pointer::PanZoomUpdate);
+        assert_eq!(
+            (swiped.platform.delta, swiped.scale),
+            (Vector::new(0.0, 4.0), 1.0)
+        );
+        // The pinch's start: one is under way.
+        let pinched = pinch(&mut embedder, Phase::Began, 0.0, t);
+        assert_eq!((pinched.pointer, pinched.gesture), (Pointer::None, 1));
+        let opened = pinch(&mut embedder, Phase::Changed, 1.0, t);
+        assert_eq!(opened.pointer, Pointer::PanZoomUpdate);
+        assert_eq!(
+            (opened.platform.delta, opened.scale, opened.gesture),
+            (Vector::ZERO, 2.0, 1)
+        );
+        // The scroll's next update carries the zoom as it is.
+        let swiped = scroll(&mut embedder, Phase::Changed, 2.0, t);
+        assert_eq!(
+            (swiped.platform.delta, swiped.scale),
+            (Vector::new(0.0, 2.0), 2.0)
+        );
+        // The pinch ends while the scroll goes on: no end yet.
+        let lifted = pinch(&mut embedder, Phase::Ended, 0.0, t);
+        assert_eq!(lifted.pointer, Pointer::None);
+        let swiped = scroll(&mut embedder, Phase::Changed, 1.0, t);
+        assert_eq!(
+            (swiped.pointer, swiped.scale),
+            (Pointer::PanZoomUpdate, 2.0)
+        );
+        let ended = scroll(&mut embedder, Phase::Ended, 0.0, t);
+        assert_eq!((ended.pointer, ended.gesture), (Pointer::PanZoomEnd, 1));
+        // Reset: the next gesture's updates start from no zoom.
+        let start = scroll(&mut embedder, Phase::Began, 0.0, t);
+        assert_eq!((start.pointer, start.gesture), (Pointer::PanZoomStart, 2));
+        assert_eq!(scroll(&mut embedder, Phase::Changed, 1.0, t).scale, 1.0);
+    }
+
+    #[test]
+    fn a_scroll_inside_a_pinch_waits_for_the_pinch_to_end() {
+        let t = Instant::now();
+        let mut embedder = Embedder::default();
+        let start = pinch(&mut embedder, Phase::Began, 0.0, t);
+        assert_eq!(start.pointer, Pointer::PanZoomStart);
+        let swipe = scroll(&mut embedder, Phase::Began, 0.0, t);
+        assert_eq!(swipe.pointer, Pointer::None);
+        let lifted = scroll(&mut embedder, Phase::Ended, 0.0, t);
+        assert_eq!(lifted.pointer, Pointer::None);
+        let opened = pinch(&mut embedder, Phase::Changed, 0.25, t);
+        assert!(near(opened.scale, 2f64.powf(0.25)), "{}", opened.scale);
+        let ended = pinch(&mut embedder, Phase::Ended, 0.0, t);
+        assert_eq!(ended.pointer, Pointer::PanZoomEnd);
+    }
+
+    // `MayBegin` (fingers resting, not yet moving) starts a gesture but is
+    // no kind under way, so a pinch's end inside it ends the gesture.
+    #[test]
+    fn a_scroll_that_may_only_begin_does_not_hold_a_pinchs_end() {
+        let t = Instant::now();
+        let mut embedder = Embedder::default();
+        let start = scroll(&mut embedder, Phase::MayBegin, 0.0, t);
+        assert_eq!(start.pointer, Pointer::PanZoomStart);
+        let pinched = pinch(&mut embedder, Phase::Began, 0.0, t);
+        assert_eq!(pinched.pointer, Pointer::None);
+        let _ = pinch(&mut embedder, Phase::Changed, 0.5, t);
+        let ended = pinch(&mut embedder, Phase::Ended, 0.0, t);
+        assert_eq!((ended.pointer, ended.gesture), (Pointer::PanZoomEnd, 1));
+        let next = scroll(&mut embedder, Phase::Began, 0.0, t);
+        assert_eq!((next.pointer, next.gesture), (Pointer::PanZoomStart, 2));
+    }
+
+    // Only a scroll's start cleared the momentum's stamp: a touch after a
+    // pinch starts still cancels the momentum.
+    #[test]
+    fn a_pinchs_start_leaves_the_chance_to_cancel_the_momentum() {
+        let t = Instant::now();
+        let mut embedder = Embedder::default();
+        let _ = embedder.dispatch(Platform {
+            phase: Phase::None,
+            momentum_phase: Phase::Changed,
+            precise: true,
+            delta: Vector::new(0.0, -3.0),
+            time: t,
+        });
+        let _ = pinch(&mut embedder, Phase::Began, 0.0, t + 5 * MS);
+        let cancel = embedder.touch(t + 10 * MS).expect("a cancel");
+        assert_eq!(cancel.pointer, Pointer::ScrollInertiaCancel);
+        assert_eq!(cancel.scale, 1.0);
+    }
+
+    #[test]
+    fn a_nan_magnification_zooms_by_nothing() {
+        let t = Instant::now();
+        let mut embedder = Embedder::default();
+        let _ = pinch(&mut embedder, Phase::Began, 0.0, t);
+        let _ = pinch(&mut embedder, Phase::Changed, 1.0, t);
+        let nan = pinch(&mut embedder, Phase::Changed, f64::NAN, t);
+        assert_eq!((nan.pointer, nan.scale), (Pointer::PanZoomUpdate, 2.0));
+        assert_eq!(pinch(&mut embedder, Phase::Changed, 1.0, t).scale, 4.0);
+    }
+
+    // The run loop's reading of winit's pinch: its phases as AppKit's, its
+    // magnification, timed now where there is no `NSEvent` to read (off
+    // macOS); it reaches the widgets as a wheel event of no delta.
+    #[test]
+    fn the_run_loop_reads_winits_pinch() {
+        use winit::event::{DeviceId, TouchPhase, WindowEvent};
+
+        let event = |phase, delta| WindowEvent::PinchGesture {
+            device_id: DeviceId::dummy(),
+            delta,
+            phase,
+        };
+        let read = |embedder: &mut Embedder, phase, delta| {
+            embedder.pinch(&event(phase, delta)).expect("a pinch")
+        };
+        let mut embedder = Embedder::default();
+        let before = Instant::now();
+        let start = read(&mut embedder, TouchPhase::Started, 0.0);
+        assert_eq!(
+            (start.pointer, start.platform.phase),
+            (Pointer::PanZoomStart, Phase::Began)
+        );
+        assert!(start.platform.time >= before);
+        let moved = read(&mut embedder, TouchPhase::Moved, 0.5);
+        assert_eq!(
+            (moved.pointer, moved.platform.phase),
+            (Pointer::PanZoomUpdate, Phase::Changed)
+        );
+        assert!(near(moved.scale, 2f64.sqrt()), "{}", moved.scale);
+        assert_eq!(moved.position, None, "at the cursor");
+        let cancelled = read(&mut embedder, TouchPhase::Cancelled, 0.0);
+        assert_eq!(
+            (cancelled.pointer, cancelled.platform.phase),
+            (Pointer::PanZoomEnd, Phase::Cancelled)
+        );
+        let _ = read(&mut embedder, TouchPhase::Started, 0.0);
+        let ended = read(&mut embedder, TouchPhase::Ended, 0.0);
+        assert_eq!(
+            (ended.pointer, ended.platform.phase),
+            (Pointer::PanZoomEnd, Phase::Ended)
+        );
+        let other = WindowEvent::CursorLeft {
+            device_id: DeviceId::dummy(),
+        };
+        assert_eq!(embedder.pinch(&other), None);
+        assert_eq!(
+            pinch_event(),
+            Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels { x: 0.0, y: 0.0 },
+            })
+        );
     }
 }
 

@@ -13,7 +13,11 @@
 //!   drag, its moves the pan's deltas; a `Listener` saw its updates. The
 //!   drag recognizers its start reached shared its gesture arena
 //!   ([`enter`]): alone, one won as the start closed the arena; with
-//!   others, the first moved past its slop along its axis won.
+//!   others, the first moved past its slop along its axis won. A
+//!   trackpad's pinch was a pan-zoom gesture too (one with a two-finger
+//!   scroll under way at the same time), whose updates pan by nothing and
+//!   carry the zoom since the start ([`scale`]), which only the arrange's
+//!   timeline reads.
 //! - **A scroll signal** (`PointerScrollEvent`): a scroll with neither
 //!   phase nor momentum phase (a mouse wheel, or a precise device that
 //!   sends no phases). Only `onPointerSignal` handlers saw it (a scroll
@@ -216,6 +220,16 @@ impl Scroll {
     }
 }
 
+/// How far the pan-zoom update being handled has zoomed since its gesture's
+/// start (`PointerPanZoomUpdateEvent.scale`: a trackpad's pinch, 1 while
+/// the gesture has not pinched), 1 for any other wheel event. A pinch's own
+/// updates move nothing (their [`Scroll::Update`] delta is zero), so to a
+/// widget that does not zoom, and reads none of this, a pinch is two
+/// fingers resting on the trackpad.
+pub fn scale() -> f64 {
+    gesture::current().map_or(1.0, |wheel| wheel.scale)
+}
+
 /// What the `WheelScrolled` being handled was to Flutter.
 pub fn current() -> Scroll {
     let Some(wheel) = gesture::current() else {
@@ -269,7 +283,7 @@ impl Held {
 pub mod testing {
     use iced::time::Instant;
     use iced::{mouse, Event, Point, Vector};
-    use iced_winit::gesture::{self, Embedder, Phase, Platform, Wheel};
+    use iced_winit::gesture::{self, Embedder, Magnify, Phase, Platform, Wheel};
 
     /// Pointer events are handled at `at` (or at the time they are, with
     /// `None`) on this thread.
@@ -380,6 +394,18 @@ pub mod testing {
             self.send(Phase::None, Phase::None, (x, y), at)
         }
 
+        /// A pinch on it in `phase` (`Began`, `Changed` by
+        /// `magnification`, `Ended`), as the run loop hands it over: a
+        /// wheel event of no delta, hit tested where the pointer is.
+        pub fn pinch(&mut self, phase: Phase, magnification: f64, at: Instant) -> Sent {
+            let wheel = self.embedder.magnify(Magnify {
+                phase,
+                magnification,
+                time: at,
+            });
+            (gesture::pinch_event(), Some(wheel))
+        }
+
         /// A finger lands on it at `at`: the inertia cancel the embedder
         /// sends, if it sends one, as the run loop hands it over, hit
         /// tested where the pointer is.
@@ -449,6 +475,43 @@ mod tests {
                 time: t
             }
         );
+    }
+
+    // A pinch is a pan-zoom gesture whose updates move nothing and carry
+    // the zoom since its start; every other wheel event's is 1.
+    #[test]
+    fn a_pinch_is_a_pan_zoom_that_moves_nothing_and_carries_its_zoom() {
+        let t = Instant::now();
+        let mut pad = Trackpad::new();
+        let scale_of = |(_, wheel): super::testing::Sent| gesture::with(wheel, scale);
+        assert_eq!(
+            read(pad.pinch(Phase::Began, 0.0, t)),
+            Scroll::Start {
+                gesture: 1,
+                time: t
+            }
+        );
+        let opened = pad.pinch(Phase::Changed, 1.0, t);
+        assert_eq!(
+            read(opened.clone()),
+            Scroll::Update {
+                gesture: 1,
+                delta: Vector::ZERO,
+                time: t
+            }
+        );
+        assert_eq!(scale_of(opened), 2.0);
+        assert_eq!(
+            scale_of(pad.changed(0.0, 3.0, t)),
+            2.0,
+            "a swipe's update in it"
+        );
+        assert_eq!(
+            read(pad.pinch(Phase::Ended, 0.0, t)),
+            Scroll::End { gesture: 1 }
+        );
+        assert_eq!(scale_of(pad.lines(0.0, 1.0, t)), 1.0);
+        assert_eq!(gesture::with(None, scale), 1.0);
     }
 
     #[test]

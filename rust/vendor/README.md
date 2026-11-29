@@ -142,7 +142,18 @@ SkParagraph does), and keep the version iced's renderers use.
   (`dispatchGestureEvent:`: pan-zoom start, update and end; momentum
   dropped; a scroll without phases a signal); `src/lib.rs` then hands each
   wheel event to the interface in an update of its own with its gesture
-  set (`gesture::update_each`, `gesture::current`). winit reads no
+  set (`gesture::update_each`, `gesture::current`). A trackpad's pinch,
+  which winit reports itself (`PinchGesture`, from the view's
+  `magnifyWithEvent:`) and iced drops, runs through the same embedder
+  (`Embedder::pinch`: Flutter's made it part of the pan-zoom gesture, one
+  gesture with a scroll under way at the same time, its end held while the
+  other kind is under way, each update's `scale` 2 to the power of the
+  gesture's magnifications so far, `Wheel::scale`), timed by the `NSEvent`
+  AppKit is dispatching when it is the one winit made it of; `src/lib.rs`
+  hands it to the interface as a `WheelScrolled` of no delta with its
+  gesture (`gesture::pinch_event`), hit tested at the cursor, which winit
+  moves to the pinch first. A rotation (`RotationGesture`, the embedder's
+  third kind) is not read. winit reads no
   trackpad touches, which Flutter's embedder turned into an inertia
   cancel (`touchesBeganWithEvent:` within 50 ms of the momentum's last
   `Changed`, once per momentum, none after a pan-zoom start): `src/lib.rs`
@@ -251,8 +262,8 @@ loops as upstream's with the effects' branches added.
 
 Moving iced_winit to a new release: carry `src/gesture.rs` and the marked
 lines over; drop the logical pixel delta if upstream scales it, and the
-whole patch if winit and iced come to pass the momentum phase and the
-trackpad's touches on, and `drop_pointer` if winit comes to report the
+whole patch if winit and iced come to pass the momentum phase, the pinch
+and the trackpad's touches on, and `drop_pointer` if winit comes to report the
 pointer during a drag in (`draggingUpdated:`), and `drag_operation` if
 its delegate comes to answer `draggingUpdated:` itself (the method is then
 not added, and the badge is winit's again). Moving winit to a new

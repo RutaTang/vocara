@@ -1272,6 +1272,19 @@ async fn run_instance<P>(
                                 .or_default()
                                 .wheel(&window_event, window.raw.scale_factor());
 
+                            // vocara: a pinch, which iced drops, goes to
+                            // the interface as a wheel event of no delta
+                            // with its gesture, at the cursor (winit moved
+                            // it there first; see `gesture`).
+                            if let Some(pinch) = embedders
+                                .entry(id)
+                                .or_default()
+                                .pinch(&window_event)
+                            {
+                                wheels.push((id, Some(pinch)));
+                                events.push((id, gesture::pinch_event()));
+                            }
+
                             if let Some(event) = conversion::window_event(
                                 window_event,
                                 window.state.scale_factor(),
