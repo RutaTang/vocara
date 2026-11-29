@@ -18,7 +18,7 @@ use iced::{
     keyboard, mouse, Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector,
 };
 
-use crate::ui::core::widgets::gesture::{any_tap_event, AnyTap};
+use crate::ui::core::widgets::gesture::{any_tap_event, barrier_holds, AnyTap};
 
 /// The gap between the trigger's bottom and the menu.
 pub const GAP: f32 = 6.0;
@@ -330,11 +330,9 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for Menu<'_, '_, M> {
             shell,
             &layout.bounds(),
         );
-        // The barrier: nothing beneath sees the pointer or the keyboard.
-        if matches!(
-            event,
-            Event::Mouse(_) | Event::Touch(_) | Event::Keyboard(_) | Event::InputMethod(_)
-        ) {
+        // The barrier: nothing beneath sees the pointer or the keyboard
+        // (but for the modifiers held, `barrier_holds`).
+        if barrier_holds(event) {
             shell.capture_event();
         }
     }

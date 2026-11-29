@@ -251,6 +251,21 @@ pub fn any_tap_event(
     }
 }
 
+/// Whether a modal barrier over the window (an open menu's) keeps `event`
+/// from what lies beneath: the pointer, touches, keys and the input
+/// method. Not a change of the modifiers held, which presses nothing and
+/// which what lies beneath must still have when the barrier goes: a text
+/// field's ⇧ let go under a menu stayed held for it, and a plain click
+/// there afterwards grew its selection.
+pub fn barrier_holds(event: &iced::Event) -> bool {
+    use iced::{keyboard, Event};
+    match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(_)) => false,
+        Event::Mouse(_) | Event::Touch(_) | Event::Keyboard(_) | Event::InputMethod(_) => true,
+        Event::Window(_) => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,5 +391,23 @@ mod tests {
             any_tap_event(&mut tap, &release(mouse::Button::Right), on_barrier, on),
             (true, true)
         );
+    }
+
+    // A menu's barrier kept the modifier changes from the page too: a text
+    // field there still held ⇧ let go under the menu.
+    #[test]
+    fn a_barrier_lets_a_modifier_change_through_and_holds_the_rest() {
+        use iced::{keyboard, mouse, window, Event};
+        let key = keyboard::Key::Character("a".into());
+        let press = iced_test::simulator::press_key(key, Some("a".into()));
+        assert!(barrier_holds(&press));
+        assert!(barrier_holds(&Event::Mouse(mouse::Event::ButtonPressed(
+            mouse::Button::Left
+        ))));
+        let shift = keyboard::Modifiers::SHIFT;
+        assert!(!barrier_holds(&Event::Keyboard(
+            keyboard::Event::ModifiersChanged(shift)
+        )));
+        assert!(!barrier_holds(&Event::Window(window::Event::Unfocused)));
     }
 }
