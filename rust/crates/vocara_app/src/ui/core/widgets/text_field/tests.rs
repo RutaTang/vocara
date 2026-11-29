@@ -2254,6 +2254,74 @@ fn shift_let_go_under_a_dialog_is_let_go_for_the_field_beneath() {
     assert_eq!(read.0, Some(None), "the single-line field");
 }
 
+/// `field` under the app's root, with a studio menu open over the window
+/// while `menu` (a take's right-click menu, whose barrier keeps the
+/// pointer and the keys from the page).
+fn under_a_menu(field: Element<'_, Msg>, menu: bool) -> Element<'_, Msg> {
+    use crate::ui::core::widgets::held_modifiers;
+    use crate::ui::song_practice_detail::widgets::track_context_menu::menu_host;
+    let menu = menu.then(|| Space::new().width(100).height(40).into());
+    held_modifiers::track(iced::widget::stack![
+        field,
+        menu_host(Space::new(), menu, Msg::Tap)
+    ])
+}
+
+/// ⇧ or ⌘ let go while a menu was up: the menu took the change, and every
+/// field afterwards still held it (one opened from the menu, a rename
+/// dialog's, too). A plain click grew the selection, and a typed letter
+/// ran its ⌘ shortcut instead of typing.
+#[test]
+fn a_modifier_let_go_under_a_menu_is_let_go_for_a_field_afterwards() {
+    let modifiers = |m| Event::Keyboard(keyboard::Event::ModifiersChanged(m));
+    let value = "one two three";
+    let first = Point::new(TEXT_X + width("one"), MIDDLE);
+    let then = Point::new(TEXT_X + width("one two"), MIDDLE);
+    // A click, the modifier held, a menu up and the modifier let go under
+    // it, the menu gone, then a plain click or a letter.
+    let steps = |held: Event, last: Vec<Event>, at: Point| {
+        [
+            (first, click().to_vec(), false),
+            (first, vec![held], false),
+            (first, vec![modifiers(keyboard::Modifiers::empty())], true),
+            (at, last, false),
+        ]
+    };
+
+    let mut window = window();
+    let shift = modifiers(keyboard::Modifiers::SHIFT);
+    for (at, events, menu) in steps(shift, click().to_vec(), then) {
+        window.run(
+            under_a_menu(field(value), menu),
+            at,
+            &events,
+            Instant::now(),
+        );
+    }
+    let mut ui = UserInterface::build(
+        under_a_menu(field(value), false),
+        window.size,
+        std::mem::take(&mut window.cache),
+        &mut window.renderer,
+    );
+    let mut read = ReadSelection(None, Value::new(value));
+    ui.operate(&window.renderer, &mut read);
+    assert_eq!(read.0, Some(None), "⇧ let go: no selection");
+
+    let mut window = self::window();
+    let mut input = None;
+    for (at, events, menu) in steps(command(), vec![typed("a")], first) {
+        let (messages, _) = window.run(
+            under_a_menu(field(value), menu),
+            at,
+            &events,
+            Instant::now(),
+        );
+        input = input_of(messages).or(input);
+    }
+    assert_eq!(input.as_deref(), Some("onea two three"), "⌘ let go: typed");
+}
+
 /// ⌘↑ and ⌘↓ go to the start and the end of the text, as a macOS text
 /// view's do; iced's editor moved a line. (Only macOS holds ⌘ for them:
 /// the mapping is checked here with it held.)

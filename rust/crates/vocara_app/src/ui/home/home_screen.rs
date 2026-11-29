@@ -366,7 +366,12 @@ fn run(effect: Effect) -> Task<Message> {
         Effect::Delete { id, run } => {
             run.into_task(move |outcome| Message::Landed(Landing::Deleted { id, outcome }))
         }
-        Effect::Rename(run) => run.into_task(|o| Message::Landed(Landing::Renamed(Box::new(o)))),
+        Effect::Rename { id, run } => run.into_task(move |outcome| {
+            Message::Landed(Landing::Renamed {
+                id,
+                outcome: Box::new(outcome),
+            })
+        }),
     }
 }
 
@@ -379,7 +384,8 @@ impl HomeScreen {
     /// first list read at once, the self-update's start-up work runs (once
     /// per run, off the UI thread), and the update auto-check timer starts.
     pub fn new(services: &Services) -> (Self, Task<Message>) {
-        let (vm, first) = HomeViewModel::new(services.song_repo.clone());
+        let finalizer = RecordingFinalizer::instance();
+        let (vm, first) = HomeViewModel::new(services.song_repo.clone(), Arc::clone(&finalizer));
         let screen = HomeScreen {
             vm,
             repository: services.song_repo.clone(),
@@ -387,7 +393,7 @@ impl HomeScreen {
             updates: services.update_check.clone(),
             updater: services.self_update.clone(),
             remote_applied: services.library.remote_applied.clone(),
-            finalizer: RecordingFinalizer::instance(),
+            finalizer,
             note_owners: Arc::clone(&services.note_owners),
             opening: None,
             opens: 0,
@@ -501,7 +507,7 @@ impl HomeScreen {
             self.show_error(DELETE_FAILED);
             effects.push(self.vm.clear_delete_result());
         }
-        if self.vm.rename_project().error() {
+        if self.vm.rename_failed() {
             self.show_error(RENAME_FAILED);
             effects.push(self.vm.clear_rename_result());
         }
@@ -574,7 +580,8 @@ impl HomeScreen {
         {
             self.note_owners.forget(id);
         }
-        let mut effects = vec![self.vm.land(landing)];
+        let mut effects: Vec<Option<Effect>> =
+            self.vm.land(landing).into_iter().map(Some).collect();
         if mutation {
             effects.extend(self.on_mutation_result());
         }

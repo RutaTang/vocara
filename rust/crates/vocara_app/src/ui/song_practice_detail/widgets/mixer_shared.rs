@@ -40,7 +40,7 @@ use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{self, height, radius, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable};
-use crate::ui::core::widgets::gesture::{any_tap_event, AnyTap};
+use crate::ui::core::widgets::gesture::{any_tap_event, barrier_holds, AnyTap};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon_stroked};
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::wrap::Wrap;
@@ -988,10 +988,7 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for MenuOverlay<'_, '_, M> {
         if self.picked.replace(false) {
             self.close(shell);
         }
-        if matches!(
-            event,
-            Event::Mouse(_) | Event::Touch(_) | Event::Keyboard(_) | Event::InputMethod(_)
-        ) {
+        if barrier_holds(event) {
             shell.capture_event();
         }
     }

@@ -157,7 +157,12 @@ SkParagraph does), and keep the version iced's renderers use.
   hands it to the interface as a `WheelScrolled` of no delta with its
   gesture (`gesture::pinch_event`), hit tested at the cursor, which winit
   moves to the pinch first. A rotation (`RotationGesture`, the embedder's
-  third kind) is not read. winit reads no
+  third kind) is not read. The window's losing its focus
+  (`WindowEvent::Focused(false)`) ends the gesture under way, if one is,
+  and resets the embedder (`Embedder::focus`; Flutter's had no such
+  reset), handed over as a `WheelScrolled` of no delta
+  (`gesture::end_event`): a pinch whose end AppKit never sent held every
+  later scroll inside it, its start dropped and its end held. winit reads no
   trackpad touches, which Flutter's embedder turned into an inertia
   cancel (`touchesBeganWithEvent:` within 50 ms of the momentum's last
   `Changed`, once per momentum, none after a pan-zoom start): `src/lib.rs`

@@ -348,6 +348,84 @@ fn a_cards_rename_retitles_the_practice_in_the_store() {
     );
 }
 
+// A rename on Home did not wait for a save of the practice still landing (a
+// take stopped on its page, then Back): that save, read before the rename,
+// landed after it and wrote the practice's row back with the old title.
+#[test]
+fn a_rename_while_a_save_lands_keeps_the_title_and_the_save() {
+    use vocara_model::models::song_practice::SongPractice;
+    let library = Library::in_memory();
+    let repo = library.song_repo.clone();
+    let practice = repo.create_practice("Frist").expect("create");
+    let mut home = Home::over(repo.clone());
+    // The page read the practice, then stopped a take whose save lands
+    // later.
+    let read = repo.load_practice(&practice.id).expect("load");
+    let landing = RecordingFinalizer::instance().begin_landing(&practice.id);
+    let rename = home.send_held(Message::Renamed {
+        id: practice.id.clone(),
+        title: Some("First".into()),
+    });
+    let renamed = spawn_task(rename);
+    assert!(
+        renamed.recv_timeout(Duration::from_millis(300)).is_err(),
+        "the rename waits for the save"
+    );
+    // It lands: the take, sung past the timeline's end, lengthened it.
+    let longer = SongPractice {
+        timeline_duration_ms: read.aggregate.timeline_duration_ms + 60_000,
+        ..read.aggregate.clone()
+    };
+    repo.save_practice_with_base(&longer, &read.base_hashes)
+        .expect("the landing save");
+    drop(landing);
+    let landed = renamed.recv().expect("the rename lands");
+    home.send(landed);
+    let stored = repo.get_practice(&practice.id).expect("kept");
+    assert_eq!(stored.title, "First");
+    assert_eq!(stored.timeline_duration_ms, longer.timeline_duration_ms);
+    assert!(home.shows("First"));
+}
+
+// One rename ran at a time on Home: renaming another practice while one
+// waited on its practice's landing closed the dialog and kept the title,
+// with no word said, and the first card kept its old title until the
+// landing was done.
+#[test]
+fn a_rename_runs_while_anothers_waits_on_its_landing_and_a_failed_one_says_so() {
+    let library = Library::in_memory();
+    let repo = library.song_repo.clone();
+    let a = repo.create_practice("Frist").expect("create");
+    let b = repo.create_practice("Secnod").expect("create");
+    let mut home = Home::over(repo.clone());
+    let landing = RecordingFinalizer::instance().begin_landing(&a.id);
+    let waiting = spawn_task(home.send_held(Message::Renamed {
+        id: a.id.clone(),
+        title: Some("First".into()),
+    }));
+    assert!(home.shows("First"), "shown at once");
+    home.send(Message::Renamed {
+        id: b.id.clone(),
+        title: Some("Second".into()),
+    });
+    assert_eq!(repo.get_practice(&b.id).expect("kept").title, "Second");
+    assert!(home.shows("Second") && home.shows("First"));
+    assert_eq!(repo.get_practice(&a.id).expect("kept").title, "Frist");
+    drop(landing);
+    let landed = waiting.recv().expect("A's rename lands");
+    home.send(landed);
+    assert_eq!(repo.get_practice(&a.id).expect("kept").title, "First");
+    assert_eq!(home.screen.snack(), None);
+    // A practice deleted meanwhile (on another device) is not renamed: a
+    // toast says so.
+    repo.delete_practice(&b.id).expect("delete");
+    home.send(Message::Renamed {
+        id: b.id.clone(),
+        title: Some("Third".into()),
+    });
+    assert_eq!(home.screen.snack(), Some(RENAME_FAILED));
+}
+
 // ------------------------------------------------------------- create
 
 #[test]
