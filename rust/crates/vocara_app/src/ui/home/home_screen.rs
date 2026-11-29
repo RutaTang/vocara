@@ -366,7 +366,12 @@ fn run(effect: Effect) -> Task<Message> {
         Effect::Delete { id, run } => {
             run.into_task(move |outcome| Message::Landed(Landing::Deleted { id, outcome }))
         }
-        Effect::Rename(run) => run.into_task(|o| Message::Landed(Landing::Renamed(Box::new(o)))),
+        Effect::Rename { id, run } => run.into_task(move |outcome| {
+            Message::Landed(Landing::Renamed {
+                id,
+                outcome: Box::new(outcome),
+            })
+        }),
     }
 }
 
@@ -502,7 +507,7 @@ impl HomeScreen {
             self.show_error(DELETE_FAILED);
             effects.push(self.vm.clear_delete_result());
         }
-        if self.vm.rename_project().error() {
+        if self.vm.rename_failed() {
             self.show_error(RENAME_FAILED);
             effects.push(self.vm.clear_rename_result());
         }
@@ -575,7 +580,8 @@ impl HomeScreen {
         {
             self.note_owners.forget(id);
         }
-        let mut effects = vec![self.vm.land(landing)];
+        let mut effects: Vec<Option<Effect>> =
+            self.vm.land(landing).into_iter().map(Some).collect();
         if mutation {
             effects.extend(self.on_mutation_result());
         }

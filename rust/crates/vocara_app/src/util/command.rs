@@ -88,6 +88,14 @@ pub struct Run<T, E> {
 }
 
 impl<T: Send + 'static, E: Send + 'static> Run<T, E> {
+    /// A run of `action` that no command's state tracks: work its owner
+    /// keeps the state of itself (one run per practice, say).
+    pub fn new(action: impl FnOnce() -> Result<T, E> + Send + 'static) -> Self {
+        Self {
+            action: Box::new(action),
+        }
+    }
+
     /// Runs the action on the current thread. The contract is that actions
     /// return a `Result` and never panic; be defensive anyway: a panicking
     /// action would otherwise leave the command running forever (neither
