@@ -15,6 +15,7 @@
 //! answered. The same split holds here: the epoch is taken when a load
 //! starts, the landing compares it when the load lands.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use vocara_model::models::practice_summary::PracticeSummary;
@@ -34,8 +35,11 @@ pub enum Effect {
     Create(Run<SongPractice, String>),
     /// The delete of practice `id` (`deleteProject`).
     Delete { id: String, run: Run<(), String> },
-    /// The retitle of a practice: the saved practice.
-    Rename(Run<SongPractice, String>),
+    /// The retitle of practice `id`: the saved practice.
+    Rename {
+        id: String,
+        run: Run<SongPractice, String>,
+    },
 }
 
 impl std::fmt::Debug for Effect {
@@ -44,7 +48,7 @@ impl std::fmt::Debug for Effect {
             Effect::Load(_) => f.write_str("Effect::Load"),
             Effect::Create(_) => f.write_str("Effect::Create"),
             Effect::Delete { id, .. } => write!(f, "Effect::Delete({id})"),
-            Effect::Rename(_) => f.write_str("Effect::Rename"),
+            Effect::Rename { id, .. } => write!(f, "Effect::Rename({id})"),
         }
     }
 }
@@ -60,7 +64,10 @@ impl Effect {
                 id,
                 outcome: run.run(),
             },
-            Effect::Rename(run) => Landing::Renamed(Box::new(run.run())),
+            Effect::Rename { id, run } => Landing::Renamed {
+                id,
+                outcome: Box::new(run.run()),
+            },
         }
     }
 }
@@ -75,9 +82,31 @@ pub enum Landing {
         id: String,
         outcome: Outcome<(), String>,
     },
-    /// Boxed, as a create's.
-    Renamed(Box<Outcome<SongPractice, String>>),
+    /// Practice `id`'s retitle; boxed, as a create's.
+    Renamed {
+        id: String,
+        outcome: Box<Outcome<SongPractice, String>>,
+    },
 }
+
+/// A practice's retitle under way: the title it saves, the one asked for
+/// while it runs (saved after it), and what its card showed before either.
+#[derive(Debug)]
+struct Retitle {
+    title: String,
+    next: Option<String>,
+    before: Option<String>,
+}
+
+impl Retitle {
+    /// What its card shows meanwhile: the title last asked for.
+    fn shown(&self) -> &str {
+        self.next.as_deref().unwrap_or(&self.title)
+    }
+}
+
+/// A practice's retitle: `(id, title)`, the saved practice.
+type RetitleWork = dyn Fn(&str, &str) -> Result<SongPractice, String> + Send + Sync;
 
 /// The home screen's view model (see the module docs).
 pub struct HomeViewModel {
@@ -91,8 +120,17 @@ pub struct HomeViewModel {
     /// Deletes a practice by id.
     delete_project: Command1<(), String>,
 
-    /// Retitles a practice: `(id, title)`.
-    rename_project: Command1<SongPractice, (String, String)>,
+    /// Retitles a practice, once what is landing on it has landed.
+    retitle: Arc<RetitleWork>,
+
+    /// Each practice's retitle under way, run on its own. One retitle ran
+    /// at a time: one asked for while another waited on a long landing (a
+    /// stopped take's, an import's), of any practice, was dropped with no
+    /// word said, its title kept.
+    renames: HashMap<String, Retitle>,
+
+    /// A retitle failed, which the screen has not said yet.
+    rename_failed: bool,
 
     projects: Vec<PracticeSummary>,
 
@@ -158,20 +196,26 @@ impl HomeViewModel {
             delete_project: Command1::new(move |id: String| {
                 delete.delete_practice(&id).map_err(|e| e.to_string())
             }),
-            rename_project: Command1::new(move |(id, title): (String, String)| {
+            retitle: Arc::new(move |id: &str, title: &str| {
                 // A save of the practice still landing (a take stopped on
                 // its page, then Back) read it before this retitle, and the
                 // store settles a practice row both changed wholesale: landing
-                // after the retitle, it wrote the old title back. So the
-                // retitle reads once it has landed, as the return from the
-                // practice reads the list again, and is listed as landing
+                // after the retitle, it wrote the old title back (landing
+                // between its read and its write, the retitle wrote the
+                // save's change away). So the retitle reads once it has
+                // landed, however long that takes, as the practice's page
+                // holds its edits until then, and is listed as landing
                 // itself, so the practice opened meanwhile catches up after
-                // it.
-                finalizer.settled(&id);
+                // it. Nothing waits on it meanwhile: the card shows the
+                // title, and other practices' retitles run on their own
+                // (`execute_rename`).
+                finalizer.settled(id);
                 finalizer
-                    .landing(&id, || rename_practice(rename.as_ref(), &id, &title))
+                    .landing(id, || rename_practice(rename.as_ref(), id, title))
                     .map_err(|e| e.to_string())
             }),
+            renames: HashMap::new(),
+            rename_failed: false,
             projects: Vec::new(),
             disposed: false,
             missed_remote: false,
@@ -205,9 +249,15 @@ impl HomeViewModel {
         &self.delete_project
     }
 
-    /// The retitle's state.
-    pub fn rename_project(&self) -> &Command<SongPractice> {
-        &self.rename_project
+    /// Whether practice `id` has a retitle under way.
+    pub fn renaming(&self, id: &str) -> bool {
+        self.renames.contains_key(id)
+    }
+
+    /// Whether a retitle failed since the screen last said so
+    /// ([`HomeViewModel::clear_rename_result`]).
+    pub fn rename_failed(&self) -> bool {
+        self.rename_failed
     }
 
     /// `load.execute()`: starts a list read (Retry, and every reload); `None`
@@ -229,15 +279,52 @@ impl HomeViewModel {
         Some(Effect::Delete { id, run })
     }
 
-    /// Retitles practice `id` to `title` (on one line, trimmed), once what
-    /// is landing on it has landed; `None` for a blank title, or while a
-    /// retitle runs.
+    /// Retitles practice `id` to `title` (on one line, trimmed): its card
+    /// shows the title at once, and the store takes it once what is landing
+    /// on the practice has landed. Each practice's retitle runs on its own,
+    /// so one waiting on a long landing holds up no other; one asked for
+    /// while the practice's own still runs is saved after it (the last one
+    /// asked for), and is `None` here. `None` for a blank title too.
     pub fn execute_rename(&mut self, id: String, title: String) -> Option<Effect> {
         let title = vocara_model::util::name::one_line(&title);
         if title.is_empty() {
             return None;
         }
-        self.rename_project.execute((id, title)).map(Effect::Rename)
+        let card = self.projects.iter_mut().find(|p| p.id == id);
+        let before = card.map(|card| std::mem::replace(&mut card.title, title.clone()));
+        if let Some(running) = self.renames.get_mut(&id) {
+            running.next = Some(title);
+            return None;
+        }
+        self.renames.insert(
+            id.clone(),
+            Retitle {
+                title: title.clone(),
+                next: None,
+                before,
+            },
+        );
+        Some(self.retitle_effect(id, title))
+    }
+
+    /// The work of practice `id`'s retitle to `title`.
+    fn retitle_effect(&self, id: String, title: String) -> Effect {
+        let retitle = Arc::clone(&self.retitle);
+        let practice = id.clone();
+        Effect::Rename {
+            id,
+            run: Run::new(move || retitle(&practice, &title)),
+        }
+    }
+
+    /// Each card of a practice being retitled shows the title last asked
+    /// for: a list read before the store took it holds the old one.
+    fn show_renames(&mut self) {
+        for card in &mut self.projects {
+            if let Some(retitle) = self.renames.get(&card.id) {
+                card.title = retitle.shown().to_string();
+            }
+        }
     }
 
     /// Freshness-only reload when sync applied remote changes to any
@@ -264,11 +351,12 @@ impl HomeViewModel {
         self.replay_missed()
     }
 
+    /// Whether a command runs that a list read waits for. Not a retitle,
+    /// which may wait long on a landing: a list read meanwhile shows its
+    /// title ([`HomeViewModel::show_renames`]), and its landing owes a fresh
+    /// one.
     fn busy(&self) -> bool {
-        self.load.running()
-            || self.create_project.running()
-            || self.delete_project.running()
-            || self.rename_project.running()
+        self.load.running() || self.create_project.running() || self.delete_project.running()
     }
 
     /// Loads again for what [`missed_remote`](Self::missed_remote) owes, once
@@ -282,9 +370,11 @@ impl HomeViewModel {
     }
 
     /// Lands a command's outcome — the rest of its Dart action, then the
-    /// command's `finally` — and returns the load the finished command owes,
-    /// if any (Dart's `_replayMissed`, run as the command notified).
-    pub fn land(&mut self, landing: Landing) -> Option<Effect> {
+    /// command's `finally` — and returns what the finished command starts:
+    /// the load it owes, if any (Dart's `_replayMissed`, run as the command
+    /// notified), and a practice's retitle asked for while its last ran.
+    pub fn land(&mut self, landing: Landing) -> Vec<Effect> {
+        let mut effects = Vec::new();
         match landing {
             Landing::Loaded(outcome) => {
                 if self.load_epoch != self.list_epoch {
@@ -294,6 +384,7 @@ impl HomeViewModel {
                 } else if let Ok(projects) = &outcome {
                     self.listed = true;
                     self.projects = projects.clone();
+                    self.show_renames();
                 }
                 self.load.finish(outcome);
             }
@@ -314,23 +405,49 @@ impl HomeViewModel {
                 }
                 self.delete_project.finish(outcome);
             }
-            Landing::Renamed(outcome) => {
-                let outcome = *outcome;
-                if let Ok(practice) = &outcome {
-                    // The card reads its new title at once; a load then
-                    // brings the list in its order, the retitled practice
-                    // now the most recently changed.
-                    self.list_epoch += 1;
-                    if let Some(card) = self.projects.iter_mut().find(|p| p.id == practice.id) {
-                        card.title = practice.title.clone();
-                        card.updated_at = practice.updated_at;
+            Landing::Renamed { id, outcome } => {
+                let retitle = self.renames.remove(&id);
+                let next = retitle.as_ref().and_then(|r| r.next.clone());
+                let card = self.projects.iter_mut().find(|p| p.id == id);
+                // A load then brings the list as stored, in its order: the
+                // retitled practice now the most recently changed, a failed
+                // one's title as it is. One that read before this is stale.
+                self.list_epoch += 1;
+                self.missed_remote = true;
+                let saved = match &*outcome {
+                    Ok(practice) => {
+                        if let Some(card) = card {
+                            card.updated_at = practice.updated_at;
+                            if next.is_none() {
+                                card.title = practice.title.clone();
+                            }
+                        }
+                        Some(practice.title.clone())
                     }
-                    self.missed_remote = true;
+                    Err(_) => {
+                        self.rename_failed = true;
+                        let before = retitle.as_ref().and_then(|r| r.before.clone());
+                        if let (Some(card), None, Some(before)) = (card, &next, &before) {
+                            card.title = before.clone();
+                        }
+                        before
+                    }
+                };
+                if let Some(next) = next {
+                    self.renames.insert(
+                        id.clone(),
+                        Retitle {
+                            title: next.clone(),
+                            next: None,
+                            before: saved,
+                        },
+                    );
+                    effects.push(self.retitle_effect(id, next));
                 }
-                self.rename_project.finish(outcome);
             }
         }
-        self.replay_missed()
+        effects.extend(self.replay_missed());
+        effects
     }
 
     /// `createProject.clearResult()` (after the screen surfaced its error);
@@ -347,10 +464,10 @@ impl HomeViewModel {
         self.replay_missed()
     }
 
-    /// The retitle's `clearResult()`; see
+    /// Forgets that a retitle failed (after the screen said so); see
     /// [`HomeViewModel::clear_create_result`].
     pub fn clear_rename_result(&mut self) -> Option<Effect> {
-        self.rename_project.clear_result();
+        self.rename_failed = false;
         self.replay_missed()
     }
 
