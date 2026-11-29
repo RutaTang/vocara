@@ -1724,10 +1724,28 @@ fn pan_area(
     .into()
 }
 
-/// The zoom wheel's memory: whether Cmd (Ctrl off macOS) is held.
+/// The zoom wheel's memory: whether Cmd (Ctrl off macOS) is held, and the
+/// pan-zoom gesture that started over the lanes with the scale its pinch
+/// last zoomed them to.
 #[derive(Debug, Default)]
 struct ZoomState {
     command: bool,
+    held: Held,
+    scale: f64,
+}
+
+/// The zoom for a pinch's update from `from` to `to` (each its gesture's
+/// scale since its start, `PointerPanZoomUpdateEvent.scale`): a factor on
+/// the visible span, the ratio of the two (what Flutter's `InteractiveViewer`
+/// zoomed each update by within its range, `desiredScale / scale`), so
+/// fingers moving apart (a scale growing) narrow the span and zoom in. Each
+/// update zooms from where the last left the view, clamped to the zoom's
+/// range as it goes ([`Message::ZoomView`]): a pinch turned back at the
+/// zoom's end zooms back at once. `None` for no change (a scroll's update in
+/// the gesture carries the scale as it was) or no number.
+pub(super) fn pinch_zoom_factor(from: f64, to: f64) -> Option<f64> {
+    let factor = from / to;
+    (factor.is_finite() && factor > 0.0 && factor != 1.0).then_some(factor)
 }
 
 /// The zoom for a scroll of `y` px under Cmd (iced's sign: positive scrolls
@@ -1749,12 +1767,16 @@ pub(super) fn timeline_anchor(x: f32, bounds: Rectangle) -> f64 {
 }
 
 /// `content` (the lane list) zoomed by Cmd+wheel (Ctrl+wheel off macOS),
-/// a mouse's or a trackpad's, anchored at the time under the pointer
-/// ([`Message::ZoomView`]): neither the wheel over the zoom slider nor
-/// Ctrl+wheel over the arrange zoomed. Taken before the list sees it, so the
-/// list does not scroll too, and noted in `taken` so the [`pan_area`] does
-/// not pan on it. A wheel without the modifier passes on (Shift+wheel and a
-/// sideways one still pan).
+/// a mouse's or a trackpad's, or by a trackpad's pinch, anchored at the
+/// time under the pointer ([`Message::ZoomView`]): neither the wheel over
+/// the zoom slider nor Ctrl+wheel over the arrange zoomed, nor a pinch. Taken
+/// before the list sees it, so the list does not scroll too, and noted in
+/// `taken` so the [`pan_area`] does not pan on it. A pinch zooms by its
+/// scale ([`pinch_zoom_factor`]) in a gesture that started over the lanes,
+/// as Flutter routed a gesture to what its start hit; a two-finger scroll
+/// in the same gesture still pans and scrolls by its own moves. A wheel
+/// without the modifier passes on (Shift+wheel and a sideways one still
+/// pan).
 fn zoom_wheel(content: Element<'_, Message>, taken: Rc<Cell<bool>>) -> Element<'_, Message> {
     Wrap::<Message, ZoomState>::new(
         content,
@@ -1762,7 +1784,30 @@ fn zoom_wheel(content: Element<'_, Message>, taken: Rc<Cell<bool>>) -> Element<'
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 state.command = modifiers.command();
             }
-            Event::Mouse(mouse::Event::WheelScrolled { delta }) if state.command => {
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                match pan_zoom::current() {
+                    Scroll::Start { gesture, .. } if cursor.position_over(bounds).is_some() => {
+                        state.held.take(gesture);
+                        state.scale = 1.0;
+                    }
+                    Scroll::Update { gesture, .. } if state.held.holds(gesture) => {
+                        let scale = pan_zoom::scale();
+                        if let Some(factor) = pinch_zoom_factor(state.scale, scale) {
+                            state.scale = scale;
+                            let anchor = cursor
+                                .position()
+                                .map_or(0.5, |at| timeline_anchor(at.x, bounds));
+                            shell.capture_event();
+                            taken.set(true);
+                            shell.publish(Message::ZoomView { factor, anchor });
+                            return;
+                        }
+                    }
+                    _ => {}
+                }
+                if !state.command {
+                    return;
+                }
                 let Some(at) = cursor.position_over(bounds) else {
                     return;
                 };
@@ -2687,6 +2732,123 @@ mod animations {
         window.frame_sent(view(), &[(modifiers(Modifiers::SHIFT), None)], t0 + 3 * MS);
         let (_, sent) = window.frame_sent(view(), &[pad.lines(0.0, 1.0, t0)], t0 + 4 * MS);
         assert!(matches!(sent.as_slice(), [Message::PanView(_)]), "{sent:?}");
+    }
+
+    // A trackpad's pinch over the arrange did nothing. It zooms the view by
+    // its scale's ratio about the time under the pointer, through the zoom
+    // Cmd+wheel takes; it neither pans the timeline nor scrolls the list,
+    // and a swipe it joins still pans by the swipe's own moves.
+    #[test]
+    fn a_pinch_over_the_lanes_zooms_about_the_pointer_and_neither_pans_nor_scrolls() {
+        use crate::ui::core::widgets::pan_zoom::testing::Trackpad;
+        use iced_winit::gesture::Phase;
+
+        // 600 px of timeline over a minute: a pixel is 100 ms.
+        let width = 600.0 + TRACK_HEADER_W + 2.0 * TIMELINE_H_MARGIN;
+        // A white band atop the list, which a scroll would move.
+        let list = || {
+            let band = container(Space::new().width(Length::Fill).height(40))
+                .width(Length::Fill)
+                .style(fill(Color::WHITE));
+            scrollable(iced::widget::column![
+                band,
+                Space::new().width(Length::Fill).height(400)
+            ])
+            .width(Length::Fill)
+            .height(Length::Fill)
+        };
+        let view = || pan_area(list().into(), 60_000, Rc::new(Cell::new(false)));
+        let mut window = Frames::new(Size::new(width, 100.0));
+        // A quarter across the timeline part.
+        let x = TIMELINE_H_MARGIN + TRACK_HEADER_W + 150.0;
+        window.point_at(Point::new(x, 50.0));
+        let band = Point::new(x, 20.0);
+        let t0 = Instant::now();
+        let mut pad = Trackpad::new();
+        let pinch = [
+            pad.pinch(Phase::Began, 0.0, t0),
+            // Apart to twice the zoom: half the span.
+            pad.pinch(Phase::Changed, 1.0, t0 + MS),
+            // Back to √2 of it: from twice, the span √2 wider.
+            pad.pinch(Phase::Changed, -0.5, t0 + 2 * MS),
+            pad.pinch(Phase::Ended, 0.0, t0 + 3 * MS),
+        ];
+        let (_, sent) = window.frame_sent(view(), &pinch, t0 + 3 * MS);
+        let zooms: Vec<(f64, f64)> = sent
+            .iter()
+            .map(|m| match m {
+                Message::ZoomView { factor, anchor } => (*factor, *anchor),
+                other => panic!("a pinch zooms only: {other:?}"),
+            })
+            .collect();
+        let [(narrowed, at), (widened, again)] = zooms.as_slice() else {
+            panic!("{zooms:?}")
+        };
+        assert!((narrowed - 0.5).abs() < 1e-9, "{narrowed}");
+        assert!((widened - 2f64.sqrt()).abs() < 1e-9, "{widened}");
+        assert!((at - 0.25).abs() < 1e-6 && (again - 0.25).abs() < 1e-6);
+        window.frame(view(), &[], t0 + 100 * MS);
+        assert!(
+            near(window.pixel(band), Color::WHITE),
+            "the list did not scroll"
+        );
+        // A swipe the pinch joins: the swipe's moves pan (their -dx), the
+        // pinch's update zooms, nothing more.
+        let joined = [
+            pad.began(t0),
+            pad.changed(-6.0, 0.0, t0),
+            pad.pinch(Phase::Began, 0.0, t0),
+            pad.pinch(Phase::Changed, 1.0, t0),
+            pad.changed(-4.0, 0.0, t0),
+            pad.pinch(Phase::Ended, 0.0, t0),
+            pad.ended(t0),
+        ];
+        let (_, sent) = window.frame_sent(view(), &joined, t0 + 200 * MS);
+        let [Message::PanView(600), Message::ZoomView { factor, .. }, Message::PanView(400)] =
+            sent.as_slice()
+        else {
+            panic!("{sent:?}")
+        };
+        assert!((factor - 0.5).abs() < 1e-9, "{factor}");
+        // A swipe down the list moves the band, which the pinch did not.
+        let down = [pad.began(t0), pad.changed(0.0, -30.0, t0), pad.ended(t0)];
+        window.frame_sent(view(), &down, t0 + 300 * MS);
+        window.frame(view(), &[], t0 + 400 * MS);
+        assert!(!near(window.pixel(band), Color::WHITE), "a scroll moves it");
+    }
+
+    // A pinch that started off the lanes zooms nothing, as Flutter routed a
+    // gesture to what its start hit.
+    #[test]
+    fn a_pinch_that_started_off_the_lanes_zooms_nothing() {
+        use crate::ui::core::widgets::pan_zoom::testing::Trackpad;
+        use iced_winit::gesture::Phase;
+
+        let width = 600.0 + TRACK_HEADER_W + 2.0 * TIMELINE_H_MARGIN;
+        let view = || {
+            pan_area(
+                Space::new().width(Length::Fill).height(Length::Fill).into(),
+                60_000,
+                Rc::new(Cell::new(false)),
+            )
+        };
+        let mut window = Frames::new(Size::new(width, 100.0));
+        let t0 = Instant::now();
+        let mut pad = Trackpad::new();
+        window.point_at(Point::new(-10.0, 50.0));
+        window.frame_sent(view(), &[pad.pinch(Phase::Began, 0.0, t0)], t0);
+        window.point_at(Point::new(400.0, 50.0));
+        let (_, sent) = window.frame_sent(view(), &[pad.pinch(Phase::Changed, 1.0, t0)], t0 + MS);
+        assert!(sent.is_empty(), "{sent:?}");
+    }
+
+    #[test]
+    fn a_pinchs_zoom_is_its_scales_ratio() {
+        assert_eq!(pinch_zoom_factor(1.0, 2.0), Some(0.5), "apart: zoomed in");
+        assert_eq!(pinch_zoom_factor(2.0, 1.0), Some(2.0), "together: out");
+        assert_eq!(pinch_zoom_factor(2.0, 2.0), None, "a swipe's update");
+        assert_eq!(pinch_zoom_factor(1.0, f64::NAN), None);
+        assert_eq!(pinch_zoom_factor(1.0, 0.0), None);
     }
 
     #[test]

@@ -672,3 +672,76 @@ fn the_delete_clip_question_names_the_clip_by_its_take_and_start() {
         h.answer(DialogResult::Confirmed(false));
     }
 }
+
+// A trackpad's pinch over the arrange did nothing. Fingers moving apart
+// over a lane zoom the timeline in by the pinch's scale, keeping the time
+// under the pointer in place, through the zoom the slider reads.
+#[test]
+fn a_pinch_over_a_lane_zooms_about_the_pointers_time_and_the_slider_follows() {
+    use crate::ui::core::widgets::pan_zoom::testing::Trackpad;
+    use iced_winit::gesture::Phase;
+
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![take("t1", "Take 1")]),
+        ..Setup::default()
+    });
+    // The lanes' timeline starts right of the header column, which starts
+    // 14 px left of the section labels.
+    let section = h.find("Vocal takes").expect("the takes header").bounds();
+    let left = section.x - 14.0 + track_row::TRACK_HEADER_W;
+    let y = lane_at(&h, "Take 1").y;
+    let view = |h: &Harness| {
+        h.vm().with_playback(|p, host| {
+            (
+                p.view_start_ms(host),
+                p.view_span_ms(host),
+                p.timeline_zoom(host),
+            )
+        })
+    };
+    let mut ui = LiveUi::new(h.size);
+    let mut pad = Trackpad::new();
+    let t0 = Instant::now();
+    let mut anchors = Vec::new();
+    // Twice: 100 px into the timeline, then 300 px.
+    for (n, x) in [(0u64, left + 100.0), (1, left + 300.0)] {
+        let (start, span, zoom) = view(&h);
+        let at = t0 + Duration::from_millis(10 * n);
+        let sent = ui.run_sent(
+            h.screen.view(),
+            [
+                (live_ui::move_to(x, y), None),
+                pad.pinch(Phase::Began, 0.0, at),
+                // Apart to twice the zoom: half the span.
+                pad.pinch(Phase::Changed, 1.0, at),
+                pad.pinch(Phase::Ended, 0.0, at),
+            ],
+        );
+        let [Message::ZoomView { factor, anchor }] = sent.as_slice() else {
+            panic!("{sent:?}")
+        };
+        assert!((factor - 0.5).abs() < 1e-9, "{factor}");
+        let anchor = *anchor;
+        anchors.push(anchor);
+        h.feed(sent);
+        let (next_start, next_span, next_zoom) = view(&h);
+        assert_eq!(next_span, (span as f64 * 0.5).round() as i64);
+        // The time under the pointer, before and after.
+        let before = start as f64 + anchor * span as f64;
+        let after = next_start as f64 + anchor * next_span as f64;
+        assert!((after - before).abs() <= 1.0, "{after} for {before}");
+        assert!(
+            next_zoom > zoom,
+            "the slider follows: {next_zoom} after {zoom}"
+        );
+    }
+    // The anchors are the pointer's places across the timeline: 300 px is
+    // three times as far in as 100.
+    let [first, second] = anchors[..] else {
+        panic!("{anchors:?}")
+    };
+    assert!(
+        first > 0.0 && (second / first - 3.0).abs() < 1e-3,
+        "{anchors:?}"
+    );
+}

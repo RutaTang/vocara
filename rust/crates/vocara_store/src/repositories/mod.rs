@@ -19,7 +19,7 @@ pub mod technique_repository_drift;
 
 pub use song_practice_repository::SongPracticeRepository;
 pub use song_practice_repository_drift::SongPracticeRepositoryDrift;
-pub use technique_repository::TechniqueRepository;
+pub use technique_repository::{TechniqueName, TechniqueRepository};
 pub use technique_repository_drift::TechniqueRepositoryDrift;
 
 use std::sync::Arc;

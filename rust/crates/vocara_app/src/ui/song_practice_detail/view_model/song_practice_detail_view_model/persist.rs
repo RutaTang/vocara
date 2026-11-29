@@ -41,6 +41,7 @@ pub(in super::super) enum Pending {
     Edit(Box<EditStep>),
     Export,
     Techniques(Call),
+    TechniqueNames(Call),
     LyricsFile {
         call: Call,
         lrc: bool,
@@ -253,6 +254,13 @@ impl SongPracticeDetailViewModel {
                     _ => None,
                 };
                 self.c.reply(super::Reply::Techniques { call, techniques });
+            }
+            Pending::TechniqueNames(call) => {
+                let names = match output {
+                    Output::TechniqueNames(names) => names,
+                    _ => None,
+                };
+                self.c.reply(super::Reply::TechniqueNames { call, names });
             }
             Pending::LyricsFile { call, lrc } => self.lyrics_file_read(call, lrc, output),
         }

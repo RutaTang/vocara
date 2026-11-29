@@ -204,7 +204,9 @@ pub fn place(
         let rows = if bottom < top {
             0
         } else {
-            ((bottom - top) / gap).floor() as usize + 1
+            // Saturating: an endless well's rows (`inf as usize` is the
+            // most there is) overflowed.
+            (((bottom - top) / gap).floor() as usize).saturating_add(1)
         };
         while column.len() > rows {
             let Some(least) = column

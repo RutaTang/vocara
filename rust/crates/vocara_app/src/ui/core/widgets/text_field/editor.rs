@@ -60,6 +60,7 @@ pub use iced::widget::text_editor::{
     Action, Cursor, Edit, Line, LineEnding, Motion, Position, Selection,
 };
 
+use super::super::held_modifiers;
 use super::super::pan_zoom::{self, Scroll, TOUCH_SLOP};
 use super::show_on_screen::{self, Request};
 use super::toolbar::{self, Item};
@@ -223,23 +224,24 @@ impl<'a, Message> TextEditor<'a, Message> {
     }
 
     /// The caret's rectangle down the text (a pixel above and below its
-    /// line), or the line box of the selection's moving end (its first
-    /// line's when it was extended back); across, the text box: in layout
-    /// coordinates, what the view around is asked to show.
+    /// line), or the line box of the selection's moving end; across, the
+    /// text box: in layout coordinates, what the view around is asked to
+    /// show.
     fn caret_line(&self, layout: Layout<'_>, renderer: &Renderer) -> Rectangle {
         let text_bounds = layout.bounds().shrink(self.padding);
         let line = self.line_height_px(renderer);
         let internal = self.content.0.borrow();
-        let cursor = internal.editor.cursor();
-        let back = cursor.selection.is_some_and(|base| {
-            (cursor.position.line, cursor.position.column) < (base.line, base.column)
-        });
         let (top, height) = match selection(&internal.editor) {
             Selection::Caret(position) => {
                 (position.y - caret::OVERHANG, line + 2.0 * caret::OVERHANG)
             }
-            Selection::Range(ranges) => if back { ranges.first() } else { ranges.last() }
-                .map_or((0.0, line), |range| (range.y, range.height)),
+            // The moving end's own line, not the highlight's: iced's leaves
+            // out a line the selection covers none of, so a selection
+            // ending at a line's start was shown by the line above, and
+            // one of line breaks alone by the field's first line.
+            Selection::Range(_) => {
+                line_of(&internal.editor, internal.editor.cursor().position).unwrap_or((0.0, line))
+            }
         };
         Rectangle {
             y: text_bounds.y + top,
@@ -437,8 +439,13 @@ impl<'a, Message> TextEditor<'a, Message> {
             column: hit.index,
         };
         let (base, extent) = if focused {
-            let cursor = internal.editor.cursor();
-            (cursor.selection.unwrap_or(cursor.position), cursor.position)
+            // The selection's ends as drawn: after a triple click the
+            // cursor is where the line was clicked, and a ⇧-click dropped
+            // the start of the line.
+            selection_bounds(&internal.editor).unwrap_or_else(|| {
+                let caret = internal.editor.cursor().position;
+                (caret, caret)
+            })
         } else {
             let start = Position { line: 0, column: 0 };
             (start, start)
@@ -592,6 +599,117 @@ pub(super) fn word_at(
 /// buffer laid it out and draws it (`crate::ui::core::text`).
 fn line_box(buffer: &Buffer, line: &LayoutLine) -> LineBox {
     line.line_box(buffer.metrics().line_height, buffer.is_empty_paragraph())
+}
+
+/// Which of a line's visual lines `layout` the text position `column` (a
+/// byte) lies on: the last that starts at or before it (at a wrap, the
+/// line it starts).
+fn visual_line(layout: &[LayoutLine], column: usize) -> usize {
+    layout
+        .iter()
+        .rposition(|line| line.glyphs.first().map_or(0, |g| g.start) <= column)
+        .unwrap_or(0)
+}
+
+/// The top (from the text box's) and the height of the visual line of
+/// `editor` that `position` lies on ([`visual_line`]), where the buffer
+/// lays it out, as [`selection`] puts iced's lines: `None` when its line
+/// is not laid out.
+fn line_of(editor: &RendererEditor, position: Position) -> Option<(f32, f32)> {
+    let buffer = editor.buffer();
+    let layout = buffer.lines.get(position.line)?.layout_opt()?;
+    let visual = visual_line(layout, position.column);
+    let at = layout.get(visual)?;
+    let tall =
+        |lines: &[LayoutLine]| -> f32 { lines.iter().map(|v| line_box(buffer, v).height).sum() };
+    // The lines from the scroll's line to it (back to it, above the
+    // scroll), a line not laid out counting none, as iced counts it.
+    let laid_out = |lines: &[cosmic_text::BufferLine]| -> f32 {
+        lines
+            .iter()
+            .filter_map(cosmic_text::BufferLine::layout_opt)
+            .map(|layout| tall(layout))
+            .sum()
+    };
+    let scroll = buffer.scroll();
+    let from = scroll.line.min(buffer.lines.len());
+    let above = if position.line >= from {
+        laid_out(&buffer.lines[from..position.line])
+    } else {
+        -laid_out(&buffer.lines[position.line..from])
+    };
+    Some((
+        above + tall(&layout[..visual]) - scroll.vertical,
+        line_box(buffer, at).height,
+    ))
+}
+
+/// The ends of `editor`'s selection in text order, as cosmic-text's
+/// `selection_bounds` has them; `None` with none. iced's cursor gives a
+/// line or a word selection (a triple click's, iced's `SelectWord`) by
+/// where it was made, not by the lines or the words it covers, and iced's
+/// editor does not hand out cosmic-text's own: the kind is told by the
+/// text the selection copies.
+fn selection_bounds(editor: &RendererEditor) -> Option<(Position, Position)> {
+    let cursor = editor.cursor();
+    let base = cursor.selection?;
+    let key = |p: Position| (p.line, p.column);
+    let (start, end) = if key(base) <= key(cursor.position) {
+        (base, cursor.position)
+    } else {
+        (cursor.position, base)
+    };
+    let text = |line: usize| -> String {
+        editor
+            .line(line)
+            .map(|l| l.text.into_owned())
+            .unwrap_or_default()
+    };
+    let (first, last) = (text(start.line), text(end.line));
+    // What cosmic-text copies between `from` and `to`.
+    let copied = |from: Position, to: Position| -> String {
+        if from.line == to.line {
+            return first
+                .get(from.column..to.column)
+                .unwrap_or_default()
+                .to_string();
+        }
+        let mut copied = first.get(from.column..).unwrap_or_default().to_string();
+        for line in from.line + 1..to.line {
+            copied.push('\n');
+            copied.push_str(&text(line));
+        }
+        copied.push('\n');
+        copied.push_str(last.get(..to.column).unwrap_or_default());
+        copied
+    };
+    let at = |line, column| Position { line, column };
+    // A line selection covers its lines whole; a word selection, the words
+    // its ends are in.
+    let lines = (at(start.line, 0), at(end.line, last.len()));
+    let words = (
+        at(
+            start.line,
+            first
+                .unicode_word_indices()
+                .rev()
+                .map(|(i, _)| i)
+                .find(|&i| i < start.column)
+                .unwrap_or(0),
+        ),
+        at(
+            end.line,
+            last.unicode_word_indices()
+                .map(|(i, word)| i + word.len())
+                .find(|&i| i > end.column)
+                .unwrap_or(last.len()),
+        ),
+    );
+    let selected = editor.copy().unwrap_or_default();
+    [(start, end), lines, words]
+        .into_iter()
+        .find(|&(from, to)| copied(from, to) == selected)
+        .or(Some((start, end)))
 }
 
 /// Whether `editor` has text out of a box `height` tall: scrolled, or its
@@ -794,12 +912,8 @@ impl Content {
         else {
             return motion;
         };
-        // The visual line the caret is on: the last that starts at or
-        // before it (at a wrap, the line the caret starts).
-        let visual = layout
-            .iter()
-            .rposition(|line| line.glyphs.first().map_or(0, |g| g.start) <= position.column)
-            .unwrap_or(0);
+        // The visual line the caret is on.
+        let visual = visual_line(layout, position.column);
         let at_edge = if up {
             position.line == 0 && visual == 0
         } else {
@@ -860,8 +974,6 @@ pub struct State {
     /// It can be neither edited nor selected from: it takes no focus from
     /// the keyboard's traversal.
     disabled: bool,
-    /// The modifiers held, for a ⇧-click.
-    modifiers: keyboard::Modifiers,
     /// The keyboard's traversal focused it, or a key moved its caret or
     /// changed its text: after the frame that shows it, the view around
     /// it is asked to show its caret.
@@ -926,7 +1038,11 @@ impl State {
     fn schedule(&mut self, animate: bool) {
         let pending = self.reveal.take().unwrap_or_default();
         self.reveal = Some(Reveal {
-            drawn: false,
+            // One that waits past a drawn frame goes on waiting for the
+            // next alone, which lays this out too: put back to waiting for
+            // a frame, a key repeating faster than the frames held it off
+            // until the key was let go.
+            drawn: pending.drawn,
             animate: pending.animate || animate,
             jump: pending.jump || !animate,
         });
@@ -1261,9 +1377,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
         }
 
         match event {
-            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
-                state.modifiers = *modifiers;
-            }
+            Event::Keyboard(keyboard::Event::ModifiersChanged(_)) => held_modifiers::saw(event),
             Event::Window(window::Event::Unfocused) => {
                 if let Some(focus) = &mut state.focus {
                     focus.is_window_focused = false;
@@ -1345,8 +1459,10 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                 Update::Click(click) => {
                     // ⇧ held, the selection grows to the click, which a
                     // drag then carries on; without, iced's editor put the
-                    // caret there (the single-line field's grew).
-                    let expanded = state.modifiers.shift()
+                    // caret there (the single-line field's grew). Held as
+                    // the window has it: a dialog over the field took the
+                    // change when ⇧ was let go under it.
+                    let expanded = held_modifiers::held().shift()
                         && self.expand_selection(click.position(), state.focus.is_some());
                     let action = match click.kind() {
                         _ if expanded => None,

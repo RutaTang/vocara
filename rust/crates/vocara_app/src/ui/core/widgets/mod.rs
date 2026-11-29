@@ -12,6 +12,7 @@ pub mod dismissible;
 pub mod fading_scrollbar;
 pub mod fatal_open_screen;
 pub mod focus_traversal;
+pub mod held_modifiers;
 pub mod holds_keyboard;
 pub mod keyed;
 pub mod line_icon;

@@ -2686,6 +2686,20 @@ impl SongPracticeDetailViewModel {
         self.started(call)
     }
 
+    /// The names the technique markers read, the deleted techniques'
+    /// included (see [`TechniqueNames`](super::TechniqueNames)), or `None`
+    /// when they could not be read.
+    pub fn technique_names(&mut self) -> Started {
+        let call = self.next_call();
+        let repo = Arc::clone(&self.c.technique_repository);
+        self.c.job(
+            JobKind::Techniques,
+            Pending::TechniqueNames(call),
+            move || Output::TechniqueNames(repo.technique_names().ok()),
+        );
+        self.started(call)
+    }
+
     /// Adds a technique marker at `start_ms` (a point), or across
     /// `start_ms..end_ms` when `end_ms` is given and the span is long enough.
     #[must_use]

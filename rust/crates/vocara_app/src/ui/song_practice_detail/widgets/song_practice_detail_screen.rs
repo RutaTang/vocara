@@ -365,8 +365,9 @@ pub enum Message {
     /// A horizontal swipe over the lanes, or the scrollbar's thumb dragged:
     /// pan the view by this many ms (`vm.playback.panView`).
     PanView(i64),
-    /// Cmd+wheel over the lanes: zoom the view by `factor`, keeping the
-    /// time `anchor` across it (0 its left edge, 1 its right) in place.
+    /// Cmd+wheel or a trackpad's pinch over the lanes: zoom the view by
+    /// `factor`, keeping the time `anchor` across it (0 its left edge, 1
+    /// its right) in place.
     ZoomView {
         factor: f64,
         anchor: f64,
@@ -475,8 +476,8 @@ enum Awaited {
     Drop(u64),
     /// The technique list for the picker opened `seq`.
     Techniques(u64),
-    /// The technique list, for the names the markers read.
-    TechniqueNames,
+    /// The names the markers read, from the `read`th read.
+    TechniqueNames(u64),
     /// A lyrics file's import (`_importDrop`).
     LyricsImport(lyrics_panel::ImportTicket),
     /// The lyrics editor's Save.
@@ -785,6 +786,11 @@ pub struct SongPracticeDetailScreen {
     /// The last frame's time, what their drawing reads.
     dialog_now: Instant,
     picker_seq: u64,
+    /// The names reads started, and the newest whose names were taken in:
+    /// the reads run side by side, and an older one's reply landing after
+    /// a newer one's would have put the older names back.
+    names_read: u64,
+    names_taken: u64,
     /// Studio dialogs this page asked that have not answered yet.
     dialogs_open: usize,
     awaiting: HashMap<Call, Awaited>,
@@ -890,6 +896,8 @@ impl SongPracticeDetailScreen {
             closing_picker: None,
             dialog_now: Instant::now(),
             picker_seq: 0,
+            names_read: 0,
+            names_taken: 0,
             dialogs_open: 0,
             awaiting: HashMap::new(),
             runs: Vec::new(),

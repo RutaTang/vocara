@@ -15,7 +15,7 @@ use vocara_model::util::dart_date_time::DateTime;
 use super::common::{
     col, dart_type_name, dt, json_decode, json_text, ms, placeholders, stamped, update, upsert,
 };
-use super::{DebugLoadHook, TechniqueRepository};
+use super::{DebugLoadHook, TechniqueName, TechniqueRepository};
 use crate::dart;
 use crate::db::rows::{AssetRow, TechniqueMediaRow, TechniqueRow};
 use crate::db::{AppDatabase, AssetStore};
@@ -665,6 +665,22 @@ impl TechniqueRepository for TechniqueRepositoryDrift {
             self.writer
                 .journal("techniques", id, op::TOMBSTONE, &s.hlc, "", None)
         })
+    }
+
+    fn technique_names(&self) -> Result<HashMap<String, TechniqueName>> {
+        // A delete keeps the row, with its last name; nothing purges it.
+        let names = self.db.query(
+            "SELECT id, name, deleted_at IS NOT NULL FROM techniques",
+            [],
+            |row| {
+                let name = TechniqueName {
+                    name: row.get(1)?,
+                    deleted: row.get(2)?,
+                };
+                Ok((row.get::<_, String>(0)?, name))
+            },
+        )?;
+        Ok(names.into_iter().collect())
     }
 
     fn marker_count(&self, id: &str) -> Result<usize> {

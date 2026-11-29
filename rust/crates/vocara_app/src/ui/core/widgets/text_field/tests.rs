@@ -815,6 +815,122 @@ fn a_shift_click_in_a_multi_line_field_grows_the_selection_to_it() {
     assert_eq!(content.selection().as_deref(), Some(" beta gamma\nsec"));
 }
 
+/// A ⇧-click after a triple click grows the line's selection to it: the
+/// line stays selected whole. The ⇧-click grew it from where the line was
+/// clicked (iced's cursor for a line selection), which dropped the line's
+/// start.
+#[test]
+fn a_shift_click_after_a_triple_click_keeps_the_whole_line_selected() {
+    let mut content = Content::with_text("alpha beta gamma\nsecond line here\nthird one");
+    let mut window = window();
+    let run = |window: &mut Window, content: &mut Content, at: Point, events: &[Event]| {
+        let (messages, _) = window.run(prose(content, false), at, events, Instant::now());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+    };
+    let line = |n: f32, text: &str| Point::new(TEXT_X + width(text), LINE_TOP + LINE * n + 7.0);
+    for _ in 0..3 {
+        run(&mut window, &mut content, line(1.0, "second li"), &click());
+    }
+    assert_eq!(content.selection().as_deref(), Some("second line here"));
+    let shift = |modifiers| Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers));
+    let [down, up] = click();
+    let shift_click = [
+        shift(keyboard::Modifiers::SHIFT),
+        down,
+        up,
+        shift(keyboard::Modifiers::empty()),
+    ];
+    run(&mut window, &mut content, line(2.0, "third"), &shift_click);
+    assert_eq!(
+        content.selection().as_deref(),
+        Some("second line here\nthird")
+    );
+}
+
+impl Window {
+    /// What the fields in `view` last asked the view around them to show.
+    fn requests<'a, M>(&mut self, view: impl Into<Element<'a, M>>) -> Vec<show_on_screen::Request> {
+        let mut ui = UserInterface::build(
+            view,
+            self.size,
+            std::mem::take(&mut self.cache),
+            &mut self.renderer,
+        );
+        let mut take = show_on_screen::Take::default();
+        ui.operate(&self.renderer, &mut take);
+        self.cache = ui.into_cache();
+        take.0
+    }
+}
+
+/// A selection grown by the keyboard asks the view around to show the
+/// line its moving end is on. One ending at a line's start was shown by
+/// the line above it (iced's highlight has nothing on its last line), and
+/// one of a line break alone by the field's first line.
+#[test]
+fn a_keyboard_selection_reveals_the_line_its_moving_end_is_on() {
+    let mut content = Content::with_text("line zero\nline one\nline two\nline three");
+    let mut window = window();
+    let at = Point::new(TEXT_X + 1.0, MIDDLE);
+    let run = |window: &mut Window, content: &mut Content, events: &[Event]| {
+        let (messages, _) = window.run(prose(content, false), at, events, Instant::now());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        // The frame that lays out what the owner did, after which the
+        // field asks.
+        window.run(prose(content, false), at, &[], Instant::now());
+    };
+    // The top of what the field asks to show at once.
+    let jumped = |window: &mut Window, content: &Content| -> f32 {
+        let requests = window.requests(prose(content, false));
+        let jump = requests.iter().find(|r| !r.animate).expect("a jump");
+        jump.rect.y
+    };
+    run(&mut window, &mut content, &click());
+    let shift = keyboard::Modifiers::SHIFT;
+    let none = keyboard::Modifiers::empty();
+    // The caret on each line, for where its line box lies.
+    let mut caret_tops = Vec::new();
+    for _ in 0..3 {
+        run(&mut window, &mut content, &held(none, Named::ArrowDown));
+        caret_tops.push(jumped(&mut window, &content) + caret::OVERHANG);
+    }
+    let top_of = |line: usize| caret_tops[line - 1];
+
+    // The caret put at `column` of `line` (as an empty selection there: a
+    // move without one keeps the selection before).
+    let caret_at = |content: &mut Content, line, column| {
+        let at = Position { line, column };
+        content.move_to(editor::Cursor {
+            position: at,
+            selection: Some(at),
+        });
+    };
+
+    // From line one's start, ⇧↓ to line two's start.
+    caret_at(&mut content, 1, 0);
+    run(&mut window, &mut content, &held(shift, Named::ArrowDown));
+    assert_eq!(content.selection().as_deref(), Some("line one\n"));
+    assert_eq!(jumped(&mut window, &content), top_of(2));
+    // From line one's end, ⇧→ over its line break alone.
+    caret_at(&mut content, 1, "line one".len());
+    run(&mut window, &mut content, &held(shift, Named::ArrowRight));
+    assert_eq!(content.selection().as_deref(), Some("\n"));
+    assert_eq!(jumped(&mut window, &content), top_of(2));
+    // Back from line three's start over line two's break: line two.
+    caret_at(&mut content, 3, 0);
+    run(&mut window, &mut content, &held(shift, Named::ArrowLeft));
+    assert_eq!(content.selection().as_deref(), Some("\n"));
+    assert_eq!(jumped(&mut window, &content), top_of(2));
+}
+
 #[test]
 fn a_read_only_field_selects_and_copies_and_shows_no_caret() {
     let content = Content::with_text("https://example.com/download");
@@ -1713,6 +1829,131 @@ fn every_keyboard_move_and_edit_shows_a_multi_line_fields_caret() {
     run(&mut window, &mut content, &[key(Named::Delete)]);
     assert!(content.text().starts_with("ote0 "));
     assert_eq!(rows(&window), [0], "deleted");
+}
+
+/// A key repeating faster than the frames still has the view around follow
+/// the caret: each key put the reveal back to waiting for a frame, so none
+/// came until the key was let go.
+#[test]
+fn a_key_in_every_frame_still_reveals_the_caret() {
+    let lines: Vec<String> = (0..20).map(|i| format!("line {i}")).collect();
+    let mut content = Content::with_text(&lines.join("\n"));
+    let mut window = window();
+    let at = Point::new(TEXT_X + 1.0, MIDDLE);
+    // One frame: its events, its redraw, then the owner performs what the
+    // field published.
+    let frame = |window: &mut Window, content: &mut Content, events: &[Event]| {
+        let (messages, _) = window.run(prose(content, false), at, events, Instant::now());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+    };
+    frame(&mut window, &mut content, &click());
+    frame(&mut window, &mut content, &[]);
+    let mut revealed = Vec::new();
+    for _ in 0..6 {
+        frame(&mut window, &mut content, &[key(Named::ArrowDown)]);
+        let requests = window.requests(prose(&content, false));
+        revealed.push(requests.iter().any(|r| !r.animate));
+    }
+    assert_eq!(content.cursor().position.line, 6);
+    assert!(
+        revealed.chunks(2).all(|two| two.contains(&true)),
+        "{revealed:?}"
+    );
+}
+
+/// `field` with a layer over it that takes every key while `dialog` (as
+/// the app's dialogs do), under the app's root.
+fn under_a_dialog(field: Element<'_, Msg>, dialog: bool) -> Element<'_, Msg> {
+    use crate::ui::core::widgets::{held_modifiers, holds_keyboard::holds_keyboard};
+    let mut layers = iced::widget::stack![field];
+    if dialog {
+        layers = layers.push(holds_keyboard(Space::new()));
+    }
+    held_modifiers::track(layers)
+}
+
+/// The single-line field's selection.
+struct ReadSelection(Option<Option<(usize, usize)>>, Value);
+
+impl iced::advanced::widget::Operation for ReadSelection {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
+        operate(self);
+    }
+
+    fn custom(
+        &mut self,
+        _id: Option<&iced::widget::Id>,
+        _bounds: iced::Rectangle,
+        state: &mut dyn std::any::Any,
+    ) {
+        if let Some(state) = state.downcast_ref::<input::State>() {
+            self.0.get_or_insert(state.cursor().selection(&self.1));
+        }
+    }
+}
+
+/// ⇧ let go while a dialog over a field took the keys left the field
+/// holding it: a plain click in it afterwards grew the selection.
+#[test]
+fn shift_let_go_under_a_dialog_is_let_go_for_the_field_beneath() {
+    let modifiers = |m| Event::Keyboard(keyboard::Event::ModifiersChanged(m));
+    // A click at `first`, ⇧ held, a dialog up and ⇧ let go under it, the
+    // dialog gone, and a plain click at `then`.
+    let steps = |first: Point, then: Point| -> [(Point, Vec<Event>, bool); 4] {
+        [
+            (first, click().to_vec(), false),
+            (first, vec![modifiers(keyboard::Modifiers::SHIFT)], false),
+            (first, vec![modifiers(keyboard::Modifiers::empty())], true),
+            (then, click().to_vec(), false),
+        ]
+    };
+
+    let mut content = Content::with_text("alpha beta gamma\nsecond line here");
+    let mut window = window();
+    for (at, events, dialog) in steps(
+        Point::new(TEXT_X + width("alpha"), MIDDLE),
+        Point::new(TEXT_X + width("alpha beta"), MIDDLE),
+    ) {
+        let (messages, _) = window.run(
+            under_a_dialog(prose(&content, false), dialog),
+            at,
+            &events,
+            Instant::now(),
+        );
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+    }
+    assert_eq!(content.selection(), None, "the multi-line field");
+
+    let value = "one two three";
+    let mut window = self::window();
+    for (at, events, dialog) in steps(
+        Point::new(TEXT_X + width("one"), MIDDLE),
+        Point::new(TEXT_X + width("one two"), MIDDLE),
+    ) {
+        window.run(
+            under_a_dialog(field(value), dialog),
+            at,
+            &events,
+            Instant::now(),
+        );
+    }
+    let mut ui = UserInterface::build(
+        under_a_dialog(field(value), false),
+        window.size,
+        std::mem::take(&mut window.cache),
+        &mut window.renderer,
+    );
+    let mut read = ReadSelection(None, Value::new(value));
+    ui.operate(&window.renderer, &mut read);
+    assert_eq!(read.0, Some(None), "the single-line field");
 }
 
 /// ⌘↑ and ⌘↓ go to the start and the end of the text, as a macOS text

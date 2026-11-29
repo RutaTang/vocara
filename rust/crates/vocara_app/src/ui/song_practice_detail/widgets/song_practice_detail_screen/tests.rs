@@ -90,7 +90,7 @@ use vocara_services::recording_finalizer::{Finalizer, RecordingFinalizer};
 use vocara_services::source_separation_service::FakeSourceSeparationService;
 use vocara_services::spectrogram_service::{SpectrogramAnalyses, TakeAnalysisBundle};
 use vocara_services::waveform_service::WaveformResult;
-use vocara_store::repositories::{SongPracticeRepository, TechniqueRepository};
+use vocara_store::repositories::{SongPracticeRepository, TechniqueName, TechniqueRepository};
 use vocara_store::sync::sync_hashes::Loaded;
 
 use super::*;
@@ -235,13 +235,33 @@ impl SongPracticeRepository for MemRepo {
     }
 }
 
-/// The technique library.
+/// The technique library. A delete keeps the technique, as the store
+/// keeps its row.
 #[derive(Default)]
-struct MemTechniques(Mutex<Vec<Technique>>);
+struct MemTechniques(Mutex<Vec<(Technique, bool)>>);
 
 impl TechniqueRepository for MemTechniques {
     fn list_techniques(&self) -> vocara_store::Result<Vec<Technique>> {
-        Ok(guard(&self.0).clone())
+        Ok(guard(&self.0)
+            .iter()
+            .filter(|(_, deleted)| !deleted)
+            .map(|(t, _)| t.clone())
+            .collect())
+    }
+
+    fn technique_names(
+        &self,
+    ) -> vocara_store::Result<std::collections::HashMap<String, TechniqueName>> {
+        Ok(guard(&self.0)
+            .iter()
+            .map(|(t, deleted)| {
+                let name = TechniqueName {
+                    name: t.name.clone(),
+                    deleted: *deleted,
+                };
+                (t.id.clone(), name)
+            })
+            .collect())
     }
 
     fn get_technique(&self, _id: &str) -> vocara_store::Result<Technique> {
@@ -254,9 +274,9 @@ impl TechniqueRepository for MemTechniques {
 
     fn save_technique(&self, technique: &Technique) -> vocara_store::Result<Technique> {
         let mut list = guard(&self.0);
-        match list.iter_mut().find(|t| t.id == technique.id) {
-            Some(kept) => *kept = technique.clone(),
-            None => list.push(technique.clone()),
+        match list.iter_mut().find(|(t, _)| t.id == technique.id) {
+            Some((kept, _)) => *kept = technique.clone(),
+            None => list.push((technique.clone(), false)),
         }
         Ok(technique.clone())
     }
@@ -270,7 +290,9 @@ impl TechniqueRepository for MemTechniques {
     }
 
     fn delete_technique(&self, id: &str) -> vocara_store::Result<()> {
-        guard(&self.0).retain(|t| t.id != id);
+        for (t, deleted) in guard(&self.0).iter_mut() {
+            *deleted |= t.id == id;
+        }
         Ok(())
     }
 }
@@ -1001,7 +1023,9 @@ impl Fakes {
             .unwrap_or_else(|| Arc::new(RecordingFinalizer::for_testing()));
         let deps = Deps {
             repository: Arc::clone(&repo) as Arc<dyn SongPracticeRepository>,
-            technique_repository: Arc::new(MemTechniques(Mutex::new(setup.techniques))),
+            technique_repository: Arc::new(MemTechniques(Mutex::new(
+                setup.techniques.into_iter().map(|t| (t, false)).collect(),
+            ))),
             audio_files: Arc::clone(&files) as Arc<dyn AudioFiles>,
             spectrograms: if setup.analyses {
                 Arc::new(SmallAnalyses) as Arc<dyn SpectrogramAnalyses>
@@ -2686,8 +2710,8 @@ fn the_technique_picker_lists_the_library_and_adds_the_pick() {
 
 // A technique renamed in the library left its markers on the old name, and
 // one deleted left them reading like a newer technique of that name: a
-// marker reads its technique's name now, and one whose technique is gone
-// keeps the name it was made with, faint, saying so under the pointer.
+// marker reads its technique's name now, and one whose technique was
+// deleted its last name, faint, saying so under the pointer.
 #[test]
 fn a_marker_reads_its_techniques_name_now_and_says_when_it_was_deleted() {
     use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::DELETED_TECHNIQUE;
@@ -2705,10 +2729,14 @@ fn a_marker_reads_its_techniques_name_now_and_says_when_it_was_deleted() {
     t.technique_markers = vec![
         marker("m1", "T1", "Head voice", 1000),
         marker("m2", "T2", "Twang voice", 3000),
+        marker("m3", "T3", "Belt", 5000),
     ];
     let mut h = Harness::open(Setup {
         practice: practice(vec![t]),
-        techniques: vec![Technique::new("T1", "Falsetto", at(), at())],
+        techniques: vec![
+            Technique::new("T1", "Falsetto", at(), at()),
+            Technique::new("T2", "Twang voice", at(), at()),
+        ],
         ..Setup::default()
     });
     h.send(Message::Lyrics(lyrics_panel::Message::SetRightTab(
@@ -2716,7 +2744,7 @@ fn a_marker_reads_its_techniques_name_now_and_says_when_it_was_deleted() {
     )));
     assert!(h.shows("Falsetto"), "by its name now");
     assert!(!h.shows("Head voice"));
-    assert!(h.shows("Twang voice"), "gone: the name it was made with");
+    assert!(h.shows("Belt"), "no row here: the name it was made with");
     let remove_title = |h: &mut Harness, marker: &str| {
         h.send(Message::Lanes {
             track_id: "t1".into(),
@@ -2735,30 +2763,102 @@ fn a_marker_reads_its_techniques_name_now_and_says_when_it_was_deleted() {
         "Remove \u{201c}Falsetto\u{201d}?"
     );
 
-    // Renamed again in the library the picker opened: back on the page,
-    // the marker reads the new name.
+    // Renamed again in the library the picker opened, and the other one
+    // renamed then deleted: back on the page, the markers read the new
+    // names, the deleted one's said deleted. Before, that one went back
+    // to the name its marker was made with.
     h.techniques
         .save_technique(&Technique::new("T1", "Head register", at(), at()))
         .expect("renamed");
+    h.techniques
+        .save_technique(&Technique::new("T2", "Twang", at(), at()))
+        .expect("renamed");
+    h.techniques.delete_technique("T2").expect("deleted");
     let step = h.screen.on_returned();
     h.absorb(step);
     h.settle();
     assert!(h.shows("Head register"));
+    assert!(h.shows("Twang"));
+    assert!(!h.shows("Twang voice"));
     assert_eq!(
         remove_title(&mut h, "m1"),
         "Remove \u{201c}Head register\u{201d}?"
     );
+    use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::MarkerName;
+    let names = &h.screen.shown.technique_names;
     assert_eq!(
-        h.screen
-            .shown
-            .technique_names
-            .of(&marker("m2", "T2", "Twang voice", 0)),
-        crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::MarkerName {
-            name: "Twang voice",
+        names.of(&marker("m2", "T2", "Twang voice", 0)),
+        MarkerName {
+            name: "Twang",
+            deleted: true,
+        }
+    );
+    assert_eq!(
+        names.of(&marker("m3", "T3", "Belt", 0)),
+        MarkerName {
+            name: "Belt",
             deleted: true,
         }
     );
     assert!(DELETED_TECHNIQUE.contains("deleted from the library"));
+}
+
+// Every applied sync page read the names again, and the reads run side by
+// side: an older read's reply landing last put its older names back. Now
+// only a page that carries a technique reads them, and an older reply is
+// dropped.
+#[test]
+fn the_names_are_read_for_a_page_with_a_technique_and_an_older_reply_loses() {
+    use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
+        Job, JobKind,
+    };
+    use vocara_model::models::technique_marker::TechniqueMarker;
+    let mut t = take("t1", "Take 1");
+    t.technique_markers = vec![TechniqueMarker {
+        id: "m1".into(),
+        position_ms: 1000,
+        end_ms: None,
+        technique_id: "T1".into(),
+        technique_name: "Head voice".into(),
+        created_at: at(),
+        updated_at: at(),
+    }];
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![t]),
+        techniques: vec![Technique::new("T1", "Falsetto", at(), at())],
+        ..Setup::default()
+    });
+    let page = |techniques: &[&str]| RemoteApplied {
+        rows: Vec::new(),
+        practice_ids: Default::default(),
+        technique_ids: techniques.iter().map(|s| s.to_string()).collect(),
+    };
+    // The names reads a page starts, the rest of its work left unrun.
+    let reads = |h: &mut Harness, event: RemoteApplied| -> Vec<Job> {
+        h.screen
+            .handle(Message::RemoteApplied(event))
+            .work
+            .into_iter()
+            .filter_map(|work| match work {
+                Effect::Run(job) if job.kind() == JobKind::Techniques => Some(job),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(reads(&mut h, page(&[])).is_empty(), "no technique, no read");
+
+    let older = reads(&mut h, page(&["T1"])).pop().expect("a read");
+    let older = Message::Job(Landed::new(older.run()));
+    h.techniques
+        .save_technique(&Technique::new("T1", "Head register", at(), at()))
+        .expect("renamed");
+    let newer = reads(&mut h, page(&["T1"])).pop().expect("a read");
+    let newer = Message::Job(Landed::new(newer.run()));
+    h.send(newer);
+    h.send(older);
+    h.settle();
+    let m1 = h.track("t1").technique_markers[0].clone();
+    assert_eq!(h.screen.shown.technique_names.of(&m1).name, "Head register");
 }
 
 /// The characters the open note editor's field took.
