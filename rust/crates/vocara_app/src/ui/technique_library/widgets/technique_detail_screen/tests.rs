@@ -1489,3 +1489,30 @@ fn the_started_video_takes_the_pages_keys_and_its_fullscreen_covers_the_window()
     assert!(h.vm().is_recording_practice());
     assert!(tap(&h, Key::Named(Named::Space)).is_empty());
 }
+
+// A tag of 120 letters wrapped inside its 20 px pill, its second line
+// hanging below it into the next row. Each tag is one line now, cut short
+// with "…" at the page's widest, and whole in its tooltip; a tag shown
+// whole has none.
+#[test]
+fn a_long_tag_stays_on_one_line_in_its_pill_and_reads_whole_in_its_tooltip() {
+    use crate::ui::core::widgets::animated::testing::{near, Frames, BACKGROUND};
+    use crate::ui::core::widgets::material_tooltip::testing::shows_tip;
+    let labels = vec!["x".repeat(120), "Breath support".to_string()];
+    let view =
+        || -> Element<'_, Message> { container(tag_row(&labels)).width(600).padding(10).into() };
+    let size = Size::new(640.0, 200.0);
+    let mut window = Frames::new(size);
+    window.frame(view(), &[], std::time::Instant::now());
+    // Nothing drawn under the row of pills.
+    for y in 10 + TAG_HEIGHT as u32 + 1..80 {
+        for x in 10..610 {
+            let at = Point::new(x as f32, y as f32);
+            assert!(near(window.pixel(at), BACKGROUND), "{at:?}");
+        }
+    }
+    let long = Point::new(30.0, 10.0 + TAG_HEIGHT / 2.0);
+    let short = Point::new(10.0 + TAG_MAX_WIDTH + 4.0 + 20.0, 10.0 + TAG_HEIGHT / 2.0);
+    assert!(shows_tip(size, long, view), "cut short");
+    assert!(!shows_tip(size, short, view), "shown whole");
+}

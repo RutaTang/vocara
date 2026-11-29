@@ -77,6 +77,7 @@ use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
 use crate::ui::core::widgets::controls::{icon_button, popup_button};
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable, Fading};
 use crate::ui::core::widgets::line_icon::glyphs;
+use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::studio_button::studio_button;
 use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -1018,7 +1019,8 @@ fn card_face<'a>(t: &'a Technique, vm: &TechniqueLibraryViewModel) -> Element<'a
 fn tag_row<'a>(tags: &'a [String], vm: &TechniqueLibraryViewModel) -> Element<'a, Message> {
     let mut row = Row::new().spacing(4).align_y(Vertical::Center);
     for tag in tags.iter().take(MAX_CHIPS) {
-        row = row.push(container(tag_chip(tag, vm.is_tag_active(tag))).max_width(TAG_MAX_WIDTH));
+        let chip = container(tag_chip(tag, vm.is_tag_active(tag))).max_width(TAG_MAX_WIDTH);
+        row = row.push(with_whole_tag(chip, tag, TAG_MAX_WIDTH - 12.0));
     }
     let overflow = tags.len().saturating_sub(MAX_CHIPS);
     if overflow > 0 {
@@ -1034,6 +1036,26 @@ fn tag_row<'a>(tags: &'a [String], vm: &TechniqueLibraryViewModel) -> Element<'a
         );
     }
     row.into()
+}
+
+/// A tag `chip` reading `label` in `room` (its text's, inside its
+/// padding), with the whole label in a tooltip when it is wider than that
+/// on one line, cut short with "…": a long tag could not be read whole
+/// anywhere.
+pub(crate) fn with_whole_tag<'a, M: 'a>(
+    chip: impl Into<Element<'a, M>>,
+    label: &str,
+    room: f32,
+) -> Element<'a, M> {
+    let wide =
+        crate::ui::core::widgets::studio_text::line_width(label, type_scale::LABEL, font::REGULAR);
+    if wide > room + 0.5 {
+        material_tooltip(chip, label.to_string(), 6.0)
+            .max_width(320.0)
+            .into()
+    } else {
+        chip.into()
+    }
 }
 
 /// A tag (`DESIGN.md`: small, neutral): 18 px, radius 4, 11 px
