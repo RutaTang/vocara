@@ -1520,10 +1520,7 @@ fn a_rows_loop_edges_break_around_its_text_where_a_scroll_moved_it() {
             studio_text("Techniques").size(11.0),
             Space::new().width(1000),
         ];
-        let strip = scrollable(tabs)
-            .horizontal()
-            .width(Length::Fill)
-            .height(20);
+        let strip = scrollable(tabs).horizontal().width(Length::Fill).height(20);
         view::banded(
             column![Space::new().height(20), strip]
                 .width(Length::Fill)
@@ -1551,7 +1548,10 @@ fn a_rows_loop_edges_break_around_its_text_where_a_scroll_moved_it() {
     // An edge at `x` px in, against one 10 px before it, which tints that
     // column all the same but draws no edge down it.
     let drawn_at = |x: f32| {
-        let (through, beside) = (scrolled((x * 10.0) as i64), scrolled((x * 10.0) as i64 - 100));
+        let (through, beside) = (
+            scrolled((x * 10.0) as i64),
+            scrolled((x * 10.0) as i64 - 100),
+        );
         let column = (x0 + x) as usize;
         move |y: usize| through.pixel(column, y) != beside.pixel(column, y)
     };

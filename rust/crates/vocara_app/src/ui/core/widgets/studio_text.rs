@@ -658,8 +658,7 @@ pub(crate) fn line_clusters(
         ..spec.clone()
     };
     let laid = lay_out(font_system, &one_line, Size::INFINITE);
-    (laid.buffer.lines.len() == 1)
-        .then(|| (glyph_clusters(&laid.buffer), laid.min_bounds.width))
+    (laid.buffer.lines.len() == 1).then(|| (glyph_clusters(&laid.buffer), laid.min_bounds.width))
 }
 
 /// `frame.fill_text(text)` with `spacing` px after every glyph

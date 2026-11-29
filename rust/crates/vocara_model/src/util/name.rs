@@ -44,7 +44,9 @@ mod tests {
             one_line(" Réverbération longue du bus\u{2029}copie\n"),
             "Réverbération longue du bus copie"
         );
-        for b in ["\n", "\r", "\r\n", "\u{1C}", "\u{1D}", "\u{1E}", "\u{85}", "\u{2028}", "\u{2029}"] {
+        for b in [
+            "\n", "\r", "\r\n", "\u{1C}", "\u{1D}", "\u{1E}", "\u{85}", "\u{2028}", "\u{2029}",
+        ] {
             assert_eq!(one_line(&format!("Bus{b}copy")), "Bus copy", "{b:?}");
             assert_eq!(without_breaks(&format!("Take{b}")), "Take ", "{b:?}");
         }

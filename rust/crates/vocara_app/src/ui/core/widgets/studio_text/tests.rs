@@ -466,8 +466,15 @@ fn a_middle_ellipsis_over_a_name_with_a_paragraph_break_cuts_it_at_the_end() {
             let laid = middle(&name, size, width);
             let shown = laid.shown.expect("cut");
             let head = shown.strip_suffix(ELLIPSIS).expect("cut at the end");
-            assert!(first.starts_with(head) && !head.is_empty(), "{name:?}: {shown:?}");
-            assert!(laid.min_bounds.width <= width + 0.01, "{name:?}: {:?}", laid.min_bounds);
+            assert!(
+                first.starts_with(head) && !head.is_empty(),
+                "{name:?}: {shown:?}"
+            );
+            assert!(
+                laid.min_bounds.width <= width + 0.01,
+                "{name:?}: {:?}",
+                laid.min_bounds
+            );
         }
     }
 }

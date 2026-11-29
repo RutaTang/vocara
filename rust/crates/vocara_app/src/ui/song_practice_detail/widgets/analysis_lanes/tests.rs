@@ -740,7 +740,12 @@ fn an_empty_lanes_playhead_measures_its_hint_once() {
     }
     assert_eq!(measures() - before, 1);
     // Another hint is measured for itself.
-    let _ = ui.snapshot(hint_with_playhead::<Message>(ANALYZING_HINT, 6_000, 10_000, 0));
+    let _ = ui.snapshot(hint_with_playhead::<Message>(
+        ANALYZING_HINT,
+        6_000,
+        10_000,
+        0,
+    ));
     assert_eq!(measures() - before, 2);
 }
 
