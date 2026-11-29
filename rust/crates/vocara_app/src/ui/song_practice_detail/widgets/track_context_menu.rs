@@ -48,6 +48,7 @@ use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, no_scrollbar,
 use crate::ui::core::widgets::gesture::{any_tap_event, AnyTap};
 use crate::ui::core::widgets::material_tooltip::name_tooltip;
 use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::DELETED_TECHNIQUE;
 
 // ------------------------------------------------------------------- tints
 
@@ -529,8 +530,9 @@ fn scrolling_list_cap(room: f32) -> f32 {
 
 /// A technique marker's menu, at the marker: its technique's name and its
 /// time as a header, then Open in library (when the technique is still in
-/// the library: `technique_id`) and Remove marker…. A click on a marker went
-/// straight to "Remove …?", with no way to see or open it.
+/// the library: `technique_id`; else a line under the header saying it was
+/// deleted from it) and Remove marker…. A click on a marker went straight
+/// to "Remove …?", with no way to see or open it.
 pub fn technique_marker_menu<'a>(
     name: &str,
     time: &str,
@@ -561,7 +563,28 @@ pub fn technique_marker_menu<'a>(
     .height(MENU_ROW_HEIGHT)
     .padding([0.0, ROW_PADDING_X])
     .center_y(MENU_ROW_HEIGHT);
-    let mut rows = column![header, menu_divider()];
+    let mut rows = column![header];
+    // Its technique deleted from the library, it has nothing to open
+    // there: the header says why, as the lane's tooltip and the Techniques
+    // tab do (the menu left Open in library out and said nothing).
+    if technique_id.is_none() {
+        rows = rows.push(
+            container(
+                studio_text(DELETED_TECHNIQUE)
+                    .size(type_scale::LABEL)
+                    .line_height(Pixels(14.0))
+                    .color(Studio::TEXT_FAINT)
+                    .width(Length::Fill),
+            )
+            .padding(Padding {
+                top: 0.0,
+                right: ROW_PADDING_X,
+                bottom: 4.0,
+                left: ROW_PADDING_X,
+            }),
+        );
+    }
+    rows = rows.push(menu_divider());
     if let Some(id) = technique_id {
         rows = rows.push(menu_row(
             Some(Icon::Library),

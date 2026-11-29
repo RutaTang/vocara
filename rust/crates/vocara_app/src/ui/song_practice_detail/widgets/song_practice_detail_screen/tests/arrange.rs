@@ -542,6 +542,10 @@ fn a_technique_markers_menu_names_it_opens_it_in_the_library_or_removes_it() {
     open(&mut h);
     assert!(h.dialog.is_none(), "asked nothing yet");
     assert!(h.shows("Twang") && h.shows("0:05"), "its name and time");
+    assert!(
+        !h.shows(crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::DELETED_TECHNIQUE),
+        "its technique still there"
+    );
     h.click(OPEN_IN_LIBRARY);
     assert_eq!(
         h.navigations,
@@ -554,9 +558,11 @@ fn a_technique_markers_menu_names_it_opens_it_in_the_library_or_removes_it() {
 }
 
 // A marker whose technique was deleted from the library has nothing to open
-// there: its menu offers the remove alone, under the name it was made with.
+// there: its menu offers the remove alone, under the name it was made with,
+// and says why (it left Open in library out and said nothing).
 #[test]
 fn a_deleted_techniques_marker_menu_offers_no_open_in_library() {
+    use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::DELETED_TECHNIQUE;
     use crate::ui::song_practice_detail::widgets::track_context_menu::{
         OPEN_IN_LIBRARY, REMOVE_MARKER,
     };
@@ -569,6 +575,7 @@ fn a_deleted_techniques_marker_menu_offers_no_open_in_library() {
     assert!(h.shows("Twang"), "the name it was made with");
     assert!(h.shows(REMOVE_MARKER));
     assert!(!h.shows(OPEN_IN_LIBRARY));
+    assert!(h.shows(DELETED_TECHNIQUE), "why");
 }
 
 // A marker's menu, or a cluster's, whose marks another device deleted drew
