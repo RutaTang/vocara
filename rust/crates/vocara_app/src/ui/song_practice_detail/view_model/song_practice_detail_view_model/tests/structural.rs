@@ -191,7 +191,7 @@ fn a_file_that_cannot_be_read_says_so() {
     *guard(&f.files.fail_next_read) = true;
     let call = s.call(|vm| vm.add_vocal_take("/src/gone.wav"));
     s.await_reply(call);
-    assert_eq!(s.toasts, ["The file couldn't be read."]);
+    assert_eq!(s.toasts, ["The file couldn\u{2019}t be read."]);
 }
 
 #[test]
@@ -205,7 +205,7 @@ fn a_failed_write_does_not_blame_the_file() {
     let call = s.call(|vm| vm.add_vocal_take(&source.to_string_lossy()));
     s.await_reply(call);
     assert_eq!(s.toasts.len(), 1);
-    assert_ne!(s.toasts[0], "The file couldn't be read.");
+    assert_ne!(s.toasts[0], "The file couldn\u{2019}t be read.");
 }
 
 // --- Parallel paths kept consistent --------------------------------------------------
@@ -1698,7 +1698,7 @@ fn an_edit_made_while_a_save_is_failing_in_flight_survives() {
     );
     assert!(s
         .toasts
-        .contains(&"Couldn't save your changes.".to_string()));
+        .contains(&"Couldn\u{2019}t save your changes.".to_string()));
 }
 
 // --- A failed save that could not revert ---------------------------------------------

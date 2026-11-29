@@ -45,7 +45,7 @@ pub struct SeparationResult {
 pub enum SeparationError {
     /// The user cancelled (or the app is quitting): a benign stop, not an
     /// error (Dart's `SeparationCancelled`).
-    #[error("Separation cancelled")]
+    #[error("Separation canceled")]
     Cancelled,
     /// The run failed, with the message the UI shows (Dart's
     /// `FormatException` messages, verbatim).

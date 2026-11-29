@@ -100,7 +100,7 @@ fn a_copy_that_can_update_itself_is_offered_update_now() {
     let fake = super::testing::updates(false);
     fake.updater.prepare();
     assert!(shows(&updates, &fake.updater, "Vocara 9.9.9 is available."));
-    assert!(shows(&updates, &fake.updater, "What's new"));
+    assert!(shows(&updates, &fake.updater, "What\u{2019}s new"));
     assert!(shows(&updates, &fake.updater, "Update now"));
     assert!(!shows(&updates, &fake.updater, "Download"));
     // Not yet known whether it can (the check off the UI thread has not
@@ -278,7 +278,7 @@ fn download_opens_the_dialog_with_notes_a_reason_and_a_selectable_url() {
         assert!(ui.find("New voiceprint views.").is_ok());
         assert!(ui
             .find(
-                "Vocara can't update itself here: this release offers no download Vocara can \
+                "Vocara can\u{2019}t update itself here: this release offers no download Vocara can \
                  install by itself."
             )
             .is_ok());
@@ -309,7 +309,7 @@ fn the_fallback_says_why_this_copy_cannot_update_itself() {
     let dialog = UpdateDownloadDialog::new(release(Some(&image())), updater);
     assert!(dialog_shows(
         &dialog,
-        "Vocara can't update itself here: Vocara is not running from an installed app."
+        "Vocara can\u{2019}t update itself here: Vocara is not running from an installed app."
     ));
     assert!(dialog_shows(&dialog, "Open Download Page"));
 }
@@ -464,13 +464,14 @@ fn the_dialog_says_the_update_waits_for_the_take_and_can_be_cancelled() {
 fn a_failure_in_the_dialog_offers_try_again_and_the_release_page() {
     let fake = updates(false);
     fake.updater.prepare();
-    *fake.installer.fails_with.lock().unwrap() = Some("the update's signature is invalid".into());
+    *fake.installer.fails_with.lock().unwrap() =
+        Some("the update\u{2019}s signature is invalid".into());
     let mut dialog = UpdateDownloadDialog::new(release(Some(&image())), fake.updater.clone());
     dialog.update(DialogMessage::Confirm);
     fake.settle();
     assert!(dialog_shows(
         &dialog,
-        "Update failed: the update's signature is invalid"
+        "Update failed: the update\u{2019}s signature is invalid"
     ));
     let messages = dialog_messages(&dialog, |ui| {
         ui.click("Open Download Page").expect("the release page");

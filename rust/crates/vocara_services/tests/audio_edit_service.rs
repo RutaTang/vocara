@@ -844,7 +844,7 @@ fn a_take_whose_file_is_not_on_this_device_is_called_missing_not_compressed() {
     let missing = "asset://0123456789abcdef";
     let edit = service(dir.path());
     let says_missing = |r: Result<String>| match r {
-        Err(AudioEditError::Format(m)) => assert!(m.contains("isn't on this device"), "{m}"),
+        Err(AudioEditError::Format(m)) => assert!(m.contains("isn\u{2019}t on this device"), "{m}"),
         other => panic!("{other:?}"),
     };
 

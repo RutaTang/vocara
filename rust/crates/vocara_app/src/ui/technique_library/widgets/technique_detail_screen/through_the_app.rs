@@ -176,7 +176,7 @@ fn the_library_opens_a_technique_and_back_returns_to_it() {
     );
     // Its page loaded: the name in the header, the read view's actions.
     assert!(shows(&app, "Twang"));
-    assert!(shows(&app, "Edit") && shows(&app, "Delete"));
+    assert!(shows(&app, "Edit") && shows(&app, DELETE_TIP));
     assert!(shows(&app, "Examples"));
     assert!(!shows(&app, "New technique"), "the library is covered");
 
@@ -215,11 +215,11 @@ fn a_deep_linked_technique_deleted_lands_on_the_library() {
     let repo = library.technique_repo.clone();
     let mut app = boot(library, &crate::router::technique_detail(&id));
 
-    click(&mut app, "Delete");
+    click(&mut app, DELETE_TIP);
     assert_eq!(app.dialogs(), 1);
     assert!(shows(&app, "Delete \u{201c}Twang\u{201d}?"));
-    // The dialog's own Delete (the header's is the first).
-    click_nth(&mut app, "Delete", 1);
+    // The dialog's own Delete.
+    click(&mut app, "Delete");
     assert_eq!(app.dialogs(), 0);
 
     assert!(
@@ -427,9 +427,9 @@ fn refused_delete() -> App {
     let (library, _) = seeded();
     let mut app = boot_over(library, "/techniques", refusing_writes);
     click(&mut app, "Twang");
+    click(&mut app, DELETE_TIP);
+    // The dialog's own Delete.
     click(&mut app, "Delete");
-    // The dialog's own Delete (the header's is the first).
-    click_nth(&mut app, "Delete", 1);
     assert_eq!(technique(&app).1.snack(), Some(DELETE_FAILED));
     app
 }

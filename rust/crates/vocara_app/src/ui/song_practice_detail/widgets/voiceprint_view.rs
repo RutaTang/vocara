@@ -688,7 +688,7 @@ fn ltas_body<'a>(ltas: &Ltas, live: bool) -> Element<'a, Message> {
     // like the dock's other readouts.
     let stats = row![
         readout(Readout::new(
-            "Singer's formant",
+            "Singer\u{2019}s formant",
             db_or_dash(ltas.singers_formant_db)
         )),
         readout(Readout::new("Brightness α", db_or_dash(ltas.alpha_ratio))),
@@ -1436,7 +1436,7 @@ fn live_metrics_bar<'a>(m: &MonitorState) -> Element<'a, Message> {
     row![
         metric_chip(
             "Ring",
-            "Singer's-formant ring (3 kHz projection)",
+            "Singer\u{2019}s-formant ring (3 kHz projection)",
             m.ring(),
             m.ring_avg(),
             TIMBRE_RING,
@@ -1494,7 +1494,7 @@ fn metrics_bar<'a>(
         f0_chip(pitch),
         metric_chip(
             "Ring",
-            "Singer's-formant ring (3 kHz projection): higher carries more",
+            "Singer\u{2019}s-formant ring (3 kHz projection): higher carries more",
             at(&m.ring),
             m.ring_avg,
             TIMBRE_RING,
@@ -1936,7 +1936,7 @@ fn formant_legend<'a>() -> Element<'a, Message> {
         (Swatch::Dot(FORMANT_COLORS[2]), "F3".to_string()),
         (
             Swatch::Block(wash_key(SINGERS_FORMANT_BAND)),
-            "Singer's formant".to_string(),
+            "Singer\u{2019}s formant".to_string(),
         ),
     ])
 }
@@ -1968,7 +1968,7 @@ fn spectrum_legend<'a>(formants: &[f64]) -> Element<'a, Message> {
     entries.push((Swatch::Line(SPECTRUM_ENVELOPE), "Envelope".to_string()));
     entries.push((
         Swatch::Block(wash_key(SINGERS_FORMANT_BAND)),
-        "Singer's formant".to_string(),
+        "Singer\u{2019}s formant".to_string(),
     ));
     legend(entries)
 }

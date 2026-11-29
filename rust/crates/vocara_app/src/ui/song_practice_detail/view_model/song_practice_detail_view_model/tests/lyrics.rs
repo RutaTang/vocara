@@ -100,7 +100,7 @@ fn a_failed_lyrics_save_reverts_the_optimistic_lines_and_toasts() {
     );
     assert!(s
         .toasts
-        .contains(&"Couldn't save your changes.".to_string()));
+        .contains(&"Couldn\u{2019}t save your changes.".to_string()));
 }
 
 #[test]

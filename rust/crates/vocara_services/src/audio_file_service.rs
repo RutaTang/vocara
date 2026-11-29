@@ -159,7 +159,11 @@ impl AudioFileService {
         // for good, and a link to a device (/dev/zero) copied up to the cap.
         let meta = match fs::metadata(source_path) {
             Ok(m) if m.is_file() => m,
-            _ => return Err(AudioFileError::Format("The file couldn't be read.".into())),
+            _ => {
+                return Err(AudioFileError::Format(
+                    "The file couldn\u{2019}t be read.".into(),
+                ))
+            }
         };
         if meta.len() == 0 {
             return Err(AudioFileError::Format("This file is empty.".into()));

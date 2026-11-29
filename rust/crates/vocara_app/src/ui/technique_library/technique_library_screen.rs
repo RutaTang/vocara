@@ -89,9 +89,9 @@ use crate::ui::{Screen, SnackBar, Update};
 use crate::util::ActionError;
 
 /// The snack bar after a create that did not happen.
-pub const CREATE_FAILED: &str = "Couldn't create the technique.";
+pub const CREATE_FAILED: &str = "Couldn\u{2019}t create the technique.";
 /// The snack bar after a delete that did not happen.
-pub const DELETE_FAILED: &str = "Couldn't delete the technique.";
+pub const DELETE_FAILED: &str = "Couldn\u{2019}t delete the technique.";
 
 /// How long a snack bar shows (Material's default, 4 s).
 pub const SNACK_DURATION: Duration = Duration::from_millis(4000);
@@ -123,6 +123,15 @@ pub const CARD_SPACING: f32 = 16.0;
 pub const MAX_CHIPS: usize = 3;
 /// The widest a tag on a card gets before it is ellipsized.
 pub const TAG_MAX_WIDTH: f32 = 112.0;
+
+/// How far a card's name stops short of its padding, for the trash its
+/// hover shows at the top right: 6 px in, a panel button wide, 4 px clear
+/// of the name, less the card's 12 px padding.
+pub const TRASH_ROOM: f32 = 6.0 + height::PANEL_BUTTON + 4.0 - 12.0;
+
+/// The trash button's tooltip, on a card and on the technique's page: the
+/// page's said "Delete", the card's "Delete technique".
+pub const DELETE_TIP: &str = "Delete technique";
 /// The tag row's height.
 pub const TAG_HEIGHT: f32 = 18.0;
 
@@ -927,7 +936,7 @@ fn card<'a>(t: &'a Technique, vm: &TechniqueLibraryViewModel) -> Element<'a, Mes
                 },
             )
             .panel()
-            .tooltip("Delete technique"),
+            .tooltip(DELETE_TIP),
         )
         .style(|_| boxed(Some(FILL_HOVERED), radius::CONTROL, None)),
     )
@@ -941,13 +950,19 @@ fn card<'a>(t: &'a Technique, vm: &TechniqueLibraryViewModel) -> Element<'a, Mes
 /// `TEXT_SECONDARY`, two lines at most), then the tags and, at the right,
 /// the examples it has (an audio or video glyph and their count).
 fn card_face<'a>(t: &'a Technique, vm: &TechniqueLibraryViewModel) -> Element<'a, Message> {
-    let name = studio_text(t.name.as_str())
-        .size(type_scale::TITLE)
-        .font(font::SEMIBOLD)
-        .line_height(iced::Pixels(18.0))
-        .color(Studio::TEXT_PRIMARY)
-        .width(Length::Fill)
-        .ellipsis(1);
+    // Short of the trash the hovered card shows at its top right (6 in,
+    // a panel button wide, 4 clear of the name), so a long name keeps its
+    // "…": it ran on under the trash, cut through a letter.
+    let name = row![
+        studio_text(t.name.as_str())
+            .size(type_scale::TITLE)
+            .font(font::SEMIBOLD)
+            .line_height(iced::Pixels(18.0))
+            .color(Studio::TEXT_PRIMARY)
+            .width(Length::Fill)
+            .ellipsis(1),
+        Space::new().width(TRASH_ROOM),
+    ];
     let subtitle = dart_string::trim(&t.summary);
     let summary: Element<'a, Message> = if subtitle.is_empty() {
         Space::new().into()

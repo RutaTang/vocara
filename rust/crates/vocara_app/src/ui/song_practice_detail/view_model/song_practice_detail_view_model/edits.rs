@@ -2235,7 +2235,7 @@ impl SongPracticeDetailViewModel {
         // other clips' audio.
         if top.clips.len() > 1 || bottom.clips.len() > 1 {
             self.c
-                .toast("These takes have multiple clips and can't be merged into one lane.");
+                .toast("These takes have multiple clips and can\u{2019}t be merged into one lane.");
             return self.finish();
         }
         // Single-clip lanes: each lane's clip IS the lane (same span).

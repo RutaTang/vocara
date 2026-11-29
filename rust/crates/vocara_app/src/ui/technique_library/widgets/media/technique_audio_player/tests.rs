@@ -68,7 +68,7 @@ fn an_audio_example_whose_file_is_missing_shows_as_unavailable_and_leaks_no_play
     {
         let mut ui = simulator(audio.view(false));
         assert!(ui.find(UNAVAILABLE_CLIP_MESSAGE).is_ok());
-        assert!(UNAVAILABLE_CLIP_MESSAGE.contains("isn't on this device"));
+        assert!(UNAVAILABLE_CLIP_MESSAGE.contains("isn\u{2019}t on this device"));
     }
     assert!(audio.is_unavailable() && !audio.has_player());
     drop(audio);

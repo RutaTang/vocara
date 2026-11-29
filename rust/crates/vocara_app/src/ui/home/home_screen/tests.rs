@@ -1048,7 +1048,7 @@ fn update_now_from_the_banner_downloads_and_installs() {
     services.self_update = fake.updater.clone();
     let mut home = Home::mount(services);
     home.fire(Timer::UpdateCheck);
-    assert!(home.shows("What's new"));
+    assert!(home.shows("What\u{2019}s new"));
     home.click("Update now");
     fake.let_through(1);
     fake.wait_for(&Phase::Downloading {
@@ -1075,7 +1075,7 @@ fn whats_new_opens_the_dialog_with_update_now() {
     services.self_update = fake.updater.clone();
     let mut home = Home::mount(services);
     home.fire(Timer::UpdateCheck);
-    home.click("What's new");
+    home.click("What\u{2019}s new");
     let Some(DialogRequest {
         dialog: Dialog::UpdateDownload(dialog),
         ..

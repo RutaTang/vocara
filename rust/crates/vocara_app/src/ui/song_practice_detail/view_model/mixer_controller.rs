@@ -1129,7 +1129,7 @@ impl MixerController {
             return None;
         }
         if self.bus_route_would_cycle(host, bus_id, Some(target_bus_id)) {
-            host.toast("Can't send there — it would create a feedback loop.");
+            host.toast("Can\u{2019}t send there — it would create a feedback loop.");
             return None;
         }
         let next = SongPractice {
@@ -1193,7 +1193,7 @@ impl MixerController {
             return None;
         }
         if self.bus_route_would_cycle(host, bus_id, Some(target_bus_id)) {
-            host.toast("Can't send there — it would create a feedback loop.");
+            host.toast("Can\u{2019}t send there — it would create a feedback loop.");
             return None;
         }
         let next = SongPractice {
@@ -1482,7 +1482,7 @@ impl MixerController {
             return None;
         }
         if self.bus_route_would_cycle(host, bus_id, output_bus_id) {
-            host.toast("Can't route there — it would create a feedback loop.");
+            host.toast("Can\u{2019}t route there — it would create a feedback loop.");
             return None;
         }
         let removed = practice

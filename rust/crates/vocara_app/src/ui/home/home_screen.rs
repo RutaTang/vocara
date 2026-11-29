@@ -113,7 +113,7 @@ pub const CONSENT_BODY: &str = "Vocara can ask GitHub for a newer release each t
      Nothing about your practices is sent. You can change this, and check for updates yourself, \
      in Settings at any time.";
 pub const CONSENT_YES: &str = "Check automatically";
-pub const CONSENT_NO: &str = "Don't check";
+pub const CONSENT_NO: &str = "Don\u{2019}t check";
 
 /// The notice when the launch left a library in an older Vocara's sandbox
 /// folder (`Services::left_behind`).

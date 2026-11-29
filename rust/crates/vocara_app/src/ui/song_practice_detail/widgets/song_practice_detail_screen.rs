@@ -187,7 +187,7 @@ pub const WAIT_FOR_SEPARATION: &str = "Wait for the separation to finish.";
 
 /// REC while an update installs: Vocara relaunches in seconds.
 pub const RECORD_AFTER_THE_UPDATE: &str =
-    "Vocara is installing an update and will relaunch. Record once it's back.";
+    "Vocara is installing an update and will relaunch. Record once it\u{2019}s back.";
 
 /// Over the workspace while it catches up on a save.
 pub const FINISHING_SAVE: &str = "Finishing your last save…";

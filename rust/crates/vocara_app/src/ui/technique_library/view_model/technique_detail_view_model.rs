@@ -581,7 +581,7 @@ fn start_failure_message(failure: MicRecordingFailure) -> String {
             "The audio engine is unavailable. Reconnect an audio device and try again.".into()
         }
         MicRecordingFailure::FileCreateFailed => {
-            "Couldn't create the recording file. Check your free disk space.".into()
+            "Couldn\u{2019}t create the recording file. Check your free disk space.".into()
         }
         MicRecordingFailure::InputNotDelivering => "The microphone did not start. Try again, or \
              pick a different input device in Settings."
@@ -1629,7 +1629,7 @@ impl TechniqueDetailViewModel {
             self.ref_failed_cause.insert(
                 path,
                 FailureCause {
-                    text: "This clip's file isn't on this device yet.".to_string(),
+                    text: "This clip\u{2019}s file isn\u{2019}t on this device yet.".to_string(),
                     retryable: false,
                 },
             );
@@ -1645,7 +1645,7 @@ impl TechniqueDetailViewModel {
             self.ref_failed_cause.insert(
                 path,
                 FailureCause {
-                    text: "This clip plays, but its format can't be analyzed.".to_string(),
+                    text: "This clip plays, but its format can\u{2019}t be analyzed.".to_string(),
                     retryable: false,
                 },
             );
@@ -2442,7 +2442,7 @@ impl TechniqueDetailViewModel {
                     // abandoned-recording cleanup away from the kept file.
                     vm.example_temp_path = None;
                     vm.recording_notice = Some(
-                        "Couldn't save the example recording. The take was kept in a \
+                        "Couldn\u{2019}t save the example recording. The take was kept in a \
                          temporary folder."
                             .to_string(),
                     );
@@ -3100,9 +3100,9 @@ impl TechniqueDetailViewModel {
             self.recording_notice = Some(if run.skipped == 1 {
                 run.reason
                     .clone()
-                    .unwrap_or_else(|| "1 file couldn't be imported.".to_string())
+                    .unwrap_or_else(|| "1 file couldn\u{2019}t be imported.".to_string())
             } else {
-                format!("{} files couldn't be imported.", run.skipped)
+                format!("{} files couldn\u{2019}t be imported.", run.skipped)
             });
         }
 

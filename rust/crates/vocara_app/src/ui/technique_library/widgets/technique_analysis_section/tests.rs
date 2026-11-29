@@ -241,7 +241,7 @@ fn the_box_says_what_it_is_waiting_for_and_why_it_has_nothing() {
     rig.call_settled(|vm| vm.ensure_reference_analysis());
     assert_eq!(
         box_body(&rig.vm),
-        BoxBody::Hint("This clip plays, but its format can't be analyzed.".into())
+        BoxBody::Hint("This clip plays, but its format can\u{2019}t be analyzed.".into())
     );
 
     // No take yet on the practice side.
@@ -311,7 +311,7 @@ fn the_gap_table_compares_the_metrics_both_takes_have() {
             "Ring",
             "Tilt",
             "CPP",
-            "Singer's formant",
+            "Singer\u{2019}s formant",
             "Range",
             "Dynamics"
         ]

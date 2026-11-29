@@ -376,7 +376,7 @@ impl SongPracticeDetailViewModel {
 
     fn import_lyric_lines(&mut self, lines: Vec<LyricLine>, then: LyricsThen) {
         if lines.iter().all(LyricLine::is_blank) {
-            self.c.toast("That file didn't contain any lyrics.");
+            self.c.toast("That file didn\u{2019}t contain any lyrics.");
             return self.lyrics_saved(then, Ok(false));
         }
         self.replace_lyrics(lines, then);
@@ -446,7 +446,7 @@ impl SongPracticeDetailViewModel {
                 self.c.reply(Reply::Done(call));
             }
             _ => {
-                self.c.toast("Couldn't read that file as lyrics.");
+                self.c.toast("Couldn\u{2019}t read that file as lyrics.");
                 self.c.reply(Reply::Done(call));
             }
         }

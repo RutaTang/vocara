@@ -135,7 +135,7 @@ pub fn replaceable(bundle: &Path) -> Result<(), String> {
     // it too.
     for (path, what) in [
         (parent, "the folder Vocara is installed in"),
-        (bundle, "Vocara's app"),
+        (bundle, "Vocara\u{2019}s app"),
     ] {
         if let Err(e) = writable(path) {
             return Err(match e.raw_os_error() {
@@ -276,7 +276,7 @@ pub fn app_on_image(mount: &Path) -> Result<PathBuf, String> {
     let app = mount.join(APP_ON_IMAGE);
     match std::fs::symlink_metadata(&app) {
         Ok(meta) if meta.is_dir() => Ok(app),
-        Ok(_) => Err("the update image's vocara.app is not an app folder".to_string()),
+        Ok(_) => Err("the update image\u{2019}s vocara.app is not an app folder".to_string()),
         Err(_) => Err("the update image has no vocara.app".to_string()),
     }
 }

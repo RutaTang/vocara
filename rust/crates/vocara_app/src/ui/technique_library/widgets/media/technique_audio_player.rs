@@ -61,7 +61,7 @@ use crate::ui::core::widgets::wrap::Wrap;
 
 /// What an example whose file is missing on this device says instead of
 /// playing (shared by the audio and video players).
-pub const UNAVAILABLE_CLIP_MESSAGE: &str = "This clip's file isn't on this device.";
+pub const UNAVAILABLE_CLIP_MESSAGE: &str = "This clip\u{2019}s file isn\u{2019}t on this device.";
 
 /// How often an audio player is polled while it needs it: the playhead and
 /// the analysis it drives move at 30 Hz.

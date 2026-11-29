@@ -314,7 +314,7 @@ pub(super) fn import_prepared(
             // disconnected drive) — only here: a write failing (a full
             // disk) is not the file's.
             if !Path::new(source_path).exists() {
-                return Err(Failure::Said("The file couldn't be read.".into()));
+                return Err(Failure::Said("The file couldn\u{2019}t be read.".into()));
             }
             return Err(Failure::Other(e.to_string()));
         }

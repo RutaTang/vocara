@@ -715,7 +715,7 @@ impl Inner {
         // again where it is fetched.
         if !is_release_asset_url(&dmg.url) {
             return Outcome::Failed(format!(
-                "a download from outside Vocara's releases was blocked: {}",
+                "a download from outside Vocara\u{2019}s releases was blocked: {}",
                 dmg.url
             ));
         }

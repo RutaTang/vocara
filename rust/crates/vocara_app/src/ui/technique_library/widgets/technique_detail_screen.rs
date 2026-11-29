@@ -124,7 +124,7 @@ use crate::ui::song_practice_detail::widgets::song_practice_detail_screen::RECOR
 use crate::ui::song_practice_detail::widgets::voiceprint_view::{
     self as voiceprint, VoiceprintState,
 };
-use crate::ui::technique_library::technique_library_screen::with_whole_tag;
+use crate::ui::technique_library::technique_library_screen::{with_whole_tag, DELETE_TIP};
 use crate::ui::technique_library::view_model::technique_detail_view_model::{
     Answer, Done, Effect, Job, Next, TechniqueDetailDeps, TechniqueDetailViewModel,
 };
@@ -142,9 +142,9 @@ pub const NOT_LOADED: &str = "This technique could not be loaded.";
 /// The snack bar for a Save with the name cleared.
 pub const NAME_REQUIRED: &str = "Give the technique a name.";
 /// The snack bar after a save that did not persist.
-pub const SAVE_FAILED: &str = "Couldn't save. Please try again.";
+pub const SAVE_FAILED: &str = "Couldn\u{2019}t save. Please try again.";
 /// The snack bar after a delete that did not happen.
-pub const DELETE_FAILED: &str = "Couldn't delete the technique.";
+pub const DELETE_FAILED: &str = "Couldn\u{2019}t delete the technique.";
 /// The snack bar for a drop in the editor beside the examples' zone: where
 /// clips go.
 pub const DROP_ON_EXAMPLES: &str = "Drop audio or video clips on Examples.";
@@ -1099,9 +1099,9 @@ impl TechniqueDetailScreen {
                 // `_removeMedia`. One added in this edit goes at once: Cancel
                 // would not bring it back (and discards it anyway).
                 let body = if self.vm.is_unsaved_media(&id) {
-                    "This example hasn't been saved yet. Removing it deletes it."
+                    "This example hasn\u{2019}t been saved yet. Removing it deletes it."
                 } else {
-                    "It's removed from this technique when you save. Cancel the edit to keep it."
+                    "It\u{2019}s removed from this technique when you save. Cancel the edit to keep it."
                 };
                 let dialog = ConfirmDialog::new("Remove this example?")
                     .body(body)
@@ -1202,7 +1202,7 @@ impl TechniqueDetailScreen {
                     vm.can_edit().then_some(Message::Edit),
                 ))
                 .push(Space::new().width(6))
-                .push(icon_button(Icon::Trash2, Message::Delete).tooltip("Delete"));
+                .push(icon_button(Icon::Trash2, Message::Delete).tooltip(DELETE_TIP));
         }
         // The page's toolbar (`widgets::toolbar`).
         toolbar::page_toolbar(bar)
@@ -1347,7 +1347,7 @@ impl TechniqueDetailScreen {
             prose(
                 "Exercises",
                 &form.exercises,
-                "Drills to practise it",
+                "Drills to practice it",
                 (2, 6),
                 ProseField::Exercises,
             ),

@@ -2108,7 +2108,7 @@ fn a_new_take_appended_to_a_lane_the_model_does_not_keep_is_staged_again_then_sa
     assert_eq!(s.saves, 3);
     assert_eq!(
         s.host.toasts,
-        ["Couldn't save the take. It will be recovered the next time Vocara opens."]
+        ["Couldn\u{2019}t save the take. It will be recovered the next time Vocara opens."]
     );
 }
 
@@ -2142,7 +2142,7 @@ fn each_failure_of_the_start_says_what_went_wrong() {
     for (failure, message) in [
         (
             MicRecordingFailure::FileCreateFailed,
-            "Couldn't create the recording file. Check your free disk space.",
+            "Couldn\u{2019}t create the recording file. Check your free disk space.",
         ),
         (
             MicRecordingFailure::EngineUnavailable,
@@ -2538,7 +2538,7 @@ fn flow_a_take_whose_save_fails_twice_says_it_will_be_recovered_at_the_next_laun
     assert_eq!(Host::clips_of(&s.host.stored, "take1"), 1);
     assert_eq!(
         s.host.toasts.last().map(String::as_str),
-        Some("Couldn't save the take. It will be recovered the next time Vocara opens.")
+        Some("Couldn\u{2019}t save the take. It will be recovered the next time Vocara opens.")
     );
 }
 

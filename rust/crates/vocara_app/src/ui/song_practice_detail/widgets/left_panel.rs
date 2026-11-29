@@ -683,7 +683,7 @@ pub fn summary_cells(
             // Timbre tab's Ring average of −96 for the same take, another
             // measure (each frame's 2–4 kHz peak over its 0–2 kHz peak,
             // averaged) under the same name.
-            label: "Singer's formant",
+            label: "Singer\u{2019}s formant",
             value: ltas.map_or_else(|| "—".to_string(), |l| whole_db(l.singers_formant_db)),
             sub: "avg spectrum".to_string(),
             dot: None,

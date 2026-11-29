@@ -1037,7 +1037,7 @@ fn an_in_tune_straight_take_reads_as_such() {
             ("Vibrato", "straight", "no vibrato"),
             ("Clarity", "12.3 dB", "avg CPP"),
             // Not "Ring": the Timbre tab's Ring is another measure.
-            ("Singer's formant", "8 dB", "avg spectrum"),
+            ("Singer\u{2019}s formant", "8 dB", "avg spectrum"),
             ("Dynamics", "20 dB", "soft → loud"),
             ("Brightness", "-13 dB", "α ratio"),
         ]

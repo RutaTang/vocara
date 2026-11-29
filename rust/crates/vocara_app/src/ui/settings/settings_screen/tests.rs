@@ -672,7 +672,7 @@ fn a_bluetooth_headset_mic_is_warned_about() {
     devices.set_inputs(vec![airpods(true)]);
     let page = Setup::new().devices(&devices).mount();
     assert!(page.shows(
-        "The microphone is a Bluetooth headset. Bluetooth can't do high-quality sound and a \
+        "The microphone is a Bluetooth headset. Bluetooth can\u{2019}t do high-quality sound and a \
          microphone at once, so recording drops the headset to call quality. Pick a different \
          microphone (e.g. the built-in mic)."
     ));
@@ -1343,7 +1343,7 @@ fn export_diagnostics_refuses_the_apps_own_storage() {
 
     page.click("Export diagnostics…");
     assert_eq!(page.screen.toast(), Some(DIAGNOSTICS_INTO_APP_STORAGE));
-    assert!(page.shows_containing("Vocara's own files"));
+    assert!(page.shows_containing("Vocara\u{2019}s own files"));
     assert_eq!(std::fs::read_to_string(&db).expect("the database"), "DB");
     assert_eq!(calls.exports.load(Ordering::SeqCst), 0);
     assert!(!page.screen.exporting());

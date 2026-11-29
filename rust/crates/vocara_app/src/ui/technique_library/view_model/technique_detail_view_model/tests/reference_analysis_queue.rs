@@ -101,7 +101,7 @@ fn an_example_in_a_format_the_engine_cannot_decode_says_so_is_never_decoded_and_
         .vm
         .reference_analysis_failure_message()
         .unwrap()
-        .contains("can't be analyzed"));
+        .contains("can\u{2019}t be analyzed"));
     assert!(!rig.vm.can_retry_reference_analysis());
 }
 
@@ -121,7 +121,7 @@ fn an_example_whose_file_has_not_reached_this_device_says_so_is_never_decoded_an
         .vm
         .reference_analysis_failure_message()
         .unwrap()
-        .contains("isn't on this device"));
+        .contains("isn\u{2019}t on this device"));
     assert!(!rig.vm.can_retry_reference_analysis());
 }
 

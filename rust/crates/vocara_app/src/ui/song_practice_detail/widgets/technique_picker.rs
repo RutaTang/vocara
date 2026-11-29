@@ -314,7 +314,7 @@ impl TechniquePicker {
                 .into();
         };
         if self.failed {
-            return hint("Couldn't open the technique library. Try again in a moment.");
+            return hint("Couldn\u{2019}t open the technique library. Try again in a moment.");
         }
         if all.is_empty() {
             if !self.library_button {

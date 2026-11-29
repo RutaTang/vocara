@@ -160,7 +160,7 @@ fn a_lone_clip_refused_for_its_size_says_so() {
     rig.call_settled(|vm| vm.add_media(vec![two, three]));
     assert_eq!(
         rig.vm.recording_notice(),
-        Some("2 files couldn't be imported.")
+        Some("2 files couldn\u{2019}t be imported.")
     );
 }
 

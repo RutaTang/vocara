@@ -319,7 +319,7 @@ fn cannot_edit(path: &str, not_wav: &str) -> AudioEditError {
         AudioEditError::Format(not_wav.to_string())
     } else {
         AudioEditError::Format(
-            "This take's audio file isn't on this device, so it can't be edited.".to_string(),
+            "This take\u{2019}s audio file isn\u{2019}t on this device, so it can\u{2019}t be edited.".to_string(),
         )
     }
 }

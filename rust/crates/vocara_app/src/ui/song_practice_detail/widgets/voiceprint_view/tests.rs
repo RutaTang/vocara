@@ -522,7 +522,7 @@ fn the_ltas_tab_names_its_average_and_its_stats() {
         shown.iter().any(|t| t == "LTAS · average spectrum"),
         "{shown:?}"
     );
-    assert!(shown.iter().any(|t| t == "Singer's formant"));
+    assert!(shown.iter().any(|t| t == "Singer\u{2019}s formant"));
     assert!(shown.iter().any(|t| t.ends_with(" dB")));
 }
 
@@ -1194,7 +1194,7 @@ fn the_spectrogram_keys_its_singers_formant_band_as_power_does() {
     let src = analyzed(&sine(24000, 220.0, SR as f64));
     let state = synced(&src);
     let shown = texts(&mut simulator(spectrogram, &src, &state, DOCK));
-    for label in ["F0", "F1", "Singer's formant"] {
+    for label in ["F0", "F1", "Singer\u{2019}s formant"] {
         assert!(shown.iter().any(|t| t == label), "{label} in {shown:?}");
     }
 }
@@ -1226,7 +1226,13 @@ fn the_power_legend_lists_the_formants_it_marks() {
     };
     let state = VoiceprintState::new();
     let shown = texts(&mut simulator(power, &src, &state, DOCK));
-    for label in ["F1", "F2", "Spectrum", "Envelope", "Singer's formant"] {
+    for label in [
+        "F1",
+        "F2",
+        "Spectrum",
+        "Envelope",
+        "Singer\u{2019}s formant",
+    ] {
         assert!(shown.iter().any(|t| t == label), "{label} in {shown:?}");
     }
     assert!(!shown.iter().any(|t| t == "F3"), "{shown:?}");

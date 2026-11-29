@@ -151,7 +151,7 @@ impl AudioExporter {
         // "missing".
         if AssetStore::asset_id_of(source_path).is_some() {
             return Some(format!(
-                "This {noun}'s {medium} isn't on this device yet, so it can't be exported."
+                "This {noun}\u{2019}s {medium} isn\u{2019}t on this device yet, so it can\u{2019}t be exported."
             ));
         }
         // Claimed before the save panel opens, in one step with the check: a
@@ -207,7 +207,9 @@ impl AudioExporter {
         }
         // Into the app's storage: another take's audio, or the library itself.
         if self.audio_files.is_app_storage(&dest) {
-            return Some("That folder holds Vocara's own files. Export somewhere else.".into());
+            return Some(
+                "That folder holds Vocara\u{2019}s own files. Export somewhere else.".into(),
+            );
         }
         // Overwrite is intentional: the save panel already confirmed replacing.
         // Held: a quit mid-copy exited under it and left the destination cut

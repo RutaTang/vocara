@@ -108,9 +108,9 @@ pub const ANALYZING_EXAMPLE: &str = "Analyzing the example…";
 /// The box while the practice take's analysis runs.
 pub const ANALYZING_TAKE: &str = "Analyzing your take…";
 /// The box when the example's analysis failed with no stated cause.
-pub const EXAMPLE_FAILED: &str = "Couldn't analyze this example clip.";
+pub const EXAMPLE_FAILED: &str = "Couldn\u{2019}t analyze this example clip.";
 /// The box when the practice take's analysis failed with no stated cause.
-pub const TAKE_FAILED: &str = "Couldn't analyze your recording. Try again.";
+pub const TAKE_FAILED: &str = "Couldn\u{2019}t analyze your recording. Try again.";
 /// The practice box before any take.
 pub const RECORD_YOURSELF: &str = "Record yourself to compare against the reference.";
 /// The retry under a failed example analysis.
@@ -696,7 +696,7 @@ pub fn gap_rows(r: &TechniqueAnalysis, p: &TechniqueAnalysis) -> Vec<GapRow> {
         rows.push(GapRow {
             tolerance: 3.0,
             ..GapRow::new(
-                "Singer's formant",
+                "Singer\u{2019}s formant",
                 r.ltas.singers_formant_db,
                 p.ltas.singers_formant_db,
             )
