@@ -1514,6 +1514,7 @@ impl SongPracticeDetailViewModel {
                     .collect()
             };
         self.c.set_practice(next);
+        self.fit_timeline_after_delete();
         // Persist BEFORE deleting any audio, and ONLY delete when the save
         // succeeded — a failed save reverts the model back to referencing
         // these clips, so their files must survive.
@@ -1595,6 +1596,7 @@ impl SongPracticeDetailViewModel {
         if self.c.selected_clip_id.as_deref() == Some(clip_id) {
             self.c.selected_clip_id = None;
         }
+        self.fit_timeline_after_delete();
         // Persist BEFORE deleting the audio, and ONLY delete when the save
         // succeeded — a failed save reverts the model back to referencing
         // this clip, so its file must survive.

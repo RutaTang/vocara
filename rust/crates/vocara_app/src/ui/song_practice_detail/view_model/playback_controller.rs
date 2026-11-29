@@ -588,12 +588,31 @@ impl PlaybackController {
     /// keeps a default end on the content's end as it grows (see
     /// `loop_end_follows_content`), and keeps a dragged one within it. Also
     /// what re-arms the loop after recording disabled the engine's wrap.
+    ///
+    /// When the content shrinks under the loop, as a DAW trims a cycle to
+    /// what is left: a loop running past the audio's new end ends there,
+    /// its start kept; a loop wholly past it (less than
+    /// [`Self::MIN_LOOP_MS`] of audio left in it) has nothing left to loop
+    /// and goes back to the whole content, as a new practice's loop is.
+    /// Pulled back by its end alone, a loop at 19.7–24 s became a 0.15 s
+    /// sliver at 15.85 s when the backing went, the playhead left outside
+    /// it. A loop that moved takes the playhead into it while it is on.
+    /// An opening's kept loop is held to the same rule
+    /// ([`Self::restore_loop`]).
     pub fn ensure_loop_range(&mut self, host: &dyn PlaybackHost) {
         let timeline = host.practice().map_or(0, |p| p.timeline_duration_ms);
+        let was = (self.loop_start_ms, self.loop_end_ms);
         // Clamp the loop to real audio (content), not the padded timeline, and
         // pull it BACK when content shrinks — e.g. deleting the longest take
         // must not leave loopEnd cycling through a now-silent tail.
         let max = Self::loop_max_ms(host);
+        if self.loop_end_ms > 0
+            && self.loop_start_ms > 0
+            && self.loop_start_ms > max - Self::MIN_LOOP_MS
+        {
+            self.loop_start_ms = 0;
+            self.loop_end_follows_content = true;
+        }
         if self.loop_end_follows_content || self.loop_end_ms <= 0 || self.loop_end_ms > max {
             self.loop_end_ms = max;
         }
@@ -604,6 +623,9 @@ impl PlaybackController {
             self.loop_start_ms = clamp_i64(self.loop_end_ms - Self::MIN_LOOP_MS, 0, timeline);
         }
         self.push_loop(host);
+        if (self.loop_start_ms, self.loop_end_ms) != was {
+            self.snap_playhead_into_loop(host);
+        }
     }
 
     /// When the loop is active, bring the playhead inside [loopStart,
