@@ -625,6 +625,38 @@ impl SongPracticeDetailScreen {
         }
     }
 
+    /// Whether the open menu is a marker lane's whose marks are gone: its
+    /// take no longer shown, its marker deleted, or every note or marker of
+    /// its cluster (a remote delete sync applied). The view draws nothing
+    /// for it then (`marker_menu`), as for a stale inspector menu, and it
+    /// would still hold the page and pop open by itself at its old press if
+    /// the marker came back.
+    fn marker_menu_stale(&self) -> bool {
+        let track_id = match &self.menu {
+            Some(
+                OpenMenu::Marker { track_id, .. }
+                | OpenMenu::NoteCluster { track_id, .. }
+                | OpenMenu::MarkerCluster { track_id, .. },
+            ) => track_id,
+            _ => return false,
+        };
+        let Some(take) = self.shown.vocal_takes.iter().find(|t| t.id == *track_id) else {
+            return true;
+        };
+        match &self.menu {
+            Some(OpenMenu::Marker { marker_id, .. }) => {
+                !take.technique_markers.iter().any(|m| m.id == *marker_id)
+            }
+            Some(OpenMenu::NoteCluster { ids, .. }) => {
+                !take.notes.iter().any(|n| ids.contains(&n.id))
+            }
+            Some(OpenMenu::MarkerCluster { ids, .. }) => {
+                !take.technique_markers.iter().any(|m| ids.contains(&m.id))
+            }
+            _ => false,
+        }
+    }
+
     /// The inspector's messages, and the dock summary's (`source` says
     /// which: they share the left panel's messages).
     fn inspector(&mut self, m: left_panel::Message, source: fn(String) -> Source, step: &mut Step) {
@@ -2077,6 +2109,9 @@ impl SongPracticeDetailScreen {
             self.absorb(fx, step);
         }
         self.shown.read(&self.vm);
+        if self.marker_menu_stale() {
+            self.menu = None;
+        }
         self.feed_vocal_tract(step);
         self.read_fx_panel(step);
         self.sync_images(step);
