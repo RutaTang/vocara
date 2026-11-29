@@ -300,11 +300,15 @@ fn lines(buffer: &Buffer) -> Vec<Line> {
         .collect()
 }
 
+/// Shaping clusters: each one's byte range, the x of its leftmost glyph
+/// and its advance.
+pub(crate) type Clusters = Vec<(Range<usize>, f32, f32)>;
+
 /// The shaping clusters of a one-paragraph buffer's glyphs, in logical
 /// order: each one's byte range, the x of its leftmost glyph and its
 /// advance (its glyphs' advances, spacing included). A cluster's glyphs
 /// share their `start`.
-fn glyph_clusters(buffer: &Buffer) -> Vec<(Range<usize>, f32, f32)> {
+fn glyph_clusters(buffer: &Buffer) -> Clusters {
     let mut glyphs: Vec<(usize, usize, f32, f32)> = buffer
         .layout_runs()
         .flat_map(|run| run.glyphs.iter().map(|g| (g.start, g.end, g.x, g.w)))
@@ -481,7 +485,8 @@ pub(crate) fn middle_cut(clusters: &[(usize, usize, f32)], room: f32) -> (usize,
 
 /// [`lay_out`] for a middle ellipsis: one line, whole when it fits, else
 /// its start and its end around "…" ([`middle_cut`]), the spaces either
-/// side of the "…" dropped.
+/// side of the "…" dropped. Text in more than one paragraph is cut at the
+/// end, as [`lay_out`] cuts it.
 pub(crate) fn lay_out_middle(font_system: &mut FontSystem, spec: &Spec<'_>, bounds: Size) -> Laid {
     let one_line = Spec {
         max_lines: Some(1),
@@ -501,7 +506,13 @@ pub(crate) fn lay_out_middle(font_system: &mut FontSystem, spec: &Spec<'_>, boun
     let fits = lines(&unwrapped)
         .first()
         .is_none_or(|line| line.width <= bounds.width + EPSILON);
-    if fits || spec.content.contains('\n') {
+    // Text in more than one paragraph (a line feed, or any other paragraph
+    // separator: U+2029, U+001C–U+001E, U+0085, or a lone CR in text that
+    // is not all ASCII) is cut at its first paragraph's end, as a one-line
+    // ellipsis cuts it: each paragraph's glyphs count their bytes from its
+    // own start, so its cut would mix the paragraphs' offsets, and it sliced
+    // inside a character.
+    if fits || unwrapped.lines.len() > 1 {
         return lay_out(font_system, &one_line, bounds);
     }
     let solid = attributes(spec.font, spec.size, 0.0, false);
@@ -517,8 +528,15 @@ pub(crate) fn lay_out_middle(font_system: &mut FontSystem, spec: &Spec<'_>, boun
     let mut room = bounds.width - ellipsis_width;
     loop {
         let (head, tail) = middle_cut(&all, room.max(0.0));
-        let head_text = spec.content[..head].trim_end();
-        let tail_text = spec.content[tail..].trim_start();
+        // Whole clusters of one paragraph fall between characters; a cut
+        // that did not would slice inside one, so the text is cut at its
+        // end instead, a cut that holds.
+        let (Some(head_text), Some(tail_text)) =
+            (spec.content.get(..head), spec.content.get(tail..))
+        else {
+            return lay_out(font_system, &one_line, bounds);
+        };
+        let (head_text, tail_text) = (head_text.trim_end(), tail_text.trim_start());
         let shown = buffer(
             font_system,
             spec,
@@ -633,18 +651,20 @@ pub(crate) fn draw_line(
 // ---------------------------------------------------------------- canvas
 
 /// `content` set on one line as [`StudioText`] sets it: each shaping
-/// cluster's byte range, x and advance, and the line's width.
+/// cluster's byte range, x and advance, and the line's width. `None` for
+/// text in more than one paragraph (see [`lay_out_middle`]), whose glyphs
+/// count their bytes from their own paragraph's start.
 pub(crate) fn line_clusters(
     font_system: &mut FontSystem,
     spec: &Spec<'_>,
-) -> (Vec<(Range<usize>, f32, f32)>, f32) {
+) -> Option<(Clusters, f32)> {
     let one_line = Spec {
         wrapping: Wrapping::None,
         max_lines: None,
         ..spec.clone()
     };
     let laid = lay_out(font_system, &one_line, Size::INFINITE);
-    (glyph_clusters(&laid.buffer), laid.min_bounds.width)
+    (laid.buffer.lines.len() == 1).then(|| (glyph_clusters(&laid.buffer), laid.min_bounds.width))
 }
 
 /// `frame.fill_text(text)` with `spacing` px after every glyph
@@ -733,7 +753,7 @@ pub fn fill_canvas_text(frame: &mut iced::widget::canvas::Frame, text: Text, spa
         frame.fill_text(text);
         return;
     }
-    let (clusters, width) = {
+    let one_line = {
         let mut font_system = font_system().write().expect("Write font system");
         let spec = Spec {
             content: &text.content,
@@ -747,6 +767,13 @@ pub fn fill_canvas_text(frame: &mut iced::widget::canvas::Frame, text: Text, spa
             max_lines: None,
         };
         line_clusters(font_system.raw(), &spec)
+    };
+    // Text in paragraphs of its own is the canvas's to draw, unspaced: its
+    // clusters' bytes are each paragraph's, and sliced from the whole text
+    // they cut inside a character.
+    let Some((clusters, width)) = one_line else {
+        frame.fill_text(text);
+        return;
     };
     let left = match text.align_x {
         Alignment::Center => text.position.x - width / 2.0,

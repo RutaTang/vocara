@@ -571,6 +571,48 @@ fn a_deleted_techniques_marker_menu_offers_no_open_in_library() {
     assert!(!h.shows(OPEN_IN_LIBRARY));
 }
 
+// A marker's menu, or a cluster's, whose marks another device deleted drew
+// nothing but stayed open: it held the page as a menu does (the lyrics
+// editor kept waiting for the keyboard), and popped open by itself if the
+// marker came back.
+#[test]
+fn a_marker_or_cluster_menu_closes_when_its_marks_are_deleted_remotely() {
+    use vocara_store::sync::sync_engine::RemoteApplied;
+    // Another device's edit of take t1, applied by sync.
+    let remote_edit = |h: &mut Harness, edit: &dyn Fn(&mut AudioTrack)| {
+        let mut stored = h.repo.stored();
+        let mut t1 = (*stored.vocal_tracks[0]).clone();
+        edit(&mut t1);
+        stored.vocal_tracks = vec![Arc::new(t1)];
+        h.repo.s().stored = Some(stored);
+        h.send(Message::RemoteApplied(RemoteApplied {
+            rows: Vec::new(),
+            practice_ids: ["p1".to_string()].into_iter().collect(),
+            technique_ids: Default::default(),
+        }));
+        h.settle();
+    };
+    let mut h = crowded_take();
+    h.send(Message::Lanes {
+        track_id: "t1".into(),
+        message: analysis_lanes::Message::EditTechnique("m1".into()),
+    });
+    assert!(h.screen.open_menu().is_some());
+    remote_edit(&mut h, &|t| t.technique_markers.clear());
+    assert!(h.track("t1").technique_markers.is_empty(), "applied");
+    assert_eq!(h.screen.open_menu(), None, "the marker's menu");
+    // A cluster keeps its list while one of its notes is left.
+    h.send(Message::Lanes {
+        track_id: "t1".into(),
+        message: analysis_lanes::Message::NoteCluster(vec!["first".into(), "second".into()]),
+    });
+    remote_edit(&mut h, &|t| t.notes.retain(|n| n.id != "first"));
+    assert!(h.screen.open_menu().is_some());
+    assert!(h.shows("0:08.8  Jaw"));
+    remote_edit(&mut h, &|t| t.notes.retain(|n| n.id != "second"));
+    assert_eq!(h.screen.open_menu(), None, "the cluster's list");
+}
+
 // A practice could not be renamed anywhere; its toolbar title's double click
 // now asks for a new title, as Home's card menu does.
 #[test]

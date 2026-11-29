@@ -1497,6 +1497,126 @@ fn a_rows_loop_edges_break_around_its_text() {
     assert!((19..32).all(|y| !drawn(y)), "no edge across the label");
 }
 
+// Over a take's lane tabs scrolled sideways (a narrow window), the loop's
+// edge broke where a tab's label was before the tabs scrolled and ran
+// through it where it is drawn: "Tec|hniques" again.
+#[test]
+fn a_rows_loop_edges_break_around_its_text_where_a_scroll_moved_it() {
+    use crate::ui::core::widgets::fading_scrollbar::scrollable;
+    use crate::ui::core::widgets::studio_text::studio_text;
+    use crate::ui::song_practice_detail::widgets::live_ui::{self, LiveUi};
+    use crate::ui::song_practice_detail::widgets::track_row::TIMELINE_H_MARGIN;
+    use iced::widget::{column, row, Space};
+    use iced::Length;
+    crate::ui::core::theme::font::install();
+    let x0 = TIMELINE_H_MARGIN + track_row::TRACK_HEADER_W;
+    let size = Size::new(x0 + 1000.0, 60.0);
+    // A label 600 px into the timeline part of a strip that scrolls
+    // sideways, 20 px down, under a loop starting at `start_ms` (1 px a
+    // 10 ms).
+    let view = |start_ms: i64| -> Element<'static, Message> {
+        let tabs = row![
+            Space::new().width(x0 + 600.0),
+            studio_text("Techniques").size(11.0),
+            Space::new().width(1000),
+        ];
+        let strip = scrollable(tabs).horizontal().width(Length::Fill).height(20);
+        view::banded(
+            column![Space::new().height(20), strip]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            view::SectionPlayhead {
+                position_ms: -1,
+                span_ms: 10_000,
+                view_start_ms: 0,
+                loop_range: Some((start_ms, 9_900)),
+            },
+        )
+    };
+    // The strip scrolled 200 px on: the label is drawn 400 px in. A scroll
+    // lays nothing out again.
+    let scrolled = |start_ms: i64| {
+        LiveUi::new(size).snapshot_after(
+            view(start_ms),
+            [
+                live_ui::move_to(x0 + 500.0, 30.0),
+                live_ui::scroll(-200.0, 0.0),
+            ],
+        )
+    };
+    // An edge at `x` px in, against one 10 px before it, which tints that
+    // column all the same but draws no edge down it.
+    let drawn_at = |x: f32| {
+        let (through, beside) = (
+            scrolled((x * 10.0) as i64),
+            scrolled((x * 10.0) as i64 - 100),
+        );
+        let column = (x0 + x) as usize;
+        move |y: usize| through.pixel(column, y) != beside.pixel(column, y)
+    };
+    let at_the_label = drawn_at(410.0);
+    assert!(at_the_label(5) && at_the_label(55), "above and below it");
+    assert!(
+        (19..32).all(|y| !at_the_label(y)),
+        "no edge across the label where it is drawn"
+    );
+    let where_it_was = drawn_at(610.0);
+    assert!(
+        (5..56).all(where_it_was),
+        "an edge down the whole row where the label was"
+    );
+}
+
+// The loop's tint and edges went under a take's clips, its spectrogram and
+// its lanes' canvases, each drawn in a layer of its own over the row's: they
+// showed only between the clips.
+#[test]
+fn a_rows_loop_band_draws_over_what_the_row_draws_in_layers() {
+    use crate::ui::core::theme::fill;
+    use crate::ui::song_practice_detail::widgets::live_ui::LiveUi;
+    use crate::ui::song_practice_detail::widgets::track_row::TIMELINE_H_MARGIN;
+    use iced::widget::{container, stack, Space};
+    use iced::{Color, Length};
+    let x0 = TIMELINE_H_MARGIN + track_row::TRACK_HEADER_W;
+    let size = Size::new(x0 + 1000.0, 60.0);
+    // An opaque box over the whole row, in a stack's layer as a clip is,
+    // under a loop from 400 px into the timeline part (1 px a 10 ms).
+    let view = |looping: bool| -> Element<'static, Message> {
+        let clip = container(Space::new())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(fill(Color::from_rgb8(0x40, 0x48, 0x50)));
+        view::banded(
+            stack![Space::new().width(Length::Fill).height(Length::Fill), clip].into(),
+            view::SectionPlayhead {
+                position_ms: -1,
+                span_ms: 10_000,
+                view_start_ms: 0,
+                loop_range: looping.then_some((4_000, 9_000)),
+            },
+        )
+    };
+    let plain = LiveUi::new(size).snapshot(view(false));
+    let looped = LiveUi::new(size).snapshot(view(true));
+    let (edge, inside, outside) = (
+        (x0 + 400.0) as usize,
+        (x0 + 600.0) as usize,
+        (x0 + 200.0) as usize,
+    );
+    assert_ne!(
+        looped.pixel(inside, 30),
+        plain.pixel(inside, 30),
+        "the tint over the box"
+    );
+    assert_ne!(
+        looped.pixel(edge, 30),
+        looped.pixel(inside, 30),
+        "the edge over the box"
+    );
+    assert_eq!(looped.pixel(outside, 30), plain.pixel(outside, 30));
+}
+
 // The playhead and the loop's edges ran through a section row's controls
 // ("Accompaniment | Original", "New take", the interpretation pop-up):
 // they now pass under the row, clear of its controls.
@@ -3407,6 +3527,28 @@ fn a_lanes_menu_offers_the_take_as_it_is_now_after_a_rename() {
         panic!("a prompt");
     };
     assert_eq!(prompt.initial.as_deref(), Some("Lead"));
+}
+
+// A paragraph separator pasted into a name (the fields' paste drops control
+// characters, not U+2029) was saved with it, and the name showed in two
+// lines, or crashed a strip's middle cut: a name is saved on one line.
+#[test]
+fn a_take_and_a_practice_are_named_on_one_line() {
+    let mut h = Harness::open(Setup::default());
+    h.send(Message::Row {
+        track_id: "t1".into(),
+        message: track_row::Message::ContextMenu,
+    });
+    h.click("Rename");
+    h.answer(DialogResult::Text(Some("Lead\u{2029}vox\r\n".into())));
+    h.settle();
+    assert_eq!(h.track("t1").display_name, "Lead vox");
+    h.send(Message::Transport(
+        detail_transport_bar::Message::RenamePractice,
+    ));
+    h.answer(DialogResult::Text(Some("Hai Kuo\u{2028}Tian Kong".into())));
+    h.settle();
+    assert_eq!(h.repo.stored().title, "Hai Kuo Tian Kong");
 }
 
 // detail_arrange_journey: 'the interpretation switcher opens its menu'.

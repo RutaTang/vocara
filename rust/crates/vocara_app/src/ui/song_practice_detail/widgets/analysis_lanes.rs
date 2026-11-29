@@ -984,8 +984,16 @@ struct HintPlayhead {
     start_ms: i64,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times a lane's hint was measured, on this thread.
+    pub(crate) static HINT_MEASURES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Where [`well_hint`] lays `label` out in a lane of `size`: centred.
 pub(crate) fn hint_box(label: &str, size: Size) -> Rectangle {
+    #[cfg(test)]
+    HINT_MEASURES.with(|n| n.set(n.get() + 1));
     let (_, text) = crate::ui::core::widgets::studio_text::line(
         label,
         type_scale::LABEL,
@@ -1003,11 +1011,15 @@ pub(crate) fn hint_box(label: &str, size: Size) -> Rectangle {
 }
 
 impl<M> canvas::Program<M> for HintPlayhead {
-    type State = ();
+    /// The hint's box, with the label and the lane size it was measured
+    /// for: the playhead moves on every frame of playback, the hint does
+    /// not, and measuring it shaped the hint again under the font system's
+    /// lock, three times a frame for each empty take folded out.
+    type State = std::cell::RefCell<Option<(&'static str, Size, Rectangle)>>;
 
     fn draw(
         &self,
-        _: &(),
+        state: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
@@ -1018,7 +1030,17 @@ impl<M> canvas::Program<M> for HintPlayhead {
         let w = f64::from(bounds.width);
         if let Some(x) = playhead_x(self.position_ms, self.start_ms, self.dur, w) {
             let x = crisp(x as f32);
-            let clear = [hint_box(self.label, bounds.size())];
+            let size = bounds.size();
+            let mut kept = state.borrow_mut();
+            let hint = match *kept {
+                Some((label, at, hint)) if label == self.label && at == size => hint,
+                _ => {
+                    let hint = hint_box(self.label, size);
+                    *kept = Some((self.label, size, hint));
+                    hint
+                }
+            };
+            let clear = [hint];
             for (top, bottom) in line_runs(x, bounds.height, &clear, HINT_CLEARANCE) {
                 frame.stroke(
                     &Path::line(Point::new(x, top), Point::new(x, bottom)),

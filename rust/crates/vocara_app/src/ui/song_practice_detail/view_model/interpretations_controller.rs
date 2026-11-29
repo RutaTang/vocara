@@ -34,8 +34,8 @@ use vocara_model::models::audio_track::AudioTrack;
 use vocara_model::models::song_practice::SongPractice;
 use vocara_model::models::take_version::TakeVersion;
 use vocara_model::util::dart_date_time::DateTime;
-use vocara_model::util::dart_string;
 use vocara_model::util::id::new_id;
+use vocara_model::util::name::one_line;
 use vocara_services::audio_file_service::AudioFiles;
 use vocara_services::playback_engine::PlaybackEngine;
 
@@ -347,7 +347,7 @@ impl InterpretationsController {
         if Self::refused_for_take(host, "add an interpretation") {
             return Vec::new();
         }
-        let trimmed = dart_string::trim(name).to_string();
+        let trimmed = one_line(name);
         self.playback.pause();
         // Re-read the LIVE practice after the pause (see set_active): a take
         // recorded/imported during it must survive the rebuild, and the
@@ -386,7 +386,7 @@ impl InterpretationsController {
         name: &str,
         host: &mut dyn InterpretationsHost,
     ) -> Vec<InterpretationsEffect> {
-        let trimmed = dart_string::trim(name);
+        let trimmed = one_line(name);
         let Some(practice) = host.practice() else {
             return Vec::new();
         };
@@ -399,7 +399,7 @@ impl InterpretationsController {
             .map(|v| {
                 if v.id == version_id {
                     Arc::new(TakeVersion {
-                        name: trimmed.to_string(),
+                        name: trimmed.clone(),
                         ..(**v).clone()
                     })
                 } else {
