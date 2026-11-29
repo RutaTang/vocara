@@ -2702,10 +2702,18 @@ fn the_technique_picker_lists_the_library_and_adds_the_pick() {
     let Dialog::Confirm(confirm) = h.dialog() else {
         panic!("a confirmation");
     };
-    assert_eq!(confirm.title, "Remove \u{201c}Twang\u{201d}?");
+    // Its time too, as its menu reads it: a take's two Twang markers read
+    // alike.
+    assert_eq!(confirm.title, "Remove \u{201c}Twang\u{201d} at 0:02?");
     h.answer(DialogResult::Confirmed(true));
     h.settle();
     assert!(h.track("t1").technique_markers.is_empty());
+    // Off the second, to the tenth, as the marker's menu then reads it (the
+    // picker said "at 0:15", its marker "0:15.1").
+    h.at_ms(15_100);
+    h.click(track_row::ADD_TECHNIQUE);
+    let picker = h.screen.technique_picker().expect("the picker opened");
+    assert_eq!(picker.title(), "Add technique at 0:15.1");
 }
 
 // A technique renamed in the library left its markers on the old name, and
@@ -2760,7 +2768,7 @@ fn a_marker_reads_its_techniques_name_now_and_says_when_it_was_deleted() {
     };
     assert_eq!(
         remove_title(&mut h, "m1"),
-        "Remove \u{201c}Falsetto\u{201d}?"
+        "Remove \u{201c}Falsetto\u{201d} at 0:01?"
     );
 
     // Renamed again in the library the picker opened, and the other one
@@ -2782,7 +2790,7 @@ fn a_marker_reads_its_techniques_name_now_and_says_when_it_was_deleted() {
     assert!(!h.shows("Twang voice"));
     assert_eq!(
         remove_title(&mut h, "m1"),
-        "Remove \u{201c}Head register\u{201d}?"
+        "Remove \u{201c}Head register\u{201d} at 0:01?"
     );
     use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::MarkerName;
     let names = &h.screen.shown.technique_names;

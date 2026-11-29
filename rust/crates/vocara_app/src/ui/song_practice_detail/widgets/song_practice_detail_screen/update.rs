@@ -17,6 +17,7 @@ use super::{
 };
 use crate::router::{Navigation, Route};
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, Dialog, DialogMotion, DialogResult};
+use crate::ui::core::widgets::waveform_painter::time_label_among;
 use crate::ui::home::widgets::new_practice_dialog::rename_practice_dialog;
 use crate::ui::snack::{SnackBar, SnackStyle};
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
@@ -1463,7 +1464,12 @@ impl SongPracticeDetailScreen {
                 lyrics_panel::lyric_time(s),
                 lyrics_panel::lyric_time(e)
             ),
-            None => format!("Add technique at {}", lyrics_panel::lyric_time(s)),
+            // To the tenth where the second is not enough, as the marker's
+            // menu then reads it: "at 0:15" here, "0:15.1" there.
+            None => format!(
+                "Add technique at {}",
+                time_label_among(s, std::iter::empty())
+            ),
         };
         self.picker_seq += 1;
         let seq = self.picker_seq;
@@ -1579,9 +1585,11 @@ impl SongPracticeDetailScreen {
         }) else {
             return;
         };
-        // By its technique's name now, as the marker reads.
+        // By its technique's name now, as the marker reads, and its time
+        // as its menu reads it: a take's two Twang markers read alike.
         let name = self.shown.technique_names.of(&marker).name;
-        let dialog = ConfirmDialog::new(format!("Remove \u{201c}{name}\u{201d}?"))
+        let at = time_label_among(marker.position_ms, std::iter::empty());
+        let dialog = ConfirmDialog::new(format!("Remove \u{201c}{name}\u{201d} at {at}?"))
             .body("This removes the technique marker from this take. This cannot be undone.")
             .confirm_label("Remove");
         self.ask(
@@ -2328,5 +2336,5 @@ fn millis(ms: i64) -> Duration {
 /// its take (starting at `others`): to the tenth where the second is not
 /// enough (`time_label_among`), as the note editor's header reads a note.
 pub(super) fn clip_start_label(start_ms: i64, others: impl Iterator<Item = i64>) -> String {
-    crate::ui::core::widgets::waveform_painter::time_label_among(start_ms, others)
+    time_label_among(start_ms, others)
 }
