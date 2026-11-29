@@ -1024,7 +1024,7 @@ impl SongPracticeDetailScreen {
         .on_press(Message::SelectBus(id.clone()))
         .on_right_press(Message::OpenBusMenu(id.clone()));
         menu_host(
-            timeline_row(header.into(), lane.into()),
+            timeline_row(header, lane.into()),
             menu,
             Message::DismissMenu,
         )
