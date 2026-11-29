@@ -49,6 +49,20 @@ pub const GRAPH_SR: f64 = 48000.0;
 /// The graph's height: the effect module's 92 px well (`DESIGN.md`).
 pub const EQ_HEIGHT: f32 = 92.0;
 
+/// The strip along the well's bottom that its axis labels take ("20",
+/// "100", "1k", "10k", and a band node's ring clear of them): the gain
+/// scale, the curve and the band nodes keep above it. Over the well's full
+/// height, a band cut all the way down (the Telephone preset's high- and
+/// low-pass) sat on the labels, reading "1●0" and "1●k", and its curve ran
+/// through "20".
+pub const AXIS_ROW: f32 = 17.0;
+
+/// The height the gain scale spans in a graph `h` tall: above
+/// [`AXIS_ROW`].
+pub fn plot_height(h: f64) -> f64 {
+    (h - f64::from(AXIS_ROW)).max(1.0)
+}
+
 /// The wheel's Q debounce: a wheel edit persists this long after its last
 /// tick.
 pub const Q_COMMIT_DELAY: Duration = Duration::from_millis(400);
@@ -171,7 +185,7 @@ pub fn q_after_wheel(q: f64, scroll_dy: f64) -> f64 {
 pub fn band_dragged_to(band: &EqBand, x: f64, y: f64, w: f64) -> EqBand {
     EqBand {
         freq: clamp_f64(x_to_freq(x, w), EQ_MIN_HZ, GRAPH_SR * 0.45),
-        gain_db: y_to_db(y, f64::from(EQ_HEIGHT)),
+        gain_db: y_to_db(y, plot_height(f64::from(EQ_HEIGHT))),
         enabled: true,
         ..*band
     }
@@ -714,9 +728,10 @@ fn polyline(pts: &[Point]) -> Path {
     })
 }
 
-/// The response curve's points: every 2 px across.
+/// The response curve's points: every 2 px across, on the gain scale above
+/// the axis labels ([`plot_height`]).
 pub fn curve_points(bands: &[EqBand], on: bool, size: Size) -> Vec<Point> {
-    let (w, h) = (f64::from(size.width), f64::from(size.height));
+    let (w, h) = (f64::from(size.width), plot_height(f64::from(size.height)));
     let mut pts = Vec::new();
     let mut px = 0;
     while f64::from(px) <= w {
@@ -735,7 +750,8 @@ pub fn curve_points(bands: &[EqBand], on: bool, size: Size) -> Vec<Point> {
 /// to the 0 dB line) and the band nodes (7 px `TEXT_PRIMARY` discs with a
 /// dark ring). (The well, its grid and the spectrum are drawn behind this.)
 fn draw_curve(frame: &mut Frame, size: Size, bands: &[EqBand], on: bool) {
-    let (w, h) = (size.width, size.height);
+    // The gain scale's height: above the axis labels.
+    let (w, h) = (size.width, plot_height(f64::from(size.height)) as f32);
     let cy = (h / 2.0).round() + 0.5;
     frame.stroke(
         &Path::line(Point::new(1.0, cy), Point::new(w - 1.0, cy)),

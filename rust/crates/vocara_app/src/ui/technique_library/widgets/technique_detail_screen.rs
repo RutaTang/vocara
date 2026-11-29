@@ -1569,7 +1569,7 @@ fn tag_row<'a>(labels: &'a [String]) -> Element<'a, Message> {
         .center_y(TAG_HEIGHT)
         .clip(true)
         .style(|_| boxed(Some(Studio::CONTROL), radius::SMALL, None));
-        with_whole_tag(chip, label, TAG_MAX_WIDTH - 14.0)
+        with_whole_tag(chip, label)
     });
     Row::with_children(tags)
         .spacing(4)

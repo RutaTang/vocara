@@ -77,7 +77,7 @@ use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
 use crate::ui::core::widgets::controls::{icon_button, popup_button};
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable, Fading};
 use crate::ui::core::widgets::line_icon::glyphs;
-use crate::ui::core::widgets::material_tooltip::material_tooltip;
+use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
 use crate::ui::core::widgets::studio_button::studio_button;
 use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -954,13 +954,16 @@ fn card_face<'a>(t: &'a Technique, vm: &TechniqueLibraryViewModel) -> Element<'a
     // a panel button wide, 4 clear of the name), so a long name keeps its
     // "…": it ran on under the trash, cut through a letter.
     let name = row![
-        studio_text(t.name.as_str())
-            .size(type_scale::TITLE)
-            .font(font::SEMIBOLD)
-            .line_height(iced::Pixels(18.0))
-            .color(Studio::TEXT_PRIMARY)
-            .width(Length::Fill)
-            .ellipsis(1),
+        name_tooltip(
+            studio_text(t.name.as_str())
+                .size(type_scale::TITLE)
+                .font(font::SEMIBOLD)
+                .line_height(iced::Pixels(18.0))
+                .color(Studio::TEXT_PRIMARY)
+                .width(Length::Fill)
+                .ellipsis_middle(),
+            t.name.as_str(),
+        ),
         Space::new().width(TRASH_ROOM),
     ];
     let subtitle = dart_string::trim(&t.summary);
@@ -1035,7 +1038,7 @@ fn tag_row<'a>(tags: &'a [String], vm: &TechniqueLibraryViewModel) -> Element<'a
     let mut row = Row::new().spacing(4).align_y(Vertical::Center);
     for tag in tags.iter().take(MAX_CHIPS) {
         let chip = container(tag_chip(tag, vm.is_tag_active(tag))).max_width(TAG_MAX_WIDTH);
-        row = row.push(with_whole_tag(chip, tag, TAG_MAX_WIDTH - 12.0));
+        row = row.push(with_whole_tag(chip, tag));
     }
     let overflow = tags.len().saturating_sub(MAX_CHIPS);
     if overflow > 0 {
@@ -1053,24 +1056,17 @@ fn tag_row<'a>(tags: &'a [String], vm: &TechniqueLibraryViewModel) -> Element<'a
     row.into()
 }
 
-/// A tag `chip` reading `label` in `room` (its text's, inside its
-/// padding), with the whole label in a tooltip when it is wider than that
-/// on one line, cut short with "…": a long tag could not be read whole
-/// anywhere.
+/// A tag `chip` reading `label`, with the whole label in a tooltip while
+/// the chip cuts it short with "…" (as laid out: `when_cut`): a long tag
+/// could not be read whole anywhere.
 pub(crate) fn with_whole_tag<'a, M: 'a>(
     chip: impl Into<Element<'a, M>>,
     label: &str,
-    room: f32,
 ) -> Element<'a, M> {
-    let wide =
-        crate::ui::core::widgets::studio_text::line_width(label, type_scale::LABEL, font::REGULAR);
-    if wide > room + 0.5 {
-        material_tooltip(chip, label.to_string(), 6.0)
-            .max_width(320.0)
-            .into()
-    } else {
-        chip.into()
-    }
+    material_tooltip(chip, label.to_string(), 6.0)
+        .max_width(320.0)
+        .when_cut()
+        .into()
 }
 
 /// A tag (`DESIGN.md`: small, neutral): 18 px, radius 4, 11 px

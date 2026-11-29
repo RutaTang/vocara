@@ -17,6 +17,7 @@ use super::{
 };
 use crate::router::{Navigation, Route};
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, Dialog, DialogMotion, DialogResult};
+use crate::ui::core::widgets::waveform_painter::time_label_among;
 use crate::ui::home::widgets::new_practice_dialog::rename_practice_dialog;
 use crate::ui::snack::{SnackBar, SnackStyle};
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
@@ -106,6 +107,7 @@ impl SongPracticeDetailScreen {
                 self.absorb(fx, &mut step);
             }
             Message::SelectBus(id) => self.vm.select_bus(Some(&id)),
+            Message::RenameBus(id) => self.bus_action_on(id, BusAction::Rename, &mut step),
             // Selected first, as a take's lane is (`row_message`).
             Message::OpenBusMenu(id) => {
                 self.vm.select_bus(Some(&id));
@@ -1470,9 +1472,11 @@ impl SongPracticeDetailScreen {
                 "Add technique across {}",
                 crate::ui::core::widgets::waveform_painter::time_range_label(s, e)
             ),
+            // To the tenth where the second is not enough, as the marker's
+            // menu then reads it: "at 0:15" here, "0:15.1" there.
             None => format!(
                 "Add technique at {}",
-                crate::ui::core::widgets::waveform_painter::time_label_among(s, std::iter::empty())
+                time_label_among(s, std::iter::empty())
             ),
         };
         self.picker_seq += 1;
@@ -1589,9 +1593,11 @@ impl SongPracticeDetailScreen {
         }) else {
             return;
         };
-        // By its technique's name now, as the marker reads.
+        // By its technique's name now, as the marker reads, and its time
+        // as its menu reads it: a take's two Twang markers read alike.
         let name = self.shown.technique_names.of(&marker).name;
-        let dialog = ConfirmDialog::new(format!("Remove \u{201c}{name}\u{201d}?"))
+        let at = time_label_among(marker.position_ms, std::iter::empty());
+        let dialog = ConfirmDialog::new(format!("Remove \u{201c}{name}\u{201d} at {at}?"))
             .body("This removes the technique marker from this take. This cannot be undone.")
             .confirm_label("Remove");
         self.ask(
@@ -1615,11 +1621,18 @@ impl SongPracticeDetailScreen {
         let Some(track) = self.vm.track_by_id(track_id) else {
             return;
         };
-        // A take is a take everywhere else on the page.
+        // A take is a take everywhere else on the page. A backing has no
+        // notes to lose (none can be added to it): it said "and its notes"
+        // all the same.
         let body = if track.is_backing() {
-            "This removes the track, its audio file and its notes."
+            removes(
+                "the track",
+                "its audio file",
+                track.notes.len(),
+                track.technique_markers.len(),
+            )
         } else {
-            "This removes the take, its audio and its notes."
+            "This removes the take, its audio and its notes.".to_string()
         };
         let dialog = ConfirmDialog::new(format!("Delete \u{201c}{}\u{201d}?", track.display_name))
             .body(body);
@@ -1644,9 +1657,14 @@ impl SongPracticeDetailScreen {
                 t.display_name
             ))
         });
-        let dialog = ConfirmDialog::new("Delete this clip?").body(format!(
-            "This removes {}, its audio file and the notes inside it.",
-            clip.as_deref().unwrap_or("the clip")
+        // What goes with it, counted: "the notes inside it" read as every
+        // note under the clip, though another clip's notes there stay.
+        let (notes, markers) = self.vm.clip_marks(&track_id, &clip_id);
+        let dialog = ConfirmDialog::new("Delete this clip?").body(removes(
+            clip.as_deref().unwrap_or("the clip"),
+            "its audio file",
+            notes,
+            markers,
         ));
         self.ask(dialog, Asked::DeleteClip { track_id, clip_id }, step);
     }
@@ -2334,9 +2352,28 @@ fn millis(ms: i64) -> Duration {
     Duration::from_millis(u64::try_from(ms).unwrap_or(0))
 }
 
+/// A delete's question body: "This removes `what`, `audio` and its 1 note",
+/// "… and its 2 notes and 1 technique marker", or "This removes `what` and
+/// `audio`." when no note or marker goes with it.
+fn removes(what: &str, audio: &str, notes: usize, markers: usize) -> String {
+    let count =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let marks = match (notes, markers) {
+        (0, 0) => return format!("This removes {what} and {audio}."),
+        (n, 0) => count(n, "note", "notes"),
+        (0, m) => count(m, "technique marker", "technique markers"),
+        (n, m) => format!(
+            "{} and {}",
+            count(n, "note", "notes"),
+            count(m, "technique marker", "technique markers")
+        ),
+    };
+    format!("This removes {what}, {audio} and its {marks}.")
+}
+
 /// Where a clip starting at `start_ms` starts, beside the other clips of
 /// its take (starting at `others`): to the tenth where the second is not
 /// enough (`time_label_among`), as the note editor's header reads a note.
 pub(super) fn clip_start_label(start_ms: i64, others: impl Iterator<Item = i64>) -> String {
-    crate::ui::core::widgets::waveform_painter::time_label_among(start_ms, others)
+    time_label_among(start_ms, others)
 }

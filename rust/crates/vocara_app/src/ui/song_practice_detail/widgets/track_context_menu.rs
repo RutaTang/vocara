@@ -46,7 +46,9 @@ use crate::ui::core::widgets::cap_label::cap_label;
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, StudioPrompt};
 use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, no_scrollbar, scrollable};
 use crate::ui::core::widgets::gesture::{any_tap_event, barrier_holds, AnyTap};
+use crate::ui::core::widgets::material_tooltip::name_tooltip;
 use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::DELETED_TECHNIQUE;
 
 // ------------------------------------------------------------------- tints
 
@@ -442,20 +444,95 @@ pub enum MarkerAction {
 pub const OPEN_IN_LIBRARY: &str = "Open in library";
 pub const REMOVE_MARKER: &str = "Remove marker\u{2026}";
 
-/// A cluster's list: a row per note or marker drawn together on its lane
-/// (its time and the start of its text), each opening it.
-pub fn cluster_menu<'a>(entries: Vec<(String, MarkerAction)>) -> Element<'a, MarkerAction> {
-    let mut rows = Column::new();
-    for (label, action) in entries {
-        rows = rows.push(menu_row(None, &label, action));
+/// A row of a cluster's list: a note's or a marker's time and the start of
+/// its text (a note's first words, a technique's name).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClusterEntry {
+    pub time: String,
+    pub text: String,
+    pub action: MarkerAction,
+}
+
+/// A cluster's list: a row per note or marker drawn together on its lane,
+/// each opening it. Its time shows whole, then its text, cut at its end
+/// where the row runs out: notes that start alike differ further on, and a
+/// fixed 200 px list cut every row in the middle ("0:15.8 Many n…some
+/// longer…" fourteen times over). The list grows to its longest row, up to
+/// [`STUDIO_MENU_MAX_WIDTH`]; a long one scrolls as a long interpretation
+/// list does, under the app's scrollbar, cut half a row into its last
+/// row in sight.
+pub fn cluster_menu<'a>(entries: Vec<ClusterEntry>) -> Element<'a, MarkerAction> {
+    let width = cluster_menu_width(&entries);
+    let mut rows = Column::new().width(Length::Fill);
+    for entry in entries {
+        rows = rows.push(cluster_row(entry));
     }
-    menu_card(rows, STUDIO_MENU_WIDTH)
+    let list = container(fading_scrollbar(scrollable(rows)))
+        .max_height(scrolling_list_cap(MENU_MAX_HEIGHT - 2.0 * MENU_PADDING));
+    container(list)
+        .width(width)
+        .padding(MENU_PADDING)
+        .style(theme::menu)
+        .clip(true)
+        .into()
+}
+
+/// The width [`cluster_menu`] takes for `entries`: its longest row's, at
+/// least [`STUDIO_MENU_WIDTH`] and at most [`STUDIO_MENU_MAX_WIDTH`].
+pub fn cluster_menu_width(entries: &[ClusterEntry]) -> f32 {
+    use crate::ui::core::widgets::studio_text::{line_width, tabular_font};
+    let longest = entries
+        .iter()
+        .map(|e| {
+            line_width(&e.time, type_scale::BODY, tabular_font(font::REGULAR))
+                + ICON_GAP
+                + line_width(&e.text, type_scale::BODY, font::REGULAR)
+        })
+        .fold(0.0f32, f32::max);
+    let chrome = 2.0 * (ROW_PADDING_X + MENU_PADDING) + 2.0;
+    (longest.ceil() + chrome).clamp(STUDIO_MENU_WIDTH, STUDIO_MENU_MAX_WIDTH)
+}
+
+/// A [`cluster_menu`] row: a [`MenuRow`]'s look, its time in tabular
+/// `TEXT_SECONDARY` figures, kept whole, then its text in `TEXT_PRIMARY`,
+/// cut at its end.
+fn cluster_row<'a>(entry: ClusterEntry) -> Element<'a, MarkerAction> {
+    let content = row![
+        studio_text(entry.time)
+            .size(type_scale::BODY)
+            .line_height(Pixels(type_scale::LINE))
+            .tabular()
+            .color(Studio::TEXT_SECONDARY),
+        studio_text(entry.text)
+            .size(type_scale::BODY)
+            .line_height(Pixels(type_scale::LINE))
+            .color(Studio::TEXT_PRIMARY)
+            .width(Length::Fill)
+            .ellipsis(1),
+    ]
+    .spacing(ICON_GAP)
+    .align_y(Vertical::Center);
+    button(container(content).center_y(Length::Fill))
+        .width(Length::Fill)
+        .height(MENU_ROW_HEIGHT)
+        .padding(Padding::from([0.0, ROW_PADDING_X]))
+        .style(menu_row_style)
+        .on_press(entry.action)
+        .into()
+}
+
+/// How tall a scrolling list of menu rows is allowed to be in `room`: a
+/// whole number of rows and a half, so a list that scrolls reads as one
+/// where it is cut.
+fn scrolling_list_cap(room: f32) -> f32 {
+    ((room / MENU_ROW_HEIGHT - 0.5).floor().max(0.0) + 0.5) * MENU_ROW_HEIGHT
 }
 
 /// A technique marker's menu, at the marker: its technique's name and its
 /// time as a header, then Open in library (when the technique is still in
-/// the library: `technique_id`) and Remove marker…. A click on a marker went
-/// straight to "Remove …?", with no way to see or open it.
+/// the library: `technique_id`; else a line under the header saying it was
+/// deleted from it) and Remove marker…. A click on a marker went straight
+/// to "Remove …?", with no way to see or open it.
 pub fn technique_marker_menu<'a>(
     name: &str,
     time: &str,
@@ -464,13 +541,16 @@ pub fn technique_marker_menu<'a>(
 ) -> Element<'a, MarkerAction> {
     let header = container(
         row![
-            studio_text(name.to_string())
-                .size(type_scale::BODY)
-                .line_height(Pixels(type_scale::LINE))
-                .font(font::MEDIUM)
-                .color(Studio::TEXT_PRIMARY)
-                .width(Length::Fill)
-                .ellipsis(1),
+            name_tooltip(
+                studio_text(name.to_string())
+                    .size(type_scale::BODY)
+                    .line_height(Pixels(type_scale::LINE))
+                    .font(font::MEDIUM)
+                    .color(Studio::TEXT_PRIMARY)
+                    .width(Length::Fill)
+                    .ellipsis_middle(),
+                name,
+            ),
             studio_text(time.to_string())
                 .size(type_scale::LABEL)
                 .line_height(Pixels(type_scale::LINE))
@@ -483,7 +563,28 @@ pub fn technique_marker_menu<'a>(
     .height(MENU_ROW_HEIGHT)
     .padding([0.0, ROW_PADDING_X])
     .center_y(MENU_ROW_HEIGHT);
-    let mut rows = column![header, menu_divider()];
+    let mut rows = column![header];
+    // Its technique deleted from the library, it has nothing to open
+    // there: the header says why, as the lane's tooltip and the Techniques
+    // tab do (the menu left Open in library out and said nothing).
+    if technique_id.is_none() {
+        rows = rows.push(
+            container(
+                studio_text(DELETED_TECHNIQUE)
+                    .size(type_scale::LABEL)
+                    .line_height(Pixels(14.0))
+                    .color(Studio::TEXT_FAINT)
+                    .width(Length::Fill),
+            )
+            .padding(Padding {
+                top: 0.0,
+                right: ROW_PADDING_X,
+                bottom: 4.0,
+                left: ROW_PADDING_X,
+            }),
+        );
+    }
+    rows = rows.push(menu_divider());
     if let Some(id) = technique_id {
         rows = rows.push(menu_row(
             Some(Icon::Library),
@@ -611,8 +712,7 @@ pub fn studio_menu_with_actions<'a, M: Clone + 'a>(
     width: f32,
 ) -> Element<'a, M> {
     let held = actions.len() as f32 * MENU_ROW_HEIGHT + MENU_DIVIDER_HEIGHT;
-    let room = MENU_MAX_HEIGHT - 2.0 * MENU_PADDING - held;
-    let list_max = ((room / MENU_ROW_HEIGHT - 0.5).floor().max(0.0) + 0.5) * MENU_ROW_HEIGHT;
+    let list_max = scrolling_list_cap(MENU_MAX_HEIGHT - 2.0 * MENU_PADDING - held);
     let list = container(fading_scrollbar(scrollable(
         studio_rows(items).width(Length::Fill),
     )))

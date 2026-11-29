@@ -717,3 +717,83 @@ fn a_studio_menu_grows_to_its_longest_row_up_to_a_cap() {
     let longer = [StudioMenuItem::new("Long ".repeat(40), ())];
     assert_eq!(studio_menu_width(&longer, 180.0), STUDIO_MENU_MAX_WIDTH);
 }
+
+// A cluster's list was a fixed 200 px and cut its rows in the middle: with
+// fourteen notes at 0:15.8 each row read "0:15.8 Many n…some longer…",
+// and a 26-note list scrolled with no cue that it went on.
+#[test]
+fn a_cluster_list_grows_to_its_rows_keeps_each_time_and_cuts_its_text_at_the_end() {
+    use iced_test::selector::Candidate;
+
+    crate::ui::core::theme::font::install();
+    let note = |i: usize| format!("Many note {i:02} with some longer\u{2026}");
+    let entries = |n: usize| -> Vec<ClusterEntry> {
+        (1..=n)
+            .map(|i| ClusterEntry {
+                time: "0:15.8".into(),
+                text: note(i),
+                action: MarkerAction::EditNote(format!("n{i}")),
+            })
+            .collect()
+    };
+    let width = cluster_menu_width(&entries(14));
+    assert!(
+        width > STUDIO_MENU_WIDTH && width < STUDIO_MENU_MAX_WIDTH,
+        "{width}"
+    );
+    // What the list shows: each text and where it is in sight.
+    let shown = |entries: Vec<ClusterEntry>| -> Vec<String> {
+        let mut ui = simulator(cluster_menu(entries));
+        let mut found = Vec::new();
+        let _ = ui.find(|candidate: Candidate<'_>| {
+            if let Candidate::Text {
+                content,
+                visible_bounds: Some(_),
+                ..
+            } = candidate
+            {
+                found.push(content.to_string());
+            }
+            None::<()>
+        });
+        found
+    };
+    // Every row's time and text, whole (a cut text reports what it shows
+    // after its whole text).
+    let texts = shown(entries(14));
+    for i in 1..=14 {
+        let text = note(i);
+        assert!(texts.contains(&text), "{text}: {texts:?}");
+    }
+    assert_eq!(texts.iter().filter(|c| *c == "0:15.8").count(), 14);
+    assert_eq!(texts.len(), 28, "nothing cut: {texts:?}");
+    // A text too long for the widest list is cut at its end, after its
+    // whole time.
+    let long = vec![ClusterEntry {
+        time: "0:15.8".into(),
+        text: "Many ".repeat(40),
+        action: MarkerAction::EditNote("n".into()),
+    }];
+    assert_eq!(cluster_menu_width(&long), STUDIO_MENU_MAX_WIDTH);
+    let texts = shown(long);
+    assert_eq!(texts[0], "0:15.8", "{texts:?}");
+    assert!(
+        texts
+            .iter()
+            .any(|c| c.starts_with("Many Many") && c.ends_with('\u{2026}')),
+        "{texts:?}"
+    );
+    // A long list scrolls, under the app's scrollbar, cut half a row into
+    // its last row in sight.
+    let rows = shown(entries(26)).iter().filter(|c| *c == "0:15.8").count();
+    assert!(rows < 26, "it scrolls: {rows} rows in sight");
+    let mut ui = simulator(cluster_menu(entries(26)));
+    let mut scrolls = false;
+    let _ = ui.find(|candidate: Candidate<'_>| {
+        scrolls |= matches!(candidate, Candidate::Scrollable { .. });
+        None::<()>
+    });
+    assert!(scrolls);
+    let cap = scrolling_list_cap(MENU_MAX_HEIGHT - 2.0 * MENU_PADDING);
+    assert_eq!((cap / MENU_ROW_HEIGHT).fract(), 0.5, "{cap}");
+}

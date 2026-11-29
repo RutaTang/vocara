@@ -1238,16 +1238,32 @@ impl Core {
             return;
         };
         let content = practice.content_end_ms();
-        let with_tail = content + (content * 15 / 100).clamp(2000, 30000);
         let mut dur = practice.timeline_duration_ms;
-        if dur <= 0 {
-            dur = if content <= 0 { 20000 } else { with_tail };
-        } else if dur < content {
-            dur = with_tail;
+        if dur <= 0 || dur < content {
+            dur = timeline_for(content);
         }
         if dur != practice.timeline_duration_ms {
             let next = SongPractice {
                 timeline_duration_ms: dur,
+                ..practice.clone()
+            };
+            self.set_practice(next);
+        }
+    }
+
+    /// After a delete: a timeline longer than what an opening would lay the
+    /// content out on (its end and its tail) goes back to that. Deleting
+    /// the backing left a 24 s ruler and time display over 16 s of audio,
+    /// whose last 8 s no loop could reach (a loop keeps to the audio). A
+    /// move never shrinks it (see [`Core::ensure_timeline`]).
+    fn fit_timeline_to_content(&mut self) {
+        let Some(practice) = self.practice.as_deref() else {
+            return;
+        };
+        let fitted = timeline_for(practice.content_end_ms());
+        if practice.timeline_duration_ms > fitted {
+            let next = SongPractice {
+                timeline_duration_ms: fitted,
                 ..practice.clone()
             };
             self.set_practice(next);
@@ -1356,6 +1372,17 @@ impl Core {
 }
 
 /// `recording.isRecording || isStartingTake || isStopping`.
+/// The timeline an opening lays `content` (its end, in ms) out on: the
+/// content and a little tail (15 %, 2 to 30 s), or the 20 s placeholder
+/// when there is none.
+fn timeline_for(content: i64) -> i64 {
+    if content <= 0 {
+        20000
+    } else {
+        content + (content * 15 / 100).clamp(2000, 30000)
+    }
+}
+
 fn take_in_flight(recording: &RecordingController) -> bool {
     recording.is_recording() || recording.is_starting_take() || recording.is_stopping()
 }
@@ -2559,6 +2586,21 @@ impl SongPracticeDetailViewModel {
             recording: &self.recording,
         };
         self.playback.seek(&host, to);
+    }
+
+    /// After a delete: the timeline back to its content
+    /// ([`Core::fit_timeline_to_content`]), and a playhead the shorter
+    /// timeline left past its end brought back to the audio's end. The loop
+    /// follows at the save's close (`ensure_loop_range`).
+    fn fit_timeline_after_delete(&mut self) {
+        self.c.fit_timeline_to_content();
+        let Some(practice) = self.c.practice.as_deref() else {
+            return;
+        };
+        let (timeline, content) = (practice.timeline_duration_ms, practice.content_end_ms());
+        if i64::try_from(self.position().as_millis()).unwrap_or(i64::MAX) > timeline {
+            self.seek(Duration::from_millis(u64::try_from(content).unwrap_or(0)));
+        }
     }
 
     // Cross-cutting recording guard: read by the transport bar, the screen's

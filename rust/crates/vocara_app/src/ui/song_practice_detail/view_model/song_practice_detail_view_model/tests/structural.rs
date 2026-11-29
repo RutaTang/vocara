@@ -823,6 +823,42 @@ fn after_a_reopen_a_clip_dropped_over_a_note_in_silence_leaves_it_when_dragged_b
     );
 }
 
+// A 24 s backing over a 16 s take, the loop at 19.7–24 s: deleting the
+// backing left a 0.15 s loop at 15.85 s, the playhead outside it, under a
+// ruler and a time display still as long as the backing.
+#[test]
+fn deleting_the_backing_fits_the_timeline_to_what_is_left_and_the_loop_with_it() {
+    let mut p = seed_practice(Some(vec![AudioTrack::new(
+        "t1",
+        AudioTrackKind::Vocal,
+        "Take 1",
+        at(),
+    )
+    .with_audio("/pool/t1.wav", 0, 16_000, Vec::new())]));
+    p.accompaniment = Some(Arc::new(
+        AudioTrack::new("acc", AudioTrackKind::Accompaniment, "Backing", at()).with_audio(
+            "/pool/acc.wav",
+            0,
+            24_000,
+            Vec::new(),
+        ),
+    ));
+    let (_f, mut s) = Fixture::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    assert_eq!(s.practice().timeline_duration_ms, 24_000 + 3600);
+    s.act(|vm| vm.playback_do(|p, h| p.set_loop_start(h, 19_700)));
+    s.act(|vm| vm.playback_do(|p, h| p.toggle_loop(h)));
+    s.act(|vm| vm.delete_track("acc"));
+    s.settle();
+    // As an opening lays 16 s out: the content and its tail.
+    assert_eq!(s.practice().timeline_duration_ms, 16_000 + 2400);
+    let (on, start, end, _) = s.vm.playback().loop_state();
+    assert_eq!((on, start, end), (true, 0, 16_000), "the whole content");
+    assert!(s.vm.playback().position() < Duration::from_millis(16_000));
+}
+
 // The arrange forgot which takes were folded out, the lanes each showed and
 // the loop with its region as soon as the page was left.
 #[test]

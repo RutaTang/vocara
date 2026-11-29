@@ -1372,3 +1372,47 @@ fn the_whole_strip_draws() {
         sim.snapshot(&theme::app_theme()).expect("snapshot");
     }
 }
+
+// A bus and its copy read alike in the inspector: "Long Rever…" on both the
+// Send and the Output pop-ups, and "Long Reverb Hall Bus Name For T…" as
+// either's title, with no tooltip. Cut in the middle, their ends tell them
+// apart, and a tooltip has them whole.
+#[test]
+fn a_long_bus_and_its_copy_read_apart_in_the_inspector() {
+    use crate::ui::core::widgets::material_tooltip::testing::shows_tip;
+
+    let name = "Long Reverb Hall Bus Name For Testing Ellipsis";
+    let copy = format!("{name} copy");
+    let buses = vec![bus("a", name), bus("b", &copy)];
+    let mut t = with_sends(vocal("t1"), &["b"]);
+    t.bus_id = Some("a".into());
+    let vm = Vm::new().track(t).buses(buses.clone());
+    let cut = |vm: &Vm| -> Vec<(String, Rectangle)> {
+        texts(&mut ui(), vm.view())
+            .into_iter()
+            .filter(|(c, _, _)| c.contains('\u{2026}') && c.starts_with("Lo"))
+            .map(|(c, b, _)| (c, b))
+            .collect()
+    };
+    let shown = cut(&vm);
+    let send = shown
+        .iter()
+        .find(|(c, _)| c.ends_with("copy"))
+        .expect("the send's target, its end kept");
+    let output = shown
+        .iter()
+        .find(|(c, _)| c.ends_with("sis"))
+        .expect("the output, its end kept");
+    assert!(send.1.y < output.1.y, "{shown:?}");
+    assert!(
+        shows_tip(WINDOW, output.1.center(), || vm.view()),
+        "the output's name whole"
+    );
+    // The copy selected: its title keeps its end too.
+    let vm = Vm::new().bus(buses[1].clone()).buses(buses);
+    let shown = cut(&vm);
+    assert!(
+        shown.iter().any(|(c, b)| c.ends_with("copy") && b.y < 60.0),
+        "the title: {shown:?}"
+    );
+}

@@ -100,7 +100,7 @@ use crate::ui::core::widgets::controls::{
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, Glyph, Part};
-use crate::ui::core::widgets::material_tooltip::material_tooltip;
+use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::text_field::editor::{self as text_editor, text_editor};
 use crate::ui::core::widgets::visible_drop_target::visible_drop_target;
@@ -1900,19 +1900,22 @@ fn notes_view<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
 }
 
 /// `_NotesHeader`: the take's name as typed (11 px semibold
-/// `TEXT_SECONDARY`) and the + (with `add_tip`) when it can be annotated.
+/// `TEXT_SECONDARY`, cut in the middle and then whole in a tooltip) and the + (with `add_tip`) when it can be annotated.
 fn notes_header<'a>(
     title: &str,
     on_add: Option<Message>,
     add_tip: &'static str,
 ) -> Element<'a, Message> {
-    let mut header = row![studio_text(title.to_string())
-        .size(type_scale::LABEL)
-        .line_height(iced::Pixels(type_scale::LINE))
-        .font(font::SEMIBOLD)
-        .color(Studio::TEXT_SECONDARY)
-        .width(Length::Fill)
-        .ellipsis(1)]
+    let mut header = row![name_tooltip(
+        studio_text(title.to_string())
+            .size(type_scale::LABEL)
+            .line_height(iced::Pixels(type_scale::LINE))
+            .font(font::SEMIBOLD)
+            .color(Studio::TEXT_SECONDARY)
+            .width(Length::Fill)
+            .ellipsis_middle(),
+        title,
+    )]
     .height(24)
     .align_y(Vertical::Center);
     if let Some(on_add) = on_add {

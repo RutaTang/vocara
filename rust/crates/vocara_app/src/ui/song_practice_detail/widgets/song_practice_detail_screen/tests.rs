@@ -1666,6 +1666,84 @@ fn a_section_rows_lines_stay_clear_of_its_controls() {
     // A row with no controls (Master's) draws every line.
     let marks = view::section_marks(lines(5000), 100.0, 1000.0, None);
     assert_eq!(playheads(&marks), [600.0]);
+    // The loop's tint showed through a ghost button ("New bus"), its edge
+    // splitting it: it stops either side of the controls as the lines do.
+    let tint = crate::ui::core::theme::alpha(Studio::ACCENT, 0.05);
+    let tints: Vec<(f32, f32)> = view::section_marks(lines(5000), 100.0, 1000.0, controls)
+        .iter()
+        .filter(|m| m.2 == tint)
+        .map(|m| (m.0, m.1))
+        .collect();
+    assert_eq!(tints, [(300.0, 276.0), (644.0, 356.0)]);
+}
+
+// The loop's tint drew over a take's lane tabs, its edge splitting a tab in
+// two as it split "New bus": it keeps off the tabs' faces, over the rest of
+// the row.
+#[test]
+fn a_rows_loop_tint_keeps_off_its_lane_tabs() {
+    use crate::ui::core::widgets::fading_scrollbar::scrollable;
+    use crate::ui::core::widgets::studio_text::studio_text;
+    use crate::ui::song_practice_detail::widgets::live_ui::LiveUi;
+    use crate::ui::song_practice_detail::widgets::track_row::TIMELINE_H_MARGIN;
+    use iced::widget::{column, row, Space};
+    use iced::Length;
+    crate::ui::core::theme::font::install();
+    let x0 = TIMELINE_H_MARGIN + track_row::TRACK_HEADER_W;
+    let size = Size::new(x0 + 1000.0, 60.0);
+    // A tab's label 600 px into the timeline part, in a 20 px strip that
+    // scrolls sideways, 20 px down; the loop over the whole part, or none.
+    let view = |looping: bool| -> Element<'static, Message> {
+        let tabs = row![
+            Space::new().width(x0 + 600.0),
+            studio_text("Techniques").size(11.0),
+            Space::new().width(1000),
+        ];
+        let strip = scrollable(tabs).horizontal().width(Length::Fill).height(20);
+        view::banded(
+            column![Space::new().height(20), strip]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            view::SectionPlayhead {
+                position_ms: -1,
+                span_ms: 10_000,
+                view_start_ms: 0,
+                loop_range: looping.then_some((0, 9_900)),
+            },
+        )
+    };
+    let plain = LiveUi::new(size).snapshot(view(false));
+    let looped = LiveUi::new(size).snapshot(view(true));
+    let at = |x: f32, y: usize| {
+        (
+            looped.pixel((x0 + x) as usize, y),
+            plain.pixel((x0 + x) as usize, y),
+        )
+    };
+    // The tab's face (its padding left of the label): untinted.
+    let (tinted, bare) = at(596.0, 30);
+    assert_eq!(tinted, bare, "the tab's face");
+    // Beside the tab, and above it: tinted.
+    let (tinted, bare) = at(300.0, 30);
+    assert_ne!(tinted, bare, "beside the tab");
+    let (tinted, bare) = at(600.0, 5);
+    assert_ne!(tinted, bare, "above the tab");
+}
+
+#[test]
+fn a_band_less_its_holes_is_covered_by_the_rest() {
+    use iced::Rectangle;
+    let band = Rectangle::new(Point::new(0.0, 0.0), Size::new(100.0, 40.0));
+    let hole = Rectangle::new(Point::new(40.0, 10.0), Size::new(20.0, 10.0));
+    let pieces = view::band_pieces(band, &[hole]);
+    let area: f32 = pieces.iter().map(|p| p.width * p.height).sum();
+    assert_eq!(area, 100.0 * 40.0 - 20.0 * 10.0);
+    assert!(pieces.iter().all(|p| p
+        .intersection(&hole)
+        .is_none_or(|i| i.width * i.height == 0.0)));
+    // No hole: the band whole.
+    assert_eq!(view::band_pieces(band, &[]), [band]);
 }
 
 // ------------------------------------------------- loading and its errors
@@ -2713,10 +2791,18 @@ fn the_technique_picker_lists_the_library_and_adds_the_pick() {
     let Dialog::Confirm(confirm) = h.dialog() else {
         panic!("a confirmation");
     };
-    assert_eq!(confirm.title, "Remove \u{201c}Twang\u{201d}?");
+    // Its time too, as its menu reads it: a take's two Twang markers read
+    // alike.
+    assert_eq!(confirm.title, "Remove \u{201c}Twang\u{201d} at 0:02?");
     h.answer(DialogResult::Confirmed(true));
     h.settle();
     assert!(h.track("t1").technique_markers.is_empty());
+    // Off the second, to the tenth, as the marker's menu then reads it (the
+    // picker said "at 0:15", its marker "0:15.1").
+    h.at_ms(15_100);
+    h.click(track_row::ADD_TECHNIQUE);
+    let picker = h.screen.technique_picker().expect("the picker opened");
+    assert_eq!(picker.title(), "Add technique at 0:15.1");
 }
 
 // A technique renamed in the library left its markers on the old name, and
@@ -2771,7 +2857,7 @@ fn a_marker_reads_its_techniques_name_now_and_says_when_it_was_deleted() {
     };
     assert_eq!(
         remove_title(&mut h, "m1"),
-        "Remove \u{201c}Falsetto\u{201d}?"
+        "Remove \u{201c}Falsetto\u{201d} at 0:01?"
     );
 
     // Renamed again in the library the picker opened, and the other one
@@ -2793,7 +2879,7 @@ fn a_marker_reads_its_techniques_name_now_and_says_when_it_was_deleted() {
     assert!(!h.shows("Twang voice"));
     assert_eq!(
         remove_title(&mut h, "m1"),
-        "Remove \u{201c}Head register\u{201d}?"
+        "Remove \u{201c}Head register\u{201d} at 0:01?"
     );
     use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::MarkerName;
     let names = &h.screen.shown.technique_names;

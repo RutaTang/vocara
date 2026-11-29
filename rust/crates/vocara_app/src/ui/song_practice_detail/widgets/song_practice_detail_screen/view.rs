@@ -78,13 +78,13 @@ use crate::ui::song_practice_detail::widgets::timeline::{
 };
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
     bus_context_menu, clip_context_menu, cluster_menu, menu_host, studio_menu_with_actions,
-    technique_marker_menu, track_context_menu, BusMenu, MarkerAction, MenuAnchor, StudioMenuItem,
-    TrackMenu, MENU_ANCHOR_BELOW_DY,
+    technique_marker_menu, track_context_menu, BusMenu, ClusterEntry, MarkerAction, MenuAnchor,
+    StudioMenuItem, TrackMenu, MENU_ANCHOR_BELOW_DY,
 };
 use crate::ui::song_practice_detail::widgets::track_row::bus_color;
 use crate::ui::song_practice_detail::widgets::track_row::{
-    bus_auto_color, colour_menu, header_frame, header_name, take_color, track_menu_button,
-    track_row, TIMELINE_H_MARGIN, TRACK_HEADER_W, TRACK_ROW_HEIGHT,
+    bus_auto_color, colour_menu, header_frame, header_name, header_taps, take_color,
+    track_menu_button, track_row, TIMELINE_H_MARGIN, TRACK_HEADER_W, TRACK_ROW_HEIGHT,
 };
 use crate::ui::song_practice_detail::widgets::vocal_tract_engine;
 use crate::ui::song_practice_detail::widgets::vocal_tract_view::{self, VocalTract};
@@ -721,8 +721,13 @@ impl SongPracticeDetailScreen {
     /// a cluster's list (each entry its time and the start of its text), or
     /// a technique marker's menu.
     fn marker_menu<'a>(&self, track: &AudioTrack) -> Option<Element<'a, MarkerAction>> {
-        let entry = |at: i64, others: &mut dyn Iterator<Item = i64>, text: &str| {
-            format!("{}  {}", time_label_among(at, others), first_words(text))
+        let entry = |at: i64,
+                     others: &mut dyn Iterator<Item = i64>,
+                     text: &str,
+                     action: MarkerAction| ClusterEntry {
+            time: time_label_among(at, others),
+            text: first_words(text),
+            action,
         };
         let names = &self.shown.technique_names;
         match self.menu.as_ref()? {
@@ -736,8 +741,10 @@ impl SongPracticeDetailScreen {
                     .map(|n| {
                         let mut others =
                             notes.iter().filter(|o| o.id != n.id).map(|o| o.position_ms);
-                        (
-                            entry(n.position_ms, &mut others, &n.content),
+                        entry(
+                            n.position_ms,
+                            &mut others,
+                            &n.content,
                             MarkerAction::EditNote(n.id.clone()),
                         )
                     })
@@ -756,8 +763,10 @@ impl SongPracticeDetailScreen {
                             .iter()
                             .filter(|o| o.id != m.id)
                             .map(|o| o.position_ms);
-                        (
-                            entry(m.position_ms, &mut others, names.of(m).name),
+                        entry(
+                            m.position_ms,
+                            &mut others,
+                            names.of(m).name,
                             MarkerAction::ShowMarker(m.id.clone()),
                         )
                     })
@@ -972,14 +981,18 @@ impl SongPracticeDetailScreen {
         ]
         .width(Length::Fill)
         .height(Length::Fill);
-        let header = mouse_area(
-            button(header_frame(content, accent, selected))
-                .padding(0)
-                .style(bare_button)
-                .on_press(Message::SelectBus(id.clone())),
-        )
-        .on_right_press(Message::OpenBusMenu(id.clone()))
-        .interaction(mouse::Interaction::Pointer);
+        // Taps as a take's header takes them: a double click on its name
+        // renames the bus (it only selected it).
+        let header = header_frame(
+            header_taps(
+                content,
+                Message::SelectBus(id.clone()),
+                Message::RenameBus(id.clone()),
+                Message::OpenBusMenu(id.clone()),
+            ),
+            accent,
+            selected,
+        );
         let menu = (self.menu.as_ref() == Some(&OpenMenu::Bus(bus.id.clone()))).then(|| {
             bus_context_menu(&BusMenu {
                 current_color_value: bus.color_value,
@@ -1009,7 +1022,7 @@ impl SongPracticeDetailScreen {
         .on_press(Message::SelectBus(id.clone()))
         .on_right_press(Message::OpenBusMenu(id.clone()));
         menu_host(
-            timeline_row(header.into(), lane.into()),
+            timeline_row(header, lane.into()),
             menu,
             Message::DismissMenu,
         )
@@ -1914,6 +1927,10 @@ struct RowBand<'a> {
 #[derive(Default)]
 struct RowTexts {
     boxes: Vec<Rectangle>,
+    /// The faces of the row's lane tabs (the texts in its scroll view,
+    /// grown to a lane tab's face), which the loop's tint keeps off: drawn
+    /// over them, its edge split a tab in two.
+    controls: Vec<Rectangle>,
     /// Whether the row holds a scroll view: its texts move without a new
     /// layout, so the row reads them again as it handles each event.
     scrolls: bool,
@@ -1973,7 +1990,67 @@ impl iced::advanced::widget::Operation for RowTexts {
         if let Some(shown) = self.shown(bounds) {
             self.boxes.push(shown);
         }
+        // A text in the row's scroll view is a lane tab's label: its face
+        // is the tab's padding either side and its height, centred on it.
+        if self.within.is_some() {
+            let face = Rectangle::new(
+                Point::new(
+                    bounds.x - LANE_TAB_PADDING,
+                    bounds.center_y() - crate::ui::core::theme::height::MINI / 2.0,
+                ),
+                Size::new(
+                    bounds.width + 2.0 * LANE_TAB_PADDING,
+                    crate::ui::core::theme::height::MINI,
+                ),
+            );
+            if let Some(shown) = self.shown(face) {
+                self.controls.push(shown);
+            }
+        }
     }
+}
+
+/// A lane tab's padding either side of its label (`TabSize::Lane`).
+const LANE_TAB_PADDING: f32 = 8.0;
+
+/// `band` less the `holes`, as the rectangles that cover the rest of it.
+pub(super) fn band_pieces(band: Rectangle, holes: &[Rectangle]) -> Vec<Rectangle> {
+    let holes: Vec<Rectangle> = holes.iter().filter_map(|h| h.intersection(&band)).collect();
+    let mut ys = vec![band.y, band.y + band.height];
+    for h in &holes {
+        ys.extend([h.y, h.y + h.height]);
+    }
+    ys.sort_by(f32::total_cmp);
+    ys.dedup();
+    let mut pieces = Vec::new();
+    for pair in ys.windows(2) {
+        let (top, bottom) = (pair[0], pair[1]);
+        let middle = (top + bottom) / 2.0;
+        let mut cuts: Vec<(f32, f32)> = holes
+            .iter()
+            .filter(|h| h.y <= middle && middle < h.y + h.height)
+            .map(|h| (h.x, h.x + h.width))
+            .collect();
+        cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut x = band.x;
+        for (from, to) in cuts {
+            if from > x {
+                pieces.push(Rectangle::new(
+                    Point::new(x, top),
+                    Size::new(from - x, bottom - top),
+                ));
+            }
+            x = x.max(to);
+        }
+        let end = band.x + band.width;
+        if x < end {
+            pieces.push(Rectangle::new(
+                Point::new(x, top),
+                Size::new(end - x, bottom - top),
+            ));
+        }
+    }
+    pieces
 }
 
 /// A section row's content with the playhead and the loop (its tint and
@@ -2004,7 +2081,9 @@ const LINES_CLEARANCE: f32 = 4.0;
 /// What a section row draws under its content, as `(x, width, colour)`
 /// strips down the row, on a timeline part `w` wide from `x0`: the loop's
 /// tint, then its edges and the playhead, each a 1 px line, but none
-/// across the `controls`' box (and [`LINES_CLEARANCE`] beside it).
+/// across the `controls`' box (and [`LINES_CLEARANCE`] beside it). Under a
+/// control with no fill of its own (a ghost button: "New bus"), the tint
+/// showed through it, its edge splitting the button in two.
 pub(super) fn section_marks(
     lines: SectionPlayhead,
     x0: f32,
@@ -2019,11 +2098,19 @@ pub(super) fn section_marks(
         .loop_range
         .and_then(|range| loop_marks(range, lines.view_start_ms, lines.span_ms, w))
     {
-        marks.push((
-            x0 + left as f32,
-            (right - left) as f32,
-            alpha(Studio::ACCENT, LOOP_TINT),
-        ));
+        let tint = alpha(Studio::ACCENT, LOOP_TINT);
+        let (left, right) = (x0 + left as f32, x0 + right as f32);
+        match controls.map(|c| (c.x - LINES_CLEARANCE, c.x + c.width + LINES_CLEARANCE)) {
+            Some((from, to)) if from < right && to > left => {
+                if from > left {
+                    marks.push((left, from - left, tint));
+                }
+                if to < right {
+                    marks.push((to, right - to, tint));
+                }
+            }
+            _ => marks.push((left, right - left, tint)),
+        }
         for edge in edges {
             let x = crisp(x0 + edge);
             if !clear(x) {
@@ -2243,7 +2330,10 @@ impl iced::advanced::Widget<Message, Theme, Renderer> for RowBand<'_> {
         let Some(shown) = b.intersection(viewport) else {
             return;
         };
-        let texts = &tree.state.downcast_ref::<RowTexts>().boxes;
+        let row_texts = tree.state.downcast_ref::<RowTexts>();
+        let texts = &row_texts.boxes;
+        let origin = b.position() - Point::ORIGIN;
+        let controls: Vec<Rectangle> = row_texts.controls.iter().map(|c| *c + origin).collect();
         let x0 = TIMELINE_H_MARGIN + TRACK_HEADER_W;
         // In a layer of its own over the row, as the row's `stack![row,
         // canvas]` drew it: drawn into the row's layer after the row, it went
@@ -2261,13 +2351,14 @@ impl iced::advanced::Widget<Message, Theme, Renderer> for RowBand<'_> {
                     color,
                 );
             };
-            fill(
-                Rectangle::new(
-                    Point::new(b.x + x0 + left as f32, b.y),
-                    Size::new((right - left) as f32, b.height),
-                ),
-                alpha(Studio::ACCENT, LOOP_TINT),
+            // Never over a lane tab (a button): see `RowTexts::controls`.
+            let band = Rectangle::new(
+                Point::new(b.x + x0 + left as f32, b.y),
+                Size::new((right - left) as f32, b.height),
             );
+            for piece in band_pieces(band, &controls) {
+                fill(piece, alpha(Studio::ACCENT, LOOP_TINT));
+            }
             // Its edges, faint, where they are in the view.
             for edge in edges {
                 let x = crisp(x0 + edge);
@@ -2379,7 +2470,7 @@ impl RowBand<'_> {
                 &mut texts,
             );
             let origin = layout.position() - Point::ORIGIN;
-            for text in &mut texts.boxes {
+            for text in texts.boxes.iter_mut().chain(texts.controls.iter_mut()) {
                 *text = *text - origin;
             }
         }

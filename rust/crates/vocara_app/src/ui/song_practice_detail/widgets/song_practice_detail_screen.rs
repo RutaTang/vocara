@@ -345,6 +345,9 @@ pub enum Message {
     NewBus,
     /// An FX bus lane's header was tapped (`vm.selectBus`).
     SelectBus(String),
+    /// A double click on an FX bus lane's name: rename it, as its menu's
+    /// Rename does.
+    RenameBus(String),
     /// An FX bus lane's ⋯ or right-click.
     OpenBusMenu(String),
     /// A bus lane's M (`vm.mixer.toggleBusMute`).

@@ -1255,3 +1255,39 @@ fn the_chevron_and_the_track_menu_say_what_they_are_in_a_tooltip() {
         assert!(shows_tip(WINDOW, at, view), "{label}");
     }
 }
+
+// A bus and its copy read alike in the arrange: both headers read "Long
+// Reverb Hall Bus Nam…", with no tooltip. A header's name (a take's and a
+// bus's) is cut in the middle, so its end shows, and a tooltip has it
+// whole.
+#[test]
+fn a_long_header_name_keeps_its_end_and_shows_whole_in_a_tooltip() {
+    use crate::ui::core::widgets::material_tooltip::testing::shows_tip;
+    use iced_test::selector::{Candidate, Target};
+
+    let header = |name: &'static str| {
+        move || -> Element<'static, ()> {
+            container(container(header_name(name)).width(TRACK_HEADER_W - 40.0))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        }
+    };
+    let name = "Long Reverb Hall Bus Name For Testing Ellipsis copy";
+    let cut = iced_test::simulator(header(name)())
+        .find(|candidate: Candidate<'_>| match &candidate {
+            Candidate::Text { content, .. }
+                if content.starts_with("Lo")
+                    && content.contains('\u{2026}')
+                    && content.ends_with("copy") =>
+            {
+                Some(Target::from(candidate))
+            }
+            _ => None,
+        })
+        .is_ok();
+    assert!(cut, "cut in the middle, its end kept");
+    let window = Size::new(400.0, 120.0);
+    assert!(shows_tip(window, Point::new(20.0, 7.0), header(name)));
+    assert!(!shows_tip(window, Point::new(10.0, 7.0), header("Bus 1")));
+}
