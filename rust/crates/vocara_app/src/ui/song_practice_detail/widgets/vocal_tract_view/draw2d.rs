@@ -4,12 +4,15 @@
 //! callouts. The layers and their colours are the approved mockup's; its
 //! blur and radial gradients are drawn as a few translucent passes.
 
+use std::cell::RefCell;
+
+use iced::advanced::graphics::text::{font_system, Version};
 use iced::alignment::Vertical;
 use iced::widget::canvas::{
     self, gradient, Frame, Gradient, LineCap, LineDash, LineJoin, Path, Stroke,
 };
 use iced::widget::text::{Alignment, LineHeight};
-use iced::{Color, Pixels, Point, Rectangle, Size};
+use iced::{Color, Font, Pixels, Point, Rectangle, Size};
 
 use super::anatomy::{anatomy, Anatomy};
 use super::callouts::{self, Side};
@@ -32,19 +35,62 @@ pub const SWATCH: f32 = 8.0;
 pub const SWATCH_GAP: f32 = 6.0;
 pub const ITEM_GAP: f32 = 14.0;
 
+/// `content`'s width set on one line in `font` at `size` on `line_height`
+/// lines, as drawn. The legend, the note and the callouts' names were
+/// shaped afresh on every frame of a moving figure, sixteen strings under
+/// the font system's lock: each is measured once per font, size and line
+/// height, and again once a font is loaded (the font system's version).
+/// Takes the font system's lock: never call it with that lock held.
+fn measured_width(content: &str, size: f32, line_height: LineHeight, font: Font) -> f32 {
+    type Measured = (String, u32, LineHeight, Font, Version, f32);
+    thread_local! {
+        static WIDTHS: RefCell<Vec<Measured>> = const { RefCell::new(Vec::new()) };
+    }
+    let version = font_system().read().expect("Read font system").version();
+    let found = WIDTHS.with(|widths| {
+        widths
+            .borrow()
+            .iter()
+            .find(|(c, s, h, f, v, _)| {
+                c == content
+                    && *s == size.to_bits()
+                    && *h == line_height
+                    && *f == font
+                    && *v == version
+            })
+            .map(|measured| measured.5)
+    });
+    if let Some(width) = found {
+        return width;
+    }
+    let width = studio_text::line(content, size, line_height, font, false)
+        .1
+        .width;
+    WIDTHS.with(|widths| {
+        let mut widths = widths.borrow_mut();
+        widths.retain(|measured| measured.4 == version);
+        widths.push((
+            content.to_string(),
+            size.to_bits(),
+            line_height,
+            font,
+            version,
+            width,
+        ));
+    });
+    width
+}
+
 /// The boxes the legend and the note take in a well of `size`, which the
 /// callouts keep clear of (at 1100 px a name was set over "Airway").
 pub fn corner_boxes(size: Size) -> [Rectangle; 2] {
     let width = |s: &str| {
-        studio_text::line(
+        measured_width(
             s,
             type_scale::AXIS,
             LineHeight::Absolute(Pixels(type_scale::LINE)),
             font::REGULAR,
-            false,
         )
-        .1
-        .width
     };
     let legend = LEGEND
         .iter()
@@ -67,9 +113,7 @@ pub fn corner_boxes(size: Size) -> [Rectangle; 2] {
 
 /// A callout's name's width: 11 px, as drawn.
 pub fn callout_width(name: &str) -> f32 {
-    studio_text::line(name, 11.0, text::NATURAL, font::REGULAR, false)
-        .1
-        .width
+    measured_width(name, 11.0, text::NATURAL, font::REGULAR)
 }
 
 /// The part of the head the well frames (cm): the mockup's view box, wide

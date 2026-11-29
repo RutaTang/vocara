@@ -3,6 +3,7 @@
 //! worker thread, whose [`JobDone`] comes back to
 //! [`SongPracticeDetailViewModel::job_done`](super::SongPracticeDetailViewModel::job_done).
 
+use std::collections::HashMap;
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
@@ -17,6 +18,7 @@ use vocara_services::engine::media::{MediaError, MAX_PLAYBACK_DURATION};
 use vocara_services::graph_audio_playback_service::SyncError;
 use vocara_services::source_separation_service::{SeparationError, SeparationResult};
 use vocara_services::waveform_service::WaveformResult;
+use vocara_store::repositories::TechniqueName;
 use vocara_store::sync::sync_hashes::Loaded;
 
 use crate::util::panic_message;
@@ -122,7 +124,7 @@ pub enum JobKind {
     Delete,
     /// A dropped lyrics file's read.
     ReadLyrics,
-    /// The technique library's list.
+    /// The technique library's list, or the names its markers read.
     Techniques,
 }
 
@@ -157,6 +159,7 @@ pub(super) enum Output {
     Deleted(Result<(), Failure>),
     Lyrics(LyricsRead),
     Techniques(Option<Vec<Technique>>),
+    TechniqueNames(Option<HashMap<String, TechniqueName>>),
     /// The work panicked (Dart's throw of something unexpected).
     Panicked(String),
 }

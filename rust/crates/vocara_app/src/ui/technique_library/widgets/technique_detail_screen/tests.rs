@@ -917,6 +917,32 @@ fn delete_confirms_then_goes_back_to_the_library() {
     );
 }
 
+// The question waits for the marker count, so it no longer covered the
+// trash button at once: a second press before the count landed asked a
+// second time, and both confirmed went back two pages (the library too).
+#[test]
+fn delete_pressed_twice_before_the_count_lands_asks_once_and_goes_back_once() {
+    let mut h = Harness::loaded(Setup::new(twang(ID, vec![])));
+    h.hold(JobKind::CountMarkers);
+    h.send(Message::Delete);
+    h.send(Message::Delete);
+    h.held.clear();
+    let mut asked = 0;
+    while let Some(job) = h.jobs.pop_front() {
+        let done = job.run();
+        h.send(Message::Landed(done));
+        asked += usize::from(h.dialog.take().is_some());
+    }
+    assert_eq!(asked, 1);
+
+    // Confirmed twice all the same: one delete, one way back.
+    h.send(Message::DeleteConfirmed(true));
+    h.send(Message::DeleteConfirmed(true));
+    h.settle();
+    assert_eq!(h.setup.repo.st().deletes, 1);
+    assert_eq!(h.navigations, [Navigation::PopOrGo(Route::Techniques)]);
+}
+
 // --------------------------------------------------- the examples' identity
 
 // technique_example_identity_test: 'two byte-identical examples open and

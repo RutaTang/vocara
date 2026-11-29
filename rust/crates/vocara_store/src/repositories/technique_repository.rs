@@ -1,11 +1,23 @@
 //! The technique library repository interface (port of
 //! `lib/data/repositories/technique_repository.dart`).
 
+use std::collections::HashMap;
+
 use indexmap::IndexMap;
 use vocara_model::models::technique::Technique;
 
 use crate::error::Result;
 use crate::sync::sync_hashes::Loaded;
+
+/// What a technique marker reads for its technique
+/// ([`TechniqueRepository::technique_names`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TechniqueName {
+    /// Its name now, or the last it had when it was deleted.
+    pub name: String,
+    /// It was deleted from the library.
+    pub deleted: bool,
+}
 
 /// Single source of truth for the technique library. The library is a FLAT
 /// pool of [`Technique`] records organized only by their tags (there is no
@@ -64,10 +76,31 @@ pub trait TechniqueRepository: Send + Sync {
 
     /// Tombstones the technique [id] and its media. Deleting a technique
     /// that is already deleted, or was never there, writes nothing.
-    /// Technique markers that point at it are left as they are: a marker
-    /// keeps the name it was made with, and its technique id refers to no
-    /// row the store or the sync checks.
+    /// Technique markers that point at it are left as they are: its row
+    /// stays, tombstoned, with its last name, which the markers read
+    /// ([`TechniqueRepository::technique_names`]), and their technique id
+    /// refers to no row the store or the sync checks.
     fn delete_technique(&self, id: &str) -> Result<()>;
+
+    /// Every technique's name by id, the deleted ones' included, as the
+    /// markers that use them read it. Only the name is read: a technique
+    /// whose other columns this build cannot read, which
+    /// [`TechniqueRepository::list_techniques`] leaves out, is named all
+    /// the same, not taken for deleted. A repository that keeps no deleted
+    /// rows names its live techniques.
+    fn technique_names(&self) -> Result<HashMap<String, TechniqueName>> {
+        Ok(self
+            .list_techniques()?
+            .into_iter()
+            .map(|t| {
+                let name = TechniqueName {
+                    name: t.name,
+                    deleted: false,
+                };
+                (t.id, name)
+            })
+            .collect())
+    }
 
     /// How many live technique markers, on live takes of live practices,
     /// point at the technique [id]: what deleting it leaves pointing at a

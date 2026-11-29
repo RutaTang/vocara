@@ -76,6 +76,7 @@ use crate::ui::core::widgets::confirm_dialog::{
 };
 use crate::ui::core::widgets::fatal_open_screen::{self, FatalOpenScreen};
 use crate::ui::core::widgets::focus_traversal::focus_scope;
+use crate::ui::core::widgets::held_modifiers;
 use crate::ui::core::widgets::slide::{cupertino, inert, slide};
 use crate::ui::core::widgets::toolbar;
 use crate::ui::home::widgets::update_notice::open_url_task;
@@ -932,8 +933,14 @@ impl App {
                 layers = layers.extend(fading(running.dialogs.len()));
                 // Around the dialogs too: a press on the band that a
                 // dialog's barrier or a full-window view covers is the
-                // window's as well (`toolbar::window_backdrop`).
-                toolbar::drag_region(layers, Message::DragWindow, Message::ToggleMaximize)
+                // window's as well (`toolbar::window_backdrop`). The
+                // modifiers taken in before any of it has an event: a
+                // dialog takes their changes from the pages beneath.
+                held_modifiers::track(toolbar::drag_region(
+                    layers,
+                    Message::DragWindow,
+                    Message::ToggleMaximize,
+                ))
             }
         }
     }
