@@ -222,6 +222,42 @@ fn back_goes_back() {
     assert_eq!(tap(bar(&p), "Back"), vec![Message::Back]);
 }
 
+// The app panicked as the pointer went from Stop's tooltip onto Loop, and
+// from Play to Loop, Stop to Follow playhead and Back to Go to start: the
+// next tip was drawn with the layout of the one fading out.
+#[test]
+fn the_pointer_goes_from_one_control_s_tooltip_to_the_next() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use iced::time::Instant;
+
+    let p = practice(&["t1"], "Hai Kuo");
+    let moves = [
+        ("Stop", "Loop"),
+        ("Play", "Loop"),
+        ("Stop", "Follow playhead"),
+        ("Back", "Go to start"),
+    ];
+    for (from, to) in moves {
+        let mut ui = pump(bar(&p));
+        let (from_at, to_at) = (
+            bounds_of(&mut ui, from).center(),
+            bounds_of(&mut ui, to).center(),
+        );
+        let mut window = Frames::new(Size::new(WINDOW.width, 120.0));
+        let t0 = Instant::now();
+        // The first tip up, then onto the next control and through both
+        // fades.
+        window.point_at(from_at);
+        for k in 0..20 {
+            window.frame(detail_transport_bar(bar(&p)), &[], t0 + 16 * k * MS);
+        }
+        window.point_at(to_at);
+        for k in 20..60 {
+            window.frame(detail_transport_bar(bar(&p)), &[], t0 + 16 * k * MS);
+        }
+    }
+}
+
 #[test]
 fn the_counts_read_from_the_mixer_singular_at_one_take() {
     let p = practice(&["t1"], "Hai Kuo");

@@ -213,7 +213,17 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
                     state.hovered = false;
                     state.dismissed = true;
                 }
+                let was_up = state.is_up();
                 state.frame(*at, shell);
+                // The tip came or went with this frame: the window laid its
+                // overlays out before the frame and draws them after it,
+                // pairing each with a node of that layout in turn. Without
+                // a new layout, a tip that came as another went was drawn
+                // with the gone one's node (a toggle's tip, a level deeper
+                // than a button's, with a leaf of it: the app panicked).
+                if state.is_up() != was_up {
+                    shell.invalidate_layout();
+                }
             }
             Event::Mouse(mouse::Event::ButtonPressed(_)) => {
                 if !state.dismissed {
@@ -592,6 +602,68 @@ mod tests {
         // Closed again, the pointer still: it stays away.
         assert!(!window.frame_still(page(false), &[], t1 + 200 * MS));
         assert!(near(on_tip(&window), BACKGROUND));
+    }
+
+    // The practice toolbar panicked as the pointer went from Stop to Loop:
+    // the window laid the overlays out with both tips up, then drew them
+    // after Stop's had gone, so Loop's tip (a level deeper, in its
+    // toggle's stack) was drawn with a leaf of Stop's node. With the two
+    // tips at one depth, the new one was drawn where the old one had been.
+    #[test]
+    fn a_tip_that_comes_as_another_goes_is_drawn_with_its_own_layout() {
+        for deeper in [true, false] {
+            // Two 40 × 20 targets side by side, the second's tip a level
+            // deeper (in a stack) or not.
+            let view = || -> Element<'_, ()> {
+                let second: Element<'_, ()> = if deeper {
+                    iced::widget::stack![material_tooltip(
+                        Space::new().width(40).height(20),
+                        "Tip",
+                        10.0,
+                    )]
+                    .into()
+                } else {
+                    material_tooltip(Space::new().width(40).height(20), "Tip", 10.0).into()
+                };
+                container(
+                    iced::widget::row![
+                        material_tooltip(Space::new().width(40).height(20), "Tip", 10.0),
+                        second,
+                    ]
+                    .spacing(60),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+            };
+            let under_first = Point::new(20.0, 31.0);
+            let under_second = Point::new(120.0, 31.0);
+            let mut window = Frames::new(Size::new(300.0, 100.0));
+            let t0 = Instant::now();
+            window.point_at(Point::new(20.0, 10.0));
+            window.frame(view(), &[], t0);
+            window.frame(view(), &[], t0 + 150 * MS);
+            assert!(near(window.pixel(under_first), tip_at(1.0)), "the first");
+            // Onto the second, then frames until the first is long gone.
+            window.point_at(Point::new(120.0, 10.0));
+            let t1 = t0 + 200 * MS;
+            for k in 0..=20 {
+                let at = t1 + 16 * k * MS;
+                window.frame(view(), &[], at);
+                if at - t1 > EXIT_DELAY + FADE_OUT {
+                    assert!(
+                        near(window.pixel(under_first), BACKGROUND),
+                        "deeper {deeper}, {k}: the first's place is clear"
+                    );
+                }
+                if at - t1 >= FADE_IN {
+                    assert!(
+                        near(window.pixel(under_second), tip_at(1.0)),
+                        "deeper {deeper}, {k}: the second's tip under it"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
