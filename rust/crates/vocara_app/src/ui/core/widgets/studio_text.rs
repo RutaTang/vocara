@@ -298,11 +298,15 @@ fn lines(buffer: &Buffer) -> Vec<Line> {
         .collect()
 }
 
+/// Shaping clusters: each one's byte range, the x of its leftmost glyph
+/// and its advance.
+pub(crate) type Clusters = Vec<(Range<usize>, f32, f32)>;
+
 /// The shaping clusters of a one-paragraph buffer's glyphs, in logical
 /// order: each one's byte range, the x of its leftmost glyph and its
 /// advance (its glyphs' advances, spacing included). A cluster's glyphs
 /// share their `start`.
-fn glyph_clusters(buffer: &Buffer) -> Vec<(Range<usize>, f32, f32)> {
+fn glyph_clusters(buffer: &Buffer) -> Clusters {
     let mut glyphs: Vec<(usize, usize, f32, f32)> = buffer
         .layout_runs()
         .flat_map(|run| run.glyphs.iter().map(|g| (g.start, g.end, g.x, g.w)))
@@ -651,7 +655,7 @@ pub(crate) fn draw_line(
 pub(crate) fn line_clusters(
     font_system: &mut FontSystem,
     spec: &Spec<'_>,
-) -> Option<(Vec<(Range<usize>, f32, f32)>, f32)> {
+) -> Option<(Clusters, f32)> {
     let one_line = Spec {
         wrapping: Wrapping::None,
         max_lines: None,
