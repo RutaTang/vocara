@@ -740,8 +740,10 @@ fn a_double_click_at_a_words_start_in_a_multi_line_field_selects_that_word_alone
 /// A ⇧-click in a multi-line field grows the selection to it, as a macOS
 /// text view's and the single-line field's do: from the caret; after a
 /// double click, from the word's end farther from the click, so the word
-/// stays selected; a ⇧-drag carries its end on. iced's editor put the
-/// caret at the click.
+/// stays selected, and by whole words, as a Mac's grows a word selection
+/// (it grew by characters, ending in a word); a ⇧-drag carries its end
+/// on, by words too after a double click. iced's editor put the caret at
+/// the click.
 #[test]
 fn a_shift_click_in_a_multi_line_field_grows_the_selection_to_it() {
     let shift = |down: bool| {
@@ -777,8 +779,8 @@ fn a_shift_click_in_a_multi_line_field_grows_the_selection_to_it() {
         Some("pha beta gamma\nsecond")
     );
 
-    // A double click on "beta", then a ⇧-click after "gamma" and one in
-    // "alpha": the word stays in the selection.
+    // A double click on "beta", then a ⇧-click in "gamma" and one in
+    // "alpha": the word stays in the selection, which grows by words.
     let beta = first("alpha be");
     let mut window = self::window();
     for _ in 0..2 {
@@ -791,9 +793,46 @@ fn a_shift_click_in_a_multi_line_field_grows_the_selection_to_it() {
         first("alpha beta gam"),
         &shift_click,
     );
-    assert_eq!(content.selection().as_deref(), Some("beta gam"));
+    assert_eq!(content.selection().as_deref(), Some("beta gamma"));
     run(&mut window, &mut content, first("al"), &shift_click);
-    assert_eq!(content.selection().as_deref(), Some("pha beta gam"));
+    assert_eq!(content.selection().as_deref(), Some("alpha beta gamma"));
+    // A ⇧-drag after a double click grows by words as it goes, the word
+    // kept, back past it too.
+    let mut window = self::window();
+    for _ in 0..2 {
+        run(&mut window, &mut content, beta, &click());
+    }
+    run(
+        &mut window,
+        &mut content,
+        first("alpha beta ga"),
+        &[shift(true), down.clone()],
+    );
+    assert_eq!(content.selection().as_deref(), Some("beta gamma"));
+    run(&mut window, &mut content, second("sec"), &[]);
+    assert_eq!(content.selection().as_deref(), Some("beta gamma\nsecond"));
+    run(&mut window, &mut content, first("al"), &[]);
+    assert_eq!(content.selection().as_deref(), Some("alpha beta"));
+    run(
+        &mut window,
+        &mut content,
+        first("al"),
+        &[up.clone(), shift(false)],
+    );
+    // A key's selection grows by characters again.
+    run(
+        &mut window,
+        &mut content,
+        first("al"),
+        &held(keyboard::Modifiers::SHIFT, Named::ArrowRight),
+    );
+    run(
+        &mut window,
+        &mut content,
+        first("alpha beta ga"),
+        &shift_click,
+    );
+    assert_eq!(content.selection().as_deref(), Some("lpha beta ga"));
 
     // A ⇧-drag: the selection's end follows the pointer from the press.
     let mut window = self::window();
@@ -816,9 +855,9 @@ fn a_shift_click_in_a_multi_line_field_grows_the_selection_to_it() {
 }
 
 /// A ⇧-click after a triple click grows the line's selection to it: the
-/// line stays selected whole. The ⇧-click grew it from where the line was
-/// clicked (iced's cursor for a line selection), which dropped the line's
-/// start.
+/// line stays selected whole, and it grows by whole lines. The ⇧-click
+/// grew it from where the line was clicked (iced's cursor for a line
+/// selection), which dropped the line's start.
 #[test]
 fn a_shift_click_after_a_triple_click_keeps_the_whole_line_selected() {
     let mut content = Content::with_text("alpha beta gamma\nsecond line here\nthird one");
@@ -847,7 +886,7 @@ fn a_shift_click_after_a_triple_click_keeps_the_whole_line_selected() {
     run(&mut window, &mut content, line(2.0, "third"), &shift_click);
     assert_eq!(
         content.selection().as_deref(),
-        Some("second line here\nthird")
+        Some("second line here\nthird one")
     );
 }
 
@@ -1411,6 +1450,126 @@ fn command_z_undoes_and_shift_command_z_redoes_in_a_multi_line_field() {
     assert_eq!(content.text(), "another note");
 }
 
+/// `letter` pressed with ⌘ held (⌃ off macOS), as winit reports it.
+fn command_letter(letter: &str) -> [Event; 3] {
+    let key = keyboard::Key::Character(letter.into());
+    [
+        Event::Keyboard(keyboard::Event::ModifiersChanged(
+            keyboard::Modifiers::COMMAND,
+        )),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::COMMAND,
+            text: None,
+            repeat: false,
+        }),
+        Event::Keyboard(keyboard::Event::ModifiersChanged(
+            keyboard::Modifiers::empty(),
+        )),
+    ]
+}
+
+/// Six paragraphs of thirty words, as the tester pasted them.
+fn six_paragraphs() -> String {
+    (1..=6)
+        .map(|p| {
+            (1..=30)
+                .map(|w| format!("p{p}w{w}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Which of a six-line prose field's 16 px rows the caret is drawn on.
+fn caret_rows(window: &Window, lines: u32) -> Vec<u32> {
+    (0..lines)
+        .filter(|row| {
+            let y = (LINE_TOP + 16.0 * *row as f32 + 8.0) as u32;
+            (TEXT_X as u32..(TEXT_X + BOX) as u32).any(|x| near(window.pixel(x, y), Studio::ACCENT))
+        })
+        .collect()
+}
+
+/// ⌘Z and ⇧⌘Z in a long field, typed in with its view at its top, its
+/// middle and its end. The whole text put back is laid out only where the
+/// view ends up (its end, after the paste), and a caret then put back on a
+/// paragraph not laid out panicked as the field asked for its place ("Line
+/// layout should be cached"), losing the edits. In one long paragraph the
+/// view stayed at the end of the text, the caret out of it. The frame that
+/// puts the caret back now shows it, as after any edit.
+#[test]
+fn undo_and_redo_in_a_long_field_put_the_caret_back_in_view() {
+    caret::set_scale_factor(1.0);
+    let at = Point::new(TEXT_X + 1.0, LINE_TOP + 8.0);
+    // A frame of `events`, the owner performing what the field published,
+    // and the frame that lays it out (the one that puts an undo's caret
+    // back).
+    let run = |window: &mut Window, content: &mut Content, events: &[Event]| {
+        let (messages, _) = window.run(prose_lines(content, 6.0), at, events, Instant::now());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        window.run(prose_lines(content, 6.0), at, &[], Instant::now());
+    };
+    let words: Vec<String> = (0..200).map(|i| format!("dword{i}")).collect();
+    for text in [six_paragraphs(), words.join(" ")] {
+        let last = text.lines().count() - 1;
+        let middle = if last > 0 {
+            Position { line: 3, column: 0 }
+        } else {
+            Position {
+                line: 0,
+                column: text.len() / 2,
+            }
+        };
+        let end = Position {
+            line: last,
+            column: text.lines().last().map_or(0, str::len),
+        };
+        for (view, place) in [("top", None), ("middle", Some(middle)), ("end", Some(end))] {
+            let mut content = Content::new();
+            let mut window = window();
+            window.board = Board(Some(text.clone()));
+            run(&mut window, &mut content, &click());
+            run(&mut window, &mut content, &command_letter("v"));
+            assert_eq!(content.text(), text, "{view}: pasted");
+            run(&mut window, &mut content, &document_key(true, false));
+            if let Some(position) = place {
+                content.move_to(editor::Cursor {
+                    position,
+                    selection: None,
+                });
+                run(&mut window, &mut content, &[]);
+            }
+            run(&mut window, &mut content, &[typed("X")]);
+            let typed_text = content.text();
+            assert_ne!(typed_text, text, "{view}: typed");
+            run(&mut window, &mut content, &command_z(false));
+            assert_eq!(content.text(), text, "{view}: undone");
+            assert_eq!(caret_rows(&window, 6).len(), 1, "{view}: undone, in view");
+            run(&mut window, &mut content, &command_z(true));
+            assert_eq!(content.text(), typed_text, "{view}: redone");
+            assert_eq!(caret_rows(&window, 6).len(), 1, "{view}: redone, in view");
+            // Typing goes on where the caret was put back.
+            run(&mut window, &mut content, &[typed("Y")]);
+            assert_eq!(
+                content.text().replacen("XY", "X", 1),
+                typed_text,
+                "{view}: typed after it"
+            );
+        }
+    }
+}
+
 /// ↓ on a multi-line field's last line takes the caret to the end of the
 /// text and ↑ on its first line to the start, as a macOS text view's do
 /// (cosmic-text left the caret where it was on that line, so a summary
@@ -1697,6 +1856,145 @@ fn a_wheels_notch_scrolls_a_multi_line_field_as_far_as_the_apps_views_skipping_n
         t0,
     );
     assert_eq!(scrolled(messages), [2]);
+}
+
+/// Reads the first multi-line field's text box.
+struct ReadTextBox(Option<Rectangle>);
+
+impl iced::advanced::widget::Operation for ReadTextBox {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
+        operate(self);
+    }
+
+    fn custom(
+        &mut self,
+        _id: Option<&iced::widget::Id>,
+        bounds: Rectangle,
+        state: &mut dyn std::any::Any,
+    ) {
+        if state.downcast_ref::<editor::State>().is_some() {
+            self.0.get_or_insert(bounds);
+        }
+    }
+}
+
+impl Window {
+    /// The text box of the multi-line field in `view`, as last laid out.
+    fn text_box<'a, M>(&mut self, view: impl Into<Element<'a, M>>) -> Rectangle {
+        let mut ui = UserInterface::build(
+            view,
+            self.size,
+            std::mem::take(&mut self.cache),
+            &mut self.renderer,
+        );
+        let mut read = ReadTextBox(None);
+        ui.operate(&self.renderer, &mut read);
+        self.cache = ui.into_cache();
+        read.0.expect("a multi-line field")
+    }
+
+    /// Which of the `rows` 16 px rows of a prose field (its text box at
+    /// [`TEXT_X`], [`LINE_TOP`]) have text drawn across their middle.
+    fn inked_rows(&self, rows: u32) -> Vec<u32> {
+        let fill = self.pixel(TEXT_X as u32 - 6, LINE_TOP as u32 + 2);
+        (0..rows)
+            .filter(|row| {
+                let y = (LINE_TOP + 16.0 * *row as f32 + 9.0) as u32;
+                (TEXT_X as u32..(TEXT_X + BOX) as u32).any(|x| !near(self.pixel(x, y), fill))
+            })
+            .collect()
+    }
+}
+
+/// A field holding one long paragraph, wheeled down to its end, stops with
+/// the paragraph's last line at its bottom, as tall as before. cosmic-text
+/// held a scroll only past a paragraph, not inside the first, so it
+/// scrolled on until the last line alone showed; and the field, as tall as
+/// the lines in view, shrank to them, moving the page under the pointer.
+#[test]
+fn a_long_paragraph_wheeled_to_its_end_keeps_the_field_full_and_its_last_line_at_the_bottom() {
+    let words: Vec<String> = (1..200).map(|i| format!("dword{i}")).collect();
+    let mut content = Content::with_text(&words.join(" "));
+    let at = Point::new(150.0, LINE_TOP + 20.0);
+    let t0 = Instant::now();
+    let mut pad = Trackpad::new();
+    let mut window = window();
+    window.run(prose_lines(&content, 8.0), at, &[], t0);
+    let full = window.text_box(prose_lines(&content, 8.0));
+    assert_eq!(full.height, 16.0 * 8.0);
+    for notch in 0..40 {
+        let (messages, _) = window.run_sent(
+            prose_lines(&content, 8.0),
+            at,
+            &[pad.lines(0.0, -1.0, t0)],
+            t0,
+        );
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        window.run(prose_lines(&content, 8.0), at, &[], t0);
+        assert_eq!(
+            window.text_box(prose_lines(&content, 8.0)),
+            full,
+            "notch {notch}"
+        );
+        assert_eq!(
+            window.inked_rows(8),
+            (0..8).collect::<Vec<_>>(),
+            "notch {notch}"
+        );
+    }
+}
+
+/// A click in a scrolled field's padding, above its first line in view or
+/// below its last, puts the caret on that line at the click's x, as a
+/// macOS text view does. cosmic-text put one above at the start of that
+/// line's paragraph, lines up and out of view (the field jumped there and
+/// typing went there), and one below on the line under the view.
+#[test]
+fn a_click_in_a_scrolled_fields_padding_goes_to_the_nearest_line_in_view() {
+    let mut content = Content::with_text(&six_paragraphs());
+    let mut window = window();
+    let x = TEXT_X + 60.0;
+    let run = |window: &mut Window, content: &mut Content, at: Point, events: &[Event]| {
+        let (messages, _) = window.run(prose_lines(content, 6.0), at, events, Instant::now());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        window.run(prose_lines(content, 6.0), at, &[], Instant::now());
+    };
+    // Focused, then each click from one view: nine lines down from the
+    // top, lines hidden above and below.
+    run(
+        &mut window,
+        &mut content,
+        Point::new(x, LINE_TOP + 40.0),
+        &click(),
+    );
+    let mut clicked = |y: f32| -> Position {
+        let at = Point::new(x, y);
+        run(&mut window, &mut content, at, &document_key(true, false));
+        content.perform(Action::Scroll { lines: 9 });
+        run(&mut window, &mut content, at, &[]);
+        run(&mut window, &mut content, at, &click());
+        content.cursor().position
+    };
+    let first = clicked(LINE_TOP + 8.0);
+    let last = clicked(LINE_TOP + 16.0 * 5.0 + 8.0);
+    assert_ne!(
+        first.column, 0,
+        "inside the line, not at a paragraph's start"
+    );
+    assert_eq!(clicked(LINE_TOP - 4.0), first, "the top padding");
+    assert_eq!(
+        clicked(LINE_TOP + 16.0 * 6.0 + 3.0),
+        last,
+        "the bottom padding"
+    );
 }
 
 /// `named` pressed with `modifiers` held, as winit reports it: the

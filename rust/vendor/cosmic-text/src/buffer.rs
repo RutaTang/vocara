@@ -480,6 +480,15 @@ impl Buffer {
             if total_height < scroll_end && self.scroll.line > 0 {
                 // Need to scroll up to stay inside of buffer
                 self.scroll.vertical -= scroll_end - total_height;
+            } else if total_height < scroll_end && self.scroll.vertical > 0.0 {
+                // vocara: scrolled inside the first line (a paragraph
+                // wrapped over more lines than show), as far as shows its
+                // last at the bottom: only a scroll past a later line was
+                // held, so one long paragraph scrolled on until its last
+                // line alone showed.
+                self.scroll.vertical =
+                    (self.scroll.vertical - (scroll_end - total_height)).max(0.0);
+                break;
             } else {
                 // Done adjusting scroll
                 break;

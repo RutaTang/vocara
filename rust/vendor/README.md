@@ -105,7 +105,11 @@ comments) and the files named below; `LICENSE` is the upstream project's
   zero as a line without a height (upstream panics; `Buffer::new`,
   `Buffer::new_empty`, `Motion::Vertical`), adds
   `Buffer::is_empty_paragraph`, and keeps the scroll from moving past a
-  line no pixel tall, which would never stop. `LayoutGlyph::physical`
+  line no pixel tall, which would never stop. `shape_until_scroll` holds a
+  scroll inside the first line (one paragraph wrapped over more lines than
+  show) to show its last line at the bottom, as upstream holds one past a
+  later line: one long paragraph scrolled on until its last line alone
+  showed. `LayoutGlyph::physical`
   (`src/layout.rs`) rounds a glyph's vertical origin to the nearest device
   pixel, half up, as Skia places a glyph (`SkGlyphPositionRoundingSpec`),
   where upstream truncates; `src/math.rs` drops the `truncf` no longer
