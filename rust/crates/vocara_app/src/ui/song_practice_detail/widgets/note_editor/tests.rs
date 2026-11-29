@@ -107,10 +107,10 @@ fn a_drag_too_short_for_a_range_is_titled_as_the_point_it_is_saved_as() {
 #[test]
 fn a_range_is_titled_by_its_span_earlier_edge_first() {
     let forward = NoteEditor::new(None, ms(12_000), Some(ms(20_000)), normalize);
-    assert_eq!(forward.title(), "Note across 0:12 → 0:20");
+    assert_eq!(forward.title(), "Note across 0:12 \u{2013} 0:20");
     // A drag drawn right to left.
     let backward = NoteEditor::new(None, ms(20_000), Some(ms(12_000)), normalize);
-    assert_eq!(backward.title(), "Note across 0:12 → 0:20");
+    assert_eq!(backward.title(), "Note across 0:12 \u{2013} 0:20");
 }
 
 #[test]
@@ -130,14 +130,14 @@ fn a_time_off_the_whole_second_or_shared_with_another_note_is_titled_to_the_tent
         "beside another note in its second"
     );
     let range = NoteEditor::new(None, ms(12_000), Some(ms(20_450)), normalize).among([5_000]);
-    assert_eq!(range.title(), "Note across 0:12 → 0:20.4");
+    assert_eq!(range.title(), "Note across 0:12 \u{2013} 0:20.4");
 }
 
 #[test]
 fn an_existing_note_is_titled_by_its_own_range() {
     let existing = note(65_000, Some(70_000), "flat");
     let editor = NoteEditor::new(Some(&existing), ms(3_000), None, normalize);
-    assert_eq!(editor.title(), "Note across 1:05 → 1:10");
+    assert_eq!(editor.title(), "Note across 1:05 \u{2013} 1:10");
     let point = note(65_000, None, "flat");
     let editor = NoteEditor::new(Some(&point), ms(3_000), Some(ms(9_000)), normalize);
     assert_eq!(editor.title(), "Note at 1:05");

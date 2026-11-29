@@ -50,7 +50,8 @@ use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::toolbar::window_backdrop;
 use crate::ui::core::widgets::visible_drop_target::{unclaimed_drop, visible_drop_target};
 use crate::ui::core::widgets::waveform_painter::{
-    crisp, line_runs, playhead_x, time_label_among, PlayheadPainter, TimelineGridPainter,
+    crisp, line_runs, playhead_x, time_label_among, time_range_label, PlayheadPainter,
+    TimelineGridPainter,
 };
 use crate::ui::core::widgets::wrap::Wrap;
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
@@ -769,11 +770,7 @@ impl SongPracticeDetailScreen {
                     .iter()
                     .find(|m| m.id == *marker_id)?;
                 let time = match m.end_ms {
-                    Some(end) if end > m.position_ms => format!(
-                        "{} \u{2192} {}",
-                        time_label_among(m.position_ms, std::iter::empty()),
-                        time_label_among(end, std::iter::empty())
-                    ),
+                    Some(end) if end > m.position_ms => time_range_label(m.position_ms, end),
                     _ => time_label_among(m.position_ms, std::iter::empty()),
                 };
                 // By its technique's name now; a technique deleted from

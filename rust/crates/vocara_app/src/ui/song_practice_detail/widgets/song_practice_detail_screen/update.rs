@@ -1432,13 +1432,16 @@ impl SongPracticeDetailScreen {
         step: &mut Step,
     ) {
         let (s, e) = normalize_marker_range(start_ms, end_ms);
+        // Its times as every time and range in the app reads them.
         let title = match e {
             Some(e) => format!(
-                "Add technique across {} → {}",
-                lyrics_panel::lyric_time(s),
-                lyrics_panel::lyric_time(e)
+                "Add technique across {}",
+                crate::ui::core::widgets::waveform_painter::time_range_label(s, e)
             ),
-            None => format!("Add technique at {}", lyrics_panel::lyric_time(s)),
+            None => format!(
+                "Add technique at {}",
+                crate::ui::core::widgets::waveform_painter::time_label_among(s, std::iter::empty())
+            ),
         };
         self.picker_seq += 1;
         let seq = self.picker_seq;
@@ -1691,7 +1694,7 @@ impl SongPracticeDetailScreen {
     fn import_lyrics_file(&mut self, path: PathBuf, step: &mut Step) {
         if self.vm.lyrics().iter().any(|l| !l.is_blank()) {
             let dialog = ConfirmDialog::new("Replace the current lyrics?")
-                .body("The file's lyrics replace every line here, and their times.")
+                .body("The file\u{2019}s lyrics replace every line here, and their times.")
                 .confirm_label("Replace");
             return self.ask(dialog, Asked::ImportLyrics(path), step);
         }

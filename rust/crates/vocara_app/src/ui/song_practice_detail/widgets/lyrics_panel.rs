@@ -104,6 +104,7 @@ use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::text_field::editor::{self as text_editor, text_editor};
 use crate::ui::core::widgets::visible_drop_target::visible_drop_target;
+use crate::ui::core::widgets::waveform_painter::{time_label_among, time_range_label};
 use crate::ui::core::widgets::wrap::Wrap;
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
     lines_after_edit, lyric_index_at, MarkerName, TechniqueNames, DELETED_TECHNIQUE,
@@ -1930,14 +1931,13 @@ fn notes_header<'a>(
         .into()
 }
 
-/// The `m:ss` (or `m:ss – m:ss` for a range) pill of a card: 10 px
-/// tabular `TEXT_SECONDARY` on `CONTROL`, radius 4.
+/// The time (or the range) pill of a card, as every time and range in the
+/// app reads ([`time_label_among`], [`time_range_label`]): 10 px tabular
+/// `TEXT_SECONDARY` on `CONTROL`, radius 4.
 fn time_chip<'a>(start_ms: i64, end_ms: Option<i64>) -> Element<'a, Message> {
     let label = match end_ms {
-        Some(end) if end > start_ms => {
-            format!("{} – {}", lyric_time(start_ms), lyric_time(end))
-        }
-        _ => lyric_time(start_ms),
+        Some(end) if end > start_ms => time_range_label(start_ms, end),
+        _ => time_label_among(start_ms, std::iter::empty()),
     };
     container(
         studio_text(label)
