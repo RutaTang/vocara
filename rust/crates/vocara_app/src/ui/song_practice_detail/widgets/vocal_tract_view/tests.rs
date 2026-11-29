@@ -1007,6 +1007,24 @@ fn the_panel_says_when_the_estimate_is_being_worked_out() {
     assert_eq!(st.readouts().status, Status::NoTake);
 }
 
+// Live with the model ready and nothing from the mic yet (no input, no
+// grant: nothing ever comes) said "Getting ready" for good; it says what
+// every Live tab says until a voice is heard.
+#[test]
+fn live_with_nothing_heard_from_the_mic_asks_for_a_voice() {
+    let now = Instant::now();
+    let mut st = VocalTractState::new();
+    st.set_voice(Voice::Live);
+    st.feed_not_heard(1.0, now);
+    assert!(st.resting());
+    let r = st.readouts();
+    assert_eq!(r.status, Status::NotSung { live: true });
+    assert!(r.rows.iter().all(|row| row.value == "\u{2014}"));
+    let mut ui = iced_test::simulator(view_of(&st, true));
+    assert!(ui.find("Sing into the mic to see your shape.").is_ok());
+    assert!(ui.find("Getting ready").is_err());
+}
+
 #[test]
 fn the_clock_counts_from_live_or_reads_the_playhead() {
     let mut st = VocalTractState::new();

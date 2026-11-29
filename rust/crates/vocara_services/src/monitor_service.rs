@@ -441,9 +441,13 @@ impl MonitorState {
     }
 
     /// Whether the live vocal tract is asked for but its body's codebook is
-    /// still being built.
+    /// still being built. Built, it is ready though no frame has come to
+    /// take it up yet (with no input, none comes): read as building until
+    /// a frame, the view said "Getting ready" for good.
     pub fn vocal_tract_preparing(&self) -> bool {
-        self.tract.as_ref().is_some_and(|t| t.tracker.is_none())
+        self.tract
+            .as_ref()
+            .is_some_and(|t| t.tracker.is_none() && t.built.get().is_none())
     }
 
     fn start(&mut self) {
@@ -1293,7 +1297,22 @@ mod tests {
             tracker: None,
             built: Arc::new(OnceLock::from(codebook)),
         });
-        assert!(monitor.read().vocal_tract_preparing());
+        // Built, it is ready before any frame takes it up: with no input no
+        // frame comes, and the view read "preparing" for good.
+        assert!(!monitor.read().vocal_tract_preparing());
+        assert!(monitor.read().vocal_tract().is_none(), "nothing heard yet");
+        monitor.lock().tract = Some(LiveTract {
+            body,
+            tracker: None,
+            built: Arc::new(OnceLock::new()),
+        });
+        assert!(monitor.read().vocal_tract_preparing(), "still building");
+        let codebook = Arc::new(Codebook::build(body));
+        monitor.lock().tract = Some(LiveTract {
+            body,
+            tracker: None,
+            built: Arc::new(OnceLock::from(codebook)),
+        });
         monitor.feed_samples(&vowel_at(700.0, 1200.0, 2600.0, 200.0));
         let s = monitor.read();
         assert!(!s.vocal_tract_preparing(), "the built codebook was taken");

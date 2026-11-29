@@ -279,6 +279,14 @@ impl VocalTractState {
         self.why_none = Some(Status::Preparing { live });
     }
 
+    /// Takes in that Live has heard nothing yet: the mic has sent no frame
+    /// (none comes with no input), as every Live tab says ("Sing into the
+    /// mic…"). The figure rests.
+    pub fn feed_not_heard(&mut self, clock: f64, now: Instant) {
+        self.feed(None, clock, now);
+        self.why_none = Some(Status::NotSung { live: true });
+    }
+
     /// Takes in that the take has nothing to read (its voice could not be
     /// analyzed). The figure rests.
     pub fn feed_unavailable(&mut self, clock: f64, now: Instant) {

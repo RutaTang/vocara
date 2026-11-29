@@ -963,12 +963,19 @@ impl SongPracticeDetailScreen {
                 .set_voice(vocal_tract_view::Voice::Take(take.id.clone()));
         }
         if live {
-            match self.vm.analysis().live_vocal_tract() {
+            let analysis = self.vm.analysis();
+            match analysis.live_vocal_tract() {
                 Some(state) => {
                     let pose = vocal_tract_engine::pose_of(&state);
                     self.vocal_tract.feed(Some(pose), clock, now);
                 }
-                None => self.vocal_tract.feed_preparing(true, clock, now),
+                None if analysis.live_vocal_tract_preparing() => {
+                    self.vocal_tract.feed_preparing(true, clock, now)
+                }
+                // Ready, but no frame from the mic yet: with no input (no
+                // device, no grant) none ever comes, and "Getting ready"
+                // stayed for good.
+                None => self.vocal_tract.feed_not_heard(clock, now),
             }
             return;
         }

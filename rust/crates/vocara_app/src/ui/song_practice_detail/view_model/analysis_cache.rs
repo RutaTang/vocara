@@ -1668,9 +1668,16 @@ impl AnalysisCache {
     }
 
     /// The live vocal tract after the latest mic frame; `None` while it is
-    /// not asked for, and until its body's codebook is built.
+    /// not asked for, until its body's codebook is built, and until a mic
+    /// frame comes.
     pub fn live_vocal_tract(&self) -> Option<VocalTractState> {
         self.monitor.read().vocal_tract().copied()
+    }
+
+    /// Whether the live vocal tract waits for its body's codebook (see
+    /// `MonitorState::vocal_tract_preparing`).
+    pub fn live_vocal_tract_preparing(&self) -> bool {
+        self.monitor.read().vocal_tract_preparing()
     }
 
     /// A track landed: memoized under its subject while the subject's
