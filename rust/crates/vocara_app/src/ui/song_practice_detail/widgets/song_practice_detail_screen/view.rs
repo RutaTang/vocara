@@ -145,6 +145,7 @@ pub(super) fn panel_data<'a>(
         lyrics_edit_session: vm.lyrics_edit_session(),
         sync_index: vm.sync_index() as i64,
         current_lyric_index: vm.current_lyric_index(position_ms).map_or(-1, |i| i as i64),
+        position_ms,
         selected_track: vm
             .practice()
             .and_then(|p| selected_track_ref(vm, p))

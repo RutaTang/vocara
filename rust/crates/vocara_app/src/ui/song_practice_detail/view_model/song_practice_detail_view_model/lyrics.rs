@@ -299,17 +299,7 @@ impl SongPracticeDetailViewModel {
     /// even if the user stamped lines out of time order (the times need not
     /// be monotonic with the line order).
     pub fn current_lyric_index(&self, position_ms: i64) -> Option<usize> {
-        let mut idx = None;
-        let mut best = -1;
-        for (i, line) in self.c.lyrics().iter().enumerate() {
-            if let Some(t) = line.time_ms {
-                if t <= position_ms && t >= best {
-                    best = t;
-                    idx = Some(i);
-                }
-            }
-        }
-        idx
+        lyric_index_at(self.c.lyrics(), position_ms)
     }
 
     pub fn seek_to_lyric(&mut self, line: &LyricLine) {
@@ -354,39 +344,7 @@ impl SongPracticeDetailViewModel {
         if self.c.unsaved_from.is_none() && text == lyrics_to_plain_text(&prev) {
             return self.lyrics_saved(then, Ok(true));
         }
-        let parsed = parse_plain_lyrics(text);
-        // A line keeps its time only from the line it continues, in order:
-        // matched on text alone and handed out first come first served, a
-        // fixed typo in the first chorus gave the second chorus the first
-        // one's time.
-        let prev_texts: Vec<&str> = prev.iter().map(|l| dart_string::trim(&l.text)).collect();
-        let next_texts: Vec<&str> = parsed.iter().map(|l| dart_string::trim(&l.text)).collect();
-        let mut from = align_lines_default(&prev_texts, &next_texts);
-        // Matched on equal text alone, fixing a typo in a synced line lost
-        // its time.
-        pair_edited_lines(&prev_texts, &next_texts, &mut from);
-        let mut next: Vec<LyricLine> = parsed
-            .iter()
-            .enumerate()
-            .map(|(i, line)| match from.get(i).copied().flatten() {
-                Some(j) if prev[j].time_ms.is_some() => LyricLine {
-                    time_ms: prev[j].time_ms,
-                    ..line.clone()
-                },
-                _ => line.clone(), // a new line carries no time
-            })
-            .collect();
-        // The timed blank lines that closed the old last line (its end
-        // marker) still close it, when it is still the last.
-        if !parsed.is_empty() {
-            if let Some(last) = from.get(parsed.len() - 1).copied().flatten() {
-                let tail = &prev[last + 1..];
-                if tail.iter().all(LyricLine::is_blank) {
-                    next.extend(tail.iter().filter(|l| l.is_synced()).cloned());
-                }
-            }
-        }
-        self.replace_lyrics(next, then);
+        self.replace_lyrics(keep_times(&prev, &parse_plain_lyrics(text)), then);
     }
 
     /// Imports pasted/dropped lyrics — `.lrc` if it has time tags, else
@@ -631,4 +589,77 @@ impl SongPracticeDetailViewModel {
             LyricsThen::FileDone(call) => self.c.reply(Reply::Done(call)),
         }
     }
+}
+
+/// `parsed`, the lines of edited plain text, each keeping the time of the
+/// line of `prev` it continues ([`align_lines_default`], then
+/// [`pair_edited_lines`]), as a Save keeps them.
+fn keep_times(prev: &[LyricLine], parsed: &[LyricLine]) -> Vec<LyricLine> {
+    // A line keeps its time only from the line it continues, in order:
+    // matched on text alone and handed out first come first served, a
+    // fixed typo in the first chorus gave the second chorus the first
+    // one's time.
+    let prev_texts: Vec<&str> = prev.iter().map(|l| dart_string::trim(&l.text)).collect();
+    let next_texts: Vec<&str> = parsed.iter().map(|l| dart_string::trim(&l.text)).collect();
+    let mut from = align_lines_default(&prev_texts, &next_texts);
+    // Matched on equal text alone, fixing a typo in a synced line lost
+    // its time.
+    pair_edited_lines(&prev_texts, &next_texts, &mut from);
+    let mut next: Vec<LyricLine> = parsed
+        .iter()
+        .enumerate()
+        .map(|(i, line)| match from.get(i).copied().flatten() {
+            Some(j) if prev[j].time_ms.is_some() => LyricLine {
+                time_ms: prev[j].time_ms,
+                ..line.clone()
+            },
+            _ => line.clone(), // a new line carries no time
+        })
+        .collect();
+    // The timed blank lines that closed the old last line (its end
+    // marker) still close it, when it is still the last.
+    if !parsed.is_empty() {
+        if let Some(last) = from.get(parsed.len() - 1).copied().flatten() {
+            let tail = &prev[last + 1..];
+            if tail.iter().all(LyricLine::is_blank) {
+                next.extend(tail.iter().filter(|l| l.is_synced()).cloned());
+            }
+        }
+    }
+    next
+}
+
+/// The lines the lyrics editor's `text` would save as over the saved
+/// `prev` ([`SongPracticeDetailViewModel::apply_edited_lyrics`]): an LRC
+/// document's own, else the plain lines with the times they keep. For the
+/// Focus view opened from the editor, which showed the saved lyrics, not
+/// the text being edited.
+pub fn lines_after_edit(prev: &[LyricLine], text: &str) -> Vec<LyricLine> {
+    if text == lyrics_to_plain_text(prev) {
+        return prev.to_vec();
+    }
+    if is_lrc_document(text) && looks_like_lrc(text) {
+        if let Ok(lines) = parse_lrc(text) {
+            return lines;
+        }
+    }
+    keep_times(prev, &parse_plain_lyrics(text))
+}
+
+/// Index of the line of `lines` highlighted at `position_ms`: the synced
+/// line with the latest time at or before it, or `None`. Picking by time
+/// rather than by index keeps the karaoke highlight right even with lines
+/// stamped out of time order.
+pub fn lyric_index_at(lines: &[LyricLine], position_ms: i64) -> Option<usize> {
+    let mut idx = None;
+    let mut best = -1;
+    for (i, line) in lines.iter().enumerate() {
+        if let Some(t) = line.time_ms {
+            if t <= position_ms && t >= best {
+                best = t;
+                idx = Some(i);
+            }
+        }
+    }
+    idx
 }
