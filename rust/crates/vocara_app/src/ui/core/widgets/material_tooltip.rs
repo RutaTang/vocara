@@ -13,6 +13,9 @@
 //! for frames only while it moves (or for one at the end of the exit
 //! delay). The tip, its fill and its text, fades as one layer (the
 //! `FadeTransition` around it: `opacity_layer::Effects`).
+//!
+//! A name cut to fit its room ([`name_tooltip`]) has one only while it is
+//! cut ([`MaterialTooltip::when_cut`]): then the tip reads it whole.
 
 use std::time::Duration;
 
@@ -29,6 +32,7 @@ use iced::{
 use crate::ui::core::motion::{Controller, Curve, Status};
 use crate::ui::core::theme;
 use crate::ui::core::widgets::opacity_layer::Effects as _;
+use crate::ui::core::widgets::studio_text;
 
 /// How long the tip takes to fade in (`_fadeInDuration`).
 pub const FADE_IN: Duration = Duration::from_millis(150);
@@ -38,6 +42,23 @@ pub const FADE_OUT: Duration = Duration::from_millis(75);
 
 /// How long it stays after the pointer leaves (`_defaultHoverExitDuration`).
 pub const EXIT_DELAY: Duration = Duration::from_millis(100);
+
+/// How wide a name's tip grows before it wraps.
+pub const NAME_TIP_WIDTH: f32 = 280.0;
+
+/// `face`, which shows `name` cut to fit its room (a take's, a bus's, a
+/// practice's, an interpretation's or a technique's, cut in the middle so
+/// its end still tells it from its copy), with `name` whole in a tooltip
+/// below it while it is cut.
+pub fn name_tooltip<'a, M: 'a>(
+    face: impl Into<Element<'a, M>>,
+    name: impl Into<String>,
+) -> Element<'a, M> {
+    material_tooltip(face, name, 6.0)
+        .max_width(NAME_TIP_WIDTH)
+        .when_cut()
+        .into()
+}
 
 /// A tooltip reading `tip` below `target`, its top `gap` below the target's
 /// bottom (Flutter's 24 px below the target's centre is `24 - height / 2`).
@@ -51,6 +72,7 @@ pub fn material_tooltip<'a, M: 'a>(
         tip: tip.into(),
         gap,
         max_width: None,
+        when_cut: false,
     }
 }
 
@@ -60,12 +82,21 @@ pub struct MaterialTooltip<'a, M> {
     tip: String,
     gap: f32,
     max_width: Option<f32>,
+    when_cut: bool,
 }
 
 impl<M> MaterialTooltip<'_, M> {
     /// Wraps the tip at `width`.
     pub fn max_width(mut self, width: f32) -> Self {
         self.max_width = Some(width);
+        self
+    }
+
+    /// Only while a text in the target is cut short (its ellipsis left
+    /// some of it out, `studio_text::Cut`), as laid out: a name's whole
+    /// text is no news where it shows whole.
+    pub fn when_cut(mut self) -> Self {
+        self.when_cut = true;
         self
     }
 }
@@ -82,6 +113,7 @@ impl<'a, M: 'a> From<MaterialTooltip<'a, M>> for Element<'a, M> {
             target: tooltip.target,
             tip: tip.into(),
             gap: tooltip.gap,
+            when_cut: tooltip.when_cut,
         })
     }
 }
@@ -90,6 +122,7 @@ struct Tooltip<'a, M> {
     target: Element<'a, M>,
     tip: Element<'a, M>,
     gap: f32,
+    when_cut: bool,
 }
 
 /// The tooltip's state: its `AnimationController` and what drives it.
@@ -99,6 +132,9 @@ struct State {
     hovered: bool,
     /// Whether a press sent it away since the pointer entered.
     dismissed: bool,
+    /// Whether it has anything to say: always, or (`when_cut`) while the
+    /// target's text was cut at its last layout.
+    wanted: bool,
     /// When the hover exit's delay runs out, while it runs.
     exit_at: Option<Instant>,
     /// The last frame's time.
@@ -123,7 +159,7 @@ impl State {
         let now = self.now.map_or(at, |was| was.max(at));
         self.now = Some(now);
         let showing = matches!(self.fade.status(now), Status::Forward | Status::Completed);
-        if self.hovered && !self.dismissed {
+        if self.hovered && self.wanted && !self.dismissed {
             self.exit_at = None;
             if !showing {
                 self.fade.forward(now);
@@ -166,6 +202,7 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
             fade: Controller::new(FADE_IN, FADE_OUT),
             hovered: false,
             dismissed: false,
+            wanted: !self.when_cut,
             exit_at: None,
             now: None,
         })
@@ -185,9 +222,21 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        self.target
+        let node = self
+            .target
             .as_widget_mut()
-            .layout(&mut tree.children[0], renderer, limits)
+            .layout(&mut tree.children[0], renderer, limits);
+        let mut cut = Cut(false);
+        if self.when_cut {
+            self.target.as_widget_mut().operate(
+                &mut tree.children[0],
+                Layout::new(&node),
+                renderer,
+                &mut cut,
+            );
+        }
+        tree.state.downcast_mut::<State>().wanted = !self.when_cut || cut.0;
+        node
     }
 
     fn update(
@@ -213,7 +262,17 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
                     state.hovered = false;
                     state.dismissed = true;
                 }
+                let was_up = state.is_up();
                 state.frame(*at, shell);
+                // The tip came or went with this frame: the window laid its
+                // overlays out before the frame and draws them after it,
+                // pairing each with a node of that layout in turn. Without
+                // a new layout, a tip that came as another went was drawn
+                // with the gone one's node (a toggle's tip, a level deeper
+                // than a button's, with a leaf of it: the app panicked).
+                if state.is_up() != was_up {
+                    shell.invalidate_layout();
+                }
             }
             Event::Mouse(mouse::Event::ButtonPressed(_)) => {
                 if !state.dismissed {
@@ -331,6 +390,24 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
                 overlay::Group::with_children(target.into_iter().chain(tip).collect()).overlay(),
             ),
         }
+    }
+}
+
+/// Whether a text the operation went over was cut short.
+struct Cut(bool);
+
+impl Operation for Cut {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn custom(
+        &mut self,
+        _id: Option<&iced::advanced::widget::Id>,
+        _bounds: Rectangle,
+        state: &mut dyn std::any::Any,
+    ) {
+        self.0 |= state.is::<studio_text::Cut>();
     }
 }
 
@@ -592,6 +669,98 @@ mod tests {
         // Closed again, the pointer still: it stays away.
         assert!(!window.frame_still(page(false), &[], t1 + 200 * MS));
         assert!(near(on_tip(&window), BACKGROUND));
+    }
+
+    // The practice toolbar panicked as the pointer went from Stop to Loop:
+    // the window laid the overlays out with both tips up, then drew them
+    // after Stop's had gone, so Loop's tip (a level deeper, in its
+    // toggle's stack) was drawn with a leaf of Stop's node. With the two
+    // tips at one depth, the new one was drawn where the old one had been.
+    #[test]
+    fn a_tip_that_comes_as_another_goes_is_drawn_with_its_own_layout() {
+        for deeper in [true, false] {
+            // Two 40 × 20 targets side by side, the second's tip a level
+            // deeper (in a stack) or not.
+            let view = || -> Element<'_, ()> {
+                let second: Element<'_, ()> = if deeper {
+                    iced::widget::stack![material_tooltip(
+                        Space::new().width(40).height(20),
+                        "Tip",
+                        10.0,
+                    )]
+                    .into()
+                } else {
+                    material_tooltip(Space::new().width(40).height(20), "Tip", 10.0).into()
+                };
+                container(
+                    iced::widget::row![
+                        material_tooltip(Space::new().width(40).height(20), "Tip", 10.0),
+                        second,
+                    ]
+                    .spacing(60),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+            };
+            let under_first = Point::new(20.0, 31.0);
+            let under_second = Point::new(120.0, 31.0);
+            let mut window = Frames::new(Size::new(300.0, 100.0));
+            let t0 = Instant::now();
+            window.point_at(Point::new(20.0, 10.0));
+            window.frame(view(), &[], t0);
+            window.frame(view(), &[], t0 + 150 * MS);
+            assert!(near(window.pixel(under_first), tip_at(1.0)), "the first");
+            // Onto the second, then frames until the first is long gone.
+            window.point_at(Point::new(120.0, 10.0));
+            let t1 = t0 + 200 * MS;
+            for k in 0..=20 {
+                let at = t1 + 16 * k * MS;
+                window.frame(view(), &[], at);
+                if at - t1 > EXIT_DELAY + FADE_OUT {
+                    assert!(
+                        near(window.pixel(under_first), BACKGROUND),
+                        "deeper {deeper}, {k}: the first's place is clear"
+                    );
+                }
+                if at - t1 >= FADE_IN {
+                    assert!(
+                        near(window.pixel(under_second), tip_at(1.0)),
+                        "deeper {deeper}, {k}: the second's tip under it"
+                    );
+                }
+            }
+        }
+    }
+
+    // A bus and its copy, cut at their end, read alike, with no tooltip.
+    // A name's tip shows it whole where its face cut it, and only there.
+    #[test]
+    fn a_name_s_tip_shows_only_while_its_face_cuts_it() {
+        use crate::ui::core::widgets::material_tooltip::testing::shows_tip;
+        use crate::ui::core::widgets::studio_text::studio_text;
+
+        let name = "Long Reverb Hall Bus Name copy";
+        let view = |width: f32| {
+            move || -> Element<'_, ()> {
+                container(
+                    container(name_tooltip(
+                        studio_text(name).size(12).ellipsis_middle(),
+                        name,
+                    ))
+                    .width(width),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+            }
+        };
+        let window = Size::new(400.0, 120.0);
+        assert!(shows_tip(window, Point::new(20.0, 6.0), view(80.0)), "cut");
+        assert!(
+            !shows_tip(window, Point::new(20.0, 6.0), view(380.0)),
+            "whole"
+        );
     }
 
     #[test]

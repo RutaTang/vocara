@@ -191,6 +191,26 @@ fn an_empty_take_has_no_audio_to_export_yet() {
     assert_eq!(s.toasts, ["This take has no audio to export yet."]);
 }
 
+// "Re-analyze waveform" on an empty take closed the menu and did nothing,
+// where "Split at playhead" said why it could not.
+#[test]
+fn an_empty_take_has_no_audio_to_analyze() {
+    let files = Files {
+        dir: tempfile::tempdir().expect("a temp dir"),
+    };
+    let mut p = song(&files);
+    p.vocal_tracks.push(Arc::new(AudioTrack::new(
+        "empty",
+        AudioTrackKind::Vocal,
+        "Take 3",
+        at(),
+    )));
+    let (_f, mut s, _picks) = open(p, None);
+    s.act(|vm| vm.reanalyze_track("empty"));
+    s.settle();
+    assert_eq!(s.toasts, ["An empty take has no audio to analyze."]);
+}
+
 #[test]
 fn separation_stays_gated_probe_false_and_a_plain_language_toast() {
     let files = Files {

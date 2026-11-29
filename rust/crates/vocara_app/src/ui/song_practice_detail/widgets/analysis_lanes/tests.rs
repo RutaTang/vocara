@@ -1391,36 +1391,48 @@ fn the_lane_tabs_fade_out_at_an_edge_with_more_beyond() {
 
 #[test]
 fn chips_stop_at_the_next_and_stay_inside_the_lane() {
-    let places = |chips: &[(f32, Option<f32>, f32)]| chip_places(chips, 1000.0);
+    let places = |chips: &[(f32, Option<f32>, f32, bool)]| chip_places(chips, 1000.0);
     // Near the end and at it: held inside by its glyph; with room for a
     // few letters, at its note, cut at the end.
-    assert_eq!(places(&[(980.0, None, 80.0)]), [(978.0, CHIP_ICON_ONLY)]);
-    assert_eq!(places(&[(1000.0, None, 80.0)]), [(978.0, CHIP_ICON_ONLY)]);
-    assert_eq!(places(&[(950.0, None, 80.0)]), [(950.0, 50.0)]);
+    assert_eq!(
+        places(&[(980.0, None, 80.0, false)]),
+        [(978.0, CHIP_ICON_ONLY)]
+    );
+    assert_eq!(
+        places(&[(1000.0, None, 80.0, false)]),
+        [(978.0, CHIP_ICON_ONLY)]
+    );
+    assert_eq!(places(&[(950.0, None, 80.0, false)]), [(950.0, 50.0)]);
     // Out of the view: left where it is.
-    assert_eq!(places(&[(1010.0, None, 80.0)]), [(1010.0, 80.0)]);
+    assert_eq!(places(&[(1010.0, None, 80.0, false)]), [(1010.0, 80.0)]);
     // A label stops at the next chip's start.
     assert_eq!(
-        places(&[(100.0, None, 120.0), (150.0, None, 60.0)]),
+        places(&[(100.0, None, 120.0, false), (150.0, None, 60.0, false)]),
         [(100.0, 50.0), (150.0, 60.0)]
     );
     // No room for a letter: the glyph alone, where its note is.
     assert_eq!(
-        places(&[(100.0, None, 120.0), (130.0, None, 60.0)]),
+        places(&[(100.0, None, 120.0, false), (130.0, None, 60.0, false)]),
         [(100.0, CHIP_ICON_ONLY), (130.0, 60.0)]
     );
     // A range's label stops at a chip on its bar; the bar stays put.
     assert_eq!(
-        places(&[(100.0, Some(300.0), 200.0), (150.0, None, 60.0)]),
+        places(&[
+            (100.0, Some(300.0), 200.0, false),
+            (150.0, None, 60.0, false)
+        ]),
         [(100.0, 50.0), (150.0, 60.0)]
     );
     assert_eq!(
-        places(&[(100.0, Some(300.0), 200.0), (120.0, None, 60.0)]),
+        places(&[
+            (100.0, Some(300.0), 200.0, false),
+            (120.0, None, 60.0, false)
+        ]),
         [(100.0, CHIP_ICON_ONLY), (120.0, 60.0)]
     );
     // A chip held inside at the end keeps the one before it at its note.
     assert_eq!(
-        places(&[(890.0, None, 40.0), (1000.0, None, 80.0)]),
+        places(&[(890.0, None, 40.0, false), (1000.0, None, 80.0, false)]),
         [(890.0, 40.0), (978.0, CHIP_ICON_ONLY)]
     );
 }
@@ -1445,4 +1457,93 @@ fn points_too_close_to_draw_apart_share_one_cluster_at_the_first_ones_time() {
     assert_eq!(point_groups(&[985.0, 1000.0], 1000.0), [vec![0, 1]]);
     // Past either edge: left as they are.
     assert_eq!(point_groups(&[-15.0, 1015.0], 1000.0), [vec![0], vec![1]]);
+    // A cluster held back from the end by its count takes in the pill it
+    // would be drawn over.
+    assert_eq!(
+        point_groups(&[950.0, 985.0, 995.0], 1000.0),
+        [vec![0, 1, 2]]
+    );
+    assert_eq!(
+        point_groups(&[900.0, 985.0, 995.0], 1000.0),
+        [vec![0], vec![1, 2]]
+    );
+}
+
+// The playhead was drawn over a marker's pill and cut its text ("Twan|g"):
+// it breaks around a chip's label, and crosses the lane above and below it.
+#[test]
+fn the_playhead_breaks_around_a_chips_label() {
+    crate::ui::core::theme::font::install();
+    let mut t = track(0, 10_000);
+    t.notes = vec![note("n", 5_000, None, "Twang")];
+    let dur = 10_000;
+    let body = f64::from(LANE_W - TRACK_HEADER_W);
+    let x = |ms: i64| TRACK_HEADER_W + lane_x_of(ms, dur, 0, body) as f32;
+    let lit = |px: [u8; 4]| px[..3].iter().all(|&c| c > 200);
+    let mut ui = LiveUi::new(Size::new(LANE_W, 56.0));
+    let label = ui
+        .find(notes_lane(&t, dur, 0, 5_200), "Twang")
+        .expect("the label")
+        .bounds();
+    let at = x(5_200);
+    assert!(label.x < at && at < label.x + label.width, "{label:?} {at}");
+    let column = at.floor() as usize;
+    // Under the text, on the pill's face: no line; above the pill: the line.
+    let face = (label.y + label.height + 1.0) as usize;
+    let frame = ui.snapshot(notes_lane(&t, dur, 0, 5_200));
+    assert!(!lit(frame.pixel(column, face)), "through the pill");
+    assert!(lit(frame.pixel(column, 2)), "above it");
+    // Clear of the pill: down the lane.
+    let frame = ui.snapshot(notes_lane(&t, dur, 0, 2_000));
+    assert!(lit(frame.pixel(x(2_000).floor() as usize, face)));
+}
+
+// Two notes at 23.7 s and 23.9 s, at the end of a 24 s timeline, drew as one
+// pill with no count, held back by its glyph alone: it read as one note.
+#[test]
+fn a_cluster_at_the_lanes_end_keeps_its_count_over_its_notes() {
+    let places = |chips: &[(f32, Option<f32>, f32, bool)]| chip_places(chips, 1000.0);
+    // Held inside by its glyph and count, reaching over its notes to the
+    // lane's end.
+    assert_eq!(places(&[(990.0, None, 34.0, true)]), [(966.0, 34.0)]);
+    assert_eq!(places(&[(1000.0, None, 34.0, true)]), [(966.0, 34.0)]);
+    // With room, at its first note.
+    assert_eq!(places(&[(900.0, None, 34.0, true)]), [(900.0, 34.0)]);
+    // A pill close after it never cuts its count.
+    assert_eq!(
+        places(&[(900.0, None, 41.0, true), (930.0, None, 60.0, false)]),
+        [(900.0, 41.0), (930.0, 60.0)]
+    );
+    // The lane: the pill reads "2", inside the lane, over both notes.
+    let mut t = track(0, 24_000);
+    t.notes = vec![
+        note("a", 23_700, None, "Flat"),
+        note("b", 23_900, None, "Jaw"),
+    ];
+    let dur = 24_000;
+    let body = f64::from(LANE_W - TRACK_HEADER_W);
+    let x = |ms: i64| TRACK_HEADER_W + lane_x_of(ms, dur, 0, body) as f32;
+    let view = || notes_lane(&t, dur, 0, 0);
+    let mut ui = LiveUi::new(Size::new(LANE_W, 56.0));
+    let count = ui.find(view(), "2").expect("the cluster's count").bounds();
+    assert!(count.x + count.width <= LANE_W, "{count:?} inside the lane");
+    // Its glyph sits before the count, 6 px in from the pill's left.
+    let pill_left = count.x - 5.0 - 10.0 - 6.0;
+    assert!(
+        pill_left < x(23_700) && count.x + count.width + 6.0 >= x(23_900),
+        "{count:?} over its notes at {} and {}",
+        x(23_700),
+        x(23_900)
+    );
+    let messages = ui.run(
+        view(),
+        [move_to(count.center_x(), LANE_CY), press(), release()],
+    );
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [Message::NoteCluster(ids)] if ids == &["a".to_string(), "b".to_string()]
+        ),
+        "{messages:?}"
+    );
 }

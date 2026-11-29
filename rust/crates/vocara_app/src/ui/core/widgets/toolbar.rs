@@ -47,6 +47,7 @@ use iced::{
 use super::controls::{icon_button, IconButton};
 use super::gesture::{Gesture, PanDoubleTap};
 use super::line_icon::glyphs;
+use super::material_tooltip::name_tooltip;
 use super::studio_text::studio_text;
 use super::wrap::Wrap;
 use crate::ui::core::theme::{boxed, fill, font, type_scale, Studio};
@@ -124,16 +125,21 @@ pub fn page_toolbar<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a
     .into()
 }
 
-/// A page's title in its toolbar: 13 px semibold `TEXT_PRIMARY`, one line,
-/// ellipsized.
+/// A page's title in its toolbar: 13 px semibold `TEXT_PRIMARY`, one line.
+/// A practice's or a technique's name too long for it is cut in the middle
+/// and shows whole in a tooltip.
 pub fn title<'a, M: 'a>(text: impl Into<std::borrow::Cow<'a, str>>) -> Element<'a, M> {
-    studio_text(text)
-        .size(type_scale::TITLE)
-        .font(font::SEMIBOLD)
-        .line_height(iced::Pixels(18.0))
-        .color(Studio::TEXT_PRIMARY)
-        .ellipsis(1)
-        .into()
+    let text = text.into();
+    let name = text.to_string();
+    name_tooltip(
+        studio_text(text)
+            .size(type_scale::TITLE)
+            .font(font::SEMIBOLD)
+            .line_height(iced::Pixels(18.0))
+            .color(Studio::TEXT_PRIMARY)
+            .ellipsis_middle(),
+        name,
+    )
 }
 
 /// A [`title`] that publishes `on_rename` on a double click, as a

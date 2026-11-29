@@ -51,6 +51,7 @@ use crate::ui::core::theme::{self, font, Studio};
 use crate::ui::core::widgets::confirm_dialog::{self, barrier, Fade};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::focus_traversal::focus_scope;
+use crate::ui::core::widgets::material_tooltip::name_tooltip;
 use crate::ui::core::widgets::studio_button::studio_button;
 use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -436,12 +437,15 @@ fn reveal(heights: &[f32], index: usize, offset: f32, viewport: f32) -> Option<f
 }
 
 fn technique_row(t: &Technique, highlighted: bool) -> Element<'_, Message> {
-    let mut labels = column![studio_text(t.name.as_str())
-        .size(theme::type_scale::BODY)
-        .line_height(Pixels(theme::type_scale::LINE))
-        .font(font::MEDIUM)
-        .color(Studio::TEXT_PRIMARY)
-        .ellipsis(1)]
+    let mut labels = column![name_tooltip(
+        studio_text(t.name.as_str())
+            .size(theme::type_scale::BODY)
+            .line_height(Pixels(theme::type_scale::LINE))
+            .font(font::MEDIUM)
+            .color(Studio::TEXT_PRIMARY)
+            .ellipsis_middle(),
+        t.name.as_str(),
+    )]
     .width(Length::Fill);
     if !t.tags.is_empty() {
         labels = labels.push(

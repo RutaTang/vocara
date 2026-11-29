@@ -216,10 +216,63 @@ fn the_zoom_icons_step_the_timeline_out_and_in() {
     assert_eq!(tap(bar(&p), "Zoom in"), vec![Message::ZoomTimeline(0.8)]);
 }
 
+// At the widest zoom, − looked and hovered as + did and did nothing; at the
+// closest, + did. Each is dead at its limit.
+#[test]
+fn the_zoom_icons_are_dead_at_their_limits() {
+    let p = practice(&["t1"], "Hai Kuo");
+    let at = |zoom: f64| TransportBar {
+        timeline_zoom: zoom,
+        ..bar(&p)
+    };
+    assert!(tap(at(0.0), "Zoom out").is_empty(), "the whole timeline");
+    assert_eq!(tap(at(0.0), "Zoom in"), vec![Message::ZoomTimeline(0.8)]);
+    assert!(tap(at(1.0), "Zoom in").is_empty(), "a 1 s window");
+    assert_eq!(tap(at(1.0), "Zoom out"), vec![Message::ZoomTimeline(1.25)]);
+    let c = controls(&at(0.0));
+    assert_eq!((c.zoom_out, c.zoom_in.is_some()), (None, true));
+}
+
 #[test]
 fn back_goes_back() {
     let p = practice(&["t1"], "Hai Kuo");
     assert_eq!(tap(bar(&p), "Back"), vec![Message::Back]);
+}
+
+// The app panicked as the pointer went from Stop's tooltip onto Loop, and
+// from Play to Loop, Stop to Follow playhead and Back to Go to start: the
+// next tip was drawn with the layout of the one fading out.
+#[test]
+fn the_pointer_goes_from_one_control_s_tooltip_to_the_next() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use iced::time::Instant;
+
+    let p = practice(&["t1"], "Hai Kuo");
+    let moves = [
+        ("Stop", "Loop"),
+        ("Play", "Loop"),
+        ("Stop", "Follow playhead"),
+        ("Back", "Go to start"),
+    ];
+    for (from, to) in moves {
+        let mut ui = pump(bar(&p));
+        let (from_at, to_at) = (
+            bounds_of(&mut ui, from).center(),
+            bounds_of(&mut ui, to).center(),
+        );
+        let mut window = Frames::new(Size::new(WINDOW.width, 120.0));
+        let t0 = Instant::now();
+        // The first tip up, then onto the next control and through both
+        // fades.
+        window.point_at(from_at);
+        for k in 0..20 {
+            window.frame(detail_transport_bar(bar(&p)), &[], t0 + 16 * k * MS);
+        }
+        window.point_at(to_at);
+        for k in 20..60 {
+            window.frame(detail_transport_bar(bar(&p)), &[], t0 + 16 * k * MS);
+        }
+    }
 }
 
 #[test]

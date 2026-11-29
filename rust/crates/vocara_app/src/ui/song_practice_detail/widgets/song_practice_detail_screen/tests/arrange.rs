@@ -183,9 +183,10 @@ fn a_takes_rename_and_delete_say_take_and_the_backings_say_track() {
     let Dialog::Confirm(delete) = asked(&mut h, "acc", TrackAction::Delete) else {
         panic!("a confirmation");
     };
+    // A backing has no notes to lose.
     assert_eq!(
         delete.body.as_deref(),
-        Some("This removes the track, its audio file and its notes.")
+        Some("This removes the track and its audio file.")
     );
 }
 
@@ -464,6 +465,36 @@ fn a_double_click_on_a_takes_name_asks_to_rename_it() {
     assert_eq!(rename.initial.as_deref(), Some("Take 2"));
 }
 
+// A double click on a bus's name in its header only selected it, and what
+// was typed after it went nowhere (its spaces played), while a take's
+// renames it.
+#[test]
+fn a_double_click_on_a_buss_name_asks_to_rename_it() {
+    use crate::ui::song_practice_detail::widgets::live_ui::{press, release};
+
+    let mut h = with_buses(&["b1"]);
+    let at = h.find("Bus b1").expect("its name").bounds().center();
+    let messages: Vec<Message> = {
+        let mut ui = h.ui();
+        ui.point_at(at);
+        let _ = ui.simulate([press(), release(), press(), release()]);
+        ui.into_messages().collect()
+    };
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [Message::SelectBus(a), Message::RenameBus(b)] if a == "b1" && b == "b1"
+        ),
+        "{messages:?}"
+    );
+    h.feed(messages);
+    let Dialog::Prompt(rename) = h.dialog.take().expect("a dialog").dialog else {
+        panic!("a prompt");
+    };
+    assert_eq!(rename.title, "Rename bus");
+    assert_eq!(rename.initial.as_deref(), Some("Bus b1"));
+}
+
 /// A take with notes at 8.1 s and two at 8.8 s, and a Twang marker at 5 s
 /// whose technique is in the library.
 fn crowded_take() -> Harness {
@@ -517,9 +548,9 @@ fn a_cluster_of_notes_lists_them_by_time_and_first_words_and_opens_each() {
         track_id: "t1".into(),
         message: analysis_lanes::Message::NoteCluster(vec!["first".into(), "second".into()]),
     });
-    assert!(h.shows("0:08.8  Flat on the high note again\u{2026}"));
-    assert!(h.shows("0:08.8  Jaw"));
-    h.click("0:08.8  Jaw");
+    assert!(h.shows("Flat on the high note again\u{2026}"));
+    assert!(h.shows("0:08.8") && h.shows("Jaw"));
+    h.click("Jaw");
     assert!(h.screen.open_menu().is_none(), "the list closed");
     let editor = h.screen.note_editor().expect("the note opened");
     assert_eq!(editor.text(), "Jaw");
@@ -542,6 +573,10 @@ fn a_technique_markers_menu_names_it_opens_it_in_the_library_or_removes_it() {
     open(&mut h);
     assert!(h.dialog.is_none(), "asked nothing yet");
     assert!(h.shows("Twang") && h.shows("0:05"), "its name and time");
+    assert!(
+        !h.shows(crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::DELETED_TECHNIQUE),
+        "its technique still there"
+    );
     h.click(OPEN_IN_LIBRARY);
     assert_eq!(
         h.navigations,
@@ -554,9 +589,11 @@ fn a_technique_markers_menu_names_it_opens_it_in_the_library_or_removes_it() {
 }
 
 // A marker whose technique was deleted from the library has nothing to open
-// there: its menu offers the remove alone, under the name it was made with.
+// there: its menu offers the remove alone, under the name it was made with,
+// and says why (it left Open in library out and said nothing).
 #[test]
 fn a_deleted_techniques_marker_menu_offers_no_open_in_library() {
+    use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::DELETED_TECHNIQUE;
     use crate::ui::song_practice_detail::widgets::track_context_menu::{
         OPEN_IN_LIBRARY, REMOVE_MARKER,
     };
@@ -569,6 +606,7 @@ fn a_deleted_techniques_marker_menu_offers_no_open_in_library() {
     assert!(h.shows("Twang"), "the name it was made with");
     assert!(h.shows(REMOVE_MARKER));
     assert!(!h.shows(OPEN_IN_LIBRARY));
+    assert!(h.shows(DELETED_TECHNIQUE), "why");
 }
 
 // A marker's menu, or a cluster's, whose marks another device deleted drew
@@ -608,7 +646,7 @@ fn a_marker_or_cluster_menu_closes_when_its_marks_are_deleted_remotely() {
     });
     remote_edit(&mut h, &|t| t.notes.retain(|n| n.id != "first"));
     assert!(h.screen.open_menu().is_some());
-    assert!(h.shows("0:08.8  Jaw"));
+    assert!(h.shows("0:08.8") && h.shows("Jaw"));
     remote_edit(&mut h, &|t| t.notes.retain(|n| n.id != "second"));
     assert_eq!(h.screen.open_menu(), None, "the cluster's list");
 }
@@ -671,6 +709,67 @@ fn the_delete_clip_question_names_the_clip_by_its_take_and_start() {
         assert!(body.starts_with(said), "{body}");
         h.answer(DialogResult::Confirmed(false));
     }
+}
+
+// The clip-delete question said it removed "the notes inside it", though
+// another clip's notes lying under the clip stay: it counts what goes, the
+// notes and technique markers the clip owns.
+#[test]
+fn the_delete_clip_question_counts_the_notes_and_markers_the_clip_owns() {
+    use vocara_model::models::audio_track::AudioClip;
+    use vocara_model::models::practice_note::PracticeNote;
+    use vocara_model::models::technique_marker::TechniqueMarker;
+    let clip = |id: &str, start_ms: i64| AudioClip {
+        id: id.into(),
+        audio_file_path: format!("/pool/{id}.wav"),
+        duration_ms: 4000,
+        start_ms,
+        waveform_peaks: Vec::new(),
+    };
+    let note = |id: &str, position_ms: i64| PracticeNote {
+        id: id.into(),
+        position_ms,
+        end_ms: None,
+        content: id.into(),
+        created_at: at(),
+        updated_at: at(),
+    };
+    let mut t1 = take("t1", "Take 1");
+    t1.clips = vec![clip("a", 0), clip("b", 5000)];
+    t1.notes = vec![note("on a", 1000), note("on b", 6000), note("also b", 7000)];
+    t1.technique_markers = vec![TechniqueMarker {
+        id: "m1".into(),
+        position_ms: 2000,
+        end_ms: None,
+        technique_id: "T1".into(),
+        technique_name: "Twang".into(),
+        created_at: at(),
+        updated_at: at(),
+    }];
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![t1]),
+        ..Setup::default()
+    });
+    let mut asked = |clip: &str| {
+        h.send(Message::Row {
+            track_id: "t1".into(),
+            message: track_row::Message::ClipContextMenu(clip.into()),
+        });
+        h.click("Delete clip");
+        let Dialog::Confirm(confirm) = h.dialog() else {
+            panic!("a confirmation");
+        };
+        let body = confirm.body.clone().unwrap_or_default();
+        h.answer(DialogResult::Confirmed(false));
+        body
+    };
+    let a = asked("a");
+    assert!(
+        a.ends_with(", its audio file and its 1 note and 1 technique marker."),
+        "{a}"
+    );
+    let b = asked("b");
+    assert!(b.ends_with(", its audio file and its 2 notes."), "{b}");
 }
 
 // A trackpad's pinch over the arrange did nothing. Fingers moving apart

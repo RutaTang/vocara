@@ -777,7 +777,10 @@ fn an_eq_band_drag_edits_live_and_commits_on_release() {
     let band = edits[0].eq[3];
     assert!(band.enabled);
     assert!((band.freq - x_to_freq(f64::from(local.x), f64::from(b.width))).abs() < 1e-6);
-    assert!((band.gain_db - y_to_db(f64::from(local.y), f64::from(EQ_HEIGHT))).abs() < 1e-6);
+    assert!(
+        (band.gain_db - y_to_db(f64::from(local.y), plot_height(f64::from(EQ_HEIGHT)))).abs()
+            < 1e-6
+    );
     assert!(band.gain_db > 0.0);
     assert!(edits[0].eq_on);
     assert_eq!(messages.last(), Some(&Message::CommitFx));
@@ -899,10 +902,36 @@ fn the_graph_maps_log_frequency_and_db() {
         enabled: false,
         ..EqBand::new(vocara_model::models::audio_fx::EqBandKind::Peaking, 500.0)
     };
-    let moved = band_dragged_to(&off, 600.0, f64::from(EQ_HEIGHT) / 4.0, 300.0);
+    let moved = band_dragged_to(&off, 600.0, plot_height(f64::from(EQ_HEIGHT)) / 4.0, 300.0);
     assert!(moved.enabled);
     assert!((moved.freq - 18000.0).abs() < 1e-6);
     assert!((moved.gain_db - 7.5).abs() < 1e-12);
+}
+
+// The Telephone preset's high- and low-pass nodes sat on the axis labels,
+// which read "1●0" and "1●k", and its curve ran through "20": a band cut
+// all the way down keeps above the labels.
+#[test]
+fn a_band_cut_all_the_way_down_keeps_above_the_axis_labels() {
+    use vocara_model::models::audio_fx::EqBandKind;
+    // Where the labels' glyphs start: 9 px text whose line ends 3 px above
+    // the well's bottom.
+    let labels_top = EQ_HEIGHT - 3.0 - 9.0;
+    // A node: a 3.5 px disc in a 1.5 px ring.
+    let floor = db_to_y(-EQ_MAX_DB, plot_height(f64::from(EQ_HEIGHT))) as f32;
+    assert!(floor + 3.5 + 0.75 < labels_top, "{floor}");
+    let cut = [EqBand {
+        gain_db: -EQ_MAX_DB,
+        ..EqBand::new(EqBandKind::Peaking, 1000.0)
+    }];
+    let lowest = curve_points(&cut, true, Size::new(268.0, EQ_HEIGHT))
+        .iter()
+        .map(|p| p.y)
+        .fold(0.0f32, f32::max);
+    assert!(lowest + 0.75 < labels_top, "{lowest}");
+    // And a drag to the bottom of the scale is the full cut.
+    let dragged = band_dragged_to(&cut[0], 100.0, f64::from(floor), 268.0);
+    assert!((dragged.gain_db + EQ_MAX_DB).abs() < 1e-9);
 }
 
 #[test]

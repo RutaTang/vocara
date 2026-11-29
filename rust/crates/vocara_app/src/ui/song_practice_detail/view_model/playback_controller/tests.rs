@@ -508,6 +508,38 @@ fn shrinking_content_still_pulls_the_end_back_dragged_or_not() {
     assert_eq!(c.loop_end_ms(), 100_000);
 }
 
+// The loop at 19.7–24 s, then the backing deleted and the content 16 s
+// long: pulled back by its end alone, the loop became 15.85–16 s, a 0.15 s
+// sliver, and the playhead stayed at 19.7 s outside it.
+#[test]
+fn a_loop_the_content_shrinks_under_is_trimmed_or_goes_back_to_the_whole_content() {
+    // Wholly past the audio's new end: the whole content, its end following
+    // it again, the playhead taken into it.
+    let (mut c, _engine, mut h) = controller(24_000);
+    c.ensure_loop_range(&h);
+    c.set_loop_start(&h, 19_700);
+    c.toggle_loop(&h);
+    assert_eq!(c.position(), ms(19_700));
+    h.practice = practice(16_000);
+    c.ensure_loop_range(&h);
+    assert_eq!((c.loop_start_ms(), c.loop_end_ms()), (0, 16_000));
+    assert_eq!(c.position(), ms(0), "the playhead inside the loop");
+    h.practice = practice(30_000);
+    c.ensure_loop_range(&h);
+    assert_eq!(c.loop_end_ms(), 30_000, "following the content again");
+    // Partly past it: its start kept, its end at the audio's.
+    let (mut c, _engine, mut h) = controller(24_000);
+    c.ensure_loop_range(&h);
+    c.set_loop_start(&h, 10_000);
+    h.practice = practice(16_000);
+    c.ensure_loop_range(&h);
+    assert_eq!((c.loop_start_ms(), c.loop_end_ms()), (10_000, 16_000));
+    // An opening's kept loop is held to the same rule.
+    let (mut c, _engine, h) = controller(16_000);
+    c.restore_loop(&h, true, 19_700, 24_000, false);
+    assert_eq!(c.loop_state(), (true, 0, 16_000, true));
+}
+
 #[test]
 fn stop_goes_back_to_the_loop_start_while_looping_and_to_the_start_otherwise() {
     let (mut c, engine, h) = controller(60_000);

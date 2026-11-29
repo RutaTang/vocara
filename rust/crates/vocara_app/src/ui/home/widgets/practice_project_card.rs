@@ -36,6 +36,7 @@ use crate::ui::core::icons::Icon;
 use crate::ui::core::theme::{alpha, bare_button, boxed, font, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::controls::icon_button;
+use crate::ui::core::widgets::material_tooltip::name_tooltip;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::song_practice_detail::widgets::mixer_shared::{Opens, PopupMenu};
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
@@ -179,12 +180,17 @@ pub fn practice_project_card<'a, M: Clone + 'a>(
             .style(|_| boxed(Some(BAND_LINE), 0.0, None)),
         container(
             column![
-                studio_text(practice.title.clone())
-                    .size(type_scale::TITLE)
-                    .font(font::SEMIBOLD)
-                    .line_height(iced::Pixels(18.0))
-                    .color(Studio::TEXT_PRIMARY)
-                    .ellipsis(1),
+                // A long name cut in the middle (whole in a tooltip): two
+                // practices that start alike still read apart.
+                name_tooltip(
+                    studio_text(practice.title.clone())
+                        .size(type_scale::TITLE)
+                        .font(font::SEMIBOLD)
+                        .line_height(iced::Pixels(18.0))
+                        .color(Studio::TEXT_PRIMARY)
+                        .ellipsis_middle(),
+                    practice.title.clone(),
+                ),
                 row![
                     studio_text(meta(practice))
                         .size(type_scale::LABEL)
@@ -525,8 +531,11 @@ mod tests {
         assert!(ui.find("No takes yet").is_ok());
     }
 
+    // Cut at its end, "Scales, warm-up, day 1" and "…, day 2" read alike:
+    // a long name keeps its start and its end (and shows whole in a
+    // tooltip, as every name cut to fit does).
     #[test]
-    fn a_long_title_ends_in_an_ellipsis_within_the_card() {
+    fn a_long_title_is_cut_in_the_middle_within_the_card() {
         use iced_test::selector::{Candidate, Target};
 
         let long = "A practice whose title runs on far past the width of its card";
@@ -537,18 +546,19 @@ mod tests {
         let mut ui = iced_test::Simulator::with_settings(settings(), card(&p, None));
         // The title is still found by its full text...
         let title = ui.find(long).expect("the title");
-        // ...and what shows is its longest prefix that fits, then "…",
-        // inside the card's 12 px of padding.
+        // ...and what shows is its start, "…" and its end, inside the
+        // card's 12 px of padding.
         let shown = ui
             .find(|candidate: Candidate<'_>| match candidate {
-                Candidate::Text { content, .. } if content.ends_with('\u{2026}') => {
+                Candidate::Text { content, .. } if content.contains('\u{2026}') => {
                     Some((content.to_string(), Target::from(candidate)))
                 }
                 _ => None,
             })
             .expect("the cut title");
-        let prefix = shown.0.trim_end_matches('\u{2026}');
-        assert!(long.starts_with(prefix) && prefix.len() > 10, "{}", shown.0);
+        let (start, end) = shown.0.split_once('\u{2026}').expect("the ellipsis");
+        assert!(long.starts_with(start) && start.len() > 5, "{}", shown.0);
+        assert!(long.ends_with(end) && end.ends_with("card"), "{}", shown.0);
         assert!(title.bounds().width <= 262.0 - 2.0 * 12.0);
         // A title that fits shows whole.
         let mut ui =
@@ -556,7 +566,7 @@ mod tests {
         assert!(ui
             .find(|candidate: Candidate<'_>| match candidate {
                 Candidate::Text { content, .. }
-                    if content.ends_with('\u{2026}') && content.starts_with("Bohemian") =>
+                    if content.contains('\u{2026}') && content.starts_with("Bohemian") =>
                     Some(()),
                 _ => None,
             })

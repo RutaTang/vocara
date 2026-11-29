@@ -83,7 +83,7 @@ use crate::ui::core::widgets::spectrogram_painter::{
     FrequencyGridPainter, PowerSpectrumPainter, RenderRequest, Rendered, SpectrogramImage,
 };
 use crate::ui::core::widgets::studio_text::studio_text;
-use crate::ui::core::widgets::waveform_painter::PlayheadPainter;
+use crate::ui::core::widgets::waveform_painter::{crisp, line_runs, playhead_x, PlayheadPainter};
 use crate::ui::core::widgets::wrap::Wrap;
 pub use crate::ui::song_practice_detail::view_model::analysis_cache::AnalysisLane;
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
@@ -1860,9 +1860,9 @@ impl Lane {
     }
 }
 
-/// A cluster pill's width: its glyph and a count of two figures, in the
-/// chip's padding.
-pub const CLUSTER_WIDTH: f32 = CHIP_ICON_ONLY + 4.0 + 14.0;
+/// A cluster pill's width: its glyph and a count of two figures (after the
+/// glyph's 5 px gap), in the chip's padding.
+pub const CLUSTER_WIDTH: f32 = CHIP_ICON_ONLY + 5.0 + 14.0;
 
 /// Which point chips a lane draws as one cluster: each group of `points`
 /// (their lefts, in timeline order, on a lane `width` wide) whose pills
@@ -1870,38 +1870,56 @@ pub const CLUSTER_WIDTH: f32 = CHIP_ICON_ONLY + 4.0 + 14.0;
 /// is. A point joins the group before it while it starts under that
 /// group's pill: a lone pill's glyph ([`CHIP_ICON_ONLY`]) or a cluster's
 /// ([`CLUSTER_WIDTH`]). Points at one time always group. Near the lane's
-/// end a pill is held inside it, so a point there counts from where its
-/// glyph would be drawn. Each group is its points' indices, a lone point a
-/// group of one.
+/// end a pill is held inside it by what it shows (a lone pill its glyph, a
+/// cluster its count): a point there counts from where its glyph would be
+/// drawn, and a group whose pill is held back over the one before it takes
+/// that one in. Each group is its points' indices, a lone point a group of
+/// one.
 pub fn point_groups(points: &[f32], width: f32) -> Vec<Vec<usize>> {
+    let in_view = |left: f32| (0.0..=width).contains(&left);
+    // Where a group's pill starts and how far it reaches.
+    let pill = |group: &[usize]| -> (f32, f32) {
+        let left = points[group[0]];
+        let reach = if group.len() == 1 {
+            CHIP_ICON_ONLY
+        } else {
+            CLUSTER_WIDTH
+        };
+        let start = if in_view(left) {
+            left.min(width - reach).max(0.0)
+        } else {
+            left
+        };
+        (start, reach)
+    };
     let mut groups: Vec<Vec<usize>> = Vec::new();
-    // Where the open group's pill starts, and how many points it holds.
-    let mut open: Option<f32> = None;
     for (i, &left) in points.iter().enumerate() {
-        let held = if (0.0..=width).contains(&left) {
+        let held = if in_view(left) {
             left.min(width - CHIP_ICON_ONLY).max(0.0)
         } else {
             left
         };
-        let joins = match (open, groups.last()) {
-            (Some(start), Some(group)) => {
-                let reach = if group.len() == 1 {
-                    CHIP_ICON_ONLY
-                } else {
-                    CLUSTER_WIDTH
-                };
-                held < start + reach
-            }
-            _ => false,
-        };
-        if joins {
-            if let Some(group) = groups.last_mut() {
-                group.push(i);
-            }
-        } else {
-            groups.push(vec![i]);
-            open = Some(held);
+        let joins = groups.last().is_some_and(|group| {
+            let (start, reach) = pill(group);
+            held < start + reach
+        });
+        match groups.last_mut() {
+            Some(group) if joins => group.push(i),
+            _ => groups.push(vec![i]),
         }
+    }
+    // A cluster held back from the lane's end, wider than a lone pill, may
+    // now start under the pill before it: that group joins it (and the
+    // joined one may reach back further still).
+    let mut at = groups.len();
+    while at >= 2 {
+        let (start, _) = pill(&groups[at - 1]);
+        let (before, reach) = pill(&groups[at - 2]);
+        if start < before + reach {
+            let last = groups.remove(at - 1);
+            groups[at - 2].extend(last);
+        }
+        at -= 1;
     }
     groups
 }
@@ -1954,6 +1972,7 @@ fn marker_lane<'a>(
             match marker_box(it.start_ms, it.end_ms, dur, view_start, w) {
                 Some(MarkerBox::Range { left, width }) => chips.push(Chip {
                     left: left as f32,
+                    whole: false,
                     bar: Some((width as f32, range_bar(style, it.on_tap.clone()))),
                     label: tip(it.gone, range_label(style, &it.label, it.on_tap.clone())),
                 }),
@@ -1969,6 +1988,7 @@ fn marker_lane<'a>(
         let lefts: Vec<f32> = points.iter().map(|(left, _)| *left).collect();
         for group in point_groups(&lefts, size.width) {
             let (left, first) = points[group[0]];
+            let whole = group.len() > 1;
             let label = if group.len() == 1 {
                 tip(
                     first.gone,
@@ -1980,6 +2000,7 @@ fn marker_lane<'a>(
             };
             chips.push(Chip {
                 left,
+                whole,
                 bar: None,
                 label,
             });
@@ -1987,8 +2008,13 @@ fn marker_lane<'a>(
         // In timeline order: each label stops at the next marker's start,
         // and a later marker draws over an earlier one's bar.
         chips.sort_by(|a, b| a.left.total_cmp(&b.left));
-        layers.push(MarkerChips::new(chips, CHIP_INSET).into());
-        layers.push(playhead_layer(position_ms, dur, view_start));
+        // The playhead with them, broken where a chip's label is: drawn
+        // over them, it cut a pill's text in two ("Twan|g").
+        layers.push(
+            MarkerChips::new(chips, CHIP_INSET)
+                .playhead(position_ms, dur, view_start)
+                .into(),
+        );
         Element::from(
             container(iced::widget::Stack::with_children(layers))
                 .width(Length::Fill)
@@ -2033,8 +2059,10 @@ fn range_label<'a>(style: MarkerStyle, label: &str, on_tap: Message) -> Element<
 
 /// A marker's chip on its lane: at `left`; a range's `bar` (its width and
 /// its face, with no label) under its `label`, or a point's pill alone.
+/// `whole`: a cluster's pill, whose count is never cut.
 pub(crate) struct Chip<'a> {
     left: f32,
+    whole: bool,
     bar: Option<(f32, Element<'a, Message>)>,
     label: Element<'a, Message>,
 }
@@ -2049,17 +2077,19 @@ pub const CHIP_MIN_LABELLED: f32 = CHIP_ICON_ONLY + 5.0 + 14.0;
 
 /// Where each of a lane's chips goes: `(left, label width)` for each of
 /// `chips` (in timeline order) — `(true left, a range's bar width or None
-/// for a point, the label's own width)` — on a lane `width` wide. A label
-/// stops at the next chip's start, ellipsized, its glyph alone where there
-/// is no room for a letter (labels drawn over each other read as fragments,
-/// "E", "ʋ"). A point pill with no room for its glyph before the lane's
-/// end is held inside it by its glyph, as the note diamonds are: one at the
+/// for a point, the label's own width, whether it is a cluster's)` — on a
+/// lane `width` wide. A label stops at the next chip's start, ellipsized,
+/// its glyph alone where there is no room for a letter (labels drawn over
+/// each other read as fragments, "E", "ʋ"); a cluster's count is never cut.
+/// A point pill with no room before the lane's end for its glyph (a
+/// cluster's: its glyph and count) is held inside it by that, as the note
+/// diamonds are, reaching over its notes to the lane's end: one at the
 /// lane's end was drawn wholly past it, and could be neither seen nor
-/// opened. Every other pill starts at its note,
-/// level with the note's diamond on the clip row; points too close for that
-/// were made one cluster before ([`point_groups`]). A range's bar stays
-/// where its time is.
-pub fn chip_places(chips: &[(f32, Option<f32>, f32)], width: f32) -> Vec<(f32, f32)> {
+/// opened, and a cluster held by its glyph alone read as one note. Every
+/// other pill starts at its note, level with the note's diamond on the clip
+/// row; points too close for that were made one cluster before
+/// ([`point_groups`]). A range's bar stays where its time is.
+pub fn chip_places(chips: &[(f32, Option<f32>, f32, bool)], width: f32) -> Vec<(f32, f32)> {
     let fit = |natural: f32, room: f32| {
         if natural <= room {
             natural
@@ -2072,18 +2102,22 @@ pub fn chip_places(chips: &[(f32, Option<f32>, f32)], width: f32) -> Vec<(f32, f
     let mut out = vec![(0.0, 0.0); chips.len()];
     // Where the next chip in sight starts.
     let mut limit = width;
-    for (i, &(left, bar, natural)) in chips.iter().enumerate().rev() {
+    for (i, &(left, bar, natural, whole)) in chips.iter().enumerate().rev() {
+        // What a point pill keeps however little room it has.
+        let least = if whole {
+            natural
+        } else {
+            CHIP_ICON_ONLY.min(natural)
+        };
         let (left, w) = match bar {
             Some(bar) => (left, fit(natural, (limit - left).min(bar))),
             None if !(0.0..=width).contains(&left) => (left, natural),
-            // The last in sight, with no room for its glyph before the
-            // lane's end: held inside by its glyph.
-            None if limit >= width && width - left < CHIP_ICON_ONLY => (
-                (width - CHIP_ICON_ONLY).max(0.0),
-                CHIP_ICON_ONLY.min(natural),
-            ),
+            // The last in sight, with no room for what it keeps before the
+            // lane's end: held inside by that, over its notes.
+            None if limit >= width && width - left < least => ((width - least).max(0.0), least),
             // Never before its note: a pill with no room for its label
-            // shows its glyph alone where its note is.
+            // shows its glyph alone where its note is; a cluster its count.
+            None if whole => (left, natural),
             None => (left, fit(natural, limit - left)),
         };
         out[i] = (left, w);
@@ -2097,10 +2131,13 @@ pub fn chip_places(chips: &[(f32, Option<f32>, f32)], width: f32) -> Vec<(f32, f
 /// the lane's top and bottom. The pointer reaches them only inside the
 /// lane, the topmost first.
 pub(crate) struct MarkerChips<'a> {
-    chips: Vec<(f32, Option<f32>)>,
+    chips: Vec<(f32, Option<f32>, bool)>,
     /// Each chip's elements in drawing order: a range's bar, then its label.
     elements: Vec<Element<'a, Message>>,
     inset: f32,
+    /// The playhead drawn over the chips (its time, the timeline's length
+    /// and the view's start), broken around their labels.
+    playhead: Option<(i64, i64, i64)>,
 }
 
 impl<'a> MarkerChips<'a> {
@@ -2113,15 +2150,28 @@ impl<'a> MarkerChips<'a> {
                 w
             });
             elements.push(chip.label);
-            places.push((chip.left, bar));
+            places.push((chip.left, bar, chip.whole));
         }
         Self {
             chips: places,
             elements,
             inset,
+            playhead: None,
         }
     }
+
+    /// The lane's playhead at `position_ms` (of a `dur` timeline, the view
+    /// from `view_start`), drawn over the chips and broken where it would
+    /// cross a label ([`line_runs`]): a pill's face, a range's glyph and
+    /// text. It crosses a range's bar elsewhere.
+    pub(crate) fn playhead(mut self, position_ms: i64, dur: i64, view_start: i64) -> Self {
+        self.playhead = Some((position_ms, dur, view_start));
+        self
+    }
 }
+
+/// How far the lane's playhead stops above and below a chip's label.
+const CHIP_CLEARANCE: f32 = 1.0;
 
 impl Widget<Message, Theme, Renderer> for MarkerChips<'_> {
     fn size(&self) -> Size<Length> {
@@ -2152,7 +2202,7 @@ impl Widget<Message, Theme, Renderer> for MarkerChips<'_> {
         let loose = layout::Limits::new(Size::new(0.0, height), Size::new(f32::INFINITY, height));
         let mut at = 0;
         let mut measured = Vec::with_capacity(self.chips.len());
-        for &(left, bar) in &self.chips {
+        for &(left, bar, whole) in &self.chips {
             if bar.is_some() {
                 at += 1;
             }
@@ -2161,13 +2211,13 @@ impl Widget<Message, Theme, Renderer> for MarkerChips<'_> {
                 .layout(&mut tree.children[at], renderer, &loose)
                 .size()
                 .width;
-            measured.push((left, bar, natural));
+            measured.push((left, bar, natural, whole));
             at += 1;
         }
         let places = chip_places(&measured, size.width);
         let mut nodes = Vec::with_capacity(self.elements.len());
         let mut at = 0;
-        for (&(left, bar), &(label_left, label_w)) in self.chips.iter().zip(&places) {
+        for (&(left, bar, _), &(label_left, label_w)) in self.chips.iter().zip(&places) {
             if let Some(bar_w) = bar {
                 nodes.push(
                     self.elements[at]
@@ -2208,6 +2258,42 @@ impl Widget<Message, Theme, Renderer> for MarkerChips<'_> {
             element
                 .as_widget()
                 .draw(tree, renderer, theme, style, child, cursor, viewport);
+        }
+        let bounds = layout.bounds();
+        let Some((position_ms, dur, view_start)) = self.playhead else {
+            return;
+        };
+        let Some(x) = playhead_x(position_ms, view_start, dur, f64::from(bounds.width)) else {
+            return;
+        };
+        let x = crisp(x as f32);
+        // The labels' boxes, in the lane: each chip's last element.
+        let mut children = layout.children();
+        let labels: Vec<Rectangle> = self
+            .chips
+            .iter()
+            .filter_map(|&(_, bar, _)| {
+                if bar.is_some() {
+                    children.next();
+                }
+                children.next().map(|label| {
+                    let b = label.bounds();
+                    Rectangle::new(b.position() - (bounds.position() - Point::ORIGIN), b.size())
+                })
+            })
+            .collect();
+        for (top, bottom) in line_runs(x, bounds.height, &labels, CHIP_CLEARANCE) {
+            renderer::Renderer::fill_quad(
+                renderer,
+                renderer::Quad {
+                    bounds: Rectangle::new(
+                        Point::new(bounds.x + x - 0.5, bounds.y + top),
+                        Size::new(1.0, bottom - top),
+                    ),
+                    ..renderer::Quad::default()
+                },
+                Studio::PLAYHEAD,
+            );
         }
     }
 

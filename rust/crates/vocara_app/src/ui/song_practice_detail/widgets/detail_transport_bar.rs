@@ -93,6 +93,10 @@ pub const ZOOM_KNOB: f32 = 12.0;
 pub const ZOOM_OUT_FACTOR: f64 = 1.25;
 pub const ZOOM_IN_FACTOR: f64 = 0.8;
 
+/// How near the zoom's ends (0, 1) counts as at them: the zoom is a ratio
+/// of logarithms, which an end may miss by a rounding.
+const ZOOM_LIMIT_SLACK: f64 = 1e-6;
+
 /// The busy spinner's label (what a test finds).
 pub const BUSY_LABEL: &str = "Working…";
 
@@ -177,6 +181,9 @@ pub struct Controls {
     pub play: Option<Message>,
     pub stop: Option<Message>,
     pub toggle_loop: Option<Message>,
+    /// Zoom out and zoom in, dead at their limits.
+    pub zoom_out: Option<Message>,
+    pub zoom_in: Option<Message>,
     pub rec: Message,
     /// Whether a take is in flight (recording or still arming): Record
     /// shows its stop square.
@@ -214,6 +221,13 @@ pub fn controls(bar: &TransportBar<'_>) -> Controls {
             has_tracks.then_some(Message::Stop)
         },
         toggle_loop: bar.has_loop.then_some(Message::ToggleLoop),
+        // At the zoom's limits (the whole timeline, a 1 s window) a step
+        // further does nothing: the button says so, greyed, as AppKit's do.
+        // Both looked and hovered alive there, and a click did nothing.
+        zoom_out: (bar.timeline_zoom > ZOOM_LIMIT_SLACK)
+            .then_some(Message::ZoomTimeline(ZOOM_OUT_FACTOR)),
+        zoom_in: (bar.timeline_zoom < 1.0 - ZOOM_LIMIT_SLACK)
+            .then_some(Message::ZoomTimeline(ZOOM_IN_FACTOR)),
         rec: if taking {
             Message::StopRecording
         } else {
@@ -325,6 +339,7 @@ pub fn detail_transport_bar<'a>(bar: TransportBar<'a>) -> Element<'a, Message> {
     // Right: the timeline zoom, a thin slider between zoom out and zoom in.
     let right = row![
         icon_button(glyphs::MINUS, Message::ZoomTimeline(ZOOM_OUT_FACTOR))
+            .enabled(c.zoom_out.is_some())
             .panel()
             .icon_size(13.0)
             .tooltip("Zoom out"),
@@ -339,6 +354,7 @@ pub fn detail_transport_bar<'a>(bar: TransportBar<'a>) -> Element<'a, Message> {
         )
         .width(ZOOM_SLIDER_WIDTH),
         icon_button(glyphs::PLUS, Message::ZoomTimeline(ZOOM_IN_FACTOR))
+            .enabled(c.zoom_in.is_some())
             .panel()
             .icon_size(13.0)
             .tooltip("Zoom in"),
