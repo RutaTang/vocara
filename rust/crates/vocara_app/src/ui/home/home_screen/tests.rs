@@ -348,6 +348,45 @@ fn a_cards_rename_retitles_the_practice_in_the_store() {
     );
 }
 
+// A rename on Home did not wait for a save of the practice still landing (a
+// take stopped on its page, then Back): that save, read before the rename,
+// landed after it and wrote the practice's row back with the old title.
+#[test]
+fn a_rename_while_a_save_lands_keeps_the_title_and_the_save() {
+    use vocara_model::models::song_practice::SongPractice;
+    let library = Library::in_memory();
+    let repo = library.song_repo.clone();
+    let practice = repo.create_practice("Frist").expect("create");
+    let mut home = Home::over(repo.clone());
+    // The page read the practice, then stopped a take whose save lands
+    // later.
+    let read = repo.load_practice(&practice.id).expect("load");
+    let landing = RecordingFinalizer::instance().begin_landing(&practice.id);
+    let rename = home.send_held(Message::Renamed {
+        id: practice.id.clone(),
+        title: Some("First".into()),
+    });
+    let renamed = spawn_task(rename);
+    assert!(
+        renamed.recv_timeout(Duration::from_millis(300)).is_err(),
+        "the rename waits for the save"
+    );
+    // It lands: the take, sung past the timeline's end, lengthened it.
+    let longer = SongPractice {
+        timeline_duration_ms: read.aggregate.timeline_duration_ms + 60_000,
+        ..read.aggregate.clone()
+    };
+    repo.save_practice_with_base(&longer, &read.base_hashes)
+        .expect("the landing save");
+    drop(landing);
+    let landed = renamed.recv().expect("the rename lands");
+    home.send(landed);
+    let stored = repo.get_practice(&practice.id).expect("kept");
+    assert_eq!(stored.title, "First");
+    assert_eq!(stored.timeline_duration_ms, longer.timeline_duration_ms);
+    assert!(home.shows("First"));
+}
+
 // ------------------------------------------------------------- create
 
 #[test]

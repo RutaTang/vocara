@@ -720,6 +720,35 @@ fn an_empty_lanes_hint_has_the_playhead_broken_around_it() {
     assert!(column(1_000, 60).iter().all(|lit| *lit));
 }
 
+// The playhead over an empty lane's hint shaped the hint again on every
+// frame of playback, under the font system's lock: it is measured once for
+// its label and lane size.
+#[test]
+fn an_empty_lanes_playhead_measures_its_hint_once() {
+    crate::ui::core::theme::font::install();
+    let measures = || HINT_MEASURES.with(std::cell::Cell::get);
+    let mut ui = LiveUi::new(Size::new(600.0, 80.0));
+    let before = measures();
+    // Frames of playback, each a new view on the last one's widgets.
+    for position_ms in (1_000..6_000).step_by(500) {
+        let _ = ui.snapshot(hint_with_playhead::<Message>(
+            NO_AUDIO_HINT,
+            position_ms,
+            10_000,
+            0,
+        ));
+    }
+    assert_eq!(measures() - before, 1);
+    // Another hint is measured for itself.
+    let _ = ui.snapshot(hint_with_playhead::<Message>(
+        ANALYZING_HINT,
+        6_000,
+        10_000,
+        0,
+    ));
+    assert_eq!(measures() - before, 2);
+}
+
 // A note at 8.1 s and two at 8.8 s: the 8.1 s pill was moved back to end at
 // its diamond, and the two at 8.8 s drew as two pills over each other.
 #[test]

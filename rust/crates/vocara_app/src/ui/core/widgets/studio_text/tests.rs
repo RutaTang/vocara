@@ -184,8 +184,8 @@ fn a_canvas_label_puts_each_cluster_where_the_spaced_line_has_it() {
         ..solid.clone()
     };
     let mut font_system = font_system().write().expect("Write font system");
-    let (plain, plain_width) = line_clusters(font_system.raw(), &solid);
-    let (clusters, width) = line_clusters(font_system.raw(), &spaced);
+    let (plain, plain_width) = line_clusters(font_system.raw(), &solid).expect("one line");
+    let (clusters, width) = line_clusters(font_system.raw(), &spaced).expect("one line");
     drop(font_system);
     assert_eq!(clusters.len(), 9);
     assert!(close(width - plain_width, 9.0 * 1.5));
@@ -194,6 +194,37 @@ fn a_canvas_label_puts_each_cluster_where_the_spaced_line_has_it() {
         assert_eq!(range.len(), 1);
         assert!(close(x - plain_x, i as f32 * 1.5), "{i}: {x} vs {plain_x}");
     }
+}
+
+// Each cluster of a spaced canvas label is drawn from its bytes: in a label
+// holding a paragraph separator they counted from each paragraph's start,
+// and slicing the whole label at them cut inside a character.
+#[test]
+fn a_spaced_canvas_label_with_a_paragraph_break_is_drawn_unspaced() {
+    use iced::advanced::renderer::Headless;
+    use iced::widget::canvas;
+    super::testing::load_fonts();
+    let label = "Réverbération longue du bus\u{2029}copie";
+    let mut font_system = font_system().write().expect("Write font system");
+    let one_line = line_clusters(font_system.raw(), &spec(label, 11.0, font::MEDIUM));
+    drop(font_system);
+    assert!(one_line.is_none(), "{one_line:?}");
+    let renderer = iced::futures::executor::block_on(Renderer::new(
+        Font::with_name("Inter"),
+        Pixels(16.0),
+        None,
+    ))
+    .expect("a headless renderer");
+    let mut frame = canvas::Frame::new(&renderer, Size::new(300.0, 40.0));
+    fill_spaced_text(
+        &mut frame,
+        Text {
+            content: label.to_string(),
+            size: Pixels(11.0),
+            ..Text::default()
+        },
+        1.5,
+    );
 }
 
 #[test]
@@ -248,8 +279,8 @@ fn a_canvas_label_centres_each_figure_in_its_tabular_advance() {
         ..plain.clone()
     };
     let mut font_system = font_system().write().expect("Write font system");
-    let (own, _) = line_clusters(font_system.raw(), &plain);
-    let (cells, _) = line_clusters(font_system.raw(), &tabular);
+    let (own, _) = line_clusters(font_system.raw(), &plain).expect("one line");
+    let (cells, _) = line_clusters(font_system.raw(), &tabular).expect("one line");
     drop(font_system);
     // A tabular "1" is wider than Inter's own "1": the canvas, which draws
     // the "1" it has, centres it in the cell.
@@ -397,6 +428,55 @@ fn a_middle_ellipsis_keeps_the_start_and_the_end() {
         head.len().abs_diff(tail.len()) <= 6,
         "about half each: {shown}"
     );
+}
+
+// A name holding a paragraph separator ("Bus\u{2029}copy", pasted or synced
+// in) laid out as two paragraphs, whose glyphs' byte offsets each start at
+// their paragraph's: the middle cut mixed them and sliced inside a
+// character, and the mixer, a menu or a strip panicked as it laid out.
+#[test]
+fn a_middle_ellipsis_over_a_name_with_a_paragraph_break_cuts_it_at_the_end() {
+    use crate::ui::core::theme::type_scale;
+    super::testing::load_fonts();
+    let middle = |name: &str, size: f32, width: f32| {
+        let mut font_system = font_system().write().expect("Write font system");
+        lay_out_middle(
+            font_system.raw(),
+            &spec(name, size, font::MEDIUM),
+            Size::new(width, f32::INFINITY),
+        )
+    };
+    // Each character that ends a paragraph (bidi class B); a lone CR ends
+    // one only in text that is not all ASCII.
+    let breaks = ["\u{2029}", "\u{1C}", "\u{1D}", "\u{1E}", "\u{85}", "\n"];
+    let names = ["Réverbération longue du bus", "Long Reverb Hall Bus Name"]
+        .into_iter()
+        .flat_map(|first| breaks.map(|b| (first, format!("{first}{b}copie"))))
+        .chain([(
+            "Réverbération longue du bus",
+            "Réverbération longue du bus\rcopie".to_string(),
+        )]);
+    // A strip's label (84 px wide) at every width from a few letters to the
+    // first paragraph's (62 px cut "Réverbération…" inside its "é"), and a
+    // menu's row: the first paragraph, cut at its end.
+    let widths = (30..=200).step_by(2).map(|w| (type_scale::LABEL, w as f32));
+    let widths: Vec<_> = widths.chain([(type_scale::BODY, 160.0)]).collect();
+    for (first, name) in names {
+        for &(size, width) in &widths {
+            let laid = middle(&name, size, width);
+            let shown = laid.shown.expect("cut");
+            let head = shown.strip_suffix(ELLIPSIS).expect("cut at the end");
+            assert!(
+                first.starts_with(head) && !head.is_empty(),
+                "{name:?}: {shown:?}"
+            );
+            assert!(
+                laid.min_bounds.width <= width + 0.01,
+                "{name:?}: {:?}",
+                laid.min_bounds
+            );
+        }
+    }
 }
 
 #[test]
