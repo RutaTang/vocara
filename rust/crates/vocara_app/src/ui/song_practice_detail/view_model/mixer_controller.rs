@@ -51,7 +51,7 @@ use vocara_model::models::audio_track::{lane_visible_spans, AudioClip, AudioTrac
 use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::song_practice::SongPractice;
 use vocara_model::util::dart_num::{clamp_f64, clamp_i64, floor_to_i64, pow_f64};
-use vocara_model::util::dart_string;
+use vocara_model::util::name::one_line;
 use vocara_model::util::id::new_id;
 use vocara_services::graph_audio_playback_service::{
     GraphAudioPlaybackService, SyncError, SyncHandle,
@@ -1306,7 +1306,7 @@ impl MixerController {
         name: &str,
     ) -> Option<(String, SaveRequest)> {
         let practice = host.practice()?;
-        let trimmed = dart_string::trim(name);
+        let trimmed = one_line(name);
         let bus = FxBus::new(
             new_id(),
             if trimmed.is_empty() {
@@ -1316,7 +1316,7 @@ impl MixerController {
                     practice.fx_buses.len() as i64 + 1,
                 )
             } else {
-                trimmed.to_string()
+                trimmed
             },
             TrackFx::flat(),
         );
@@ -1341,13 +1341,13 @@ impl MixerController {
         name: &str,
     ) -> Option<SaveRequest> {
         let practice = host.practice()?;
-        let trimmed = dart_string::trim(name);
+        let trimmed = one_line(name);
         if trimmed.is_empty() {
             return None;
         }
         let next = SongPractice {
             fx_buses: with_bus(&practice.fx_buses, bus_id, |b| FxBus {
-                name: trimmed.to_string(),
+                name: trimmed.clone(),
                 ..b.clone()
             }),
             ..practice.clone()

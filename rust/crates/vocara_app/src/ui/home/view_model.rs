@@ -212,10 +212,10 @@ impl HomeViewModel {
         Some(Effect::Delete { id, run })
     }
 
-    /// Retitles practice `id` to `title` (trimmed); `None` for a blank
-    /// title, or while a retitle runs.
+    /// Retitles practice `id` to `title` (on one line, trimmed); `None`
+    /// for a blank title, or while a retitle runs.
     pub fn execute_rename(&mut self, id: String, title: String) -> Option<Effect> {
-        let title = vocara_model::util::dart_string::trim(&title).to_string();
+        let title = vocara_model::util::name::one_line(&title);
         if title.is_empty() {
             return None;
         }

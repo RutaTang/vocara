@@ -3429,6 +3429,28 @@ fn a_lanes_menu_offers_the_take_as_it_is_now_after_a_rename() {
     assert_eq!(prompt.initial.as_deref(), Some("Lead"));
 }
 
+// A paragraph separator pasted into a name (the fields' paste drops control
+// characters, not U+2029) was saved with it, and the name showed in two
+// lines, or crashed a strip's middle cut: a name is saved on one line.
+#[test]
+fn a_take_and_a_practice_are_named_on_one_line() {
+    let mut h = Harness::open(Setup::default());
+    h.send(Message::Row {
+        track_id: "t1".into(),
+        message: track_row::Message::ContextMenu,
+    });
+    h.click("Rename");
+    h.answer(DialogResult::Text(Some("Lead\u{2029}vox\r\n".into())));
+    h.settle();
+    assert_eq!(h.track("t1").display_name, "Lead vox");
+    h.send(Message::Transport(
+        detail_transport_bar::Message::RenamePractice,
+    ));
+    h.answer(DialogResult::Text(Some("Hai Kuo\u{2028}Tian Kong".into())));
+    h.settle();
+    assert_eq!(h.repo.stored().title, "Hai Kuo Tian Kong");
+}
+
 // detail_arrange_journey: 'the interpretation switcher opens its menu'.
 #[test]
 fn the_interpretation_switcher_opens_its_menu_and_creates_one() {

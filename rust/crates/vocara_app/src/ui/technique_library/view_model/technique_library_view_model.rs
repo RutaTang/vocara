@@ -27,6 +27,7 @@ use vocara_model::diagnostics::DiagnosticsLog;
 use vocara_model::models::technique::Technique;
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::dart_string;
+use vocara_model::util::name::one_line;
 use vocara_model::util::id::new_id;
 use vocara_services::audio_file_service::AudioFileError;
 use vocara_services::technique_media_service::TechniqueMediaFiles;
@@ -51,10 +52,11 @@ pub const UNTAGGED_FILTER: &str = "\u{0}untagged";
 pub const DEFAULT_NAME: &str = "New technique";
 
 /// Whether two technique names are the same name as a user reads them:
-/// case and surrounding whitespace aside. Two techniques of one name could
-/// be told apart only by their tag line.
+/// case, surrounding whitespace and line breaks aside (a name is saved on
+/// one line: [`one_line`]). Two techniques of one name could be told
+/// apart only by their tag line.
 pub fn same_name(a: &str, b: &str) -> bool {
-    dart_string::trim(a).to_lowercase() == dart_string::trim(b).to_lowercase()
+    one_line(a).to_lowercase() == one_line(b).to_lowercase()
 }
 
 /// What a create or a rename to another technique's name says, `name`
@@ -335,11 +337,11 @@ impl TechniqueLibraryViewModel {
             load: Command0::new(move || list.list_techniques().map_err(|e| e.to_string())),
             create_technique: Command1::new(move |name: String| {
                 let now = DateTime::now();
-                let trimmed = dart_string::trim(&name);
+                let trimmed = one_line(&name);
                 let name = if trimmed.is_empty() {
                     DEFAULT_NAME
                 } else {
-                    trimmed
+                    trimmed.as_str()
                 };
                 // Checked against the store as the create runs, as a rename
                 // is: the dialog checks the list as loaded, which is empty

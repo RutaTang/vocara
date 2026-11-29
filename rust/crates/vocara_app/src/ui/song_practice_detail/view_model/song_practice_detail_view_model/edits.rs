@@ -17,6 +17,7 @@ use vocara_model::models::song_practice::SongPractice;
 use vocara_model::models::technique_marker::TechniqueMarker;
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::dart_path;
+use vocara_model::util::name;
 use vocara_model::util::id::new_id;
 use vocara_services::audio_exporter::AudioExporter;
 use vocara_services::source_separation_service::SeparationError;
@@ -687,7 +688,11 @@ impl SongPracticeDetailViewModel {
             Err(f) => return self.import_clean_up(import, Err(f)),
         };
         import.duration_ms = analysis.duration_ms;
-        let base_name = dart_path::basename_without_extension(&import.source);
+        // A take named after its file, on one line (a file name may hold a
+        // line break).
+        let base_name =
+            name::without_breaks(&dart_path::basename_without_extension(&import.source))
+                .into_owned();
         match &import.kind {
             ImportKind::Accompaniment | ImportKind::Reference => {
                 let accompaniment = matches!(import.kind, ImportKind::Accompaniment);
@@ -1712,7 +1717,7 @@ impl SongPracticeDetailViewModel {
     /// every edit is; a blank or unchanged title changes nothing.
     #[must_use]
     pub fn rename_practice(&mut self, title: &str) -> Vec<Effect> {
-        let trimmed = vocara_model::util::dart_string::trim(title).to_string();
+        let trimmed = name::one_line(title);
         let Some(practice) = self.c.practice.clone() else {
             return self.finish();
         };
@@ -1728,8 +1733,8 @@ impl SongPracticeDetailViewModel {
     }
 
     #[must_use]
-    pub fn rename_track(&mut self, track_id: &str, name: &str) -> Vec<Effect> {
-        let trimmed = vocara_model::util::dart_string::trim(name).to_string();
+    pub fn rename_track(&mut self, track_id: &str, new_name: &str) -> Vec<Effect> {
+        let trimmed = name::one_line(new_name);
         if trimmed.is_empty() {
             return self.finish();
         }

@@ -28,7 +28,7 @@ use vocara_model::models::take_version::TakeVersion;
 use vocara_model::models::technique_marker::TechniqueMarker;
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::dart_num::clamp_f64;
-use vocara_model::util::dart_string;
+use vocara_model::util::name;
 use vocara_model::util::id::new_id;
 
 use super::common::{
@@ -1944,7 +1944,7 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
 
     fn create_practice(&self, title: &str) -> Result<SongPractice> {
         let now = DateTime::now();
-        let trimmed = dart_string::trim(title);
+        let trimmed = name::one_line(title);
         let first_version = TakeVersion::new(new_id(), "Interpretation 1", now);
         let practice = SongPractice {
             active_version_id: Some(first_version.id.clone()),
@@ -1954,7 +1954,7 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
                 if trimmed.is_empty() {
                     "Untitled practice"
                 } else {
-                    trimmed
+                    &trimmed
                 },
                 now,
                 now,

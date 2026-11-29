@@ -1007,7 +1007,7 @@ impl TechniqueDetailScreen {
         let (Some(base), Some(form)) = (self.vm.technique(), self.form.as_deref()) else {
             return;
         };
-        let name = dart_string::trim(&form.name).to_string();
+        let name = vocara_model::util::name::one_line(&form.name);
         // Said, not quietly put back: Save kept the old name and closed the
         // editor as if the cleared one had been saved.
         if name.is_empty() {
