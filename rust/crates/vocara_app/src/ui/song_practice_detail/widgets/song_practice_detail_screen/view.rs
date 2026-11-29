@@ -77,8 +77,8 @@ use crate::ui::song_practice_detail::widgets::timeline::{
 };
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
     bus_context_menu, clip_context_menu, cluster_menu, menu_host, studio_menu_with_actions,
-    technique_marker_menu, track_context_menu, BusMenu, MarkerAction, MenuAnchor, StudioMenuItem,
-    TrackMenu, MENU_ANCHOR_BELOW_DY,
+    technique_marker_menu, track_context_menu, BusMenu, ClusterEntry, MarkerAction, MenuAnchor,
+    StudioMenuItem, TrackMenu, MENU_ANCHOR_BELOW_DY,
 };
 use crate::ui::song_practice_detail::widgets::track_row::bus_color;
 use crate::ui::song_practice_detail::widgets::track_row::{
@@ -719,8 +719,13 @@ impl SongPracticeDetailScreen {
     /// a cluster's list (each entry its time and the start of its text), or
     /// a technique marker's menu.
     fn marker_menu<'a>(&self, track: &AudioTrack) -> Option<Element<'a, MarkerAction>> {
-        let entry = |at: i64, others: &mut dyn Iterator<Item = i64>, text: &str| {
-            format!("{}  {}", time_label_among(at, others), first_words(text))
+        let entry = |at: i64,
+                     others: &mut dyn Iterator<Item = i64>,
+                     text: &str,
+                     action: MarkerAction| ClusterEntry {
+            time: time_label_among(at, others),
+            text: first_words(text),
+            action,
         };
         let names = &self.shown.technique_names;
         match self.menu.as_ref()? {
@@ -734,8 +739,10 @@ impl SongPracticeDetailScreen {
                     .map(|n| {
                         let mut others =
                             notes.iter().filter(|o| o.id != n.id).map(|o| o.position_ms);
-                        (
-                            entry(n.position_ms, &mut others, &n.content),
+                        entry(
+                            n.position_ms,
+                            &mut others,
+                            &n.content,
                             MarkerAction::EditNote(n.id.clone()),
                         )
                     })
@@ -754,8 +761,10 @@ impl SongPracticeDetailScreen {
                             .iter()
                             .filter(|o| o.id != m.id)
                             .map(|o| o.position_ms);
-                        (
-                            entry(m.position_ms, &mut others, names.of(m).name),
+                        entry(
+                            m.position_ms,
+                            &mut others,
+                            names.of(m).name,
                             MarkerAction::ShowMarker(m.id.clone()),
                         )
                     })

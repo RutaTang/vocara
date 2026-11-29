@@ -517,9 +517,9 @@ fn a_cluster_of_notes_lists_them_by_time_and_first_words_and_opens_each() {
         track_id: "t1".into(),
         message: analysis_lanes::Message::NoteCluster(vec!["first".into(), "second".into()]),
     });
-    assert!(h.shows("0:08.8  Flat on the high note again\u{2026}"));
-    assert!(h.shows("0:08.8  Jaw"));
-    h.click("0:08.8  Jaw");
+    assert!(h.shows("Flat on the high note again\u{2026}"));
+    assert!(h.shows("0:08.8") && h.shows("Jaw"));
+    h.click("Jaw");
     assert!(h.screen.open_menu().is_none(), "the list closed");
     let editor = h.screen.note_editor().expect("the note opened");
     assert_eq!(editor.text(), "Jaw");
@@ -608,7 +608,7 @@ fn a_marker_or_cluster_menu_closes_when_its_marks_are_deleted_remotely() {
     });
     remote_edit(&mut h, &|t| t.notes.retain(|n| n.id != "first"));
     assert!(h.screen.open_menu().is_some());
-    assert!(h.shows("0:08.8  Jaw"));
+    assert!(h.shows("0:08.8") && h.shows("Jaw"));
     remote_edit(&mut h, &|t| t.notes.retain(|n| n.id != "second"));
     assert_eq!(h.screen.open_menu(), None, "the cluster's list");
 }
