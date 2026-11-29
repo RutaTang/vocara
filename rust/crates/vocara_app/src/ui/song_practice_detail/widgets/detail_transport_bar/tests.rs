@@ -216,6 +216,23 @@ fn the_zoom_icons_step_the_timeline_out_and_in() {
     assert_eq!(tap(bar(&p), "Zoom in"), vec![Message::ZoomTimeline(0.8)]);
 }
 
+// At the widest zoom, − looked and hovered as + did and did nothing; at the
+// closest, + did. Each is dead at its limit.
+#[test]
+fn the_zoom_icons_are_dead_at_their_limits() {
+    let p = practice(&["t1"], "Hai Kuo");
+    let at = |zoom: f64| TransportBar {
+        timeline_zoom: zoom,
+        ..bar(&p)
+    };
+    assert!(tap(at(0.0), "Zoom out").is_empty(), "the whole timeline");
+    assert_eq!(tap(at(0.0), "Zoom in"), vec![Message::ZoomTimeline(0.8)]);
+    assert!(tap(at(1.0), "Zoom in").is_empty(), "a 1 s window");
+    assert_eq!(tap(at(1.0), "Zoom out"), vec![Message::ZoomTimeline(1.25)]);
+    let c = controls(&at(0.0));
+    assert_eq!((c.zoom_out, c.zoom_in.is_some()), (None, true));
+}
+
 #[test]
 fn back_goes_back() {
     let p = practice(&["t1"], "Hai Kuo");
