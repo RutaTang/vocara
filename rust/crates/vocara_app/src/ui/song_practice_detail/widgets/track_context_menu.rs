@@ -45,7 +45,7 @@ use crate::ui::core::theme::{self, font, type_scale, Studio};
 use crate::ui::core::widgets::cap_label::cap_label;
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, StudioPrompt};
 use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, no_scrollbar, scrollable};
-use crate::ui::core::widgets::gesture::{any_tap_event, AnyTap};
+use crate::ui::core::widgets::gesture::{any_tap_event, barrier_holds, AnyTap};
 use crate::ui::core::widgets::material_tooltip::name_tooltip;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::DELETED_TECHNIQUE;
@@ -1483,11 +1483,9 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for OpenMenu<'_, '_, M> {
             shell,
             &layout.bounds(),
         );
-        // The barrier: nothing beneath sees the pointer or the keyboard.
-        if matches!(
-            event,
-            Event::Mouse(_) | Event::Touch(_) | Event::Keyboard(_) | Event::InputMethod(_)
-        ) {
+        // The barrier: nothing beneath sees the pointer or the keyboard
+        // (but for the modifiers held, `barrier_holds`).
+        if barrier_holds(event) {
             shell.capture_event();
         }
     }

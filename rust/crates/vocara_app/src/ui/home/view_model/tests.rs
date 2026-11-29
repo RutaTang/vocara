@@ -16,12 +16,12 @@ fn ids(vm: &HomeViewModel) -> Vec<&str> {
     vm.projects().iter().map(|p| p.id.as_str()).collect()
 }
 
-/// Runs `effect` now and lands it, and so on for every load it owes, until
-/// nothing more runs.
-fn settle(vm: &mut HomeViewModel, effect: Option<Effect>) {
-    let mut next = effect;
-    while let Some(effect) = next {
-        next = vm.land(effect.run());
+/// Runs `effects` now and lands them, and so on for everything they start,
+/// until nothing more runs.
+fn settle(vm: &mut HomeViewModel, effects: impl IntoIterator<Item = Effect>) {
+    let mut next: Vec<Effect> = effects.into_iter().collect();
+    while let Some(effect) = next.pop() {
+        next.extend(vm.land(effect.run()));
     }
 }
 
@@ -130,9 +130,9 @@ fn a_rename_saves_the_title_and_a_blank_or_failed_one_keeps_it() {
         "blank"
     );
     let rename = vm.execute_rename(p.id.clone(), " First ".into());
-    assert!(vm.rename_project().running());
+    assert!(vm.renaming(&p.id));
     settle(&mut vm, rename);
-    assert!(vm.rename_project().completed());
+    assert!(!vm.renaming(&p.id) && !vm.rename_failed());
     assert_eq!(titles(&vm), ["First"]);
     assert_eq!(repo.get_practice(&p.id).expect("kept").title, "First");
     // Saved through the store: the interpretation it had stays.
@@ -144,10 +144,125 @@ fn a_rename_saves_the_title_and_a_blank_or_failed_one_keeps_it() {
     let fake = FakePractices::with(vec![summary("a", "A")]);
     let mut vm = loaded(&fake);
     let rename = vm.execute_rename("a".into(), "B".into());
-    settle(&mut vm, rename);
-    assert!(vm.rename_project().error());
+    assert_eq!(titles(&vm), ["B"], "shown while it runs");
+    let landed = rename.expect("a rename").run();
+    let owed = vm.land(landed);
+    assert!(vm.rename_failed());
+    assert_eq!(titles(&vm), ["A"]);
+    settle(&mut vm, owed);
     assert_eq!(titles(&vm), ["A"]);
     assert!(vm.clear_rename_result().is_none());
+    assert!(!vm.rename_failed());
+}
+
+/// Practice `p` of `repo` as its page read it, and the save that page then
+/// lands: the take it stopped, sung past the timeline's end, lengthened
+/// it.
+fn landing_save(
+    repo: &Arc<dyn vocara_store::repositories::SongPracticeRepository>,
+    p: &SongPractice,
+) -> impl FnOnce() -> SongPractice {
+    let read = repo.load_practice(&p.id).expect("load");
+    let repo = Arc::clone(repo);
+    move || {
+        let longer = SongPractice {
+            timeline_duration_ms: read.aggregate.timeline_duration_ms + 60_000,
+            ..read.aggregate.clone()
+        };
+        repo.save_practice_with_base(&longer, &read.base_hashes)
+            .expect("the landing save")
+            .aggregate
+    }
+}
+
+// A rename on Home waited for what was landing on its practice with no
+// limit, and one rename ran at a time: renaming another practice meanwhile
+// closed its dialog and kept its title, with no word said.
+#[test]
+fn a_practices_rename_runs_while_anothers_waits_on_a_long_landing() {
+    let library = Library::in_memory();
+    let repo = library.song_repo.clone();
+    let a = repo.create_practice("Frist").expect("create");
+    let b = repo.create_practice("Secnod").expect("create");
+    let finalizer = finalizer();
+    let (mut vm, first) = HomeViewModel::new(repo.clone(), Arc::clone(&finalizer));
+    settle(&mut vm, Some(first));
+    // A's take still lands (stopped on its page, then Back).
+    let landing = finalizer.begin_landing(&a.id);
+    let land = landing_save(&repo, &a);
+    let waiting = vm
+        .execute_rename(a.id.clone(), "First".into())
+        .expect("A's");
+    let waiting = std::thread::spawn(move || waiting.run());
+    let rename = vm.execute_rename(b.id.clone(), "Second".into());
+    assert!(rename.is_some(), "B's runs meanwhile");
+    settle(&mut vm, rename);
+    assert_eq!(repo.get_practice(&b.id).expect("kept").title, "Second");
+    // A's card shows its title meanwhile, a list read since too; the store
+    // takes it once the take has landed.
+    assert_eq!(titles(&vm), ["Second", "First"]);
+    assert_eq!(repo.get_practice(&a.id).expect("kept").title, "Frist");
+    assert!(vm.renaming(&a.id));
+    let landed = land();
+    drop(landing);
+    let renamed = waiting.join().expect("A's lands");
+    let owed = vm.land(renamed);
+    settle(&mut vm, owed);
+    let stored = repo.get_practice(&a.id).expect("kept");
+    assert_eq!(stored.title, "First");
+    assert_eq!(stored.timeline_duration_ms, landed.timeline_duration_ms);
+    assert_eq!(
+        titles(&vm),
+        ["First", "Second"],
+        "the most recently changed"
+    );
+    assert!(!vm.rename_failed());
+}
+
+// The practice's page opens past a short grace on what is stored, but
+// holds its edits until what is landing has landed; a rename on Home does
+// too, and asked for again meanwhile, the last title is saved after it.
+#[test]
+fn a_rename_past_the_landing_grace_shows_at_once_and_saves_after_the_landing() {
+    let library = Library::in_memory();
+    let repo = library.song_repo.clone();
+    let p = repo.create_practice("Frist").expect("create");
+    let finalizer = finalizer();
+    let (mut vm, first) = HomeViewModel::new(repo.clone(), Arc::clone(&finalizer));
+    settle(&mut vm, Some(first));
+    let landing = finalizer.begin_landing(&p.id);
+    let land = landing_save(&repo, &p);
+    let rename = vm
+        .execute_rename(p.id.clone(), "First".into())
+        .expect("a rename");
+    assert_eq!(titles(&vm), ["First"], "shown at once");
+    let waiting = std::thread::spawn(move || rename.run());
+    assert!(
+        vm.execute_rename(p.id.clone(), "The First".into())
+            .is_none(),
+        "saved after the one under way"
+    );
+    assert_eq!(titles(&vm), ["The First"]);
+    // Past the page's grace (300 ms) the take still lands, and a list read
+    // keeps showing the title.
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert!(!waiting.is_finished(), "the save waits for the landing");
+    let reload = vm.refresh();
+    assert!(reload.is_some(), "a rename holds no list read");
+    settle(&mut vm, reload);
+    assert_eq!(titles(&vm), ["The First"]);
+    let landed = land();
+    drop(landing);
+    let renamed = waiting.join().expect("it lands");
+    let next = vm.land(renamed);
+    assert!(vm.renaming(&p.id), "the last title asked for runs");
+    assert_eq!(titles(&vm), ["The First"]);
+    settle(&mut vm, next);
+    let stored = repo.get_practice(&p.id).expect("kept");
+    assert_eq!(stored.title, "The First");
+    assert_eq!(stored.timeline_duration_ms, landed.timeline_duration_ms);
+    assert_eq!(titles(&vm), ["The First"]);
+    assert!(!vm.renaming(&p.id) && !vm.rename_failed());
 }
 
 #[test]
@@ -184,7 +299,7 @@ fn a_remote_change_landing_during_a_load_is_loaded_after_it() {
         "held while the load runs"
     );
     let owed = vm.land(read);
-    assert!(owed.is_some(), "the remote change is loaded after it");
+    assert!(!owed.is_empty(), "the remote change is loaded after it");
     settle(&mut vm, owed);
     assert_eq!(titles(&vm), ["New", "B"]);
 }
