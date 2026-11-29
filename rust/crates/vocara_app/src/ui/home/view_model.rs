@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use vocara_model::models::practice_summary::PracticeSummary;
 use vocara_model::models::song_practice::SongPractice;
+use vocara_services::recording_finalizer::RecordingFinalizer;
 use vocara_store::repositories::SongPracticeRepository;
 use vocara_store::sync::sync_engine::RemoteApplied;
 
@@ -138,8 +139,13 @@ impl std::fmt::Debug for HomeViewModel {
 impl HomeViewModel {
     /// The view model over `repository`, and the first list read it starts
     /// at once (Dart's `load = Command0(_load)..execute()`). Remote-applied
-    /// events reach it through [`HomeViewModel::on_remote_applied`].
-    pub fn new(repository: Arc<dyn SongPracticeRepository>) -> (Self, Effect) {
+    /// events reach it through [`HomeViewModel::on_remote_applied`]. A
+    /// retitle waits for what `finalizer` lists as landing on its practice
+    /// ([`HomeViewModel::execute_rename`]).
+    pub fn new(
+        repository: Arc<dyn SongPracticeRepository>,
+        finalizer: Arc<RecordingFinalizer>,
+    ) -> (Self, Effect) {
         let list = Arc::clone(&repository);
         let create = Arc::clone(&repository);
         let delete = Arc::clone(&repository);
@@ -153,7 +159,18 @@ impl HomeViewModel {
                 delete.delete_practice(&id).map_err(|e| e.to_string())
             }),
             rename_project: Command1::new(move |(id, title): (String, String)| {
-                rename_practice(rename.as_ref(), &id, &title).map_err(|e| e.to_string())
+                // A save of the practice still landing (a take stopped on
+                // its page, then Back) read it before this retitle, and the
+                // store settles a practice row both changed wholesale: landing
+                // after the retitle, it wrote the old title back. So the
+                // retitle reads once it has landed, as the return from the
+                // practice reads the list again, and is listed as landing
+                // itself, so the practice opened meanwhile catches up after
+                // it.
+                finalizer.settled(&id);
+                finalizer
+                    .landing(&id, || rename_practice(rename.as_ref(), &id, &title))
+                    .map_err(|e| e.to_string())
             }),
             projects: Vec::new(),
             disposed: false,
@@ -212,8 +229,9 @@ impl HomeViewModel {
         Some(Effect::Delete { id, run })
     }
 
-    /// Retitles practice `id` to `title` (on one line, trimmed); `None`
-    /// for a blank title, or while a retitle runs.
+    /// Retitles practice `id` to `title` (on one line, trimmed), once what
+    /// is landing on it has landed; `None` for a blank title, or while a
+    /// retitle runs.
     pub fn execute_rename(&mut self, id: String, title: String) -> Option<Effect> {
         let title = vocara_model::util::name::one_line(&title);
         if title.is_empty() {

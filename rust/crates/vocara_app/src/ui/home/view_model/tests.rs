@@ -27,9 +27,14 @@ fn settle(vm: &mut HomeViewModel, effect: Option<Effect>) {
 
 /// A view model whose first read has landed.
 fn loaded(repo: &Arc<FakePractices>) -> HomeViewModel {
-    let (mut vm, first) = HomeViewModel::new(repo.clone());
+    let (mut vm, first) = HomeViewModel::new(repo.clone(), finalizer());
     settle(&mut vm, Some(first));
     vm
+}
+
+/// A finalizer of the view model's own, with nothing landing.
+fn finalizer() -> Arc<RecordingFinalizer> {
+    Arc::new(RecordingFinalizer::for_testing())
 }
 
 fn remote_change() -> RemoteApplied {
@@ -45,7 +50,7 @@ fn it_lists_creates_and_deletes_through_the_real_repository() {
     repo.create_practice("First").expect("create");
     repo.create_practice("Second").expect("create");
 
-    let (mut vm, first) = HomeViewModel::new(repo.clone());
+    let (mut vm, first) = HomeViewModel::new(repo.clone(), finalizer());
     assert!(vm.load().running(), "the first read starts on creation");
     assert!(vm.projects().is_empty());
     settle(&mut vm, Some(first));
@@ -79,7 +84,7 @@ fn it_lists_creates_and_deletes_through_the_real_repository() {
 #[test]
 fn a_command_drops_a_call_made_while_it_runs() {
     let repo = FakePractices::with(vec![summary("a", "A")]);
-    let (mut vm, first) = HomeViewModel::new(repo.clone());
+    let (mut vm, first) = HomeViewModel::new(repo.clone(), finalizer());
     assert!(vm.execute_load().is_none(), "the first read still runs");
     let delete = vm.execute_delete("a".into());
     assert!(delete.is_some());
@@ -118,7 +123,7 @@ fn a_rename_saves_the_title_and_a_blank_or_failed_one_keeps_it() {
     let library = Library::in_memory();
     let repo = library.song_repo.clone();
     let p = repo.create_practice("Frist").expect("create");
-    let (mut vm, first) = HomeViewModel::new(repo.clone());
+    let (mut vm, first) = HomeViewModel::new(repo.clone(), finalizer());
     settle(&mut vm, Some(first));
     assert!(
         vm.execute_rename(p.id.clone(), "   ".into()).is_none(),
@@ -273,7 +278,7 @@ fn home_keeps_its_read_error_over_a_practice_created_after_it() {
 #[test]
 fn home_shows_no_lone_new_card_when_the_read_it_overtook_fails() {
     let repo = unreadable();
-    let (mut vm, first) = HomeViewModel::new(repo.clone());
+    let (mut vm, first) = HomeViewModel::new(repo.clone(), finalizer());
     assert!(vm.load().running());
     let create = vm.execute_create("New".into());
     settle(&mut vm, create);

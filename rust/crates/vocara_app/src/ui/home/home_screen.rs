@@ -379,7 +379,8 @@ impl HomeScreen {
     /// first list read at once, the self-update's start-up work runs (once
     /// per run, off the UI thread), and the update auto-check timer starts.
     pub fn new(services: &Services) -> (Self, Task<Message>) {
-        let (vm, first) = HomeViewModel::new(services.song_repo.clone());
+        let finalizer = RecordingFinalizer::instance();
+        let (vm, first) = HomeViewModel::new(services.song_repo.clone(), Arc::clone(&finalizer));
         let screen = HomeScreen {
             vm,
             repository: services.song_repo.clone(),
@@ -387,7 +388,7 @@ impl HomeScreen {
             updates: services.update_check.clone(),
             updater: services.self_update.clone(),
             remote_applied: services.library.remote_applied.clone(),
-            finalizer: RecordingFinalizer::instance(),
+            finalizer,
             note_owners: Arc::clone(&services.note_owners),
             opening: None,
             opens: 0,
