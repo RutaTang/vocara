@@ -656,7 +656,8 @@ pub struct MarkerName<'a> {
     /// for a technique this device has no row for (one whose marker synced
     /// in before it), the name the marker was made with.
     pub name: &'a str,
-    /// Its technique was deleted from the library.
+    /// Its technique was deleted from the library, or this device has no
+    /// row for it: there is nothing to open in the library.
     pub deleted: bool,
 }
 
@@ -668,8 +669,7 @@ impl TechniqueNames {
     }
 
     /// How `marker` reads. Before the names are read (or with a marker
-    /// that names no technique, or one this device has no row for), the
-    /// name it was made with.
+    /// that names no technique), the name it was made with.
     pub fn of<'a>(&'a self, marker: &'a TechniqueMarker) -> MarkerName<'a> {
         let made = MarkerName {
             name: &marker.technique_name,
@@ -678,14 +678,17 @@ impl TechniqueNames {
         let Some(names) = self.0.as_ref().filter(|_| !marker.technique_id.is_empty()) else {
             return made;
         };
-        // A deleted technique's row stays, with its last name: one that is
-        // absent is not here yet, not deleted.
+        // A deleted technique's row stays, with its last name. With none
+        // here, the name the marker was made with, and nothing to open.
         match names.get(&marker.technique_id) {
             Some(technique) => MarkerName {
                 name: &technique.name,
                 deleted: technique.deleted,
             },
-            None => made,
+            None => MarkerName {
+                deleted: true,
+                ..made
+            },
         }
     }
 }

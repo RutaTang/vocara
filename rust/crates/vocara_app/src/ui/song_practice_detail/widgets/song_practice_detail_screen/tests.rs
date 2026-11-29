@@ -2624,7 +2624,7 @@ fn a_marker_reads_its_techniques_name_now_and_says_when_it_was_deleted() {
     )));
     assert!(h.shows("Falsetto"), "by its name now");
     assert!(!h.shows("Head voice"));
-    assert!(h.shows("Belt"), "not here yet: the name it was made with");
+    assert!(h.shows("Belt"), "no row here: the name it was made with");
     let remove_title = |h: &mut Harness, marker: &str| {
         h.send(Message::Lanes {
             track_id: "t1".into(),
@@ -2677,7 +2677,7 @@ fn a_marker_reads_its_techniques_name_now_and_says_when_it_was_deleted() {
         names.of(&marker("m3", "T3", "Belt", 0)),
         MarkerName {
             name: "Belt",
-            deleted: false,
+            deleted: true,
         }
     );
     assert!(DELETED_TECHNIQUE.contains("deleted from the library"));
