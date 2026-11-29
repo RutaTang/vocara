@@ -1272,6 +1272,19 @@ async fn run_instance<P>(
                                 .or_default()
                                 .wheel(&window_event, window.raw.scale_factor());
 
+                            // vocara: the window losing its focus ends the
+                            // gesture under way, whose end AppKit may never
+                            // send (see `gesture`), before the focus's own
+                            // event.
+                            if let Some(end) = embedders
+                                .entry(id)
+                                .or_default()
+                                .focus(&window_event)
+                            {
+                                wheels.push((id, Some(end)));
+                                events.push((id, gesture::end_event()));
+                            }
+
                             // vocara: a pinch, which iced drops, goes to
                             // the interface as a wheel event of no delta
                             // with its gesture, at the cursor (winit moved

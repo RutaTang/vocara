@@ -68,6 +68,19 @@
 //! `RotationGesture` is not read, so a rotation neither starts a gesture
 //! nor holds one open.
 //!
+//! Flutter's embedder never ended a gesture whose end AppKit did not send.
+//! A pinch whose `Ended` never came (the window resigning key mid-pinch,
+//! say, as a system prompt takes the focus) then held every later
+//! two-finger scroll inside it: each scroll's start dropped as one already
+//! under way, its end held while the pinch was still `Began`, so every
+//! scroll was an update of the stale gesture, which only the view it
+//! started on follows. So the window's losing its focus ends the gesture
+//! under way, if one is, and resets it ([`Embedder::focus`]); the end
+//! reaches the interface as a wheel event of no delta ([`end_event`]). A
+//! pinch is not ended for having had no event for a while: AppKit sends
+//! none while the fingers hold still mid-pinch, so that would cut short a
+//! slow pinch that pauses.
+//!
 //! winit reads no touches, so each window's view is set up as Flutter's
 //! was and its class given a `touchesBeganWithEvent:` that records each
 //! touch ([`accept_touches`], [`Touch`]) and calls through to what the
@@ -225,6 +238,12 @@ pub fn pinch_event() -> Event {
     no_delta()
 }
 
+/// The wheel event the end of a gesture the window's losing its focus
+/// ended reaches the widgets as ([`Embedder::focus`]): no delta.
+pub fn end_event() -> Event {
+    no_delta()
+}
+
 fn no_delta() -> Event {
     Event::Mouse(mouse::Event::WheelScrolled {
         delta: mouse::ScrollDelta::Pixels { x: 0.0, y: 0.0 },
@@ -370,11 +389,49 @@ impl Embedder {
             // still active."
             return Pointer::None;
         }
+        self.reset();
+        Pointer::PanZoomEnd
+    }
+
+    /// `GestureReset`: no gesture under way, no phases, no pinch; the
+    /// momentum's stamp is left be.
+    fn reset(&mut self) {
         self.started = false;
         self.pan_phase = Phase::None;
         self.scale_phase = Phase::None;
         self.magnification = 0.0;
-        Pointer::PanZoomEnd
+    }
+
+    /// The window lost its focus at `time`: the end of the gesture under
+    /// way, whatever its kinds' phases, after which it is reset (see the
+    /// module docs); nothing if none is.
+    pub fn unfocused(&mut self, time: Instant) -> Option<Wheel> {
+        if !self.started {
+            return None;
+        }
+        self.reset();
+        let platform = Platform {
+            phase: Phase::Cancelled,
+            momentum_phase: Phase::None,
+            precise: true,
+            delta: Vector::ZERO,
+            time,
+        };
+        Some(self.made(platform, Pointer::PanZoomEnd))
+    }
+
+    /// [`Embedder::unfocused`], now, if `event` is the window losing its
+    /// focus (`WindowEvent::Focused(false)`).
+    pub fn focus(
+        &mut self,
+        event: &winit::event::WindowEvent,
+    ) -> Option<Wheel> {
+        match event {
+            winit::event::WindowEvent::Focused(false) => {
+                self.unfocused(Instant::now())
+            }
+            _ => None,
+        }
     }
 
     /// The phase kept for `kind`.
@@ -902,7 +959,7 @@ fn merge(
 mod tests {
     use super::{
         Duration, Embedder, Instant, Magnify, Phase, Platform, Pointer, Vector,
-        Wheel, pinch_event,
+        Wheel, end_event, pinch_event,
     };
     use crate::core::{Event, mouse};
 
@@ -1081,6 +1138,66 @@ mod tests {
         let nan = pinch(&mut embedder, Phase::Changed, f64::NAN, t);
         assert_eq!((nan.pointer, nan.scale), (Pointer::PanZoomUpdate, 2.0));
         assert_eq!(pinch(&mut embedder, Phase::Changed, 1.0, t).scale, 4.0);
+    }
+
+    // A pinch whose end never came (the window resigning key mid-pinch, a
+    // prompt taking the focus) held every later scroll inside it: each
+    // scroll's start dropped as one already under way, its end held while
+    // the pinch was still `Began`. The window's losing its focus ends it.
+    #[test]
+    fn a_pinch_with_no_end_is_ended_when_the_window_loses_its_focus() {
+        let t = Instant::now();
+        let mut embedder = Embedder::default();
+        let start = pinch(&mut embedder, Phase::Began, 0.0, t);
+        assert_eq!((start.pointer, start.gesture), (Pointer::PanZoomStart, 1));
+        let _ = pinch(&mut embedder, Phase::Changed, 0.5, t + MS);
+        // Left so, a scroll is the stale gesture's.
+        let mut stuck = embedder.clone();
+        let swipe = scroll(&mut stuck, Phase::Began, 0.0, t + 2 * MS);
+        assert_eq!((swipe.pointer, swipe.gesture), (Pointer::None, 1));
+        let lifted = scroll(&mut stuck, Phase::Ended, 0.0, t + 3 * MS);
+        assert_eq!(lifted.pointer, Pointer::None);
+        // The focus lost: the gesture's end, once.
+        let end = embedder.unfocused(t + 2 * MS).expect("the end");
+        assert_eq!(
+            (end.pointer, end.gesture, end.scale),
+            (Pointer::PanZoomEnd, 1, 1.0)
+        );
+        assert_eq!(
+            (end.platform.delta, end.platform.time),
+            (Vector::ZERO, t + 2 * MS)
+        );
+        assert_eq!(embedder.unfocused(t + 3 * MS), None, "none under way");
+        // The next scroll starts a gesture of its own, from no zoom, and
+        // its own end ends it.
+        let start = scroll(&mut embedder, Phase::Began, 0.0, t + 4 * MS);
+        assert_eq!((start.pointer, start.gesture), (Pointer::PanZoomStart, 2));
+        let swiped = scroll(&mut embedder, Phase::Changed, 3.0, t + 5 * MS);
+        assert_eq!(
+            (swiped.pointer, swiped.scale),
+            (Pointer::PanZoomUpdate, 1.0)
+        );
+        let ended = scroll(&mut embedder, Phase::Ended, 0.0, t + 6 * MS);
+        assert_eq!((ended.pointer, ended.gesture), (Pointer::PanZoomEnd, 2));
+        // The pinch's end, should it come late: dropped.
+        let late = pinch(&mut embedder, Phase::Ended, 0.0, t + 7 * MS);
+        assert_eq!(late.pointer, Pointer::None);
+    }
+
+    // The run loop's reading of winit's focus: only its loss ends the
+    // gesture, which reaches the widgets as a wheel event of no delta.
+    #[test]
+    fn the_run_loop_ends_the_gesture_at_winits_focus_loss() {
+        use winit::event::WindowEvent;
+
+        let mut embedder = Embedder::default();
+        let lost = WindowEvent::Focused(false);
+        assert_eq!(embedder.focus(&lost), None, "none under way");
+        let _ = scroll(&mut embedder, Phase::Began, 0.0, Instant::now());
+        assert_eq!(embedder.focus(&WindowEvent::Focused(true)), None);
+        let end = embedder.focus(&lost).expect("the end");
+        assert_eq!((end.pointer, end.gesture), (Pointer::PanZoomEnd, 1));
+        assert_eq!(end_event(), pinch_event());
     }
 
     // The run loop's reading of winit's pinch: its phases as AppKit's, its
