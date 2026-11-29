@@ -90,7 +90,7 @@ impl Installer for FakeInstaller {
         }
         // As the Mac's installer does, right before it starts the helper.
         if !(request.clear_to_swap)() {
-            return Err("the update was cancelled before the swap".into());
+            return Err("the update was canceled before the swap".into());
         }
         self.installs.fetch_add(1, Ordering::SeqCst);
         Ok(())

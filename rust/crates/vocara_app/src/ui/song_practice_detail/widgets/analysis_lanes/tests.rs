@@ -1547,3 +1547,49 @@ fn a_cluster_at_the_lanes_end_keeps_its_count_over_its_notes() {
         "{messages:?}"
     );
 }
+
+// A deleted technique's marker said so in the Techniques tab, not in the
+// lane, and a chip cut short (to its glyph, "…") could not be read there at
+// all: the lane's chips handed their tooltips' overlays to nothing. Now a
+// cut chip shows its whole name, a deleted technique's says it was
+// deleted, as the tab does, and a chip shown whole has no tip.
+#[test]
+fn a_lane_chip_cut_short_shows_its_name_and_a_deleted_ones_says_so() {
+    use crate::ui::core::widgets::material_tooltip::testing::shows_tip;
+    let item = |id: &str, ms: i64, label: &str, gone: Option<&'static str>| LaneItem {
+        id: id.into(),
+        start_ms: ms,
+        end_ms: None,
+        label: label.into(),
+        on_tap: Message::EditTechnique(id.into()),
+        gone,
+    };
+    let items = vec![
+        item("whole", 1000, "Belt", None),
+        // 30 px before the next: its glyph alone.
+        item("cut", 3000, "Head voice through the passaggio", None),
+        item("next", 3500, "Twang", None),
+        item("deleted", 7000, "Falsetto", Some(DELETED_TECHNIQUE)),
+    ];
+    let view = || -> Element<'_, Message> {
+        let lane = marker_lane(
+            Space::new().into(),
+            MarkerStyle::technique(Studio::track_color(0)),
+            items.clone(),
+            10_000,
+            0,
+            0,
+            Lane::Technique,
+        );
+        container(container(lane.body).width(600).height(MARKER_LANE_HEIGHT))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    };
+    let size = Size::new(600.0, 200.0);
+    let on = |ms: i64| Point::new(ms as f32 * 600.0 / 10_000.0 + 8.0, MARKER_LANE_HEIGHT / 2.0);
+    assert!(!shows_tip(size, on(1000), view), "shown whole");
+    assert!(shows_tip(size, on(3000), view), "cut short");
+    assert!(!shows_tip(size, on(3500), view), "the next, whole");
+    assert!(shows_tip(size, on(7000), view), "deleted");
+}

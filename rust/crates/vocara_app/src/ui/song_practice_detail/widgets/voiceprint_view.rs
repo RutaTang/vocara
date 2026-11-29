@@ -146,6 +146,22 @@ pub const NO_ANALYSIS_HINT: &str = "Analysis is available for recorded takes (WA
 /// What a tab that shows the mic too adds under a take's empty state.
 pub const LIVE_HINT: &str = "Switch to Live to watch your voice as you sing.";
 
+/// What a tab says while the backing track is selected: it has no voice
+/// analysis (none is made of it); under it, on a tab that shows the mic too
+/// (`live`), that the tab does, as of an empty take. The Summary said "Backing
+/// track has no voice analysis.", the Vocal tract "No take selected", the
+/// others "Select a recorded take to analyze.".
+pub fn backing_selected(live: bool) -> String {
+    if live {
+        format!("{BACKING_HINT}\n{LIVE_HINT}")
+    } else {
+        BACKING_HINT.to_string()
+    }
+}
+
+/// What every tab says of the backing track ([`backing_selected`]).
+pub const BACKING_HINT: &str = "The backing track has no voice analysis.";
+
 /// What a take-based tab says of a take it has nothing to show for: no
 /// audio in it yet (as its analysis lanes say), or none it could analyze;
 /// under it, on a tab that shows the mic too (`live`), that it does. Every
@@ -383,8 +399,9 @@ fn with_spectrogram<'a>(
     build: impl FnOnce(Arc<Spectrogram>, Option<Arc<VoiceMetrics>>) -> Element<'a, Message>,
 ) -> Element<'a, Message> {
     let track = match src.selected_track() {
-        Some(track) if !track.is_backing() => track,
-        _ => return studio_hint(SELECT_TAKE_HINT).into(),
+        Some(track) if track.is_backing() => return studio_hint(backing_selected(true)).into(),
+        Some(track) => track,
+        None => return studio_hint(SELECT_TAKE_HINT).into(),
     };
     if src.spectrogram_loading() {
         return studio_hint(ANALYZING_HINT).spinner(true).into();
@@ -401,8 +418,9 @@ fn with_metrics<'a>(
     build: impl FnOnce(Arc<VoiceMetrics>, Arc<AudioTrack>) -> Element<'a, Message>,
 ) -> Element<'a, Message> {
     let track = match src.selected_track() {
-        Some(track) if !track.is_backing() => track,
-        _ => return studio_hint(SELECT_TAKE_HINT).into(),
+        Some(track) if track.is_backing() => return studio_hint(backing_selected(true)).into(),
+        Some(track) => track,
+        None => return studio_hint(SELECT_TAKE_HINT).into(),
     };
     if src.metrics_loading() {
         return studio_hint(ANALYZING_HINT).spinner(true).into();
@@ -580,7 +598,7 @@ pub fn timbre_tab<'a>(src: &'a dyn AnalysisSource) -> Element<'a, Message> {
                 plain_header("Timbre", Some(live_dot())),
                 bar,
                 Space::new().height(12),
-                well_hint("Timbre curves are available for recorded takes."),
+                well_hint(TIMBRE_LIVE_HINT),
             ],
             TAB_PADDING,
         );
@@ -670,7 +688,7 @@ fn ltas_body<'a>(ltas: &Ltas, live: bool) -> Element<'a, Message> {
     // like the dock's other readouts.
     let stats = row![
         readout(Readout::new(
-            "Singer's formant",
+            "Singer\u{2019}s formant",
             db_or_dash(ltas.singers_formant_db)
         )),
         readout(Readout::new("Brightness α", db_or_dash(ltas.alpha_ratio))),
@@ -722,8 +740,11 @@ pub fn vibrato_tab<'a>(src: &'a dyn AnalysisSource) -> Element<'a, Message> {
                 VibratoOptions::default(),
             )
         };
+        // Nothing voiced in the window yet: nothing measured, not a
+        // straight tone (it read "None / straight tone" before a note).
+        let v = (!v.deviation_cents.is_empty()).then(|| Arc::new(v));
         return vibrato_body(
-            Some(Arc::new(v)),
+            v,
             true,
             "Hold a sustained note into the mic to measure its vibrato.",
         );
@@ -744,7 +765,7 @@ pub fn vibrato_tab<'a>(src: &'a dyn AnalysisSource) -> Element<'a, Message> {
 }
 
 fn vibrato_body<'a>(v: Option<Arc<Vibrato>>, live: bool, empty_hint: &str) -> Element<'a, Message> {
-    let header = vibrato_header(v.as_deref());
+    let header = vibrato_header(v.as_deref(), live);
     let content: Element<'a, Message> = match v {
         Some(v) if v.deviation_cents.len() > 4 => canvas_widget(VibratoPainter { v })
             .width(Length::Fill)
@@ -770,9 +791,13 @@ fn vibrato_body<'a>(v: Option<Arc<Vibrato>>, live: bool, empty_hint: &str) -> El
     .into()
 }
 
-fn vibrato_header<'a>(v: Option<&Vibrato>) -> Element<'a, Message> {
+fn vibrato_header<'a>(v: Option<&Vibrato>, live: bool) -> Element<'a, Message> {
     let v = match v {
         Some(v) if v.present => v,
+        // Nothing measured yet (no note heard on Live): waiting, not "None".
+        None if live => {
+            return readout(Readout::new("Detected", "\u{2014}".to_string()).sub("no note yet"));
+        }
         _ => {
             // Not "Vibrato" again under the tab's own title.
             return readout(Readout::new("Detected", "None".to_string()).sub("straight tone"));
@@ -1411,7 +1436,7 @@ fn live_metrics_bar<'a>(m: &MonitorState) -> Element<'a, Message> {
     row![
         metric_chip(
             "Ring",
-            "Singer's-formant ring (3 kHz projection)",
+            "Singer\u{2019}s-formant ring (3 kHz projection)",
             m.ring(),
             m.ring_avg(),
             TIMBRE_RING,
@@ -1469,7 +1494,7 @@ fn metrics_bar<'a>(
         f0_chip(pitch),
         metric_chip(
             "Ring",
-            "Singer's-formant ring (3 kHz projection): higher carries more",
+            "Singer\u{2019}s-formant ring (3 kHz projection): higher carries more",
             at(&m.ring),
             m.ring_avg,
             TIMBRE_RING,
@@ -1649,6 +1674,11 @@ fn axis_well_hint<'a>(hint: &'static str) -> Element<'a, Message> {
 
 /// The live tabs' words while the mic has given them nothing yet.
 pub const POWER_LIVE_HINT: &str = "Sing into the mic to see your power spectrum.";
+/// Timbre on Live: its numbers are the mic's; its curves are a take's. It
+/// said only that the curves were for recorded takes, under an empty take's
+/// "Switch to Live to watch your voice as you sing.".
+pub const TIMBRE_LIVE_HINT: &str =
+    "Sing into the mic to read your timbre live. Its curves are drawn for recorded takes.";
 pub const LTAS_LIVE_HINT: &str = "Sing into the mic to build your live average spectrum.";
 pub const REGISTER_LIVE_HINT: &str = "Sing into the mic to map your registers live.";
 
@@ -1906,7 +1936,7 @@ fn formant_legend<'a>() -> Element<'a, Message> {
         (Swatch::Dot(FORMANT_COLORS[2]), "F3".to_string()),
         (
             Swatch::Block(wash_key(SINGERS_FORMANT_BAND)),
-            "Singer's formant".to_string(),
+            "Singer\u{2019}s formant".to_string(),
         ),
     ])
 }
@@ -1938,7 +1968,7 @@ fn spectrum_legend<'a>(formants: &[f64]) -> Element<'a, Message> {
     entries.push((Swatch::Line(SPECTRUM_ENVELOPE), "Envelope".to_string()));
     entries.push((
         Swatch::Block(wash_key(SINGERS_FORMANT_BAND)),
-        "Singer's formant".to_string(),
+        "Singer\u{2019}s formant".to_string(),
     ));
     legend(entries)
 }

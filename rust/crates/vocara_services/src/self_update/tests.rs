@@ -139,7 +139,7 @@ impl Installer for FakeInstaller {
         }
         // As the Mac's installer does, right before it starts the helper.
         if !(request.clear_to_swap)() {
-            return Err("the update was cancelled before the swap".into());
+            return Err("the update was canceled before the swap".into());
         }
         self.swaps.fetch_add(1, Ordering::SeqCst);
         Ok(())
@@ -435,7 +435,7 @@ fn an_image_that_does_not_match_its_checksum_is_never_installed() {
     fx.settle();
     assert_eq!(
         fx.service.phase(),
-        Phase::Failed("the download does not match the release's checksum".into())
+        Phase::Failed("the download does not match the release\u{2019}s checksum".into())
     );
     assert!(fx.installer.installed.lock().unwrap().is_empty());
     assert!(fx.left().is_empty(), "{:?}", fx.left());
@@ -450,12 +450,12 @@ fn a_failed_install_says_why() {
     let image = vec![5u8; 100];
     let fx = fixture(FakeTransport::serving(&image));
     *fx.installer.fails_with.lock().unwrap() =
-        Some("the update's signature is invalid: forged".into());
+        Some("the update\u{2019}s signature is invalid: forged".into());
     assert!(fx.service.start(&release(&image)));
     fx.settle();
     assert_eq!(
         fx.service.phase(),
-        Phase::Failed("the update's signature is invalid: forged".into())
+        Phase::Failed("the update\u{2019}s signature is invalid: forged".into())
     );
     assert!(!fx.service.wants_quit());
     assert!(fx.left().is_empty(), "{:?}", fx.left());
@@ -521,7 +521,7 @@ fn an_image_off_the_release_host_is_never_fetched() {
     assert!(fx.service.start(&offer));
     fx.settle();
     assert!(
-        matches!(fx.service.phase(), Phase::Failed(e) if e.contains("outside Vocara's releases"))
+        matches!(fx.service.phase(), Phase::Failed(e) if e.contains("outside Vocara\u{2019}s releases"))
     );
     assert_eq!(transport.asked.load(Ordering::SeqCst), 0);
 }

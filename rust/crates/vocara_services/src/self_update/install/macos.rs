@@ -131,11 +131,11 @@ fn verify(app: &Path, identity: &SigningIdentity) -> Result<(), String> {
         .args(["--verify", "--deep", "--strict", "-R"])
         .arg(requirement_arg(identity)?)
         .arg(app))
-    .map_err(|e| format!("the update's signature is invalid: {e}"))?;
+    .map_err(|e| format!("the update\u{2019}s signature is invalid: {e}"))?;
     let declared = signing_identity(app)?;
     if declared != *identity {
         return Err(format!(
-            "the update is signed as {} by team {} (this app is {} by {}), so Vocara won't \
+            "the update is signed as {} by team {} (this app is {} by {}), so Vocara won\u{2019}t \
              install it",
             declared.identifier, declared.team, identity.identifier, identity.team
         ));
@@ -158,7 +158,7 @@ fn bundle_short_version(app: &Path) -> Result<String, String> {
 /// as soon as the helper runs; the app then quits. Blocking.
 pub fn install_dmg(request: &InstallRequest<'_>) -> Result<(), String> {
     let target = installed_bundle()
-        .ok_or("Vocara is not running from an installed app, so it can't update itself")?;
+        .ok_or("Vocara is not running from an installed app, so it can\u{2019}t update itself")?;
     // Re-checked, not taken from the pre-download answer: an install that
     // cannot complete must fail HERE, while Vocara still runs to say so.
     replaceable(&target)?;
@@ -166,7 +166,7 @@ pub fn install_dmg(request: &InstallRequest<'_>) -> Result<(), String> {
     // rather than taken on an earlier answer's word. An ad-hoc-signed install
     // fails here (no team), and has never been offered "Update now".
     let identity = signing_identity(&target)
-        .map_err(|e| format!("cannot read this app's signing identity: {e}"))?;
+        .map_err(|e| format!("cannot read this app\u{2019}s signing identity: {e}"))?;
     // Assessed, then judged by policy: under the shipped policy this REFUSES
     // an un-notarized image; the admitting branch stays so that turning
     // `REQUIRE_NOTARIZATION` off cannot make such an install silent.
@@ -186,7 +186,7 @@ pub fn install_dmg(request: &InstallRequest<'_>) -> Result<(), String> {
         // while this verified and staged is waited for here, and a cancel
         // meanwhile starts nothing.
         if !(request.clear_to_swap)() {
-            return Err("the update was cancelled before the swap".to_string());
+            return Err("the update was canceled before the swap".to_string());
         }
         spawn_swap_helper(&SwapPlan {
             pid: std::process::id(),

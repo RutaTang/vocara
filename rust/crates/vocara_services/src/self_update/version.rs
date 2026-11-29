@@ -48,7 +48,7 @@ pub fn check_candidate_version(
     if !UpdateCheckService::same_version(&candidate, expected) {
         return Err(format!(
             "the update image contains Vocara {candidate}, but {expected} was offered, so \
-             Vocara won't install it"
+             Vocara won\u{2019}t install it"
         ));
     }
     Ok(())

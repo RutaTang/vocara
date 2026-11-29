@@ -316,6 +316,7 @@ impl Vm {
             lyrics_edit_session: self.session,
             sync_index: self.sync_index,
             current_lyric_index: self.current_lyric_index(),
+            position_ms: self.position_ms,
             selected_track: self.track.as_ref(),
             selected_track_notes: self.track.as_ref().map_or(&[], |t| &t.notes),
             selected_track_techniques: self.track.as_ref().map_or(&[], |t| &t.technique_markers),
@@ -803,6 +804,72 @@ fn while_editing_the_focus_overlay_says_why_it_takes_no_drop() {
     });
     assert_eq!(dropped.len(), 1);
     assert!(matches!(&dropped[0], Message::Toast(t) if t.contains("Exit focus")));
+}
+
+// Focus opened from the editor showed the saved lyrics, not the edits: a
+// Q typed at the start of the first line was not there. It shows the text
+// being edited, as it would save (the lines keep their times), and follows
+// it as it changes.
+#[test]
+fn focus_opened_from_the_editor_shows_the_text_being_edited() {
+    let mut vm = Vm::reading(timed(1000));
+    vm.set_lyrics_mode(LyricsMode::Edit);
+    let mut state = LyricsPanelState::new();
+    let mut ui = PanelUi::new(Size::new(900.0, 600.0));
+    sync(&mut ui, &mut state, &vm);
+    let edited = format!("Q{}", editor_text(&state));
+    enter_text(&mut state, &mut vm, &edited);
+    vm.focus = true;
+    vm.position_ms = 2500;
+    sync_focus(&mut ui, &mut state, &vm);
+    assert!(focus_on_screen(&mut ui, &state, &vm, "Qline 0"));
+    assert!(!focus_on_screen(&mut ui, &state, &vm, "line 0"));
+    // The edited line keeps its time: the playhead's line is lit.
+    assert_eq!(state.focus_line(), Some(2));
+    enter_text(
+        &mut state,
+        &mut vm,
+        &edited.replacen("Qline 0", "QQline 0", 1),
+    );
+    sync_focus(&mut ui, &mut state, &vm);
+    assert!(focus_on_screen(&mut ui, &state, &vm, "QQline 0"));
+    // Reading, it shows the lyrics.
+    vm.set_lyrics_mode(LyricsMode::Read);
+    sync_focus(&mut ui, &mut state, &vm);
+    assert!(focus_on_screen(&mut ui, &state, &vm, "line 0"));
+}
+
+// "Paste lyrics" opened the editor with no tools row: no "Editing", no
+// Import, Sync or Focus, which Edit's has. Both open the same editor; Sync
+// waits for lines saved to sync.
+#[test]
+fn the_editor_paste_lyrics_opens_has_the_tools_row_edit_has() {
+    let mut vm = Vm::reading(Vec::new());
+    vm.text = String::new();
+    vm.set_lyrics_mode(LyricsMode::Edit);
+    let mut state = LyricsPanelState::new();
+    let mut ui = PanelUi::new(PANEL);
+    sync(&mut ui, &mut state, &vm);
+    let shown = with_data!(vm, data, {
+        ui.on_screen(right_panel(&state, data), "Editing")
+    });
+    assert!(shown, "the status");
+    assert_eq!(
+        tap_label(&mut ui, &state, &vm, &tip(FOCUS_TIP)),
+        vec![Message::SetLyricsFocus(true)]
+    );
+    assert_eq!(
+        tap_label(&mut ui, &state, &vm, &tip(IMPORT_TIP)),
+        vec![Message::BrowseImport]
+    );
+    assert_eq!(
+        tap_label(&mut ui, &state, &vm, &tip(EDIT_TIP)),
+        vec![Message::SetLyricsMode(LyricsMode::Read)]
+    );
+    assert!(
+        tap_label(&mut ui, &state, &vm, &tip(SYNC_TIP)).is_empty(),
+        "nothing saved to sync"
+    );
 }
 
 /// The panel with the Focus view stacked over it while `vm.focus`, as the

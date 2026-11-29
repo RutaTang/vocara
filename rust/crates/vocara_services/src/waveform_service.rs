@@ -38,7 +38,7 @@ pub const DECODE_RATE: u32 = ENGINE_RATE;
 /// The message for audio that gave no waveform: undecodable, empty, or too
 /// short for a single pixel.
 const UNREADABLE: &str =
-    "Couldn't read this audio — it may be corrupt, too short, or an unsupported format.";
+    "Couldn\u{2019}t read this audio — it may be corrupt, too short, or an unsupported format.";
 
 /// The app-support folder the Dart service wrote its throwaway `.wave`
 /// intermediates to; [`sweep_scratch`] still clears what a Flutter build

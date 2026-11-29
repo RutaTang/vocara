@@ -1936,9 +1936,12 @@ fn the_vocal_tract_tab_reads_no_take_from_the_backing() {
     )));
     assert_eq!(
         h.screen.vocal_tract.readouts().status,
-        vocal_tract_view::readouts::Status::NoTake
+        vocal_tract_view::readouts::Status::Backing
     );
-    assert!(h.shows("Select a recorded take, or switch to Live."));
+    // As every Live tab says it.
+    assert!(
+        h.shows(&crate::ui::song_practice_detail::widgets::voiceprint_view::backing_selected(true))
+    );
 }
 
 /// An empty take selected: the Vocal tract tab said "No take selected" of
@@ -1964,8 +1967,16 @@ fn the_vocal_tract_tab_says_an_empty_take_has_no_audio_yet() {
         h.screen.vocal_tract.readouts().status,
         vocal_tract_view::readouts::Status::NoAudio
     );
-    assert!(h.shows("No audio in this take yet. Switch to Live."));
+    // As every Live tab says it, in the middle of the tab, under its header
+    // (it sat low in the readouts' column, out of view on a short dock).
+    assert!(h.shows(
+        &crate::ui::song_practice_detail::widgets::voiceprint_view::nothing_to_show(
+            &h.track("t2"),
+            true
+        )
+    ));
     assert!(!h.shows("No take selected"));
+    assert!(!h.shows("No audio"), "nothing in the readouts' column");
 }
 
 // playhead_repaint_test: 'a dock taller than the window leaves the timeline

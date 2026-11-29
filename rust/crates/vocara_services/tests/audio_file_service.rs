@@ -60,7 +60,7 @@ fn import_refuses_a_pipe_and_an_empty_source_without_waiting_on_either() {
     let files = service(tmp.path());
     assert_eq!(
         format_message(files.import_audio(PRACTICE, &fifo.to_string_lossy())),
-        "The file couldn't be read."
+        "The file couldn\u{2019}t be read."
     );
     assert_eq!(
         format_message(files.import_audio(PRACTICE, &empty.to_string_lossy())),

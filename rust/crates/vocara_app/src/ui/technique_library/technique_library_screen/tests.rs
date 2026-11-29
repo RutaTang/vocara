@@ -435,6 +435,26 @@ fn a_tapped_chip_filters_the_grid_and_a_hovered_card_offers_its_trash() {
     assert_eq!(messages, vec![Message::Open(h.id_of("Twang"))]);
 }
 
+// A hovered card's trash covered the end of a long name, its "…" with it,
+// and cut through a letter. The name stops short of the trash, so its "…"
+// shows beside it.
+#[test]
+fn a_long_name_stops_short_of_the_hovered_cards_trash() {
+    let name = "Technique with a name far longer than any card is wide";
+    let mut h = Harness::library(vec![stored(name, &[])]);
+    h.settle();
+    let mut ui = h.ui();
+    let at_rest = ui.find(nth(name, 0)).expect("the name").bounds();
+    let trash = ui
+        .find(nth(&glyph(Icon::Trash2), 0))
+        .expect("the trash")
+        .bounds();
+    assert!(
+        at_rest.x + at_rest.width + 4.0 <= trash.x,
+        "{at_rest:?} runs under {trash:?}"
+    );
+}
+
 #[test]
 fn an_empty_library_pitches_building_one_with_no_filter() {
     let mut h = Harness::library(Vec::new());

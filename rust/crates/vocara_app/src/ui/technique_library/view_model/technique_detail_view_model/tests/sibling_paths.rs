@@ -129,7 +129,7 @@ fn a_practice_start_that_throws_is_said_as_a_failure_the_button_let_go() {
     assert_eq!(
         rig.take_answers(),
         [Answer::PracticeStart(Some(
-            "Couldn't create the recording file. Check your free disk space.".into()
+            "Couldn\u{2019}t create the recording file. Check your free disk space.".into()
         ))]
     );
     assert!(rig.vm.revision() > before, "the screen hears it");

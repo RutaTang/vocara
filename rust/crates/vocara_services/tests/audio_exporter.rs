@@ -199,7 +199,7 @@ fn an_export_into_the_apps_own_storage_is_refused() {
     let said = f.export_take(&exporter).unwrap();
 
     assert_eq!(fs::read(&db).unwrap(), [1, 2, 3]);
-    assert!(said.contains("Vocara's own files"), "{said}");
+    assert!(said.contains("Vocara\u{2019}s own files"), "{said}");
 }
 
 #[test]
@@ -215,7 +215,7 @@ fn and_so_is_a_link_that_names_a_new_file_there() {
     let said = f.export_take(&exporter).unwrap();
 
     assert!(!target.exists());
-    assert!(said.contains("Vocara's own files"), "{said}");
+    assert!(said.contains("Vocara\u{2019}s own files"), "{said}");
 }
 
 #[test]
@@ -399,7 +399,7 @@ fn bytes_not_on_this_device_yet_are_said_so_not_missing() {
                 "video"
             )
             .as_deref(),
-        Some("This example's video isn't on this device yet, so it can't be exported.")
+        Some("This example\u{2019}s video isn\u{2019}t on this device yet, so it can\u{2019}t be exported.")
     );
     assert!(picks.lock().unwrap().is_empty());
 }

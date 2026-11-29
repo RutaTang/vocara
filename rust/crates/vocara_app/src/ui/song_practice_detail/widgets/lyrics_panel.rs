@@ -104,9 +104,10 @@ use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip}
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::text_field::editor::{self as text_editor, text_editor};
 use crate::ui::core::widgets::visible_drop_target::visible_drop_target;
+use crate::ui::core::widgets::waveform_painter::{time_label_among, time_range_label};
 use crate::ui::core::widgets::wrap::Wrap;
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
-    MarkerName, TechniqueNames, DELETED_TECHNIQUE,
+    lines_after_edit, lyric_index_at, MarkerName, TechniqueNames, DELETED_TECHNIQUE,
 };
 
 #[cfg(test)]
@@ -308,6 +309,9 @@ pub struct RightPanelData<'a> {
     /// `vm.currentLyricIndex(position)`: the synced line under the playhead,
     /// or −1.
     pub current_lyric_index: i64,
+    /// The playhead (ms): where the Focus view, opened from the editor,
+    /// reads the line it lights in the text being edited.
+    pub position_ms: i64,
     /// `vm.selectedTrack`.
     pub selected_track: Option<&'a AudioTrack>,
     /// `vm.selectedTrackNotes`.
@@ -478,6 +482,9 @@ pub struct LyricsPanelState {
     editors_made: u64,
     reader: Option<Reader>,
     focus_reader: Option<Reader>,
+    /// The editor's text while the Focus view is up over it, and the lines
+    /// it would save as, which the view shows.
+    focus_draft: Option<(String, Vec<LyricLine>)>,
     /// The sync list is on screen, built at this revision.
     sync_list: Option<u64>,
     /// The lists scrolling to a revealed line, each from where it was.
@@ -560,6 +567,7 @@ impl LyricsPanelState {
             editors_made: 0,
             reader: None,
             focus_reader: None,
+            focus_draft: None,
             sync_list: None,
             scrolls: Vec::new(),
         }
@@ -673,13 +681,31 @@ impl LyricsPanelState {
             self.editor = None;
         }
 
+        // The Focus view opened from the editor shows the text being edited
+        // (it showed the saved lyrics, without the edits).
+        let draft = self
+            .editor
+            .as_ref()
+            .filter(|_| data.lyrics_focus && data.lyrics_mode == LyricsMode::Edit)
+            .map(|editor| editor.content.text());
+        match draft {
+            Some(text) if self.focus_draft.as_ref().is_some_and(|d| d.0 == text) => {}
+            Some(text) => {
+                let lines = lines_after_edit(data.lyrics, &text);
+                self.focus_draft = Some((text, lines));
+            }
+            None => self.focus_draft = None,
+        }
+
         // The readers: the panel's, and the Focus view's.
         let reader_shown = lyrics_tab && data.lyrics_mode == LyricsMode::Read && data.has_lyrics;
         if let Some(idx) = sync_reader(&mut self.reader, reader_shown, data) {
             requests.extend(self.reveal(List::Reader, idx, data.lyrics.len(), 0.4));
         }
-        if let Some(idx) = sync_reader(&mut self.focus_reader, data.lyrics_focus, data) {
-            requests.extend(self.reveal(List::Focus, idx, data.lyrics.len(), 0.4));
+        let focus = focus_data(&self.focus_draft, data);
+        let lines = focus.lyrics.len();
+        if let Some(idx) = sync_reader(&mut self.focus_reader, data.lyrics_focus, &focus) {
+            requests.extend(self.reveal(List::Focus, idx, lines, 0.4));
         }
 
         // The sync list: on screen, it re-centres its target on every
@@ -824,6 +850,23 @@ impl LyricsPanelState {
     /// The line the Focus view highlights, if it is up.
     pub fn focus_line(&self) -> Option<i64> {
         self.focus_reader.as_ref().map(|r| r.active)
+    }
+}
+
+/// What the Focus view reads: the lyrics, or, opened from the editor (its
+/// `draft`), the lines its text would save as, lit at the playhead.
+fn focus_data<'a>(
+    draft: &'a Option<(String, Vec<LyricLine>)>,
+    data: &RightPanelData<'a>,
+) -> RightPanelData<'a> {
+    match draft {
+        Some((_, lines)) => RightPanelData {
+            has_lyrics: lines.iter().any(|l| !l.is_blank()),
+            lyrics: lines,
+            current_lyric_index: lyric_index_at(lines, data.position_ms).map_or(-1, |i| i as i64),
+            ..*data
+        },
+        None => *data,
     }
 }
 
@@ -1158,7 +1201,9 @@ impl canvas::Program<Message> for RotatedLabel {
 /// the mode's body, which takes a dropped lyrics file.
 fn lyrics_tab<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Element<'a, Message> {
     responsive(move |size| {
-        let toolbar = data.has_lyrics
+        // The editor has it whichever way it opened: "Paste lyrics" opened
+        // it with no tools row, no "Editing", no Import, Sync or Focus.
+        let toolbar = (data.has_lyrics || data.lyrics_mode == LyricsMode::Edit)
             && (data.lyrics_mode == LyricsMode::Read || size.height >= TOOLBAR_MIN_HEIGHT);
         // The slot stays when the toolbar goes, so the body keeps the editor
         // or the sync list it holds (Dart keyed it).
@@ -1253,12 +1298,12 @@ fn lyrics_toolbar<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
                     toggle(LyricsMode::Edit),
                     mode == LyricsMode::Edit
                 ),
-                panel_button(
-                    panel_glyphs::SYNC,
-                    SYNC_TIP,
-                    toggle(LyricsMode::Sync),
-                    mode == LyricsMode::Sync
-                ),
+                // Nothing saved yet has no lines to sync.
+                icon_button(panel_glyphs::SYNC, toggle(LyricsMode::Sync))
+                    .panel()
+                    .tooltip(SYNC_TIP)
+                    .active(mode == LyricsMode::Sync)
+                    .enabled(data.has_lyrics),
                 panel_button(
                     panel_glyphs::FOCUS,
                     FOCUS_TIP,
@@ -1889,14 +1934,13 @@ fn notes_header<'a>(
         .into()
 }
 
-/// The `m:ss` (or `m:ss – m:ss` for a range) pill of a card: 10 px
-/// tabular `TEXT_SECONDARY` on `CONTROL`, radius 4.
+/// The time (or the range) pill of a card, as every time and range in the
+/// app reads ([`time_label_among`], [`time_range_label`]): 10 px tabular
+/// `TEXT_SECONDARY` on `CONTROL`, radius 4.
 fn time_chip<'a>(start_ms: i64, end_ms: Option<i64>) -> Element<'a, Message> {
     let label = match end_ms {
-        Some(end) if end > start_ms => {
-            format!("{} – {}", lyric_time(start_ms), lyric_time(end))
-        }
-        _ => lyric_time(start_ms),
+        Some(end) if end > start_ms => time_range_label(start_ms, end),
+        _ => time_label_among(start_ms, std::iter::empty()),
     };
     container(
         studio_text(label)
@@ -2102,7 +2146,7 @@ pub fn lyrics_focus_overlay<'a>(
 ) -> Element<'a, Message> {
     let editing = data.lyrics_mode == LyricsMode::Edit;
     let body = container(stack![
-        lyrics_reader(state, data, true),
+        lyrics_reader(state, focus_data(&state.focus_draft, &data), true),
         // The design's 28 px icon button, with its tooltip.
         container(
             crate::ui::core::widgets::controls::icon_button(

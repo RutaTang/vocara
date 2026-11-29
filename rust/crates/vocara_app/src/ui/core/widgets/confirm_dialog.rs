@@ -1061,13 +1061,13 @@ mod tests {
         let question = || {
             ConfirmDialog::new("Check for updates automatically?")
                 .confirm_label("Check automatically")
-                .cancel_label("Don't check")
+                .cancel_label("Don\u{2019}t check")
                 .destructive(false)
                 .answered_by_buttons()
         };
         let mut state = DialogState::new(question());
         let messages = run(&mut state, |ui| {
-            ui.click("Don't check").expect("the cancel button");
+            ui.click("Don\u{2019}t check").expect("the cancel button");
             let _ = ui.tap_key(keyboard::Key::Named(Named::Escape));
             ui.point_at(Point::new(5.0, BELOW_BAND));
             let _ = ui.simulate(iced_test::simulator::click());

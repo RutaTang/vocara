@@ -83,8 +83,11 @@ fn profile_guard<'a, M: 'a>(
         return studio_hint(live_hint).into();
     }
     let track = match src.selected_track() {
-        Some(track) if !track.is_backing() => track,
-        _ => return studio_hint(SELECT_TAKE_HINT).into(),
+        Some(track) if track.is_backing() => {
+            return studio_hint(super::voiceprint_view::backing_selected(false)).into()
+        }
+        Some(track) => track,
+        None => return studio_hint(SELECT_TAKE_HINT).into(),
     };
     if src.metrics_loading() {
         return studio_hint(ANALYZING_HINT).spinner(true).into();

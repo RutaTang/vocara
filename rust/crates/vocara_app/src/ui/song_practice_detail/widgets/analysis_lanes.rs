@@ -1953,7 +1953,8 @@ fn marker_lane<'a>(
             .into(),
         ];
         // A marker whose technique was deleted draws faint, its tooltip
-        // saying so.
+        // saying so; any other chip's tooltip is its whole label, shown
+        // while the label is cut short ([`MarkerChips`]).
         let styled = |it: &LaneItem| {
             if it.gone.is_some() {
                 style.faint()
@@ -1961,21 +1962,31 @@ fn marker_lane<'a>(
                 style
             }
         };
-        let tip = |gone: Option<&'static str>, label: Element<'a, Message>| match gone {
-            Some(tip) => material_tooltip(label, tip, 6.0).max_width(240.0).into(),
-            None => label,
+        let tipped = |it: &LaneItem, label: Element<'a, Message>| {
+            let (text, tip) = match it.gone {
+                Some(gone) => (gone.to_string(), ChipTip::Always),
+                None => (it.label.clone(), ChipTip::WhenCut),
+            };
+            (
+                Element::from(material_tooltip(label, text, 6.0).max_width(240.0)),
+                tip,
+            )
         };
         let mut chips: Vec<Chip<'a>> = Vec::new();
         let mut points: Vec<(f32, &LaneItem)> = Vec::new();
         for it in &items {
             let style = styled(it);
             match marker_box(it.start_ms, it.end_ms, dur, view_start, w) {
-                Some(MarkerBox::Range { left, width }) => chips.push(Chip {
-                    left: left as f32,
-                    whole: false,
-                    bar: Some((width as f32, range_bar(style, it.on_tap.clone()))),
-                    label: tip(it.gone, range_label(style, &it.label, it.on_tap.clone())),
-                }),
+                Some(MarkerBox::Range { left, width }) => {
+                    let (label, tip) = tipped(it, range_label(style, &it.label, it.on_tap.clone()));
+                    chips.push(Chip {
+                        left: left as f32,
+                        whole: false,
+                        bar: Some((width as f32, range_bar(style, it.on_tap.clone()))),
+                        label,
+                        tip,
+                    });
+                }
                 Some(MarkerBox::Point { left }) => points.push((left as f32, it)),
                 None => {}
             }
@@ -1989,20 +2000,24 @@ fn marker_lane<'a>(
         for group in point_groups(&lefts, size.width) {
             let (left, first) = points[group[0]];
             let whole = group.len() > 1;
-            let label = if group.len() == 1 {
-                tip(
-                    first.gone,
+            let (label, tip) = if group.len() == 1 {
+                tipped(
+                    first,
                     marker_chip(styled(first), &first.label, first.on_tap.clone()),
                 )
             } else {
                 let ids = group.iter().map(|&i| points[i].1.id.clone()).collect();
-                marker_chip(style, &group.len().to_string(), lane.cluster(ids))
+                (
+                    marker_chip(style, &group.len().to_string(), lane.cluster(ids)),
+                    ChipTip::None,
+                )
             };
             chips.push(Chip {
                 left,
                 whole,
                 bar: None,
                 label,
+                tip,
             });
         }
         // In timeline order: each label stops at the next marker's start,
@@ -2058,13 +2073,26 @@ fn range_label<'a>(style: MarkerStyle, label: &str, on_tap: Message) -> Element<
 }
 
 /// A marker's chip on its lane: at `left`; a range's `bar` (its width and
-/// its face, with no label) under its `label`, or a point's pill alone.
-/// `whole`: a cluster's pill, whose count is never cut.
+/// its face, with no label) under its `label`, or a point's pill alone;
+/// when its label's tooltip shows. `whole`: a cluster's pill, whose count
+/// is never cut.
 pub(crate) struct Chip<'a> {
     left: f32,
     whole: bool,
     bar: Option<(f32, Element<'a, Message>)>,
     label: Element<'a, Message>,
+    tip: ChipTip,
+}
+
+/// When a chip's label, a tooltip, shows its tip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChipTip {
+    /// It has none (a cluster's count).
+    None,
+    /// While the label is cut short: its whole text.
+    WhenCut,
+    /// Always: a deleted technique's word on it.
+    Always,
 }
 
 /// A chip's glyph alone, in its 6 px padding: how narrow a chip gets.
@@ -2130,8 +2158,13 @@ pub fn chip_places(chips: &[(f32, Option<f32>, f32, bool)], width: f32) -> Vec<(
 /// it lands, past either edge included (see [`Placed`]), `inset` in from
 /// the lane's top and bottom. The pointer reaches them only inside the
 /// lane, the topmost first.
+///
+/// A label's tooltip shows as its chip says ([`ChipTip`]): one cut short
+/// shows its whole text (one cut to "…", or past the lane's edge, could not
+/// be read at all), a deleted technique's always says so. Without the
+/// chips' overlays handed on, no tip showed in the lane.
 pub(crate) struct MarkerChips<'a> {
-    chips: Vec<(f32, Option<f32>, bool)>,
+    chips: Vec<(f32, Option<f32>, bool, ChipTip)>,
     /// Each chip's elements in drawing order: a range's bar, then its label.
     elements: Vec<Element<'a, Message>>,
     inset: f32,
@@ -2139,6 +2172,11 @@ pub(crate) struct MarkerChips<'a> {
     /// and the view's start), broken around their labels.
     playhead: Option<(i64, i64, i64)>,
 }
+
+/// Which of a lane's chips' elements show their tooltips, as last laid
+/// out.
+#[derive(Debug, Default)]
+struct ChipTips(Vec<bool>);
 
 impl<'a> MarkerChips<'a> {
     pub(crate) fn new(chips: Vec<Chip<'a>>, inset: f32) -> Self {
@@ -2150,7 +2188,7 @@ impl<'a> MarkerChips<'a> {
                 w
             });
             elements.push(chip.label);
-            places.push((chip.left, bar, chip.whole));
+            places.push((chip.left, bar, chip.whole, chip.tip));
         }
         Self {
             chips: places,
@@ -2178,6 +2216,14 @@ impl Widget<Message, Theme, Renderer> for MarkerChips<'_> {
         Size::new(Length::Fill, Length::Fill)
     }
 
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<ChipTips>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(ChipTips::default())
+    }
+
     fn children(&self) -> Vec<Tree> {
         self.elements.iter().map(Tree::new).collect()
     }
@@ -2202,7 +2248,7 @@ impl Widget<Message, Theme, Renderer> for MarkerChips<'_> {
         let loose = layout::Limits::new(Size::new(0.0, height), Size::new(f32::INFINITY, height));
         let mut at = 0;
         let mut measured = Vec::with_capacity(self.chips.len());
-        for &(left, bar, whole) in &self.chips {
+        for &(left, bar, whole, _) in &self.chips {
             if bar.is_some() {
                 at += 1;
             }
@@ -2216,8 +2262,11 @@ impl Widget<Message, Theme, Renderer> for MarkerChips<'_> {
         }
         let places = chip_places(&measured, size.width);
         let mut nodes = Vec::with_capacity(self.elements.len());
+        let mut tips = Vec::with_capacity(self.elements.len());
         let mut at = 0;
-        for (&(left, bar, _), &(label_left, label_w)) in self.chips.iter().zip(&places) {
+        for ((&(left, bar, _, tip), &(label_left, label_w)), &(_, _, natural, _)) in
+            self.chips.iter().zip(&places).zip(&measured)
+        {
             if let Some(bar_w) = bar {
                 nodes.push(
                     self.elements[at]
@@ -2225,8 +2274,18 @@ impl Widget<Message, Theme, Renderer> for MarkerChips<'_> {
                         .layout(&mut tree.children[at], renderer, &exactly(bar_w))
                         .move_to(Point::new(left, self.inset)),
                 );
+                tips.push(false);
                 at += 1;
             }
+            // Cut short: narrower than its text, or past an edge.
+            let cut = label_w + 0.5 < natural
+                || label_left < -0.5
+                || label_left + label_w > size.width + 0.5;
+            tips.push(match tip {
+                ChipTip::None => false,
+                ChipTip::WhenCut => cut,
+                ChipTip::Always => true,
+            });
             nodes.push(
                 self.elements[at]
                     .as_widget_mut()
@@ -2235,7 +2294,36 @@ impl Widget<Message, Theme, Renderer> for MarkerChips<'_> {
             );
             at += 1;
         }
+        tree.state.downcast_mut::<ChipTips>().0 = tips;
         layout::Node::with_children(size, nodes)
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        let Tree {
+            state, children, ..
+        } = tree;
+        let tips = &state.downcast_ref::<ChipTips>().0;
+        let overlays: Vec<_> = self
+            .elements
+            .iter_mut()
+            .zip(children.iter_mut())
+            .zip(layout.children())
+            .enumerate()
+            .filter(|(i, _)| tips.get(*i) == Some(&true))
+            .filter_map(|(_, ((element, tree), child))| {
+                element
+                    .as_widget_mut()
+                    .overlay(tree, child, renderer, viewport, translation)
+            })
+            .collect();
+        (!overlays.is_empty()).then(|| overlay::Group::with_children(overlays).overlay())
     }
 
     fn draw(
@@ -2272,7 +2360,7 @@ impl Widget<Message, Theme, Renderer> for MarkerChips<'_> {
         let labels: Vec<Rectangle> = self
             .chips
             .iter()
-            .filter_map(|&(_, bar, _)| {
+            .filter_map(|&(_, bar, _, _)| {
                 if bar.is_some() {
                     children.next();
                 }

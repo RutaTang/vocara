@@ -44,7 +44,7 @@ fn a_library_that_could_not_be_read_is_not_called_empty() {
     let picker = loaded(None);
     assert!(shows(
         &picker,
-        "Couldn't open the technique library. Try again in a moment."
+        "Couldn\u{2019}t open the technique library. Try again in a moment."
     ));
     assert!(!shows(
         &picker,
@@ -71,7 +71,7 @@ fn it_spins_until_the_library_arrives_then_says_when_it_is_empty() {
     ));
     assert!(!shows(
         &picker,
-        "Couldn't open the technique library. Try again in a moment."
+        "Couldn\u{2019}t open the technique library. Try again in a moment."
     ));
 }
 

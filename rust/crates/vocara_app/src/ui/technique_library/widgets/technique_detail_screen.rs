@@ -124,6 +124,7 @@ use crate::ui::song_practice_detail::widgets::song_practice_detail_screen::RECOR
 use crate::ui::song_practice_detail::widgets::voiceprint_view::{
     self as voiceprint, VoiceprintState,
 };
+use crate::ui::technique_library::technique_library_screen::{with_whole_tag, DELETE_TIP};
 use crate::ui::technique_library::view_model::technique_detail_view_model::{
     Answer, Done, Effect, Job, Next, TechniqueDetailDeps, TechniqueDetailViewModel,
 };
@@ -141,9 +142,9 @@ pub const NOT_LOADED: &str = "This technique could not be loaded.";
 /// The snack bar for a Save with the name cleared.
 pub const NAME_REQUIRED: &str = "Give the technique a name.";
 /// The snack bar after a save that did not persist.
-pub const SAVE_FAILED: &str = "Couldn't save. Please try again.";
+pub const SAVE_FAILED: &str = "Couldn\u{2019}t save. Please try again.";
 /// The snack bar after a delete that did not happen.
-pub const DELETE_FAILED: &str = "Couldn't delete the technique.";
+pub const DELETE_FAILED: &str = "Couldn\u{2019}t delete the technique.";
 /// The snack bar for a drop in the editor beside the examples' zone: where
 /// clips go.
 pub const DROP_ON_EXAMPLES: &str = "Drop audio or video clips on Examples.";
@@ -179,6 +180,9 @@ pub const FIELD_GAP: f32 = 16.0;
 pub const PROPERTY_LABEL_WIDTH: f32 = 88.0;
 /// A tag's height (an alias or a tag).
 pub const TAG_HEIGHT: f32 = 20.0;
+
+/// The widest an alias or a tag on the page is.
+pub const TAG_MAX_WIDTH: f32 = 240.0;
 
 /// How long the header ignores taps after it switches between edit and view
 /// (Flutter's `kDoubleTapTimeout`).
@@ -1095,9 +1099,9 @@ impl TechniqueDetailScreen {
                 // `_removeMedia`. One added in this edit goes at once: Cancel
                 // would not bring it back (and discards it anyway).
                 let body = if self.vm.is_unsaved_media(&id) {
-                    "This example hasn't been saved yet. Removing it deletes it."
+                    "This example hasn\u{2019}t been saved yet. Removing it deletes it."
                 } else {
-                    "It's removed from this technique when you save. Cancel the edit to keep it."
+                    "It\u{2019}s removed from this technique when you save. Cancel the edit to keep it."
                 };
                 let dialog = ConfirmDialog::new("Remove this example?")
                     .body(body)
@@ -1198,7 +1202,7 @@ impl TechniqueDetailScreen {
                     vm.can_edit().then_some(Message::Edit),
                 ))
                 .push(Space::new().width(6))
-                .push(icon_button(Icon::Trash2, Message::Delete).tooltip("Delete"));
+                .push(icon_button(Icon::Trash2, Message::Delete).tooltip(DELETE_TIP));
         }
         // The page's toolbar (`widgets::toolbar`).
         toolbar::page_toolbar(bar)
@@ -1343,7 +1347,7 @@ impl TechniqueDetailScreen {
             prose(
                 "Exercises",
                 &form.exercises,
-                "Drills to practise it",
+                "Drills to practice it",
                 (2, 6),
                 ProseField::Exercises,
             ),
@@ -1547,20 +1551,25 @@ fn properties<'a>(aliases: &'a [String], tags: &'a [String]) -> Element<'a, Mess
 
 /// `_ChipRow`: the aliases or the tags as neutral tags (`DESIGN.md`: no
 /// chips, no coral), wrapping: 20 px, radius 4, 11 px `TEXT_SECONDARY` on
-/// `CONTROL`, 4 apart.
+/// `CONTROL`, 4 apart. Each on one line, at most [`TAG_MAX_WIDTH`] wide, a
+/// longer one cut short with "…" and whole in its tooltip, as the cards'
+/// tags: it wrapped inside its 20 px pill and ran into the next.
 fn tag_row<'a>(labels: &'a [String]) -> Element<'a, Message> {
     let tags = labels.iter().map(|label| {
-        container(
+        let chip = container(
             studio_text(label.as_str())
                 .size(type_scale::LABEL)
                 .line_height(Pixels(type_scale::LINE))
-                .color(Studio::TEXT_SECONDARY),
+                .color(Studio::TEXT_SECONDARY)
+                .ellipsis(1),
         )
         .height(TAG_HEIGHT)
+        .max_width(TAG_MAX_WIDTH)
         .padding([0, 7])
         .center_y(TAG_HEIGHT)
-        .style(|_| boxed(Some(Studio::CONTROL), radius::SMALL, None))
-        .into()
+        .clip(true)
+        .style(|_| boxed(Some(Studio::CONTROL), radius::SMALL, None));
+        with_whole_tag(chip, label)
     });
     Row::with_children(tags)
         .spacing(4)

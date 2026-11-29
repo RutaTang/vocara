@@ -997,12 +997,19 @@ impl SongPracticeDetailScreen {
                 .set_voice(vocal_tract_view::Voice::Take(take.id.clone()));
         }
         if live {
-            match self.vm.analysis().live_vocal_tract() {
+            let analysis = self.vm.analysis();
+            match analysis.live_vocal_tract() {
                 Some(state) => {
                     let pose = vocal_tract_engine::pose_of(&state);
                     self.vocal_tract.feed(Some(pose), clock, now);
                 }
-                None => self.vocal_tract.feed_preparing(true, clock, now),
+                None if analysis.live_vocal_tract_preparing() => {
+                    self.vocal_tract.feed_preparing(true, clock, now)
+                }
+                // Ready, but no frame from the mic yet: with no input (no
+                // device, no grant) none ever comes, and "Getting ready"
+                // stayed for good.
+                None => self.vocal_tract.feed_not_heard(clock, now),
             }
             return;
         }
@@ -1013,7 +1020,8 @@ impl SongPracticeDetailScreen {
         if !readable {
             match selected {
                 Some(take) if !take.is_backing() => self.vocal_tract.feed_no_audio(clock, now),
-                _ => self.vocal_tract.feed(None, clock, now),
+                Some(_) => self.vocal_tract.feed_backing(clock, now),
+                None => self.vocal_tract.feed(None, clock, now),
             }
             return;
         }
@@ -1458,11 +1466,11 @@ impl SongPracticeDetailScreen {
         step: &mut Step,
     ) {
         let (s, e) = normalize_marker_range(start_ms, end_ms);
+        // Its times as every time and range in the app reads them.
         let title = match e {
             Some(e) => format!(
-                "Add technique across {} → {}",
-                lyrics_panel::lyric_time(s),
-                lyrics_panel::lyric_time(e)
+                "Add technique across {}",
+                crate::ui::core::widgets::waveform_painter::time_range_label(s, e)
             ),
             // To the tenth where the second is not enough, as the marker's
             // menu then reads it: "at 0:15" here, "0:15.1" there.
@@ -1736,7 +1744,7 @@ impl SongPracticeDetailScreen {
     fn import_lyrics_file(&mut self, path: PathBuf, step: &mut Step) {
         if self.vm.lyrics().iter().any(|l| !l.is_blank()) {
             let dialog = ConfirmDialog::new("Replace the current lyrics?")
-                .body("The file's lyrics replace every line here, and their times.")
+                .body("The file\u{2019}s lyrics replace every line here, and their times.")
                 .confirm_label("Replace");
             return self.ask(dialog, Asked::ImportLyrics(path), step);
         }

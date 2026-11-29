@@ -1627,9 +1627,9 @@ impl RecordingController {
                 // The writer could not create the WAV (disk full /
                 // permissions) and nothing would be recorded — fail loudly
                 // instead of "recording" into nowhere.
-                MicRecordingFailure::FileCreateFailed => {
-                    host.toast("Couldn't create the recording file. Check your free disk space.")
-                }
+                MicRecordingFailure::FileCreateFailed => host.toast(
+                    "Couldn\u{2019}t create the recording file. Check your free disk space.",
+                ),
                 // No usable audio device (the take setup was skipped
                 // entirely).
                 MicRecordingFailure::EngineUnavailable => {
@@ -2313,7 +2313,7 @@ impl RecordingController {
     fn save_verdict(&mut self, ok: bool, host: &mut dyn RecordingHost) {
         if !ok || !self.kept(host) {
             host.toast(
-                "Couldn't save the take. It will be recovered the next time \
+                "Couldn\u{2019}t save the take. It will be recovered the next time \
                  Vocara opens.",
             );
         }

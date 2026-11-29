@@ -850,10 +850,10 @@ impl SongPracticeDetailViewModel {
                         self.ensure_loop_range();
                         return self.save_resync(Stage::LyricsRevertResync);
                     }
-                    self.c.toast("Couldn't save your changes.");
+                    self.c.toast("Couldn\u{2019}t save your changes.");
                     self.lyrics_end();
                 } else {
-                    self.c.toast("Couldn't save your changes.");
+                    self.c.toast("Couldn\u{2019}t save your changes.");
                     self.save_tail();
                 }
             }
@@ -873,7 +873,7 @@ impl SongPracticeDetailViewModel {
             },
             Stage::LyricsRevertResync => match synced_of(output) {
                 Ok(()) => {
-                    self.c.toast("Couldn't save your changes.");
+                    self.c.toast("Couldn\u{2019}t save your changes.");
                     self.lyrics_end();
                 }
                 Err(e) => self.save_finished(Err(Failure::from_sync(&e))),

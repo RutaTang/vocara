@@ -141,7 +141,7 @@ pub fn failed_line(reason: &str) -> String {
 
 /// What the dialog says when this copy cannot replace itself.
 pub fn blocked_line(reason: &str) -> String {
-    format!("Vocara can't update itself here: {reason}.")
+    format!("Vocara can\u{2019}t update itself here: {reason}.")
 }
 
 // -------------------------------------------------------------------- banner
@@ -265,7 +265,10 @@ fn offer_banner<'a>(info: UpdateInfo, blocked: bool) -> Element<'a, Message> {
         content.push(studio_button("Download", Message::Open(info)).icon(Icon::Download))
     } else {
         content
-            .push(studio_button("What's new", Message::Open(info.clone())))
+            .push(studio_button(
+                "What\u{2019}s new",
+                Message::Open(info.clone()),
+            ))
             .push(Space::new().width(8))
             .push(
                 studio_button("Update now", Message::UpdateNow(info))

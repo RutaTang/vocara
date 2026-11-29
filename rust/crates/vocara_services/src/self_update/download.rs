@@ -121,7 +121,7 @@ pub fn download_to(
 }
 
 /// What a cancelled download fails with.
-pub const CANCELLED: &str = "the download was cancelled";
+pub const CANCELLED: &str = "the download was canceled";
 
 /// The SHA-256 of `bytes`, as a manifest names an image's (for a test's
 /// manifest, and anything that must name one).
@@ -180,7 +180,7 @@ pub fn stream_verified(
         ));
     }
     if hasher.finalize().as_slice() != sha256 {
-        return Err("the download does not match the release's checksum".to_string());
+        return Err("the download does not match the release\u{2019}s checksum".to_string());
     }
     Ok(())
 }

@@ -34,7 +34,7 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::ui::core::text;
-use crate::ui::core::widgets::waveform_painter::time_label_among;
+use crate::ui::core::widgets::waveform_painter::{time_label_among, time_range_label};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{button, center, column, container, opaque, row, stack, Space};
 use iced::{
@@ -135,13 +135,10 @@ pub fn note_editor_title(
     end_ms: Option<i64>,
     others: impl Iterator<Item = i64>,
 ) -> String {
-    let start = time_label_among(position_ms, others);
     match end_ms {
-        Some(end) => format!(
-            "Note across {start} → {}",
-            time_label_among(end, std::iter::empty())
-        ),
-        None => format!("Note at {start}"),
+        // As every range reads ([`time_range_label`]).
+        Some(end) => format!("Note across {}", time_range_label(position_ms, end)),
+        None => format!("Note at {}", time_label_among(position_ms, others)),
     }
 }
 

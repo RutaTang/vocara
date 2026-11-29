@@ -133,7 +133,7 @@ pub const SCROLL: iced::widget::Id = iced::widget::Id::new("settings-scroll");
 pub const REPAIR_FAILED: &str = "The repair did not finish. It is safe to try again later.";
 pub const SAVE_PANEL_FAILED: &str = "Could not open the save dialog.";
 pub const DIAGNOSTICS_INTO_APP_STORAGE: &str =
-    "That folder holds Vocara's own files. Save the diagnostics somewhere else.";
+    "That folder holds Vocara\u{2019}s own files. Save the diagnostics somewhere else.";
 pub const DIAGNOSTICS_SAVED: &str =
     "Diagnostics saved. The file holds technical logs only, never your audio.";
 pub const DIAGNOSTICS_FAILED: &str = "Could not save the diagnostics file.";
@@ -152,7 +152,8 @@ pub const AUTO_CHECK_SWITCH: iced::widget::Id = iced::widget::Id::new("settings-
 /// The banners.
 const PERSIST_FAILED: &str = "Your settings could not be saved to disk. They are in effect now, \
      but the app will start with the previous ones. Check that the disk is not full or locked.";
-const BLUETOOTH_CONFLICT: &str = "The microphone is a Bluetooth headset. Bluetooth can't do \
+const BLUETOOTH_CONFLICT: &str =
+    "The microphone is a Bluetooth headset. Bluetooth can\u{2019}t do \
      high-quality sound and a microphone at once, so recording drops the headset to call \
      quality. Pick a different microphone (e.g. the built-in mic).";
 

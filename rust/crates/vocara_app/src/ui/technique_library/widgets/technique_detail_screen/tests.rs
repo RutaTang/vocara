@@ -360,7 +360,7 @@ fn an_empty_technique_shows_every_field_with_a_placeholder() {
     let h = Harness::loaded(Setup::new(twang(ID, vec![])));
     // Read view: Edit/Delete in the header, no Cancel/Save.
     assert!(h.shows("Edit"));
-    assert!(h.shows("Delete"));
+    assert!(h.shows(DELETE_TIP));
     assert!(!h.shows("Cancel"));
     assert!(!h.shows("Save"));
     // Every field stays visible, with a placeholder a user reads, not
@@ -407,7 +407,7 @@ fn a_failed_load_shows_the_error_state_not_an_endless_spinner() {
     h.release(JobKind::Load);
     assert!(h.vm().load().error());
     assert!(h.shows(NOT_LOADED));
-    assert!(!h.shows("Edit") && !h.shows("Delete"), "nothing to edit");
+    assert!(!h.shows("Edit") && !h.shows(DELETE_TIP), "nothing to edit");
 }
 
 // technique_detail_layout_test: 'tapping Edit opens the form with
@@ -423,7 +423,7 @@ fn edit_opens_the_form_with_cancel_and_save_in_the_header() {
     assert!(!h.shows("Back"));
     assert!(h.shows("Cancel"));
     assert!(h.shows("Save"));
-    assert!(!h.shows("Delete"));
+    assert!(!h.shows(DELETE_TIP));
     // Media is addable while editing too.
     assert!(h.shows("Examples"));
     assert!(h.shows(ADD_FIRST));
@@ -448,11 +448,11 @@ fn the_header_ignores_a_double_click_across_a_mode_switch() {
     h.settle();
     assert!(!h.screen.editing(), "saved, back in the read view");
     // The second click of a double-click on Save lands on Delete.
-    h.click("Delete");
+    h.click(DELETE_TIP);
     h.settle();
     assert!(h.dialog.is_none(), "no Delete dialog");
     h.settle_header();
-    h.click("Delete");
+    h.click(DELETE_TIP);
     h.settle();
     assert!(matches!(h.dialog(), Dialog::Confirm(d) if d.title == "Delete \u{201c}Twang\u{201d}?"));
 }
@@ -539,9 +539,9 @@ fn the_header_buttons_hug_the_right_edge() {
     h.size = Size::new(1400.0, 900.0);
     assert!(h.shows("Twang"));
     assert_eq!(h.count("Edit"), 1);
-    assert_eq!(h.count("Delete"), 1);
+    assert_eq!(h.count(DELETE_TIP), 1);
     // The action buttons sit flush right, not floating in the middle.
-    let delete = h.find("Delete").expect("Delete");
+    let delete = h.find(DELETE_TIP).expect(DELETE_TIP);
     assert!(
         delete.x + delete.width > 1400.0 - 60.0,
         "Delete should hug the right edge: {delete:?}"
@@ -891,7 +891,7 @@ fn keep_editing_gives_the_keyboard_back_to_the_field_in_use() {
 #[test]
 fn delete_confirms_then_goes_back_to_the_library() {
     let mut h = Harness::loaded(Setup::new(twang(ID, vec![])));
-    h.click("Delete");
+    h.click(DELETE_TIP);
     // The markers that use it counted (none here), then the question.
     h.settle();
     let Dialog::Confirm(d) = h.dialog() else {
@@ -905,7 +905,7 @@ fn delete_confirms_then_goes_back_to_the_library() {
     h.answer(DialogResult::Confirmed(false));
     assert_eq!(h.setup.repo.st().deletes, 0);
 
-    h.click("Delete");
+    h.click(DELETE_TIP);
     h.settle();
     h.answer(DialogResult::Confirmed(true));
     h.settle();
@@ -1087,7 +1087,7 @@ fn removing_an_earlier_example_keeps_a_later_cards_player() {
     assert_eq!(d.confirm_label, "Remove");
     assert_eq!(
         d.body.as_deref(),
-        Some("It's removed from this technique when you save. Cancel the edit to keep it.")
+        Some("It\u{2019}s removed from this technique when you save. Cancel the edit to keep it.")
     );
     h.answer(DialogResult::Confirmed(true));
     h.settle();
@@ -1197,7 +1197,7 @@ fn a_failed_start_says_why() {
     h.settle();
     assert_eq!(
         h.screen.snack(),
-        Some("Couldn't create the recording file. Check your free disk space.")
+        Some("Couldn\u{2019}t create the recording file. Check your free disk space.")
     );
     assert!(h.shows(analysis::RECORD_PRACTICE), "ready for another try");
 }
@@ -1332,7 +1332,7 @@ fn a_practice_take_is_compared_against_the_reference() {
     assert!(h.vm().practice_analysis().is_some());
     assert!(h.shows(analysis::RE_RECORD));
     assert!(h.shows("You") && h.shows("Gap"));
-    assert!(h.shows("Ring") && h.shows("Singer's formant"));
+    assert!(h.shows("Ring") && h.shows("Singer\u{2019}s formant"));
 
     h.click(analysis::YOUR_PRACTICE);
     assert_eq!(
@@ -1488,4 +1488,31 @@ fn the_started_video_takes_the_pages_keys_and_its_fullscreen_covers_the_window()
     h.settle();
     assert!(h.vm().is_recording_practice());
     assert!(tap(&h, Key::Named(Named::Space)).is_empty());
+}
+
+// A tag of 120 letters wrapped inside its 20 px pill, its second line
+// hanging below it into the next row. Each tag is one line now, cut short
+// with "…" at the page's widest, and whole in its tooltip; a tag shown
+// whole has none.
+#[test]
+fn a_long_tag_stays_on_one_line_in_its_pill_and_reads_whole_in_its_tooltip() {
+    use crate::ui::core::widgets::animated::testing::{near, Frames, BACKGROUND};
+    use crate::ui::core::widgets::material_tooltip::testing::shows_tip;
+    let labels = vec!["x".repeat(120), "Breath support".to_string()];
+    let view =
+        || -> Element<'_, Message> { container(tag_row(&labels)).width(600).padding(10).into() };
+    let size = Size::new(640.0, 200.0);
+    let mut window = Frames::new(size);
+    window.frame(view(), &[], std::time::Instant::now());
+    // Nothing drawn under the row of pills.
+    for y in 10 + TAG_HEIGHT as u32 + 1..80 {
+        for x in 10..610 {
+            let at = Point::new(x as f32, y as f32);
+            assert!(near(window.pixel(at), BACKGROUND), "{at:?}");
+        }
+    }
+    let long = Point::new(30.0, 10.0 + TAG_HEIGHT / 2.0);
+    let short = Point::new(10.0 + TAG_MAX_WIDTH + 4.0 + 20.0, 10.0 + TAG_HEIGHT / 2.0);
+    assert!(shows_tip(size, long, view), "cut short");
+    assert!(!shows_tip(size, short, view), "shown whole");
 }

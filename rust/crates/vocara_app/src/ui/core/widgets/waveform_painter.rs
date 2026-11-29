@@ -356,6 +356,20 @@ pub fn time_label_among(ms: i64, mut others: impl Iterator<Item = i64>) -> Strin
     }
 }
 
+/// A span of time from `start_ms` to `end_ms` as every range in the app
+/// reads it: its ends as [`time_label_among`] names them, each beside the
+/// other (both to the tenth when they share a second), an en dash between
+/// ("0:06 – 0:09", "0:06.4 – 0:09.4"). The Techniques tab wrote "0:06 –
+/// 0:09", the marker menu "0:06.4 → 0:09.4", the note editor "Note across
+/// … → …".
+pub fn time_range_label(start_ms: i64, end_ms: i64) -> String {
+    format!(
+        "{} \u{2013} {}",
+        time_label_among(start_ms, std::iter::once(end_ms)),
+        time_label_among(end_ms, std::iter::once(start_ms))
+    )
+}
+
 /// How many parts the ruler's minor ticks cut a major `interval` (ms) into:
 /// whole, round steps (10 s into 2 s, 30 s into 5 s, a minute into 10 s).
 pub fn minor_divisions(interval_ms: i64) -> i64 {
@@ -920,6 +934,17 @@ pub fn playhead_marker(x: f32) -> Path {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Every range reads one way: the Techniques tab wrote "0:06 – 0:09",
+    // the marker menu "0:06.4 → 0:09.4", the note editor "… → …".
+    #[test]
+    fn a_range_reads_its_ends_as_times_do_an_en_dash_between() {
+        assert_eq!(time_range_label(6_000, 9_000), "0:06 \u{2013} 0:09");
+        assert_eq!(time_range_label(6_400, 9_400), "0:06.4 \u{2013} 0:09.4");
+        // Within one second: both to the tenth, so they read apart.
+        assert_eq!(time_range_label(6_000, 6_800), "0:06.0 \u{2013} 0:06.8");
+        assert_eq!(time_range_label(65_000, 70_000), "1:05 \u{2013} 1:10");
+    }
 
     // ------------------------------------------------ time_grid_interval_test
 

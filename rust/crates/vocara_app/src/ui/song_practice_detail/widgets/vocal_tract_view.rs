@@ -78,6 +78,8 @@ use self::readouts::{Readouts, Row, Status};
 use self::spring::{PoseSpring, Spring};
 use crate::ui::core::theme::{alpha, boxed, font, type_scale, Studio};
 use crate::ui::core::widgets::controls::{labelled, segmented};
+use crate::ui::core::widgets::pan_zoom::{self, Scroll};
+use crate::ui::core::widgets::studio_hint::studio_hint;
 use crate::ui::core::widgets::studio_text::studio_text;
 
 pub use self::pose::TractPose;
@@ -102,6 +104,9 @@ pub enum Message {
     Turn { dx: f32, dy: f32 },
     /// A scroll over the 3D view, by lines (up positive): zoom.
     Zoom(f32),
+    /// A trackpad's pinch over the 3D view, by its scale's ratio since the
+    /// last (over 1 apart): zoom by it.
+    Pinch(f32),
     /// A preset of the 3D view.
     Preset(Preset),
     /// A frame while something moves.
@@ -230,6 +235,10 @@ impl VocalTractState {
                 let z = self.camera().zoomed(lines).zoom;
                 self.camera[2].snap(z);
             }
+            Message::Pinch(factor) => {
+                let z = self.camera().scaled(factor).zoom;
+                self.camera[2].snap(z);
+            }
             Message::Preset(p) => {
                 let goal = Camera::preset(p);
                 // The shorter way round.
@@ -279,11 +288,26 @@ impl VocalTractState {
         self.why_none = Some(Status::Preparing { live });
     }
 
+    /// Takes in that Live has heard nothing yet: the mic has sent no frame
+    /// (none comes with no input), as every Live tab says ("Sing into the
+    /// mic…"). The figure rests.
+    pub fn feed_not_heard(&mut self, clock: f64, now: Instant) {
+        self.feed(None, clock, now);
+        self.why_none = Some(Status::NotSung { live: true });
+    }
+
     /// Takes in that the take has nothing to read (its voice could not be
     /// analyzed). The figure rests.
     pub fn feed_unavailable(&mut self, clock: f64, now: Instant) {
         self.feed(None, clock, now);
         self.why_none = Some(Status::Unavailable);
+    }
+
+    /// Takes in that the backing track is selected, which has no voice to
+    /// read. The figure rests.
+    pub fn feed_backing(&mut self, clock: f64, now: Instant) {
+        self.feed(None, clock, now);
+        self.why_none = Some(Status::Backing);
     }
 
     /// Takes in that the take selected has no audio in it yet: it said "No
@@ -530,12 +554,38 @@ const HEADER_GAP: f32 = 8.0;
 pub fn vocal_tract_view(v: VocalTract<'_>) -> Element<'_, Message> {
     let state = v.state;
     let header = header(v.live, v.source, state.view());
+    let readouts = state.readouts();
+    // A take with no audio, the backing track or no take: said as every tab
+    // says it, in the middle of the tab, under the header and its Take and
+    // Live switch. In the readouts' column it sat low and, on a short dock,
+    // out of view.
+    let nothing = match readouts.status {
+        Status::NoAudio => Some(format!(
+            "{}\n{}",
+            super::analysis_lanes::NO_AUDIO_HINT,
+            super::voiceprint_view::LIVE_HINT
+        )),
+        Status::Backing => Some(super::voiceprint_view::backing_selected(true)),
+        Status::NoTake if !v.live => Some(super::voiceprint_view::SELECT_TAKE_HINT.to_string()),
+        _ => None,
+    };
+    if let Some(hint) = nothing {
+        return container(column![header, studio_hint(hint)].spacing(HEADER_GAP))
+            .padding(Padding {
+                top: 12.0,
+                right: 16.0,
+                bottom: 14.0,
+                left: 16.0,
+            })
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
     let well = well(state);
     let left = column![header, well]
         .spacing(HEADER_GAP)
         .width(Length::Fill)
         .height(Length::Fill);
-    let readouts = state.readouts();
     let panel = container(responsive(move |size| {
         readouts::panel(&readouts, size.height)
     }))
@@ -846,10 +896,12 @@ struct Figure3d {
     camera: Camera,
 }
 
-/// A drag over the 3D view in flight: where the pointer was last.
+/// A drag over the 3D view in flight: where the pointer was last; and the
+/// trackpad gesture that started over it, with its scale so far.
 #[derive(Debug, Default)]
 pub struct Drag {
     last: Option<Point>,
+    pinch: Option<(u64, f64)>,
 }
 
 impl canvas::Program<Message> for Figure3d {
@@ -879,6 +931,32 @@ impl canvas::Program<Message> for Figure3d {
                 state.last.take().map(|_| canvas::Action::capture())
             }
             canvas::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                // A pinch zooms as the wheel does, by its scale, in a
+                // gesture that started over the view (as Flutter routed a
+                // gesture to what its start hit): the wheel zoomed, a
+                // pinch did nothing.
+                match pan_zoom::current() {
+                    Scroll::Start { gesture, .. } if cursor.is_over(bounds) => {
+                        state.pinch = Some((gesture, 1.0));
+                    }
+                    Scroll::Update { gesture, .. } => {
+                        if let Some((held, from)) = state.pinch.filter(|(g, _)| *g == gesture) {
+                            let to = pan_zoom::scale();
+                            let factor = to / from;
+                            if factor.is_finite() && factor > 0.0 && factor != 1.0 {
+                                state.pinch = Some((held, to));
+                                return Some(
+                                    canvas::Action::publish(Message::Pinch(factor as f32))
+                                        .and_capture(),
+                                );
+                            }
+                        }
+                    }
+                    Scroll::End { gesture } if state.pinch.is_some_and(|(g, _)| g == gesture) => {
+                        state.pinch = None;
+                    }
+                    _ => {}
+                }
                 cursor.position_over(bounds)?;
                 let lines = match delta {
                     mouse::ScrollDelta::Lines { y, .. } => *y,

@@ -40,7 +40,7 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::mouse;
 use iced::advanced::renderer::{self, Renderer as _};
 use iced::advanced::text::editor::Editor as _;
-use iced::advanced::text::highlighter::{self, PlainText};
+use iced::advanced::text::highlighter::PlainText;
 use iced::advanced::text::{self, LineHeight, Renderer as _, Text, Wrapping};
 use iced::advanced::widget::{self, operation, Widget};
 use iced::advanced::{overlay, Shell};
@@ -227,11 +227,12 @@ impl<'a, Message> TextEditor<'a, Message> {
     /// line), or the line box of the selection's moving end; across, the
     /// text box: in layout coordinates, what the view around is asked to
     /// show.
-    fn caret_line(&self, layout: Layout<'_>, renderer: &Renderer) -> Rectangle {
+    /// `None` while the caret's line is not laid out ([`selection`]).
+    fn caret_line(&self, layout: Layout<'_>, renderer: &Renderer) -> Option<Rectangle> {
         let text_bounds = layout.bounds().shrink(self.padding);
         let line = self.line_height_px(renderer);
         let internal = self.content.0.borrow();
-        let (top, height) = match selection(&internal.editor) {
+        let (top, height) = match selection(&internal.editor)? {
             Selection::Caret(position) => {
                 (position.y - caret::OVERHANG, line + 2.0 * caret::OVERHANG)
             }
@@ -243,11 +244,28 @@ impl<'a, Message> TextEditor<'a, Message> {
                 line_of(&internal.editor, internal.editor.cursor().position).unwrap_or((0.0, line))
             }
         };
-        Rectangle {
+        Some(Rectangle {
             y: text_bounds.y + top,
             height,
             ..text_bounds
-        }
+        })
+    }
+
+    /// Lays its text out to its caret, as cosmic-text lays out a cursor
+    /// an action moved at the next layout (the caret's line shaped, the
+    /// text scrolled to show it): for a caret moved on the content between
+    /// layouts.
+    fn lay_out_to_caret(&self, renderer: &Renderer) {
+        let mut internal = self.content.0.borrow_mut();
+        let bounds = internal.editor.bounds();
+        internal.editor.update(
+            bounds,
+            self.font.unwrap_or_else(|| renderer.default_font()),
+            self.text_size.unwrap_or_else(|| renderer.default_size()),
+            self.line_height,
+            self.wrapping,
+            &mut PlainText,
+        );
     }
 
     /// A line's height: SkParagraph's, a whole pixel
@@ -387,8 +405,11 @@ impl<'a, Message> TextEditor<'a, Message> {
         let translation = text_bounds.position() - Point::ORIGIN;
 
         let cursor = match selection(&internal.editor) {
-            Selection::Caret(position) => position,
-            Selection::Range(ranges) => ranges.first().cloned().unwrap_or_default().position(),
+            Some(Selection::Caret(position)) => position,
+            Some(Selection::Range(ranges)) => {
+                ranges.first().cloned().unwrap_or_default().position()
+            }
+            None => Point::ORIGIN,
         };
 
         let position = cursor + translation;
@@ -419,37 +440,48 @@ impl<'a, Message> TextEditor<'a, Message> {
         true
     }
 
-    /// A ⇧-click at `text_position` (a point in the text's box) on the
-    /// content itself, as macOS's `_expandSelection` took it: the end of
-    /// the selection (or the caret) nearer the click goes there, so the
-    /// selection only grows, never turning round; an unfocused field's
-    /// grows from the start of the text. Whether there is a selection:
-    /// a click on the caret is a click.
-    fn expand_selection(&self, text_position: Point, focused: bool) -> bool {
+    /// A ⇧-click (or a ⇧-drag's move) at `text_position` (a point in the
+    /// text's box) on the content itself, as macOS's `_expandSelection`
+    /// took it: the end of the selection (or the caret) nearer the click
+    /// goes there, so the selection only grows, never turning round; an
+    /// unfocused field's grows from the start of the text. It grows `by`
+    /// the click that made the selection: a word's or a line's way at a
+    /// time after a double or a triple click, the end going to the far
+    /// edge of the word or line clicked. `pivot`, a ⇧-drag's, is the
+    /// selection its ⇧-click grew, as the drag goes on growing it.
+    /// The selection it grew (its ends, in text order), when there is
+    /// one: a click on the caret is a click.
+    fn expand_selection(
+        &self,
+        text_position: Point,
+        focused: bool,
+        by: Granularity,
+        pivot: Option<(Position, Position)>,
+    ) -> Option<(Position, Position)> {
         let mut internal = self.content.0.borrow_mut();
-        let Some(hit) = internal
+        let hit = internal
             .editor
             .buffer()
-            .hit(text_position.x, text_position.y)
-        else {
-            return false;
-        };
+            .hit(text_position.x, text_position.y)?;
         let tapped = Position {
             line: hit.line,
             column: hit.index,
         };
-        let (base, extent) = if focused {
-            // The selection's ends as drawn: after a triple click the
-            // cursor is where the line was clicked, and a ⇧-click dropped
-            // the start of the line.
-            selection_bounds(&internal.editor).unwrap_or_else(|| {
-                let caret = internal.editor.cursor().position;
-                (caret, caret)
-            })
-        } else {
-            let start = Position { line: 0, column: 0 };
-            (start, start)
-        };
+        let pivot = pivot.unwrap_or_else(|| {
+            if focused {
+                // The selection's ends as drawn: after a triple click the
+                // cursor is where the line was clicked, and a ⇧-click
+                // dropped the start of the line.
+                selection_bounds(&internal.editor).unwrap_or_else(|| {
+                    let caret = internal.editor.cursor().position;
+                    (caret, caret)
+                })
+            } else {
+                let start = Position { line: 0, column: 0 };
+                (start, start)
+            }
+        });
+        let (base, extent) = pivot;
         // Offsets into the text, each line break one.
         let offset = |position: Position| -> usize {
             (0..position.line)
@@ -463,14 +495,43 @@ impl<'a, Message> TextEditor<'a, Message> {
         } else {
             base
         };
+        // The edge of the word or line clicked away from the base.
+        let forward = to >= offset(base);
+        let text = |line: usize| {
+            internal
+                .editor
+                .line(line)
+                .map_or_else(String::new, |line| line.text.into_owned())
+        };
+        let tapped = match by {
+            Granularity::Character => tapped,
+            Granularity::Word => {
+                let lines: Vec<String> = (0..internal.editor.line_count()).map(text).collect();
+                match word_at(&lines, hit.line, hit.index, false) {
+                    Some((start, end)) => {
+                        if forward {
+                            end
+                        } else {
+                            start
+                        }
+                    }
+                    // Past the end of the text: its end.
+                    None => tapped,
+                }
+            }
+            Granularity::Line => Position {
+                line: tapped.line,
+                column: if forward { text(tapped.line).len() } else { 0 },
+            },
+        };
         if base == tapped {
-            return false;
+            return None;
         }
         internal.editor.move_to(Cursor {
             position: tapped,
             selection: Some(base),
         });
-        true
+        Some(pivot)
     }
 
     /// A right-click came up at `position`, pressed there:
@@ -505,10 +566,10 @@ impl<'a, Message> TextEditor<'a, Message> {
                     base.min(caret) <= at && at <= base.max(caret)
                 }
             } || match selection(&internal.editor) {
-                Selection::Range(ranges) => {
+                Some(Selection::Range(ranges)) => {
                     ranges.iter().any(|range| range.contains(text_position))
                 }
-                Selection::Caret(_) => false,
+                Some(Selection::Caret(_)) | None => false,
             };
             if !on_selection || state.focus.is_none() {
                 match word_at_hit(&internal.editor, hit) {
@@ -530,6 +591,43 @@ impl<'a, Message> TextEditor<'a, Message> {
             position,
             !self.read_only && toolbar::clipboard_has_text(clipboard),
         ));
+    }
+}
+
+/// How a selection made with the pointer grows (macOS's selection
+/// granularity): by characters after a click, by words after a double
+/// click, by lines after a triple click.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Granularity {
+    #[default]
+    Character,
+    Word,
+    Line,
+}
+
+/// A click at `position` in the text box (`height` tall) of `editor`, moved
+/// off the box's padding onto the nearest line wholly in view, at its x, as
+/// a macOS text view takes a click there: cosmic-text put a click above the
+/// first line in view at the start of that line's paragraph, out of view
+/// above, and one below the last on the line under it, out of view too.
+fn onto_lines_in_view(editor: &RendererEditor, position: Point, height: f32) -> Point {
+    if (0.0..height).contains(&position.y) {
+        return position;
+    }
+    let in_view: Vec<(f32, f32)> = editor
+        .buffer()
+        .layout_runs()
+        .map(|run| (run.line_top, run.line_height))
+        .filter(|&(top, tall)| top >= -0.5 && top + tall <= height + 0.5)
+        .collect();
+    let line = if position.y < 0.0 {
+        in_view.first()
+    } else {
+        in_view.last()
+    };
+    match line {
+        Some(&(top, tall)) => Point::new(position.x, top + tall / 2.0),
+        None => position,
     }
 }
 
@@ -738,12 +836,20 @@ fn overflows(editor: &RendererEditor, line: f32, height: f32) -> bool {
 /// heights down, unrounded, and makes it a line height tall; the buffer
 /// puts it below the whole-pixel heights of the lines above it, as tall as
 /// its own (SkParagraph's lines: `crate::ui::core::text`).
-fn selection(editor: &RendererEditor) -> Selection {
+///
+/// `None` while the caret's line is not laid out: cosmic-text lays out the
+/// lines in view and the line a cursor moves to, at the field's next
+/// layout, and iced's editor panics asked for a caret on a line it has not
+/// ("Line layout should be cached"). The field does without the caret
+/// until then.
+fn selection(editor: &RendererEditor) -> Option<Selection> {
     let buffer = editor.buffer();
+    let caret_line = editor.cursor().position.line;
+    buffer.lines.get(caret_line)?.layout_opt()?;
     let pitch = buffer.metrics().line_height;
     let selection = editor.selection();
     if pitch <= 0.0 {
-        return selection;
+        return Some(selection);
     }
     let scroll = buffer.scroll();
     // The heights of the visual lines laid out from the scroll's line on,
@@ -782,7 +888,7 @@ fn selection(editor: &RendererEditor) -> Selection {
         };
         Some((top - scroll.vertical, height))
     };
-    match selection {
+    Some(match selection {
         Selection::Caret(position) => match visual(position.y) {
             Some((top, _)) => Selection::Caret(Point::new(position.x, top)),
             None => Selection::Caret(position),
@@ -800,7 +906,7 @@ fn selection(editor: &RendererEditor) -> Selection {
                 })
                 .collect(),
         ),
-    }
+    })
 }
 
 /// The text of a [`TextEditor`]: iced's `text_editor::Content`, over the
@@ -992,18 +1098,25 @@ pub struct State {
     pending: Option<String>,
     /// An undo's or a redo's caret, put back once the owner has its text in.
     restore: Option<Snapshot<Cursor>>,
+    /// How the last selection made with the pointer grows: by characters
+    /// until a double or a triple click, and again after a key.
+    granularity: Granularity,
+    /// The selection a ⇧-click grew, while its drag goes on.
+    pivot: Option<(Position, Position)>,
 }
 
 impl State {
     /// Takes in what became of the edits it published: once the text has
     /// changed from before them, what they left (and an undo's caret put
     /// back); with none waiting, a text changed from outside the field
-    /// forgets the history.
-    fn sync(&mut self, content: &Content) {
+    /// forgets the history. Whether it put an undo's caret back.
+    fn sync(&mut self, content: &Content) -> bool {
         let text = content.text();
+        let mut restored = false;
         if let Some(restore) = self.restore.take() {
             if restore.text == text {
                 content.0.borrow_mut().editor.move_to(restore.cursor);
+                restored = true;
             } else if self.pending.is_some() {
                 self.restore = Some(restore);
             }
@@ -1016,6 +1129,7 @@ impl State {
             }),
             None => self.history.follow(&text),
         }
+        restored
     }
 
     /// Takes in that an edit of `kind` is published, the text and caret
@@ -1170,6 +1284,10 @@ impl<Message> Sink<'_, Message> {
             Sink::Publish(on_edit) => shell.publish(on_edit(action)),
             Sink::Perform(content) => {
                 content.0.borrow_mut().editor.perform(action);
+                // Laid out again before it is drawn, as an owner's
+                // perform is: the lines a move or a scroll reaches are
+                // laid out only then.
+                shell.invalidate_layout();
                 shell.request_redraw();
             }
         }
@@ -1306,12 +1424,25 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                 // baselines lie on whole pixels). Held only to
                 // `max_height`, which takes the padding as well, a field
                 // scrolled to its end grew by up to its padding past its
-                // most lines: an empty band under its last line.
-                let min_bounds = internal.editor.min_bounds();
+                // most lines: an empty band under its last line. Text
+                // that overflows the box fills it, wherever it is
+                // scrolled: measured by the lines in view, a field
+                // scrolled to show fewer lines than it holds shrank to
+                // them, and the page or dialog around it jumped.
+                let text_height = if text_box.height < i32::MAX as f32
+                    && overflows(
+                        &internal.editor,
+                        self.line_height_px(renderer),
+                        text_box.height,
+                    ) {
+                    text_box.height
+                } else {
+                    internal.editor.min_bounds().height.min(text_box.height)
+                };
 
                 layout::Node::new(
                     limits
-                        .height(min_bounds.height.min(text_box.height))
+                        .height(text_height)
                         .max()
                         .expand(Size::new(0.0, self.padding.y())),
                 )
@@ -1341,8 +1472,17 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
         if state.focus.is_some()
             && !self.read_only
             && (is_redraw || matches!(event, Event::Keyboard(_) | Event::InputMethod(_)))
+            && state.sync(self.content)
         {
-            state.sync(self.content);
+            // An undo's caret, put back on a text laid out only where the
+            // whole text put back left the view (its end): laid out there
+            // now, the text scrolled to it, and the field laid out again,
+            // so this frame and its reveal have the caret where it is.
+            // Asked for its place on a line not laid out, iced's editor
+            // panicked, and the view stayed at the end of the text.
+            self.lay_out_to_caret(renderer);
+            shell.invalidate_layout();
+            shell.request_redraw();
         }
         // What the views around took is gone; what they did not, stale.
         state.requests.clear();
@@ -1357,20 +1497,21 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                 }
                 Some(reveal) => {
                     state.reveal = None;
-                    let rect = self.caret_line(layout, renderer);
-                    if reveal.animate {
-                        state.requests.push(Request {
-                            rect: rect.expand(show_on_screen::CARET_PADDING),
-                            animate: true,
-                        });
+                    if let Some(rect) = self.caret_line(layout, renderer) {
+                        if reveal.animate {
+                            state.requests.push(Request {
+                                rect: rect.expand(show_on_screen::CARET_PADDING),
+                                animate: true,
+                            });
+                        }
+                        if reveal.jump {
+                            state.requests.push(Request {
+                                rect,
+                                animate: false,
+                            });
+                        }
+                        show_on_screen::ask();
                     }
-                    if reveal.jump {
-                        state.requests.push(Request {
-                            rect,
-                            animate: false,
-                        });
-                    }
-                    show_on_screen::ask();
                 }
                 None => {}
             }
@@ -1457,34 +1598,57 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
         {
             match update {
                 Update::Click(click) => {
+                    let position = onto_lines_in_view(
+                        &self.content.0.borrow().editor,
+                        click.position(),
+                        layout.bounds().shrink(self.padding).height,
+                    );
                     // ⇧ held, the selection grows to the click, which a
                     // drag then carries on; without, iced's editor put the
                     // caret there (the single-line field's grew). Held as
                     // the window has it: a dialog over the field took the
                     // change when ⇧ was let go under it.
-                    let expanded = held_modifiers::held().shift()
-                        && self.expand_selection(click.position(), state.focus.is_some());
+                    let expanded = if held_modifiers::held().shift() {
+                        self.expand_selection(
+                            position,
+                            state.focus.is_some(),
+                            state.granularity,
+                            None,
+                        )
+                    } else {
+                        None
+                    };
                     let action = match click.kind() {
-                        _ if expanded => None,
-                        mouse::click::Kind::Single => Some(Action::Click(click.position())),
+                        _ if expanded.is_some() => None,
+                        mouse::click::Kind::Single => Some(Action::Click(position)),
                         // The word a right-click selects, so a double click
                         // at a word's start selects that word alone (as the
                         // single-line field's does): iced's `SelectWord`
                         // took the word before it as well. Past the end of
                         // the text, the last word, as before.
                         mouse::click::Kind::Double => {
-                            (!self.select_word(click.position())).then_some(Action::SelectWord)
+                            (!self.select_word(position)).then_some(Action::SelectWord)
                         }
                         mouse::click::Kind::Triple => Some(Action::SelectLine),
                     };
 
                     state.focus = Some(Focus::now());
                     state.last_click = Some(click);
-                    state.drag_click = Some(if expanded {
+                    state.drag_click = Some(if expanded.is_some() {
                         mouse::click::Kind::Single
                     } else {
                         click.kind()
                     });
+                    // A ⇧-drag grows the selection its ⇧-click grew, by
+                    // that selection's own granularity.
+                    state.pivot = expanded;
+                    if expanded.is_none() {
+                        state.granularity = match click.kind() {
+                            mouse::click::Kind::Single => Granularity::Character,
+                            mouse::click::Kind::Double => Granularity::Word,
+                            mouse::click::Kind::Triple => Granularity::Line,
+                        };
+                    }
 
                     match action {
                         Some(action) => sink.act(action, shell),
@@ -1492,11 +1656,17 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                     }
                     shell.capture_event();
                 }
-                Update::Drag(position) => {
-                    sink.act(Action::Drag(position), shell);
-                }
+                Update::Drag(position) => match state.pivot {
+                    Some(pivot) if state.granularity != Granularity::Character => {
+                        let _ =
+                            self.expand_selection(position, true, state.granularity, Some(pivot));
+                        shell.request_redraw();
+                    }
+                    _ => sink.act(Action::Drag(position), shell),
+                },
                 Update::Release => {
                     state.drag_click = None;
+                    state.pivot = None;
                 }
                 Update::Scroll(pixels) => {
                     let bounds = self.content.0.borrow().editor.bounds();
@@ -1574,6 +1744,8 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                     }
                 },
                 Update::Binding(binding) => {
+                    // A selection a key changed grows by characters.
+                    state.granularity = Granularity::Character;
                     fn apply_binding<Message>(
                         binding: Binding<Message>,
                         content: &Content,
@@ -1729,14 +1901,16 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
     ) {
         let bounds = layout.bounds();
 
-        let mut internal = self.content.0.borrow_mut();
+        let internal = self.content.0.borrow();
         let state = tree.state.downcast_ref::<State>();
 
         let font = self.font.unwrap_or_else(|| renderer.default_font());
 
-        internal.editor.highlight(font, &mut PlainText, |_: &()| {
-            highlighter::Format::default()
-        });
+        // No highlighting: iced's draw highlights its text with its
+        // highlighter, which for plain text changes nothing (it highlights
+        // from no line), but first counts the lines in view by their
+        // layouts and panicked on one not laid out ("Line layout should
+        // be cached").
 
         let style = (self.style)(theme, self.last_status.unwrap_or(Status::Active));
 
@@ -1777,7 +1951,9 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
 
         if let Some(focus) = state.focus.as_ref() {
             match selection(&internal.editor) {
-                Selection::Caret(position) if focus.is_cursor_visible() && !self.read_only => {
+                Some(Selection::Caret(position))
+                    if focus.is_cursor_visible() && !self.read_only =>
+                {
                     caret = Some(caret::rect(
                         position.x,
                         position.y,
@@ -1785,7 +1961,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                         text_bounds.width - caret::MARGIN,
                     ));
                 }
-                Selection::Range(ranges) => {
+                Some(Selection::Range(ranges)) => {
                     for range in ranges
                         .into_iter()
                         .filter_map(|range| text_bounds.intersection(&(range + translation)))
@@ -1799,7 +1975,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                         );
                     }
                 }
-                Selection::Caret(_) => {}
+                Some(Selection::Caret(_)) | None => {}
             }
         }
 

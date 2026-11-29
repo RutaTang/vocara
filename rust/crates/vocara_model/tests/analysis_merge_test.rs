@@ -7,8 +7,8 @@ use vocara_model::models::spectrogram::{
     merge_spectrograms, AnalysisFraming, Spectrogram, SpectrogramPart, MAX_MERGED_LANE_FRAMES,
 };
 use vocara_model::models::voice_metrics::{
-    is_pitch_step, merge_voice_metrics, steady_average, steady_frames, steady_frames_between,
-    timbre_edge_frames, VoiceMetrics, VoiceMetricsPart,
+    merge_voice_metrics, note_changes, steady_average, steady_frames, steady_frames_between,
+    timbre_edge_frames, SteadyStream, VoiceMetrics, VoiceMetricsPart,
 };
 
 // Test framing: hop=100 @ 1 kHz → one frame per 100 ms, so an offset of
@@ -306,31 +306,176 @@ fn a_note_change_cuts_a_run_as_a_silence_does() {
         .map(|fr| (2..4).contains(&fr) || (8..10).contains(&fr))
         .collect();
     assert_eq!(steady, want);
-    // A vibrato is no change; a legato step of 1.7 semitones over two
-    // frames is (512 samples at 48 kHz).
-    assert!(!is_pitch_step(
-        440.0,
-        440.0 * 2f64.powf(0.47 / 12.0),
-        512,
-        48000
-    ));
-    assert!(is_pitch_step(444.0, 460.3, 512, 48000));
-    assert!(is_pitch_step(460.3, 444.0, 512, 48000), "down as well");
-    assert!(!is_pitch_step(f64::NAN, 460.3, 512, 48000), "from no pitch");
-    // In a take's metrics: the same frames, and `is_steady` agrees.
-    let f0: Vec<f32> = (0..12)
-        .map(|fr| if fr < 6 { 444.0 } else { 489.5 })
+    // In a take's metrics (512 samples at 48 kHz): a legato step of 1.7
+    // semitones over two frames, cut where it passes its middle, and down
+    // again.
+    let n = 130;
+    let f0: Vec<f32> = (0..n)
+        .map(|fr| match fr {
+            ..40 => 444.0,
+            40 => 466.0,
+            41..80 => 489.5,
+            _ => 444.0,
+        })
         .collect();
-    let r = M {
-        hop: 512,
-        fft_size: 1024,
-        sample_rate: 48000,
-        f0: Some(f0),
-        ..m(&[0.0; 12], &[1; 12])
-    }
-    .build();
+    let r = production(&f0);
+    let changes = note_changes(&pitch_of(&f0), 512, 48000);
+    let at: Vec<usize> = (0..n).filter(|&fr| changes[fr]).collect();
+    assert_eq!(at, [41, 80]);
+    let edge = timbre_edge_frames(512, 2048);
+    let want: Vec<bool> = (0..n)
+        .map(|fr| {
+            (edge..41 - edge).contains(&fr)
+                || (41 + edge..80 - edge).contains(&fr)
+                || (80 + edge..n - edge).contains(&fr)
+        })
+        .collect();
     assert_eq!(r.steady_frames(), want);
-    assert!((0..12).all(|fr| r.is_steady(fr) == want[fr]));
+    assert!((0..n).all(|fr| r.is_steady(fr) == want[fr]));
+    assert!(note_changes(&[None, Some(444.0), Some(489.5)], 512, 48000)
+        .iter()
+        .all(|c| !c));
+}
+
+/// Metrics at the production framing (512 samples at 48 kHz, a 2048
+/// window), voiced wherever `f0` has a pitch.
+fn production(f0: &[f32]) -> Arc<VoiceMetrics> {
+    M {
+        hop: 512,
+        fft_size: 2048,
+        sample_rate: 48000,
+        f0: Some(f0.to_vec()),
+        ..m(&vec![0.0; f0.len()], &vec![1; f0.len()])
+    }
+    .build()
+}
+
+fn pitch_of(f0: &[f32]) -> Vec<Option<f64>> {
+    f0.iter()
+        .map(|&hz| (hz > 0.0).then_some(f64::from(hz)))
+        .collect()
+}
+
+/// `semitones` above A4 as Hz.
+fn hz(semitones: f64) -> f32 {
+    (440.0 * 2f64.powf(semitones / 12.0)) as f32
+}
+
+/// A frame's time at the production framing.
+fn secs(fr: usize) -> f64 {
+    fr as f64 * 512.0 / 48000.0
+}
+
+// The take's C5 to A4 was sung as a glide over several frames, under half
+// a semitone each, so a rule between neighbouring frames never cut it, and
+// its smeared frames shot H1−H2 and tilt to the top of their plots. A move
+// of a semitone or more within 80 ms that stays moved is a change, however
+// many frames it takes.
+#[test]
+fn a_note_change_glided_over_several_frames_cuts_the_run() {
+    for glide in [3, 7, 10, 14] {
+        let f0: Vec<f32> = (0..120)
+            .map(|fr| match fr {
+                ..50 => hz(3.0),
+                fr if fr < 50 + glide => hz(3.0 - 3.0 * (fr - 49) as f64 / glide as f64),
+                _ => hz(0.0),
+            })
+            .collect();
+        let changes = note_changes(&pitch_of(&f0), 512, 48000);
+        let at: Vec<usize> = (0..120).filter(|&fr| changes[fr]).collect();
+        assert!(
+            !at.is_empty() && at.iter().all(|&fr| (50..50 + glide).contains(&fr)),
+            "over {glide} frames: {at:?}"
+        );
+        // The frames across it are not steady, each note's middle is.
+        let steady = production(&f0).steady_frames();
+        let middle = 50 + glide / 2;
+        assert!(!steady[middle - 2..=middle + 2].contains(&true), "{glide}");
+        assert!(steady[20] && steady[100], "{glide}");
+    }
+}
+
+// A vibrato swings as far and as fast as a note change: a semitone and a
+// half either way, 7.5 times a second, moves three semitones in 67 ms. It
+// is never one: it comes back across what it crossed within half a cycle.
+// Nor is a slow portamento, nor a vibrato on two notes a change apart cut
+// but at the change.
+#[test]
+fn a_vibrato_and_a_slow_portamento_are_never_note_changes() {
+    for rate in [4.5, 5.5, 6.5, 7.5] {
+        for extent in [0.25, 0.5, 1.0, 1.5] {
+            for phase in 0..8 {
+                let phase = f64::from(phase) * std::f64::consts::PI / 4.0;
+                let f0: Vec<f32> = (0..200)
+                    .map(|fr| {
+                        let swing = (2.0 * std::f64::consts::PI * rate * secs(fr) + phase).sin();
+                        hz(extent * swing)
+                    })
+                    .collect();
+                let changes = note_changes(&pitch_of(&f0), 512, 48000);
+                assert!(!changes.contains(&true), "{rate} Hz, ±{extent}");
+                let steady = production(&f0).steady_frames();
+                assert!(steady[4..196].iter().all(|&s| s), "{rate} Hz, ±{extent}");
+            }
+        }
+    }
+    // Three semitones over 600 ms, and five over a second.
+    for (span, frames) in [(3.0, 56usize), (5.0, 94)] {
+        let f0: Vec<f32> = (0..frames + 80)
+            .map(|fr| hz(span * (fr.saturating_sub(40).min(frames) as f64 / frames as f64)))
+            .collect();
+        let changes = note_changes(&pitch_of(&f0), 512, 48000);
+        assert!(!changes.contains(&true), "{span} st over {frames} frames");
+    }
+    // A vibrato of a semitone either way on C5 and on A4: the change alone.
+    let f0: Vec<f32> = (0..200)
+        .map(|fr| {
+            let note = if fr < 100 { 3.0 } else { 0.0 };
+            hz(note + (2.0 * std::f64::consts::PI * 6.0 * secs(fr)).sin())
+        })
+        .collect();
+    let changes = note_changes(&pitch_of(&f0), 512, 48000);
+    let at: Vec<usize> = (0..200).filter(|&fr| changes[fr]).collect();
+    assert!(
+        !at.is_empty() && at.iter().all(|&fr| (96..104).contains(&fr)),
+        "{at:?}"
+    );
+}
+
+// The live monitor's averages keep the take's rule a frame at a time: each
+// frame decided once enough follow it in its run, or its run ends.
+#[test]
+fn the_live_stream_finds_the_steady_frames_a_take_does() {
+    let mut f0: Vec<f32> = Vec::new();
+    for fr in 0..400usize {
+        f0.push(match fr {
+            ..30 => hz(2.0),
+            30..33 => f32::NAN,
+            33..120 => hz(2.0 + 0.8 * (2.0 * std::f64::consts::PI * 5.0 * secs(fr)).sin()),
+            120..128 => hz(2.0 - 3.0 * (fr - 119) as f64 / 8.0),
+            128..200 => hz(-1.0),
+            200..210 => f32::NAN,
+            210..300 => hz(4.0 + 2.0 * (fr - 210) as f64 / 90.0),
+            300..302 => hz(9.0),
+            _ => hz(9.0),
+        });
+    }
+    let pitch = pitch_of(&f0);
+    let voiced: Vec<bool> = pitch.iter().map(Option::is_some).collect();
+    let want = steady_frames_between(
+        &voiced,
+        &note_changes(&pitch, 512, 48000),
+        timbre_edge_frames(512, 2048),
+    );
+    assert!(want.contains(&true) && want.contains(&false));
+    let mut stream = SteadyStream::new(512, 2048, 48000);
+    let mut got = vec![false; f0.len()];
+    for (fr, &p) in pitch.iter().enumerate() {
+        stream.push(p, fr, |fr| got[fr] = true);
+    }
+    // The end of the input ends the last run.
+    stream.push(None, usize::MAX, |fr| got[fr] = true);
+    assert_eq!(got, want);
 }
 
 #[test]

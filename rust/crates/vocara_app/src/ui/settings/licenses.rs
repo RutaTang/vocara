@@ -439,7 +439,7 @@ fn bundled_components() -> Vec<LicenseEntry> {
     let inter = format!(
         "{}\n\n{}",
         entry(
-            "Inter — the app's typeface (rsms/inter)",
+            "Inter — the app\u{2019}s typeface (rsms/inter)",
             "SIL Open Font License 1.1 (OFL-1.1)",
             "below",
             Some("embedded in the Vocara app"),
@@ -458,7 +458,7 @@ fn bundled_components() -> Vec<LicenseEntry> {
                 "SQLite — the library database engine",
                 "Public domain",
                 "https://sqlite.org/copyright.html",
-                Some("statically linked into the Vocara app (rusqlite's bundled libsqlite3-sys)"),
+                Some("statically linked into the Vocara app (rusqlite\u{2019}s bundled libsqlite3-sys)"),
                 None,
             ),
         },
@@ -467,8 +467,8 @@ fn bundled_components() -> Vec<LicenseEntry> {
             text: format!(
                 "{}\n\n{}",
                 entry(
-                    "Material Icons — the license page's back arrow and the \
-                     technique video controls' icons (google/material-design-icons)",
+                    "Material Icons — the license page\u{2019}s back arrow and the \
+                     technique video controls\u{2019} icons (google/material-design-icons)",
                     "Apache License 2.0 (Apache-2.0)",
                     "below",
                     Some(
@@ -488,7 +488,7 @@ fn bundled_components() -> Vec<LicenseEntry> {
 
 {}",
                 entry(
-                    "CHIMERA — the vocal tract view's anatomy, airway acoustics and head drawing (jamesondh/chimera-vocal-synth)",
+                    "CHIMERA — the vocal tract view\u{2019}s anatomy, airway acoustics and head drawing (jamesondh/chimera-vocal-synth)",
                     "MIT License (MIT)",
                     "below",
                     Some("ported to Rust in the Vocara app (its vocara_tract crate)"),
@@ -502,13 +502,13 @@ fn bundled_components() -> Vec<LicenseEntry> {
             text: format!(
                 "{}\n\n{}",
                 entry(
-                    "Flutter — the technique video controls' play/pause \
+                    "Flutter — the technique video controls\u{2019} play/pause \
                      animation (AnimatedIcons.play_pause, flutter/flutter)",
                     "BSD 3-Clause (BSD-3-Clause)",
                     "below",
                     Some(
-                        "drawn by the Vocara app (the icon's keyframes, from \
-                         Flutter 3.38's play_pause.g.dart)"
+                        "drawn by the Vocara app (the icon\u{2019}s keyframes, from \
+                         Flutter 3.38\u{2019}s play_pause.g.dart)"
                     ),
                     None,
                 ),

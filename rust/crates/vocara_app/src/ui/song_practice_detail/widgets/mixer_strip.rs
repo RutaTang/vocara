@@ -1083,11 +1083,11 @@ pub fn monitor_lock_message(mic: &MicInput) -> Option<&'static str> {
         None
     } else if mic.suggest_headphones_mark {
         Some(
-            "Hearing yourself is off here so speakers can't feed back. Listening on \
+            "Hearing yourself is off here so speakers can\u{2019}t feed back. Listening on \
              headphones? Turn on \u{201c}Headphones only\u{201d} in Settings.",
         )
     } else {
-        Some("Hearing yourself is off on this output so speakers can't feed back.")
+        Some("Hearing yourself is off on this output so speakers can\u{2019}t feed back.")
     }
 }
 

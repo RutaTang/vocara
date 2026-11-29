@@ -191,7 +191,7 @@ fn a_bundle_this_user_cannot_replace_is_refused_up_front() {
     std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o555)).unwrap();
     let err = replaceable(&bundle).unwrap_err();
     std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(err.contains("cannot modify Vocara's app"), "{err}");
+    assert!(err.contains("cannot modify Vocara\u{2019}s app"), "{err}");
 }
 
 /// The app on an image is the folder itself: a link — verified at its

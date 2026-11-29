@@ -1376,7 +1376,7 @@ fn a_take_whose_save_fails_twice_says_it_will_be_recovered_at_the_next_launch() 
     assert_eq!(stored.vocal_tracks[0].clips.len(), 1);
     assert_eq!(
         s.toasts.last().map(String::as_str),
-        Some("Couldn't save the take. It will be recovered the next time Vocara opens.")
+        Some("Couldn\u{2019}t save the take. It will be recovered the next time Vocara opens.")
     );
 }
 
