@@ -1864,19 +1864,71 @@ struct RowBand<'a> {
     span_ms: i64,
 }
 
-/// The boxes of the texts a row lays out (from its top-left), which its
-/// loop edges break around.
+/// The boxes of the texts a row shows (from its top-left), which its loop
+/// edges break around: where they are drawn, a text in a scroll view (a
+/// take's lane tabs, scrolled sideways) moved by its scroll and cut to the
+/// view. Each operation reports a text where it lies unscrolled.
 #[derive(Default)]
-struct RowTexts(Vec<Rectangle>);
+struct RowTexts {
+    boxes: Vec<Rectangle>,
+    /// Whether the row holds a scroll view: its texts move without a new
+    /// layout, so the row reads them again as it handles each event.
+    scrolls: bool,
+    /// The scroll view just reported, as `(bounds, translation)`, for the
+    /// traversal of its content that follows.
+    entering: Option<(Rectangle, iced::Vector)>,
+    /// Inside a scroll view: where it shows its content (empty when it is
+    /// out of its own view's sight) and how far its content is moved, all
+    /// the scroll views it is in counted.
+    within: Option<(Rectangle, iced::Vector)>,
+}
+
+impl RowTexts {
+    /// Where a box laid out at `bounds` is drawn, inside the scroll views
+    /// being traversed; nothing when they show none of it.
+    fn shown(&self, bounds: Rectangle) -> Option<Rectangle> {
+        match self.within {
+            Some((view, moved)) => (bounds - moved).intersection(&view),
+            None => Some(bounds).filter(|b| b.width > 0.0 && b.height > 0.0),
+        }
+    }
+}
 
 impl iced::advanced::widget::Operation for RowTexts {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
+        let Some((bounds, translation)) = self.entering.take() else {
+            operate(self);
+            return;
+        };
+        let outer = self.within;
+        let view = self.shown(bounds).unwrap_or_default();
+        let moved = outer.map_or(iced::Vector::ZERO, |(_, moved)| moved) + translation;
+        self.within = Some((view, moved));
         operate(self);
+        self.within = outer;
+    }
+
+    fn container(&mut self, _: Option<&iced::advanced::widget::Id>, _: Rectangle) {
+        // A scroll view that did not go on into its content.
+        self.entering = None;
+    }
+
+    fn scrollable(
+        &mut self,
+        _: Option<&iced::advanced::widget::Id>,
+        bounds: Rectangle,
+        _: Rectangle,
+        translation: iced::Vector,
+        _: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        self.scrolls = true;
+        self.entering = Some((bounds, translation));
     }
 
     fn text(&mut self, _: Option<&iced::advanced::widget::Id>, bounds: Rectangle, _: &str) {
-        if bounds.width > 0.0 && bounds.height > 0.0 {
-            self.0.push(bounds);
+        self.entering = None;
+        if let Some(shown) = self.shown(bounds) {
+            self.boxes.push(shown);
         }
     }
 }
@@ -2113,18 +2165,7 @@ impl iced::advanced::Widget<Message, Theme, Renderer> for RowBand<'_> {
             .content
             .as_widget_mut()
             .layout(&mut tree.children[0], renderer, limits);
-        // The texts as laid out, from the row's top-left (the node is at the
-        // origin until the parent places it).
-        let mut texts = RowTexts::default();
-        if self.range.is_some() {
-            self.content.as_widget_mut().operate(
-                &mut tree.children[0],
-                iced::advanced::Layout::new(&node),
-                renderer,
-                &mut texts,
-            );
-        }
-        *tree.state.downcast_mut::<RowTexts>() = texts;
+        self.read_texts(tree, iced::advanced::Layout::new(&node), renderer);
         node
     }
 
@@ -2159,7 +2200,7 @@ impl iced::advanced::Widget<Message, Theme, Renderer> for RowBand<'_> {
         let Some(shown) = b.intersection(viewport) else {
             return;
         };
-        let texts = &tree.state.downcast_ref::<RowTexts>().0;
+        let texts = &tree.state.downcast_ref::<RowTexts>().boxes;
         let x0 = TIMELINE_H_MARGIN + TRACK_HEADER_W;
         // In a layer of its own over the row, as the row's `stack![row,
         // canvas]` drew it: drawn into the row's layer after the row, it went
@@ -2233,6 +2274,13 @@ impl iced::advanced::Widget<Message, Theme, Renderer> for RowBand<'_> {
             shell,
             viewport,
         );
+        // A scroll view in the row may have scrolled (a wheel, a swipe, a
+        // fling's frame), which lays nothing out again: its texts are read
+        // where it moved them, or the edges broke where a lane tab was
+        // before the tabs scrolled, and ran through it where it is.
+        if tree.state.downcast_ref::<RowTexts>().scrolls {
+            self.read_texts(tree, layout, renderer);
+        }
     }
 
     fn mouse_interaction(
@@ -2267,6 +2315,32 @@ impl iced::advanced::Widget<Message, Theme, Renderer> for RowBand<'_> {
             viewport,
             translation,
         )
+    }
+}
+
+impl RowBand<'_> {
+    /// Reads where the row's texts are drawn ([`RowTexts`]), from the
+    /// row's top-left, while looping; none otherwise.
+    fn read_texts(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        renderer: &Renderer,
+    ) {
+        let mut texts = RowTexts::default();
+        if self.range.is_some() {
+            self.content.as_widget_mut().operate(
+                &mut tree.children[0],
+                layout,
+                renderer,
+                &mut texts,
+            );
+            let origin = layout.position() - Point::ORIGIN;
+            for text in &mut texts.boxes {
+                *text = *text - origin;
+            }
+        }
+        *tree.state.downcast_mut::<RowTexts>() = texts;
     }
 }
 

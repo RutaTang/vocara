@@ -198,18 +198,35 @@ impl LiveUi {
     /// Draws `view` (a frame's redraw first, as the runtime does) on the
     /// state the last view left, and reads the pixels back.
     pub fn snapshot<'a, M>(&mut self, view: impl Into<Element<'a, M>>) -> Frame {
+        self.snapshot_after(view, [])
+    }
+
+    /// Builds `view` on the state the last view left, feeds it `events`,
+    /// then a frame's redraw, and draws what they left without building it
+    /// again, as the runtime redraws after events that published nothing
+    /// (a scroll view's scroll); and reads the pixels back.
+    pub fn snapshot_after<'a, M>(
+        &mut self,
+        view: impl Into<Element<'a, M>>,
+        events: impl IntoIterator<Item = Event>,
+    ) -> Frame {
         use iced::theme::Base;
         let theme = crate::ui::core::theme::app_theme();
         let base = theme.base();
         let mut ui = self.build(view);
         let mut messages = Vec::new();
-        let _ = ui.update(
-            &[redraw()],
-            self.cursor,
-            &mut self.renderer,
-            &mut clipboard::Null,
-            &mut messages,
-        );
+        for event in events.into_iter().chain([redraw()]) {
+            if let Event::Mouse(mouse::Event::CursorMoved { position }) = event {
+                self.cursor = mouse::Cursor::Available(position);
+            }
+            let _ = ui.update(
+                std::slice::from_ref(&event),
+                self.cursor,
+                &mut self.renderer,
+                &mut clipboard::Null,
+                &mut messages,
+            );
+        }
         ui.draw(
             &mut self.renderer,
             &theme,
