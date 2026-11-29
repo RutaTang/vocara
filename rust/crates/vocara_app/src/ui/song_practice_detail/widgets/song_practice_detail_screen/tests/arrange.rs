@@ -464,6 +464,36 @@ fn a_double_click_on_a_takes_name_asks_to_rename_it() {
     assert_eq!(rename.initial.as_deref(), Some("Take 2"));
 }
 
+// A double click on a bus's name in its header only selected it, and what
+// was typed after it went nowhere (its spaces played), while a take's
+// renames it.
+#[test]
+fn a_double_click_on_a_buss_name_asks_to_rename_it() {
+    use crate::ui::song_practice_detail::widgets::live_ui::{press, release};
+
+    let mut h = with_buses(&["b1"]);
+    let at = h.find("Bus b1").expect("its name").bounds().center();
+    let messages: Vec<Message> = {
+        let mut ui = h.ui();
+        ui.point_at(at);
+        let _ = ui.simulate([press(), release(), press(), release()]);
+        ui.into_messages().collect()
+    };
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [Message::SelectBus(a), Message::RenameBus(b)] if a == "b1" && b == "b1"
+        ),
+        "{messages:?}"
+    );
+    h.feed(messages);
+    let Dialog::Prompt(rename) = h.dialog.take().expect("a dialog").dialog else {
+        panic!("a prompt");
+    };
+    assert_eq!(rename.title, "Rename bus");
+    assert_eq!(rename.initial.as_deref(), Some("Bus b1"));
+}
+
 /// A take with notes at 8.1 s and two at 8.8 s, and a Twang marker at 5 s
 /// whose technique is in the library.
 fn crowded_take() -> Harness {

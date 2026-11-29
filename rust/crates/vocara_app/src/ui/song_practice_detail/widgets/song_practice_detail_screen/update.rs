@@ -106,6 +106,7 @@ impl SongPracticeDetailScreen {
                 self.absorb(fx, &mut step);
             }
             Message::SelectBus(id) => self.vm.select_bus(Some(&id)),
+            Message::RenameBus(id) => self.bus_action_on(id, BusAction::Rename, &mut step),
             // Selected first, as a take's lane is (`row_message`).
             Message::OpenBusMenu(id) => {
                 self.vm.select_bus(Some(&id));

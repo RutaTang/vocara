@@ -788,34 +788,54 @@ fn header<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
             ));
     }
     let content = column![top, Space::new().height(Length::Fill), controls].width(Length::Fill);
-    let area = mouse_area(Wrap::<Message, TapState>::new(
+    let area = header_taps(
+        content,
+        Message::Select,
+        Message::Rename,
+        Message::ContextMenu,
+    );
+    header_frame(area, accent, r.selected)
+}
+
+/// A lane header's taps over `content` (a take's or a bus's): a tap selects
+/// the lane (`on_select`), a second one on the name's row (the header's top
+/// half) within a double click's time and slop renames it (`on_rename`),
+/// as in a DAW, and a right-click opens its menu (`on_menu`). The first
+/// click of a double click selects; elsewhere on the header a double click
+/// is two taps. A press a control in it took (a button, the fader) is no
+/// tap.
+pub fn header_taps<'a, M: Clone + 'a>(
+    content: impl Into<Element<'a, M>>,
+    on_select: M,
+    on_rename: M,
+    on_menu: M,
+) -> Element<'a, M> {
+    mouse_area(Wrap::<M, TapState>::new(
         container(content).width(Length::Fill).height(Length::Fill),
-        Box::new(|state, event, bounds, cursor, shell| match event {
+        Box::new(move |state, event, bounds, cursor, shell| match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
                 if cursor.is_over(bounds) && !shell.is_event_captured() {
-                    shell.publish(Message::ContextMenu);
+                    shell.publish(on_menu.clone());
                 }
             }
             _ => {
                 if let Some(at) = state.update(event, bounds, cursor, shell.is_event_captured()) {
-                    // A double click on the name's row renames the take, as
-                    // in a DAW; it only selected it. Its first click selects.
                     let on_name = at.y < bounds.y + bounds.height / 2.0;
                     let double = state.last_tap.take().is_some_and(|(p, t)| {
                         t.elapsed() <= DOUBLE_TAP_TIMEOUT && p.distance(at) <= DOUBLE_TAP_SLOP
                     });
                     if double && on_name {
-                        shell.publish(Message::Rename);
+                        shell.publish(on_rename.clone());
                     } else {
                         state.last_tap = Some((at, Instant::now()));
-                        shell.publish(Message::Select);
+                        shell.publish(on_select.clone());
                     }
                 }
             }
         }),
     ))
-    .interaction(mouse::Interaction::Pointer);
-    header_frame(area, accent, r.selected)
+    .interaction(mouse::Interaction::Pointer)
+    .into()
 }
 
 /// The add-note button's tooltip (and label).

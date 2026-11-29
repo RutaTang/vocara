@@ -82,8 +82,8 @@ use crate::ui::song_practice_detail::widgets::track_context_menu::{
 };
 use crate::ui::song_practice_detail::widgets::track_row::bus_color;
 use crate::ui::song_practice_detail::widgets::track_row::{
-    bus_auto_color, colour_menu, header_frame, header_name, take_color, track_menu_button,
-    track_row, TIMELINE_H_MARGIN, TRACK_HEADER_W, TRACK_ROW_HEIGHT,
+    bus_auto_color, colour_menu, header_frame, header_name, header_taps, take_color,
+    track_menu_button, track_row, TIMELINE_H_MARGIN, TRACK_HEADER_W, TRACK_ROW_HEIGHT,
 };
 use crate::ui::song_practice_detail::widgets::vocal_tract_engine;
 use crate::ui::song_practice_detail::widgets::vocal_tract_view::{self, VocalTract};
@@ -983,14 +983,18 @@ impl SongPracticeDetailScreen {
         ]
         .width(Length::Fill)
         .height(Length::Fill);
-        let header = mouse_area(
-            button(header_frame(content, accent, selected))
-                .padding(0)
-                .style(bare_button)
-                .on_press(Message::SelectBus(id.clone())),
-        )
-        .on_right_press(Message::OpenBusMenu(id.clone()))
-        .interaction(mouse::Interaction::Pointer);
+        // Taps as a take's header takes them: a double click on its name
+        // renames the bus (it only selected it).
+        let header = header_frame(
+            header_taps(
+                content,
+                Message::SelectBus(id.clone()),
+                Message::RenameBus(id.clone()),
+                Message::OpenBusMenu(id.clone()),
+            ),
+            accent,
+            selected,
+        );
         let menu = (self.menu.as_ref() == Some(&OpenMenu::Bus(bus.id.clone()))).then(|| {
             bus_context_menu(&BusMenu {
                 current_color_value: bus.color_value,
