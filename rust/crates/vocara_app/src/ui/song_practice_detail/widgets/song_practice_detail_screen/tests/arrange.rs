@@ -183,9 +183,10 @@ fn a_takes_rename_and_delete_say_take_and_the_backings_say_track() {
     let Dialog::Confirm(delete) = asked(&mut h, "acc", TrackAction::Delete) else {
         panic!("a confirmation");
     };
+    // A backing has no notes to lose.
     assert_eq!(
         delete.body.as_deref(),
-        Some("This removes the track, its audio file and its notes.")
+        Some("This removes the track and its audio file.")
     );
 }
 
@@ -708,6 +709,67 @@ fn the_delete_clip_question_names_the_clip_by_its_take_and_start() {
         assert!(body.starts_with(said), "{body}");
         h.answer(DialogResult::Confirmed(false));
     }
+}
+
+// The clip-delete question said it removed "the notes inside it", though
+// another clip's notes lying under the clip stay: it counts what goes, the
+// notes and technique markers the clip owns.
+#[test]
+fn the_delete_clip_question_counts_the_notes_and_markers_the_clip_owns() {
+    use vocara_model::models::audio_track::AudioClip;
+    use vocara_model::models::practice_note::PracticeNote;
+    use vocara_model::models::technique_marker::TechniqueMarker;
+    let clip = |id: &str, start_ms: i64| AudioClip {
+        id: id.into(),
+        audio_file_path: format!("/pool/{id}.wav"),
+        duration_ms: 4000,
+        start_ms,
+        waveform_peaks: Vec::new(),
+    };
+    let note = |id: &str, position_ms: i64| PracticeNote {
+        id: id.into(),
+        position_ms,
+        end_ms: None,
+        content: id.into(),
+        created_at: at(),
+        updated_at: at(),
+    };
+    let mut t1 = take("t1", "Take 1");
+    t1.clips = vec![clip("a", 0), clip("b", 5000)];
+    t1.notes = vec![note("on a", 1000), note("on b", 6000), note("also b", 7000)];
+    t1.technique_markers = vec![TechniqueMarker {
+        id: "m1".into(),
+        position_ms: 2000,
+        end_ms: None,
+        technique_id: "T1".into(),
+        technique_name: "Twang".into(),
+        created_at: at(),
+        updated_at: at(),
+    }];
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![t1]),
+        ..Setup::default()
+    });
+    let mut asked = |clip: &str| {
+        h.send(Message::Row {
+            track_id: "t1".into(),
+            message: track_row::Message::ClipContextMenu(clip.into()),
+        });
+        h.click("Delete clip");
+        let Dialog::Confirm(confirm) = h.dialog() else {
+            panic!("a confirmation");
+        };
+        let body = confirm.body.clone().unwrap_or_default();
+        h.answer(DialogResult::Confirmed(false));
+        body
+    };
+    let a = asked("a");
+    assert!(
+        a.ends_with(", its audio file and its 1 note and 1 technique marker."),
+        "{a}"
+    );
+    let b = asked("b");
+    assert!(b.ends_with(", its audio file and its 2 notes."), "{b}");
 }
 
 // A trackpad's pinch over the arrange did nothing. Fingers moving apart

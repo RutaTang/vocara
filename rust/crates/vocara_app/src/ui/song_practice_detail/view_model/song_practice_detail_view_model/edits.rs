@@ -1525,6 +1525,29 @@ impl SongPracticeDetailViewModel {
         })));
     }
 
+    /// How many of take `track_id`'s notes and technique markers deleting
+    /// its clip `clip_id` takes with it: those the clip owns (see
+    /// `ClipOwners`), as [`SongPracticeDetailViewModel::delete_clip`] drops
+    /// them. What its question counts.
+    pub fn clip_marks(&mut self, track_id: &str, clip_id: &str) -> (usize, usize) {
+        let Some(track) = self.c.track_by_id(track_id) else {
+            return (0, 0);
+        };
+        self.c.settle_clip_owners();
+        let owners = &self.c.clip_owners;
+        let notes = track
+            .notes
+            .iter()
+            .filter(|n| owners.owns_note(&track, &n.id, clip_id))
+            .count();
+        let markers = track
+            .technique_markers
+            .iter()
+            .filter(|m| owners.owns_marker(&track, &m.id, clip_id))
+            .count();
+        (notes, markers)
+    }
+
     /// Deletes a single clip from a lane (Logic / Cubase style), keeping the
     /// lane and its other clips. The notes and technique markers it owns
     /// (see `ClipOwners`) go with it, as the dialog says. Use
