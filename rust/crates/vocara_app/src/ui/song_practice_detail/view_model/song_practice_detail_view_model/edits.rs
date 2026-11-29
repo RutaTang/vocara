@@ -2518,6 +2518,11 @@ impl SongPracticeDetailViewModel {
         if self.refuses_structural_edit() {
             return self.finish();
         }
+        // Said, as Split says it: the menu closed and nothing happened.
+        if track.clips.is_empty() {
+            self.c.toast("An empty take has no audio to analyze.");
+            return self.finish();
+        }
         if !self.c.take_gate() {
             return self.finish();
         }
