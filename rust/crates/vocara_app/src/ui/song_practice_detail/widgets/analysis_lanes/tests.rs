@@ -1469,6 +1469,35 @@ fn points_too_close_to_draw_apart_share_one_cluster_at_the_first_ones_time() {
     );
 }
 
+// The playhead was drawn over a marker's pill and cut its text ("Twan|g"):
+// it breaks around a chip's label, and crosses the lane above and below it.
+#[test]
+fn the_playhead_breaks_around_a_chips_label() {
+    crate::ui::core::theme::font::install();
+    let mut t = track(0, 10_000);
+    t.notes = vec![note("n", 5_000, None, "Twang")];
+    let dur = 10_000;
+    let body = f64::from(LANE_W - TRACK_HEADER_W);
+    let x = |ms: i64| TRACK_HEADER_W + lane_x_of(ms, dur, 0, body) as f32;
+    let lit = |px: [u8; 4]| px[..3].iter().all(|&c| c > 200);
+    let mut ui = LiveUi::new(Size::new(LANE_W, 56.0));
+    let label = ui
+        .find(notes_lane(&t, dur, 0, 5_200), "Twang")
+        .expect("the label")
+        .bounds();
+    let at = x(5_200);
+    assert!(label.x < at && at < label.x + label.width, "{label:?} {at}");
+    let column = at.floor() as usize;
+    // Under the text, on the pill's face: no line; above the pill: the line.
+    let face = (label.y + label.height + 1.0) as usize;
+    let frame = ui.snapshot(notes_lane(&t, dur, 0, 5_200));
+    assert!(!lit(frame.pixel(column, face)), "through the pill");
+    assert!(lit(frame.pixel(column, 2)), "above it");
+    // Clear of the pill: down the lane.
+    let frame = ui.snapshot(notes_lane(&t, dur, 0, 2_000));
+    assert!(lit(frame.pixel(x(2_000).floor() as usize, face)));
+}
+
 // Two notes at 23.7 s and 23.9 s, at the end of a 24 s timeline, drew as one
 // pill with no count, held back by its glyph alone: it read as one note.
 #[test]

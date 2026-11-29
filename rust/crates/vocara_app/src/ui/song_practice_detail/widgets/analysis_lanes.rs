@@ -83,7 +83,7 @@ use crate::ui::core::widgets::spectrogram_painter::{
     FrequencyGridPainter, PowerSpectrumPainter, RenderRequest, Rendered, SpectrogramImage,
 };
 use crate::ui::core::widgets::studio_text::studio_text;
-use crate::ui::core::widgets::waveform_painter::PlayheadPainter;
+use crate::ui::core::widgets::waveform_painter::{crisp, line_runs, playhead_x, PlayheadPainter};
 use crate::ui::core::widgets::wrap::Wrap;
 pub use crate::ui::song_practice_detail::view_model::analysis_cache::AnalysisLane;
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
@@ -2008,8 +2008,13 @@ fn marker_lane<'a>(
         // In timeline order: each label stops at the next marker's start,
         // and a later marker draws over an earlier one's bar.
         chips.sort_by(|a, b| a.left.total_cmp(&b.left));
-        layers.push(MarkerChips::new(chips, CHIP_INSET).into());
-        layers.push(playhead_layer(position_ms, dur, view_start));
+        // The playhead with them, broken where a chip's label is: drawn
+        // over them, it cut a pill's text in two ("Twan|g").
+        layers.push(
+            MarkerChips::new(chips, CHIP_INSET)
+                .playhead(position_ms, dur, view_start)
+                .into(),
+        );
         Element::from(
             container(iced::widget::Stack::with_children(layers))
                 .width(Length::Fill)
@@ -2130,6 +2135,9 @@ pub(crate) struct MarkerChips<'a> {
     /// Each chip's elements in drawing order: a range's bar, then its label.
     elements: Vec<Element<'a, Message>>,
     inset: f32,
+    /// The playhead drawn over the chips (its time, the timeline's length
+    /// and the view's start), broken around their labels.
+    playhead: Option<(i64, i64, i64)>,
 }
 
 impl<'a> MarkerChips<'a> {
@@ -2148,9 +2156,22 @@ impl<'a> MarkerChips<'a> {
             chips: places,
             elements,
             inset,
+            playhead: None,
         }
     }
+
+    /// The lane's playhead at `position_ms` (of a `dur` timeline, the view
+    /// from `view_start`), drawn over the chips and broken where it would
+    /// cross a label ([`line_runs`]): a pill's face, a range's glyph and
+    /// text. It crosses a range's bar elsewhere.
+    pub(crate) fn playhead(mut self, position_ms: i64, dur: i64, view_start: i64) -> Self {
+        self.playhead = Some((position_ms, dur, view_start));
+        self
+    }
 }
+
+/// How far the lane's playhead stops above and below a chip's label.
+const CHIP_CLEARANCE: f32 = 1.0;
 
 impl Widget<Message, Theme, Renderer> for MarkerChips<'_> {
     fn size(&self) -> Size<Length> {
@@ -2237,6 +2258,42 @@ impl Widget<Message, Theme, Renderer> for MarkerChips<'_> {
             element
                 .as_widget()
                 .draw(tree, renderer, theme, style, child, cursor, viewport);
+        }
+        let bounds = layout.bounds();
+        let Some((position_ms, dur, view_start)) = self.playhead else {
+            return;
+        };
+        let Some(x) = playhead_x(position_ms, view_start, dur, f64::from(bounds.width)) else {
+            return;
+        };
+        let x = crisp(x as f32);
+        // The labels' boxes, in the lane: each chip's last element.
+        let mut children = layout.children();
+        let labels: Vec<Rectangle> = self
+            .chips
+            .iter()
+            .filter_map(|&(_, bar, _)| {
+                if bar.is_some() {
+                    children.next();
+                }
+                children.next().map(|label| {
+                    let b = label.bounds();
+                    Rectangle::new(b.position() - (bounds.position() - Point::ORIGIN), b.size())
+                })
+            })
+            .collect();
+        for (top, bottom) in line_runs(x, bounds.height, &labels, CHIP_CLEARANCE) {
+            renderer::Renderer::fill_quad(
+                renderer,
+                renderer::Quad {
+                    bounds: Rectangle::new(
+                        Point::new(bounds.x + x - 0.5, bounds.y + top),
+                        Size::new(1.0, bottom - top),
+                    ),
+                    ..renderer::Quad::default()
+                },
+                Studio::PLAYHEAD,
+            );
         }
     }
 
