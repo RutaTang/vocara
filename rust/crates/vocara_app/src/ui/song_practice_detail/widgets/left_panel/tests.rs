@@ -994,11 +994,11 @@ fn the_summary_says_why_it_shows_nothing() {
         selected_track: None,
         ..summary(&take)
     };
-    assert!(summary_texts(none).contains(&"Select a take to see its analysis.".to_string()));
+    // As every tab says it.
+    assert!(summary_texts(none).contains(&voiceprint_view::SELECT_TAKE_HINT.to_string()));
     let mut backing = vocal("b");
     backing.kind = AudioTrackKind::Reference;
-    assert!(summary_texts(summary(&backing))
-        .contains(&"Backing track has no voice analysis.".to_string()));
+    assert!(summary_texts(summary(&backing)).contains(&voiceprint_view::BACKING_HINT.to_string()));
     let loading = VoiceSummary {
         metrics_loading: true,
         ..summary(&take)

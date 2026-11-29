@@ -78,6 +78,7 @@ use self::readouts::{Readouts, Row, Status};
 use self::spring::{PoseSpring, Spring};
 use crate::ui::core::theme::{alpha, boxed, font, type_scale, Studio};
 use crate::ui::core::widgets::controls::{labelled, segmented};
+use crate::ui::core::widgets::studio_hint::studio_hint;
 use crate::ui::core::widgets::studio_text::studio_text;
 
 pub use self::pose::TractPose;
@@ -292,6 +293,13 @@ impl VocalTractState {
     pub fn feed_unavailable(&mut self, clock: f64, now: Instant) {
         self.feed(None, clock, now);
         self.why_none = Some(Status::Unavailable);
+    }
+
+    /// Takes in that the backing track is selected, which has no voice to
+    /// read. The figure rests.
+    pub fn feed_backing(&mut self, clock: f64, now: Instant) {
+        self.feed(None, clock, now);
+        self.why_none = Some(Status::Backing);
     }
 
     /// Takes in that the take selected has no audio in it yet: it said "No
@@ -538,12 +546,38 @@ const HEADER_GAP: f32 = 8.0;
 pub fn vocal_tract_view(v: VocalTract<'_>) -> Element<'_, Message> {
     let state = v.state;
     let header = header(v.live, v.source, state.view());
+    let readouts = state.readouts();
+    // A take with no audio, the backing track or no take: said as every tab
+    // says it, in the middle of the tab, under the header and its Take and
+    // Live switch. In the readouts' column it sat low and, on a short dock,
+    // out of view.
+    let nothing = match readouts.status {
+        Status::NoAudio => Some(format!(
+            "{}\n{}",
+            super::analysis_lanes::NO_AUDIO_HINT,
+            super::voiceprint_view::LIVE_HINT
+        )),
+        Status::Backing => Some(super::voiceprint_view::backing_selected(true)),
+        Status::NoTake if !v.live => Some(super::voiceprint_view::SELECT_TAKE_HINT.to_string()),
+        _ => None,
+    };
+    if let Some(hint) = nothing {
+        return container(column![header, studio_hint(hint)].spacing(HEADER_GAP))
+            .padding(Padding {
+                top: 12.0,
+                right: 16.0,
+                bottom: 14.0,
+                left: 16.0,
+            })
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
     let well = well(state);
     let left = column![header, well]
         .spacing(HEADER_GAP)
         .width(Length::Fill)
         .height(Length::Fill);
-    let readouts = state.readouts();
     let panel = container(responsive(move |size| {
         readouts::panel(&readouts, size.height)
     }))

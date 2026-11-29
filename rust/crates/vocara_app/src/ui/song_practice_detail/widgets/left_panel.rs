@@ -1483,10 +1483,11 @@ use crate::ui::core::theme as studio_theme;
 /// this take." at the top while every other tab said its own centred.
 pub fn voice_summary_view<'a>(summary: VoiceSummary<'a>) -> Element<'a, Message> {
     let Some(track) = summary.selected_track else {
-        return studio_hint("Select a take to see its analysis.").into();
+        return studio_hint(voiceprint_view::SELECT_TAKE_HINT).into();
     };
+    // As every tab says it; the summary does not show the mic.
     if track.is_backing() {
-        return studio_hint("Backing track has no voice analysis.").into();
+        return studio_hint(voiceprint_view::backing_selected(false)).into();
     }
     if summary.spectrogram_loading || summary.metrics_loading {
         return studio_hint(voiceprint_view::ANALYZING_HINT)

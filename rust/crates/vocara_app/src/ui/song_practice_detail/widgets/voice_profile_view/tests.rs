@@ -347,7 +347,9 @@ fn a_backing_track_is_not_analyzed() {
     };
     for (name, view) in VIEWS {
         assert!(
-            simulator(view, &src).find(SELECT_TAKE_HINT).is_ok(),
+            simulator(view, &src)
+                .find(crate::ui::song_practice_detail::widgets::voiceprint_view::BACKING_HINT)
+                .is_ok(),
             "{name}"
         );
     }

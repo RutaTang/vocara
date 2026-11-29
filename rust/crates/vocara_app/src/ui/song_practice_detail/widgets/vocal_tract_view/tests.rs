@@ -862,7 +862,7 @@ fn the_panel_rests_calmly_without_a_voice_or_a_take() {
     assert_eq!(r.vowel, None);
     let mut ui = iced_test::simulator(view_of(&st, false));
     assert!(ui
-        .find("Select a recorded take, or switch to Live.")
+        .find(crate::ui::song_practice_detail::widgets::voiceprint_view::SELECT_TAKE_HINT)
         .is_ok());
     let st = fed(1.0, 2.0);
     assert_eq!(
@@ -1005,6 +1005,44 @@ fn the_panel_says_when_the_estimate_is_being_worked_out() {
     assert!(matches!(st.readouts().status, Status::Voiced { .. }));
     st.feed(None, 1.2, now);
     assert_eq!(st.readouts().status, Status::NoTake);
+}
+
+// An empty take's message sat low in the readouts' column, under the
+// figure, and at the dock's least height it was scrolled out of view. It is
+// in the middle of the tab, under the header, as every tab has it, and in
+// view however short the dock.
+#[test]
+fn an_empty_takes_message_is_in_view_at_every_dock_height() {
+    use crate::ui::song_practice_detail::widgets::analysis_lanes::NO_AUDIO_HINT;
+    use crate::ui::song_practice_detail::widgets::voiceprint_view::{backing_selected, LIVE_HINT};
+    let mut settings = crate::app::settings();
+    settings.fonts = crate::ui::core::theme::font::FACES
+        .iter()
+        .copied()
+        .map(std::borrow::Cow::Borrowed)
+        .collect();
+    let now = Instant::now();
+    let mut no_audio = VocalTractState::new();
+    no_audio.feed_no_audio(1.0, now);
+    let mut backing = VocalTractState::new();
+    backing.feed_backing(1.0, now);
+    for (st, said) in [
+        (&no_audio, format!("{NO_AUDIO_HINT}\n{LIVE_HINT}")),
+        (&backing, backing_selected(true)),
+    ] {
+        // The dock's least (160 less its tab bar), its default, and taller.
+        for h in [124.0, 160.0, 274.0, 400.0] {
+            let mut ui = iced_test::Simulator::with_size(
+                settings.clone(),
+                Size::new(1100.0, h),
+                view_of(st, false),
+            );
+            let hint = ui.find(said.as_str()).expect("the message");
+            assert_eq!(hint.visible_bounds(), Some(hint.bounds()), "{said} at {h}");
+            assert!(ui.find("Source").is_ok(), "the header, its switch");
+            assert!(ui.find("No audio").is_err(), "no status column");
+        }
+    }
 }
 
 // Live with the model ready and nothing from the mic yet (no input, no

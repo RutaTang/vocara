@@ -986,7 +986,8 @@ impl SongPracticeDetailScreen {
         if !readable {
             match selected {
                 Some(take) if !take.is_backing() => self.vocal_tract.feed_no_audio(clock, now),
-                _ => self.vocal_tract.feed(None, clock, now),
+                Some(_) => self.vocal_tract.feed_backing(clock, now),
+                None => self.vocal_tract.feed(None, clock, now),
             }
             return;
         }

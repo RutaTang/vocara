@@ -339,9 +339,11 @@ fn a_backing_track_is_not_analyzed() {
         ..analyzed(&sine(4800, 220.0, SR as f64))
     };
     let state = synced(&src);
+    // One message on every tab, with the Live hint where the tab shows the
+    // mic (all of these do).
     for (name, tab) in TABS {
         let mut ui = simulator(tab, &src, &state, DOCK);
-        assert!(ui.find(SELECT_TAKE_HINT).is_ok(), "{name}");
+        assert!(ui.find(backing_selected(true)).is_ok(), "{name}");
     }
 }
 
@@ -620,8 +622,12 @@ fn every_live_tab_waits_titled_with_its_badge_and_a_word() {
         (ltas as Tab, "LTAS · running average", Some(LTAS_LIVE_HINT)),
         (register as Tab, "Register", Some(REGISTER_LIVE_HINT)),
         (pitch as Tab, "Tuner", None),
-        (timbre as Tab, "Timbre", None),
+        // Its numbers are the mic's: it said only that its curves were
+        // for recorded takes, where an empty take sent the singer to Live.
+        (timbre as Tab, "Timbre", Some(TIMBRE_LIVE_HINT)),
         (vowel as Tab, "Vowel space · F1 × F2", None),
+        // Waiting, not "None / straight tone" before a note was heard.
+        (vibrato as Tab, "Vibrato", Some("no note yet")),
     ] {
         let shown = texts(&mut simulator(tab, &src, &state, DOCK));
         for label in [Some(title), Some("Live"), hint].into_iter().flatten() {
@@ -630,6 +636,7 @@ fn every_live_tab_waits_titled_with_its_badge_and_a_word() {
                 "{title}: {label} in {shown:?}"
             );
         }
+        assert!(!shown.iter().any(|t| t == "straight tone"), "{title}");
     }
 }
 

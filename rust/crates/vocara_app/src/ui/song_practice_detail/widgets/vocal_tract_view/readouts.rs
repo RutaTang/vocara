@@ -139,6 +139,8 @@ pub enum Status {
     Resting,
     /// No voice yet in what is read (on Live, `live`): no shape to hold.
     NotSung { live: bool },
+    /// The backing track is selected: it has no voice to read.
+    Backing,
     /// Take mode with no take to read.
     NoTake,
     /// Take mode with a take that has no audio in it yet.
@@ -704,6 +706,13 @@ fn status_column<'a>(status: &Status, gap: f32, top: f32) -> Element<'a, Message
             Studio::TEXT_SECONDARY,
             false,
             "No voice at the playhead yet.".to_string(),
+        ),
+        Status::Backing => (
+            "Backing track",
+            Studio::TEXT_FAINT,
+            Studio::TEXT_SECONDARY,
+            false,
+            super::super::voiceprint_view::BACKING_HINT.to_string(),
         ),
         Status::NoTake => (
             "No take selected",
