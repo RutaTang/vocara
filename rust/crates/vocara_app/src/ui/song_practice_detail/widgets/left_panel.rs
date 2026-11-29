@@ -86,7 +86,7 @@ use crate::ui::core::widgets::controls::{
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::line_icon::{self, glyphs, line_icon_inherit};
-use crate::ui::core::widgets::material_tooltip::material_tooltip;
+use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
 use crate::ui::core::widgets::studio_controls::{fader_db, studio_pan_knob};
 use crate::ui::core::widgets::studio_hint::{spinner, studio_hint};
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -1071,7 +1071,8 @@ fn scrolled<'a, M: 'a>(content: Column<'a, M>) -> Element<'a, M> {
 }
 
 /// The selected channel's identity (`_TakeHeader`, `_BusBody`'s header):
-/// an 8 px colour square (radius 2) and the name in 13 px semibold, the
+/// an 8 px colour square (radius 2) and the name in 13 px semibold (cut in
+/// the middle, whole in a tooltip: a bus and its copy read apart), the
 /// meta under it in 11 px `TEXT_FAINT`, set in past the square. `closed`:
 /// nothing follows inside the block (no preset row), so it ends with its
 /// own padding and hairline.
@@ -1088,13 +1089,16 @@ fn identity_block<'a, M: 'a>(
                 2.0,
                 None
             )),
-            studio_text(name)
-                .size(type_scale::TITLE)
-                .font(font::SEMIBOLD)
-                .line_height(Pixels(18.0))
-                .color(Studio::TEXT_PRIMARY)
-                .width(Length::Fill)
-                .ellipsis(1),
+            name_tooltip(
+                studio_text(name)
+                    .size(type_scale::TITLE)
+                    .font(font::SEMIBOLD)
+                    .line_height(Pixels(18.0))
+                    .color(Studio::TEXT_PRIMARY)
+                    .width(Length::Fill)
+                    .ellipsis_middle(),
+                name,
+            ),
         ]
         .spacing(8)
         .align_y(Vertical::Center),

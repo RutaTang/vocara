@@ -46,6 +46,7 @@ use crate::ui::core::widgets::cap_label::cap_label;
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, StudioPrompt};
 use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, no_scrollbar, scrollable};
 use crate::ui::core::widgets::gesture::{any_tap_event, AnyTap};
+use crate::ui::core::widgets::material_tooltip::name_tooltip;
 use crate::ui::core::widgets::studio_text::studio_text;
 
 // ------------------------------------------------------------------- tints
@@ -464,13 +465,16 @@ pub fn technique_marker_menu<'a>(
 ) -> Element<'a, MarkerAction> {
     let header = container(
         row![
-            studio_text(name.to_string())
-                .size(type_scale::BODY)
-                .line_height(Pixels(type_scale::LINE))
-                .font(font::MEDIUM)
-                .color(Studio::TEXT_PRIMARY)
-                .width(Length::Fill)
-                .ellipsis(1),
+            name_tooltip(
+                studio_text(name.to_string())
+                    .size(type_scale::BODY)
+                    .line_height(Pixels(type_scale::LINE))
+                    .font(font::MEDIUM)
+                    .color(Studio::TEXT_PRIMARY)
+                    .width(Length::Fill)
+                    .ellipsis_middle(),
+                name,
+            ),
             studio_text(time.to_string())
                 .size(type_scale::LABEL)
                 .line_height(Pixels(type_scale::LINE))

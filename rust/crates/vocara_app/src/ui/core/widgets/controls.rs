@@ -43,7 +43,7 @@ use iced::{
 
 use super::gesture::{DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT, PRECISE_PAN_SLOP};
 use super::line_icon::{glyphs, line_icon_inherit, line_icon_stroked, Glyph};
-use super::material_tooltip::material_tooltip;
+use super::material_tooltip::{material_tooltip, name_tooltip};
 use super::studio_text::studio_text;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, font, height, radius, type_scale, Studio};
@@ -605,6 +605,10 @@ fn label_text<'a, M: 'a>(label: impl Into<Cow<'a, str>>, size: f32) -> Element<'
 /// send): 22 px, radius 5, `SURFACE_RAISED` with an inset `BORDER_STRONG`
 /// outline, 11 px text, an up-down chevron in `TEXT_FAINT` on the right.
 /// Build with [`popup_button`]; the menu it opens is the caller's.
+///
+/// Its label is mostly a name the user gave (a bus, an interpretation):
+/// too long, it is cut in the middle, so a bus and its copy still read
+/// apart ("Long Rever…copy"), and shows whole in a tooltip.
 pub struct PopupButton<'a, M> {
     label: Cow<'a, str>,
     on_press: Option<M>,
@@ -657,13 +661,16 @@ pub const POPUP_CHROME_WIDTH: f32 = 8.0 + 6.0 + 8.0 + 10.0;
 impl<'a, M: Clone + 'a> From<PopupButton<'a, M>> for Element<'a, M> {
     fn from(b: PopupButton<'a, M>) -> Self {
         let placeholder = b.placeholder;
-        let mut label = container(label_text(b.label, type_scale::LABEL)).width(
-            if matches!(b.width, Length::Shrink) {
-                Length::Shrink
-            } else {
-                Length::Fill
-            },
-        );
+        let name = b.label.to_string();
+        let face = studio_text(b.label)
+            .size(type_scale::LABEL)
+            .line_height(iced::Pixels(type_scale::LINE))
+            .ellipsis_middle();
+        let mut label = container(face).width(if matches!(b.width, Length::Shrink) {
+            Length::Shrink
+        } else {
+            Length::Fill
+        });
         if let Some(max) = b.max_width {
             label = label.max_width((max - POPUP_CHROME_WIDTH).max(0.0));
         }
@@ -673,7 +680,7 @@ impl<'a, M: Clone + 'a> From<PopupButton<'a, M>> for Element<'a, M> {
         ]
         .spacing(8)
         .align_y(Vertical::Center);
-        button(container(content).center_y(Length::Fill))
+        let target = button(container(content).center_y(Length::Fill))
             .padding(Padding {
                 top: 0.0,
                 right: 6.0,
@@ -702,8 +709,8 @@ impl<'a, M: Clone + 'a> From<PopupButton<'a, M>> for Element<'a, M> {
                     radius::CONTROL,
                     Some(Studio::BORDER_STRONG),
                 )
-            })
-            .into()
+            });
+        name_tooltip(target, name)
     }
 }
 

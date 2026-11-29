@@ -42,7 +42,9 @@
 //! Its width is the laid-out text's, as iced's `text`: an ellipsized line
 //! as wide as what it shows (at most the width it was given), a spaced one
 //! with its trailing spacing. Widget operations see the full text (as a
-//! Flutter finder reads `Text.data`), then, when it was cut, the text shown.
+//! Flutter finder reads `Text.data`), then, when it was cut, the text shown
+//! and a [`Cut`] mark (what a tooltip that shows a name only where it is
+//! cut asks: `MaterialTooltip::when_cut`).
 //!
 //! A canvas label with letter spacing or tabular figures is drawn with
 //! [`fill_spaced_text`] / [`fill_tabular_text`].
@@ -895,9 +897,14 @@ impl<M> Widget<M, Theme, Renderer> for StudioText<'_> {
         operation.text(None, layout.bounds(), &self.content);
         if let Some(shown) = &tree.state.downcast_ref::<State>().shown {
             operation.text(None, layout.bounds(), shown);
+            operation.custom(None, layout.bounds(), &mut Cut);
         }
     }
 }
+
+/// What a [`StudioText`] its ellipsis cut reports to operations (as
+/// `custom` state), after the text it shows.
+pub struct Cut;
 
 impl<'a, M: 'a> From<StudioText<'a>> for Element<'a, M> {
     fn from(text: StudioText<'a>) -> Self {

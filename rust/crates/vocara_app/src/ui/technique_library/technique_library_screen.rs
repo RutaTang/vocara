@@ -77,6 +77,7 @@ use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
 use crate::ui::core::widgets::controls::{icon_button, popup_button};
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable, Fading};
 use crate::ui::core::widgets::line_icon::glyphs;
+use crate::ui::core::widgets::material_tooltip::name_tooltip;
 use crate::ui::core::widgets::studio_button::studio_button;
 use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -940,13 +941,16 @@ fn card<'a>(t: &'a Technique, vm: &TechniqueLibraryViewModel) -> Element<'a, Mes
 /// `TEXT_SECONDARY`, two lines at most), then the tags and, at the right,
 /// the examples it has (an audio or video glyph and their count).
 fn card_face<'a>(t: &'a Technique, vm: &TechniqueLibraryViewModel) -> Element<'a, Message> {
-    let name = studio_text(t.name.as_str())
-        .size(type_scale::TITLE)
-        .font(font::SEMIBOLD)
-        .line_height(iced::Pixels(18.0))
-        .color(Studio::TEXT_PRIMARY)
-        .width(Length::Fill)
-        .ellipsis(1);
+    let name = name_tooltip(
+        studio_text(t.name.as_str())
+            .size(type_scale::TITLE)
+            .font(font::SEMIBOLD)
+            .line_height(iced::Pixels(18.0))
+            .color(Studio::TEXT_PRIMARY)
+            .width(Length::Fill)
+            .ellipsis_middle(),
+        t.name.as_str(),
+    );
     let subtitle = dart_string::trim(&t.summary);
     let summary: Element<'a, Message> = if subtitle.is_empty() {
         Space::new().into()

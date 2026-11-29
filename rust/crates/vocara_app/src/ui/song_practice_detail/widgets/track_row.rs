@@ -104,7 +104,7 @@ use crate::ui::core::theme::{alpha, boxed, clip, fill, font, type_scale, Studio}
 use crate::ui::core::widgets::controls::{icon_button, labelled, msr_button, MsrKind};
 use crate::ui::core::widgets::gesture::{DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, line_icon_inherit};
-use crate::ui::core::widgets::material_tooltip::material_tooltip;
+use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
 use crate::ui::core::widgets::opacity_layer::{opacity_layer, Effects as _};
 use crate::ui::core::widgets::studio_controls::studio_fader;
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -726,16 +726,20 @@ pub fn header_frame<'a, M: 'a>(
 }
 
 /// A header's name: 12 px medium `TEXT_PRIMARY`, as the user typed it,
-/// ellipsized.
+/// cut in the middle where it is too long and then whole in a tooltip (a
+/// take's or a bus's: cut at its end, a bus and its copy read alike).
 pub fn header_name<'a, M: 'a>(name: impl Into<String>) -> Element<'a, M> {
-    studio_text(name.into())
-        .size(type_scale::BODY)
-        .line_height(iced::Pixels(type_scale::LINE))
-        .font(font::MEDIUM)
-        .color(Studio::TEXT_PRIMARY)
-        .width(Length::Fill)
-        .ellipsis(1)
-        .into()
+    let name = name.into();
+    name_tooltip(
+        studio_text(name.clone())
+            .size(type_scale::BODY)
+            .line_height(iced::Pixels(type_scale::LINE))
+            .font(font::MEDIUM)
+            .color(Studio::TEXT_PRIMARY)
+            .width(Length::Fill)
+            .ellipsis_middle(),
+        name,
+    )
 }
 
 /// `_TrackHeader`: the fixed-width left control column for a track
