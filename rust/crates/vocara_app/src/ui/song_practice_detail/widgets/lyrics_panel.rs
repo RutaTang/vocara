@@ -1830,14 +1830,23 @@ fn sync_line<'a>(
             Studio::TEXT_DISABLED
         })
         .wrapping(Wrapping::None);
-    // At most two lines of 13 px text, the second ellipsized.
-    let words = studio_text(l.text.as_str())
-        .size(type_scale::TITLE)
-        .line_height(iced::Pixels(20.0))
-        .font(if target { font::MEDIUM } else { font::REGULAR })
-        .color(if target { Color::WHITE } else { UPCOMING_LINE })
-        .width(Length::Fill)
-        .ellipsis(2);
+    // At most two lines of 13 px text, the second cut at its end (a word
+    // too long for a line broken inside it, as every wrapped text is),
+    // and the whole line in a tooltip while cut: the end of a long line
+    // could not be read while syncing it.
+    let words = material_tooltip(
+        studio_text(l.text.as_str())
+            .size(type_scale::TITLE)
+            .line_height(iced::Pixels(20.0))
+            .font(if target { font::MEDIUM } else { font::REGULAR })
+            .color(if target { Color::WHITE } else { UPCOMING_LINE })
+            .width(Length::Fill)
+            .ellipsis(2),
+        l.text.as_str(),
+        6.0,
+    )
+    .max_width(TEXT_TIP_WIDTH)
+    .when_cut();
     let face = container(row![container(time).width(52), words].align_y(Vertical::Top))
         .padding([6, 8])
         .width(Length::Fill)
@@ -2040,8 +2049,8 @@ pub const TILE_HOVER: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.03);
 /// editor a tap opens.
 pub const NOTE_LINES: usize = 3;
 
-/// How wide a cut note's tooltip grows before it wraps.
-const NOTE_TIP_WIDTH: f32 = 320.0;
+/// How wide a cut note's or lyric's tooltip grows before it wraps.
+const TEXT_TIP_WIDTH: f32 = 320.0;
 
 /// `_NoteTile`: the note's time and text, at most [`NOTE_LINES`] lines of
 /// it cut at the end and whole in a tooltip while cut (and its take's name,
@@ -2061,7 +2070,7 @@ fn note_tile<'a>(
         note.content.as_str(),
         6.0,
     )
-    .max_width(NOTE_TIP_WIDTH)
+    .max_width(TEXT_TIP_WIDTH)
     .when_cut();
     let mut words = column![content].width(Length::Fill);
     if let Some(sub) = subtitle {

@@ -1893,6 +1893,46 @@ fn the_sync_list_stamps_the_line_tapped_and_shows_its_times() {
     );
 }
 
+// Sync mode shows a line in two lines at most, and a line with a word of
+// 70 letters was cut inside the word with no way to read its end while
+// syncing it. It is cut at its end, as every wrapped text is (the word
+// broken where the line ends), and reads whole in a tooltip while cut; a
+// tap still stamps it.
+#[test]
+fn a_cut_sync_line_reads_whole_in_a_tooltip() {
+    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
+    let word = "Pneumonoultramicroscopicsilicovolcanoconiosis".repeat(2);
+    let long = format!("Sing {}", &word[..65]);
+    assert_eq!(long.chars().count(), 70);
+    let mut lines = twelve_lines();
+    lines[2] = LyricLine::new(long.clone(), None);
+    let mut vm = Vm::reading(lines);
+    vm.set_lyrics_mode(LyricsMode::Sync);
+    let mut state = LyricsPanelState::new();
+    let size = Size::new(300.0, 600.0);
+    let mut ui = PanelUi::new(size);
+    sync(&mut ui, &mut state, &vm);
+    let cut = bounds_of(&mut ui, &state, &vm, &long)
+        .expect("the long line")
+        .bounds();
+    assert_eq!(cut.height, 2.0 * 20.0, "two lines: {cut:?}");
+    let whole = bounds_of(&mut ui, &state, &vm, "line 3")
+        .expect("a short line")
+        .bounds();
+    let text = vm.text.clone();
+    let as_text = move || text.clone();
+    let view = || right_panel(&state, vm.data(&as_text));
+    assert!(
+        tip_fades_in(size, cut.center(), view),
+        "cut: whole in a tip"
+    );
+    assert!(!tip_fades_in(size, whole.center(), view), "whole: none");
+    assert_eq!(
+        tap_label(&mut ui, &state, &vm, &long),
+        vec![Message::StampLyricAt(2)]
+    );
+}
+
 // ------------------------------------------------- the reveal's animation
 
 fn scroll_of(state: &LyricsPanelState, at: std::time::Instant) -> Option<f32> {
