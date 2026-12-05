@@ -174,9 +174,10 @@ impl fmt::Debug for PlaybackController {
 
 impl PlaybackController {
     /// What Play and Monitor say on an engine that failed to open: both did
-    /// nothing at all, and Monitor even showed itself on.
+    /// nothing at all, and Monitor even showed itself on. The app calls
+    /// what is open a practice (it said "reopen this song").
     pub const NO_DEVICE_MESSAGE: &'static str =
-        "No audio device is available. Connect one, then reopen this song.";
+        "No audio device is available. Connect one, then reopen this practice.";
 
     /// Shortest allowed loop span — also the "too close to a clip edge" guard
     /// the view model's split action reuses.
