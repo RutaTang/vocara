@@ -509,8 +509,8 @@ impl SongPracticeDetailViewModel {
         // saved the old value. Skip — that change's own save merges the
         // remote one and re-reads. The page is unchanged iff its practice is
         // `persisted` (see `Core::persisted`): a timeline the view changed
-        // alone is no change, or a reopen on a kept timeline skipped every
-        // remote change until the next save here wrote over it.
+        // alone is no change, or a fit or a growth skipped every remote
+        // change until the next save here wrote over it.
         let (Some(current), Some(persisted)) = (&self.c.practice, &self.c.persisted) else {
             return self.reload_done(then);
         };

@@ -2706,6 +2706,7 @@ impl SongPracticeDetailViewModel {
     #[must_use]
     pub fn delete_note(&mut self, track_id: &str, note_id: &str) -> Vec<Effect> {
         let (track_id, note_id) = self.mark_now(track_id, note_id);
+        let reach = self.timeline_reach();
         self.c.update_track(&track_id, &|t| AudioTrack {
             notes: t
                 .notes
@@ -2715,6 +2716,7 @@ impl SongPracticeDetailViewModel {
                 .collect(),
             ..t.clone()
         });
+        self.fit_timeline_after_mark_delete(reach);
         self.save(SaveThen::Nothing);
         self.finish()
     }
@@ -2787,6 +2789,7 @@ impl SongPracticeDetailViewModel {
     #[must_use]
     pub fn delete_technique_marker(&mut self, track_id: &str, marker_id: &str) -> Vec<Effect> {
         let (track_id, marker_id) = self.mark_now(track_id, marker_id);
+        let reach = self.timeline_reach();
         self.c.update_track(&track_id, &|t| AudioTrack {
             technique_markers: t
                 .technique_markers
@@ -2796,6 +2799,7 @@ impl SongPracticeDetailViewModel {
                 .collect(),
             ..t.clone()
         });
+        self.fit_timeline_after_mark_delete(reach);
         self.save(SaveThen::Nothing);
         self.finish()
     }

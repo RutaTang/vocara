@@ -1237,13 +1237,15 @@ impl Core {
     }
 
     /// The timeline is the view's: an opening lays the practice out on
-    /// what it holds ([`Core::open_timeline`]), and this grows it, tail
-    /// included, when the content outgrows it, but never shrinks it, so
-    /// moving a clip can't rescale the timeline; a delete fits it to what is
-    /// left ([`Core::fit_timeline_to_content`]). Grown to the content alone,
-    /// a new practice (opened on the 20 s placeholder) ended exactly where
-    /// its first import did, and no clip could be dragged to end past the
-    /// backing.
+    /// what it holds ([`Core::open_timeline`]), and this grows it to that
+    /// again, tail included, whenever the content reaches into the tail, but
+    /// never shrinks it, so moving a clip can't rescale the timeline; a
+    /// delete fits it to what is left ([`Core::fit_timeline_to_content`]).
+    /// Grown to the content alone, a new practice (opened on the 20 s
+    /// placeholder) ended exactly where its first import did, and no clip
+    /// could be dragged to end past the backing. Grown only once the content
+    /// passed its end, notes added at its very end got no tail, where Home's
+    /// card and the next opening gave them one.
     ///
     /// The practice's row keeps a length too, but a save writes it only
     /// along with a change to the rest of that row ([`Core::to_send`]), so
@@ -1254,18 +1256,21 @@ impl Core {
         let Some(practice) = self.practice.as_deref() else {
             return;
         };
-        let extent = practice.timeline_extent_ms();
+        let fitted = practice.opening_timeline_ms();
         let dur = practice.timeline_duration_ms;
-        if dur <= 0 || dur < extent {
-            self.set_timeline(timeline_for(extent));
+        if dur <= 0 || dur < fitted {
+            self.set_timeline(fitted);
         }
     }
 
     /// An opening's timeline: what it lays the practice out on, whatever
     /// length the practice's row kept (one a move or another device left
-    /// longer, a delete's that was never written there). The arrange's
-    /// kept view may then put back the one it was left with
-    /// ([`Core::restore_timeline`]).
+    /// longer, a delete's that was never written there), and whatever
+    /// length the page was left with: Home's card shows exactly this
+    /// (`list_practice_previews`), and reopened on a kept length the page
+    /// disagreed with the card it was opened from. The room a move left
+    /// past the content is not kept between openings; a clip dragged on
+    /// into the tail grows the timeline again ([`Core::ensure_timeline`]).
     fn open_timeline(&mut self) {
         if let Some(practice) = self.practice.as_deref() {
             let fitted = practice.opening_timeline_ms();
@@ -1291,22 +1296,6 @@ impl Core {
         }
     }
 
-    /// The timeline an opening restores as it was kept when the practice
-    /// was last left here, `ms` long over what reached `reach`: the room a
-    /// move left past the content is there again. Opened on the content
-    /// alone, a clip dragged left and then back after a reopen stopped at
-    /// the tail. Unless what the practice holds now reaches less far (a
-    /// delete or a move on another device since): then the opening's own
-    /// fit stands, as a delete here fits it.
-    fn restore_timeline(&mut self, ms: i64, reach: i64) {
-        let Some(practice) = self.practice.as_deref() else {
-            return;
-        };
-        if ms > 0 && practice.timeline_extent_ms() >= reach {
-            self.keep_timeline(ms);
-        }
-    }
-
     /// Puts this screen's timeline, `ms`, back on a model just read from
     /// the store, which carries the length the practice's row kept: grown
     /// if what was read outgrew it.
@@ -1318,9 +1307,9 @@ impl Core {
     /// Every change of the timeline goes through here. The timeline is the
     /// view's, and alone it is nothing a save writes ([`Core::to_send`]),
     /// so a page unchanged before it is unchanged after it: `persisted`
-    /// follows (see [`Core::persisted`]). Left behind, the kept timeline a
-    /// reopen puts back (or any fit or growth on a page with nothing
-    /// unsaved) held the page as changed: every remote reload was skipped
+    /// follows (see [`Core::persisted`]). Left behind, any fit or growth on
+    /// a page with nothing unsaved held the page as changed: every remote
+    /// reload was skipped
     /// from then on, and the next save here wrote the practice's row over
     /// the lyrics, title or mix another device had changed meanwhile.
     fn set_timeline(&mut self, ms: i64) {
@@ -1743,14 +1732,14 @@ impl SongPracticeDetailViewModel {
     // --- The arrange's view, kept between openings -----------------------------
 
     /// The arrange's view as it is: which takes are folded out (in order)
-    /// and the lanes each shows, the loop with its region, the timeline's
-    /// length with how far what it laid out reached
-    /// ([`Core::restore_timeline`]), the track or bus selected and the right
-    /// panel's tab. The kept document (`NoteOwnerStore::keep_view`):
-    /// `{"expanded": [<take id>], "lanes": {<take id>: [<lane>]}, "loop":
-    /// {"on", "start", "end", "follows"}, "timeline": {"ms", "reach"},
+    /// and the lanes each shows, the loop with its region, the track or bus
+    /// selected and the right panel's tab. Not the timeline's length: an
+    /// opening lays the practice out as Home's card does
+    /// ([`Core::open_timeline`]). The kept document
+    /// (`NoteOwnerStore::keep_view`): `{"expanded": [<take id>], "lanes":
+    /// {<take id>: [<lane>]}, "loop": {"on", "start", "end", "follows"},
     /// "selected": <track or bus id, or null>, "tab": "lyrics" | "notes" |
-    /// "techniques"}`.
+    /// "techniques"}`. A "timeline" an earlier build kept is passed over.
     fn view_state(&self) -> serde_json::Map<String, serde_json::Value> {
         use serde_json::{json, Map, Value};
         let (expanded, lanes) = self.analysis.fold_out();
@@ -1760,15 +1749,10 @@ impl SongPracticeDetailViewModel {
             by_take.insert(id.clone(), Value::Array(names));
         }
         let (on, start, end, follows) = self.playback.loop_state();
-        let timeline = self.c.practice.as_deref().map_or(
-            Value::Null,
-            |p| json!({"ms": p.timeline_duration_ms, "reach": p.timeline_extent_ms()}),
-        );
         let Value::Object(doc) = json!({
             "expanded": expanded,
             "lanes": by_take,
             "loop": {"on": on, "start": start, "end": end, "follows": follows},
-            "timeline": timeline,
             // A bus selected is kept as a take or the backing is: it
             // reopened on the backing.
             "selected": self.c.selected_bus_id.as_ref().or(self.c.selected_track_id.as_ref()),
@@ -1820,13 +1804,6 @@ impl SongPracticeDetailViewModel {
                 })
                 .unwrap_or_default();
             self.analysis_call(|a, h| a.restore_fold_out(expanded, lanes, h));
-            // Before the loop, which is held to it.
-            if let Some(t) = doc.get("timeline").and_then(|v| v.as_object()) {
-                let ms = |k: &str| t.get(k).and_then(|v| v.as_i64());
-                if let (Some(ms), Some(reach)) = (ms("ms"), ms("reach")) {
-                    self.c.restore_timeline(ms, reach);
-                }
-            }
             if let Some(l) = doc.get("loop").and_then(|v| v.as_object()) {
                 let flag = |k: &str| l.get(k).and_then(|v| v.as_bool());
                 let ms = |k: &str| l.get(k).and_then(|v| v.as_i64());
@@ -2768,6 +2745,29 @@ impl SongPracticeDetailViewModel {
         let (timeline, content) = (practice.timeline_duration_ms, practice.content_end_ms());
         if i64::try_from(self.position().as_millis()).unwrap_or(i64::MAX) > timeline {
             self.seek(Duration::from_millis(u64::try_from(content).unwrap_or(0)));
+        }
+    }
+
+    /// How far what the practice holds reaches
+    /// ([`SongPractice::timeline_extent_ms`]); 0 with none.
+    fn timeline_reach(&self) -> i64 {
+        self.c
+            .practice
+            .as_deref()
+            .map_or(0, SongPractice::timeline_extent_ms)
+    }
+
+    /// After a note, a marker or lyrics went: fitted as a clip's delete fits
+    /// it ([`Self::fit_timeline_after_delete`]) when what the practice holds
+    /// now reaches less far than `reach`, what it reached before. Deleted
+    /// past the audio, they left the timeline where they had grown it, over
+    /// nothing, where Home's card and the next opening fitted it to what was
+    /// left. A delete short of the end keeps the room a move left past the
+    /// content, and a re-timed lyric line is a move: tapped earlier while
+    /// playing, it would rescale the view under the playhead.
+    fn fit_timeline_after_mark_delete(&mut self, reach: i64) {
+        if self.timeline_reach() < reach {
+            self.fit_timeline_after_delete();
         }
     }
 

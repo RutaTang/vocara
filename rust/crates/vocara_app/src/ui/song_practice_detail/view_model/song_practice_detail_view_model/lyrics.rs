@@ -389,7 +389,10 @@ impl SongPracticeDetailViewModel {
     /// (Should the write fail, the revert re-seeds on the disk's text: see
     /// `revert_to`.)
     fn replace_lyrics(&mut self, lines: Vec<LyricLine>, then: LyricsThen) {
+        let reach = self.timeline_reach();
         let enqueued = self.set_lyrics(lines, then);
+        // Lines past the audio dropped (or their times): a delete there.
+        self.fit_timeline_after_mark_delete(reach);
         *self.c.sync_words.borrow_mut() = None;
         self.c.unsaved_from = Some(0);
         self.c.notify();
@@ -550,9 +553,11 @@ impl SongPracticeDetailViewModel {
                 ..l.clone()
             })
             .collect();
+        let reach = self.timeline_reach();
         if let Some(then) = self.set_lyrics(lines, LyricsThen::Nothing) {
             self.lyrics_saved(then, Ok(false));
         }
+        self.fit_timeline_after_mark_delete(reach);
         self.finish()
     }
 
