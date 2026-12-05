@@ -484,6 +484,108 @@ fn a_dialog_opened_as_another_closes_starts_afresh() {
     assert!(messages.is_empty(), "{messages:?}");
 }
 
+/// The answers given, in turn: which asking each answered (its name), and
+/// whether it confirmed.
+type Answers = Arc<std::sync::Mutex<Vec<(&'static str, bool)>>>;
+
+/// Asks `dialog` for the page on top, as a screen's `Update::dialog` does,
+/// its answer noted in `answers` under `name` (a confirmed answer navigates
+/// to Settings, any other is `Done`): what the asking handed the app.
+fn ask_noted(
+    app: &mut App,
+    dialog: impl Into<confirm_dialog::Dialog>,
+    name: &'static str,
+    answers: &Answers,
+) -> Vec<Message> {
+    use iced::futures::StreamExt;
+    use iced_test::runtime::Action;
+    let State::Running(running) = &mut app.state else {
+        panic!("running")
+    };
+    let page = running.router.top().0;
+    let answers = answers.clone();
+    let task = apply(
+        running,
+        PageUpdate {
+            task: Task::none(),
+            navigation: None,
+            dialog: Some(PendingDialog {
+                page,
+                dialog: dialog.into(),
+                on_result: Box::new(move |r| {
+                    answers.lock().unwrap().push((name, r.confirmed()));
+                    if r.confirmed() {
+                        Message::Navigate(Navigation::Push(Route::Settings))
+                    } else {
+                        Message::Done
+                    }
+                }),
+            }),
+        },
+    );
+    let Some(actions) = iced_test::runtime::task::into_stream(task) else {
+        return Vec::new();
+    };
+    iced::futures::executor::block_on(
+        actions
+            .filter_map(|action| async move {
+                match action {
+                    Action::Output(message) => Some(message),
+                    _ => None,
+                }
+            })
+            .collect(),
+    )
+}
+
+/// [`ask_noted`], its answer unnoted.
+fn ask(app: &mut App, dialog: impl Into<confirm_dialog::Dialog>) -> Vec<Message> {
+    ask_noted(app, dialog, "", &Answers::default())
+}
+
+/// The dialogs as the app's view stacks them over the page, the lowest
+/// first: a confirm dialog's title, after a "~" while it fades out.
+fn stacked(app: &App) -> Vec<String> {
+    let State::Running(running) = &app.state else {
+        panic!("running")
+    };
+    let title = |state: &DialogState| match state.dialog() {
+        confirm_dialog::Dialog::Confirm(dialog) => dialog.title.clone(),
+        _ => String::new(),
+    };
+    let mut stacked = Vec::new();
+    for depth in 0..=running.dialogs.len() {
+        stacked.extend(
+            running
+                .fading(depth)
+                .map(|c| format!("~{}", title(&c.state))),
+        );
+        stacked.extend(running.dialogs.get(depth).map(|d| title(&d.state)));
+    }
+    stacked
+}
+
+/// A dialog that opened another, both closed within the fade (Escape,
+/// then Escape): the top one's fade stopped being drawn as the one under
+/// it closed, and showed again over a dialog opened during it. Each fades
+/// out where it was, under any dialog opened since.
+#[test]
+fn every_fading_dialog_is_drawn_under_any_opened_since() {
+    let mut app = boot(None);
+    let cancel = |app: &mut App| app.update(Message::Dialog(confirm_dialog::Message::Cancel));
+    let _ = ask(&mut app, ConfirmDialog::new("A"));
+    let _ = ask(&mut app, ConfirmDialog::new("B"));
+    let _ = cancel(&mut app);
+    assert_eq!(stacked(&app), ["A", "~B"]);
+    let _ = cancel(&mut app);
+    assert_eq!(stacked(&app), ["~A", "~B"], "B over A");
+    let _ = ask(&mut app, ConfirmDialog::new("D"));
+    assert_eq!(stacked(&app), ["~A", "~B", "D"], "under D");
+    // Opened over one fading, and closed: over it.
+    let _ = cancel(&mut app);
+    assert_eq!(stacked(&app), ["~A", "~B", "~D"]);
+}
+
 #[test]
 fn a_page_that_leaves_takes_its_dialog_with_it() {
     let mut app = boot(Some("/settings"));

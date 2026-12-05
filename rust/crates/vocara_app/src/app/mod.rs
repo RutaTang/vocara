@@ -279,7 +279,8 @@ struct Running {
     /// The snack bars pages handed over, shown over the page on top.
     messenger: Messenger,
     /// The dialogs that closed, fading out (each dialog's route animation
-    /// running back), each over the dialogs that were under it.
+    /// running back), each over the dialogs that were under it: by depth,
+    /// and at a depth in the order they are drawn, the lowest first.
     closing: Vec<ClosingDialog>,
     /// The page transition running, if any.
     route: Option<RouteTransition>,
@@ -297,6 +298,26 @@ impl Running {
                 .route
                 .as_ref()
                 .is_some_and(|r| r.controller.is_animating(now))
+    }
+
+    /// The dialogs fading at `depth`, over the open dialogs under it and
+    /// under the one there, in the order they are drawn.
+    fn fading(&self, depth: usize) -> impl Iterator<Item = &ClosingDialog> {
+        self.closing.iter().filter(move |c| c.depth == depth)
+    }
+
+    /// Takes the open dialog at `depth` away. Those fading over it (one it
+    /// opened, closed a moment before) come down to its depth, over those
+    /// fading under it: they kept theirs, and were drawn only while as many
+    /// dialogs were open again, over any of those (a fade that vanished at
+    /// once, then showed over a dialog opened during it).
+    fn take_dialog(&mut self, depth: usize) -> OpenDialog {
+        for closing in &mut self.closing {
+            if closing.depth > depth {
+                closing.depth -= 1;
+            }
+        }
+        self.dialogs.remove(depth)
     }
 
     /// The pages as drawn at the last frame (see [`RouteTransition`]), each
@@ -848,19 +869,25 @@ impl App {
         };
         match open.state.step(message) {
             DialogStep::Closed(result) => {
+                let depth = running.dialogs.len() - 1;
+                // Over those fading under it, under those fading over it.
+                let drawn = running.closing.partition_point(|c| c.depth <= depth);
                 let OpenDialog {
                     state,
                     on_result,
                     mut motion,
                     ..
-                } = running.dialogs.pop().expect("checked above");
+                } = running.take_dialog(depth);
                 // It goes from wherever it got.
                 motion.close(Instant::now());
-                running.closing.push(ClosingDialog {
-                    depth: running.dialogs.len(),
-                    state,
-                    motion,
-                });
+                running.closing.insert(
+                    drawn,
+                    ClosingDialog {
+                        depth,
+                        state,
+                        motion,
+                    },
+                );
                 let message = on_result(result);
                 self.update(message)
             }
@@ -931,17 +958,11 @@ impl App {
                 // there closed starts afresh.
                 let now = running.now;
                 let fading = |depth: usize| {
-                    stack(
-                        running
-                            .closing
-                            .iter()
-                            .filter(|c| c.depth == depth)
-                            .map(|c| {
-                                inert(c.state.view_at(c.motion.fade(now)).map(Message::Dialog))
-                            }),
-                    )
-                    .width(Length::Fill)
-                    .height(Length::Fill)
+                    let fades = running.fading(depth).map(|c| {
+                        let view = c.state.view_at(c.motion.fade(now));
+                        inert(view.map(Message::Dialog))
+                    });
+                    stack(fades).width(Length::Fill).height(Length::Fill)
                 };
                 for (depth, open) in running.dialogs.iter().enumerate() {
                     layers = layers.push(fading(depth));
@@ -1182,7 +1203,9 @@ fn retire(
     gone: PageId,
     mut page: Page,
 ) -> (Task<Message>, Option<Box<Page>>) {
-    running.dialogs.retain(|d| d.page != gone);
+    while let Some(depth) = running.dialogs.iter().position(|d| d.page == gone) {
+        running.take_dialog(depth);
+    }
     running
         .messenger
         .adopt(page.take_snack_bars(), Instant::now());
