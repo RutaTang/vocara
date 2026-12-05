@@ -255,13 +255,15 @@ impl<'a, Message> TextEditor<'a, Message> {
         })
     }
 
-    /// Lays its text out to its caret, as cosmic-text lays out a cursor
-    /// an action moved at the next layout (the caret's line shaped, the
-    /// text scrolled to show it): for a caret moved on the content between
-    /// layouts.
-    fn lay_out_to_caret(&self, renderer: &Renderer) {
-        let mut internal = self.content.0.borrow_mut();
-        let bounds = internal.editor.bounds();
+    /// Lays `content`'s text out to its caret as the field lays out its
+    /// own (its text box, face, size, line height and wrapping), as
+    /// cosmic-text lays out a cursor an action moved at the next layout
+    /// (the caret's line shaped, the text scrolled to show it): for a caret
+    /// moved on the field's content between layouts, or for a copy of its
+    /// text to act on as the field would.
+    fn lay_out_to_caret(&self, content: &Content, renderer: &Renderer) {
+        let bounds = self.content.0.borrow().editor.bounds();
+        let mut internal = content.0.borrow_mut();
         internal.editor.update(
             bounds,
             self.font.unwrap_or_else(|| renderer.default_font()),
@@ -652,7 +654,7 @@ impl<'a, Message> TextEditor<'a, Message> {
                 self.content.0.borrow_mut().editor.perform(Action::Scroll {
                     lines: lines as i32,
                 });
-                self.lay_out_to_caret(renderer);
+                self.lay_out_to_caret(self.content, renderer);
                 self.drag(state, held.at, height, renderer, sink, shell);
                 shell.invalidate_layout();
             }
@@ -1409,9 +1411,15 @@ impl State {
     /// undo's or a redo's text waits, the caret it puts back. Published, a
     /// ⌘A or a ⌥← in the frame of a ⌘Z moved the owner's caret before the
     /// undo's was put back over it, and was lost.
+    ///
+    /// The text waiting is laid out first as the field lays out its own
+    /// (`lay_out`), so ↑ and ↓, the ends of a line, and ↑ or ↓ past the
+    /// first or the last line go by the lines the field shows: laid out
+    /// nowhere, a paragraph was one line.
     fn select<Message>(
         &mut self,
         content: &Content,
+        lay_out: &dyn Fn(&Content),
         of: impl FnOnce(&Content) -> Action,
         sink: Sink<'_, Message>,
         shell: &mut Shell<'_, Message>,
@@ -1420,6 +1428,7 @@ impl State {
             sink.act(of(content), shell);
             return;
         };
+        lay_out(&scratch);
         let action = of(&scratch);
         scratch.perform(action);
         if let Some(waiting) = &mut self.restore {
@@ -1815,7 +1824,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
             // so this frame and its reveal have the caret where it is.
             // Asked for its place on a line not laid out, iced's editor
             // panicked, and the view stayed at the end of the text.
-            self.lay_out_to_caret(renderer);
+            self.lay_out_to_caret(self.content, renderer);
             shell.invalidate_layout();
             shell.request_redraw();
         }
@@ -2129,9 +2138,13 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                 Update::Binding(binding) => {
                     // A selection a key changed grows by characters.
                     state.granularity = Granularity::Character;
+                    // `lay_out` lays a copy of the text out as the field
+                    // lays out its own (`State::select`).
+                    #[allow(clippy::too_many_arguments)]
                     fn apply_binding<Message>(
                         binding: Binding<Message>,
                         content: &Content,
+                        lay_out: &dyn Fn(&Content),
                         state: &mut State,
                         read_only: bool,
                         sink: Sink<'_, Message>,
@@ -2187,6 +2200,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                                 state.schedule(false);
                                 state.select(
                                     content,
+                                    lay_out,
                                     |content| Action::Move(content.past_the_edge(motion)),
                                     sink,
                                     shell,
@@ -2196,6 +2210,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                                 state.schedule(false);
                                 state.select(
                                     content,
+                                    lay_out,
                                     |content| Action::Select(content.past_the_edge(motion)),
                                     sink,
                                     shell,
@@ -2203,15 +2218,15 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                             }
                             Binding::SelectWord => {
                                 state.schedule(false);
-                                state.select(content, |_| Action::SelectWord, sink, shell);
+                                state.select(content, lay_out, |_| Action::SelectWord, sink, shell);
                             }
                             Binding::SelectLine => {
                                 state.schedule(false);
-                                state.select(content, |_| Action::SelectLine, sink, shell);
+                                state.select(content, lay_out, |_| Action::SelectLine, sink, shell);
                             }
                             Binding::SelectAll => {
                                 state.schedule(false);
-                                state.select(content, |_| Action::SelectAll, sink, shell);
+                                state.select(content, lay_out, |_| Action::SelectAll, sink, shell);
                             }
                             Binding::Insert(c) => {
                                 edit(state, shell, Edit::Insert(c), Kind::Typing);
@@ -2228,7 +2243,8 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                             Binding::Sequence(sequence) => {
                                 for binding in sequence {
                                     apply_binding(
-                                        binding, content, state, read_only, sink, clipboard, shell,
+                                        binding, content, lay_out, state, read_only, sink,
+                                        clipboard, shell,
                                     );
                                 }
                             }
@@ -2245,6 +2261,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                     apply_binding(
                         binding,
                         self.content,
+                        &|scratch| self.lay_out_to_caret(scratch, renderer),
                         state,
                         self.read_only,
                         sink,

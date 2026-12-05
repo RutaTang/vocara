@@ -1949,6 +1949,66 @@ fn a_key_in_the_frame_of_an_undo_acts_on_what_the_undo_puts_back() {
     assert_eq!(content.cursor(), caret(2), "backspace");
 }
 
+/// ↑ and Home in the frame of a ⌘Z, before the owner has put the undo's
+/// text in, go by the lines the field shows, from the caret the undo puts
+/// back, as at any other time. They acted on a copy of the text laid out
+/// nowhere, one line to a paragraph: ↑ went up a paragraph and Home to the
+/// paragraph's start.
+#[test]
+fn up_and_home_in_the_frame_of_an_undo_go_by_the_lines_shown() {
+    let words: Vec<String> = (1..=30).map(|i| format!("word{i}")).collect();
+    let long = words.join(" ");
+    let text = format!("top\n{long}");
+    let end = Position {
+        line: 1,
+        column: long.len(),
+    };
+    let at = Point::new(TEXT_X + 1.0, MIDDLE);
+    let after = |key: Event| -> Position {
+        let mut content = Content::with_text(&text);
+        let mut window = window();
+        let run = |window: &mut Window, content: &mut Content, events: &[Event]| {
+            let now = tick();
+            let (messages, _) = window.run(prose(content, false), at, events, now);
+            for message in messages {
+                if let Msg::Edit(action) = message {
+                    content.perform(action);
+                }
+            }
+            window.run(prose(content, false), at, &[], now);
+        };
+        run(&mut window, &mut content, &click());
+        // An X typed at the end of the long paragraph, the caret then put
+        // back at the start; ⌘Z and the key in one frame.
+        content.move_to(editor::Cursor {
+            position: end,
+            selection: None,
+        });
+        run(&mut window, &mut content, &[]);
+        run(&mut window, &mut content, &[typed("X")]);
+        content.move_to(editor::Cursor {
+            position: Position { line: 0, column: 0 },
+            selection: None,
+        });
+        run(&mut window, &mut content, &[]);
+        let mut frame = command_z(false).to_vec();
+        frame.push(key);
+        run(&mut window, &mut content, &frame);
+        assert_eq!(content.text(), text);
+        content.cursor().position
+    };
+    // The paragraph wraps: its last line starts well into it.
+    let up = after(key(Named::ArrowUp));
+    assert_eq!(up.line, 1, "a line up, in the paragraph: {up:?}");
+    let home = after(key(Named::Home));
+    assert_eq!(home.line, 1, "{home:?}");
+    assert!(
+        0 < home.column && home.column < end.column,
+        "the start of the paragraph's last line: {home:?}"
+    );
+    assert!(up.column < home.column, "{up:?} above {home:?}");
+}
+
 /// ↓ on a multi-line field's last line takes the caret to the end of the
 /// text and ↑ on its first line to the start, as a macOS text view's do
 /// (cosmic-text left the caret where it was on that line, so a summary
