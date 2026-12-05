@@ -626,6 +626,37 @@ fn a_paste_puts_a_space_for_each_break_as_the_save_does() {
     }
 }
 
+// Text an input method committed (an accent held, the Character Viewer,
+// a CJK one) went in as it came, a U+2029 or a line feed kept in the
+// name and drawn as nothing; a U+2028 or a U+2029 a key typed was kept
+// too. Each goes in as a paste does, its breaks spaces.
+#[test]
+fn a_break_an_input_method_commits_or_a_key_types_goes_in_as_a_space() {
+    use iced::advanced::input_method;
+    let end = Point::new(TEXT_X + width("Long ") + 20.0, MIDDLE);
+    for (committed, shown) in [
+        ("name\u{2029}copy", "Long name copy"),
+        ("name\ncopy", "Long name copy"),
+        ("é\u{2028}", "Long é "),
+    ] {
+        let mut window = window();
+        window.run(field("Long "), end, &click(), Instant::now());
+        let commit = Event::InputMethod(input_method::Event::Commit(committed.into()));
+        let (messages, _) = window.run(field("Long "), end, &[commit], Instant::now());
+        assert_eq!(input_of(messages).as_deref(), Some(shown), "{committed:?}");
+    }
+    for typed_break in ["\u{2028}", "\u{2029}"] {
+        let mut window = window();
+        window.run(field("Long"), end, &click(), Instant::now());
+        let (messages, _) = window.run(field("Long"), end, &[typed(typed_break)], Instant::now());
+        assert_eq!(
+            input_of(messages).as_deref(),
+            Some("Long "),
+            "{typed_break:?}"
+        );
+    }
+}
+
 #[test]
 fn a_right_click_on_the_selection_keeps_it() {
     let mut window = window();

@@ -42,7 +42,7 @@ use iced::{
     Size, Theme, Vector,
 };
 use unicode_segmentation::UnicodeSegmentation;
-use vocara_model::util::name::without_breaks;
+use vocara_model::util::name::{is_line_break, without_breaks};
 
 pub use cursor::Cursor;
 use editor::Editor;
@@ -1008,7 +1008,15 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
 
                         state.is_pasting = None;
 
-                        if let Some(c) = text.chars().next().filter(|c| !c.is_control()) {
+                        // A U+2028 or a U+2029 (no control character) goes
+                        // in as the space a paste puts for it (`pasted`).
+                        if let Some(c) = text.chars().next().filter(|c| !c.is_control()).map(|c| {
+                            if is_line_break(c) {
+                                ' '
+                            } else {
+                                c
+                            }
+                        }) {
                             let before = snapshot(&self.value, state.cursor);
                             let mut editor = Editor::new(&mut self.value, &mut state.cursor);
 
@@ -1366,9 +1374,12 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                             return;
                         };
 
+                        // On one line, as a paste goes in: a U+2029 the
+                        // Character Viewer or an input method committed was
+                        // kept, drawn as nothing and saved as a space.
                         let before = snapshot(&self.value, state.cursor);
                         let mut editor = Editor::new(&mut self.value, &mut state.cursor);
-                        editor.paste(Value::new(text));
+                        editor.paste(Value::new(&pasted(text)));
 
                         focus.updated_at = caret::blink_from();
                         state.is_pasting = None;
