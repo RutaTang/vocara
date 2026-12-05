@@ -171,7 +171,7 @@ fn a_takes_rename_and_delete_say_take_and_the_backings_say_track() {
     };
     assert_eq!(
         delete.body.as_deref(),
-        Some("This removes the take, its audio and its notes.")
+        Some("This removes the take and its audio.")
     );
     let Dialog::Prompt(rename) = asked(&mut h, "acc", TrackAction::Rename) else {
         panic!("a prompt");
@@ -768,11 +768,125 @@ fn the_delete_clip_question_counts_the_notes_and_markers_the_clip_owns() {
     };
     let a = asked("a");
     assert!(
-        a.ends_with(", its audio file and its 1 note and 1 technique marker."),
+        a.ends_with(", its audio file, its 1 note and 1 technique marker."),
         "{a}"
     );
     let b = asked("b");
     assert!(b.ends_with(", its audio file and its 2 notes."), "{b}");
+}
+
+// A delete's question listed what goes with two "and"s: "…, its audio file
+// and its 31 notes and 3 technique markers."
+#[test]
+fn a_delete_question_lists_what_goes_with_one_and() {
+    use update::removes;
+    let clip = "the clip at 0:06";
+    let cases = [
+        (Some("its audio file"), 0, 0, "the clip at 0:06 and its audio file"),
+        (
+            Some("its audio file"),
+            1,
+            0,
+            "the clip at 0:06, its audio file and its 1 note",
+        ),
+        (
+            Some("its audio file"),
+            31,
+            0,
+            "the clip at 0:06, its audio file and its 31 notes",
+        ),
+        (
+            Some("its audio file"),
+            0,
+            1,
+            "the clip at 0:06, its audio file and its 1 technique marker",
+        ),
+        (
+            Some("its audio file"),
+            0,
+            3,
+            "the clip at 0:06, its audio file and its 3 technique markers",
+        ),
+        (
+            Some("its audio file"),
+            1,
+            1,
+            "the clip at 0:06, its audio file, its 1 note and 1 technique marker",
+        ),
+        (
+            Some("its audio file"),
+            31,
+            3,
+            "the clip at 0:06, its audio file, its 31 notes and 3 technique markers",
+        ),
+        // No audio (a take whose clips were all deleted).
+        (None, 0, 0, "the clip at 0:06"),
+        (None, 2, 0, "the clip at 0:06 and its 2 notes"),
+        (
+            None,
+            2,
+            1,
+            "the clip at 0:06, its 2 notes and 1 technique marker",
+        ),
+    ];
+    for (audio, notes, markers, listed) in cases {
+        assert_eq!(
+            removes(clip, audio, notes, markers),
+            format!("This removes {listed}."),
+            "{audio:?} {notes} {markers}"
+        );
+    }
+}
+
+// The delete-take question read "This removes the take, its audio and its
+// notes." whatever the take held: no counts, and not a word of its
+// technique markers, which go too.
+#[test]
+fn the_delete_take_question_counts_the_notes_and_markers_that_go() {
+    use vocara_model::models::practice_note::PracticeNote;
+    use vocara_model::models::technique_marker::TechniqueMarker;
+    let note = |id: &str| PracticeNote {
+        id: id.into(),
+        position_ms: 100,
+        end_ms: None,
+        content: id.into(),
+        created_at: at(),
+        updated_at: at(),
+    };
+    let marker = |id: &str| TechniqueMarker {
+        id: id.into(),
+        position_ms: 200,
+        end_ms: None,
+        technique_id: "T1".into(),
+        technique_name: "Twang".into(),
+        created_at: at(),
+        updated_at: at(),
+    };
+    let mut t1 = take("t1", "Take 1");
+    t1.notes = (0..33).map(|n| note(&format!("n{n}"))).collect();
+    t1.technique_markers = (0..5).map(|n| marker(&format!("m{n}"))).collect();
+    let mut t2 = take("t2", "Take 2");
+    t2.clips.clear();
+    t2.technique_markers = vec![marker("only")];
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![t1, t2]),
+        ..Setup::default()
+    });
+    let Dialog::Confirm(delete) = asked(&mut h, "t1", TrackAction::Delete) else {
+        panic!("a confirmation");
+    };
+    assert_eq!(
+        delete.body.as_deref(),
+        Some("This removes the take, its audio, its 33 notes and 5 technique markers.")
+    );
+    // A take with no clip has no audio to lose.
+    let Dialog::Confirm(delete) = asked(&mut h, "t2", TrackAction::Delete) else {
+        panic!("a confirmation");
+    };
+    assert_eq!(
+        delete.body.as_deref(),
+        Some("This removes the take and its 1 technique marker.")
+    );
 }
 
 // A trackpad's pinch over the arrange did nothing. Fingers moving apart

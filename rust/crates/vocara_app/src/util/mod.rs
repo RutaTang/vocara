@@ -1,10 +1,12 @@
 //! UI utilities: the command and busy-gate latches view models run their
 //! async work under (ports of `utils/command.dart` and
-//! `utils/busy_gate.dart`), and the blocking-thread runner every screen uses
-//! to turn a synchronous service call into an iced `Task`.
+//! `utils/busy_gate.dart`), the blocking-thread runner every screen uses
+//! to turn a synchronous service call into an iced `Task`, and how counts
+//! and lists read in the app's questions ([`english`]).
 
 pub mod busy_gate;
 pub mod command;
+pub mod english;
 
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
