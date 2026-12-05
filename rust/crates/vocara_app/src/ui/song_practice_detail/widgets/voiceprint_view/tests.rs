@@ -1415,13 +1415,49 @@ fn on_the_shortest_dock_the_vowel_tab_scrolls_to_its_readouts() {
             .and_then(|t| t.visible_bounds())
             .is_some_and(|v| v.height > 1.0)
     };
-    assert!(!visible(&mut ui, "frontness"), "F2's line lies below");
+    assert!(!visible(&mut ui, "Reference"), "the key lies below");
     ui.point_at(Point::new(500.0, 60.0));
     let _ = ui.simulate([iced::Event::Mouse(mouse::Event::WheelScrolled {
         delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -400.0 },
     })]);
-    assert!(visible(&mut ui, "frontness"), "scrolled into view");
+    assert!(visible(&mut ui, "2300"), "F2's value scrolled into view");
     assert!(visible(&mut ui, "Reference"));
+}
+
+// The Vowel tab named no vowel, beside the Vocal tract tab's map reading
+// "Vowel · “oh”", and its chart had no axis named: which way each formant
+// ran was the singer's guess. It names the vowel nearest by the map's own
+// rule, and its axes, each arrow pointing the way it grows.
+#[test]
+fn the_vowel_tab_names_the_nearest_vowel_and_its_axes() {
+    use crate::ui::song_practice_detail::widgets::vocal_tract_view::readouts::nearest_vowel;
+    let at = |ms: u64| Source {
+        track: Some(track(500)),
+        metrics: Some(step_metrics()),
+        duration_ms: 500,
+        position: Duration::from_millis(ms),
+        ..Source::default()
+    };
+    let state = VoiceprintState::new();
+    // At 100 ms the take sings F1 300, F2 2300 Hz: "ee" on the map.
+    let src = at(100);
+    let (f1, f2) = vowel_formants(src.position, 500, 0, &step_metrics());
+    assert_eq!(nearest_vowel(f1 as f32, f2 as f32), "ee");
+    let shown = texts(&mut simulator(vowel, &src, &state, DOCK));
+    let vowel_at = |shown: &[String]| {
+        let i = shown
+            .iter()
+            .position(|t| t == VOWEL_LABEL)
+            .expect("the readout");
+        shown[i + 1].clone()
+    };
+    assert_eq!(vowel_at(&shown), "\u{201c}ee\u{201d}", "{shown:?}");
+    assert!(shown.iter().any(|t| t == VOWEL_F2_AXIS), "{shown:?}");
+    assert_eq!(VOWEL_F1_AXIS, "\u{2190} Openness (F1)");
+    assert_eq!(VOWEL_F2_AXIS, "\u{2190} Frontness (F2)");
+    // Past the take: no formants, a dash.
+    let shown = texts(&mut simulator(vowel, &at(900), &state, DOCK));
+    assert_eq!(vowel_at(&shown), "\u{2014}", "{shown:?}");
 }
 
 #[test]

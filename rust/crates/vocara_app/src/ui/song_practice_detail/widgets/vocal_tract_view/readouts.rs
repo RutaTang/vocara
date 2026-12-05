@@ -534,6 +534,12 @@ pub fn nearest_vowel(f1: f32, f2: f32) -> &'static str {
         .map_or("ah", |(name, _)| name)
 }
 
+/// The named vowel nearest (F1, F2), quoted ("“oh”"): as the vowel map
+/// and the Vowel tab name it.
+pub fn quoted_vowel(f1: f32, f2: f32) -> String {
+    format!("\u{201c}{}\u{201d}", nearest_vowel(f1, f2))
+}
+
 fn vowel_map_label(at: Option<(f32, f32)>) -> String {
     match at {
         Some((f1, f2)) => format!("Vowel map: your vowel sits near {}", nearest_vowel(f1, f2)),
@@ -627,7 +633,7 @@ impl canvas::Program<Message> for VowelMap {
             );
         }
         let name = match self.at {
-            Some((f1, f2)) => format!("Vowel \u{b7} \u{201c}{}\u{201d}", nearest_vowel(f1, f2)),
+            Some((f1, f2)) => format!("Vowel \u{b7} {}", quoted_vowel(f1, f2)),
             None => "Vowel".to_string(),
         };
         frame.fill_text(canvas::Text {

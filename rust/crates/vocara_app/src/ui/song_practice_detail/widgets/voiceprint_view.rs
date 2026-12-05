@@ -81,6 +81,7 @@ use vocara_services::monitor_service::{MonitorService, MonitorState};
 use super::left_panel::split_unit;
 use super::live_spectrogram::live_spectrogram;
 use super::pitch_lane::{note_vibrato_of, pitch_lane, pitch_notes_of, pitch_range_of};
+use super::vocal_tract_view::readouts::quoted_vowel;
 use crate::ui::core::theme::{self, boxed, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::cap_label::cap_label;
 use crate::ui::core::widgets::controls::{labelled, meter_color};
@@ -2078,12 +2079,20 @@ fn vowel_panel<'a>(f1: f64, f2: f64, live: bool) -> Element<'a, Message> {
 fn vowel_panel_body<'a>(f1: f64, f2: f64, live: bool) -> Element<'a, Message> {
     let body = responsive(move |size| {
         let room = Size::new(
-            (size.width - VOWEL_READOUTS_WIDTH - VOWEL_GAP).max(0.0),
-            size.height,
+            (size.width - VOWEL_READOUTS_WIDTH - VOWEL_GAP - VOWEL_AXIS).max(0.0),
+            (size.height - VOWEL_AXIS).max(0.0),
         );
         let (w, h) = aspect_fit(room, 1.3);
-        center(
+        // The axes named beside and under the chart: it showed only its
+        // reference vowels, and which way each formant ran was the
+        // singer's guess.
+        let chart = column![
             row![
+                canvas_widget(RotatedLabel {
+                    label: VOWEL_F1_AXIS
+                })
+                .width(VOWEL_AXIS)
+                .height(h),
                 container(
                     canvas_widget(VowelSpacePainter { f1, f2 })
                         .width(Length::Fill)
@@ -2093,10 +2102,29 @@ fn vowel_panel_body<'a>(f1: f64, f2: f64, live: bool) -> Element<'a, Message> {
                 .width(w)
                 .height(h)
                 .style(well_style),
+            ],
+            container(
+                studio_text(VOWEL_F2_AXIS)
+                    .size(type_scale::AXIS)
+                    .color(Studio::TEXT_DISABLED)
+                    .ellipsis(1),
+            )
+            .padding(Padding {
+                left: VOWEL_AXIS,
+                ..Padding::ZERO
+            })
+            .center_x(VOWEL_AXIS + w)
+            .height(VOWEL_AXIS)
+            .align_y(Vertical::Center),
+        ];
+        center(
+            row![
+                chart,
                 Space::new().width(VOWEL_GAP),
-                vowel_readouts(f1, f2, h),
+                // Down to the F2 axis's line, the key level with it.
+                vowel_readouts(f1, f2, h + VOWEL_AXIS),
             ]
-            .height(h),
+            .height(h + VOWEL_AXIS),
         )
         .into()
     });
@@ -2108,26 +2136,38 @@ fn vowel_panel_body<'a>(f1: f64, f2: f64, live: bool) -> Element<'a, Message> {
         .into()
 }
 
-/// The vowel chart's readouts beside it, `height` tall: F1 and F2 at the
-/// playhead (or live), and the chart's key at the foot.
+/// The vowel chart's readouts beside it and its F2 axis, `height` tall:
+/// the vowel nearest, F1 and F2 at the playhead (or live), and the chart's
+/// key at the foot. F1 and F2 have no sub-line: the chart's axes say what
+/// each measures (they read "openness" and "frontness", with no room for
+/// the vowel).
 fn vowel_readouts<'a>(f1: f64, f2: f64, height: f32) -> Element<'a, Message> {
+    let known = |v: f64| v.is_finite() && v > 0.0;
     let hz = |v: f64| {
-        if v.is_finite() && v > 0.0 {
+        if known(v) {
             format!("{} Hz", round_to_i64(v))
         } else {
             "—".to_string()
         }
     };
+    // Named as the Vocal tract tab's vowel map names it ("Vowel · “oh”"),
+    // by its rule: the tab named none, beside a map that did.
+    let vowel = if known(f1) && known(f2) {
+        quoted_vowel(f1 as f32, f2 as f32)
+    } else {
+        "—".to_string()
+    };
     column![
-        readout(Readout::new("F1", hz(f1)).sub("openness")),
-        readout(Readout::new("F2", hz(f2)).sub("frontness")),
+        readout(Readout::new(VOWEL_LABEL, vowel).whole()),
+        readout(Readout::new("F1", hz(f1))),
+        readout(Readout::new("F2", hz(f2))),
         Space::new().height(Length::Fill),
         legend(vec![
             (Swatch::Dot(Studio::TEXT_PRIMARY), "Now".to_string()),
             (Swatch::Dot(Studio::TEXT_DISABLED), "Reference".to_string()),
         ]),
     ]
-    .spacing(14)
+    .spacing(10)
     .width(VOWEL_READOUTS_WIDTH)
     .height(height)
     .into()
@@ -2136,6 +2176,18 @@ fn vowel_readouts<'a>(f1: f64, f2: f64, height: f32) -> Element<'a, Message> {
 /// The vowel readouts' column, and its gap from the chart.
 const VOWEL_READOUTS_WIDTH: f32 = 140.0;
 const VOWEL_GAP: f32 = 24.0;
+
+/// The Vowel tab's readout of the vowel nearest.
+pub const VOWEL_LABEL: &str = "Vowel";
+
+/// The vowel chart's axes: F1 runs down (more open lower), F2 right to
+/// left (more front leftward), each arrow pointing the way it grows. The
+/// F1 one reads bottom to top, beside the chart.
+pub const VOWEL_F1_AXIS: &str = "\u{2190} Openness (F1)";
+pub const VOWEL_F2_AXIS: &str = "\u{2190} Frontness (F2)";
+
+/// The band beside and under the vowel chart its axes' names sit in.
+const VOWEL_AXIS: f32 = 16.0;
 
 /// `AspectRatio(aspectRatio: ratio)` in a box of `size`: as wide as fits,
 /// then as tall as the ratio allows.
