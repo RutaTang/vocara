@@ -2318,6 +2318,27 @@ fn after_an_input_methods_text_or_an_undo_a_shift_click_grows_by_characters() {
     assert_eq!(content.selection().as_deref(), Some("ta gamma"));
 }
 
+/// A short note in a box six 16 px lines tall, at (20, 20), 280 wide.
+fn tall(content: &Content) -> Element<'_, Msg> {
+    container(
+        text_editor(content)
+            .on_action(Msg::Edit)
+            .font(font::REGULAR)
+            .size(12)
+            .line_height(iced::Pixels(16.0))
+            .padding(theme::FIELD_PADDING)
+            .height(16.0 * 6.0 + theme::FIELD_PADDING.y())
+            .caret_color(Studio::ACCENT),
+    )
+    .width(280)
+    .padding(Padding {
+        top: 20.0,
+        left: 20.0,
+        ..Padding::ZERO
+    })
+    .into()
+}
+
 /// A click below the text of a field that shows all of it goes to the end
 /// of the text, in its text box or in the padding under it, as a macOS
 /// text view's does. The padding's click was moved onto the last line at
@@ -2326,25 +2347,6 @@ fn after_an_input_methods_text_or_an_undo_a_shift_click_grows_by_characters() {
 /// end.
 #[test]
 fn a_click_under_the_text_of_a_field_that_shows_it_all_goes_to_its_end() {
-    fn tall(content: &Content) -> Element<'_, Msg> {
-        container(
-            text_editor(content)
-                .on_action(Msg::Edit)
-                .font(font::REGULAR)
-                .size(12)
-                .line_height(iced::Pixels(16.0))
-                .padding(theme::FIELD_PADDING)
-                .height(16.0 * 6.0 + theme::FIELD_PADDING.y())
-                .caret_color(Studio::ACCENT),
-        )
-        .width(280)
-        .padding(Padding {
-            top: 20.0,
-            left: 20.0,
-            ..Padding::ZERO
-        })
-        .into()
-    }
     let bottom = LINE_TOP + 16.0 * 6.0;
     let end = Position {
         line: 1,
@@ -2362,6 +2364,31 @@ fn a_click_under_the_text_of_a_field_that_shows_it_all_goes_to_its_end() {
         }
         assert_eq!(content.cursor().position, end, "{place}");
     }
+}
+
+/// A click in the padding above the text of a field that shows all of it
+/// puts the caret on the first line at the click's x, as a macOS text view
+/// does, and as one in a scrolled field's padding does. Taken as a click
+/// below the text is (left where it landed), it went to the start of the
+/// text: cosmic-text puts a point above the first line at its start.
+#[test]
+fn a_click_over_the_text_of_a_field_that_shows_it_all_goes_onto_its_first_line() {
+    let clicked = |y: f32| -> Position {
+        let mut content = Content::with_text("first line\nsecond line");
+        let mut window = window();
+        let at = Point::new(TEXT_X + 30.0, y);
+        let (messages, _) = window.run(tall(&content), at, &click(), tick());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        content.cursor().position
+    };
+    let on_the_line = clicked(LINE_TOP + 8.0);
+    assert_eq!(on_the_line.line, 0);
+    assert_ne!(on_the_line.column, 0, "under the middle of its text");
+    assert_eq!(clicked(LINE_TOP - 4.0), on_the_line, "the top padding");
 }
 
 /// ⌘Z pressed again before the owner has put the last undo's text in (a

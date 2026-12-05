@@ -613,13 +613,17 @@ enum Granularity {
 /// that line's paragraph, out of view above, and one below the last on the
 /// line under it, out of view too.
 ///
-/// Only in a field with text out of view ([`overflows`]): in one that
-/// shows all of its text, a click below it goes to the end of the text
-/// wherever it lands, in the box or in its padding. Moved onto the last
-/// line, a click in the padding of a short note's tall box went near that
-/// line's start, and one just above it to the end of the text.
+/// Below the text, only in a field with text out of view ([`overflows`]):
+/// in one that shows all of its text, a click below it goes to the end of
+/// the text wherever it lands, in the box or in its padding. Moved onto
+/// the last line, a click in the padding of a short note's tall box went
+/// near that line's start, and one just above it to the end of the text.
+/// Above the text, in any field: one in the top padding of a field that
+/// shows all of its text went to the start of the text.
 fn onto_lines_in_view(editor: &RendererEditor, position: Point, height: f32, line: f32) -> Point {
-    if (0.0..height).contains(&position.y) || !overflows(editor, line, height) {
+    if (0.0..height).contains(&position.y)
+        || (position.y >= height && !overflows(editor, line, height))
+    {
         return position;
     }
     let in_view: Vec<(f32, f32)> = editor
