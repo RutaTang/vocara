@@ -48,15 +48,21 @@
 use std::time::Duration;
 
 use crate::ui::core::text;
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::widget::{tree, Operation, Tree};
+use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{center, column, container, opaque, row, stack, Space};
-use iced::{keyboard, widget, window, Background, Color, Element, Event, Length, Pixels};
+use iced::{
+    keyboard, mouse, widget, window, Background, Color, Element, Event, Length, Pixels, Rectangle,
+    Renderer, Size, Theme, Vector,
+};
 
 use super::controls::{dialog_button, secondary_button, DialogButton};
 use super::focus_traversal::focus_scope;
 use super::gesture::{any_tap_event, AnyTap, DOUBLE_TAP_TIMEOUT};
 use super::studio_text::studio_text;
-use super::toolbar::{is_band_press, window_backdrop};
+use super::toolbar::{is_band_press, let_band_press_through, window_backdrop};
 use super::wrap::Wrap;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::motion::{Controller, Curve, Status};
@@ -649,10 +655,8 @@ impl DialogMotion {
 /// window, as the title bar does under an AppKit sheet, and dismisses
 /// nothing.
 ///
-/// For [`SETTLE`] after the frame that first draws it, a press on it is no
-/// tap (see [`BarrierTap`]): a dialog a click opens comes up within a double
-/// click's interval, and the double click's second press, landing on the
-/// barrier, closed the dialog it had just opened.
+/// A modal puts it, with its card, under [`settling`], so the double click
+/// that opened the dialog does not close it.
 pub fn barrier<'a, M: Clone + 'a>(
     color: Color,
     strength: f32,
@@ -666,21 +670,10 @@ pub fn barrier<'a, M: Clone + 'a>(
             ..container::Style::default()
         });
     match on_tap {
-        Some(on_tap) => window_backdrop(Wrap::<M, BarrierTap>::new(
+        Some(on_tap) => window_backdrop(Wrap::<M, AnyTap>::new(
             fill,
-            Box::new(move |state, event, bounds, cursor, shell| {
-                if let Event::Window(window::Event::RedrawRequested(at)) = event {
-                    if let Some(settles) = state.frame(*at) {
-                        shell.request_redraw_at(settles);
-                    }
-                    return;
-                }
-                let BarrierTap { tap, settling, .. } = state;
+            Box::new(move |tap, event, bounds, cursor, shell| {
                 if !tap.is_pressed() && is_band_press(event, cursor) {
-                    return;
-                }
-                // Its backdrop still takes the press.
-                if *settling && !tap.is_pressed() && is_press(event) {
                     return;
                 }
                 let (tapped, taken) =
@@ -697,34 +690,83 @@ pub fn barrier<'a, M: Clone + 'a>(
     }
 }
 
-/// How long after the frame that first draws it a barrier takes no tap: a
-/// double click's interval (`gesture::DOUBLE_TAP_TIMEOUT`). A user who means
-/// to dismiss a dialog has read it first; the second press of the double
-/// click that opened it has not. (macOS has no tap on a sheet's backdrop to
-/// lose: a double click there leaves the sheet up.)
-pub const SETTLE: Duration = DOUBLE_TAP_TIMEOUT;
+/// How long after the frame that first draws it a modal takes no click
+/// ([`settling`]): the system's double-click interval, as the user set it
+/// (`vocara_services::double_click`), held to [`SETTLE_RANGE`], else
+/// [`SETTLE_DEFAULT`]. A user who means to answer a dialog, or to dismiss
+/// it, has read it first; the second press of the double click that opened
+/// it has not. (macOS has no tap on a sheet's backdrop to lose: a double
+/// click there leaves the sheet up.)
+pub fn settle() -> Duration {
+    settle_for(vocara_services::double_click::interval())
+}
 
-/// A dismissible [`barrier`]'s state: its tap, and whether it is still
-/// settling (within [`SETTLE`] of the frame that first drew it).
+/// [`settle`] where the system's double-click interval is `system`. The
+/// app's own double tap's (`gesture::DOUBLE_TAP_TIMEOUT`, 300 ms) was the
+/// settle once, and a double click 400 ms apart, well within a Mac's
+/// default 0.5 s, closed the dialog its first click opened.
+pub fn settle_for(system: Option<Duration>) -> Duration {
+    let (shortest, longest) = SETTLE_RANGE;
+    system.map_or(SETTLE_DEFAULT, |interval| interval.clamp(shortest, longest))
+}
+
+/// The settle where the system does not say: a Mac's default double-click
+/// interval.
+pub const SETTLE_DEFAULT: Duration = Duration::from_millis(500);
+
+/// What the system's interval is held to: never shorter than the app's own
+/// double tap, nor longer than 1.5 s, past which a dialog deaf to the
+/// pointer reads as hung (System Settings goes up to 5 s). Its keys work
+/// from its first frame all the same.
+pub const SETTLE_RANGE: (Duration, Duration) = (DOUBLE_TAP_TIMEOUT, Duration::from_millis(1500));
+
+/// `modal` (a barrier over the whole window and the card over it), which
+/// takes no click for [`settle`] after the frame that first draws it: a
+/// dialog a click opens comes up within a double click's interval, and the
+/// double click's second press came down on whatever of it lay under the
+/// pointer. On the barrier it closed the dialog it had just opened; on the
+/// card's Cancel it did the same, and on its Delete it deleted, unasked (a
+/// Home card's trash lies under the delete dialog's buttons at some window
+/// sizes).
+///
+/// While it settles, a press reaches nothing in it, and nothing beneath
+/// either (one in the title-bar band is still the window's,
+/// `toolbar::let_band_press_through`); a release reaches nothing in it, and
+/// goes on to whatever beneath a press before the dialog came is held by.
+/// Keys reach it at once: Escape and Return are no double click's.
 ///
 /// Its clock is the window's frames (`RedrawRequested`), as the animated
 /// widgets' is, so a test sets it with that event; it asks for the frame at
-/// which it settles. Before any frame it takes taps: the window draws it
-/// before it handles the next press (and a test that feeds no frame taps
+/// which it settles. Before any frame it takes clicks: the window draws it
+/// before it handles the next press (and a test that feeds no frame clicks
 /// it at once).
+pub fn settling<'a, M: 'a>(modal: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    Element::new(Settling {
+        content: modal.into(),
+        settle: settle(),
+    })
+}
+
+struct Settling<'a, M> {
+    content: Element<'a, M>,
+    /// How long it settles, from its first frame ([`settle`]).
+    settle: Duration,
+}
+
+/// A [`settling`] modal's state.
 #[derive(Debug, Default)]
-struct BarrierTap {
-    tap: AnyTap,
-    /// The frame that first drew it.
-    shown: Option<iced::time::Instant>,
-    /// Whether the last frame came within [`SETTLE`] of `shown`.
+struct Settle {
+    /// When it settles: its settle after the frame that first drew it.
+    settles: Option<iced::time::Instant>,
+    /// Whether the last frame came before then.
     settling: bool,
 }
 
-impl BarrierTap {
-    /// A frame at `at`: when it settles, while it is still settling.
-    fn frame(&mut self, at: iced::time::Instant) -> Option<iced::time::Instant> {
-        let settles = *self.shown.get_or_insert(at) + SETTLE;
+impl Settle {
+    /// A frame at `at`, for a modal that settles over `settle`: when it
+    /// settles, while it is still settling.
+    fn frame(&mut self, at: iced::time::Instant, settle: Duration) -> Option<iced::time::Instant> {
+        let settles = *self.settles.get_or_insert(at + settle);
         self.settling = at < settles;
         self.settling.then_some(settles)
     }
@@ -734,15 +776,166 @@ impl BarrierTap {
 fn is_press(event: &Event) -> bool {
     matches!(
         event,
-        Event::Mouse(iced::mouse::Event::ButtonPressed(_))
+        Event::Mouse(mouse::Event::ButtonPressed(_))
             | Event::Touch(iced::touch::Event::FingerPressed { .. })
     )
 }
 
+/// Whether `event` lets a button or a finger go.
+fn is_release(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Mouse(mouse::Event::ButtonReleased(_))
+            | Event::Touch(
+                iced::touch::Event::FingerLifted { .. } | iced::touch::Event::FingerLost { .. }
+            )
+    )
+}
+
+impl<M> Widget<M, Theme, Renderer> for Settling<'_, M> {
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Settle>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(Settle::default())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        let settle = tree.state.downcast_mut::<Settle>();
+        if let Event::Window(window::Event::RedrawRequested(at)) = event {
+            if let Some(settles) = settle.frame(*at, self.settle) {
+                shell.request_redraw_at(settles);
+            }
+        } else if settle.settling && is_press(event) {
+            let_band_press_through(event, cursor);
+            shell.capture_event();
+            return;
+        } else if settle.settling && is_release(event) {
+            return;
+        }
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, Theme, Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
 /// `content` centred over a dismissible barrier (`Color(0xB0000000)`)
 /// covering everything, both at `fade` (the card as one layer): a tap on
-/// the barrier cancels, the card takes its own taps, Escape cancels and no
-/// key reaches what lies beneath.
+/// the barrier cancels, the card takes its own taps (neither while it
+/// settles, see [`settling`]), Escape cancels and no key reaches what lies
+/// beneath.
 pub fn modal<'a>(content: Element<'a, Message>, fade: Fade) -> Element<'a, Message> {
     modal_with_return(content, fade, None)
 }
@@ -755,10 +948,10 @@ fn modal_with_return<'a>(
     on_return: Option<Message>,
 ) -> Element<'a, Message> {
     let barrier = barrier(theme::DIALOG_BARRIER, fade.barrier, Some(Message::Cancel));
-    let layers = stack![
+    let layers = settling(stack![
         barrier,
         center(opaque(fade.card(content))).align_x(Horizontal::Center)
-    ];
+    ]);
     Wrap::<Message, ()>::new(
         // A dialog route's scope: Tab goes round its fields.
         focus_scope(layers),
@@ -808,7 +1001,20 @@ pub(crate) mod testing {
         task: iced::Task<Message>,
         events: &[Event],
     ) -> Vec<Message> {
-        use iced::advanced::renderer::Headless;
+        opened_with(
+            view,
+            task,
+            &[(iced::mouse::Cursor::Unavailable, events.to_vec())],
+        )
+    }
+
+    /// [`opened`], fed each of `steps`' events with the pointer where that
+    /// step has it.
+    pub fn opened_with<M>(
+        view: Element<'_, M>,
+        task: iced::Task<M>,
+        steps: &[(iced::mouse::Cursor, Vec<Event>)],
+    ) -> Vec<M> {
         use iced::futures::StreamExt;
         use iced_test::runtime::user_interface::{Cache, UserInterface};
         use iced_test::runtime::Action;
@@ -826,12 +1032,7 @@ pub(crate) mod testing {
             ),
             None => Vec::new(),
         };
-        let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
-            crate::ui::core::theme::font::REGULAR,
-            crate::ui::core::theme::DEFAULT_TEXT_SIZE.into(),
-            None,
-        ))
-        .expect("a headless renderer");
+        let mut renderer = headless();
         let mut ui = UserInterface::build(
             view,
             iced::Size::new(1024.0, 768.0),
@@ -842,14 +1043,60 @@ pub(crate) mod testing {
             ui.operate(&renderer, operation.as_mut());
         }
         let mut messages = Vec::new();
-        let _ = ui.update(
-            events,
-            iced::mouse::Cursor::Unavailable,
-            &mut renderer,
-            &mut iced::advanced::clipboard::Null,
-            &mut messages,
-        );
+        for (cursor, events) in steps {
+            let _ = ui.update(
+                events,
+                *cursor,
+                &mut renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut messages,
+            );
+        }
         messages
+    }
+
+    fn headless() -> iced::Renderer {
+        use iced::advanced::renderer::Headless;
+        iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            crate::ui::core::theme::font::REGULAR,
+            crate::ui::core::theme::DEFAULT_TEXT_SIZE.into(),
+            None,
+        ))
+        .expect("a headless renderer")
+    }
+
+    /// What `view` asks of the window at each of the frames `at`, fed to it
+    /// one by one (a modal that settles: the frame at which it settles,
+    /// while it does). Its settle ends only at a frame, so it must ask for
+    /// one, or it waited on the next the window drew for something else.
+    pub fn frames_ask<M>(view: Element<'_, M>, at: &[Instant]) -> Vec<iced::window::RedrawRequest> {
+        use iced_test::runtime::user_interface::{Cache, State, UserInterface};
+
+        let mut renderer = headless();
+        let mut ui = UserInterface::build(
+            view,
+            iced::Size::new(1024.0, 768.0),
+            Cache::default(),
+            &mut renderer,
+        );
+        at.iter()
+            .map(|&at| {
+                let frame = Event::Window(iced::window::Event::RedrawRequested(at));
+                match ui
+                    .update(
+                        &[frame],
+                        iced::mouse::Cursor::Unavailable,
+                        &mut renderer,
+                        &mut iced::advanced::clipboard::Null,
+                        &mut Vec::new(),
+                    )
+                    .0
+                {
+                    State::Updated { redraw_request, .. } => redraw_request,
+                    State::Outdated => panic!("the frame at {at:?} left it outdated"),
+                }
+            })
+            .collect()
     }
 
     const GONE: Fade = Fade {
@@ -1220,37 +1467,160 @@ mod tests {
         assert!(messages.is_empty(), "{messages:?}");
     }
 
-    /// The double click that opened a dialog (a card's trash): its second
-    /// press landed on the barrier, which had come up between the clicks,
-    /// and closed the dialog at once.
+    /// A frame at `at` (`RedrawRequested`).
+    fn frame(at: iced::time::Instant) -> Event {
+        Event::Window(window::Event::RedrawRequested(at))
+    }
+
+    /// The settle was the app's own double tap's 300 ms, and a double click
+    /// 400 ms apart, within a Mac's default 0.5 s, closed the dialog its
+    /// first click opened. It follows the system's interval now, held to
+    /// its range, and a Mac's default where the system does not say.
     #[test]
-    fn the_barrier_takes_no_tap_for_a_double_clicks_interval_after_it_first_shows() {
+    fn the_settle_is_the_systems_double_click_interval_within_its_range() {
+        let ms = Duration::from_millis;
+        assert_eq!(settle_for(None), ms(500));
+        assert_eq!(settle_for(Some(ms(800))), ms(800));
+        assert_eq!(settle_for(Some(ms(150))), ms(300), "the app's own");
+        assert_eq!(settle_for(Some(Duration::from_secs(5))), ms(1500));
+        // Off macOS the system does not say.
+        if cfg!(not(target_os = "macos")) {
+            assert_eq!(settle(), SETTLE_DEFAULT);
+        }
+    }
+
+    /// The double click that opened a dialog (a card's trash): its second
+    /// press came down on whatever of the dialog had come up under it. On
+    /// the barrier, or on Cancel, it closed the dialog it had just opened;
+    /// on Delete it deleted, unasked.
+    #[test]
+    fn a_dialog_takes_no_click_for_a_double_clicks_interval_after_it_first_shows() {
         use iced::mouse::Button;
         use iced::time::Instant;
-        let frame = |at| Event::Window(window::Event::RedrawRequested(at));
+        use iced::window::RedrawRequest;
         let click = [press(Button::Left), release(Button::Left)];
-        let corner = Point::new(5.0, BELOW_BAND);
+        let t0 = Instant::now();
+        let settle = settle();
+        let state = DialogState::new(ConfirmDialog::new("Delete?"));
+        // It asks for the frame at which it settles: nothing else would
+        // come while the pointer rests.
+        assert_eq!(
+            testing::frames_ask(
+                state.view(),
+                &[t0, t0 + settle / 2, t0 + settle, t0 + 2 * settle]
+            ),
+            [
+                RedrawRequest::At(t0 + settle),
+                RedrawRequest::At(t0 + settle),
+                RedrawRequest::Wait,
+                RedrawRequest::Wait,
+            ]
+        );
+        let (cancel, delete) = {
+            let mut ui = iced_test::simulator(state.view());
+            let at = |ui: &mut iced_test::Simulator<'_, Message>, label: &str| {
+                ui.find(label).expect(label).bounds().center()
+            };
+            (at(&mut ui, "Cancel"), at(&mut ui, "Delete"))
+        };
+        let spots = [
+            ("the barrier", Point::new(5.0, BELOW_BAND), Message::Cancel),
+            ("Cancel", cancel, Message::Cancel),
+            ("Delete", delete, Message::Confirm),
+        ];
+        for (name, at, _) in &spots {
+            let mut ui = iced_test::simulator(state.view());
+            ui.point_at(*at);
+            let _ = ui.simulate([frame(t0)]);
+            let _ = ui.simulate(click.clone());
+            let _ = ui.simulate([frame(t0 + settle - Duration::from_millis(1))]);
+            let _ = ui.simulate(click.clone());
+            // A press while it settles is no click, however late its
+            // release.
+            let _ = ui.simulate([press(Button::Left)]);
+            let _ = ui.simulate([frame(t0 + settle)]);
+            let _ = ui.simulate([release(Button::Left)]);
+            assert_eq!(ui.into_messages().count(), 0, "settling, on {name}");
+        }
+        // Settled, each takes its click.
+        for (name, at, answer) in spots {
+            let mut ui = iced_test::simulator(state.view());
+            ui.point_at(at);
+            let _ = ui.simulate([frame(t0), frame(t0 + settle)]);
+            let _ = ui.simulate(click.clone());
+            assert_eq!(ui.into_messages().collect::<Vec<_>>(), [answer], "{name}");
+        }
+    }
+
+    /// Escape and Return are no double click's second press: a dialog
+    /// takes them from its first frame.
+    #[test]
+    fn a_settling_dialog_takes_escape_and_return_at_once() {
+        let t0 = iced::time::Instant::now();
+        for (destructive, key, answer) in [
+            (true, Named::Escape, Message::Cancel),
+            (false, Named::Enter, Message::Confirm),
+        ] {
+            let state = DialogState::new(ConfirmDialog::new("Repair?").destructive(destructive));
+            let mut ui = iced_test::simulator(state.view());
+            let _ = ui.simulate([frame(t0)]);
+            let _ = ui.tap_key(keyboard::Key::Named(key));
+            assert_eq!(ui.into_messages().collect::<Vec<_>>(), [answer], "{key:?}");
+        }
+    }
+
+    /// While it settles a press reaches nothing beneath it either, but a
+    /// release goes on to whatever a press before the dialog came is held
+    /// by (a slider's drag); in the title-bar band a press is still the
+    /// window's.
+    #[test]
+    fn a_settling_dialog_keeps_its_press_from_beneath_and_lets_a_release_through() {
+        use crate::ui::core::widgets::toolbar::drag_region;
+        use iced::mouse::Button;
+        use iced::time::Instant;
+        #[derive(Debug, Clone, PartialEq)]
+        enum Seen {
+            Dialog(Message),
+            Pressed,
+            Released,
+            Drag,
+            Zoom,
+        }
         let t0 = Instant::now();
         let state = DialogState::new(ConfirmDialog::new("Delete?"));
-        let mut ui = iced_test::simulator(state.view());
-        ui.point_at(corner);
+        let window = || {
+            let beneath = Wrap::<Seen, ()>::new(
+                Space::new().width(Length::Fill).height(Length::Fill),
+                Box::new(|_, event, _, _, shell| match event {
+                    Event::Mouse(iced::mouse::Event::ButtonPressed(_)) => {
+                        shell.publish(Seen::Pressed);
+                    }
+                    Event::Mouse(iced::mouse::Event::ButtonReleased(_)) => {
+                        shell.publish(Seen::Released);
+                    }
+                    _ => {}
+                }),
+            );
+            drag_region(
+                stack![beneath, state.view().map(Seen::Dialog)],
+                Seen::Drag,
+                Seen::Zoom,
+            )
+        };
+        let mut ui = iced_test::simulator(window());
+        ui.point_at(Point::new(300.0, BELOW_BAND));
         let _ = ui.simulate([frame(t0)]);
-        let _ = ui.simulate(click.clone());
-        let _ = ui.simulate([frame(t0 + SETTLE - Duration::from_millis(1))]);
-        let _ = ui.simulate(click.clone());
-        // A press while it settles is no tap, however late its release.
         let _ = ui.simulate([press(Button::Left)]);
-        let _ = ui.simulate([frame(t0 + SETTLE)]);
         let _ = ui.simulate([release(Button::Left)]);
-        assert_eq!(ui.into_messages().count(), 0, "settling");
-
-        let mut ui = iced_test::simulator(state.view());
-        ui.point_at(corner);
-        let _ = ui.simulate([frame(t0), frame(t0 + SETTLE)]);
-        let _ = ui.simulate(click);
+        // A press in the band, then a pan: the window's drag.
+        ui.point_at(Point::new(300.0, 5.0));
+        let _ = ui.simulate([press(Button::Left)]);
+        let _ = ui.simulate([mouse(iced::mouse::Event::CursorMoved {
+            position: Point::new(340.0, 5.0),
+        })]);
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
-            vec![Message::Cancel]
+            [Seen::Released, Seen::Drag]
         );
     }
 

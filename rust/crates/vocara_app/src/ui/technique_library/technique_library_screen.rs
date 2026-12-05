@@ -1054,7 +1054,13 @@ fn tag_row<'a>(tags: &'a [String], vm: &TechniqueLibraryViewModel) -> Element<'a
         let active = vm.is_tag_active(tag);
         let chip = container(tag_chip(tag, active)).max_width(TAG_MAX_WIDTH);
         row = row.push(if active {
-            material_tooltip(chip, SHOW_ALL_TIP, 6.0).into()
+            // While it cuts its tag, the tip reads the tag whole as well,
+            // as every other chip's does: "Show all techniques" alone
+            // left a long tag unread anywhere on its card.
+            material_tooltip(chip, SHOW_ALL_TIP, 6.0)
+                .max_width(WHOLE_TAG_TIP_WIDTH)
+                .or_while_cut(format!("{tag}\n{SHOW_ALL_TIP}"))
+                .into()
         } else {
             with_whole_tag(chip, tag)
         });
@@ -1083,10 +1089,13 @@ pub(crate) fn with_whole_tag<'a, M: 'a>(
     label: &str,
 ) -> Element<'a, M> {
     material_tooltip(chip, label.to_string(), 6.0)
-        .max_width(320.0)
+        .max_width(WHOLE_TAG_TIP_WIDTH)
         .when_cut()
         .into()
 }
+
+/// How wide a tip reading a whole tag grows before it wraps.
+const WHOLE_TAG_TIP_WIDTH: f32 = 320.0;
 
 /// A tag (`DESIGN.md`: small, neutral): 18 px, radius 4, 11 px
 /// `TEXT_SECONDARY` on `CONTROL` (`TEXT_PRIMARY` under the pointer); the

@@ -607,6 +607,64 @@ fn the_loudness_plot_reads_dbfs_on_the_span_bars_scale() {
     );
 }
 
+// All six labels were drawn at any height: on the smallest dock's plot,
+// about 60 px tall, "0 dBFS" overlapped "−12" and "−48" overlapped "−60".
+#[test]
+fn a_short_loudness_plot_labels_only_the_marks_whose_labels_clear_each_other() {
+    let label_height = f64::from(
+        text::line_box(tabular_font(font::REGULAR), type_scale::AXIS, text::NATURAL).height,
+    );
+    let texts = |labels: &[DynLabel]| -> Vec<String> {
+        labels.iter().map(|label| label.text.clone()).collect()
+    };
+    let every = ["0 dBFS", "−12", "−24", "−36", "−48", "−60"];
+    assert_eq!(texts(&dyn_scale_labels(200.0, label_height)), every);
+    assert_eq!(
+        texts(&dyn_scale_labels(60.0, label_height)),
+        ["0 dBFS", "−24", "−60"]
+    );
+    for height in (30..=200).map(f64::from) {
+        let labels = dyn_scale_labels(height, label_height);
+        let shown = texts(&labels);
+        // The ends always, in the plot.
+        assert_eq!(shown.first().map(String::as_str), Some("0 dBFS"));
+        assert_eq!(shown.last().map(String::as_str), Some("−60"));
+        assert_eq!(labels[0].top, 0.0);
+        assert_eq!(labels[labels.len() - 1].bottom, height);
+        // Top to bottom, none over another.
+        for pair in labels.windows(2) {
+            assert!(pair[0].bottom < pair[1].top, "{height} px: {shown:?}");
+        }
+    }
+}
+
+// A take whose loudest moment is under −60 dBFS still has frames counted
+// as sung (their gate is under the take's own loudest): it drew flat on
+// the plot's foot, the span bar's ends pinned there, with nothing saying
+// why.
+#[test]
+fn a_take_quieter_than_the_scale_says_so() {
+    let loud = sine(48000, 220.0, SR as f64);
+    let quiet: Vec<f32> = loud.iter().map(|s| s * 0.0005).collect();
+    let src = analyzed(&quiet);
+    let peak = loudness_peak_of(src.metrics.as_ref().expect("metrics"));
+    assert!(peak.is_some_and(|peak| peak < -60.0), "{peak:?}");
+    let shown = texts(&mut simulator(dynamics, &src));
+    assert!(
+        shown.iter().any(|t| t == "Loudness over time"),
+        "plotted: {shown:?}"
+    );
+    assert!(shown.iter().any(|t| t == BELOW_SCALE_HINT), "{shown:?}");
+    // A take on the scale says nothing of it.
+    let src = analyzed(&loud);
+    let shown = texts(&mut simulator(dynamics, &src));
+    assert!(!shown.iter().any(|t| t == BELOW_SCALE_HINT), "{shown:?}");
+    // The rule the mic's plot shares: under the foot, not on it.
+    assert!(below_scale(Some(-60.5)));
+    assert!(!below_scale(Some(-60.0)));
+    assert!(!below_scale(None));
+}
+
 #[test]
 fn the_live_contour_breaks_at_non_finite_readings() {
     assert!(live_loudness_runs(&[], 100.0, 60.0).is_empty());

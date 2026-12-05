@@ -1821,7 +1821,10 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
         // `SongPractice::timeline_extent_ms` reads it from the aggregate: the
         // end of every live clip (the original's too, and one whose bytes
         // have not arrived), of every note and technique marker, and (below)
-        // its last timed lyric line.
+        // its last timed lyric line. Every live track's are the aggregate's:
+        // `hydrate` keeps the first live backing and the first live original
+        // it reads, but a practice holds at most one of each (the
+        // `ux_track_slot` unique index, which every open makes sure of).
         let mut extents: HashMap<String, i64> = HashMap::new();
         for (practice, end) in self.db.query(
             "SELECT t.practice_id, MAX(c.start_ms + c.duration_ms) FROM clips c \
