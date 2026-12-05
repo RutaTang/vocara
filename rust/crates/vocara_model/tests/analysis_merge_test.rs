@@ -368,9 +368,9 @@ fn secs(fr: usize) -> f64 {
 
 // The take's C5 to A4 was sung as a glide over several frames, under half
 // a semitone each, so a rule between neighbouring frames never cut it, and
-// its smeared frames shot H1−H2 and tilt to the top of their plots. A move
-// of a semitone or more within 80 ms that stays moved is a change, however
-// many frames it takes.
+// its smeared frames shot H1−H2 and tilt to the top of their plots. A glide
+// of up to 150 ms between quiet notes a semitone or more apart is a change,
+// however many frames it takes, cut at its steepest frame.
 #[test]
 fn a_note_change_glided_over_several_frames_cuts_the_run() {
     for glide in [3, 7, 10, 14] {
@@ -417,59 +417,13 @@ fn changes_at(f0: &[f32]) -> Vec<usize> {
     (0..f0.len()).filter(|&fr| changes[fr]).collect()
 }
 
-// A semitone sung with a vibrato of ±0.75 semitone or more was never cut,
-// nor a whole tone with ±1: both notes swing back across the change's
-// middle, so no frame stays past it, and the frames across the change
-// spiked Ring and H1−H2 as an unvibrated one did. Where the vibrato's
-// middle moves is a change: its range over a cycle on either side moves,
-// top and bottom. Cut within half a cycle of the step, wherever in its
-// cycle the vibrato is, and nowhere else.
-#[test]
-fn a_note_change_sung_with_a_vibrato_cuts_the_run() {
-    let cases: [(f64, &[f64]); 2] = [(1.0, &[0.0, 0.5, 0.75, 1.0]), (2.0, &[1.0, 1.5])];
-    for (step, extents) in cases {
-        for &extent in extents {
-            for rate in [5.0, 5.5, 6.0, 6.5] {
-                for glide in [0usize, 2] {
-                    for phase in 0..16 {
-                        let phase = f64::from(phase) * std::f64::consts::PI / 8.0;
-                        let note = |fr: usize| match fr {
-                            ..130 => 0.0,
-                            fr if fr < 130 + glide => step * (fr - 129) as f64 / (glide + 1) as f64,
-                            _ => step,
-                        };
-                        let f0 = sung(note, 260, extent, rate, phase);
-                        let at = changes_at(&f0);
-                        let case =
-                            format!("{step} st over {glide}, ±{extent} at {rate} Hz: {at:?}");
-                        let middle = 130 + glide / 2;
-                        assert!(at.iter().any(|fr| fr.abs_diff(middle) <= 8), "{case}");
-                        assert!(at.iter().all(|fr| fr.abs_diff(middle) <= 16), "{case}");
-                        // Each note's frames are steady, but around the change.
-                        let steady = production(&f0).steady_frames();
-                        let notes = (4..middle - 20).chain(middle + 21..256);
-                        assert!(notes.into_iter().all(|fr| steady[fr]), "{case}");
-                    }
-                }
-            }
-        }
-    }
-    // Descending too, and the readouts keep the curves' rule.
-    let f0 = sung(|fr| if fr < 130 { 1.0 } else { 0.0 }, 260, 0.75, 5.5, 1.0);
-    assert!(changes_at(&f0).iter().all(|fr| fr.abs_diff(130) <= 16));
-    assert!(!changes_at(&f0).is_empty());
-    let r = production(&f0);
-    let steady = r.steady_frames();
-    assert!((0..r.frames).all(|fr| r.is_steady(fr) == steady[fr]));
-}
-
 // A note sung after a silence, scooped up into from below, is no change:
 // it has no note before it, and its first frames are the run's edge. Out
-// of a held note, the scoop is the change it ends, cut where it passes the
-// middle. A quick figure (a neighbour note, a turn) shorter than the hold
-// is not cut, nor, sung with a vibrato, one shorter than a vibrato's
-// cycle: it swings and comes back as a vibrato or a trill does. Held
-// longer, it is two changes.
+// of a held note, the scoop is the change it ends, cut at its step, even
+// with a step at either end of it: a jump the same way before the note
+// holds is part of the same move. A quick figure (a neighbour note, a turn)
+// whose note holds under 128 ms is not cut, with a vibrato or without: it
+// comes back as a trill does. Held longer, it is two changes.
 #[test]
 fn a_scoop_and_a_quick_neighbour_note_are_cut_only_as_changes() {
     let scoop = |fr: usize| -2.0 + 2.0 * (fr.min(8) as f64 / 8.0);
@@ -522,10 +476,10 @@ fn a_scoop_and_a_quick_neighbour_note_are_cut_only_as_changes() {
 
 // A vibrato swings as far and as fast as a note change: a semitone and a
 // half either way, 7.5 times a second, moves three semitones in 67 ms. It
-// is never one: it comes back across what it crossed within half a cycle,
-// and its range over a cycle stays where it is, at any rate from 3.5 to
-// 7.5 times a second. Nor is a slow portamento, nor a vibrato on two notes
-// a change apart cut but at the change.
+// is never one: it moves smoothly, with no jump out of its own curve, and
+// its range over a cycle stays where it is. Nor is a slow portamento, nor a
+// vibrato on two notes a change apart cut but at the change (see
+// `note_changes_test` for the whole matrix).
 #[test]
 fn a_vibrato_and_a_slow_portamento_are_never_note_changes() {
     for rate in [3.5, 4.5, 5.5, 6.5, 7.5] {
