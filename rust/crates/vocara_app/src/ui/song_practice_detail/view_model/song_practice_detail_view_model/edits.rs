@@ -1885,9 +1885,17 @@ impl SongPracticeDetailViewModel {
         // note or a clip drag made while the files copied, and kept the bus
         // and sends of a bus deleted meanwhile.
         let live = Arc::clone(&list[idx]);
+        // Numbered past the names of its interpretation's takes, as a bus's
+        // copy is: a second duplicate was "Take 1 copy" again.
+        let display_name = name::copy_name(
+            &live.display_name,
+            list.iter()
+                .filter(|t| t.version_id == live.version_id)
+                .map(|t| t.display_name.as_str()),
+        );
         let copy = AudioTrack {
             id: new_id(),
-            display_name: format!("{} copy", live.display_name),
+            display_name,
             created_at: DateTime::now(),
             // A new take: the next colour, not its source's, so the copy
             // under it tells apart from it.

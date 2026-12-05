@@ -1645,6 +1645,31 @@ fn duplicate_track_gives_the_copy_fresh_clip_note_and_marker_ids() {
     assert_ne!(copy.technique_markers[0].id, "m1");
 }
 
+// Duplicated twice, a take gave two takes named "Take 1 copy": two headers
+// and two mixer strips that could not be told apart. Its copies are
+// numbered as a bus's are.
+#[test]
+fn a_take_duplicated_twice_numbers_its_second_copy() {
+    let (_f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![take("single", "Take 1", "/pool/take1.wav")])),
+        ..Setup::default()
+    });
+    for _ in 0..3 {
+        s.act(|vm| vm.duplicate_track("single"));
+        s.settle();
+    }
+    let names: Vec<String> = s
+        .practice()
+        .vocal_tracks
+        .iter()
+        .map(|t| t.display_name.clone())
+        .collect();
+    assert_eq!(
+        names,
+        ["Take 1", "Take 1 copy 3", "Take 1 copy 2", "Take 1 copy"]
+    );
+}
+
 #[test]
 fn a_duplicate_is_of_the_take_as_it_is_once_the_files_are_copied() {
     // Built from the snapshot taken before the copies, it missed a rename and

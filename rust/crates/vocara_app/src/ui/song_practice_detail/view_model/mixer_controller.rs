@@ -52,7 +52,7 @@ use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::song_practice::SongPractice;
 use vocara_model::util::dart_num::{clamp_f64, clamp_i64, floor_to_i64, pow_f64};
 use vocara_model::util::id::new_id;
-use vocara_model::util::name::one_line;
+use vocara_model::util::name::{copy_name, one_line};
 use vocara_services::graph_audio_playback_service::{
     GraphAudioPlaybackService, SyncError, SyncHandle,
 };
@@ -1656,17 +1656,7 @@ impl MixerController {
         // always carried it.
         let copy = FxBus {
             id: new_id(),
-            name: Self::unused_bus_name(
-                &practice.fx_buses,
-                |n| {
-                    if n == 1 {
-                        format!("{} copy", src.name)
-                    } else {
-                        format!("{} copy {n}", src.name)
-                    }
-                },
-                1,
-            ),
+            name: copy_name(&src.name, practice.fx_buses.iter().map(|b| b.name.as_str())),
             ..(**src).clone()
         };
         let copy_id = copy.id.clone();
