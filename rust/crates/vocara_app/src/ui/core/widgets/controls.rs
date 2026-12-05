@@ -41,7 +41,7 @@ use iced::{
     Size, Theme, Vector,
 };
 
-use super::gesture::{DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT, PRECISE_PAN_SLOP};
+use super::gesture::{tap_time, DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT, PRECISE_PAN_SLOP};
 use super::line_icon::{glyphs, line_icon_inherit, line_icon_stroked, Glyph};
 use super::material_tooltip::{material_tooltip, name_tooltip};
 use super::studio_text::studio_text;
@@ -1215,7 +1215,7 @@ impl SliderGrip {
         reach: f32,
         reset_x: Option<f32>,
     ) -> Option<f32> {
-        let now = Instant::now();
+        let now = tap_time();
         let double = self.last_click.take().is_some_and(|(at, up)| {
             now.duration_since(up) <= DOUBLE_TAP_TIMEOUT && at.distance(p) <= DOUBLE_TAP_SLOP
         });
@@ -1256,7 +1256,7 @@ impl SliderGrip {
     /// release); `None` when none was held.
     pub fn release(&mut self) -> Option<bool> {
         let held = self.held.take()?;
-        self.last_click = (!held.dragged).then(|| (held.at, Instant::now()));
+        self.last_click = (!held.dragged).then(|| (held.at, tap_time()));
         Some(held.changed)
     }
 }
@@ -2140,6 +2140,7 @@ mod tests {
     // reset it.
     #[test]
     fn a_thin_slider_holds_its_knob_where_grabbed_and_resets_on_a_double_click() {
+        use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
         // 110 px, a 10 px knob: at 0.25 the knob's centre is at x 30.
         let view = |reset: bool| -> Element<'static, Msg> {
             let slider = thin_slider(0.25, Msg::Level, Msg::Done);
@@ -2159,9 +2160,15 @@ mod tests {
         ui.point_at(Point::new(27.0, 6.0));
         let _ = ui.simulate([press(), release()]);
         assert!(ui.into_messages().next().is_none(), "a click on it holds");
+        // Both clicks handled at one time on the clock the slider times
+        // them by: a double click however busy the machine.
+        let double = |ui: &mut iced_test::Simulator<'_, Msg>| {
+            let clicks = [press(), release(), press(), release()];
+            let _ = handled_at(tick(), || ui.simulate(clicks));
+        };
         let mut ui = iced_test::simulator(view(true));
         ui.point_at(Point::new(30.0, 6.0));
-        let _ = ui.simulate([press(), release(), press(), release()]);
+        double(&mut ui);
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             vec![Msg::Level(1.0), Msg::Done]
@@ -2169,7 +2176,7 @@ mod tests {
         // With no reset value, a double click is two clicks on the knob.
         let mut ui = iced_test::simulator(view(false));
         ui.point_at(Point::new(30.0, 6.0));
-        let _ = ui.simulate([press(), release(), press(), release()]);
+        double(&mut ui);
         assert!(ui.into_messages().next().is_none());
     }
 

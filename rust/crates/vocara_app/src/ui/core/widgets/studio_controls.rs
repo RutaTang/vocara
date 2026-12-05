@@ -21,7 +21,7 @@
 //! stops showing mid-drag owes its commit to the screen.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use iced::advanced::graphics::text::cosmic_text::Buffer;
 use iced::advanced::layout::{self, Layout};
@@ -37,7 +37,7 @@ use iced::{
 };
 
 use super::animated::{animated_container, Decoration};
-use super::gesture::{Gesture, PanDoubleTap};
+use super::gesture::{tap_time, Gesture, PanDoubleTap};
 use super::material_tooltip::material_tooltip;
 use super::studio_text::{self, studio_text};
 use super::wrap::Wrap;
@@ -159,7 +159,7 @@ impl<'a, M: Clone + 'a> From<StudioPanKnob<'a, M>> for Element<'a, M> {
         let knob = Wrap::<M, KnobState>::new(
             content,
             Box::new(move |state, event, bounds, cursor, shell| {
-                let now = Instant::now();
+                let now = tap_time();
                 match event {
                     Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                         if let Some(p) = cursor.position_over(bounds) {
@@ -812,6 +812,7 @@ mod tests {
     use super::*;
     use iced::widget::{center, container, row};
     use iced_test::simulator;
+    use std::time::Instant;
 
     #[derive(Debug, Clone, PartialEq)]
     enum Msg {
@@ -934,12 +935,14 @@ mod tests {
 
     #[test]
     fn a_double_tap_re_centers_and_commits() {
+        use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
         let c = Point::new(512.0, 384.0);
         let mut ui = simulator(knob_at(0.7));
         ui.point_at(c);
-        let _ = ui.simulate([press(), release()]);
-        std::thread::sleep(std::time::Duration::from_millis(60));
-        let _ = ui.simulate([press(), release()]);
+        // The second tap a tick (100 ms) after the first, past the 40 ms a
+        // double tap's taps keep apart, on the clock the knob times them by.
+        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             vec![Msg::Pan(0.0), Msg::Commit]
@@ -1099,10 +1102,12 @@ mod tests {
 
     #[test]
     fn a_double_click_resets_the_fader_to_0_db() {
+        use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
         let mut ui = simulator(fader());
         ui.point_at(Point::new(100.0, 8.0));
-        let _ = ui.simulate([press(), release()]);
-        let _ = ui.simulate([press(), release()]);
+        // A tick apart on the clock the fader times its clicks by.
+        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             vec![Msg::Level(FADER_UNITY), Msg::End]

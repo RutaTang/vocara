@@ -24,7 +24,7 @@ use super::*;
 use crate::ui::core::motion::Curve;
 use crate::ui::core::theme::{self, app_theme, font, Studio, DEFAULT_TEXT_SIZE};
 use crate::ui::core::widgets::animated::testing::{near, over, BACKGROUND};
-use crate::ui::core::widgets::pan_zoom::testing::{set_event_time, Sent, Trackpad};
+use crate::ui::core::widgets::pan_zoom::testing::{set_event_time, tick, Sent, Trackpad};
 use crate::ui::core::widgets::studio_text::testing::{laid, load_fonts, spec};
 use iced_winit::gesture::Phase;
 
@@ -130,6 +130,9 @@ impl Window {
         let mut all = vec![Event::Mouse(mouse::Event::CursorMoved { position: at })];
         all.extend_from_slice(events);
         let (renderer, board) = (&mut self.renderer, &mut self.board);
+        // The events handled at `now`, a click counted from it: on the wall
+        // clock, a double click came apart when the machine was busy.
+        set_event_time(Some(now));
         let (_, statuses) = iced_winit::gesture::update_each(&all, wheels, |events| {
             let cursor = iced_winit::gesture::cursor(cursor);
             ui.update(events, cursor, renderer, board, &mut messages)
@@ -155,6 +158,7 @@ impl Window {
             BACKGROUND,
         );
         self.cache = ui.into_cache();
+        set_event_time(None);
         (messages, statuses[1..].to_vec())
     }
 
@@ -717,7 +721,7 @@ fn a_double_click_at_a_words_start_in_a_multi_line_field_selects_that_word_alone
         // Each press handled, and its published actions performed, before
         // the next comes, as the app's run loop does.
         for _ in 0..2 {
-            let (messages, _) = window.run(prose(content, false), at, &click(), Instant::now());
+            let (messages, _) = window.run(prose(content, false), at, &click(), tick());
             for message in messages {
                 if let Msg::Edit(action) = message {
                     content.perform(action);
@@ -757,7 +761,7 @@ fn a_shift_click_in_a_multi_line_field_grows_the_selection_to_it() {
     let mut window = window();
     // Each press handled, and what it published performed, before the next.
     let run = |window: &mut Window, content: &mut Content, at: Point, events: &[Event]| {
-        let (messages, _) = window.run(prose(content, false), at, events, Instant::now());
+        let (messages, _) = window.run(prose(content, false), at, events, tick());
         for message in messages {
             if let Msg::Edit(action) = message {
                 content.perform(action);
@@ -863,7 +867,7 @@ fn a_shift_click_after_a_triple_click_keeps_the_whole_line_selected() {
     let mut content = Content::with_text("alpha beta gamma\nsecond line here\nthird one");
     let mut window = window();
     let run = |window: &mut Window, content: &mut Content, at: Point, events: &[Event]| {
-        let (messages, _) = window.run(prose(content, false), at, events, Instant::now());
+        let (messages, _) = window.run(prose(content, false), at, events, tick());
         for message in messages {
             if let Msg::Edit(action) = message {
                 content.perform(action);

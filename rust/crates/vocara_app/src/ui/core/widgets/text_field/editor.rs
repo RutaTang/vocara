@@ -60,6 +60,7 @@ pub use iced::widget::text_editor::{
     Action, Cursor, Edit, Line, LineEnding, Motion, Position, Selection,
 };
 
+use super::super::gesture::Click;
 use super::super::held_modifiers;
 use super::super::pan_zoom::{self, Scroll, TOUCH_SLOP};
 use super::show_on_screen::{self, Request};
@@ -1070,7 +1071,7 @@ impl fmt::Debug for Content {
 pub struct State {
     focus: Option<Focus>,
     preedit: Option<input_method::Preedit>,
-    last_click: Option<mouse::Click>,
+    last_click: Option<Click>,
     drag_click: Option<mouse::click::Kind>,
     partial_scroll: f32,
     /// A right-button press in the field, until it comes up.
@@ -2100,7 +2101,7 @@ pub(super) fn command_motion(key: &keyboard::Key, command: bool) -> Option<Motio
 }
 
 enum Update<Message> {
-    Click(mouse::Click),
+    Click(Click),
     Drag(Point),
     Release,
     /// A scroll signal, in pixels down.
@@ -2137,11 +2138,9 @@ impl<Message> Update<Message> {
                         let cursor_position =
                             cursor_position - Vector::new(padding.left, padding.top);
 
-                        let click = mouse::Click::new(
-                            cursor_position,
-                            mouse::Button::Left,
-                            state.last_click,
-                        );
+                        // Counted on the pointer events' clock: a test's
+                        // double click came apart on a busy machine.
+                        let click = Click::new(cursor_position, state.last_click);
 
                         Some(Update::Click(click))
                     } else if state.focus.is_some() {

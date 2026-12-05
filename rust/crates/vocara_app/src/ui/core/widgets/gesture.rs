@@ -142,6 +142,62 @@ impl PanDoubleTap {
     }
 }
 
+/// When a pointer event is handled, for timing a double click: the pointer
+/// events' clock ([`pan_zoom::event_time`](super::pan_zoom::event_time)),
+/// now in the app, the time a test hands its events in at. Read off the
+/// wall clock, a test's double click came apart into two single clicks
+/// when the machine was busy.
+pub fn tap_time() -> Instant {
+    super::pan_zoom::event_time()
+}
+
+/// A primary click, counted as iced's `mouse::Click` counts it (which the
+/// text fields and the settings' slider used): a press within 300 ms and
+/// 6 px of the last counts on from it (single, double, triple, then double
+/// again), timed by [`tap_time`].
+#[derive(Debug, Clone, Copy)]
+pub struct Click {
+    kind: iced::advanced::mouse::click::Kind,
+    position: Point,
+    time: Instant,
+}
+
+impl Click {
+    /// A press at `position`, after `previous`.
+    pub fn new(position: Point, previous: Option<Click>) -> Click {
+        use iced::advanced::mouse::click::Kind;
+        let time = tap_time();
+        let kind = match previous {
+            Some(previous)
+                if previous.position.distance(position) < 6.0
+                    && time.saturating_duration_since(previous.time)
+                        <= Duration::from_millis(300)
+                    && time >= previous.time =>
+            {
+                match previous.kind {
+                    Kind::Single => Kind::Double,
+                    Kind::Double => Kind::Triple,
+                    Kind::Triple => Kind::Double,
+                }
+            }
+            _ => Kind::Single,
+        };
+        Click {
+            kind,
+            position,
+            time,
+        }
+    }
+
+    pub fn kind(&self) -> iced::advanced::mouse::click::Kind {
+        self.kind
+    }
+
+    pub fn position(&self) -> Point {
+        self.position
+    }
+}
+
 /// A modal barrier's tap (see the module docs), fed the pointer events the
 /// barrier sees: [`press`](Self::press) for a button going down on it,
 /// [`moved`](Self::moved), and [`release`](Self::release), which says
