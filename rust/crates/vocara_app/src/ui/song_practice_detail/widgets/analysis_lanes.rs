@@ -2171,15 +2171,19 @@ pub fn point_groups(
 /// `points` (their lefts, in timeline order), with what a pill leaves
 /// nothing of taken into that pill's group, listed in its cluster: each of
 /// `ranges` (`(left, bar width)`, in timeline order) with no room on its
-/// bar for its label past the pill, and each pill under the labels moved
-/// past it ([`chip_places`]). They start under a pill that could not be
-/// held back clear of them (at the lane's start), or under the labels
-/// moved past it: drawn, nothing of such a range could be reached, and
-/// such a pill would cover a moved label's glyph. Each groups as a point at
-/// the time of the pill's first point, so the pill's count, and its width,
-/// take it in. A group's member is a point's index, or a range's past the
-/// points' (`points.len() + r`), the pill's point first and a range after
-/// the points at its pill's time; a range in no group draws as a range.
+/// bar for its label past the pill, each pill under the labels moved past
+/// it ([`chip_places`]), and each range starting under a pill held back
+/// over it, before the pill's point. They start under a pill that could
+/// not be held back clear of them (at the lane's start), under the labels
+/// moved past it, or under a pill held back before the next range (or the
+/// lane's end) over their start: drawn, nothing of such a range could be
+/// read, and often nothing reached (the pill over its label, the next
+/// range over its bar), and such a pill would cover a moved label's glyph.
+/// Each groups as a point at the time of the pill's first point, so the
+/// pill's count, and its width, take it in. A group's member is a point's
+/// index, or a range's past the points' (`points.len() + r`), the pill's
+/// point first and a range after the points at its pill's time; a range
+/// in no group draws as a range.
 pub fn lane_groups(
     points: &[f32],
     ranges: &[(f32, f32)],
@@ -2480,15 +2484,19 @@ pub const CHIP_MIN_LABELLED: f32 = CHIP_ICON_ONLY + 5.0 + 14.0;
 /// is held back the same way before the next chip, a range starting on it
 /// (a cluster by its count, a lone pill by its glyph): drawn later, the
 /// range's bar and label covered the pill, all but a sliver, and took its
-/// press. At the lane's start, a range starting closer than that leaves no
-/// room for it: the pill stays at the start, over the range's bar, and
-/// takes the press before it ([`MarkerChips`]), and the range's label
-/// starts past the pill (it covered the count, which opened the range
-/// instead), the next such label past that one, but never past its own
-/// bar: a range with no room on its bar past them is listed in the pill's
-/// cluster instead ([`lane_groups`]), where a label past its bar read as a
-/// mark of its own, and ranges whose labels all went to one place under
-/// the pill could not be reached at all. Every other pill starts at its
+/// press. A range starting under a pill held back so, before its point, is
+/// listed in the pill's cluster instead ([`lane_groups`]): its label lay
+/// under the pill and its bar under the range after it, so that nothing of
+/// it could be read, and often nothing reached. At the lane's start, a
+/// range starting closer than that leaves no room for it: the pill stays
+/// at the start, over the range's bar, and takes the press before it
+/// ([`MarkerChips`]), and the range's label starts past the pill (it
+/// covered the count, which opened the range instead), the next such
+/// label past that one, but never past its own bar: a range with no room
+/// on its bar past them is listed in the pill's cluster instead
+/// ([`lane_groups`]), where a label past its bar read as a mark of its
+/// own, and ranges whose labels all went to one place under the pill
+/// could not be reached at all. Every other pill starts at its
 /// note, level with the note's diamond on the clip row; points too close
 /// for that were made one cluster before ([`point_groups`]). A range's bar
 /// stays where its time is.
@@ -2505,9 +2513,10 @@ type ChipShape = (f32, Option<f32>, f32, bool);
 type ChipPlaces = Vec<(f32, f32)>;
 
 /// [`chip_places`], with the chips it left under a pill: each range whose
-/// label has no room on its bar past it, and each pill under the labels
-/// moved past it, by its index in `chips`, with the index of the pill over
-/// it.
+/// label has no room on its bar past it, each pill under the labels moved
+/// past it, and each range starting under a pill held back over it (before
+/// the pill's point), by its index in `chips`, with the index of the pill
+/// over it.
 fn lay_chips(chips: &[ChipShape], width: f32) -> (ChipPlaces, Vec<(usize, usize)>) {
     let in_view = |left: f32| (0.0..=width).contains(&left);
     let fit = |natural: f32, room: f32| {
@@ -2563,6 +2572,17 @@ fn lay_chips(chips: &[ChipShape], width: f32) -> (ChipPlaces, Vec<(usize, usize)
                     under.push((i, over));
                 } else {
                     over = i;
+                    // Held back over the start of a range before its point,
+                    // it covers that range's label, and the chips after it
+                    // the range's bar: nothing of the range could be read,
+                    // and often nothing reached. It goes under the pill,
+                    // listed in its cluster, as a range under a pill at the
+                    // lane's start is.
+                    for j in (0..i).rev().take_while(|&j| chips[j].0 >= at) {
+                        if chips[j].1.is_some() && out[j].0 < left {
+                            under.push((j, i));
+                        }
+                    }
                 }
                 past = past.max(at + w);
             }
