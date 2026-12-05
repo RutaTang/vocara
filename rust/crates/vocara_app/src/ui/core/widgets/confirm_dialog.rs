@@ -1001,6 +1001,20 @@ pub(crate) mod testing {
         task: iced::Task<Message>,
         events: &[Event],
     ) -> Vec<Message> {
+        opened_with(
+            view,
+            task,
+            &[(iced::mouse::Cursor::Unavailable, events.to_vec())],
+        )
+    }
+
+    /// [`opened`], fed each of `steps`' events with the pointer where that
+    /// step has it.
+    pub fn opened_with<M>(
+        view: Element<'_, M>,
+        task: iced::Task<M>,
+        steps: &[(iced::mouse::Cursor, Vec<Event>)],
+    ) -> Vec<M> {
         use iced::futures::StreamExt;
         use iced_test::runtime::user_interface::{Cache, UserInterface};
         use iced_test::runtime::Action;
@@ -1029,13 +1043,15 @@ pub(crate) mod testing {
             ui.operate(&renderer, operation.as_mut());
         }
         let mut messages = Vec::new();
-        let _ = ui.update(
-            events,
-            iced::mouse::Cursor::Unavailable,
-            &mut renderer,
-            &mut iced::advanced::clipboard::Null,
-            &mut messages,
-        );
+        for (cursor, events) in steps {
+            let _ = ui.update(
+                events,
+                *cursor,
+                &mut renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut messages,
+            );
+        }
         messages
     }
 
