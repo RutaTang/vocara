@@ -1220,6 +1220,43 @@ fn a_cut_tag_in_the_tag_menu_reads_whole_in_a_tooltip() {
     assert!(!tip_comes(&h, None, short.center()), "whole");
 }
 
+// A long tag menu opened at its top: the checked tag, late in the list,
+// was out of sight, and nothing showed that the menu scrolled. It opens
+// scrolled to the checked row, and is cut half a row into a row, as the
+// app's other scrolling menus are.
+#[test]
+fn a_long_tag_menu_opens_at_its_checked_tag_cut_half_a_row_in() {
+    let techniques = (1..=30)
+        .map(|i| stored(&format!("Technique {i}"), &[&format!("Tag {i:02}")]))
+        .collect();
+    let mut h = Harness::library(techniques);
+    h.settle();
+    h.send(Message::PickTag(Some("Tag 28".into())));
+    h.send(Message::OpenTagMenu);
+    assert!(h.screen.tag_menu_open());
+    // The menu's entries come after the page's texts.
+    let last = h.count("Tag 28") - 1;
+    let entry = h.ui().find(nth("Tag 28", last)).expect("the menu's entry");
+    let shown = entry.visible_bounds().expect("the checked tag in sight");
+    assert!(
+        shown.height >= entry.bounds().height - 0.5,
+        "whole: {shown:?}"
+    );
+    let first = h
+        .ui()
+        .find(nth("All tags", 0))
+        .expect("the menu's first entry");
+    assert!(first.visible_bounds().is_none(), "scrolled past the top");
+
+    // 4 px in, "All tags", the 9 px separator, then 24 px rows: the 17th
+    // tag's middle is the last within 440 px (the 16th's, under
+    // "Untagged" too).
+    assert_eq!(tag_menu_cap(1, 30), 4.0 + 24.0 + 9.0 + 16.0 * 24.0 + 12.0);
+    assert_eq!(tag_menu_cap(2, 30), 4.0 + 48.0 + 9.0 + 15.0 * 24.0 + 12.0);
+    // A menu that fits keeps its whole height.
+    assert_eq!(tag_menu_cap(1, 3), 440.0);
+}
+
 // While a cut tag's tip showed in the tag menu, the menu reported nothing
 // of the pointer (iced asks only the innermost overlay, the tip, which
 // takes no input): the cards under the menu had the real cursor, drew

@@ -75,7 +75,7 @@ use crate::ui::core::theme::{self, bare_button, boxed, font, height, radius, typ
 use crate::ui::core::widgets::animated::animated_container;
 use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
 use crate::ui::core::widgets::controls::{icon_button, popup_button};
-use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable, Fading};
+use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, scrollable, Fading};
 use crate::ui::core::widgets::line_icon::glyphs;
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
 use crate::ui::core::widgets::studio_button::studio_button;
@@ -85,6 +85,7 @@ use crate::ui::core::widgets::text_field::text_input;
 use crate::ui::core::widgets::toolbar;
 use crate::ui::home::widgets::practice_project_card::{card_look, FILL_HOVERED};
 use crate::ui::snack::{fixed_bar, SnackEvent, SnackQueue, SnackStyle};
+use crate::ui::song_practice_detail::widgets::mixer_shared::current_row;
 use crate::ui::{Screen, SnackBar, Update};
 use crate::util::ActionError;
 
@@ -583,7 +584,10 @@ impl TechniqueLibraryScreen {
 
     /// The tag filter's menu (`DESIGN.md`, Menus): "All tags", "Untagged"
     /// when some technique has no tag, then every tag with its count; the
-    /// active filter checked.
+    /// active filter checked. A long one scrolls as the app's other menus
+    /// do: under the app's scrollbar, cut half a row into a row, and opened
+    /// scrolled to the checked row (`anchored`). It showed no sign that it
+    /// scrolled, and opened at its top, the checked tag out of sight.
     fn tag_menu(&self) -> Element<'_, Message> {
         let vm = &self.vm;
         let mut items = Column::new().width(Length::Fill).push(menu_item(
@@ -602,6 +606,7 @@ impl TechniqueLibraryScreen {
             ));
         }
         let facets = vm.tag_facets();
+        let cap = tag_menu_cap(if untagged > 0 { 2 } else { 1 }, facets.len());
         if !facets.is_empty() {
             // A 1 px separator, 4 above and below.
             items = items.push(container(rule()).padding([4, 6]));
@@ -615,9 +620,9 @@ impl TechniqueLibraryScreen {
                 Message::PickTag(Some(facet.tag)),
             ));
         }
-        container(no_scrollbar(scrollable(items.padding(4))))
+        container(fading_scrollbar(scrollable(items.padding(MENU_PADDING))))
             .width(MENU_WIDTH)
-            .max_height(440)
+            .max_height(cap)
             .style(theme::menu)
             .clip(true)
             .into()
@@ -839,7 +844,7 @@ fn menu_item<'a>(
     } else {
         Space::new().width(12).into()
     };
-    button(
+    let row = button(
         row![
             check,
             Space::new().width(6),
@@ -873,8 +878,41 @@ fn menu_item<'a>(
         },
         ..theme::menu_item(t, status)
     })
-    .on_press(on_tap)
-    .into()
+    .on_press(on_tap);
+    // The menu opens scrolled to the checked row.
+    if active {
+        current_row(row)
+    } else {
+        row.into()
+    }
+}
+
+/// The tag menu's list padding, all round.
+const MENU_PADDING: f32 = 4.0;
+/// The tallest the tag menu gets.
+const MENU_MAX_HEIGHT: f32 = 440.0;
+/// The separator under "All tags" (and "Untagged"): 4, 1 and 4 px.
+const MENU_SEPARATOR: f32 = 9.0;
+
+/// How tall the tag menu is allowed to be, with `above` rows over the
+/// separator and `tags` rows under it: [`MENU_MAX_HEIGHT`], or, when its
+/// rows go past that, to the middle of the last row it reaches, so a menu
+/// that scrolls reads as one where it is cut (`track_context_menu`'s
+/// `scrolling_list_cap`).
+fn tag_menu_cap(above: usize, tags: usize) -> f32 {
+    let row = height::PANEL_BUTTON;
+    let separator = if tags > 0 { MENU_SEPARATOR } else { 0.0 };
+    let whole = 2.0 * MENU_PADDING + (above + tags) as f32 * row + separator;
+    if whole <= MENU_MAX_HEIGHT {
+        return MENU_MAX_HEIGHT;
+    }
+    // The top of each row, the tags' after the separator.
+    let top = |i: usize| MENU_PADDING + i as f32 * row + if i >= above { separator } else { 0.0 };
+    (0..above + tags)
+        .map(|i| top(i) + row / 2.0)
+        .take_while(|&middle| middle <= MENU_MAX_HEIGHT)
+        .last()
+        .unwrap_or(MENU_MAX_HEIGHT)
 }
 
 /// How the grid lays out at a content `width` (the page's, its padding
