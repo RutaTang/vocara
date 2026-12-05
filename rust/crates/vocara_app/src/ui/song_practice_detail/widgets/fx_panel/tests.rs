@@ -939,6 +939,22 @@ fn a_band_cut_all_the_way_down_keeps_above_the_axis_labels() {
     assert!((dragged.gain_db + EQ_MAX_DB).abs() < 1e-9);
 }
 
+// The live spectrum ran down the well's full height, over the axis labels:
+// loud round 1 kHz (the Telephone preset's band), it covered "1k". It
+// stands on the labels' strip, as the curve and the nodes do.
+#[test]
+fn the_spectrum_keeps_above_the_axis_labels() {
+    let labels_top = EQ_HEIGHT - 3.0 - 9.0;
+    let h = f64::from(EQ_HEIGHT);
+    let floor = spectrum_y(-200.0, -30.0, h);
+    assert_eq!(floor, plot_height(h) as f32, "silence: the floor");
+    assert!(floor < labels_top, "{floor} above {labels_top}");
+    // The loudest, near the top; the ceiling higher still is no lower.
+    let loudest = spectrum_y(-30.0, -30.0, h);
+    assert!(loudest < floor && loudest > 0.0, "{loudest}");
+    assert!(spectrum_y(0.0, -30.0, h) == loudest);
+}
+
 #[test]
 fn the_nearest_band_is_the_closest_handle_column() {
     let bands = vocara_model::models::audio_fx::FLAT_BANDS;
