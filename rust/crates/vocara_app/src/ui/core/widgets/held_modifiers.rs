@@ -413,7 +413,7 @@ mod tests {
                 mouse::Button::Left,
             ))]);
             assert_eq!(statuses, [event::Status::Captured], "the menu took it");
-            assert_eq!(last().and_then(|press| press.position), Some(at), "{depth}");
+            assert_eq!(last().map(|press| press.position), Some(at), "{depth}");
         }
     }
 }

@@ -61,7 +61,7 @@ use iced::{
 use super::controls::{dialog_button, secondary_button, DialogButton};
 use super::focus_traversal::focus_scope;
 use super::gesture::{any_tap_event, AnyTap, CLICK_SLOP, DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT};
-use super::last_press::{self, pressed, Pointer, Press};
+use super::last_press::{self, pressed, Click, Pointer};
 use super::studio_text::studio_text;
 use super::toolbar::{is_band_press, let_band_press_through, window_backdrop};
 use super::wrap::Wrap;
@@ -823,7 +823,7 @@ struct Settle {
     /// The click it settles around, and when it settles: read at its first
     /// frame (and moved on by the click's release, where that came after
     /// it), none if no click opened it.
-    around: Option<(Press, iced::time::Instant)>,
+    around: Option<(Click, iced::time::Instant)>,
     /// Whether the last frame came before then.
     settling: bool,
     /// The buttons and fingers pressed away from that click while it
@@ -839,7 +839,7 @@ impl Settle {
         &mut self,
         at: iced::time::Instant,
         settle: Duration,
-        last: Option<Press>,
+        last: Option<Click>,
     ) -> Option<iced::time::Instant> {
         if !std::mem::replace(&mut self.drawn, true) {
             self.around = last
@@ -883,7 +883,7 @@ impl Settle {
 /// the window last took something in before that frame (or it would have
 /// been taken in with it): it cannot be one if that was `settle` or more
 /// after the click ended.
-fn opened(click: &Press, at: iced::time::Instant, settle: Duration) -> bool {
+fn opened(click: &Click, at: iced::time::Instant, settle: Duration) -> bool {
     // After a key the dialog may well be the key's: one that settles
     // around a click settles only near it, but around a click the window
     // never saw nothing in it would take a click.
@@ -985,7 +985,7 @@ impl<M> Widget<M, Theme, Renderer> for Settling<'_, M> {
         let settle = tree.state.downcast_mut::<Settle>();
         let mut given = cursor;
         if let Event::Window(window::Event::RedrawRequested(at)) = event {
-            if let Some(settles) = settle.frame(*at, self.settle, last_press::last()) {
+            if let Some(settles) = settle.frame(*at, self.settle, last_press::last_click()) {
                 shell.request_redraw_at(settles);
             }
         }
