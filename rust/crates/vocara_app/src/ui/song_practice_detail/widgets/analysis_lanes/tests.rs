@@ -1381,7 +1381,7 @@ fn the_lane_tabs_fade_out_at_an_edge_with_more_beyond() {
         let c = c.into_rgba8();
         (0..3).all(|i| px[i].abs_diff(c[i]) <= 6)
     };
-    let edge = frame.pixel(width as usize - 1, y);
+    let edge = frame.pixel((width - SCROLLBAR_ROOM) as usize - 1, y);
     assert!(
         near(edge, Studio::BACKGROUND),
         "faded at the edge: {edge:?}"
@@ -1435,7 +1435,7 @@ fn an_arrow_over_a_faded_edge_pages_the_lane_tabs() {
         }
         n
     };
-    let right = WIDTH - EDGE_ARROW_WIDTH / 2.0;
+    let right = WIDTH - SCROLLBAR_ROOM - EDGE_ARROW_WIDTH / 2.0;
     let left = EDGE_ARROW_WIDTH / 2.0;
     let _ = ui.run(view(), [redraw()]);
     assert!(whole(&mut ui, "Pitch") && !whole(&mut ui, "Techniques"));
@@ -1451,6 +1451,146 @@ fn an_arrow_over_a_faded_edge_pages_the_lane_tabs() {
     let messages = ui.run(view(), [move_to(left, y), press(), release(), redraw()]);
     assert!(messages.is_empty(), "{messages:?}");
     assert!(whole(&mut ui, "Pitch"));
+}
+
+// A wheel or a trackpad's swipe over a lane-tab arrow did nothing (the strip
+// lost the pointer there), where the same a few pixels in scrolled the
+// tabs: the arrow is where the user looks for more. It scrolls the strip as
+// over the tabs; a press there still pages.
+#[test]
+fn a_wheel_or_a_swipe_over_a_lane_tab_arrow_scrolls_the_tabs() {
+    use crate::ui::core::widgets::pan_zoom::testing as pan_zoom;
+    use crate::ui::song_practice_detail::widgets::live_ui::scroll;
+    use iced_test::selector::{Candidate, Target};
+    const WIDTH: f32 = 330.0;
+    let lanes: BTreeSet<AnalysisLane> = [AnalysisLane::Pitch].into();
+    let view = || -> Element<'static, Message> {
+        container(lane_toolbar(&lanes, "t1"))
+            .width(WIDTH)
+            .style(fill(Studio::BACKGROUND))
+            .into()
+    };
+    let scrolled = |ui: &mut LiveUi| {
+        let strip = ui.find(view(), |c: Candidate<'_>| match &c {
+            Candidate::Scrollable { .. } => Some(Target::from(c)),
+            _ => None,
+        });
+        match strip {
+            Some(Target::Scrollable { translation, .. }) => translation.x,
+            other => panic!("the strip: {other:?}"),
+        }
+    };
+    let mut ui = LiveUi::new(Size::new(WIDTH, LANE_TOOLBAR_HEIGHT));
+    let y = LANE_TOOLBAR_HEIGHT / 2.0;
+    let (left, right) = (
+        EDGE_ARROW_WIDTH / 2.0,
+        WIDTH - SCROLLBAR_ROOM - EDGE_ARROW_WIDTH / 2.0,
+    );
+    let _ = ui.run(view(), [redraw()]);
+    assert_eq!(scrolled(&mut ui), 0.0);
+
+    // The wheel over the right arrow: on toward the end, no lane toggled.
+    let messages = ui.run(view(), [move_to(right, y), scroll(-100.0, 0.0), redraw()]);
+    assert!(messages.is_empty(), "{messages:?}");
+    let wheeled = scrolled(&mut ui);
+    assert!(wheeled > 0.0, "{wheeled}");
+
+    // A swipe over the left arrow, now shown: back toward the start.
+    let mut sent = vec![(move_to(left, y), None)];
+    sent.extend(pan_zoom::swipe(
+        &[(15.0, 0.0), (15.0, 0.0)],
+        iced::time::Instant::now(),
+    ));
+    sent.push((redraw(), None));
+    let messages = ui.run_sent(view(), sent);
+    assert!(messages.is_empty(), "{messages:?}");
+    let swiped = scrolled(&mut ui);
+    assert!(swiped < wheeled, "{swiped} < {wheeled}");
+
+    // A press on the arrow still pages, to the start.
+    let _ = ui.run(view(), [move_to(left, y), press(), release(), redraw()]);
+    assert_eq!(scrolled(&mut ui), 0.0);
+}
+
+// At 1100×720 the lane tabs' right arrow lay half under the timeline's
+// scrollbar: the pointer over the arrow brought the bar in, and a press on
+// the arrow's centre then paged the timeline down, not the tabs. The strip
+// ends short of the bar's track, so all of the arrow is the strip's.
+#[test]
+fn a_press_on_the_lane_tabs_right_arrow_pages_the_tabs_not_the_timeline() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::fading_scrollbar::Fading;
+    use iced::advanced::widget::operation::{self, Operation};
+    use iced::time::Instant;
+
+    /// Each scroll view's bounds and scroll, outermost first.
+    #[derive(Default)]
+    struct Scrolls(Vec<(Rectangle, Vector)>);
+    impl Operation for Scrolls {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn scrollable(
+            &mut self,
+            _id: Option<&iced::widget::Id>,
+            bounds: Rectangle,
+            _content_bounds: Rectangle,
+            translation: Vector,
+            _state: &mut dyn operation::Scrollable,
+        ) {
+            self.0.push((bounds, translation));
+        }
+    }
+
+    const WIDTH: f32 = 330.0;
+    let lanes: BTreeSet<AnalysisLane> = [AnalysisLane::Pitch].into();
+    // A take's lanes at the top of a timeline taller than its view.
+    let view = || -> Element<'static, Message> {
+        let take = column![
+            lane_toolbar(&lanes, "t1"),
+            Space::new().width(Length::Fill).height(600)
+        ];
+        container(
+            scrollable(take)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .fading(),
+        )
+        .style(fill(Studio::BACKGROUND))
+        .into()
+    };
+    let scrolls = |window: &mut Frames| {
+        let mut scrolls = Scrolls::default();
+        window.operate(view(), &mut scrolls);
+        match scrolls.0[..] {
+            [(_, timeline), (strip, tabs)] => (timeline, strip, tabs),
+            ref other => panic!("the timeline and the strip: {other:?}"),
+        }
+    };
+    let mut window = Frames::new(Size::new(WIDTH, 200.0));
+    let t0 = Instant::now();
+    let _ = window.frame(view(), &[], t0);
+    let (_, strip, _) = scrolls(&mut window);
+    let arrow = Point::new(
+        strip.x + strip.width - EDGE_ARROW_WIDTH / 2.0,
+        strip.center_y(),
+    );
+
+    // The pointer comes over the arrow, near enough the timeline's edge to
+    // bring its bar in; then, the bar shown, a press on the arrow.
+    window.point_at(arrow);
+    let mut at = t0;
+    for _ in 0..40 {
+        at += 10 * MS;
+        let _ = window.frame(view(), &[], at);
+    }
+    let _ = window.frame(view(), &[press(), release()], at + 10 * MS);
+    for i in 2..30 {
+        let _ = window.frame(view(), &[], at + i * 10 * MS);
+    }
+    let (timeline, _, tabs) = scrolls(&mut window);
+    assert_eq!(timeline, Vector::ZERO, "the timeline paged");
+    assert!(tabs.x > 0.0, "the tabs paged: {tabs:?}");
 }
 
 #[test]

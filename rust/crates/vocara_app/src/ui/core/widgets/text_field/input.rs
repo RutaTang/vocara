@@ -1525,6 +1525,10 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                     focus.is_window_focused = false;
                 }
                 state.toolbar = None;
+                // No drag outlives the window's focus: its release may go
+                // to the window that took it (alt-tab on Windows), and a
+                // move anywhere in the window went on moving the selection.
+                state.is_dragging = None;
             }
             Event::Window(window::Event::Focused) => {
                 let state = state(tree);
@@ -1787,10 +1791,12 @@ impl State {
     }
 
     /// Unfocused, its text back at its start (see `scroll`): a long name
-    /// went on showing its last words in a field the user had left.
+    /// went on showing its last words in a field the user had left. A drag
+    /// in it ends: its release may never come.
     fn unfocus(&mut self) {
         self.is_focused = None;
         self.toolbar = None;
+        self.is_dragging = None;
         self.scroll.to_start();
     }
 
@@ -2011,15 +2017,23 @@ fn replace_paragraph(
 
 /// What a paste puts in the field: the clipboard's text on one line, each
 /// line or paragraph break in it a space, as the name it becomes is saved
-/// (`name::without_breaks`), and any other control character dropped, as
-/// iced's field drops them. A pasted U+2029, no control character, was kept
-/// and drawn as nothing: "Long name\u{2029}copy" read "Long namecopy" in
-/// the field and was saved "Long name copy"; a pasted line feed was dropped,
-/// "Long namecopy" saved as shown.
+/// (`name::without_breaks`), a tab a space too, and any other control
+/// character dropped, as iced's field drops them. A pasted U+2029, no
+/// control character, was kept and drawn as nothing: "Long name\u{2029}copy"
+/// read "Long namecopy" in the field and was saved "Long name copy"; a
+/// pasted line feed was dropped, "Long namecopy" saved as shown. A pasted
+/// tab was dropped with the control characters, so "Lead\tvox" was saved
+/// as "Leadvox", the two words joined.
 fn pasted(content: &str) -> String {
     without_breaks(content)
         .chars()
-        .filter(|c| !c.is_control())
+        .filter_map(|c| match c {
+            // Every other whitespace control character is a line break,
+            // already a space.
+            '\t' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
         .collect()
 }
 
