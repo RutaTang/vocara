@@ -1241,3 +1241,45 @@ fn a_tap_on_the_active_tag_chip_shows_every_technique() {
     assert_eq!(h.screen.vm.active_tag(), None);
     assert!(h.shows("Curbing"));
 }
+
+/// Whether the tooltip that comes with the pointer resting at `at` reads
+/// `tip` (no text of the page read it before).
+fn tip_reads(h: &Harness, at: Point, tip: &str) -> bool {
+    use crate::ui::core::widgets::animated::testing::MS;
+    let frame = |at| iced::Event::Window(iced::window::Event::RedrawRequested(at));
+    let moved = iced::Event::Mouse(mouse::Event::CursorMoved { position: at });
+    let mut ui = h.ui();
+    if ui.find(tip).is_ok() {
+        return false;
+    }
+    let t0 = iced::time::Instant::now();
+    ui.point_at(at);
+    let _ = ui.simulate([moved.clone(), moved, frame(t0), frame(t0 + 300 * MS)]);
+    ui.find(tip).is_ok()
+}
+
+// The active chip's tip said only "Show all techniques": a long tag the
+// chip cut with "…" could not be read whole on its card, as every other
+// chip's tip reads it.
+#[test]
+fn a_cut_active_tag_chip_s_tip_reads_the_tag_whole_and_what_a_tap_does() {
+    let mut h = Harness::library(vec![stored("Twang", &[LONG_TAG]), stored("Belt", &["EVT"])]);
+    h.settle();
+    let whole = format!("{LONG_TAG}\n{SHOW_ALL_TIP}");
+    for tag in [LONG_TAG, "EVT"] {
+        h.send(Message::PickTag(Some(tag.into())));
+        // The filter button names it first; then the chip.
+        let chip = h.ui().find(nth(tag, 1)).expect("the chip").bounds();
+        if tag == LONG_TAG {
+            assert!(tip_reads(&h, chip.center(), &whole), "{tag}");
+        } else {
+            // Read whole on the chip, its tip says what a tap does alone.
+            assert!(!tip_reads(
+                &h,
+                chip.center(),
+                &format!("{tag}\n{SHOW_ALL_TIP}")
+            ));
+            assert!(tip_reads(&h, chip.center(), SHOW_ALL_TIP), "{tag}");
+        }
+    }
+}

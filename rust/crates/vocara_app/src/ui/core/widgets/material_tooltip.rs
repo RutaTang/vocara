@@ -15,7 +15,9 @@
 //! `FadeTransition` around it: `opacity_layer::Effects`).
 //!
 //! A name cut to fit its room ([`name_tooltip`]) has one only while it is
-//! cut ([`MaterialTooltip::when_cut`]): then the tip reads it whole.
+//! cut ([`MaterialTooltip::when_cut`]): then the tip reads it whole. A tip
+//! can read otherwise while its target is cut
+//! ([`MaterialTooltip::or_while_cut`]).
 
 use std::time::Duration;
 
@@ -73,6 +75,7 @@ pub fn material_tooltip<'a, M: 'a>(
         gap,
         max_width: None,
         when_cut: false,
+        cut_tip: None,
     }
 }
 
@@ -83,6 +86,7 @@ pub struct MaterialTooltip<'a, M> {
     gap: f32,
     max_width: Option<f32>,
     when_cut: bool,
+    cut_tip: Option<String>,
 }
 
 impl<M> MaterialTooltip<'_, M> {
@@ -99,19 +103,32 @@ impl<M> MaterialTooltip<'_, M> {
         self.when_cut = true;
         self
     }
+
+    /// Reads `tip` instead while a text in the target is cut short (as
+    /// laid out, as for [`Self::when_cut`]): a chip whose tip says what a
+    /// tap on it does can say too what it cut.
+    pub fn or_while_cut(mut self, tip: impl Into<String>) -> Self {
+        self.cut_tip = Some(tip.into());
+        self
+    }
 }
 
 impl<'a, M: 'a> From<MaterialTooltip<'a, M>> for Element<'a, M> {
     fn from(tooltip: MaterialTooltip<'a, M>) -> Self {
-        let mut tip = container(text(tooltip.tip).size(theme::TOOLTIP_TEXT_SIZE))
-            .padding(theme::TOOLTIP_PADDING)
-            .style(theme::tooltip);
-        if let Some(width) = tooltip.max_width {
-            tip = tip.max_width(width);
-        }
+        let max_width = tooltip.max_width;
+        let tip = |says: String| -> Element<'a, M> {
+            let mut tip = container(text(says).size(theme::TOOLTIP_TEXT_SIZE))
+                .padding(theme::TOOLTIP_PADDING)
+                .style(theme::tooltip);
+            if let Some(width) = max_width {
+                tip = tip.max_width(width);
+            }
+            tip.into()
+        };
         Element::new(Tooltip {
             target: tooltip.target,
-            tip: tip.into(),
+            tip: tip(tooltip.tip),
+            cut_tip: tooltip.cut_tip.map(tip),
             gap: tooltip.gap,
             when_cut: tooltip.when_cut,
         })
@@ -121,6 +138,8 @@ impl<'a, M: 'a> From<MaterialTooltip<'a, M>> for Element<'a, M> {
 struct Tooltip<'a, M> {
     target: Element<'a, M>,
     tip: Element<'a, M>,
+    /// What it reads instead while the target's text is cut.
+    cut_tip: Option<Element<'a, M>>,
     gap: f32,
     when_cut: bool,
 }
@@ -135,6 +154,9 @@ struct State {
     /// Whether it has anything to say: always, or (`when_cut`) while the
     /// target's text was cut at its last layout.
     wanted: bool,
+    /// Whether the target's text was cut at its last layout (looked for
+    /// only `when_cut` or with a `cut_tip`).
+    cut: bool,
     /// When the hover exit's delay runs out, while it runs.
     exit_at: Option<Instant>,
     /// The last frame's time.
@@ -203,17 +225,27 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
             hovered: false,
             dismissed: false,
             wanted: !self.when_cut,
+            cut: false,
             exit_at: None,
             now: None,
         })
     }
 
     fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.target), Tree::new(&self.tip)]
+        std::iter::once(&self.target)
+            .chain([&self.tip])
+            .chain(&self.cut_tip)
+            .map(Tree::new)
+            .collect()
     }
 
     fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(&[self.target.as_widget(), self.tip.as_widget()]);
+        let children: Vec<_> = std::iter::once(&self.target)
+            .chain([&self.tip])
+            .chain(&self.cut_tip)
+            .map(Element::as_widget)
+            .collect();
+        tree.diff_children(&children);
     }
 
     fn layout(
@@ -227,7 +259,7 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
             .as_widget_mut()
             .layout(&mut tree.children[0], renderer, limits);
         let mut cut = Cut(false);
-        if self.when_cut {
+        if self.when_cut || self.cut_tip.is_some() {
             self.target.as_widget_mut().operate(
                 &mut tree.children[0],
                 Layout::new(&node),
@@ -235,7 +267,9 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
                 &mut cut,
             );
         }
-        tree.state.downcast_mut::<State>().wanted = !self.when_cut || cut.0;
+        let state = tree.state.downcast_mut::<State>();
+        state.wanted = !self.when_cut || cut.0;
+        state.cut = cut.0;
         node
     }
 
@@ -367,7 +401,7 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
             state, children, ..
         } = tree;
         let state = state.downcast_ref::<State>();
-        let (target_tree, tip_tree) = children.split_at_mut(1);
+        let (target_tree, tip_trees) = children.split_at_mut(1);
         let target = self.target.as_widget_mut().overlay(
             &mut target_tree[0],
             layout,
@@ -375,10 +409,15 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
             viewport,
             translation,
         );
+        let (tip, tip_tree) = match (&mut self.cut_tip, &mut tip_trees[..]) {
+            (Some(cut_tip), [_, cut_tree]) if state.cut => (cut_tip, cut_tree),
+            (_, [tree, ..]) => (&mut self.tip, tree),
+            (_, []) => unreachable!("a tooltip's tree holds its tip"),
+        };
         let tip = state.is_up().then(|| {
             overlay::Element::new(Box::new(Tip {
-                tip: &mut self.tip,
-                tree: &mut tip_tree[0],
+                tip,
+                tree: tip_tree,
                 target: layout.bounds() + translation,
                 gap: self.gap,
                 opacity: state.opacity(),
@@ -499,6 +538,13 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for Tip<'_, '_, M> {
         _renderer: &Renderer,
     ) -> mouse::Interaction {
         mouse::Interaction::None
+    }
+
+    /// Its text, to whatever reads the window's (a test's find).
+    fn operate(&mut self, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
+        self.tip
+            .as_widget_mut()
+            .operate(self.tree, layout, renderer, operation);
     }
 }
 
