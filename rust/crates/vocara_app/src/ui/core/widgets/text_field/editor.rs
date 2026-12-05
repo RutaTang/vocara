@@ -255,13 +255,84 @@ impl<'a, Message> TextEditor<'a, Message> {
         })
     }
 
-    /// Lays its text out to its caret, as cosmic-text lays out a cursor
-    /// an action moved at the next layout (the caret's line shaped, the
-    /// text scrolled to show it): for a caret moved on the content between
-    /// layouts.
-    fn lay_out_to_caret(&self, renderer: &Renderer) {
-        let mut internal = self.content.0.borrow_mut();
-        let bounds = internal.editor.bounds();
+    /// Scrolls a short field's text (one that grows to a few lines, then
+    /// scrolls: a form's Summary, a note) as its focus changed: back to
+    /// its start once it lost the focus, as a one-line field's goes back
+    /// (and an AppKit text field no longer edited shows its text from the
+    /// top); to its caret once it took the focus from elsewhere, so the
+    /// caret it kept shows. Left where it was, a two-line Summary typed to
+    /// its end went on showing its last lines in a form the user had left.
+    /// A field as tall as its place (the lyrics' editor) keeps its scroll,
+    /// as a text view does. Whether it scrolled.
+    fn refit(&self, refit: Refit, focused: bool, layout: Layout<'_>, renderer: &Renderer) -> bool {
+        if !self.max_height.is_finite() {
+            return false;
+        }
+        let line = self.line_height_px(renderer);
+        let lines = match refit {
+            Refit::Start if !focused => {
+                let internal = self.content.0.borrow();
+                let editor = &internal.editor;
+                if starts_in_view(editor) {
+                    return false;
+                }
+                let buffer = editor.buffer();
+                let scroll = buffer.scroll();
+                let above = height_of(
+                    buffer,
+                    &buffer.lines[..scroll.line.min(buffer.lines.len())],
+                    line,
+                ) + scroll.vertical;
+                // A line more than the way up: cosmic-text stops at the top.
+                -((above / buffer.metrics().line_height).ceil() as i32 + 1)
+            }
+            Refit::Caret if focused => {
+                let text_bounds = layout.bounds().shrink(self.padding);
+                let Some(caret) = self.caret_line(layout, renderer) else {
+                    return false;
+                };
+                let pitch = self
+                    .content
+                    .0
+                    .borrow()
+                    .editor
+                    .buffer()
+                    .metrics()
+                    .line_height;
+                // The caret's line, less the pixel `caret_line` takes
+                // round it.
+                let top = caret.y - text_bounds.y + caret::OVERHANG;
+                let bottom = caret.y + caret.height - text_bounds.y - caret::OVERHANG;
+                if top < -0.5 {
+                    (top / pitch).floor() as i32
+                } else if bottom > text_bounds.height + 0.5 {
+                    ((bottom - text_bounds.height) / pitch).ceil() as i32
+                } else {
+                    0
+                }
+            }
+            _ => 0,
+        };
+        if lines == 0 {
+            return false;
+        }
+        self.content
+            .0
+            .borrow_mut()
+            .editor
+            .perform(Action::Scroll { lines });
+        true
+    }
+
+    /// Lays `content`'s text out to its caret as the field lays out its
+    /// own (its text box, face, size, line height and wrapping), as
+    /// cosmic-text lays out a cursor an action moved at the next layout
+    /// (the caret's line shaped, the text scrolled to show it): for a caret
+    /// moved on the field's content between layouts, or for a copy of its
+    /// text to act on as the field would.
+    fn lay_out_to_caret(&self, content: &Content, renderer: &Renderer) {
+        let bounds = self.content.0.borrow().editor.bounds();
+        let mut internal = content.0.borrow_mut();
         internal.editor.update(
             bounds,
             self.font.unwrap_or_else(|| renderer.default_font()),
@@ -565,13 +636,14 @@ impl<'a, Message> TextEditor<'a, Message> {
 
     /// A drag's move to `position` (a point in the text box, `height`
     /// tall, or past it), onto the nearest line wholly in view as a click
-    /// is ([`onto_lines_in_view`]): the selection's end goes there, by
+    /// is ([`onto_lines_in_view`]), or past the start or the end of the
+    /// text in view to that end: the selection's end goes there, by
     /// characters, or by words or lines from the selection a ⇧-click grew
     /// or a double or a triple click made. Past the top, cosmic-text put
     /// it at the start of the first line's paragraph, out of view.
     fn drag(
         &self,
-        state: &State,
+        state: &mut State,
         position: Point,
         height: f32,
         renderer: &Renderer,
@@ -583,6 +655,7 @@ impl<'a, Message> TextEditor<'a, Message> {
             position,
             height,
             self.line_height_px(renderer),
+            true,
         );
         match state.pivot {
             Some(pivot) if state.granularity != Granularity::Character => {
@@ -594,7 +667,7 @@ impl<'a, Message> TextEditor<'a, Message> {
                 shell.invalidate_layout();
                 shell.request_redraw();
             }
-            _ => sink.act(Action::Drag(position), shell),
+            _ => state.act(self.content, Action::Drag(position), sink, shell),
         }
     }
 
@@ -607,6 +680,11 @@ impl<'a, Message> TextEditor<'a, Message> {
     /// the end lands on the lines now in view: an owner performed a
     /// published scroll only with the drag, which hit the lines in view
     /// before it. Then the next is asked for.
+    ///
+    /// Held past the end of the text it would scroll toward (its start in
+    /// view, above; its end, below), it stops until the pointer moves
+    /// again: it went on scrolling by nothing, with a drag and a layout
+    /// every 50 ms, until the release.
     fn autoscroll(
         &self,
         state: &mut State,
@@ -626,6 +704,18 @@ impl<'a, Message> TextEditor<'a, Message> {
             let height = layout.bounds().shrink(self.padding).height;
             let line = self.line_height_px(renderer);
             let past = Autoscroll::past(held.at.y, height).unwrap_or(0.0);
+            let at_the_end = {
+                let editor = &self.content.0.borrow().editor;
+                if past < 0.0 {
+                    starts_in_view(editor)
+                } else {
+                    ends_in_view(editor, line, height)
+                }
+            };
+            if at_the_end {
+                state.autoscroll = None;
+                return;
+            }
             let most = ((height / line).floor() - 1.0).max(1.0);
             let lines = (past / line + held.partial).clamp(-most, most);
             held.partial = lines.fract();
@@ -633,7 +723,7 @@ impl<'a, Message> TextEditor<'a, Message> {
                 self.content.0.borrow_mut().editor.perform(Action::Scroll {
                     lines: lines as i32,
                 });
-                self.lay_out_to_caret(renderer);
+                self.lay_out_to_caret(self.content, renderer);
                 self.drag(state, held.at, height, renderer, sink, shell);
                 shell.invalidate_layout();
             }
@@ -721,16 +811,30 @@ enum Granularity {
 /// that line's paragraph, out of view above, and one below the last on the
 /// line under it, out of view too.
 ///
-/// Below the text, only in a field with text out of view ([`overflows`]):
-/// in one that shows all of its text, a click below it goes to the end of
-/// the text wherever it lands, in the box or in its padding. Moved onto
-/// the last line, a click in the padding of a short note's tall box went
-/// near that line's start, and one just above it to the end of the text.
+/// Below the text, only in a field with text out of view below
+/// ([`ends_in_view`]): in one that shows the end of its text (all of it,
+/// or scrolled to its end), a click below it goes to the end of the text
+/// wherever it lands, in the box or in its padding. Moved onto the last
+/// line, a click in the padding of a short note's tall box went near that
+/// line's start, and one just above it to the end of the text; and a drag
+/// held below a long note never reached the end of its last line, where a
+/// short note's did.
 /// Above the text, in any field: one in the top padding of a field that
-/// shows all of its text went to the start of the text.
-fn onto_lines_in_view(editor: &RendererEditor, position: Point, height: f32, line: f32) -> Point {
-    if (0.0..height).contains(&position.y)
-        || (position.y >= height && !overflows(editor, line, height))
+/// shows all of its text went to the start of the text. A drag (`dragged`)
+/// is the exception, as macOS's fields take one: past the top of a field
+/// scrolled to its top, it goes to the start of the text, so a drag held
+/// above one selects up to there.
+fn onto_lines_in_view(
+    editor: &RendererEditor,
+    position: Point,
+    height: f32,
+    line: f32,
+    dragged: bool,
+) -> Point {
+    let (above, below) = (position.y < 0.0, position.y >= height);
+    if !(above || below)
+        || (below && ends_in_view(editor, line, height))
+        || (above && dragged && starts_in_view(editor))
     {
         return position;
     }
@@ -936,8 +1040,14 @@ fn selection_bounds(editor: &RendererEditor) -> Option<(Position, Position)> {
 fn overflows(editor: &RendererEditor, line: f32, height: f32) -> bool {
     let buffer = editor.buffer();
     let scroll = buffer.scroll();
-    let laid_out: f32 = buffer
-        .lines
+    let laid_out = height_of(buffer, &buffer.lines, line);
+    scroll.line > 0 || scroll.vertical != 0.0 || laid_out > height + 0.01
+}
+
+/// How tall `lines` of `buffer` are laid out, a line not laid out
+/// counting `line` tall.
+fn height_of(buffer: &Buffer, lines: &[cosmic_text::BufferLine], line: f32) -> f32 {
+    lines
         .iter()
         .map(|text_line| {
             text_line.layout_opt().map_or(line, |layout| {
@@ -947,8 +1057,24 @@ fn overflows(editor: &RendererEditor, line: f32, height: f32) -> bool {
                     .sum()
             })
         })
-        .sum();
-    scroll.line > 0 || scroll.vertical != 0.0 || laid_out > height + 0.01
+        .sum()
+}
+
+/// Whether the start of `editor`'s text is in view: it is scrolled to its
+/// top.
+fn starts_in_view(editor: &RendererEditor) -> bool {
+    let scroll = editor.buffer().scroll();
+    scroll.line == 0 && scroll.vertical <= 0.0
+}
+
+/// Whether the end of `editor`'s text is in view in a box `height` tall:
+/// its last line ends at the box's bottom or above it (a line not laid out
+/// counting `line` tall), scrolled to its end or showing all of it.
+fn ends_in_view(editor: &RendererEditor, line: f32, height: f32) -> bool {
+    let buffer = editor.buffer();
+    let scroll = buffer.scroll();
+    let from = scroll.line.min(buffer.lines.len());
+    height_of(buffer, &buffer.lines[from..], line) - scroll.vertical <= height + 0.5
 }
 
 /// `editor`'s selection (or caret) with its lines where the buffer lays
@@ -1233,6 +1359,11 @@ pub struct State {
     pending: Option<String>,
     /// An undo's or a redo's caret, put back once the owner has its text in.
     restore: Option<Snapshot<Cursor>>,
+    /// What it published that its owner has yet to perform, and the text
+    /// and caret the owner held when it published the first
+    /// ([`State::ahead`]); forgotten at each frame, which comes once the
+    /// owner has had them.
+    unperformed: Option<(Snapshot<Cursor>, Vec<Action>)>,
     /// How the last selection made with the pointer grows: by characters
     /// until a double or a triple click, and again after a key.
     granularity: Granularity,
@@ -1242,6 +1373,19 @@ pub struct State {
     /// A drag held past the top or the bottom of the text, which scrolls
     /// it until the pointer comes back or the button is let go.
     autoscroll: Option<Autoscroll>,
+    /// Where its text scrolls at its next event, which has the text at
+    /// hand: it lost or took the focus ([`TextEditor::refit`]).
+    refit: Option<Refit>,
+}
+
+/// Where a field's text scrolls once its focus has changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refit {
+    /// Back to its start: it lost the focus.
+    Start,
+    /// To its caret: it took the focus from elsewhere (the keyboard's
+    /// traversal, the app), not by a click that put the caret in view.
+    Caret,
 }
 
 /// A drag held past the top or the bottom of the text box (`autoscroll:`,
@@ -1276,6 +1420,27 @@ impl Autoscroll {
 }
 
 impl State {
+    /// Ends a drag whose release it may never see: the window lost its
+    /// focus (alt-tab on Windows, or a compositor's switch on Wayland,
+    /// sends the release to the other window), or the field lost its own.
+    /// Left held, its autoscroll went on scrolling and laying out every
+    /// 50 ms for good, unfocused too, a move anywhere in the window moved
+    /// the selection, and the next press scrolled toward the old edge.
+    fn end_drag(&mut self) {
+        self.drag_click = None;
+        self.pivot = None;
+        self.autoscroll = None;
+    }
+
+    /// Loses the focus: its menu and its drag go, and its text goes back
+    /// to its start ([`TextEditor::refit`]).
+    fn blur(&mut self) {
+        self.focus = None;
+        self.toolbar = None;
+        self.end_drag();
+        self.refit = Some(Refit::Start);
+    }
+
     /// Takes in what became of the edits it published: once the text has
     /// changed from before them, what they left (and an undo's caret put
     /// back); with none waiting, a text changed from outside the field
@@ -1292,8 +1457,17 @@ impl State {
             }
         }
         match self.pending.take() {
-            Some(before) if before == text => self.pending = Some(before),
-            Some(_) => self.history.left(Snapshot {
+            // In hand still: its owner performs them after these events.
+            Some(before)
+                if before == text && (self.unperformed.is_some() || self.restore.is_some()) =>
+            {
+                self.pending = Some(before)
+            }
+            // Performed; or, the text as it was past the frame after them
+            // (which forgets what was in hand), they changed nothing or the
+            // owner took none of them (a form while it saves), and what
+            // they would have left is not what it holds.
+            Some(_) => self.history.performed(Snapshot {
                 text,
                 cursor: content.cursor(),
             }),
@@ -1303,16 +1477,81 @@ impl State {
     }
 
     /// The text and caret `content` holds once its owner has put in the
-    /// undo or redo published last, while it waits for that; else its
-    /// own. The owner performs edits only after the update that publishes
-    /// them: a second ⌘Z of a key repeating faster than the frames went
-    /// from the text before the first, which the history took for a text
-    /// put in from outside, so it forgot every step.
-    fn current(&self, content: &Content) -> Snapshot<Cursor> {
-        self.restore.clone().unwrap_or_else(|| Snapshot {
+    /// undo or redo published last, while it waits for that; else once it
+    /// has performed what was published ([`State::ahead`]). The owner
+    /// performs edits only after the update that publishes them: a second
+    /// ⌘Z of a key repeating faster than the frames went from the text
+    /// before the first, which the history took for a text put in from
+    /// outside, so it forgot every step.
+    fn current(&self, content: &Content, lay_out: &dyn Fn(&Content)) -> Snapshot<Cursor> {
+        match &self.restore {
+            Some(waiting) => waiting.clone(),
+            None => self.ahead(content, lay_out),
+        }
+    }
+
+    /// The text and caret `content` holds once its owner has performed
+    /// what it published and has yet to: those made on a copy of what it
+    /// held then, laid out as the field lays out its own (`lay_out`) for
+    /// the moves that go by its lines. The owner performs them only after
+    /// the events in hand, which hold more than one key when the frames
+    /// are slower than the keys: read from `content`, a key typed after
+    /// ⌘↓ in the same events took the caret from before the move, its undo
+    /// step joined the typing before it, or put the caret back away from
+    /// the change, the view with it. (The copy is scrolled to the top of
+    /// its text: in a field scrolled down, a click or a drag in the same
+    /// events lands elsewhere on it. Only the history reads the copy, and
+    /// the owner performs the click where it was.)
+    fn ahead(&self, content: &Content, lay_out: &dyn Fn(&Content)) -> Snapshot<Cursor> {
+        let held = Snapshot {
             text: content.text(),
             cursor: content.cursor(),
-        })
+        };
+        // Once the owner has performed them, what it holds is no longer
+        // what it held then (or they changed nothing).
+        let Some((_, actions)) = self.unperformed.as_ref().filter(|(at, _)| *at == held) else {
+            return held;
+        };
+        let mut copy = Content::with_text(&held.text);
+        copy.move_to(held.cursor);
+        for action in actions {
+            if !matches!(action, Action::Edit(_)) {
+                lay_out(&copy);
+            }
+            copy.perform(action.clone());
+        }
+        Snapshot {
+            text: copy.text(),
+            cursor: copy.cursor(),
+        }
+    }
+
+    /// Publishes `action` through `sink` (performed by its owner after the
+    /// events in hand, [`State::ahead`]). A move of the caret ends the run
+    /// of edits before it ([`History::end_run`]).
+    fn act<Message>(
+        &mut self,
+        content: &Content,
+        action: Action,
+        sink: Sink<'_, Message>,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        if !matches!(action, Action::Edit(_) | Action::Scroll { .. }) {
+            self.history.end_run();
+        }
+        // A scroll moves no caret, and the copy `ahead` makes is scrolled
+        // nowhere.
+        if matches!(sink, Sink::Publish(_)) && !matches!(action, Action::Scroll { .. }) {
+            let held = Snapshot {
+                text: content.text(),
+                cursor: content.cursor(),
+            };
+            match &mut self.unperformed {
+                Some((at, actions)) if *at == held => actions.push(action.clone()),
+                _ => self.unperformed = Some((held, vec![action.clone()])),
+            }
+        }
+        sink.act(action, shell);
     }
 
     /// The text and caret an undo or a redo puts back, while its owner has
@@ -1342,22 +1581,30 @@ impl State {
     /// undo's or a redo's text waits, the caret it puts back. Published, a
     /// ⌘A or a ⌥← in the frame of a ⌘Z moved the owner's caret before the
     /// undo's was put back over it, and was lost.
+    ///
+    /// The text waiting is laid out first as the field lays out its own
+    /// (`lay_out`), so ↑ and ↓, the ends of a line, and ↑ or ↓ past the
+    /// first or the last line go by the lines the field shows: laid out
+    /// nowhere, a paragraph was one line.
     fn select<Message>(
         &mut self,
         content: &Content,
+        lay_out: &dyn Fn(&Content),
         of: impl FnOnce(&Content) -> Action,
         sink: Sink<'_, Message>,
         shell: &mut Shell<'_, Message>,
     ) {
         let Some(mut scratch) = self.waiting() else {
-            sink.act(of(content), shell);
+            self.act(content, of(content), sink, shell);
             return;
         };
+        lay_out(&scratch);
         let action = of(&scratch);
         scratch.perform(action);
         if let Some(waiting) = &mut self.restore {
             waiting.cursor = scratch.cursor();
         }
+        self.history.end_run();
         shell.request_redraw();
     }
 
@@ -1367,14 +1614,23 @@ impl State {
     /// whole text published again with its caret to put back. Published
     /// as it was, it went where the owner's caret was once it had pasted
     /// that text: at its end.
+    ///
+    /// What the edit leaves, once the owner has performed it, is what the
+    /// history takes the field's last edit to have left (`lay_out` as for
+    /// [`State::ahead`]): the next edit joins its run from there, and a
+    /// redo puts the caret back there.
     fn publish<Message>(
         &mut self,
+        content: &Content,
         edit: Edit,
         sink: Sink<'_, Message>,
         shell: &mut Shell<'_, Message>,
+        lay_out: &dyn Fn(&Content),
     ) {
         let Some(mut scratch) = self.waiting() else {
-            sink.act(Action::Edit(edit), shell);
+            self.act(content, Action::Edit(edit), sink, shell);
+            let after = self.ahead(content, lay_out);
+            self.history.left(after);
             return;
         };
         scratch.perform(Action::Edit(edit));
@@ -1388,14 +1644,17 @@ impl State {
             shell,
         );
         self.restore = Some(after);
+        // What was in hand before is in the text put back.
+        self.unperformed = None;
     }
 
     /// Takes in that an edit of `kind` is published, the text and caret
-    /// `content`'s now (an undo's waiting, [`State::current`]); the view
-    /// around shows the caret after it.
-    fn record(&mut self, content: &Content, kind: Kind) {
-        let before = self.current(content);
-        self.pending.get_or_insert_with(|| before.text.clone());
+    /// `content`'s once its owner has performed what is in hand (an undo's
+    /// waiting, [`State::current`]); the view around shows the caret after
+    /// it.
+    fn record(&mut self, content: &Content, kind: Kind, lay_out: &dyn Fn(&Content)) {
+        let before = self.current(content, lay_out);
+        self.pending.get_or_insert_with(|| content.text());
         // On the events' clock, as the caret's blink is timed: a test's
         // keys handed in a second apart are two runs of typing.
         self.history.record(before, kind, pan_zoom::event_time());
@@ -1503,12 +1762,12 @@ impl crate::ui::core::widgets::focus_traversal::Traversable for State {
     /// (`_handleFocusChanged`'s `_scheduleShowCaretOnScreen`).
     fn focus_by_traversal(&mut self) {
         self.focus = Some(Focus::now());
+        self.refit = Some(Refit::Caret);
         self.schedule(true);
     }
 
     fn unfocus_by_traversal(&mut self) {
-        self.focus = None;
-        self.toolbar = None;
+        self.blur();
     }
 }
 
@@ -1519,11 +1778,11 @@ impl operation::Focusable for State {
 
     fn focus(&mut self) {
         self.focus = Some(Focus::now());
+        self.refit = Some(Refit::Caret);
     }
 
     fn unfocus(&mut self) {
-        self.focus = None;
-        self.toolbar = None;
+        self.blur();
     }
 }
 
@@ -1596,18 +1855,27 @@ impl<Message> toolbar::Field<Message> for Menu<'_, Message> {
                     clipboard.write(clipboard::Kind::Standard, selection);
                 }
             }
+            // A menu's item is a press of its own, after a frame: nothing
+            // it published is in hand that a copy of the text would have
+            // to be laid out for (`State::ahead`).
             Item::Cut if !self.read_only => {
                 if let Some(selection) = self.content.selection() {
                     clipboard.write(clipboard::Kind::Standard, selection);
-                    self.state.record(self.content, Kind::Other);
-                    self.state.publish(Edit::Delete, self.sink, shell);
+                    self.state.record(self.content, Kind::Other, &|_| {});
+                    self.state
+                        .publish(self.content, Edit::Delete, self.sink, shell, &|_| {});
                 }
             }
             Item::Paste if !self.read_only => {
                 if let Some(contents) = clipboard.read(clipboard::Kind::Standard) {
-                    self.state.record(self.content, Kind::Other);
-                    self.state
-                        .publish(Edit::Paste(Arc::new(contents)), self.sink, shell);
+                    self.state.record(self.content, Kind::Other, &|_| {});
+                    self.state.publish(
+                        self.content,
+                        Edit::Paste(Arc::new(contents)),
+                        self.sink,
+                        shell,
+                        &|_| {},
+                    );
                 }
             }
             Item::Cut | Item::Paste => {}
@@ -1638,8 +1906,10 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
     fn diff(&self, tree: &mut widget::Tree) {
         tree.state.downcast_mut::<State>().disabled = self.is_disabled();
         if self.is_disabled() {
-            // A disabled field takes no pointer: its menu goes.
-            tree.state.downcast_mut::<State>().toolbar = None;
+            // A disabled field takes no pointer: its menu and its drag go.
+            let state = tree.state.downcast_mut::<State>();
+            state.toolbar = None;
+            state.end_drag();
         }
     }
 
@@ -1733,6 +2003,12 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
 
         let state = tree.state.downcast_mut::<State>();
         let is_redraw = matches!(event, Event::Window(window::Event::RedrawRequested(_now)),);
+        if let Some(refit) = state.refit.take() {
+            if self.refit(refit, state.focus.is_some(), layout, renderer) {
+                shell.invalidate_layout();
+                shell.request_redraw();
+            }
+        }
         if state.focus.is_some()
             && !self.read_only
             && (is_redraw || matches!(event, Event::Keyboard(_) | Event::InputMethod(_)))
@@ -1744,9 +2020,12 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
             // so this frame and its reveal have the caret where it is.
             // Asked for its place on a line not laid out, iced's editor
             // panicked, and the view stayed at the end of the text.
-            self.lay_out_to_caret(renderer);
+            self.lay_out_to_caret(self.content, renderer);
             shell.invalidate_layout();
             shell.request_redraw();
+        }
+        if is_redraw {
+            state.unperformed = None;
         }
         // What the views around took is gone; what they did not, stale.
         state.requests.clear();
@@ -1788,6 +2067,9 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                     focus.is_window_focused = false;
                 }
                 state.toolbar = None;
+                // No drag outlives the window's focus, on any platform: its
+                // release may go to the window that took it.
+                state.end_drag();
             }
             Event::Window(window::Event::Focused) => {
                 if let Some(focus) = &mut state.focus {
@@ -1831,9 +2113,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                 } else if state.focus.is_some() {
                     // Any pointer down outside the field unfocuses it
                     // (`TextFieldTapRegion`'s tap outside).
-                    state.focus = None;
-                    state.drag_click = None;
-                    state.toolbar = None;
+                    state.blur();
                     shell.request_redraw();
                 }
             }
@@ -1871,6 +2151,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                         click.position(),
                         layout.bounds().shrink(self.padding).height,
                         self.line_height_px(renderer),
+                        false,
                     );
                     // ⇧ held, the selection grows to the click, which a
                     // drag then carries on; without, iced's editor put the
@@ -1903,6 +2184,10 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
 
                     state.focus = Some(Focus::now());
                     state.last_click = Some(click);
+                    // A press starts a drag of its own: one held past an
+                    // edge before, its release lost, scrolled the text
+                    // toward that edge from the next frame on.
+                    state.autoscroll = None;
                     state.drag_click = Some(if expanded.is_some() {
                         mouse::click::Kind::Single
                     } else {
@@ -1931,8 +2216,11 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                         };
                     }
 
+                    // A click moves the caret, through its owner or here:
+                    // the next edit starts a step of its own.
+                    state.history.end_run();
                     match action {
-                        Some(action) => sink.act(action, shell),
+                        Some(action) => state.act(self.content, action, sink, shell),
                         // A ⇧-click's selection grown here, not through the
                         // owner: laid out again to scroll to its end.
                         None if expanded.is_some() => {
@@ -1965,11 +2253,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                     }
                     self.drag(state, position, height, renderer, sink, shell);
                 }
-                Update::Release => {
-                    state.drag_click = None;
-                    state.pivot = None;
-                    state.autoscroll = None;
-                }
+                Update::Release => state.end_drag(),
                 Update::Scroll(pixels) => {
                     let bounds = self.content.0.borrow().editor.bounds();
 
@@ -1998,8 +2282,11 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                     state.granularity = Granularity::Character;
                     if !self.read_only {
                         // From the text the last ⌘Z puts back, when its
-                        // owner has yet to put it in.
-                        let current = state.current(self.content);
+                        // owner has yet to put it in; or the one it holds
+                        // once it has performed what is in hand.
+                        let current = state.current(self.content, &|copy| {
+                            self.lay_out_to_caret(copy, renderer);
+                        });
                         let step = if redo {
                             state.history.redo(current)
                         } else {
@@ -2016,6 +2303,8 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                                 shell,
                             );
                             state.restore = Some(step);
+                            // What was in hand is under the text put back.
+                            state.unperformed = None;
                             state.schedule(true);
                             if let Some(focus) = &mut state.focus {
                                 focus.updated_at = caret::blink_from();
@@ -2046,17 +2335,28 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                         state.granularity = Granularity::Character;
                         if !self.read_only {
                             state.toolbar = None;
-                            state.record(self.content, Kind::Typing);
-                            state.publish(Edit::Paste(Arc::new(text)), sink, shell);
+                            let lay_out = |copy: &Content| self.lay_out_to_caret(copy, renderer);
+                            state.record(self.content, Kind::Typing, &lay_out);
+                            state.publish(
+                                self.content,
+                                Edit::Paste(Arc::new(text)),
+                                sink,
+                                shell,
+                                &lay_out,
+                            );
                         }
                     }
                 },
                 Update::Binding(binding) => {
                     // A selection a key changed grows by characters.
                     state.granularity = Granularity::Character;
+                    // `lay_out` lays a copy of the text out as the field
+                    // lays out its own (`State::select`).
+                    #[allow(clippy::too_many_arguments)]
                     fn apply_binding<Message>(
                         binding: Binding<Message>,
                         content: &Content,
+                        lay_out: &dyn Fn(&Content),
                         state: &mut State,
                         read_only: bool,
                         sink: Sink<'_, Message>,
@@ -2068,16 +2368,15 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                                 if !read_only {
                                     // A change to the text closes the menu.
                                     state.toolbar = None;
-                                    state.record(content, kind);
-                                    state.publish(edit, sink, shell);
+                                    state.record(content, kind, lay_out);
+                                    state.publish(content, edit, sink, shell, lay_out);
                                 }
                             };
 
                         match binding {
                             Binding::Unfocus => {
-                                state.focus = None;
-                                state.drag_click = None;
-                                state.toolbar = None;
+                                state.blur();
+                                shell.request_redraw();
                             }
                             // What an undo waiting puts back selected, if
                             // one waits (`State::selection`).
@@ -2112,6 +2411,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                                 state.schedule(false);
                                 state.select(
                                     content,
+                                    lay_out,
                                     |content| Action::Move(content.past_the_edge(motion)),
                                     sink,
                                     shell,
@@ -2121,6 +2421,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                                 state.schedule(false);
                                 state.select(
                                     content,
+                                    lay_out,
                                     |content| Action::Select(content.past_the_edge(motion)),
                                     sink,
                                     shell,
@@ -2128,15 +2429,15 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                             }
                             Binding::SelectWord => {
                                 state.schedule(false);
-                                state.select(content, |_| Action::SelectWord, sink, shell);
+                                state.select(content, lay_out, |_| Action::SelectWord, sink, shell);
                             }
                             Binding::SelectLine => {
                                 state.schedule(false);
-                                state.select(content, |_| Action::SelectLine, sink, shell);
+                                state.select(content, lay_out, |_| Action::SelectLine, sink, shell);
                             }
                             Binding::SelectAll => {
                                 state.schedule(false);
-                                state.select(content, |_| Action::SelectAll, sink, shell);
+                                state.select(content, lay_out, |_| Action::SelectAll, sink, shell);
                             }
                             Binding::Insert(c) => {
                                 edit(state, shell, Edit::Insert(c), Kind::Typing);
@@ -2153,7 +2454,8 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                             Binding::Sequence(sequence) => {
                                 for binding in sequence {
                                     apply_binding(
-                                        binding, content, state, read_only, sink, clipboard, shell,
+                                        binding, content, lay_out, state, read_only, sink,
+                                        clipboard, shell,
                                     );
                                 }
                             }
@@ -2170,6 +2472,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                     apply_binding(
                         binding,
                         self.content,
+                        &|scratch| self.lay_out_to_caret(scratch, renderer),
                         state,
                         self.read_only,
                         sink,

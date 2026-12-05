@@ -3,8 +3,9 @@
 //!
 //! A run of typing is one step, as is a run of deleting: an edit of the same
 //! kind as the last, within [`RUN_PAUSE`] of it, joins its step. Any other
-//! edit (a paste, a cut), a pause, a move of the caret, an undo or a redo
-//! starts a step of its own. Each field keeps its own history while it is on
+//! edit (a paste, a cut), a pause, a move of the caret from where the last
+//! edit left it (by a key or a click, however soon the edit comes after
+//! it), an undo or a redo starts a step of its own. Each field keeps its own history while it is on
 //! screen, at most [`DEPTH`] steps, and forgets it when its text changes
 //! from outside it (the app put another text in: another record's, a reset),
 //! which no step leads back from.
@@ -38,13 +39,24 @@ pub struct Snapshot<C> {
 /// A field's undo history (see the module docs).
 #[derive(Debug, Clone)]
 pub struct History<C> {
-    undo: Vec<Snapshot<C>>,
-    redo: Vec<Snapshot<C>>,
+    undo: Vec<Step<C>>,
+    redo: Vec<Step<C>>,
     /// The last edit's kind and time, while a run can go on from it.
     run: Option<(Kind, Instant)>,
     /// The text and caret the field's own edit, undo or redo last left,
     /// when known.
     left: Option<Snapshot<C>>,
+}
+
+/// A step: the text and caret before it, which an undo goes back to, and
+/// after it, which a redo goes forward to: what its last edit left, known
+/// once a later step, an undo or a redo has ended its run. Each keeps the
+/// caret at its own change: a redo after two undos put the caret where the
+/// second undo had left it, at the other change.
+#[derive(Debug, Clone)]
+struct Step<C> {
+    before: Snapshot<C>,
+    after: Option<Snapshot<C>>,
 }
 
 impl<C> Default for History<C> {
@@ -76,7 +88,11 @@ impl<C: Clone + PartialEq> History<C> {
                     && now.saturating_duration_since(at) <= RUN_PAUSE
             });
         if !joins {
-            self.undo.push(before);
+            self.end_step(&before.text);
+            self.undo.push(Step {
+                before,
+                after: None,
+            });
             if self.undo.len() > DEPTH {
                 self.undo.remove(0);
             }
@@ -90,6 +106,27 @@ impl<C: Clone + PartialEq> History<C> {
         self.left = Some(after);
     }
 
+    /// Takes in that the caret moved (a key, a click): the next edit
+    /// starts a step of its own, however soon it comes. A field whose
+    /// owner performs its edits sees a move only once the owner has, after
+    /// the events in hand: a key typed with the move, a frame slower than
+    /// the keys, found the caret where the last edit left it, and its
+    /// typing joined that edit's step.
+    pub fn end_run(&mut self) {
+        self.run = None;
+    }
+
+    /// Takes in the text and caret the field's owner holds once it has
+    /// performed the field's edits: what the last of them left stays what
+    /// it left, unless the owner made another text of it. Taken from the
+    /// owner as it was, a move made with the edit, before a frame, put the
+    /// caret a redo puts back where the move took it, away from the change.
+    pub fn performed(&mut self, now: Snapshot<C>) {
+        if self.left.as_ref().is_none_or(|left| left.text != now.text) {
+            self.left = Some(now);
+        }
+    }
+
     /// Forgets every step when the text is no longer the one the field
     /// left: it came from outside the field.
     pub fn follow(&mut self, text: &str) {
@@ -98,35 +135,64 @@ impl<C: Clone + PartialEq> History<C> {
         }
     }
 
-    /// ⌘Z from `current`: the latest step whose text is not `current`'s (an
-    /// edit that changed nothing, a Backspace at the start, left a step of
-    /// the same text), which ⇧⌘Z then goes forward from.
+    /// ⌘Z from `current`: back to before the latest step whose text before
+    /// is not `current`'s (an edit that changed nothing, a Backspace at the
+    /// start, left a step of the same text), which ⇧⌘Z then goes forward
+    /// from.
     pub fn undo(&mut self, current: Snapshot<C>) -> Option<Snapshot<C>> {
         self.follow(&current.text);
+        self.end_step(&current.text);
         self.run = None;
-        let back = pop_other(&mut self.undo, &current.text)?;
-        self.redo.push(self.at_change(current));
-        self.left(back.clone());
-        Some(back)
+        let step = pop_other(&mut self.undo, &current.text, |step| Some(&step.before))?;
+        let after = match step.after {
+            Some(after) if after.text == current.text => after,
+            _ => self.at_change(current),
+        };
+        self.redo.push(Step {
+            before: step.before.clone(),
+            after: Some(after),
+        });
+        self.left(step.before.clone());
+        Some(step.before)
     }
 
-    /// ⇧⌘Z from `current`: the step the last undo went back from.
+    /// ⇧⌘Z from `current`: forward to after the step the last undo went
+    /// back from.
     pub fn redo(&mut self, current: Snapshot<C>) -> Option<Snapshot<C>> {
         self.follow(&current.text);
         self.run = None;
-        let forward = pop_other(&mut self.redo, &current.text)?;
-        self.undo.push(self.at_change(current));
+        let step = pop_other(&mut self.redo, &current.text, |step| step.after.as_ref())?;
+        let forward = step.after?;
+        let before = if step.before.text == current.text {
+            step.before
+        } else {
+            self.at_change(current)
+        };
+        self.undo.push(Step {
+            before,
+            after: Some(forward.clone()),
+        });
         self.left(forward.clone());
         Some(forward)
     }
 
+    /// Ends the run of the latest step at what its last edit left, in
+    /// `text`, the field's text now, unless its run has ended already (an
+    /// undo went back over a later one since, and left its own caret).
+    fn end_step(&mut self, text: &str) {
+        let left = self.left.as_ref().filter(|left| left.text == text);
+        if let (Some(step), Some(left)) = (self.undo.last_mut(), left) {
+            step.after.get_or_insert_with(|| left.clone());
+        }
+    }
+
     /// `current` with the caret the field's last edit, undo or redo left
-    /// in its text, as the step an undo or a redo keeps to come back to:
-    /// a redo then puts the caret at the end of the change it puts back,
-    /// and an undo after it at the change's start, as each first left it.
-    /// With the caret where the key was pressed, a redo put it wherever
-    /// the caret had been moved since (the end of the text, after ⌘↓),
-    /// and the field showed that, not the text put back.
+    /// in its text, as a step an undo or a redo keeps to come back to when
+    /// it knows no better: a redo then puts the caret at the end of the
+    /// change it puts back, and an undo after it at the change's start, as
+    /// each first left it. With the caret where the key was pressed, a
+    /// redo put it wherever the caret had been moved since (the end of the
+    /// text, after ⌘↓), and the field showed that, not the text put back.
     fn at_change(&self, current: Snapshot<C>) -> Snapshot<C> {
         match &self.left {
             Some(left) if left.text == current.text => left.clone(),
@@ -135,10 +201,15 @@ impl<C: Clone + PartialEq> History<C> {
     }
 }
 
-/// The last of `steps` whose text is not `text`, those after it dropped.
-fn pop_other<C>(steps: &mut Vec<Snapshot<C>>, text: &str) -> Option<Snapshot<C>> {
+/// The last of `steps` whose end (`end`, the snapshot it leads to) is
+/// there and not of `text`, those after it dropped.
+fn pop_other<C>(
+    steps: &mut Vec<Step<C>>,
+    text: &str,
+    end: impl Fn(&Step<C>) -> Option<&Snapshot<C>>,
+) -> Option<Step<C>> {
     while let Some(step) = steps.pop() {
-        if step.text != text {
+        if end(&step).is_some_and(|end| end.text != text) {
             return Some(step);
         }
     }
@@ -260,6 +331,32 @@ mod tests {
         assert_eq!(h.redo(caret("abcd", 0)), Some(caret("abMIDcd", 5)));
         // Moved again, then ⌘Z: at the change again.
         assert_eq!(h.undo(caret("abMIDcd", 0)), Some(caret("abcd", 2)));
+    }
+
+    /// Two undos, then two redos: each puts the caret at its own change,
+    /// not where the undo after it left the caret. And a move ends a run
+    /// however soon the next key comes.
+    #[test]
+    fn each_step_keeps_the_caret_at_its_own_change() {
+        let t0 = Instant::now();
+        let caret = |text: &str, cursor: usize| Snapshot {
+            text: text.to_string(),
+            cursor,
+        };
+        let mut h = History::default();
+        // "x" typed at the start of "abcd", then ⌃End and "y" at once.
+        h.record(caret("abcd", 0), Kind::Typing, t0);
+        h.left(caret("xabcd", 1));
+        h.end_run();
+        h.record(caret("xabcd", 5), Kind::Typing, t0);
+        h.left(caret("xabcdy", 6));
+        assert_eq!(h.undo(caret("xabcdy", 6)), Some(caret("xabcd", 5)));
+        assert_eq!(h.undo(caret("xabcd", 5)), Some(caret("abcd", 0)));
+        assert_eq!(h.redo(caret("abcd", 0)), Some(caret("xabcd", 1)));
+        assert_eq!(h.redo(caret("xabcd", 1)), Some(caret("xabcdy", 6)));
+        // And back again, each at its change's start.
+        assert_eq!(h.undo(caret("xabcdy", 0)), Some(caret("xabcd", 5)));
+        assert_eq!(h.undo(caret("xabcd", 3)), Some(caret("abcd", 0)));
     }
 
     #[test]

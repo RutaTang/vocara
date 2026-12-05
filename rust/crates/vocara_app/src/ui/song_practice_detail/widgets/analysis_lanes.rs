@@ -76,7 +76,7 @@ use super::track_row::TRACK_HEADER_W;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::controls::{tab, tab_strip, TabSize};
-use crate::ui::core::widgets::fading_scrollbar::scrollable;
+use crate::ui::core::widgets::fading_scrollbar::{self, scrollable};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, Glyph};
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::painter::{KeyedCache, Same};
@@ -571,11 +571,24 @@ pub fn lane_toolbar<'a>(active: &BTreeSet<AnalysisLane>, track_id: &str) -> Elem
     .horizontal()
     .width(Length::Fill)
     .height(Length::Fill);
-    column![edge_faded(strip.into(), Studio::BACKGROUND), rule(true)]
+    let strip = container(edge_faded(strip.into(), Studio::BACKGROUND)).padding(Padding {
+        right: SCROLLBAR_ROOM,
+        ..Padding::ZERO
+    });
+    column![strip, rule(true)]
         .width(Length::Fill)
         .height(LANE_TOOLBAR_HEIGHT)
         .into()
 }
+
+/// The room a lane's tab strip leaves at its right end for the timeline's
+/// scrollbar, which lies over the lanes' right edge: its track, the thumb
+/// and the margins beside it (`fading_scrollbar`). Once the bar shows, a
+/// press on its track is the bar's, so a press on the strip's right arrow
+/// there paged the timeline instead of the tabs (the arrow's outer half, at
+/// any window width).
+pub const SCROLLBAR_ROOM: f32 =
+    fading_scrollbar::THICKNESS + 2.0 * fading_scrollbar::CROSS_AXIS_MARGIN;
 
 /// How far a sideways strip's tabs fade out over, inside the arrow at an
 /// edge.
@@ -702,7 +715,8 @@ fn edge_arrow_at(
 }
 
 /// The cursor the strip gets: none while it is over an arrow, which lies
-/// over the strip's edge (the tab under it lit as if a press reached it).
+/// over the strip's edge (the tab under it lit as if a press reached it);
+/// a wheel's scroll has it still (see `update`).
 fn strip_cursor(bounds: Rectangle, seen: (bool, bool), cursor: mouse::Cursor) -> mouse::Cursor {
     if edge_arrow_at(bounds, seen, cursor).is_some() {
         cursor.levitate()
@@ -781,11 +795,19 @@ impl Widget<Message, Theme, Renderer> for EdgeFaded<'_> {
             self.scroll_by(tree, layout, renderer, way * page);
             shell.capture_event();
         } else {
+            // A wheel's or a trackpad's scroll over an arrow scrolls the
+            // strip as over its tabs: without the pointer there, the strip
+            // took none, where the user looks for more.
+            let cursor = if matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. })) {
+                cursor
+            } else {
+                strip_cursor(bounds, seen, cursor)
+            };
             self.strip.as_widget_mut().update(
                 &mut tree.children[0],
                 event,
                 layout,
-                strip_cursor(bounds, seen, cursor),
+                cursor,
                 renderer,
                 clipboard,
                 shell,
