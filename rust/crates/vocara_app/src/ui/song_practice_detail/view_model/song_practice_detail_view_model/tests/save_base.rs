@@ -139,6 +139,36 @@ impl Library {
         self.load(&created.id).aggregate
     }
 
+    /// A practice with two interpretations: "Main" (active) with a take of
+    /// `main_ms`, "Alt" with one of `alt_ms`, each over a file of its own,
+    /// persisted. Returns it and Alt's id.
+    fn seed_two_interpretations(&self, main_ms: i64, alt_ms: i64) -> (SongPractice, String) {
+        let created = self.repo.create_practice("Song").expect("created");
+        let dir = self.root.join("sources");
+        std::fs::create_dir_all(&dir).expect("a source folder");
+        let alt = vocara_model::models::take_version::TakeVersion::new(new_id(), "Alt", at());
+        let take =
+            |name: &str, ms: i64, version: &str| {
+                let path = dir.join(format!("{name}.wav"));
+                std::fs::write(&path, name.as_bytes()).expect("a source file");
+                let mut take = AudioTrack::new(new_id(), AudioTrackKind::Vocal, name, at())
+                    .with_audio(path.to_string_lossy().into_owned(), 0, ms, Vec::new());
+                take.version_id = Some(version.to_string());
+                Arc::new(take)
+            };
+        let main = created.active_version_id.clone().expect("its first");
+        let mut versions = created.versions.clone();
+        versions.push(Arc::new(alt.clone()));
+        self.repo
+            .save_practice(&SongPractice {
+                versions,
+                vocal_tracks: vec![take("Main", main_ms, &main), take("Alt", alt_ms, &alt.id)],
+                ..created.clone()
+            })
+            .expect("saved");
+        (self.load(&created.id).aggregate, alt.id)
+    }
+
     /// The practice's own row as stored: its HLC and its timeline.
     fn practice_row(&self, id: &str) -> (String, i64) {
         let row = self
@@ -648,6 +678,38 @@ fn cleared_lyric_times_fit_the_timeline_but_a_line_tapped_earlier_keeps_it() {
     s.act(|vm| vm.clear_lyric_times());
     s.settle();
     assert_eq!(s.practice().timeline_duration_ms, 24_000 + 3600, "fitted");
+}
+
+// "Main" with a 0–20 s take and "Alt" with a 0–60 s one open on 1:09.
+// Deleting "Alt" left the ruler and time display at 1:09 over 20 s of audio,
+// where Home's card showed 0:23 and a reopen gave 23 s: every other delete
+// fitted the timeline to what was left, this one never did.
+#[test]
+fn deleting_an_interpretation_fits_the_page_to_homes_length() {
+    let lib = Library::new();
+    let (p, alt) = lib.seed_two_interpretations(20_000, 60_000);
+    let f = finalizer();
+    let (_e, mut s) = lib.open(&p.id, None, &f);
+    assert_eq!(s.practice().timeline_duration_ms, 60_000 + 9000);
+    assert_eq!(lib.home_length(&p.id), 60_000 + 9000);
+    let row = lib.practice_row(&p.id);
+    s.act(|vm| vm.versions_do(|v, h| v.delete(&alt, h)));
+    s.settle();
+    let stored = lib.load(&p.id).aggregate;
+    assert_eq!(stored.versions.len(), 1, "the delete saved");
+    assert_eq!(stored.vocal_tracks.len(), 1);
+    assert_eq!(s.practice().timeline_duration_ms, 20_000 + 3000, "fitted");
+    assert_eq!(lib.home_length(&p.id), s.practice().timeline_duration_ms);
+    // The fit alone writes nothing of the practice's own row, and leaves
+    // the page as saved: another device's lyrics still show.
+    assert_eq!(lib.practice_row(&p.id), row, "the practice's row untouched");
+    lib.lyrics_elsewhere(&p.id, "from the other device");
+    s.act(|vm| vm.on_remote_applied(&remote(&p.id)));
+    s.settle();
+    assert_eq!(lyric(s.practice()), Some("from the other device"), "shown");
+    drop(s);
+    let (_e, s) = lib.open(&p.id, None, &f);
+    assert_eq!(s.practice().timeline_duration_ms, 20_000 + 3000, "reopened");
 }
 
 /// A practice with a 16 s take under a 24 s backing, opened, its take
