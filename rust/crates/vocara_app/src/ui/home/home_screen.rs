@@ -907,6 +907,9 @@ impl Screen for HomeScreen {
 
     /// The pushed practice was popped (Dart's awaited push completed).
     fn returned(&mut self, _services: &Services) -> Update<Message> {
+        // Shown again: a card renamed on the last visit goes where the
+        // store lists it (it stayed put meanwhile, under the pointer).
+        self.vm.release_order();
         // Back where it was: the pushed page took the list's widgets.
         let restore = self.restore_list_scroll();
         let opening = match self.opening.take() {
