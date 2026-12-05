@@ -981,6 +981,87 @@ fn a_move_never_shrinks_the_timeline_nor_does_a_reopen_after_it() {
     assert_eq!(b.start_ms, 4000, "dragged back past where it was");
 }
 
+/// Another device's lyrics (`lyrics`) or title (`title`), stored behind the
+/// screen's back.
+fn changed_elsewhere(f: &Fixture, lyrics: Option<&str>, title: Option<&str>) {
+    let mut stored = f.repo.stored();
+    if let Some(text) = lyrics {
+        stored.lyrics = vec![LyricLine::new(text, None)];
+    }
+    if let Some(title) = title {
+        stored.title = title.into();
+    }
+    f.repo.s().stored = Some(stored);
+}
+
+// A reopen put back the timeline a move had left longer than what the
+// practice holds, and the page, changed in nothing a save writes, counted
+// as holding an unsaved change: another device's lyrics or title never
+// showed, and the next save here wrote the practice's row over them.
+#[test]
+fn after_a_reopen_on_a_kept_timeline_another_devices_lyrics_and_title_show() {
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![two_clip_lane()])),
+        ..Setup::default()
+    });
+    drag(&mut s, "lane", "b", 500);
+    let mut s = reopen(&f, s);
+    assert_eq!(
+        s.practice().timeline_duration_ms,
+        8000,
+        "kept, where an opening lays the practice out on 5.5 s"
+    );
+    changed_elsewhere(&f, Some("from the other device"), None);
+    let loads = f.repo.s().loads;
+    s.act(|vm| vm.on_remote_applied(&remote("p1")));
+    s.settle();
+    assert_eq!(f.repo.s().loads, loads + 1, "read again");
+    assert_eq!(s.practice().lyrics[0].text, "from the other device");
+    changed_elsewhere(&f, None, Some("Renamed elsewhere"));
+    s.act(|vm| vm.on_remote_applied(&remote("p1")));
+    s.settle();
+    assert_eq!(s.practice().title, "Renamed elsewhere");
+    assert_eq!(
+        s.practice().timeline_duration_ms,
+        8000,
+        "still the kept one"
+    );
+    // And this page's own next save carries both.
+    s.act(|vm| vm.rename_track("lane", "Lead"));
+    s.settle();
+    let stored = f.repo.stored();
+    assert_eq!(stored.lyrics[0].text, "from the other device");
+    assert_eq!(stored.title, "Renamed elsewhere");
+}
+
+// The same for a change that landed while the page was still reading: the
+// reload owed once the load is done was skipped as well.
+#[test]
+fn a_remote_change_during_a_load_on_a_kept_timeline_shows_once_it_is_done() {
+    let owners = Arc::new(NoteOwnerStore::new(Arc::new(MemoryStorage::default())));
+    let serde_json::Value::Object(doc) = serde_json::json!({
+        "timeline": {"ms": 5000, "reach": 1000},
+    }) else {
+        unreachable!()
+    };
+    owners.keep_view("p1", doc);
+    let gate = Gate::new();
+    let (f, mut s) = Fixture::open(Setup {
+        first_load: Some(Arc::clone(&gate)),
+        note_owners: Some(owners),
+        ..Setup::default()
+    });
+    // Read, not yet landed.
+    s.pump_until(|_| f.repo.s().stale_load_gate.is_none());
+    changed_elsewhere(&f, Some("from the other device"), Some("Renamed elsewhere"));
+    s.act(|vm| vm.on_remote_applied(&remote("p1")));
+    gate.open();
+    s.settle();
+    assert_eq!(s.practice().timeline_duration_ms, 5000, "the kept one");
+    assert_eq!(s.practice().lyrics[0].text, "from the other device");
+    assert_eq!(s.practice().title, "Renamed elsewhere");
+}
+
 // The playhead paused at 25 s, the loop off: another device deleted the
 // backing, and the reload took a shorter timeline with the playhead left
 // past its end, undrawn, the time readout past the length.

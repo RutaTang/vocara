@@ -903,8 +903,12 @@ pub(super) struct Core {
 
     practice: Option<Arc<SongPractice>>,
     /// The model as last read from or written to the store (a load, a
-    /// save's re-read, a revert). Any other practice holds a change not
-    /// saved yet.
+    /// save's re-read, a revert), carried along by a change of the view's
+    /// own timeline ([`Core::set_timeline`]). The page is unchanged (holds
+    /// nothing a save has yet to write) iff `practice` is `persisted`: every
+    /// other change installs a new practice, and only an adoption of the
+    /// store re-points this. A remote reload stands aside for a changed page
+    /// (`reload_if_unchanged`), whose own save then merges the remote change.
     persisted: Option<Arc<SongPractice>>,
     /// The practice's own row as [`Core::base_hashes`] has it: as last read
     /// from the store, or as the save the base came from sent it. What a
@@ -1306,16 +1310,31 @@ impl Core {
         self.ensure_timeline();
     }
 
+    /// Every change of the timeline goes through here. The timeline is the
+    /// view's, and alone it is nothing a save writes ([`Core::to_send`]),
+    /// so a page unchanged before it is unchanged after it: `persisted`
+    /// follows (see [`Core::persisted`]). Left behind, the kept timeline a
+    /// reopen puts back (or any fit or growth on a page with nothing
+    /// unsaved) held the page as changed: every remote reload was skipped
+    /// from then on, and the next save here wrote the practice's row over
+    /// the lyrics, title or mix another device had changed meanwhile.
     fn set_timeline(&mut self, ms: i64) {
-        let Some(practice) = self.practice.as_deref() else {
+        let Some(practice) = self.practice.as_ref() else {
             return;
         };
         if practice.timeline_duration_ms != ms {
+            let unchanged = self
+                .persisted
+                .as_ref()
+                .is_some_and(|p| Arc::ptr_eq(p, practice));
             let next = SongPractice {
                 timeline_duration_ms: ms,
-                ..practice.clone()
+                ..(**practice).clone()
             };
             self.set_practice(next);
+            if unchanged {
+                self.persisted = self.practice.clone();
+            }
         }
     }
 

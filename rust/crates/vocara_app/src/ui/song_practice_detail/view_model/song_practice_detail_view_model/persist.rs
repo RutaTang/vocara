@@ -480,7 +480,10 @@ impl SongPracticeDetailViewModel {
         // A change not saved yet (a fader held still, a save still queued):
         // read over with the store, the control snapped back and its release
         // saved the old value. Skip — that change's own save merges the
-        // remote one and re-reads.
+        // remote one and re-reads. The page is unchanged iff its practice is
+        // `persisted` (see `Core::persisted`): a timeline the view changed
+        // alone is no change, or a reopen on a kept timeline skipped every
+        // remote change until the next save here wrote over it.
         let (Some(current), Some(persisted)) = (&self.c.practice, &self.c.persisted) else {
             return self.reload_done(then);
         };
