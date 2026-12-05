@@ -57,6 +57,7 @@ use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::text_field::text_input;
 use crate::ui::core::widgets::wrap::Wrap;
+use crate::ui::technique_library::technique_library_screen::with_whole_tag;
 
 /// `showTechniquePicker`'s default title.
 pub const DEFAULT_TITLE: &str = "Add technique at playhead";
@@ -448,13 +449,18 @@ fn technique_row(t: &Technique, highlighted: bool) -> Element<'_, Message> {
     )]
     .width(Length::Fill);
     if !t.tags.is_empty() {
-        labels = labels.push(
-            studio_text(t.tags.join(" · "))
+        // Cut as every tag is (in the middle), and whole in a tooltip while
+        // cut, as the name above it is: a long list read "Classical · EVT ·
+        // Voice quality · …" with nothing to read the rest by.
+        let tags = t.tags.join(" · ");
+        labels = labels.push(with_whole_tag(
+            studio_text(tags.clone())
                 .size(theme::type_scale::LABEL)
                 .line_height(Pixels(14.0))
                 .color(Studio::TEXT_FAINT)
-                .ellipsis(1),
-        );
+                .ellipsis_middle(),
+            &tags,
+        ));
     }
     button(
         row![

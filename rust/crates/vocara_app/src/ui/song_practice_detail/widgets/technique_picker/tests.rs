@@ -111,6 +111,59 @@ fn each_technique_shows_its_name_and_its_tags() {
     assert!(ui.find(picker.search_id()).is_ok());
 }
 
+// A long tag list was cut at its end ("Classical · EVT · Voice quality ·
+// …") with nothing to read the rest by, though the name above it had a
+// tooltip. Cut in the middle, as every tag is, it reads whole in a tooltip
+// while cut; a list that fits has none.
+#[test]
+fn a_cut_tag_list_reads_whole_in_a_tooltip() {
+    // The tip's fill is the card's: what tells it is its outline and text.
+    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
+    let tags = [
+        "Classical",
+        "EVT",
+        "Voice quality",
+        "Supercalifragilistic tag name here",
+        "Bright",
+    ];
+    let picker = loaded(Some(vec![
+        technique("t1", "Twang", &[], &tags),
+        technique("t2", "Belt", &[], &["EVT"]),
+    ]));
+    let at = |label: &str| {
+        let mut ui = iced_test::simulator(picker.view());
+        ui.find(label).expect(label).bounds()
+    };
+    let long = at(&tags.join(" · "));
+    let short = at("EVT");
+    let size = iced::Size::new(1024.0, 768.0);
+    assert!(tip_fades_in(size, long.center(), || picker.view()), "cut");
+    assert!(
+        !tip_fades_in(size, short.center(), || picker.view()),
+        "whole"
+    );
+    // Its start and its end show, as a name's do (laid out in the app's
+    // face, as the window lays it out).
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings {
+            default_font: crate::ui::core::theme::font::REGULAR,
+            ..iced::Settings::default()
+        },
+        size,
+        picker.view(),
+    );
+    let middle = ui.find(|candidate: iced_test::selector::Candidate<'_>| {
+        let iced_test::selector::Candidate::Text { content, .. } = &candidate else {
+            return None;
+        };
+        (content.starts_with("Classical")
+            && content.contains('\u{2026}')
+            && content.ends_with("Bright"))
+        .then(|| iced_test::selector::Target::from(candidate))
+    });
+    assert!(middle.is_ok(), "cut in the middle");
+}
+
 // --------------------------------------------------------- the search
 
 fn names(picker: &TechniquePicker) -> Vec<&str> {
