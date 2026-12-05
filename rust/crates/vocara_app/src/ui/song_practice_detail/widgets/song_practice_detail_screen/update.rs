@@ -2083,10 +2083,31 @@ impl SongPracticeDetailScreen {
                 if self.refused(step) {
                     return;
                 }
-                let dialog = ConfirmDialog::new(format!("Delete \u{201c}{}\u{201d}?", a.name))
-                    .body(
-                    "This removes the interpretation and all of its takes. This cannot be undone.",
+                // What goes with it, counted, as a take's delete counts it:
+                // "all of its takes" did not say how many, nor that their
+                // notes and technique markers go too.
+                let takes: Vec<_> = self
+                    .vm
+                    .practice()
+                    .map(|p| p.vocal_tracks.iter())
+                    .into_iter()
+                    .flatten()
+                    .filter(|t| t.version_id.as_deref() == Some(a.id.as_str()))
+                    .collect();
+                let body = removes_counted(
+                    &[Some("the interpretation")],
+                    &[
+                        (takes.len(), "take", "takes"),
+                        (takes.iter().map(|t| t.notes.len()).sum(), "note", "notes"),
+                        (
+                            takes.iter().map(|t| t.technique_markers.len()).sum(),
+                            "technique marker",
+                            "technique markers",
+                        ),
+                    ],
                 );
+                let dialog = ConfirmDialog::new(format!("Delete \u{201c}{}\u{201d}?", a.name))
+                    .body(format!("{body} This cannot be undone."));
                 self.ask(dialog, Asked::DeleteInterpretation(a.id.clone()), step);
             }
         }
@@ -2366,20 +2387,34 @@ fn millis(ms: i64) -> Duration {
 /// and no `audio` where there is none (a take with no clip). It read
 /// "`audio` and its 31 notes and 3 technique markers", two "and"s.
 pub(super) fn removes(what: &str, audio: Option<&str>, notes: usize, markers: usize) -> String {
-    let mut marks = Vec::new();
-    if notes > 0 {
-        marks.push(count_of(notes, "note", "notes"));
-    }
-    if markers > 0 {
-        marks.push(count_of(markers, "technique marker", "technique markers"));
-    }
+    removes_counted(
+        &[Some(what), audio],
+        &[
+            (notes, "note", "notes"),
+            (markers, "technique marker", "technique markers"),
+        ],
+    )
+}
+
+/// A delete's question body: the `named` things it removes, then the
+/// `counts` of what goes with them (how many, the noun for one and for
+/// more), those it has none of left out: "This removes the
+/// interpretation, its 2 takes, 3 notes and 1 technique marker.", "This
+/// removes the interpretation."
+pub(super) fn removes_counted(named: &[Option<&str>], counts: &[(usize, &str, &str)]) -> String {
+    let mut marks: Vec<String> = counts
+        .iter()
+        .filter(|(n, ..)| *n > 0)
+        .map(|&(n, one, many)| count_of(n, one, many))
+        .collect();
     // One "its" for the marks: "its 2 notes and 1 technique marker".
     if let Some(first) = marks.first_mut() {
         first.insert_str(0, "its ");
     }
-    let items: Vec<String> = [what.to_string()]
-        .into_iter()
-        .chain(audio.map(str::to_string))
+    let items: Vec<String> = named
+        .iter()
+        .flatten()
+        .map(|s| s.to_string())
         .chain(marks)
         .collect();
     format!("This removes {}.", and_list(&items))
