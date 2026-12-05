@@ -399,6 +399,27 @@ fn a_new_take_gets_the_colour_after_the_newest_takes() {
     assert_eq!(p.next_take_color(), periwinkle);
 }
 
+// A second copy of Take 1 got the colour after the first copy's, which came
+// round to Take 1's own: a take placed among others passes over the colours
+// it is to avoid (its source's, its neighbours').
+#[test]
+fn a_new_take_passes_over_the_colours_it_must_not_wear() {
+    let [coral, ochre, sage, periwinkle, lilac] = TAKE_COLORS;
+    let one = take_made("one", 0, Some(sage));
+    let copy = take_made("copy", 2, Some(ochre));
+    let two = take_made("two", 1, Some(coral));
+    let p = practice_of(vec![Arc::clone(&one), Arc::clone(&copy), Arc::clone(&two)]);
+    assert_eq!(p.next_take_color(), sage, "after the newest, the copy");
+    assert_eq!(p.next_take_color_avoiding(&[&one, &copy, &two]), periwinkle);
+    // Past every one to avoid, round the palette.
+    let p = practice_of(vec![take_made("a", 0, Some(sage))]);
+    let avoid = [periwinkle, lilac, coral].map(|c| take_made("x", 0, Some(c)));
+    let avoid: Vec<&AudioTrack> = avoid.iter().map(|t| t.as_ref()).collect();
+    assert_eq!(p.next_take_color_avoiding(&avoid), ochre);
+    // Nothing to avoid: the next colour.
+    assert_eq!(p.next_take_color_avoiding(&[]), p.next_take_color());
+}
+
 #[test]
 fn numbers_over_the_active_interpretation_only() {
     let p = SongPractice {

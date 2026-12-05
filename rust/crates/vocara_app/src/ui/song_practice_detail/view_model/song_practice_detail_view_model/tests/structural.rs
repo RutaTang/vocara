@@ -2225,7 +2225,8 @@ fn duplicate_track_gives_the_copy_fresh_clip_note_and_marker_ids() {
 
 // Duplicated twice, a take gave two takes named "Take 1 copy": two headers
 // and two mixer strips that could not be told apart. Its copies are
-// numbered as a bus's are.
+// numbered as a bus's are, and listed in the order they were made (each
+// went right under the source, above the copies before it).
 #[test]
 fn a_take_duplicated_twice_numbers_its_second_copy() {
     let (_f, mut s) = Fixture::open(Setup {
@@ -2244,7 +2245,48 @@ fn a_take_duplicated_twice_numbers_its_second_copy() {
         .collect();
     assert_eq!(
         names,
-        ["Take 1", "Take 1 copy 3", "Take 1 copy 2", "Take 1 copy"]
+        ["Take 1", "Take 1 copy", "Take 1 copy 2", "Take 1 copy 3"]
+    );
+}
+
+// Duplicated twice, Take 1 (sage) gave "Take 1 copy 2" in sage right under
+// it, above "Take 1 copy": the next colour after the first copy's came
+// round to the source's. The second copy goes after the first and wears
+// neither its source's colour nor a neighbour's.
+#[test]
+fn a_second_copy_goes_after_the_first_and_wears_its_own_colour() {
+    use vocara_model::models::audio_track::TAKE_COLORS;
+    let [coral, ochre, sage, periwinkle, _] = TAKE_COLORS;
+    let coloured = |t: AudioTrack, c: i64| AudioTrack {
+        color_value: Some(c),
+        ..t
+    };
+    let (_f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![
+            coloured(take("single", "Take 1", "/pool/take1.wav"), sage),
+            coloured(take("two", "Take 2", "/pool/take2.wav"), coral),
+        ])),
+        ..Setup::default()
+    });
+    for _ in 0..2 {
+        s.act(|vm| vm.duplicate_track("single"));
+        s.settle();
+    }
+    let lanes: Vec<(String, Option<i64>)> = s
+        .practice()
+        .vocal_tracks
+        .iter()
+        .map(|t| (t.display_name.clone(), t.color_value))
+        .collect();
+    let lane = |name: &str, c: i64| (name.to_string(), Some(c));
+    assert_eq!(
+        lanes,
+        [
+            lane("Take 1", sage),
+            lane("Take 1 copy", ochre),
+            lane("Take 1 copy 2", periwinkle),
+            lane("Take 2", coral),
+        ]
     );
 }
 
@@ -2277,7 +2319,7 @@ fn a_copy_is_numbered_past_every_take_shown_beside_it() {
         .iter()
         .map(|t| t.display_name.clone())
         .collect();
-    assert_eq!(names, ["Take 1", "Take 1 copy 2", "Take 1 copy"]);
+    assert_eq!(names, ["Take 1", "Take 1 copy", "Take 1 copy 2"]);
 }
 
 #[test]
@@ -2486,7 +2528,10 @@ fn every_new_take_is_given_the_colour_after_the_last_ones() {
     set_position(&mut s, 500);
     s.act(|vm| vm.split_track_at_playhead("single"));
     s.settle();
-    assert_eq!(colour_of(&s, "Take 1 (2)"), Some(coral));
+    // The next colour is coral, the first half's (the take split), under
+    // which the second lands: passed over, as a copy passes over its
+    // source's.
+    assert_eq!(colour_of(&s, "Take 1 (2)"), Some(ochre));
     // The take split keeps its own.
     assert_eq!(colour_of(&s, "Take 1"), Some(coral));
     // Saved with it.
@@ -2501,7 +2546,7 @@ fn every_new_take_is_given_the_colour_after_the_last_ones() {
         stored,
         [
             Some(coral),
-            Some(coral),
+            Some(ochre),
             Some(periwinkle),
             Some(ochre),
             Some(sage),
