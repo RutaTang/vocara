@@ -38,7 +38,7 @@ use iced::advanced::widget::{Operation, Tree};
 use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::scrollable::AbsoluteOffset;
-use iced::widget::{button, center, column, container, opaque, row, stack, Column, Space};
+use iced::widget::{button, center, column, container, row, stack, Column, Space};
 use iced::{
     keyboard, mouse, widget, Element, Event, Length, Padding, Pixels, Rectangle, Renderer, Size,
     Task, Theme, Vector,
@@ -519,7 +519,7 @@ fn hint(label: &str) -> Element<'_, Message> {
 /// picks it.
 fn modal(content: Element<'_, Message>, fade: Fade) -> Element<'_, Message> {
     let barrier = barrier(theme::DIALOG_BARRIER, fade.barrier, Some(Message::Cancel));
-    let card = container(opaque(fade.card(content)))
+    let card = container(confirm_dialog::modal_card(fade.card(content)))
         .height(CARD_MAX_HEIGHT + 2.0 * CARD_MARGIN)
         .align_y(Vertical::Top);
     let layers = settling(stack![barrier, center(card)]);

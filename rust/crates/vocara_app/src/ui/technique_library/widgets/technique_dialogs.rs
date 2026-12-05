@@ -172,7 +172,8 @@ mod tests {
     use super::*;
     use iced::keyboard::{self, key::Named};
 
-    /// Drives the dialog's view once and feeds what it reported back.
+    /// Drives the dialog's view once, on screen (a dialog takes no press
+    /// before), and feeds what it reported back.
     fn drive(
         dialog: &mut NewTechniqueDialog,
         steps: impl FnOnce(&mut iced_test::Simulator<'_, Message>, widget::Id),
@@ -180,6 +181,7 @@ mod tests {
         let id = dialog.input_id();
         let messages: Vec<Message> = {
             let mut ui = iced_test::simulator(dialog.view());
+            crate::ui::core::widgets::confirm_dialog::testing::show(&mut ui);
             steps(&mut ui, id);
             ui.into_messages().collect()
         };

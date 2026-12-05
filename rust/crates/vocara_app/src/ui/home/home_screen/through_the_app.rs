@@ -40,9 +40,11 @@ fn settle(app: &mut App, task: Task<app::Message>) {
     }
 }
 
-/// What clicking `label` reports.
+/// What clicking `label` reports, on screen (a dialog takes no press
+/// before).
 fn clicked(app: &App, label: &str) -> Vec<app::Message> {
     let mut ui = iced_test::simulator(app.view());
+    confirm_dialog::testing::show(&mut ui);
     ui.click(label).unwrap_or_else(|e| panic!("{label}: {e:?}"));
     ui.into_messages().collect()
 }
@@ -451,25 +453,78 @@ fn a_double_click_on_a_cards_trash_neither_answers_nor_closes_its_delete_dialog(
         let messages = ui.into_messages().collect();
         feed(&mut app, messages);
         assert_eq!(app.dialogs(), 1, "{label}: the dialog is up");
-        // The window draws it, and the second click comes down on it: at
-        // once, and as late as a double click's may.
+        // The window draws it, and the second click comes down on it:
+        // before it is on screen (handed in after its first frame), at
+        // once, and as late as a double click's may, or at the frame at
+        // which it settles, which it may have come before. At the frame
+        // after, it has settled, and a click is its answer, the only one.
         let mut ui = over(&app, size, at);
+        let [_, _, on_screen] = confirm_dialog::testing::first_frames(t0);
         let _ = ui.simulate([frame(t0)]);
         let _ = handled_at(t0, || ui.simulate(click_at.clone()));
+        let _ = ui.simulate(confirm_dialog::testing::shown(t0));
+        let _ = handled_at(on_screen, || ui.simulate(click_at.clone()));
         let _ = ui.simulate([frame(t0 + just_before)]);
         let _ = handled_at(t0 + just_before, || ui.simulate(click_at.clone()));
+        let _ = ui.simulate([frame(t0 + interval)]);
+        let _ = handled_at(t0 + interval, || ui.simulate(click_at.clone()));
+        let next = t0 + interval + std::time::Duration::from_millis(16);
+        let _ = ui.simulate([frame(next)]);
+        let _ = handled_at(next, || ui.simulate(click_at.clone()));
         let messages: Vec<app::Message> = ui.into_messages().collect();
-        feed(&mut app, messages);
-        assert_eq!(app.dialogs(), 1, "{label}: the dialog stays");
-        assert_eq!(practices(), 16, "{label}: nothing deleted");
-        // A click once it has settled is its answer (drawn anew, the
-        // dialog settles from the last click there).
-        let mut ui = over(&app, size, at);
-        let _ = ui.simulate([frame(t0 + just_before + interval)]);
-        let _ = ui.simulate(click_at.clone());
-        let messages: Vec<app::Message> = ui.into_messages().collect();
+        assert!(
+            matches!(messages[..], [app::Message::Dialog(_)]),
+            "{label}: {messages:?}"
+        );
         feed(&mut app, messages);
         assert_eq!(app.dialogs(), 0, "{label}: answered");
         assert_eq!(practices(), if deletes { 15 } else { 16 }, "{label}");
     }
+}
+
+// A double click on a card's trash whose two clicks came in one update (a
+// slow frame): the trash asked twice, and two delete dialogs stacked up.
+// Answering the one on top left the other asking, its Delete deleting
+// again and its Cancel seeming not to take.
+#[test]
+fn a_double_click_on_a_cards_trash_in_one_update_opens_one_dialog() {
+    use iced::mouse::{Button, Event as Mouse};
+    use iced::Event;
+    let click = [
+        Event::Mouse(Mouse::ButtonPressed(Button::Left)),
+        Event::Mouse(Mouse::ButtonReleased(Button::Left)),
+    ];
+    let library = Arc::new(Library::in_memory());
+    for n in 1..=16 {
+        library
+            .song_repo
+            .create_practice(&format!("Practice {n}"))
+            .expect("create");
+    }
+    let mut app = boot(library.clone(), Services::detached);
+    let (size, at) = a_window_with_a_trash_under(&mut app, "Delete");
+    let mut ui = over(&app, size, at);
+    let _ = ui.simulate([click.clone(), click].concat());
+    let messages: Vec<app::Message> = ui.into_messages().collect();
+    assert_eq!(messages.len(), 2, "the trash asked twice");
+    for message in messages {
+        let task = app.update(message);
+        settle(&mut app, task);
+    }
+    assert_eq!(app.dialogs(), 1, "one dialog");
+    let answer: Vec<app::Message> = {
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, app.view());
+        confirm_dialog::testing::show(&mut ui);
+        ui.click("Delete").expect("the dialog's Delete");
+        ui.into_messages().collect()
+    };
+    for message in answer {
+        let task = app.update(message);
+        settle(&mut app, task);
+    }
+    assert_eq!(app.dialogs(), 0, "answered");
+    assert_eq!(
+        library.song_repo.list_practice_summaries().unwrap().len(),
+        15
+    );
 }

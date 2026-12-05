@@ -36,7 +36,7 @@ use std::time::Duration;
 use crate::ui::core::text;
 use crate::ui::core::widgets::waveform_painter::{time_label_among, time_range_label};
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{button, center, column, container, opaque, row, stack, Space};
+use iced::widget::{button, center, column, container, row, stack, Space};
 use iced::{
     keyboard, widget, Background, Border, Color, Element, Event, Length, Padding, Pixels, Shadow,
     Task,
@@ -412,7 +412,7 @@ fn modal(content: Element<'_, Message>, fade: Fade) -> Element<'_, Message> {
     let barrier = barrier(BARRIER, fade.barrier, Some(Message::Dismiss));
     let layers = settling(stack![
         barrier,
-        center(opaque(fade.card(content))).align_x(Horizontal::Center)
+        center(confirm_dialog::modal_card(fade.card(content))).align_x(Horizontal::Center)
     ]);
     let submits = Wrap::<Message, ()>::new(
         layers,

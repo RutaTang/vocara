@@ -2766,8 +2766,8 @@ mod animations {
     /// The separation overlay comes up under the click that confirmed the
     /// job (its dialog's button, where the overlay's Cancel sits): it
     /// settles there as a dialog does, so that click's second press does
-    /// not cancel the job it has just started, and asks for the frame at
-    /// which it has settled.
+    /// not cancel the job it has just started, and asks for the frames that
+    /// put it on screen and for those at which it has settled.
     #[test]
     fn the_separation_overlay_takes_no_click_where_the_job_was_confirmed_while_it_settles() {
         use crate::ui::core::widgets::animated::testing::redraw;
@@ -2781,26 +2781,33 @@ mod animations {
             .expect("Cancel")
             .bounds()
             .center();
+        let next = std::time::Duration::from_millis(16);
         testing::opened_by_a_click(cancel, t0);
+        let mut frames = testing::first_frames(t0).to_vec();
+        frames.extend([t0 + settle, t0 + settle + next]);
         assert_eq!(
-            testing::frames_ask(view(), &[t0, t0 + settle / 2, t0 + settle]),
+            testing::frames_ask(view(), &frames),
             [
+                RedrawRequest::NextFrame,
+                RedrawRequest::NextFrame,
                 RedrawRequest::At(t0 + settle),
-                RedrawRequest::At(t0 + settle),
+                RedrawRequest::NextFrame,
                 RedrawRequest::Wait,
             ]
         );
-        let cancels = |frames: &[Instant]| {
+        let cancels = |then: &[Instant]| {
             let mut ui = iced_test::simulator(view());
             ui.point_at(cancel);
-            let _ = ui.simulate(frames.iter().map(|&at| redraw(at)));
+            let _ = ui.simulate(testing::shown(t0));
+            let _ = ui.simulate(then.iter().map(|&at| redraw(at)));
             let _ = ui.simulate(iced_test::simulator::click());
             ui.into_messages()
                 .filter(|m| matches!(m, Message::CancelSeparation))
                 .count()
         };
-        assert_eq!(cancels(&[t0]), 0, "settling");
-        assert_eq!(cancels(&[t0, t0 + settle]), 1, "settled");
+        assert_eq!(cancels(&[]), 0, "settling");
+        assert_eq!(cancels(&[t0 + settle]), 0, "at its end");
+        assert_eq!(cancels(&[t0 + settle, t0 + settle + next]), 1, "settled");
     }
 
     // The lane list's `Listener`: `onPointerPanZoomUpdate`'s `panDelta.dx`
