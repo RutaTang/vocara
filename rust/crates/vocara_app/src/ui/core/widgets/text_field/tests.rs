@@ -2188,6 +2188,52 @@ fn after_an_input_methods_text_or_an_undo_a_shift_click_grows_by_characters() {
     assert_eq!(content.selection().as_deref(), Some("ta gamma"));
 }
 
+/// A click below the text of a field that shows all of it goes to the end
+/// of the text, in its text box or in the padding under it, as a macOS
+/// text view's does. The padding's click was moved onto the last line at
+/// its x, as in a field scrolled or too full, and went near that line's
+/// start in a short note's tall box, while one just above it went to the
+/// end.
+#[test]
+fn a_click_under_the_text_of_a_field_that_shows_it_all_goes_to_its_end() {
+    fn tall(content: &Content) -> Element<'_, Msg> {
+        container(
+            text_editor(content)
+                .on_action(Msg::Edit)
+                .font(font::REGULAR)
+                .size(12)
+                .line_height(iced::Pixels(16.0))
+                .padding(theme::FIELD_PADDING)
+                .height(16.0 * 6.0 + theme::FIELD_PADDING.y())
+                .caret_color(Studio::ACCENT),
+        )
+        .width(280)
+        .padding(Padding {
+            top: 20.0,
+            left: 20.0,
+            ..Padding::ZERO
+        })
+        .into()
+    }
+    let bottom = LINE_TOP + 16.0 * 6.0;
+    let end = Position {
+        line: 1,
+        column: "second line".len(),
+    };
+    for (y, place) in [(bottom - 2.0, "the box"), (bottom + 2.0, "the padding")] {
+        let mut content = Content::with_text("first line\nsecond line");
+        let mut window = window();
+        let at = Point::new(TEXT_X + 10.0, y);
+        let (messages, _) = window.run(tall(&content), at, &click(), tick());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        assert_eq!(content.cursor().position, end, "{place}");
+    }
+}
+
 /// `named` pressed with `modifiers` held, as winit reports it: the
 /// modifiers, the key with them and no text, the modifiers let go.
 fn held(modifiers: keyboard::Modifiers, named: Named) -> [Event; 3] {

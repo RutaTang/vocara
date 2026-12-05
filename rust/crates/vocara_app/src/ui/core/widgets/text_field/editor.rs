@@ -606,13 +606,20 @@ enum Granularity {
     Line,
 }
 
-/// A click at `position` in the text box (`height` tall) of `editor`, moved
-/// off the box's padding onto the nearest line wholly in view, at its x, as
-/// a macOS text view takes a click there: cosmic-text put a click above the
-/// first line in view at the start of that line's paragraph, out of view
-/// above, and one below the last on the line under it, out of view too.
-fn onto_lines_in_view(editor: &RendererEditor, position: Point, height: f32) -> Point {
-    if (0.0..height).contains(&position.y) {
+/// A click at `position` in the text box (`height` tall, its lines `line`
+/// tall) of `editor`, moved off the box's padding onto the nearest line
+/// wholly in view, at its x, as a macOS text view takes a click there:
+/// cosmic-text put a click above the first line in view at the start of
+/// that line's paragraph, out of view above, and one below the last on the
+/// line under it, out of view too.
+///
+/// Only in a field with text out of view ([`overflows`]): in one that
+/// shows all of its text, a click below it goes to the end of the text
+/// wherever it lands, in the box or in its padding. Moved onto the last
+/// line, a click in the padding of a short note's tall box went near that
+/// line's start, and one just above it to the end of the text.
+fn onto_lines_in_view(editor: &RendererEditor, position: Point, height: f32, line: f32) -> Point {
+    if (0.0..height).contains(&position.y) || !overflows(editor, line, height) {
         return position;
     }
     let in_view: Vec<(f32, f32)> = editor
@@ -1618,6 +1625,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                         &self.content.0.borrow().editor,
                         click.position(),
                         layout.bounds().shrink(self.padding).height,
+                        self.line_height_px(renderer),
                     );
                     // ⇧ held, the selection grows to the click, which a
                     // drag then carries on; without, iced's editor put the
