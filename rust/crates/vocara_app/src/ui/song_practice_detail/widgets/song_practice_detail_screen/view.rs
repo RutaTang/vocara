@@ -51,8 +51,7 @@ use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::toolbar::window_backdrop;
 use crate::ui::core::widgets::visible_drop_target::{unclaimed_drop, visible_drop_target};
 use crate::ui::core::widgets::waveform_painter::{
-    crisp, line_runs, playhead_x, time_label_among, time_range_label, PlayheadPainter,
-    TimelineGridPainter,
+    crisp, line_runs, mark_time_label, playhead_x, PlayheadPainter, TimelineGridPainter,
 };
 use crate::ui::core::widgets::wrap::Wrap;
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
@@ -734,20 +733,20 @@ impl SongPracticeDetailScreen {
         // A note by its first words; a marker by its technique's name,
         // whole, which its row cuts in the middle as names are cut: two
         // long names that start alike read the same cut to first words.
-        let entry =
-            |at: i64, others: &mut dyn Iterator<Item = i64>, text: &str, action: MarkerAction| {
-                let name = matches!(action, MarkerAction::ShowMarker(_));
-                ClusterEntry {
-                    time: time_label_among(at, others),
-                    text: if name {
-                        text.to_string()
-                    } else {
-                        first_words(text)
-                    },
-                    action,
-                    name,
-                }
-            };
+        // Each by its time as everywhere else (`mark_time_label`).
+        let entry = |(start, end): (i64, Option<i64>), text: &str, action: MarkerAction| {
+            let name = matches!(action, MarkerAction::ShowMarker(_));
+            ClusterEntry {
+                time: mark_time_label(start, end),
+                text: if name {
+                    text.to_string()
+                } else {
+                    first_words(text)
+                },
+                action,
+                name,
+            }
+        };
         let names = &self.shown.technique_names;
         match self.menu.as_ref()? {
             OpenMenu::NoteCluster { ids, .. } => {
@@ -758,11 +757,8 @@ impl SongPracticeDetailScreen {
                 let entries = notes
                     .iter()
                     .map(|n| {
-                        let mut others =
-                            notes.iter().filter(|o| o.id != n.id).map(|o| o.position_ms);
                         entry(
-                            n.position_ms,
-                            &mut others,
+                            (n.position_ms, n.end_ms),
                             &n.content,
                             MarkerAction::EditNote(n.id.clone()),
                         )
@@ -778,13 +774,8 @@ impl SongPracticeDetailScreen {
                 let entries = markers
                     .iter()
                     .map(|m| {
-                        let mut others = markers
-                            .iter()
-                            .filter(|o| o.id != m.id)
-                            .map(|o| o.position_ms);
                         entry(
-                            m.position_ms,
-                            &mut others,
+                            (m.position_ms, m.end_ms),
                             names.of(m).name,
                             MarkerAction::ShowMarker(m.id.clone()),
                         )
@@ -797,10 +788,7 @@ impl SongPracticeDetailScreen {
                     .technique_markers
                     .iter()
                     .find(|m| m.id == *marker_id)?;
-                let time = match m.end_ms {
-                    Some(end) if end > m.position_ms => time_range_label(m.position_ms, end),
-                    _ => time_label_among(m.position_ms, std::iter::empty()),
-                };
+                let time = mark_time_label(m.position_ms, m.end_ms);
                 // By its technique's name now; a technique deleted from
                 // the library has nothing to open.
                 let name = names.of(m);

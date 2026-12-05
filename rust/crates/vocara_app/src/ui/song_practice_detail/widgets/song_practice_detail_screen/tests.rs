@@ -2567,10 +2567,14 @@ fn a_drop_hint_clicked_browses_for_its_zone() {
 
 // --------------------------------------------------------------- the editors
 
-// The header read a note to the second: "Note at 0:23" for one at 23.96 s,
-// and two notes in one second alike.
+// A note's time read three ways: three notes at 0:00 read "0:00" in the
+// Notes tab, "0:00.0" in the lane's stack menu and "Note at 0:00.0" in the
+// editor, which added a tenth for a neighbour in the same second though it
+// told them no further apart. A note reads by its own time everywhere, to
+// the tenth only off the whole second (to the second alone, a note at
+// 23.96 s read "Note at 0:23").
 #[test]
-fn a_notes_editor_reads_its_time_to_the_tenth_beside_a_note_in_its_second() {
+fn a_notes_time_reads_the_same_in_the_stack_menu_and_the_editor() {
     let pinned = |id: &str, position_ms: i64| PracticeNote {
         id: id.into(),
         position_ms,
@@ -2580,12 +2584,30 @@ fn a_notes_editor_reads_its_time_to_the_tenth_beside_a_note_in_its_second() {
         updated_at: at(),
     };
     let mut t = take("t1", "Take 1");
-    t.notes = vec![pinned("sharp", 23_000), pinned("breath", 23_960)];
+    t.notes = vec![
+        pinned("a", 0),
+        pinned("b", 0),
+        pinned("c", 0),
+        pinned("sharp", 23_000),
+        pinned("breath", 23_960),
+    ];
     let mut h = Harness::open(Setup {
         practice: practice(vec![t]),
         ..Setup::default()
     });
-    for (note, title) in [("sharp", "Note at 0:23.0"), ("breath", "Note at 0:23.9")] {
+    let (whole, tenth) = (h.count("0:00"), h.count("0:00.0"));
+    h.send(Message::Lanes {
+        track_id: "t1".into(),
+        message: analysis_lanes::Message::NoteCluster(vec!["a".into(), "b".into(), "c".into()]),
+    });
+    assert_eq!(h.count("0:00") - whole, 3, "the stack menu's three");
+    assert_eq!(h.count("0:00.0"), tenth, "none to the tenth");
+    h.send(Message::DismissMenu);
+    for (note, title) in [
+        ("a", "Note at 0:00"),
+        ("sharp", "Note at 0:23"),
+        ("breath", "Note at 0:23.9"),
+    ] {
         h.send(Message::Lyrics(lyrics_panel::Message::EditNote {
             track_id: "t1".into(),
             note_id: note.into(),

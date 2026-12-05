@@ -1,7 +1,7 @@
 //! Port of `ui/song_practice_detail/widgets/note_editor.dart`: the add/edit
 //! note modal — a dark studio card matching the app. Editing an existing
 //! note offers a Delete action. The header says where the note is (or will
-//! be) pinned: "Note at 0:12", or "Note across 0:12 → 0:20" for a range
+//! be) pinned: "Note at 0:12", or "Note across 0:12 – 0:20" for a range
 //! the user drew.
 //!
 //! `showNoteEditor` returned a `Future<NoteEditorResult?>`; here the screen
@@ -34,7 +34,7 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::ui::core::text;
-use crate::ui::core::widgets::waveform_painter::{time_label_among, time_range_label};
+use crate::ui::core::widgets::waveform_painter::mark_time_label;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{button, center, column, container, opaque, row, stack, Space};
 use iced::{
@@ -124,21 +124,16 @@ pub enum Step {
 /// screen passes the detail view model's.
 pub type NormalizeRange = fn(i64, Option<i64>) -> (i64, Option<i64>);
 
-/// The header for a note kept at `position_ms` (to `end_ms` for a range),
-/// beside the take's other notes (pinned at `others`): its times `m:ss` as
-/// the notes panel and the lyrics read them (it wrote "00:12" where the
-/// panel beside it read "0:12"), to the tenth where the second is not
-/// enough, as the delete-clip question names a clip (`time_label_among`).
-/// To the second alone, a note at 23.96 s read "Note at 0:23".
-pub fn note_editor_title(
-    position_ms: i64,
-    end_ms: Option<i64>,
-    others: impl Iterator<Item = i64>,
-) -> String {
+/// The header for a note kept at `position_ms` (to `end_ms` for a range):
+/// its time as its card in the Notes tab and the lane's stack menu read it
+/// ([`mark_time_label`]): `m:ss` (it wrote "00:12" where the panel beside
+/// it read "0:12"), to the tenth off the whole second (to the second alone,
+/// a note at 23.96 s read "Note at 0:23").
+pub fn note_editor_title(position_ms: i64, end_ms: Option<i64>) -> String {
+    let at = mark_time_label(position_ms, end_ms);
     match end_ms {
-        // As every range reads ([`time_range_label`]).
-        Some(end) => format!("Note across {}", time_range_label(position_ms, end)),
-        None => format!("Note at {}", time_label_among(position_ms, others)),
+        Some(_) => format!("Note across {at}"),
+        None => format!("Note at {at}"),
     }
 }
 
@@ -151,8 +146,6 @@ fn in_millis(d: Duration) -> i64 {
 /// the text as typed.
 pub struct NoteEditor {
     title: String,
-    /// Where the note is kept, as normalized.
-    range: (i64, Option<i64>),
     editing: bool,
     /// The text it opened on.
     initial: String,
@@ -195,21 +188,12 @@ impl NoteEditor {
         let mut content = text_editor::Content::with_text(initial);
         content.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
         Self {
-            title: note_editor_title(position_ms, end_ms, std::iter::empty()),
-            range: (position_ms, end_ms),
+            title: note_editor_title(position_ms, end_ms),
             editing: existing.is_some(),
             initial: initial.to_string(),
             content,
             input: widget::Id::unique(),
         }
-    }
-
-    /// The header named beside the take's other notes, pinned at `others`:
-    /// one in the note's second reads it to the tenth.
-    pub fn among(mut self, others: impl IntoIterator<Item = i64>) -> Self {
-        let (position_ms, end_ms) = self.range;
-        self.title = note_editor_title(position_ms, end_ms, others.into_iter());
-        self
     }
 
     pub fn title(&self) -> &str {
