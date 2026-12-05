@@ -1330,6 +1330,7 @@ fn section_row<'a>(
             content: content.into(),
             lines: playhead,
             clear: last_control,
+            tint: Tint::Clear,
         }))
         .height(Length::Fill),
         container(Space::new())
@@ -1436,6 +1437,7 @@ fn hint_lines(row: Element<'_, Message>, playhead: SectionPlayhead) -> Element<'
         content: row,
         lines: playhead,
         clear: hint_line,
+        tint: Tint::Under,
     })
 }
 
@@ -2072,6 +2074,21 @@ struct SectionLines<'a> {
     /// Where in the content's layout the box the lines stay clear of is
     /// ([`last_control`], [`hint_line`]).
     clear: fn(iced::advanced::Layout<'_>) -> Option<Rectangle>,
+    /// Whether the loop's tint keeps clear of that box too.
+    tint: Tint,
+}
+
+/// Where the loop's tint goes on a row whose lines keep clear of a box
+/// ([`section_marks`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tint {
+    /// Clear of it, as the lines are: a section row's controls, through a
+    /// ghost button of which ("New bus") it showed.
+    Clear,
+    /// Under it, evenly: a drop hint's line, on the hint's own box. Kept
+    /// off it there, it left an untinted dark box round "Drag a backing
+    /// track here, or click to browse" in the loop's band.
+    Under,
 }
 
 /// A section row's controls: the last of its content's row, if any.
@@ -2090,14 +2107,16 @@ const LINES_CLEARANCE: f32 = 4.0;
 /// What a section row draws under its content, as `(x, width, colour)`
 /// strips down the row, on a timeline part `w` wide from `x0`: the loop's
 /// tint, then its edges and the playhead, each a 1 px line, but none
-/// across the `controls`' box (and [`LINES_CLEARANCE`] beside it). Under a
-/// control with no fill of its own (a ghost button: "New bus"), the tint
-/// showed through it, its edge splitting the button in two.
+/// across the `controls`' box (and [`LINES_CLEARANCE`] beside it), the
+/// tint too as `tint` says. Under a control with no fill of its own (a
+/// ghost button: "New bus"), the tint showed through it, its edge
+/// splitting the button in two.
 pub(super) fn section_marks(
     lines: SectionPlayhead,
     x0: f32,
     w: f64,
     controls: Option<Rectangle>,
+    tint: Tint,
 ) -> Vec<(f32, f32, Color)> {
     let clear = |x: f32| {
         controls.is_some_and(|c| x >= c.x - LINES_CLEARANCE && x <= c.x + c.width + LINES_CLEARANCE)
@@ -2107,9 +2126,10 @@ pub(super) fn section_marks(
         .loop_range
         .and_then(|range| loop_marks(range, lines.view_start_ms, lines.span_ms, w))
     {
+        let clear_of = controls.filter(|_| tint == Tint::Clear);
         let tint = alpha(Studio::ACCENT, LOOP_TINT);
         let (left, right) = (x0 + left as f32, x0 + right as f32);
-        match controls.map(|c| (c.x - LINES_CLEARANCE, c.x + c.width + LINES_CLEARANCE)) {
+        match clear_of.map(|c| (c.x - LINES_CLEARANCE, c.x + c.width + LINES_CLEARANCE)) {
             Some((from, to)) if from < right && to > left => {
                 if from > left {
                     marks.push((left, from - left, tint));
@@ -2179,7 +2199,7 @@ impl iced::advanced::Widget<Message, Theme, Renderer> for SectionLines<'_> {
         let x0 = b.x + TIMELINE_H_MARGIN + TRACK_HEADER_W;
         let w = f64::from(b.width - TRACK_HEADER_W - 2.0 * TIMELINE_H_MARGIN);
         let controls = (self.clear)(layout);
-        for (x, width, color) in section_marks(self.lines, x0, w, controls) {
+        for (x, width, color) in section_marks(self.lines, x0, w, controls, self.tint) {
             renderer.fill_quad(
                 iced::advanced::renderer::Quad {
                     bounds: Rectangle::new(Point::new(x, b.y), Size::new(width, b.height)),
@@ -3005,6 +3025,54 @@ mod animations {
         assert!(x_of(clear) < line.x - 10.0, "{line:?}");
         assert!(drawn(clear, middle));
         assert!(drawn(clear, 2.0));
+    }
+
+    // With Loop on and the loop across the empty backing lane, the loop's
+    // tint was kept off the hint's line as the lines are, which left an
+    // untinted dark box round "Drag a backing track here, or click to
+    // browse". The tint runs on under it, as evenly as beside it; the
+    // loop's edges still stop clear of it.
+    #[test]
+    fn the_loops_tint_runs_evenly_under_a_drop_hints_line() {
+        const HINT: &str = "Drag a backing track here, or click to browse";
+        let x0 = TIMELINE_H_MARGIN + TRACK_HEADER_W;
+        let w = 1000.0;
+        let size = Size::new(x0 + w + TIMELINE_H_MARGIN, TRACK_ROW_HEIGHT);
+        let view = |loop_range: Option<(i64, i64)>| {
+            hint_lines(
+                hint_row(Icon::Music, HINT, false, Message::Browse(DropZone::Backing)),
+                SectionPlayhead {
+                    position_ms: -1,
+                    span_ms: 10_000,
+                    view_start_ms: 0,
+                    loop_range,
+                },
+            )
+        };
+        let line = iced_test::Simulator::with_size(iced::Settings::default(), size, view(None))
+            .find(HINT)
+            .expect("the hint's line")
+            .bounds();
+        let drawn = |loop_range: Option<(i64, i64)>| {
+            let mut window = Frames::new(size);
+            window.frame(view(loop_range), &[], Instant::now());
+            window
+        };
+        let plain = drawn(None);
+        let looped = drawn(Some((0, 9_900)));
+        // Clear of any glyph: just above the line, in the line's box.
+        let under = Point::new(line.center_x(), line.y - 1.0);
+        let beside = Point::new(line.x + line.width + 40.0, line.y - 1.0);
+        assert_ne!(
+            looped.pixel(beside),
+            plain.pixel(beside),
+            "beside it, tinted"
+        );
+        assert_eq!(
+            looped.pixel(under),
+            looped.pixel(beside),
+            "under it, as beside it"
+        );
     }
 
     // A lane's tab strip scrolls sideways itself (on a narrow lane): a swipe

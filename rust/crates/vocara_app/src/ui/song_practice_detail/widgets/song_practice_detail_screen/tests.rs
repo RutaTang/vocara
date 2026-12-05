@@ -1643,9 +1643,9 @@ fn a_section_rows_lines_stay_clear_of_its_controls() {
             .collect::<Vec<_>>()
     };
     // Under the controls (x 600): not drawn; clear of them (x 200): drawn.
-    let under = view::section_marks(lines(5000), 100.0, 1000.0, controls);
+    let under = view::section_marks(lines(5000), 100.0, 1000.0, controls, view::Tint::Clear);
     assert!(playheads(&under).is_empty(), "{under:?}");
-    let clear = view::section_marks(lines(1000), 100.0, 1000.0, controls);
+    let clear = view::section_marks(lines(1000), 100.0, 1000.0, controls, view::Tint::Clear);
     assert_eq!(playheads(&clear), [200.0]);
     // The loop's edges (x 300 and 1000) and its tint, clear of them too.
     let edges: Vec<f32> = clear
@@ -1658,22 +1658,23 @@ fn a_section_rows_lines_stay_clear_of_its_controls() {
         loop_range: Some((2000, 5000)),
         ..lines(1000)
     };
-    let marks = view::section_marks(looped, 100.0, 1000.0, controls);
+    let marks = view::section_marks(looped, 100.0, 1000.0, controls, view::Tint::Clear);
     assert!(
         !marks.iter().any(|m| m.1 == 1.0 && m.0 == 600.0),
         "the edge under the controls: {marks:?}"
     );
     // A row with no controls (Master's) draws every line.
-    let marks = view::section_marks(lines(5000), 100.0, 1000.0, None);
+    let marks = view::section_marks(lines(5000), 100.0, 1000.0, None, view::Tint::Clear);
     assert_eq!(playheads(&marks), [600.0]);
     // The loop's tint showed through a ghost button ("New bus"), its edge
     // splitting it: it stops either side of the controls as the lines do.
     let tint = crate::ui::core::theme::alpha(Studio::ACCENT, 0.05);
-    let tints: Vec<(f32, f32)> = view::section_marks(lines(5000), 100.0, 1000.0, controls)
-        .iter()
-        .filter(|m| m.2 == tint)
-        .map(|m| (m.0, m.1))
-        .collect();
+    let tints: Vec<(f32, f32)> =
+        view::section_marks(lines(5000), 100.0, 1000.0, controls, view::Tint::Clear)
+            .iter()
+            .filter(|m| m.2 == tint)
+            .map(|m| (m.0, m.1))
+            .collect();
     assert_eq!(tints, [(300.0, 276.0), (644.0, 356.0)]);
 }
 
