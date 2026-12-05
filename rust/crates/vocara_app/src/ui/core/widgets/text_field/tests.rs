@@ -1753,10 +1753,15 @@ fn a_scroll_signal_across_the_field_scrolls_it_and_one_down_is_the_pages() {
 /// A prose field's text as the technique editor sets it (12 px on 16 px
 /// lines), at most `lines` lines tall (it scrolls past them).
 fn prose_lines(content: &Content, lines: f32) -> Element<'_, Msg> {
+    prose_lines_in(content, lines, font::REGULAR)
+}
+
+/// [`prose_lines`] in `face`.
+fn prose_lines_in(content: &Content, lines: f32, face: iced::Font) -> Element<'_, Msg> {
     container(
         text_editor(content)
             .on_action(Msg::Edit)
-            .font(font::REGULAR)
+            .font(face)
             .size(12)
             .line_height(iced::Pixels(16.0))
             .padding(theme::FIELD_PADDING)
@@ -1999,6 +2004,49 @@ fn a_click_in_a_scrolled_fields_padding_goes_to_the_nearest_line_in_view() {
         last,
         "the bottom padding"
     );
+}
+
+/// A selection whose moving end was scrolled out of view keeps its
+/// highlight on the lines in view when the lines are shaped afresh (a face
+/// loaded, or another face set), which lays out only the lines in view.
+/// The field asked for the moving end's line before drawing any of the
+/// range, so the whole highlight went, though copy and cut still took the
+/// selection.
+#[test]
+fn a_selection_scrolled_from_its_end_keeps_its_highlight_when_the_lines_are_shaped_afresh() {
+    let mut content = Content::with_text(&six_paragraphs());
+    let mut window = window();
+    let at = Point::new(TEXT_X + 60.0, LINE_TOP + 40.0);
+    let run = |window: &mut Window, content: &mut Content, face: iced::Font, events: &[Event]| {
+        let (messages, _) = window.run(prose_lines_in(content, 6.0, face), at, events, tick());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        window.run(prose_lines_in(content, 6.0, face), at, &[], tick());
+    };
+    run(&mut window, &mut content, font::REGULAR, &click());
+    run(
+        &mut window,
+        &mut content,
+        font::REGULAR,
+        &command_letter("a"),
+    );
+    assert_eq!(content.selection(), Some(six_paragraphs()));
+    // Back at the top, the selection's end lines below.
+    content.perform(Action::Scroll { lines: -1000 });
+    run(&mut window, &mut content, font::REGULAR, &[]);
+    assert_eq!(content.scroll(), (0, 0.0));
+    let fill = window.pixel(TEXT_X as u32 - 6, LINE_TOP as u32 + 2);
+    let highlight = |window: &Window| window.pixel(TEXT_X as u32 + 1, LINE_TOP as u32 + 1);
+    let shown = highlight(&window);
+    assert!(!near(shown, fill), "{shown:?} on {fill:?}");
+    // Every line shaped afresh in another face: those in view laid out.
+    run(&mut window, &mut content, font::MEDIUM, &[]);
+    assert_eq!(content.scroll(), (0, 0.0));
+    let after = highlight(&window);
+    assert!(near(after, shown), "{after:?}, not {shown:?}");
 }
 
 /// `named` pressed with `modifiers` held, as winit reports it: the

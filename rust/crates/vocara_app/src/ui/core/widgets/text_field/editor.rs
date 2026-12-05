@@ -838,15 +838,22 @@ fn overflows(editor: &RendererEditor, line: f32, height: f32) -> bool {
 /// puts it below the whole-pixel heights of the lines above it, as tall as
 /// its own (SkParagraph's lines: `crate::ui::core::text`).
 ///
-/// `None` while the caret's line is not laid out: cosmic-text lays out the
+/// `None` for a caret on a line not laid out: cosmic-text lays out the
 /// lines in view and the line a cursor moves to, at the field's next
 /// layout, and iced's editor panics asked for a caret on a line it has not
 /// ("Line layout should be cached"). The field does without the caret
-/// until then.
+/// until then. A range it draws whatever is laid out (a line not laid out
+/// has no part of it): held to the same rule, a selection whose moving end
+/// was scrolled out of view lost its whole highlight once the lines were
+/// shaped afresh (a face loaded), though copy and cut still took it.
 fn selection(editor: &RendererEditor) -> Option<Selection> {
     let buffer = editor.buffer();
-    let caret_line = editor.cursor().position.line;
-    buffer.lines.get(caret_line)?.layout_opt()?;
+    let cursor = editor.cursor();
+    // iced draws a range whenever cosmic-text holds a selection, even an
+    // empty one, and a caret only when it holds none.
+    if cursor.selection.is_none() {
+        buffer.lines.get(cursor.position.line)?.layout_opt()?;
+    }
     let pitch = buffer.metrics().line_height;
     let selection = editor.selection();
     if pitch <= 0.0 {
@@ -1041,6 +1048,14 @@ impl Content {
     /// Whether it is empty.
     pub fn is_empty(&self) -> bool {
         self.0.borrow().editor.is_empty()
+    }
+
+    /// Where its view starts, as last laid out: the line and how far into
+    /// it.
+    #[cfg(test)]
+    pub(super) fn scroll(&self) -> (usize, f32) {
+        let scroll = self.0.borrow().editor.buffer().scroll();
+        (scroll.line, scroll.vertical)
     }
 }
 
