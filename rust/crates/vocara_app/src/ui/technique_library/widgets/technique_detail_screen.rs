@@ -1560,8 +1560,9 @@ fn properties<'a>(aliases: &'a [String], tags: &'a [String]) -> Element<'a, Mess
 /// `_ChipRow`: the aliases or the tags as neutral tags (`DESIGN.md`: no
 /// chips, no coral), wrapping: 20 px, radius 4, 11 px `TEXT_SECONDARY` on
 /// `CONTROL`, 4 apart. Each on one line, at most [`TAG_MAX_WIDTH`] wide, a
-/// longer one cut short with "…" and whole in its tooltip, as the cards'
-/// tags: it wrapped inside its 20 px pill and ran into the next.
+/// longer one cut short with "…" (in the middle, as every tag is:
+/// `with_whole_tag`) and whole in its tooltip, as the cards' tags: it
+/// wrapped inside its 20 px pill and ran into the next.
 fn tag_row<'a>(labels: &'a [String]) -> Element<'a, Message> {
     let tags = labels.iter().map(|label| {
         let chip = container(
@@ -1569,7 +1570,7 @@ fn tag_row<'a>(labels: &'a [String]) -> Element<'a, Message> {
                 .size(type_scale::LABEL)
                 .line_height(Pixels(type_scale::LINE))
                 .color(Studio::TEXT_SECONDARY)
-                .ellipsis(1),
+                .ellipsis_middle(),
         )
         .height(TAG_HEIGHT)
         .max_width(TAG_MAX_WIDTH)

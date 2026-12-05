@@ -831,8 +831,9 @@ fn search_field(query: &str) -> Element<'_, Message> {
 /// One row of the tag menu (`DESIGN.md`, Menus): 24 px, radius 4, a
 /// `HOVER` fill under the pointer; the label at 12 px with a check before
 /// the active filter, its count in `TEXT_FAINT` pinned to the right so
-/// every row's count lines up. A label cut with "…" reads whole in a
-/// tooltip, as a chip's does: a long tag could be read nowhere in the menu.
+/// every row's count lines up. A label cut with "…" (in the middle, as
+/// every tag is) reads whole in a tooltip, as a chip's does: a long tag
+/// could be read nowhere in the menu.
 fn menu_item<'a>(
     label: String,
     count: usize,
@@ -855,7 +856,7 @@ fn menu_item<'a>(
                     .font(if active { font::MEDIUM } else { font::REGULAR })
                     .color(Studio::TEXT_PRIMARY)
                     .width(Length::Fill)
-                    .ellipsis(1),
+                    .ellipsis_middle(),
                 &label,
             ),
             Space::new().width(10),
@@ -1085,10 +1086,18 @@ fn card_face<'a>(t: &'a Technique, vm: &TechniqueLibraryViewModel) -> Element<'a
 /// The tags on a card: up to three, then a "+N" overflow marker, on one
 /// line (a tag past the row's end is ellipsized). Tapping one filters the
 /// library to it; tapping the one it is filtered by shows every technique,
-/// which that chip's tooltip says.
+/// which that chip's tooltip says. The tag it is filtered by comes first:
+/// fourth or later, it was hidden in "+N", and the card showed neither why
+/// it matched nor the chip that clears the filter.
 fn tag_row<'a>(tags: &'a [String], vm: &TechniqueLibraryViewModel) -> Element<'a, Message> {
     let mut row = Row::new().spacing(4).align_y(Vertical::Center);
-    for tag in tags.iter().take(MAX_CHIPS) {
+    let mut tags: Vec<&String> = tags.iter().collect();
+    if let Some(at) = tags.iter().position(|tag| vm.is_tag_active(tag)) {
+        let active = tags.remove(at);
+        tags.insert(0, active);
+    }
+    let count = tags.len();
+    for tag in tags.into_iter().take(MAX_CHIPS) {
         let active = vm.is_tag_active(tag);
         let chip = container(tag_chip(tag, active)).max_width(TAG_MAX_WIDTH);
         row = row.push(if active {
@@ -1103,7 +1112,7 @@ fn tag_row<'a>(tags: &'a [String], vm: &TechniqueLibraryViewModel) -> Element<'a
             with_whole_tag(chip, tag)
         });
     }
-    let overflow = tags.len().saturating_sub(MAX_CHIPS);
+    let overflow = count.saturating_sub(MAX_CHIPS);
     if overflow > 0 {
         row = row.push(
             container(
@@ -1122,6 +1131,12 @@ fn tag_row<'a>(tags: &'a [String], vm: &TechniqueLibraryViewModel) -> Element<'a
 /// A tag `chip` reading `label`, with the whole label in a tooltip while
 /// the chip cuts it short with "…" (as laid out: `when_cut`): a long tag
 /// could not be read whole anywhere.
+///
+/// A tag's text is cut in the middle wherever it shows (a card's chips,
+/// the filter's button and menu, the technique page, the picker), as a
+/// name is: its end still tells two tags that start alike apart. The chips
+/// and the menu cut at the end and the button in the middle, so one tag
+/// read two ways.
 pub(crate) fn with_whole_tag<'a, M: 'a>(
     chip: impl Into<Element<'a, M>>,
     label: &str,
@@ -1138,14 +1153,14 @@ const WHOLE_TAG_TIP_WIDTH: f32 = 320.0;
 /// A tag (`DESIGN.md`: small, neutral): 18 px, radius 4, 11 px
 /// `TEXT_SECONDARY` on `CONTROL` (`TEXT_PRIMARY` under the pointer); the
 /// tag the library is filtered by on `SEGMENT_SELECTED` in `TEXT_PRIMARY`.
-/// One line: a long tag is ellipsized.
+/// One line: a long tag is cut in the middle ([`with_whole_tag`]).
 fn tag_chip(label: &str, active: bool) -> Element<'_, Message> {
     button(
         container(
             studio_text(label)
                 .size(type_scale::LABEL)
                 .line_height(iced::Pixels(type_scale::LINE))
-                .ellipsis(1),
+                .ellipsis_middle(),
         )
         .center_y(Length::Fill),
     )
