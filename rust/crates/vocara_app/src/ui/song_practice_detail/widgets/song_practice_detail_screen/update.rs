@@ -21,7 +21,8 @@ use crate::ui::core::widgets::waveform_painter::time_label_among;
 use crate::ui::home::widgets::new_practice_dialog::rename_practice_dialog;
 use crate::ui::snack::{SnackBar, SnackStyle};
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
-    normalize_marker_range, DockTab, Effect, LyricsMode, Reply, RightTab, Started, TechniqueNames,
+    normalize_marker_range, techniques_marked_at, DockTab, Effect, LyricsMode, Reply, RightTab,
+    Started, TechniqueNames,
 };
 use crate::ui::song_practice_detail::widgets::analysis_lanes;
 use crate::ui::song_practice_detail::widgets::bottom_dock::{self, resized_height};
@@ -1483,8 +1484,17 @@ impl SongPracticeDetailScreen {
         self.picker_seq += 1;
         let seq = self.picker_seq;
         // An empty library offers the way to it, unless a take holds the
-        // page.
-        let picker = TechniquePicker::new(title).library_button(!self.vm.take_holds_screen());
+        // page. The techniques already marked just here show as added: a
+        // second, identical marker is not added (the view model's
+        // `add_technique`).
+        let marked = self
+            .vm
+            .track_by_id(&track_id)
+            .map(|t| techniques_marked_at(&t.technique_markers, s, e))
+            .unwrap_or_default();
+        let picker = TechniquePicker::new(title)
+            .library_button(!self.vm.take_holds_screen())
+            .marked(marked);
         step.task(picker.focus());
         self.picker_motion = DialogMotion::opening(Instant::now());
         self.closing_picker = None;

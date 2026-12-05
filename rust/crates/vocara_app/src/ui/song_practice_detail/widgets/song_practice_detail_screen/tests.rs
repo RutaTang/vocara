@@ -2867,6 +2867,67 @@ fn the_technique_picker_lists_the_library_and_adds_the_pick() {
     assert_eq!(picker.title(), "Add technique at 0:15.1");
 }
 
+// Cry picked twice at 0:00 stacked two identical markers: two "0:00 · Cry"
+// rows in the list, one marker drawn over the other. The picker shows a
+// technique already there as added and does not add it again; elsewhere
+// it adds as before.
+#[test]
+fn a_technique_already_marked_at_the_playhead_is_not_added_twice() {
+    let mut h = Harness::open(Setup {
+        techniques: vec![
+            Technique::new("T1", "Cry", at(), at()),
+            Technique::new("T2", "Twang", at(), at()),
+        ],
+        ..Setup::default()
+    });
+    h.at_ms(0);
+    h.click(track_row::ADD_TECHNIQUE);
+    h.settle();
+    assert!(!h.shows(technique_picker::ADDED));
+    h.click("Cry");
+    h.settle();
+    assert_eq!(h.track("t1").technique_markers.len(), 1);
+
+    h.click(track_row::ADD_TECHNIQUE);
+    h.settle();
+    assert_eq!(h.count(technique_picker::ADDED), 1, "Cry, not Twang");
+    // A tap on it, and Return (the highlight passes it over to Twang), do
+    // not add a second Cry.
+    h.click("Cry");
+    assert!(h.screen.technique_picker().is_some(), "still open");
+    assert_eq!(
+        h.screen
+            .technique_picker()
+            .and_then(|p| p.highlighted())
+            .map(|t| t.name.as_str()),
+        Some("Twang")
+    );
+    h.send(Message::TechniquePicker(technique_picker::Message::Query(
+        "cry".into(),
+    )));
+    h.send(Message::TechniquePicker(
+        technique_picker::Message::PickHighlighted,
+    ));
+    h.send(Message::TechniquePicker(technique_picker::Message::Pick(
+        "T1".into(),
+    )));
+    assert!(h.screen.technique_picker().is_some(), "still open");
+    h.send(Message::TechniquePicker(technique_picker::Message::Cancel));
+    // Nor does the view model, whatever asks it.
+    drop(h.screen.vm.add_technique("t1", "T1", "Cry", 0, None));
+    let markers = &h.track("t1").technique_markers;
+    assert_eq!(markers.len(), 1, "{markers:?}");
+
+    // At another time it is added as before.
+    h.at_ms(2000);
+    h.click(track_row::ADD_TECHNIQUE);
+    h.settle();
+    assert!(!h.shows(technique_picker::ADDED));
+    h.click("Cry");
+    h.settle();
+    assert_eq!(h.track("t1").technique_markers.len(), 2);
+}
+
 // A technique renamed in the library left its markers on the old name, and
 // one deleted left them reading like a newer technique of that name: a
 // marker reads its technique's name now, and one whose technique was

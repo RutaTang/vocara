@@ -28,8 +28,9 @@ use super::super::recording_controller::RecordingOp;
 use super::jobs::{self, Failure, Output, ProgressCell};
 use super::persist::{Pending, SaveKind, SaveThen};
 use super::{
-    clamp_marker_end, clamp_note_end, normalize_marker_range, uncovered_spans, Call, ClipRiders,
-    Effect, JobKind, Reply, SelectionBefore, SongPracticeDetailViewModel, Started,
+    clamp_marker_end, clamp_note_end, normalize_marker_range, techniques_marked_at,
+    uncovered_spans, Call, ClipRiders, Effect, JobKind, Reply, SelectionBefore,
+    SongPracticeDetailViewModel, Started,
 };
 
 // --- Step state -------------------------------------------------------------------
@@ -2762,6 +2763,17 @@ impl SongPracticeDetailViewModel {
     ) -> Vec<Effect> {
         let now = DateTime::now();
         let (s, e) = normalize_marker_range(start_ms, end_ms);
+        // The same technique twice at the same time stacked two markers
+        // that drew as one and listed twice: the second is not added (the
+        // picker shows it as added).
+        let marked = self.c.track_by_id(track_id).is_some_and(|t| {
+            techniques_marked_at(&t.technique_markers, s, e)
+                .iter()
+                .any(|id| id == technique_id)
+        });
+        if marked {
+            return self.finish();
+        }
         let marker = TechniqueMarker {
             id: new_id(),
             position_ms: s,

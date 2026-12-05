@@ -248,6 +248,21 @@ pub fn normalize_marker_range(start_ms: i64, end_ms: Option<i64>) -> (i64, Optio
     (s, Some(e))
 }
 
+/// The techniques (their ids) of `markers` that sit exactly at
+/// `start_ms`/`end_ms` (normalized as by [`normalize_marker_range`]): the
+/// picker shows them as added, and a second one is not added.
+pub fn techniques_marked_at(
+    markers: &[TechniqueMarker],
+    start_ms: i64,
+    end_ms: Option<i64>,
+) -> Vec<String> {
+    markers
+        .iter()
+        .filter(|m| (m.position_ms, m.end_ms) == (start_ms, end_ms))
+        .map(|m| m.technique_id.clone())
+        .collect()
+}
+
 /// Clamps a note's range so its span doesn't extend past `boundary_ms` (e.g.
 /// a split point or a deleted clip's edge), collapsing to a point when the
 /// clamped span is shorter than the minimum. A point note is returned
