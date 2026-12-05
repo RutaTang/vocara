@@ -2763,6 +2763,46 @@ mod animations {
         assert!(filled(&window, 195.0), "end");
     }
 
+    /// The separation overlay comes up under the click that confirmed the
+    /// job (its dialog's button, where the overlay's Cancel sits): it
+    /// settles there as a dialog does, so that click's second press does
+    /// not cancel the job it has just started, and asks for the frame at
+    /// which it has settled.
+    #[test]
+    fn the_separation_overlay_takes_no_click_where_the_job_was_confirmed_while_it_settles() {
+        use crate::ui::core::widgets::animated::testing::redraw;
+        use crate::ui::core::widgets::confirm_dialog::{self, testing};
+        use iced::window::RedrawRequest;
+        let settle = confirm_dialog::settle();
+        let t0 = Instant::now();
+        let view = || separation_overlay(Some(0.4), true);
+        let cancel = iced_test::simulator(view())
+            .find("Cancel")
+            .expect("Cancel")
+            .bounds()
+            .center();
+        testing::opened_by_a_click(cancel, t0);
+        assert_eq!(
+            testing::frames_ask(view(), &[t0, t0 + settle / 2, t0 + settle]),
+            [
+                RedrawRequest::At(t0 + settle),
+                RedrawRequest::At(t0 + settle),
+                RedrawRequest::Wait,
+            ]
+        );
+        let cancels = |frames: &[Instant]| {
+            let mut ui = iced_test::simulator(view());
+            ui.point_at(cancel);
+            let _ = ui.simulate(frames.iter().map(|&at| redraw(at)));
+            let _ = ui.simulate(iced_test::simulator::click());
+            ui.into_messages()
+                .filter(|m| matches!(m, Message::CancelSeparation))
+                .count()
+        };
+        assert_eq!(cancels(&[t0]), 0, "settling");
+        assert_eq!(cancels(&[t0, t0 + settle]), 1, "settled");
+    }
+
     // The lane list's `Listener`: `onPointerPanZoomUpdate`'s `panDelta.dx`
     // and `onPointerSignal`'s scroll delta pan the view; the momentum
     // after a swipe reaches no `Listener`.

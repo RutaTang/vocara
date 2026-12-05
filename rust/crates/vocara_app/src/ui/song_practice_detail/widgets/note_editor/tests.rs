@@ -215,12 +215,15 @@ fn it_takes_no_click_while_it_settles() {
         let mut ui = iced_test::simulator(editor.view());
         ["Cancel", "Save", "Delete"].map(|label| ui.find(label).expect(label).bounds().center())
     };
-    // Its first frame asks for one by the end of the settle.
+    // It asks for the frame at which it settles, and for none once it has.
     opened_by_a_click(save, t0);
-    let asked = frames_ask(editor.view(), &[t0]);
-    assert!(
-        matches!(asked[..], [RedrawRequest::At(at)] if at <= t0 + settle),
-        "{asked:?}"
+    assert_eq!(
+        frames_ask(editor.view(), &[t0, t0 + settle / 2, t0 + settle]),
+        [
+            RedrawRequest::At(t0 + settle),
+            RedrawRequest::At(t0 + settle),
+            RedrawRequest::Wait,
+        ]
     );
     // Below the title-bar band, the barrier.
     for at in [cancel, save, delete, iced::Point::new(5.0, 100.0)] {

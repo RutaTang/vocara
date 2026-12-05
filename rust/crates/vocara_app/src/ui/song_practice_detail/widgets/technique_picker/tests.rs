@@ -226,12 +226,15 @@ fn it_takes_no_click_while_it_settles() {
         .expect("the row")
         .bounds()
         .center();
-    // Its first frame asks for one by the end of the settle.
+    // It asks for the frame at which it settles, and for none once it has.
     testing::opened_by_a_click(row, t0);
-    let asked = testing::frames_ask(picker.view(), &[t0]);
-    assert!(
-        matches!(asked[..], [RedrawRequest::At(at)] if at <= t0 + settle),
-        "{asked:?}"
+    assert_eq!(
+        testing::frames_ask(picker.view(), &[t0, t0 + settle / 2, t0 + settle]),
+        [
+            RedrawRequest::At(t0 + settle),
+            RedrawRequest::At(t0 + settle),
+            RedrawRequest::Wait,
+        ]
     );
     // Below the title-bar band, the barrier.
     for at in [row, Point::new(5.0, 100.0)] {
