@@ -702,7 +702,8 @@ fn edge_arrow_at(
 }
 
 /// The cursor the strip gets: none while it is over an arrow, which lies
-/// over the strip's edge (the tab under it lit as if a press reached it).
+/// over the strip's edge (the tab under it lit as if a press reached it);
+/// a wheel's scroll has it still (see `update`).
 fn strip_cursor(bounds: Rectangle, seen: (bool, bool), cursor: mouse::Cursor) -> mouse::Cursor {
     if edge_arrow_at(bounds, seen, cursor).is_some() {
         cursor.levitate()
@@ -781,11 +782,19 @@ impl Widget<Message, Theme, Renderer> for EdgeFaded<'_> {
             self.scroll_by(tree, layout, renderer, way * page);
             shell.capture_event();
         } else {
+            // A wheel's or a trackpad's scroll over an arrow scrolls the
+            // strip as over its tabs: without the pointer there, the strip
+            // took none, where the user looks for more.
+            let cursor = if matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. })) {
+                cursor
+            } else {
+                strip_cursor(bounds, seen, cursor)
+            };
             self.strip.as_widget_mut().update(
                 &mut tree.children[0],
                 event,
                 layout,
-                strip_cursor(bounds, seen, cursor),
+                cursor,
                 renderer,
                 clipboard,
                 shell,

@@ -1453,6 +1453,62 @@ fn an_arrow_over_a_faded_edge_pages_the_lane_tabs() {
     assert!(whole(&mut ui, "Pitch"));
 }
 
+// A wheel or a trackpad's swipe over a lane-tab arrow did nothing (the strip
+// lost the pointer there), where the same a few pixels in scrolled the
+// tabs: the arrow is where the user looks for more. It scrolls the strip as
+// over the tabs; a press there still pages.
+#[test]
+fn a_wheel_or_a_swipe_over_a_lane_tab_arrow_scrolls_the_tabs() {
+    use crate::ui::core::widgets::pan_zoom::testing as pan_zoom;
+    use crate::ui::song_practice_detail::widgets::live_ui::scroll;
+    use iced_test::selector::{Candidate, Target};
+    const WIDTH: f32 = 330.0;
+    let lanes: BTreeSet<AnalysisLane> = [AnalysisLane::Pitch].into();
+    let view = || -> Element<'static, Message> {
+        container(lane_toolbar(&lanes, "t1"))
+            .width(WIDTH)
+            .style(fill(Studio::BACKGROUND))
+            .into()
+    };
+    let scrolled = |ui: &mut LiveUi| {
+        let strip = ui.find(view(), |c: Candidate<'_>| match &c {
+            Candidate::Scrollable { .. } => Some(Target::from(c)),
+            _ => None,
+        });
+        match strip {
+            Some(Target::Scrollable { translation, .. }) => translation.x,
+            other => panic!("the strip: {other:?}"),
+        }
+    };
+    let mut ui = LiveUi::new(Size::new(WIDTH, LANE_TOOLBAR_HEIGHT));
+    let y = LANE_TOOLBAR_HEIGHT / 2.0;
+    let (left, right) = (EDGE_ARROW_WIDTH / 2.0, WIDTH - EDGE_ARROW_WIDTH / 2.0);
+    let _ = ui.run(view(), [redraw()]);
+    assert_eq!(scrolled(&mut ui), 0.0);
+
+    // The wheel over the right arrow: on toward the end, no lane toggled.
+    let messages = ui.run(view(), [move_to(right, y), scroll(-100.0, 0.0), redraw()]);
+    assert!(messages.is_empty(), "{messages:?}");
+    let wheeled = scrolled(&mut ui);
+    assert!(wheeled > 0.0, "{wheeled}");
+
+    // A swipe over the left arrow, now shown: back toward the start.
+    let mut sent = vec![(move_to(left, y), None)];
+    sent.extend(pan_zoom::swipe(
+        &[(15.0, 0.0), (15.0, 0.0)],
+        iced::time::Instant::now(),
+    ));
+    sent.push((redraw(), None));
+    let messages = ui.run_sent(view(), sent);
+    assert!(messages.is_empty(), "{messages:?}");
+    let swiped = scrolled(&mut ui);
+    assert!(swiped < wheeled, "{swiped} < {wheeled}");
+
+    // A press on the arrow still pages, to the start.
+    let _ = ui.run(view(), [move_to(left, y), press(), release(), redraw()]);
+    assert_eq!(scrolled(&mut ui), 0.0);
+}
+
 #[test]
 fn chips_stop_at_the_next_and_stay_inside_the_lane() {
     let places = |chips: &[(f32, Option<f32>, f32, bool)]| chip_places(chips, 1000.0);
