@@ -1168,6 +1168,37 @@ impl State {
         })
     }
 
+    /// Publishes `edit` through `sink`: as it is, or, while the owner has
+    /// yet to put in an undo's or a redo's text (a key typed in the frame
+    /// of its ⌘Z), made on that text at the caret it puts back, and the
+    /// whole text published again with its caret to put back. Published
+    /// as it was, it went where the owner's caret was once it had pasted
+    /// that text: at its end.
+    fn publish<Message>(
+        &mut self,
+        edit: Edit,
+        sink: Sink<'_, Message>,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let Some(waiting) = &self.restore else {
+            sink.act(Action::Edit(edit), shell);
+            return;
+        };
+        let mut scratch = Content::with_text(&waiting.text);
+        scratch.move_to(waiting.cursor);
+        scratch.perform(Action::Edit(edit));
+        let after = Snapshot {
+            text: scratch.text(),
+            cursor: scratch.cursor(),
+        };
+        sink.act(Action::SelectAll, shell);
+        sink.act(
+            Action::Edit(Edit::Paste(Arc::new(after.text.clone()))),
+            shell,
+        );
+        self.restore = Some(after);
+    }
+
     /// Takes in that an edit of `kind` is published, the text and caret
     /// `content`'s now (an undo's waiting, [`State::current`]); the view
     /// around shows the caret after it.
@@ -1370,14 +1401,14 @@ impl<Message> toolbar::Field<Message> for Menu<'_, Message> {
                 if let Some(selection) = self.content.selection() {
                     clipboard.write(clipboard::Kind::Standard, selection);
                     self.state.record(self.content, Kind::Other);
-                    self.sink.act(Action::Edit(Edit::Delete), shell);
+                    self.state.publish(Edit::Delete, self.sink, shell);
                 }
             }
             Item::Paste if !self.read_only => {
                 if let Some(contents) = clipboard.read(clipboard::Kind::Standard) {
                     self.state.record(self.content, Kind::Other);
-                    self.sink
-                        .act(Action::Edit(Edit::Paste(Arc::new(contents))), shell);
+                    self.state
+                        .publish(Edit::Paste(Arc::new(contents)), self.sink, shell);
                 }
             }
             Item::Cut | Item::Paste => {}
@@ -1791,7 +1822,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                         if !self.read_only {
                             state.toolbar = None;
                             state.record(self.content, Kind::Typing);
-                            sink.act(Action::Edit(Edit::Paste(Arc::new(text))), shell);
+                            state.publish(Edit::Paste(Arc::new(text)), sink, shell);
                         }
                     }
                 },
@@ -1813,7 +1844,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                                     // A change to the text closes the menu.
                                     state.toolbar = None;
                                     state.record(content, kind);
-                                    sink.act(Action::Edit(edit), shell);
+                                    state.publish(edit, sink, shell);
                                 }
                             };
 

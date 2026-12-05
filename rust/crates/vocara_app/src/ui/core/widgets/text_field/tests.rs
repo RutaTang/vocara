@@ -1651,6 +1651,49 @@ fn undo_and_redo_in_a_long_field_put_the_caret_back_in_view() {
     }
 }
 
+/// ⌘Z and a key typed in the same frame, before the owner has put the
+/// undo's text in: the key's text goes where the undo puts the caret back,
+/// and the caret after it. Published as it was, after the owner had pasted
+/// the whole text back (its caret at the end), it went at the end.
+#[test]
+fn a_key_typed_in_the_frame_of_an_undo_goes_where_it_puts_the_caret_back() {
+    let mut content = Content::with_text("one two\nthree");
+    let mut window = window();
+    let at = Point::new(TEXT_X + 1.0, MIDDLE);
+    let run = |window: &mut Window, content: &mut Content, events: &[Event]| {
+        let now = tick();
+        let (messages, _) = window.run(prose(content, false), at, events, now);
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        window.run(prose(content, false), at, &[], now);
+    };
+    run(&mut window, &mut content, &click());
+    content.move_to(editor::Cursor {
+        position: Position { line: 0, column: 3 },
+        selection: None,
+    });
+    run(&mut window, &mut content, &[]);
+    run(&mut window, &mut content, &[typed("X")]);
+    assert_eq!(content.text(), "oneX two\nthree");
+    let mut undo_and_type = command_z(false).to_vec();
+    undo_and_type.push(typed("Y"));
+    run(&mut window, &mut content, &undo_and_type);
+    assert_eq!(content.text(), "oneY two\nthree");
+    assert_eq!(
+        content.cursor().position,
+        Position { line: 0, column: 4 },
+        "after the Y"
+    );
+    // Typing goes on there, and ⌘Z takes the Y back off.
+    run(&mut window, &mut content, &[typed("Z")]);
+    assert_eq!(content.text(), "oneYZ two\nthree");
+    run(&mut window, &mut content, &command_z(false));
+    assert_eq!(content.text(), "one two\nthree");
+}
+
 /// ↓ on a multi-line field's last line takes the caret to the end of the
 /// text and ↑ on its first line to the start, as a macOS text view's do
 /// (cosmic-text left the caret where it was on that line, so a summary
