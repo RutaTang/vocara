@@ -159,7 +159,7 @@ use vocara_model::models::audio_track::{
 use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::lyric_line::LyricLine;
 use vocara_model::models::practice_note::PracticeNote;
-use vocara_model::models::song_practice::SongPractice;
+use vocara_model::models::song_practice::{timeline_for, SongPractice};
 use vocara_model::models::spectrogram::Spectrogram;
 use vocara_model::models::technique::Technique;
 use vocara_model::models::technique_marker::TechniqueMarker;
@@ -903,8 +903,12 @@ pub(super) struct Core {
 
     practice: Option<Arc<SongPractice>>,
     /// The model as last read from or written to the store (a load, a
-    /// save's re-read, a revert). Any other practice holds a change not
-    /// saved yet.
+    /// save's re-read, a revert), carried along by a change of the view's
+    /// own timeline ([`Core::set_timeline`]). The page is unchanged (holds
+    /// nothing a save has yet to write) iff `practice` is `persisted`: every
+    /// other change installs a new practice, and only an adoption of the
+    /// store re-points this. A remote reload stands aside for a changed page
+    /// (`reload_if_unchanged`), whose own save then merges the remote change.
     persisted: Option<Arc<SongPractice>>,
     /// The practice's own row as [`Core::base_hashes`] has it: as last read
     /// from the store, or as the save the base came from sent it. What a
@@ -1241,14 +1245,16 @@ impl Core {
     /// its first import did, and no clip could be dragged to end past the
     /// backing.
     ///
-    /// The practice's row keeps a length too, which Home shows, but a save
-    /// writes it only along with a change to the rest of that row
-    /// ([`Core::to_send`]).
+    /// The practice's row keeps a length too, but a save writes it only
+    /// along with a change to the rest of that row ([`Core::to_send`]), so
+    /// nothing goes by it: an opening and Home's card both work the length
+    /// out from what the practice holds
+    /// ([`SongPractice::opening_timeline_ms`]).
     fn ensure_timeline(&mut self) {
         let Some(practice) = self.practice.as_deref() else {
             return;
         };
-        let extent = timeline_extent(practice);
+        let extent = practice.timeline_extent_ms();
         let dur = practice.timeline_duration_ms;
         if dur <= 0 || dur < extent {
             self.set_timeline(timeline_for(extent));
@@ -1262,7 +1268,7 @@ impl Core {
     /// ([`Core::restore_timeline`]).
     fn open_timeline(&mut self) {
         if let Some(practice) = self.practice.as_deref() {
-            let fitted = timeline_for(timeline_extent(practice));
+            let fitted = practice.opening_timeline_ms();
             self.set_timeline(fitted);
         }
     }
@@ -1276,7 +1282,7 @@ impl Core {
         let Some(practice) = self.practice.as_deref() else {
             return;
         };
-        let fitted = timeline_for(timeline_extent(practice));
+        let fitted = practice.opening_timeline_ms();
         if practice.timeline_duration_ms > fitted {
             self.set_timeline(fitted);
         }
@@ -1293,7 +1299,7 @@ impl Core {
         let Some(practice) = self.practice.as_deref() else {
             return;
         };
-        if ms > 0 && timeline_extent(practice) >= reach {
+        if ms > 0 && practice.timeline_extent_ms() >= reach {
             self.keep_timeline(ms);
         }
     }
@@ -1306,16 +1312,31 @@ impl Core {
         self.ensure_timeline();
     }
 
+    /// Every change of the timeline goes through here. The timeline is the
+    /// view's, and alone it is nothing a save writes ([`Core::to_send`]),
+    /// so a page unchanged before it is unchanged after it: `persisted`
+    /// follows (see [`Core::persisted`]). Left behind, the kept timeline a
+    /// reopen puts back (or any fit or growth on a page with nothing
+    /// unsaved) held the page as changed: every remote reload was skipped
+    /// from then on, and the next save here wrote the practice's row over
+    /// the lyrics, title or mix another device had changed meanwhile.
     fn set_timeline(&mut self, ms: i64) {
-        let Some(practice) = self.practice.as_deref() else {
+        let Some(practice) = self.practice.as_ref() else {
             return;
         };
         if practice.timeline_duration_ms != ms {
+            let unchanged = self
+                .persisted
+                .as_ref()
+                .is_some_and(|p| Arc::ptr_eq(p, practice));
             let next = SongPractice {
                 timeline_duration_ms: ms,
-                ..practice.clone()
+                ..(**practice).clone()
             };
             self.set_practice(next);
+            if unchanged {
+                self.persisted = self.practice.clone();
+            }
         }
     }
 
@@ -1440,42 +1461,6 @@ impl Core {
             }
         }
     }
-}
-
-/// The timeline an opening lays out what reaches `extent` (its end, in
-/// ms; see [`timeline_extent`]) on: that and a little tail (15 %, 2 to
-/// 30 s), or the 20 s placeholder when there is nothing.
-fn timeline_for(extent: i64) -> i64 {
-    if extent <= 0 {
-        20000
-    } else {
-        extent + (extent * 15 / 100).clamp(2000, 30000)
-    }
-}
-
-/// How far what a practice holds reaches on its timeline: its audio's end,
-/// its last note's or technique marker's end (either can lie in the
-/// silence past the audio) and its last timed lyric line. Fitted to the
-/// audio alone, a delete left such marks past the timeline's end, where no
-/// lane drew them and nothing could reach them.
-fn timeline_extent(p: &SongPractice) -> i64 {
-    let tracks = p
-        .accompaniment
-        .iter()
-        .chain(p.reference.iter())
-        .chain(p.vocal_tracks.iter());
-    let marks = tracks.flat_map(|t| {
-        let notes = t.notes.iter().map(|n| (n.position_ms, n.end_ms));
-        let markers = t
-            .technique_markers
-            .iter()
-            .map(|m| (m.position_ms, m.end_ms));
-        notes
-            .chain(markers)
-            .map(|(at, end)| end.map_or(at, |end| end.max(at)))
-    });
-    let lyrics = p.lyrics.iter().filter_map(|l| l.time_ms);
-    marks.chain(lyrics).fold(p.content_end_ms(), i64::max)
 }
 
 /// Whether `a` and `b` agree on every field of the practice's own row but
@@ -1773,7 +1758,7 @@ impl SongPracticeDetailViewModel {
         let (on, start, end, follows) = self.playback.loop_state();
         let timeline = self.c.practice.as_deref().map_or(
             Value::Null,
-            |p| json!({"ms": p.timeline_duration_ms, "reach": timeline_extent(p)}),
+            |p| json!({"ms": p.timeline_duration_ms, "reach": p.timeline_extent_ms()}),
         );
         let Value::Object(doc) = json!({
             "expanded": expanded,

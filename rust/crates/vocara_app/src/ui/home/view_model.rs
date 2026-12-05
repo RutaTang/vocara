@@ -481,14 +481,28 @@ impl HomeViewModel {
 /// Retitles practice `id` through the store's save: read for editing, the
 /// title set, saved as a three-way merge against what was read, so only the
 /// practice's own row changes (`practices.title` syncs as it is).
+///
+/// The row's timeline goes along, raised to what the practice opens on
+/// when it falls short of what the practice holds: this build writes it
+/// only with a change to the rest of the row, so it lags behind audio
+/// added since, and an older build that opens the practice grows it and
+/// writes the whole row for that alone, over whatever another device
+/// changed in it meanwhile. Written with the title, it costs no write of
+/// its own.
 fn rename_practice(
     repository: &dyn SongPracticeRepository,
     id: &str,
     title: &str,
 ) -> vocara_store::Result<SongPractice> {
     let loaded = repository.load_practice(id)?;
+    let stored = &loaded.aggregate;
+    let timeline = match stored.timeline_duration_ms {
+        ms if ms <= 0 || ms < stored.timeline_extent_ms() => stored.opening_timeline_ms(),
+        ms => ms,
+    };
     let practice = SongPractice {
         title: title.to_string(),
+        timeline_duration_ms: timeline,
         ..loaded.aggregate
     };
     let saved = repository.save_practice_with_base(&practice, &loaded.base_hashes)?;
