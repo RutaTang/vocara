@@ -620,14 +620,19 @@ fn cut_and_paste_change_the_text_as_flutters_did() {
 // namecopy" saved as shown. A paste takes each break as a space, as the
 // save does, by ⌘V and by the menu's Paste.
 #[test]
-fn a_paste_puts_a_space_for_each_break_as_the_save_does() {
+fn a_paste_puts_a_space_for_each_break_or_tab() {
     for (pasted, shown) in [
         ("name\u{2029}copy", "Long name copy"),
         ("name\ncopy", "Long name copy"),
         ("name\r\ncopy", "Long name copy"),
         // A form feed breaks a line as U+2028 does (`name::is_line_break`).
         ("name\u{C}copy", "Long name copy"),
-        ("name\u{2028}copy\t!", "Long name copy!"),
+        ("name\u{2028}copy\u{7}!", "Long name copy!"),
+        // A tab, a space between words in a name, as a break is. Dropped
+        // with the other control characters, "Lead\tvox" was saved as
+        // "Leadvox".
+        ("Lead\tvox", "Long Lead vox"),
+        ("name\u{2028}copy\t!", "Long name copy !"),
     ] {
         // ⌘V with the caret at the end.
         let mut window = window();
