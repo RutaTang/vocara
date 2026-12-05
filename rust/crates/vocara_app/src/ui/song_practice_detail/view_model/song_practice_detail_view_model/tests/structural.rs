@@ -1231,6 +1231,38 @@ fn a_split_or_a_merge_on_another_device_keeps_the_timeline_as_it_was() {
     assert_eq!(s.practice().timeline_duration_ms, 8000, "after a merge");
 }
 
+// Clips an earlier build measured hold their lengths on the waveform's
+// 10 ms grid, short of their audio; a merge on another device measures its
+// joined file exactly, 20 ms longer than the two clips it took. The reload
+// read that as other audio, so as a delete, and fitted the timeline.
+#[test]
+fn a_merge_on_another_device_of_clips_an_earlier_build_measured_keeps_the_timeline() {
+    // 1.5 s and 2.5 s of audio, stored 10 ms short of each.
+    let mut lead = take("lead", "Lead", "/pool/lead.wav");
+    lead.clips = vec![clip("a", "/pool/lead.wav", 0, 1490)];
+    let mut harmony = take("harmony", "Harmony", "/pool/harmony.wav");
+    harmony.clips = vec![clip("b", "/pool/harmony.wav", 5000, 2490)];
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![lead, harmony])),
+        ..Setup::default()
+    });
+    let before = s.practice().timeline_duration_ms;
+    assert!(before >= 7490, "{before}");
+    // Harmony merged down into Lead there: the gap closes.
+    let mut stored = f.repo.stored();
+    let first = Arc::clone(&stored.vocal_tracks[0]);
+    stored.vocal_tracks = vec![Arc::new(AudioTrack {
+        clips: vec![clip("m", "/pool/merged.wav", 0, 1500 + 2500)],
+        ..(*first).clone()
+    })];
+    f.repo.s().stored = Some(stored);
+    s.act(|vm| vm.on_remote_applied(&remote("p1")));
+    s.settle();
+    assert!(s.vm.track_by_id("harmony").is_none(), "the merge, taken in");
+    assert_eq!(s.practice().content_end_ms(), 4000);
+    assert_eq!(s.practice().timeline_duration_ms, before, "kept");
+}
+
 // A note at 50 s over a 60 s backing and a 30 s take: deleting the backing
 // fitted the timeline to the take's 30 s alone, and the note fell off the
 // end of its lane, where nothing could reach or open it.
