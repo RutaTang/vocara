@@ -1977,6 +1977,35 @@ fn a_take_duplicated_twice_numbers_its_second_copy() {
     );
 }
 
+// A take whose interpretation is gone (deleted on another device) shows
+// among the active interpretation's takes, but its name was not counted: a
+// copy of "Take 1" beside such a "Take 1 copy" was "Take 1 copy" again.
+#[test]
+fn a_copy_is_numbered_past_every_take_shown_beside_it() {
+    use vocara_model::models::take_version::TakeVersion;
+    let mut own = take("single", "Take 1", "/pool/take1.wav");
+    own.version_id = Some("v1".into());
+    let mut orphan = take("orphan", "Take 1 copy", "/pool/orphan.wav");
+    orphan.version_id = Some("gone".into());
+    let mut p = seed_practice(Some(vec![own, orphan]));
+    p.versions = vec![Arc::new(TakeVersion::new("v1", "Interpretation 1", at()))];
+    p.active_version_id = Some("v1".into());
+    let (_f, mut s) = Fixture::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    assert!(s.vm.track_by_id("orphan").is_some_and(|t| s.practice().lists_take(&t)));
+    s.act(|vm| vm.duplicate_track("single"));
+    s.settle();
+    let names: Vec<String> = s
+        .practice()
+        .vocal_tracks
+        .iter()
+        .map(|t| t.display_name.clone())
+        .collect();
+    assert_eq!(names, ["Take 1", "Take 1 copy 2", "Take 1 copy"]);
+}
+
 #[test]
 fn a_duplicate_is_of_the_take_as_it_is_once_the_files_are_copied() {
     // Built from the snapshot taken before the copies, it missed a rename and
