@@ -550,6 +550,19 @@ fn ring_and_the_singers_formant_say_what_each_weighs_and_how_they_differ() {
     }
     // The take's Ring readout reads it, where it reads "—" after.
     assert!(take_timbre_tip(RING_TIP).starts_with(RING_TIP));
+    assert!(!take_timbre_tip(RING_TIP).contains(".."));
+
+    // Each called the other's band "the same ring", though Ring's is 2–4
+    // kHz and the Singer's formant's 2.6–3.8 (`metrics.rs`'s `b2k`/`b4k`,
+    // `voice_metrics.rs`'s `finalize_ltas`): each names the other's band,
+    // and ends as the app's sentence tips do.
+    for tip in [RING_TIP, SINGERS_FORMANT_TIP] {
+        assert!(!tip.contains("the same ring"), "{tip}");
+        assert!(tip.ends_with('.'), "{tip}");
+        for band in ["2\u{2013}4 kHz", "2.6\u{2013}3.8 kHz"] {
+            assert!(tip.contains(band), "{band} in {tip}");
+        }
+    }
 
     // The LTAS tab's readout has its tip (the legend, in the header, names
     // the band the same).
@@ -1090,7 +1103,7 @@ fn the_timbre_readouts_say_what_they_read_and_why_they_read_none() {
     // A take's timbre readouts say where they read "—".
     let tip = take_timbre_tip("Spectral tilt");
     assert!(
-        tip.ends_with("Reads “—” where no note is held: between notes, and as a note starts, ends or changes pitch"),
+        tip.ends_with("Reads “—” where no note is held: between notes, and as a note starts, ends or changes pitch."),
         "{tip}"
     );
 }
@@ -1280,7 +1293,7 @@ fn at_a_notes_edge_the_timbre_readouts_read_what_the_curve_does() {
     (m.ring_avg, m.tilt_avg, m.cpp_avg) = m.timbre_averages();
     assert!((m.ring_avg - -9.55).abs() < 0.01, "{}", m.ring_avg);
     let avg = format!(
-        "avg {}",
+        "avg {} dB",
         to_string_as_fixed(m.ring_avg, 1).replacen('-', "−", 1)
     );
     let m = Arc::new(m);
@@ -1332,7 +1345,7 @@ fn the_timbre_tab_reads_h1h2_as_it_reads_the_curves_it_lists() {
     };
     let state = VoiceprintState::new();
     let shown = texts(&mut simulator(timbre, &src(at(50)), &state, DOCK));
-    for want in ["H1−H2", "3.5 dB", "avg 3.5"] {
+    for want in ["H1−H2", "3.5 dB", "avg 3.5 dB"] {
         assert!(shown.iter().any(|t| t == want), "{want}: {shown:?}");
     }
     let shown = texts(&mut simulator(timbre, &src(at(92)), &state, DOCK));
