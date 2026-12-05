@@ -471,3 +471,49 @@ fn a_double_click_on_a_cards_trash_neither_answers_nor_closes_its_delete_dialog(
         assert_eq!(practices(), if deletes { 15 } else { 16 }, "{label}");
     }
 }
+
+// A double click on a card's trash whose two clicks came in one update (a
+// slow frame): the trash asked twice, and two delete dialogs stacked up.
+// Answering the one on top left the other asking, its Delete deleting
+// again and its Cancel seeming not to take.
+#[test]
+fn a_double_click_on_a_cards_trash_in_one_update_opens_one_dialog() {
+    use iced::mouse::{Button, Event as Mouse};
+    use iced::Event;
+    let click = [
+        Event::Mouse(Mouse::ButtonPressed(Button::Left)),
+        Event::Mouse(Mouse::ButtonReleased(Button::Left)),
+    ];
+    let library = Arc::new(Library::in_memory());
+    for n in 1..=16 {
+        library
+            .song_repo
+            .create_practice(&format!("Practice {n}"))
+            .expect("create");
+    }
+    let mut app = boot(library.clone(), Services::detached);
+    let (size, at) = a_window_with_a_trash_under(&mut app, "Delete");
+    let mut ui = over(&app, size, at);
+    let _ = ui.simulate([click.clone(), click].concat());
+    let messages: Vec<app::Message> = ui.into_messages().collect();
+    assert_eq!(messages.len(), 2, "the trash asked twice");
+    for message in messages {
+        let task = app.update(message);
+        settle(&mut app, task);
+    }
+    assert_eq!(app.dialogs(), 1, "one dialog");
+    let answer: Vec<app::Message> = {
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, app.view());
+        ui.click("Delete").expect("the dialog's Delete");
+        ui.into_messages().collect()
+    };
+    for message in answer {
+        let task = app.update(message);
+        settle(&mut app, task);
+    }
+    assert_eq!(app.dialogs(), 0, "answered");
+    assert_eq!(
+        library.song_repo.list_practice_summaries().unwrap().len(),
+        15
+    );
+}

@@ -543,6 +543,35 @@ fn ask(app: &mut App, dialog: impl Into<confirm_dialog::Dialog>) -> Vec<Message>
     ask_noted(app, dialog, "", &Answers::default())
 }
 
+/// A double click on a dialog's opener whose two clicks were handled in
+/// one update (a slow frame) asked for it twice, and two stacked up: once
+/// the one on top was answered the other still asked, its Delete deleting
+/// again. It opens once, the repeat dismissed once it is answered.
+#[test]
+fn a_dialog_asked_again_while_it_is_up_opens_once() {
+    let mut app = boot(None);
+    let answers = Answers::default();
+    let title = "Delete “Take 3”?";
+    assert!(ask_noted(&mut app, ConfirmDialog::new(title), "asked", &answers).is_empty());
+    let repeat = ask_noted(&mut app, ConfirmDialog::new(title), "again", &answers);
+    assert!(repeat.is_empty(), "{repeat:?}");
+    assert_eq!(app.dialogs(), 1, "opened once");
+    // Another dialog from the page goes over it.
+    let other = ConfirmDialog::new("Delete “Take 4”?");
+    assert!(ask_noted(&mut app, other, "other", &answers).is_empty());
+    assert_eq!(app.dialogs(), 2);
+    let _ = app.update(Message::Dialog(confirm_dialog::Message::Cancel));
+    assert_eq!(*answers.lock().unwrap(), [("other", false)]);
+    // Answered, it asks nothing more: the repeat is dismissed after it.
+    click(&mut app, "Delete");
+    assert_eq!(app.dialogs(), 0);
+    assert_eq!(app.routes(), vec![Some(Route::Home), Some(Route::Settings)]);
+    assert_eq!(
+        *answers.lock().unwrap(),
+        [("other", false), ("asked", true), ("again", false)]
+    );
+}
+
 /// The dialogs as the app's view stacks them over the page, the lowest
 /// first: a confirm dialog's title, after a "~" while it fades out.
 fn stacked(app: &App) -> Vec<String> {

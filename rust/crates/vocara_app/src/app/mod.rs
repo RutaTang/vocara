@@ -256,6 +256,9 @@ struct OpenDialog {
     /// Which dialog the app opened it as (the count opened before it): its
     /// widget state is its own, whichever dialog had its slot before.
     serial: u64,
+    /// The same request made again while it was up (`apply`): each answered
+    /// as dismissed, after it is.
+    repeats: Vec<Box<dyn FnOnce() -> Message + Send>>,
 }
 
 /// A dialog that closed, drawn as it goes.
@@ -876,6 +879,7 @@ impl App {
                     state,
                     on_result,
                     mut motion,
+                    repeats,
                     ..
                 } = running.take_dialog(depth);
                 // It goes from wherever it got.
@@ -889,7 +893,9 @@ impl App {
                     },
                 );
                 let message = on_result(result);
-                self.update(message)
+                let answered = self.update(message);
+                let repeats: Vec<_> = repeats.into_iter().map(|r| self.update(r())).collect();
+                Task::batch(std::iter::once(answered).chain(repeats))
             }
             // The update dialog stays open: its URL is the fallback.
             DialogStep::OpenUrl(url) => open_url_task(url),
@@ -1094,16 +1100,36 @@ fn opens_settings(running: &Running) -> bool {
 fn apply(running: &mut Running, update: PageUpdate) -> Task<Message> {
     let mut tasks = vec![update.task];
     if let Some(pending) = update.dialog {
-        let state = DialogState::new(pending.dialog);
-        tasks.push(state.focus());
-        running.dialogs.push(OpenDialog {
-            page: pending.page,
-            state,
-            on_result: pending.on_result,
-            motion: DialogMotion::opening(Instant::now()),
-            serial: running.dialogs_opened,
+        // Asked again by the page whose dialog is on top: the two clicks
+        // of a double click on its opener handled in one update (a slow
+        // frame), each asking. Two of it stacked up, and once the one on
+        // top was answered the other still asked (its Delete deleting
+        // again). The repeat is not shown: it is dismissed once the one up
+        // is answered, for a page that counts what it asked, as if it had
+        // stacked up under it (not before, which would hand the keyboard
+        // back to what lies under the dialog while it is still up).
+        let mut state = DialogState::new(pending.dialog);
+        let repeated = running.dialogs.last_mut().filter(|open| {
+            open.page == pending.page && open.state.dialog().asks_the_same_as(state.dialog())
         });
-        running.dialogs_opened += 1;
+        if let Some(open) = repeated {
+            let dismissed = state
+                .update(confirm_dialog::Message::Cancel)
+                .unwrap_or(DialogResult::Closed);
+            let on_result = pending.on_result;
+            open.repeats.push(Box::new(move || on_result(dismissed)));
+        } else {
+            tasks.push(state.focus());
+            running.dialogs.push(OpenDialog {
+                page: pending.page,
+                state,
+                on_result: pending.on_result,
+                motion: DialogMotion::opening(Instant::now()),
+                serial: running.dialogs_opened,
+                repeats: Vec::new(),
+            });
+            running.dialogs_opened += 1;
+        }
     }
     if let Some(navigation) = update.navigation {
         tasks.push(navigate(running, navigation));

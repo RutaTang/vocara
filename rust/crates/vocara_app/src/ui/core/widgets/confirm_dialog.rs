@@ -92,6 +92,20 @@ pub struct ConfirmDialog {
     pub buttons_only: bool,
 }
 
+/// The same question, asked the same way (an icon is its glyph: the icon
+/// set's type has no `==`).
+impl PartialEq for ConfirmDialog {
+    fn eq(&self, other: &Self) -> bool {
+        self.title == other.title
+            && self.body == other.body
+            && self.confirm_label == other.confirm_label
+            && self.cancel_label == other.cancel_label
+            && self.icon.map(Icon::unicode) == other.icon.map(Icon::unicode)
+            && self.destructive == other.destructive
+            && self.buttons_only == other.buttons_only
+    }
+}
+
 impl ConfirmDialog {
     pub fn new(title: impl Into<String>) -> Self {
         Self {
@@ -204,6 +218,22 @@ pub enum Dialog {
     /// [`DialogResult::Text`] (the trimmed caption, empty to clear it, or
     /// `None` cancelled).
     RenameExample(RenameExampleDialog),
+}
+
+impl Dialog {
+    /// Whether `other` asks what this one asks: the same request made
+    /// again (the app opens it once, `app::apply`). A custom modal's
+    /// request is its kind and what it shows in its field.
+    pub fn asks_the_same_as(&self, other: &Dialog) -> bool {
+        match (self, other) {
+            (Dialog::Confirm(a), Dialog::Confirm(b)) => a == b,
+            (Dialog::Prompt(a), Dialog::Prompt(b)) => a == b,
+            (Dialog::UpdateDownload(a), Dialog::UpdateDownload(b)) => a == b,
+            (Dialog::NewTechnique(a), Dialog::NewTechnique(b)) => a.name() == b.name(),
+            (Dialog::RenameExample(a), Dialog::RenameExample(b)) => a.text() == b.text(),
+            _ => false,
+        }
+    }
 }
 
 impl From<ConfirmDialog> for Dialog {
