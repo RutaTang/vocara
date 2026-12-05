@@ -534,9 +534,7 @@ impl canvas::Program<Message> for Handles {
                     // the drag, at a steady pace where the pointer had been
                     // one move before.
                     press.dragging = true;
-                    if press.handle.is_none() {
-                        return None;
-                    }
+                    press.handle?;
                 }
                 if !live(dur, w) {
                     return None;

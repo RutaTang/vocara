@@ -638,8 +638,8 @@ fn long_technique_names_that_start_alike_read_apart_in_a_clusters_list() {
     let mut h = Harness::open(Setup {
         practice: practice(vec![t1]),
         techniques: vec![
-            Technique::new("T1", &name("Alpha"), at(), at()),
-            Technique::new("T2", &name("Beta"), at(), at()),
+            Technique::new("T1", name("Alpha"), at(), at()),
+            Technique::new("T2", name("Beta"), at(), at()),
         ],
         ..Setup::default()
     });
