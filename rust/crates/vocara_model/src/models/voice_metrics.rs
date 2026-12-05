@@ -181,19 +181,28 @@ impl VoiceMetrics {
     /// when it has none (breath, a whisper, a muted mic, notes too short to
     /// outlast their edges), which every readout shows as "—".
     pub fn timbre_averages(&self) -> (f64, f64, f64) {
-        let steady = self.steady_frames();
-        (
-            steady_average(&self.ring, &steady),
-            steady_average(&self.tilt, &steady),
-            steady_average(&self.cpp, &steady),
-        )
+        let (ring, tilt, cpp, _) = self.steady_averages();
+        (ring, tilt, cpp)
     }
 
     /// The H1−H2 average over the take's steady frames, as
     /// [`VoiceMetrics::timbre_averages`]: NaN when none has a value (H1−H2
     /// needs its harmonics found).
     pub fn h1h2_average(&self) -> f64 {
-        steady_average(&self.h1h2, &self.steady_frames())
+        self.steady_averages().3
+    }
+
+    /// [`VoiceMetrics::timbre_averages`] and [`VoiceMetrics::h1h2_average`]
+    /// over one working out of the steady frames (the note-change rule runs
+    /// once): ring, tilt, CPP, H1−H2.
+    pub fn steady_averages(&self) -> (f64, f64, f64, f64) {
+        let steady = self.steady_frames();
+        (
+            steady_average(&self.ring, &steady),
+            steady_average(&self.tilt, &steady),
+            steady_average(&self.cpp, &steady),
+            steady_average(&self.h1h2, &steady),
+        )
     }
 }
 
@@ -919,8 +928,12 @@ pub fn merge_voice_metrics(parts: &[VoiceMetricsPart]) -> Option<Arc<VoiceMetric
     // its own. Gap frames are never steady; around a clip stacked over
     // another, the lower clip's frames keep its own file's verdict, as its
     // audio went on under the upper one.
-    (merged.ring_avg, merged.tilt_avg, merged.cpp_avg) = merged.timbre_averages();
-    merged.h1h2_avg = merged.h1h2_average();
+    (
+        merged.ring_avg,
+        merged.tilt_avg,
+        merged.cpp_avg,
+        merged.h1h2_avg,
+    ) = merged.steady_averages();
     Some(Arc::new(merged))
 }
 
