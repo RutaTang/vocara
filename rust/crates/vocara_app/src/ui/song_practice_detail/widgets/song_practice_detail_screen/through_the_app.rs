@@ -311,6 +311,96 @@ fn adding_a_note_via_the_take_header_persists_it_on_the_take() {
     assert_eq!(notes, ["breath runs out here"]);
 }
 
+/// The `n`th text reading `label`, in tree order (from 0).
+fn nth_text(label: &str, n: usize) -> impl FnMut(Candidate<'_>) -> Option<Target> + Send {
+    let label = label.to_string();
+    let mut seen = 0;
+    move |candidate: Candidate<'_>| match &candidate {
+        Candidate::Text { content, .. } if *content == label => {
+            seen += 1;
+            (seen == n + 1).then(|| Target::from(candidate))
+        }
+        _ => None,
+    }
+}
+
+// A double click on the note editor's Delete whose two clicks came in one
+// update (a slow frame): it asked "Delete this note?" twice, and two
+// dialogs stacked up. Their Delete deleted the note, and the other stayed
+// up, its Delete doing nothing, for a note no longer there.
+#[test]
+fn a_double_click_on_a_notes_delete_asks_once_and_leaves_nothing_behind() {
+    use iced::mouse::{Button, Event as Mouse};
+    use iced::Event;
+    let (library, id, _dir) = seeded(1);
+    let mut app = boot(library.clone(), Some(&crate::router::song_practice(&id)));
+    click(&mut app, track_row::ADD_NOTE);
+    send(
+        &mut app,
+        Message::NoteEditor(note_editor::Message::Edit(
+            iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(
+                Arc::new("flat here".into()),
+            )),
+        )),
+    );
+    click(&mut app, "Add");
+    let notes = || {
+        let stored = library.song_repo.get_practice(&id).expect("stored");
+        let track = stored.vocal_tracks[0].clone();
+        (
+            track.id.clone(),
+            track.notes.iter().map(|n| n.id.clone()).collect::<Vec<_>>(),
+        )
+    };
+    let (track_id, ids) = notes();
+    assert_eq!(ids.len(), 1, "a note to delete");
+    send(
+        &mut app,
+        Message::Lyrics(lyrics_panel::Message::EditNote {
+            track_id,
+            note_id: ids[0].clone(),
+        }),
+    );
+    assert!(song(&app).1.note_editor().is_some(), "the editor opened");
+    let click = [
+        Event::Mouse(Mouse::ButtonPressed(Button::Left)),
+        Event::Mouse(Mouse::ButtonReleased(Button::Left)),
+    ];
+    let messages: Vec<app::Message> = {
+        let mut ui = ui(&app);
+        confirm_dialog::testing::show(&mut ui);
+        let delete = ui.find(text_of("Delete")).expect("its Delete").bounds();
+        ui.point_at(delete.center());
+        let _ = ui.simulate([click.clone(), click].concat());
+        ui.into_messages().collect()
+    };
+    assert_eq!(messages.len(), 2, "its Delete asked twice: {messages:?}");
+    for message in messages {
+        let task = app.update(message);
+        settle(&mut app, task);
+    }
+    assert_eq!(app.dialogs(), 1, "one dialog");
+    // The dialog's Delete, over the editor's.
+    let answer: Vec<app::Message> = {
+        let mut ui = ui(&app);
+        confirm_dialog::testing::show(&mut ui);
+        ui.click(nth_text("Delete", 1))
+            .expect("the dialog's Delete");
+        ui.into_messages().collect()
+    };
+    for message in answer {
+        let task = app.update(message);
+        settle(&mut app, task);
+    }
+    assert_eq!(app.dialogs(), 0, "nothing left asking");
+    assert!(
+        song(&app).1.note_editor().is_none(),
+        "the editor went with it"
+    );
+    assert_eq!(notes().1, Vec::<String>::new(), "deleted");
+    assert!(!shows(&app, "Delete this note?"));
+}
+
 // ------------------------------------------------- a toast as the page goes
 
 /// What a take whose recorder dropped a second of audio (48 000 frames)
