@@ -602,7 +602,7 @@ fn the_live_stream_finds_the_steady_frames_a_take_does() {
         stream.push(p, fr, |fr| got[fr] = true);
     }
     // The end of the input ends the last run.
-    stream.push(None, usize::MAX, |fr| got[fr] = true);
+    stream.finish(|fr| got[fr] = true);
     assert_eq!(got, want);
 }
 

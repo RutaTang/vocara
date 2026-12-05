@@ -405,7 +405,8 @@ fn moves_under_vibrato(semitones: &[Option<f64>], j: usize, level: usize, within
 
 /// [`steady_frames_between`] the voiced frames and [`note_changes`], as
 /// frames come (the live monitor's): each voiced frame is decided once
-/// [`steady_reach`] more follow it in its run, or when its run ends, and
+/// [`steady_reach`] more follow it in its run, or when its run ends (a
+/// silence, or [`SteadyStream::finish`] at the end of the frames), and
 /// handed back with its `T` if steady. The take's rule exactly, a frame
 /// at a time.
 #[derive(Debug, Clone)]
@@ -446,15 +447,21 @@ impl<T: Clone> SteadyStream<T> {
                     self.run.pop_front();
                 }
             }
-            None => {
-                // The run ended: the frames left are decided with its end.
-                let undecided = self.run.iter().position(|(_, _, done)| !done);
-                if let Some(from) = undecided {
-                    self.decide(from..self.run.len(), &mut steady);
-                }
-                self.run.clear();
-            }
+            None => self.finish(steady),
         }
+    }
+
+    /// Ends the current run, as a silence does: `steady` gets the value of
+    /// each frame left that is decided steady with the run's end, in frame
+    /// order. For the end of the frames (the stream stopped mid-note), which
+    /// a take's rule reads as silence: left undecided, a note still sounding
+    /// at the end lost its last frames from what the stream counted.
+    pub fn finish(&mut self, mut steady: impl FnMut(T)) {
+        let undecided = self.run.iter().position(|(_, _, done)| !done);
+        if let Some(from) = undecided {
+            self.decide(from..self.run.len(), &mut steady);
+        }
+        self.run.clear();
     }
 
     /// Forgets the current run.
