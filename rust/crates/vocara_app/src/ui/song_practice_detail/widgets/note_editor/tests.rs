@@ -199,31 +199,43 @@ fn click_barrier(ui: &mut Simulator<'_, Message>) {
 }
 
 /// It comes up where the click that opened it was (a note on the
-/// timeline): like every dialog it takes no click while it settles, so
-/// that click's second press neither cancels nor saves it.
+/// timeline): like every dialog it takes no click there while it settles,
+/// so that click's second press neither cancels nor saves it.
 #[test]
 fn it_takes_no_click_while_it_settles() {
-    let settle = confirm_dialog::settle();
+    use confirm_dialog::testing::{frames_ask, opened_by_a_click};
     use iced::time::Instant;
     use iced::window::RedrawRequest;
+    let settle = confirm_dialog::settle();
     let frame = |at| iced::Event::Window(iced::window::Event::RedrawRequested(at));
     let t0 = Instant::now();
     let existing = note(0, None, "breath");
     let mut editor = NoteEditor::new(Some(&existing), Duration::ZERO, None, normalize);
-    // Its first frame asks for one by the end of the settle.
-    let asked = confirm_dialog::testing::frames_ask(editor.view(), &[t0]);
-    assert!(
-        matches!(asked[..], [RedrawRequest::At(at)] if at <= t0 + settle),
-        "{asked:?}"
+    let [cancel, save, delete] = {
+        let mut ui = iced_test::simulator(editor.view());
+        ["Cancel", "Save", "Delete"].map(|label| ui.find(label).expect(label).bounds().center())
+    };
+    // It asks for the frame at which it settles, and for none once it has.
+    opened_by_a_click(save, t0);
+    assert_eq!(
+        frames_ask(editor.view(), &[t0, t0 + settle / 2, t0 + settle]),
+        [
+            RedrawRequest::At(t0 + settle),
+            RedrawRequest::At(t0 + settle),
+            RedrawRequest::Wait,
+        ]
     );
-    let steps = drive(&mut editor, |ui| {
-        let _ = ui.simulate([frame(t0)]);
-        ui.click("Cancel").expect("the cancel button");
-        ui.click("Save").expect("the save button");
-        ui.click("Delete").expect("the delete button");
-        click_barrier(ui);
-    });
-    assert_eq!(steps, []);
+    // Below the title-bar band, the barrier.
+    for at in [cancel, save, delete, iced::Point::new(5.0, 100.0)] {
+        opened_by_a_click(at, t0);
+        let steps = drive(&mut editor, |ui| {
+            ui.point_at(at);
+            let _ = ui.simulate([frame(t0)]);
+            let _ = ui.simulate(iced_test::simulator::click());
+        });
+        assert_eq!(steps, [], "{at:?}");
+    }
+    opened_by_a_click(cancel, t0);
     let steps = drive(&mut editor, |ui| {
         let _ = ui.simulate([frame(t0), frame(t0 + settle)]);
         ui.click("Cancel").expect("the cancel button");

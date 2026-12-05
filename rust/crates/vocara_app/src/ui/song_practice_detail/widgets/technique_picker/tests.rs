@@ -209,8 +209,9 @@ fn escape_and_the_barrier_cancel_it() {
     assert_eq!(picker.update(Message::Cancel), Some(None));
 }
 
-/// Like every dialog it takes no click while it settles, so the second
-/// press of the click that opened it neither picks nor cancels.
+/// Like every dialog it takes no click where the click that opened it came
+/// down while it settles, so that click's second press neither picks nor
+/// cancels.
 #[test]
 fn it_takes_no_click_while_it_settles() {
     use crate::ui::core::widgets::confirm_dialog::{settle, testing};
@@ -220,21 +221,31 @@ fn it_takes_no_click_while_it_settles() {
     let t0 = Instant::now();
     let settle = settle();
     let picker = loaded(Some(library()));
-    // Its first frame asks for one by the end of the settle.
-    let asked = testing::frames_ask(picker.view(), &[t0]);
-    assert!(
-        matches!(asked[..], [RedrawRequest::At(at)] if at <= t0 + settle),
-        "{asked:?}"
+    let row = iced_test::simulator(picker.view())
+        .find("Mixed voice")
+        .expect("the row")
+        .bounds()
+        .center();
+    // It asks for the frame at which it settles, and for none once it has.
+    testing::opened_by_a_click(row, t0);
+    assert_eq!(
+        testing::frames_ask(picker.view(), &[t0, t0 + settle / 2, t0 + settle]),
+        [
+            RedrawRequest::At(t0 + settle),
+            RedrawRequest::At(t0 + settle),
+            RedrawRequest::Wait,
+        ]
     );
-    let settling: Vec<Message> = {
+    // Below the title-bar band, the barrier.
+    for at in [row, Point::new(5.0, 100.0)] {
+        testing::opened_by_a_click(at, t0);
         let mut ui = iced_test::simulator(picker.view());
+        ui.point_at(at);
         let _ = ui.simulate([frame(t0)]);
-        ui.click("Mixed voice").expect("the row");
-        ui.point_at(Point::new(5.0, 100.0));
         let _ = ui.simulate(iced_test::simulator::click());
-        ui.into_messages().collect()
-    };
-    assert_eq!(settling, []);
+        assert_eq!(ui.into_messages().collect::<Vec<_>>(), [], "{at:?}");
+    }
+    testing::opened_by_a_click(row, t0);
     let settled: Vec<Message> = {
         let mut ui = iced_test::simulator(picker.view());
         let _ = ui.simulate([frame(t0), frame(t0 + settle)]);

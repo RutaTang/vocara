@@ -39,6 +39,10 @@ pub const DOUBLE_TAP_TIMEOUT: Duration = Duration::from_millis(300);
 /// `kDoubleTapSlop`: how far the second tap may land from the first.
 pub const DOUBLE_TAP_SLOP: f32 = 100.0;
 
+/// How near the last a press must land to count on from it as a double
+/// click's second, as iced's `mouse::Click` counts ([`Click`]).
+pub const CLICK_SLOP: f32 = 6.0;
+
 /// `kTouchSlop`: how far a tap may travel from where it went down and still
 /// be a tap (the pre-accept slop of `PrimaryPointerGestureRecognizer`, which
 /// a barrier's tap recognizer is). Flutter's desktop gesture settings set no
@@ -166,7 +170,7 @@ impl Click {
         let time = tap_time();
         let kind = match previous {
             Some(previous)
-                if previous.position.distance(position) < 6.0
+                if previous.position.distance(position) < CLICK_SLOP
                     && time.saturating_duration_since(previous.time)
                         <= Duration::from_millis(300)
                     && time >= previous.time =>

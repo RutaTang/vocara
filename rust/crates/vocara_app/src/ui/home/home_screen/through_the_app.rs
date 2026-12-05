@@ -415,6 +415,7 @@ fn over(app: &App, size: iced::Size, at: iced::Point) -> iced_test::Simulator<'_
 // at once, or its Delete, which deleted the practice unasked.
 #[test]
 fn a_double_click_on_a_cards_trash_neither_answers_nor_closes_its_delete_dialog() {
+    use crate::ui::core::widgets::pan_zoom::testing::handled_at;
     use iced::mouse::{Button, Event as Mouse};
     use iced::{window, Event};
     let frame = |at: Instant| Event::Window(window::Event::RedrawRequested(at));
@@ -422,6 +423,10 @@ fn a_double_click_on_a_cards_trash_neither_answers_nor_closes_its_delete_dialog(
         Event::Mouse(Mouse::ButtonPressed(Button::Left)),
         Event::Mouse(Mouse::ButtonReleased(Button::Left)),
     ];
+    // As long as the system's double click may take (0.5 s by default,
+    // 0.3 to 1.5 s as set).
+    let interval = confirm_dialog::settle();
+    let just_before = interval - std::time::Duration::from_millis(1);
     for (label, deletes) in [("Delete", true), ("Cancel", false)] {
         let library = Arc::new(Library::in_memory());
         for n in 1..=16 {
@@ -440,26 +445,27 @@ fn a_double_click_on_a_cards_trash_neither_answers_nor_closes_its_delete_dialog(
             }
         };
         // The first click, on the trash.
+        let t0 = Instant::now();
         let mut ui = over(&app, size, at);
-        let _ = ui.simulate(click_at.clone());
+        let _ = handled_at(t0, || ui.simulate(click_at.clone()));
         let messages = ui.into_messages().collect();
         feed(&mut app, messages);
         assert_eq!(app.dialogs(), 1, "{label}: the dialog is up");
         // The window draws it, and the second click comes down on it: at
-        // once, and 400 ms on (a Mac's double click can be 0.5 s apart).
+        // once, and as late as a double click's may.
         let mut ui = over(&app, size, at);
-        let t0 = Instant::now();
         let _ = ui.simulate([frame(t0)]);
-        let _ = ui.simulate(click_at.clone());
-        let _ = ui.simulate([frame(t0 + std::time::Duration::from_millis(400))]);
-        let _ = ui.simulate(click_at.clone());
+        let _ = handled_at(t0, || ui.simulate(click_at.clone()));
+        let _ = ui.simulate([frame(t0 + just_before)]);
+        let _ = handled_at(t0 + just_before, || ui.simulate(click_at.clone()));
         let messages: Vec<app::Message> = ui.into_messages().collect();
         feed(&mut app, messages);
         assert_eq!(app.dialogs(), 1, "{label}: the dialog stays");
         assert_eq!(practices(), 16, "{label}: nothing deleted");
-        // A click once it has settled is its answer.
+        // A click once it has settled is its answer (drawn anew, the
+        // dialog settles from the last click there).
         let mut ui = over(&app, size, at);
-        let _ = ui.simulate([frame(t0), frame(t0 + confirm_dialog::settle())]);
+        let _ = ui.simulate([frame(t0 + just_before + interval)]);
         let _ = ui.simulate(click_at.clone());
         let messages: Vec<app::Message> = ui.into_messages().collect();
         feed(&mut app, messages);

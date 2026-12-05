@@ -669,12 +669,15 @@ const DYN_LABEL_GAP: f64 = 2.0;
 /// The labels of the loudness plot's scale ([`dyn_scale_marks`]) on a plot
 /// `height` tall, for labels `label_height` tall: the top's ("0 dBFS")
 /// hanging from the plot's top and the foot's ("−60") standing on its
-/// foot, both always, and each mark between them only where its label,
-/// centred on its guide, clears every label kept above it and the foot's
-/// by [`DYN_LABEL_GAP`]. All six were drawn at any height: on the smallest
+/// foot, both always, and between them the marks at the shortest regular
+/// stride (every mark, every second, every third…) at which each label,
+/// those between centred on their guides, clears the next by
+/// [`DYN_LABEL_GAP`]. All six were drawn at any height: on the smallest
 /// dock's plot, about 60 px tall, "0 dBFS" overlapped "−12" and "−48"
-/// overlapped "−60". The guides stay at every mark. (Only a plot under two
-/// labels' height, which no dock leaves it, would have its two ends meet.)
+/// overlapped "−60". Each mark kept wherever it fit read as uneven steps
+/// at middle heights (0, −24, −36, −60). The guides stay at every mark.
+/// (Only a plot under two labels' height, which no dock leaves it, would
+/// have its two ends meet.)
 pub fn dyn_scale_labels(height: f64, label_height: f64) -> Vec<DynLabel> {
     let marks = dyn_scale_marks();
     let last = marks.len().saturating_sub(1);
@@ -697,18 +700,17 @@ pub fn dyn_scale_labels(height: f64, label_height: f64) -> Vec<DynLabel> {
             }
         })
         .collect();
-    let foot = placed.last().cloned();
-    let mut kept: Vec<DynLabel> = Vec::new();
-    for (i, label) in placed.into_iter().enumerate() {
-        let clears = |other: &DynLabel| {
-            label.bottom + DYN_LABEL_GAP <= other.top || label.top >= other.bottom + DYN_LABEL_GAP
-        };
-        let end = i == 0 || i == last;
-        if end || (kept.iter().all(clears) && foot.as_ref().is_none_or(clears)) {
-            kept.push(label);
-        }
-    }
-    kept
+    let at_stride =
+        |stride: usize| -> Vec<usize> { (0..last).step_by(stride).chain([last]).collect() };
+    let fits = |kept: &Vec<usize>| {
+        kept.windows(2)
+            .all(|pair| placed[pair[0]].bottom + DYN_LABEL_GAP <= placed[pair[1]].top)
+    };
+    let kept = (1..=last.max(1))
+        .map(at_stride)
+        .find(fits)
+        .unwrap_or_else(|| vec![0, last]);
+    kept.into_iter().map(|i| placed[i].clone()).collect()
 }
 
 /// The loudness plot's dBFS labels ([`dyn_scale_labels`]) in `TEXT_FAINT`,
