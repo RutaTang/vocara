@@ -1264,6 +1264,55 @@ fn a_reopen_restores_the_folded_takes_their_lanes_and_the_loop() {
     assert!(!s.vm.playback().loop_state().0);
 }
 
+/// The default practice with a backing, which an opening selects first.
+fn with_backing() -> SongPractice {
+    let mut p = seed_practice(None);
+    p.accompaniment = Some(Arc::new(
+        AudioTrack::new("acc", AudioTrackKind::Accompaniment, "Backing", at()).with_audio(
+            "/pool/acc.wav",
+            0,
+            2000,
+            Vec::new(),
+        ),
+    ));
+    p
+}
+
+// Reopening a practice selected the backing every time: the dock and the
+// right panel opened on "The backing track has no voice analysis.", and the
+// take had to be selected again on every visit.
+#[test]
+fn a_reopen_selects_the_track_selected_when_it_was_left() {
+    let (f, mut s) = Fixture::open(Setup {
+        practice: with_backing(),
+        ..Setup::default()
+    });
+    assert_eq!(s.vm.selected_track_id(), Some("acc"), "the opening's own");
+    s.act(|vm| vm.select_track("multi"));
+    // What the screen does after each message.
+    s.vm.keep_view_state();
+    let s = reopen(&f, s);
+    assert_eq!(s.vm.selected_track_id(), Some("multi"));
+    assert_eq!(s.vm.selected_clip_id(), None);
+}
+
+#[test]
+fn a_kept_selection_the_arrange_no_longer_shows_leaves_the_openings_own() {
+    for kept in [serde_json::json!("gone"), serde_json::json!(7)] {
+        let owners = Arc::new(NoteOwnerStore::new(Arc::new(MemoryStorage::default())));
+        let serde_json::Value::Object(doc) = serde_json::json!({ "selected": kept }) else {
+            unreachable!()
+        };
+        owners.keep_view("p1", doc);
+        let (_f, s) = Fixture::open(Setup {
+            practice: with_backing(),
+            note_owners: Some(owners),
+            ..Setup::default()
+        });
+        assert_eq!(s.vm.selected_track_id(), Some("acc"), "{kept}");
+    }
+}
+
 #[test]
 fn a_kept_view_is_held_to_the_practice_as_it_is_now() {
     use crate::ui::song_practice_detail::view_model::analysis_cache::AnalysisLane;

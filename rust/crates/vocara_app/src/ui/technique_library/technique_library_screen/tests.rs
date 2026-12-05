@@ -1144,3 +1144,100 @@ fn hovering_a_card_draws_it_differently() {
         .matches_image(&path)
         .expect("compare"));
 }
+
+/// A tag of about 40 characters.
+const LONG_TAG: &str = "Longtag for the support of a held belt mix";
+
+/// Whether a tooltip comes below the text centred at `at` once the pointer,
+/// resting at `from` (a card it lifted), moves on there: how much of the
+/// window below the text's row changes from just after the pointer got
+/// there to when a tip would be all in. (A tip over the tag menu is the
+/// menu's own fill, so it does not show by its fill; and the row's own
+/// hover is above it.)
+fn tip_comes(h: &Harness, from: Option<Point>, at: Point) -> bool {
+    use crate::ui::core::widgets::animated::testing::{near, Frames, MS};
+    let mut window = Frames::new(WIDE);
+    let t0 = iced::time::Instant::now();
+    if let Some(from) = from {
+        window.point_at(from);
+    }
+    window.frame(h.screen.view(), &[], t0);
+    window.frame(h.screen.view(), &[], t0 + 300 * MS);
+    window.point_at(at);
+    window.frame(h.screen.view(), &[], t0 + 316 * MS);
+    // Below the row (a 24 px menu row, a 22 px button, an 18 px chip).
+    let below = at.y as usize + 13;
+    let points: Vec<Point> = (below..WIDE.height as usize)
+        .flat_map(|y| (0..WIDE.width as usize).map(move |x| Point::new(x as f32, y as f32)))
+        .collect();
+    let early: Vec<Color> = points.iter().map(|&p| window.pixel(p)).collect();
+    window.frame(h.screen.view(), &[], t0 + 700 * MS);
+    let changed = points
+        .iter()
+        .zip(early)
+        .filter(|(&p, before)| !near(window.pixel(p), *before))
+        .count();
+    changed > 40
+}
+
+// The tag filter's button sat in a 200 px container: a long tag's label ran
+// into the chevron, which shrank to a dot. The button's own cap cuts the
+// label with "…", keeps the chevron, and reads the tag whole in a tooltip.
+#[test]
+fn a_long_active_tag_is_cut_in_the_filter_button_and_reads_whole_in_its_tip() {
+    use crate::ui::core::widgets::controls::POPUP_CHROME_WIDTH;
+    let mut h = Harness::library(vec![stored("Twang", &[LONG_TAG]), stored("Belt", &["EVT"])]);
+    h.settle();
+    h.send(Message::PickTag(Some(LONG_TAG.into())));
+    // The page's first: the heading's button.
+    let label = h.find(LONG_TAG).expect("the button's label");
+    assert!(
+        label.width <= TAG_FILTER_MAX_WIDTH - POPUP_CHROME_WIDTH + 0.5,
+        "{label:?} leaves the chevron its room"
+    );
+    assert!(tip_comes(&h, None, label.center()));
+}
+
+// The tag menu cut a long tag with "…", and nothing in it read it whole.
+#[test]
+fn a_cut_tag_in_the_tag_menu_reads_whole_in_a_tooltip() {
+    let mut h = Harness::library(vec![stored("Twang", &[LONG_TAG]), stored("Belt", &["EVT"])]);
+    h.settle();
+    h.click("All tags");
+    assert!(h.screen.tag_menu_open());
+    // The menu's entries come after the page's texts.
+    let entry = |label: &str| {
+        let last = h.count(label) - 1;
+        h.ui()
+            .find(nth(label, last))
+            .expect("the menu's entry")
+            .bounds()
+    };
+    let long = entry(LONG_TAG);
+    assert!(long.width < MENU_WIDTH, "cut: {long:?}");
+    assert!(tip_comes(&h, None, long.center()), "cut");
+    let short = entry("EVT");
+    assert!(!tip_comes(&h, None, short.center()), "whole");
+}
+
+// The highlighted chip read as a toggle, but a second tap on it did
+// nothing: only the filter's menu cleared the filter. It shows every
+// technique again, which its tooltip says.
+#[test]
+fn a_tap_on_the_active_tag_chip_shows_every_technique() {
+    let mut h = Harness::library(vec![stored("Twang", &["EVT"]), stored("Curbing", &["CVT"])]);
+    h.settle();
+    // Over the card first: it lifts.
+    let card = h.find("Twang").map(|name| name.center());
+    let chip = h.find("EVT").expect("the card's chip");
+    assert!(!tip_comes(&h, card, chip.center()), "no tip");
+    assert_eq!(h.click("EVT"), vec![Message::TapTag("EVT".into())]);
+    assert_eq!(h.screen.vm.active_tag(), Some("EVT"));
+    assert!(!h.shows("Curbing"));
+    // The filter button names it first; then the chip, now highlighted.
+    let chip = h.ui().find(nth("EVT", 1)).expect("the chip").bounds();
+    assert!(tip_comes(&h, card, chip.center()), "its tip");
+    assert_eq!(h.click_nth("EVT", 1), vec![Message::TapTag("EVT".into())]);
+    assert_eq!(h.screen.vm.active_tag(), None);
+    assert!(h.shows("Curbing"));
+}

@@ -25,6 +25,7 @@ use vocara_services::audio_dsp::{compute_spectrogram, compute_voice_metrics, Ana
 
 use super::*;
 use crate::ui::core::theme::app_theme;
+use crate::ui::song_practice_detail::widgets::analysis_lanes::{LoudnessLook, LoudnessScale};
 use crate::ui::song_practice_detail::widgets::live_spectrogram::tests::{fed, sine};
 
 const SR: i64 = 48000;
@@ -565,6 +566,45 @@ fn the_span_bar_places_dbfs_on_a_sixty_db_track() {
     assert_eq!(dyn_bar_x(0.0, 300.0), 300.0);
     assert_eq!(dyn_bar_x(-90.0, 300.0), 0.0);
     assert_eq!(dyn_bar_x(6.0, 300.0), 300.0);
+}
+
+#[test]
+fn the_loudness_plot_reads_dbfs_on_the_span_bars_scale() {
+    // Ranged to the take's own peak, a quiet take and a loud one each
+    // touched the plot's top, on no scale, over a span bar on −60…0 dBFS.
+    let src = analyzed(&sine(48000, 220.0, SR as f64));
+    let at = |level: f32| {
+        let mut m = VoiceMetrics::clone(src.metrics.as_deref().expect("metrics"));
+        m.loudness = vec![level; m.frames];
+        let painter = LoudnessLanePainter {
+            metrics: Arc::new(m),
+            timeline_duration_ms: src.duration_ms,
+            start_ms: 0,
+            view_start_ms: 0,
+        };
+        let shape = painter
+            .shape_on(Size::new(300.0, 120.0), LoudnessLook::ACCENT.scale)
+            .expect("an envelope");
+        shape.lines[0][0].1
+    };
+    // −40 dBFS two thirds of the way down, −10 a sixth: where the span bar
+    // puts them across.
+    assert!((at(-40.0) - 80.0).abs() < 1e-9, "{}", at(-40.0));
+    assert!((at(-10.0) - 20.0).abs() < 1e-9, "{}", at(-10.0));
+    assert!((dyn_plot_y(-40.0, 120.0) / 120.0 + dyn_bar_x(-40.0, 1.0) - 1.0).abs() < 1e-9);
+    // Held to the scale's ends.
+    assert_eq!(at(-90.0), 120.0);
+    assert_eq!(at(3.0), 0.0);
+    // Its labels, every 12 dB, end as the span bar's do.
+    let marks = dyn_scale_marks();
+    let labels: Vec<&str> = marks.iter().map(|(_, l)| l.as_str()).collect();
+    assert_eq!(labels, ["0 dBFS", "−12", "−24", "−36", "−48", "−60"]);
+    assert_eq!(marks[2].0, -24.0);
+    // The lane keeps its window under the take's peak.
+    assert_eq!(
+        LoudnessLook::lane(Color::WHITE).scale,
+        LoudnessScale::UnderPeak
+    );
 }
 
 #[test]

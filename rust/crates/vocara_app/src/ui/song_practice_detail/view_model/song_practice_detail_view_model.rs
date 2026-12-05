@@ -1740,12 +1740,13 @@ impl SongPracticeDetailViewModel {
     // --- The arrange's view, kept between openings -----------------------------
 
     /// The arrange's view as it is: which takes are folded out (in order)
-    /// and the lanes each shows, the loop with its region, and the
-    /// timeline's length with how far what it laid out reached
-    /// ([`Core::restore_timeline`]). The kept document
-    /// (`NoteOwnerStore::keep_view`): `{"expanded": [<take id>], "lanes":
-    /// {<take id>: [<lane>]}, "loop": {"on", "start", "end", "follows"},
-    /// "timeline": {"ms", "reach"}}`.
+    /// and the lanes each shows, the loop with its region, the timeline's
+    /// length with how far what it laid out reached
+    /// ([`Core::restore_timeline`]), and the track selected. The kept
+    /// document (`NoteOwnerStore::keep_view`): `{"expanded": [<take id>],
+    /// "lanes": {<take id>: [<lane>]}, "loop": {"on", "start", "end",
+    /// "follows"}, "timeline": {"ms", "reach"}, "selected": <track id or
+    /// null>}`.
     fn view_state(&self) -> serde_json::Map<String, serde_json::Value> {
         use serde_json::{json, Map, Value};
         let (expanded, lanes) = self.analysis.fold_out();
@@ -1764,6 +1765,7 @@ impl SongPracticeDetailViewModel {
             "lanes": by_take,
             "loop": {"on": on, "start": start, "end": end, "follows": follows},
             "timeline": timeline,
+            "selected": self.c.selected_track_id,
         }) else {
             unreachable!("an object")
         };
@@ -1772,8 +1774,9 @@ impl SongPracticeDetailViewModel {
 
     /// Restores the arrange's view from `doc`, as kept when the practice was
     /// last left, against the practice as read: takes no longer there, a
-    /// lane this build does not know and a loop past the audio are left
-    /// out or held to it, and anything unreadable keeps the defaults.
+    /// lane this build does not know, a loop past the audio and a selected
+    /// track the arrange no longer shows are left out or held to it, and
+    /// anything unreadable keeps the defaults.
     pub(super) fn restore_view_state(
         &mut self,
         doc: Option<&serde_json::Map<String, serde_json::Value>>,
@@ -1829,8 +1832,38 @@ impl SongPracticeDetailViewModel {
                     self.playback.restore_loop(&host, on, start, end, follows);
                 }
             }
+            if let Some(id) = doc.get("selected").and_then(|v| v.as_str()) {
+                self.restore_kept_selection(id);
+            }
         }
         self.view_kept = Some(self.view_state());
+    }
+
+    /// Selects `track_id`, the track selected when the practice was last
+    /// left, if the arrange still shows it; else the opening's selection
+    /// stays. It opened on the backing every time, the dock and the right
+    /// panel saying the backing has no voice analysis, so the take had to
+    /// be selected again on every visit.
+    fn restore_kept_selection(&mut self, track_id: &str) {
+        if self.c.selected_bus_id.is_some() || self.c.selected_track_id.as_deref() == Some(track_id)
+        {
+            return;
+        }
+        let opening = (
+            self.c.selected_track_id.replace(track_id.to_string()),
+            self.c.selected_clip_id.take(),
+        );
+        // Kept only on a lane that exists and is on screen.
+        let play_reference = self.mixer.play_reference();
+        self.c.ensure_selection(play_reference);
+        if self.c.selected_track_id.as_deref() != Some(track_id) {
+            (self.c.selected_track_id, self.c.selected_clip_id) = opening;
+            return;
+        }
+        self.c.notify();
+        if self.shows_selected_analysis() {
+            self.ensure_selected_spectrogram();
+        }
     }
 
     /// Keeps the arrange's view for the next opening when it changed since
