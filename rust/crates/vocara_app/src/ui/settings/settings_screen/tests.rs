@@ -974,6 +974,7 @@ fn a_manual_update_check_surfaces_a_newer_release_and_its_dialog() {
     let mut state = DialogState::new(Dialog::UpdateDownload(dialog.clone()));
     let later: Vec<_> = {
         let mut ui = Simulator::with_size(fonts(), TALL, state.view());
+        crate::ui::core::widgets::confirm_dialog::testing::show(&mut ui);
         assert!(ui.find("Vocara 9.9.9 is available").is_ok());
         assert!(ui.find("Better vibrato analysis.").is_ok());
         ui.click("Later").expect("Later");

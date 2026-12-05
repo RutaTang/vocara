@@ -21,10 +21,12 @@ fn boot(start: Option<&str>) -> App {
     app
 }
 
-/// Clicks `label` on the app's current view and feeds the messages back.
+/// Clicks `label` on the app's current view, on screen (a dialog takes no
+/// press before), and feeds the messages back.
 fn click(app: &mut App, label: &str) {
     let messages: Vec<Message> = {
         let mut ui = iced_test::simulator(app.view());
+        confirm_dialog::testing::show(&mut ui);
         ui.click(label).unwrap_or_else(|e| panic!("{label}: {e:?}"));
         ui.into_messages().collect()
     };

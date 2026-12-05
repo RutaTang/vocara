@@ -40,9 +40,11 @@ fn settle(app: &mut App, task: Task<app::Message>) {
     }
 }
 
-/// What clicking `label` reports.
+/// What clicking `label` reports, on screen (a dialog takes no press
+/// before).
 fn clicked(app: &App, label: &str) -> Vec<app::Message> {
     let mut ui = iced_test::simulator(app.view());
+    confirm_dialog::testing::show(&mut ui);
     ui.click(label).unwrap_or_else(|e| panic!("{label}: {e:?}"));
     ui.into_messages().collect()
 }
@@ -451,16 +453,24 @@ fn a_double_click_on_a_cards_trash_neither_answers_nor_closes_its_delete_dialog(
         let messages = ui.into_messages().collect();
         feed(&mut app, messages);
         assert_eq!(app.dialogs(), 1, "{label}: the dialog is up");
-        // The window draws it, and the second click comes down on it: at
-        // once, and as late as a double click's may. At the frame it asks
-        // for it has settled, and a click is its answer, the only one.
+        // The window draws it, and the second click comes down on it:
+        // before it is on screen (handed in after its first frame), at
+        // once, and as late as a double click's may, or at the frame at
+        // which it settles, which it may have come before. At the frame
+        // after, it has settled, and a click is its answer, the only one.
         let mut ui = over(&app, size, at);
+        let [_, _, on_screen] = confirm_dialog::testing::first_frames(t0);
         let _ = ui.simulate([frame(t0)]);
         let _ = handled_at(t0, || ui.simulate(click_at.clone()));
+        let _ = ui.simulate(confirm_dialog::testing::shown(t0));
+        let _ = handled_at(on_screen, || ui.simulate(click_at.clone()));
         let _ = ui.simulate([frame(t0 + just_before)]);
         let _ = handled_at(t0 + just_before, || ui.simulate(click_at.clone()));
         let _ = ui.simulate([frame(t0 + interval)]);
         let _ = handled_at(t0 + interval, || ui.simulate(click_at.clone()));
+        let next = t0 + interval + std::time::Duration::from_millis(16);
+        let _ = ui.simulate([frame(next)]);
+        let _ = handled_at(next, || ui.simulate(click_at.clone()));
         let messages: Vec<app::Message> = ui.into_messages().collect();
         assert!(
             matches!(messages[..], [app::Message::Dialog(_)]),
@@ -504,6 +514,7 @@ fn a_double_click_on_a_cards_trash_in_one_update_opens_one_dialog() {
     assert_eq!(app.dialogs(), 1, "one dialog");
     let answer: Vec<app::Message> = {
         let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, app.view());
+        confirm_dialog::testing::show(&mut ui);
         ui.click("Delete").expect("the dialog's Delete");
         ui.into_messages().collect()
     };

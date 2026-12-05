@@ -256,6 +256,8 @@ fn dialog_messages(
     drive: impl FnOnce(&mut iced_test::Simulator<'_, DialogMessage>),
 ) -> Vec<DialogMessage> {
     let mut ui = iced_test::simulator(dialog.view());
+    // On screen: a dialog takes no press before.
+    crate::ui::core::widgets::confirm_dialog::testing::show(&mut ui);
     drive(&mut ui);
     ui.into_messages().collect()
 }

@@ -56,6 +56,8 @@ fn feed(app: &mut App, messages: Vec<app::Message>) {
 fn click(app: &mut App, label: &str) {
     let messages: Vec<app::Message> = {
         let mut ui = ui(app);
+        // On screen: a dialog takes no press before.
+        crate::ui::core::widgets::confirm_dialog::testing::show(&mut ui);
         ui.click(label).unwrap_or_else(|e| panic!("{label}: {e:?}"));
         ui.into_messages().collect()
     };

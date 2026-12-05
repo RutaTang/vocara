@@ -97,9 +97,9 @@ impl Click {
     }
 
     /// When the window last took something in (an event, a frame) since
-    /// it ended, before a frame at `at`. The window takes in each event
-    /// that came before a frame by the next it draws after it, so a press
-    /// it took in only after the frame at `at` came after then.
+    /// it ended, before a frame at `at`: a dialog that frame first draws
+    /// takes a press only once it is on screen (`confirm_dialog::settling`),
+    /// so one it takes came after then.
     pub fn seen_before(&self, at: Instant) -> Instant {
         match self.frame {
             Some(frame) if frame != at => self.seen.max(frame),

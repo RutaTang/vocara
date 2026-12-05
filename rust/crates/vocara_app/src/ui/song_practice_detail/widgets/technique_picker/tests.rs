@@ -34,6 +34,7 @@ fn loaded(list: Option<Vec<Technique>>) -> TechniquePicker {
 /// What the picker shows, asked for `label`.
 fn shows(picker: &TechniquePicker, label: &str) -> bool {
     let mut ui = iced_test::simulator(picker.view());
+    confirm_dialog::testing::show(&mut ui);
     ui.find(label).is_ok()
 }
 
@@ -82,6 +83,7 @@ fn an_empty_library_offers_a_button_to_the_library() {
     let mut picker = loaded(Some(Vec::new()));
     let messages: Vec<Message> = {
         let mut ui = iced_test::simulator(picker.view());
+        confirm_dialog::testing::show(&mut ui);
         ui.click(OPEN_LIBRARY).expect("the button");
         ui.into_messages().collect()
     };
@@ -108,6 +110,7 @@ fn each_technique_shows_its_name_and_its_tags() {
     assert!(shows(&picker, "Vocal fry"));
     // The search field, with its hint.
     let mut ui = iced_test::simulator(picker.view());
+    confirm_dialog::testing::show(&mut ui);
     assert!(ui.find(picker.search_id()).is_ok());
 }
 
@@ -132,6 +135,7 @@ fn a_cut_tag_list_reads_whole_in_a_tooltip() {
     ]));
     let at = |label: &str| {
         let mut ui = iced_test::simulator(picker.view());
+        confirm_dialog::testing::show(&mut ui);
         ui.find(label).expect(label).bounds()
     };
     let long = at(&tags.join(" · "));
@@ -197,6 +201,7 @@ fn the_search_matches_names_aliases_and_tags_in_any_case() {
 fn typing_goes_through_the_search_field() {
     let picker = loaded(Some(library()));
     let mut ui = iced_test::simulator(picker.view());
+    confirm_dialog::testing::show(&mut ui);
     ui.click(picker.search_id()).expect("the search field");
     let _ = ui.typewrite("fr");
     assert_eq!(
@@ -212,6 +217,7 @@ fn the_search_field_is_a_design_field_under_the_title() {
     // wide as the card's content, under the title (an 18 px line) and 12.
     let picker = loaded(Some(library()));
     let mut ui = iced_test::simulator(picker.view());
+    confirm_dialog::testing::show(&mut ui);
     let title = ui.find(DEFAULT_TITLE).expect("the title").bounds();
     let field = ui
         .find(picker.search_id())
@@ -235,6 +241,7 @@ fn a_tap_picks_the_technique() {
     picker.update(Message::Query("mix".into()));
     let messages: Vec<Message> = {
         let mut ui = iced_test::simulator(picker.view());
+        confirm_dialog::testing::show(&mut ui);
         ui.click("Mixed voice").expect("the row");
         ui.into_messages().collect()
     };
@@ -250,6 +257,7 @@ fn escape_and_the_barrier_cancel_it() {
     let mut picker = loaded(Some(library()));
     let messages: Vec<Message> = {
         let mut ui = iced_test::simulator(picker.view());
+        confirm_dialog::testing::show(&mut ui);
         let _ = ui.tap_key(keyboard::Key::Named(Named::Escape));
         // Below the title-bar band, whose clicks are the window's.
         ui.point_at(Point::new(5.0, 100.0));
@@ -279,13 +287,19 @@ fn it_takes_no_click_while_it_settles() {
         .expect("the row")
         .bounds()
         .center();
-    // It asks for the frame at which it settles, and for none once it has.
+    // It asks for the frames that put it on screen, the frame at which it
+    // settles and the one after, and for none once it has.
+    let next = std::time::Duration::from_millis(16);
     testing::opened_by_a_click(row, t0);
+    let mut frames = testing::first_frames(t0).to_vec();
+    frames.extend([t0 + settle, t0 + settle + next]);
     assert_eq!(
-        testing::frames_ask(picker.view(), &[t0, t0 + settle / 2, t0 + settle]),
+        testing::frames_ask(picker.view(), &frames),
         [
+            RedrawRequest::NextFrame,
+            RedrawRequest::NextFrame,
             RedrawRequest::At(t0 + settle),
-            RedrawRequest::At(t0 + settle),
+            RedrawRequest::NextFrame,
             RedrawRequest::Wait,
         ]
     );
@@ -294,14 +308,15 @@ fn it_takes_no_click_while_it_settles() {
         testing::opened_by_a_click(at, t0);
         let mut ui = iced_test::simulator(picker.view());
         ui.point_at(at);
-        let _ = ui.simulate([frame(t0)]);
+        let _ = ui.simulate(testing::shown(t0));
         let _ = ui.simulate(iced_test::simulator::click());
         assert_eq!(ui.into_messages().collect::<Vec<_>>(), [], "{at:?}");
     }
     testing::opened_by_a_click(row, t0);
     let settled: Vec<Message> = {
         let mut ui = iced_test::simulator(picker.view());
-        let _ = ui.simulate([frame(t0), frame(t0 + settle)]);
+        let _ = ui.simulate(testing::shown(t0));
+        let _ = ui.simulate([frame(t0 + settle), frame(t0 + settle + next)]);
         ui.click("Mixed voice").expect("the row");
         ui.into_messages().collect()
     };
@@ -342,6 +357,7 @@ fn a_press_in_the_title_bar_band_leaves_its_search_the_keyboard() {
 fn keys(picker: &mut TechniquePicker, keys: &[Named]) -> Option<Option<Technique>> {
     let messages: Vec<Message> = {
         let mut ui = iced_test::simulator(picker.view());
+        confirm_dialog::testing::show(&mut ui);
         ui.click(picker.search_id()).expect("the search field");
         for key in keys {
             let _ = ui.tap_key(keyboard::Key::Named(*key));
@@ -415,6 +431,7 @@ fn up_and_down_move_the_highlight_and_return_picks_it() {
     // the caret stays at the end of the search, where typing goes on.
     let messages: Vec<Message> = {
         let mut ui = iced_test::simulator(picker.view());
+        confirm_dialog::testing::show(&mut ui);
         ui.click(picker.search_id()).expect("the search field");
         let _ = ui.tap_key(keyboard::Key::Named(Named::End));
         let _ = ui.tap_key(keyboard::Key::Named(Named::ArrowUp));
@@ -433,6 +450,7 @@ fn up_and_down_move_the_highlight_and_return_picks_it() {
 fn the_card_keeps_its_place_as_the_list_filters() {
     let field_at = |picker: &TechniquePicker| {
         let mut ui = iced_test::simulator(picker.view());
+        confirm_dialog::testing::show(&mut ui);
         ui.find(picker.search_id())
             .expect("the search field")
             .bounds()

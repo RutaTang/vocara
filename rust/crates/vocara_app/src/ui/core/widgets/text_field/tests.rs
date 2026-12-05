@@ -698,6 +698,10 @@ fn escape_closes_the_menu_and_goes_no_further() {
         field.y + field.height / 2.0
     };
     let on_word = Point::new((1024.0 - 400.0) / 2.0 + 23.0 + 13.0 + 10.0 + 4.0, field_y);
+    // On screen: a dialog takes no press before.
+    for at in confirm_dialog::testing::first_frames(Instant::now()) {
+        window.run(state.view(), on_word, &[], at);
+    }
     let (messages, _) = window.run(state.view(), on_word, &right_click(), Instant::now());
     assert!(messages.is_empty());
     // The first Escape closes the menu only; the second cancels the dialog.

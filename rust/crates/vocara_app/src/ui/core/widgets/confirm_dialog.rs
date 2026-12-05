@@ -768,16 +768,15 @@ pub const SETTLE_RANGE: (Duration, Duration) = (DOUBLE_TAP_TIMEOUT, Duration::fr
 /// it is still held. The system times a double click from the first press
 /// (macOS's `IOHIDSystem` restarts its click timer at a mouse-down only),
 /// though classic Mac OS timed it from the first release: either way the
-/// second press comes within [`settle`] of the click's end. One the dialog
-/// gets came after the window last took something in before that frame (it
-/// would have been taken in then, by what was there), and one that came
-/// while the dialog was still coming up, however long that took, is taken
-/// in only after that frame. So it settles until [`settle`] after that
-/// frame, or after the click's release where that comes later (a click
-/// held while the dialog came up). It settled from the click's press once,
-/// and only if that frame came within [`settle`] of it: the second press of
-/// a click held a moment, or of one whose dialog was slow to come up,
-/// answered it.
+/// second press comes within [`settle`] of the click's end. The dialog
+/// takes none that came before it was on screen, however long it took to
+/// come up (below): one it takes came after that frame began, and so after
+/// the window last took something in before it. It settles until
+/// [`settle`] after that frame all the same, or after the click's release
+/// where that comes later (a click held while the dialog came up).
+/// It settled from the click's press once, and only if that frame came
+/// within [`settle`] of it: the second press of a click held a moment, or
+/// of one whose dialog was slow to come up, answered it.
 ///
 /// A press within [`CLICK_SLOP`] of the click would be a double click's
 /// second, or within [`DOUBLE_TAP_SLOP`] of a finger's, whose second tap
@@ -797,11 +796,29 @@ pub const SETTLE_RANGE: (Duration, Duration) = (DOUBLE_TAP_TIMEOUT, Duration::fr
 /// looks as if it takes a click (it is given no pointer: no hover, no hand
 /// cursor). Keys reach it at once: Escape and Return are no double click's.
 ///
+/// Nor does it take a press, anywhere, that came before it was on screen,
+/// nor that press's release (one in the title-bar band is still the
+/// window's): nobody had seen it, and the press was meant for what the
+/// window showed. The window hands in a frame before the presses it took
+/// while busy: those that came before a frame began reach the dialog once
+/// that frame is drawn, and those that came while it was drawn, after the
+/// next. On a slow machine an update that opens a dialog, and each frame,
+/// take a second or so: a double click's second on a clip menu's Delete
+/// clip row, which lies under the dialog's red Delete, came in after the
+/// dialog's first frame and deleted the clip unasked, and one on the
+/// barrier closed the dialog as it came. So it takes no press until its
+/// third frame (by the second the first was on screen), and asks for those
+/// frames at once; until then the pointer is the arrow over it (its look
+/// shows at once, over what the window still shows). The root takes in
+/// each press all the same.
+///
 /// Its clock is the window's frames (`RedrawRequested`), as the animated
 /// widgets' is, and the press's is the pointer events' (`gesture::tap_time`),
-/// so a test sets both; it asks for the frame at which it settles. Before
-/// any frame it takes clicks: the window draws it before it handles the
-/// next press (and a test that feeds no frame clicks it at once).
+/// so a test sets both. A press it gets after a frame came after the frame
+/// before that began (it would have come in with that frame otherwise), so
+/// a press is settled at that time: it settles until the frame after the
+/// one at which it settles, and asks for both. A test feeds it its first
+/// three frames (`testing::shown`) before it can be clicked.
 pub fn settling<'a, M: 'a>(modal: impl Into<Element<'a, M>>) -> Element<'a, M> {
     Element::new(Settling {
         content: modal.into(),
@@ -818,30 +835,60 @@ struct Settling<'a, M> {
 /// A [`settling`] modal's state.
 #[derive(Debug, Default)]
 struct Settle {
-    /// Whether a frame has drawn it.
-    drawn: bool,
+    /// How many frames have drawn it, up to [`SEEN_AT`].
+    frames: u8,
+    /// When the last frame that drew it began, and the one before.
+    last: Option<iced::time::Instant>,
+    before: Option<iced::time::Instant>,
     /// The click it settles around, and when it settles: read at its first
     /// frame (and moved on by the click's release, where that came after
     /// it), none if no click opened it.
     around: Option<(Click, iced::time::Instant)>,
-    /// Whether the last frame came before then.
+    /// Whether a press it gets now may have come before then.
     settling: bool,
     /// The buttons and fingers pressed away from that click while it
     /// settles, whose press it passed on: their release goes on too.
     passed_on: Vec<Pointer>,
+    /// The buttons and fingers pressed before it was on screen, whose press
+    /// it took no notice of: nor does it of their release, whenever it comes.
+    unseen: Vec<Pointer>,
 }
+
+/// The frame from which a press a modal gets came after it was on screen:
+/// it came after the frame before began (`settling`), after the first had
+/// been drawn.
+const SEEN_AT: u8 = 3;
 
 impl Settle {
     /// A frame at `at`, for a modal that settles over `settle` from the
-    /// window's last click, `last`: when it settles, while it is still
-    /// settling.
+    /// window's last click, `last`: the frame it asks for next.
     fn frame(
         &mut self,
         at: iced::time::Instant,
         settle: Duration,
         last: Option<Click>,
-    ) -> Option<iced::time::Instant> {
-        if !std::mem::replace(&mut self.drawn, true) {
+    ) -> window::RedrawRequest {
+        // The window hands a frame in again when an update it set off
+        // changed what it draws.
+        if self.last.is_none_or(|last| last < at) {
+            self.before = self.last.replace(at);
+            self.frames = (self.frames + 1).min(SEEN_AT);
+            self.next(at, settle, last);
+        }
+        if !self.seen() {
+            return window::RedrawRequest::NextFrame;
+        }
+        match self.around {
+            Some((_, settles)) if at < settles => window::RedrawRequest::At(settles),
+            // At or past it, but a press may yet have come before it.
+            Some(_) if self.settling => window::RedrawRequest::NextFrame,
+            _ => window::RedrawRequest::Wait,
+        }
+    }
+
+    /// What a new frame at `at` tells of the click it settles around.
+    fn next(&mut self, at: iced::time::Instant, settle: Duration, last: Option<Click>) {
+        if self.frames == 1 {
             self.around = last
                 .filter(|click| opened(click, at, settle))
                 .map(|click| (click, at + settle));
@@ -855,13 +902,20 @@ impl Settle {
                 }
             }
         }
-        let (_, settles) = self.around?;
-        self.settling = at < settles;
-        self.settling.then_some(settles)
+        self.settling = self.seen()
+            && self
+                .around
+                .zip(self.before)
+                .is_some_and(|((_, settles), before)| before < settles);
     }
 
-    /// Whether the pointer, at `cursor`, is where a press is still a
-    /// double click's second.
+    /// Whether a press it gets now came after it was on screen.
+    fn seen(&self) -> bool {
+        self.frames >= SEEN_AT
+    }
+
+    /// Whether the pointer, at `cursor`, is where a press may still be a
+    /// double click's second, while it settles.
     fn holds(&self, cursor: mouse::Cursor) -> bool {
         self.settling
             && self.around.is_some_and(|(click, _)| {
@@ -880,9 +934,9 @@ impl Settle {
 /// Whether `click` may have opened the modal that a frame at `at` first
 /// draws, so that a press the modal takes in may be its double click's
 /// second. That press came within `settle` of the click's end, and after
-/// the window last took something in before that frame (or it would have
-/// been taken in with it): it cannot be one if that was `settle` or more
-/// after the click ended.
+/// the modal was on screen, after the window last took something in before
+/// that frame: it cannot be one if that was `settle` or more after the
+/// click ended.
 fn opened(click: &Click, at: iced::time::Instant, settle: Duration) -> bool {
     // After a key the dialog may well be the key's: one that settles
     // around a click settles only near it, but around a click the window
@@ -985,11 +1039,21 @@ impl<M> Widget<M, Theme, Renderer> for Settling<'_, M> {
         let settle = tree.state.downcast_mut::<Settle>();
         let mut given = cursor;
         if let Event::Window(window::Event::RedrawRequested(at)) = event {
-            if let Some(settles) = settle.frame(*at, self.settle, last_press::last_click()) {
-                shell.request_redraw_at(settles);
-            }
+            shell.request_redraw_at(settle.frame(*at, self.settle, last_press::last_click()));
         }
         match pressed(event) {
+            // Not on screen when it came: the press was meant for what the
+            // window showed.
+            Some((pointer, true)) if !settle.seen() => {
+                settle.unseen.push(pointer);
+                let_band_press_through(event, cursor);
+                shell.capture_event();
+                return;
+            }
+            Some((pointer, false)) if settle.unseen.contains(&pointer) => {
+                settle.unseen.retain(|p| *p != pointer);
+                return;
+            }
             Some(_) if !settle.settling => {}
             // Perhaps a double click's second.
             Some((_, true)) if settle.holds(cursor) => {
@@ -1033,8 +1097,11 @@ impl<M> Widget<M, Theme, Renderer> for Settling<'_, M> {
         renderer: &Renderer,
     ) -> mouse::Interaction {
         // The arrow over it all, as its barrier shows where nothing else
-        // in it does: none would let what is beneath show its own.
-        if tree.state.downcast_ref::<Settle>().holds(cursor) {
+        // in it does: none would let what is beneath show its own. Before
+        // it was on screen too: the pointer shows its look at once, over
+        // what the window still shows, which takes no press either.
+        let settle = tree.state.downcast_ref::<Settle>();
+        if !settle.seen() || settle.holds(cursor) {
             return mouse::Interaction::Idle;
         }
         self.content.as_widget().mouse_interaction(
@@ -1253,6 +1320,24 @@ pub(crate) mod testing {
         seen(release, iced::Point::ORIGIN, when);
     }
 
+    /// When the frames that put a dialog on screen came, from `at` a frame
+    /// apart: its first three, before which it takes no press (`settling`).
+    pub fn first_frames(at: Instant) -> [Instant; 3] {
+        let frame = std::time::Duration::from_millis(16);
+        [at, at + frame, at + 2 * frame]
+    }
+
+    /// Those frames ([`first_frames`]).
+    pub fn shown(at: Instant) -> [Event; 3] {
+        first_frames(at).map(|at| Event::Window(iced::window::Event::RedrawRequested(at)))
+    }
+
+    /// Puts what `ui` shows on screen, now ([`shown`]): a dialog in it
+    /// takes a press from then.
+    pub fn show<M>(ui: &mut iced_test::Simulator<'_, M>) {
+        let _ = ui.simulate(shown(Instant::now()));
+    }
+
     /// A frame the window drew at `at`, under whatever was up then.
     pub fn drew(at: Instant) {
         let frame = Event::Window(iced::window::Event::RedrawRequested(at));
@@ -1275,9 +1360,10 @@ pub(crate) mod testing {
     }
 
     /// What `view` asks of the window at each of the frames `at`, fed to it
-    /// one by one (a modal that settles: the frame at which it settles,
-    /// while it does). Its settle ends only at a frame, so it must ask for
-    /// one, or it waited on the next the window drew for something else.
+    /// one by one (a modal: the next, until it is on screen; then, while it
+    /// settles, the frame at which it does and the one after). It takes a
+    /// press and settles only at a frame, so it must ask for them, or it
+    /// waited on the next the window drew for something else.
     pub fn frames_ask<M>(view: Element<'_, M>, at: &[Instant]) -> Vec<iced::window::RedrawRequest> {
         use iced_test::runtime::user_interface::{Cache, State, UserInterface};
 
@@ -1368,6 +1454,7 @@ mod tests {
         drive: impl FnOnce(&mut iced_test::Simulator<'_, Message>),
     ) -> Vec<Message> {
         let mut ui = iced_test::simulator(state.view());
+        testing::show(&mut ui);
         drive(&mut ui);
         ui.into_messages().collect()
     }
@@ -1625,6 +1712,7 @@ mod tests {
         // does.
         let mut state = DialogState::new(ConfirmDialog::new("Delete?"));
         let mut ui = iced_test::simulator(state.view());
+        testing::show(&mut ui);
         ui.point_at(corner);
         let _ = ui.simulate([press(Button::Left)]);
         assert_eq!(ui.into_messages().count(), 0, "not on the press");
@@ -1724,17 +1812,30 @@ mod tests {
             ("Cancel", cancel, Message::Cancel),
             ("Delete", delete, Message::Confirm),
         ];
-        // It asks for the frame at which it settles: nothing else would
+        // It asks for the frames that put it on screen, then for the frame
+        // at which it settles, and the one after (a press it gets after a
+        // frame may have come before that frame began): nothing else would
         // come while the pointer rests.
         testing::opened_by_a_click(delete, t0);
+        let [_, _, third] = testing::first_frames(t0);
+        let ms = Duration::from_millis;
         assert_eq!(
             testing::frames_ask(
                 state.view(),
-                &[t0, t0 + settle / 2, t0 + settle, t0 + 2 * settle]
+                &[
+                    t0,
+                    t0 + ms(16),
+                    third,
+                    t0 + settle,
+                    t0 + settle + ms(16),
+                    t0 + 2 * settle
+                ]
             ),
             [
+                RedrawRequest::NextFrame,
+                RedrawRequest::NextFrame,
                 RedrawRequest::At(t0 + settle),
-                RedrawRequest::At(t0 + settle),
+                RedrawRequest::NextFrame,
                 RedrawRequest::Wait,
                 RedrawRequest::Wait,
             ]
@@ -1744,14 +1845,18 @@ mod tests {
             testing::opened_by_a_click(*at, t0);
             let mut ui = iced_test::simulator(state.view());
             ui.point_at(*at);
-            let _ = ui.simulate([frame(t0)]);
+            let _ = ui.simulate(testing::shown(t0));
             let _ = ui.simulate(click.clone());
-            let _ = ui.simulate([frame(t0 + settle - Duration::from_millis(1))]);
+            let _ = ui.simulate([frame(t0 + settle - ms(1))]);
+            let _ = ui.simulate(click.clone());
+            // At the frame at which it settles, a press it gets may have
+            // come before.
+            let _ = ui.simulate([frame(t0 + settle)]);
             let _ = ui.simulate(click.clone());
             // A press while it settles is no click, however late its
             // release.
             let _ = ui.simulate([press(Button::Left)]);
-            let _ = ui.simulate([frame(t0 + settle)]);
+            let _ = ui.simulate([frame(t0 + settle + ms(16))]);
             let _ = ui.simulate([release(Button::Left)]);
             assert_eq!(ui.into_messages().count(), 0, "settling, on {name}");
         }
@@ -1760,7 +1865,8 @@ mod tests {
             testing::opened_by_a_click(at, t0);
             let mut ui = iced_test::simulator(state.view());
             ui.point_at(at);
-            let _ = ui.simulate([frame(t0), frame(t0 + settle)]);
+            let _ = ui.simulate(testing::shown(t0));
+            let _ = ui.simulate([frame(t0 + settle), frame(t0 + settle + ms(16))]);
             let _ = ui.simulate(click.clone());
             assert_eq!(ui.into_messages().collect::<Vec<_>>(), [answer], "{name}");
         }
@@ -1782,14 +1888,19 @@ mod tests {
         let answered = || {
             let mut ui = iced_test::simulator(state.view());
             ui.point_at(delete);
-            let _ = ui.simulate([frame(t0)]);
+            let _ = ui.simulate(testing::shown(t0));
             let _ = ui.simulate(click.clone());
             ui.into_messages().collect::<Vec<_>>()
         };
+        let on_screen = [
+            RedrawRequest::NextFrame,
+            RedrawRequest::NextFrame,
+            RedrawRequest::Wait,
+        ];
         // No press yet.
         assert_eq!(
-            testing::frames_ask(state.view(), &[t0]),
-            [RedrawRequest::Wait]
+            testing::frames_ask(state.view(), &testing::first_frames(t0)),
+            on_screen
         );
         assert_eq!(answered(), [Message::Confirm], "no press");
         // The last, there, long before it came, the window drawn a double
@@ -1798,8 +1909,8 @@ mod tests {
         testing::opened_by_a_click(delete, t0 - 2 * settle);
         testing::drew(t0 - settle);
         assert_eq!(
-            testing::frames_ask(state.view(), &[t0]),
-            [RedrawRequest::Wait]
+            testing::frames_ask(state.view(), &testing::first_frames(t0)),
+            on_screen
         );
         assert_eq!(answered(), [Message::Confirm], "a press long before");
         // Nothing drawn since, but a key went down (⌫) that long after it.
@@ -1829,7 +1940,7 @@ mod tests {
             testing::opened_by_a_click(opened, t0);
             let mut ui = iced_test::simulator(state.view());
             ui.point_at(at);
-            let _ = ui.simulate([frame(t0)]);
+            let _ = ui.simulate(testing::shown(t0));
             let _ = ui.simulate(click.clone());
             ui.into_messages().collect::<Vec<_>>()
         };
@@ -1845,17 +1956,19 @@ mod tests {
         );
     }
 
-    /// What a click at `at` on `state`'s dialog reports after a frame at
-    /// each of `frames`, the first drawing the dialog.
+    /// What a click at `at` on `state`'s dialog reports after the frames
+    /// that put it on screen from `first`, then a frame at each of `then`.
     fn clicked_after(
         state: &DialogState,
         at: Point,
-        frames: &[iced::time::Instant],
+        first: iced::time::Instant,
+        then: &[iced::time::Instant],
     ) -> Vec<Message> {
         use iced::mouse::Button;
         let mut ui = iced_test::simulator(state.view());
         ui.point_at(at);
-        for time in frames {
+        let _ = ui.simulate(testing::shown(first));
+        for time in then {
             let _ = ui.simulate([frame(*time)]);
         }
         let _ = ui.simulate([press(Button::Left), release(Button::Left)]);
@@ -1888,45 +2001,55 @@ mod tests {
         // Held 150 ms, its dialog first drawn an interval and 50 ms after
         // its press.
         click_at(t0, t0 + ms(150));
-        let late = clicked_after(&state, delete, &[t0 + settle + ms(50)]);
+        let late = clicked_after(&state, delete, t0 + settle + ms(50), &[]);
         assert_eq!(late, [], "late");
         // However late, when the window drew nothing since the click (it
         // was busy opening its dialog), for an interval from then.
         click_at(t0, t0);
         let first = t0 + 3 * settle;
-        let very_late = clicked_after(&state, delete, &[first, first + settle - ms(1)]);
+        let very_late = clicked_after(&state, delete, first, &[first + settle - ms(1)]);
         assert_eq!(very_late, [], "very late");
         click_at(t0, t0);
-        let settled = clicked_after(&state, delete, &[first, first + settle]);
+        let settled = clicked_after(
+            &state,
+            delete,
+            first,
+            &[first + settle, first + settle + ms(1)],
+        );
         assert_eq!(settled, [Message::Confirm], "very late, settled");
         // Its own frames (a hover's), then nothing until a job it started
         // opened the dialog, long after.
         click_at(t0, t0);
         testing::drew(t0 + ms(16));
         testing::drew(t0 + ms(32));
-        let slow_job = clicked_after(&state, delete, &[first]);
+        let slow_job = clicked_after(&state, delete, first, &[]);
         assert_eq!(slow_job, [], "after a slow job");
         // Held two seconds, the dialog opened on its release.
         click_at(t0, t0 + ms(2000));
-        let held = clicked_after(&state, delete, &[t0 + ms(2020)]);
+        let held = clicked_after(&state, delete, t0 + ms(2020), &[]);
         assert_eq!(held, [], "held");
         // A second press timed from the release: up to the interval after
         // it.
         click_at(t0, t0 + ms(150));
-        let from_release = clicked_after(&state, delete, &[t0 + ms(170), t0 + ms(150) + settle]);
+        let from_release = clicked_after(&state, delete, t0 + ms(170), &[t0 + ms(150) + settle]);
         assert_eq!(from_release, [], "timed from the release");
         // Opened on its press (still held as it came up), let go two
-        // seconds after: for an interval from the release.
-        for (after, answer) in [(ms(1), vec![]), (ms(0), vec![Message::Confirm])] {
+        // seconds after: for an interval from the release, until the frame
+        // after the one at its end.
+        let end = t0 + ms(2000) + settle;
+        for (frames, answer) in [
+            ([end - ms(1), end], vec![]),
+            ([end, end + ms(1)], vec![Message::Confirm]),
+        ] {
             testing::pressed(delete, t0);
             let mut ui = iced_test::simulator(state.view());
             ui.point_at(delete);
-            let _ = ui.simulate([frame(t0 + ms(10))]);
+            let _ = ui.simulate(testing::shown(t0 + ms(10)));
             testing::released(t0 + ms(2000));
-            let _ = ui.simulate([frame(t0 + ms(2000) + settle - after)]);
+            let _ = ui.simulate(frames.map(frame));
             let _ = ui.simulate([press(Button::Left), release(Button::Left)]);
             let messages = ui.into_messages().collect::<Vec<_>>();
-            assert_eq!(messages, answer, "let go late, {after:?} before its end");
+            assert_eq!(messages, answer, "let go late, frames at {frames:?}");
         }
     }
 
@@ -1952,7 +2075,7 @@ mod tests {
             }
             let mut ui = iced_test::simulator(state.view());
             ui.point_at(at);
-            let _ = ui.simulate([frame(t0)]);
+            let _ = ui.simulate(testing::shown(t0));
             let _ = ui.simulate(tap(1, at));
             ui.into_messages().collect::<Vec<_>>()
         };
@@ -1987,28 +2110,33 @@ mod tests {
             testing::refocused(t0);
         };
         panel_closed();
-        assert_eq!(
-            testing::frames_ask(state.view(), &[t0 + ms(20)]),
-            [RedrawRequest::At(t0 + ms(20) + settle)]
-        );
         let first = t0 + ms(20);
+        assert_eq!(
+            testing::frames_ask(state.view(), &testing::first_frames(first)),
+            [
+                RedrawRequest::NextFrame,
+                RedrawRequest::NextFrame,
+                RedrawRequest::At(first + settle)
+            ]
+        );
         for (name, at) in [
             ("the barrier", barrier),
             ("Cancel", cancel),
             ("Delete", delete),
         ] {
             panel_closed();
-            let settling = clicked_after(&state, at, &[first, first + settle - ms(1)]);
+            let settling = clicked_after(&state, at, first, &[first + settle]);
             assert_eq!(settling, [], "{name}");
             panel_closed();
-            let settled = clicked_after(&state, at, &[first, first + settle]);
+            let settled =
+                clicked_after(&state, at, first, &[first + settle, first + settle + ms(1)]);
             assert_eq!(settled.len(), 1, "{name}, settled");
         }
         // A click into the window gave it its focus back: one it saw, and
         // it settles only where that came down.
         panel_closed();
         testing::opened_by_a_click(delete, t0);
-        assert_eq!(clicked_after(&state, cancel, &[first]), [Message::Cancel]);
+        assert_eq!(clicked_after(&state, cancel, first, &[]), [Message::Cancel]);
     }
 
     /// While it settled, its buttons showed their hover and the hand
@@ -2048,18 +2176,28 @@ mod tests {
         };
         testing::opened_by_a_click(delete, t0);
         let mut window = Frames::new(iced::Size::new(1024.0, 768.0));
+        // Before it is on screen it takes no press anywhere.
+        window.point_at(cancel);
+        for (n, at) in testing::first_frames(t0).into_iter().enumerate().take(2) {
+            window.frame(state.view(), &[], at);
+            assert_eq!(window.interaction(), Interaction::Idle, "frame {n}");
+        }
         window.point_at(delete);
-        window.frame(state.view(), &[], t0);
+        window.frame(state.view(), &[], testing::first_frames(t0)[2]);
         assert_eq!(window.interaction(), Interaction::Idle, "settling");
         assert!(!hovered(&window), "settling");
         window.point_at(cancel);
-        window.frame(state.view(), &[], t0 + MS);
+        window.frame(state.view(), &[], t0 + 40 * MS);
         assert_eq!(window.interaction(), Interaction::Pointer, "away");
         window.point_at(delete);
-        window.frame(state.view(), &[], t0 + 2 * MS);
+        window.frame(state.view(), &[], t0 + 41 * MS);
         assert_eq!(window.interaction(), Interaction::Idle, "back");
         assert!(!hovered(&window), "back");
+        // A press it gets after the frame at which it settles may have
+        // come before: it settles at the next.
         window.frame(state.view(), &[], t0 + settle);
+        assert_eq!(window.interaction(), Interaction::Idle, "at its end");
+        window.frame(state.view(), &[], t0 + settle + MS);
         assert_eq!(window.interaction(), Interaction::Pointer, "settled");
         assert!(hovered(&window), "settled");
     }
@@ -2078,7 +2216,7 @@ mod tests {
             testing::opened_by_a_click(confirm, t0);
             let mut ui = iced_test::simulator(state.view());
             ui.point_at(confirm);
-            let _ = ui.simulate([frame(t0)]);
+            let _ = ui.simulate(testing::shown(t0));
             let _ = ui.tap_key(keyboard::Key::Named(key));
             assert_eq!(ui.into_messages().collect::<Vec<_>>(), [answer], "{key:?}");
         }
@@ -2127,7 +2265,7 @@ mod tests {
         testing::opened_by_a_click(on_barrier, t0);
         let mut ui = iced_test::simulator(window());
         ui.point_at(on_barrier);
-        let _ = ui.simulate([frame(t0)]);
+        let _ = ui.simulate(testing::shown(t0));
         let _ = ui.simulate([press(Button::Left)]);
         let _ = ui.simulate([release(Button::Left)]);
         assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Seen::Released]);
@@ -2137,12 +2275,82 @@ mod tests {
         testing::opened_by_a_click(in_band, t0);
         let mut ui = iced_test::simulator(window());
         ui.point_at(in_band);
-        let _ = ui.simulate([frame(t0)]);
+        let _ = ui.simulate(testing::shown(t0));
         let _ = ui.simulate([press(Button::Left)]);
         let _ = ui.simulate([mouse(iced::mouse::Event::CursorMoved {
             position: Point::new(340.0, 5.0),
         })]);
         assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Seen::Drag]);
+    }
+
+    /// A clip menu's Delete clip row lies under the dialog's red Delete,
+    /// and a take's or a bus's menu's Delete row under its barrier: a
+    /// double click on one, 450 ms apart, deleted the clip unasked, or
+    /// closed the dialog as it came, where an update and each frame took a
+    /// second or so (a machine drawing on its CPU) and the dialog's first
+    /// frame began 2 s after the first click. The window hands in what came
+    /// while it was busy after a frame: the second press came after the
+    /// dialog's first frame, or its second, before either was on screen,
+    /// and past the settle that first frame had begun.
+    #[test]
+    fn a_dialog_takes_no_press_that_came_before_it_was_on_screen() {
+        use iced::mouse::Button;
+        let ms = Duration::from_millis;
+        let t0 = iced::time::Instant::now();
+        let state = DialogState::new(ConfirmDialog::new("Delete this clip?"));
+        let (cancel, delete) = buttons(&state);
+        let click = [press(Button::Left), release(Button::Left)];
+        // The frames, from 2 s after the first click, a second apart.
+        let frames = [2000, 3000, 4000, 5000].map(|at| t0 + ms(at));
+        // The menu's row, under the dialog's Delete or its barrier.
+        for (name, row, answer) in [
+            ("Delete", delete + Vector::new(0.0, 1.0), Message::Confirm),
+            ("the barrier", Point::new(500.0, 650.0), Message::Cancel),
+        ] {
+            let opened = |ui: &mut iced_test::Simulator<'_, Message>| {
+                testing::pressed(row, t0);
+                testing::released(t0 + ms(60));
+                ui.point_at(row);
+            };
+            let frame_at = |ui: &mut iced_test::Simulator<'_, Message>, at| {
+                testing::drew(at);
+                let _ = ui.simulate([frame(at)]);
+            };
+            for interval in [80, 250, 450, 1000, 1500].map(ms) {
+                // Handed in as it came, before the first frame; after it
+                // (taken off the queue as it began); or after the second
+                // (had it come as the first was drawn).
+                for (handed_in, when) in [t0 + interval, frames[1], frames[2]].iter().enumerate() {
+                    let mut ui = iced_test::simulator(state.view());
+                    opened(&mut ui);
+                    for (n, at) in frames.into_iter().enumerate() {
+                        if n == handed_in {
+                            testing::pressed(row, *when - ms(1));
+                            testing::released(*when - ms(1));
+                            let _ = ui.simulate(click.clone());
+                        }
+                        frame_at(&mut ui, at);
+                    }
+                    let messages = ui.into_messages().collect::<Vec<_>>();
+                    let case = format!("{name}, {interval:?}, before frame {handed_in}");
+                    assert_eq!(messages, [], "{case}");
+                }
+            }
+            // From its third frame it was on screen when a press came: one
+            // away from that click is taken, and one there once it has
+            // settled (as it had then, a second after the first).
+            for (at, answer) in [(cancel, Message::Cancel), (row, answer)] {
+                let mut ui = iced_test::simulator(state.view());
+                opened(&mut ui);
+                for at in &frames[..3] {
+                    frame_at(&mut ui, *at);
+                }
+                ui.point_at(at);
+                let _ = ui.simulate(click.clone());
+                let messages = ui.into_messages().collect::<Vec<_>>();
+                assert_eq!(messages, [answer], "{name}, then {at:?}");
+            }
+        }
     }
 
     /// "X" typed.
@@ -2215,7 +2423,7 @@ mod tests {
             &[
                 (
                     Cursor::Unavailable,
-                    vec![frame(t0 + Duration::from_millis(1200))],
+                    testing::shown(t0 + Duration::from_millis(1200)).to_vec(),
                 ),
                 (
                     Cursor::Available(plus),

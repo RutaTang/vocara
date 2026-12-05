@@ -132,6 +132,8 @@ fn ui(app: &App) -> Simulator<'_, app::Message> {
 fn click(app: &mut App, label: &str) {
     let messages: Vec<app::Message> = {
         let mut ui = ui(app);
+        // On screen: a dialog takes no press before.
+        crate::ui::core::widgets::confirm_dialog::testing::show(&mut ui);
         ui.click(text_of(label))
             .unwrap_or_else(|e| panic!("{label}: {e:?}"));
         ui.into_messages().collect()
