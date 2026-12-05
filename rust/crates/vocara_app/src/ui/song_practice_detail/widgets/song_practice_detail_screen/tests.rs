@@ -1324,6 +1324,8 @@ impl Harness {
     fn click_nth(&mut self, label: &str, n: usize) {
         let messages: Vec<Message> = {
             let mut ui = self.ui();
+            // On screen: a dialog takes no press before.
+            crate::ui::core::widgets::confirm_dialog::testing::show(&mut ui);
             ui.click(nth(label, n))
                 .unwrap_or_else(|e| panic!("{label} #{n}: {e:?}"));
             ui.into_messages().collect()
@@ -1384,6 +1386,11 @@ impl Harness {
             .filter(|n| matches!(n, Navigation::PopOrGo(Route::Home)))
             .count()
     }
+}
+
+/// The frames that put a dialog on screen, now: it takes no press before.
+fn shown_now() -> Vec<IcedEvent> {
+    crate::ui::core::widgets::confirm_dialog::testing::shown(Instant::now()).to_vec()
 }
 
 impl Drop for Harness {
@@ -3049,11 +3056,13 @@ fn the_note_editor_keeps_the_keyboard_as_a_snack_bar_comes_and_goes() {
     let title = h.find("Note at 0:00").expect("the editor").bounds();
     let mut ui = LiveUi::new(h.size);
     // Into the field, under the title, and typing.
-    let mut events = vec![
+    // On screen: a dialog takes no press before.
+    let mut events = shown_now();
+    events.extend([
         live_ui::move_to(title.x + 60.0, title.y + 50.0),
         live_ui::press(),
         live_ui::release(),
-    ];
+    ]);
     events.extend(typewrite("a"));
     let messages = ui.run(h.screen.view(), events);
     assert_eq!(typed_in_note(&messages), "a");
@@ -3087,11 +3096,13 @@ fn the_note_editor_keeps_the_keyboard_after_a_tap_on_its_barrier() {
     });
     let title = h.find("Note at 0:00").expect("the editor").bounds();
     let mut ui = LiveUi::new(h.size);
-    let mut events = vec![
+    // On screen: a dialog takes no press before.
+    let mut events = shown_now();
+    events.extend([
         live_ui::move_to(title.x + 60.0, title.y + 50.0),
         live_ui::press(),
         live_ui::release(),
-    ];
+    ]);
     events.extend(typewrite("a"));
     let messages = ui.run(h.screen.view(), events);
     assert_eq!(typed_in_note(&messages), "a");
@@ -3144,11 +3155,13 @@ fn the_technique_picker_keeps_the_keyboard_as_a_snack_bar_goes() {
             _ => None,
         })
     };
-    let mut events = vec![
+    // On screen: a dialog takes no press before.
+    let mut events = shown_now();
+    events.extend([
         live_ui::move_to(search.center_x(), search.center_y()),
         live_ui::press(),
         live_ui::release(),
-    ];
+    ]);
     events.extend(typewrite("t"));
     let messages = ui.run(h.screen.view(), events);
     assert_eq!(query(&messages).as_deref(), Some("t"));

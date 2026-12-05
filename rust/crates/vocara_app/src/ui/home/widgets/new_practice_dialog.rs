@@ -38,6 +38,7 @@ mod tests {
         state.update(Message::Input("Song".into()));
         let messages: Vec<Message> = {
             let mut ui = iced_test::simulator(state.view());
+            crate::ui::core::widgets::confirm_dialog::testing::show(&mut ui);
             assert!(ui.find("New song practice").is_ok());
             assert!(ui.find("Title").is_ok());
             assert!(ui.find("Cancel").is_ok());
@@ -107,7 +108,7 @@ mod tests {
                     state.view(),
                     state.focus(),
                     &[
-                        (Cursor::Unavailable, vec![frame(t0)]),
+                        (Cursor::Unavailable, testing::shown(t0).to_vec()),
                         (Cursor::Available(at), click.clone()),
                         (
                             Cursor::Unavailable,

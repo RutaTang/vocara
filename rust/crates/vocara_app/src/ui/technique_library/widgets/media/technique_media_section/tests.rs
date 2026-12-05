@@ -636,6 +636,8 @@ fn the_rename_dialog_shows_the_caption_and_saves_or_cancels() {
     let drive = |dialog: &RenameExampleDialog,
                  steps: &dyn Fn(&mut Simulator<'_, confirm_dialog::Message>)| {
         let mut ui = Simulator::with_size(settings(), SIZE, dialog.view());
+        // On screen: a dialog takes no press before.
+        confirm_dialog::testing::show(&mut ui);
         steps(&mut ui);
         ui.into_messages().collect::<Vec<_>>()
     };
