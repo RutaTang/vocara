@@ -687,7 +687,8 @@ impl DialogMotion {
 /// nothing.
 ///
 /// A modal puts it, with its card, under [`settling`], so the double click
-/// that opened the dialog does not close it.
+/// that opened the dialog does not close it, and the card over it as
+/// [`modal_card`] does.
 pub fn barrier<'a, M: Clone + 'a>(
     color: Color,
     strength: f32,
@@ -1063,6 +1064,28 @@ impl<M> Widget<M, Theme, Renderer> for Settling<'_, M> {
     }
 }
 
+/// `card`, a dialog's card over its [`barrier`]: it takes every press over
+/// it, as `opaque` does, and none in the title-bar band away from it. That
+/// press is the window's, which the barrier lets through to move the
+/// window as a title bar does under an AppKit sheet, and the dialog stays
+/// up. The card had it first, and its field let go of the keyboard at a
+/// press outside it: what was typed next went nowhere (a click in the band
+/// over a prompt, or the second click of a double click on an opener in
+/// the band, the library's New technique).
+pub fn modal_card<'a, M: 'a>(card: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    Wrap::<M, ()>::new(
+        opaque(card),
+        Box::new(|_, event, bounds, cursor, shell| {
+            if is_band_press(event, cursor) && !cursor.is_over(bounds) {
+                let_band_press_through(event, cursor);
+                shell.capture_event();
+            }
+        }),
+    )
+    .first()
+    .into()
+}
+
 /// `content` centred over a dismissible barrier (`Color(0xB0000000)`)
 /// covering everything, both at `fade` (the card as one layer): a tap on
 /// the barrier cancels, the card takes its own taps (neither while it
@@ -1082,7 +1105,7 @@ fn modal_with_return<'a>(
     let barrier = barrier(theme::DIALOG_BARRIER, fade.barrier, Some(Message::Cancel));
     let layers = settling(stack![
         barrier,
-        center(opaque(fade.card(content))).align_x(Horizontal::Center)
+        center(modal_card(fade.card(content))).align_x(Horizontal::Center)
     ]);
     Wrap::<Message, ()>::new(
         // A dialog route's scope: Tab goes round its fields.
@@ -2120,6 +2143,88 @@ mod tests {
             position: Point::new(340.0, 5.0),
         })]);
         assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Seen::Drag]);
+    }
+
+    /// "X" typed.
+    fn typed_x() -> Event {
+        iced_test::simulator::press_key(keyboard::Key::Character("X".into()), Some("X".into()))
+    }
+
+    /// A click in the title-bar band over a prompt moved the window, and
+    /// took the keyboard from the prompt's field: the card had the press
+    /// first, and a field lets go of the keyboard at a press outside it.
+    /// What was typed next went nowhere. The press is the window's alone.
+    #[test]
+    fn a_press_in_the_title_bar_band_moves_the_window_and_leaves_a_prompts_field_its_keyboard() {
+        use crate::ui::core::widgets::toolbar::drag_region;
+        use iced::mouse::{Button, Cursor, Event as Mouse};
+        #[derive(Debug, Clone, PartialEq)]
+        enum Seen {
+            Dialog(Message),
+            Drag,
+            Zoom,
+        }
+        let in_band = Point::new(300.0, 5.0);
+        let moved = Point::new(340.0, 5.0);
+        for dialog in [
+            Dialog::from(StudioPrompt::new("Rename practice").initial("Practice 1")),
+            NewTechniqueDialog::new().into(),
+            RenameExampleDialog::new("Take 1").into(),
+        ] {
+            let state = DialogState::new(dialog);
+            let window = drag_region(state.view().map(Seen::Dialog), Seen::Drag, Seen::Zoom);
+            let seen = testing::opened_with(
+                window,
+                state.focus(),
+                &[
+                    (Cursor::Available(in_band), vec![press(Button::Left)]),
+                    (
+                        Cursor::Available(moved),
+                        vec![
+                            mouse(Mouse::CursorMoved { position: moved }),
+                            release(Button::Left),
+                        ],
+                    ),
+                    (Cursor::Unavailable, vec![typed_x()]),
+                ],
+            );
+            assert!(
+                matches!(
+                    seen.as_slice(),
+                    [Seen::Drag, Seen::Dialog(Message::Input(text))] if text.ends_with('X')
+                ),
+                "{seen:?}"
+            );
+        }
+    }
+
+    /// A double click on the library's +, in the title-bar band, whose New
+    /// technique prompt first drew 1.2 s after the first click: the second
+    /// click, handled after that frame, took the keyboard from the prompt's
+    /// field, and what was typed next went nowhere.
+    #[test]
+    fn a_double_click_on_an_opener_in_the_band_leaves_its_prompts_field_the_keyboard() {
+        use iced::mouse::{Button, Cursor};
+        let t0 = iced::time::Instant::now();
+        let plus = Point::new(1000.0, 5.0);
+        let state = DialogState::new(NewTechniqueDialog::new());
+        testing::opened_by_a_click(plus, t0);
+        let messages = testing::opened_with(
+            state.view(),
+            state.focus(),
+            &[
+                (
+                    Cursor::Unavailable,
+                    vec![frame(t0 + Duration::from_millis(1200))],
+                ),
+                (
+                    Cursor::Available(plus),
+                    vec![press(Button::Left), release(Button::Left)],
+                ),
+                (Cursor::Unavailable, vec![typed_x()]),
+            ],
+        );
+        assert_eq!(messages, [Message::Input("X".into())]);
     }
 
     #[test]

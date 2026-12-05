@@ -243,6 +243,39 @@ fn it_takes_no_click_while_it_settles() {
     assert_eq!(steps, [Step::Closed(None)]);
 }
 
+/// A click in the title-bar band over the editor moves the window, and it
+/// took the keyboard from the editor's field: what was typed next went
+/// nowhere.
+#[test]
+fn a_press_in_the_title_bar_band_leaves_its_field_the_keyboard() {
+    use iced::mouse::{Button, Cursor, Event as Mouse};
+    use iced::Event;
+    let editor = NoteEditor::new(None, Duration::ZERO, None, normalize);
+    let in_band = iced::Point::new(300.0, 5.0);
+    let typed =
+        iced_test::simulator::press_key(keyboard::Key::Character("X".into()), Some("X".into()));
+    let messages = confirm_dialog::testing::opened_with(
+        editor.view(),
+        editor.focus(),
+        &[
+            (
+                Cursor::Available(in_band),
+                vec![
+                    Event::Mouse(Mouse::ButtonPressed(Button::Left)),
+                    Event::Mouse(Mouse::ButtonReleased(Button::Left)),
+                ],
+            ),
+            (Cursor::Unavailable, vec![typed]),
+        ],
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|m| matches!(m, Message::Edit(text_editor::Action::Edit(_)))),
+        "{messages:?}"
+    );
+}
+
 #[test]
 fn the_barrier_keeps_a_note_with_unsaved_text_open() {
     // A stray click outside the card threw the typed text away silently.

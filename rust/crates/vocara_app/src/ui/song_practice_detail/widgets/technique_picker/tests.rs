@@ -308,6 +308,33 @@ fn it_takes_no_click_while_it_settles() {
     assert_eq!(settled, [Message::Pick("t2".into())]);
 }
 
+/// A click in the title-bar band over the picker moves the window, and it
+/// took the keyboard from the search: what was typed next went nowhere.
+#[test]
+fn a_press_in_the_title_bar_band_leaves_its_search_the_keyboard() {
+    use crate::ui::core::widgets::confirm_dialog::testing;
+    use iced::mouse::{Button, Cursor, Event as Mouse};
+    use iced::Event;
+    let picker = loaded(Some(library()));
+    let typed =
+        iced_test::simulator::press_key(keyboard::Key::Character("X".into()), Some("X".into()));
+    let messages = testing::opened_with(
+        picker.view(),
+        picker.focus(),
+        &[
+            (
+                Cursor::Available(Point::new(300.0, 5.0)),
+                vec![
+                    Event::Mouse(Mouse::ButtonPressed(Button::Left)),
+                    Event::Mouse(Mouse::ButtonReleased(Button::Left)),
+                ],
+            ),
+            (Cursor::Unavailable, vec![typed]),
+        ],
+    );
+    assert_eq!(messages, [Message::Query("X".into())]);
+}
+
 // ----------------------------------------------------- the keyboard
 
 /// The keys a view reports, fed back into `picker` in turn: what the picker
