@@ -1231,7 +1231,7 @@ impl Focus {
     const CURSOR_BLINK_INTERVAL_MILLIS: u128 = 500;
 
     fn now() -> Self {
-        let now = Instant::now();
+        let now = caret::blink_from();
 
         Self {
             updated_at: now,
@@ -1383,7 +1383,7 @@ impl<Message> toolbar::Field<Message> for Menu<'_, Message> {
             Item::Cut | Item::Paste => {}
         }
         if let Some(focus) = &mut self.state.focus {
-            focus.updated_at = Instant::now();
+            focus.updated_at = caret::blink_from();
         }
         shell.request_redraw();
     }
@@ -1562,7 +1562,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
             Event::Window(window::Event::Focused) => {
                 if let Some(focus) = &mut state.focus {
                     focus.is_window_focused = true;
-                    focus.updated_at = Instant::now();
+                    focus.updated_at = caret::blink_from();
 
                     shell.request_redraw();
                 }
@@ -1762,7 +1762,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                             state.restore = Some(step);
                             state.schedule(true);
                             if let Some(focus) = &mut state.focus {
-                                focus.updated_at = Instant::now();
+                                focus.updated_at = caret::blink_from();
                             }
                         }
                     }
@@ -1908,7 +1908,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                     );
 
                     if let Some(focus) = &mut state.focus {
-                        focus.updated_at = Instant::now();
+                        focus.updated_at = caret::blink_from();
                     }
                 }
             }

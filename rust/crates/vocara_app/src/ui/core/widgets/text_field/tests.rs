@@ -293,19 +293,59 @@ fn a_focused_field_draws_flutters_caret_over_its_text_and_blinks_it() {
     assert!(near(window.pixel(x, top + 7), Studio::ACCENT));
 }
 
+/// A caret's blink restarts, shown, when its click or key is handled, on
+/// the events' clock (`caret::blink_from`), in a one-line and a multi-line
+/// field. Restarted at the wall clock's time instead, a frame a test drew
+/// at the time it handed its key in found the caret in its hidden half
+/// whenever a busy machine had taken 500 ms since, and two tests failed
+/// now and then.
+#[test]
+fn a_carets_blink_restarts_when_its_click_or_key_is_handled() {
+    caret::set_scale_factor(1.0);
+    let shown = |window: &Window| {
+        (TEXT_X as u32..(TEXT_X + 100.0) as u32)
+            .any(|x| near(window.pixel(x, MIDDLE as u32), Studio::ACCENT))
+    };
+    let at = Point::new(TEXT_X + 60.0, MIDDLE);
+    let t0 = Instant::now();
+    let mut one = window();
+    one.run(field("abc"), at, &click(), t0);
+    assert!(shown(&one), "clicked");
+    one.run(field("abc"), at, &[], t0 + 600 * MS);
+    assert!(!shown(&one), "its hidden half");
+    one.run(field("abc"), at, &[key(Named::ArrowLeft)], t0 + 5000 * MS);
+    assert!(shown(&one), "a key: shown afresh");
+    one.run(field("abc"), at, &[], t0 + 5600 * MS);
+    assert!(!shown(&one), "hidden after 500 ms");
+    one.run(field("abc"), at, &[], t0 + 6000 * MS);
+    assert!(shown(&one), "and shown again");
+
+    let mut content = Content::with_text("abc");
+    let mut many = window();
+    let mut run = |events: &[Event], ms: u32| {
+        let (messages, _) = many.run(prose(&content, false), at, events, t0 + ms * MS);
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        shown(&many)
+    };
+    assert!(run(&click(), 0), "clicked, multi-line");
+    assert!(!run(&[], 600), "its hidden half, multi-line");
+    assert!(run(&[key(Named::ArrowLeft)], 5000), "a key, multi-line");
+    assert!(!run(&[], 5600), "hidden after 500 ms, multi-line");
+    assert!(run(&[], 6000), "and shown again, multi-line");
+}
+
 #[test]
 fn the_caret_sits_two_pixels_left_of_the_glyph_edge_over_the_glyphs() {
     caret::set_scale_factor(1.0);
     let mut window = window();
     // Between the two W's, whose diagonals reach the edge between them.
     let edge = TEXT_X + width("W");
-    window.run(
-        field("WW"),
-        Point::new(edge, MIDDLE),
-        &click(),
-        Instant::now(),
-    );
-    window.run(field("WW"), Point::new(edge, MIDDLE), &[], Instant::now());
+    window.run(field("WW"), Point::new(edge, MIDDLE), &click(), tick());
+    window.run(field("WW"), Point::new(edge, MIDDLE), &[], tick());
     let left = (edge - 2.0).round() as u32;
     for y in LINE_TOP as u32 + 1..(LINE_TOP + LINE) as u32 - 1 {
         // Painted over the text (`paintCursorAboveText`): the accent,
@@ -323,7 +363,7 @@ fn the_caret_sits_two_pixels_left_of_the_glyph_edge_over_the_glyphs() {
 fn a_selection_shows_no_caret_and_an_unfocused_window_none_either() {
     let mut window = window();
     let at = Point::new(TEXT_X + 2.0, MIDDLE);
-    window.run(field("alpha"), at, &click(), Instant::now());
+    window.run(field("alpha"), at, &click(), tick());
     // Select all: no caret.
     window.run(
         field("alpha"),
@@ -337,7 +377,7 @@ fn a_selection_shows_no_caret_and_an_unfocused_window_none_either() {
                 keyboard::Modifiers::default(),
             )),
         ],
-        Instant::now(),
+        tick(),
     );
     let x = TEXT_X as u32;
     assert!(!near(window.pixel(x, LINE_TOP as u32 + 7), Studio::ACCENT));
@@ -345,8 +385,8 @@ fn a_selection_shows_no_caret_and_an_unfocused_window_none_either() {
     // from the last not to be a double click), then the window loses
     // focus: no caret.
     let at = Point::new(TEXT_X, MIDDLE + 7.0);
-    window.run(field("alpha"), at, &click(), Instant::now());
-    window.run(field("alpha"), at, &[], Instant::now());
+    window.run(field("alpha"), at, &click(), tick());
+    window.run(field("alpha"), at, &[], tick());
     let caret_x = TEXT_X as u32;
     assert!(near(
         window.pixel(caret_x, LINE_TOP as u32 + 7),
@@ -356,7 +396,7 @@ fn a_selection_shows_no_caret_and_an_unfocused_window_none_either() {
         field("alpha"),
         at,
         &[Event::Window(window::Event::Unfocused)],
-        Instant::now(),
+        tick(),
     );
     assert!(!near(
         window.pixel(caret_x, LINE_TOP as u32 + 7),
@@ -1094,14 +1134,14 @@ fn a_multi_line_field_draws_the_caret_on_its_line() {
     let mut window = window();
     // A click after "two" puts the caret at the end of the second line.
     let at = Point::new(TEXT_X + 150.0, LINE_TOP + LINE + 7.0);
-    let (messages, _) = window.run(prose(&content, false), at, &click(), Instant::now());
+    let (messages, _) = window.run(prose(&content, false), at, &click(), tick());
     let mut content = content;
     for message in messages {
         if let Msg::Edit(action) = message {
             content.perform(action);
         }
     }
-    window.run(prose(&content, false), at, &[], Instant::now());
+    window.run(prose(&content, false), at, &[], tick());
     let x = (TEXT_X + width("two") - 2.0).round() as u32;
     let top = (LINE_TOP + LINE) as u32;
     for y in top + 1..top + LINE as u32 - 1 {
@@ -1134,7 +1174,7 @@ fn prose_at_1_4(content: &Content) -> Element<'_, Msg> {
 /// Runs [`prose_at_1_4`] over `content` with `events` at `at`, performing
 /// what it publishes.
 fn edit_at_1_4(window: &mut Window, content: &mut Content, at: Point, events: &[Event]) {
-    let (messages, _) = window.run(prose_at_1_4(content), at, events, Instant::now());
+    let (messages, _) = window.run(prose_at_1_4(content), at, events, tick());
     for message in messages {
         if let Msg::Edit(action) = message {
             content.perform(action);
@@ -1284,10 +1324,9 @@ fn typing_past_the_edge_scrolls_only_as_far_as_shows_the_caret_over_100_ms() {
     caret::set_scale_factor(1.0);
     let mut window = window();
     let at = Point::new(150.0, MIDDLE);
-    // The frames' clock starts now: the field stamps an edit with the real
-    // clock (its caret's blink restarts there), so frames ahead of it would
-    // find the caret in whichever half of its blink the time the test took
-    // to type put it. Behind it, the blink is at its start: shown.
+    // The frames' clock starts now. The caret's blink restarts at the
+    // keys', t0 (`caret::blink_from`), and the frames within 500 ms of it
+    // find it shown.
     let t0 = Instant::now();
     let text = type_past_the_end(&mut window, "WW", t0);
     // The frame that showed it, still unscrolled; then the run's first
@@ -1549,15 +1588,18 @@ fn undo_and_redo_in_a_long_field_put_the_caret_back_in_view() {
     let at = Point::new(TEXT_X + 1.0, LINE_TOP + 8.0);
     // A frame of `events`, the owner performing what the field published,
     // and the frame that lays it out (the one that puts an undo's caret
-    // back).
+    // back), at a tick of the test's clock: the caret's blink restarts at
+    // the key's (`caret::blink_from`), so the frame finds it shown however
+    // long a busy machine took over them.
     let run = |window: &mut Window, content: &mut Content, events: &[Event]| {
-        let (messages, _) = window.run(prose_lines(content, 6.0), at, events, Instant::now());
+        let now = tick();
+        let (messages, _) = window.run(prose_lines(content, 6.0), at, events, now);
         for message in messages {
             if let Msg::Edit(action) = message {
                 content.perform(action);
             }
         }
-        window.run(prose_lines(content, 6.0), at, &[], Instant::now());
+        window.run(prose_lines(content, 6.0), at, &[], now);
     };
     let words: Vec<String> = (0..200).map(|i| format!("dword{i}")).collect();
     for text in [six_paragraphs(), words.join(" ")] {
@@ -2423,15 +2465,18 @@ fn every_keyboard_move_and_edit_shows_a_multi_line_fields_caret() {
     let mut content = Content::with_text(&format!("{paragraph}\n{paragraph}"));
     let mut window = window();
     let at = Point::new(TEXT_X + 1.0, LINE_TOP + 8.0);
+    // At a tick of the test's clock, as in
+    // `undo_and_redo_in_a_long_field_put_the_caret_back_in_view`.
     let run = |window: &mut Window, content: &mut Content, events: &[Event]| {
-        let (messages, _) = window.run(prose_lines(content, 4.0), at, events, Instant::now());
+        let now = tick();
+        let (messages, _) = window.run(prose_lines(content, 4.0), at, events, now);
         for message in messages {
             if let Msg::Edit(action) = message {
                 content.perform(action);
             }
         }
         // The frame that lays out what the owner did.
-        window.run(prose_lines(content, 4.0), at, &[], Instant::now());
+        window.run(prose_lines(content, 4.0), at, &[], now);
     };
     // Which of the field's four 16 px rows the caret is drawn on.
     let rows = |window: &Window| -> Vec<u32> {
