@@ -535,6 +535,32 @@ fn the_back_chevron_leaves_for_home() {
     assert_eq!(h.navigations, vec![Navigation::PopOrGo(Route::Home)]);
 }
 
+/// Escape is the back chevron's, as on every page with one: it did
+/// nothing. The search field and the tag menu have it first (the tests
+/// below): in the field, the first gives up the focus, the next leaves.
+#[test]
+fn escape_leaves_for_home_as_the_back_chevron_does() {
+    let mut h = Harness::library(vec![stored("Twang", &["EVT"])]);
+    h.settle();
+    let messages = h.drive(|ui| {
+        let _ = ui.tap_key(keyboard::Key::Named(Named::Escape));
+    });
+    assert_eq!(messages, vec![Message::Back]);
+    assert_eq!(h.navigations, vec![Navigation::PopOrGo(Route::Home)]);
+
+    let messages = h.drive(|ui| {
+        ui.click(SEARCH).expect("the search field");
+        let _ = ui.tap_key(keyboard::Key::Named(Named::Escape));
+    });
+    assert!(messages.is_empty(), "the field's: {messages:?}");
+    let messages = h.drive(|ui| {
+        ui.click(SEARCH).expect("the search field");
+        let _ = ui.tap_key(keyboard::Key::Named(Named::Escape));
+        let _ = ui.tap_key(keyboard::Key::Named(Named::Escape));
+    });
+    assert_eq!(messages, vec![Message::Back]);
+}
+
 #[test]
 fn the_tag_menu_lists_tags_and_filters_on_select() {
     let mut h = Harness::library(vec![stored("Twang", &["EVT"]), stored("Curbing", &["CVT"])]);

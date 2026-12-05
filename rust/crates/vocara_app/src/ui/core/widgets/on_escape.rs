@@ -19,6 +19,14 @@
 //! page with keys of its own (the lyrics editor beside the practice's
 //! timeline): it has Escape only from its own fields, and leaves the rest
 //! to the page (whose Escape lets go of a selected clip first).
+//!
+//! [`on_escape_back`] is Escape as a full page's Back (Settings, its
+//! Licenses, the technique library and a technique's read view), as a
+//! macOS window's Escape closes it where it has a Cancel: only one that no
+//! field held the keyboard for and nothing took. In a field, Escape stays
+//! the field's (the next one is the page's): it takes the focus out of
+//! the field, or clears a search, as it does on every other page, and
+//! going back from a field with its text in it would lose that text.
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{tree, Operation, Tree};
@@ -38,7 +46,7 @@ pub fn on_escape<'a, M: Clone + 'a>(
     Element::new(OnEscape {
         content: content.into(),
         message,
-        unfocused_too: true,
+        reach: Reach::Anywhere,
     })
 }
 
@@ -52,7 +60,21 @@ pub fn on_escape_in_field<'a, M: Clone + 'a>(
     Element::new(OnEscape {
         content: content.into(),
         message: Some(message),
-        unfocused_too: false,
+        reach: Reach::Fields,
+    })
+}
+
+/// `content`, a full page with a back control, publishing `message` (that
+/// control's) for an Escape that no field of its held the keyboard for and
+/// nothing in it took (see the module docs).
+pub fn on_escape_back<'a, M: Clone + 'a>(
+    content: impl Into<Element<'a, M>>,
+    message: M,
+) -> Element<'a, M> {
+    Element::new(OnEscape {
+        content: content.into(),
+        message: Some(message),
+        reach: Reach::Unfocused,
     })
 }
 
@@ -72,8 +94,18 @@ fn is_escape(event: &Event) -> bool {
 struct OnEscape<'a, M> {
     content: Element<'a, M>,
     message: Option<M>,
-    /// Whether it has an Escape no field of its held the keyboard for.
-    unfocused_too: bool,
+    reach: Reach,
+}
+
+/// Which Escapes an [`OnEscape`] has (that nothing closer took).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// One in a field of its, or with none focused: an editor's Cancel.
+    Anywhere,
+    /// One in a field of its only: a panel's Cancel.
+    Fields,
+    /// One with no field of its focused: a page's Back.
+    Unfocused,
 }
 
 impl<M: Clone> Widget<M, Theme, Renderer> for OnEscape<'_, M> {
@@ -166,7 +198,12 @@ impl<M: Clone> Widget<M, Theme, Renderer> for OnEscape<'_, M> {
             shell,
             viewport,
         );
-        if !escape || !(typing || self.unfocused_too) {
+        let reaches = match self.reach {
+            Reach::Anywhere => true,
+            Reach::Fields => typing,
+            Reach::Unfocused => !typing,
+        };
+        if !escape || !reaches {
             return;
         }
         // A field that took the key only to give up the focus took nothing
@@ -238,8 +275,9 @@ mod tests {
 
     /// A one-line field at the top (y 0 to 40), a multi-line one under it
     /// (y 40 to 120), and a search field that Escape clears (y 120 to
-    /// 160), in the page; in a panel with `in_field`.
-    fn page<'a>(content: &'a Content, value: &'a str, in_field: bool) -> Element<'a, Msg> {
+    /// 160), with Escape as `reach` has it: in an editor, a panel or a
+    /// page with a back control.
+    fn page<'a>(content: &'a Content, value: &'a str, reach: Reach) -> Element<'a, Msg> {
         let fields = column![
             container(text_input("", value).on_input(Msg::Typed)).height(40),
             container(text_editor(content).on_action(|_| Msg::Edited)).height(80),
@@ -250,10 +288,10 @@ mod tests {
             )
             .height(40),
         ];
-        if in_field {
-            on_escape_in_field(fields, Msg::Escaped)
-        } else {
-            on_escape(fields, Some(Msg::Escaped))
+        match reach {
+            Reach::Anywhere => on_escape(fields, Some(Msg::Escaped)),
+            Reach::Fields => on_escape_in_field(fields, Msg::Escaped),
+            Reach::Unfocused => on_escape_back(fields, Msg::Escaped),
         }
     }
 
@@ -265,16 +303,16 @@ mod tests {
     /// Escape pressed `times` after a click at `at` (none for `None`):
     /// how many times the page had it.
     fn escapes(at: Option<Point>, times: usize) -> usize {
-        escapes_in(at, times, false)
+        escapes_in(at, times, Reach::Anywhere)
     }
 
-    /// [`escapes`], in a panel with `in_field`.
-    fn escapes_in(at: Option<Point>, times: usize, in_field: bool) -> usize {
+    /// [`escapes`], with Escape as `reach` has it.
+    fn escapes_in(at: Option<Point>, times: usize, reach: Reach) -> usize {
         let content = Content::with_text("Some text");
         let mut ui = iced_test::Simulator::with_size(
             iced::Settings::default(),
             Size::new(400.0, 200.0),
-            page(&content, "Name", in_field),
+            page(&content, "Name", reach),
         );
         if let Some(at) = at {
             ui.point_at(at);
@@ -312,7 +350,7 @@ mod tests {
         let mut ui = iced_test::Simulator::with_size(
             iced::Settings::default(),
             Size::new(400.0, 200.0),
-            page(&content, "Name", false),
+            page(&content, "Name", Reach::Anywhere),
         );
         ui.point_at(SEARCH);
         let _ = ui.simulate(simulator::click());
@@ -327,20 +365,35 @@ mod tests {
     #[test]
     fn a_panel_has_escape_from_its_fields_only() {
         for at in FIELDS {
-            assert_eq!(escapes_in(Some(at), 1, true), 1, "{at:?}");
+            assert_eq!(escapes_in(Some(at), 1, Reach::Fields), 1, "{at:?}");
         }
-        assert_eq!(escapes_in(None, 1, true), 0);
+        assert_eq!(escapes_in(None, 1, Reach::Fields), 0);
         let content = Content::new();
         let mut ui = iced_test::Simulator::with_size(
             iced::Settings::default(),
             Size::new(400.0, 200.0),
-            page(&content, "Name", true),
+            page(&content, "Name", Reach::Fields),
         );
         assert_eq!(
             ui.tap_key(keyboard::Key::Named(Named::Escape)),
             iced::event::Status::Ignored,
             "goes on to the page"
         );
+    }
+
+    /// A page's Back has an Escape with no field focused; in a field, the
+    /// first is the field's (it takes the focus out of it), the next the
+    /// page's. The Licenses page ignored Escape, and Settings and the
+    /// technique library with it.
+    #[test]
+    fn a_pages_back_has_escape_once_no_field_holds_the_keyboard() {
+        assert_eq!(escapes_in(None, 1, Reach::Unfocused), 1);
+        for at in FIELDS {
+            assert_eq!(escapes_in(Some(at), 1, Reach::Unfocused), 0, "{at:?}");
+            assert_eq!(escapes_in(Some(at), 2, Reach::Unfocused), 1, "{at:?}");
+        }
+        // A search field with text in it clears it, and keeps the focus.
+        assert_eq!(escapes_in(Some(SEARCH), 1, Reach::Unfocused), 0);
     }
 
     #[test]

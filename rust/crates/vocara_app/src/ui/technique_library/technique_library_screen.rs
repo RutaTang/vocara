@@ -79,6 +79,7 @@ use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, scrollable, F
 use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::line_icon::glyphs;
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
+use crate::ui::core::widgets::on_escape::on_escape_back;
 use crate::ui::core::widgets::studio_button::studio_button;
 use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -769,6 +770,9 @@ impl Screen for TechniqueLibraryScreen {
                 .width(Length::Fill)
                 .height(Length::Fill)
         ];
+        // Escape is the back button's, once the search field and the tag
+        // menu have had theirs: it did nothing.
+        let page = on_escape_back(page, Message::Back);
         let mut layers = stack![container(page)
             .width(Length::Fill)
             .height(Length::Fill)

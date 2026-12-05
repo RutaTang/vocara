@@ -116,7 +116,7 @@ use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
 use crate::ui::core::widgets::controls::{icon_button, primary_button, secondary_button};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::just_placed::just_placed;
-use crate::ui::core::widgets::on_escape::on_escape;
+use crate::ui::core::widgets::on_escape::{on_escape, on_escape_back};
 use crate::ui::core::widgets::spectrogram_painter::{release_spectrogram_images, RenderRequest};
 use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -1358,13 +1358,18 @@ impl Screen for TechniqueDetailScreen {
                 .width(Length::Fill)
                 .height(Length::Fill)
         ];
-        // In the editor, Escape outside a field is Cancel (its discard
-        // prompt included), as a sheet's Cancel answers it. The first in a
-        // field takes the focus out of it; the next did nothing, and the
-        // editor has no Back. Handled before the video controls, whose
-        // Escape leaves a fullscreen an inline video is not in.
-        let cancel = (self.edit_view() && !self.cancel_blocked()).then_some(Message::Cancel);
-        let page = on_escape(page, cancel);
+        // In the editor, Escape is Cancel (its discard prompt included),
+        // as a sheet's Cancel answers it, in a field too (see `on_escape`);
+        // it did nothing, and the editor has no Back. In the read view it
+        // is the back button's, as on every page with one: it did nothing
+        // there either. Handled before the video controls, whose Escape
+        // leaves a fullscreen an inline video is not in.
+        let page = if self.editing {
+            let cancel = (self.edit_view() && !self.cancel_blocked()).then_some(Message::Cancel);
+            on_escape(page, cancel)
+        } else {
+            on_escape_back(page, Message::Back)
+        };
         // The video controls holding the keyboard get the keys nothing on
         // the page took.
         let page = self.players.shortcuts(page, self.vm.mic_live(), |m| {
