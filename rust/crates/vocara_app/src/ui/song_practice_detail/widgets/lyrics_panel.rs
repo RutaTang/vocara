@@ -102,6 +102,7 @@ use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
 use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, Glyph, Part};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
+use crate::ui::core::widgets::on_escape::on_escape_in_field;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::text_field::editor::{self as text_editor, text_editor};
 use crate::ui::core::widgets::visible_drop_target::visible_drop_target;
@@ -1603,7 +1604,10 @@ pub fn can_save_lyrics(text: &str, lyrics: &[LyricLine]) -> bool {
 }
 
 /// `_LyricsEditor`: the lyrics as text, with Cancel and Save (dead while
-/// it has nothing to save: [`can_save_lyrics`]).
+/// it has nothing to save: [`can_save_lyrics`]). Escape in its field is its
+/// Cancel, as a sheet's Cancel answers it (`on_escape`), asking first when
+/// the text changed; one outside it is the page's (which lets go of a
+/// selected clip first, then cancels the editor too).
 fn lyrics_editor<'a>(
     state: &'a LyricsPanelState,
     editor: &'a Editor,
@@ -1635,14 +1639,15 @@ fn lyrics_editor<'a>(
                     Some(Studio::BORDER_STRONG),
                 )
             });
-        Element::from(
+        let cancel = Message::SetLyricsMode(LyricsMode::Read);
+        on_escape_in_field(
             container(
                 column![
                     well,
                     Space::new().height(if compact { 6 } else { 10 }),
                     row![
                         Space::new().width(Length::Fill),
-                        secondary_button("Cancel", Some(Message::SetLyricsMode(LyricsMode::Read))),
+                        secondary_button("Cancel", Some(cancel.clone())),
                         primary_button("Save", can_save.then_some(Message::ApplyEditedLyrics)),
                     ]
                     .spacing(8),
@@ -1657,6 +1662,7 @@ fn lyrics_editor<'a>(
             })
             .width(Length::Fill)
             .height(Length::Fill),
+            cancel,
         )
     })
     .into()

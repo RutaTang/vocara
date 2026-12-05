@@ -308,15 +308,24 @@ impl SongPracticeDetailScreen {
         ];
         // The keys nothing on the page took (`shortcuts`): Space is the
         // play button's (nothing while it is dead), Delete and Escape act on
-        // the selected clip.
+        // the selected clip. With none selected, Escape is the open lyrics
+        // editor's Cancel, as it is in its field (`lyrics_panel`), its
+        // discard prompt included: it did nothing there.
         let play = controls(&self.transport_bar(practice))
             .play
             .map(Message::Transport);
         let clip_selected = vm.selected_clip_id().is_some();
+        let lyrics_editing = vm.lyrics_open()
+            && vm.right_tab() == RightTab::Lyrics
+            && vm.lyrics_mode() == LyricsMode::Edit
+            && !vm.lyrics_focus();
         let layers = page_shortcuts(layers, move |key| match key {
             Shortcut::PlayPause => play.clone(),
             Shortcut::DeleteClip => clip_selected.then_some(Message::DeleteSelectedClip),
-            Shortcut::Deselect => clip_selected.then_some(Message::DeselectClip),
+            Shortcut::Deselect if clip_selected => Some(Message::DeselectClip),
+            Shortcut::Deselect => lyrics_editing.then_some(Message::Lyrics(
+                lyrics_panel::Message::SetLyricsMode(lyrics_panel::LyricsMode::Read),
+            )),
         });
         // A drop beside every zone (the transport, the inspector, the
         // dock): said where audio goes, not let go without a word.

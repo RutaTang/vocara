@@ -873,6 +873,40 @@ fn save_while_an_example_take_records_keeps_cancel_and_the_form_frozen() {
     assert!(!h.shows("Cancel"), "back in the read view");
 }
 
+// The editor opens with its Name field focused, and the first Escape there
+// only took the focus out of the field: a second was needed. As a sheet's
+// Cancel answers Escape in its field, the first is the editor's Cancel,
+// asking first over a change.
+#[test]
+fn escape_in_a_field_of_the_editor_is_its_cancel() {
+    use iced::keyboard::{key::Named, Key};
+    let escape_in = |h: &Harness, field: widget::Id| -> Vec<Message> {
+        let mut ui = h.ui();
+        ui.click(field).expect("the field");
+        let _ = ui.tap_key(Key::Named(Named::Escape));
+        ui.into_messages().collect()
+    };
+    let mut h = Harness::loaded(Setup::new(twang(ID, vec![])));
+    h.edit();
+    let messages = escape_in(&h, NAME_FIELD);
+    assert!(
+        messages.iter().any(|m| matches!(m, Message::Cancel)),
+        "{messages:?}"
+    );
+    h.feed(messages);
+    assert!(!h.screen.editing(), "nothing changed: closed at once");
+
+    h.edit();
+    h.send(Message::Field(LineField::Name, "Changed".into()));
+    let messages = escape_in(&h, ProseField::Summary.id());
+    h.feed(messages);
+    assert!(
+        matches!(h.dialog(), Dialog::Confirm(d) if d.title == DISCARD_TITLE),
+        "a change: asks first"
+    );
+    assert!(h.screen.editing());
+}
+
 // The editor's Cancel: a clean form closes at once; a dirty one asks first,
 // and "Keep editing" keeps it (technique_detail_journey_test's Cancel).
 #[test]
