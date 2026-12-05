@@ -423,7 +423,10 @@ fn a_double_click_on_a_cards_trash_neither_answers_nor_closes_its_delete_dialog(
         Event::Mouse(Mouse::ButtonPressed(Button::Left)),
         Event::Mouse(Mouse::ButtonReleased(Button::Left)),
     ];
-    let late = std::time::Duration::from_millis(400);
+    // As long as the system's double click may take (0.5 s by default,
+    // 0.3 to 1.5 s as set).
+    let interval = confirm_dialog::settle();
+    let just_before = interval - std::time::Duration::from_millis(1);
     for (label, deletes) in [("Delete", true), ("Cancel", false)] {
         let library = Arc::new(Library::in_memory());
         for n in 1..=16 {
@@ -449,12 +452,12 @@ fn a_double_click_on_a_cards_trash_neither_answers_nor_closes_its_delete_dialog(
         feed(&mut app, messages);
         assert_eq!(app.dialogs(), 1, "{label}: the dialog is up");
         // The window draws it, and the second click comes down on it: at
-        // once, and 400 ms on (a Mac's double click can be 0.5 s apart).
+        // once, and as late as a double click's may.
         let mut ui = over(&app, size, at);
         let _ = ui.simulate([frame(t0)]);
         let _ = handled_at(t0, || ui.simulate(click_at.clone()));
-        let _ = ui.simulate([frame(t0 + late)]);
-        let _ = handled_at(t0 + late, || ui.simulate(click_at.clone()));
+        let _ = ui.simulate([frame(t0 + just_before)]);
+        let _ = handled_at(t0 + just_before, || ui.simulate(click_at.clone()));
         let messages: Vec<app::Message> = ui.into_messages().collect();
         feed(&mut app, messages);
         assert_eq!(app.dialogs(), 1, "{label}: the dialog stays");
@@ -462,7 +465,7 @@ fn a_double_click_on_a_cards_trash_neither_answers_nor_closes_its_delete_dialog(
         // A click once it has settled is its answer (drawn anew, the
         // dialog settles from the last click there).
         let mut ui = over(&app, size, at);
-        let _ = ui.simulate([frame(t0 + late + confirm_dialog::settle())]);
+        let _ = ui.simulate([frame(t0 + just_before + interval)]);
         let _ = ui.simulate(click_at.clone());
         let messages: Vec<app::Message> = ui.into_messages().collect();
         feed(&mut app, messages);
