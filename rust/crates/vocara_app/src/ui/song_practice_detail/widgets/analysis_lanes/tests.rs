@@ -1044,10 +1044,14 @@ impl canvas::Program<Message> for WholeTakeLoudness {
                 peak = v;
             }
         }
-        let floor = peak - 48.0;
+        // On the scale of the look the painter's own canvas draws in.
+        let (floor, range) = match LoudnessLook::ACCENT.scale {
+            LoudnessScale::UnderPeak => (peak - 48.0, 48.0),
+            LoudnessScale::Dbfs { floor, top } => (floor, top - floor),
+        };
         let (w, h) = (f64::from(bounds.width), f64::from(bounds.height));
         let x_of = |ms: f64| (ms - p.view_start_ms as f64) / dur as f64 * w;
-        let y_of = |db: f64| (1.0 - ((db - floor) / 48.0).clamp(0.0, 1.0)) * h;
+        let y_of = |db: f64| (1.0 - ((db - floor) / range).clamp(0.0, 1.0)) * h;
         let pt = |x: f64, y: f64| Point::new(x as f32, y as f32);
         let mut runs: Vec<Vec<(f64, f64)>> = vec![Vec::new()];
         for fr in 0..m.frames {

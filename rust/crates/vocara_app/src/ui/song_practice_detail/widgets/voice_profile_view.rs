@@ -10,8 +10,8 @@
 //! in. Dart's `ListenableBuilder(vm)` / `ListenableBuilder(monitor)` become
 //! a view rebuilt on every message, reading the source (and the monitor)
 //! as it is then. The loudness curve is the timeline's
-//! [`LoudnessLanePainter`], its drawing cached until the take changes; the
-//! playhead is its own canvas on top.
+//! [`LoudnessLanePainter`], its drawing cached until the take changes, on
+//! the span bar's dBFS scale; the playhead is its own canvas on top.
 
 use std::sync::Arc;
 
@@ -26,14 +26,14 @@ use vocara_model::models::voice_metrics::{note_name_for_midi, VoiceMetrics, Voic
 use vocara_model::util::dart_num::{clamp_f64, round_to_i64};
 use vocara_services::monitor_service::MonitorService;
 
-use super::analysis_lanes::LoudnessLanePainter;
+use super::analysis_lanes::{LoudnessLanePainter, DYNAMICS_DBFS};
 use super::voiceprint_view::{
     header_row, nothing_to_show, plot_well, readout, scrolls_when_short, Readout, Swatch,
     READOUT_GAP, TAB_PADDING,
 };
 use crate::ui::core::theme::{alpha, boxed, font, type_scale, Studio};
 use crate::ui::core::widgets::studio_hint::studio_hint;
-use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::core::widgets::studio_text::{studio_text, tabular_font};
 use crate::ui::core::widgets::waveform_painter::PlayheadPainter;
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
 
@@ -191,7 +191,7 @@ pub fn dynamics_view<'a, M: 'a>(src: &dyn AnalysisSource) -> Element<'a, M> {
         let position_ms = i64::try_from(src.position().as_millis()).unwrap_or(i64::MAX);
         // Scrolling on a short dock, where the chart was crushed to a line.
         scrolls_when_short("dock-dynamics", move || {
-            let curve = plot_well(stack![
+            let curve = dbfs_plot(stack![
                 LoudnessLanePainter {
                     metrics: Arc::clone(&m),
                     timeline_duration_ms: span_ms,
@@ -242,7 +242,7 @@ fn span_row<'a, M: 'a>(soft_db: f64, loud_db: f64) -> Element<'a, M> {
                 .line_height(Pixels(type_scale::LINE))
                 .color(Studio::TEXT_SECONDARY)
         )
-        .width(48),
+        .width(DYN_AXIS_WIDTH),
         column![
             canvas_widget(DynBarPainter { soft_db, loud_db })
                 .width(Length::Fill)
@@ -290,11 +290,17 @@ fn live_dynamics_panel<'a, M: 'a>(monitor: &MonitorService) -> Element<'a, M> {
         // the other live tabs wait (a bare hint read as another state).
         return column![
             header_row("Loudness (live)", Some(live_badge()), 0.0),
-            plot_well(center(
-                text(LIVE_DYNAMICS_HINT)
-                    .size(type_scale::BODY)
-                    .color(Studio::TEXT_FAINT),
-            )),
+            // Where the plot will be, right of its scale's labels.
+            row![
+                Space::new().width(DYN_AXIS_WIDTH),
+                plot_well(center(
+                    text(LIVE_DYNAMICS_HINT)
+                        .size(type_scale::BODY)
+                        .color(Studio::TEXT_FAINT),
+                )),
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill),
         ]
         .padding(TAB_PADDING)
         .width(Length::Fill)
@@ -306,7 +312,7 @@ fn live_dynamics_panel<'a, M: 'a>(monitor: &MonitorService) -> Element<'a, M> {
             header_row("Loudness (live)", Some(live_badge()), 0.0),
             dynamics_stats(d.range_db, d.soft_db, d.loud_db),
             Space::new().height(12),
-            plot_well(
+            dbfs_plot(
                 canvas_widget(LiveLoudnessPainter { loud: loud.clone() })
                     .width(Length::Fill)
                     .height(Length::Fill),
@@ -547,9 +553,138 @@ impl<M> canvas::Program<M> for RangeBarPainter {
     }
 }
 
-/// The −60..0 dBFS scale of the span bar.
-const DYN_LO: f64 = -60.0;
-const DYN_HI: f64 = 0.0;
+/// The −60..0 dBFS scale of the span bar, the loudness plot over it and
+/// the live contour.
+const DYN_LO: f64 = DYNAMICS_DBFS.0;
+const DYN_HI: f64 = DYNAMICS_DBFS.1;
+
+/// The scale's marks: every 12 dB down from its top.
+const DYN_STEP_DB: f64 = 12.0;
+
+/// How wide the loudness plot's dBFS labels are, left of it: the span
+/// row's label's, so the plot and the span bar start at one x.
+const DYN_AXIS_WIDTH: f32 = 48.0;
+
+/// Where `db` sits on the loudness plot `height` tall: 0 dBFS at its top,
+/// −60 at its foot, a level past either held to it.
+pub fn dyn_plot_y(db: f64, height: f64) -> f64 {
+    (1.0 - clamp_f64((db - DYN_LO) / (DYN_HI - DYN_LO), 0.0, 1.0)) * height
+}
+
+/// The marks on the loudness plot's scale, top to bottom: each level
+/// (dBFS) and its label, the top's with its unit as the span bar's end
+/// reads ("0 dBFS", "−12" … "−60"). The plot had no scale, and ranged to
+/// the take's own peak it read a quiet take as loud as a loud one.
+pub fn dyn_scale_marks() -> Vec<(f64, String)> {
+    let steps = round_to_i64((DYN_HI - DYN_LO) / DYN_STEP_DB);
+    (0..=steps)
+        .map(|i| {
+            let db = DYN_HI - i as f64 * DYN_STEP_DB;
+            let figure = round_to_i64(db).to_string().replacen('-', "\u{2212}", 1);
+            let label = if i == 0 {
+                format!("{figure} dBFS")
+            } else {
+                figure
+            };
+            (db, label)
+        })
+        .collect()
+}
+
+/// `plot` (the take's loudness or the mic's) on the dBFS scale: its labels
+/// left of the well ([`DynScaleLabels`]), its guides under the plot
+/// ([`DynGuides`]).
+fn dbfs_plot<'a, M: 'a>(plot: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    row![
+        canvas_widget(DynScaleLabels)
+            .width(DYN_AXIS_WIDTH)
+            .height(Length::Fill),
+        plot_well(stack![
+            canvas_widget(DynGuides)
+                .width(Length::Fill)
+                .height(Length::Fill),
+            plot.into(),
+        ]),
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
+/// The loudness plot's dBFS labels ([`dyn_scale_marks`]) in `TEXT_FAINT`,
+/// right-aligned 6 px from the column's edge at their levels' heights: the
+/// top's hanging from the plot's top, the foot's standing on its foot, the
+/// rest centred on their guides.
+struct DynScaleLabels;
+
+impl<M> canvas::Program<M> for DynScaleLabels {
+    type State = canvas::Cache;
+
+    fn draw(
+        &self,
+        cache: &canvas::Cache,
+        renderer: &Renderer,
+        _: &Theme,
+        bounds: Rectangle,
+        _: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let size = bounds.size();
+        vec![cache.draw(renderer, size, |frame| {
+            let marks = dyn_scale_marks();
+            let last = marks.len().saturating_sub(1);
+            for (i, (db, label)) in marks.into_iter().enumerate() {
+                let align_y = match i {
+                    0 => Vertical::Top,
+                    i if i == last => Vertical::Bottom,
+                    _ => Vertical::Center,
+                };
+                frame.fill_text(canvas::Text {
+                    content: label,
+                    position: Point::new(
+                        size.width - 6.0,
+                        dyn_plot_y(db, f64::from(size.height)) as f32,
+                    ),
+                    color: Studio::TEXT_FAINT,
+                    size: Pixels(type_scale::AXIS),
+                    line_height: text::NATURAL,
+                    font: tabular_font(font::REGULAR),
+                    align_x: Alignment::Right,
+                    align_y,
+                    ..canvas::Text::default()
+                });
+            }
+        })]
+    }
+}
+
+/// The loudness plot's guides: a faint 1 px line at each of its scale's
+/// marks between its top and its foot (−12 … −48 dBFS), on whole pixels.
+struct DynGuides;
+
+impl<M> canvas::Program<M> for DynGuides {
+    type State = canvas::Cache;
+
+    fn draw(
+        &self,
+        cache: &canvas::Cache,
+        renderer: &Renderer,
+        _: &Theme,
+        bounds: Rectangle,
+        _: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let size = bounds.size();
+        vec![cache.draw(renderer, size, |frame| {
+            let marks = dyn_scale_marks();
+            for (db, _) in &marks[1..marks.len().saturating_sub(1)] {
+                let y = (dyn_plot_y(*db, f64::from(size.height)) as f32).floor() + 0.5;
+                frame.stroke(
+                    &Path::line(Point::new(0.0, y), Point::new(size.width, y)),
+                    Stroke::default().with_color(Studio::GRID).with_width(1.0),
+                );
+            }
+        })]
+    }
+}
 
 /// Where `db` sits on the span bar `width` wide.
 pub fn dyn_bar_x(db: f64, width: f64) -> f64 {
@@ -612,8 +747,7 @@ pub fn live_loudness_runs(loud: &[f64], width: f64, height: f64) -> Vec<Vec<(f64
     if n < 2 {
         return Vec::new();
     }
-    let (min_db, max_db) = (-60.0, 0.0);
-    let y = |db: f64| (1.0 - (clamp_f64(db, min_db, max_db) - min_db) / (max_db - min_db)) * height;
+    let y = |db: f64| dyn_plot_y(db, height);
     let mut runs: Vec<Vec<(f64, f64)>> = Vec::new();
     let mut started = false;
     for (i, &v) in loud.iter().enumerate() {
