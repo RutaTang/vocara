@@ -1461,8 +1461,10 @@ impl canvas::Program<Message> for VerticalFader<'_> {
                 let p = cursor.position_over(bounds)?;
                 let dy = p.y - bounds.y;
                 let now = tap_time();
+                // Saturating: a test's events' clock can go back (std
+                // documents that `duration_since` may panic then).
                 let double = state.last_click.take().is_some_and(|(at, up)| {
-                    now.duration_since(up) <= DOUBLE_TAP_TIMEOUT
+                    now.saturating_duration_since(up) <= DOUBLE_TAP_TIMEOUT
                         && at.distance(p) <= DOUBLE_TAP_SLOP
                 });
                 let (level, grab) = if double {

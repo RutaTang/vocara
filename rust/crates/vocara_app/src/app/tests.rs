@@ -379,8 +379,11 @@ fn a_page_that_leaves_takes_its_dialog_with_it() {
 
 /// What a press in the window's title-bar band that pans, then a double
 /// tap there, report on the app's view: whether it dragged the window and
-/// zoomed it, and what else it did.
+/// zoomed it, and what else it did. Each handed in on the events' clock
+/// 100 ms after the last (`tick`): 60 ms apart on the wall clock, a busy
+/// machine could put the taps past the double tap's 300 ms.
 fn moves_from_the_band(app: &App) -> (bool, bool, Vec<Message>) {
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
     use iced::{mouse, Event, Point};
     let at = Point::new(420.0, 20.0);
     let press = || Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
@@ -388,16 +391,16 @@ fn moves_from_the_band(app: &App) -> (bool, bool, Vec<Message>) {
     let mut ui = iced_test::simulator(app.view());
     ui.point_at(at);
     let moved = Point::new(at.x + 10.0, at.y);
-    let _ = ui.simulate([
-        press(),
-        Event::Mouse(mouse::Event::CursorMoved { position: moved }),
-        release(),
-    ]);
-    std::thread::sleep(std::time::Duration::from_millis(60));
+    let _ = handled_at(tick(), || {
+        ui.simulate([
+            press(),
+            Event::Mouse(mouse::Event::CursorMoved { position: moved }),
+            release(),
+        ])
+    });
     ui.point_at(at);
-    let _ = ui.simulate([press(), release()]);
-    std::thread::sleep(std::time::Duration::from_millis(60));
-    let _ = ui.simulate([press(), release()]);
+    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
     let mut dragged = false;
     let mut zoomed = false;
     let mut rest = Vec::new();
