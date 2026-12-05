@@ -416,7 +416,9 @@ pub fn confirm_delete_bus(practice: &SongPractice, bus: &FxBus) -> ConfirmDialog
         .clone()
         .filter(|b| b.output_bus_id.as_deref() == Some(id))
         .count();
-    let sends = takes.flat_map(|t| t.sends.iter()).chain(buses.flat_map(|b| b.sends.iter()));
+    let sends = takes
+        .flat_map(|t| t.sends.iter())
+        .chain(buses.flat_map(|b| b.sends.iter()));
     let sends = sends.filter(|s| s.bus_id == id).count();
     let mut body = "This removes the FX bus and its effects.".to_string();
     let routed: Vec<String> = [

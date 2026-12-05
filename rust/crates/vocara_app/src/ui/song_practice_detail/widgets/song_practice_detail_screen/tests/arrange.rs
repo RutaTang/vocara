@@ -782,7 +782,12 @@ fn a_delete_question_lists_what_goes_with_one_and() {
     use update::removes;
     let clip = "the clip at 0:06";
     let cases = [
-        (Some("its audio file"), 0, 0, "the clip at 0:06 and its audio file"),
+        (
+            Some("its audio file"),
+            0,
+            0,
+            "the clip at 0:06 and its audio file",
+        ),
         (
             Some("its audio file"),
             1,
