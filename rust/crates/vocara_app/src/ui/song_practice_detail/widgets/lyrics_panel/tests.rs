@@ -1409,6 +1409,98 @@ fn a_note_tile_seeks_then_edits_its_note() {
     );
 }
 
+// A note of twenty sentences filled the Notes tab, more than 30 lines,
+// and pushed every later note out of sight. A card shows three lines of
+// it at most, cut at the end, and the whole note in a tooltip while it is
+// cut; a tap still seeks to it and opens it whole in the editor.
+#[test]
+fn a_long_note_shows_three_lines_and_reads_whole_in_a_tooltip() {
+    // The tip's fill is the card's, which lifts under the pointer: what
+    // tells it is its outline and text.
+    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
+    let long = "Keep the onset soft and let the air lead the tone. ".repeat(20);
+    let long = long.trim_end().to_string();
+    let mut take = annotated_take(AudioTrackKind::Vocal);
+    let mut second = take.notes[0].clone();
+    second.id = "n2".into();
+    second.position_ms = 20_000;
+    second.end_ms = None;
+    second.content = long.clone();
+    take.notes.push(second);
+    let mut vm = Vm::reading(Vec::new());
+    vm.tab = RightTab::Notes;
+    vm.track = Some(take);
+    let state = LyricsPanelState::new();
+    let size = Size::new(300.0, 600.0);
+    let mut ui = PanelUi::new(size);
+    let cut = bounds_of(&mut ui, &state, &vm, &long)
+        .expect("the long note")
+        .bounds();
+    assert_eq!(cut.height, NOTE_LINES as f32 * type_scale::LINE, "{cut:?}");
+    let short = bounds_of(&mut ui, &state, &vm, "breathy onset")
+        .expect("the short note")
+        .bounds();
+    assert_eq!(short.height, type_scale::LINE, "a short one as it was");
+    let text = vm.text.clone();
+    let as_text = move || text.clone();
+    let view = || right_panel(&state, vm.data(&as_text));
+    assert!(
+        tip_fades_in(size, cut.center(), view),
+        "cut: whole in a tip"
+    );
+    assert!(!tip_fades_in(size, short.center(), view), "whole: none");
+    assert_eq!(
+        tap_label(&mut ui, &state, &vm, &long),
+        vec![
+            Message::Seek(Duration::from_millis(20_000)),
+            Message::EditNote {
+                track_id: "t1".into(),
+                note_id: "n2".into()
+            },
+        ]
+    );
+}
+
+// The Notes and Techniques cards showed nothing under the pointer, though
+// a click on one seeks to it (and opens a note). A card lifts there now,
+// as the app's clickable rows and cards show hover.
+#[test]
+fn a_notes_or_techniques_card_lifts_under_the_pointer() {
+    use crate::ui::core::widgets::animated::testing::{near, over, Frames, MS};
+    for (tab, label) in [
+        (RightTab::Notes, "breathy onset"),
+        (RightTab::Techniques, "Twang"),
+    ] {
+        let mut vm = Vm::reading(Vec::new());
+        vm.tab = tab;
+        vm.track = Some(annotated_take(AudioTrackKind::Vocal));
+        let state = LyricsPanelState::new();
+        let size = Size::new(300.0, 600.0);
+        let mut ui = PanelUi::new(size);
+        let words = bounds_of(&mut ui, &state, &vm, label)
+            .expect(label)
+            .bounds();
+        // On the card's fill, just above its words.
+        let at = Point::new(words.x + 2.0, words.y - 3.0);
+        let text = vm.text.clone();
+        let as_text = move || text.clone();
+        let view = || right_panel(&state, vm.data(&as_text));
+        let mut window = Frames::new(size);
+        let t0 = std::time::Instant::now();
+        window.frame(view(), &[], t0);
+        let rest = window.pixel(at);
+        assert!(near(rest, Studio::SURFACE), "{tab:?}: {rest:?}");
+        window.point_at(at);
+        window.frame(view(), &[], t0 + 16 * MS);
+        let lifted = window.pixel(at);
+        assert!(
+            near(lifted, over(TILE_HOVER, Studio::SURFACE)) && !near(lifted, rest),
+            "{tab:?}: {lifted:?}"
+        );
+        assert_eq!(window.interaction(), mouse::Interaction::Pointer);
+    }
+}
+
 #[test]
 fn a_technique_tile_seeks_and_only_its_button_removes() {
     let mut vm = Vm::reading(Vec::new());
@@ -1453,7 +1545,9 @@ fn a_technique_tiles_trash_says_it_removes_the_marker() {
 // technique's tip says so, the name with it while cut.
 #[test]
 fn a_cut_technique_name_in_a_row_reads_whole_in_a_tooltip() {
-    use crate::ui::core::widgets::material_tooltip::testing::shows_tip;
+    // The tip's fill is the card's, which lifts under the pointer: what
+    // tells it is its outline and text.
+    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
     use iced_test::selector::{Candidate, Target};
     let long = "Extremely long technique name that the panel cannot show, number twelve";
     let mut take = annotated_take(AudioTrackKind::Vocal);
@@ -1495,10 +1589,10 @@ fn a_cut_technique_name_in_a_row_reads_whole_in_a_tooltip() {
         let text = vm.text.clone();
         let as_text = move || text.clone();
         let view = || right_panel(&state, vm.data(&as_text));
-        assert!(shows_tip(size, cut.center(), view), "deleted: {deleted}");
+        assert!(tip_fades_in(size, cut.center(), view), "deleted: {deleted}");
         // A short name has none; a deleted one says it was deleted.
         assert_eq!(
-            shows_tip(size, whole.center(), view),
+            tip_fades_in(size, whole.center(), view),
             deleted,
             "deleted: {deleted}"
         );

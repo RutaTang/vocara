@@ -79,8 +79,8 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::widget::canvas::{self, Frame, Geometry};
 use iced::widget::text::{Alignment, Wrapping};
 use iced::widget::{
-    button, canvas as canvas_widget, center, column, container, responsive, row, stack, Column,
-    Space,
+    button, canvas as canvas_widget, center, column, container, hover, responsive, row, stack,
+    Column, Space,
 };
 use iced::{
     keyboard, mouse, widget, Border, Color, Element, Event, Length, Padding, Pixels, Point,
@@ -2001,35 +2001,69 @@ fn time_chip<'a>(start_ms: i64, end_ms: Option<i64>) -> Element<'a, Message> {
 }
 
 /// A card: `content` on `SURFACE` with an inset `BORDER` outline, radius 8
-/// (padded `padding`, inside it), 6 px over the next.
+/// (padded `padding`, inside it).
 fn tile<'a>(content: Element<'a, Message>, padding: Padding) -> Element<'a, Message> {
-    container(
-        container(content)
-            .padding(padding)
-            .width(Length::Fill)
-            // Nothing the user wrote draws past the card.
-            .clip(true)
-            .style(|_| boxed(Some(Studio::SURFACE), radius::CARD, Some(Studio::BORDER))),
-    )
-    .padding(Padding {
-        bottom: 6.0,
-        ..Padding::ZERO
-    })
-    .into()
+    container(content)
+        .padding(padding)
+        .width(Length::Fill)
+        // Nothing the user wrote draws past the card.
+        .clip(true)
+        .style(|_| boxed(Some(Studio::SURFACE), radius::CARD, Some(Studio::BORDER)))
+        .into()
 }
 
-/// `_NoteTile`: the note's time and text (and its take's name, in the
-/// all-notes list); a tap reports `on_tap`, in order.
+/// A [`tile`] a tap acts on ([`tap_area`]), 6 px over the next. Under the
+/// pointer it lifts as the app's other clickable rows and cards show
+/// hover: a touch lighter ([`TILE_HOVER`] over it, about `HOVER`) with a
+/// `BORDER_STRONG` outline. It showed nothing, though a tap opens or seeks.
+fn tap_tile<'a>(
+    content: Element<'a, Message>,
+    padding: Padding,
+    on_tap: Vec<Message>,
+) -> Element<'a, Message> {
+    let lift = container(Space::new().width(Length::Fill).height(Length::Fill))
+        .style(|_| boxed(Some(TILE_HOVER), radius::CARD, Some(Studio::BORDER_STRONG)));
+    container(tap_area(hover(tile(content, padding), lift), on_tap))
+        .padding(Padding {
+            bottom: 6.0,
+            ..Padding::ZERO
+        })
+        .into()
+}
+
+/// What a hovered card draws over itself: `SURFACE` under it reads about
+/// as `HOVER`, its words as they were.
+pub const TILE_HOVER: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.03);
+
+/// How many lines of a note its card shows: a long note filled the tab and
+/// pushed the others out of sight. The rest reads in a tooltip, and in the
+/// editor a tap opens.
+pub const NOTE_LINES: usize = 3;
+
+/// How wide a cut note's tooltip grows before it wraps.
+const NOTE_TIP_WIDTH: f32 = 320.0;
+
+/// `_NoteTile`: the note's time and text, at most [`NOTE_LINES`] lines of
+/// it cut at the end and whole in a tooltip while cut (and its take's name,
+/// in the all-notes list); a tap reports `on_tap`, in order.
 fn note_tile<'a>(
     note: &'a PracticeNote,
     subtitle: Option<&'a str>,
     on_tap: Vec<Message>,
 ) -> Element<'a, Message> {
-    let mut words = column![text(note.content.as_str())
-        .size(type_scale::BODY)
-        .line_height(iced::Pixels(type_scale::LINE))
-        .color(Studio::TEXT_PRIMARY)]
-    .width(Length::Fill);
+    let content = material_tooltip(
+        studio_text(note.content.as_str())
+            .size(type_scale::BODY)
+            .line_height(iced::Pixels(type_scale::LINE))
+            .color(Studio::TEXT_PRIMARY)
+            .width(Length::Fill)
+            .ellipsis(NOTE_LINES),
+        note.content.as_str(),
+        6.0,
+    )
+    .max_width(NOTE_TIP_WIDTH)
+    .when_cut();
+    let mut words = column![content].width(Length::Fill);
     if let Some(sub) = subtitle {
         words = words.push(Space::new().height(2)).push(
             studio_text(sub)
@@ -2044,7 +2078,7 @@ fn note_tile<'a>(
         Space::new().width(8),
         words
     ];
-    tap_area(tile(content.into(), Padding::from([9, 10])), on_tap)
+    tap_tile(content.into(), Padding::from([9, 10]), on_tap)
 }
 
 /// `_TechniquesView`: the selected take's technique markers, mirroring the
@@ -2141,10 +2175,7 @@ fn technique_tile<'a>(
         remove,
     ]
     .align_y(Vertical::Center);
-    tap_area(
-        tile(content.into(), ltrb(10.0, 5.0, 5.0, 5.0)),
-        vec![on_tap],
-    )
+    tap_tile(content.into(), ltrb(10.0, 5.0, 5.0, 5.0), vec![on_tap])
 }
 
 /// A tap target (`GestureDetector(onTap)` under a click cursor): a press and
