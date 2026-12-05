@@ -42,6 +42,7 @@ use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable};
 use crate::ui::core::widgets::gesture::{any_tap_event, barrier_holds, AnyTap};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon_stroked};
+use crate::ui::core::widgets::material_tooltip::name_tooltip;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::wrap::Wrap;
 
@@ -1263,17 +1264,23 @@ impl<'a, M: Clone + 'a> MenuRow<'a, M> {
         let (color, font) = label_style(&item);
         // One line, as the inspector's menus set a name: a long bus name
         // ("Long Reverb Hall Bus Name") was cut without an ellipsis; cut at
-        // its end, it read as its copy did. Cut in the middle, the end shows.
-        let mut labels = column![container(
-            studio_text(item.label)
-                .size(13.0)
-                .line_height(iced::Pixels(LABEL_LINE))
-                .font(font)
-                .color(color)
-                .ellipsis_middle()
-        )
-        .width(Length::Fill)
-        .clip(true)];
+        // its end, it read as its copy did. Cut in the middle, the end shows,
+        // and the whole name in a tooltip while it is cut (past the menu's
+        // widest), as everywhere a name is cut.
+        let name = item.label.clone();
+        let mut labels = column![name_tooltip(
+            container(
+                studio_text(item.label)
+                    .size(13.0)
+                    .line_height(iced::Pixels(LABEL_LINE))
+                    .font(font)
+                    .color(color)
+                    .ellipsis_middle()
+            )
+            .width(Length::Fill)
+            .clip(true),
+            name,
+        )];
         if let Some(subtitle) = item.subtitle {
             labels = labels.push(Space::new().height(2)).push(
                 text(subtitle)
@@ -1406,11 +1413,25 @@ impl<M: Clone> Widget<M, Theme, Renderer> for MenuRow<'_, M> {
         event: &Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
-        _renderer: &Renderer,
-        _clipboard: &mut dyn Clipboard,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, M>,
-        _viewport: &Rectangle,
+        viewport: &Rectangle,
     ) {
+        // The label's tooltip (a name cut short) follows the pointer and
+        // the frames; nothing in a row takes a press of its own.
+        if let Some(content) = layout.children().next() {
+            self.content.as_widget_mut().update(
+                &mut tree.children[0],
+                event,
+                content,
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+        }
         let state = tree.state.downcast_mut::<RowState>();
         let bounds = layout.bounds();
         let hovered = cursor.is_over(bounds);
@@ -1451,6 +1472,25 @@ impl<M: Clone> Widget<M, Theme, Renderer> for MenuRow<'_, M> {
         } else {
             mouse::Interaction::None
         }
+    }
+
+    // The label's tooltip, handed on to the menu (which hands it on to the
+    // window).
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, Theme, Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout.children().next()?,
+            renderer,
+            viewport,
+            translation,
+        )
     }
 }
 

@@ -99,7 +99,7 @@ use crate::ui::core::widgets::gesture::{
     tap_time, DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT, PRECISE_PAN_SLOP,
 };
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon_inherit};
-use crate::ui::core::widgets::material_tooltip::material_tooltip;
+use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
 use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_controls::{fader_db, studio_pan_knob, PAN_KNOB_SIZE};
@@ -641,9 +641,11 @@ fn output_row<'a>(output: Option<Element<'a, Message>>) -> Element<'a, Message> 
 /// an inset `BORDER_STRONG` outline (`CONTROL_ACTIVE` under the pointer
 /// when it opens a menu), 10 px `TEXT_SECONDARY`, 8 px in; as wide as the
 /// strip allows, a bus's name cut in the middle (its end tells it from its
-/// copy).
+/// copy), and whole in a tooltip while cut, as the strip's title and the
+/// inspector's Output are: "Long…lipsis" could be read only by opening
+/// the menu.
 fn output_face<'a>(label: &str, live: bool) -> Element<'a, Message> {
-    animated_container(
+    let face = animated_container(
         studio_text(label.to_string())
             .size(type_scale::AXIS)
             .line_height(iced::Pixels(14.0))
@@ -665,8 +667,8 @@ fn output_face<'a>(label: &str, live: bool) -> Element<'a, Message> {
             Studio::BORDER_STRONG,
             1.0,
         )
-    })
-    .into()
+    });
+    name_tooltip(face, label)
 }
 
 /// The output's pop-up, opening its destinations (Master first) in a menu
