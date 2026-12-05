@@ -297,6 +297,17 @@ pub fn drag_region<'a, M: Clone + 'a>(
     .into()
 }
 
+/// Hands `event`, when it is a primary press in the title-bar band, on to
+/// the [`drag_region`] around, as a [`window_backdrop`] does one nothing in
+/// it took: for a surface that keeps the press from all it holds (a dialog
+/// while it settles, `confirm_dialog::settling`), whose part of the band is
+/// still the window's.
+pub fn let_band_press_through(event: &Event, cursor: mouse::Cursor) {
+    if is_band_press(event, cursor) {
+        LET_THROUGH.set(cursor.position());
+    }
+}
+
 /// `content` as a surface over the whole window (a dialog's barrier, a
 /// full-window view) whose part of the title-bar band is still the
 /// window's: a primary press there that nothing in it took goes on to the

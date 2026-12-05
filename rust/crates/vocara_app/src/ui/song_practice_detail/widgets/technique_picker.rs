@@ -48,7 +48,7 @@ use vocara_model::util::dart_string;
 
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{self, font, Studio};
-use crate::ui::core::widgets::confirm_dialog::{self, barrier, Fade};
+use crate::ui::core::widgets::confirm_dialog::{self, barrier, settling, Fade};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::focus_traversal::focus_scope;
 use crate::ui::core::widgets::material_tooltip::name_tooltip;
@@ -504,8 +504,9 @@ fn hint(label: &str) -> Element<'_, Message> {
 
 /// `content` over the studio dialogs' dismissible barrier
 /// (`Color(0xB0000000)`), as `confirm_dialog::modal` draws it: a tap on the
-/// barrier cancels, the card takes its own taps, Escape cancels and no key
-/// reaches what lies beneath. Both at `fade` (the card as one layer).
+/// barrier cancels, the card takes its own taps (neither while it settles,
+/// `confirm_dialog::settling`), Escape cancels and no key reaches what lies
+/// beneath. Both at `fade` (the card as one layer).
 /// Centred across; down, hung from the top of a box as tall as the card at
 /// its tallest ([`CARD_MAX_HEIGHT`]), centred, so it keeps its place as the
 /// list filters. Up and Down move the highlight ([`ArrowKeys`]) and Return
@@ -515,7 +516,7 @@ fn modal(content: Element<'_, Message>, fade: Fade) -> Element<'_, Message> {
     let card = container(opaque(fade.card(content)))
         .height(CARD_MAX_HEIGHT + 2.0 * CARD_MARGIN)
         .align_y(Vertical::Top);
-    let layers = stack![barrier, center(card)];
+    let layers = settling(stack![barrier, center(card)]);
     let modal = Wrap::<Message, ()>::new(
         // A dialog route's scope: Tab goes round its fields.
         focus_scope(layers),

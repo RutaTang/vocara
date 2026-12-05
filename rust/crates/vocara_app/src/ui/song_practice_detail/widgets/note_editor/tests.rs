@@ -198,6 +198,39 @@ fn click_barrier(ui: &mut Simulator<'_, Message>) {
     let _ = ui.simulate(iced_test::simulator::click());
 }
 
+/// It comes up where the click that opened it was (a note on the
+/// timeline): like every dialog it takes no click while it settles, so
+/// that click's second press neither cancels nor saves it.
+#[test]
+fn it_takes_no_click_while_it_settles() {
+    let settle = confirm_dialog::settle();
+    use iced::time::Instant;
+    use iced::window::RedrawRequest;
+    let frame = |at| iced::Event::Window(iced::window::Event::RedrawRequested(at));
+    let t0 = Instant::now();
+    let existing = note(0, None, "breath");
+    let mut editor = NoteEditor::new(Some(&existing), Duration::ZERO, None, normalize);
+    // Its first frame asks for one by the end of the settle.
+    let asked = confirm_dialog::testing::frames_ask(editor.view(), &[t0]);
+    assert!(
+        matches!(asked[..], [RedrawRequest::At(at)] if at <= t0 + settle),
+        "{asked:?}"
+    );
+    let steps = drive(&mut editor, |ui| {
+        let _ = ui.simulate([frame(t0)]);
+        ui.click("Cancel").expect("the cancel button");
+        ui.click("Save").expect("the save button");
+        ui.click("Delete").expect("the delete button");
+        click_barrier(ui);
+    });
+    assert_eq!(steps, []);
+    let steps = drive(&mut editor, |ui| {
+        let _ = ui.simulate([frame(t0), frame(t0 + settle)]);
+        ui.click("Cancel").expect("the cancel button");
+    });
+    assert_eq!(steps, [Step::Closed(None)]);
+}
+
 #[test]
 fn the_barrier_keeps_a_note_with_unsaved_text_open() {
     // A stray click outside the card threw the typed text away silently.

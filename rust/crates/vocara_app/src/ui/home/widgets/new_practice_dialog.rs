@@ -66,4 +66,55 @@ mod tests {
             Some(DialogResult::Text(None))
         );
     }
+
+    /// A double click on a menu's "Rename…" opened its prompt with the first
+    /// click, and the second came down on the prompt: outside the field its
+    /// press took the field's focus, so typing went nowhere, and on the
+    /// barrier it closed the prompt it had just opened. While the prompt
+    /// settles neither press nor release reaches anything in it: the field
+    /// keeps its focus and its selected text, and the prompt stays.
+    #[test]
+    fn a_click_as_a_rename_prompt_settles_leaves_its_field_focused_and_its_text_selected() {
+        use crate::ui::core::widgets::confirm_dialog::{settle, testing};
+        use crate::ui::core::widgets::toolbar;
+        use crate::ui::song_practice_detail::widgets::track_context_menu::rename_dialog;
+        use iced::mouse::{Button, Cursor, Event as Mouse};
+        use iced::{keyboard, window, Event, Point};
+        let t0 = iced::time::Instant::now();
+        let frame = |at| Event::Window(window::Event::RedrawRequested(at));
+        let click = vec![
+            Event::Mouse(Mouse::ButtonPressed(Button::Left)),
+            Event::Mouse(Mouse::ButtonReleased(Button::Left)),
+        ];
+        let typed =
+            iced_test::simulator::press_key(keyboard::Key::Character("X".into()), Some("X".into()));
+        let barrier = Point::new(5.0, toolbar::HEIGHT + 5.0);
+        for prompt in [
+            rename_practice_dialog("Practice 1"),
+            rename_dialog("Take 1"),
+        ] {
+            let title = prompt.title.clone();
+            let state = DialogState::new(prompt);
+            let on_title = iced_test::simulator(state.view())
+                .find(title.as_str())
+                .expect("the title")
+                .bounds()
+                .center();
+            let at = |point| Cursor::Available(point);
+            let messages = testing::opened_with(
+                state.view(),
+                state.focus(),
+                &[
+                    (Cursor::Unavailable, vec![frame(t0)]),
+                    (at(on_title), click.clone()),
+                    (at(barrier), click.clone()),
+                    (
+                        Cursor::Unavailable,
+                        vec![frame(t0 + settle() / 2), typed.clone()],
+                    ),
+                ],
+            );
+            assert_eq!(messages, [Message::Input("X".into())], "{title}");
+        }
+    }
 }
