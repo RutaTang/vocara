@@ -71,8 +71,9 @@ mod tests {
     /// click, and the second came down on the prompt: outside the field its
     /// press took the field's focus, so typing went nowhere, and on the
     /// barrier it closed the prompt it had just opened. While the prompt
-    /// settles neither press nor release reaches anything in it: the field
-    /// keeps its focus and its selected text, and the prompt stays.
+    /// settles neither press nor release reaches anything in it where that
+    /// click came down: the field keeps its focus and its selected text,
+    /// and the prompt stays.
     #[test]
     fn a_click_as_a_rename_prompt_settles_leaves_its_field_focused_and_its_text_selected() {
         use crate::ui::core::widgets::confirm_dialog::{settle, testing};
@@ -100,21 +101,22 @@ mod tests {
                 .expect("the title")
                 .bounds()
                 .center();
-            let at = |point| Cursor::Available(point);
-            let messages = testing::opened_with(
-                state.view(),
-                state.focus(),
-                &[
-                    (Cursor::Unavailable, vec![frame(t0)]),
-                    (at(on_title), click.clone()),
-                    (at(barrier), click.clone()),
-                    (
-                        Cursor::Unavailable,
-                        vec![frame(t0 + settle() / 2), typed.clone()],
-                    ),
-                ],
-            );
-            assert_eq!(messages, [Message::Input("X".into())], "{title}");
+            for at in [on_title, barrier] {
+                testing::opened_by_a_click(at, t0);
+                let messages = testing::opened_with(
+                    state.view(),
+                    state.focus(),
+                    &[
+                        (Cursor::Unavailable, vec![frame(t0)]),
+                        (Cursor::Available(at), click.clone()),
+                        (
+                            Cursor::Unavailable,
+                            vec![frame(t0 + settle() / 2), typed.clone()],
+                        ),
+                    ],
+                );
+                assert_eq!(messages, [Message::Input("X".into())], "{title} {at:?}");
+            }
         }
     }
 }

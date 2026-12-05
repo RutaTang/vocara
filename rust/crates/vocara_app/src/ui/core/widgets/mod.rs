@@ -15,6 +15,7 @@ pub mod focus_traversal;
 pub mod held_modifiers;
 pub mod holds_keyboard;
 pub mod keyed;
+pub mod last_press;
 pub mod line_icon;
 pub mod material_slider;
 pub mod material_switch;

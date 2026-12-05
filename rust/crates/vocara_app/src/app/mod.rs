@@ -935,7 +935,9 @@ impl App {
                 // dialog's barrier or a full-window view covers is the
                 // window's as well (`toolbar::window_backdrop`). The
                 // modifiers taken in before any of it has an event: a
-                // dialog takes their changes from the pages beneath.
+                // dialog takes their changes from the pages beneath. And
+                // each press, which a dialog that comes up after it settles
+                // around (`confirm_dialog::settling`).
                 held_modifiers::track(toolbar::drag_region(
                     layers,
                     Message::DragWindow,
