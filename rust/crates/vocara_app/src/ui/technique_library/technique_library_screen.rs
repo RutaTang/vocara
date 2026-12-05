@@ -607,7 +607,17 @@ impl TechniqueLibraryScreen {
             ));
         }
         let facets = vm.tag_facets();
-        let cap = tag_menu_cap(if untagged > 0 { 2 } else { 1 }, facets.len());
+        let above = if untagged > 0 { 2 } else { 1 };
+        // The checked row, which the menu opens scrolled to.
+        let checked = match vm.active_tag() {
+            Some(UNTAGGED_FILTER) if untagged > 0 => 1,
+            Some(_) => facets
+                .iter()
+                .position(|facet| vm.is_tag_active(&facet.tag))
+                .map_or(0, |i| above + i),
+            None => 0,
+        };
+        let cap = tag_menu_cap(above, facets.len(), checked);
         if !facets.is_empty() {
             // A 1 px separator, 4 above and below.
             items = items.push(container(rule()).padding([4, 6]));
@@ -915,11 +925,16 @@ const MENU_MAX_HEIGHT: f32 = 440.0;
 const MENU_SEPARATOR: f32 = 9.0;
 
 /// How tall the tag menu is allowed to be, with `above` rows over the
-/// separator and `tags` rows under it: [`MENU_MAX_HEIGHT`], or, when its
-/// rows go past that, to the middle of the last row it reaches, so a menu
-/// that scrolls reads as one where it is cut (`track_context_menu`'s
-/// `scrolling_list_cap`).
-fn tag_menu_cap(above: usize, tags: usize) -> f32 {
+/// separator, `tags` rows under it, and the row at `checked` (counted from
+/// the top) checked: at most [`MENU_MAX_HEIGHT`], and, when its rows go
+/// past that, cut into a row at each end that hides more, as near that
+/// row's middle as it can be, so a menu that scrolls reads as one where it
+/// is cut (`track_context_menu`'s `scrolling_list_cap`). It opens scrolled
+/// to the checked row, centred where the list allows (`anchored`), so the
+/// ends it shows depend on that row: cut only at its bottom, a menu opened
+/// scrolled to its end showed a whole row at its top, and nothing said
+/// that "All tags" lay above it.
+fn tag_menu_cap(above: usize, tags: usize, checked: usize) -> f32 {
     let row = height::PANEL_BUTTON;
     let separator = if tags > 0 { MENU_SEPARATOR } else { 0.0 };
     let whole = 2.0 * MENU_PADDING + (above + tags) as f32 * row + separator;
@@ -927,12 +942,42 @@ fn tag_menu_cap(above: usize, tags: usize) -> f32 {
         return MENU_MAX_HEIGHT;
     }
     // The top of each row, the tags' after the separator.
-    let top = |i: usize| MENU_PADDING + i as f32 * row + if i >= above { separator } else { 0.0 };
-    (0..above + tags)
-        .map(|i| top(i) + row / 2.0)
-        .take_while(|&middle| middle <= MENU_MAX_HEIGHT)
-        .last()
-        .unwrap_or(MENU_MAX_HEIGHT)
+    let tops: Vec<f32> = (0..above + tags)
+        .map(|i| MENU_PADDING + i as f32 * row + if i >= above { separator } else { 0.0 })
+        .collect();
+    let checked = tops.get(checked).copied().unwrap_or(MENU_PADDING);
+    // How far an edge at `y` is from the middle of the row it cuts; `None`
+    // where it cuts no row (in the separator or the padding).
+    let off_middle = |y: f32| {
+        tops.iter()
+            .find(|&&top| top <= y && y < top + row)
+            .map(|&top| (y - top - row / 2.0).abs())
+    };
+    // Each height from the most down by half pixels, over two rows: how
+    // far its ends that hide more cut from their rows' middles (the worse
+    // of the two), where the menu opens scrolled.
+    let cut = |height: f32| {
+        let y = (checked + row / 2.0 - height / 2.0).clamp(0.0, whole - height);
+        let mut worst = 0.0_f32;
+        for (hides, edge) in [(y > 0.0, y), (y + height < whole, y + height)] {
+            if hides {
+                worst = worst.max(off_middle(edge)?);
+            }
+        }
+        Some(worst)
+    };
+    (0..=(4.0 * row) as usize)
+        .map(|i| MENU_MAX_HEIGHT - i as f32 / 2.0)
+        .filter_map(|height| cut(height).map(|worst| (height, worst)))
+        // The nearest the middle; of those, the tallest (the first).
+        .fold(
+            None,
+            |best: Option<(f32, f32)>, (height, worst)| match best {
+                Some((_, best_worst)) if best_worst <= worst => best,
+                _ => Some((height, worst)),
+            },
+        )
+        .map_or(MENU_MAX_HEIGHT, |(height, _)| height)
 }
 
 /// How the grid lays out at a content `width` (the page's, its padding
