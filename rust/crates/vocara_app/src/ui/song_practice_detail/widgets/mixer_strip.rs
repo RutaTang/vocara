@@ -1196,7 +1196,9 @@ pub fn level_after_drag(from: f64, dx: f64) -> f64 {
 /// knob: a 270° track, a 6.5 px cap with its pointer) for a level from 0
 /// to 1, its value arc from the start of the track; its reading under it
 /// at 10 px. Drag sideways to set it (the release commits the audio
-/// gains); disabled, it is drawn at 35 % and takes no input.
+/// gains); a double click puts it back where it starts, off, as the pan
+/// knob's re-centers and the faders go back to 0 dB (it had none);
+/// disabled, it is drawn at 35 % and takes no input.
 fn level_knob<'a>(value: f64, readout: String, enabled: bool) -> Element<'a, Message> {
     let knob: Element<'a, Message> = canvas_widget(LevelKnob {
         value: value.clamp(0.0, 1.0),
@@ -1238,6 +1240,12 @@ struct LevelKnob {
 struct KnobDrag {
     from: Option<(f32, f64)>,
     moved: bool,
+    /// Where the press went down, and whether it has travelled since, so
+    /// it is no click.
+    at: Option<Point>,
+    dragged: bool,
+    /// The last click's release: where and when (for a double click).
+    last_click: Option<(Point, Instant)>,
 }
 
 impl canvas::Program<Message> for LevelKnob {
@@ -1256,20 +1264,48 @@ impl canvas::Program<Message> for LevelKnob {
         match event {
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let p = cursor.position_over(bounds)?;
-                *state = KnobDrag {
-                    from: Some((p.x, self.value)),
-                    moved: false,
+                let now = tap_time();
+                // Saturating: a test's events' clock can go back.
+                let double = state.last_click.take().is_some_and(|(at, up)| {
+                    now.saturating_duration_since(up) <= DOUBLE_TAP_TIMEOUT
+                        && at.distance(p) <= DOUBLE_TAP_SLOP
+                });
+                // Reset, held there: a drag on goes on from it, and the
+                // release commits it.
+                let from = if double {
+                    AppSettingsService::DEFAULT_MONITOR_GAIN
+                } else {
+                    self.value
                 };
-                Some(canvas::Action::capture())
+                *state = KnobDrag {
+                    from: Some((p.x, from)),
+                    moved: double,
+                    at: Some(p),
+                    dragged: double,
+                    last_click: None,
+                };
+                Some(if double {
+                    canvas::Action::publish(Message::SetMonitorGainLive { gain: from })
+                        .and_capture()
+                } else {
+                    canvas::Action::capture()
+                })
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 let (x, from) = state.from?;
                 state.moved = true;
+                state.dragged |= state
+                    .at
+                    .is_some_and(|at| at.distance(*position) > PRECISE_PAN_SLOP);
                 let gain = level_after_drag(from, f64::from(position.x - x));
                 Some(canvas::Action::publish(Message::SetMonitorGainLive { gain }).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 state.from.take()?;
+                let at = state.at.take();
+                state.last_click = at
+                    .filter(|_| !std::mem::take(&mut state.dragged))
+                    .map(|at| (at, tap_time()));
                 let moved = std::mem::take(&mut state.moved);
                 Some(if moved {
                     canvas::Action::publish(Message::CommitAudioGains).and_capture()

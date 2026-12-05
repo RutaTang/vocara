@@ -785,6 +785,14 @@ impl AppSettingsService {
     pub const RECORDING_OFFSET_MIN_MS: f64 = -250.0;
     pub const RECORDING_OFFSET_MAX_MS: f64 = 250.0;
 
+    /// The monitor reverb's wet amount before any is chosen, which the
+    /// settings' slider goes back to on a double click.
+    pub const DEFAULT_MONITOR_REVERB_WET: f64 = DEFAULT_MONITOR_REVERB_WET;
+
+    /// How loud the singer hears themselves before they choose: off. The
+    /// mixer's monitor knob goes back to it on a double click.
+    pub const DEFAULT_MONITOR_GAIN: f64 = DEFAULT_MONITOR_GAIN;
+
     /// The settings over `storage`, with the live CoreAudio device queries.
     pub fn new(storage: Arc<dyn SettingsStorage>) -> AppSettingsService {
         AppSettingsService::with_queries(storage, DeviceQueries::live())

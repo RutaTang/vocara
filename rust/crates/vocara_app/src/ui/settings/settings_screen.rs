@@ -1719,18 +1719,23 @@ fn notice<'a>(message: &'a str) -> Element<'a, Message> {
 
 /// The monitor reverb row: "Reverb", the thin slider (`DESIGN.md`, Slider)
 /// and its percentage, tabular, right-aligned. The slider's values are
-/// whole percents, as the Material slider's 0.01 steps were.
+/// whole percents, as the Material slider's 0.01 steps were. A double click
+/// puts it back at the amount it starts at, as the take offset below goes
+/// back to none and the mixer's levels to theirs.
 fn reverb_row<'a>(wet: f64) -> Element<'a, Message> {
     let value = wet.clamp(0.0, 1.0);
-    let reverb = container(thin_slider(
-        value as f32,
-        |wet| {
-            Message::Choose(Choice::MonitorReverb(
-                (f64::from(wet) * 100.0).round() / 100.0,
-            ))
-        },
-        Message::ReverbReleased,
-    ))
+    let reverb = container(
+        thin_slider(
+            value as f32,
+            |wet| {
+                Message::Choose(Choice::MonitorReverb(
+                    (f64::from(wet) * 100.0).round() / 100.0,
+                ))
+            },
+            Message::ReverbReleased,
+        )
+        .reset_to(AppSettingsService::DEFAULT_MONITOR_REVERB_WET as f32),
+    )
     .id(REVERB_SLIDER)
     .width(Length::Fill);
     container(

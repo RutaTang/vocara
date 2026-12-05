@@ -1369,6 +1369,44 @@ fn the_monitor_knob_sets_how_loud_you_hear_yourself() {
     assert_eq!(messages.last(), Some(&Message::CommitAudioGains));
 }
 
+// The monitor knob had no double click back to where it starts, where the
+// pan knob re-centers and the faders go back to 0 dB.
+#[test]
+fn a_double_click_puts_the_monitor_knob_back_off() {
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
+    let mic = MicInput {
+        monitor_gain: 0.5,
+        ..MicInput::default()
+    };
+    let tracks = one_take();
+    let view = || MixerStrip {
+        mic,
+        ..desk(&tracks, &[], true)
+    };
+    let mut ui = simulator(STRIP, view().view());
+    let at = monitor_knob(&mut ui, "50%");
+    ui.point_at(at);
+    // At successive ticks of the clock the knob times its clicks by.
+    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+    let first: Vec<_> = ui.into_messages().collect();
+    assert!(first.is_empty(), "a click alone sets nothing: {first:?}");
+    let mut ui = simulator(STRIP, view().view());
+    ui.point_at(at);
+    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert_eq!(
+        messages,
+        vec![
+            Message::SetMonitorGainLive {
+                gain: AppSettingsService::DEFAULT_MONITOR_GAIN
+            },
+            Message::CommitAudioGains,
+        ]
+    );
+    assert_eq!(AppSettingsService::DEFAULT_MONITOR_GAIN, 0.0);
+}
+
 #[test]
 fn a_locked_monitor_reads_speaker_and_ignores_the_pointer() {
     let mic = MicInput {
