@@ -136,6 +136,14 @@ impl PracticePreview {
         }
     }
 
+    /// Whether any take or backing of the practice has audio (a clip): the
+    /// preview then names the track it is of ([`PracticePreview::of_track`]),
+    /// its waveform drawn or not (its peaks may not be cached yet). Takes
+    /// with no clip have none.
+    pub fn has_audio(&self) -> bool {
+        !self.track_id.is_empty()
+    }
+
     /// The preview, its waveform of track `id`, tinted `color_value`.
     pub fn of_track(self, id: impl Into<String>, color_value: Option<i64>) -> PracticePreview {
         PracticePreview {
