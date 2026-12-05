@@ -1509,19 +1509,20 @@ fn the_notes_tab_counts_the_notes_it_lists() {
     }];
     let state = LyricsPanelState::new();
     let mut ui = PanelUi::new(Size::new(300.0, 600.0));
-    vm.track = Some(AudioTrack::new(
-        "t2",
-        AudioTrackKind::Vocal,
-        "Take 2",
-        at(),
-    ));
+    vm.track = Some(AudioTrack::new("t2", AudioTrackKind::Vocal, "Take 2", at()));
     assert!(bounds_of(&mut ui, &state, &vm, NO_NOTES_HINT).is_some());
-    assert!(bounds_of(&mut ui, &state, &vm, "1").is_none(), "Take 2's: none");
+    assert!(
+        bounds_of(&mut ui, &state, &vm, "1").is_none(),
+        "Take 2's: none"
+    );
     vm.track = Some(take);
     assert!(bounds_of(&mut ui, &state, &vm, "1").is_some(), "Take 1's");
     vm.track = None;
     assert!(bounds_of(&mut ui, &state, &vm, "All notes").is_some());
-    assert!(bounds_of(&mut ui, &state, &vm, "1").is_some(), "every take's");
+    assert!(
+        bounds_of(&mut ui, &state, &vm, "1").is_some(),
+        "every take's"
+    );
 }
 
 #[test]
