@@ -216,58 +216,103 @@ pub fn timbre_edge_frames(hop: i64, fft_size: i64) -> usize {
     ((fft_size.max(1) + hop - 1) / hop) as usize
 }
 
-/// How far the pitch moves, in semitones, within [`NOTE_CHANGE_MS`] for a
-/// note change ([`note_changes`]): the frames whose windows hold a change
-/// read two notes at once, the harmonics smeared as the pitch moves under
-/// them. A tone with no partials over 2 kHz rings at −98 dB on each note
-/// and at −66 and −62 dB across a legato step of 1.7 semitones, and the
-/// spike set the Ring curve's range, squashing both notes flat. A slower
-/// glide (a portamento of a few semitones a second) smears less, and is
-/// left in.
+/// How far a note's level moves at a note change ([`note_changes`]), in
+/// semitones: the frames whose windows hold a change read two notes at once,
+/// the harmonics smeared as the pitch moves under them. A tone with no
+/// partials over 2 kHz rings at −98 dB on each note and at −66 and −62 dB
+/// across a legato step of 1.7 semitones, and the spike set the Ring curve's
+/// range, squashing both notes flat. Between straight tones this is the
+/// threshold itself, whatever the pitch: a move of 0.99 semitone is no change,
+/// one of a semitone is (the Hz are `f32`, so the semitones carry a rounding
+/// of about a millionth, which the rule allows 0.0001 for). Sung with a
+/// vibrato, the level read over less than its cycle strays from the note's
+/// middle, so the threshold comes down with the vibrato's extent, by half of
+/// it, to [`NOTE_LEVEL_SEMITONES`]; a glide's notes are quiet, so for a glide
+/// it stays a semitone.
 pub const NOTE_CHANGE_SEMITONES: f64 = 1.0;
 
-/// How long a note change may take: [`NOTE_CHANGE_SEMITONES`] or more
-/// within this. A step sung legato glides there over a few frames: C5 to
-/// A4 over seven or more, under half a semitone each, so a rule between
-/// neighbouring frames left it in and the curves spiked there.
-pub const NOTE_CHANGE_MS: f64 = 80.0;
+/// The least a note's level moves at a change sung with a vibrato as wide as
+/// the change or wider (see [`NOTE_CHANGE_SEMITONES`]).
+pub const NOTE_LEVEL_SEMITONES: f64 = 0.5;
 
-/// How long the pitch stays past the middle of a note change on either
-/// side, for it to be one: longer than half the slowest vibrato's cycle
-/// (4.5 times a second: 111 ms). A vibrato swings as far and as fast as a
-/// step (a semitone and a half either way, 7.5 times a second, moves three
-/// semitones in 67 ms), but comes back across any level it crosses within
-/// half its cycle on one side or the other; a new note stays. Unless the
-/// new note and the old are sung with a vibrato as wide as the step
-/// between them (a semitone, with half a semitone or more either way):
-/// then both swing back across its middle, and no frame stays past it
-/// ([`NOTE_LEVEL_MS`]).
+/// How far the top and the bottom of the pitch's range each move, the same
+/// way, across a note change. A range that only grows or shrinks moves them
+/// apart: a vibrato widening as a note goes on, a straight tone breaking into
+/// one, or a stray octave from the pitch tracker.
+pub const NOTE_RANGE_SEMITONES: f64 = 0.4;
+
+/// How long each note holds on either side of a note change, for it to be
+/// one: a note, and its level, need that long. Shorter is a figure, cut
+/// nowhere: a tracker's octave slip, a neighbour note, a turn, a quick scoop
+/// out of one note and back. A slip or a neighbour note as long is two
+/// changes, cut at both ends. Notes of 150 ms (a scale at four notes a
+/// second) hold long enough.
 pub const NOTE_HOLD_MS: f64 = 128.0;
 
-/// How long the pitch is read over on either side of a note change sung
-/// with a vibrato as wide as the change ([`note_changes`]): about one
+/// How far each note's pitch is read on either side of a note change, for
+/// its level (the middle of its range) and its vibrato's extent: about one
 /// vibrato cycle (4.8 times a second), so that the highest and the lowest
-/// pitch over it are a peak and a trough, wherever the cycle starts, and
-/// their middle is the note's. Over a vibrato alone that middle is the
-/// same on both sides, at any rate from 3.5 to 7.5 times a second and up
-/// to a semitone and a half either way: it moves by 0.3 semitone at most,
-/// for the slowest and widest, of which this holds three quarters of a
-/// cycle.
+/// pitch are a peak and a trough. A reading stops sooner at a silence or at
+/// another note's jump ([`NOTE_JUMP_MS`]), so that it holds one note.
 pub const NOTE_LEVEL_MS: f64 = 210.0;
 
-/// How far the middle of the pitch's range over [`NOTE_LEVEL_MS`] moves
-/// across a note change sung with a vibrato: three quarters of
-/// [`NOTE_CHANGE_SEMITONES`], for a vibrato read over less than its cycle
-/// strays from its note's middle (see [`NOTE_LEVEL_MS`]).
-pub const NOTE_LEVEL_SEMITONES: f64 = 0.75;
+/// How much the pitch jumps at a note change, in semitones, net of the slope
+/// it moves at around the jump: the jump less the pitch's moves on the frames
+/// just before and just after it, scaled to the jump's length. A vibrato or a
+/// slide moves smoothly, so their slope on either side matches their move
+/// across, and a vibrato as wide and as fast as a semitone and a half either
+/// way, 8 times a second, nets less than this; a step between notes moves at
+/// once, and nets its size under any vibrato. The jump also moves more on its
+/// steepest frame than the pitch does on either frame beside it.
+pub const NOTE_JUMP_SEMITONES: f64 = 0.5;
 
-/// How far the top and the bottom of that range each move, the same way,
-/// across a note change sung with a vibrato. A range that only grows or
-/// shrinks moves them apart: a vibrato widening as a note goes on, a
-/// straight tone breaking into one, a stray octave from the pitch tracker,
-/// or a reach holding the two notes of a change a cycle or so away (which
-/// would cut there, not at the change).
-pub const NOTE_RANGE_SEMITONES: f64 = 0.3;
+/// How long a jump may take: 25 ms, two frames at 48 kHz. A step sung
+/// legato is a frame or two in the pitch track.
+pub const NOTE_JUMP_MS: f64 = 25.0;
+
+/// How long a jump may take when the pitch tracker smears a step: 45 ms.
+/// Over that long a fast vibrato's own curve strays from its slope by as
+/// much as its extent, so a jump longer than [`NOTE_JUMP_MS`] must net
+/// [`NOTE_JUMP_SEMITONES`] and the vibrato's extent either way; and it does
+/// not stop the readings of the notes around it.
+pub const NOTE_SMEAR_MS: f64 = 45.0;
+
+/// How long a glide between two quiet notes may take ([`NOTE_QUIET_MS`]):
+/// C5 to A4 glided over seven or more frames, under half a semitone each, so
+/// a rule between neighbouring frames left it in and the curves spiked
+/// there. A slower glide (a portamento of a few semitones a second) smears
+/// less, and is left in.
+pub const NOTE_GLIDE_MS: f64 = 150.0;
+
+/// How long each note around a glide ([`NOTE_GLIDE_MS`]) holds quiet: its
+/// pitch within [`NOTE_QUIET_SEMITONES`] over 180 ms. A slide under a light
+/// vibrato climbs in terraces, flat while the vibrato falls against it and
+/// steep while it rises with it: a slide of three semitones over 600 ms,
+/// under a vibrato of up to a third of a semitone either way 4.5 times a
+/// second, holds quiet for 170 ms at most.
+pub const NOTE_QUIET_MS: f64 = 180.0;
+
+/// How far the pitch of a quiet note ranges ([`NOTE_QUIET_MS`]), in
+/// semitones.
+pub const NOTE_QUIET_SEMITONES: f64 = 0.3;
+
+/// The longest frame (`hop` samples) that samples a vibrato finely enough
+/// to tell its swing from a jump: 12 ms, the hop at 44.1 kHz and over. On
+/// longer frames (a take at 32 kHz or under) a vibrato's swing is a frame or
+/// two, as a step is, and a slide's terraces are jumps; there only glides
+/// between quiet notes are changes, so a note change sung with a vibrato is
+/// not cut.
+pub const NOTE_VIBRATO_FRAME_MS: f64 = 12.0;
+
+/// The least a span of frames moves to be a jump or a glide, in semitones.
+const NOTE_MOVE_SEMITONES: f64 = 0.3;
+
+/// How close to its steepest a frame of a jump moves to be where it steps.
+const STEEPEST_TIE_SEMITONES: f64 = 0.02;
+
+/// What [`NOTE_CHANGE_SEMITONES`] and [`NOTE_QUIET_SEMITONES`] allow for the
+/// `f32` rounding of the Hz they are read from.
+const ROUNDING_SEMITONES: f64 = 1e-4;
 
 /// `ms` in frames of `hop` samples at `sample_rate`, at least one.
 fn frames_in(ms: f64, hop: i64, sample_rate: i64) -> usize {
@@ -277,50 +322,133 @@ fn frames_in(ms: f64, hop: i64, sample_rate: i64) -> usize {
     ((ms / 1000.0 * sample_rate as f64 / hop as f64).round() as usize).max(1)
 }
 
+/// The note-change rule's spans in frames of a framing ([`note_changes`]).
+#[derive(Clone, Copy, Debug)]
+struct NoteSpans {
+    /// [`NOTE_JUMP_MS`]; none on frames longer than [`NOTE_VIBRATO_FRAME_MS`].
+    jump: usize,
+    /// [`NOTE_SMEAR_MS`], at least `jump`; none where `jump` is none.
+    smear: usize,
+    /// [`NOTE_GLIDE_MS`].
+    glide: usize,
+    /// [`NOTE_QUIET_MS`] between a hold's first frame and its last.
+    quiet: usize,
+    /// [`NOTE_HOLD_MS`].
+    hold: usize,
+    /// [`NOTE_LEVEL_MS`], at least `hold`.
+    level: usize,
+}
+
+impl NoteSpans {
+    fn new(hop: i64, sample_rate: i64) -> Self {
+        let fine = hop > 0
+            && sample_rate > 0
+            && hop as f64 * 1000.0 / sample_rate as f64 <= NOTE_VIBRATO_FRAME_MS;
+        let jump = if fine {
+            frames_in(NOTE_JUMP_MS, hop, sample_rate)
+        } else {
+            0
+        };
+        let smear = if fine {
+            frames_in(NOTE_SMEAR_MS, hop, sample_rate).max(jump)
+        } else {
+            0
+        };
+        let hold = frames_in(NOTE_HOLD_MS, hop, sample_rate);
+        Self {
+            jump,
+            smear,
+            glide: frames_in(NOTE_GLIDE_MS, hop, sample_rate),
+            quiet: frames_in(NOTE_QUIET_MS, hop, sample_rate) + 1,
+            hold,
+            level: frames_in(NOTE_LEVEL_MS, hop, sample_rate).max(hold),
+        }
+    }
+
+    /// How many frames to either side whether a frame is a note change
+    /// reads: a jump's span, its notes' readings and the frames that tell
+    /// whether a jump stops them; or a glide's span and its holds.
+    fn reach(&self) -> usize {
+        (self.smear + self.level + self.jump).max(self.glide + self.quiet)
+    }
+}
+
 /// How many frames to either side a frame's steadiness reads
-/// ([`steady_frames_between`] its run's edges and [`note_changes`]): 25,
-/// 267 ms, at the defaults, how far the live monitor's averages run behind
+/// ([`steady_frames_between`] its run's edges and [`note_changes`]): 36,
+/// 384 ms, at the defaults, how far the live monitor's averages run behind
 /// the voice ([`SteadyStream`]).
 pub fn steady_reach(hop: i64, fft_size: i64, sample_rate: i64) -> usize {
-    let within = frames_in(NOTE_CHANGE_MS, hop, sample_rate);
-    let hold = frames_in(NOTE_HOLD_MS, hop, sample_rate);
-    let level = frames_in(NOTE_LEVEL_MS, hop, sample_rate);
-    timbre_edge_frames(hop, fft_size) + (within + hold).max(level + 1)
+    timbre_edge_frames(hop, fft_size) + NoteSpans::new(hop, sample_rate).reach()
+}
+
+/// How a span of frames moves from one note to another ([`note_changes`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MoveKind {
+    /// Within [`NOTE_JUMP_MS`].
+    Jump,
+    /// Longer, within [`NOTE_SMEAR_MS`].
+    Smear,
+    /// Between quiet holds, within [`NOTE_GLIDE_MS`].
+    Glide,
+}
+
+/// A span `from..=to` of frames that may be a note change ([`note_changes`]).
+#[derive(Clone, Copy, Debug)]
+struct NoteMove {
+    from: usize,
+    to: usize,
+    /// 1 up, −1 down.
+    way: f64,
+    /// The move net of the slope around it, the move's way (a jump's).
+    net: f64,
+    /// Where the pitch steps: the middle of the span's steepest frames.
+    at: usize,
+    kind: MoveKind,
 }
 
 /// Per frame of `pitch` (Hz, `None` where unvoiced; frames `hop` samples
-/// apart at `sample_rate`), whether a note change steps into it, the frame
-/// where the pitch passes the change's middle. A change either
+/// apart at `sample_rate`), whether a note change steps into it. The frame
+/// is where the pitch steps, the steepest of the change's frames, so the cut
+/// there clears the frames whose windows hold both notes.
 ///
-/// - stays moved: the pitch moves [`NOTE_CHANGE_SEMITONES`] or more within
-///   [`NOTE_CHANGE_MS`], from frame `a` to frame `b`, and the frame is
-///   where it passes the move's middle, every voiced frame from
-///   [`NOTE_HOLD_MS`] before `a` up to it short of the middle and every
-///   one from it to that long after `b` past it; or,
-/// - sung with a vibrato as wide as the change, moves the vibrato's
-///   middle: the pitch's range over [`NOTE_LEVEL_MS`] before the frame and
-///   over as long after it (the frames next to it, where the pitch moves,
-///   left out) moves the same way, its top and its bottom each by
-///   [`NOTE_RANGE_SEMITONES`] or more and its middle by
-///   [`NOTE_LEVEL_SEMITONES`]; the frame is where the pitch passes the
-///   middle between the two ranges' middles; and the pitch moves half
-///   [`NOTE_CHANGE_SEMITONES`] that way within [`NOTE_CHANGE_MS`] across
-///   it.
+/// A change is a quick move between two notes that each hold, at levels a
+/// semitone apart:
 ///
-/// A vibrato is never one, however wide and at any rate from 3.5 to 7.5
-/// times a second (see [`NOTE_HOLD_MS`], [`NOTE_LEVEL_MS`]), nor a glide
-/// of a few semitones a second; nor a quick figure (a neighbour note, a
-/// turn) shorter than [`NOTE_HOLD_MS`], or, sung with a vibrato, than its
-/// cycle, which swings back as a vibrato or a trill does; nor a
-/// change within the hold or the reach of a silence, its frames left to
-/// the run's edges. Pure, and local: whether a frame is one reads only the
-/// frames within [`steady_reach`] less the edges of it.
+/// - The move is a jump, over [`NOTE_JUMP_MS`] or less (or, under
+///   [`NOTE_SMEAR_MS`], a step the pitch tracker smeared), moving
+///   [`NOTE_JUMP_SEMITONES`] or more net of the slope the pitch moves at
+///   on either side of it: a step stands out of a vibrato's or a slide's
+///   smooth curve, which the frames around it follow. Or it is a glide over
+///   [`NOTE_GLIDE_MS`] or less between notes that hold quiet for
+///   [`NOTE_QUIET_MS`] on either side.
+/// - Each note is read from the move out to [`NOTE_LEVEL_MS`], a silence,
+///   or another jump, and holds at least [`NOTE_HOLD_MS`] (a glide's notes
+///   are read over their quiet holds).
+/// - The second note's range moves the move's way from the first's, its top
+///   and its bottom each by [`NOTE_RANGE_SEMITONES`], and its middle (the
+///   note's level) by [`NOTE_CHANGE_SEMITONES`], less half the vibrato's
+///   extent, down to [`NOTE_LEVEL_SEMITONES`] (a glide's quiet notes by the
+///   whole of it).
+///
+/// So a vibrato is never one, however wide (a semitone and a half either
+/// way) and at any rate from 3 to 8 times a second, nor a slide (two or
+/// three semitones over 600 ms, under a vibrato up to three quarters of a
+/// semitone either way 4.5 to 8 times a second), nor a straight move under a
+/// semitone, nor a quick figure whose note holds under [`NOTE_HOLD_MS`] (a
+/// tracker's octave slip, a neighbour note, a turn); nor a change within that
+/// of a silence, its frames left to the run's edges. On frames longer than
+/// [`NOTE_VIBRATO_FRAME_MS`] only glides between quiet notes are changes.
+/// Pure, and local: whether a frame is one reads only the frames within
+/// [`steady_reach`] less the edges of it.
+///
+/// What it misses: a step under a vibrato that the tracker smears over three
+/// frames or more is cut in some of the vibrato's phases and not in others
+/// (never anywhere but at the step); and a slide under a slow, light vibrato
+/// (3 to 4 times a second, a third of a semitone either way or less) climbs
+/// in quiet terraces a semitone apart, which are glides, and is cut at them.
 pub fn note_changes(pitch: &[Option<f64>], hop: i64, sample_rate: i64) -> Vec<bool> {
     let n = pitch.len();
-    let mut steps = vec![false; n];
-    let within = frames_in(NOTE_CHANGE_MS, hop, sample_rate);
-    let hold = frames_in(NOTE_HOLD_MS, hop, sample_rate);
-    let level = frames_in(NOTE_LEVEL_MS, hop, sample_rate);
+    let spans = NoteSpans::new(hop, sample_rate);
     let semitones: Vec<Option<f64>> = pitch
         .iter()
         .map(|hz| {
@@ -328,79 +456,161 @@ pub fn note_changes(pitch: &[Option<f64>], hop: i64, sample_rate: i64) -> Vec<bo
                 .map(|hz| 12.0 * (hz / 440.0).log2())
         })
         .collect();
-    for a in hold..n {
-        let Some(from) = semitones[a] else {
-            continue;
-        };
-        for b in a + 1..(a + within + 1).min(n.saturating_sub(hold)) {
-            let Some(to) = semitones[b] else {
-                break;
-            };
-            let moved = to - from;
-            if moved.abs() < NOTE_CHANGE_SEMITONES {
-                continue;
-            }
-            let middle = (from + to) / 2.0;
-            // How far past the middle, the move's way.
-            let past = |fr: usize| semitones[fr].map(|p| (p - middle) * moved.signum());
-            let Some(j) = (a + 1..=b).find(|&fr| past(fr).is_some_and(|d| d > 0.0)) else {
-                continue;
-            };
-            let short = (a - hold..j).all(|fr| past(fr).is_some_and(|d| d <= 0.0));
-            if short && (j..=b + hold).all(|fr| past(fr).is_some_and(|d| d > 0.0)) {
-                steps[j] = true;
-            }
-        }
-    }
-    for (j, step) in steps.iter_mut().enumerate() {
-        *step = *step || moves_under_vibrato(&semitones, j, level, within);
-    }
-    steps
-}
-
-/// Whether the middle of a vibrato moves at frame `j` of `semitones` (see
-/// [`note_changes`]): the range of the `level` frames before `j − 1` and
-/// of the `level` after `j`, all voiced, moved; the pitch passes the
-/// middle between them at `j`; and it moves half [`NOTE_CHANGE_SEMITONES`]
-/// that way within `within` frames across `j`.
-fn moves_under_vibrato(semitones: &[Option<f64>], j: usize, level: usize, within: usize) -> bool {
-    let n = semitones.len();
-    if j < level + 1 || j + 1 + level > n {
-        return false;
-    }
-    let range = |frames: std::ops::Range<usize>| {
-        semitones[frames]
+    // How far the pitch moves into each frame from the one before.
+    let moved: Vec<Option<f64>> = (0..n)
+        .map(|fr| {
+            let before = semitones[fr.checked_sub(1)?]?;
+            Some(semitones[fr]? - before)
+        })
+        .collect();
+    // The pitch's range over frames `from..=to`, all voiced.
+    let range = |from: usize, to: usize| {
+        semitones[from..=to]
             .iter()
             .try_fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), p| {
                 p.map(|p| (low.min(p), high.max(p)))
             })
     };
-    let (Some(before), Some(after)) = (range(j - 1 - level..j - 1), range(j + 1..j + 1 + level))
-    else {
-        return false;
-    };
-    let (Some(from), Some(to)) = (semitones[j - 1], semitones[j]) else {
-        return false;
-    };
-    let (bottom, top) = (after.0 - before.0, after.1 - before.1);
-    let way = (bottom + top).signum();
-    if (bottom + top) / 2.0 * way < NOTE_LEVEL_SEMITONES
-        || bottom * way < NOTE_RANGE_SEMITONES
-        || top * way < NOTE_RANGE_SEMITONES
-    {
-        return false;
-    }
-    let middle = (before.0 + before.1 + after.0 + after.1) / 4.0;
-    if (from - middle) * way > 0.0 || (to - middle) * way <= 0.0 {
-        return false;
-    }
-    (j.saturating_sub(within)..j).any(|a| {
-        (j..(a + within + 1).min(n)).any(|b| {
-            semitones[a]
-                .zip(semitones[b])
-                .is_some_and(|(from, to)| (to - from) * way >= NOTE_CHANGE_SEMITONES / 2.0)
+    // Whether the `quiet` frames ending at each frame hold quiet.
+    let quiet_to: Vec<bool> = (0..n)
+        .map(|fr| {
+            (fr + 1 >= spans.quiet)
+                .then(|| range(fr + 1 - spans.quiet, fr))
+                .flatten()
+                .is_some_and(|(low, high)| high - low <= NOTE_QUIET_SEMITONES + ROUNDING_SEMITONES)
         })
-    })
+        .collect();
+    let quiet_from = |fr: usize| fr + spans.quiet <= n && quiet_to[fr + spans.quiet - 1];
+
+    let mut moves: Vec<NoteMove> = Vec::new();
+    for from in 0..n {
+        let Some(start) = semitones[from] else {
+            continue;
+        };
+        // The steepest frame so far, up and down.
+        let (mut up, mut down) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for to in from + 1..n.min(from + spans.glide.max(spans.smear) + 1) {
+            let (Some(end), Some(step)) = (semitones[to], moved[to]) else {
+                break;
+            };
+            up = up.max(step);
+            down = down.max(-step);
+            let span = to - from;
+            let total = end - start;
+            if total.abs() < NOTE_MOVE_SEMITONES {
+                continue;
+            }
+            let way = total.signum();
+            let steepest = if way > 0.0 { up } else { down };
+            let at = || {
+                let steep = |fr: &usize| {
+                    moved[*fr].is_some_and(|m| m * way >= steepest - STEEPEST_TIE_SEMITONES)
+                };
+                let count = (from + 1..=to).filter(steep).count();
+                (from + 1..=to).filter(steep).nth(count / 2).unwrap_or(to)
+            };
+            if span <= spans.smear {
+                // The frames just before and just after the span.
+                let beside = [moved[from], moved.get(to + 1).copied().flatten()];
+                if beside.iter().flatten().all(|m| m.abs() < steepest) {
+                    let (sum, count) = beside
+                        .iter()
+                        .flatten()
+                        .fold((0.0, 0usize), |(sum, count), m| (sum + m, count + 1));
+                    let slope = if count == 0 { 0.0 } else { sum / count as f64 };
+                    let net = (total - span as f64 * slope) * way;
+                    if net >= NOTE_JUMP_SEMITONES {
+                        let kind = if span <= spans.jump {
+                            MoveKind::Jump
+                        } else {
+                            MoveKind::Smear
+                        };
+                        moves.push(NoteMove {
+                            from,
+                            to,
+                            way,
+                            net,
+                            at: at(),
+                            kind,
+                        });
+                    }
+                }
+            }
+            if span > spans.jump && span <= spans.glide && quiet_to[from] && quiet_from(to) {
+                moves.push(NoteMove {
+                    from,
+                    to,
+                    way,
+                    net: total.abs(),
+                    at: at(),
+                    kind: MoveKind::Glide,
+                });
+            }
+        }
+    }
+
+    // A note's reading stops at another jump (the frame it steps into, and
+    // its way). From a jump, a jump the same way before the note holds is
+    // part of the same move (a scoop with a step at either end), and the
+    // reading goes on past it.
+    let mut jumps: Vec<Option<bool>> = vec![None; n];
+    for m in moves.iter().filter(|m| m.kind == MoveKind::Jump) {
+        jumps[m.at] = Some(m.way > 0.0);
+    }
+    let stops = |fr: usize, m: &NoteMove, held: usize| {
+        jumps[fr]
+            .is_some_and(|up| m.kind != MoveKind::Jump || up != (m.way > 0.0) || held >= spans.hold)
+    };
+    let mut steps = vec![false; n];
+    for m in &moves {
+        let (first, last) = if m.kind == MoveKind::Glide {
+            (m.from + 1 - spans.quiet, m.to + spans.quiet - 1)
+        } else {
+            let mut first = m.from;
+            while m.from - first + 1 < spans.level
+                && first > 0
+                && semitones[first - 1].is_some()
+                && !stops(first, m, m.from - first + 1)
+            {
+                first -= 1;
+            }
+            let mut last = m.to;
+            while last - m.to + 1 < spans.level
+                && last + 1 < n
+                && semitones[last + 1].is_some()
+                && !stops(last + 1, m, last - m.to + 1)
+            {
+                last += 1;
+            }
+            if m.from - first + 1 < spans.hold || last - m.to + 1 < spans.hold {
+                continue;
+            }
+            (first, last)
+        };
+        let (Some(before), Some(after)) = (range(first, m.from), range(m.to, last)) else {
+            continue;
+        };
+        let bottom = (after.0 - before.0) * m.way;
+        let top = (after.1 - before.1) * m.way;
+        // The vibrato's extent either way, over both notes.
+        let vibrato = ((before.1 - before.0) + (after.1 - after.0)) / 4.0;
+        if m.kind == MoveKind::Smear && m.net < NOTE_JUMP_SEMITONES + vibrato {
+            continue;
+        }
+        // A glide's notes are quiet: their level is their pitch.
+        let level = if m.kind == MoveKind::Glide {
+            NOTE_CHANGE_SEMITONES
+        } else {
+            (NOTE_CHANGE_SEMITONES - vibrato / 2.0).max(NOTE_LEVEL_SEMITONES)
+        };
+        if bottom >= NOTE_RANGE_SEMITONES
+            && top >= NOTE_RANGE_SEMITONES
+            && (bottom + top) / 2.0 >= level - ROUNDING_SEMITONES
+        {
+            steps[m.at] = true;
+        }
+    }
+    steps
 }
 
 /// [`steady_frames_between`] the voiced frames and [`note_changes`], as
