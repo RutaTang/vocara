@@ -607,6 +607,33 @@ fn the_loudness_plot_reads_dbfs_on_the_span_bars_scale() {
     );
 }
 
+// A take whose loudest moment is under −60 dBFS still has frames counted
+// as sung (their gate is under the take's own loudest): it drew flat on
+// the plot's foot, the span bar's ends pinned there, with nothing saying
+// why.
+#[test]
+fn a_take_quieter_than_the_scale_says_so() {
+    let loud = sine(48000, 220.0, SR as f64);
+    let quiet: Vec<f32> = loud.iter().map(|s| s * 0.0005).collect();
+    let src = analyzed(&quiet);
+    let peak = loudness_peak_of(src.metrics.as_ref().expect("metrics"));
+    assert!(peak.is_some_and(|peak| peak < -60.0), "{peak:?}");
+    let shown = texts(&mut simulator(dynamics, &src));
+    assert!(
+        shown.iter().any(|t| t == "Loudness over time"),
+        "plotted: {shown:?}"
+    );
+    assert!(shown.iter().any(|t| t == BELOW_SCALE_HINT), "{shown:?}");
+    // A take on the scale says nothing of it.
+    let src = analyzed(&loud);
+    let shown = texts(&mut simulator(dynamics, &src));
+    assert!(!shown.iter().any(|t| t == BELOW_SCALE_HINT), "{shown:?}");
+    // The rule the mic's plot shares: under the foot, not on it.
+    assert!(below_scale(Some(-60.5)));
+    assert!(!below_scale(Some(-60.0)));
+    assert!(!below_scale(None));
+}
+
 #[test]
 fn the_live_contour_breaks_at_non_finite_readings() {
     assert!(live_loudness_runs(&[], 100.0, 60.0).is_empty());

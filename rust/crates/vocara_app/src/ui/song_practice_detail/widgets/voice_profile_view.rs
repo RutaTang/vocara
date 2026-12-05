@@ -26,7 +26,7 @@ use vocara_model::models::voice_metrics::{note_name_for_midi, VoiceMetrics, Voic
 use vocara_model::util::dart_num::{clamp_f64, round_to_i64};
 use vocara_services::monitor_service::MonitorService;
 
-use super::analysis_lanes::{LoudnessLanePainter, DYNAMICS_DBFS};
+use super::analysis_lanes::{loudness_peak_of, LoudnessLanePainter, DYNAMICS_DBFS};
 use super::voiceprint_view::{
     header_row, nothing_to_show, plot_well, readout, scrolls_when_short, Readout, Swatch,
     READOUT_GAP, TAB_PADDING,
@@ -66,6 +66,10 @@ pub const DYNAMICS_EMPTY_HINT: &str = "Sing a passage to see your dynamics.";
 
 /// The Dynamics tab on Live before the mic has heard enough.
 pub const LIVE_DYNAMICS_HINT: &str = "Sing into the mic to measure your live dynamics.";
+
+/// What the loudness plot says over a take (or the mic) whose loudest
+/// moment lies under its scale's foot ([`below_scale`]).
+pub const BELOW_SCALE_HINT: &str = "Quieter than −60 dBFS, below this scale.";
 
 /// The live hint `_profileGuard` would show the Dynamics tab, which shows the
 /// live panel instead before it gets there.
@@ -189,26 +193,30 @@ pub fn dynamics_view<'a, M: 'a>(src: &dyn AnalysisSource) -> Element<'a, M> {
         let start_ms = src.analysis_start_ms();
         let span_ms = src.analysis_duration_ms();
         let position_ms = i64::try_from(src.position().as_millis()).unwrap_or(i64::MAX);
+        let peak = loudness_peak_of(&m);
         // Scrolling on a short dock, where the chart was crushed to a line.
         scrolls_when_short("dock-dynamics", move || {
-            let curve = dbfs_plot(stack![
-                LoudnessLanePainter {
-                    metrics: Arc::clone(&m),
-                    timeline_duration_ms: span_ms,
-                    start_ms: 0,
-                    view_start_ms: 0,
-                }
-                .view(),
-                canvas_widget(PlayheadPainter {
-                    position_ms,
-                    timeline_duration_ms: span_ms,
-                    color: Studio::PLAYHEAD,
-                    show_head: false,
-                    start_ms,
-                })
-                .width(Length::Fill)
-                .height(Length::Fill),
-            ]);
+            let curve = dbfs_plot(
+                stack![
+                    LoudnessLanePainter {
+                        metrics: Arc::clone(&m),
+                        timeline_duration_ms: span_ms,
+                        start_ms: 0,
+                        view_start_ms: 0,
+                    }
+                    .view(),
+                    canvas_widget(PlayheadPainter {
+                        position_ms,
+                        timeline_duration_ms: span_ms,
+                        color: Studio::PLAYHEAD,
+                        show_head: false,
+                        start_ms,
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+                ],
+                peak,
+            );
             column![
                 header_row("Loudness over time", None, 0.0),
                 dynamics_stats(p.dynamic_range_db(), p.soft_db, p.loud_db),
@@ -307,6 +315,15 @@ fn live_dynamics_panel<'a, M: 'a>(monitor: &MonitorService) -> Element<'a, M> {
         .height(Length::Fill)
         .into();
     }
+    // The plot shows only once enough voiced frames came, each over the
+    // voice-activity floor (−47 dBFS), so its peak is over the scale's
+    // foot today. It shares the take's note all the same, should that
+    // floor move.
+    let peak = loud
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .reduce(f64::max);
     scrolls_when_short("dock-dynamics-live", move || {
         column![
             header_row("Loudness (live)", Some(live_badge()), 0.0),
@@ -316,6 +333,7 @@ fn live_dynamics_panel<'a, M: 'a>(monitor: &MonitorService) -> Element<'a, M> {
                 canvas_widget(LiveLoudnessPainter { loud: loud.clone() })
                     .width(Length::Fill)
                     .height(Length::Fill),
+                peak,
             ),
         ]
         .padding(TAB_PADDING)
@@ -593,22 +611,40 @@ pub fn dyn_scale_marks() -> Vec<(f64, String)> {
 
 /// `plot` (the take's loudness or the mic's) on the dBFS scale: its labels
 /// left of the well ([`DynScaleLabels`]), its guides under the plot
-/// ([`DynGuides`]).
-fn dbfs_plot<'a, M: 'a>(plot: impl Into<Element<'a, M>>) -> Element<'a, M> {
+/// ([`DynGuides`]), and over it [`BELOW_SCALE_HINT`] when its loudest
+/// reading, `peak`, lies under the scale ([`below_scale`]).
+fn dbfs_plot<'a, M: 'a>(plot: impl Into<Element<'a, M>>, peak: Option<f64>) -> Element<'a, M> {
+    let mut well = stack![
+        canvas_widget(DynGuides)
+            .width(Length::Fill)
+            .height(Length::Fill),
+        plot.into(),
+    ];
+    if below_scale(peak) {
+        well = well.push(center(
+            text(BELOW_SCALE_HINT)
+                .size(type_scale::BODY)
+                .color(Studio::TEXT_FAINT),
+        ));
+    }
     row![
         canvas_widget(DynScaleLabels)
             .width(DYN_AXIS_WIDTH)
             .height(Length::Fill),
-        plot_well(stack![
-            canvas_widget(DynGuides)
-                .width(Length::Fill)
-                .height(Length::Fill),
-            plot.into(),
-        ]),
+        plot_well(well),
     ]
     .width(Length::Fill)
     .height(Length::Fill)
     .into()
+}
+
+/// Whether a plot whose loudest reading is `peak` (dBFS) lies wholly under
+/// the scale's foot. A take that quiet still has frames counted as sung
+/// (their gate is under the take's own loudest), and drawn flat on the
+/// foot, with the span bar's ends pinned there, it read as silence, or as
+/// a fault, with nothing saying why.
+pub fn below_scale(peak: Option<f64>) -> bool {
+    peak.is_some_and(|peak| peak < DYN_LO)
 }
 
 /// The loudness plot's dBFS labels ([`dyn_scale_marks`]) in `TEXT_FAINT`,
