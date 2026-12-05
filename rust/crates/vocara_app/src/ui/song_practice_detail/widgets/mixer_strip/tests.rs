@@ -465,12 +465,14 @@ fn a_press_on_the_cap_holds_it_where_it_was_grabbed() {
 
 #[test]
 fn a_double_click_resets_a_fader_to_0_db() {
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
     let tracks = take_at(0.5);
     let mut ui = simulator(STRIP, desk(&tracks, &[], false).view());
     let fader = bus_fader(&mut ui, 0, &strip_db(0.5));
     ui.point_at(on_column(fader, vertical_fader_y(0.5, fader.height)));
-    let _ = ui.simulate([press(), release()]);
-    let _ = ui.simulate([press(), release()]);
+    // At successive ticks of the clock the fader times its clicks by.
+    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
     let messages: Vec<_> = ui.into_messages().collect();
     assert_eq!(
         messages,
@@ -487,8 +489,8 @@ fn a_double_click_resets_a_fader_to_0_db() {
     let mut ui = simulator(STRIP, desk(&tracks, &[], false).view());
     let master = master_fader(&mut ui);
     ui.point_at(on_column(master, master.height - FADER_PAD));
-    let _ = ui.simulate([press(), release()]);
-    let _ = ui.simulate([press(), release()]);
+    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
     let messages: Vec<_> = ui.into_messages().collect();
     assert!(messages.contains(&Message::SetMasterVolumeLive { gain: 1.0 }));
     assert_eq!(messages.last(), Some(&Message::CommitMasterVolume));

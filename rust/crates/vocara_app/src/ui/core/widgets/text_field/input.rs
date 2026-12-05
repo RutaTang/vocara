@@ -46,6 +46,7 @@ pub use cursor::Cursor;
 use editor::Editor;
 use scroll::{Geometry, Reveal, Scroll};
 
+use super::super::gesture::Click;
 use super::super::held_modifiers;
 use super::super::pan_zoom::{self, Scroll as Wheel, TOUCH_SLOP};
 use super::super::scroll_fling::{self, MacOsVelocityTracker};
@@ -701,8 +702,9 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
 
                     let target = cursor_position.x - text_layout.bounds().x;
 
-                    let click =
-                        mouse::Click::new(cursor_position, mouse::Button::Left, state.last_click);
+                    // Counted on the pointer events' clock: a test's double
+                    // click came apart on a busy machine.
+                    let click = Click::new(cursor_position, state.last_click);
 
                     match click.kind() {
                         click::Kind::Single => {
@@ -1653,7 +1655,7 @@ pub struct State {
     is_dragging: Option<Drag>,
     is_pasting: Option<Value>,
     preedit: Option<input_method::Preedit>,
-    last_click: Option<mouse::Click>,
+    last_click: Option<Click>,
     cursor: Cursor,
     keyboard_modifiers: keyboard::Modifiers,
     /// A right-button press in the field, until it comes up.

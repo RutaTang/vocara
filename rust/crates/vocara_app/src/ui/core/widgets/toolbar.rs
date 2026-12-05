@@ -45,7 +45,7 @@ use iced::{
 };
 
 use super::controls::{icon_button, IconButton};
-use super::gesture::{Gesture, PanDoubleTap};
+use super::gesture::{tap_time, Gesture, PanDoubleTap};
 use super::line_icon::glyphs;
 use super::material_tooltip::name_tooltip;
 use super::studio_text::studio_text;
@@ -172,7 +172,8 @@ pub fn renamable_title<'a, M: Clone + 'a>(
                     return;
                 };
                 let double = taps.tap.take().is_some_and(|(p, up)| {
-                    up.elapsed() <= DOUBLE_TAP_TIMEOUT && p.distance(at) <= DOUBLE_TAP_SLOP
+                    tap_time().saturating_duration_since(up) <= DOUBLE_TAP_TIMEOUT
+                        && p.distance(at) <= DOUBLE_TAP_SLOP
                 });
                 if double {
                     taps.down = None;
@@ -193,7 +194,7 @@ pub fn renamable_title<'a, M: Clone + 'a>(
                     .down
                     .take()
                     .filter(|(_, panned)| !panned)
-                    .map(|(at, _)| (at, Instant::now()));
+                    .map(|(at, _)| (at, tap_time()));
             }
             _ => {}
         }),
@@ -258,7 +259,7 @@ pub fn drag_region<'a, M: Clone + 'a>(
     Wrap::<M, PanDoubleTap>::new(
         content,
         Box::new(move |gesture, event, bounds, cursor, shell| {
-            let now = Instant::now();
+            let now = tap_time();
             let completed = match event {
                 Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                     let in_toolbar = cursor
@@ -443,6 +444,7 @@ impl<M> Widget<M, Theme, Renderer> for Backdrop<'_, M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
     use iced::widget::{button, column, stack, text};
     use iced::Point;
 
@@ -508,12 +510,13 @@ mod tests {
         let mut ui = iced_test::simulator(page());
         ui.point_at(Point::new(300.0, 20.0));
         // A press alone does not drag.
-        let _ = ui.simulate([press(), release()]);
-        std::thread::sleep(std::time::Duration::from_millis(60));
+        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
         // The second tap completes a double tap.
-        let _ = ui.simulate([press(), release()]);
+        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
         // A press that moves starts the drag.
-        let _ = ui.simulate([press(), move_to(310.0, 20.0), release()]);
+        let _ = handled_at(tick(), || {
+            ui.simulate([press(), move_to(310.0, 20.0), release()])
+        });
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             vec![Msg::Maximize, Msg::Drag]
@@ -543,9 +546,8 @@ mod tests {
         let mut ui = iced_test::simulator(view());
         let at = ui.find("Song").expect("the title").bounds().center();
         ui.point_at(at);
-        let _ = ui.simulate([press(), release()]);
-        std::thread::sleep(std::time::Duration::from_millis(60));
-        let _ = ui.simulate([press(), release()]);
+        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             vec![Msg::Pressed],
@@ -554,9 +556,11 @@ mod tests {
         // A press on it that pans moves the window, and is no first click.
         let mut ui = iced_test::simulator(view());
         ui.point_at(at);
-        let _ = ui.simulate([press(), move_to(at.x + 10.0, at.y), release()]);
+        let _ = handled_at(tick(), || {
+            ui.simulate([press(), move_to(at.x + 10.0, at.y), release()])
+        });
         ui.point_at(at);
-        let _ = ui.simulate([press(), release()]);
+        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
         assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![Msg::Drag]);
     }
 
@@ -566,14 +570,19 @@ mod tests {
         let mut ui = iced_test::simulator(page());
         let go = ui.find("Go").expect("the button").bounds().center();
         ui.point_at(go);
-        let _ = ui.simulate([press(), move_to(go.x - 40.0, go.y), release()]);
+        let _ = handled_at(tick(), || {
+            ui.simulate([press(), move_to(go.x - 40.0, go.y), release()])
+        });
         assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![Msg::Pressed]);
         // Below the toolbar: a drag there is the page's.
         let mut ui = iced_test::simulator(page());
         ui.point_at(Point::new(300.0, 200.0));
-        let _ = ui.simulate([press(), move_to(340.0, 200.0), release()]);
-        std::thread::sleep(std::time::Duration::from_millis(60));
-        let _ = ui.simulate([press(), release(), press(), release()]);
+        let _ = handled_at(tick(), || {
+            ui.simulate([press(), move_to(340.0, 200.0), release()])
+        });
+        let _ = handled_at(tick(), || {
+            ui.simulate([press(), release(), press(), release()])
+        });
         assert!(ui.into_messages().next().is_none());
     }
 
@@ -591,12 +600,12 @@ mod tests {
     /// gestures and the rest report.
     fn pan_then_double_tap(ui: &mut iced_test::Simulator<'_, Msg>, at: Point) {
         ui.point_at(at);
-        let _ = ui.simulate([press(), move_to(at.x + 10.0, at.y), release()]);
-        std::thread::sleep(std::time::Duration::from_millis(60));
+        let _ = handled_at(tick(), || {
+            ui.simulate([press(), move_to(at.x + 10.0, at.y), release()])
+        });
         ui.point_at(at);
-        let _ = ui.simulate([press(), release()]);
-        std::thread::sleep(std::time::Duration::from_millis(60));
-        let _ = ui.simulate([press(), release()]);
+        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
     }
 
     #[test]
@@ -653,7 +662,7 @@ mod tests {
         // the barrier takes nothing.
         let go = ui.find("Go").expect("the button").bounds().center();
         ui.point_at(go);
-        let _ = ui.simulate([press(), release()]);
+        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             vec![Msg::Drag, Msg::Maximize]
@@ -661,7 +670,7 @@ mod tests {
         // Below the band, a tap on the barrier dismisses it.
         let mut ui = iced_test::simulator(window());
         ui.point_at(Point::new(300.0, 200.0));
-        let _ = ui.simulate([press(), release()]);
+        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
         assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![Msg::Dismissed]);
     }
 
@@ -694,7 +703,9 @@ mod tests {
         let mut ui = iced_test::simulator(window());
         let exit = ui.find("Exit").expect("the button").bounds().center();
         ui.point_at(exit);
-        let _ = ui.simulate([press(), move_to(exit.x - 40.0, exit.y), release()]);
+        let _ = handled_at(tick(), || {
+            ui.simulate([press(), move_to(exit.x - 40.0, exit.y), release()])
+        });
         assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![Msg::Pressed]);
         // Below the band, nothing is the window's.
         let mut ui = iced_test::simulator(window());

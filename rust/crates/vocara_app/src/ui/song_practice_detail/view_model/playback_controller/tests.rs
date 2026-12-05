@@ -540,6 +540,25 @@ fn a_loop_the_content_shrinks_under_is_trimmed_or_goes_back_to_the_whole_content
     assert_eq!(c.loop_state(), (true, 0, 16_000, true));
 }
 
+// The loop on over the whole content, a take recorded on past its end and
+// stopped at 26 s: the take's save moved the loop's end out to the new
+// content, and the playhead, past the old end, jumped back to the loop's
+// start a moment after the stop. A take landing from another device did
+// the same mid-play.
+#[test]
+fn a_loop_end_that_follows_growing_content_leaves_the_playhead_where_it_was() {
+    let (mut c, engine, mut h) = controller(24_000);
+    c.ensure_loop_range(&h);
+    c.toggle_loop(&h);
+    c.set_recording_position(&h, ms(26_000));
+    engine.calls().clear();
+    h.practice = practice(25_800);
+    c.ensure_loop_range(&h);
+    assert_eq!(c.loop_end_ms(), 25_800, "the end followed the content");
+    assert_eq!(c.position(), ms(26_000), "the playhead where it was");
+    assert!(!engine.calls().iter().any(|c| c.starts_with("seek")));
+}
+
 #[test]
 fn stop_goes_back_to_the_loop_start_while_looping_and_to_the_start_otherwise() {
     let (mut c, engine, h) = controller(60_000);

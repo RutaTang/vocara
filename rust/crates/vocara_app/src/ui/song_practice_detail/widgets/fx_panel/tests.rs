@@ -649,6 +649,7 @@ fn an_fx_slider_reads_the_value_its_knob_is_drawn_at() {
 // (-34 -> -31 -> -34 dB), and a double click set -33 dB.
 #[test]
 fn a_press_on_an_fx_sliders_knob_holds_it_and_a_double_click_resets_it() {
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
     let fx = with(|fx| {
         fx.comp_on = true;
         fx.comp.threshold_db = -34.0;
@@ -684,7 +685,9 @@ fn a_press_on_an_fx_sliders_knob_holds_it_and_a_double_click_resets_it() {
     let mut ui = simulator(SIZE, view(track(Some(&fx))));
     let knob = knob_at(&mut ui, "Threshold", fraction);
     ui.point_at(knob);
-    let _ = ui.simulate([press(), release(), press(), release()]);
+    // Handled at one tick of the clock the slider times clicks by.
+    let double = [press(), release(), press(), release()];
+    let _ = handled_at(tick(), || ui.simulate(double));
     let messages: Vec<_> = ui.into_messages().collect();
     let edits = track_edits(&messages);
     assert_eq!(edits.len(), 1);
@@ -697,6 +700,7 @@ fn a_press_on_an_fx_sliders_knob_holds_it_and_a_double_click_resets_it() {
 
 #[test]
 fn a_double_click_on_an_effects_mix_sets_the_mix_it_is_switched_on_with() {
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
     // The module's stored default Mix is 0 %, silence for an effect that
     // is on.
     let fx = with(|fx| {
@@ -706,7 +710,8 @@ fn a_double_click_on_an_effects_mix_sets_the_mix_it_is_switched_on_with() {
     let mut ui = simulator(SIZE, view(track(Some(&fx))));
     let knob = knob_at(&mut ui, "Mix", 0.6);
     ui.point_at(knob);
-    let _ = ui.simulate([press(), release(), press(), release()]);
+    let double = [press(), release(), press(), release()];
+    let _ = handled_at(tick(), || ui.simulate(double));
     let edits = track_edits(&ui.into_messages().collect::<Vec<_>>());
     assert_eq!(edits.len(), 1);
     assert_eq!(edits[0].delay.mix, AUDIBLE_DELAY_MIX);

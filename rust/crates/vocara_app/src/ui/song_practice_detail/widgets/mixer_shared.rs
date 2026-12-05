@@ -940,6 +940,20 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for MenuOverlay<'_, '_, M> {
         }
     }
 
+    // The menu's own overlays (a tooltip in one of its rows), handed on:
+    // without, none would show, as a cut name's tip in the marker menu's
+    // header never did.
+    fn overlay<'c>(
+        &'c mut self,
+        layout: Layout<'c>,
+        renderer: &Renderer,
+    ) -> Option<overlay::Element<'c, M, Theme, Renderer>> {
+        let menu = layout.children().next()?;
+        self.menu
+            .as_widget_mut()
+            .overlay(self.tree, menu, renderer, &layout.bounds(), Vector::ZERO)
+    }
+
     fn update(
         &mut self,
         event: &Event,

@@ -719,6 +719,7 @@ fn the_take_offset_row_shows_and_sets_the_recording_offset() {
 /// A double click on the take offset slider puts it back at no offset.
 #[test]
 fn a_double_click_resets_the_take_offset_to_zero() {
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
     let mut page = Setup::new().mount();
     page.send(Message::Choose(Choice::RecordingOffset(40.0)));
     page.send(Message::OffsetReleased);
@@ -729,8 +730,11 @@ fn a_double_click_resets_the_take_offset_to_zero() {
             slider.x + slider.width * 0.8,
             slider.center_y(),
         ));
-        let _ = ui.simulate(iced_test::simulator::click());
-        let _ = ui.simulate(iced_test::simulator::click());
+        // A tick (100 ms) apart on the clock the slider counts clicks by,
+        // however busy the machine.
+        for _ in 0..2 {
+            let _ = handled_at(tick(), || ui.simulate(iced_test::simulator::click()));
+        }
         ui.into_messages().collect()
     };
     assert_eq!(

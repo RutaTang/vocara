@@ -105,7 +105,7 @@ impl<C: Clone + PartialEq> History<C> {
         self.follow(&current.text);
         self.run = None;
         let back = pop_other(&mut self.undo, &current.text)?;
-        self.redo.push(current);
+        self.redo.push(self.at_change(current));
         self.left(back.clone());
         Some(back)
     }
@@ -115,9 +115,23 @@ impl<C: Clone + PartialEq> History<C> {
         self.follow(&current.text);
         self.run = None;
         let forward = pop_other(&mut self.redo, &current.text)?;
-        self.undo.push(current);
+        self.undo.push(self.at_change(current));
         self.left(forward.clone());
         Some(forward)
+    }
+
+    /// `current` with the caret the field's last edit, undo or redo left
+    /// in its text, as the step an undo or a redo keeps to come back to:
+    /// a redo then puts the caret at the end of the change it puts back,
+    /// and an undo after it at the change's start, as each first left it.
+    /// With the caret where the key was pressed, a redo put it wherever
+    /// the caret had been moved since (the end of the text, after ⌘↓),
+    /// and the field showed that, not the text put back.
+    fn at_change(&self, current: Snapshot<C>) -> Snapshot<C> {
+        match &self.left {
+            Some(left) if left.text == current.text => left.clone(),
+            _ => current,
+        }
     }
 }
 
@@ -224,6 +238,28 @@ mod tests {
         h.record(at("a"), Kind::Deleting, t0);
         h.left(at("a"));
         assert_eq!(h.undo(at("a")).unwrap().text, "");
+    }
+
+    /// A redo puts the caret at the end of the change it puts back, and an
+    /// undo after it at the change's start, wherever the caret was moved
+    /// before the key.
+    #[test]
+    fn a_redo_and_an_undo_after_it_put_the_caret_at_the_change() {
+        let t0 = Instant::now();
+        let caret = |text: &str, cursor: usize| Snapshot {
+            text: text.to_string(),
+            cursor,
+        };
+        let mut h = History::default();
+        // "MID" typed at 2 into "abcd", the caret after it.
+        h.record(caret("abcd", 2), Kind::Typing, t0);
+        h.left(caret("abMIDcd", 5));
+        // The caret moved to the end, then ⌘Z: back at the change.
+        assert_eq!(h.undo(caret("abMIDcd", 7)), Some(caret("abcd", 2)));
+        // The caret moved to the start, then ⇧⌘Z: after "MID".
+        assert_eq!(h.redo(caret("abcd", 0)), Some(caret("abMIDcd", 5)));
+        // Moved again, then ⌘Z: at the change again.
+        assert_eq!(h.undo(caret("abMIDcd", 0)), Some(caret("abcd", 2)));
     }
 
     #[test]

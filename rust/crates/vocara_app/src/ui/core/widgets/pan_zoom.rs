@@ -291,6 +291,36 @@ pub mod testing {
         super::EVENT_TIME.with(|t| t.set(at));
     }
 
+    /// Runs `f` with its pointer events handled at `at` on this thread. The
+    /// widgets time a double click by when its clicks' events are handled
+    /// (`gesture::tap_time`), so a test's clicks handed in at times 100 ms
+    /// apart make one however long a busy machine took between them.
+    pub fn handled_at<R>(at: Instant, f: impl FnOnce() -> R) -> R {
+        set_event_time(Some(at));
+        let ran = f();
+        set_event_time(None);
+        ran
+    }
+
+    thread_local! {
+        /// [`tick`]'s first time and how many it has handed out.
+        static TICKS: std::cell::Cell<Option<(Instant, u32)>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// A test's clock for its clicks and taps: 100 ms on from the last tick
+    /// on this thread, the first 100 ms after the wall-clock time it was
+    /// first asked at. Handed in at successive ticks ([`handled_at`]),
+    /// presses make a double or a triple click (each 40 to 300 ms after
+    /// the last) however long a busy machine took between them.
+    pub fn tick() -> Instant {
+        TICKS.with(|ticks| {
+            let (t0, n) = ticks.get().unwrap_or((Instant::now(), 0));
+            ticks.set(Some((t0, n + 1)));
+            t0 + std::time::Duration::from_millis(100) * (n + 1)
+        })
+    }
+
     /// A wheel event and its gesture, as the run loop hands them over.
     pub type Sent = (Event, Option<Wheel>);
 

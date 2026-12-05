@@ -109,6 +109,58 @@ impl Library {
             .expect("another writer saved");
     }
 
+    /// A practice with a take of `take_ms` under a backing of `backing_ms`,
+    /// each over a file of its own, persisted.
+    fn seed_with_backing(&self, take_ms: i64, backing_ms: i64) -> SongPractice {
+        let created = self.repo.create_practice("Song").expect("created");
+        let dir = self.root.join("sources");
+        std::fs::create_dir_all(&dir).expect("a source folder");
+        let file = |name: &str| {
+            let path = dir.join(format!("{name}.wav"));
+            std::fs::write(&path, name.as_bytes()).expect("a source file");
+            path.to_string_lossy().into_owned()
+        };
+        let mut take = AudioTrack::new(new_id(), AudioTrackKind::Vocal, "Take 1", at()).with_audio(
+            file("take"),
+            0,
+            take_ms,
+            Vec::new(),
+        );
+        take.version_id = created.active_version_id.clone();
+        let backing = AudioTrack::new(new_id(), AudioTrackKind::Accompaniment, "Backing", at())
+            .with_audio(file("backing"), 0, backing_ms, Vec::new());
+        self.repo
+            .save_practice(&SongPractice {
+                vocal_tracks: vec![Arc::new(take)],
+                accompaniment: Some(Arc::new(backing)),
+                ..created.clone()
+            })
+            .expect("saved");
+        self.load(&created.id).aggregate
+    }
+
+    /// The practice's own row as stored: its HLC and its timeline.
+    fn practice_row(&self, id: &str) -> (String, i64) {
+        let row = self
+            .db
+            .find::<vocara_store::db::rows::PracticeRow>(id)
+            .expect("read")
+            .expect("the practice's row");
+        (row.hlc_packed, row.timeline_duration_ms)
+    }
+
+    /// Another device's lyrics land behind the screen's back.
+    fn lyrics_elsewhere(&self, id: &str, text: &str) {
+        let other = self.load(id);
+        let next = SongPractice {
+            lyrics: vec![vocara_model::models::lyric_line::LyricLine::new(text, None)],
+            ..other.aggregate.clone()
+        };
+        self.repo
+            .save_practice_with_base(&next, &other.base_hashes)
+            .expect("another writer saved");
+    }
+
     /// Mutes the take behind the screen's back.
     fn mute_elsewhere(&self, id: &str) {
         let other = self.load(id);
@@ -409,6 +461,27 @@ fn and_a_plain_lyrics_stand_in_leaves_the_mix_alone() {
     assert!(s.landed(call));
     s.settle();
     assert_eq!(engine.syncs(), syncs);
+}
+
+// A 24 s backing deleted over a 16 s take fitted the timeline, and the save
+// wrote the practice's whole row for it under a fresh HLC: on sync that row
+// won over a lyric edit another device had made meanwhile, which was lost.
+#[test]
+fn a_delete_that_fits_the_timeline_writes_no_practice_row() {
+    let lib = Library::new();
+    let p = lib.seed_with_backing(16_000, 24_000);
+    let f = finalizer();
+    let (_e, mut s) = lib.open(&p.id, None, &f);
+    lib.lyrics_elsewhere(&p.id, "from the other device");
+    let row = lib.practice_row(&p.id);
+    let backing = p.accompaniment.as_ref().expect("a backing").id.clone();
+    s.act(|vm| vm.delete_track(&backing));
+    s.settle();
+    assert_eq!(s.practice().timeline_duration_ms, 16_000 + 2400, "fitted");
+    let stored = lib.load(&p.id).aggregate;
+    assert!(stored.accompaniment.is_none(), "the delete saved");
+    assert_eq!(lib.practice_row(&p.id), row, "the practice's row untouched");
+    assert_eq!(stored.lyrics[0].text, "from the other device");
 }
 
 // --- song_practice_dispose_save_test.dart -------------------------------------------
