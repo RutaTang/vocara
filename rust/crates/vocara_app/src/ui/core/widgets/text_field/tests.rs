@@ -2270,6 +2270,56 @@ fn undo_and_redo_pressed_again_before_a_frame_walk_on_through_the_steps() {
     assert_eq!(content.text(), "one two three ");
 }
 
+/// ⇧⌘Z puts the caret back at the end of the change it redoes, as ⌘Z puts
+/// it at the change it undoes, and the field shows it there. It went where
+/// the caret was when ⌘Z was pressed (the end of a long note, after ⌘↓),
+/// and the field showed that, the text put back out of view.
+#[test]
+fn redo_puts_the_caret_at_the_end_of_the_change_it_redoes_and_shows_it() {
+    caret::set_scale_factor(1.0);
+    let at = Point::new(TEXT_X + 1.0, LINE_TOP + 8.0);
+    let run = |window: &mut Window, content: &mut Content, events: &[Event]| {
+        let (messages, _) = window.run(prose_lines(content, 6.0), at, events, tick());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        window.run(prose_lines(content, 6.0), at, &[], tick());
+    };
+    let text = six_paragraphs();
+    let mut content = Content::new();
+    let mut window = window();
+    window.board = Board(Some(text.clone()));
+    run(&mut window, &mut content, &click());
+    run(&mut window, &mut content, &command_letter("v"));
+    let middle = Position { line: 3, column: 0 };
+    content.move_to(editor::Cursor {
+        position: middle,
+        selection: None,
+    });
+    run(&mut window, &mut content, &[]);
+    run(
+        &mut window,
+        &mut content,
+        &[typed("M"), typed("I"), typed("D")],
+    );
+    assert!(content.text().contains("\nMIDp4w1 "));
+    run(&mut window, &mut content, &document_key(false, false));
+    run(&mut window, &mut content, &command_z(false));
+    assert_eq!(content.text(), text);
+    assert_eq!(content.cursor().position, middle, "undone");
+    run(&mut window, &mut content, &document_key(true, false));
+    run(&mut window, &mut content, &command_z(true));
+    assert!(content.text().contains("\nMIDp4w1 "));
+    assert_eq!(
+        content.cursor().position,
+        Position { line: 3, column: 3 },
+        "redone"
+    );
+    assert_eq!(caret_rows(&window, 6).len(), 1, "redone, in view");
+}
+
 /// `named` pressed with `modifiers` held, as winit reports it: the
 /// modifiers, the key with them and no text, the modifiers let go.
 fn held(modifiers: keyboard::Modifiers, named: Named) -> [Event; 3] {
