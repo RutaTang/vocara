@@ -1942,6 +1942,33 @@ fn the_vocal_tract_tab_reads_no_take_from_the_backing() {
     assert!(
         h.shows(&crate::ui::song_practice_detail::widgets::voiceprint_view::backing_selected(true))
     );
+    // Its header names the backing: it read "No take selected" over that,
+    // as if no track were.
+    assert!(!h.shows("No take selected"));
+}
+
+/// The header names the track the tab reads, the backing as a take.
+#[test]
+fn the_vocal_tract_header_names_the_selected_backing() {
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    let mut acc = backing();
+    acc.display_name = "Band mix".into();
+    p.accompaniment = Some(Arc::new(acc));
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    h.send(Message::Row {
+        track_id: "acc".into(),
+        message: track_row::Message::Select,
+    });
+    h.click("Vocal tract");
+    h.settle();
+    let with_the_tab = h.count("Band mix");
+    h.send(Message::Dock(bottom_dock::Message::ShowDockTab(
+        DockTab::AnalysisSummary,
+    )));
+    assert_eq!(with_the_tab, h.count("Band mix") + 1, "the header's");
 }
 
 /// An empty take selected: the Vocal tract tab said "No take selected" of
