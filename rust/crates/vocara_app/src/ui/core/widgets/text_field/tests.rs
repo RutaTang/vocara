@@ -602,6 +602,8 @@ fn a_paste_puts_a_space_for_each_break_as_the_save_does() {
         ("name\u{2029}copy", "Long name copy"),
         ("name\ncopy", "Long name copy"),
         ("name\r\ncopy", "Long name copy"),
+        // A form feed breaks a line as U+2028 does (`name::is_line_break`).
+        ("name\u{C}copy", "Long name copy"),
         ("name\u{2028}copy\t!", "Long name copy!"),
     ] {
         // ⌘V with the caret at the end.
