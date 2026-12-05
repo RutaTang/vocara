@@ -434,6 +434,44 @@ fn the_zoom_slider_sets_the_zoom_live_and_commits_on_release() {
     assert_eq!(messages.last(), Some(&Message::CommitTimelineZoom));
 }
 
+// The zoom slider had no tooltip, where every other slider has one, and a
+// double click on it did nothing. It says what it is, and a double click
+// shows the whole timeline (zoom 0), which its tooltip says.
+#[test]
+fn the_zoom_slider_says_what_it_is_and_a_double_click_shows_the_whole_timeline() {
+    use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
+    let p = practice(&["t1"], "Hai Kuo");
+    let mut ui = pump(bar(&p));
+    let zoom_in = bounds_of(&mut ui, "Zoom in");
+    let right = zoom_in.x - 6.0;
+    let left = right - ZOOM_SLIDER_WIDTH;
+    // On its knob, at 0.5: the first click alone moves nothing.
+    let knob = Point::new(left + ZOOM_SLIDER_WIDTH / 2.0, zoom_in.center_y());
+    assert!(tip_reads(
+        WINDOW,
+        knob,
+        detail_transport_bar(bar(&p)),
+        "Zoom\nDouble-click to show the whole timeline"
+    ));
+    let mut ui = pump(bar(&p));
+    ui.point_at(knob);
+    let click = [
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ];
+    // At successive ticks of the clock the slider times its clicks by.
+    let _ = handled_at(tick(), || ui.simulate(click.clone()));
+    let _ = handled_at(tick(), || ui.simulate(click.clone()));
+    assert_eq!(
+        ui.into_messages().collect::<Vec<_>>(),
+        vec![
+            Message::SetTimelineZoomLive(0.0),
+            Message::CommitTimelineZoom
+        ]
+    );
+}
+
 #[test]
 fn the_zoom_slider_maps_its_width_onto_zero_to_one() {
     let value = |dx: f32| thin_slider_value(dx, ZOOM_SLIDER_WIDTH, ZOOM_KNOB);

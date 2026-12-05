@@ -1099,6 +1099,9 @@ pub struct ThinSlider<'a, M> {
     reset: Option<f32>,
     /// What it is, its tooltip's first line ([`ThinSlider::tip`]).
     tip: Option<String>,
+    /// What its tooltip says a double click does, if not [`RESET_HINT`]
+    /// ([`ThinSlider::reset_hint`]).
+    reset_hint: Option<&'static str>,
 }
 
 /// The line a resettable slider's or knob's tooltip ends with: a double
@@ -1128,6 +1131,7 @@ pub fn thin_slider<'a, M>(
         origin: None,
         reset: None,
         tip: None,
+        reset_hint: None,
     }
 }
 
@@ -1170,6 +1174,15 @@ impl<M> ThinSlider<'_, M> {
         self.tip = Some(tip.into());
         self
     }
+
+    /// What its tooltip says a double click does, in place of
+    /// [`RESET_HINT`], where "reset" would not say where it goes: the
+    /// timeline zoom is a view, kept as the page last left it, and its
+    /// double click shows the whole timeline.
+    pub fn reset_hint(mut self, hint: &'static str) -> Self {
+        self.reset_hint = Some(hint);
+        self
+    }
 }
 
 /// The value a thin slider `width` wide with a `knob` px knob reads at
@@ -1188,9 +1201,10 @@ pub fn thin_slider_knob_x(value: f32, width: f32, knob: f32) -> f32 {
 impl<'a, M: Clone + 'a> From<ThinSlider<'a, M>> for Element<'a, M> {
     fn from(mut s: ThinSlider<'a, M>) -> Self {
         let height = s.height;
+        let hint = s.reset_hint.unwrap_or(RESET_HINT);
         let tip = match (s.tip.take(), s.reset) {
-            (Some(tip), Some(_)) => Some(with_reset_hint(&tip)),
-            (None, Some(_)) => Some(RESET_HINT.to_string()),
+            (Some(tip), Some(_)) => Some(format!("{tip}\n{hint}")),
+            (None, Some(_)) => Some(hint.to_string()),
             (tip, None) => tip,
         };
         let slider = canvas_widget(s).width(Length::Fill).height(height);
