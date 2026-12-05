@@ -984,6 +984,51 @@ fn the_spectrum_keeps_above_the_axis_labels() {
     assert!(spectrum_y(0.0, -30.0, h) == loudest);
 }
 
+// The same, on what the panel draws: a loud take's spectrum fills the plot
+// and leaves the labels' strip as it is with no spectrum at all. (The test
+// above checks only the mapping: a fill or clip run down the well's full
+// height again would have passed it.)
+#[test]
+fn a_loud_spectrum_drawn_leaves_the_axis_labels_strip_as_it_was() {
+    use crate::ui::core::widgets::animated::testing as anim;
+    fn panel<'a>(fx: &'a TrackFx, col: Option<&'a [f32]>) -> FxPanel<'a> {
+        FxPanel {
+            eq_input: col.map(|col| EqInput {
+                col,
+                bin_hz: BIN_HZ,
+            }),
+            ..track(Some(fx))
+        }
+    }
+    let fx = with(|fx| fx.eq_on = true);
+    let loud = column(|_| -6.0);
+    let well = eq_box(&mut simulator(SIZE, view(panel(&fx, None))));
+    // Drawn until the analyzer settles.
+    let drawn = |col: Option<&[f32]>| {
+        let mut window = anim::Frames::new(SIZE);
+        let mut t = Instant::now();
+        for _ in 0..600 {
+            if !window.frame(view(panel(&fx, col)), &[], t) {
+                break;
+            }
+            t += 16 * anim::MS;
+        }
+        window
+    };
+    let (blank, lit) = (drawn(None), drawn(Some(&loud)));
+    let plot = plot_height(f64::from(EQ_HEIGHT)) as f32;
+    let low = Point::new(well.center_x(), well.y + 0.8 * plot);
+    assert_ne!(lit.pixel(low), blank.pixel(low), "the plot, filled");
+    let strip = (well.y + plot + 2.0) as usize..(well.y + EQ_HEIGHT - 1.0) as usize;
+    assert!(!strip.is_empty());
+    for y in strip {
+        for x in (well.x + 2.0) as usize..(well.x + well.width - 2.0) as usize {
+            let at = Point::new(x as f32, y as f32);
+            assert_eq!(lit.pixel(at), blank.pixel(at), "{at:?}");
+        }
+    }
+}
+
 #[test]
 fn the_nearest_band_is_the_closest_handle_column() {
     let bands = vocara_model::models::audio_fx::FLAT_BANDS;
