@@ -208,6 +208,8 @@ pub enum Message {
     /// A card's tag chip: filter to that tag, or, the tag the library is
     /// filtered by, show every technique again.
     TapTag(String),
+    /// The empty result's Clear: the search and the tag filter cleared.
+    ClearFilters,
     /// "New technique": ask for a name.
     NewTechnique,
     /// The new-technique dialog closed: the name to create, or `None`.
@@ -378,6 +380,11 @@ impl TechniqueLibraryScreen {
             Message::TapTag(tag) => {
                 let active = self.vm.is_tag_active(&tag);
                 self.vm.set_tag((!active).then_some(tag));
+                Step::none()
+            }
+            Message::ClearFilters => {
+                self.vm.set_query(String::new());
+                self.vm.set_tag(None);
                 Step::none()
             }
             Message::NewTechnique => self.show_new_technique_dialog().into(),
@@ -671,9 +678,9 @@ impl TechniqueLibraryScreen {
     }
 
     /// The cards, or what stands in for them. Each swaps in place for
-    /// another as a click changes it (the cards where Retry was, or where
-    /// the tag menu's row was), and takes no second click of that click's
-    /// double click: it opened a technique.
+    /// another as a click changes it (the cards where the empty result's
+    /// Clear or Retry was, or where the tag menu's row was), and takes no
+    /// second click of that click's double click: it opened a technique.
     fn body(&self) -> Element<'_, Message> {
         let vm = &self.vm;
         let filter = (vm.active_tag().map(str::to_owned), self.tag_menu);
@@ -703,7 +710,11 @@ impl TechniqueLibraryScreen {
             return ("empty", empty_state());
         }
         if vm.filtered().is_empty() {
-            // The heading stays, so the filter can still be changed.
+            let searching = !dart_string::trim(vm.query()).is_empty();
+            let filtering = vm.active_tag().is_some();
+            // The heading stays, so the filter can still be changed, and a
+            // Clear under the line gives every technique back: the way out
+            // was the search field's x or the tag menu.
             return (
                 "no match",
                 column![
@@ -712,13 +723,18 @@ impl TechniqueLibraryScreen {
                         ..LIBRARY_PADDING
                     }),
                     center(
-                        studio_text(no_match(
-                            !dart_string::trim(vm.query()).is_empty(),
-                            vm.active_tag().is_some(),
-                        ))
-                        .size(type_scale::BODY)
-                        .line_height(iced::Pixels(18.0))
-                        .color(Studio::TEXT_FAINT),
+                        column![
+                            studio_text(no_match(searching, filtering))
+                                .size(type_scale::BODY)
+                                .line_height(iced::Pixels(18.0))
+                                .color(Studio::TEXT_FAINT),
+                            Space::new().height(14),
+                            studio_button(
+                                clear_label(searching, filtering),
+                                Message::ClearFilters,
+                            ),
+                        ]
+                        .align_x(Horizontal::Center),
                     ),
                 ]
                 .into(),
@@ -806,6 +822,15 @@ pub fn no_match(searching: bool, filtering: bool) -> &'static str {
         (true, false) => "No techniques match your search.",
         (true, true) => "No techniques match your search and filter.",
         (false, _) => "No techniques match this filter.",
+    }
+}
+
+/// The empty result's Clear, named for what it clears.
+pub fn clear_label(searching: bool, filtering: bool) -> &'static str {
+    match (searching, filtering) {
+        (true, false) => "Clear search",
+        (true, true) => "Clear search and filter",
+        (false, _) => "Clear filter",
     }
 }
 

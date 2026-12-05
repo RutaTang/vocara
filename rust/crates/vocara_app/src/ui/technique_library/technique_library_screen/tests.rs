@@ -657,6 +657,28 @@ fn typing_in_the_search_box_filters_the_cards() {
     assert!(h.shows("No techniques match this filter."));
 }
 
+// The empty result offered no way out: the search field's x or the tag
+// menu had to be found. A Clear under it, named for what it clears, gives
+// every technique back.
+#[test]
+fn the_empty_result_clears_the_search_and_the_filter() {
+    let mut h = Harness::library(vec![stored("Twang", &["EVT"]), stored("Curbing", &["CVT"])]);
+    h.settle();
+    h.send(Message::Query("zzz".into()));
+    assert!(h.shows("Clear search"));
+    h.send(Message::PickTag(Some("EVT".into())));
+    assert!(h.shows("Clear search and filter"));
+    assert_eq!(h.click("Clear search and filter"), [Message::ClearFilters]);
+    assert_eq!(h.screen.view_model().query(), "");
+    assert_eq!(h.screen.view_model().active_tag(), None);
+    assert_eq!(h.names().len(), 2, "every technique back");
+    assert!(!h.shows("Clear search"));
+
+    h.send(Message::PickTag(Some(UNTAGGED_FILTER.into())));
+    assert_eq!(h.click("Clear filter"), [Message::ClearFilters]);
+    assert_eq!(h.names().len(), 2);
+}
+
 /// Escape in the search field clears it, and so does the clear button
 /// that shows inside the field while it holds a search, as in a macOS
 /// search field.
