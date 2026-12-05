@@ -38,6 +38,8 @@ use iced::{
     keyboard, mouse, touch, Border, Color, Element, Event, Length, Padding, Pixels, Point,
     Rectangle, Renderer, Size, Theme, Vector,
 };
+use vocara_model::models::fx_bus::FxBus;
+use vocara_model::models::song_practice::SongPractice;
 
 use super::mixer_shared::{current_row, reveal_current};
 use crate::ui::core::icons::{self, Icon};
@@ -49,6 +51,7 @@ use crate::ui::core::widgets::gesture::{any_tap_event, barrier_holds, AnyTap};
 use crate::ui::core::widgets::material_tooltip::name_tooltip;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::DELETED_TECHNIQUE;
+use crate::util::english::{and_list, count_of};
 
 // ------------------------------------------------------------------- tints
 
@@ -391,13 +394,52 @@ pub fn bus_context_menu<'a>(menu: &BusMenu) -> Element<'a, BusAction> {
     menu_card(rows, MENU_WIDTH)
 }
 
-/// `confirmDeleteBus`: asks before deleting the FX bus named `bus_name`.
-/// Every surface that offers the delete (the timeline lane's menu, the mixer
+/// `confirmDeleteBus`: asks before deleting `bus` from `practice`. Every
+/// surface that offers the delete (the timeline lane's menu, the mixer
 /// strip's menu and trash icon) goes through this one prompt: a delete takes
 /// the bus's FX chain and every send into it with it, and there is no undo.
-pub fn confirm_delete_bus(bus_name: &str) -> ConfirmDialog {
-    ConfirmDialog::new(format!("Delete \u{201c}{bus_name}\u{201d}?"))
-        .body("Removing this FX bus re-routes anything feeding it to Master.")
+///
+/// It says what happens to what feeds the bus, counted: the takes and buses
+/// whose output it is go to Master, and the sends into it are removed (see
+/// `MixerController::delete_bus`, which does so in every interpretation).
+/// It read "re-routes anything feeding it to Master", while a send to it
+/// was removed, not re-routed.
+pub fn confirm_delete_bus(practice: &SongPractice, bus: &FxBus) -> ConfirmDialog {
+    let id = bus.id.as_str();
+    let takes = practice.vocal_tracks.iter();
+    let buses = practice.fx_buses.iter().filter(|b| b.id != id);
+    let routed_takes = takes
+        .clone()
+        .filter(|t| t.bus_id.as_deref() == Some(id))
+        .count();
+    let routed_buses = buses
+        .clone()
+        .filter(|b| b.output_bus_id.as_deref() == Some(id))
+        .count();
+    let sends = takes.flat_map(|t| t.sends.iter()).chain(buses.flat_map(|b| b.sends.iter()));
+    let sends = sends.filter(|s| s.bus_id == id).count();
+    let mut body = "This removes the FX bus and its effects.".to_string();
+    let routed: Vec<String> = [
+        (routed_takes, "take", "takes"),
+        (routed_buses, "bus", "buses"),
+    ]
+    .into_iter()
+    .filter(|(n, ..)| *n > 0)
+    .map(|(n, one, many)| count_of(n, one, many))
+    .collect();
+    if !routed.is_empty() {
+        body.push_str(&format!(
+            " {} routed to it will go to Master.",
+            and_list(&routed)
+        ));
+    }
+    if sends > 0 {
+        body.push_str(&format!(
+            " {} to it will be removed.",
+            count_of(sends, "send", "sends")
+        ));
+    }
+    ConfirmDialog::new(format!("Delete \u{201c}{}\u{201d}?", bus.name)).body(body)
 }
 
 /// What the clip menu's rows report.

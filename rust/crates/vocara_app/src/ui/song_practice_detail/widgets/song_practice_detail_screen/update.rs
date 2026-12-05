@@ -2026,7 +2026,11 @@ impl SongPracticeDetailScreen {
             BusAction::Rename => return self.rename_bus(id, &bus.name, step),
             BusAction::Duplicate => self.vm.mixer_do(|m, h| m.duplicate_bus(h, &id)),
             BusAction::Delete => {
-                self.ask(confirm_delete_bus(&bus.name), Asked::DeleteBus(id), step);
+                let Some(practice) = self.vm.practice() else {
+                    return;
+                };
+                let dialog = confirm_delete_bus(practice, &bus);
+                self.ask(dialog, Asked::DeleteBus(id), step);
                 return;
             }
         };

@@ -7,8 +7,16 @@ use iced::keyboard::key::Named;
 use iced::widget::{column, container};
 use iced::{keyboard, Settings};
 use iced_test::simulator;
+use std::sync::Arc;
+use vocara_model::models::audio_fx::TrackFx;
+use vocara_model::models::audio_track::AudioTrack;
+use vocara_model::util::dart_date_time::DateTime;
 
 use super::*;
+
+fn at() -> DateTime {
+    DateTime::utc_ymd(2026, 1, 1)
+}
 use crate::ui::song_practice_detail::widgets::live_ui::{
     self, move_to, press, release, right_click, LiveUi,
 };
@@ -406,14 +414,83 @@ fn the_rename_and_delete_bus_prompts_say_what_dart_said() {
     assert_eq!(p.confirm_label, "Rename");
     assert_eq!(p.cancel_label, "Cancel");
 
-    let d = confirm_delete_bus("Verb");
+    let verb = FxBus::new("b1", "Verb", TrackFx::flat());
+    let mut p = SongPractice::new("p1", "Song", at(), at());
+    p.fx_buses = vec![Arc::new(verb.clone())];
+    let d = confirm_delete_bus(&p, &verb);
     assert_eq!(d.title, "Delete \u{201c}Verb\u{201d}?");
     assert_eq!(
         d.body.as_deref(),
-        Some("Removing this FX bus re-routes anything feeding it to Master.")
+        Some("This removes the FX bus and its effects.")
     );
     assert_eq!(d.confirm_label, "Delete");
     assert!(d.destructive);
+}
+
+// The delete-bus question said a bus "re-routes anything feeding it to
+// Master", while a send into it was removed, not re-routed. It says what
+// happens to each, counted.
+#[test]
+fn the_delete_bus_prompt_says_where_outputs_go_and_that_sends_are_removed() {
+    use vocara_model::models::audio_fx::TrackSend;
+    use vocara_model::models::audio_track::AudioTrackKind;
+    let take = |id: &str, out: Option<&str>, send: Option<&str>| {
+        Arc::new(AudioTrack {
+            bus_id: out.map(str::to_string),
+            sends: send.map(|b| TrackSend::new(b, 0.0)).into_iter().collect(),
+            ..AudioTrack::new(id, AudioTrackKind::Vocal, id, at())
+        })
+    };
+    let bus = |id: &str, out: Option<&str>, send: Option<&str>| FxBus {
+        output_bus_id: out.map(str::to_string),
+        sends: send.map(|b| TrackSend::new(b, 0.0)).into_iter().collect(),
+        ..FxBus::new(id, id, TrackFx::flat())
+    };
+    let verb = bus("Verb", None, None);
+    let body = |takes: Vec<Arc<AudioTrack>>, buses: Vec<FxBus>| {
+        let mut p = SongPractice::new("p1", "Song", at(), at());
+        p.vocal_tracks = takes;
+        p.fx_buses = std::iter::once(verb.clone())
+            .chain(buses)
+            .map(Arc::new)
+            .collect();
+        confirm_delete_bus(&p, &verb).body.unwrap_or_default()
+    };
+    // An output routed to it, and a send.
+    assert_eq!(
+        body(
+            vec![
+                take("t1", Some("Verb"), None),
+                take("t2", None, Some("Verb"))
+            ],
+            Vec::new()
+        ),
+        "This removes the FX bus and its effects. 1 take routed to it will go to \
+         Master. 1 send to it will be removed."
+    );
+    // Takes and buses routed to it, sends from both, and one that feeds
+    // another bus, untouched.
+    assert_eq!(
+        body(
+            vec![
+                take("t1", Some("Verb"), Some("Verb")),
+                take("t2", Some("Verb"), None),
+                take("t3", Some("Echo"), Some("Echo")),
+            ],
+            vec![
+                bus("Echo", Some("Verb"), None),
+                bus("Hall", None, Some("Verb")),
+                bus("Room", Some("Verb"), Some("Verb")),
+            ]
+        ),
+        "This removes the FX bus and its effects. 2 takes and 2 buses routed to it \
+         will go to Master. 3 sends to it will be removed."
+    );
+    // Sends alone.
+    assert_eq!(
+        body(Vec::new(), vec![bus("Hall", None, Some("Verb"))]),
+        "This removes the FX bus and its effects. 1 send to it will be removed."
+    );
 }
 
 // ---------------------------------------------------------------- tints
