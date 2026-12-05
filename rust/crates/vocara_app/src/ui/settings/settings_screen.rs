@@ -1722,7 +1722,8 @@ fn notice<'a>(message: &'a str) -> Element<'a, Message> {
 /// and its percentage, tabular, right-aligned. The slider's values are
 /// whole percents, as the Material slider's 0.01 steps were. A double click
 /// puts it back at the amount it starts at, as the take offset below goes
-/// back to none and the mixer's levels to theirs.
+/// back to none and the mixer's levels to theirs; its tooltip names it
+/// above that hint, as the take offset's does.
 fn reverb_row<'a>(wet: f64) -> Element<'a, Message> {
     let value = wet.clamp(0.0, 1.0);
     let reverb = container(
@@ -1735,7 +1736,8 @@ fn reverb_row<'a>(wet: f64) -> Element<'a, Message> {
             },
             Message::ReverbReleased,
         )
-        .reset_to(AppSettingsService::DEFAULT_MONITOR_REVERB_WET as f32),
+        .reset_to(AppSettingsService::DEFAULT_MONITOR_REVERB_WET as f32)
+        .tip(REVERB_TIP),
     )
     .id(REVERB_SLIDER)
     .width(Length::Fill);
@@ -1764,6 +1766,9 @@ fn reverb_row<'a>(wet: f64) -> Element<'a, Message> {
     .padding(ROW_PADDING)
     .into()
 }
+
+/// The monitor reverb slider's tooltip's first line.
+pub const REVERB_TIP: &str = "Monitor reverb";
 
 /// The take offset slider's tooltip's first line.
 pub const OFFSET_TIP: &str = "Take offset";

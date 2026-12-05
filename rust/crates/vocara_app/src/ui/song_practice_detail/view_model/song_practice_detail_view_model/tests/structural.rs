@@ -1298,6 +1298,143 @@ fn a_merge_on_another_device_of_clips_an_earlier_build_measured_keeps_the_timeli
     assert_eq!(s.practice().timeline_duration_ms, before, "kept");
 }
 
+/// Changes the stored practice behind the screen's back, as a sync from
+/// another device does, and has the screen read it again.
+fn elsewhere(f: &Fixture, s: &mut Screen, edit: impl FnOnce(&mut SongPractice)) {
+    let mut stored = f.repo.stored();
+    edit(&mut stored);
+    f.repo.s().stored = Some(stored);
+    s.act(|vm| vm.on_remote_applied(&remote("p1")));
+    s.settle();
+}
+
+/// Practice `p`'s take `t1`, changed by `edit`.
+fn edit_take(p: &mut SongPractice, edit: impl FnOnce(&mut AudioTrack)) {
+    let at = p
+        .vocal_tracks
+        .iter()
+        .position(|t| t.id == "t1")
+        .expect("take t1");
+    let mut take = (*p.vocal_tracks[at]).clone();
+    edit(&mut take);
+    p.vocal_tracks[at] = Arc::new(take);
+}
+
+// Over a 24 s backing, a note at 27 s, a technique marker at 26 s and a lyric
+// line timed at 25 s grew the page. Deleted on another device, they left it
+// there over nothing (Home's card and a reopen fitted it to what was left),
+// though the same deletes here fit it. A line tapped earlier there is a
+// move, which never shrinks the timeline.
+#[test]
+fn marks_deleted_on_another_device_past_the_audio_fit_the_timeline() {
+    use vocara_model::models::lyric_line::LyricLine;
+    let mut p = backing_over_take();
+    edit_take(&mut p, |t| {
+        t.notes = vec![note("early", 2000, None), note("late", 27_000, None)];
+        t.technique_markers = vec![marker("far", 26_000)];
+    });
+    p.lyrics = vec![
+        LyricLine::new("first", Some(2000)),
+        LyricLine::new("past the audio", Some(25_000)),
+    ];
+    let (f, mut s) = Fixture::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    assert_eq!(s.practice().timeline_duration_ms, timeline_for(27_000));
+    elsewhere(&f, &mut s, |p| {
+        edit_take(p, |t| t.notes.retain(|n| n.id != "late"))
+    });
+    assert_eq!(s.track("t1").notes.len(), 1);
+    assert_eq!(
+        s.practice().timeline_duration_ms,
+        timeline_for(26_000),
+        "fitted to the marker"
+    );
+    elsewhere(&f, &mut s, |p| {
+        edit_take(p, |t| t.technique_markers.clear())
+    });
+    assert_eq!(
+        s.practice().timeline_duration_ms,
+        timeline_for(25_000),
+        "fitted to the lyric line"
+    );
+    // A note deleted short of the end keeps it.
+    elsewhere(&f, &mut s, |p| edit_take(p, |t| t.notes.clear()));
+    assert_eq!(s.practice().timeline_duration_ms, timeline_for(25_000));
+    // Tapped earlier there: a move.
+    elsewhere(&f, &mut s, |p| p.lyrics[1].time_ms = Some(5000));
+    assert_eq!(s.practice().lyrics[1].time_ms, Some(5000));
+    assert_eq!(
+        s.practice().timeline_duration_ms,
+        timeline_for(25_000),
+        "kept"
+    );
+    // Tapped past the audio again (which grows it), then its time cleared.
+    elsewhere(&f, &mut s, |p| p.lyrics[1].time_ms = Some(25_500));
+    assert_eq!(s.practice().timeline_duration_ms, timeline_for(25_500));
+    elsewhere(&f, &mut s, |p| p.lyrics[1].time_ms = None);
+    assert_eq!(
+        s.practice().timeline_duration_ms,
+        timeline_for(24_000),
+        "fitted to the backing"
+    );
+    // And a line deleted.
+    elsewhere(&f, &mut s, |p| p.lyrics[1].time_ms = Some(25_500));
+    elsewhere(&f, &mut s, |p| p.lyrics.truncate(1));
+    assert_eq!(s.practice().timeline_duration_ms, timeline_for(24_000));
+}
+
+// Clips an earlier build splits are measured on the waveform's 10 ms grid,
+// short of their audio: halves 10 ms short each read as other audio, so as
+// a delete, and the room a move here had left past the content was gone.
+#[test]
+fn a_split_on_another_device_by_an_earlier_build_keeps_the_timeline() {
+    let mut lead = take("lead", "Lead", "/pool/lead.wav");
+    lead.clips = vec![clip("c", "/pool/lead.wav", 2000, 4000)];
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![lead])),
+        ..Setup::default()
+    });
+    drag(&mut s, "lead", "c", 0);
+    assert_eq!(s.practice().timeline_duration_ms, 8000);
+    elsewhere(&f, &mut s, |p| {
+        let lead = (*p.vocal_tracks[0]).clone();
+        p.vocal_tracks[0] = Arc::new(AudioTrack {
+            clips: vec![
+                clip("c1", "/pool/lead-1.wav", 0, 1490),
+                clip("c2", "/pool/lead-2.wav", 1500, 2490),
+            ],
+            ..lead
+        });
+    });
+    assert_eq!(s.practice().content_end_ms(), 3990);
+    assert_eq!(s.practice().timeline_duration_ms, 8000, "kept");
+}
+
+// Another device deleted the last take and duplicated one as long as it: a
+// clip went and one holding as much audio came, which read as a split, and
+// the page kept the deleted take's length.
+#[test]
+fn a_delete_and_a_duplicate_as_long_on_another_device_fit_the_timeline() {
+    let mut first = take("first", "Take 1", "/pool/first.wav");
+    first.clips = vec![clip("a", "/pool/first.wav", 0, 4000)];
+    let mut last = take("last", "Take 2", "/pool/last.wav");
+    last.clips = vec![clip("b", "/pool/last.wav", 10_000, 4000)];
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![first, last])),
+        ..Setup::default()
+    });
+    assert_eq!(s.practice().timeline_duration_ms, timeline_for(14_000));
+    elsewhere(&f, &mut s, |p| {
+        let mut copy = take("copy", "Take 1 copy", "/pool/first.wav");
+        copy.clips = vec![clip("a2", "/pool/first.wav", 0, 4000)];
+        p.vocal_tracks = vec![Arc::clone(&p.vocal_tracks[0]), Arc::new(copy)];
+    });
+    assert!(s.vm.track_by_id("last").is_none());
+    assert_eq!(s.practice().timeline_duration_ms, timeline_for(4000));
+}
+
 // A note at 50 s over a 60 s backing and a 30 s take: deleting the backing
 // fitted the timeline to the take's 30 s alone, and the note fell off the
 // end of its lane, where nothing could reach or open it.
