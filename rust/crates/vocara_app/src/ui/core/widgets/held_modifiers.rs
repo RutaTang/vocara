@@ -18,8 +18,8 @@
 //! that has the event takes it in too, so one in a tree without that root
 //! (a test's) reads the changes it sees.
 //!
-//! The root takes in each press the same way ([`last_press`]), for the
-//! dialog that comes up after it.
+//! The root takes in each click the same way, and what comes after it
+//! ([`last_press`]), for the dialog that comes up after it.
 //!
 //! [`last_press`]: super::last_press
 
@@ -53,9 +53,9 @@ pub fn saw(event: &Event) {
     HELD.with(|cell| cell.set(held));
 }
 
-/// `content`, each event taken in ([`saw`], and a press by
-/// `last_press::saw`) before any widget or overlay in it has it: the app's
-/// root.
+/// `content`, each event taken in ([`saw`], and a click and what comes
+/// after it by `last_press::saw`) before any widget or overlay in it has
+/// it: the app's root.
 pub fn track<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     Element::new(Track {
         content: content.into(),
@@ -413,7 +413,7 @@ mod tests {
                 mouse::Button::Left,
             ))]);
             assert_eq!(statuses, [event::Status::Captured], "the menu took it");
-            assert_eq!(last().map(|press| press.position), Some(at), "{depth}");
+            assert_eq!(last().and_then(|press| press.position), Some(at), "{depth}");
         }
     }
 }

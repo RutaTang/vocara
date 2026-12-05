@@ -452,22 +452,20 @@ fn a_double_click_on_a_cards_trash_neither_answers_nor_closes_its_delete_dialog(
         feed(&mut app, messages);
         assert_eq!(app.dialogs(), 1, "{label}: the dialog is up");
         // The window draws it, and the second click comes down on it: at
-        // once, and as late as a double click's may.
+        // once, and as late as a double click's may. At the frame it asks
+        // for it has settled, and a click is its answer, the only one.
         let mut ui = over(&app, size, at);
         let _ = ui.simulate([frame(t0)]);
         let _ = handled_at(t0, || ui.simulate(click_at.clone()));
         let _ = ui.simulate([frame(t0 + just_before)]);
         let _ = handled_at(t0 + just_before, || ui.simulate(click_at.clone()));
+        let _ = ui.simulate([frame(t0 + interval)]);
+        let _ = handled_at(t0 + interval, || ui.simulate(click_at.clone()));
         let messages: Vec<app::Message> = ui.into_messages().collect();
-        feed(&mut app, messages);
-        assert_eq!(app.dialogs(), 1, "{label}: the dialog stays");
-        assert_eq!(practices(), 16, "{label}: nothing deleted");
-        // A click once it has settled is its answer (drawn anew, the
-        // dialog settles from the last click there).
-        let mut ui = over(&app, size, at);
-        let _ = ui.simulate([frame(t0 + just_before + interval)]);
-        let _ = ui.simulate(click_at.clone());
-        let messages: Vec<app::Message> = ui.into_messages().collect();
+        assert!(
+            matches!(messages[..], [app::Message::Dialog(_)]),
+            "{label}: {messages:?}"
+        );
         feed(&mut app, messages);
         assert_eq!(app.dialogs(), 0, "{label}: answered");
         assert_eq!(practices(), if deletes { 15 } else { 16 }, "{label}");

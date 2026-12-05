@@ -54,14 +54,14 @@ use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{center, column, container, opaque, row, stack, Space};
 use iced::{
-    keyboard, mouse, widget, window, Background, Color, Element, Event, Length, Pixels, Point,
-    Rectangle, Renderer, Size, Theme, Vector,
+    keyboard, mouse, widget, window, Background, Color, Element, Event, Length, Pixels, Rectangle,
+    Renderer, Size, Theme, Vector,
 };
 
 use super::controls::{dialog_button, secondary_button, DialogButton};
 use super::focus_traversal::focus_scope;
-use super::gesture::{any_tap_event, AnyTap, CLICK_SLOP, DOUBLE_TAP_TIMEOUT};
-use super::last_press::{self, Press};
+use super::gesture::{any_tap_event, AnyTap, CLICK_SLOP, DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT};
+use super::last_press::{self, pressed, Pointer, Press};
 use super::studio_text::studio_text;
 use super::toolbar::{is_band_press, let_band_press_through, window_backdrop};
 use super::wrap::Wrap;
@@ -730,13 +730,33 @@ pub const SETTLE_RANGE: (Duration, Duration) = (DOUBLE_TAP_TIMEOUT, Duration::fr
 /// its Delete it deleted, unasked (a Home card's trash lies under the
 /// delete dialog's buttons at some window sizes).
 ///
-/// So it settles around the window's last press (`last_press`, which the
-/// app's root takes in) if that came within [`settle`] before the frame
-/// that first draws it, until [`settle`] after it: a press within
-/// [`CLICK_SLOP`] of it would be a double click's second. A press anywhere
-/// else is meant, as is any on a dialog a key opened or one that came up
-/// on its own (a sync conflict, a finished job): those settled too, for up
-/// to 1.5 s, and a user who had read one lost the click that answered it.
+/// So it settles around the window's last click (`last_press`, which the
+/// app's root takes in), unless the window took something in (an event,
+/// a frame) [`settle`] or more after that click ended and before the frame
+/// that first draws it. A click ends at its release, or at its press while
+/// it is still held. The system times a double click from the first press
+/// (macOS's `IOHIDSystem` restarts its click timer at a mouse-down only),
+/// though classic Mac OS timed it from the first release: either way the
+/// second press comes within [`settle`] of the click's end. One the dialog
+/// gets came after the window last took something in before that frame (it
+/// would have been taken in then, by what was there), and one that came
+/// while the dialog was still coming up, however long that took, is taken
+/// in only after that frame. So it settles until [`settle`] after that
+/// frame, or after the click's release where that comes later (a click
+/// held while the dialog came up). It settled from the click's press once,
+/// and only if that frame came within [`settle`] of it: the second press of
+/// a click held a moment, or of one whose dialog was slow to come up,
+/// answered it.
+///
+/// A press within [`CLICK_SLOP`] of the click would be a double click's
+/// second, or within [`DOUBLE_TAP_SLOP`] of a finger's, whose second tap
+/// lands further off. A click on a panel over the window (an open panel's
+/// "Open") came down nowhere the window knows: the whole dialog settles.
+/// A press anywhere else is meant, as is any on a dialog a key opened or
+/// one that came up on its own (a sync conflict, a finished job) once the
+/// window took something in an interval after the last click, or a key
+/// after a panel's: those settled too, for up to 1.5 s, and a user who had
+/// read one lost the click that answered it.
 ///
 /// While it settles, a press near that one reaches nothing in it, and
 /// nothing beneath either (one in the title-bar band is still the window's,
@@ -760,7 +780,7 @@ pub fn settling<'a, M: 'a>(modal: impl Into<Element<'a, M>>) -> Element<'a, M> {
 
 struct Settling<'a, M> {
     content: Element<'a, M>,
-    /// How long it settles, from the press that opened it ([`settle`]).
+    /// How long it settles, from the click that opened it ([`settle`]).
     settle: Duration,
 }
 
@@ -769,20 +789,20 @@ struct Settling<'a, M> {
 struct Settle {
     /// Whether a frame has drawn it.
     drawn: bool,
-    /// Where the press it settles around came down, and when it settles:
-    /// read at its first frame, none if no press came within its settle
-    /// before.
-    around: Option<(Point, iced::time::Instant)>,
+    /// The click it settles around, and when it settles: read at its first
+    /// frame (and moved on by the click's release, where that came after
+    /// it), none if no click opened it.
+    around: Option<(Press, iced::time::Instant)>,
     /// Whether the last frame came before then.
     settling: bool,
-    /// The buttons and fingers pressed away from that press while it
+    /// The buttons and fingers pressed away from that click while it
     /// settles, whose press it passed on: their release goes on too.
     passed_on: Vec<Pointer>,
 }
 
 impl Settle {
     /// A frame at `at`, for a modal that settles over `settle` from the
-    /// window's last press, `last`: when it settles, while it is still
+    /// window's last click, `last`: when it settles, while it is still
     /// settling.
     fn frame(
         &mut self,
@@ -792,8 +812,17 @@ impl Settle {
     ) -> Option<iced::time::Instant> {
         if !std::mem::replace(&mut self.drawn, true) {
             self.around = last
-                .filter(|press| at.saturating_duration_since(press.at) < settle)
-                .map(|press| (press.position, press.at + settle));
+                .filter(|click| opened(click, at, settle))
+                .map(|click| (click, at + settle));
+        } else if let (Some((click, settles)), Some(now)) = (&mut self.around, last) {
+            // Held as it came up (it opened on the press), let go since: a
+            // double click's second may come until an interval after.
+            if let (Some(released), None) = (now.released, click.released) {
+                if now.serial == click.serial {
+                    *settles = (*settles).max(released + settle);
+                    *click = now;
+                }
+            }
         }
         let (_, settles) = self.around?;
         self.settling = at < settles;
@@ -804,36 +833,37 @@ impl Settle {
     /// double click's second.
     fn holds(&self, cursor: mouse::Cursor) -> bool {
         self.settling
-            && self.around.is_some_and(|(press, _)| {
-                cursor
-                    .land()
-                    .position()
-                    .is_none_or(|at| at.distance(press) < CLICK_SLOP)
+            && self.around.is_some_and(|(click, _)| {
+                match (click.position, cursor.land().position()) {
+                    (Some(press), Some(at)) if click.finger => {
+                        at.distance(press) <= DOUBLE_TAP_SLOP
+                    }
+                    (Some(press), Some(at)) => at.distance(press) < CLICK_SLOP,
+                    // A click the window never saw came down anywhere.
+                    _ => true,
+                }
             })
     }
 }
 
-/// A button or a finger.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Pointer {
-    Button(mouse::Button),
-    Finger(iced::touch::Finger),
-}
-
-/// The button or finger `event` presses (`true`) or lets go (`false`).
-fn pressed(event: &Event) -> Option<(Pointer, bool)> {
-    use iced::touch::Event as Touch;
-    match *event {
-        Event::Mouse(mouse::Event::ButtonPressed(button)) => Some((Pointer::Button(button), true)),
-        Event::Mouse(mouse::Event::ButtonReleased(button)) => {
-            Some((Pointer::Button(button), false))
-        }
-        Event::Touch(Touch::FingerPressed { id, .. }) => Some((Pointer::Finger(id), true)),
-        Event::Touch(Touch::FingerLifted { id, .. } | Touch::FingerLost { id, .. }) => {
-            Some((Pointer::Finger(id), false))
-        }
-        _ => None,
+/// Whether `click` may have opened the modal that a frame at `at` first
+/// draws, so that a press the modal takes in may be its double click's
+/// second. That press came within `settle` of the click's end, and after
+/// the window last took something in before that frame (or it would have
+/// been taken in with it): it cannot be one if that was `settle` or more
+/// after the click ended.
+fn opened(click: &Press, at: iced::time::Instant, settle: Duration) -> bool {
+    // After a key the dialog may well be the key's: one that settles
+    // around a click settles only near it, but around a click the window
+    // never saw nothing in it would take a click.
+    if click.keyed && click.position.is_none() {
+        return false;
     }
+    // How long after the click ended the window last took something in.
+    let taken_in = click
+        .seen_before(at)
+        .saturating_duration_since(click.ended());
+    taken_in < settle
 }
 
 impl<M> Widget<M, Theme, Renderer> for Settling<'_, M> {
@@ -1137,15 +1167,58 @@ pub(crate) mod testing {
         .expect("a headless renderer")
     }
 
-    /// The press of the click that opened a dialog: at `at`, handled at
+    /// The click that opened a dialog: at `at`, pressed and let go at
     /// `when`, taken in as the app's root takes it in (`last_press`).
     pub fn opened_by_a_click(at: iced::Point, when: Instant) {
+        pressed(at, when);
+        released(when);
+    }
+
+    /// `event`, handled at `when` with the pointer at `at`, taken in as the
+    /// app's root takes it in (`last_press`).
+    pub fn seen(event: Event, at: iced::Point, when: Instant) {
         use crate::ui::core::widgets::pan_zoom::testing::handled_at;
-        use iced::mouse;
-        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
         handled_at(when, || {
-            crate::ui::core::widgets::last_press::saw(&press, mouse::Cursor::Available(at));
+            crate::ui::core::widgets::last_press::saw(&event, iced::mouse::Cursor::Available(at));
         });
+    }
+
+    /// The left button pressed at `at`, handled at `when`.
+    pub fn pressed(at: iced::Point, when: Instant) {
+        use iced::mouse;
+        seen(
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            at,
+            when,
+        );
+    }
+
+    /// The left button let go, handled at `when`.
+    pub fn released(when: Instant) {
+        use iced::mouse;
+        let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        seen(release, iced::Point::ORIGIN, when);
+    }
+
+    /// A frame the window drew at `at`, under whatever was up then.
+    pub fn drew(at: Instant) {
+        let frame = Event::Window(iced::window::Event::RedrawRequested(at));
+        seen(frame, iced::Point::ORIGIN, at);
+    }
+
+    /// The window got its focus back at `when`, from a panel over it.
+    pub fn refocused(when: Instant) {
+        use iced::window;
+        seen(
+            Event::Window(window::Event::Unfocused),
+            iced::Point::ORIGIN,
+            when,
+        );
+        seen(
+            Event::Window(window::Event::Focused),
+            iced::Point::ORIGIN,
+            when,
+        );
     }
 
     /// What `view` asks of the window at each of the frames `at`, fed to it
@@ -1666,14 +1739,27 @@ mod tests {
             [RedrawRequest::Wait]
         );
         assert_eq!(answered(), [Message::Confirm], "no press");
-        // The last, there, a double click's interval or more before it
-        // came.
-        testing::opened_by_a_click(delete, t0 - settle);
+        // The last, there, long before it came, the window drawn a double
+        // click's interval or more after it: a second press would have
+        // come by then.
+        testing::opened_by_a_click(delete, t0 - 2 * settle);
+        testing::drew(t0 - settle);
         assert_eq!(
             testing::frames_ask(state.view(), &[t0]),
             [RedrawRequest::Wait]
         );
         assert_eq!(answered(), [Message::Confirm], "a press long before");
+        // Nothing drawn since, but a key went down (⌫) that long after it.
+        testing::opened_by_a_click(delete, t0 - 2 * settle);
+        let backspace =
+            iced_test::simulator::press_key(keyboard::Key::Named(Named::Backspace), None);
+        testing::seen(backspace.clone(), delete, t0 - Duration::from_millis(5));
+        assert_eq!(answered(), [Message::Confirm], "a key since");
+        // A panel over the window took its focus and gave it back, then a
+        // key opened it.
+        testing::refocused(t0 - Duration::from_millis(100));
+        testing::seen(backspace, delete, t0 - Duration::from_millis(5));
+        assert_eq!(answered(), [Message::Confirm], "a key since the focus");
     }
 
     /// A dialog a click opened settles only where that click came down: a
@@ -1704,6 +1790,172 @@ mod tests {
             [Message::Cancel],
             "on the barrier"
         );
+    }
+
+    /// What a click at `at` on `state`'s dialog reports after a frame at
+    /// each of `frames`, the first drawing the dialog.
+    fn clicked_after(
+        state: &DialogState,
+        at: Point,
+        frames: &[iced::time::Instant],
+    ) -> Vec<Message> {
+        use iced::mouse::Button;
+        let mut ui = iced_test::simulator(state.view());
+        ui.point_at(at);
+        for time in frames {
+            let _ = ui.simulate([frame(*time)]);
+        }
+        let _ = ui.simulate([press(Button::Left), release(Button::Left)]);
+        ui.into_messages().collect()
+    }
+
+    /// The settle ran an interval from the opening click's press, and was
+    /// dropped when the dialog's first frame came an interval or more
+    /// after it. The second press of a double click comes within an
+    /// interval of the first click's end (its press, as macOS times it, or
+    /// its release, as classic Mac OS did), and one that came while the
+    /// dialog was still coming up is handled after its first frame: a
+    /// press held 150 ms, then a dialog 150 ms coming up (an update and a
+    /// view on a large practice), and the buffered second press answered
+    /// it at the system's fastest double click; a press held longer than
+    /// the interval did the same at any; and at a Mac's default 0.5 s, a
+    /// second press 0.37 s after the release, 0.52 s after the press, did.
+    #[test]
+    fn a_dialog_a_click_opened_settles_however_long_its_click_was_held_and_its_frame_came() {
+        use iced::mouse::Button;
+        let ms = Duration::from_millis;
+        let t0 = iced::time::Instant::now();
+        let settle = settle();
+        let state = DialogState::new(ConfirmDialog::new("Delete?"));
+        let (_, delete) = buttons(&state);
+        let click_at = |pressed: iced::time::Instant, released: iced::time::Instant| {
+            testing::pressed(delete, pressed);
+            testing::released(released);
+        };
+        // Held 150 ms, its dialog first drawn an interval and 50 ms after
+        // its press.
+        click_at(t0, t0 + ms(150));
+        let late = clicked_after(&state, delete, &[t0 + settle + ms(50)]);
+        assert_eq!(late, [], "late");
+        // However late, when the window drew nothing since the click (it
+        // was busy opening its dialog), for an interval from then.
+        click_at(t0, t0);
+        let first = t0 + 3 * settle;
+        let very_late = clicked_after(&state, delete, &[first, first + settle - ms(1)]);
+        assert_eq!(very_late, [], "very late");
+        click_at(t0, t0);
+        let settled = clicked_after(&state, delete, &[first, first + settle]);
+        assert_eq!(settled, [Message::Confirm], "very late, settled");
+        // Its own frames (a hover's), then nothing until a job it started
+        // opened the dialog, long after.
+        click_at(t0, t0);
+        testing::drew(t0 + ms(16));
+        testing::drew(t0 + ms(32));
+        let slow_job = clicked_after(&state, delete, &[first]);
+        assert_eq!(slow_job, [], "after a slow job");
+        // Held two seconds, the dialog opened on its release.
+        click_at(t0, t0 + ms(2000));
+        let held = clicked_after(&state, delete, &[t0 + ms(2020)]);
+        assert_eq!(held, [], "held");
+        // A second press timed from the release: up to the interval after
+        // it.
+        click_at(t0, t0 + ms(150));
+        let from_release = clicked_after(&state, delete, &[t0 + ms(170), t0 + ms(150) + settle]);
+        assert_eq!(from_release, [], "timed from the release");
+        // Opened on its press (still held as it came up), let go two
+        // seconds after: for an interval from the release.
+        for (after, answer) in [(ms(1), vec![]), (ms(0), vec![Message::Confirm])] {
+            testing::pressed(delete, t0);
+            let mut ui = iced_test::simulator(state.view());
+            ui.point_at(delete);
+            let _ = ui.simulate([frame(t0 + ms(10))]);
+            testing::released(t0 + ms(2000));
+            let _ = ui.simulate([frame(t0 + ms(2000) + settle - after)]);
+            let _ = ui.simulate([press(Button::Left), release(Button::Left)]);
+            let messages = ui.into_messages().collect::<Vec<_>>();
+            assert_eq!(messages, answer, "let go late, {after:?} before its end");
+        }
+    }
+
+    /// A finger's second tap lands further off than a double click's
+    /// second press (up to `DOUBLE_TAP_SLOP`, the app's own double tap's),
+    /// and one 30 px from the first was taken.
+    #[test]
+    fn a_dialog_a_tap_opened_takes_no_tap_where_a_double_taps_second_lands() {
+        use iced::touch::{Event as Touch, Finger};
+        let t0 = iced::time::Instant::now();
+        let state = DialogState::new(ConfirmDialog::new("Delete?"));
+        let (_, delete) = buttons(&state);
+        let tap = |id: u64, at: Point| {
+            let id = Finger(id);
+            [
+                Event::Touch(Touch::FingerPressed { id, position: at }),
+                Event::Touch(Touch::FingerLifted { id, position: at }),
+            ]
+        };
+        let tapped = |at: Point| {
+            for event in tap(0, delete) {
+                testing::seen(event, delete, t0);
+            }
+            let mut ui = iced_test::simulator(state.view());
+            ui.point_at(at);
+            let _ = ui.simulate([frame(t0)]);
+            let _ = ui.simulate(tap(1, at));
+            ui.into_messages().collect::<Vec<_>>()
+        };
+        assert_eq!(tapped(delete + Vector::new(30.0, 0.0)), [], "30 px off");
+        assert_eq!(tapped(delete + Vector::new(0.0, -60.0)), [], "60 px off");
+        assert_eq!(
+            tapped(Point::new(5.0, BELOW_BAND)),
+            [Message::Cancel],
+            "far off, on the barrier"
+        );
+    }
+
+    /// A double click on an open panel's file: its first click closed the
+    /// panel, whose choice opened a dialog ("Replace the current
+    /// lyrics?"), and its second came down on the window, on that dialog's
+    /// barrier mostly. The window never saw the first, which the panel
+    /// took: its last click was the one that opened the panel, long
+    /// before, and the dialog took the second.
+    #[test]
+    fn a_dialog_a_panels_click_opened_takes_no_click_anywhere_while_it_settles() {
+        use iced::window::RedrawRequest;
+        let ms = Duration::from_millis;
+        let t0 = iced::time::Instant::now();
+        let settle = settle();
+        let state = DialogState::new(ConfirmDialog::new("Replace the current lyrics?"));
+        let (cancel, delete) = buttons(&state);
+        let barrier = Point::new(5.0, BELOW_BAND);
+        let panel_closed = || {
+            // The Import click, then the panel over the window.
+            testing::opened_by_a_click(Point::new(300.0, 200.0), t0 - ms(5000));
+            testing::drew(t0 - ms(4990));
+            testing::refocused(t0);
+        };
+        panel_closed();
+        assert_eq!(
+            testing::frames_ask(state.view(), &[t0 + ms(20)]),
+            [RedrawRequest::At(t0 + ms(20) + settle)]
+        );
+        let first = t0 + ms(20);
+        for (name, at) in [
+            ("the barrier", barrier),
+            ("Cancel", cancel),
+            ("Delete", delete),
+        ] {
+            panel_closed();
+            let settling = clicked_after(&state, at, &[first, first + settle - ms(1)]);
+            assert_eq!(settling, [], "{name}");
+            panel_closed();
+            let settled = clicked_after(&state, at, &[first, first + settle]);
+            assert_eq!(settled.len(), 1, "{name}, settled");
+        }
+        // A click into the window gave it its focus back: one it saw, and
+        // it settles only where that came down.
+        panel_closed();
+        testing::opened_by_a_click(delete, t0);
+        assert_eq!(clicked_after(&state, cancel, &[first]), [Message::Cancel]);
     }
 
     /// While it settled, its buttons showed their hover and the hand
