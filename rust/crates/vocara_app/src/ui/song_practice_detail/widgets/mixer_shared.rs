@@ -41,6 +41,7 @@ use crate::ui::core::theme::{self, height, radius, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable};
 use crate::ui::core::widgets::gesture::{any_tap_event, barrier_holds, AnyTap};
+use crate::ui::core::widgets::handed_on;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon_stroked};
 use crate::ui::core::widgets::material_tooltip::name_tooltip;
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -648,6 +649,9 @@ struct PopupState {
     down: Option<Point>,
     /// A tap on the open menu's barrier in flight.
     barrier: AnyTap,
+    /// What the open menu shows under the pointer, for the overlays it
+    /// hands on to report (`handed_on`).
+    own: mouse::Interaction,
 }
 
 impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for PopupMenu<'a, M> {
@@ -851,6 +855,7 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for PopupMenu<'a, M> {
                 state,
                 at: layout.bounds().position() + offset + translation,
                 picked: Rc::clone(&self.picked),
+                seen: handed_on::Seen::default(),
             }))),
             None => self.trigger.as_widget_mut().overlay(
                 trigger_tree,
@@ -879,6 +884,8 @@ struct MenuOverlay<'a, 'b, M> {
     state: &'b mut PopupState,
     at: Point,
     picked: Rc<Cell<bool>>,
+    /// Where the overlays it hands on saw the pointer (`handed_on`).
+    seen: handed_on::Seen,
 }
 
 impl<M> MenuOverlay<'_, '_, M> {
@@ -919,6 +926,7 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for MenuOverlay<'_, '_, M> {
         layout: Layout<'_>,
         cursor: mouse::Cursor,
     ) {
+        let cursor = handed_on::cursor(cursor, &self.seen);
         let Some(menu) = layout.children().next() else {
             return;
         };
@@ -944,15 +952,25 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for MenuOverlay<'_, '_, M> {
     // The menu's own overlays (a tooltip in one of its rows), handed on:
     // without, none would show, as a cut name's tip in the marker menu's
     // header never did.
+    //
+    // Handed on as they are, a tip showing over the menu took the pointer's
+    // interaction from it, and the page beneath had the real cursor
+    // (`handed_on`).
     fn overlay<'c>(
         &'c mut self,
         layout: Layout<'c>,
         renderer: &Renderer,
     ) -> Option<overlay::Element<'c, M, Theme, Renderer>> {
+        self.seen.set(None);
         let menu = layout.children().next()?;
-        self.menu
-            .as_widget_mut()
-            .overlay(self.tree, menu, renderer, &layout.bounds(), Vector::ZERO)
+        let overlay = self.menu.as_widget_mut().overlay(
+            self.tree,
+            menu,
+            renderer,
+            &layout.bounds(),
+            Vector::ZERO,
+        )?;
+        Some(handed_on::wrap(overlay, self.state.own, &self.seen))
     }
 
     fn update(
@@ -964,6 +982,13 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for MenuOverlay<'_, '_, M> {
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, M>,
     ) {
+        // The pointer, and what the menu shows under it, for the overlays
+        // it hands on to report.
+        let cursor = handed_on::cursor(cursor, &self.seen);
+        let own = overlay::Overlay::<M, Theme, Renderer>::mouse_interaction(
+            self, layout, cursor, renderer,
+        );
+        self.state.own = own;
         let Some(menu) = layout.children().next() else {
             return;
         };

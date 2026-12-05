@@ -816,6 +816,71 @@ fn a_name_the_marker_menus_header_cuts_shows_its_tip_on_hover() {
     assert!(!shows_tip(size, on_name, view("Twang")), "shown whole");
 }
 
+// While a tip showed over a menu (a technique's name its header cuts
+// short), the menu reported nothing of the pointer: iced asks only the
+// innermost overlay, the tip, which takes no input. The page beneath had
+// the real cursor under the menu, its hover and its pointer's shape (a
+// clip's grab).
+#[test]
+fn while_a_tip_shows_over_a_menu_the_page_beneath_has_no_pointer() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    crate::ui::core::theme::font::install();
+    let long = "Belting with a bright twang right through the passaggio";
+    let view = || {
+        // The page: a clip's grab all over, saying when the pointer comes
+        // onto it.
+        let page = iced::widget::mouse_area(
+            iced::widget::Space::new()
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .interaction(mouse::Interaction::Grab)
+        .on_enter(Host::Open);
+        let trigger = container(text("Marker")).width(120).height(30);
+        let menu = technique_marker_menu(long, "0:05", "m1", Some("t1")).map(|_| Host::Dismiss);
+        let host = container(
+            menu_host(trigger, Some(menu), Host::Dismiss)
+                .anchor(MenuAnchor::Below(MENU_ANCHOR_BELOW_DY)),
+        )
+        .padding(Padding {
+            top: 100.0,
+            left: 300.0,
+            ..Padding::ZERO
+        });
+        Element::from(iced::widget::stack![page, host])
+    };
+    // On the header's name (as in
+    // `a_name_the_marker_menus_header_cuts_shows_its_tip_on_hover`).
+    let on_name = Point::new(
+        300.0 + MENU_PADDING + ROW_PADDING_X + 30.0,
+        134.0 + MENU_PADDING + MENU_ROW_HEIGHT / 2.0,
+    );
+    let mut window = Frames::new(Size::new(1000.0, 800.0));
+    let t0 = iced::time::Instant::now();
+    window.frame(view(), &[], t0);
+    window.point_at(on_name);
+    let (_, mut seen) = window.frame_messages(view(), &[], t0 + 16 * MS);
+    let menus = window.interaction();
+    assert_ne!(menus, mouse::Interaction::Grab, "the menu's");
+    let entered = window.pixels().to_vec();
+    let (_, shown) = window.frame_messages(view(), &[], t0 + 400 * MS);
+    seen.extend(shown);
+    let tip = entered
+        .chunks(4)
+        .zip(window.pixels().chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(tip > 200, "the tip shows: {tip} pixels");
+    assert_eq!(window.interaction(), menus, "the menu's, under its tip");
+    let (_, later) = window.frame_messages(view(), &[], t0 + 500 * MS);
+    seen.extend(later);
+    assert_eq!(window.interaction(), menus);
+    assert!(
+        !seen.contains(&Host::Open),
+        "the page had the pointer: {seen:?}"
+    );
+}
+
 #[test]
 fn a_dropdown_opens_under_its_trigger() {
     let mut ui = LiveUi::new(Size::new(1000.0, 800.0));
