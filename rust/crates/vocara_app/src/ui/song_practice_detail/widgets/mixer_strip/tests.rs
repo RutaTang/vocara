@@ -1490,3 +1490,45 @@ fn a_route_reads_its_bus_name_or_the_master() {
     assert_eq!(bus_name(&buses, Some("a")), "Verb");
     assert_eq!(bus_name(&buses, Some("gone")), "Master");
 }
+
+// A double click put a mixer fader back at 0 dB, and nothing said so.
+#[test]
+fn a_mixer_fader_says_a_double_click_resets_it() {
+    use crate::ui::core::widgets::controls::RESET_HINT;
+    use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
+    use iced::widget::container;
+    let fader = |tip: &'static str| -> Element<'static, Message> {
+        container(fader_meters(
+            0.5,
+            Vec::new(),
+            Some(FaderInput {
+                on_changed: Box::new(|_| Message::CommitAudioGains),
+                on_change_end: Message::CommitAudioGains,
+                unity: 1.0,
+                tip,
+            }),
+        ))
+        .padding(20)
+        .height(200)
+        .into()
+    };
+    let size = Size::new(200.0, 240.0);
+    let at = Point::new(20.0 + FADER_WIDTH / 2.0, 100.0);
+    for tip in [FADER_TIP, RECORD_GAIN_TIP] {
+        assert!(
+            tip_reads(size, at, fader(tip), &format!("{tip}\n{RESET_HINT}")),
+            "{tip}"
+        );
+    }
+    // A meter alone, with no fader to reset, has none.
+    let meter: Element<'static, Message> = container(fader_meters(0.5, Vec::new(), None))
+        .padding(20)
+        .height(200)
+        .into();
+    assert!(!tip_reads(
+        size,
+        at,
+        meter,
+        &format!("{FADER_TIP}\n{RESET_HINT}")
+    ));
+}

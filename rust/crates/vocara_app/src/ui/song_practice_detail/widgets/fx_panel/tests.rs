@@ -1352,3 +1352,26 @@ fn a_power_button_changes_its_fill_linearly_over_130_ms() {
     assert!(!window.frame(view(true), &[], t0 + 130 * anim::MS));
     assert!(at(&window, on), "end");
 }
+
+// A double click put an FX parameter back at its module's default, and
+// nothing said so.
+#[test]
+fn a_parameter_slider_says_a_double_click_resets_it() {
+    use crate::ui::core::widgets::controls::RESET_HINT;
+    use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
+    let row = |reset: bool| -> Element<'static, Message> {
+        let slider = fx_slider("Threshold", -20.0, -60.0, 0.0, "dB", |_| Message::CommitFx);
+        let slider = if reset {
+            slider.reset_to(-18.0)
+        } else {
+            slider
+        };
+        container(slider).padding(10).width(300).into()
+    };
+    let size = Size::new(320.0, 120.0);
+    // On the slider, right of the 62 px label.
+    let at = Point::new(130.0, 10.0 + SLIDER_HEIGHT / 2.0);
+    let tip = format!("Threshold\n{RESET_HINT}");
+    assert!(tip_reads(size, at, row(true), &tip));
+    assert!(!tip_reads(size, at, row(false), &tip));
+}

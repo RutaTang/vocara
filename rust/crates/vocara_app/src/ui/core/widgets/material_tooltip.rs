@@ -587,6 +587,28 @@ pub mod testing {
             .count()
     }
 
+    /// Whether the tooltip that comes once the pointer rests at `at` over
+    /// `view`, in a `size` window, reads `tip` (which nothing read
+    /// before).
+    pub fn tip_reads<'a, M: 'a>(
+        size: Size,
+        at: Point,
+        view: impl Into<Element<'a, M>>,
+        tip: &str,
+    ) -> bool {
+        use iced::{mouse, window, Event};
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, view);
+        if ui.find(tip).is_ok() {
+            return false;
+        }
+        let moved = Event::Mouse(mouse::Event::CursorMoved { position: at });
+        let frame = |at| Event::Window(window::Event::RedrawRequested(at));
+        let t0 = Instant::now();
+        ui.point_at(at);
+        let _ = ui.simulate([moved.clone(), moved, frame(t0), frame(t0 + 300 * MS)]);
+        ui.find(tip).is_ok()
+    }
+
     /// Whether a tooltip fades in once the pointer rests at `at` over
     /// `view`, drawn in a `size` window ([`tip_change`]): where it may lie
     /// over a menu.

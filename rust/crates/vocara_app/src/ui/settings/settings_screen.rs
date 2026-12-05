@@ -91,10 +91,11 @@ use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::motion::{self, Controller};
 use crate::ui::core::theme::{self, alpha, bare_button, boxed, font, radius, type_scale, Studio};
 use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
-use crate::ui::core::widgets::controls::{segmented, thin_slider, toggle_switch};
+use crate::ui::core::widgets::controls::{segmented, thin_slider, toggle_switch, with_reset_hint};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::gesture;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
+use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::slide::{cupertino, slide, PAGE_TRANSITION};
 use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -1759,6 +1760,9 @@ fn reverb_row<'a>(wet: f64) -> Element<'a, Message> {
     .into()
 }
 
+/// The take offset slider's tooltip's first line.
+pub const OFFSET_TIP: &str = "Take offset";
+
 /// What the recording offset is for, under its row.
 pub const OFFSET_FOOTNOTE: &str = "Takes are lined up with the backing by the delay the app \
      measures. If yours still land late, move this right; if early, left.";
@@ -1804,6 +1808,8 @@ fn offset_row<'a>(ms: f64) -> Element<'a, Message> {
     ))
     .id(OFFSET_SLIDER)
     .width(Length::Fill);
+    // The double click's reset, said as every resettable slider says it.
+    let slider = material_tooltip(slider, with_reset_hint(OFFSET_TIP), 6.0);
     container(
         row![
             container(

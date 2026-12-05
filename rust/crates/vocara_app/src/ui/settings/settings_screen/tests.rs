@@ -1941,3 +1941,22 @@ fn a_cards_rows_show_no_ink_but_take_taps_under_the_click_cursor() {
     assert!(messages.is_empty());
     assert_ne!(window.interaction(), mouse::Interaction::Pointer);
 }
+
+// Settings → Take offset: a double click put it back at 0 ms, and nothing
+// said so.
+#[test]
+fn the_take_offset_says_a_double_click_resets_it() {
+    use crate::ui::core::widgets::controls::RESET_HINT;
+    use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
+    let size = Size::new(640.0, 120.0);
+    let bounds = Simulator::with_size(iced::Settings::default(), size, offset_row(12.0))
+        .find(OFFSET_SLIDER)
+        .expect("the slider")
+        .bounds();
+    assert!(tip_reads(
+        size,
+        bounds.center(),
+        offset_row(12.0),
+        &format!("{OFFSET_TIP}\n{RESET_HINT}")
+    ));
+}

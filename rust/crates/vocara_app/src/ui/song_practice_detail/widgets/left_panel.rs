@@ -87,7 +87,7 @@ use crate::ui::core::widgets::controls::{
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::line_icon::{self, glyphs, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
-use crate::ui::core::widgets::studio_controls::{fader_db, studio_pan_knob};
+use crate::ui::core::widgets::studio_controls::{fader_db, studio_pan_knob, FADER_TIP};
 use crate::ui::core::widgets::studio_hint::{spinner, studio_hint};
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::song_practice_detail::view_model::analysis_cache::DockTab;
@@ -1199,7 +1199,8 @@ fn channel_footer<'a, M: Clone + 'a>(strip: &Strip<'a>, on: fn(Message) -> M) ->
                 move |v| on(volume_channel.volume_live(f64::from(v))),
                 on(channel.mix_commit()),
             )
-            .reset_to(1.0),
+            .reset_to(1.0)
+            .tip(FADER_TIP),
         )
         .width(Length::Fill),
         container(
