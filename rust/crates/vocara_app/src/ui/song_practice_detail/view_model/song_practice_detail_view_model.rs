@@ -1865,7 +1865,11 @@ impl SongPracticeDetailViewModel {
             return;
         }
         // A bus the practice still holds is selected again, as a take is.
-        let bus = self.c.practice.as_deref().and_then(|p| p.bus_by_id(Some(track_id)));
+        let bus = self
+            .c
+            .practice
+            .as_deref()
+            .and_then(|p| p.bus_by_id(Some(track_id)));
         if bus.is_some() {
             self.c.selected_bus_id = Some(track_id.to_string());
             self.c.selected_track_id = None;

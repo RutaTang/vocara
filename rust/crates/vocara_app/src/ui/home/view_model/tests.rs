@@ -193,7 +193,9 @@ fn a_failed_rename_gives_its_cards_place_up() {
     let repo = FakePractices::with(vec![a, summary("b", "B")]);
     let mut vm = loaded(&repo);
     // Renamed here (which the fake refuses), changed on another device.
-    let rename = vm.execute_rename("b".into(), "Bee".into()).expect("a rename");
+    let rename = vm
+        .execute_rename("b".into(), "Bee".into())
+        .expect("a rename");
     repo.state().practices[1].updated_at = DateTime::local_ymd(2026, 1, 3);
     repo.state().practices.swap(0, 1);
     let read = vm.on_remote_applied(&remote_change()).expect("a load");

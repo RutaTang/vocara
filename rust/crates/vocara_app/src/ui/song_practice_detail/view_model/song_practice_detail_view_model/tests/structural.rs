@@ -1994,7 +1994,10 @@ fn a_copy_is_numbered_past_every_take_shown_beside_it() {
         practice: p,
         ..Setup::default()
     });
-    assert!(s.vm.track_by_id("orphan").is_some_and(|t| s.practice().lists_take(&t)));
+    assert!(s
+        .vm
+        .track_by_id("orphan")
+        .is_some_and(|t| s.practice().lists_take(&t)));
     s.act(|vm| vm.duplicate_track("single"));
     s.settle();
     let names: Vec<String> = s
