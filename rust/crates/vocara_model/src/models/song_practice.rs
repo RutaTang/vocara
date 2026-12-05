@@ -59,7 +59,9 @@ pub struct SongPractice {
     /// practice is opened, and keeps it here while the practice is open: the
     /// view maps time→x with it, so moving clips never rescales the timeline.
     /// As stored, it is the length last saved with a change to the practice's
-    /// own row (Home shows it), and may be stale.
+    /// own row, and may be stale: Home works a practice's length out from
+    /// what it holds, as an opening does
+    /// ([`SongPractice::opening_timeline_ms`]).
     pub timeline_duration_ms: i64,
     pub created_at: DateTime,
     pub updated_at: DateTime,
@@ -244,6 +246,35 @@ impl SongPractice {
             }
         }
         max
+    }
+
+    /// How far what the practice holds reaches on its timeline: its audio's
+    /// end, its last note's or technique marker's end (either can lie in the
+    /// silence past the audio) and its last timed lyric line. Fitted to the
+    /// audio alone, a delete left such marks past the timeline's end, where
+    /// no lane drew them and nothing could reach them.
+    pub fn timeline_extent_ms(&self) -> i64 {
+        let tracks = self
+            .accompaniment
+            .iter()
+            .chain(self.reference.iter())
+            .chain(self.vocal_tracks.iter());
+        let marks = tracks.flat_map(|t| {
+            let notes = t.notes.iter().map(|n| (n.position_ms, n.end_ms));
+            let markers = t
+                .technique_markers
+                .iter()
+                .map(|m| (m.position_ms, m.end_ms));
+            notes.chain(markers).map(|(at, end)| mark_end(at, end))
+        });
+        let lyrics = self.lyrics.iter().filter_map(|l| l.time_ms);
+        marks.chain(lyrics).fold(self.content_end_ms(), i64::max)
+    }
+
+    /// The timeline an opening lays the practice out on
+    /// ([`timeline_for`] its [`SongPractice::timeline_extent_ms`]).
+    pub fn opening_timeline_ms(&self) -> i64 {
+        timeline_for(self.timeline_extent_ms())
     }
 
     /// Total number of notes across every lane, in every interpretation — the
@@ -436,6 +467,25 @@ impl SongPractice {
             "fxBuses": self.fx_buses.iter().map(|b| b.to_json()).collect::<Vec<_>>(),
         })
     }
+}
+
+/// The timeline an opening lays out what reaches `extent` (its end, in ms;
+/// see [`SongPractice::timeline_extent_ms`]) on: that and a little tail
+/// (15 %, 2 to 30 s), or the 20 s placeholder when there is nothing. The
+/// practice's page and Home's card both take a practice's length from it,
+/// so the two cannot disagree.
+pub fn timeline_for(extent: i64) -> i64 {
+    if extent <= 0 {
+        20000
+    } else {
+        extent + (extent * 15 / 100).clamp(2000, 30000)
+    }
+}
+
+/// Where a note or technique marker at `at_ms`, ending at `end_ms` when it
+/// is a range, ends on the timeline.
+fn mark_end(at_ms: i64, end_ms: Option<i64>) -> i64 {
+    end_ms.map_or(at_ms, |end| end.max(at_ms))
 }
 
 /// The digits of a `^Take (\d+)(?: \(recovered\))?$` label (ASCII digits, as

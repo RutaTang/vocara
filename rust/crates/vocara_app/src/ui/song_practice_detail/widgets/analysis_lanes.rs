@@ -105,6 +105,10 @@ const CHIP_INSET: f32 = 9.0;
 /// The loudness lane's fixed window under the take's peak (dB).
 pub const LOUDNESS_RANGE_DB: f64 = 48.0;
 
+/// The dBFS scale the dock's Dynamics tab reads loudness on, bottom to top:
+/// its plot ([`LoudnessLook::ACCENT`]) and the span bar under it alike.
+pub const DYNAMICS_DBFS: (f64, f64) = (-60.0, 0.0);
+
 /// `kPrecisePointerHitSlop`: how far a mouse travels horizontally before a
 /// horizontal drag recognizer accepts it.
 const PRECISE_HIT_SLOP: f32 = 1.0;
@@ -1395,11 +1399,11 @@ pub struct LoudnessShape {
 }
 
 /// `LoudnessLanePainter`: the loudness envelope as a filled area and a top
-/// line, auto-ranged to the take's peak over a fixed
-/// [`LOUDNESS_RANGE_DB`] window. `start_ms` places the take's frames on the
-/// timeline; `view_start_ms` is the absolute time at the viewport's left.
-/// Drawn on its own (the dock's dynamics view) in the accent; the take's
-/// loudness lane draws it as a [`TakeLoudness`].
+/// line, on its look's [`LoudnessScale`]. `start_ms` places the take's
+/// frames on the timeline; `view_start_ms` is the absolute time at the
+/// viewport's left. Drawn on its own (the dock's dynamics view) in the
+/// accent, on the dBFS scale; the take's loudness lane draws it as a
+/// [`TakeLoudness`], auto-ranged to the take's peak.
 #[derive(Debug, Clone)]
 pub struct LoudnessLanePainter {
     pub metrics: Arc<VoiceMetrics>,
@@ -1408,9 +1412,21 @@ pub struct LoudnessLanePainter {
     pub view_start_ms: i64,
 }
 
+/// The dB window a loudness envelope is drawn in, bottom to top.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LoudnessScale {
+    /// [`LOUDNESS_RANGE_DB`] under the take's peak: a take's lane, which
+    /// reads the take's own rise and fall.
+    UnderPeak,
+    /// From `floor` to `top` dBFS whatever the take's level, a level past
+    /// either end held to it.
+    Dbfs { floor: f64, top: f64 },
+}
+
 /// How a loudness envelope is drawn: its colour, the area's and the line's
-/// opacity, the line's width and whether it turns with round joins, and
-/// whether faint guides mark every 12 dB.
+/// opacity, the line's width and whether it turns with round joins,
+/// whether faint guides mark every 12 dB under the peak (on
+/// [`LoudnessScale::UnderPeak`]), and its scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LoudnessLook {
     pub color: Color,
@@ -1419,10 +1435,15 @@ pub struct LoudnessLook {
     pub width: f32,
     pub round: bool,
     pub guides: bool,
+    pub scale: LoudnessScale,
 }
 
 impl LoudnessLook {
-    /// [`LoudnessLanePainter`]'s own: the accent, 18 % / 85 %, 1.5 px.
+    /// [`LoudnessLanePainter`]'s own: the accent, 18 % / 85 %, 1.5 px, on
+    /// the Dynamics tab's dBFS scale ([`DYNAMICS_DBFS`]), whose guides and
+    /// labels the tab draws. Ranged to the take's peak, a quiet take and a
+    /// loud one each touched the top, on no scale the tab said, over a span
+    /// bar on −60…0 dBFS.
     pub const ACCENT: LoudnessLook = LoudnessLook {
         color: Studio::ACCENT,
         area: 0.18,
@@ -1430,10 +1451,15 @@ impl LoudnessLook {
         width: 1.5,
         round: false,
         guides: false,
+        scale: LoudnessScale::Dbfs {
+            floor: DYNAMICS_DBFS.0,
+            top: DYNAMICS_DBFS.1,
+        },
     };
 
     /// A take's loudness lane (`DESIGN.md`: thin lines, muted fills): the
-    /// take's `color`, 12 % / 90 %, 1.2 px, with the guides.
+    /// take's `color`, 12 % / 90 %, 1.2 px, with the guides, ranged to the
+    /// take's peak.
     pub fn lane(color: Color) -> LoudnessLook {
         LoudnessLook {
             color,
@@ -1442,6 +1468,7 @@ impl LoudnessLook {
             width: 1.2,
             round: true,
             guides: true,
+            scale: LoudnessScale::UnderPeak,
         }
     }
 }
@@ -1492,19 +1519,32 @@ impl<M> canvas::Program<M> for TakeLoudness {
 }
 
 impl LoudnessLanePainter {
-    /// The shape in a `size` box; `None` when it draws nothing (no
-    /// timeline, no frames, nothing finite in view or at all).
+    /// The shape in a `size` box, as a take's lane draws it
+    /// ([`LoudnessScale::UnderPeak`]); see [`LoudnessLanePainter::shape_on`].
     pub fn shape(&self, size: Size) -> Option<LoudnessShape> {
+        self.shape_on(size, LoudnessScale::UnderPeak)
+    }
+
+    /// The shape in a `size` box on `scale`; `None` when it draws nothing
+    /// (no timeline, no frames, nothing finite in view or at all).
+    pub fn shape_on(&self, size: Size, scale: LoudnessScale) -> Option<LoudnessShape> {
         let dur = self.timeline_duration_ms;
         let m = self.metrics.as_ref();
         if dur <= 0 || m.frames == 0 {
             return None;
         }
-        let peak = loudness_peak_of(&self.metrics)?;
-        let floor = peak - LOUDNESS_RANGE_DB;
+        // The window's floor and how many dB it spans.
+        let (floor, range) = match scale {
+            LoudnessScale::UnderPeak => {
+                let peak = loudness_peak_of(&self.metrics)?;
+                (peak - LOUDNESS_RANGE_DB, LOUDNESS_RANGE_DB)
+            }
+            LoudnessScale::Dbfs { floor, top } if top > floor => (floor, top - floor),
+            LoudnessScale::Dbfs { .. } => return None,
+        };
         let (w, h) = (f64::from(size.width), f64::from(size.height));
         let x_of = |ms: f64| (ms - self.view_start_ms as f64) / dur as f64 * w;
-        let y_of = |db: f64| (1.0 - clamp_f64((db - floor) / LOUDNESS_RANGE_DB, 0.0, 1.0)) * h;
+        let y_of = |db: f64| (1.0 - clamp_f64((db - floor) / range, 0.0, 1.0)) * h;
 
         let mut shape = LoudnessShape::default();
         let mut area: Vec<(f64, f64)> = Vec::new();
@@ -1566,7 +1606,7 @@ impl LoudnessLanePainter {
     /// of the envelope maps outside it, and would paint over the
     /// track-header column; see the pitch lane).
     fn draw_into(&self, frame: &mut Frame, size: Size, look: LoudnessLook) {
-        let Some(shape) = self.shape(size) else {
+        let Some(shape) = self.shape_on(size, look.scale) else {
             return;
         };
         let polyline = |runs: &[Vec<(f64, f64)>], close: bool| {

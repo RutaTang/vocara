@@ -86,7 +86,6 @@ use crate::ui::song_practice_detail::widgets::track_row::{
     bus_auto_color, colour_menu, header_frame, header_name, header_taps, take_color,
     track_menu_button, track_row, TIMELINE_H_MARGIN, TRACK_HEADER_W, TRACK_ROW_HEIGHT,
 };
-use crate::ui::song_practice_detail::widgets::vocal_tract_engine;
 use crate::ui::song_practice_detail::widgets::vocal_tract_view::{self, VocalTract};
 
 /// What `vm.lyricsAsText()` gives a view (only the update side reads it).
@@ -426,11 +425,11 @@ impl SongPracticeDetailScreen {
                 source: match selected {
                     _ if a.live_monitor() => vocal_tract_view::Source::Live,
                     // An empty take is the take still (its status says it
-                    // has no audio).
-                    Some(t) if vocal_tract_engine::readable_take(t) || !t.is_backing() => {
-                        vocal_tract_view::Source::Take(&t.display_name, take_color(t))
-                    }
-                    _ => vocal_tract_view::Source::NoTake,
+                    // has no audio), and the backing the backing (its status
+                    // says it has no voice analysis): the header read "No
+                    // take selected" over that, as if nothing were.
+                    Some(t) => vocal_tract_view::Source::Take(&t.display_name, take_color(t)),
+                    None => vocal_tract_view::Source::NoTake,
                 },
             };
             bottom_dock::dock_content(

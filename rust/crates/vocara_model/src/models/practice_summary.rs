@@ -59,7 +59,9 @@ pub struct PreviewClip {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PracticePreview {
     pub id: String,
-    /// The practice's length: its timeline's, or its clips' end.
+    /// The practice's length: the timeline its page opens on, worked out
+    /// from what it holds ([`SongPractice::opening_timeline_ms`]); 0 when it
+    /// holds nothing.
     pub length_ms: i64,
     /// The track the waveform is of; none when no take or backing has
     /// audio with cached peaks.

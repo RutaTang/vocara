@@ -23,7 +23,7 @@ use vocara_model::models::practice_note::PracticeNote;
 use vocara_model::models::practice_summary::{
     PracticePreview, PracticeSummary, PreviewClip, PreviewSource,
 };
-use vocara_model::models::song_practice::SongPractice;
+use vocara_model::models::song_practice::{timeline_for, SongPractice};
 use vocara_model::models::take_version::TakeVersion;
 use vocara_model::models::technique_marker::TechniqueMarker;
 use vocara_model::util::dart_date_time::DateTime;
@@ -1772,11 +1772,12 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
     }
 
     fn list_practice_previews(&self) -> Result<Vec<PracticePreview>> {
-        // Three cheap reads (no blob but the chosen tracks' peaks): the
-        // practices, their live vocal and backing tracks, and those tracks'
-        // live clips with their assets' content hashes.
-        let practices: Vec<(String, i64, Option<String>)> = self.db.query(
-            "SELECT id, timeline_duration_ms, active_interpretation_id FROM practices \
+        // Four cheap reads (no blob but the chosen tracks' peaks): the
+        // practices, their live vocal and backing tracks, those tracks' live
+        // clips with their assets' content hashes, and how far each
+        // practice's content reaches.
+        let practices: Vec<(String, Option<String>, Option<String>)> = self.db.query(
+            "SELECT id, lyrics_json, active_interpretation_id FROM practices \
              WHERE deleted_at IS NULL",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -1816,13 +1817,29 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
                 .or_default()
                 .push((start, duration, hash));
         }
-        // Each practice's clips' end, over every track it has.
-        let mut ends: HashMap<&str, i64> = HashMap::new();
-        for (track, practice, _, _, _) in &tracks {
-            for (start, duration, _) in clips.get(track).map_or(&[][..], Vec::as_slice) {
-                let end = ends.entry(practice.as_str()).or_default();
-                *end = (*end).max(start + duration);
-            }
+        // How far what each practice holds reaches, read from its rows as
+        // `SongPractice::timeline_extent_ms` reads it from the aggregate: the
+        // end of every live clip (the original's too, and one whose bytes
+        // have not arrived), of every note and technique marker, and (below)
+        // its last timed lyric line.
+        let mut extents: HashMap<String, i64> = HashMap::new();
+        for (practice, end) in self.db.query(
+            "SELECT t.practice_id, MAX(c.start_ms + c.duration_ms) FROM clips c \
+             JOIN tracks t ON t.id = c.track_id \
+             WHERE c.deleted_at IS NULL AND t.deleted_at IS NULL GROUP BY t.practice_id \
+             UNION ALL \
+             SELECT t.practice_id, MAX(MAX(n.position_ms, COALESCE(n.end_ms, n.position_ms))) \
+             FROM practice_notes n JOIN tracks t ON t.id = n.track_id \
+             WHERE n.deleted_at IS NULL AND t.deleted_at IS NULL GROUP BY t.practice_id \
+             UNION ALL \
+             SELECT t.practice_id, MAX(MAX(m.position_ms, COALESCE(m.end_ms, m.position_ms))) \
+             FROM technique_markers m JOIN tracks t ON t.id = m.track_id \
+             WHERE m.deleted_at IS NULL AND t.deleted_at IS NULL GROUP BY t.practice_id",
+            [],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)),
+        )? {
+            let extent = extents.entry(practice).or_default();
+            *extent = (*extent).max(end.unwrap_or(0));
         }
         // The track each card draws: the first take with audio (the active
         // interpretation's first), else the first backing with audio.
@@ -1881,8 +1898,27 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
         }
         Ok(practices
             .iter()
-            .map(|(id, timeline, _)| {
-                let length = (*timeline).max(ends.get(id.as_str()).copied().unwrap_or(0));
+            .map(|(id, lyrics, _)| {
+                // An unreadable column (the practice cannot be opened)
+                // reaches nowhere; the card is listed all the same.
+                let timed = lyrics_from(lyrics.as_deref())
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|l| l.time_ms)
+                    .max();
+                let extent = extents
+                    .get(id)
+                    .copied()
+                    .unwrap_or(0)
+                    .max(timed.unwrap_or(0));
+                // The length the practice's page opens on, worked out from
+                // what it holds by the page's own rule: the row's length
+                // lags it (a save writes it only with a change to the rest of
+                // the row), and taken from there a card kept the length from
+                // before a delete, its waveform squeezed into the start. A
+                // practice holding nothing has none (an empty page's 20 s is
+                // a placeholder).
+                let length = if extent > 0 { timeline_for(extent) } else { 0 };
                 let Some((track, source, _)) = chosen.get(id.as_str()) else {
                     return PracticePreview::compose(id.clone(), length, None, &[]);
                 };

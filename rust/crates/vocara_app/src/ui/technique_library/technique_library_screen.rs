@@ -145,6 +145,10 @@ pub const MENU_WIDTH: f32 = 220.0;
 /// The search field's clear button's tooltip.
 pub const CLEAR_SEARCH: &str = "Clear search";
 
+/// The tooltip of the chip of the tag the library is filtered by, which a
+/// tap clears.
+pub const SHOW_ALL_TIP: &str = "Show all techniques";
+
 /// The empty library's button.
 pub const NEW_TECHNIQUE: &str = "New technique";
 
@@ -199,7 +203,8 @@ pub enum Message {
     OpenTagMenu,
     DismissTagMenu,
     PickTag(Option<String>),
-    /// A card's tag chip: filter to that tag.
+    /// A card's tag chip: filter to that tag, or, the tag the library is
+    /// filtered by, show every technique again.
     TapTag(String),
     /// "New technique": ask for a name.
     NewTechnique,
@@ -365,8 +370,12 @@ impl TechniqueLibraryScreen {
                 self.tag_menu = false;
                 Step::none()
             }
+            // The active tag's chip, highlighted, reads as a toggle: a second
+            // tap shows every technique again (it did nothing, and only the
+            // filter's menu cleared it).
             Message::TapTag(tag) => {
-                self.vm.set_tag(Some(tag));
+                let active = self.vm.is_tag_active(&tag);
+                self.vm.set_tag((!active).then_some(tag));
                 Step::none()
             }
             Message::NewTechnique => self.show_new_technique_dialog().into(),
@@ -563,11 +572,11 @@ impl TechniqueLibraryScreen {
             Some(UNTAGGED_FILTER) => "Untagged",
             Some(tag) => tag,
         };
-        let trigger = container(
-            popup_button(label, Some(Message::OpenTagMenu))
-                .placeholder(self.vm.active_tag().is_none()),
-        )
-        .max_width(TAG_FILTER_MAX_WIDTH);
+        // The button's own cap, which cuts the label and keeps the chevron:
+        // a container's squeezed the chevron of a long tag to a dot.
+        let trigger = popup_button(label, Some(Message::OpenTagMenu))
+            .placeholder(self.vm.active_tag().is_none())
+            .max_width(TAG_FILTER_MAX_WIDTH);
         let menu = self.tag_menu.then(|| self.tag_menu());
         Anchored::new(trigger, menu, Message::DismissTagMenu).into()
     }
@@ -817,7 +826,8 @@ fn search_field(query: &str) -> Element<'_, Message> {
 /// One row of the tag menu (`DESIGN.md`, Menus): 24 px, radius 4, a
 /// `HOVER` fill under the pointer; the label at 12 px with a check before
 /// the active filter, its count in `TEXT_FAINT` pinned to the right so
-/// every row's count lines up.
+/// every row's count lines up. A label cut with "…" reads whole in a
+/// tooltip, as a chip's does: a long tag could be read nowhere in the menu.
 fn menu_item<'a>(
     label: String,
     count: usize,
@@ -833,13 +843,16 @@ fn menu_item<'a>(
         row![
             check,
             Space::new().width(6),
-            studio_text(label)
-                .size(type_scale::BODY)
-                .line_height(iced::Pixels(type_scale::LINE))
-                .font(if active { font::MEDIUM } else { font::REGULAR })
-                .color(Studio::TEXT_PRIMARY)
-                .width(Length::Fill)
-                .ellipsis(1),
+            with_whole_tag(
+                studio_text(label.clone())
+                    .size(type_scale::BODY)
+                    .line_height(iced::Pixels(type_scale::LINE))
+                    .font(if active { font::MEDIUM } else { font::REGULAR })
+                    .color(Studio::TEXT_PRIMARY)
+                    .width(Length::Fill)
+                    .ellipsis(1),
+                &label,
+            ),
             Space::new().width(10),
             studio_text(count.to_string())
                 .size(type_scale::LABEL)
@@ -1033,12 +1046,18 @@ fn card_face<'a>(t: &'a Technique, vm: &TechniqueLibraryViewModel) -> Element<'a
 
 /// The tags on a card: up to three, then a "+N" overflow marker, on one
 /// line (a tag past the row's end is ellipsized). Tapping one filters the
-/// library to it.
+/// library to it; tapping the one it is filtered by shows every technique,
+/// which that chip's tooltip says.
 fn tag_row<'a>(tags: &'a [String], vm: &TechniqueLibraryViewModel) -> Element<'a, Message> {
     let mut row = Row::new().spacing(4).align_y(Vertical::Center);
     for tag in tags.iter().take(MAX_CHIPS) {
-        let chip = container(tag_chip(tag, vm.is_tag_active(tag))).max_width(TAG_MAX_WIDTH);
-        row = row.push(with_whole_tag(chip, tag));
+        let active = vm.is_tag_active(tag);
+        let chip = container(tag_chip(tag, active)).max_width(TAG_MAX_WIDTH);
+        row = row.push(if active {
+            material_tooltip(chip, SHOW_ALL_TIP, 6.0).into()
+        } else {
+            with_whole_tag(chip, tag)
+        });
     }
     let overflow = tags.len().saturating_sub(MAX_CHIPS);
     if overflow > 0 {

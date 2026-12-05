@@ -432,11 +432,14 @@ fn previews_draw_the_first_take_else_the_backing_from_the_cache() {
     // The card draws it in the take's colour: the take, and its tint.
     assert_eq!(pa.track_id, take_a_id);
     assert_eq!(pa.color_value, Some(0xFF5B8DEF));
-    assert_eq!(pa.length_ms, 6000, "the take's end");
+    assert_eq!(pa.length_ms, 6000 + 2000, "the take's end and its tail");
     assert_eq!(pa.peaks.len(), PracticePreview::BUCKETS);
-    // The take's peaks (1.0) from its second in; silence before.
+    // The take's peaks (1.0) from its second in to its end at 6 s (three
+    // quarters in); silence before and over the tail.
     assert_eq!(pa.peaks[0], 0.0);
-    assert!((pa.peaks[PracticePreview::BUCKETS - 1] - 1.0).abs() < 1e-6);
+    let end = PracticePreview::BUCKETS * 3 / 4;
+    assert!((pa.peaks[end - 1] - 1.0).abs() < 1e-6);
+    assert_eq!(pa.peaks[end], 0.0);
     let pb = of(&b.id);
     assert_eq!(pb.source, Some(PreviewSource::Backing));
     assert_eq!(
@@ -447,6 +450,113 @@ fn previews_draw_the_first_take_else_the_backing_from_the_cache() {
     assert!(pb.peaks.iter().any(|v| (v - 0.25).abs() < 1e-6));
     let pc = of(&c.id);
     assert_eq!((pc.source, pc.length_ms, pc.peaks.len()), (None, 0, 0));
+}
+
+// The card took the practice's length from its row, which a save writes only
+// along with a change to the rest of the row: after a 3 min backing went,
+// the page showed 1:32 and the card still 3:27, the take's waveform squeezed
+// into its first part; and a new practice's card had no tail at all.
+#[test]
+fn a_previews_length_is_the_timeline_its_practice_opens_on() {
+    use vocara_model::models::song_practice::timeline_for;
+
+    let f = Fixture::new();
+    let length = |id: &str| {
+        f.songs
+            .list_practice_previews()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == id)
+            .expect("a preview")
+            .length_ms
+    };
+    let opens_on = |id: &str| f.load(id).aggregate.opening_timeline_ms();
+    let clip = |name: &str, start_ms: i64, duration_ms: i64| AudioClip {
+        start_ms,
+        duration_ms,
+        ..f.clip_with_peaks(name, name.as_bytes(), &[0.5; 10])
+    };
+    // A 3 min backing over a 1 min take with a note past its audio, a
+    // marker past that, and a line timed at 80 s; the row's length as an
+    // opening before the delete left it.
+    let a = f.create("A");
+    let mut lead = take("Take 1", a.active_version_id.as_deref());
+    lead.clips = vec![clip("take.wav", 0, 60_000)];
+    lead.notes = vec![PracticeNote {
+        position_ms: 70_000,
+        ..note("late")
+    }];
+    lead.technique_markers = vec![TechniqueMarker {
+        id: new_id(),
+        position_ms: 72_000,
+        end_ms: Some(75_000),
+        technique_id: "tech-1".into(),
+        technique_name: "Belt".into(),
+        created_at: d2026(),
+        updated_at: d2026(),
+    }];
+    let a = f.save(&SongPractice {
+        accompaniment: Some(Arc::new(AudioTrack {
+            clips: vec![clip("backing.wav", 0, 180_000)],
+            ..lane(AudioTrackKind::Accompaniment, "Backing")
+        })),
+        lyrics: vec![LyricLine::new("last", Some(80_000))],
+        timeline_duration_ms: timeline_for(180_000),
+        ..with_takes(&a, vec![lead])
+    });
+    assert_eq!(length(&a.id), timeline_for(180_000));
+    assert_eq!(length(&a.id), opens_on(&a.id));
+    // The backing deleted as the page deletes it: the row's length as it was.
+    let loaded = f.load(&a.id);
+    f.save_with_base(
+        &SongPractice {
+            accompaniment: None,
+            ..loaded.aggregate.clone()
+        },
+        &loaded.base_hashes,
+    )
+    .unwrap();
+    assert_eq!(f.load(&a.id).aggregate.timeline_duration_ms, 207_000);
+    assert_eq!(
+        length(&a.id),
+        80_000 + 12_000,
+        "the timed line and its tail"
+    );
+    assert_eq!(length(&a.id), opens_on(&a.id));
+    // Then the line, the marker, the note: each reaches as far as it goes.
+    for (step, reach) in [(0, 75_000), (1, 70_000), (2, 60_000)] {
+        let loaded = f.load(&a.id);
+        let mut p = loaded.aggregate.clone();
+        let mut lead = (*p.vocal_tracks[0]).clone();
+        match step {
+            0 => p.lyrics.clear(),
+            1 => lead.technique_markers.clear(),
+            _ => lead.notes.clear(),
+        }
+        p.vocal_tracks = vec![Arc::new(lead)];
+        f.save_with_base(&p, &loaded.base_hashes).unwrap();
+        assert_eq!(length(&a.id), timeline_for(reach));
+        assert_eq!(length(&a.id), opens_on(&a.id));
+    }
+    // A new practice, its row's length never set: its first take's and tail.
+    let b = f.create("B");
+    let mut first = take("Take 1", b.active_version_id.as_deref());
+    first.clips = vec![clip("first.wav", 1000, 5000)];
+    let b = f.save(&with_takes(&b, vec![first]));
+    assert_eq!(b.timeline_duration_ms, 0);
+    assert_eq!(length(&b.id), 6000 + 2000);
+    assert_eq!(length(&b.id), opens_on(&b.id));
+    // The original reaches as far as any lane, though no card draws it.
+    let c = f.create("C");
+    let c = f.save(&SongPractice {
+        reference: Some(Arc::new(AudioTrack {
+            clips: vec![clip("original.wav", 0, 30_000)],
+            ..lane(AudioTrackKind::Reference, "Original")
+        })),
+        ..c
+    });
+    assert_eq!(length(&c.id), 30_000 + 4500);
+    assert_eq!(length(&c.id), opens_on(&c.id));
 }
 
 #[test]

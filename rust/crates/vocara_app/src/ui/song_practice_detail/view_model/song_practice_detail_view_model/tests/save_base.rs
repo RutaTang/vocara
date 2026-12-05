@@ -177,11 +177,35 @@ impl Library {
             .expect("another writer saved");
     }
 
+    /// Another device's title lands behind the screen's back.
+    fn title_elsewhere(&self, id: &str, title: &str) {
+        let other = self.load(id);
+        let next = SongPractice {
+            title: title.into(),
+            ..other.aggregate.clone()
+        };
+        self.repo
+            .save_practice_with_base(&next, &other.base_hashes)
+            .expect("another writer saved");
+    }
+
     fn open(
         &self,
         id: &str,
         repo: Option<Arc<dyn SongPracticeRepository>>,
         finalizer: &Arc<RecordingFinalizer>,
+    ) -> (Arc<FakeEngine>, Screen) {
+        self.open_on(id, repo, finalizer, None)
+    }
+
+    /// [`Library::open`], keeping the arrange's view in `owners` (default:
+    /// a store of the screen's own).
+    fn open_on(
+        &self,
+        id: &str,
+        repo: Option<Arc<dyn SongPracticeRepository>>,
+        finalizer: &Arc<RecordingFinalizer>,
+        owners: Option<&Arc<NoteOwnerStore>>,
     ) -> (Arc<FakeEngine>, Screen) {
         let engine = Arc::new(FakeEngine::default());
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -202,6 +226,7 @@ impl Library {
             finalizer: Some(Arc::clone(finalizer)),
             probe_duration: Some(Arc::new(|_: &str| Ok(None))),
             analyze: Some(ok_analyze()),
+            note_owners: owners.cloned(),
             ..Options::default()
         };
         let mut screen = Screen::open(deps, id, options);
@@ -482,6 +507,118 @@ fn a_delete_that_fits_the_timeline_writes_no_practice_row() {
     assert!(stored.accompaniment.is_none(), "the delete saved");
     assert_eq!(lib.practice_row(&p.id), row, "the practice's row untouched");
     assert_eq!(stored.lyrics[0].text, "from the other device");
+}
+
+// Home's card took the practice's length from its row, which a save writes
+// only along with a change to the rest of the row: a new practice's card
+// showed no tail, and after the backing went the card kept its length, the
+// take's waveform squeezed into the first part of the card.
+#[test]
+fn homes_length_is_the_timeline_the_practice_opens_on() {
+    let lib = Library::new();
+    let home = |id: &str| {
+        lib.repo
+            .list_practice_previews()
+            .expect("the previews")
+            .into_iter()
+            .find(|p| p.id == id)
+            .expect("its preview")
+            .length_ms
+    };
+    // New: its row's length never set.
+    let p = lib.seed_with_backing(16_000, 24_000);
+    assert_eq!(p.timeline_duration_ms, 0);
+    let f = finalizer();
+    let (_e, mut s) = lib.open(&p.id, None, &f);
+    assert_eq!(home(&p.id), 24_000 + 3600);
+    assert_eq!(home(&p.id), s.practice().timeline_duration_ms);
+    let backing = p.accompaniment.as_ref().expect("a backing").id.clone();
+    s.act(|vm| vm.delete_track(&backing));
+    s.settle();
+    assert_eq!(home(&p.id), 16_000 + 2400, "fitted, as on the page");
+    assert_eq!(home(&p.id), s.practice().timeline_duration_ms);
+    drop(s);
+    let (_e, s) = lib.open(&p.id, None, &f);
+    assert_eq!(
+        home(&p.id),
+        s.practice().timeline_duration_ms,
+        "and reopened"
+    );
+}
+
+/// A practice with a 16 s take under a 24 s backing, opened, its take
+/// dragged to 10 s (within the timeline's tail, so the timeline stays as
+/// it is), left and opened again: the timeline put back is the one the
+/// move left, not what an opening lays the practice out on.
+fn reopened_after_a_move(lib: &Library, f: &Arc<RecordingFinalizer>) -> (SongPractice, Screen) {
+    let p = lib.seed_with_backing(16_000, 24_000);
+    let owners = Arc::new(NoteOwnerStore::new(Arc::new(MemoryStorage::default())));
+    let (_e, mut s) = lib.open_on(&p.id, None, f, Some(&owners));
+    let take = Arc::clone(&p.vocal_tracks[0]);
+    s.vm.move_clip_start_live(&take.id, &take.clips[0].id, 10_000);
+    s.act(|vm| vm.commit_track_move());
+    s.settle();
+    assert_eq!(s.practice().timeline_duration_ms, 24_000 + 3600);
+    s.vm.keep_view_state();
+    drop(s);
+    let (_e, s) = lib.open_on(&p.id, None, f, Some(&owners));
+    assert_eq!(
+        s.practice().timeline_duration_ms,
+        24_000 + 3600,
+        "kept, where an opening lays 26 s out on 29.9 s"
+    );
+    (p, s)
+}
+
+fn remote(id: &str) -> vocara_store::sync::sync_engine::RemoteApplied {
+    vocara_store::sync::sync_engine::RemoteApplied {
+        rows: Vec::new(),
+        practice_ids: [id.to_string()].into_iter().collect(),
+        technique_ids: Default::default(),
+    }
+}
+
+/// `p`'s first lyric line.
+fn lyric(p: &SongPractice) -> Option<&str> {
+    p.lyrics.first().map(|l| l.text.as_str())
+}
+
+// The page changed nothing a save writes, but the timeline put back made it
+// count as holding an unsaved change: another device's lyrics never showed,
+// and the next rename here wrote the practice's whole row over them under a
+// fresh HLC, which sync then spread to the other device.
+#[test]
+fn after_a_reopen_on_a_kept_timeline_a_rename_keeps_another_devices_lyrics() {
+    let lib = Library::new();
+    let f = finalizer();
+    let (p, mut s) = reopened_after_a_move(&lib, &f);
+    lib.lyrics_elsewhere(&p.id, "from the other device");
+    s.act(|vm| vm.on_remote_applied(&remote(&p.id)));
+    s.settle();
+    assert_eq!(lyric(s.practice()), Some("from the other device"), "shown");
+    s.act(|vm| vm.rename_practice("Renamed here"));
+    s.settle();
+    let stored = lib.load(&p.id).aggregate;
+    assert_eq!(stored.title, "Renamed here");
+    assert_eq!(lyric(&stored), Some("from the other device"), "kept");
+}
+
+// The same for another device's title and a lyric edit here.
+#[test]
+fn after_a_reopen_on_a_kept_timeline_a_lyric_edit_keeps_another_devices_title() {
+    let lib = Library::new();
+    let f = finalizer();
+    let (p, mut s) = reopened_after_a_move(&lib, &f);
+    lib.title_elsewhere(&p.id, "Renamed elsewhere");
+    s.act(|vm| vm.on_remote_applied(&remote(&p.id)));
+    s.settle();
+    assert_eq!(s.practice().title, "Renamed elsewhere", "shown");
+    let call = s.call(|vm| vm.set_lyrics_text("written here"));
+    assert!(s.landed(call));
+    s.settle();
+    let stored = lib.load(&p.id).aggregate;
+    assert_eq!(stored.lyrics[0].text, "written here");
+    assert_eq!(stored.title, "Renamed elsewhere", "kept");
 }
 
 // --- song_practice_dispose_save_test.dart -------------------------------------------

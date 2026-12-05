@@ -763,7 +763,7 @@ fn the_note_at_the_playhead_stays_inside_the_header_column() {
             )
             .height(height),
         ));
-        let label = ui.find("Note at playhead").expect("the label").bounds();
+        let label = ui.find(NOTE_AT_PLAYHEAD).expect("the label").bounds();
         let value = ui.find("A3 +0¢").expect("the note").bounds();
         (label, value)
     };

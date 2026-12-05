@@ -482,8 +482,12 @@ impl MetricsPass {
         // means no average: NaN, the readouts' "—" (and what the live
         // monitor's averages answer). A 0.0 read as a measurement (CPP "0.0",
         // a technique gap of several dB to the reference).
-        (metrics.ring_avg, metrics.tilt_avg, metrics.cpp_avg) = metrics.timbre_averages();
-        metrics.h1h2_avg = metrics.h1h2_average();
+        (
+            metrics.ring_avg,
+            metrics.tilt_avg,
+            metrics.cpp_avg,
+            metrics.h1h2_avg,
+        ) = metrics.steady_averages();
         (metrics, spectrogram)
     }
 }
