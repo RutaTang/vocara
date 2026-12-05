@@ -1067,6 +1067,12 @@ impl<'a, M: 'a> From<PitchLane> for Element<'a, M> {
     }
 }
 
+/// The label of the header's note under the playhead. It read "Note at
+/// playhead" beside the Timbre tab's pitch at the playhead, and the two
+/// read apart (a note's median and a moment's pitch) with neither saying
+/// which.
+pub const NOTE_AT_PLAYHEAD: &str = "Note median at playhead";
+
 /// The header cell's content: "Pitch"; with an analysis, the score
 /// ("100%" at 18 px semibold, "in tune"), the range and average deviation,
 /// and the note under the playhead.
@@ -1107,10 +1113,12 @@ fn header<'a, M: 'a>(lane: &PitchLane, notes: &[PitchNote], in_tune: f64) -> Ele
         // the label says (the Timbre tab reads the pitch of the frame).
         // Beside the label where the column has room for both (a track's
         // lane), under it where it has not (the Pitch tab's narrower
-        // column), never running out into the well.
+        // column, where the label takes two lines), never running out into
+        // the well.
         content = content.push(
             row![
-                line("Note at playhead".to_string(), Studio::TEXT_FAINT),
+                line(NOTE_AT_PLAYHEAD.to_string(), Studio::TEXT_FAINT)
+                    .wrapping(iced::widget::text::Wrapping::Word),
                 line(
                     playhead_note_text(m, notes, lane.track_start_ms, lane.position_ms),
                     Studio::TEXT_SECONDARY,

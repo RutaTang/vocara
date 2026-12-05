@@ -113,6 +113,26 @@ const TIMBRE_TILT: Color = Studio::TRACK_PERIWINKLE;
 const TIMBRE_CPP: Color = Studio::TRACK_SAGE;
 const TIMBRE_H1H2: Color = Studio::TRACK_CORAL;
 
+// The least span the Timbre tab's height reads for each curve
+// ([`timbre_curve`]), centred on the take's values, so that a change
+// smaller than what the metric tells apart reads as small; a take that
+// moves further fills the plot. A fixed range per metric would read alike
+// across takes, but ring and tilt sit tens of dB apart from voice to voice
+// and mic to mic: one range would push some takes against its edge and
+// flatten the rest.
+/// Ring (singing power ratio, dB): about what lies between a dark tone and
+/// a projected one.
+const RING_SPAN_DB: f64 = 20.0;
+/// Tilt (alpha ratio, dB): about what lies between a soft, breathy tone and
+/// a loud, pressed one.
+const TILT_SPAN_DB: f64 = 20.0;
+/// CPP, on this analysis's scale (dB): a breathy tone reads 0.7, a clean
+/// one 2.5 (`vocal_tract::CPP_BREATHY`, `CPP_CLEAN`).
+const CPP_SPAN_DB: f64 = 3.0;
+/// H1−H2 (dB): the register map's chest-to-head step (`register_score`,
+/// centre 3.5 dB, scale 4 dB) from 12% to 88% head.
+const H1H2_SPAN_DB: f64 = 16.0;
+
 /// The H1−H2 readout's tooltip, Live and Take.
 const H1H2_TIP: &str =
     "First harmonic over the second: higher = lighter, breathier (toward head voice), lower = fuller (chest)";
@@ -1497,47 +1517,77 @@ fn metrics_bar<'a>(
         f0_chip(pitch),
         metric_chip(
             "Ring",
-            "Singer\u{2019}s-formant ring (3 kHz projection): higher carries more",
+            take_timbre_tip("Singer\u{2019}s-formant ring (3 kHz projection): higher carries more"),
             at(&m.ring),
             m.ring_avg,
             TIMBRE_RING,
         ),
         metric_chip(
             "Tilt",
-            "Spectral tilt: higher = brighter/pressed, lower = darker/breathy",
+            take_timbre_tip("Spectral tilt: higher = brighter/pressed, lower = darker/breathy"),
             at(&m.tilt),
             m.tilt_avg,
             TIMBRE_TILT,
         ),
         metric_chip(
             "CPP",
-            "Cepstral peak prominence: higher = cleaner, lower = breathier",
+            take_timbre_tip("Cepstral peak prominence: higher = cleaner, lower = breathier"),
             at(&m.cpp),
             m.cpp_avg,
             TIMBRE_CPP,
         ),
-        metric_chip("H1−H2", H1H2_TIP, at(&m.h1h2), m.h1h2_avg, TIMBRE_H1H2),
+        metric_chip(
+            "H1−H2",
+            take_timbre_tip(H1H2_TIP),
+            at(&m.h1h2),
+            m.h1h2_avg,
+            TIMBRE_H1H2
+        ),
     ]
     .spacing(READOUT_GAP)
     .align_y(Vertical::Top)
     .into()
 }
 
+/// A take's timbre readout's tip: `what` it reads, then where it reads "—"
+/// (the frames its curve leaves out too). It read "—" beside the pitch on a
+/// note's first frames with nothing saying why.
+pub fn take_timbre_tip(what: &str) -> String {
+    format!(
+        "{what}. Reads \u{201C}\u{2014}\u{201D} where no note is held: between notes, and as a \
+         note starts, ends or changes pitch"
+    )
+}
+
+/// The F0 readout's tooltip: the frame's pitch, not its note's.
+const F0_TIP: &str = "Fundamental pitch (F0) of the moment at the playhead, vibrato and \
+                      all; the Pitch lane reads the note\u{2019}s median";
+
 /// The height of a readout (its label, value and sub-line), for its
 /// tooltip's placement.
 const READOUT_HEIGHT: f32 = 54.0;
 
+/// How wide a readout's tip grows before it wraps.
+const READOUT_TIP_WIDTH: f32 = 320.0;
+
 /// A Material tooltip below `target`: its top 6 px below the readout.
-fn with_tip<'a>(target: Element<'a, Message>, tip: &'static str) -> Element<'a, Message> {
-    material_tooltip(target, tip, READOUT_HEIGHT / 2.0 + 6.0).into()
+fn with_tip<'a>(target: Element<'a, Message>, tip: impl Into<String>) -> Element<'a, Message> {
+    material_tooltip(target, tip, READOUT_HEIGHT / 2.0 + 6.0)
+        .max_width(READOUT_TIP_WIDTH)
+        .into()
 }
 
+/// The F0 readout's label. It read "Pitch (F0)" beside the Pitch lane's
+/// note at the playhead, and the two read apart (a moment's pitch and a
+/// note's median) with neither saying which.
+pub const F0_LABEL: &str = "Pitch (F0) at playhead";
+
 /// `_F0Chip`: the F0 (pitch) readout — frequency plus the equal-tempered
-/// note name and cents.
+/// note name and cents — of the frame at the playhead.
 fn f0_chip<'a>(hz: f64) -> Element<'a, Message> {
     let has = !hz.is_nan() && hz > 0.0;
     let mut r = Readout::new(
-        "Pitch (F0)",
+        F0_LABEL,
         if has {
             format!("{} Hz", round_to_i64(hz))
         } else {
@@ -1548,14 +1598,14 @@ fn f0_chip<'a>(hz: f64) -> Element<'a, Message> {
     if has {
         r = r.sub(note_label(hz));
     }
-    with_tip(readout(r), "Fundamental pitch (F0) at the playhead")
+    with_tip(readout(r), F0_TIP)
 }
 
 /// `_Metric`: one timbre readout — the value at the playhead (or live) and
 /// the average, keyed to its curve by `color`.
 fn metric_chip<'a>(
     label: &'static str,
-    tip: &'static str,
+    tip: impl Into<String>,
     value: f64,
     avg: f64,
     color: Color,
@@ -2327,8 +2377,8 @@ impl<M> canvas::Program<M> for MonitorLevel {
 }
 
 /// `_TimbreCurvesPainter`: RING/TILT/CPP/H1−H2 over time, each auto-scaled to
-/// its own range so all four are visible together (shape matters, not
-/// absolute level).
+/// its own range, at least its least span ([`RING_SPAN_DB`] and the rest),
+/// so all four are visible together (shape matters, not absolute level).
 struct TimbreCurvesPainter {
     metrics: Arc<VoiceMetrics>,
     timeline_duration_ms: i64,
@@ -2393,13 +2443,18 @@ fn voiced_value_at(m: &VoiceMetrics, c: &[f32], fr: usize) -> f64 {
 /// value breaks the line: the gaps between notes drew as full-height
 /// blocks; a note's ends and a legato change drew as spikes to the top, and
 /// set a range that squashed the note flat), each point at its frame's
-/// time, the curve scaled to its own range over those frames with 7%
-/// top/bottom padding so it doesn't touch the edges. Nothing for a flat or
-/// empty curve.
+/// time, the curve scaled to its own range over those frames, or to
+/// `min_span` centred on it where the range is smaller, with 7% top/bottom
+/// padding so it doesn't touch the edges. Each curve filled the plot from
+/// its own lowest value to its highest, so a tilt that held two values a
+/// fraction of a dB apart lay along the top on one note and the bottom on
+/// the next, and an H1−H2 that moved a few dB swung the whole height.
+/// Nothing for an empty curve, nor for a flat one with no `min_span`.
 pub fn timbre_curve(
     m: &VoiceMetrics,
     steady: &[bool],
     c: &[f32],
+    min_span: f64,
     duration_ms: i64,
     size: Size,
 ) -> Vec<Vec<Point>> {
@@ -2424,9 +2479,11 @@ pub fn timbre_curve(
     }
     // Never NaN (only finite values are taken): no range is a flat curve,
     // or none at all.
-    if mx <= mn {
+    if mx < mn || (mx == mn && min_span <= 0.0) {
         return Vec::new();
     }
+    let span = (mx - mn).max(min_span);
+    let mn = (mn + mx - span) / 2.0;
     let (w, h) = (f64::from(size.width), f64::from(size.height));
     let mut runs: Vec<Vec<Point>> = Vec::new();
     let mut started = false;
@@ -2441,7 +2498,7 @@ pub fn timbre_curve(
             0.0,
             1.0,
         ) * w;
-        let y = (1.0 - (v - mn) / (mx - mn)) * h * 0.86 + h * 0.07;
+        let y = (1.0 - (v - mn) / span) * h * 0.86 + h * 0.07;
         if !started {
             runs.push(Vec::new());
             started = true;
@@ -2483,13 +2540,14 @@ impl<M> canvas::Program<M> for TimbreCurvesPainter {
             recorded();
             let m = &self.metrics;
             let steady = state.steady(m);
-            for (curve, color) in [
-                (&m.cpp, TIMBRE_CPP),
-                (&m.tilt, TIMBRE_TILT),
-                (&m.ring, TIMBRE_RING),
-                (&m.h1h2, TIMBRE_H1H2),
+            for (curve, span, color) in [
+                (&m.cpp, CPP_SPAN_DB, TIMBRE_CPP),
+                (&m.tilt, TILT_SPAN_DB, TIMBRE_TILT),
+                (&m.ring, RING_SPAN_DB, TIMBRE_RING),
+                (&m.h1h2, H1H2_SPAN_DB, TIMBRE_H1H2),
             ] {
-                let runs = timbre_curve(m, &steady, curve, self.timeline_duration_ms, size);
+                let duration_ms = self.timeline_duration_ms;
+                let runs = timbre_curve(m, &steady, curve, span, duration_ms, size);
                 if runs.is_empty() {
                     continue;
                 }
