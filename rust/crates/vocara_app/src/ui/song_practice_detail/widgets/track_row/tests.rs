@@ -793,15 +793,38 @@ fn a_lane_with_no_clip_selected_lights_its_clips_but_outlines_none() {
     let (edge, body) = (lane_x(5000.0) as usize - 1, lane_x(2000.0) as usize);
     let at = |row: TrackRow<'static, Message>| {
         let frame = LiveUi::new(WINDOW).snapshot(row);
-        (frame.pixel(edge, BODY_Y as usize), frame.pixel(body, BODY_Y as usize))
+        (
+            frame.pixel(edge, BODY_Y as usize),
+            frame.pixel(body, BODY_Y as usize),
+        )
     };
     let (lane_edge, lane_body) = at(row_of(track).selected(true));
     let (clip_edge, clip_body) = at(row_of(track).selected(true).selected_clip_id(Some("a")));
     let (_, other_body) = at(row_of(track).selected(true).selected_clip_id(Some("b")));
-    assert!(near(clip_edge, Studio::CLIP_SELECTED_OUTLINE), "{clip_edge:?}");
-    assert!(!near(lane_edge, Studio::CLIP_SELECTED_OUTLINE), "{lane_edge:?}");
+    assert!(
+        near(clip_edge, Studio::CLIP_SELECTED_OUTLINE),
+        "{clip_edge:?}"
+    );
+    assert!(
+        !near(lane_edge, Studio::CLIP_SELECTED_OUTLINE),
+        "{lane_edge:?}"
+    );
     assert_eq!(lane_body, clip_body, "lit as the selected clip is");
-    assert_ne!(other_body, clip_body, "not lit beside another selected clip");
+    assert_ne!(
+        other_body, clip_body,
+        "not lit beside another selected clip"
+    );
+    // "b"'s bottom edge, clear of "a": the row its outline takes as the
+    // selected clip shows no outline with the lane alone selected.
+    let x = lane_x(7000.0) as usize;
+    let b_selected =
+        LiveUi::new(WINDOW).snapshot(row_of(track).selected(true).selected_clip_id(Some("b")));
+    let bottom = (BODY_Y as usize..TRACK_ROW_HEIGHT as usize)
+        .find(|&y| near(b_selected.pixel(x, y), Studio::CLIP_SELECTED_OUTLINE))
+        .expect("the selected clip's bottom outline");
+    let lane_only = LiveUi::new(WINDOW).snapshot(row_of(track).selected(true));
+    let edge = lane_only.pixel(x, bottom);
+    assert!(!near(edge, Studio::CLIP_SELECTED_OUTLINE), "{edge:?}");
 }
 
 #[test]
