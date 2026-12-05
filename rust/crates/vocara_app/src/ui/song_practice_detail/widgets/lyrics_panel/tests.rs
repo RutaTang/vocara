@@ -893,8 +893,31 @@ fn the_editor_paste_lyrics_opens_has_the_tools_row_edit_has() {
         vec![Message::SetLyricsMode(LyricsMode::Read)]
     );
     assert!(
-        tap_label(&mut ui, &state, &vm, &tip(SYNC_TIP)).is_empty(),
+        tap_label(&mut ui, &state, &vm, &tip(SYNC_SAVE_FIRST_TIP)).is_empty(),
         "nothing saved to sync"
+    );
+}
+
+// The greyed Sync's tooltip read "Sync lyrics to the song", what it could
+// not do; it says what to do first.
+#[test]
+fn the_greyed_sync_says_to_save_the_lyrics_first() {
+    let mut vm = Vm::reading(Vec::new());
+    vm.text = String::new();
+    vm.set_lyrics_mode(LyricsMode::Edit);
+    let mut state = LyricsPanelState::new();
+    let mut ui = PanelUi::new(PANEL);
+    sync(&mut ui, &mut state, &vm);
+    assert!(bounds_of(&mut ui, &state, &vm, &tip(SYNC_SAVE_FIRST_TIP)).is_some());
+    assert!(bounds_of(&mut ui, &state, &vm, &tip(SYNC_TIP)).is_none());
+    // Lines saved: it syncs, and says so.
+    let vm = Vm::editing();
+    let mut state = LyricsPanelState::new();
+    sync(&mut ui, &mut state, &vm);
+    assert!(bounds_of(&mut ui, &state, &vm, &tip(SYNC_SAVE_FIRST_TIP)).is_none());
+    assert_eq!(
+        tap_label(&mut ui, &state, &vm, &tip(SYNC_TIP)),
+        vec![Message::SetLyricsMode(LyricsMode::Sync)]
     );
 }
 

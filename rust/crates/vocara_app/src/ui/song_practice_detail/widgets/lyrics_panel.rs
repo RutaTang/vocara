@@ -201,6 +201,10 @@ pub mod panel_glyphs {
 pub const IMPORT_TIP: &str = "Import lyrics file";
 pub const EDIT_TIP: &str = "Edit lyrics";
 pub const SYNC_TIP: &str = "Sync lyrics to the song";
+/// Sync's tooltip while it is greyed: nothing saved has lines to sync yet
+/// (the editor's first lyrics). It still read [`SYNC_TIP`], which said what
+/// the button could not do.
+pub const SYNC_SAVE_FIRST_TIP: &str = "Save lyrics first to sync them";
 pub const FOCUS_TIP: &str = "Focus view";
 /// The header's hide button's tooltip (and label).
 pub const HIDE_TIP: &str = "Hide side panel";
@@ -1322,7 +1326,11 @@ fn lyrics_toolbar<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
                 // Nothing saved yet has no lines to sync.
                 icon_button(panel_glyphs::SYNC, toggle(LyricsMode::Sync))
                     .panel()
-                    .tooltip(SYNC_TIP)
+                    .tooltip(if data.has_lyrics {
+                        SYNC_TIP
+                    } else {
+                        SYNC_SAVE_FIRST_TIP
+                    })
                     .active(mode == LyricsMode::Sync)
                     .enabled(data.has_lyrics),
                 panel_button(
