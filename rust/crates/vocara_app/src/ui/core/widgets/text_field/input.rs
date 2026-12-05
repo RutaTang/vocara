@@ -11,8 +11,9 @@
 //! menu as it hides its caret.
 //!
 //! Its text scrolls as Flutter's did, not as iced's (which kept the caret
-//! 5 px in from the right edge as it moved, and the text at its start while
-//! unfocused): see [`scroll`].
+//! 5 px in from the right edge as it moved), but goes back to its start
+//! when the field loses the focus, as iced's and AppKit's did: see
+//! [`scroll`].
 
 mod cursor;
 mod editor;
@@ -694,8 +695,9 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
 
                 if click_position.is_some() {
                     focus(state);
-                } else {
-                    state.is_focused = None;
+                } else if was_focused {
+                    state.unfocus();
+                    shell.request_redraw();
                 }
 
                 if let Some(cursor_position) = click_position {
@@ -773,8 +775,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                 } else if state.is_focused.is_some() {
                     // Any pointer down outside the field unfocuses it
                     // (`TextFieldTapRegion`'s tap outside).
-                    state.is_focused = None;
-                    state.toolbar = None;
+                    state.unfocus();
                     shell.request_redraw();
                 }
             }
@@ -1309,14 +1310,14 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                             shell.capture_event();
                         }
                         keyboard::Key::Named(key::Named::Escape) => {
-                            state.is_focused = None;
+                            state.unfocus();
                             state.is_dragging = None;
                             state.is_pasting = None;
-                            state.toolbar = None;
 
                             state.keyboard_modifiers = keyboard::Modifiers::default();
 
                             shell.capture_event();
+                            shell.request_redraw();
                         }
                         _ => {}
                     }
@@ -1766,9 +1767,12 @@ impl State {
         self.scroll.schedule(Reveal::Animate);
     }
 
+    /// Unfocused, its text back at its start (see `scroll`): a long name
+    /// went on showing its last words in a field the user had left.
     fn unfocus(&mut self) {
         self.is_focused = None;
         self.toolbar = None;
+        self.scroll.to_start();
     }
 
     fn move_cursor_to_front(&mut self) {

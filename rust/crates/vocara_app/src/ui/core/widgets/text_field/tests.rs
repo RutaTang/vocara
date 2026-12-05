@@ -1358,12 +1358,25 @@ fn typing_past_the_edge_scrolls_only_as_far_as_shows_the_caret_over_100_ms() {
         Studio::ACCENT
     ));
 
-    // The focus going elsewhere leaves the text where it was (iced's
-    // field went back to its start).
+    // The focus going elsewhere puts the text back at its start at once,
+    // as an unfocused AppKit field shows it: Flutter's stayed at its end,
+    // and a long name went on showing its last words.
     let away = Point::new(10.0, 150.0);
     window.run(field(&text), away, &click(), t1 + 300 * MS);
+    assert_eq!(window.scroll(field(&text)), 0.0);
     window.run(field(&text), away, &[], t1 + 400 * MS);
+    assert_eq!(window.scroll(field(&text)), 0.0);
+    // A click back in puts the caret where it lands, which is in view:
+    // nothing moves. End takes it back to the end, revealed.
+    window.run(field(&text), at, &click(), t1 + 1000 * MS);
+    window.run(field(&text), at, &[], t1 + 1016 * MS);
+    window.run(field(&text), at, &[], t1 + 1200 * MS);
+    assert_eq!(window.scroll(field(&text)), 0.0);
+    window.run(field(&text), at, &[key(Named::End)], t1 + 1300 * MS);
     assert!((window.scroll(field(&text)) - to).abs() < 0.01);
+    // Escape takes the focus too, and the text back to its start.
+    window.run(field(&text), at, &[key(Named::Escape)], t1 + 1400 * MS);
+    assert_eq!(window.scroll(field(&text)), 0.0);
 }
 
 #[test]
