@@ -1570,6 +1570,134 @@ fn a_clusters_count_stays_whole_and_inside_the_lane_before_a_range() {
     );
 }
 
+// A cluster at the lane's start with a range starting under its count
+// (notes at 4.2 px, a range at 17.5 px: no room to hold the 34 px pill back
+// before it) was held to x = 0 and drawn under the range: the range's label
+// covered the count, and a click on it opened the range.
+#[test]
+fn a_clusters_count_at_the_lanes_start_stays_over_a_range_starting_under_it() {
+    let places = |chips: &[(f32, Option<f32>, f32, bool)]| chip_places(chips, 1000.0);
+    // The cluster at the start, whole; the range's label past its count,
+    // stopping where it did (the bar stays at 17.5).
+    assert_eq!(
+        places(&[(4.2, None, 34.0, true), (17.5, Some(200.0), 80.0, false)]),
+        [(0.0, 34.0), (34.0, 80.0)]
+    );
+    assert_eq!(
+        places(&[
+            (4.2, None, 34.0, true),
+            (17.5, Some(200.0), 80.0, false),
+            (80.0, None, 50.0, false)
+        ]),
+        [(0.0, 34.0), (34.0, 46.0), (80.0, 50.0)]
+    );
+    // A short range: its glyph alone, past the count.
+    assert_eq!(
+        places(&[(4.2, None, 34.0, true), (17.5, Some(20.0), 80.0, false)]),
+        [(0.0, 34.0), (34.0, CHIP_ICON_ONLY)]
+    );
+    // The lane: the count reads, clear of the range's label, and opens
+    // the cluster's list.
+    crate::ui::core::theme::font::install();
+    let dur = 30_000;
+    let body = f64::from(LANE_W - TRACK_HEADER_W);
+    let ms_at = |px: f32| round_to_i64(f64::from(px) * dur as f64 / body);
+    let mut t = track(0, 10_000);
+    t.technique_markers = vec![
+        marker("a", ms_at(4.2), None, "Twang"),
+        marker("b", ms_at(8.0), None, "Belt"),
+        marker("r", ms_at(17.5), Some(ms_at(700.0)), "Cry"),
+    ];
+    let view = || technique_lane(&t, dur, 0, 0);
+    let mut ui = LiveUi::new(Size::new(LANE_W, 56.0));
+    let count = ui.find(view(), "2").expect("the cluster's count").bounds();
+    let cry = ui.find(view(), "Cry").expect("the range's label").bounds();
+    // At the lane's start, with its 6 px padding and 10 px glyph and the
+    // glyph's 5 px gap before the count; the range's label after the
+    // pill's 6 px padding, with the same before its text.
+    assert!(
+        (count.x - 21.0 - TRACK_HEADER_W).abs() < 0.5,
+        "{count:?} at the start"
+    );
+    assert!(
+        count.x + count.width + 6.0 <= cry.x - 21.0 + 0.5,
+        "{count:?} {cry:?}"
+    );
+    let messages = ui.run(
+        view(),
+        [move_to(count.center_x(), LANE_CY), press(), release()],
+    );
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [Message::TechniqueCluster(ids)] if ids == &["a".to_string(), "b".to_string()]
+        ),
+        "{messages:?}"
+    );
+}
+
+// Over random lanes: every cluster in view keeps its whole count inside
+// the lane, no other cluster's pill drawn over it (the clusters' pills
+// are drawn over everything else), and no later range's label starts
+// under it.
+#[test]
+fn a_clusters_count_is_never_covered_on_a_random_lane() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = move |below: f32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 40) as f32 / (1u64 << 24) as f32 * below
+    };
+    let width = 1000.0;
+    let cluster = |n: usize| 27.0 + 7.0 * n.to_string().len() as f32;
+    for lane in 0..20_000 {
+        let mut points: Vec<f32> = (0..(next(12.0) as usize))
+            .map(|_| next(width + 80.0) - 40.0)
+            .collect();
+        points.sort_by(f32::total_cmp);
+        let ranges: Vec<(f32, f32)> = (0..(next(4.0) as usize))
+            .map(|_| (next(width + 80.0) - 40.0, 5.0 + next(300.0)))
+            .collect();
+        let walls: Vec<f32> = ranges.iter().map(|r| r.0).collect();
+        let mut chips: Vec<(f32, Option<f32>, f32, bool)> = ranges
+            .iter()
+            .map(|&(left, bar)| (left, Some(bar), 22.0 + next(150.0), false))
+            .collect();
+        for group in point_groups(&points, &walls, width, cluster) {
+            let whole = group.len() > 1;
+            let natural = if whole {
+                cluster(group.len())
+            } else {
+                22.0 + next(150.0)
+            };
+            chips.push((points[group[0]], None, natural, whole));
+        }
+        // As the lane sorts them: stable, a range before a pill at its time.
+        chips.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let places = chip_places(&chips, width);
+        let pill = |i: usize| (places[i].0, places[i].0 + places[i].1);
+        for (i, &(left, _, natural, whole)) in chips.iter().enumerate() {
+            if !whole || !(0.0..=width).contains(&left) {
+                continue;
+            }
+            let (a, b) = pill(i);
+            let case = || format!("lane {lane}: chip {i} of {chips:?} at {places:?}");
+            assert!(places[i].1 == natural, "cut: {}", case());
+            assert!(a >= 0.0 && b <= width + 0.01, "past the lane: {}", case());
+            for (j, &(_, bar, _, other)) in chips.iter().enumerate() {
+                let (c, d) = pill(j);
+                if j != i && other {
+                    assert!(d <= a + 0.01 || c >= b - 0.01, "under {j}: {}", case());
+                }
+                if j > i && bar.is_some() {
+                    assert!(c >= b - 0.01, "range {j}'s label over it: {}", case());
+                }
+            }
+        }
+    }
+}
+
 // The playhead was drawn over a marker's pill and cut its text ("Twan|g"):
 // it breaks around a chip's label, and crosses the lane above and below it.
 #[test]
