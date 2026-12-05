@@ -2955,6 +2955,118 @@ fn edits_and_moves_handed_in_together_are_undone_and_redone_one_by_one() {
     assert_eq!(caret_rows(&window, 6).len(), 1, "redone, in view");
 }
 
+/// A short multi-line field (a form's two-line Summary, which grows to two
+/// lines and then scrolls) goes back to the start of its text when it
+/// loses the focus, by a click elsewhere, Escape or Tab, as a one-line
+/// field does: typed to its end, it went on showing its last lines in a
+/// form the user had left. Shift+Tab back shows its caret again, where it
+/// was. A field as tall as its place keeps its scroll, as a text view does.
+#[test]
+fn a_short_multi_line_field_goes_back_to_its_start_when_it_loses_the_focus() {
+    use crate::ui::core::widgets::focus_traversal::focus_scope;
+    caret::set_scale_factor(1.0);
+    let text = (1..=6)
+        .map(|i| format!("Summary line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut content = Content::with_text(&text);
+    let name = Content::with_text("Name");
+    let at = Point::new(TEXT_X + 1.0, LINE_TOP + 8.0);
+    let away = Point::new(390.0, 190.0);
+    let mut window = window();
+    let run = |window: &mut Window, content: &mut Content, at: Point, events: &[Event]| {
+        let now = tick();
+        let form = focus_scope(column![prose_lines(content, 2.0), prose_lines(&name, 2.0)]);
+        let (messages, _) = window.run(form, at, events, now);
+        // Only the first field moves its caret here (the second is only
+        // tabbed through).
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        let form = focus_scope(column![prose_lines(content, 2.0), prose_lines(&name, 2.0)]);
+        window.run(form, at, &[], now);
+    };
+    let start = (0, 0.0);
+    run(&mut window, &mut content, at, &click());
+    run(&mut window, &mut content, at, &document_key(false, false));
+    let end = content.scroll();
+    assert_ne!(end, start, "typed to its end");
+    assert_eq!(caret_rows(&window, 2).len(), 1, "its caret in view");
+
+    // A click elsewhere: back to its start, the caret where it was.
+    run(&mut window, &mut content, away, &click());
+    assert_eq!(content.scroll(), start, "a click elsewhere");
+    assert_eq!(content.cursor().position.line, 5);
+
+    // Tab back with Shift (round the form from nothing focused: the last
+    // field, then this one): its caret shows again, at the end.
+    run(
+        &mut window,
+        &mut content,
+        away,
+        &held(keyboard::Modifiers::SHIFT, Named::Tab),
+    );
+    run(
+        &mut window,
+        &mut content,
+        away,
+        &held(keyboard::Modifiers::SHIFT, Named::Tab),
+    );
+    assert_eq!(content.scroll(), end, "focused by Shift+Tab");
+    assert_eq!(caret_rows(&window, 2).len(), 1, "its caret in view again");
+
+    // Tab on to the next field: back to its start.
+    run(&mut window, &mut content, away, &[key(Named::Tab)]);
+    assert_eq!(content.scroll(), start, "Tab away");
+
+    // Escape: back to its start too.
+    run(&mut window, &mut content, at, &click());
+    run(&mut window, &mut content, at, &document_key(false, false));
+    assert_ne!(content.scroll(), start);
+    run(&mut window, &mut content, at, &[key(Named::Escape)]);
+    assert_eq!(content.scroll(), start, "Escape");
+
+    // A field as tall as its place, the lyrics' editor's way, keeps its
+    // scroll.
+    fn tall(content: &Content) -> Element<'_, Msg> {
+        container(
+            text_editor(content)
+                .on_action(Msg::Edit)
+                .size(12)
+                .line_height(iced::Pixels(16.0))
+                .padding(theme::FIELD_PADDING)
+                .height(32.0 + theme::FIELD_PADDING.y()),
+        )
+        .width(280)
+        .padding(Padding {
+            top: 20.0,
+            left: 20.0,
+            ..Padding::ZERO
+        })
+        .into()
+    }
+    let mut lyrics = Content::with_text(&text);
+    let mut window = self::window();
+    let run = |window: &mut Window, content: &mut Content, at: Point, events: &[Event]| {
+        let now = tick();
+        let (messages, _) = window.run(tall(content), at, events, now);
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        window.run(tall(content), at, &[], now);
+    };
+    run(&mut window, &mut lyrics, at, &click());
+    run(&mut window, &mut lyrics, at, &document_key(false, false));
+    let end = lyrics.scroll();
+    assert_ne!(end, start);
+    run(&mut window, &mut lyrics, away, &click());
+    assert_eq!(lyrics.scroll(), end, "a text view keeps its scroll");
+}
+
 /// `count` lines of "alpha beta gamma" and their number: each word at the
 /// same place on every line.
 fn numbered_lines(count: usize) -> String {

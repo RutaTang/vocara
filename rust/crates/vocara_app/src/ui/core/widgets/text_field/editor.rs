@@ -255,6 +255,75 @@ impl<'a, Message> TextEditor<'a, Message> {
         })
     }
 
+    /// Scrolls a short field's text (one that grows to a few lines, then
+    /// scrolls: a form's Summary, a note) as its focus changed: back to
+    /// its start once it lost the focus, as a one-line field's goes back
+    /// (and an AppKit text field no longer edited shows its text from the
+    /// top); to its caret once it took the focus from elsewhere, so the
+    /// caret it kept shows. Left where it was, a two-line Summary typed to
+    /// its end went on showing its last lines in a form the user had left.
+    /// A field as tall as its place (the lyrics' editor) keeps its scroll,
+    /// as a text view does. Whether it scrolled.
+    fn refit(&self, refit: Refit, focused: bool, layout: Layout<'_>, renderer: &Renderer) -> bool {
+        if !self.max_height.is_finite() {
+            return false;
+        }
+        let line = self.line_height_px(renderer);
+        let lines = match refit {
+            Refit::Start if !focused => {
+                let internal = self.content.0.borrow();
+                let editor = &internal.editor;
+                if starts_in_view(editor) {
+                    return false;
+                }
+                let buffer = editor.buffer();
+                let scroll = buffer.scroll();
+                let above = height_of(
+                    buffer,
+                    &buffer.lines[..scroll.line.min(buffer.lines.len())],
+                    line,
+                ) + scroll.vertical;
+                // A line more than the way up: cosmic-text stops at the top.
+                -((above / buffer.metrics().line_height).ceil() as i32 + 1)
+            }
+            Refit::Caret if focused => {
+                let text_bounds = layout.bounds().shrink(self.padding);
+                let Some(caret) = self.caret_line(layout, renderer) else {
+                    return false;
+                };
+                let pitch = self
+                    .content
+                    .0
+                    .borrow()
+                    .editor
+                    .buffer()
+                    .metrics()
+                    .line_height;
+                // The caret's line, less the pixel `caret_line` takes
+                // round it.
+                let top = caret.y - text_bounds.y + caret::OVERHANG;
+                let bottom = caret.y + caret.height - text_bounds.y - caret::OVERHANG;
+                if top < -0.5 {
+                    (top / pitch).floor() as i32
+                } else if bottom > text_bounds.height + 0.5 {
+                    ((bottom - text_bounds.height) / pitch).ceil() as i32
+                } else {
+                    0
+                }
+            }
+            _ => 0,
+        };
+        if lines == 0 {
+            return false;
+        }
+        self.content
+            .0
+            .borrow_mut()
+            .editor
+            .perform(Action::Scroll { lines });
+        true
+    }
+
     /// Lays `content`'s text out to its caret as the field lays out its
     /// own (its text box, face, size, line height and wrapping), as
     /// cosmic-text lays out a cursor an action moved at the next layout
@@ -1304,6 +1373,19 @@ pub struct State {
     /// A drag held past the top or the bottom of the text, which scrolls
     /// it until the pointer comes back or the button is let go.
     autoscroll: Option<Autoscroll>,
+    /// Where its text scrolls at its next event, which has the text at
+    /// hand: it lost or took the focus ([`TextEditor::refit`]).
+    refit: Option<Refit>,
+}
+
+/// Where a field's text scrolls once its focus has changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refit {
+    /// Back to its start: it lost the focus.
+    Start,
+    /// To its caret: it took the focus from elsewhere (the keyboard's
+    /// traversal, the app), not by a click that put the caret in view.
+    Caret,
 }
 
 /// A drag held past the top or the bottom of the text box (`autoscroll:`,
@@ -1348,6 +1430,15 @@ impl State {
         self.drag_click = None;
         self.pivot = None;
         self.autoscroll = None;
+    }
+
+    /// Loses the focus: its menu and its drag go, and its text goes back
+    /// to its start ([`TextEditor::refit`]).
+    fn blur(&mut self) {
+        self.focus = None;
+        self.toolbar = None;
+        self.end_drag();
+        self.refit = Some(Refit::Start);
     }
 
     /// Takes in what became of the edits it published: once the text has
@@ -1671,13 +1762,12 @@ impl crate::ui::core::widgets::focus_traversal::Traversable for State {
     /// (`_handleFocusChanged`'s `_scheduleShowCaretOnScreen`).
     fn focus_by_traversal(&mut self) {
         self.focus = Some(Focus::now());
+        self.refit = Some(Refit::Caret);
         self.schedule(true);
     }
 
     fn unfocus_by_traversal(&mut self) {
-        self.focus = None;
-        self.toolbar = None;
-        self.end_drag();
+        self.blur();
     }
 }
 
@@ -1688,12 +1778,11 @@ impl operation::Focusable for State {
 
     fn focus(&mut self) {
         self.focus = Some(Focus::now());
+        self.refit = Some(Refit::Caret);
     }
 
     fn unfocus(&mut self) {
-        self.focus = None;
-        self.toolbar = None;
-        self.end_drag();
+        self.blur();
     }
 }
 
@@ -1914,6 +2003,12 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
 
         let state = tree.state.downcast_mut::<State>();
         let is_redraw = matches!(event, Event::Window(window::Event::RedrawRequested(_now)),);
+        if let Some(refit) = state.refit.take() {
+            if self.refit(refit, state.focus.is_some(), layout, renderer) {
+                shell.invalidate_layout();
+                shell.request_redraw();
+            }
+        }
         if state.focus.is_some()
             && !self.read_only
             && (is_redraw || matches!(event, Event::Keyboard(_) | Event::InputMethod(_)))
@@ -2018,9 +2113,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                 } else if state.focus.is_some() {
                     // Any pointer down outside the field unfocuses it
                     // (`TextFieldTapRegion`'s tap outside).
-                    state.focus = None;
-                    state.end_drag();
-                    state.toolbar = None;
+                    state.blur();
                     shell.request_redraw();
                 }
             }
@@ -2282,9 +2375,8 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
 
                         match binding {
                             Binding::Unfocus => {
-                                state.focus = None;
-                                state.end_drag();
-                                state.toolbar = None;
+                                state.blur();
+                                shell.request_redraw();
                             }
                             // What an undo waiting puts back selected, if
                             // one waits (`State::selection`).
