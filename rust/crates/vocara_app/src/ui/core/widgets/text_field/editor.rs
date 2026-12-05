@@ -1396,7 +1396,9 @@ impl State {
     fn record(&mut self, content: &Content, kind: Kind) {
         let before = self.current(content);
         self.pending.get_or_insert_with(|| before.text.clone());
-        self.history.record(before, kind, Instant::now());
+        // On the events' clock, as the caret's blink is timed: a test's
+        // keys handed in a second apart are two runs of typing.
+        self.history.record(before, kind, pan_zoom::event_time());
         self.schedule(true);
     }
 
@@ -1462,9 +1464,15 @@ impl Focus {
         }
     }
 
+    /// A frame drawn at a time before its key was handled (two clocks)
+    /// shows the caret, as the blink starts.
     fn is_cursor_visible(&self) -> bool {
         self.is_window_focused
-            && ((self.now - self.updated_at).as_millis() / Self::CURSOR_BLINK_INTERVAL_MILLIS)
+            && (self
+                .now
+                .saturating_duration_since(self.updated_at)
+                .as_millis()
+                / Self::CURSOR_BLINK_INTERVAL_MILLIS)
                 .is_multiple_of(2)
     }
 }
@@ -1801,7 +1809,10 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                     focus.now = *now;
 
                     let millis_until_redraw = Focus::CURSOR_BLINK_INTERVAL_MILLIS
-                        - (focus.now - focus.updated_at).as_millis()
+                        - focus
+                            .now
+                            .saturating_duration_since(focus.updated_at)
+                            .as_millis()
                             % Focus::CURSOR_BLINK_INTERVAL_MILLIS;
 
                     shell.request_redraw_at(

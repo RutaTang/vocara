@@ -248,8 +248,13 @@ impl<'a, Message: Clone> TextInput<'a, Message> {
                 cursor::State::Index(position) => {
                     let x = glyph_x(state, position);
 
+                    // A frame drawn at a time before its key was handled
+                    // (two clocks) shows the caret, as the blink starts.
                     let is_caret_visible = !is_disabled
-                        && ((focus.now - focus.updated_at).as_millis()
+                        && (focus
+                            .now
+                            .saturating_duration_since(focus.updated_at)
+                            .as_millis()
                             / CURSOR_BLINK_INTERVAL_MILLIS)
                             .is_multiple_of(2);
 
@@ -1555,7 +1560,8 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                         focus.now = *now;
 
                         let millis_until_redraw = CURSOR_BLINK_INTERVAL_MILLIS
-                            - (*now - focus.updated_at).as_millis() % CURSOR_BLINK_INTERVAL_MILLIS;
+                            - now.saturating_duration_since(focus.updated_at).as_millis()
+                                % CURSOR_BLINK_INTERVAL_MILLIS;
 
                         shell.request_redraw_at(
                             *now + Duration::from_millis(millis_until_redraw as u64),
@@ -1715,7 +1721,9 @@ fn edited(
 ) {
     let after = snapshot(value, cursor);
     if after.text != before.text {
-        history.record(before, kind, Instant::now());
+        // On the events' clock, as the caret's blink is timed: a test's
+        // keys handed in a second apart are two runs of typing.
+        history.record(before, kind, pan_zoom::event_time());
         history.left(after);
     }
 }

@@ -1697,6 +1697,62 @@ fn undo_and_redo_in_a_long_field_put_the_caret_back_in_view() {
     }
 }
 
+/// Keys typed a second apart, on the events' clock, are two runs of
+/// typing, which ⌘Z takes back one at a time, in a one-line and in a
+/// multi-line field. The history timed them off the wall clock, so keys a
+/// test handed in a second apart, typed in a few milliseconds, were one
+/// run, and ⌘Z took both back.
+#[test]
+fn keys_typed_a_pause_apart_on_the_events_clock_are_two_undo_steps() {
+    let t0 = Instant::now();
+    let at = |n: u32| t0 + 1000 * n * MS;
+    let at_time = |n: u32, run: &mut dyn FnMut()| {
+        set_event_time(Some(at(n)));
+        run();
+        set_event_time(None);
+    };
+
+    // A one-line field.
+    let mut window = window();
+    let point = Point::new(TEXT_X + 1.0, MIDDLE);
+    let mut text = String::new();
+    for (n, events) in [
+        (0, click().to_vec()),
+        (1, vec![typed("a")]),
+        (2, vec![typed("b")]),
+        (3, command_z(false).to_vec()),
+    ] {
+        at_time(n, &mut || {
+            let (messages, _) = window.run(field(&text), point, &events, at(n));
+            if let Some(changed) = input_of(messages) {
+                text = changed;
+            }
+        });
+    }
+    assert_eq!(text, "a", "one line");
+
+    // A multi-line field.
+    let mut window = self::window();
+    let mut content = Content::with_text("");
+    for (n, events) in [
+        (0, click().to_vec()),
+        (1, vec![typed("a")]),
+        (2, vec![typed("b")]),
+        (3, command_z(false).to_vec()),
+    ] {
+        at_time(n, &mut || {
+            let (messages, _) = window.run(prose(&content, false), point, &events, at(n));
+            for message in messages {
+                if let Msg::Edit(action) = message {
+                    content.perform(action);
+                }
+            }
+            window.run(prose(&content, false), point, &[], at(n));
+        });
+    }
+    assert_eq!(content.text(), "a", "multi-line");
+}
+
 /// ⌘Z and a key typed in the same frame, before the owner has put the
 /// undo's text in: the key's text goes where the undo puts the caret back,
 /// and the caret after it. Published as it was, after the owner had pasted
