@@ -1555,9 +1555,11 @@ fn command_z_undoes_and_shift_command_z_redoes_in_a_one_line_field() {
     step(&mut window, &redo, &mut text);
     step(&mut window, &redo, &mut text);
     assert_eq!(text, "ba");
-    // The caret came back with the text: typing goes on where it was.
+    // The caret came back with the text, after the change redone ("b"),
+    // where that edit left it: typing goes on there. It went where the
+    // later ⌘Z had left it (the end, where "c" had been).
     step(&mut window, &[typed("d")], &mut text);
-    assert_eq!(text, "bad");
+    assert_eq!(text, "bda");
 }
 
 /// The same in a multi-line field, whose owner performs each edit: the
@@ -2793,6 +2795,162 @@ fn redo_puts_the_caret_at_the_end_of_the_change_it_redoes_and_shows_it() {
         content.cursor().position,
         Position { line: 3, column: 3 },
         "redone"
+    );
+    assert_eq!(caret_rows(&window, 6).len(), 1, "redone, in view");
+}
+
+/// A frame of `events` handed in together at `now` on the events' clock,
+/// the owner performing what a six-line field published only after them
+/// all (as the run loop has it, a frame slower than the keys), and the
+/// frame after.
+fn handed_in(window: &mut Window, content: &mut Content, events: &[Event], now: Instant) {
+    let at = Point::new(TEXT_X + 1.0, LINE_TOP + 8.0);
+    let (messages, _) = window.run(prose_lines(content, 6.0), at, events, now);
+    for message in messages {
+        if let Msg::Edit(action) = message {
+            content.perform(action);
+        }
+    }
+    window.run(prose_lines(content, 6.0), at, &[], now);
+}
+
+/// `moves`, then `text` typed, handed in together.
+fn moved_and_typed(moves: &[Event], text: &str) -> Vec<Event> {
+    let keys = text.chars().map(|c| typed(&c.to_string()));
+    moves.iter().cloned().chain(keys).collect()
+}
+
+/// The lyrics editor's undo with the frames slower than the keys, as a
+/// tester typed into 120 lines: "AAA " at the top, then ⌃End and " ZZZ"
+/// half a second on, then ⇞ three times and "MMM", each move handed in
+/// with the keys after it. The owner performs what the field publishes
+/// only after the events in hand, so the field read the caret from before
+/// each move: " ZZZ" joined the step of "AAA ", which one ⌘Z took back
+/// with the view at the top, or was a step whose ⌘Z put the caret back
+/// after "AAA ", away from the change. A move ends a step however soon the
+/// keys come after it, and each ⌘Z puts the caret back at its change, in
+/// view.
+#[test]
+fn a_move_handed_in_with_the_keys_after_it_starts_a_step_that_undoes_in_view() {
+    caret::set_scale_factor(1.0);
+    let t0 = Instant::now();
+    let ms = |n: u64| t0 + Duration::from_millis(n);
+    let text = (1..=120)
+        .map(|i| format!("L{i:03} night sky"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut content = Content::with_text(&text);
+    let mut window = window();
+    handed_in(&mut window, &mut content, &click(), ms(0));
+    let top = moved_and_typed(&document_key(true, false), "AAA ");
+    handed_in(&mut window, &mut content, &top, ms(1000));
+    let end = moved_and_typed(&document_key(false, false), " ZZZ");
+    handed_in(&mut window, &mut content, &end, ms(1500));
+    let pages = [key(Named::PageUp), key(Named::PageUp), key(Named::PageUp)];
+    handed_in(
+        &mut window,
+        &mut content,
+        &moved_and_typed(&pages, "MMM"),
+        ms(2000),
+    );
+    let typed_in = content.text();
+    assert!(typed_in.starts_with("AAA L001 "), "{typed_in}");
+    assert!(typed_in.ends_with("L120 night sky ZZZ"), "{typed_in}");
+    let (line, row) = typed_in
+        .lines()
+        .enumerate()
+        .find(|(_, row)| row.contains("MMM"))
+        .expect("MMM typed");
+    assert!((1..119).contains(&line), "pages up from the end: {line}");
+    let mmm = Position {
+        line,
+        column: row.find("MMM").expect("MMM"),
+    };
+    let zzz = Position {
+        line: 119,
+        column: "L120 night sky".len(),
+    };
+    let aaa = Position { line: 0, column: 0 };
+
+    for (n, (gone, kept, at)) in [
+        ("MMM", vec!["AAA ", " ZZZ"], mmm),
+        (" ZZZ", vec!["AAA "], zzz),
+        ("AAA ", vec![], aaa),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        handed_in(
+            &mut window,
+            &mut content,
+            &command_z(false),
+            ms(3000 + 100 * n as u64),
+        );
+        let undone = content.text();
+        assert!(!undone.contains(gone), "undo {n} takes {gone:?} back");
+        for kept in kept {
+            assert!(undone.contains(kept), "undo {n} keeps {kept:?}");
+        }
+        assert_eq!(content.cursor().position, at, "undo {n}: at its change");
+        assert_eq!(caret_rows(&window, 6).len(), 1, "undo {n}: in view");
+    }
+    assert_eq!(content.text(), text);
+}
+
+/// An edit, a move and an edit handed in together are two steps, each
+/// undone and redone on its own; and a redo puts the caret back after
+/// the change it redoes when a move came in with the edit. The field read
+/// the text and the caret from before all of them: the two edits were one
+/// step, and the redo put the caret where the move took it, out of view.
+#[test]
+fn edits_and_moves_handed_in_together_are_undone_and_redone_one_by_one() {
+    caret::set_scale_factor(1.0);
+    let t0 = Instant::now();
+    let ms = |n: u64| t0 + Duration::from_millis(n);
+    let text = (1..=20)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let end = Position {
+        line: 19,
+        column: "line 20".len(),
+    };
+    let mut content = Content::with_text(&text);
+    let mut window = window();
+    handed_in(&mut window, &mut content, &click(), ms(0));
+    let mut keys = vec![typed("a")];
+    keys.extend(document_key(false, false));
+    keys.push(typed("z"));
+    handed_in(&mut window, &mut content, &keys, ms(1000));
+    assert_eq!(content.text(), format!("a{text}z"));
+
+    handed_in(&mut window, &mut content, &command_z(false), ms(2000));
+    assert_eq!(content.text(), format!("a{text}"), "z alone undone");
+    assert_eq!(content.cursor().position, end);
+    handed_in(&mut window, &mut content, &command_z(false), ms(2100));
+    assert_eq!(content.text(), text, "then a");
+    handed_in(&mut window, &mut content, &command_z(true), ms(2200));
+    assert_eq!(content.text(), format!("a{text}"), "a redone");
+    assert_eq!(content.cursor().position, Position { line: 0, column: 1 });
+    handed_in(&mut window, &mut content, &command_z(true), ms(2300));
+    assert_eq!(content.text(), format!("a{text}z"), "then z");
+
+    // "X" typed at the end and ⌃Home handed in with it: redone, the caret
+    // goes after "X", at the end, not to the top.
+    let mut keys = vec![typed("X")];
+    keys.extend(document_key(true, false));
+    handed_in(&mut window, &mut content, &keys, ms(3000));
+    handed_in(&mut window, &mut content, &command_z(false), ms(4000));
+    assert_eq!(content.text(), format!("a{text}z"));
+    handed_in(&mut window, &mut content, &command_z(true), ms(4100));
+    assert_eq!(content.text(), format!("a{text}zX"));
+    assert_eq!(
+        content.cursor().position,
+        Position {
+            line: 19,
+            column: "line 20zX".len()
+        },
+        "redone, after X"
     );
     assert_eq!(caret_rows(&window, 6).len(), 1, "redone, in view");
 }

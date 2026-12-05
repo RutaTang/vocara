@@ -574,7 +574,7 @@ impl<'a, Message> TextEditor<'a, Message> {
     /// it at the start of the first line's paragraph, out of view.
     fn drag(
         &self,
-        state: &State,
+        state: &mut State,
         position: Point,
         height: f32,
         renderer: &Renderer,
@@ -598,7 +598,7 @@ impl<'a, Message> TextEditor<'a, Message> {
                 shell.invalidate_layout();
                 shell.request_redraw();
             }
-            _ => sink.act(Action::Drag(position), shell),
+            _ => state.act(self.content, Action::Drag(position), sink, shell),
         }
     }
 
@@ -1290,6 +1290,11 @@ pub struct State {
     pending: Option<String>,
     /// An undo's or a redo's caret, put back once the owner has its text in.
     restore: Option<Snapshot<Cursor>>,
+    /// What it published that its owner has yet to perform, and the text
+    /// and caret the owner held when it published the first
+    /// ([`State::ahead`]); forgotten at each frame, which comes once the
+    /// owner has had them.
+    unperformed: Option<(Snapshot<Cursor>, Vec<Action>)>,
     /// How the last selection made with the pointer grows: by characters
     /// until a double or a triple click, and again after a key.
     granularity: Granularity,
@@ -1361,8 +1366,17 @@ impl State {
             }
         }
         match self.pending.take() {
-            Some(before) if before == text => self.pending = Some(before),
-            Some(_) => self.history.left(Snapshot {
+            // In hand still: its owner performs them after these events.
+            Some(before)
+                if before == text && (self.unperformed.is_some() || self.restore.is_some()) =>
+            {
+                self.pending = Some(before)
+            }
+            // Performed; or, the text as it was past the frame after them
+            // (which forgets what was in hand), they changed nothing or the
+            // owner took none of them (a form while it saves), and what
+            // they would have left is not what it holds.
+            Some(_) => self.history.performed(Snapshot {
                 text,
                 cursor: content.cursor(),
             }),
@@ -1372,16 +1386,81 @@ impl State {
     }
 
     /// The text and caret `content` holds once its owner has put in the
-    /// undo or redo published last, while it waits for that; else its
-    /// own. The owner performs edits only after the update that publishes
-    /// them: a second ⌘Z of a key repeating faster than the frames went
-    /// from the text before the first, which the history took for a text
-    /// put in from outside, so it forgot every step.
-    fn current(&self, content: &Content) -> Snapshot<Cursor> {
-        self.restore.clone().unwrap_or_else(|| Snapshot {
+    /// undo or redo published last, while it waits for that; else once it
+    /// has performed what was published ([`State::ahead`]). The owner
+    /// performs edits only after the update that publishes them: a second
+    /// ⌘Z of a key repeating faster than the frames went from the text
+    /// before the first, which the history took for a text put in from
+    /// outside, so it forgot every step.
+    fn current(&self, content: &Content, lay_out: &dyn Fn(&Content)) -> Snapshot<Cursor> {
+        match &self.restore {
+            Some(waiting) => waiting.clone(),
+            None => self.ahead(content, lay_out),
+        }
+    }
+
+    /// The text and caret `content` holds once its owner has performed
+    /// what it published and has yet to: those made on a copy of what it
+    /// held then, laid out as the field lays out its own (`lay_out`) for
+    /// the moves that go by its lines. The owner performs them only after
+    /// the events in hand, which hold more than one key when the frames
+    /// are slower than the keys: read from `content`, a key typed after
+    /// ⌘↓ in the same events took the caret from before the move, its undo
+    /// step joined the typing before it, or put the caret back away from
+    /// the change, the view with it. (The copy is scrolled to the top of
+    /// its text: in a field scrolled down, a click or a drag in the same
+    /// events lands elsewhere on it. Only the history reads the copy, and
+    /// the owner performs the click where it was.)
+    fn ahead(&self, content: &Content, lay_out: &dyn Fn(&Content)) -> Snapshot<Cursor> {
+        let held = Snapshot {
             text: content.text(),
             cursor: content.cursor(),
-        })
+        };
+        // Once the owner has performed them, what it holds is no longer
+        // what it held then (or they changed nothing).
+        let Some((_, actions)) = self.unperformed.as_ref().filter(|(at, _)| *at == held) else {
+            return held;
+        };
+        let mut copy = Content::with_text(&held.text);
+        copy.move_to(held.cursor);
+        for action in actions {
+            if !matches!(action, Action::Edit(_)) {
+                lay_out(&copy);
+            }
+            copy.perform(action.clone());
+        }
+        Snapshot {
+            text: copy.text(),
+            cursor: copy.cursor(),
+        }
+    }
+
+    /// Publishes `action` through `sink` (performed by its owner after the
+    /// events in hand, [`State::ahead`]). A move of the caret ends the run
+    /// of edits before it ([`History::end_run`]).
+    fn act<Message>(
+        &mut self,
+        content: &Content,
+        action: Action,
+        sink: Sink<'_, Message>,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        if !matches!(action, Action::Edit(_) | Action::Scroll { .. }) {
+            self.history.end_run();
+        }
+        // A scroll moves no caret, and the copy `ahead` makes is scrolled
+        // nowhere.
+        if matches!(sink, Sink::Publish(_)) && !matches!(action, Action::Scroll { .. }) {
+            let held = Snapshot {
+                text: content.text(),
+                cursor: content.cursor(),
+            };
+            match &mut self.unperformed {
+                Some((at, actions)) if *at == held => actions.push(action.clone()),
+                _ => self.unperformed = Some((held, vec![action.clone()])),
+            }
+        }
+        sink.act(action, shell);
     }
 
     /// The text and caret an undo or a redo puts back, while its owner has
@@ -1425,7 +1504,7 @@ impl State {
         shell: &mut Shell<'_, Message>,
     ) {
         let Some(mut scratch) = self.waiting() else {
-            sink.act(of(content), shell);
+            self.act(content, of(content), sink, shell);
             return;
         };
         lay_out(&scratch);
@@ -1434,6 +1513,7 @@ impl State {
         if let Some(waiting) = &mut self.restore {
             waiting.cursor = scratch.cursor();
         }
+        self.history.end_run();
         shell.request_redraw();
     }
 
@@ -1443,14 +1523,23 @@ impl State {
     /// whole text published again with its caret to put back. Published
     /// as it was, it went where the owner's caret was once it had pasted
     /// that text: at its end.
+    ///
+    /// What the edit leaves, once the owner has performed it, is what the
+    /// history takes the field's last edit to have left (`lay_out` as for
+    /// [`State::ahead`]): the next edit joins its run from there, and a
+    /// redo puts the caret back there.
     fn publish<Message>(
         &mut self,
+        content: &Content,
         edit: Edit,
         sink: Sink<'_, Message>,
         shell: &mut Shell<'_, Message>,
+        lay_out: &dyn Fn(&Content),
     ) {
         let Some(mut scratch) = self.waiting() else {
-            sink.act(Action::Edit(edit), shell);
+            self.act(content, Action::Edit(edit), sink, shell);
+            let after = self.ahead(content, lay_out);
+            self.history.left(after);
             return;
         };
         scratch.perform(Action::Edit(edit));
@@ -1464,14 +1553,17 @@ impl State {
             shell,
         );
         self.restore = Some(after);
+        // What was in hand before is in the text put back.
+        self.unperformed = None;
     }
 
     /// Takes in that an edit of `kind` is published, the text and caret
-    /// `content`'s now (an undo's waiting, [`State::current`]); the view
-    /// around shows the caret after it.
-    fn record(&mut self, content: &Content, kind: Kind) {
-        let before = self.current(content);
-        self.pending.get_or_insert_with(|| before.text.clone());
+    /// `content`'s once its owner has performed what is in hand (an undo's
+    /// waiting, [`State::current`]); the view around shows the caret after
+    /// it.
+    fn record(&mut self, content: &Content, kind: Kind, lay_out: &dyn Fn(&Content)) {
+        let before = self.current(content, lay_out);
+        self.pending.get_or_insert_with(|| content.text());
         // On the events' clock, as the caret's blink is timed: a test's
         // keys handed in a second apart are two runs of typing.
         self.history.record(before, kind, pan_zoom::event_time());
@@ -1674,18 +1766,27 @@ impl<Message> toolbar::Field<Message> for Menu<'_, Message> {
                     clipboard.write(clipboard::Kind::Standard, selection);
                 }
             }
+            // A menu's item is a press of its own, after a frame: nothing
+            // it published is in hand that a copy of the text would have
+            // to be laid out for (`State::ahead`).
             Item::Cut if !self.read_only => {
                 if let Some(selection) = self.content.selection() {
                     clipboard.write(clipboard::Kind::Standard, selection);
-                    self.state.record(self.content, Kind::Other);
-                    self.state.publish(Edit::Delete, self.sink, shell);
+                    self.state.record(self.content, Kind::Other, &|_| {});
+                    self.state
+                        .publish(self.content, Edit::Delete, self.sink, shell, &|_| {});
                 }
             }
             Item::Paste if !self.read_only => {
                 if let Some(contents) = clipboard.read(clipboard::Kind::Standard) {
-                    self.state.record(self.content, Kind::Other);
-                    self.state
-                        .publish(Edit::Paste(Arc::new(contents)), self.sink, shell);
+                    self.state.record(self.content, Kind::Other, &|_| {});
+                    self.state.publish(
+                        self.content,
+                        Edit::Paste(Arc::new(contents)),
+                        self.sink,
+                        shell,
+                        &|_| {},
+                    );
                 }
             }
             Item::Cut | Item::Paste => {}
@@ -1827,6 +1928,9 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
             self.lay_out_to_caret(self.content, renderer);
             shell.invalidate_layout();
             shell.request_redraw();
+        }
+        if is_redraw {
+            state.unperformed = None;
         }
         // What the views around took is gone; what they did not, stale.
         state.requests.clear();
@@ -2019,8 +2123,11 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                         };
                     }
 
+                    // A click moves the caret, through its owner or here:
+                    // the next edit starts a step of its own.
+                    state.history.end_run();
                     match action {
-                        Some(action) => sink.act(action, shell),
+                        Some(action) => state.act(self.content, action, sink, shell),
                         // A ⇧-click's selection grown here, not through the
                         // owner: laid out again to scroll to its end.
                         None if expanded.is_some() => {
@@ -2082,8 +2189,11 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                     state.granularity = Granularity::Character;
                     if !self.read_only {
                         // From the text the last ⌘Z puts back, when its
-                        // owner has yet to put it in.
-                        let current = state.current(self.content);
+                        // owner has yet to put it in; or the one it holds
+                        // once it has performed what is in hand.
+                        let current = state.current(self.content, &|copy| {
+                            self.lay_out_to_caret(copy, renderer);
+                        });
                         let step = if redo {
                             state.history.redo(current)
                         } else {
@@ -2100,6 +2210,8 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                                 shell,
                             );
                             state.restore = Some(step);
+                            // What was in hand is under the text put back.
+                            state.unperformed = None;
                             state.schedule(true);
                             if let Some(focus) = &mut state.focus {
                                 focus.updated_at = caret::blink_from();
@@ -2130,8 +2242,15 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                         state.granularity = Granularity::Character;
                         if !self.read_only {
                             state.toolbar = None;
-                            state.record(self.content, Kind::Typing);
-                            state.publish(Edit::Paste(Arc::new(text)), sink, shell);
+                            let lay_out = |copy: &Content| self.lay_out_to_caret(copy, renderer);
+                            state.record(self.content, Kind::Typing, &lay_out);
+                            state.publish(
+                                self.content,
+                                Edit::Paste(Arc::new(text)),
+                                sink,
+                                shell,
+                                &lay_out,
+                            );
                         }
                     }
                 },
@@ -2156,8 +2275,8 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                                 if !read_only {
                                     // A change to the text closes the menu.
                                     state.toolbar = None;
-                                    state.record(content, kind);
-                                    state.publish(edit, sink, shell);
+                                    state.record(content, kind, lay_out);
+                                    state.publish(content, edit, sink, shell, lay_out);
                                 }
                             };
 
