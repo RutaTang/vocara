@@ -1745,11 +1745,12 @@ impl SongPracticeDetailViewModel {
     /// The arrange's view as it is: which takes are folded out (in order)
     /// and the lanes each shows, the loop with its region, the timeline's
     /// length with how far what it laid out reached
-    /// ([`Core::restore_timeline`]), and the track selected. The kept
-    /// document (`NoteOwnerStore::keep_view`): `{"expanded": [<take id>],
-    /// "lanes": {<take id>: [<lane>]}, "loop": {"on", "start", "end",
-    /// "follows"}, "timeline": {"ms", "reach"}, "selected": <track id or
-    /// null>}`.
+    /// ([`Core::restore_timeline`]), the track or bus selected and the right
+    /// panel's tab. The kept document (`NoteOwnerStore::keep_view`):
+    /// `{"expanded": [<take id>], "lanes": {<take id>: [<lane>]}, "loop":
+    /// {"on", "start", "end", "follows"}, "timeline": {"ms", "reach"},
+    /// "selected": <track or bus id, or null>, "tab": "lyrics" | "notes" |
+    /// "techniques"}`.
     fn view_state(&self) -> serde_json::Map<String, serde_json::Value> {
         use serde_json::{json, Map, Value};
         let (expanded, lanes) = self.analysis.fold_out();
@@ -1768,7 +1769,11 @@ impl SongPracticeDetailViewModel {
             "lanes": by_take,
             "loop": {"on": on, "start": start, "end": end, "follows": follows},
             "timeline": timeline,
-            "selected": self.c.selected_track_id,
+            // A bus selected is kept as a take or the backing is: it
+            // reopened on the backing.
+            "selected": self.c.selected_bus_id.as_ref().or(self.c.selected_track_id.as_ref()),
+            // The right panel's tab: it reopened on Lyrics.
+            "tab": right_tab_key(self.c.right_tab),
         }) else {
             unreachable!("an object")
         };
@@ -1838,18 +1843,34 @@ impl SongPracticeDetailViewModel {
             if let Some(id) = doc.get("selected").and_then(|v| v.as_str()) {
                 self.restore_kept_selection(id);
             }
+            if let Some(tab) = doc
+                .get("tab")
+                .and_then(|v| v.as_str())
+                .and_then(right_tab_of_key)
+            {
+                self.set_right_tab(tab);
+            }
         }
         self.view_kept = Some(self.view_state());
     }
 
-    /// Selects `track_id`, the track selected when the practice was last
-    /// left, if the arrange still shows it; else the opening's selection
-    /// stays. It opened on the backing every time, the dock and the right
-    /// panel saying the backing has no voice analysis, so the take had to
-    /// be selected again on every visit.
+    /// Selects `track_id`, the track (or bus) selected when the practice was
+    /// last left, if the arrange still shows it; else the opening's
+    /// selection stays. It opened on the backing every time, the dock and
+    /// the right panel saying the backing has no voice analysis, so the
+    /// take had to be selected again on every visit.
     fn restore_kept_selection(&mut self, track_id: &str) {
         if self.c.selected_bus_id.is_some() || self.c.selected_track_id.as_deref() == Some(track_id)
         {
+            return;
+        }
+        // A bus the practice still holds is selected again, as a take is.
+        let bus = self.c.practice.as_deref().and_then(|p| p.bus_by_id(Some(track_id)));
+        if bus.is_some() {
+            self.c.selected_bus_id = Some(track_id.to_string());
+            self.c.selected_track_id = None;
+            self.c.selected_clip_id = None;
+            self.c.notify();
             return;
         }
         let opening = (
@@ -3010,4 +3031,20 @@ fn lane_key(lane: AnalysisLane) -> &'static str {
 /// The lane `key` names; `None` for one this build does not know.
 fn lane_of_key(key: &str) -> Option<AnalysisLane> {
     AnalysisLane::ALL.into_iter().find(|l| lane_key(*l) == key)
+}
+
+/// The right panel's tab's name in the kept view.
+fn right_tab_key(tab: RightTab) -> &'static str {
+    match tab {
+        RightTab::Lyrics => "lyrics",
+        RightTab::Notes => "notes",
+        RightTab::Techniques => "techniques",
+    }
+}
+
+/// The tab `key` names; `None` for one this build does not know.
+fn right_tab_of_key(key: &str) -> Option<RightTab> {
+    [RightTab::Lyrics, RightTab::Notes, RightTab::Techniques]
+        .into_iter()
+        .find(|t| right_tab_key(*t) == key)
 }

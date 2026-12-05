@@ -1341,6 +1341,44 @@ fn a_reopen_selects_the_track_selected_when_it_was_left() {
     assert_eq!(s.vm.selected_clip_id(), None);
 }
 
+// A bus selected when the practice was left reopened on the backing: only
+// a track was kept. A bus, a take and the backing each come back.
+#[test]
+fn a_reopen_selects_the_bus_take_or_backing_selected_when_it_was_left() {
+    let (f, mut s) = Fixture::open(Setup {
+        practice: with_backing(),
+        ..Setup::default()
+    });
+    s.act(|vm| vm.mixer_do(|m, h| m.create_bus(h, "Verb")));
+    s.settle();
+    let bus = s.practice().fx_buses[0].id.clone();
+    s.vm.select_bus(Some(&bus));
+    let mut s = reopen(&f, s);
+    assert_eq!(s.vm.selected_bus_id(), Some(bus.as_str()));
+    assert_eq!(s.vm.selected_track_id(), None, "a bus or a track, not both");
+    s.act(|vm| vm.select_track("multi"));
+    let mut s = reopen(&f, s);
+    assert_eq!(s.vm.selected_track_id(), Some("multi"));
+    assert_eq!(s.vm.selected_bus_id(), None);
+    s.vm.select_bus(Some(&bus));
+    s.act(|vm| vm.select_track("acc"));
+    let s = reopen(&f, s);
+    assert_eq!(s.vm.selected_track_id(), Some("acc"));
+    assert_eq!(s.vm.selected_bus_id(), None);
+}
+
+// The right panel reopened on Lyrics whatever tab it was left on.
+#[test]
+fn a_reopen_shows_the_right_panels_tab_it_was_left_on() {
+    let (f, mut s) = Fixture::open(Setup::default());
+    assert_eq!(s.vm.right_tab(), RightTab::Lyrics, "the first opening's");
+    for tab in [RightTab::Techniques, RightTab::Notes, RightTab::Lyrics] {
+        s.vm.set_right_tab(tab);
+        s = reopen(&f, s);
+        assert_eq!(s.vm.right_tab(), tab);
+    }
+}
+
 #[test]
 fn a_kept_selection_the_arrange_no_longer_shows_leaves_the_openings_own() {
     for kept in [serde_json::json!("gone"), serde_json::json!(7)] {
