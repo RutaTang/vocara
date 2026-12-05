@@ -612,6 +612,77 @@ fn a_deleted_techniques_marker_menu_offers_no_open_in_library() {
     assert!(h.shows(DELETED_TECHNIQUE), "why");
 }
 
+// Two techniques whose long names start alike read the same in a cluster's
+// list: cut to their first words ("An Absurdly Long Technique Name…"), as
+// a note's text is, with no tooltip. A technique's name is a name: cut in
+// the middle, its end shows, and it shows whole in a tip while it is cut.
+#[test]
+fn long_technique_names_that_start_alike_read_apart_in_a_clusters_list() {
+    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
+    use iced::Rectangle;
+    use vocara_model::models::technique::Technique;
+    use vocara_model::models::technique_marker::TechniqueMarker;
+    let name =
+        |end: &str| format!("An Absurdly Long Technique Name Made For Testing How It Cuts {end}");
+    let marker = |id: &str, technique: &str, end: &str| TechniqueMarker {
+        id: id.into(),
+        position_ms: 5_000,
+        end_ms: None,
+        technique_id: technique.into(),
+        technique_name: name(end),
+        created_at: at(),
+        updated_at: at(),
+    };
+    let mut t1 = take("t1", "Take 1");
+    t1.technique_markers = vec![marker("m1", "T1", "Alpha"), marker("m2", "T2", "Beta")];
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![t1]),
+        techniques: vec![
+            Technique::new("T1", &name("Alpha"), at(), at()),
+            Technique::new("T2", &name("Beta"), at(), at()),
+        ],
+        ..Setup::default()
+    });
+    h.settle();
+    h.send(Message::Lanes {
+        track_id: "t1".into(),
+        message: analysis_lanes::Message::TechniqueCluster(vec!["m1".into(), "m2".into()]),
+    });
+    // Each row's name, as it shows: cut, and its end still there.
+    let cut_ending = |end: &'static str| -> Option<Rectangle> {
+        h.ui()
+            .find(move |candidate: Candidate<'_>| match &candidate {
+                Candidate::Text { content, .. }
+                    if content.contains('\u{2026}')
+                        && content.starts_with("An")
+                        && content.ends_with(end) =>
+                {
+                    Some(Target::from(candidate))
+                }
+                _ => None,
+            })
+            .ok()
+            .map(|t| t.bounds())
+    };
+    let alpha = cut_ending("Alpha").expect("Alpha's row, cut in the middle");
+    let beta = cut_ending("Beta").expect("Beta's row, cut in the middle");
+    assert!(
+        tip_fades_in(h.size, alpha.center(), || h.screen.view()),
+        "Alpha whole"
+    );
+    assert!(
+        tip_fades_in(h.size, beta.center(), || h.screen.view()),
+        "Beta whole"
+    );
+    // A row opens its marker still.
+    h.click(&name("Beta"));
+    assert!(
+        matches!(h.screen.open_menu(), Some(OpenMenu::Marker { marker_id, .. }) if marker_id == "m2"),
+        "{:?}",
+        h.screen.open_menu()
+    );
+}
+
 // A marker's menu, or a cluster's, whose marks another device deleted drew
 // nothing but stayed open: it held the page as a menu does (the lyrics
 // editor kept waiting for the keyboard), and popped open by itself if the

@@ -846,6 +846,7 @@ fn a_cluster_list_grows_to_its_rows_keeps_each_time_and_cuts_its_text_at_the_end
                 time: "0:15.8".into(),
                 text: note(i),
                 action: MarkerAction::EditNote(format!("n{i}")),
+                name: false,
             })
             .collect()
     };
@@ -886,6 +887,7 @@ fn a_cluster_list_grows_to_its_rows_keeps_each_time_and_cuts_its_text_at_the_end
         time: "0:15.8".into(),
         text: "Many ".repeat(40),
         action: MarkerAction::EditNote("n".into()),
+        name: false,
     }];
     assert_eq!(cluster_menu_width(&long), STUDIO_MENU_MAX_WIDTH);
     let texts = shown(long);

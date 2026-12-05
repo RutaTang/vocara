@@ -82,7 +82,7 @@ use crate::ui::core::widgets::painter::{KeyedCache, Same};
 use crate::ui::core::widgets::spectrogram_painter::{
     FrequencyGridPainter, PowerSpectrumPainter, RenderRequest, Rendered, SpectrogramImage,
 };
-use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::core::widgets::studio_text::{self, studio_text};
 use crate::ui::core::widgets::waveform_painter::{crisp, line_runs, playhead_x, PlayheadPainter};
 use crate::ui::core::widgets::wrap::Wrap;
 pub use crate::ui::song_practice_detail::view_model::analysis_cache::AnalysisLane;
@@ -1660,6 +1660,11 @@ pub struct MarkerStyle {
     pub border: Color,
     pub label_color: Color,
     pub label_font: iced::Font,
+    /// Its labels are names (a technique's), cut in the middle where too
+    /// long, as names are everywhere, so their ends still tell them apart
+    /// ("An Absurdly…Alpha", "An Absurdly…Beta"); else a note's text, cut
+    /// at its end.
+    pub names: bool,
 }
 
 impl MarkerStyle {
@@ -1672,6 +1677,7 @@ impl MarkerStyle {
         border: Studio::BORDER_STRONG,
         label_color: Studio::TEXT_PRIMARY,
         label_font: font::REGULAR,
+        names: false,
     };
 
     /// `_MarkerStyle.technique`: the take's `color` at 16 % with a 40 %
@@ -1684,6 +1690,7 @@ impl MarkerStyle {
             border: alpha(color, 0.4),
             label_color: Studio::TEXT_PRIMARY,
             label_font: font::MEDIUM,
+            names: true,
         }
     }
 
@@ -2077,15 +2084,7 @@ fn range_label<'a>(style: MarkerStyle, label: &str, on_tap: Message) -> Element<
         line_icon(style.glyph, 10.0, style.icon_color),
         Space::new().width(5),
         // Clipped to its room: with none, not even the "…" shows.
-        container(
-            studio_text(label.to_string())
-                .size(type_scale::LABEL)
-                .line_height(iced::Pixels(type_scale::LINE))
-                .font(style.label_font)
-                .color(style.label_color)
-                .ellipsis(1),
-        )
-        .clip(true),
+        container(chip_label(style, label)).clip(true),
     ]
     .align_y(Vertical::Center);
     let face = container(content)
@@ -2303,21 +2302,31 @@ impl Widget<Message, Theme, Renderer> for MarkerChips<'_> {
                 tips.push(false);
                 at += 1;
             }
-            // Cut short: narrower than its text, or past an edge.
-            let cut = label_w + 0.5 < natural
-                || label_left < -0.5
-                || label_left + label_w > size.width + 0.5;
+            let node = self.elements[at]
+                .as_widget_mut()
+                .layout(&mut tree.children[at], renderer, &exactly(label_w))
+                .move_to(Point::new(label_left, self.inset));
+            // Cut short: narrower than its text, past an edge, or its text
+            // cut inside its own room (a pill's label stops at 150 px, so
+            // its natural width is never more: a long name was cut there
+            // with no tip, and two that start alike read the same).
+            let mut cut = || {
+                label_w + 0.5 < natural
+                    || label_left < -0.5
+                    || label_left + label_w > size.width + 0.5
+                    || studio_text::is_cut(
+                        &mut self.elements[at],
+                        &mut tree.children[at],
+                        Layout::new(&node),
+                        renderer,
+                    )
+            };
             tips.push(match tip {
                 ChipTip::None => false,
-                ChipTip::WhenCut => cut,
+                ChipTip::WhenCut => cut(),
                 ChipTip::Always => true,
             });
-            nodes.push(
-                self.elements[at]
-                    .as_widget_mut()
-                    .layout(&mut tree.children[at], renderer, &exactly(label_w))
-                    .move_to(Point::new(label_left, self.inset)),
-            );
+            nodes.push(node);
             at += 1;
         }
         tree.state.downcast_mut::<ChipTips>().0 = tips;
@@ -2495,17 +2504,13 @@ impl<'a> From<MarkerChips<'a>> for Element<'a, Message> {
 /// one ellipsizes, and cut shorter still where [`chip_places`] says); a tap
 /// reports `on_tap`.
 fn marker_chip<'a>(style: MarkerStyle, label: &str, on_tap: Message) -> Element<'a, Message> {
-    let label_text = studio_text(label.to_string())
-        .size(type_scale::LABEL)
-        .line_height(iced::Pixels(type_scale::LINE))
-        .font(style.label_font)
-        .color(style.label_color)
-        .ellipsis(1);
     let content = row![
         line_icon(style.glyph, 10.0, style.icon_color),
         Space::new().width(5),
         // Clipped to its room: with none, not even the "…" shows.
-        container(label_text).max_width(150).clip(true),
+        container(chip_label(style, label))
+            .max_width(150)
+            .clip(true),
     ]
     .align_y(Vertical::Center);
     let face = container(content)
@@ -2516,6 +2521,21 @@ fn marker_chip<'a>(style: MarkerStyle, label: &str, on_tap: Message) -> Element<
         .clip(true)
         .style(move |_| boxed(Some(style.fill), 4.0, Some(style.border)));
     chip_button(face.into(), on_tap)
+}
+
+/// A chip's label: one line, ellipsized where it is too long, in the
+/// middle for a name ([`MarkerStyle::names`]).
+fn chip_label<'a>(style: MarkerStyle, label: &str) -> studio_text::StudioText<'a> {
+    let text = studio_text(label.to_string())
+        .size(type_scale::LABEL)
+        .line_height(iced::Pixels(type_scale::LINE))
+        .font(style.label_font)
+        .color(style.label_color);
+    if style.names {
+        text.ellipsis_middle()
+    } else {
+        text.ellipsis(1)
+    }
 }
 
 /// `_MarkerChip` as a range's bar: the chip's face stretched to its placed

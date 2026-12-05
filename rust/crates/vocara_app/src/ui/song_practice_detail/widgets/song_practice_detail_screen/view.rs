@@ -721,14 +721,23 @@ impl SongPracticeDetailScreen {
     /// a cluster's list (each entry its time and the start of its text), or
     /// a technique marker's menu.
     fn marker_menu<'a>(&self, track: &AudioTrack) -> Option<Element<'a, MarkerAction>> {
-        let entry = |at: i64,
-                     others: &mut dyn Iterator<Item = i64>,
-                     text: &str,
-                     action: MarkerAction| ClusterEntry {
-            time: time_label_among(at, others),
-            text: first_words(text),
-            action,
-        };
+        // A note by its first words; a marker by its technique's name,
+        // whole, which its row cuts in the middle as names are cut: two
+        // long names that start alike read the same cut to first words.
+        let entry =
+            |at: i64, others: &mut dyn Iterator<Item = i64>, text: &str, action: MarkerAction| {
+                let name = matches!(action, MarkerAction::ShowMarker(_));
+                ClusterEntry {
+                    time: time_label_among(at, others),
+                    text: if name {
+                        text.to_string()
+                    } else {
+                        first_words(text)
+                    },
+                    action,
+                    name,
+                }
+            };
         let names = &self.shown.technique_names;
         match self.menu.as_ref()? {
             OpenMenu::NoteCluster { ids, .. } => {

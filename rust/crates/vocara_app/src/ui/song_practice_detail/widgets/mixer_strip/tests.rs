@@ -938,6 +938,7 @@ fn a_strips_output_cut_short_shows_its_bus_whole_in_a_tooltip() {
 #[test]
 fn a_route_menus_row_cut_short_shows_its_name_whole_in_a_tooltip() {
     use crate::ui::core::widgets::animated::testing::{Frames as Window, MS};
+    use crate::ui::core::widgets::material_tooltip::testing::tip_change;
     let name = "An Extremely Long Reverb Hall Bus Name That Goes On Past The Widest Menu";
     let tracks = takes(0..2);
     let buses = vec![fx_bus("bus1", name)];
@@ -970,30 +971,16 @@ fn a_route_menus_row_cut_short_shows_its_name_whole_in_a_tooltip() {
         "the strip's title and the menu's row: {cuts:?}"
     );
     // The menu opened in a window drawn frame by frame and left to settle,
-    // then the pointer on the row: the frame it enters, and the one after
-    // a tip's fade. The menu is on the tip's own fill, so what tells the
-    // tip is what changes between the two: its outline and its text.
+    // then the pointer on the row. The menu is on the tip's own fill, so
+    // what tells the tip is what changes as it fades in: its outline and
+    // its text.
     let mut window = Window::new(size);
     let t0 = iced::time::Instant::now();
     window.point_at(output.center());
     window.frame(view(), &[], t0);
     window.frame(view(), &[press(), release()], t0 + 16 * MS);
     window.frame(view(), &[], t0 + 600 * MS);
-    let snapshot = |window: &Window| {
-        let mut pixels = Vec::new();
-        for y in 0..size.height as usize {
-            for x in 0..size.width as usize {
-                pixels.push(window.pixel(Point::new(x as f32, y as f32)));
-            }
-        }
-        pixels
-    };
-    window.point_at(row.center());
-    window.frame(view(), &[], t0 + 616 * MS);
-    let entered = snapshot(&window);
-    window.frame(view(), &[], t0 + 1000 * MS);
-    let rested = snapshot(&window);
-    let changed = entered.iter().zip(&rested).filter(|(a, b)| a != b).count();
+    let changed = tip_change(&mut window, row.center(), view, t0 + 616 * MS);
     assert!(
         changed > 200,
         "the row's tip reads it whole: {changed} pixels"

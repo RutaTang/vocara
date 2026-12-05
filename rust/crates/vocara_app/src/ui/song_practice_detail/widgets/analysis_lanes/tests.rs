@@ -1690,3 +1690,77 @@ fn a_lane_chip_cut_short_shows_its_name_and_a_deleted_ones_says_so() {
     assert!(!shows_tip(size, on(3500), view), "the next, whole");
     assert!(shows_tip(size, on(7000), view), "deleted");
 }
+
+// Two techniques whose long names start alike ("An Absurdly Long Technique
+// Name … Alpha", "… Beta") both read "An Absurdly Long …" on their pills,
+// with no tooltip: a pill's label stops at 150 px, so it measured no wider
+// than that and never counted as cut. A technique's name is cut in the
+// middle, its end showing, and shows whole in a tip while cut (on a
+// range's bar too); a note's text keeps its start, cut at its end.
+#[test]
+fn long_technique_names_that_start_alike_read_apart_on_their_pills() {
+    use crate::ui::core::widgets::material_tooltip::testing::shows_tip;
+    use iced_test::selector::Candidate;
+    let name = |end: &str| format!("An Absurdly Long Technique Name For Testing {end}");
+    let item = |id: &str, ms: i64, end_ms: Option<i64>, end: &str| LaneItem {
+        id: id.into(),
+        start_ms: ms,
+        end_ms,
+        label: name(end),
+        on_tap: Message::EditTechnique(id.into()),
+        gone: None,
+    };
+    // 180 px apart on a 600 px lane: room for a whole 150 px label each.
+    let items = vec![
+        item("alpha", 1000, None, "Alpha"),
+        item("beta", 4000, None, "Beta"),
+        item("gamma", 7000, Some(9000), "Gamma"),
+    ];
+    let view_of = |style: MarkerStyle| {
+        let items = items.clone();
+        move || -> Element<'static, Message> {
+            let lane = marker_lane(
+                Space::new().into(),
+                style,
+                items.clone(),
+                10_000,
+                0,
+                0,
+                Lane::Technique,
+            );
+            container(container(lane.body).width(600).height(MARKER_LANE_HEIGHT))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        }
+    };
+    let size = Size::new(600.0, 200.0);
+    let shown = |view: &dyn Fn() -> Element<'static, Message>| -> Vec<String> {
+        LiveUi::new(size).find_all(view(), |candidate: Candidate<'_>| match candidate {
+            Candidate::Text { content, .. } if content.contains('\u{2026}') => {
+                Some(content.to_string())
+            }
+            _ => None,
+        })
+    };
+    let techniques = view_of(MarkerStyle::technique(Studio::track_color(0)));
+    let cut = shown(&techniques);
+    for end in ["Alpha", "Beta", "Gamma"] {
+        assert!(
+            cut.iter().any(|c| c.starts_with("An") && c.ends_with(end)),
+            "{end}'s end shows: {cut:?}"
+        );
+    }
+    let on = |ms: i64| Point::new(ms as f32 * 600.0 / 10_000.0 + 8.0, MARKER_LANE_HEIGHT / 2.0);
+    assert!(shows_tip(size, on(1000), &techniques), "Alpha whole");
+    assert!(shows_tip(size, on(4000), &techniques), "Beta whole");
+    assert!(shows_tip(size, on(7000), &techniques), "Gamma whole");
+    // A note's text, cut at its end.
+    let notes = shown(&view_of(MarkerStyle::NOTE));
+    assert!(
+        notes
+            .iter()
+            .any(|c| c.starts_with("An Absurdly") && c.ends_with('\u{2026}')),
+        "{notes:?}"
+    );
+}

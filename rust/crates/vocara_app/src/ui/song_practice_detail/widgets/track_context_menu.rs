@@ -495,13 +495,18 @@ pub struct ClusterEntry {
     pub time: String,
     pub text: String,
     pub action: MarkerAction,
+    /// `text` is a name (a technique's): cut in the middle where the row
+    /// runs out, and whole in a tooltip while cut, as names are; a note's
+    /// first words are cut at their end.
+    pub name: bool,
 }
 
 /// A cluster's list: a row per note or marker drawn together on its lane,
 /// each opening it. Its time shows whole, then its text, cut at its end
 /// where the row runs out: notes that start alike differ further on, and a
 /// fixed 200 px list cut every row in the middle ("0:15.8 Many n…some
-/// longer…" fourteen times over). The list grows to its longest row, up to
+/// longer…" fourteen times over). A technique's name is cut in the middle
+/// instead, whole in a tooltip ([`ClusterEntry::name`]). The list grows to its longest row, up to
 /// [`STUDIO_MENU_MAX_WIDTH`]; a long one scrolls as a long interpretation
 /// list does, under the app's scrollbar, cut half a row into its last
 /// row in sight.
@@ -539,20 +544,28 @@ pub fn cluster_menu_width(entries: &[ClusterEntry]) -> f32 {
 
 /// A [`cluster_menu`] row: a [`MenuRow`]'s look, its time in tabular
 /// `TEXT_SECONDARY` figures, kept whole, then its text in `TEXT_PRIMARY`,
-/// cut at its end.
+/// cut at its end (a name in the middle, with a tooltip).
 fn cluster_row<'a>(entry: ClusterEntry) -> Element<'a, MarkerAction> {
+    let text = studio_text(entry.text.clone())
+        .size(type_scale::BODY)
+        .line_height(Pixels(type_scale::LINE))
+        .color(Studio::TEXT_PRIMARY)
+        .width(Length::Fill);
+    let text: Element<'a, MarkerAction> = if entry.name {
+        // "An Absurdly Long Technique Name … Alpha" and "… Beta" read
+        // alike cut at their ends (and, cut to their first words before
+        // that, the same).
+        name_tooltip(text.ellipsis_middle(), entry.text)
+    } else {
+        text.ellipsis(1).into()
+    };
     let content = row![
         studio_text(entry.time)
             .size(type_scale::BODY)
             .line_height(Pixels(type_scale::LINE))
             .tabular()
             .color(Studio::TEXT_SECONDARY),
-        studio_text(entry.text)
-            .size(type_scale::BODY)
-            .line_height(Pixels(type_scale::LINE))
-            .color(Studio::TEXT_PRIMARY)
-            .width(Length::Fill)
-            .ellipsis(1),
+        text,
     ]
     .spacing(ICON_GAP)
     .align_y(Vertical::Center);

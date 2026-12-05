@@ -933,6 +933,39 @@ impl<M> Widget<M, Theme, Renderer> for StudioText<'_> {
 /// `custom` state), after the text it shows.
 pub struct Cut;
 
+/// Whether a text in `element`, as laid out at `layout`, was cut short
+/// ([`Cut`]): its ellipsis left some of it out.
+pub fn is_cut<M>(
+    element: &mut Element<'_, M>,
+    tree: &mut Tree,
+    layout: Layout<'_>,
+    renderer: &Renderer,
+) -> bool {
+    /// Whether the operation went over a [`Cut`].
+    struct Seen(bool);
+
+    impl Operation for Seen {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+
+        fn custom(
+            &mut self,
+            _id: Option<&iced::advanced::widget::Id>,
+            _bounds: Rectangle,
+            state: &mut dyn std::any::Any,
+        ) {
+            self.0 |= state.is::<Cut>();
+        }
+    }
+
+    let mut seen = Seen(false);
+    element
+        .as_widget_mut()
+        .operate(tree, layout, renderer, &mut seen);
+    seen.0
+}
+
 impl<'a, M: 'a> From<StudioText<'a>> for Element<'a, M> {
     fn from(text: StudioText<'a>) -> Self {
         Element::new(text)
