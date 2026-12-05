@@ -213,6 +213,11 @@ impl Frames {
         self.interaction
     }
 
+    /// The last frame, drawn, as RGBA rows.
+    pub fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
+
     /// The color drawn at `at` in the last frame.
     pub fn pixel(&self, at: Point) -> Color {
         let (x, y) = (at.x as usize, at.y as usize);

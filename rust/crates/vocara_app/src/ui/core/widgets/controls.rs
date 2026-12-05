@@ -1216,8 +1216,11 @@ impl SliderGrip {
         reset_x: Option<f32>,
     ) -> Option<f32> {
         let now = tap_time();
+        // Saturating: a test's events' clock can go back (std documents
+        // that `duration_since` may panic then).
         let double = self.last_click.take().is_some_and(|(at, up)| {
-            now.duration_since(up) <= DOUBLE_TAP_TIMEOUT && at.distance(p) <= DOUBLE_TAP_SLOP
+            now.saturating_duration_since(up) <= DOUBLE_TAP_TIMEOUT
+                && at.distance(p) <= DOUBLE_TAP_SLOP
         });
         let (set, grab, reset) = match reset_x {
             // Reset, held there: a drag on goes on from it.

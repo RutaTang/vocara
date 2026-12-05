@@ -82,7 +82,7 @@ use crate::ui::core::widgets::painter::{KeyedCache, Same};
 use crate::ui::core::widgets::spectrogram_painter::{
     FrequencyGridPainter, PowerSpectrumPainter, RenderRequest, Rendered, SpectrogramImage,
 };
-use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::core::widgets::studio_text::{self, studio_text};
 use crate::ui::core::widgets::waveform_painter::{crisp, line_runs, playhead_x, PlayheadPainter};
 use crate::ui::core::widgets::wrap::Wrap;
 pub use crate::ui::song_practice_detail::view_model::analysis_cache::AnalysisLane;
@@ -1700,6 +1700,11 @@ pub struct MarkerStyle {
     pub border: Color,
     pub label_color: Color,
     pub label_font: iced::Font,
+    /// Its labels are names (a technique's), cut in the middle where too
+    /// long, as names are everywhere, so their ends still tell them apart
+    /// ("An Absurdly…Alpha", "An Absurdly…Beta"); else a note's text, cut
+    /// at its end.
+    pub names: bool,
 }
 
 impl MarkerStyle {
@@ -1712,6 +1717,7 @@ impl MarkerStyle {
         border: Studio::BORDER_STRONG,
         label_color: Studio::TEXT_PRIMARY,
         label_font: font::REGULAR,
+        names: false,
     };
 
     /// `_MarkerStyle.technique`: the take's `color` at 16 % with a 40 %
@@ -1724,6 +1730,7 @@ impl MarkerStyle {
             border: alpha(color, 0.4),
             label_color: Studio::TEXT_PRIMARY,
             label_font: font::MEDIUM,
+            names: true,
         }
     }
 
@@ -1924,8 +1931,9 @@ pub fn cluster_width(count: usize, font: iced::Font) -> f32 {
 /// group. Near the lane's end a pill is held inside it by what it shows (a
 /// lone pill its glyph, a cluster its count), and a cluster is held back
 /// the same way before a range that starts on it, one of `walls` (the
-/// lane's ranges' starts), so the range drawn over it hides none of its
-/// count ([`chip_places`]). A point there counts from where its glyph
+/// lane's ranges' starts), so the range hides none of its count (at the
+/// lane's start, with no room before the range, the range gives way:
+/// [`chip_places`]). A point there counts from where its glyph
 /// would be drawn, and a group whose pill is held back over the one before
 /// it takes that one in. Each group is its points' indices, a lone point a
 /// group of one.
@@ -2117,15 +2125,7 @@ fn range_label<'a>(style: MarkerStyle, label: &str, on_tap: Message) -> Element<
         line_icon(style.glyph, 10.0, style.icon_color),
         Space::new().width(5),
         // Clipped to its room: with none, not even the "…" shows.
-        container(
-            studio_text(label.to_string())
-                .size(type_scale::LABEL)
-                .line_height(iced::Pixels(type_scale::LINE))
-                .font(style.label_font)
-                .color(style.label_color)
-                .ellipsis(1),
-        )
-        .clip(true),
+        container(chip_label(style, label)).clip(true),
     ]
     .align_y(Vertical::Center);
     let face = container(content)
@@ -2181,10 +2181,14 @@ pub const CHIP_MIN_LABELLED: f32 = CHIP_ICON_ONLY + 5.0 + 14.0;
 /// one with a chip after it, which was clipped at the lane's end. A
 /// cluster is held back the same way before the next chip, a range
 /// starting on it: drawn later, the range's bar and label covered the
-/// count and took its press. Every other pill starts at its note, level
-/// with the note's diamond on the clip row; points too close for that were
-/// made one cluster before ([`point_groups`]). A range's bar stays where
-/// its time is.
+/// count and took its press. At the lane's start, a range starting closer
+/// than the count's width leaves no room for that: the cluster stays at
+/// the start, over the range's bar, and takes the press before it
+/// ([`MarkerChips`]), and the range's label starts past the count (it
+/// covered the count, which opened the range instead). Every other pill
+/// starts at its note, level with the note's diamond on the clip row;
+/// points too close for that were made one cluster before
+/// ([`point_groups`]). A range's bar stays where its time is.
 pub fn chip_places(chips: &[(f32, Option<f32>, f32, bool)], width: f32) -> Vec<(f32, f32)> {
     let fit = |natural: f32, room: f32| {
         if natural <= room {
@@ -2196,9 +2200,12 @@ pub fn chip_places(chips: &[(f32, Option<f32>, f32, bool)], width: f32) -> Vec<(
         }
     };
     let mut out = vec![(0.0, 0.0); chips.len()];
+    // Where the chip after each starts (or the lane's end).
+    let mut limits = vec![width; chips.len()];
     // Where the next chip in sight starts.
     let mut limit = width;
     for (i, &(left, bar, natural, whole)) in chips.iter().enumerate().rev() {
+        limits[i] = limit;
         // What a lone point pill keeps however little room it has.
         let least = CHIP_ICON_ONLY.min(natural);
         let (left, w) = match bar {
@@ -2217,13 +2224,30 @@ pub fn chip_places(chips: &[(f32, Option<f32>, f32, bool)], width: f32) -> Vec<(
         out[i] = (left, w);
         limit = limit.min(left);
     }
+    // A range's label starts past the count of a cluster before it that
+    // could not be held back clear of it (at the lane's start), stopping
+    // where it did: drawn under the cluster, it would show as a fragment
+    // past the count. Its bar stays at its time, under the cluster.
+    let mut past = f32::NEG_INFINITY;
+    for (i, &(left, bar, natural, whole)) in chips.iter().enumerate() {
+        let (at, w) = out[i];
+        if whole {
+            past = past.max(at + w);
+        } else if let Some(bar) = bar.filter(|_| at < past) {
+            let room = (limits[i] - past).min(left + bar - past);
+            out[i] = (past, fit(natural, room));
+        }
+    }
     out
 }
 
 /// A marker lane's chips, laid out together ([`chip_places`]), each wherever
 /// it lands, past either edge included (see [`Placed`]), `inset` in from
 /// the lane's top and bottom. The pointer reaches them only inside the
-/// lane, the topmost first.
+/// lane, the topmost first, but the clusters' pills before every range:
+/// one at the lane's start can have a range's bar start under its count
+/// ([`chip_places`]), drawn later, but under the count's text (iced draws
+/// the chips' faces under their labels).
 ///
 /// A label's tooltip shows as its chip says ([`ChipTip`]): one cut short
 /// shows its whole text (one cut to "…", or past the lane's edge, could not
@@ -2233,6 +2257,9 @@ pub(crate) struct MarkerChips<'a> {
     chips: Vec<(f32, Option<f32>, bool, ChipTip)>,
     /// Each chip's elements in drawing order: a range's bar, then its label.
     elements: Vec<Element<'a, Message>>,
+    /// `elements`' indices in the order the pointer reaches them, the last
+    /// first: their drawing order, with the clusters' pills moved last.
+    order: Vec<usize>,
     inset: f32,
     /// The playhead drawn over the chips (its time, the timeline's length
     /// and the view's start), broken around their labels.
@@ -2248,17 +2275,26 @@ impl<'a> MarkerChips<'a> {
     pub(crate) fn new(chips: Vec<Chip<'a>>, inset: f32) -> Self {
         let mut places = Vec::new();
         let mut elements = Vec::new();
+        let mut clusters = Vec::new();
         for chip in chips {
             let bar = chip.bar.map(|(w, bar)| {
                 elements.push(bar);
                 w
             });
+            if chip.whole {
+                clusters.push(elements.len());
+            }
             elements.push(chip.label);
             places.push((chip.left, bar, chip.whole, chip.tip));
         }
+        let mut order: Vec<usize> = (0..elements.len())
+            .filter(|i| !clusters.contains(i))
+            .collect();
+        order.extend(clusters);
         Self {
             chips: places,
             elements,
+            order,
             inset,
             playhead: None,
         }
@@ -2343,21 +2379,31 @@ impl Widget<Message, Theme, Renderer> for MarkerChips<'_> {
                 tips.push(false);
                 at += 1;
             }
-            // Cut short: narrower than its text, or past an edge.
-            let cut = label_w + 0.5 < natural
-                || label_left < -0.5
-                || label_left + label_w > size.width + 0.5;
+            let node = self.elements[at]
+                .as_widget_mut()
+                .layout(&mut tree.children[at], renderer, &exactly(label_w))
+                .move_to(Point::new(label_left, self.inset));
+            // Cut short: narrower than its text, past an edge, or its text
+            // cut inside its own room (a pill's label stops at 150 px, so
+            // its natural width is never more: a long name was cut there
+            // with no tip, and two that start alike read the same).
+            let mut cut = || {
+                label_w + 0.5 < natural
+                    || label_left < -0.5
+                    || label_left + label_w > size.width + 0.5
+                    || studio_text::is_cut(
+                        &mut self.elements[at],
+                        &mut tree.children[at],
+                        Layout::new(&node),
+                        renderer,
+                    )
+            };
             tips.push(match tip {
                 ChipTip::None => false,
-                ChipTip::WhenCut => cut,
+                ChipTip::WhenCut => cut(),
                 ChipTip::Always => true,
             });
-            nodes.push(
-                self.elements[at]
-                    .as_widget_mut()
-                    .layout(&mut tree.children[at], renderer, &exactly(label_w))
-                    .move_to(Point::new(label_left, self.inset)),
-            );
+            nodes.push(node);
             at += 1;
         }
         tree.state.downcast_mut::<ChipTips>().0 = tips;
@@ -2482,17 +2528,19 @@ impl Widget<Message, Theme, Renderer> for MarkerChips<'_> {
         viewport: &Rectangle,
     ) {
         let cursor = Placed::cursor(cursor, layout.bounds());
-        // The topmost first: a chip drawn over another takes the press.
+        // The topmost first: a chip drawn over another takes the press (a
+        // cluster's pill before a range's bar: see the type's docs).
         let children: Vec<Layout<'_>> = layout.children().collect();
-        for ((element, tree), child) in self
-            .elements
-            .iter_mut()
-            .zip(&mut tree.children)
-            .zip(children)
-            .rev()
-        {
-            element.as_widget_mut().update(
-                tree, event, child, cursor, renderer, clipboard, shell, viewport,
+        for &i in self.order.iter().rev() {
+            self.elements[i].as_widget_mut().update(
+                &mut tree.children[i],
+                event,
+                children[i],
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
             );
             if shell.is_event_captured() {
                 return;
@@ -2510,15 +2558,17 @@ impl Widget<Message, Theme, Renderer> for MarkerChips<'_> {
     ) -> mouse::Interaction {
         let cursor = Placed::cursor(cursor, layout.bounds());
         let children: Vec<Layout<'_>> = layout.children().collect();
-        self.elements
+        self.order
             .iter()
-            .zip(&tree.children)
-            .zip(children)
             .rev()
-            .map(|((element, tree), child)| {
-                element
-                    .as_widget()
-                    .mouse_interaction(tree, child, cursor, viewport, renderer)
+            .map(|&i| {
+                self.elements[i].as_widget().mouse_interaction(
+                    &tree.children[i],
+                    children[i],
+                    cursor,
+                    viewport,
+                    renderer,
+                )
             })
             .find(|i| *i != mouse::Interaction::None)
             .unwrap_or(mouse::Interaction::None)
@@ -2535,17 +2585,13 @@ impl<'a> From<MarkerChips<'a>> for Element<'a, Message> {
 /// one ellipsizes, and cut shorter still where [`chip_places`] says); a tap
 /// reports `on_tap`.
 fn marker_chip<'a>(style: MarkerStyle, label: &str, on_tap: Message) -> Element<'a, Message> {
-    let label_text = studio_text(label.to_string())
-        .size(type_scale::LABEL)
-        .line_height(iced::Pixels(type_scale::LINE))
-        .font(style.label_font)
-        .color(style.label_color)
-        .ellipsis(1);
     let content = row![
         line_icon(style.glyph, 10.0, style.icon_color),
         Space::new().width(5),
         // Clipped to its room: with none, not even the "…" shows.
-        container(label_text).max_width(150).clip(true),
+        container(chip_label(style, label))
+            .max_width(150)
+            .clip(true),
     ]
     .align_y(Vertical::Center);
     let face = container(content)
@@ -2556,6 +2602,21 @@ fn marker_chip<'a>(style: MarkerStyle, label: &str, on_tap: Message) -> Element<
         .clip(true)
         .style(move |_| boxed(Some(style.fill), 4.0, Some(style.border)));
     chip_button(face.into(), on_tap)
+}
+
+/// A chip's label: one line, ellipsized where it is too long, in the
+/// middle for a name ([`MarkerStyle::names`]).
+fn chip_label<'a>(style: MarkerStyle, label: &str) -> studio_text::StudioText<'a> {
+    let text = studio_text(label.to_string())
+        .size(type_scale::LABEL)
+        .line_height(iced::Pixels(type_scale::LINE))
+        .font(style.label_font)
+        .color(style.label_color);
+    if style.names {
+        text.ellipsis_middle()
+    } else {
+        text.ellipsis(1)
+    }
 }
 
 /// `_MarkerChip` as a range's bar: the chip's face stretched to its placed

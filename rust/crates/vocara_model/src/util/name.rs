@@ -34,6 +34,23 @@ pub fn one_line(s: &str) -> String {
     dart_string::trim(&without_breaks(s)).to_string()
 }
 
+/// The name of a copy of what is named `source`, beside the names `taken`:
+/// "`source` copy", then "`source` copy 2", "`source` copy 3" and on, the
+/// first not taken (a duplicated bus's, a duplicated take's). Two
+/// duplicates of one take were both "Take 1 copy", one header and one
+/// strip indistinguishable from the other.
+pub fn copy_name<'a>(source: &str, taken: impl IntoIterator<Item = &'a str>) -> String {
+    let taken: std::collections::HashSet<&str> = taken.into_iter().collect();
+    let name = |n: usize| match n {
+        1 => format!("{source} copy"),
+        n => format!("{source} copy {n}"),
+    };
+    (1..)
+        .map(name)
+        .find(|candidate| !taken.contains(candidate.as_str()))
+        .unwrap_or_else(|| name(taken.len() + 1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -53,5 +70,28 @@ mod tests {
         assert!(matches!(without_breaks("Take 1"), Cow::Borrowed("Take 1")));
         // Tabs and other spaces stay inside; only the ends are trimmed.
         assert_eq!(one_line("\u{FEFF}Lead\tvox "), "Lead\tvox");
+    }
+
+    #[test]
+    fn a_copys_name_is_numbered_past_the_names_taken() {
+        assert_eq!(copy_name("Take 1", ["Take 1"]), "Take 1 copy");
+        assert_eq!(
+            copy_name("Take 1", ["Take 1", "Take 1 copy"]),
+            "Take 1 copy 2"
+        );
+        assert_eq!(
+            copy_name("Take 1", ["Take 1", "Take 1 copy", "Take 1 copy 2"]),
+            "Take 1 copy 3"
+        );
+        // A gap is filled first, as the bus copies were numbered.
+        assert_eq!(
+            copy_name("Verb", ["Verb", "Verb copy", "Verb copy 3"]),
+            "Verb copy 2"
+        );
+        // A copy of a copy is that copy's copy.
+        assert_eq!(
+            copy_name("Take 1 copy", ["Take 1", "Take 1 copy"]),
+            "Take 1 copy copy"
+        );
     }
 }

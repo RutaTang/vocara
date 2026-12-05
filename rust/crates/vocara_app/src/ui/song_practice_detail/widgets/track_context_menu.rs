@@ -38,6 +38,8 @@ use iced::{
     keyboard, mouse, touch, Border, Color, Element, Event, Length, Padding, Pixels, Point,
     Rectangle, Renderer, Size, Theme, Vector,
 };
+use vocara_model::models::fx_bus::FxBus;
+use vocara_model::models::song_practice::SongPractice;
 
 use super::mixer_shared::{current_row, reveal_current};
 use crate::ui::core::icons::{self, Icon};
@@ -46,9 +48,11 @@ use crate::ui::core::widgets::cap_label::cap_label;
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, StudioPrompt};
 use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, no_scrollbar, scrollable};
 use crate::ui::core::widgets::gesture::{any_tap_event, barrier_holds, AnyTap};
+use crate::ui::core::widgets::handed_on;
 use crate::ui::core::widgets::material_tooltip::name_tooltip;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::DELETED_TECHNIQUE;
+use crate::util::english::{and_list, count_of};
 
 // ------------------------------------------------------------------- tints
 
@@ -391,13 +395,54 @@ pub fn bus_context_menu<'a>(menu: &BusMenu) -> Element<'a, BusAction> {
     menu_card(rows, MENU_WIDTH)
 }
 
-/// `confirmDeleteBus`: asks before deleting the FX bus named `bus_name`.
-/// Every surface that offers the delete (the timeline lane's menu, the mixer
+/// `confirmDeleteBus`: asks before deleting `bus` from `practice`. Every
+/// surface that offers the delete (the timeline lane's menu, the mixer
 /// strip's menu and trash icon) goes through this one prompt: a delete takes
 /// the bus's FX chain and every send into it with it, and there is no undo.
-pub fn confirm_delete_bus(bus_name: &str) -> ConfirmDialog {
-    ConfirmDialog::new(format!("Delete \u{201c}{bus_name}\u{201d}?"))
-        .body("Removing this FX bus re-routes anything feeding it to Master.")
+///
+/// It says what happens to what feeds the bus, counted: the takes and buses
+/// whose output it is go to Master, and the sends into it are removed (see
+/// `MixerController::delete_bus`, which does so in every interpretation).
+/// It read "re-routes anything feeding it to Master", while a send to it
+/// was removed, not re-routed.
+pub fn confirm_delete_bus(practice: &SongPractice, bus: &FxBus) -> ConfirmDialog {
+    let id = bus.id.as_str();
+    let takes = practice.vocal_tracks.iter();
+    let buses = practice.fx_buses.iter().filter(|b| b.id != id);
+    let routed_takes = takes
+        .clone()
+        .filter(|t| t.bus_id.as_deref() == Some(id))
+        .count();
+    let routed_buses = buses
+        .clone()
+        .filter(|b| b.output_bus_id.as_deref() == Some(id))
+        .count();
+    let sends = takes
+        .flat_map(|t| t.sends.iter())
+        .chain(buses.flat_map(|b| b.sends.iter()));
+    let sends = sends.filter(|s| s.bus_id == id).count();
+    let mut body = "This removes the FX bus and its effects.".to_string();
+    let routed: Vec<String> = [
+        (routed_takes, "take", "takes"),
+        (routed_buses, "bus", "buses"),
+    ]
+    .into_iter()
+    .filter(|(n, ..)| *n > 0)
+    .map(|(n, one, many)| count_of(n, one, many))
+    .collect();
+    if !routed.is_empty() {
+        body.push_str(&format!(
+            " {} routed to it will go to Master.",
+            and_list(&routed)
+        ));
+    }
+    if sends > 0 {
+        body.push_str(&format!(
+            " {} to it will be removed.",
+            count_of(sends, "send", "sends")
+        ));
+    }
+    ConfirmDialog::new(format!("Delete \u{201c}{}\u{201d}?", bus.name)).body(body)
 }
 
 /// What the clip menu's rows report.
@@ -451,13 +496,18 @@ pub struct ClusterEntry {
     pub time: String,
     pub text: String,
     pub action: MarkerAction,
+    /// `text` is a name (a technique's): cut in the middle where the row
+    /// runs out, and whole in a tooltip while cut, as names are; a note's
+    /// first words are cut at their end.
+    pub name: bool,
 }
 
 /// A cluster's list: a row per note or marker drawn together on its lane,
 /// each opening it. Its time shows whole, then its text, cut at its end
 /// where the row runs out: notes that start alike differ further on, and a
 /// fixed 200 px list cut every row in the middle ("0:15.8 Many n…some
-/// longer…" fourteen times over). The list grows to its longest row, up to
+/// longer…" fourteen times over). A technique's name is cut in the middle
+/// instead, whole in a tooltip ([`ClusterEntry::name`]). The list grows to its longest row, up to
 /// [`STUDIO_MENU_MAX_WIDTH`]; a long one scrolls as a long interpretation
 /// list does, under the app's scrollbar, cut half a row into its last
 /// row in sight.
@@ -495,20 +545,28 @@ pub fn cluster_menu_width(entries: &[ClusterEntry]) -> f32 {
 
 /// A [`cluster_menu`] row: a [`MenuRow`]'s look, its time in tabular
 /// `TEXT_SECONDARY` figures, kept whole, then its text in `TEXT_PRIMARY`,
-/// cut at its end.
+/// cut at its end (a name in the middle, with a tooltip).
 fn cluster_row<'a>(entry: ClusterEntry) -> Element<'a, MarkerAction> {
+    let text = studio_text(entry.text.clone())
+        .size(type_scale::BODY)
+        .line_height(Pixels(type_scale::LINE))
+        .color(Studio::TEXT_PRIMARY)
+        .width(Length::Fill);
+    let text: Element<'a, MarkerAction> = if entry.name {
+        // "An Absurdly Long Technique Name … Alpha" and "… Beta" read
+        // alike cut at their ends (and, cut to their first words before
+        // that, the same).
+        name_tooltip(text.ellipsis_middle(), entry.text)
+    } else {
+        text.ellipsis(1).into()
+    };
     let content = row![
         studio_text(entry.time)
             .size(type_scale::BODY)
             .line_height(Pixels(type_scale::LINE))
             .tabular()
             .color(Studio::TEXT_SECONDARY),
-        studio_text(entry.text)
-            .size(type_scale::BODY)
-            .line_height(Pixels(type_scale::LINE))
-            .color(Studio::TEXT_PRIMARY)
-            .width(Length::Fill)
-            .ellipsis(1),
+        text,
     ]
     .spacing(ICON_GAP)
     .align_y(Vertical::Center);
@@ -895,13 +953,17 @@ impl<'a, M: Clone + 'a> From<MenuRow<M>> for Element<'a, M> {
             );
         }
         // One line, cut in the middle where too long: its end tells a name
-        // from another ("Bus copy").
-        let mut labels = column![studio_text(r.label)
-            .size(type_scale::BODY)
-            .line_height(Pixels(type_scale::LINE))
-            .font(weight)
-            .color(color)
-            .ellipsis_middle()]
+        // from another ("Bus copy"); whole in a tooltip while cut, as a
+        // name is wherever it is cut (none could be read whole here).
+        let mut labels = column![name_tooltip(
+            studio_text(r.label.clone())
+                .size(type_scale::BODY)
+                .line_height(Pixels(type_scale::LINE))
+                .font(weight)
+                .color(color)
+                .ellipsis_middle(),
+            r.label,
+        )]
         .width(Length::Fill);
         let two_lines = r.subtitle.is_some();
         if let Some(subtitle) = r.subtitle {
@@ -1178,6 +1240,9 @@ struct HostState {
     /// open. The interpretations' opened at their top, the current one
     /// (the twentieth) checked out of sight.
     reveal: bool,
+    /// What the open menu shows under the pointer, for the overlays it
+    /// hands on to report (`handed_on`).
+    own: mouse::Interaction,
 }
 
 impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for MenuHost<'a, M> {
@@ -1353,6 +1418,8 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for MenuHost<'a, M> {
                     at,
                     barrier: &mut host.barrier,
                     reveal: &mut host.reveal,
+                    own: &mut host.own,
+                    seen: handed_on::Seen::default(),
                     on_dismiss: self.on_dismiss.clone(),
                 })))
             }
@@ -1380,6 +1447,10 @@ struct OpenMenu<'a, 'b, M> {
     at: Point,
     barrier: &'b mut AnyTap,
     reveal: &'b mut bool,
+    /// What the menu shows under the pointer (`HostState::own`).
+    own: &'b mut mouse::Interaction,
+    /// Where the overlays it hands on saw the pointer (`handed_on`).
+    seen: handed_on::Seen,
     on_dismiss: M,
 }
 
@@ -1415,6 +1486,7 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for OpenMenu<'_, '_, M> {
         layout: Layout<'_>,
         cursor: mouse::Cursor,
     ) {
+        let cursor = handed_on::cursor(cursor, &self.seen);
         let Some(menu) = layout.children().next() else {
             return;
         };
@@ -1440,15 +1512,25 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for OpenMenu<'_, '_, M> {
     // The menu's own overlays: the tooltip of a name its header cuts short.
     // Not handed on, that tip never showed, and the name could not be read
     // whole there.
+    //
+    // Handed on as they are, a tip showing over the menu took the pointer's
+    // interaction from it, and the page beneath had the real cursor
+    // (`handed_on`).
     fn overlay<'c>(
         &'c mut self,
         layout: Layout<'c>,
         renderer: &Renderer,
     ) -> Option<overlay::Element<'c, M, Theme, Renderer>> {
+        self.seen.set(None);
         let menu = layout.children().next()?;
-        self.menu
-            .as_widget_mut()
-            .overlay(self.tree, menu, renderer, &layout.bounds(), Vector::ZERO)
+        let overlay = self.menu.as_widget_mut().overlay(
+            self.tree,
+            menu,
+            renderer,
+            &layout.bounds(),
+            Vector::ZERO,
+        )?;
+        Some(handed_on::wrap(overlay, *self.own, &self.seen))
     }
 
     fn update(
@@ -1460,6 +1542,13 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for OpenMenu<'_, '_, M> {
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, M>,
     ) {
+        // The pointer, and what the menu shows under it, for the overlays
+        // it hands on to report.
+        let cursor = handed_on::cursor(cursor, &self.seen);
+        let own = overlay::Overlay::<M, Theme, Renderer>::mouse_interaction(
+            self, layout, cursor, renderer,
+        );
+        *self.own = own;
         let Some(menu) = layout.children().next() else {
             return;
         };

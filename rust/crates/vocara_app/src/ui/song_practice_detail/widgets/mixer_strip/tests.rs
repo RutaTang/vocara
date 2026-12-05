@@ -892,6 +892,172 @@ fn a_long_bus_and_its_copy_read_apart_in_their_menus_and_on_their_strips() {
     assert!(cut_ending(&mut ui, "sis"), "the name's end shows");
 }
 
+// A take routed to a long-named bus read "Long…lipsis" on its strip's
+// output button, with no tooltip: the name could be read only by opening
+// the menu, while the strip's title and the inspector's Output showed it
+// whole. Cut, it shows whole in a tip; whole ("Master"), it has none.
+#[test]
+fn a_strips_output_cut_short_shows_its_bus_whole_in_a_tooltip() {
+    use crate::ui::core::widgets::material_tooltip::testing::shows_tip;
+    let name = "Long Reverb Hall Bus Name For Testing Ellipsis";
+    let mut routed = (*take(0)).clone();
+    routed.bus_id = Some("bus1".into());
+    let tracks = vec![Arc::new(routed), take(1)];
+    let buses = vec![fx_bus("bus1", name)];
+    let size = Size::new(1200.0, 400.0);
+    let view = || desk(&tracks, &buses, true).view();
+    let mut ui = simulator(size, view());
+    // The routed output, the lowest of the name's cuts (the bus's strip's
+    // title is the other).
+    let mut cuts = Vec::new();
+    let _ = ui.find(|candidate: Candidate<'_>| {
+        if let Candidate::Text {
+            content, bounds, ..
+        } = &candidate
+        {
+            if content.contains('\u{2026}') && content.ends_with("sis") {
+                cuts.push(*bounds);
+            }
+        }
+        None::<Target>
+    });
+    let output = cuts
+        .iter()
+        .copied()
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("the routed output, cut");
+    assert!(cuts.len() == 2, "{cuts:?}");
+    assert!(shows_tip(size, output.center(), view), "cut: its tip");
+    let master = text_at(&mut ui, "Master", 0).expect("the other take's output");
+    assert!(!shows_tip(size, master.center(), view), "whole: no tip");
+}
+
+// A route menu grows to its longest name up to a cap, past which a row cuts
+// the name in the middle: with no tooltip, the name could not be read
+// whole anywhere in the menu.
+#[test]
+fn a_route_menus_row_cut_short_shows_its_name_whole_in_a_tooltip() {
+    use crate::ui::core::widgets::animated::testing::{Frames as Window, MS};
+    use crate::ui::core::widgets::material_tooltip::testing::tip_change;
+    let name = "An Extremely Long Reverb Hall Bus Name That Goes On Past The Widest Menu";
+    let tracks = takes(0..2);
+    let buses = vec![fx_bus("bus1", name)];
+    let size = Size::new(1200.0, 500.0);
+    let view = || desk(&tracks, &buses, true).view();
+    let mut ui = simulator(size, view());
+    let output = text_at(&mut ui, "Master", 1).expect("t1's output");
+    ui.click(nth("Master", 1)).expect("t1's output");
+    // The bus's cuts: its strip's title and, nearer the take's output, the
+    // menu's row.
+    let mut cuts = Vec::new();
+    let _ = ui.find(|candidate: Candidate<'_>| {
+        if let Candidate::Text {
+            content, bounds, ..
+        } = &candidate
+        {
+            if content.contains('\u{2026}') && content.starts_with("An") {
+                cuts.push(*bounds);
+            }
+        }
+        None::<Target>
+    });
+    let row = cuts
+        .iter()
+        .copied()
+        .min_by(|a, b| a.x.total_cmp(&b.x))
+        .expect("the bus's row, cut");
+    assert!(
+        cuts.len() == 2,
+        "the strip's title and the menu's row: {cuts:?}"
+    );
+    // The menu opened in a window drawn frame by frame and left to settle,
+    // then the pointer on the row. The menu is on the tip's own fill, so
+    // what tells the tip is what changes as it fades in: its outline and
+    // its text.
+    let mut window = Window::new(size);
+    let t0 = iced::time::Instant::now();
+    window.point_at(output.center());
+    window.frame(view(), &[], t0);
+    window.frame(view(), &[press(), release()], t0 + 16 * MS);
+    window.frame(view(), &[], t0 + 600 * MS);
+    let changed = tip_change(&mut window, row.center(), view, t0 + 616 * MS);
+    assert!(
+        changed > 200,
+        "the row's tip reads it whole: {changed} pixels"
+    );
+}
+
+// While a row's tip showed, the menu reported nothing of the pointer (iced
+// asks only the innermost overlay, the tip, which takes no input): the
+// strips beneath had the real cursor and its shape. The row keeps its
+// pointer, and a click on it under its tip still routes the take there.
+#[test]
+fn a_route_menus_row_keeps_the_pointer_and_its_click_under_its_tip() {
+    use crate::ui::core::widgets::animated::testing::{Frames as Window, MS};
+    use crate::ui::core::widgets::material_tooltip::testing::tip_change;
+    let name = "An Extremely Long Reverb Hall Bus Name That Goes On Past The Widest Menu";
+    let tracks = takes(0..2);
+    let buses = vec![fx_bus("bus1", name)];
+    let size = Size::new(1200.0, 500.0);
+    let view = || desk(&tracks, &buses, true).view();
+    let mut ui = simulator(size, view());
+    let output = text_at(&mut ui, "Master", 1).expect("t1's output");
+    ui.click(nth("Master", 1)).expect("t1's output");
+    // The menu's row: the cut nearest the take's output (the bus strip's
+    // title is the other).
+    let mut cuts = Vec::new();
+    let _ = ui.find(|candidate: Candidate<'_>| {
+        if let Candidate::Text {
+            content, bounds, ..
+        } = &candidate
+        {
+            if content.contains('\u{2026}') && content.starts_with("An") {
+                cuts.push(*bounds);
+            }
+        }
+        None::<Target>
+    });
+    let row = cuts
+        .iter()
+        .copied()
+        .min_by(|a, b| a.x.total_cmp(&b.x))
+        .expect("the bus's row, cut");
+    let mut window = Window::new(size);
+    let t0 = iced::time::Instant::now();
+    window.point_at(output.center());
+    window.frame(view(), &[], t0);
+    window.frame(view(), &[press(), release()], t0 + 16 * MS);
+    window.frame(view(), &[], t0 + 600 * MS);
+    let changed = tip_change(&mut window, row.center(), view, t0 + 616 * MS);
+    assert!(changed > 200, "its tip shows: {changed} pixels");
+    assert_eq!(
+        window.interaction(),
+        iced::mouse::Interaction::Pointer,
+        "the row's, under its tip"
+    );
+    // The pointer moving on along the row: the row still has it, and its
+    // tip stays (handed no pointer, the row's tooltip took it for gone).
+    let shown = window.pixels().to_vec();
+    window.point_at(row.center() + iced::Vector::new(4.0, 0.0));
+    window.frame(view(), &[], t0 + 1100 * MS);
+    window.frame(view(), &[], t0 + 1500 * MS);
+    let gone = shown
+        .chunks(4)
+        .zip(window.pixels().chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(gone < 50, "the tip stays: {gone} pixels changed");
+    assert_eq!(window.interaction(), iced::mouse::Interaction::Pointer);
+    let (_, picked) = window.frame_messages(view(), &[press(), release()], t0 + 1600 * MS);
+    assert_eq!(
+        picked,
+        vec![Message::SetTrackBus {
+            id: "t1".into(),
+            bus_id: Some("bus1".into())
+        }]
+    );
+}
+
 #[test]
 fn a_routed_take_reads_its_bus_and_goes_back_to_the_master() {
     let mut routed = (*take(0)).clone();

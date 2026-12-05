@@ -42,6 +42,7 @@ use crate::ui::song_practice_detail::widgets::vocal_tract_view;
 use crate::ui::song_practice_detail::widgets::voiceprint_view as voiceprint;
 use crate::ui::technique_library::widgets::technique_detail_screen::DISCARD_TITLE;
 use crate::ui::Update;
+use crate::util::english::{and_list, count_of};
 
 impl SongPracticeDetailScreen {
     /// Handles one message; what it asked of the runtime. The arrange's
@@ -1621,19 +1622,22 @@ impl SongPracticeDetailScreen {
         let Some(track) = self.vm.track_by_id(track_id) else {
             return;
         };
-        // A take is a take everywhere else on the page. A backing has no
-        // notes to lose (none can be added to it): it said "and its notes"
-        // all the same.
-        let body = if track.is_backing() {
-            removes(
-                "the track",
-                "its audio file",
-                track.notes.len(),
-                track.technique_markers.len(),
-            )
+        // A take is a take everywhere else on the page. What goes with it is
+        // counted, as a clip's delete counts it: a take's read "its audio
+        // and its notes", uncounted, and left out its technique markers,
+        // which go too. A backing has no notes to lose (none can be added
+        // to it): it said "and its notes" all the same.
+        let (what, audio) = if track.is_backing() {
+            ("the track", "its audio file")
         } else {
-            "This removes the take, its audio and its notes.".to_string()
+            ("the take", "its audio")
         };
+        let body = removes(
+            what,
+            (!track.clips.is_empty()).then_some(audio),
+            track.notes.len(),
+            track.technique_markers.len(),
+        );
         let dialog = ConfirmDialog::new(format!("Delete \u{201c}{}\u{201d}?", track.display_name))
             .body(body);
         self.ask(dialog, Asked::DeleteTrack(track.id.clone()), step);
@@ -1662,7 +1666,7 @@ impl SongPracticeDetailScreen {
         let (notes, markers) = self.vm.clip_marks(&track_id, &clip_id);
         let dialog = ConfirmDialog::new("Delete this clip?").body(removes(
             clip.as_deref().unwrap_or("the clip"),
-            "its audio file",
+            Some("its audio file"),
             notes,
             markers,
         ));
@@ -2022,7 +2026,11 @@ impl SongPracticeDetailScreen {
             BusAction::Rename => return self.rename_bus(id, &bus.name, step),
             BusAction::Duplicate => self.vm.mixer_do(|m, h| m.duplicate_bus(h, &id)),
             BusAction::Delete => {
-                self.ask(confirm_delete_bus(&bus.name), Asked::DeleteBus(id), step);
+                let Some(practice) = self.vm.practice() else {
+                    return;
+                };
+                let dialog = confirm_delete_bus(practice, &bus);
+                self.ask(dialog, Asked::DeleteBus(id), step);
                 return;
             }
         };
@@ -2352,23 +2360,29 @@ fn millis(ms: i64) -> Duration {
     Duration::from_millis(u64::try_from(ms).unwrap_or(0))
 }
 
-/// A delete's question body: "This removes `what`, `audio` and its 1 note",
-/// "… and its 2 notes and 1 technique marker", or "This removes `what` and
-/// `audio`." when no note or marker goes with it.
-fn removes(what: &str, audio: &str, notes: usize, markers: usize) -> String {
-    let count =
-        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
-    let marks = match (notes, markers) {
-        (0, 0) => return format!("This removes {what} and {audio}."),
-        (n, 0) => count(n, "note", "notes"),
-        (0, m) => count(m, "technique marker", "technique markers"),
-        (n, m) => format!(
-            "{} and {}",
-            count(n, "note", "notes"),
-            count(m, "technique marker", "technique markers")
-        ),
-    };
-    format!("This removes {what}, {audio} and its {marks}.")
+/// A delete's question body, what goes counted and listed as English lists
+/// it: "This removes `what`, `audio`, its 2 notes and 1 technique marker.",
+/// "This removes `what` and `audio`." when no note or marker goes with it,
+/// and no `audio` where there is none (a take with no clip). It read
+/// "`audio` and its 31 notes and 3 technique markers", two "and"s.
+pub(super) fn removes(what: &str, audio: Option<&str>, notes: usize, markers: usize) -> String {
+    let mut marks = Vec::new();
+    if notes > 0 {
+        marks.push(count_of(notes, "note", "notes"));
+    }
+    if markers > 0 {
+        marks.push(count_of(markers, "technique marker", "technique markers"));
+    }
+    // One "its" for the marks: "its 2 notes and 1 technique marker".
+    if let Some(first) = marks.first_mut() {
+        first.insert_str(0, "its ");
+    }
+    let items: Vec<String> = [what.to_string()]
+        .into_iter()
+        .chain(audio.map(str::to_string))
+        .chain(marks)
+        .collect();
+    format!("This removes {}.", and_list(&items))
 }
 
 /// Where a clip starting at `start_ms` starts, beside the other clips of
