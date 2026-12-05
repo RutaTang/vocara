@@ -817,7 +817,8 @@ fn search_field(query: &str) -> Element<'_, Message> {
 /// One row of the tag menu (`DESIGN.md`, Menus): 24 px, radius 4, a
 /// `HOVER` fill under the pointer; the label at 12 px with a check before
 /// the active filter, its count in `TEXT_FAINT` pinned to the right so
-/// every row's count lines up.
+/// every row's count lines up. A label cut with "…" reads whole in a
+/// tooltip, as a chip's does: a long tag could be read nowhere in the menu.
 fn menu_item<'a>(
     label: String,
     count: usize,
@@ -833,13 +834,16 @@ fn menu_item<'a>(
         row![
             check,
             Space::new().width(6),
-            studio_text(label)
-                .size(type_scale::BODY)
-                .line_height(iced::Pixels(type_scale::LINE))
-                .font(if active { font::MEDIUM } else { font::REGULAR })
-                .color(Studio::TEXT_PRIMARY)
-                .width(Length::Fill)
-                .ellipsis(1),
+            with_whole_tag(
+                studio_text(label.clone())
+                    .size(type_scale::BODY)
+                    .line_height(iced::Pixels(type_scale::LINE))
+                    .font(if active { font::MEDIUM } else { font::REGULAR })
+                    .color(Studio::TEXT_PRIMARY)
+                    .width(Length::Fill)
+                    .ellipsis(1),
+                &label,
+            ),
             Space::new().width(10),
             studio_text(count.to_string())
                 .size(type_scale::LABEL)

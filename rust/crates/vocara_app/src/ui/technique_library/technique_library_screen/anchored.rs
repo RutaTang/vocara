@@ -337,6 +337,19 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for Menu<'_, '_, M> {
         }
     }
 
+    /// The menu's own overlays: a cut tag's tooltip.
+    fn overlay<'c>(
+        &'c mut self,
+        layout: Layout<'c>,
+        renderer: &Renderer,
+    ) -> Option<overlay::Element<'c, M, Theme, Renderer>> {
+        let window = layout.bounds();
+        let menu = layout.children().next()?;
+        self.menu
+            .as_widget_mut()
+            .overlay(self.tree, menu, renderer, &window, Vector::ZERO)
+    }
+
     fn mouse_interaction(
         &self,
         layout: Layout<'_>,

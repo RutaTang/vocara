@@ -1197,3 +1197,25 @@ fn a_long_active_tag_is_cut_in_the_filter_button_and_reads_whole_in_its_tip() {
     );
     assert!(tip_comes(&h, None, label.center()));
 }
+
+// The tag menu cut a long tag with "…", and nothing in it read it whole.
+#[test]
+fn a_cut_tag_in_the_tag_menu_reads_whole_in_a_tooltip() {
+    let mut h = Harness::library(vec![stored("Twang", &[LONG_TAG]), stored("Belt", &["EVT"])]);
+    h.settle();
+    h.click("All tags");
+    assert!(h.screen.tag_menu_open());
+    // The menu's entries come after the page's texts.
+    let entry = |label: &str| {
+        let last = h.count(label) - 1;
+        h.ui()
+            .find(nth(label, last))
+            .expect("the menu's entry")
+            .bounds()
+    };
+    let long = entry(LONG_TAG);
+    assert!(long.width < MENU_WIDTH, "cut: {long:?}");
+    assert!(tip_comes(&h, None, long.center()), "cut");
+    let short = entry("EVT");
+    assert!(!tip_comes(&h, None, short.center()), "whole");
+}
