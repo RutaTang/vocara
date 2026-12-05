@@ -73,6 +73,7 @@ use vocara_model::util::dart_num::{clamp_f64, round_to_i64};
 
 use super::pitch_lane::{lane_visible_frames, pitch_lane, LANE_MARGIN_PX, PITCH_LANE_HEIGHT};
 use super::track_row::TRACK_HEADER_W;
+use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::controls::{tab, tab_strip, TabSize};
 use crate::ui::core::widgets::fading_scrollbar::scrollable;
@@ -559,7 +560,8 @@ pub fn lane_toolbar<'a>(active: &BTreeSet<AnalysisLane>, track_id: &str) -> Elem
     }
     // Scroll rather than overflow where the lane is narrower than its tabs
     // (1100 px and below, with the side panels open), as the dock's strip
-    // does, the tabs faded out at an edge with more beyond it.
+    // does, the tabs faded out at an edge with more beyond it, under an
+    // arrow that pages the strip that way (`edge_faded`).
     let strip = scrollable(
         container(tabs)
             .padding([0, 8])
@@ -575,8 +577,16 @@ pub fn lane_toolbar<'a>(active: &BTreeSet<AnalysisLane>, track_id: &str) -> Elem
         .into()
 }
 
-/// How far in from an edge a sideways strip's tabs fade out.
+/// How far a sideways strip's tabs fade out over, inside the arrow at an
+/// edge.
 pub const EDGE_FADE: f32 = 24.0;
+
+/// How wide the arrow at a faded edge is, from the edge in: a press there
+/// pages the strip that way.
+pub const EDGE_ARROW_WIDTH: f32 = 20.0;
+
+/// The arrow's glyph size.
+const EDGE_ARROW_SIZE: f32 = 14.0;
 
 /// Which edges of a sideways scroll view showing `translation` into
 /// `content` (in `bounds`) have more beyond them: `(left, right)`.
@@ -586,8 +596,13 @@ pub fn more_beyond(bounds: Rectangle, content: Rectangle, translation: Vector) -
 }
 
 /// `strip` (a sideways scroll view on `background`), its content faded out
-/// over [`EDGE_FADE`] at an edge with more beyond it. Cut at the lane's
-/// edge with no sign that it scrolled, the last tab read "Tec".
+/// over [`EDGE_FADE`] at an edge with more beyond it, inside a chevron
+/// pointing that way ([`EDGE_ARROW_WIDTH`]) which pages the strip on a
+/// press (the strip less what the arrows and fades cover: the tab cut at
+/// the edge comes in whole). Cut at the lane's edge
+/// with no sign that it scrolled, the last tab read "Tec"; faded, it still
+/// read as a tab cut short, and a mouse with no sideways wheel had no way
+/// to it.
 fn edge_faded<'a>(strip: Element<'a, Message>, background: Color) -> Element<'a, Message> {
     Element::new(EdgeFaded { strip, background })
 }
@@ -598,10 +613,11 @@ struct EdgeFaded<'a> {
     background: Color,
 }
 
-/// Which edges of the strip had more beyond them at its last event:
-/// `(left, right)`.
+/// Which edges of the strip had more beyond them at its last event,
+/// `(left, right)`, and the arrow the pointer was over (as
+/// [`edge_arrow_at`]).
 #[derive(Default)]
-struct Seen((bool, bool));
+struct Seen((bool, bool), Option<f32>);
 
 impl EdgeFaded<'_> {
     /// Reads the scroll view's bounds, content and scroll.
@@ -633,6 +649,65 @@ impl EdgeFaded<'_> {
             .as_widget_mut()
             .operate(&mut tree.children[0], layout, renderer, &mut read);
         read.0
+    }
+
+    /// Scrolls the strip `dx` sideways (within its content).
+    fn scroll_by(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, dx: f32) {
+        struct By(Option<f32>);
+        impl Operation for By {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+            fn scrollable(
+                &mut self,
+                _id: Option<&iced::advanced::widget::Id>,
+                bounds: Rectangle,
+                content_bounds: Rectangle,
+                _translation: Vector,
+                state: &mut dyn iced::advanced::widget::operation::Scrollable,
+            ) {
+                if let Some(x) = self.0.take() {
+                    state.scroll_by(
+                        iced::widget::scrollable::AbsoluteOffset { x, y: 0.0 },
+                        bounds,
+                        content_bounds,
+                    );
+                }
+            }
+        }
+        self.strip.as_widget_mut().operate(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            &mut By(Some(dx)),
+        );
+    }
+}
+
+/// The arrow `cursor` is over in a strip at `bounds` with more beyond its
+/// edges as `seen` says: −1 the left one, 1 the right.
+fn edge_arrow_at(
+    bounds: Rectangle,
+    (left, right): (bool, bool),
+    cursor: mouse::Cursor,
+) -> Option<f32> {
+    let at = cursor.position_over(bounds)?;
+    if left && at.x < bounds.x + EDGE_ARROW_WIDTH {
+        Some(-1.0)
+    } else if right && at.x >= bounds.x + bounds.width - EDGE_ARROW_WIDTH {
+        Some(1.0)
+    } else {
+        None
+    }
+}
+
+/// The cursor the strip gets: none while it is over an arrow, which lies
+/// over the strip's edge (the tab under it lit as if a press reached it).
+fn strip_cursor(bounds: Rectangle, seen: (bool, bool), cursor: mouse::Cursor) -> mouse::Cursor {
+    if edge_arrow_at(bounds, seen, cursor).is_some() {
+        cursor.levitate()
+    } else {
+        cursor
     }
 }
 
@@ -695,16 +770,35 @@ impl Widget<Message, Theme, Renderer> for EdgeFaded<'_> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        self.strip.as_widget_mut().update(
-            &mut tree.children[0],
-            event,
-            layout,
-            cursor,
-            renderer,
-            clipboard,
-            shell,
-            viewport,
-        );
+        let bounds = layout.bounds();
+        let seen = tree.state.downcast_ref::<Seen>().0;
+        let arrow = edge_arrow_at(bounds, seen, cursor);
+        if let (Some(way), Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))) =
+            (arrow, event)
+        {
+            // A page: the strip less what its arrows and fades cover.
+            let page = (bounds.width - 2.0 * (EDGE_ARROW_WIDTH + EDGE_FADE)).max(EDGE_ARROW_WIDTH);
+            self.scroll_by(tree, layout, renderer, way * page);
+            shell.capture_event();
+        } else {
+            self.strip.as_widget_mut().update(
+                &mut tree.children[0],
+                event,
+                layout,
+                strip_cursor(bounds, seen, cursor),
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+        }
+        if matches!(event, Event::Mouse(mouse::Event::CursorMoved { .. }))
+            && arrow != tree.state.downcast_ref::<Seen>().1
+        {
+            // The arrow under the pointer lights.
+            tree.state.downcast_mut::<Seen>().1 = arrow;
+            shell.request_redraw();
+        }
         // After the strip took the event: a scroll it made shows at once.
         let seen = self
             .read(tree, layout, renderer)
@@ -726,17 +820,19 @@ impl Widget<Message, Theme, Renderer> for EdgeFaded<'_> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
+        use iced::advanced::text::Renderer as _;
         use iced::advanced::Renderer as _;
+        let seen = tree.state.downcast_ref::<Seen>().0;
         self.strip.as_widget().draw(
             &tree.children[0],
             renderer,
             theme,
             style,
             layout,
-            cursor,
+            strip_cursor(layout.bounds(), seen, cursor),
             viewport,
         );
-        let (left, right) = tree.state.downcast_ref::<Seen>().0;
+        let (left, right) = seen;
         if !left && !right {
             return;
         }
@@ -745,33 +841,79 @@ impl Widget<Message, Theme, Renderer> for EdgeFaded<'_> {
             return;
         };
         // Over the tabs' text (a layer of its own: within one, quads draw
-        // under text), in steps, opaque at the edge, clear EDGE_FADE in.
+        // under text): opaque under the arrow, then in steps, clear
+        // EDGE_FADE further in. (Over a fade's opaque end alone, the arrow
+        // crossed the tab's faded letters.)
         renderer.with_layer(shown, |renderer| {
+            let mut cover = |x: f32, width: f32, a: f32| {
+                renderer.fill_quad(
+                    renderer::Quad {
+                        bounds: Rectangle::new(
+                            Point::new(x, bounds.y),
+                            Size::new(width, bounds.height),
+                        ),
+                        border: Border::default(),
+                        shadow: Shadow::default(),
+                        snap: false,
+                    },
+                    alpha(self.background, a),
+                );
+            };
+            let right_edge = bounds.x + bounds.width;
+            if left {
+                cover(bounds.x, EDGE_ARROW_WIDTH, 1.0);
+            }
+            if right {
+                cover(right_edge - EDGE_ARROW_WIDTH, EDGE_ARROW_WIDTH, 1.0);
+            }
             const STEPS: u16 = 12;
             let step = EDGE_FADE / f32::from(STEPS);
             for i in 0..STEPS {
                 let a = 1.0 - (f32::from(i) + 0.5) / f32::from(STEPS);
-                let color = alpha(self.background, a);
-                let mut slice = |x: f32| {
-                    renderer.fill_quad(
-                        renderer::Quad {
-                            bounds: Rectangle::new(
-                                Point::new(x, bounds.y),
-                                Size::new(step, bounds.height),
-                            ),
-                            border: Border::default(),
-                            shadow: Shadow::default(),
-                            snap: false,
-                        },
-                        color,
-                    );
-                };
                 if left {
-                    slice(bounds.x + f32::from(i) * step);
+                    cover(bounds.x + EDGE_ARROW_WIDTH + f32::from(i) * step, step, a);
                 }
                 if right {
-                    slice(bounds.x + bounds.width - f32::from(i + 1) * step);
+                    cover(
+                        right_edge - EDGE_ARROW_WIDTH - f32::from(i + 1) * step,
+                        step,
+                        a,
+                    );
                 }
+            }
+            // The arrows; the one under the pointer lit.
+            let hovered = edge_arrow_at(bounds, seen, cursor);
+            let mut arrow = |icon: Icon, way: f32, x: f32| {
+                renderer.fill_text(
+                    iced::advanced::Text {
+                        content: char::from(icon).to_string(),
+                        bounds: Size::new(EDGE_ARROW_WIDTH, bounds.height),
+                        size: iced::Pixels(EDGE_ARROW_SIZE),
+                        line_height: iced::widget::text::LineHeight::Relative(1.0),
+                        font: icons::FONT,
+                        align_x: iced::advanced::text::Alignment::Center,
+                        align_y: Vertical::Center,
+                        shaping: iced::advanced::text::Shaping::Basic,
+                        wrapping: Wrapping::None,
+                    },
+                    Point::new(x, bounds.center_y()),
+                    if hovered == Some(way) {
+                        Studio::TEXT_PRIMARY
+                    } else {
+                        Studio::TEXT_SECONDARY
+                    },
+                    shown,
+                );
+            };
+            if left {
+                arrow(Icon::ChevronLeft, -1.0, bounds.x + EDGE_ARROW_WIDTH / 2.0);
+            }
+            if right {
+                arrow(
+                    Icon::ChevronRight,
+                    1.0,
+                    bounds.x + bounds.width - EDGE_ARROW_WIDTH / 2.0,
+                );
             }
         });
     }
@@ -784,6 +926,10 @@ impl Widget<Message, Theme, Renderer> for EdgeFaded<'_> {
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
+        let seen = tree.state.downcast_ref::<Seen>().0;
+        if edge_arrow_at(layout.bounds(), seen, cursor).is_some() {
+            return mouse::Interaction::Pointer;
+        }
         self.strip.as_widget().mouse_interaction(
             &tree.children[0],
             layout,

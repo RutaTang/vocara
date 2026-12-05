@@ -2068,8 +2068,10 @@ fn techniques_view<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
     tab_list(items)
 }
 
-/// The remove button's tooltip (and label) on a technique card.
-pub const REMOVE_TECHNIQUE: &str = "Remove technique";
+/// The remove button's tooltip (and label) on a technique card: the
+/// marker's menu item, which the confirmation names too. "Remove
+/// technique" read as if the technique left the library.
+pub const REMOVE_MARKER_TIP: &str = "Remove marker";
 
 /// `_TechniqueTile`: the marker's time, glyph and technique (by its name
 /// now), and a remove button. A marker whose technique was deleted from the
@@ -2084,7 +2086,11 @@ fn technique_tile<'a>(
     let remove = icon_button(panel_glyphs::TRASH, on_remove)
         .panel()
         .icon_size(13.0)
-        .tooltip(REMOVE_TECHNIQUE);
+        .tooltip(REMOVE_MARKER_TIP);
+    // Cut in the middle, as every name is, and whole in a tooltip while it
+    // is cut: a long name read "Extremely long technique…" with nothing
+    // to read it by. A deleted technique's tip says so, the name with it
+    // while cut.
     let label = studio_text(name.name)
         .size(type_scale::BODY)
         .line_height(iced::Pixels(type_scale::LINE))
@@ -2094,13 +2100,14 @@ fn technique_tile<'a>(
             Studio::TEXT_PRIMARY
         })
         .width(Length::Fill)
-        .ellipsis(1);
+        .ellipsis_middle();
     let label: Element<'a, Message> = if name.deleted {
         material_tooltip(label, DELETED_TECHNIQUE, 6.0)
             .max_width(240.0)
+            .or_while_cut(format!("{}\n{DELETED_TECHNIQUE}", name.name))
             .into()
     } else {
-        label.into()
+        name_tooltip(label, name.name)
     };
     let content = row![
         time_chip(marker.position_ms, marker.end_ms),

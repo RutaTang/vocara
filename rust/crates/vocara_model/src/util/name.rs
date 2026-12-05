@@ -10,11 +10,15 @@ use super::dart_string;
 
 /// Whether `c` ends a line or a paragraph where text is laid out: the
 /// paragraph separators (bidi class B: LF, CR, U+001C–U+001E, NEL and
-/// U+2029) and U+2028, the line separator.
+/// U+2029), U+2028, the line separator, and the line tabulation and the
+/// form feed (U+000B, U+000C), which UAX #14 breaks a line after as it
+/// does after U+2028 (class BK). Left out, a form feed in a file's name
+/// stayed in the name it gave, and a pasted one was dropped with the other
+/// control characters: "Bus\u{C}copy" went in as "Buscopy".
 pub fn is_line_break(c: char) -> bool {
     matches!(
         c,
-        '\n' | '\r' | '\u{1C}'..='\u{1E}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+        '\n' | '\u{B}' | '\u{C}' | '\r' | '\u{1C}'..='\u{1E}' | '\u{85}' | '\u{2028}' | '\u{2029}'
     )
 }
 
@@ -62,7 +66,8 @@ mod tests {
             "Réverbération longue du bus copie"
         );
         for b in [
-            "\n", "\r", "\r\n", "\u{1C}", "\u{1D}", "\u{1E}", "\u{85}", "\u{2028}", "\u{2029}",
+            "\n", "\u{B}", "\u{C}", "\r", "\r\n", "\u{1C}", "\u{1D}", "\u{1E}", "\u{85}",
+            "\u{2028}", "\u{2029}",
         ] {
             assert_eq!(one_line(&format!("Bus{b}copy")), "Bus copy", "{b:?}");
             assert_eq!(without_breaks(&format!("Take{b}")), "Take ", "{b:?}");

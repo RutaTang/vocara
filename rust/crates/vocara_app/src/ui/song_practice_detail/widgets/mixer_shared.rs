@@ -1065,7 +1065,7 @@ struct CurrentRow;
 
 /// `content`, marked as its menu's current row for [`reveal_current`] (the
 /// studio menus' rows, `track_context_menu::MenuRow`, which are buttons).
-pub(super) fn current_row<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+pub(crate) fn current_row<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     Element::new(Current {
         content: content.into(),
     })
@@ -1182,8 +1182,8 @@ impl<M> Widget<M, Theme, Renderer> for Current<'_, M> {
 /// Scrolls the menu laid out as `node` so its current row shows, centred
 /// where the list allows; a menu with no current row, or one that fits,
 /// stays at its top. The studio menus (`track_context_menu::MenuHost`)
-/// open this way too.
-pub(super) fn reveal_current<M>(
+/// and the technique library's tag menu open this way too.
+pub(crate) fn reveal_current<M>(
     menu: &mut Element<'_, M>,
     tree: &mut Tree,
     node: &layout::Node,

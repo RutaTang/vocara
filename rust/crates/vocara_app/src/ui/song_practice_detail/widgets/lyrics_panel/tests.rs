@@ -1421,12 +1421,88 @@ fn a_technique_tile_seeks_and_only_its_button_removes() {
         vec![Message::Seek(Duration::from_millis(3_000))]
     );
     assert_eq!(
-        tap_label(&mut ui, &state, &vm, &tip(REMOVE_TECHNIQUE)),
+        tap_label(&mut ui, &state, &vm, &tip(REMOVE_MARKER_TIP)),
         vec![Message::EditTechnique {
             track_id: "t1".into(),
             marker_id: "m1".into()
         }]
     );
+}
+
+// A Techniques row's trash read "Remove technique", as if the technique
+// left the library. It removes the marker, as the marker's menu says.
+#[test]
+fn a_technique_tiles_trash_says_it_removes_the_marker() {
+    use crate::ui::song_practice_detail::widgets::track_context_menu::REMOVE_MARKER;
+    let mut vm = Vm::reading(Vec::new());
+    vm.tab = RightTab::Techniques;
+    vm.track = Some(annotated_take(AudioTrackKind::Vocal));
+    let state = LyricsPanelState::new();
+    let mut ui = PanelUi::new(Size::new(300.0, 600.0));
+    assert_eq!(
+        REMOVE_MARKER_TIP,
+        REMOVE_MARKER.trim_end_matches('\u{2026}')
+    );
+    assert!(bounds_of(&mut ui, &state, &vm, &tip(REMOVE_MARKER_TIP)).is_some());
+    assert!(bounds_of(&mut ui, &state, &vm, "Remove technique").is_none());
+}
+
+// A long technique name in a Techniques row was cut at its end, with no
+// tooltip. It is cut in the middle, as every name is (its end tells it
+// from another), and reads whole in a tooltip while cut; a deleted
+// technique's tip says so, the name with it while cut.
+#[test]
+fn a_cut_technique_name_in_a_row_reads_whole_in_a_tooltip() {
+    use crate::ui::core::widgets::material_tooltip::testing::shows_tip;
+    use iced_test::selector::{Candidate, Target};
+    let long = "Extremely long technique name that the panel cannot show, number twelve";
+    let mut take = annotated_take(AudioTrackKind::Vocal);
+    let mut second = take.technique_markers[0].clone();
+    second.id = "m2".into();
+    second.position_ms = 5_000;
+    second.technique_id = "long".into();
+    second.technique_name = long.into();
+    take.technique_markers.push(second);
+    let size = Size::new(300.0, 600.0);
+    for deleted in [false, true] {
+        let mut vm = Vm::reading(Vec::new());
+        vm.tab = RightTab::Techniques;
+        vm.track = Some(take.clone());
+        if deleted {
+            // The library read, neither technique in it.
+            vm.technique_names = TechniqueNames::new(Some(Default::default()));
+        }
+        let state = LyricsPanelState::new();
+        let mut ui = PanelUi::new(size);
+        let cut = bounds_of(&mut ui, &state, &vm, long)
+            .expect("the long name")
+            .bounds();
+        let whole = bounds_of(&mut ui, &state, &vm, "Twang")
+            .expect("the short name")
+            .bounds();
+        let middle = with_data!(vm, data, {
+            ui.find(right_panel(&state, data), |candidate: Candidate<'_>| {
+                let Candidate::Text { content, .. } = &candidate else {
+                    return None;
+                };
+                (content.starts_with("Extremely")
+                    && content.contains('\u{2026}')
+                    && content.ends_with("twelve"))
+                .then(|| Target::from(candidate))
+            })
+        });
+        assert!(middle.is_some(), "cut in the middle");
+        let text = vm.text.clone();
+        let as_text = move || text.clone();
+        let view = || right_panel(&state, vm.data(&as_text));
+        assert!(shows_tip(size, cut.center(), view), "deleted: {deleted}");
+        // A short name has none; a deleted one says it was deleted.
+        assert_eq!(
+            shows_tip(size, whole.center(), view),
+            deleted,
+            "deleted: {deleted}"
+        );
+    }
 }
 
 // The empty Notes and Techniques tabs said to "tap and drag" the timeline

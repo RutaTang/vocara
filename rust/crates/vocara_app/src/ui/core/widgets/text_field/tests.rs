@@ -602,6 +602,8 @@ fn a_paste_puts_a_space_for_each_break_as_the_save_does() {
         ("name\u{2029}copy", "Long name copy"),
         ("name\ncopy", "Long name copy"),
         ("name\r\ncopy", "Long name copy"),
+        // A form feed breaks a line as U+2028 does (`name::is_line_break`).
+        ("name\u{C}copy", "Long name copy"),
         ("name\u{2028}copy\t!", "Long name copy!"),
     ] {
         // ⌘V with the caret at the end.
@@ -622,6 +624,37 @@ fn a_paste_puts_a_space_for_each_break_as_the_save_does() {
             input_of(messages).as_deref(),
             Some(shown),
             "Paste {pasted:?}"
+        );
+    }
+}
+
+// Text an input method committed (an accent held, the Character Viewer,
+// a CJK one) went in as it came, a U+2029 or a line feed kept in the
+// name and drawn as nothing; a U+2028 or a U+2029 a key typed was kept
+// too. Each goes in as a paste does, its breaks spaces.
+#[test]
+fn a_break_an_input_method_commits_or_a_key_types_goes_in_as_a_space() {
+    use iced::advanced::input_method;
+    let end = Point::new(TEXT_X + width("Long ") + 20.0, MIDDLE);
+    for (committed, shown) in [
+        ("name\u{2029}copy", "Long name copy"),
+        ("name\ncopy", "Long name copy"),
+        ("é\u{2028}", "Long é "),
+    ] {
+        let mut window = window();
+        window.run(field("Long "), end, &click(), Instant::now());
+        let commit = Event::InputMethod(input_method::Event::Commit(committed.into()));
+        let (messages, _) = window.run(field("Long "), end, &[commit], Instant::now());
+        assert_eq!(input_of(messages).as_deref(), Some(shown), "{committed:?}");
+    }
+    for typed_break in ["\u{2028}", "\u{2029}"] {
+        let mut window = window();
+        window.run(field("Long"), end, &click(), Instant::now());
+        let (messages, _) = window.run(field("Long"), end, &[typed(typed_break)], Instant::now());
+        assert_eq!(
+            input_of(messages).as_deref(),
+            Some("Long "),
+            "{typed_break:?}"
         );
     }
 }
@@ -1358,12 +1391,25 @@ fn typing_past_the_edge_scrolls_only_as_far_as_shows_the_caret_over_100_ms() {
         Studio::ACCENT
     ));
 
-    // The focus going elsewhere leaves the text where it was (iced's
-    // field went back to its start).
+    // The focus going elsewhere puts the text back at its start at once,
+    // as an unfocused AppKit field shows it: Flutter's stayed at its end,
+    // and a long name went on showing its last words.
     let away = Point::new(10.0, 150.0);
     window.run(field(&text), away, &click(), t1 + 300 * MS);
+    assert_eq!(window.scroll(field(&text)), 0.0);
     window.run(field(&text), away, &[], t1 + 400 * MS);
+    assert_eq!(window.scroll(field(&text)), 0.0);
+    // A click back in puts the caret where it lands, which is in view:
+    // nothing moves. End takes it back to the end, revealed.
+    window.run(field(&text), at, &click(), t1 + 1000 * MS);
+    window.run(field(&text), at, &[], t1 + 1016 * MS);
+    window.run(field(&text), at, &[], t1 + 1200 * MS);
+    assert_eq!(window.scroll(field(&text)), 0.0);
+    window.run(field(&text), at, &[key(Named::End)], t1 + 1300 * MS);
     assert!((window.scroll(field(&text)) - to).abs() < 0.01);
+    // Escape takes the focus too, and the text back to its start.
+    window.run(field(&text), at, &[key(Named::Escape)], t1 + 1400 * MS);
+    assert_eq!(window.scroll(field(&text)), 0.0);
 }
 
 #[test]
@@ -1651,6 +1697,62 @@ fn undo_and_redo_in_a_long_field_put_the_caret_back_in_view() {
     }
 }
 
+/// Keys typed a second apart, on the events' clock, are two runs of
+/// typing, which ⌘Z takes back one at a time, in a one-line and in a
+/// multi-line field. The history timed them off the wall clock, so keys a
+/// test handed in a second apart, typed in a few milliseconds, were one
+/// run, and ⌘Z took both back.
+#[test]
+fn keys_typed_a_pause_apart_on_the_events_clock_are_two_undo_steps() {
+    let t0 = Instant::now();
+    let at = |n: u32| t0 + 1000 * n * MS;
+    let at_time = |n: u32, run: &mut dyn FnMut()| {
+        set_event_time(Some(at(n)));
+        run();
+        set_event_time(None);
+    };
+
+    // A one-line field.
+    let mut window = window();
+    let point = Point::new(TEXT_X + 1.0, MIDDLE);
+    let mut text = String::new();
+    for (n, events) in [
+        (0, click().to_vec()),
+        (1, vec![typed("a")]),
+        (2, vec![typed("b")]),
+        (3, command_z(false).to_vec()),
+    ] {
+        at_time(n, &mut || {
+            let (messages, _) = window.run(field(&text), point, &events, at(n));
+            if let Some(changed) = input_of(messages) {
+                text = changed;
+            }
+        });
+    }
+    assert_eq!(text, "a", "one line");
+
+    // A multi-line field.
+    let mut window = self::window();
+    let mut content = Content::with_text("");
+    for (n, events) in [
+        (0, click().to_vec()),
+        (1, vec![typed("a")]),
+        (2, vec![typed("b")]),
+        (3, command_z(false).to_vec()),
+    ] {
+        at_time(n, &mut || {
+            let (messages, _) = window.run(prose(&content, false), point, &events, at(n));
+            for message in messages {
+                if let Msg::Edit(action) = message {
+                    content.perform(action);
+                }
+            }
+            window.run(prose(&content, false), point, &[], at(n));
+        });
+    }
+    assert_eq!(content.text(), "a", "multi-line");
+}
+
 /// ⌘Z and a key typed in the same frame, before the owner has put the
 /// undo's text in: the key's text goes where the undo puts the caret back,
 /// and the caret after it. Published as it was, after the owner had pasted
@@ -1692,6 +1794,136 @@ fn a_key_typed_in_the_frame_of_an_undo_goes_where_it_puts_the_caret_back() {
     assert_eq!(content.text(), "oneYZ two\nthree");
     run(&mut window, &mut content, &command_z(false));
     assert_eq!(content.text(), "one two\nthree");
+}
+
+/// ⌥← on macOS, ⌃← elsewhere: a move to the word before (iced's
+/// `Modifiers::jump`).
+fn word_left() -> [Event; 3] {
+    let held = if cfg!(target_os = "macos") {
+        keyboard::Modifiers::ALT
+    } else {
+        keyboard::Modifiers::CTRL
+    };
+    let key = keyboard::Key::Named(Named::ArrowLeft);
+    [
+        Event::Keyboard(keyboard::Event::ModifiersChanged(held)),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers: held,
+            text: None,
+            repeat: false,
+        }),
+        Event::Keyboard(keyboard::Event::ModifiersChanged(
+            keyboard::Modifiers::empty(),
+        )),
+    ]
+}
+
+/// "one two" with an X typed at `typed_at`, then `then` selected or the
+/// caret put there; ⌘Z and `events` in one frame, with `board` on the
+/// clipboard: the text and the clipboard after.
+fn undo_and(
+    typed_at: editor::Cursor,
+    then: editor::Cursor,
+    events: &[Event],
+    board: Option<&str>,
+) -> (Content, Option<String>) {
+    let mut content = Content::with_text("one two");
+    let mut window = window();
+    let at = Point::new(TEXT_X + 1.0, MIDDLE);
+    let run = |window: &mut Window, content: &mut Content, events: &[Event]| {
+        let now = tick();
+        let (messages, _) = window.run(prose(content, false), at, events, now);
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        window.run(prose(content, false), at, &[], now);
+    };
+    run(&mut window, &mut content, &click());
+    content.move_to(typed_at);
+    run(&mut window, &mut content, &[]);
+    run(&mut window, &mut content, &[typed("X")]);
+    content.move_to(then);
+    run(&mut window, &mut content, &[]);
+    window.board = Board(board.map(str::to_string));
+    let mut frame = command_z(false).to_vec();
+    frame.extend_from_slice(events);
+    run(&mut window, &mut content, &frame);
+    (content, window.board.0.clone())
+}
+
+/// A key that reads or moves the selection, in the frame of a ⌘Z before
+/// the owner has put the undo's text in, acts on the text, the caret and
+/// the selection the undo puts back. Read from the owner's text, ⌘X cut
+/// the word selected after the typing the undo took away, and its delete,
+/// made at the caret the undo put back with nothing selected, took the
+/// character after it ("one two" came back "onetwo"); ⌘C copied that
+/// word; and the undo's caret, put back after them, undid ⌘A and ⌥←.
+#[test]
+fn a_key_in_the_frame_of_an_undo_acts_on_what_the_undo_puts_back() {
+    let at = |column: usize| Position { line: 0, column };
+    let caret = |column: usize| editor::Cursor {
+        position: at(column),
+        selection: None,
+    };
+    let selecting = |from: usize, to: usize| editor::Cursor {
+        position: at(to),
+        selection: Some(at(from)),
+    };
+    // X typed after "one", then "two" selected: the undo puts back "one
+    // two" with the caret after "one" and nothing selected.
+    let after_one =
+        |events: &[Event], board: Option<&str>| undo_and(caret(3), selecting(5, 8), events, board);
+    // "two" selected and an X typed over it: the undo puts back "one two"
+    // with "two" selected.
+    let over_two =
+        |events: &[Event], board: Option<&str>| undo_and(selecting(4, 7), caret(5), events, board);
+
+    // ⌘X: nothing selected is nothing cut; what the undo selects is cut.
+    let (content, board) = after_one(&command_letter("x"), Some("Z"));
+    assert_eq!(content.text(), "one two", "cut, nothing selected");
+    assert_eq!(board.as_deref(), Some("Z"), "cut, nothing selected");
+    let (content, board) = over_two(&command_letter("x"), Some("Z"));
+    assert_eq!(content.text(), "one ", "cut, two selected");
+    assert_eq!(board.as_deref(), Some("two"), "cut, two selected");
+
+    // ⌘C, the same.
+    let (_, board) = after_one(&command_letter("c"), Some("Z"));
+    assert_eq!(board.as_deref(), Some("Z"), "copy, nothing selected");
+    let (content, board) = over_two(&command_letter("c"), Some("Z"));
+    assert_eq!(board.as_deref(), Some("two"), "copy, two selected");
+    assert_eq!(content.text(), "one two", "copy, two selected");
+
+    // ⌘A selects the whole text put back.
+    let (content, _) = after_one(&command_letter("a"), None);
+    assert_eq!(content.text(), "one two", "select all");
+    assert_eq!(
+        content.selection().as_deref(),
+        Some("one two"),
+        "select all"
+    );
+
+    // ⌥← goes a word back from the caret put back.
+    let (content, _) = after_one(&word_left(), None);
+    assert_eq!(content.text(), "one two", "word left");
+    assert_eq!(content.cursor(), caret(0), "word left");
+
+    // A paste, a delete and a backspace are made at the caret put back.
+    let (content, _) = after_one(&command_letter("v"), Some("Z"));
+    assert_eq!(content.text(), "oneZ two", "paste");
+    assert_eq!(content.cursor(), caret(4), "paste");
+    let (content, _) = after_one(&[key(Named::Delete)], None);
+    assert_eq!(content.text(), "onetwo", "delete");
+    let (content, _) = after_one(&[key(Named::Backspace)], None);
+    assert_eq!(content.text(), "on two", "backspace");
+    assert_eq!(content.cursor(), caret(2), "backspace");
 }
 
 /// ↓ on a multi-line field's last line takes the caret to the end of the
@@ -2475,6 +2707,220 @@ fn redo_puts_the_caret_at_the_end_of_the_change_it_redoes_and_shows_it() {
         "redone"
     );
     assert_eq!(caret_rows(&window, 6).len(), 1, "redone, in view");
+}
+
+/// `count` lines of "alpha beta gamma" and their number: each word at the
+/// same place on every line.
+fn numbered_lines(count: usize) -> String {
+    (1..=count)
+        .map(|i| format!("alpha beta gamma {i}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A drag in a six-line prose field over `content`, in a window with room
+/// above and below it: `at` with `events`, handled on the test's clock
+/// (100 ms a frame), its edits performed.
+fn drag_run(window: &mut Window, content: &mut Content, at: Point, events: &[Event]) {
+    let (messages, _) = window.run(prose_lines(content, 6.0), at, events, tick());
+    for message in messages {
+        if let Msg::Edit(action) = message {
+            content.perform(action);
+        }
+    }
+}
+
+/// The bottom of [`drag_run`]'s six-line text box.
+const SIX_LINES_BOTTOM: f32 = LINE_TOP + 16.0 * 6.0;
+
+/// A drag held below a multi-line field goes on scrolling it while the
+/// button is held, a line at a time as far as the pointer lies past the
+/// edge each 50 ms (faster further out), the selection's end on the last
+/// line in view; let go, it stops. The field took only the moves inside
+/// it, so it scrolled to the line just past its edge, then stopped.
+#[test]
+fn a_drag_held_below_a_multi_line_field_keeps_scrolling_it_until_let_go() {
+    let mut content = Content::with_text(&numbered_lines(60));
+    let mut window = Window::new(Size::new(400.0, 400.0));
+    // From the start of the first line (the left padding), to the ends of
+    // the lines (right of the text).
+    drag_run(
+        &mut window,
+        &mut content,
+        Point::new(TEXT_X - 4.0, LINE_TOP + 8.0),
+        &[press(mouse::Button::Left)],
+    );
+    let x = TEXT_X + 220.0;
+    let end_in_view = |content: &Content| {
+        let (line, vertical) = content.scroll();
+        assert_eq!(vertical, 0.0);
+        let last = line + 5;
+        assert_eq!(
+            content.cursor().position,
+            Position {
+                line: last,
+                column: format!("alpha beta gamma {}", last + 1).len(),
+            },
+            "the end on the last line in view"
+        );
+        line
+    };
+
+    // Half a line out: a line every other frame, and on.
+    let mut lines = Vec::new();
+    for _ in 0..6 {
+        drag_run(
+            &mut window,
+            &mut content,
+            Point::new(x, SIX_LINES_BOTTOM + 8.0),
+            &[],
+        );
+        lines.push(end_in_view(&content));
+    }
+    assert_eq!(lines, [0, 1, 1, 2, 2, 3], "half a line a frame");
+
+    // Four lines out: four lines a frame.
+    for _ in 0..3 {
+        drag_run(
+            &mut window,
+            &mut content,
+            Point::new(x, SIX_LINES_BOTTOM + 64.0),
+            &[],
+        );
+        lines.push(end_in_view(&content));
+    }
+    assert_eq!(lines[6..], [7, 11, 15], "four lines a frame");
+    assert!(content
+        .selection()
+        .is_some_and(|selected| selected.starts_with("alpha beta gamma 1\n")
+            && selected.ends_with("alpha beta gamma 21")));
+
+    // Let go, it stops where it was.
+    let at = Point::new(x, SIX_LINES_BOTTOM + 64.0);
+    drag_run(
+        &mut window,
+        &mut content,
+        at,
+        &[release(mouse::Button::Left)],
+    );
+    let (scroll, selection) = (content.scroll(), content.selection());
+    for _ in 0..3 {
+        drag_run(&mut window, &mut content, at, &[]);
+    }
+    assert_eq!(content.scroll(), scroll);
+    assert_eq!(content.selection(), selection);
+}
+
+/// A drag held above a multi-line field scrolls it up while the button is
+/// held, the selection's end on the first line in view. The field took
+/// no move above it: it never scrolled up.
+#[test]
+fn a_drag_held_above_a_multi_line_field_scrolls_it_up() {
+    let mut content = Content::with_text(&numbered_lines(60));
+    let mut window = Window::new(Size::new(400.0, 400.0));
+    content.perform(Action::Move(editor::Motion::DocumentEnd));
+    drag_run(&mut window, &mut content, Point::new(0.0, 300.0), &[]);
+    assert_eq!(content.scroll(), (54, 0.0), "at the end");
+
+    // From the end of the fourth line in view, to the starts of the
+    // lines (left of the text).
+    drag_run(
+        &mut window,
+        &mut content,
+        Point::new(TEXT_X + 220.0, LINE_TOP + 16.0 * 3.0 + 8.0),
+        &[press(mouse::Button::Left)],
+    );
+    let mut lines = Vec::new();
+    for at in [-16.0, -16.0, -16.0, -64.0, -64.0] {
+        drag_run(
+            &mut window,
+            &mut content,
+            Point::new(TEXT_X - 30.0, LINE_TOP + at),
+            &[],
+        );
+        let (line, _) = content.scroll();
+        assert_eq!(
+            content.cursor().position,
+            Position { line, column: 0 },
+            "the end at the start of the first line in view"
+        );
+        lines.push(line);
+    }
+    assert_eq!(lines, [53, 52, 51, 47, 43]);
+    assert!(content
+        .selection()
+        .is_some_and(|selected| selected.starts_with("alpha beta gamma 44\n")
+            && selected.ends_with("alpha beta gamma 58")));
+
+    drag_run(
+        &mut window,
+        &mut content,
+        Point::new(TEXT_X - 30.0, LINE_TOP - 64.0),
+        &[release(mouse::Button::Left)],
+    );
+    drag_run(
+        &mut window,
+        &mut content,
+        Point::new(TEXT_X - 30.0, LINE_TOP - 64.0),
+        &[],
+    );
+    assert_eq!(content.scroll().0, 43, "let go");
+}
+
+/// A double click's drag held below the field grows the word it selected
+/// by words as the field scrolls, and a triple click's the line by lines:
+/// the end at the edge of the word or the line under the pointer, on the
+/// last line in view. Neither drag did anything.
+#[test]
+fn a_double_or_triple_click_drag_held_below_the_field_scrolls_by_words_or_lines() {
+    let width = |text: &str| {
+        laid(&spec(text, 12.0, font::REGULAR), f32::INFINITY)
+            .min_bounds
+            .width
+    };
+    // In "beta" on the second line.
+    let beta = Point::new(TEXT_X + width("alpha be"), LINE_TOP + 16.0 + 8.0);
+    let below = Point::new(beta.x, SIX_LINES_BOTTOM + 32.0);
+    for clicks in [2, 3] {
+        let mut content = Content::with_text(&numbered_lines(60));
+        let mut window = Window::new(Size::new(400.0, 400.0));
+        for _ in 1..clicks {
+            drag_run(&mut window, &mut content, beta, &click());
+        }
+        drag_run(
+            &mut window,
+            &mut content,
+            beta,
+            &[press(mouse::Button::Left)],
+        );
+        for _ in 0..3 {
+            drag_run(&mut window, &mut content, below, &[]);
+        }
+        let (line, _) = content.scroll();
+        assert_eq!(line, 6, "two lines a frame");
+        let last = line + 5;
+        let (start, column) = if clicks == 2 {
+            ("beta gamma 2\n", "alpha beta".len())
+        } else {
+            (
+                "alpha beta gamma 2\n",
+                format!("alpha beta gamma {}", last + 1).len(),
+            )
+        };
+        assert_eq!(
+            content.cursor().position,
+            Position { line: last, column },
+            "{clicks} clicks"
+        );
+        let selected = content.selection().unwrap_or_default();
+        assert!(selected.starts_with(start), "{clicks} clicks: {selected:?}");
+        drag_run(
+            &mut window,
+            &mut content,
+            below,
+            &[release(mouse::Button::Left)],
+        );
+    }
 }
 
 /// `named` pressed with `modifiers` held, as winit reports it: the

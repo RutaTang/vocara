@@ -1071,6 +1071,20 @@ fn an_in_tune_straight_take_reads_as_such() {
     );
     assert_eq!(cells[0].dot, Some(GOOD));
     assert_eq!(cells[1].dot, None);
+    // The Singer's formant says what it weighs, and that the Timbre tab's
+    // Ring weighs the same ring another way.
+    let tips: Vec<Option<&str>> = cells.iter().map(|c| c.tip).collect();
+    assert_eq!(
+        tips,
+        vec![
+            None,
+            None,
+            None,
+            Some(voiceprint_view::SINGERS_FORMANT_TIP),
+            None,
+            None
+        ]
+    );
     let tabs: Vec<DockTab> = cells.iter().map(|c| c.tab).collect();
     assert_eq!(
         tabs,
@@ -1104,6 +1118,43 @@ fn an_in_tune_straight_take_reads_as_such() {
     ] {
         assert!(shown.contains(&t.to_string()), "{t} in {shown:?}");
     }
+}
+
+// The Summary's Singer's formant card read beside the Timbre tab's Ring
+// with nothing to tell the two apart. Its tip says what it weighs.
+#[test]
+fn the_singers_formant_card_reads_what_it_weighs_in_a_tooltip() {
+    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
+    let take = vocal("t1");
+    let m = sung(220.0, 0.0, 0.0, 120);
+    let p = profile();
+    let l = ltas(8.4, -12.5);
+    let reg = register();
+    let s = VoiceSummary {
+        metrics: Some(&m),
+        profile: Some(&p),
+        register: Some(&reg),
+        ltas: Some(&l),
+        ..summary(&take)
+    };
+    let size = Size::new(PANEL_WIDTH * 2.0, 600.0);
+    let mut ui = iced_test::Simulator::with_size(Settings::default(), size, voice_summary_view(s));
+    let card = |ui: &mut iced_test::Simulator<'_, Message>, label: &str| {
+        ui.find(label).expect("the card").bounds().center()
+    };
+    let formant = card(&mut ui, "Singer\u{2019}s formant");
+    let clarity = card(&mut ui, "Clarity");
+    let view = || {
+        voice_summary_view(VoiceSummary {
+            metrics: Some(&m),
+            profile: Some(&p),
+            register: Some(&reg),
+            ltas: Some(&l),
+            ..summary(&take)
+        })
+    };
+    assert!(tip_fades_in(size, formant, view));
+    assert!(!tip_fades_in(size, clarity, view));
 }
 
 #[test]

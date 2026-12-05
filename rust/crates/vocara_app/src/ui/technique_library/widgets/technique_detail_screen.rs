@@ -113,6 +113,7 @@ use crate::ui::core::theme::{self, boxed, font, radius, type_scale, Studio};
 use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
 use crate::ui::core::widgets::controls::{icon_button, primary_button, secondary_button};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
+use crate::ui::core::widgets::on_escape::on_escape;
 use crate::ui::core::widgets::spectrogram_painter::{release_spectrogram_images, RenderRequest};
 use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -245,7 +246,7 @@ pub enum Message {
     BackConfirmed(bool),
     /// The header's Edit.
     Edit,
-    /// The header's Cancel (editing).
+    /// The header's Cancel (editing), or Escape outside a field.
     Cancel,
     /// The unsaved-changes dialog Cancel asked closed.
     CancelConfirmed(bool),
@@ -1377,6 +1378,13 @@ impl Screen for TechniqueDetailScreen {
                 .width(Length::Fill)
                 .height(Length::Fill)
         ];
+        // In the editor, Escape outside a field is Cancel (its discard
+        // prompt included), as a sheet's Cancel answers it. The first in a
+        // field takes the focus out of it; the next did nothing, and the
+        // editor has no Back. Handled before the video controls, whose
+        // Escape leaves a fullscreen an inline video is not in.
+        let cancel = (self.edit_view() && !self.cancel_blocked()).then_some(Message::Cancel);
+        let page = on_escape(page, cancel);
         // The video controls holding the keyboard get the keys nothing on
         // the page took.
         let page = self.players.shortcuts(page, self.vm.mic_live(), |m| {
@@ -1552,8 +1560,9 @@ fn properties<'a>(aliases: &'a [String], tags: &'a [String]) -> Element<'a, Mess
 /// `_ChipRow`: the aliases or the tags as neutral tags (`DESIGN.md`: no
 /// chips, no coral), wrapping: 20 px, radius 4, 11 px `TEXT_SECONDARY` on
 /// `CONTROL`, 4 apart. Each on one line, at most [`TAG_MAX_WIDTH`] wide, a
-/// longer one cut short with "…" and whole in its tooltip, as the cards'
-/// tags: it wrapped inside its 20 px pill and ran into the next.
+/// longer one cut short with "…" (in the middle, as every tag is:
+/// `with_whole_tag`) and whole in its tooltip, as the cards' tags: it
+/// wrapped inside its 20 px pill and ran into the next.
 fn tag_row<'a>(labels: &'a [String]) -> Element<'a, Message> {
     let tags = labels.iter().map(|label| {
         let chip = container(
@@ -1561,7 +1570,7 @@ fn tag_row<'a>(labels: &'a [String]) -> Element<'a, Message> {
                 .size(type_scale::LABEL)
                 .line_height(Pixels(type_scale::LINE))
                 .color(Studio::TEXT_SECONDARY)
-                .ellipsis(1),
+                .ellipsis_middle(),
         )
         .height(TAG_HEIGHT)
         .max_width(TAG_MAX_WIDTH)

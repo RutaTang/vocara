@@ -37,6 +37,7 @@ use iced::{
 };
 
 use super::animated::{animated_container, Decoration};
+use super::controls::with_reset_hint;
 use super::gesture::{tap_time, Gesture, PanDoubleTap};
 use super::material_tooltip::material_tooltip;
 use super::studio_text::{self, studio_text};
@@ -205,8 +206,8 @@ impl<'a, M: Clone + 'a> From<StudioPanKnob<'a, M>> for Element<'a, M> {
                 .then_some(mouse::Interaction::ResizingHorizontally)
         }));
         // What it is, as the controls beside it say theirs: in the
-        // inspector it shows no label.
-        material_tooltip(knob, PAN_TIP, 6.0).into()
+        // inspector it shows no label. A double click centres it.
+        material_tooltip(knob, with_reset_hint(PAN_TIP), 6.0).into()
     }
 }
 
@@ -315,21 +316,25 @@ pub fn fader_value_at(dx: f32, width: f32) -> f64 {
 /// where it was grabbed and moves nothing; a click elsewhere jumps the level
 /// there (`controls::SliderGrip`). Every move while held sets the level from
 /// there; the release commits, if the press changed the level. A double
-/// click resets the level to 0 dB (1.0), as the mixer's faders do.
+/// click resets the level to 0 dB (1.0), as the mixer's faders do, which
+/// its tooltip says ([`FADER_TIP`]).
 pub fn studio_fader<'a, M: Clone + 'a>(
     value: f64,
     on_changed: impl Fn(f64) -> M + 'a,
     on_change_end: M,
 ) -> Element<'a, M> {
-    canvas_widget(Fader {
+    let fader = canvas_widget(Fader {
         value: value.clamp(0.0, 1.0),
         on_changed: Box::new(on_changed),
         on_change_end,
     })
     .width(Length::Fill)
-    .height(FADER_HEIGHT)
-    .into()
+    .height(FADER_HEIGHT);
+    material_tooltip(fader, with_reset_hint(FADER_TIP), 6.0).into()
 }
+
+/// A level fader's tooltip's first line (the track headers', the mixer's).
+pub const FADER_TIP: &str = "Volume";
 
 struct Fader<'a, M> {
     value: f64,
@@ -1371,6 +1376,32 @@ mod tests {
             Size::new(200.0, 120.0),
             Point::new(32.0, 32.0),
             view
+        ));
+    }
+
+    // A double click centred the pan knob and put a header's fader back at
+    // 0 dB, and neither said so.
+    #[test]
+    fn the_pan_knob_and_the_fader_say_a_double_click_resets_them() {
+        use crate::ui::core::widgets::controls::RESET_HINT;
+        use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
+        let size = Size::new(240.0, 120.0);
+        let knob =
+            container(studio_pan_knob(0.0, Msg::Pan, Msg::Commit).show_label(false)).padding(20);
+        assert!(tip_reads(
+            size,
+            Point::new(33.0, 33.0),
+            knob,
+            &format!("{PAN_TIP}\n{RESET_HINT}")
+        ));
+        let fader = container(studio_fader(0.5, Msg::Level, Msg::End))
+            .padding(20)
+            .width(200);
+        assert!(tip_reads(
+            size,
+            Point::new(100.0, 20.0 + FADER_HEIGHT / 2.0),
+            fader,
+            &format!("{FADER_TIP}\n{RESET_HINT}")
         ));
     }
 }

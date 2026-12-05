@@ -1393,6 +1393,66 @@ fn the_lane_tabs_fade_out_at_an_edge_with_more_beyond() {
     );
 }
 
+// Faded at the lane's edge, the last tab still read as a tab cut short
+// ("Tec"), and a mouse with no sideways wheel had no way to it. A chevron
+// over each faded edge pages the strip that way; a press on it lights no
+// tab.
+#[test]
+fn an_arrow_over_a_faded_edge_pages_the_lane_tabs() {
+    use crate::ui::core::icons;
+    use std::borrow::Cow;
+    iced_test::renderer::graphics::text::font_system()
+        .write()
+        .expect("the font system")
+        .load_font(Cow::Borrowed(icons::FONT_BYTES));
+    // As wide as the lane at 1100 px with the side panels open.
+    const WIDTH: f32 = 330.0;
+    let lanes: BTreeSet<AnalysisLane> = [AnalysisLane::Pitch].into();
+    let view = || -> Element<'static, Message> {
+        container(lane_toolbar(&lanes, "t1"))
+            .width(WIDTH)
+            .style(fill(Studio::BACKGROUND))
+            .into()
+    };
+    let mut ui = LiveUi::new(Size::new(WIDTH, LANE_TOOLBAR_HEIGHT));
+    let y = LANE_TOOLBAR_HEIGHT / 2.0;
+    let whole = |ui: &mut LiveUi, label: &str| {
+        let tab = ui.find(view(), label).expect("the tab");
+        tab.visible_bounds()
+            .is_some_and(|shown| shown.width >= tab.bounds().width - 0.5)
+    };
+    // The arrow's strokes, light on the fade's dark end: how many pixels
+    // of the 8 px around `x` are.
+    let strokes = |ui: &mut LiveUi, x: f32| {
+        let frame = ui.snapshot(view());
+        let mut n = 0;
+        for px in (x - 4.0) as usize..(x + 4.0) as usize {
+            for py in (y - 7.0) as usize..(y + 7.0) as usize {
+                if frame.pixel(px, py)[0] > 0x80 {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    let right = WIDTH - EDGE_ARROW_WIDTH / 2.0;
+    let left = EDGE_ARROW_WIDTH / 2.0;
+    let _ = ui.run(view(), [redraw()]);
+    assert!(whole(&mut ui, "Pitch") && !whole(&mut ui, "Techniques"));
+    assert!(strokes(&mut ui, right) > 4, "the right arrow");
+
+    // A press on it: a page on, to the end; no lane toggled.
+    let messages = ui.run(view(), [move_to(right, y), press(), release(), redraw()]);
+    assert!(messages.is_empty(), "{messages:?}");
+    assert!(whole(&mut ui, "Techniques") && !whole(&mut ui, "Pitch"));
+    assert!(strokes(&mut ui, left) > 4, "the left arrow");
+
+    // And back.
+    let messages = ui.run(view(), [move_to(left, y), press(), release(), redraw()]);
+    assert!(messages.is_empty(), "{messages:?}");
+    assert!(whole(&mut ui, "Pitch"));
+}
+
 #[test]
 fn chips_stop_at_the_next_and_stay_inside_the_lane() {
     let places = |chips: &[(f32, Option<f32>, f32, bool)]| chip_places(chips, 1000.0);

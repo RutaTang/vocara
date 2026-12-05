@@ -10,6 +10,9 @@
 //! while it is open nothing beneath sees the pointer or the keyboard. The menu is drawn
 //! from the current state on every view, so a reload landing while it is
 //! open updates it (Dart rebuilt it with a `ListenableBuilder` for that).
+//! It opens scrolled to its current row (`current_row`), as a macOS pop-up
+//! menu opens at its checked item: it opened at its top, the checked tag
+//! out of sight below.
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{tree, Operation, Tree};
@@ -20,6 +23,7 @@ use iced::{
 
 use crate::ui::core::widgets::gesture::{any_tap_event, barrier_holds, AnyTap};
 use crate::ui::core::widgets::handed_on;
+use crate::ui::song_practice_detail::widgets::mixer_shared::reveal_current;
 
 /// The gap between the trigger's bottom and the menu.
 pub const GAP: f32 = 6.0;
@@ -204,13 +208,14 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for Anchored<'a, M> {
         };
         match &mut self.menu {
             Some(menu) => {
-                let Barrier { tap, own } = state.downcast_mut::<Barrier>();
+                let Barrier { tap, own, laid_out } = state.downcast_mut::<Barrier>();
                 Some(overlay::Element::new(Box::new(Menu {
                     menu,
                     tree: menu_tree,
                     anchor: layout.bounds() + translation,
                     barrier: tap,
                     own,
+                    laid_out,
                     seen: handed_on::Seen::default(),
                     on_dismiss: self.on_dismiss.clone(),
                 })))
@@ -239,6 +244,8 @@ impl<'a, M: Clone + 'a> From<Anchored<'a, M>> for Element<'a, M, Theme, Renderer
 struct Barrier {
     tap: AnyTap,
     own: mouse::Interaction,
+    /// The open menu has been laid out (scrolled to its current row).
+    laid_out: bool,
 }
 
 /// The open menu over the whole window.
@@ -250,6 +257,8 @@ struct Menu<'a, 'b, M> {
     barrier: &'b mut AnyTap,
     /// What the menu shows under the pointer ([`Barrier::own`]).
     own: &'b mut mouse::Interaction,
+    /// [`Barrier::laid_out`].
+    laid_out: &'b mut bool,
     /// Where the overlays it hands on saw the pointer (`handed_on`).
     seen: handed_on::Seen,
     on_dismiss: M,
@@ -269,9 +278,14 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for Menu<'_, '_, M> {
             .as_widget_mut()
             .layout(self.tree, renderer, &limits);
         let at = position(self.anchor, node.size(), bounds);
+        let node = node.move_to(at);
+        // Opened, scrolled to its current row.
+        if !std::mem::replace(self.laid_out, true) {
+            reveal_current(self.menu, self.tree, &node, renderer);
+        }
         // The node spans the window (the barrier); its one child is the
         // menu.
-        layout::Node::with_children(bounds, vec![node.move_to(at)])
+        layout::Node::with_children(bounds, vec![node])
     }
 
     fn draw(

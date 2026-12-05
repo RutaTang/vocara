@@ -20,7 +20,10 @@
 //! - a wheel event is its own only while its text overflows, and a
 //!   trackpad's swipe drags the text with the fingers (in lines), first
 //!   winning the gesture's arena from a scroll view around it; the
-//!   momentum after reaches nothing (`pan_zoom`, see `TextEditor::wheel`).
+//!   momentum after reaches nothing (`pan_zoom`, see `TextEditor::wheel`);
+//! - a drag held past the top or the bottom of its text keeps scrolling it,
+//!   faster further out (`Autoscroll`), and a double or a triple click's
+//!   drag goes on by words or lines, as a macOS text view's.
 //!
 //! [`TextEditor::read_only`] makes it `SelectableText`: the text can be
 //! selected (click, drag, double and triple click, the keyboard) and copied,
@@ -533,6 +536,111 @@ impl<'a, Message> TextEditor<'a, Message> {
             selection: Some(base),
         });
         Some(pivot)
+    }
+
+    /// The line of the text at `text_position` (a point in the text's
+    /// box), whole, as a triple click there selects it (iced's
+    /// `SelectLine`, the cursor's line).
+    fn line_at(&self, text_position: Point) -> Option<(Position, Position)> {
+        let internal = self.content.0.borrow();
+        let hit = internal
+            .editor
+            .buffer()
+            .hit(text_position.x, text_position.y)?;
+        let end = internal
+            .editor
+            .line(hit.line)
+            .map_or(0, |line| line.text.len());
+        Some((
+            Position {
+                line: hit.line,
+                column: 0,
+            },
+            Position {
+                line: hit.line,
+                column: end,
+            },
+        ))
+    }
+
+    /// A drag's move to `position` (a point in the text box, `height`
+    /// tall, or past it), onto the nearest line wholly in view as a click
+    /// is ([`onto_lines_in_view`]): the selection's end goes there, by
+    /// characters, or by words or lines from the selection a ⇧-click grew
+    /// or a double or a triple click made. Past the top, cosmic-text put
+    /// it at the start of the first line's paragraph, out of view.
+    fn drag(
+        &self,
+        state: &State,
+        position: Point,
+        height: f32,
+        renderer: &Renderer,
+        sink: Sink<'_, Message>,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let position = onto_lines_in_view(
+            &self.content.0.borrow().editor,
+            position,
+            height,
+            self.line_height_px(renderer),
+        );
+        match state.pivot {
+            Some(pivot) if state.granularity != Granularity::Character => {
+                let _ = self.expand_selection(position, true, state.granularity, Some(pivot));
+                // Laid out again, so the field scrolls to the end it
+                // moved, as a character drag's does through its owner: it
+                // stayed put until some later layout scrolled it on its
+                // own.
+                shell.invalidate_layout();
+                shell.request_redraw();
+            }
+            _ => sink.act(Action::Drag(position), shell),
+        }
+    }
+
+    /// A frame at `now` while a drag is held past the top or the bottom of
+    /// the text ([`Autoscroll`]): when it is due, the text scrolls by the
+    /// lines the pointer lies past the edge (what is short of a line
+    /// carried on, a page less a line at most, as a wheel's notch), and
+    /// the selection's end goes to the line at the edge, under the
+    /// pointer. Scrolled here, on the content, and laid out at once, so
+    /// the end lands on the lines now in view: an owner performed a
+    /// published scroll only with the drag, which hit the lines in view
+    /// before it. Then the next is asked for.
+    fn autoscroll(
+        &self,
+        state: &mut State,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        now: Instant,
+        sink: Sink<'_, Message>,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        if state.drag_click.is_none() {
+            state.autoscroll = None;
+        }
+        let Some(mut held) = state.autoscroll else {
+            return;
+        };
+        if now >= held.due {
+            let height = layout.bounds().shrink(self.padding).height;
+            let line = self.line_height_px(renderer);
+            let past = Autoscroll::past(held.at.y, height).unwrap_or(0.0);
+            let most = ((height / line).floor() - 1.0).max(1.0);
+            let lines = (past / line + held.partial).clamp(-most, most);
+            held.partial = lines.fract();
+            if lines.trunc() != 0.0 {
+                self.content.0.borrow_mut().editor.perform(Action::Scroll {
+                    lines: lines as i32,
+                });
+                self.lay_out_to_caret(renderer);
+                self.drag(state, held.at, height, renderer, sink, shell);
+                shell.invalidate_layout();
+            }
+            held.due = now + Autoscroll::PERIOD;
+        }
+        state.autoscroll = Some(held);
+        shell.request_redraw_at(held.due);
     }
 
     /// A right-click came up at `position`, pressed there:
@@ -1128,8 +1236,43 @@ pub struct State {
     /// How the last selection made with the pointer grows: by characters
     /// until a double or a triple click, and again after a key.
     granularity: Granularity,
-    /// The selection a ⇧-click grew, while its drag goes on.
+    /// The selection a ⇧-click grew, or the word or the line a double or
+    /// a triple click selected, while its drag goes on.
     pivot: Option<(Position, Position)>,
+    /// A drag held past the top or the bottom of the text, which scrolls
+    /// it until the pointer comes back or the button is let go.
+    autoscroll: Option<Autoscroll>,
+}
+
+/// A drag held past the top or the bottom of the text box (`autoscroll:`,
+/// which an `NSTextView` sends its clip view while a drag is held out of
+/// it): every [`Autoscroll::PERIOD`] the text scrolls as far as the
+/// pointer lies past the edge, so the further out, the faster, and the
+/// selection's end follows to the line at the edge.
+#[derive(Debug, Clone, Copy)]
+struct Autoscroll {
+    /// The pointer, in the text box's coordinates.
+    at: Point,
+    /// When the text next scrolls, on the events' clock.
+    due: Instant,
+    /// Lines of scroll short of a whole one, carried to the next.
+    partial: f32,
+}
+
+impl Autoscroll {
+    const PERIOD: Duration = Duration::from_millis(50);
+
+    /// How far `y`, down a text box `height` tall, lies past its top (less
+    /// than 0) or its bottom (more than 0); `None` inside it.
+    fn past(y: f32, height: f32) -> Option<f32> {
+        if y < 0.0 {
+            Some(y)
+        } else if y > height {
+            Some(y - height)
+        } else {
+            None
+        }
+    }
 }
 
 impl State {
@@ -1172,6 +1315,52 @@ impl State {
         })
     }
 
+    /// The text and caret an undo or a redo puts back, while its owner has
+    /// yet to put them in ([`State::current`]), as a content to act on.
+    fn waiting(&self) -> Option<Content> {
+        self.restore.as_ref().map(|waiting| {
+            let mut scratch = Content::with_text(&waiting.text);
+            scratch.move_to(waiting.cursor);
+            scratch
+        })
+    }
+
+    /// The text selected: `content`'s, or, while an undo's or a redo's
+    /// text waits, the selection it puts back. Read from `content` in the
+    /// frame of a ⌘Z, ⌘X cut what the undo took away, and its delete, made
+    /// where the undo puts the caret back with nothing selected, took the
+    /// character after it; ⌘C copied what the undo took away.
+    fn selection(&self, content: &Content) -> Option<String> {
+        match self.waiting() {
+            Some(scratch) => scratch.selection(),
+            None => content.selection(),
+        }
+    }
+
+    /// Moves the caret or the selection by the action `of` makes of the
+    /// content it acts on: `content`'s, through `sink`; or, while an
+    /// undo's or a redo's text waits, the caret it puts back. Published, a
+    /// ⌘A or a ⌥← in the frame of a ⌘Z moved the owner's caret before the
+    /// undo's was put back over it, and was lost.
+    fn select<Message>(
+        &mut self,
+        content: &Content,
+        of: impl FnOnce(&Content) -> Action,
+        sink: Sink<'_, Message>,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let Some(mut scratch) = self.waiting() else {
+            sink.act(of(content), shell);
+            return;
+        };
+        let action = of(&scratch);
+        scratch.perform(action);
+        if let Some(waiting) = &mut self.restore {
+            waiting.cursor = scratch.cursor();
+        }
+        shell.request_redraw();
+    }
+
     /// Publishes `edit` through `sink`: as it is, or, while the owner has
     /// yet to put in an undo's or a redo's text (a key typed in the frame
     /// of its ⌘Z), made on that text at the caret it puts back, and the
@@ -1184,12 +1373,10 @@ impl State {
         sink: Sink<'_, Message>,
         shell: &mut Shell<'_, Message>,
     ) {
-        let Some(waiting) = &self.restore else {
+        let Some(mut scratch) = self.waiting() else {
             sink.act(Action::Edit(edit), shell);
             return;
         };
-        let mut scratch = Content::with_text(&waiting.text);
-        scratch.move_to(waiting.cursor);
         scratch.perform(Action::Edit(edit));
         let after = Snapshot {
             text: scratch.text(),
@@ -1209,7 +1396,9 @@ impl State {
     fn record(&mut self, content: &Content, kind: Kind) {
         let before = self.current(content);
         self.pending.get_or_insert_with(|| before.text.clone());
-        self.history.record(before, kind, Instant::now());
+        // On the events' clock, as the caret's blink is timed: a test's
+        // keys handed in a second apart are two runs of typing.
+        self.history.record(before, kind, pan_zoom::event_time());
         self.schedule(true);
     }
 
@@ -1275,9 +1464,15 @@ impl Focus {
         }
     }
 
+    /// A frame drawn at a time before its key was handled (two clocks)
+    /// shows the caret, as the blink starts.
     fn is_cursor_visible(&self) -> bool {
         self.is_window_focused
-            && ((self.now - self.updated_at).as_millis() / Self::CURSOR_BLINK_INTERVAL_MILLIS)
+            && (self
+                .now
+                .saturating_duration_since(self.updated_at)
+                .as_millis()
+                / Self::CURSOR_BLINK_INTERVAL_MILLIS)
                 .is_multiple_of(2)
     }
 }
@@ -1614,13 +1809,17 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                     focus.now = *now;
 
                     let millis_until_redraw = Focus::CURSOR_BLINK_INTERVAL_MILLIS
-                        - (focus.now - focus.updated_at).as_millis()
+                        - focus
+                            .now
+                            .saturating_duration_since(focus.updated_at)
+                            .as_millis()
                             % Focus::CURSOR_BLINK_INTERVAL_MILLIS;
 
                     shell.request_redraw_at(
                         focus.now + Duration::from_millis(millis_until_redraw as u64),
                     );
                 }
+                self.autoscroll(state, layout, renderer, *now, sink, shell);
             }
             Event::Mouse(mouse::Event::ButtonPressed(button)) if *button != mouse::Button::Left => {
                 if cursor.is_over(layout.bounds()) {
@@ -1710,8 +1909,20 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                         click.kind()
                     });
                     // A ⇧-drag grows the selection its ⇧-click grew, by
-                    // that selection's own granularity.
-                    state.pivot = expanded;
+                    // that selection's own granularity; a double or a
+                    // triple click's drag, the word or the line it
+                    // selects (macOS's; iced's did nothing), taken here:
+                    // the line is selected by the owner only after the
+                    // events in hand, which may hold the drag's first move.
+                    state.pivot = match click.kind() {
+                        _ if expanded.is_some() => expanded,
+                        mouse::click::Kind::Single => None,
+                        mouse::click::Kind::Double => action
+                            .is_none()
+                            .then(|| selection_bounds(&self.content.0.borrow().editor))
+                            .flatten(),
+                        mouse::click::Kind::Triple => self.line_at(position),
+                    };
                     if expanded.is_none() {
                         state.granularity = match click.kind() {
                             mouse::click::Kind::Single => Granularity::Character,
@@ -1732,22 +1943,32 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                     }
                     shell.capture_event();
                 }
-                Update::Drag(position) => match state.pivot {
-                    Some(pivot) if state.granularity != Granularity::Character => {
-                        let _ =
-                            self.expand_selection(position, true, state.granularity, Some(pivot));
-                        // Laid out again, so the field scrolls to the end
-                        // it moved, as a character drag's does through its
-                        // owner: it stayed put until some later layout
-                        // scrolled it on its own.
-                        shell.invalidate_layout();
+                Update::Drag(position) => {
+                    // Held past the top or the bottom of the text, it
+                    // scrolls from the next frame on (see `autoscroll`),
+                    // at the pace it had if it was already out; back
+                    // inside, it stops.
+                    let height = layout.bounds().shrink(self.padding).height;
+                    // A double click past the end of the text selects the
+                    // last word through its owner: its drag grows that.
+                    if state.pivot.is_none() && state.granularity != Granularity::Character {
+                        state.pivot = selection_bounds(&self.content.0.borrow().editor);
+                    }
+                    let held = state.autoscroll.take();
+                    if Autoscroll::past(position.y, height).is_some() {
+                        state.autoscroll = Some(Autoscroll {
+                            at: position,
+                            due: held.map_or_else(pan_zoom::event_time, |held| held.due),
+                            partial: held.map_or(0.0, |held| held.partial),
+                        });
                         shell.request_redraw();
                     }
-                    _ => sink.act(Action::Drag(position), shell),
-                },
+                    self.drag(state, position, height, renderer, sink, shell);
+                }
                 Update::Release => {
                     state.drag_click = None;
                     state.pivot = None;
+                    state.autoscroll = None;
                 }
                 Update::Scroll(pixels) => {
                     let bounds = self.content.0.borrow().editor.bounds();
@@ -1858,13 +2079,16 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                                 state.drag_click = None;
                                 state.toolbar = None;
                             }
+                            // What an undo waiting puts back selected, if
+                            // one waits (`State::selection`).
                             Binding::Copy => {
-                                if let Some(selection) = content.selection() {
+                                if let Some(selection) = state.selection(content) {
                                     clipboard.write(clipboard::Kind::Standard, selection);
                                 }
                             }
                             Binding::Cut => {
-                                if let Some(selection) = content.selection().filter(|_| !read_only)
+                                if let Some(selection) =
+                                    state.selection(content).filter(|_| !read_only)
                                 {
                                     clipboard.write(clipboard::Kind::Standard, selection);
                                     edit(state, shell, Edit::Delete, Kind::Other);
@@ -1882,26 +2106,37 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                             }
                             // A keyboard move: the view around shows where
                             // the caret went (its text scrolls to it on its
-                            // own).
+                            // own). From the caret an undo waiting puts
+                            // back, if one waits (`State::select`).
                             Binding::Move(motion) => {
                                 state.schedule(false);
-                                sink.act(Action::Move(content.past_the_edge(motion)), shell);
+                                state.select(
+                                    content,
+                                    |content| Action::Move(content.past_the_edge(motion)),
+                                    sink,
+                                    shell,
+                                );
                             }
                             Binding::Select(motion) => {
                                 state.schedule(false);
-                                sink.act(Action::Select(content.past_the_edge(motion)), shell);
+                                state.select(
+                                    content,
+                                    |content| Action::Select(content.past_the_edge(motion)),
+                                    sink,
+                                    shell,
+                                );
                             }
                             Binding::SelectWord => {
                                 state.schedule(false);
-                                sink.act(Action::SelectWord, shell);
+                                state.select(content, |_| Action::SelectWord, sink, shell);
                             }
                             Binding::SelectLine => {
                                 state.schedule(false);
-                                sink.act(Action::SelectLine, shell);
+                                state.select(content, |_| Action::SelectLine, sink, shell);
                             }
                             Binding::SelectAll => {
                                 state.schedule(false);
-                                sink.act(Action::SelectAll, shell);
+                                state.select(content, |_| Action::SelectAll, sink, shell);
                             }
                             Binding::Insert(c) => {
                                 edit(state, shell, Edit::Insert(c), Kind::Typing);
@@ -2236,15 +2471,19 @@ impl<Message> Update<Message> {
                     }
                 }
                 mouse::Event::ButtonReleased(mouse::Button::Left) => Some(Update::Release),
-                mouse::Event::CursorMoved { .. } => match state.drag_click {
-                    Some(mouse::click::Kind::Single) => {
-                        let cursor_position =
-                            cursor.position_in(bounds)? - Vector::new(padding.left, padding.top);
+                // Wherever the pointer goes while the button is held, out
+                // of the field too: the selection follows it, and past the
+                // top or the bottom the text scrolls. Taken only inside
+                // the field, a move out of it was lost, so the field
+                // never scrolled up and stopped scrolling down. A double
+                // or a triple click's drag goes on by words or lines.
+                mouse::Event::CursorMoved { .. } if state.drag_click.is_some() => {
+                    let cursor_position = cursor.position()?
+                        - (bounds.position() - Point::ORIGIN)
+                        - Vector::new(padding.left, padding.top);
 
-                        Some(Update::Drag(cursor_position))
-                    }
-                    _ => None,
-                },
+                    Some(Update::Drag(cursor_position))
+                }
                 // A signal's travel down as the app's scroll views take it
                 // (a wheel's line 40 px, a precise delta its own): iced's
                 // editor took a line as 4 of its own and 4 px as one.

@@ -3,8 +3,12 @@
 //! the app's `ClampingScrollPhysics` (`_NoBounceScrollBehavior`).
 //!
 //! The offset (`_scrollController.offset`, `pixels`) is the field's own and
-//! stays where it was put: losing the focus or the window leaves it, and a
-//! later change moves it only as one of these did:
+//! stays where it was put, losing the window included, but for one thing
+//! Flutter did not do: the field losing the focus puts it back at the
+//! text's start at once, anything under way dropped, as an unfocused
+//! AppKit field shows its text (Flutter left a long name showing its last
+//! words in a field the user had left). The focus coming back reveals the
+//! caret as below. A later change moves it only as one of these did:
 //!
 //! - **A reveal** (`_getOffsetToRevealCaret` of `getLocalRectForCaret`):
 //!   the least scroll that shows the caret's 2 px rectangle (2 device
@@ -210,6 +214,13 @@ impl Scroll {
         self.ballistic = None;
         self.pixels = to;
         self.out_of_range = false;
+    }
+
+    /// Back at the text's start at once, any run and any reveal due
+    /// dropped: the field lost the focus (see the module docs).
+    pub fn to_start(&mut self) {
+        self.post_frame = None;
+        self.jump_to(0.0);
     }
 
     /// `hold()`: a drag's pointer came down on it; any run stops where it

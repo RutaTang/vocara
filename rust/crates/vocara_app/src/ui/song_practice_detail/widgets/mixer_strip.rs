@@ -91,8 +91,8 @@ use super::track_row::{bus_auto_color, bus_color, colour_menu, take_color};
 use crate::ui::core::theme::{self, alpha, font, radius, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::controls::{
-    draw_fader, draw_meter, labelled, msr_button, MsrKind, FADER_CAP, FADER_METER_GAP, FADER_WIDTH,
-    METER_GAP, METER_WIDTH,
+    draw_fader, draw_meter, labelled, msr_button, with_reset_hint, MsrKind, FADER_CAP,
+    FADER_METER_GAP, FADER_WIDTH, METER_GAP, METER_WIDTH,
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::gesture::{
@@ -102,7 +102,9 @@ use crate::ui::core::widgets::line_icon::{glyphs, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
 use crate::ui::core::widgets::painter::KeyedCache;
-use crate::ui::core::widgets::studio_controls::{fader_db, studio_pan_knob, PAN_KNOB_SIZE};
+use crate::ui::core::widgets::studio_controls::{
+    fader_db, studio_pan_knob, FADER_TIP, PAN_KNOB_SIZE,
+};
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::song_practice_detail::view_model::mixer_controller::bus_route_would_cycle;
 
@@ -706,14 +708,18 @@ fn fader_meters<'a>(
     input: Option<FaderInput<'a>>,
 ) -> Element<'a, Message> {
     let width = fader_meters_width(meters.len());
-    canvas_widget(VerticalFader {
+    let tip = input.as_ref().map(|input| with_reset_hint(input.tip));
+    let fader = canvas_widget(VerticalFader {
         value: value.clamp(0.0, 1.0),
         meters,
         input,
     })
     .width(width)
-    .height(Length::Fill)
-    .into()
+    .height(Length::Fill);
+    match tip {
+        Some(tip) => material_tooltip(fader, tip, 6.0).into(),
+        None => fader.into(),
+    }
 }
 
 /// The width of a fader with `meters` meters beside it.
@@ -806,6 +812,7 @@ fn track_channel<'a>(
                         }),
                         on_change_end: Message::CommitTrackVolume,
                         unity: 1.0,
+                        tip: FADER_TIP,
                     }),
                 ),
             ),
@@ -910,6 +917,7 @@ fn bus_channel<'a>(b: &'a FxBus, selected: bool, buses: &'a [Arc<FxBus>]) -> Ele
                         }),
                         on_change_end: Message::CommitFx,
                         unity: 1.0,
+                        tip: FADER_TIP,
                     }),
                 ),
             ),
@@ -1037,6 +1045,7 @@ fn master_channel<'a>(value: f64) -> Element<'a, Message> {
                         on_changed: Box::new(|gain| Message::SetMasterVolumeLive { gain }),
                         on_change_end: Message::CommitMasterVolume,
                         unity: 1.0,
+                        tip: FADER_TIP,
                     }),
                 ),
             ),
@@ -1105,6 +1114,10 @@ pub const STOP_RECORDING_TIP: &str = "Stop recording";
 /// The input strip's I, as the transport's toggle of it is called.
 pub const INPUT_MONITOR_TIP: &str = "Input monitoring";
 
+/// The input strip's fader's tooltip's first line: how loud the voice
+/// records.
+pub const RECORD_GAIN_TIP: &str = "Record gain";
+
 /// `_MicInputChannel`, the input strip (72 px, the record colour's cap):
 /// R starts a take (or ends the one in flight, lit while it is) and I arms
 /// input monitoring (the meter goes live), as the toolbar's Record and
@@ -1171,6 +1184,7 @@ fn input_channel<'a>(mic: MicInput) -> Element<'a, Message> {
                         }),
                         on_change_end: Message::CommitAudioGains,
                         unity: record_gain_position(0.0),
+                        tip: RECORD_GAIN_TIP,
                     }),
                 ),
             ),
@@ -1446,6 +1460,8 @@ struct FaderInput<'a> {
     on_change_end: Message,
     /// The position that reads 0 dB, which a double click resets to.
     unity: f64,
+    /// What it sets, its tooltip's first line (the reset said after).
+    tip: &'static str,
 }
 
 /// A press in flight.

@@ -81,6 +81,7 @@ use vocara_services::monitor_service::{MonitorService, MonitorState};
 use super::left_panel::split_unit;
 use super::live_spectrogram::live_spectrogram;
 use super::pitch_lane::{note_vibrato_of, pitch_lane, pitch_notes_of, pitch_range_of};
+use super::vocal_tract_view::readouts::quoted_vowel;
 use crate::ui::core::theme::{self, boxed, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::cap_label::cap_label;
 use crate::ui::core::widgets::controls::{labelled, meter_color};
@@ -132,6 +133,28 @@ const CPP_SPAN_DB: f64 = 3.0;
 /// H1−H2 (dB): the register map's chest-to-head step (`register_score`,
 /// centre 3.5 dB, scale 4 dB) from 12% to 88% head.
 const H1H2_SPAN_DB: f64 = 16.0;
+
+/// The Ring readout's tooltip, Live and Take. Ring and the Singer's
+/// formant ([`SINGERS_FORMANT_TIP`]) both weigh the ring around 3 kHz
+/// against the voice's strongest low harmonic. Ring does it moment by
+/// moment: each frame's peak at 2–4 kHz over its peak below 2 kHz,
+/// averaged over the take's held notes (or the session's). The Singer's
+/// formant does it once, on the average spectrum (the take's or the
+/// session's): its peak at 2.6–3.8 kHz over its peak from 50 Hz to 2 kHz.
+/// The two read different numbers for one take. The tip called Ring the
+/// "singer's-formant ring" beside a Summary card named the Singer's
+/// formant, as if one measure read two values.
+pub const RING_TIP: &str = "Ring: how strong the voice\u{2019}s ring at 2\u{2013}4 kHz is \
+    against its strongest harmonic below 2 kHz, moment by moment; higher carries more. The \
+    Singer\u{2019}s formant weighs the same ring on the average spectrum instead, so the two \
+    read different numbers: compare each with itself";
+
+/// The Singer's formant readout's tooltip, in the LTAS tab and on the
+/// Summary's card (see [`RING_TIP`]).
+pub const SINGERS_FORMANT_TIP: &str = "Singer\u{2019}s formant: how strong the ring at \
+    2.6\u{2013}3.8 kHz is against the strongest harmonic below 2 kHz, on the average \
+    spectrum; higher carries more. Ring, in Timbre, weighs the same ring moment by \
+    moment instead, so the two read different numbers: compare each with itself";
 
 /// The H1−H2 readout's tooltip, Live and Take.
 const H1H2_TIP: &str =
@@ -708,10 +731,13 @@ fn ltas_body<'a>(ltas: &Ltas, live: bool) -> Element<'a, Message> {
     // whole tab for an error widget; an unmeasurable stat reads as a dash
     // like the dock's other readouts.
     let stats = row![
-        readout(Readout::new(
-            "Singer\u{2019}s formant",
-            db_or_dash(ltas.singers_formant_db)
-        )),
+        with_tip(
+            readout(Readout::new(
+                "Singer\u{2019}s formant",
+                db_or_dash(ltas.singers_formant_db)
+            )),
+            SINGERS_FORMANT_TIP,
+        ),
         readout(Readout::new("Brightness α", db_or_dash(ltas.alpha_ratio))),
     ]
     .spacing(READOUT_GAP);
@@ -1455,13 +1481,7 @@ fn live_tuner<'a>(m: &MonitorState) -> Element<'a, Message> {
 /// here.
 fn live_metrics_bar<'a>(m: &MonitorState) -> Element<'a, Message> {
     row![
-        metric_chip(
-            "Ring",
-            "Singer\u{2019}s-formant ring (3 kHz projection)",
-            m.ring(),
-            m.ring_avg(),
-            TIMBRE_RING,
-        ),
+        metric_chip("Ring", RING_TIP, m.ring(), m.ring_avg(), TIMBRE_RING),
         metric_chip(
             "Tilt",
             "Spectral tilt: higher = brighter/pressed",
@@ -1517,7 +1537,7 @@ fn metrics_bar<'a>(
         f0_chip(pitch),
         metric_chip(
             "Ring",
-            take_timbre_tip("Singer\u{2019}s-formant ring (3 kHz projection): higher carries more"),
+            take_timbre_tip(RING_TIP),
             at(&m.ring),
             m.ring_avg,
             TIMBRE_RING,
@@ -2059,12 +2079,20 @@ fn vowel_panel<'a>(f1: f64, f2: f64, live: bool) -> Element<'a, Message> {
 fn vowel_panel_body<'a>(f1: f64, f2: f64, live: bool) -> Element<'a, Message> {
     let body = responsive(move |size| {
         let room = Size::new(
-            (size.width - VOWEL_READOUTS_WIDTH - VOWEL_GAP).max(0.0),
-            size.height,
+            (size.width - VOWEL_READOUTS_WIDTH - VOWEL_GAP - VOWEL_AXIS).max(0.0),
+            (size.height - VOWEL_AXIS).max(0.0),
         );
         let (w, h) = aspect_fit(room, 1.3);
-        center(
+        // The axes named beside and under the chart: it showed only its
+        // reference vowels, and which way each formant ran was the
+        // singer's guess.
+        let chart = column![
             row![
+                canvas_widget(RotatedLabel {
+                    label: VOWEL_F1_AXIS
+                })
+                .width(VOWEL_AXIS)
+                .height(h),
                 container(
                     canvas_widget(VowelSpacePainter { f1, f2 })
                         .width(Length::Fill)
@@ -2074,10 +2102,29 @@ fn vowel_panel_body<'a>(f1: f64, f2: f64, live: bool) -> Element<'a, Message> {
                 .width(w)
                 .height(h)
                 .style(well_style),
+            ],
+            container(
+                studio_text(VOWEL_F2_AXIS)
+                    .size(type_scale::AXIS)
+                    .color(Studio::TEXT_DISABLED)
+                    .ellipsis(1),
+            )
+            .padding(Padding {
+                left: VOWEL_AXIS,
+                ..Padding::ZERO
+            })
+            .center_x(VOWEL_AXIS + w)
+            .height(VOWEL_AXIS)
+            .align_y(Vertical::Center),
+        ];
+        center(
+            row![
+                chart,
                 Space::new().width(VOWEL_GAP),
-                vowel_readouts(f1, f2, h),
+                // Down to the F2 axis's line, the key level with it.
+                vowel_readouts(f1, f2, h + VOWEL_AXIS),
             ]
-            .height(h),
+            .height(h + VOWEL_AXIS),
         )
         .into()
     });
@@ -2089,26 +2136,38 @@ fn vowel_panel_body<'a>(f1: f64, f2: f64, live: bool) -> Element<'a, Message> {
         .into()
 }
 
-/// The vowel chart's readouts beside it, `height` tall: F1 and F2 at the
-/// playhead (or live), and the chart's key at the foot.
+/// The vowel chart's readouts beside it and its F2 axis, `height` tall:
+/// the vowel nearest, F1 and F2 at the playhead (or live), and the chart's
+/// key at the foot. F1 and F2 have no sub-line: the chart's axes say what
+/// each measures (they read "openness" and "frontness", with no room for
+/// the vowel).
 fn vowel_readouts<'a>(f1: f64, f2: f64, height: f32) -> Element<'a, Message> {
+    let known = |v: f64| v.is_finite() && v > 0.0;
     let hz = |v: f64| {
-        if v.is_finite() && v > 0.0 {
+        if known(v) {
             format!("{} Hz", round_to_i64(v))
         } else {
             "—".to_string()
         }
     };
+    // Named as the Vocal tract tab's vowel map names it ("Vowel · “oh”"),
+    // by its rule: the tab named none, beside a map that did.
+    let vowel = if known(f1) && known(f2) {
+        quoted_vowel(f1 as f32, f2 as f32)
+    } else {
+        "—".to_string()
+    };
     column![
-        readout(Readout::new("F1", hz(f1)).sub("openness")),
-        readout(Readout::new("F2", hz(f2)).sub("frontness")),
+        readout(Readout::new(VOWEL_LABEL, vowel).whole()),
+        readout(Readout::new("F1", hz(f1))),
+        readout(Readout::new("F2", hz(f2))),
         Space::new().height(Length::Fill),
         legend(vec![
             (Swatch::Dot(Studio::TEXT_PRIMARY), "Now".to_string()),
             (Swatch::Dot(Studio::TEXT_DISABLED), "Reference".to_string()),
         ]),
     ]
-    .spacing(14)
+    .spacing(10)
     .width(VOWEL_READOUTS_WIDTH)
     .height(height)
     .into()
@@ -2117,6 +2176,18 @@ fn vowel_readouts<'a>(f1: f64, f2: f64, height: f32) -> Element<'a, Message> {
 /// The vowel readouts' column, and its gap from the chart.
 const VOWEL_READOUTS_WIDTH: f32 = 140.0;
 const VOWEL_GAP: f32 = 24.0;
+
+/// The Vowel tab's readout of the vowel nearest.
+pub const VOWEL_LABEL: &str = "Vowel";
+
+/// The vowel chart's axes: F1 runs down (more open lower), F2 right to
+/// left (more front leftward), each arrow pointing the way it grows. The
+/// F1 one reads bottom to top, beside the chart.
+pub const VOWEL_F1_AXIS: &str = "\u{2190} Openness (F1)";
+pub const VOWEL_F2_AXIS: &str = "\u{2190} Frontness (F2)";
+
+/// The band beside and under the vowel chart its axes' names sit in.
+const VOWEL_AXIS: f32 = 16.0;
 
 /// `AspectRatio(aspectRatio: ratio)` in a box of `size`: as wide as fits,
 /// then as tall as the ratio allows.
