@@ -1259,6 +1259,21 @@ fn the_chevron_and_the_track_menu_say_what_they_are_in_a_tooltip() {
     }
 }
 
+// The red dot on the selected take's header said nothing of what it
+// meant; it says, in a tooltip, that Record goes to that take.
+#[test]
+fn the_armed_takes_red_dot_says_record_goes_to_it() {
+    // On a selected header, whose fill is the tip's, the tip shows as the
+    // pixels it changes.
+    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
+    let track = take("t1", 5000, Vec::new());
+    let view = || -> Element<'_, Message> { row_of(&track).selected(true).armed(true).into() };
+    let at = sim(view()).find(ARMED).expect(ARMED).bounds().center();
+    assert!(tip_fades_in(WINDOW, at, view));
+    // Not armed: no dot.
+    assert!(sim(row_of(&track).selected(true)).find(ARMED).is_err());
+}
+
 // A bus and its copy read alike in the arrange: both headers read "Long
 // Reverb Hall Bus Nam…", with no tooltip. A header's name (a take's and a
 // bus's) is cut in the middle, so its end shows, and a tooltip has it

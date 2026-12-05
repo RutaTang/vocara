@@ -754,10 +754,10 @@ fn header<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
         top = top.push(disclose_button(r.expanded, r.expandable));
     }
     if r.armed {
-        top = top.push(
-            container(Space::new().width(7).height(7))
-                .style(|_| boxed(Some(Studio::RECORD), 3.5, None)),
-        );
+        // A red dot alone did not say what it meant: its tooltip does.
+        let dot = container(Space::new().width(7).height(7))
+            .style(|_| boxed(Some(Studio::RECORD), 3.5, None));
+        top = top.push(labelled(material_tooltip(dot, ARMED, 6.0), ARMED));
     }
     top = top
         .push(header_name(r.label.clone()))
@@ -838,6 +838,10 @@ pub fn header_taps<'a, M: Clone + 'a>(
     .interaction(mouse::Interaction::Pointer)
     .into()
 }
+
+/// The armed take's red dot's tooltip (and label): the selected take is
+/// the one Record records into.
+pub const ARMED: &str = "Record goes to this take";
 
 /// The add-note button's tooltip (and label).
 pub const ADD_NOTE: &str = "Add note at playhead";
