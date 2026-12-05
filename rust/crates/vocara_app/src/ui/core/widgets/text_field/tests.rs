@@ -2049,6 +2049,85 @@ fn a_selection_scrolled_from_its_end_keeps_its_highlight_when_the_lines_are_shap
     assert!(near(after, shown), "{after:?}, not {shown:?}");
 }
 
+/// A ⇧-drag after a double click (by words) scrolls the field to the end
+/// it moves, in the frame it moves it, as a drag by characters does; so
+/// does a ⇧-click that grows a selection by lines. The field grows such a
+/// selection itself, not through its owner, and was not laid out again:
+/// it stayed put until some later layout scrolled it on its own.
+#[test]
+fn a_shift_drag_by_words_and_a_shift_click_by_lines_scroll_to_the_moving_end() {
+    let text = "alpha beta gamma\nsecond line\nthird line\nfourth line";
+    let shift = |down: bool| {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(if down {
+            keyboard::Modifiers::SHIFT
+        } else {
+            keyboard::Modifiers::empty()
+        }))
+    };
+    let width = |text: &str| {
+        laid(&spec(text, 12.0, font::REGULAR), f32::INFINITY)
+            .min_bounds
+            .width
+    };
+    // After `text` on the `row`th 16 px row: the third shows its top half.
+    let on = |row: f32, text: &str| Point::new(TEXT_X + width(text), LINE_TOP + 16.0 * row + 4.0);
+    let run = |window: &mut Window, content: &mut Content, at: Point, events: &[Event]| {
+        let (messages, _) = window.run(prose_lines(content, 2.5), at, events, tick());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+    };
+    let [down, up] = click();
+
+    let mut content = Content::with_text(text);
+    let mut window = window();
+    for _ in 0..2 {
+        run(&mut window, &mut content, on(0.0, "alpha be"), &click());
+    }
+    assert_eq!(content.selection().as_deref(), Some("beta"));
+    run(
+        &mut window,
+        &mut content,
+        on(0.0, "alpha beta ga"),
+        &[shift(true), down.clone()],
+    );
+    assert_eq!(content.selection().as_deref(), Some("beta gamma"));
+    assert_eq!(content.scroll(), (0, 0.0));
+    run(&mut window, &mut content, on(2.0, "thi"), &[]);
+    assert_eq!(
+        content.selection().as_deref(),
+        Some("beta gamma\nsecond line\nthird")
+    );
+    assert_ne!(content.scroll(), (0, 0.0), "the drag's frame");
+    run(
+        &mut window,
+        &mut content,
+        on(2.0, "thi"),
+        &[up.clone(), shift(false)],
+    );
+
+    // A ⇧-click after a triple click.
+    let mut content = Content::with_text(text);
+    let mut window = self::window();
+    for _ in 0..3 {
+        run(&mut window, &mut content, on(0.0, "alpha be"), &click());
+    }
+    assert_eq!(content.selection().as_deref(), Some("alpha beta gamma"));
+    run(
+        &mut window,
+        &mut content,
+        on(2.0, "thi"),
+        &[shift(true), down, up, shift(false)],
+    );
+    assert_eq!(
+        content.selection().as_deref(),
+        Some("alpha beta gamma\nsecond line\nthird line")
+    );
+    assert_ne!(content.scroll(), (0, 0.0), "the click's frame");
+}
+
 /// `named` pressed with `modifiers` held, as winit reports it: the
 /// modifiers, the key with them and no text, the modifiers let go.
 fn held(modifiers: keyboard::Modifiers, named: Named) -> [Event; 3] {

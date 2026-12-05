@@ -1668,6 +1668,12 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
 
                     match action {
                         Some(action) => sink.act(action, shell),
+                        // A ⇧-click's selection grown here, not through the
+                        // owner: laid out again to scroll to its end.
+                        None if expanded.is_some() => {
+                            shell.invalidate_layout();
+                            shell.request_redraw();
+                        }
                         None => shell.request_redraw(),
                     }
                     shell.capture_event();
@@ -1676,6 +1682,11 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                     Some(pivot) if state.granularity != Granularity::Character => {
                         let _ =
                             self.expand_selection(position, true, state.granularity, Some(pivot));
+                        // Laid out again, so the field scrolls to the end
+                        // it moved, as a character drag's does through its
+                        // owner: it stayed put until some later layout
+                        // scrolled it on its own.
+                        shell.invalidate_layout();
                         shell.request_redraw();
                     }
                     _ => sink.act(Action::Drag(position), shell),
