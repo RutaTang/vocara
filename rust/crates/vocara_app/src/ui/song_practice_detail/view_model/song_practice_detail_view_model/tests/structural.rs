@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use vocara_model::models::audio_track::{AudioTrack, AudioTrackKind};
 use vocara_model::models::practice_note::PracticeNote;
-use vocara_model::models::song_practice::SongPractice;
+use vocara_model::models::song_practice::{timeline_for, SongPractice};
 use vocara_model::models::technique_marker::TechniqueMarker;
 use vocara_services::audio_dsp::write_wav_mono;
 use vocara_services::engine::media::MAX_PLAYBACK_DURATION;
@@ -1104,6 +1104,34 @@ fn a_delete_on_another_device_fits_the_timeline_and_holds_the_playhead() {
     s.settle();
     assert_eq!(s.practice().title, "Renamed");
     assert_eq!(s.practice().timeline_duration_ms, 18_400);
+}
+
+// Another device deleted the backing and recorded a short take, and one
+// reload brought both: a clip had come as well as gone, so the reload was
+// not read as a delete, and the page kept the backing's length where Home
+// showed the takes'.
+#[test]
+fn a_delete_and_a_new_take_on_another_device_in_one_reload_fit_the_timeline() {
+    let (f, mut s) = Fixture::open(Setup {
+        practice: backing_over_take(),
+        ..Setup::default()
+    });
+    assert_eq!(
+        s.practice().timeline_duration_ms,
+        timeline_for(24_000),
+        "the backing's"
+    );
+    let mut stored = f.repo.stored();
+    stored.accompaniment = None;
+    let mut short = take("t2", "Take 2", "/pool/t2.wav");
+    short.clips = vec![clip("c2", "/pool/t2.wav", 2000, 5000)];
+    stored.vocal_tracks.push(Arc::new(short));
+    f.repo.s().stored = Some(stored);
+    s.act(|vm| vm.on_remote_applied(&remote("p1")));
+    s.settle();
+    assert!(s.practice().accompaniment.is_none());
+    assert!(s.vm.track_by_id("t2").is_some(), "the new take, taken in");
+    assert_eq!(s.practice().timeline_duration_ms, 18_400, "fitted");
 }
 
 // A split or a merge gives the clips it takes new ids, so a reload read
