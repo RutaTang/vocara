@@ -1995,3 +1995,22 @@ fn the_take_offset_says_a_double_click_resets_it() {
         &format!("{OFFSET_TIP}\n{RESET_HINT}")
     ));
 }
+
+// Settings → Reverb: the slider's tooltip read "Double-click to reset" with
+// nothing above it to say what it would reset.
+#[test]
+fn the_monitor_reverb_tip_names_it_above_its_reset() {
+    use crate::ui::core::widgets::controls::RESET_HINT;
+    use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
+    let size = Size::new(640.0, 120.0);
+    let bounds = Simulator::with_size(iced::Settings::default(), size, reverb_row(0.4))
+        .find(REVERB_SLIDER)
+        .expect("the slider")
+        .bounds();
+    assert!(tip_reads(
+        size,
+        bounds.center(),
+        reverb_row(0.4),
+        &format!("{REVERB_TIP}\n{RESET_HINT}")
+    ));
+}

@@ -1330,13 +1330,16 @@ fn routing_section<'a, M: Clone + 'a>(
             .wrapping(Wrapping::None)
             .into();
         // A double click puts it back at 0 dB, where a new send starts, as
-        // the volume beside it and the faders go back to theirs.
+        // the volume beside it and the faders go back to theirs. Its
+        // tooltip names it, as the volume's does: the reset hint alone
+        // read as a line cut from something longer.
         let slider: Element<'a, M> = thin_slider(
             send_fader_value(send.level_db) as f32,
             move |v| on(level_channel.send_level(i, send_level_at(f64::from(v)))),
             on(Message::CommitFx),
         )
         .reset_to(send_fader_value(0.0) as f32)
+        .tip(SEND_LEVEL_TIP)
         .into();
         let remove: Element<'a, M> = icon_button(Icon::X, on(channel.remove_send(i)))
             .panel()
@@ -1412,6 +1415,9 @@ pub const EMPTY_SLOT: &str = "None";
 
 /// A send's remove button's tooltip.
 pub const REMOVE_SEND: &str = "Remove send";
+
+/// A send's level slider's tooltip's first line.
+pub const SEND_LEVEL_TIP: &str = "Send level";
 
 /// A `size` px disc (the scorecard's pass / warn dot).
 fn disc<'a, M: 'a>(size: f32, color: Color) -> Element<'a, M> {
