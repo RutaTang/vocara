@@ -445,19 +445,21 @@ fn a_double_click_on_a_cards_trash_neither_answers_nor_closes_its_delete_dialog(
         let messages = ui.into_messages().collect();
         feed(&mut app, messages);
         assert_eq!(app.dialogs(), 1, "{label}: the dialog is up");
-        // The window draws it, and the second click comes down on it.
+        // The window draws it, and the second click comes down on it: at
+        // once, and 400 ms on (a Mac's double click can be 0.5 s apart).
         let mut ui = over(&app, size, at);
         let t0 = Instant::now();
         let _ = ui.simulate([frame(t0)]);
         let _ = ui.simulate(click_at.clone());
-        let _ = ui.simulate([frame(t0 + confirm_dialog::SETTLE / 2)]);
+        let _ = ui.simulate([frame(t0 + std::time::Duration::from_millis(400))]);
+        let _ = ui.simulate(click_at.clone());
         let messages: Vec<app::Message> = ui.into_messages().collect();
         feed(&mut app, messages);
         assert_eq!(app.dialogs(), 1, "{label}: the dialog stays");
         assert_eq!(practices(), 16, "{label}: nothing deleted");
         // A click once it has settled is its answer.
         let mut ui = over(&app, size, at);
-        let _ = ui.simulate([frame(t0), frame(t0 + confirm_dialog::SETTLE)]);
+        let _ = ui.simulate([frame(t0), frame(t0 + confirm_dialog::settle())]);
         let _ = ui.simulate(click_at.clone());
         let messages: Vec<app::Message> = ui.into_messages().collect();
         feed(&mut app, messages);

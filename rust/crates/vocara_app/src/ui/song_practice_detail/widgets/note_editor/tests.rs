@@ -203,7 +203,7 @@ fn click_barrier(ui: &mut Simulator<'_, Message>) {
 /// that click's second press neither cancels nor saves it.
 #[test]
 fn it_takes_no_click_while_it_settles() {
-    use confirm_dialog::SETTLE;
+    let settle = confirm_dialog::settle();
     use iced::time::Instant;
     use iced::window::RedrawRequest;
     let frame = |at| iced::Event::Window(iced::window::Event::RedrawRequested(at));
@@ -213,7 +213,7 @@ fn it_takes_no_click_while_it_settles() {
     // Its first frame asks for one by the end of the settle.
     let asked = confirm_dialog::testing::frames_ask(editor.view(), &[t0]);
     assert!(
-        matches!(asked[..], [RedrawRequest::At(at)] if at <= t0 + SETTLE),
+        matches!(asked[..], [RedrawRequest::At(at)] if at <= t0 + settle),
         "{asked:?}"
     );
     let steps = drive(&mut editor, |ui| {
@@ -225,7 +225,7 @@ fn it_takes_no_click_while_it_settles() {
     });
     assert_eq!(steps, []);
     let steps = drive(&mut editor, |ui| {
-        let _ = ui.simulate([frame(t0), frame(t0 + SETTLE)]);
+        let _ = ui.simulate([frame(t0), frame(t0 + settle)]);
         ui.click("Cancel").expect("the cancel button");
     });
     assert_eq!(steps, [Step::Closed(None)]);

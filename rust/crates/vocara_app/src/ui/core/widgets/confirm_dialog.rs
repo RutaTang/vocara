@@ -691,15 +691,37 @@ pub fn barrier<'a, M: Clone + 'a>(
 }
 
 /// How long after the frame that first draws it a modal takes no click
-/// ([`settling`]): a double click's interval (`gesture::DOUBLE_TAP_TIMEOUT`).
-/// A user who means to answer a dialog, or to dismiss it, has read it
-/// first; the second press of the double click that opened it has not.
-/// (macOS has no tap on a sheet's backdrop to lose: a double click there
-/// leaves the sheet up.)
-pub const SETTLE: Duration = DOUBLE_TAP_TIMEOUT;
+/// ([`settling`]): the system's double-click interval, as the user set it
+/// (`vocara_services::double_click`), held to [`SETTLE_RANGE`], else
+/// [`SETTLE_DEFAULT`]. A user who means to answer a dialog, or to dismiss
+/// it, has read it first; the second press of the double click that opened
+/// it has not. (macOS has no tap on a sheet's backdrop to lose: a double
+/// click there leaves the sheet up.)
+pub fn settle() -> Duration {
+    settle_for(vocara_services::double_click::interval())
+}
+
+/// [`settle`] where the system's double-click interval is `system`. The
+/// app's own double tap's (`gesture::DOUBLE_TAP_TIMEOUT`, 300 ms) was the
+/// settle once, and a double click 400 ms apart, well within a Mac's
+/// default 0.5 s, closed the dialog its first click opened.
+pub fn settle_for(system: Option<Duration>) -> Duration {
+    let (shortest, longest) = SETTLE_RANGE;
+    system.map_or(SETTLE_DEFAULT, |interval| interval.clamp(shortest, longest))
+}
+
+/// The settle where the system does not say: a Mac's default double-click
+/// interval.
+pub const SETTLE_DEFAULT: Duration = Duration::from_millis(500);
+
+/// What the system's interval is held to: never shorter than the app's own
+/// double tap, nor longer than 1.5 s, past which a dialog deaf to the
+/// pointer reads as hung (System Settings goes up to 5 s). Its keys work
+/// from its first frame all the same.
+pub const SETTLE_RANGE: (Duration, Duration) = (DOUBLE_TAP_TIMEOUT, Duration::from_millis(1500));
 
 /// `modal` (a barrier over the whole window and the card over it), which
-/// takes no click for [`SETTLE`] after the frame that first draws it: a
+/// takes no click for [`settle`] after the frame that first draws it: a
 /// dialog a click opens comes up within a double click's interval, and the
 /// double click's second press came down on whatever of it lay under the
 /// pointer. On the barrier it closed the dialog it had just opened; on the
@@ -721,26 +743,30 @@ pub const SETTLE: Duration = DOUBLE_TAP_TIMEOUT;
 pub fn settling<'a, M: 'a>(modal: impl Into<Element<'a, M>>) -> Element<'a, M> {
     Element::new(Settling {
         content: modal.into(),
+        settle: settle(),
     })
 }
 
 struct Settling<'a, M> {
     content: Element<'a, M>,
+    /// How long it settles, from its first frame ([`settle`]).
+    settle: Duration,
 }
 
 /// A [`settling`] modal's state.
 #[derive(Debug, Default)]
 struct Settle {
-    /// The frame that first drew it.
-    shown: Option<iced::time::Instant>,
-    /// Whether the last frame came within [`SETTLE`] of `shown`.
+    /// When it settles: its settle after the frame that first drew it.
+    settles: Option<iced::time::Instant>,
+    /// Whether the last frame came before then.
     settling: bool,
 }
 
 impl Settle {
-    /// A frame at `at`: when it settles, while it is still settling.
-    fn frame(&mut self, at: iced::time::Instant) -> Option<iced::time::Instant> {
-        let settles = *self.shown.get_or_insert(at) + SETTLE;
+    /// A frame at `at`, for a modal that settles over `settle`: when it
+    /// settles, while it is still settling.
+    fn frame(&mut self, at: iced::time::Instant, settle: Duration) -> Option<iced::time::Instant> {
+        let settles = *self.settles.get_or_insert(at + settle);
         self.settling = at < settles;
         self.settling.then_some(settles)
     }
@@ -848,7 +874,7 @@ impl<M> Widget<M, Theme, Renderer> for Settling<'_, M> {
     ) {
         let settle = tree.state.downcast_mut::<Settle>();
         if let Event::Window(window::Event::RedrawRequested(at)) = event {
-            if let Some(settles) = settle.frame(*at) {
+            if let Some(settles) = settle.frame(*at, self.settle) {
                 shell.request_redraw_at(settles);
             }
         } else if settle.settling && is_press(event) {
@@ -1430,6 +1456,23 @@ mod tests {
         Event::Window(window::Event::RedrawRequested(at))
     }
 
+    /// The settle was the app's own double tap's 300 ms, and a double click
+    /// 400 ms apart, within a Mac's default 0.5 s, closed the dialog its
+    /// first click opened. It follows the system's interval now, held to
+    /// its range, and a Mac's default where the system does not say.
+    #[test]
+    fn the_settle_is_the_systems_double_click_interval_within_its_range() {
+        let ms = Duration::from_millis;
+        assert_eq!(settle_for(None), ms(500));
+        assert_eq!(settle_for(Some(ms(800))), ms(800));
+        assert_eq!(settle_for(Some(ms(150))), ms(300), "the app's own");
+        assert_eq!(settle_for(Some(Duration::from_secs(5))), ms(1500));
+        // Off macOS the system does not say.
+        if cfg!(not(target_os = "macos")) {
+            assert_eq!(settle(), SETTLE_DEFAULT);
+        }
+    }
+
     /// The double click that opened a dialog (a card's trash): its second
     /// press came down on whatever of the dialog had come up under it. On
     /// the barrier, or on Cancel, it closed the dialog it had just opened;
@@ -1441,17 +1484,18 @@ mod tests {
         use iced::window::RedrawRequest;
         let click = [press(Button::Left), release(Button::Left)];
         let t0 = Instant::now();
+        let settle = settle();
         let state = DialogState::new(ConfirmDialog::new("Delete?"));
         // It asks for the frame at which it settles: nothing else would
         // come while the pointer rests.
         assert_eq!(
             testing::frames_ask(
                 state.view(),
-                &[t0, t0 + SETTLE / 2, t0 + SETTLE, t0 + 2 * SETTLE]
+                &[t0, t0 + settle / 2, t0 + settle, t0 + 2 * settle]
             ),
             [
-                RedrawRequest::At(t0 + SETTLE),
-                RedrawRequest::At(t0 + SETTLE),
+                RedrawRequest::At(t0 + settle),
+                RedrawRequest::At(t0 + settle),
                 RedrawRequest::Wait,
                 RedrawRequest::Wait,
             ]
@@ -1473,12 +1517,12 @@ mod tests {
             ui.point_at(*at);
             let _ = ui.simulate([frame(t0)]);
             let _ = ui.simulate(click.clone());
-            let _ = ui.simulate([frame(t0 + SETTLE - Duration::from_millis(1))]);
+            let _ = ui.simulate([frame(t0 + settle - Duration::from_millis(1))]);
             let _ = ui.simulate(click.clone());
             // A press while it settles is no click, however late its
             // release.
             let _ = ui.simulate([press(Button::Left)]);
-            let _ = ui.simulate([frame(t0 + SETTLE)]);
+            let _ = ui.simulate([frame(t0 + settle)]);
             let _ = ui.simulate([release(Button::Left)]);
             assert_eq!(ui.into_messages().count(), 0, "settling, on {name}");
         }
@@ -1486,7 +1530,7 @@ mod tests {
         for (name, at, answer) in spots {
             let mut ui = iced_test::simulator(state.view());
             ui.point_at(at);
-            let _ = ui.simulate([frame(t0), frame(t0 + SETTLE)]);
+            let _ = ui.simulate([frame(t0), frame(t0 + settle)]);
             let _ = ui.simulate(click.clone());
             assert_eq!(ui.into_messages().collect::<Vec<_>>(), [answer], "{name}");
         }
