@@ -1155,13 +1155,24 @@ impl State {
         restored
     }
 
-    /// Takes in that an edit of `kind` is published, the text and caret
-    /// `content`'s now; the view around shows the caret after it.
-    fn record(&mut self, content: &Content, kind: Kind) {
-        let before = Snapshot {
+    /// The text and caret `content` holds once its owner has put in the
+    /// undo or redo published last, while it waits for that; else its
+    /// own. The owner performs edits only after the update that publishes
+    /// them: a second ⌘Z of a key repeating faster than the frames went
+    /// from the text before the first, which the history took for a text
+    /// put in from outside, so it forgot every step.
+    fn current(&self, content: &Content) -> Snapshot<Cursor> {
+        self.restore.clone().unwrap_or_else(|| Snapshot {
             text: content.text(),
             cursor: content.cursor(),
-        };
+        })
+    }
+
+    /// Takes in that an edit of `kind` is published, the text and caret
+    /// `content`'s now (an undo's waiting, [`State::current`]); the view
+    /// around shows the caret after it.
+    fn record(&mut self, content: &Content, kind: Kind) {
+        let before = self.current(content);
         self.pending.get_or_insert_with(|| before.text.clone());
         self.history.record(before, kind, Instant::now());
         self.schedule(true);
@@ -1730,10 +1741,9 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                     // grows by characters.
                     state.granularity = Granularity::Character;
                     if !self.read_only {
-                        let current = Snapshot {
-                            text: self.content.text(),
-                            cursor: self.content.cursor(),
-                        };
+                        // From the text the last ⌘Z puts back, when its
+                        // owner has yet to put it in.
+                        let current = state.current(self.content);
                         let step = if redo {
                             state.history.redo(current)
                         } else {

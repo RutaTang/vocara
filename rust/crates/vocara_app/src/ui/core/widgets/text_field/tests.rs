@@ -2234,6 +2234,42 @@ fn a_click_under_the_text_of_a_field_that_shows_it_all_goes_to_its_end() {
     }
 }
 
+/// ⌘Z pressed again before the owner has put the last undo's text in (a
+/// key repeating faster than the frames) goes back a further step, from
+/// the text that undo puts back; so does ⇧⌘Z. It went from the text before
+/// the undo, which the history took for a text put in from outside: it
+/// forgot every step, and neither key did anything after.
+#[test]
+fn undo_and_redo_pressed_again_before_a_frame_walk_on_through_the_steps() {
+    let mut window = window();
+    let mut content = Content::new();
+    let at = Point::new(TEXT_X + 1.0, MIDDLE);
+    let run = |window: &mut Window, content: &mut Content, events: &[Event]| {
+        let (messages, _) = window.run(prose(content, false), at, events, tick());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        window.run(prose(content, false), at, &[], tick());
+    };
+    run(&mut window, &mut content, &click());
+    // Four steps: a paste is a step of its own.
+    for word in ["one ", "two ", "three ", "four "] {
+        window.board = Board(Some(word.into()));
+        run(&mut window, &mut content, &command_letter("v"));
+    }
+    assert_eq!(content.text(), "one two three four ");
+    let thrice = |redo: bool| -> Vec<Event> { (0..3).flat_map(|_| command_z(redo)).collect() };
+    run(&mut window, &mut content, &thrice(false));
+    assert_eq!(content.text(), "one ");
+    run(&mut window, &mut content, &thrice(true));
+    assert_eq!(content.text(), "one two three four ");
+    // The steps are all still there.
+    run(&mut window, &mut content, &command_z(false));
+    assert_eq!(content.text(), "one two three ");
+}
+
 /// `named` pressed with `modifiers` held, as winit reports it: the
 /// modifiers, the key with them and no text, the modifiers let go.
 fn held(modifiers: keyboard::Modifiers, named: Named) -> [Event; 3] {
