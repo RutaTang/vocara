@@ -2169,7 +2169,12 @@ fn after_an_input_methods_text_or_an_undo_a_shift_click_grows_by_characters() {
         &[Event::InputMethod(commit)],
     );
     assert_eq!(content.text(), "alpha é gamma");
-    run(&mut window, &mut content, first("alpha é gam"), &shift_click);
+    run(
+        &mut window,
+        &mut content,
+        first("alpha é gam"),
+        &shift_click,
+    );
     assert_eq!(content.selection().as_deref(), Some(" gam"));
 
     // ⌘Z after a double click: "X" typed at the end taken back.
@@ -2182,7 +2187,12 @@ fn after_an_input_methods_text_or_an_undo_a_shift_click_grows_by_characters() {
     for _ in 0..2 {
         run(&mut window, &mut content, first("alpha be"), &click());
     }
-    run(&mut window, &mut content, first("alpha be"), &command_z(false));
+    run(
+        &mut window,
+        &mut content,
+        first("alpha be"),
+        &command_z(false),
+    );
     assert_eq!(content.text(), "alpha beta gamma");
     run(&mut window, &mut content, first("alpha be"), &shift_click);
     assert_eq!(content.selection().as_deref(), Some("ta gamma"));
