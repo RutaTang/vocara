@@ -647,10 +647,74 @@ pub fn below_scale(peak: Option<f64>) -> bool {
     peak.is_some_and(|peak| peak < DYN_LO)
 }
 
-/// The loudness plot's dBFS labels ([`dyn_scale_marks`]) in `TEXT_FAINT`,
+/// A label of the loudness plot's scale, as [`dyn_scale_labels`] places it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DynLabel {
+    /// Its level (dBFS).
+    pub db: f64,
+    /// What it reads.
+    pub text: String,
+    /// How it sits on its level's height: hanging from it (the top's),
+    /// standing on it (the foot's) or centred on it.
+    pub align_y: Vertical,
+    /// Its box's top and bottom, down from the plot's top.
+    pub top: f64,
+    pub bottom: f64,
+}
+
+/// The least room between two of the loudness plot's scale labels: two
+/// that touched read as one.
+const DYN_LABEL_GAP: f64 = 2.0;
+
+/// The labels of the loudness plot's scale ([`dyn_scale_marks`]) on a plot
+/// `height` tall, for labels `label_height` tall: the top's ("0 dBFS")
+/// hanging from the plot's top and the foot's ("−60") standing on its
+/// foot, both always, and each mark between them only where its label,
+/// centred on its guide, clears every label kept above it and the foot's
+/// by [`DYN_LABEL_GAP`]. All six were drawn at any height: on the smallest
+/// dock's plot, about 60 px tall, "0 dBFS" overlapped "−12" and "−48"
+/// overlapped "−60". The guides stay at every mark. (Only a plot under two
+/// labels' height, which no dock leaves it, would have its two ends meet.)
+pub fn dyn_scale_labels(height: f64, label_height: f64) -> Vec<DynLabel> {
+    let marks = dyn_scale_marks();
+    let last = marks.len().saturating_sub(1);
+    let placed: Vec<DynLabel> = marks
+        .into_iter()
+        .enumerate()
+        .map(|(i, (db, text))| {
+            let y = dyn_plot_y(db, height);
+            let (align_y, top) = match i {
+                0 => (Vertical::Top, y),
+                i if i == last => (Vertical::Bottom, y - label_height),
+                _ => (Vertical::Center, y - label_height / 2.0),
+            };
+            DynLabel {
+                db,
+                text,
+                align_y,
+                top,
+                bottom: top + label_height,
+            }
+        })
+        .collect();
+    let foot = placed.last().cloned();
+    let mut kept: Vec<DynLabel> = Vec::new();
+    for (i, label) in placed.into_iter().enumerate() {
+        let clears = |other: &DynLabel| {
+            label.bottom + DYN_LABEL_GAP <= other.top || label.top >= other.bottom + DYN_LABEL_GAP
+        };
+        let end = i == 0 || i == last;
+        if end || (kept.iter().all(clears) && foot.as_ref().is_none_or(clears)) {
+            kept.push(label);
+        }
+    }
+    kept
+}
+
+/// The loudness plot's dBFS labels ([`dyn_scale_labels`]) in `TEXT_FAINT`,
 /// right-aligned 6 px from the column's edge at their levels' heights: the
 /// top's hanging from the plot's top, the foot's standing on its foot, the
-/// rest centred on their guides.
+/// rest centred on their guides, those that fit.
 struct DynScaleLabels;
 
 impl<M> canvas::Program<M> for DynScaleLabels {
@@ -665,27 +729,20 @@ impl<M> canvas::Program<M> for DynScaleLabels {
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
         let size = bounds.size();
+        let font = tabular_font(font::REGULAR);
+        let label_height = text::line_box(font, type_scale::AXIS, text::NATURAL).height;
         vec![cache.draw(renderer, size, |frame| {
-            let marks = dyn_scale_marks();
-            let last = marks.len().saturating_sub(1);
-            for (i, (db, label)) in marks.into_iter().enumerate() {
-                let align_y = match i {
-                    0 => Vertical::Top,
-                    i if i == last => Vertical::Bottom,
-                    _ => Vertical::Center,
-                };
+            let height = f64::from(size.height);
+            for label in dyn_scale_labels(height, f64::from(label_height)) {
                 frame.fill_text(canvas::Text {
-                    content: label,
-                    position: Point::new(
-                        size.width - 6.0,
-                        dyn_plot_y(db, f64::from(size.height)) as f32,
-                    ),
+                    content: label.text,
+                    position: Point::new(size.width - 6.0, dyn_plot_y(label.db, height) as f32),
                     color: Studio::TEXT_FAINT,
                     size: Pixels(type_scale::AXIS),
                     line_height: text::NATURAL,
-                    font: tabular_font(font::REGULAR),
+                    font,
                     align_x: Alignment::Right,
-                    align_y,
+                    align_y: label.align_y,
                     ..canvas::Text::default()
                 });
             }

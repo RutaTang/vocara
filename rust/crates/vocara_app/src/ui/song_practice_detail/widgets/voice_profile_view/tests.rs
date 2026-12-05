@@ -607,6 +607,37 @@ fn the_loudness_plot_reads_dbfs_on_the_span_bars_scale() {
     );
 }
 
+// All six labels were drawn at any height: on the smallest dock's plot,
+// about 60 px tall, "0 dBFS" overlapped "−12" and "−48" overlapped "−60".
+#[test]
+fn a_short_loudness_plot_labels_only_the_marks_whose_labels_clear_each_other() {
+    let label_height = f64::from(
+        text::line_box(tabular_font(font::REGULAR), type_scale::AXIS, text::NATURAL).height,
+    );
+    let texts = |labels: &[DynLabel]| -> Vec<String> {
+        labels.iter().map(|label| label.text.clone()).collect()
+    };
+    let every = ["0 dBFS", "−12", "−24", "−36", "−48", "−60"];
+    assert_eq!(texts(&dyn_scale_labels(200.0, label_height)), every);
+    assert_eq!(
+        texts(&dyn_scale_labels(60.0, label_height)),
+        ["0 dBFS", "−24", "−60"]
+    );
+    for height in (30..=200).map(f64::from) {
+        let labels = dyn_scale_labels(height, label_height);
+        let shown = texts(&labels);
+        // The ends always, in the plot.
+        assert_eq!(shown.first().map(String::as_str), Some("0 dBFS"));
+        assert_eq!(shown.last().map(String::as_str), Some("−60"));
+        assert_eq!(labels[0].top, 0.0);
+        assert_eq!(labels[labels.len() - 1].bottom, height);
+        // Top to bottom, none over another.
+        for pair in labels.windows(2) {
+            assert!(pair[0].bottom < pair[1].top, "{height} px: {shown:?}");
+        }
+    }
+}
+
 // A take whose loudest moment is under −60 dBFS still has frames counted
 // as sung (their gate is under the take's own loudest): it drew flat on
 // the plot's foot, the span bar's ends pinned there, with nothing saying
