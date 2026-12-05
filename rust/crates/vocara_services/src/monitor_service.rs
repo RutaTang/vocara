@@ -74,6 +74,34 @@ pub struct LiveDynamics {
     pub range_db: f64,
 }
 
+/// The session's sums over the steady voiced frames, which the Live
+/// averages divide.
+#[derive(Clone, Copy, Debug, Default)]
+struct SteadySums {
+    ring: f64,
+    tilt: f64,
+    cpp: f64,
+    n: usize,
+    /// The H1−H2 sum over the same frames, and how many had one (H1−H2
+    /// needs its harmonics found), as a take's average counts it.
+    h1h2: f64,
+    h1h2_n: usize,
+}
+
+impl SteadySums {
+    /// Counts a steady frame's (ring, tilt, cpp, H1−H2).
+    fn add(&mut self, (ring, tilt, cpp, h1h2): (f64, f64, f64, f64)) {
+        self.ring += ring;
+        self.tilt += tilt;
+        self.cpp += cpp;
+        self.n += 1;
+        if h1h2.is_finite() {
+            self.h1h2 += h1h2;
+            self.h1h2_n += 1;
+        }
+    }
+}
+
 /// The monitor's rolling state, read through [`MonitorService::read`]. The
 /// getters are Dart's; mutation goes through [`MonitorService`] only.
 pub struct MonitorState {
@@ -113,18 +141,11 @@ pub struct MonitorState {
     // boundary, as a take's averages leave them out
     // (`VoiceMetrics::steady_frames`). Counting every voiced frame, the
     // Live and Take "avg" of the same singing read differently.
-    ring_sum: f64,
-    tilt_sum: f64,
-    cpp_sum: f64,
-    active_n: usize,
+    sums: SteadySums,
     /// The take's steady rule over the frames as they come (each run's
     /// edges and note changes left out: `SteadyStream`), handing back each
     /// steady frame's (ring, tilt, cpp, H1−H2) to count.
     steady: SteadyStream<(f64, f64, f64, f64)>,
-    /// The H1−H2 sum over the same frames, and how many had one (H1−H2
-    /// needs its harmonics found), as a take's average counts it.
-    h1h2_sum: f64,
-    h1h2_n: usize,
     // Running LTAS accumulator: per-bin power sum (10^(dB/10)) over voiced
     // columns, plus the voiced-column count, for the live average spectrum.
     ltas_pow: Option<Vec<f64>>,
@@ -188,13 +209,8 @@ impl MonitorState {
             tilt: f64::NAN,
             cpp: f64::NAN,
             cur_h1h2: f64::NAN,
-            ring_sum: 0.0,
-            tilt_sum: 0.0,
-            cpp_sum: 0.0,
-            active_n: 0,
+            sums: SteadySums::default(),
             steady,
-            h1h2_sum: 0.0,
-            h1h2_n: 0,
             ltas_pow: None,
             ltas_n: 0,
             reg_chest: 0,
@@ -359,32 +375,32 @@ impl MonitorState {
     }
 
     pub fn ring_avg(&self) -> f64 {
-        self.average(self.ring_sum)
+        self.average(self.sums.ring)
     }
 
     pub fn tilt_avg(&self) -> f64 {
-        self.average(self.tilt_sum)
+        self.average(self.sums.tilt)
     }
 
     pub fn cpp_avg(&self) -> f64 {
-        self.average(self.cpp_sum)
+        self.average(self.sums.cpp)
     }
 
     /// The session's H1−H2 average over the frames the other averages
     /// count that have one; NaN until one has.
     pub fn h1h2_avg(&self) -> f64 {
-        if self.h1h2_n == 0 {
+        if self.sums.h1h2_n == 0 {
             f64::NAN
         } else {
-            self.h1h2_sum / self.h1h2_n as f64
+            self.sums.h1h2 / self.sums.h1h2_n as f64
         }
     }
 
     fn average(&self, sum: f64) -> f64 {
-        if self.active_n == 0 {
+        if self.sums.n == 0 {
             f64::NAN
         } else {
-            sum / self.active_n as f64
+            sum / self.sums.n as f64
         }
     }
 
@@ -462,12 +478,7 @@ impl MonitorState {
         self.act.clear();
         self.voiced.clear();
         self.loud.clear();
-        self.ring_sum = 0.0;
-        self.tilt_sum = 0.0;
-        self.cpp_sum = 0.0;
-        self.active_n = 0;
-        self.h1h2_sum = 0.0;
-        self.h1h2_n = 0;
+        self.sums = SteadySums::default();
         self.steady.clear();
         self.ltas_pow = None;
         self.ltas_n = 0;
@@ -562,16 +573,7 @@ impl MonitorState {
             self.steady.push(
                 voiced.then_some(f.f0),
                 (f.ring, f.tilt, f.cpp, f.h1h2),
-                |(ring, tilt, cpp, h1h2)| {
-                    self.ring_sum += ring;
-                    self.tilt_sum += tilt;
-                    self.cpp_sum += cpp;
-                    self.active_n += 1;
-                    if h1h2.is_finite() {
-                        self.h1h2_sum += h1h2;
-                        self.h1h2_n += 1;
-                    }
-                },
+                |frame| self.sums.add(frame),
             );
             if voiced {
                 // Accumulate the LTAS power sum over voiced columns.
@@ -606,6 +608,14 @@ impl MonitorState {
         if !self.active {
             return;
         }
+        // The frames end here, as a take's end does: a note still sounding
+        // ends its run, and its frames still waiting on the frames to come
+        // are decided now. Left undecided, its last quarter second never
+        // reached the averages, which then read differently from a take of
+        // the same singing until the next start. Every end of the stream
+        // comes here: Live switched off, a recording taking the input, the
+        // input device lost.
+        self.steady.finish(|frame| self.sums.add(frame));
         self.active = false;
         self.level = 0.0;
         self.notify();
@@ -895,6 +905,44 @@ mod tests {
         let (h1h2, with) = steady_sum(&frames, |f| f.h1h2);
         assert!(with > 0);
         assert_eq!(m.h1h2_avg(), h1h2 / with as f64);
+    }
+
+    // Monitoring stopped while a note still sounded: its last frames were
+    // waiting on the frames to come, which never came, so the averages left
+    // out the end of the note that a take of the same singing counts (a
+    // take's end reads as silence). A short note alone read "—" for good.
+    #[test]
+    fn live_averages_stopped_mid_note_count_its_end_as_a_take_does() {
+        for seconds in [1.0, 0.3] {
+            let data = sine((48000.0 * seconds) as usize, 220.0, SR);
+            let monitor = live(&data);
+            let mut analyzer = LiveVoiceAnalyzer::new(SAMPLE_RATE, AnalysisParams::default());
+            let mut frames: Vec<LiveFrame> = Vec::new();
+            for chunk in data.chunks(512) {
+                analyzer.add_samples(chunk, |f| frames.push(f));
+            }
+            let reach = vocara_model::models::voice_metrics::steady_reach(512, 2048, SR);
+            // Before the stop, the frames up to `reach` from the end are
+            // decided; the take counts more.
+            let decided = frames.len().saturating_sub(reach);
+            let (_, counted) = steady_sum_before(&frames, decided, |f| f.ring);
+            let (ring, n) = steady_sum(&frames, |f| f.ring);
+            assert!(n > counted, "{seconds} s: frames still waiting at the stop");
+            assert_eq!(monitor.read().ring_avg().is_nan(), counted == 0);
+            monitor.stop();
+            let m = monitor.read();
+            assert_eq!(m.ring_avg(), ring / n as f64, "{seconds} s");
+            let (tilt, _) = steady_sum(&frames, |f| f.tilt);
+            assert_eq!(m.tilt_avg(), tilt / n as f64);
+            let (cpp, _) = steady_sum(&frames, |f| f.cpp);
+            assert_eq!(m.cpp_avg(), cpp / n as f64);
+            let (h1h2, with) = steady_sum(&frames, |f| f.h1h2);
+            assert_eq!(m.h1h2_avg(), h1h2 / with as f64);
+            drop(m);
+            // Stopped, a second stop counts nothing twice.
+            monitor.stop();
+            assert_eq!(monitor.read().ring_avg(), ring / n as f64);
+        }
     }
 
     // A note change inside a phrase cuts it, as a take's is cut: the frames

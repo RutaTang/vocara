@@ -237,8 +237,37 @@ pub const NOTE_CHANGE_MS: f64 = 80.0;
 /// (4.5 times a second: 111 ms). A vibrato swings as far and as fast as a
 /// step (a semitone and a half either way, 7.5 times a second, moves three
 /// semitones in 67 ms), but comes back across any level it crosses within
-/// half its cycle on one side or the other; a new note stays.
+/// half its cycle on one side or the other; a new note stays. Unless the
+/// new note and the old are sung with a vibrato as wide as the step
+/// between them (a semitone, with half a semitone or more either way):
+/// then both swing back across its middle, and no frame stays past it
+/// ([`NOTE_LEVEL_MS`]).
 pub const NOTE_HOLD_MS: f64 = 128.0;
+
+/// How long the pitch is read over on either side of a note change sung
+/// with a vibrato as wide as the change ([`note_changes`]): about one
+/// vibrato cycle (4.8 times a second), so that the highest and the lowest
+/// pitch over it are a peak and a trough, wherever the cycle starts, and
+/// their middle is the note's. Over a vibrato alone that middle is the
+/// same on both sides, at any rate from 3.5 to 7.5 times a second and up
+/// to a semitone and a half either way: it moves by 0.3 semitone at most,
+/// for the slowest and widest, of which this holds three quarters of a
+/// cycle.
+pub const NOTE_LEVEL_MS: f64 = 210.0;
+
+/// How far the middle of the pitch's range over [`NOTE_LEVEL_MS`] moves
+/// across a note change sung with a vibrato: three quarters of
+/// [`NOTE_CHANGE_SEMITONES`], for a vibrato read over less than its cycle
+/// strays from its note's middle (see [`NOTE_LEVEL_MS`]).
+pub const NOTE_LEVEL_SEMITONES: f64 = 0.75;
+
+/// How far the top and the bottom of that range each move, the same way,
+/// across a note change sung with a vibrato. A range that only grows or
+/// shrinks moves them apart: a vibrato widening as a note goes on, a
+/// straight tone breaking into one, a stray octave from the pitch tracker,
+/// or a reach holding the two notes of a change a cycle or so away (which
+/// would cut there, not at the change).
+pub const NOTE_RANGE_SEMITONES: f64 = 0.3;
 
 /// `ms` in frames of `hop` samples at `sample_rate`, at least one.
 fn frames_in(ms: f64, hop: i64, sample_rate: i64) -> usize {
@@ -249,28 +278,49 @@ fn frames_in(ms: f64, hop: i64, sample_rate: i64) -> usize {
 }
 
 /// How many frames to either side a frame's steadiness reads
-/// ([`steady_frames_between`] its run's edges and [`note_changes`]).
+/// ([`steady_frames_between`] its run's edges and [`note_changes`]): 25,
+/// 267 ms, at the defaults, how far the live monitor's averages run behind
+/// the voice ([`SteadyStream`]).
 pub fn steady_reach(hop: i64, fft_size: i64, sample_rate: i64) -> usize {
-    timbre_edge_frames(hop, fft_size)
-        + frames_in(NOTE_CHANGE_MS, hop, sample_rate)
-        + frames_in(NOTE_HOLD_MS, hop, sample_rate)
+    let within = frames_in(NOTE_CHANGE_MS, hop, sample_rate);
+    let hold = frames_in(NOTE_HOLD_MS, hop, sample_rate);
+    let level = frames_in(NOTE_LEVEL_MS, hop, sample_rate);
+    timbre_edge_frames(hop, fft_size) + (within + hold).max(level + 1)
 }
 
 /// Per frame of `pitch` (Hz, `None` where unvoiced; frames `hop` samples
-/// apart at `sample_rate`), whether a note change steps into it: the pitch
-/// moves [`NOTE_CHANGE_SEMITONES`] or more within [`NOTE_CHANGE_MS`], from
-/// frame `a` to frame `b`, and the frame is where it passes the move's
-/// middle, every voiced frame from [`NOTE_HOLD_MS`] before `a` up to it
-/// short of the middle and every one from it to that long after `b` past
-/// it. A vibrato is never one, however wide (see [`NOTE_HOLD_MS`]); nor is
-/// a change within the hold of a silence, its frames left to the run's
-/// edges. Pure, and local: whether a frame is one reads only the frames
-/// within [`steady_reach`] less the edges of it.
+/// apart at `sample_rate`), whether a note change steps into it, the frame
+/// where the pitch passes the change's middle. A change either
+///
+/// - stays moved: the pitch moves [`NOTE_CHANGE_SEMITONES`] or more within
+///   [`NOTE_CHANGE_MS`], from frame `a` to frame `b`, and the frame is
+///   where it passes the move's middle, every voiced frame from
+///   [`NOTE_HOLD_MS`] before `a` up to it short of the middle and every
+///   one from it to that long after `b` past it; or,
+/// - sung with a vibrato as wide as the change, moves the vibrato's
+///   middle: the pitch's range over [`NOTE_LEVEL_MS`] before the frame and
+///   over as long after it (the frames next to it, where the pitch moves,
+///   left out) moves the same way, its top and its bottom each by
+///   [`NOTE_RANGE_SEMITONES`] or more and its middle by
+///   [`NOTE_LEVEL_SEMITONES`]; the frame is where the pitch passes the
+///   middle between the two ranges' middles; and the pitch moves half
+///   [`NOTE_CHANGE_SEMITONES`] that way within [`NOTE_CHANGE_MS`] across
+///   it.
+///
+/// A vibrato is never one, however wide and at any rate from 3.5 to 7.5
+/// times a second (see [`NOTE_HOLD_MS`], [`NOTE_LEVEL_MS`]), nor a glide
+/// of a few semitones a second; nor a quick figure (a neighbour note, a
+/// turn) shorter than [`NOTE_HOLD_MS`], or, sung with a vibrato, than its
+/// cycle, which swings back as a vibrato or a trill does; nor a
+/// change within the hold or the reach of a silence, its frames left to
+/// the run's edges. Pure, and local: whether a frame is one reads only the
+/// frames within [`steady_reach`] less the edges of it.
 pub fn note_changes(pitch: &[Option<f64>], hop: i64, sample_rate: i64) -> Vec<bool> {
     let n = pitch.len();
     let mut steps = vec![false; n];
     let within = frames_in(NOTE_CHANGE_MS, hop, sample_rate);
     let hold = frames_in(NOTE_HOLD_MS, hop, sample_rate);
+    let level = frames_in(NOTE_LEVEL_MS, hop, sample_rate);
     let semitones: Vec<Option<f64>> = pitch
         .iter()
         .map(|hz| {
@@ -302,12 +352,61 @@ pub fn note_changes(pitch: &[Option<f64>], hop: i64, sample_rate: i64) -> Vec<bo
             }
         }
     }
+    for (j, step) in steps.iter_mut().enumerate() {
+        *step = *step || moves_under_vibrato(&semitones, j, level, within);
+    }
     steps
+}
+
+/// Whether the middle of a vibrato moves at frame `j` of `semitones` (see
+/// [`note_changes`]): the range of the `level` frames before `j − 1` and
+/// of the `level` after `j`, all voiced, moved; the pitch passes the
+/// middle between them at `j`; and it moves half [`NOTE_CHANGE_SEMITONES`]
+/// that way within `within` frames across `j`.
+fn moves_under_vibrato(semitones: &[Option<f64>], j: usize, level: usize, within: usize) -> bool {
+    let n = semitones.len();
+    if j < level + 1 || j + 1 + level > n {
+        return false;
+    }
+    let range = |frames: std::ops::Range<usize>| {
+        semitones[frames]
+            .iter()
+            .try_fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), p| {
+                p.map(|p| (low.min(p), high.max(p)))
+            })
+    };
+    let (Some(before), Some(after)) = (range(j - 1 - level..j - 1), range(j + 1..j + 1 + level))
+    else {
+        return false;
+    };
+    let (Some(from), Some(to)) = (semitones[j - 1], semitones[j]) else {
+        return false;
+    };
+    let (bottom, top) = (after.0 - before.0, after.1 - before.1);
+    let way = (bottom + top).signum();
+    if (bottom + top) / 2.0 * way < NOTE_LEVEL_SEMITONES
+        || bottom * way < NOTE_RANGE_SEMITONES
+        || top * way < NOTE_RANGE_SEMITONES
+    {
+        return false;
+    }
+    let middle = (before.0 + before.1 + after.0 + after.1) / 4.0;
+    if (from - middle) * way > 0.0 || (to - middle) * way <= 0.0 {
+        return false;
+    }
+    (j.saturating_sub(within)..j).any(|a| {
+        (j..(a + within + 1).min(n)).any(|b| {
+            semitones[a]
+                .zip(semitones[b])
+                .is_some_and(|(from, to)| (to - from) * way >= NOTE_CHANGE_SEMITONES / 2.0)
+        })
+    })
 }
 
 /// [`steady_frames_between`] the voiced frames and [`note_changes`], as
 /// frames come (the live monitor's): each voiced frame is decided once
-/// [`steady_reach`] more follow it in its run, or when its run ends, and
+/// [`steady_reach`] more follow it in its run, or when its run ends (a
+/// silence, or [`SteadyStream::finish`] at the end of the frames), and
 /// handed back with its `T` if steady. The take's rule exactly, a frame
 /// at a time.
 #[derive(Debug, Clone)]
@@ -348,15 +447,21 @@ impl<T: Clone> SteadyStream<T> {
                     self.run.pop_front();
                 }
             }
-            None => {
-                // The run ended: the frames left are decided with its end.
-                let undecided = self.run.iter().position(|(_, _, done)| !done);
-                if let Some(from) = undecided {
-                    self.decide(from..self.run.len(), &mut steady);
-                }
-                self.run.clear();
-            }
+            None => self.finish(steady),
         }
+    }
+
+    /// Ends the current run, as a silence does: `steady` gets the value of
+    /// each frame left that is decided steady with the run's end, in frame
+    /// order. For the end of the frames (the stream stopped mid-note), which
+    /// a take's rule reads as silence: left undecided, a note still sounding
+    /// at the end lost its last frames from what the stream counted.
+    pub fn finish(&mut self, mut steady: impl FnMut(T)) {
+        let undecided = self.run.iter().position(|(_, _, done)| !done);
+        if let Some(from) = undecided {
+            self.decide(from..self.run.len(), &mut steady);
+        }
+        self.run.clear();
     }
 
     /// Forgets the current run.
