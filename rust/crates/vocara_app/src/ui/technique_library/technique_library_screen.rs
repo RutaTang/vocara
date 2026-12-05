@@ -145,6 +145,10 @@ pub const MENU_WIDTH: f32 = 220.0;
 /// The search field's clear button's tooltip.
 pub const CLEAR_SEARCH: &str = "Clear search";
 
+/// The tooltip of the chip of the tag the library is filtered by, which a
+/// tap clears.
+pub const SHOW_ALL_TIP: &str = "Show all techniques";
+
 /// The empty library's button.
 pub const NEW_TECHNIQUE: &str = "New technique";
 
@@ -199,7 +203,8 @@ pub enum Message {
     OpenTagMenu,
     DismissTagMenu,
     PickTag(Option<String>),
-    /// A card's tag chip: filter to that tag.
+    /// A card's tag chip: filter to that tag, or, the tag the library is
+    /// filtered by, show every technique again.
     TapTag(String),
     /// "New technique": ask for a name.
     NewTechnique,
@@ -365,8 +370,12 @@ impl TechniqueLibraryScreen {
                 self.tag_menu = false;
                 Step::none()
             }
+            // The active tag's chip, highlighted, reads as a toggle: a second
+            // tap shows every technique again (it did nothing, and only the
+            // filter's menu cleared it).
             Message::TapTag(tag) => {
-                self.vm.set_tag(Some(tag));
+                let active = self.vm.is_tag_active(&tag);
+                self.vm.set_tag((!active).then_some(tag));
                 Step::none()
             }
             Message::NewTechnique => self.show_new_technique_dialog().into(),
@@ -1037,12 +1046,18 @@ fn card_face<'a>(t: &'a Technique, vm: &TechniqueLibraryViewModel) -> Element<'a
 
 /// The tags on a card: up to three, then a "+N" overflow marker, on one
 /// line (a tag past the row's end is ellipsized). Tapping one filters the
-/// library to it.
+/// library to it; tapping the one it is filtered by shows every technique,
+/// which that chip's tooltip says.
 fn tag_row<'a>(tags: &'a [String], vm: &TechniqueLibraryViewModel) -> Element<'a, Message> {
     let mut row = Row::new().spacing(4).align_y(Vertical::Center);
     for tag in tags.iter().take(MAX_CHIPS) {
-        let chip = container(tag_chip(tag, vm.is_tag_active(tag))).max_width(TAG_MAX_WIDTH);
-        row = row.push(with_whole_tag(chip, tag));
+        let active = vm.is_tag_active(tag);
+        let chip = container(tag_chip(tag, active)).max_width(TAG_MAX_WIDTH);
+        row = row.push(if active {
+            material_tooltip(chip, SHOW_ALL_TIP, 6.0).into()
+        } else {
+            with_whole_tag(chip, tag)
+        });
     }
     let overflow = tags.len().saturating_sub(MAX_CHIPS);
     if overflow > 0 {

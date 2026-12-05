@@ -1149,7 +1149,7 @@ fn hovering_a_card_draws_it_differently() {
 const LONG_TAG: &str = "Longtag for the support of a held belt mix";
 
 /// Whether a tooltip comes below the text centred at `at` once the pointer,
-/// resting at `from` (on a card, say), moves on there: how much of the
+/// resting at `from` (a card it lifted), moves on there: how much of the
 /// window below the text's row changes from just after the pointer got
 /// there to when a tip would be all in. (A tip over the tag menu is the
 /// menu's own fill, so it does not show by its fill; and the row's own
@@ -1218,4 +1218,26 @@ fn a_cut_tag_in_the_tag_menu_reads_whole_in_a_tooltip() {
     assert!(tip_comes(&h, None, long.center()), "cut");
     let short = entry("EVT");
     assert!(!tip_comes(&h, None, short.center()), "whole");
+}
+
+// The highlighted chip read as a toggle, but a second tap on it did
+// nothing: only the filter's menu cleared the filter. It shows every
+// technique again, which its tooltip says.
+#[test]
+fn a_tap_on_the_active_tag_chip_shows_every_technique() {
+    let mut h = Harness::library(vec![stored("Twang", &["EVT"]), stored("Curbing", &["CVT"])]);
+    h.settle();
+    // Over the card first: it lifts.
+    let card = h.find("Twang").map(|name| name.center());
+    let chip = h.find("EVT").expect("the card's chip");
+    assert!(!tip_comes(&h, card, chip.center()), "no tip");
+    assert_eq!(h.click("EVT"), vec![Message::TapTag("EVT".into())]);
+    assert_eq!(h.screen.vm.active_tag(), Some("EVT"));
+    assert!(!h.shows("Curbing"));
+    // The filter button names it first; then the chip, now highlighted.
+    let chip = h.ui().find(nth("EVT", 1)).expect("the chip").bounds();
+    assert!(tip_comes(&h, card, chip.center()), "its tip");
+    assert_eq!(h.click_nth("EVT", 1), vec![Message::TapTag("EVT".into())]);
+    assert_eq!(h.screen.vm.active_tag(), None);
+    assert!(h.shows("Curbing"));
 }
