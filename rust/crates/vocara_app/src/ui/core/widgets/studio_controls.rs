@@ -939,10 +939,28 @@ mod tests {
         let c = Point::new(512.0, 384.0);
         let mut ui = simulator(knob_at(0.7));
         ui.point_at(c);
-        // The second tap a tick (100 ms) after the first, past the 40 ms a
-        // double tap's taps keep apart, on the clock the knob times them by.
+        // The second tap a tick (100 ms) after the first, on the clock the
+        // knob times them by.
         let _ = handled_at(tick(), || ui.simulate([press(), release()]));
         let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+        assert_eq!(
+            ui.into_messages().collect::<Vec<_>>(),
+            vec![Msg::Pan(0.0), Msg::Commit]
+        );
+    }
+
+    // On a busy frame both clicks of a double click are handled in one
+    // update, at one time: the 40 ms Flutter keeps between a double tap's
+    // presses threw it away, and the knob was not re-centred.
+    #[test]
+    fn a_double_click_handled_in_one_frame_re_centers() {
+        use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
+        let c = Point::new(512.0, 384.0);
+        let mut ui = simulator(knob_at(0.7));
+        ui.point_at(c);
+        let _ = handled_at(tick(), || {
+            ui.simulate([press(), release(), press(), release()])
+        });
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             vec![Msg::Pan(0.0), Msg::Commit]
