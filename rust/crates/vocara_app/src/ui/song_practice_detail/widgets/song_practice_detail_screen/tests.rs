@@ -1732,6 +1732,40 @@ fn a_rows_loop_tint_keeps_off_its_lane_tabs() {
     assert_ne!(tinted, bare, "above the tab");
 }
 
+// With Loop on over a practice with no take yet, the loop's tint left an
+// untinted dark box round "Record a take, drag in vocal audio, or click to
+// browse", as it did round the backing's hint. The page draws both hints
+// alike: the tint runs on under this one too.
+#[test]
+fn the_loops_tint_runs_under_the_empty_takes_hint_on_the_page() {
+    const HINT: &str = "Record a take, drag in vocal audio, or click to browse";
+    let mut p = practice(Vec::new());
+    p.accompaniment = Some(Arc::new(backing()));
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    let line = h.find(HINT).expect("the takes' hint").bounds();
+    let under = (line.center_x() as usize, line.y as usize - 1);
+    let beside = ((line.x + line.width + 40.0) as usize, line.y as usize - 1);
+    let plain = LiveUi::new(h.size).snapshot(h.screen.view());
+    h.send(Message::Transport(
+        detail_transport_bar::Message::ToggleLoop,
+    ));
+    assert!(h.vm().playback().loop_state().0, "Loop on");
+    let looped = LiveUi::new(h.size).snapshot(h.screen.view());
+    assert_ne!(
+        looped.pixel(beside.0, beside.1),
+        plain.pixel(beside.0, beside.1),
+        "beside it, tinted"
+    );
+    assert_eq!(
+        looped.pixel(under.0, under.1),
+        looped.pixel(beside.0, beside.1),
+        "under it, as beside it"
+    );
+}
+
 #[test]
 fn a_band_less_its_holes_is_covered_by_the_rest() {
     use iced::Rectangle;
