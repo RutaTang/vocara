@@ -155,6 +155,67 @@ fn a_rename_saves_the_title_and_a_blank_or_failed_one_keeps_it() {
     assert!(!vm.rename_failed());
 }
 
+// This build writes a practice's timeline only along with a change to the
+// rest of its row, so audio added since left the stored one short of it: an
+// older build, which grows a stored timeline that is unset or short of the
+// audio on open, then wrote the whole row for that alone, over whatever
+// another device had changed in it meanwhile. A rename on Home writes the
+// row anyway, and the timeline now goes with it.
+#[test]
+fn a_rename_on_home_writes_a_timeline_no_older_build_would_grow() {
+    use vocara_model::models::audio_track::{AudioTrack, AudioTrackKind};
+    use vocara_model::util::dart_date_time::DateTime;
+    use vocara_model::util::id::new_id;
+
+    let library = Library::in_memory();
+    let repo = library.song_repo.clone();
+    let dir = tempfile::tempdir().expect("a source folder");
+    let source = dir.path().join("backing.wav");
+    std::fs::write(&source, b"backing").expect("a source file");
+    let with_backing = |title: &str, timeline_duration_ms: i64| {
+        let created = repo.create_practice(title).expect("create");
+        let backing = AudioTrack::new(
+            new_id(),
+            AudioTrackKind::Accompaniment,
+            "Backing",
+            DateTime::now(),
+        )
+        .with_audio(source.to_string_lossy().into_owned(), 0, 24_000, Vec::new());
+        repo.save_practice(&SongPractice {
+            accompaniment: Some(Arc::new(backing)),
+            timeline_duration_ms,
+            ..created
+        })
+        .expect("saved")
+    };
+    // What an older build does on open: an unset timeline, or one short of
+    // the audio, grows (and the row is written).
+    let older_build_grows = |p: &SongPractice| {
+        p.timeline_duration_ms <= 0 || p.timeline_duration_ms < p.content_end_ms()
+    };
+    let short = with_backing("Short", 0);
+    let long = with_backing("Long", 60_000);
+    assert!(older_build_grows(&short));
+    let (mut vm, first) = HomeViewModel::new(repo.clone(), finalizer());
+    settle(&mut vm, Some(first));
+    for (p, title) in [(&short, "Short, renamed"), (&long, "Long, renamed")] {
+        let rename = vm.execute_rename(p.id.clone(), title.into());
+        settle(&mut vm, rename);
+    }
+    let short = repo.get_practice(&short.id).expect("kept");
+    assert_eq!(short.title, "Short, renamed");
+    assert_eq!(
+        short.timeline_duration_ms,
+        24_000 + 3600,
+        "what the practice opens on"
+    );
+    assert!(!older_build_grows(&short));
+    // One already past the audio is left as it was.
+    let long = repo.get_practice(&long.id).expect("kept");
+    assert_eq!(long.title, "Long, renamed");
+    assert_eq!(long.timeline_duration_ms, 60_000);
+}
+
 /// Practice `p` of `repo` as its page read it, and the save that page then
 /// lands: the take it stopped, sung past the timeline's end, lengthened
 /// it.
