@@ -190,22 +190,34 @@ fn clip_paths_moved(from: Option<&SongPractice>, to: &SongPractice) -> bool {
 }
 
 /// Whether a re-read `to` lost content `from` held, as a delete on another
-/// device does: a clip went, none came, and what the practice holds reaches
-/// less far ([`SongPractice::timeline_extent_ms`]). Only then is the
-/// timeline fitted as a delete here fits it. A split or a merge there
-/// replaces the clips it takes with new ones over the same audio, measured
-/// again from their files (a split's halves can end a millisecond short,
-/// and a merge closes the gap between its two takes); a move keeps every
-/// clip. Neither is a delete, and counted as one, the room a move here left
-/// past the content was gone, where a move never shrinks the timeline.
+/// device does: a clip went, what came in its place (if anything) holds more
+/// or less audio, and what the practice holds reaches less far
+/// ([`SongPractice::timeline_extent_ms`]). Only then is the timeline fitted
+/// as a delete here fits it. A split or a merge there replaces the clips it
+/// takes with new ones over the same audio, measured again from their files
+/// (a split's halves can end a millisecond short, and a merge closes the
+/// gap between its two takes); a move keeps every clip. Neither is a
+/// delete, and counted as one, the room a move here left past the content
+/// was gone, where a move never shrinks the timeline. A delete and a new
+/// take there that one reload brings are still a delete: the take holds
+/// other audio.
 fn lost_content(from: &SongPractice, to: &SongPractice) -> bool {
     fn ids(p: &SongPractice) -> std::collections::HashSet<&str> {
         clips_of(p).into_iter().map(|c| c.id.as_str()).collect()
     }
+    /// The clips of `p` that `other` lacks: how many, and how long in all.
+    fn only_in(p: &SongPractice, other: &std::collections::HashSet<&str>) -> (i64, i64) {
+        clips_of(p)
+            .into_iter()
+            .filter(|c| !other.contains(c.id.as_str()))
+            .fold((0, 0), |(n, ms), c| (n + 1, ms + c.duration_ms))
+    }
     let (had, has) = (ids(from), ids(to));
-    !had.is_subset(&has)
-        && has.is_subset(&had)
-        && to.timeline_extent_ms() < from.timeline_extent_ms()
+    let (went, went_ms) = only_in(from, &has);
+    let (came, came_ms) = only_in(to, &had);
+    // Each clip measured again from its file can be a millisecond off.
+    let same_audio = (went_ms - came_ms).abs() <= went + came;
+    went > 0 && !same_audio && to.timeline_extent_ms() < from.timeline_extent_ms()
 }
 
 impl SongPracticeDetailViewModel {

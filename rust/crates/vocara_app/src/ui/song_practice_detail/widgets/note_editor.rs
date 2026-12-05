@@ -46,7 +46,7 @@ use vocara_model::util::dart_string;
 
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{self, font, Studio};
-use crate::ui::core::widgets::confirm_dialog::{self, barrier, Fade};
+use crate::ui::core::widgets::confirm_dialog::{self, barrier, settling, Fade};
 use crate::ui::core::widgets::controls::{dialog_button_colors, DialogButton};
 use crate::ui::core::widgets::focus_traversal::focus_scope;
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -404,15 +404,16 @@ fn field_style(_: &iced::Theme, status: text_editor::Status) -> text_editor::Sty
 
 /// `content` centred over a dismissible [`BARRIER`] covering everything,
 /// both at `fade` (the card as one layer): a tap on the barrier dismisses
-/// ([`Message::Dismiss`]), the card takes its own taps, Escape cancels,
-/// Cmd+Return submits (before the field, which would break the line) and
-/// no key reaches what lies beneath.
+/// ([`Message::Dismiss`]), the card takes its own taps (neither while it
+/// settles, `confirm_dialog::settling`), Escape cancels, Cmd+Return submits
+/// (before the field, which would break the line) and no key reaches what
+/// lies beneath.
 fn modal(content: Element<'_, Message>, fade: Fade) -> Element<'_, Message> {
     let barrier = barrier(BARRIER, fade.barrier, Some(Message::Dismiss));
-    let layers = stack![
+    let layers = settling(stack![
         barrier,
         center(opaque(fade.card(content))).align_x(Horizontal::Center)
-    ];
+    ]);
     let submits = Wrap::<Message, ()>::new(
         layers,
         Box::new(|_, event, _, _, shell| {
