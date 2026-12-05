@@ -1090,6 +1090,58 @@ fn a_delete_on_another_device_fits_the_timeline_and_holds_the_playhead() {
     assert_eq!(s.practice().timeline_duration_ms, 18_400);
 }
 
+// A split or a merge gives the clips it takes new ids, so a reload read
+// either as a delete there and fitted the timeline: the room a move here
+// had left past the content was gone, where a move never shrinks it.
+#[test]
+fn a_split_or_a_merge_on_another_device_keeps_the_timeline_as_it_was() {
+    // A 4 s take at 2 s, dragged to the start: 8 s over 4 s.
+    let mut lead = take("lead", "Lead", "/pool/lead.wav");
+    lead.clips = vec![clip("c", "/pool/lead.wav", 2000, 4000)];
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![lead])),
+        ..Setup::default()
+    });
+    drag(&mut s, "lead", "c", 0);
+    assert_eq!(s.practice().timeline_duration_ms, 8000);
+    // Split at 1.5 s: the second half a take of its own, measured again
+    // from its file a millisecond short.
+    let mut stored = f.repo.stored();
+    let lead = Arc::clone(&stored.vocal_tracks[0]);
+    let mut second = take("lead-2", "Lead (2)", "/pool/lead-2.wav");
+    second.clips = vec![clip("c2", "/pool/lead-2.wav", 1500, 2499)];
+    stored.vocal_tracks = vec![
+        Arc::new(AudioTrack {
+            clips: vec![clip("c1", "/pool/lead-1.wav", 0, 1500)],
+            ..(*lead).clone()
+        }),
+        Arc::new(second),
+    ];
+    f.repo.s().stored = Some(stored);
+    s.act(|vm| vm.on_remote_applied(&remote("p1")));
+    s.settle();
+    assert!(s.vm.track_by_id("lead-2").is_some(), "the split, taken in");
+    assert_eq!(s.practice().timeline_duration_ms, 8000, "after a split");
+    // The second half dragged on to 5 s here (the timeline holds it), then
+    // merged there into the first, appended to it: the gap between them
+    // closes, and what the practice holds ends 3.5 s sooner.
+    drag(&mut s, "lead-2", "c2", 5000);
+    assert_eq!(s.practice().content_end_ms(), 7499);
+    assert_eq!(s.practice().timeline_duration_ms, 8000);
+    let mut stored = f.repo.stored();
+    let first = Arc::clone(&stored.vocal_tracks[0]);
+    stored.vocal_tracks = vec![Arc::new(AudioTrack {
+        clips: vec![clip("m", "/pool/merged.wav", 0, 1500 + 2499)],
+        ..(*first).clone()
+    })];
+    f.repo.s().stored = Some(stored);
+    s.act(|vm| vm.on_remote_applied(&remote("p1")));
+    s.settle();
+    assert!(s.vm.track_by_id("lead-2").is_none(), "the merge, taken in");
+    assert_eq!(s.practice().content_end_ms(), 3999);
+    assert_eq!(s.practice().timeline_duration_ms, 8000, "after a merge");
+}
+
 // A note at 50 s over a 60 s backing and a 30 s take: deleting the backing
 // fitted the timeline to the take's 30 s alone, and the note fell off the
 // end of its lane, where nothing could reach or open it.

@@ -17,7 +17,7 @@ use super::super::recording_controller::RecordingOp;
 use super::edits::{EditStep, EmptyTake, TakeBack};
 use super::jobs::{Failure, Output};
 use super::lyrics::LyricsThen;
-use super::{Call, JobKind, SongPracticeDetailViewModel};
+use super::{timeline_extent, Call, JobKind, SongPracticeDetailViewModel};
 
 /// How long a reopen waits for what the last screen on this practice left
 /// landing before it opens on the store as it is (see `start_load`).
@@ -189,14 +189,21 @@ fn clip_paths_moved(from: Option<&SongPractice>, to: &SongPractice) -> bool {
     })
 }
 
-/// Whether a re-read `to` lacks a clip `from` holds: a take, a backing or a
-/// clip deleted on another device.
-fn lost_a_clip(from: &SongPractice, to: &SongPractice) -> bool {
-    let kept: std::collections::HashSet<&str> =
-        clips_of(to).into_iter().map(|c| c.id.as_str()).collect();
-    clips_of(from)
-        .into_iter()
-        .any(|c| !kept.contains(c.id.as_str()))
+/// Whether a re-read `to` lost content `from` held, as a delete on another
+/// device does: a clip went, none came, and what the practice holds reaches
+/// less far ([`timeline_extent`]). Only then is the timeline fitted
+/// as a delete here fits it. A split or a merge there replaces the clips it
+/// takes with new ones over the same audio, measured again from their files
+/// (a split's halves can end a millisecond short, and a merge closes the
+/// gap between its two takes); a move keeps every clip. Neither is a
+/// delete, and counted as one, the room a move here left past the content
+/// was gone, where a move never shrinks the timeline.
+fn lost_content(from: &SongPractice, to: &SongPractice) -> bool {
+    fn ids(p: &SongPractice) -> std::collections::HashSet<&str> {
+        clips_of(p).into_iter().map(|c| c.id.as_str()).collect()
+    }
+    let (had, has) = (ids(from), ids(to));
+    !had.is_subset(&has) && has.is_subset(&had) && timeline_extent(to) < timeline_extent(from)
 }
 
 impl SongPracticeDetailViewModel {
@@ -565,7 +572,7 @@ impl SongPracticeDetailViewModel {
         let moved = clip_paths_moved(before.as_deref(), &loaded.aggregate);
         let lost = before
             .as_deref()
-            .is_some_and(|held| lost_a_clip(held, &loaded.aggregate));
+            .is_some_and(|held| lost_content(held, &loaded.aggregate));
         let next = match before.as_deref() {
             None => loaded.aggregate,
             Some(held) => loaded.aggregate.sharing(held),
@@ -655,7 +662,7 @@ impl SongPracticeDetailViewModel {
             let moved = clip_paths_moved(Some(sent), &saved.aggregate);
             // What the re-read reproduces keeps the objects it was sent as
             // (see SongPractice::sharing).
-            let lost = lost_a_clip(sent, &saved.aggregate);
+            let lost = lost_content(sent, &saved.aggregate);
             self.c.set_practice(saved.aggregate.sharing(sent));
             self.c.row_base = self.c.practice.clone();
             self.c.base_hashes = saved.base_hashes;
