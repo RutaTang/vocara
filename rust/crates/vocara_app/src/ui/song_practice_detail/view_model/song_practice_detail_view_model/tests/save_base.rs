@@ -509,6 +509,43 @@ fn a_delete_that_fits_the_timeline_writes_no_practice_row() {
     assert_eq!(stored.lyrics[0].text, "from the other device");
 }
 
+// Home's card took the practice's length from its row, which a save writes
+// only along with a change to the rest of the row: a new practice's card
+// showed no tail, and after the backing went the card kept its length, the
+// take's waveform squeezed into the first part of the card.
+#[test]
+fn homes_length_is_the_timeline_the_practice_opens_on() {
+    let lib = Library::new();
+    let home = |id: &str| {
+        lib.repo
+            .list_practice_previews()
+            .expect("the previews")
+            .into_iter()
+            .find(|p| p.id == id)
+            .expect("its preview")
+            .length_ms
+    };
+    // New: its row's length never set.
+    let p = lib.seed_with_backing(16_000, 24_000);
+    assert_eq!(p.timeline_duration_ms, 0);
+    let f = finalizer();
+    let (_e, mut s) = lib.open(&p.id, None, &f);
+    assert_eq!(home(&p.id), 24_000 + 3600);
+    assert_eq!(home(&p.id), s.practice().timeline_duration_ms);
+    let backing = p.accompaniment.as_ref().expect("a backing").id.clone();
+    s.act(|vm| vm.delete_track(&backing));
+    s.settle();
+    assert_eq!(home(&p.id), 16_000 + 2400, "fitted, as on the page");
+    assert_eq!(home(&p.id), s.practice().timeline_duration_ms);
+    drop(s);
+    let (_e, s) = lib.open(&p.id, None, &f);
+    assert_eq!(
+        home(&p.id),
+        s.practice().timeline_duration_ms,
+        "and reopened"
+    );
+}
+
 /// A practice with a 16 s take under a 24 s backing, opened, its take
 /// dragged to 10 s (within the timeline's tail, so the timeline stays as
 /// it is), left and opened again: the timeline put back is the one the

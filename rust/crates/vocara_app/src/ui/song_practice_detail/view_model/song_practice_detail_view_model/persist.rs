@@ -17,7 +17,7 @@ use super::super::recording_controller::RecordingOp;
 use super::edits::{EditStep, EmptyTake, TakeBack};
 use super::jobs::{Failure, Output};
 use super::lyrics::LyricsThen;
-use super::{timeline_extent, Call, JobKind, SongPracticeDetailViewModel};
+use super::{Call, JobKind, SongPracticeDetailViewModel};
 
 /// How long a reopen waits for what the last screen on this practice left
 /// landing before it opens on the store as it is (see `start_load`).
@@ -191,19 +191,21 @@ fn clip_paths_moved(from: Option<&SongPractice>, to: &SongPractice) -> bool {
 
 /// Whether a re-read `to` lost content `from` held, as a delete on another
 /// device does: a clip went, none came, and what the practice holds reaches
-/// less far ([`timeline_extent`]). Only then is the timeline fitted
-/// as a delete here fits it. A split or a merge there replaces the clips it
-/// takes with new ones over the same audio, measured again from their files
-/// (a split's halves can end a millisecond short, and a merge closes the
-/// gap between its two takes); a move keeps every clip. Neither is a
-/// delete, and counted as one, the room a move here left past the content
-/// was gone, where a move never shrinks the timeline.
+/// less far ([`SongPractice::timeline_extent_ms`]). Only then is the
+/// timeline fitted as a delete here fits it. A split or a merge there
+/// replaces the clips it takes with new ones over the same audio, measured
+/// again from their files (a split's halves can end a millisecond short,
+/// and a merge closes the gap between its two takes); a move keeps every
+/// clip. Neither is a delete, and counted as one, the room a move here left
+/// past the content was gone, where a move never shrinks the timeline.
 fn lost_content(from: &SongPractice, to: &SongPractice) -> bool {
     fn ids(p: &SongPractice) -> std::collections::HashSet<&str> {
         clips_of(p).into_iter().map(|c| c.id.as_str()).collect()
     }
     let (had, has) = (ids(from), ids(to));
-    !had.is_subset(&has) && has.is_subset(&had) && timeline_extent(to) < timeline_extent(from)
+    !had.is_subset(&has)
+        && has.is_subset(&had)
+        && to.timeline_extent_ms() < from.timeline_extent_ms()
 }
 
 impl SongPracticeDetailViewModel {
