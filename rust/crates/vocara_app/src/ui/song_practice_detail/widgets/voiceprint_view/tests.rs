@@ -513,6 +513,68 @@ fn the_ltas_stats_read_a_dash_rather_than_fail_on_a_non_finite_value() {
     assert_eq!(dashes, 2);
 }
 
+// The Timbre tab's Ring tip called it the "singer's-formant ring" beside
+// an LTAS readout and a Summary card named the Singer's formant, which read
+// another number for the same take: one measure, it seemed, with two
+// values. Each tip says what it weighs and where, and that the other weighs
+// the same ring another way.
+#[test]
+fn ring_and_the_singers_formant_say_what_each_weighs_and_how_they_differ() {
+    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
+    assert!(RING_TIP.starts_with("Ring: "), "{RING_TIP}");
+    assert!(!RING_TIP.contains("formant ring"), "{RING_TIP}");
+    for words in [
+        "2\u{2013}4 kHz",
+        "below 2 kHz",
+        "moment by moment",
+        "Singer\u{2019}s formant",
+        "average spectrum",
+    ] {
+        assert!(RING_TIP.contains(words), "{words} in {RING_TIP}");
+    }
+    assert!(
+        SINGERS_FORMANT_TIP.starts_with("Singer\u{2019}s formant: "),
+        "{SINGERS_FORMANT_TIP}"
+    );
+    for words in [
+        "2.6\u{2013}3.8 kHz",
+        "below 2 kHz",
+        "average spectrum",
+        "Ring, in Timbre",
+        "moment by moment",
+    ] {
+        assert!(
+            SINGERS_FORMANT_TIP.contains(words),
+            "{words} in {SINGERS_FORMANT_TIP}"
+        );
+    }
+    // The take's Ring readout reads it, where it reads "—" after.
+    assert!(take_timbre_tip(RING_TIP).starts_with(RING_TIP));
+
+    // The LTAS tab's readout has its tip (the legend, in the header, names
+    // the band the same).
+    let src = analyzed(&sine(48000, 220.0, SR as f64));
+    let state = synced(&src);
+    let mut ui = simulator(ltas, &src, &state, DOCK);
+    let mut labels = Vec::new();
+    let _ = ui.find(|candidate: Candidate<'_>| {
+        if let Candidate::Text {
+            content, bounds, ..
+        } = candidate
+        {
+            if content == "Singer\u{2019}s formant" {
+                labels.push(bounds);
+            }
+        }
+        None::<()>
+    });
+    let label = labels
+        .into_iter()
+        .find(|bounds| bounds.y > 30.0)
+        .expect("the readout, under the header");
+    assert!(tip_fades_in(DOCK, label.center(), || ltas(&src, &state)));
+}
+
 #[test]
 fn the_ltas_tab_names_its_average_and_its_stats() {
     let src = analyzed(&sine(48000, 220.0, SR as f64));

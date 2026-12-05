@@ -133,6 +133,28 @@ const CPP_SPAN_DB: f64 = 3.0;
 /// centre 3.5 dB, scale 4 dB) from 12% to 88% head.
 const H1H2_SPAN_DB: f64 = 16.0;
 
+/// The Ring readout's tooltip, Live and Take. Ring and the Singer's
+/// formant ([`SINGERS_FORMANT_TIP`]) both weigh the ring around 3 kHz
+/// against the voice's strongest low harmonic. Ring does it moment by
+/// moment: each frame's peak at 2–4 kHz over its peak below 2 kHz,
+/// averaged over the take's held notes (or the session's). The Singer's
+/// formant does it once, on the average spectrum (the take's or the
+/// session's): its peak at 2.6–3.8 kHz over its peak from 50 Hz to 2 kHz.
+/// The two read different numbers for one take. The tip called Ring the
+/// "singer's-formant ring" beside a Summary card named the Singer's
+/// formant, as if one measure read two values.
+pub const RING_TIP: &str = "Ring: how strong the voice\u{2019}s ring at 2\u{2013}4 kHz is \
+    against its strongest harmonic below 2 kHz, moment by moment; higher carries more. The \
+    Singer\u{2019}s formant weighs the same ring on the average spectrum instead, so the two \
+    read different numbers: compare each with itself";
+
+/// The Singer's formant readout's tooltip, in the LTAS tab and on the
+/// Summary's card (see [`RING_TIP`]).
+pub const SINGERS_FORMANT_TIP: &str = "Singer\u{2019}s formant: how strong the ring at \
+    2.6\u{2013}3.8 kHz is against the strongest harmonic below 2 kHz, on the average \
+    spectrum; higher carries more. Ring, in Timbre, weighs the same ring moment by \
+    moment instead, so the two read different numbers: compare each with itself";
+
 /// The H1−H2 readout's tooltip, Live and Take.
 const H1H2_TIP: &str =
     "First harmonic over the second: higher = lighter, breathier (toward head voice), lower = fuller (chest)";
@@ -708,10 +730,13 @@ fn ltas_body<'a>(ltas: &Ltas, live: bool) -> Element<'a, Message> {
     // whole tab for an error widget; an unmeasurable stat reads as a dash
     // like the dock's other readouts.
     let stats = row![
-        readout(Readout::new(
-            "Singer\u{2019}s formant",
-            db_or_dash(ltas.singers_formant_db)
-        )),
+        with_tip(
+            readout(Readout::new(
+                "Singer\u{2019}s formant",
+                db_or_dash(ltas.singers_formant_db)
+            )),
+            SINGERS_FORMANT_TIP,
+        ),
         readout(Readout::new("Brightness α", db_or_dash(ltas.alpha_ratio))),
     ]
     .spacing(READOUT_GAP);
@@ -1455,13 +1480,7 @@ fn live_tuner<'a>(m: &MonitorState) -> Element<'a, Message> {
 /// here.
 fn live_metrics_bar<'a>(m: &MonitorState) -> Element<'a, Message> {
     row![
-        metric_chip(
-            "Ring",
-            "Singer\u{2019}s-formant ring (3 kHz projection)",
-            m.ring(),
-            m.ring_avg(),
-            TIMBRE_RING,
-        ),
+        metric_chip("Ring", RING_TIP, m.ring(), m.ring_avg(), TIMBRE_RING),
         metric_chip(
             "Tilt",
             "Spectral tilt: higher = brighter/pressed",
@@ -1517,7 +1536,7 @@ fn metrics_bar<'a>(
         f0_chip(pitch),
         metric_chip(
             "Ring",
-            take_timbre_tip("Singer\u{2019}s-formant ring (3 kHz projection): higher carries more"),
+            take_timbre_tip(RING_TIP),
             at(&m.ring),
             m.ring_avg,
             TIMBRE_RING,
