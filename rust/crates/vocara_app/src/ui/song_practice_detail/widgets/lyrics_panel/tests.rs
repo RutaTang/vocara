@@ -839,6 +839,32 @@ fn focus_opened_from_the_editor_shows_the_text_being_edited() {
     assert!(focus_on_screen(&mut ui, &state, &vm, "line 0"));
 }
 
+// The lines Focus showed over the editor were kept for its text alone: when
+// the saved lyrics changed under it (a save landing or failing back, a sync
+// re-timing the lines), it lit lines by the old times until the next
+// keystroke. The edit keeps the saved lines' times as they are now.
+#[test]
+fn focus_over_the_editor_follows_the_saved_times_changing_under_it() {
+    let mut vm = Vm::reading(timed(1000));
+    vm.set_lyrics_mode(LyricsMode::Edit);
+    let mut state = LyricsPanelState::new();
+    let mut ui = PanelUi::new(Size::new(900.0, 600.0));
+    sync(&mut ui, &mut state, &vm);
+    let edited = format!("Q{}", editor_text(&state));
+    enter_text(&mut state, &mut vm, &edited);
+    vm.focus = true;
+    vm.position_ms = 2500;
+    sync_focus(&mut ui, &mut state, &vm);
+    assert_eq!(state.focus_line(), Some(2));
+    // Re-timed underneath, a line every half second: the playhead is in
+    // line 5 now, the text as typed.
+    vm.lyrics = timed(500);
+    sync_focus(&mut ui, &mut state, &vm);
+    assert_eq!(state.focus_line(), Some(5));
+    assert!(focus_on_screen(&mut ui, &state, &vm, "line 5"));
+    assert_eq!(editor_text(&state), edited);
+}
+
 // "Paste lyrics" opened the editor with no tools row: no "Editing", no
 // Import, Sync or Focus, which Edit's has. Both open the same editor; Sync
 // waits for lines saved to sync.

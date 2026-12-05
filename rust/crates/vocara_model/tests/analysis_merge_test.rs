@@ -395,17 +395,143 @@ fn a_note_change_glided_over_several_frames_cuts_the_run() {
     }
 }
 
+/// `semitones` above A4 per frame, with a vibrato `extent` semitones either
+/// way, `rate` times a second, starting at `phase`.
+fn sung(
+    semitones: impl Fn(usize) -> f64,
+    frames: usize,
+    extent: f64,
+    rate: f64,
+    phase: f64,
+) -> Vec<f32> {
+    (0..frames)
+        .map(|fr| {
+            let swing = (2.0 * std::f64::consts::PI * rate * secs(fr) + phase).sin();
+            hz(semitones(fr) + extent * swing)
+        })
+        .collect()
+}
+
+fn changes_at(f0: &[f32]) -> Vec<usize> {
+    let changes = note_changes(&pitch_of(f0), 512, 48000);
+    (0..f0.len()).filter(|&fr| changes[fr]).collect()
+}
+
+// A semitone sung with a vibrato of ±0.75 semitone or more was never cut,
+// nor a whole tone with ±1: both notes swing back across the change's
+// middle, so no frame stays past it, and the frames across the change
+// spiked Ring and H1−H2 as an unvibrated one did. Where the vibrato's
+// middle moves is a change: its range over a cycle on either side moves,
+// top and bottom. Cut within half a cycle of the step, wherever in its
+// cycle the vibrato is, and nowhere else.
+#[test]
+fn a_note_change_sung_with_a_vibrato_cuts_the_run() {
+    let cases: [(f64, &[f64]); 2] = [(1.0, &[0.0, 0.5, 0.75, 1.0]), (2.0, &[1.0, 1.5])];
+    for (step, extents) in cases {
+        for &extent in extents {
+            for rate in [5.0, 5.5, 6.0, 6.5] {
+                for glide in [0usize, 2] {
+                    for phase in 0..16 {
+                        let phase = f64::from(phase) * std::f64::consts::PI / 8.0;
+                        let note = |fr: usize| match fr {
+                            ..130 => 0.0,
+                            fr if fr < 130 + glide => step * (fr - 129) as f64 / (glide + 1) as f64,
+                            _ => step,
+                        };
+                        let f0 = sung(note, 260, extent, rate, phase);
+                        let at = changes_at(&f0);
+                        let case =
+                            format!("{step} st over {glide}, ±{extent} at {rate} Hz: {at:?}");
+                        let middle = 130 + glide / 2;
+                        assert!(at.iter().any(|fr| fr.abs_diff(middle) <= 8), "{case}");
+                        assert!(at.iter().all(|fr| fr.abs_diff(middle) <= 16), "{case}");
+                        // Each note's frames are steady, but around the change.
+                        let steady = production(&f0).steady_frames();
+                        let notes = (4..middle - 20).chain(middle + 21..256);
+                        assert!(notes.into_iter().all(|fr| steady[fr]), "{case}");
+                    }
+                }
+            }
+        }
+    }
+    // Descending too, and the readouts keep the curves' rule.
+    let f0 = sung(|fr| if fr < 130 { 1.0 } else { 0.0 }, 260, 0.75, 5.5, 1.0);
+    assert!(changes_at(&f0).iter().all(|fr| fr.abs_diff(130) <= 16));
+    assert!(!changes_at(&f0).is_empty());
+    let r = production(&f0);
+    let steady = r.steady_frames();
+    assert!((0..r.frames).all(|fr| r.is_steady(fr) == steady[fr]));
+}
+
+// A note sung after a silence, scooped up into from below, is no change:
+// it has no note before it, and its first frames are the run's edge. Out
+// of a held note, the scoop is the change it ends, cut where it passes the
+// middle. A quick figure (a neighbour note, a turn) shorter than the hold
+// is not cut, nor, sung with a vibrato, one shorter than a vibrato's
+// cycle: it swings and comes back as a vibrato or a trill does. Held
+// longer, it is two changes.
+#[test]
+fn a_scoop_and_a_quick_neighbour_note_are_cut_only_as_changes() {
+    let scoop = |fr: usize| -2.0 + 2.0 * (fr.min(8) as f64 / 8.0);
+    let mut f0: Vec<f32> = vec![f32::NAN; 20];
+    f0.extend(sung(scoop, 140, 0.0, 5.5, 0.0));
+    assert!(changes_at(&f0).is_empty());
+    f0 = vec![f32::NAN; 20];
+    f0.extend(sung(scoop, 140, 0.5, 5.5, 0.0));
+    assert!(changes_at(&f0).is_empty());
+    // From a held note, two semitones up to the scoop's bottom, then up.
+    let legato = |fr: usize| match fr {
+        ..100 => 0.0,
+        100..108 => 1.0 + (fr - 100) as f64 / 8.0,
+        _ => 3.0,
+    };
+    for extent in [0.0, 0.5] {
+        let at = changes_at(&sung(legato, 240, extent, 5.5, 0.3));
+        assert!(
+            !at.is_empty() && at.iter().all(|fr| (98..110).contains(fr)),
+            "±{extent}: {at:?}"
+        );
+    }
+    // A neighbour note a semitone or two up, for `frames`.
+    let neighbour = |step: f64, frames: usize| {
+        move |fr: usize| {
+            if (100..100 + frames).contains(&fr) {
+                step
+            } else {
+                0.0
+            }
+        }
+    };
+    for step in [1.0, 2.0] {
+        for extent in [0.0, 0.5] {
+            // 50 and 100 ms.
+            for frames in [5, 9] {
+                let at = changes_at(&sung(neighbour(step, frames), 240, extent, 5.5, 0.3));
+                assert!(at.is_empty(), "{step} st for {frames}, ±{extent}: {at:?}");
+            }
+            // 300 ms: there and back.
+            let at = changes_at(&sung(neighbour(step, 28), 240, extent, 5.5, 0.3));
+            assert!(
+                at.iter().any(|fr| (96..106).contains(fr))
+                    && at.iter().any(|fr| (124..134).contains(fr)),
+                "{step} st for 28, ±{extent}: {at:?}"
+            );
+        }
+    }
+}
+
 // A vibrato swings as far and as fast as a note change: a semitone and a
 // half either way, 7.5 times a second, moves three semitones in 67 ms. It
-// is never one: it comes back across what it crossed within half a cycle.
-// Nor is a slow portamento, nor a vibrato on two notes a change apart cut
-// but at the change.
+// is never one: it comes back across what it crossed within half a cycle,
+// and its range over a cycle stays where it is, at any rate from 3.5 to
+// 7.5 times a second. Nor is a slow portamento, nor a vibrato on two notes
+// a change apart cut but at the change.
 #[test]
 fn a_vibrato_and_a_slow_portamento_are_never_note_changes() {
-    for rate in [4.5, 5.5, 6.5, 7.5] {
-        for extent in [0.25, 0.5, 1.0, 1.5] {
-            for phase in 0..8 {
-                let phase = f64::from(phase) * std::f64::consts::PI / 4.0;
+    for rate in [3.5, 4.5, 5.5, 6.5, 7.5] {
+        for extent in [0.25, 0.5, 0.75, 1.0, 1.5] {
+            for phase in 0..16 {
+                let phase = f64::from(phase) * std::f64::consts::PI / 8.0;
                 let f0: Vec<f32> = (0..200)
                     .map(|fr| {
                         let swing = (2.0 * std::f64::consts::PI * rate * secs(fr) + phase).sin();
@@ -419,8 +545,8 @@ fn a_vibrato_and_a_slow_portamento_are_never_note_changes() {
             }
         }
     }
-    // Three semitones over 600 ms, and five over a second.
-    for (span, frames) in [(3.0, 56usize), (5.0, 94)] {
+    // Two and three semitones over 600 ms, and five over a second.
+    for (span, frames) in [(2.0, 56usize), (3.0, 56), (5.0, 94)] {
         let f0: Vec<f32> = (0..frames + 80)
             .map(|fr| hz(span * (fr.saturating_sub(40).min(frames) as f64 / frames as f64)))
             .collect();
@@ -447,7 +573,9 @@ fn a_vibrato_and_a_slow_portamento_are_never_note_changes() {
 #[test]
 fn the_live_stream_finds_the_steady_frames_a_take_does() {
     let mut f0: Vec<f32> = Vec::new();
-    for fr in 0..400usize {
+    let vibrato =
+        |fr: usize, extent: f64| extent * (2.0 * std::f64::consts::PI * 5.5 * secs(fr)).sin();
+    for fr in 0..520usize {
         f0.push(match fr {
             ..30 => hz(2.0),
             30..33 => f32::NAN,
@@ -457,16 +585,16 @@ fn the_live_stream_finds_the_steady_frames_a_take_does() {
             200..210 => f32::NAN,
             210..300 => hz(4.0 + 2.0 * (fr - 210) as f64 / 90.0),
             300..302 => hz(9.0),
-            _ => hz(9.0),
+            // A semitone sung with a vibrato as wide.
+            302..400 => hz(9.0 + vibrato(fr, 0.8)),
+            _ => hz(10.0 + vibrato(fr, 0.8)),
         });
     }
     let pitch = pitch_of(&f0);
     let voiced: Vec<bool> = pitch.iter().map(Option::is_some).collect();
-    let want = steady_frames_between(
-        &voiced,
-        &note_changes(&pitch, 512, 48000),
-        timbre_edge_frames(512, 2048),
-    );
+    let changes = note_changes(&pitch, 512, 48000);
+    assert!(changes[390..410].contains(&true));
+    let want = steady_frames_between(&voiced, &changes, timbre_edge_frames(512, 2048));
     assert!(want.contains(&true) && want.contains(&false));
     let mut stream = SteadyStream::new(512, 2048, 48000);
     let mut got = vec![false; f0.len()];
@@ -474,7 +602,7 @@ fn the_live_stream_finds_the_steady_frames_a_take_does() {
         stream.push(p, fr, |fr| got[fr] = true);
     }
     // The end of the input ends the last run.
-    stream.push(None, usize::MAX, |fr| got[fr] = true);
+    stream.finish(|fr| got[fr] = true);
     assert_eq!(got, want);
 }
 
