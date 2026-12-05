@@ -1525,6 +1525,10 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                     focus.is_window_focused = false;
                 }
                 state.toolbar = None;
+                // No drag outlives the window's focus: its release may go
+                // to the window that took it (alt-tab on Windows), and a
+                // move anywhere in the window went on moving the selection.
+                state.is_dragging = None;
             }
             Event::Window(window::Event::Focused) => {
                 let state = state(tree);
@@ -1787,10 +1791,12 @@ impl State {
     }
 
     /// Unfocused, its text back at its start (see `scroll`): a long name
-    /// went on showing its last words in a field the user had left.
+    /// went on showing its last words in a field the user had left. A drag
+    /// in it ends: its release may never come.
     fn unfocus(&mut self) {
         self.is_focused = None;
         self.toolbar = None;
+        self.is_dragging = None;
         self.scroll.to_start();
     }
 

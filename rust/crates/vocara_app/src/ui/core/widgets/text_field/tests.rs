@@ -61,6 +61,8 @@ struct Window {
     cursor: Point,
     board: Board,
     pixels: Vec<u8>,
+    /// When the last frame asked for the next.
+    redraw: window::RedrawRequest,
 }
 
 impl Window {
@@ -77,6 +79,7 @@ impl Window {
             cursor: Point::new(-100.0, -100.0),
             board: Board::default(),
             pixels: Vec::new(),
+            redraw: window::RedrawRequest::Wait,
         }
     }
 
@@ -90,7 +93,19 @@ impl Window {
         events: &[Event],
         now: Instant,
     ) -> (Vec<M>, Vec<event::Status>) {
-        self.run_with(view, at, events, &[], now)
+        self.run_with(view, at, true, events, &[], now)
+    }
+
+    /// [`Window::run`] with the pointer already at `at`: no move is handed
+    /// in before `events`, as when the pointer is still.
+    fn run_in_place<'a, M>(
+        &mut self,
+        view: impl Into<Element<'a, M>>,
+        at: Point,
+        events: &[Event],
+        now: Instant,
+    ) -> (Vec<M>, Vec<event::Status>) {
+        self.run_with(view, at, false, events, &[], now)
     }
 
     /// [`Window::run`] for wheel events with the gestures the run loop
@@ -105,7 +120,7 @@ impl Window {
         let events: Vec<Event> = sent.iter().map(|(event, _)| event.clone()).collect();
         let wheels: Vec<_> = sent.iter().map(|(_, wheel)| *wheel).collect();
         set_event_time(Some(now));
-        let ran = self.run_with(view, at, &events, &wheels, now);
+        let ran = self.run_with(view, at, true, &events, &wheels, now);
         set_event_time(None);
         ran
     }
@@ -114,6 +129,7 @@ impl Window {
         &mut self,
         view: impl Into<Element<'a, M>>,
         at: Point,
+        moved: bool,
         events: &[Event],
         wheels: &[Option<iced_winit::gesture::Wheel>],
         now: Instant,
@@ -127,7 +143,10 @@ impl Window {
             &mut self.renderer,
         );
         let mut messages = Vec::new();
-        let mut all = vec![Event::Mouse(mouse::Event::CursorMoved { position: at })];
+        let mut all = Vec::new();
+        if moved {
+            all.push(Event::Mouse(mouse::Event::CursorMoved { position: at }));
+        }
         all.extend_from_slice(events);
         let (renderer, board) = (&mut self.renderer, &mut self.board);
         // The events handled at `now`, a click counted from it: on the wall
@@ -137,13 +156,17 @@ impl Window {
             let cursor = iced_winit::gesture::cursor(cursor);
             ui.update(events, cursor, renderer, board, &mut messages)
         });
-        let _ = ui.update(
+        let (frame, _) = ui.update(
             &[Event::Window(window::Event::RedrawRequested(now))],
             cursor,
             &mut self.renderer,
             &mut self.board,
             &mut messages,
         );
+        self.redraw = match frame {
+            user_interface::State::Updated { redraw_request, .. } => redraw_request,
+            user_interface::State::Outdated => window::RedrawRequest::NextFrame,
+        };
         ui.draw(
             &mut self.renderer,
             &app_theme(),
@@ -159,7 +182,7 @@ impl Window {
         );
         self.cache = ui.into_cache();
         set_event_time(None);
-        (messages, statuses[1..].to_vec())
+        (messages, statuses[usize::from(moved)..].to_vec())
     }
 
     /// The color drawn at pixel `(x, y)`.
@@ -2921,6 +2944,179 @@ fn a_double_or_triple_click_drag_held_below_the_field_scrolls_by_words_or_lines(
             &[release(mouse::Button::Left)],
         );
     }
+}
+
+/// A drag held below a multi-line field stops when the window loses its
+/// focus, as when it is let go: alt-tab on Windows, or a compositor's
+/// switch on Wayland, sends the release to the other window. The field
+/// went on scrolling and publishing its drag every 50 ms for good,
+/// unfocused too, and any move anywhere in the window after, no button
+/// held, moved the selection.
+#[test]
+fn a_drag_stops_when_the_window_loses_focus_before_its_release() {
+    let mut content = Content::with_text(&numbered_lines(60));
+    let mut window = Window::new(Size::new(400.0, 400.0));
+    let inside = Point::new(TEXT_X + 30.0, LINE_TOP + 8.0);
+    let below = Point::new(TEXT_X + 30.0, SIX_LINES_BOTTOM + 64.0);
+    drag_run(
+        &mut window,
+        &mut content,
+        inside,
+        &[press(mouse::Button::Left)],
+    );
+    drag_run(&mut window, &mut content, below, &[]);
+    assert_ne!(content.scroll(), (0, 0.0), "scrolling");
+    drag_run(
+        &mut window,
+        &mut content,
+        below,
+        &[Event::Window(window::Event::Unfocused)],
+    );
+    let (scroll, selection) = (content.scroll(), content.selection());
+    // Frames while unfocused, then focused again and moves below the
+    // field and over it.
+    for (at, events) in [
+        (below, vec![]),
+        (below, vec![]),
+        (below, vec![Event::Window(window::Event::Focused)]),
+        (Point::new(TEXT_X + 100.0, LINE_TOP + 40.0), vec![]),
+        (below, vec![]),
+    ] {
+        drag_run(&mut window, &mut content, at, &events);
+        assert_eq!(content.scroll(), scroll);
+        assert_eq!(content.selection(), selection);
+    }
+}
+
+/// A press after a drag whose release never came (sent elsewhere, the
+/// window keeping its focus) starts a drag of its own: the field scrolled
+/// on toward the edge the last drag was held past, from the press's own
+/// frame, before the pointer had moved.
+#[test]
+fn a_press_after_a_lost_release_does_not_scroll_toward_the_old_edge() {
+    let mut content = Content::with_text(&numbered_lines(60));
+    let mut window = Window::new(Size::new(400.0, 400.0));
+    let inside = Point::new(TEXT_X + 30.0, LINE_TOP + 8.0);
+    let below = Point::new(TEXT_X + 30.0, SIX_LINES_BOTTOM + 64.0);
+    drag_run(
+        &mut window,
+        &mut content,
+        inside,
+        &[press(mouse::Button::Left)],
+    );
+    drag_run(&mut window, &mut content, below, &[]);
+    let scroll = content.scroll();
+    assert_ne!(scroll, (0, 0.0), "scrolling");
+    // The pointer back over the field unseen, and a press there, held.
+    let back = Point::new(TEXT_X + 30.0, LINE_TOP + 40.0);
+    for events in [vec![press(mouse::Button::Left)], vec![], vec![]] {
+        let (messages, _) = window.run_in_place(prose_lines(&content, 6.0), back, &events, tick());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        assert_eq!(content.scroll(), scroll);
+    }
+}
+
+/// A drag held still past the end of the text it would scroll toward
+/// publishes nothing and asks for no frame: below a field that shows all
+/// of its text or is scrolled to its end, above one at its top. It
+/// scrolled by nothing, published its drag and laid the field out every
+/// 50 ms until the release.
+#[test]
+fn a_drag_held_past_an_end_it_cannot_scroll_toward_asks_for_no_frames() {
+    fn field(content: &Content, read_only: bool) -> Element<'_, Msg> {
+        container(
+            text_editor(content)
+                .on_action(Msg::Edit)
+                .read_only(read_only)
+                .font(font::REGULAR)
+                .size(12)
+                .line_height(iced::Pixels(16.0))
+                .padding(theme::FIELD_PADDING)
+                .max_height(16.0 * 6.0 + theme::FIELD_PADDING.y()),
+        )
+        .width(280)
+        .padding(Padding {
+            top: 20.0,
+            left: 20.0,
+            ..Padding::ZERO
+        })
+        .into()
+    }
+    let x = TEXT_X + 30.0;
+    let below = SIX_LINES_BOTTOM + 40.0;
+    let above = LINE_TOP - 40.0;
+    let long = numbered_lines(60);
+    for (text, at_end, to, read_only, case) in [
+        (
+            "first line\nsecond line",
+            false,
+            below,
+            true,
+            "short, below",
+        ),
+        (long.as_str(), true, below, true, "at its end, below"),
+        (long.as_str(), false, above, true, "at its top, above"),
+        (long.as_str(), true, below, false, "editable, below"),
+    ] {
+        let mut content = Content::with_text(text);
+        if at_end {
+            content.perform(Action::Move(editor::Motion::DocumentEnd));
+        }
+        let mut window = Window::new(Size::new(400.0, 400.0));
+        // Laid out, pressed in the field, moved past its edge, then held
+        // still there.
+        let mut published = Vec::new();
+        for (y, events, still) in [
+            (LINE_TOP + 40.0, vec![], false),
+            (LINE_TOP + 40.0, vec![press(mouse::Button::Left)], false),
+            (to, vec![], false),
+            (to, vec![], true),
+            (to, vec![], true),
+            (to, vec![], true),
+        ] {
+            let at = Point::new(x, y);
+            let (messages, _) = if still {
+                window.run_in_place(field(&content, read_only), at, &events, tick())
+            } else {
+                window.run(field(&content, read_only), at, &events, tick())
+            };
+            for message in messages {
+                if let Msg::Edit(action) = message {
+                    if still {
+                        published.push(action.clone());
+                    }
+                    content.perform(action);
+                }
+            }
+            if still && read_only {
+                assert_eq!(window.redraw, window::RedrawRequest::Wait, "{case}");
+            }
+        }
+        assert!(published.is_empty(), "{case}: {published:?}");
+    }
+}
+
+/// A drag in a one-line field ends when the window loses its focus, its
+/// release perhaps sent to the other window (alt-tab on Windows): a move
+/// anywhere in the window after, no button held, went on moving the
+/// selection.
+#[test]
+fn a_one_line_fields_drag_ends_when_the_window_loses_focus() {
+    let value = "alpha beta gamma";
+    let mut window = window();
+    let start = Point::new(TEXT_X + 1.0, MIDDLE);
+    window.run(field(value), start, &[press(mouse::Button::Left)], tick());
+    for event in [window::Event::Unfocused, window::Event::Focused] {
+        window.run(field(value), start, &[Event::Window(event)], tick());
+    }
+    let end = Point::new(TEXT_X + width(value) + 10.0, MIDDLE + 30.0);
+    window.run(field(value), end, &[], tick());
+    let (messages, _) = window.run(field(value), end, &[typed("X")], tick());
+    assert_eq!(input_of(messages).as_deref(), Some("Xalpha beta gamma"));
 }
 
 /// `named` pressed with `modifiers` held, as winit reports it: the

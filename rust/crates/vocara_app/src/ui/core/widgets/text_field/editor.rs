@@ -607,6 +607,11 @@ impl<'a, Message> TextEditor<'a, Message> {
     /// the end lands on the lines now in view: an owner performed a
     /// published scroll only with the drag, which hit the lines in view
     /// before it. Then the next is asked for.
+    ///
+    /// Held past the end of the text it would scroll toward (its start in
+    /// view, above; its end, below), it stops until the pointer moves
+    /// again: it went on scrolling by nothing, with a drag and a layout
+    /// every 50 ms, until the release.
     fn autoscroll(
         &self,
         state: &mut State,
@@ -626,6 +631,18 @@ impl<'a, Message> TextEditor<'a, Message> {
             let height = layout.bounds().shrink(self.padding).height;
             let line = self.line_height_px(renderer);
             let past = Autoscroll::past(held.at.y, height).unwrap_or(0.0);
+            let at_the_end = {
+                let editor = &self.content.0.borrow().editor;
+                if past < 0.0 {
+                    starts_in_view(editor)
+                } else {
+                    ends_in_view(editor, line, height)
+                }
+            };
+            if at_the_end {
+                state.autoscroll = None;
+                return;
+            }
             let most = ((height / line).floor() - 1.0).max(1.0);
             let lines = (past / line + held.partial).clamp(-most, most);
             held.partial = lines.fract();
@@ -936,8 +953,14 @@ fn selection_bounds(editor: &RendererEditor) -> Option<(Position, Position)> {
 fn overflows(editor: &RendererEditor, line: f32, height: f32) -> bool {
     let buffer = editor.buffer();
     let scroll = buffer.scroll();
-    let laid_out: f32 = buffer
-        .lines
+    let laid_out = height_of(buffer, &buffer.lines, line);
+    scroll.line > 0 || scroll.vertical != 0.0 || laid_out > height + 0.01
+}
+
+/// How tall `lines` of `buffer` are laid out, a line not laid out
+/// counting `line` tall.
+fn height_of(buffer: &Buffer, lines: &[cosmic_text::BufferLine], line: f32) -> f32 {
+    lines
         .iter()
         .map(|text_line| {
             text_line.layout_opt().map_or(line, |layout| {
@@ -947,8 +970,24 @@ fn overflows(editor: &RendererEditor, line: f32, height: f32) -> bool {
                     .sum()
             })
         })
-        .sum();
-    scroll.line > 0 || scroll.vertical != 0.0 || laid_out > height + 0.01
+        .sum()
+}
+
+/// Whether the start of `editor`'s text is in view: it is scrolled to its
+/// top.
+fn starts_in_view(editor: &RendererEditor) -> bool {
+    let scroll = editor.buffer().scroll();
+    scroll.line == 0 && scroll.vertical <= 0.0
+}
+
+/// Whether the end of `editor`'s text is in view in a box `height` tall:
+/// its last line ends at the box's bottom or above it (a line not laid out
+/// counting `line` tall), scrolled to its end or showing all of it.
+fn ends_in_view(editor: &RendererEditor, line: f32, height: f32) -> bool {
+    let buffer = editor.buffer();
+    let scroll = buffer.scroll();
+    let from = scroll.line.min(buffer.lines.len());
+    height_of(buffer, &buffer.lines[from..], line) - scroll.vertical <= height + 0.5
 }
 
 /// `editor`'s selection (or caret) with its lines where the buffer lays
@@ -1276,6 +1315,18 @@ impl Autoscroll {
 }
 
 impl State {
+    /// Ends a drag whose release it may never see: the window lost its
+    /// focus (alt-tab on Windows, or a compositor's switch on Wayland,
+    /// sends the release to the other window), or the field lost its own.
+    /// Left held, its autoscroll went on scrolling and laying out every
+    /// 50 ms for good, unfocused too, a move anywhere in the window moved
+    /// the selection, and the next press scrolled toward the old edge.
+    fn end_drag(&mut self) {
+        self.drag_click = None;
+        self.pivot = None;
+        self.autoscroll = None;
+    }
+
     /// Takes in what became of the edits it published: once the text has
     /// changed from before them, what they left (and an undo's caret put
     /// back); with none waiting, a text changed from outside the field
@@ -1509,6 +1560,7 @@ impl crate::ui::core::widgets::focus_traversal::Traversable for State {
     fn unfocus_by_traversal(&mut self) {
         self.focus = None;
         self.toolbar = None;
+        self.end_drag();
     }
 }
 
@@ -1524,6 +1576,7 @@ impl operation::Focusable for State {
     fn unfocus(&mut self) {
         self.focus = None;
         self.toolbar = None;
+        self.end_drag();
     }
 }
 
@@ -1638,8 +1691,10 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
     fn diff(&self, tree: &mut widget::Tree) {
         tree.state.downcast_mut::<State>().disabled = self.is_disabled();
         if self.is_disabled() {
-            // A disabled field takes no pointer: its menu goes.
-            tree.state.downcast_mut::<State>().toolbar = None;
+            // A disabled field takes no pointer: its menu and its drag go.
+            let state = tree.state.downcast_mut::<State>();
+            state.toolbar = None;
+            state.end_drag();
         }
     }
 
@@ -1788,6 +1843,9 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                     focus.is_window_focused = false;
                 }
                 state.toolbar = None;
+                // No drag outlives the window's focus, on any platform: its
+                // release may go to the window that took it.
+                state.end_drag();
             }
             Event::Window(window::Event::Focused) => {
                 if let Some(focus) = &mut state.focus {
@@ -1832,7 +1890,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                     // Any pointer down outside the field unfocuses it
                     // (`TextFieldTapRegion`'s tap outside).
                     state.focus = None;
-                    state.drag_click = None;
+                    state.end_drag();
                     state.toolbar = None;
                     shell.request_redraw();
                 }
@@ -1903,6 +1961,10 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
 
                     state.focus = Some(Focus::now());
                     state.last_click = Some(click);
+                    // A press starts a drag of its own: one held past an
+                    // edge before, its release lost, scrolled the text
+                    // toward that edge from the next frame on.
+                    state.autoscroll = None;
                     state.drag_click = Some(if expanded.is_some() {
                         mouse::click::Kind::Single
                     } else {
@@ -1965,11 +2027,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                     }
                     self.drag(state, position, height, renderer, sink, shell);
                 }
-                Update::Release => {
-                    state.drag_click = None;
-                    state.pivot = None;
-                    state.autoscroll = None;
-                }
+                Update::Release => state.end_drag(),
                 Update::Scroll(pixels) => {
                     let bounds = self.content.0.borrow().editor.bounds();
 
@@ -2076,7 +2134,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                         match binding {
                             Binding::Unfocus => {
                                 state.focus = None;
-                                state.drag_click = None;
+                                state.end_drag();
                                 state.toolbar = None;
                             }
                             // What an undo waiting puts back selected, if
