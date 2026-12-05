@@ -50,11 +50,11 @@ use std::time::Duration;
 use crate::ui::core::text;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{center, column, container, opaque, row, stack, Space};
-use iced::{keyboard, widget, Background, Color, Element, Event, Length, Pixels};
+use iced::{keyboard, widget, window, Background, Color, Element, Event, Length, Pixels};
 
 use super::controls::{dialog_button, secondary_button, DialogButton};
 use super::focus_traversal::focus_scope;
-use super::gesture::{any_tap_event, AnyTap};
+use super::gesture::{any_tap_event, AnyTap, DOUBLE_TAP_TIMEOUT};
 use super::studio_text::studio_text;
 use super::toolbar::{is_band_press, window_backdrop};
 use super::wrap::Wrap;
@@ -648,6 +648,11 @@ impl DialogMotion {
 /// (`toolbar::window_backdrop`): a primary press there moves or zooms the
 /// window, as the title bar does under an AppKit sheet, and dismisses
 /// nothing.
+///
+/// For [`SETTLE`] after the frame that first draws it, a press on it is no
+/// tap (see [`BarrierTap`]): a dialog a click opens comes up within a double
+/// click's interval, and the double click's second press, landing on the
+/// barrier, closed the dialog it had just opened.
 pub fn barrier<'a, M: Clone + 'a>(
     color: Color,
     strength: f32,
@@ -661,10 +666,21 @@ pub fn barrier<'a, M: Clone + 'a>(
             ..container::Style::default()
         });
     match on_tap {
-        Some(on_tap) => window_backdrop(Wrap::<M, AnyTap>::new(
+        Some(on_tap) => window_backdrop(Wrap::<M, BarrierTap>::new(
             fill,
-            Box::new(move |tap, event, bounds, cursor, shell| {
+            Box::new(move |state, event, bounds, cursor, shell| {
+                if let Event::Window(window::Event::RedrawRequested(at)) = event {
+                    if let Some(settles) = state.frame(*at) {
+                        shell.request_redraw_at(settles);
+                    }
+                    return;
+                }
+                let BarrierTap { tap, settling, .. } = state;
                 if !tap.is_pressed() && is_band_press(event, cursor) {
+                    return;
+                }
+                // Its backdrop still takes the press.
+                if *settling && !tap.is_pressed() && is_press(event) {
                     return;
                 }
                 let (tapped, taken) =
@@ -679,6 +695,48 @@ pub fn barrier<'a, M: Clone + 'a>(
         )),
         None => window_backdrop(fill),
     }
+}
+
+/// How long after the frame that first draws it a barrier takes no tap: a
+/// double click's interval (`gesture::DOUBLE_TAP_TIMEOUT`). A user who means
+/// to dismiss a dialog has read it first; the second press of the double
+/// click that opened it has not. (macOS has no tap on a sheet's backdrop to
+/// lose: a double click there leaves the sheet up.)
+pub const SETTLE: Duration = DOUBLE_TAP_TIMEOUT;
+
+/// A dismissible [`barrier`]'s state: its tap, and whether it is still
+/// settling (within [`SETTLE`] of the frame that first drew it).
+///
+/// Its clock is the window's frames (`RedrawRequested`), as the animated
+/// widgets' is, so a test sets it with that event; it asks for the frame at
+/// which it settles. Before any frame it takes taps: the window draws it
+/// before it handles the next press (and a test that feeds no frame taps
+/// it at once).
+#[derive(Debug, Default)]
+struct BarrierTap {
+    tap: AnyTap,
+    /// The frame that first drew it.
+    shown: Option<iced::time::Instant>,
+    /// Whether the last frame came within [`SETTLE`] of `shown`.
+    settling: bool,
+}
+
+impl BarrierTap {
+    /// A frame at `at`: when it settles, while it is still settling.
+    fn frame(&mut self, at: iced::time::Instant) -> Option<iced::time::Instant> {
+        let settles = *self.shown.get_or_insert(at) + SETTLE;
+        self.settling = at < settles;
+        self.settling.then_some(settles)
+    }
+}
+
+/// Whether `event` presses a button or a finger.
+fn is_press(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Mouse(iced::mouse::Event::ButtonPressed(_))
+            | Event::Touch(iced::touch::Event::FingerPressed { .. })
+    )
 }
 
 /// `content` centred over a dismissible barrier (`Color(0xB0000000)`)
@@ -1160,6 +1218,40 @@ mod tests {
             ]);
         });
         assert!(messages.is_empty(), "{messages:?}");
+    }
+
+    /// The double click that opened a dialog (a card's trash): its second
+    /// press landed on the barrier, which had come up between the clicks,
+    /// and closed the dialog at once.
+    #[test]
+    fn the_barrier_takes_no_tap_for_a_double_clicks_interval_after_it_first_shows() {
+        use iced::mouse::Button;
+        use iced::time::Instant;
+        let frame = |at| Event::Window(window::Event::RedrawRequested(at));
+        let click = [press(Button::Left), release(Button::Left)];
+        let corner = Point::new(5.0, BELOW_BAND);
+        let t0 = Instant::now();
+        let state = DialogState::new(ConfirmDialog::new("Delete?"));
+        let mut ui = iced_test::simulator(state.view());
+        ui.point_at(corner);
+        let _ = ui.simulate([frame(t0)]);
+        let _ = ui.simulate(click.clone());
+        let _ = ui.simulate([frame(t0 + SETTLE - Duration::from_millis(1))]);
+        let _ = ui.simulate(click.clone());
+        // A press while it settles is no tap, however late its release.
+        let _ = ui.simulate([press(Button::Left)]);
+        let _ = ui.simulate([frame(t0 + SETTLE)]);
+        let _ = ui.simulate([release(Button::Left)]);
+        assert_eq!(ui.into_messages().count(), 0, "settling");
+
+        let mut ui = iced_test::simulator(state.view());
+        ui.point_at(corner);
+        let _ = ui.simulate([frame(t0), frame(t0 + SETTLE)]);
+        let _ = ui.simulate(click);
+        assert_eq!(
+            ui.into_messages().collect::<Vec<_>>(),
+            vec![Message::Cancel]
+        );
     }
 
     #[test]

@@ -201,6 +201,10 @@ pub mod panel_glyphs {
 pub const IMPORT_TIP: &str = "Import lyrics file";
 pub const EDIT_TIP: &str = "Edit lyrics";
 pub const SYNC_TIP: &str = "Sync lyrics to the song";
+/// Sync's tooltip while it is greyed: nothing saved has lines to sync yet
+/// (the editor's first lyrics). It still read [`SYNC_TIP`], which said what
+/// the button could not do.
+pub const SYNC_SAVE_FIRST_TIP: &str = "Save lyrics first to sync them";
 pub const FOCUS_TIP: &str = "Focus view";
 /// The header's hide button's tooltip (and label).
 pub const HIDE_TIP: &str = "Hide side panel";
@@ -1045,14 +1049,17 @@ pub fn right_panel<'a>(
     .into()
 }
 
-/// The count the Notes tab shows: every take's notes (the page title's).
-/// None with the backing selected: the tab says notes are for vocal takes
-/// only, and a count over that read as notes on the backing.
+/// The count the Notes tab shows: the notes it lists. The selected take's;
+/// every take's ("All notes") with nothing selected; none with the backing
+/// selected, which the tab says takes none (a count over that read as notes
+/// on the backing). It counted every take's over a take's list, so a take
+/// with none read "Notes 1" over "No notes on this take yet."
 fn notes_count(data: &RightPanelData<'_>) -> usize {
-    if data.selected_track.is_some_and(AudioTrack::is_backing) {
-        return 0;
+    match data.selected_track {
+        Some(track) if track.is_backing() => 0,
+        Some(_) => data.selected_track_notes.len(),
+        None => data.all_notes.len(),
     }
-    data.all_notes.len()
 }
 
 /// The count the Techniques tab shows: the markers it lists, the selected
@@ -1319,7 +1326,11 @@ fn lyrics_toolbar<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
                 // Nothing saved yet has no lines to sync.
                 icon_button(panel_glyphs::SYNC, toggle(LyricsMode::Sync))
                     .panel()
-                    .tooltip(SYNC_TIP)
+                    .tooltip(if data.has_lyrics {
+                        SYNC_TIP
+                    } else {
+                        SYNC_SAVE_FIRST_TIP
+                    })
                     .active(mode == LyricsMode::Sync)
                     .enabled(data.has_lyrics),
                 panel_button(
