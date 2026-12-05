@@ -93,6 +93,7 @@ use crate::ui::core::theme::{self, alpha, bare_button, boxed, font, radius, type
 use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
 use crate::ui::core::widgets::controls::{segmented, thin_slider, toggle_switch};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
+use crate::ui::core::widgets::gesture;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
 use crate::ui::core::widgets::slide::{cupertino, slide, PAGE_TRANSITION};
 use crate::ui::core::widgets::studio_hint::spinner;
@@ -1784,14 +1785,16 @@ fn offset_row<'a>(ms: f64) -> Element<'a, Message> {
         Message::OffsetReleased,
     )
     .origin(at(0.0));
-    let slider = container(Wrap::<Message, Option<iced::advanced::mouse::Click>>::new(
+    // A double click counted on the pointer events' clock: on the wall
+    // clock, a test's came apart when the machine was busy.
+    let slider = container(Wrap::<Message, Option<gesture::Click>>::new(
         slider,
         Box::new(|last, event, bounds, cursor, shell| {
             if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event {
                 let Some(at) = cursor.position_over(bounds) else {
                     return;
                 };
-                let click = iced::advanced::mouse::Click::new(at, mouse::Button::Left, *last);
+                let click = gesture::Click::new(at, *last);
                 if click.kind() == iced::advanced::mouse::click::Kind::Double {
                     shell.publish(Message::Choose(Choice::RecordingOffset(0.0)));
                 }

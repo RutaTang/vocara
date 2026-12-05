@@ -24,7 +24,7 @@ use super::*;
 use crate::ui::core::motion::Curve;
 use crate::ui::core::theme::{self, app_theme, font, Studio, DEFAULT_TEXT_SIZE};
 use crate::ui::core::widgets::animated::testing::{near, over, BACKGROUND};
-use crate::ui::core::widgets::pan_zoom::testing::{set_event_time, Sent, Trackpad};
+use crate::ui::core::widgets::pan_zoom::testing::{set_event_time, tick, Sent, Trackpad};
 use crate::ui::core::widgets::studio_text::testing::{laid, load_fonts, spec};
 use iced_winit::gesture::Phase;
 
@@ -130,6 +130,9 @@ impl Window {
         let mut all = vec![Event::Mouse(mouse::Event::CursorMoved { position: at })];
         all.extend_from_slice(events);
         let (renderer, board) = (&mut self.renderer, &mut self.board);
+        // The events handled at `now`, a click counted from it: on the wall
+        // clock, a double click came apart when the machine was busy.
+        set_event_time(Some(now));
         let (_, statuses) = iced_winit::gesture::update_each(&all, wheels, |events| {
             let cursor = iced_winit::gesture::cursor(cursor);
             ui.update(events, cursor, renderer, board, &mut messages)
@@ -155,6 +158,7 @@ impl Window {
             BACKGROUND,
         );
         self.cache = ui.into_cache();
+        set_event_time(None);
         (messages, statuses[1..].to_vec())
     }
 
@@ -717,7 +721,7 @@ fn a_double_click_at_a_words_start_in_a_multi_line_field_selects_that_word_alone
         // Each press handled, and its published actions performed, before
         // the next comes, as the app's run loop does.
         for _ in 0..2 {
-            let (messages, _) = window.run(prose(content, false), at, &click(), Instant::now());
+            let (messages, _) = window.run(prose(content, false), at, &click(), tick());
             for message in messages {
                 if let Msg::Edit(action) = message {
                     content.perform(action);
@@ -757,7 +761,7 @@ fn a_shift_click_in_a_multi_line_field_grows_the_selection_to_it() {
     let mut window = window();
     // Each press handled, and what it published performed, before the next.
     let run = |window: &mut Window, content: &mut Content, at: Point, events: &[Event]| {
-        let (messages, _) = window.run(prose(content, false), at, events, Instant::now());
+        let (messages, _) = window.run(prose(content, false), at, events, tick());
         for message in messages {
             if let Msg::Edit(action) = message {
                 content.perform(action);
@@ -863,7 +867,7 @@ fn a_shift_click_after_a_triple_click_keeps_the_whole_line_selected() {
     let mut content = Content::with_text("alpha beta gamma\nsecond line here\nthird one");
     let mut window = window();
     let run = |window: &mut Window, content: &mut Content, at: Point, events: &[Event]| {
-        let (messages, _) = window.run(prose(content, false), at, events, Instant::now());
+        let (messages, _) = window.run(prose(content, false), at, events, tick());
         for message in messages {
             if let Msg::Edit(action) = message {
                 content.perform(action);
@@ -1749,10 +1753,15 @@ fn a_scroll_signal_across_the_field_scrolls_it_and_one_down_is_the_pages() {
 /// A prose field's text as the technique editor sets it (12 px on 16 px
 /// lines), at most `lines` lines tall (it scrolls past them).
 fn prose_lines(content: &Content, lines: f32) -> Element<'_, Msg> {
+    prose_lines_in(content, lines, font::REGULAR)
+}
+
+/// [`prose_lines`] in `face`.
+fn prose_lines_in(content: &Content, lines: f32, face: iced::Font) -> Element<'_, Msg> {
     container(
         text_editor(content)
             .on_action(Msg::Edit)
-            .font(font::REGULAR)
+            .font(face)
             .size(12)
             .line_height(iced::Pixels(16.0))
             .padding(theme::FIELD_PADDING)
@@ -1995,6 +2004,330 @@ fn a_click_in_a_scrolled_fields_padding_goes_to_the_nearest_line_in_view() {
         last,
         "the bottom padding"
     );
+}
+
+/// A selection whose moving end was scrolled out of view keeps its
+/// highlight on the lines in view when the lines are shaped afresh (a face
+/// loaded, or another face set), which lays out only the lines in view.
+/// The field asked for the moving end's line before drawing any of the
+/// range, so the whole highlight went, though copy and cut still took the
+/// selection.
+#[test]
+fn a_selection_scrolled_from_its_end_keeps_its_highlight_when_the_lines_are_shaped_afresh() {
+    let mut content = Content::with_text(&six_paragraphs());
+    let mut window = window();
+    let at = Point::new(TEXT_X + 60.0, LINE_TOP + 40.0);
+    let run = |window: &mut Window, content: &mut Content, face: iced::Font, events: &[Event]| {
+        let (messages, _) = window.run(prose_lines_in(content, 6.0, face), at, events, tick());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        window.run(prose_lines_in(content, 6.0, face), at, &[], tick());
+    };
+    run(&mut window, &mut content, font::REGULAR, &click());
+    run(
+        &mut window,
+        &mut content,
+        font::REGULAR,
+        &command_letter("a"),
+    );
+    assert_eq!(content.selection(), Some(six_paragraphs()));
+    // Back at the top, the selection's end lines below.
+    content.perform(Action::Scroll { lines: -1000 });
+    run(&mut window, &mut content, font::REGULAR, &[]);
+    assert_eq!(content.scroll(), (0, 0.0));
+    let fill = window.pixel(TEXT_X as u32 - 6, LINE_TOP as u32 + 2);
+    let highlight = |window: &Window| window.pixel(TEXT_X as u32 + 1, LINE_TOP as u32 + 1);
+    let shown = highlight(&window);
+    assert!(!near(shown, fill), "{shown:?} on {fill:?}");
+    // Every line shaped afresh in another face: those in view laid out.
+    run(&mut window, &mut content, font::MEDIUM, &[]);
+    assert_eq!(content.scroll(), (0, 0.0));
+    let after = highlight(&window);
+    assert!(near(after, shown), "{after:?}, not {shown:?}");
+}
+
+/// A ⇧-drag after a double click (by words) scrolls the field to the end
+/// it moves, in the frame it moves it, as a drag by characters does; so
+/// does a ⇧-click that grows a selection by lines. The field grows such a
+/// selection itself, not through its owner, and was not laid out again:
+/// it stayed put until some later layout scrolled it on its own.
+#[test]
+fn a_shift_drag_by_words_and_a_shift_click_by_lines_scroll_to_the_moving_end() {
+    let text = "alpha beta gamma\nsecond line\nthird line\nfourth line";
+    let shift = |down: bool| {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(if down {
+            keyboard::Modifiers::SHIFT
+        } else {
+            keyboard::Modifiers::empty()
+        }))
+    };
+    let width = |text: &str| {
+        laid(&spec(text, 12.0, font::REGULAR), f32::INFINITY)
+            .min_bounds
+            .width
+    };
+    // After `text` on the `row`th 16 px row: the third shows its top half.
+    let on = |row: f32, text: &str| Point::new(TEXT_X + width(text), LINE_TOP + 16.0 * row + 4.0);
+    let run = |window: &mut Window, content: &mut Content, at: Point, events: &[Event]| {
+        let (messages, _) = window.run(prose_lines(content, 2.5), at, events, tick());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+    };
+    let [down, up] = click();
+
+    let mut content = Content::with_text(text);
+    let mut window = window();
+    for _ in 0..2 {
+        run(&mut window, &mut content, on(0.0, "alpha be"), &click());
+    }
+    assert_eq!(content.selection().as_deref(), Some("beta"));
+    run(
+        &mut window,
+        &mut content,
+        on(0.0, "alpha beta ga"),
+        &[shift(true), down.clone()],
+    );
+    assert_eq!(content.selection().as_deref(), Some("beta gamma"));
+    assert_eq!(content.scroll(), (0, 0.0));
+    run(&mut window, &mut content, on(2.0, "thi"), &[]);
+    assert_eq!(
+        content.selection().as_deref(),
+        Some("beta gamma\nsecond line\nthird")
+    );
+    assert_ne!(content.scroll(), (0, 0.0), "the drag's frame");
+    run(
+        &mut window,
+        &mut content,
+        on(2.0, "thi"),
+        &[up.clone(), shift(false)],
+    );
+
+    // A ⇧-click after a triple click.
+    let mut content = Content::with_text(text);
+    let mut window = self::window();
+    for _ in 0..3 {
+        run(&mut window, &mut content, on(0.0, "alpha be"), &click());
+    }
+    assert_eq!(content.selection().as_deref(), Some("alpha beta gamma"));
+    run(
+        &mut window,
+        &mut content,
+        on(2.0, "thi"),
+        &[shift(true), down, up, shift(false)],
+    );
+    assert_eq!(
+        content.selection().as_deref(),
+        Some("alpha beta gamma\nsecond line\nthird line")
+    );
+    assert_ne!(content.scroll(), (0, 0.0), "the click's frame");
+}
+
+/// Text an input method commits (an accent held, a dead key, CJK) and an
+/// undo are key presses: a ⇧-click after them grows the selection by
+/// characters, as after any key. After a double click they left it growing
+/// by words, so the ⇧-click's end jumped to a word's edge.
+#[test]
+fn after_an_input_methods_text_or_an_undo_a_shift_click_grows_by_characters() {
+    let shift = |down: bool| {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(if down {
+            keyboard::Modifiers::SHIFT
+        } else {
+            keyboard::Modifiers::empty()
+        }))
+    };
+    let [down, up] = click();
+    let shift_click = [shift(true), down, up, shift(false)];
+    let run = |window: &mut Window, content: &mut Content, at: Point, events: &[Event]| {
+        let (messages, _) = window.run(prose(content, false), at, events, tick());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        window.run(prose(content, false), at, &[], tick());
+    };
+    let first = |text: &str| Point::new(TEXT_X + width(text), MIDDLE);
+
+    // "é" from the accent menu over a double-clicked "beta".
+    let mut content = Content::with_text("alpha beta gamma");
+    let mut window = window();
+    for _ in 0..2 {
+        run(&mut window, &mut content, first("alpha be"), &click());
+    }
+    assert_eq!(content.selection().as_deref(), Some("beta"));
+    let commit = iced::advanced::input_method::Event::Commit("é".into());
+    run(
+        &mut window,
+        &mut content,
+        first("alpha be"),
+        &[Event::InputMethod(commit)],
+    );
+    assert_eq!(content.text(), "alpha é gamma");
+    run(
+        &mut window,
+        &mut content,
+        first("alpha é gam"),
+        &shift_click,
+    );
+    assert_eq!(content.selection().as_deref(), Some(" gam"));
+
+    // ⌘Z after a double click: "X" typed at the end taken back.
+    let mut content = Content::with_text("alpha beta gamma");
+    let mut window = self::window();
+    let end = first("alpha beta gamma");
+    run(&mut window, &mut content, end, &click());
+    run(&mut window, &mut content, end, &[typed("X")]);
+    assert_eq!(content.text(), "alpha beta gammaX");
+    for _ in 0..2 {
+        run(&mut window, &mut content, first("alpha be"), &click());
+    }
+    run(
+        &mut window,
+        &mut content,
+        first("alpha be"),
+        &command_z(false),
+    );
+    assert_eq!(content.text(), "alpha beta gamma");
+    run(&mut window, &mut content, first("alpha be"), &shift_click);
+    assert_eq!(content.selection().as_deref(), Some("ta gamma"));
+}
+
+/// A click below the text of a field that shows all of it goes to the end
+/// of the text, in its text box or in the padding under it, as a macOS
+/// text view's does. The padding's click was moved onto the last line at
+/// its x, as in a field scrolled or too full, and went near that line's
+/// start in a short note's tall box, while one just above it went to the
+/// end.
+#[test]
+fn a_click_under_the_text_of_a_field_that_shows_it_all_goes_to_its_end() {
+    fn tall(content: &Content) -> Element<'_, Msg> {
+        container(
+            text_editor(content)
+                .on_action(Msg::Edit)
+                .font(font::REGULAR)
+                .size(12)
+                .line_height(iced::Pixels(16.0))
+                .padding(theme::FIELD_PADDING)
+                .height(16.0 * 6.0 + theme::FIELD_PADDING.y())
+                .caret_color(Studio::ACCENT),
+        )
+        .width(280)
+        .padding(Padding {
+            top: 20.0,
+            left: 20.0,
+            ..Padding::ZERO
+        })
+        .into()
+    }
+    let bottom = LINE_TOP + 16.0 * 6.0;
+    let end = Position {
+        line: 1,
+        column: "second line".len(),
+    };
+    for (y, place) in [(bottom - 2.0, "the box"), (bottom + 2.0, "the padding")] {
+        let mut content = Content::with_text("first line\nsecond line");
+        let mut window = window();
+        let at = Point::new(TEXT_X + 10.0, y);
+        let (messages, _) = window.run(tall(&content), at, &click(), tick());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        assert_eq!(content.cursor().position, end, "{place}");
+    }
+}
+
+/// ⌘Z pressed again before the owner has put the last undo's text in (a
+/// key repeating faster than the frames) goes back a further step, from
+/// the text that undo puts back; so does ⇧⌘Z. It went from the text before
+/// the undo, which the history took for a text put in from outside: it
+/// forgot every step, and neither key did anything after.
+#[test]
+fn undo_and_redo_pressed_again_before_a_frame_walk_on_through_the_steps() {
+    let mut window = window();
+    let mut content = Content::new();
+    let at = Point::new(TEXT_X + 1.0, MIDDLE);
+    let run = |window: &mut Window, content: &mut Content, events: &[Event]| {
+        let (messages, _) = window.run(prose(content, false), at, events, tick());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        window.run(prose(content, false), at, &[], tick());
+    };
+    run(&mut window, &mut content, &click());
+    // Four steps: a paste is a step of its own.
+    for word in ["one ", "two ", "three ", "four "] {
+        window.board = Board(Some(word.into()));
+        run(&mut window, &mut content, &command_letter("v"));
+    }
+    assert_eq!(content.text(), "one two three four ");
+    let thrice = |redo: bool| -> Vec<Event> { (0..3).flat_map(|_| command_z(redo)).collect() };
+    run(&mut window, &mut content, &thrice(false));
+    assert_eq!(content.text(), "one ");
+    run(&mut window, &mut content, &thrice(true));
+    assert_eq!(content.text(), "one two three four ");
+    // The steps are all still there.
+    run(&mut window, &mut content, &command_z(false));
+    assert_eq!(content.text(), "one two three ");
+}
+
+/// ⇧⌘Z puts the caret back at the end of the change it redoes, as ⌘Z puts
+/// it at the change it undoes, and the field shows it there. It went where
+/// the caret was when ⌘Z was pressed (the end of a long note, after ⌘↓),
+/// and the field showed that, the text put back out of view.
+#[test]
+fn redo_puts_the_caret_at_the_end_of_the_change_it_redoes_and_shows_it() {
+    caret::set_scale_factor(1.0);
+    let at = Point::new(TEXT_X + 1.0, LINE_TOP + 8.0);
+    let run = |window: &mut Window, content: &mut Content, events: &[Event]| {
+        let (messages, _) = window.run(prose_lines(content, 6.0), at, events, tick());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        window.run(prose_lines(content, 6.0), at, &[], tick());
+    };
+    let text = six_paragraphs();
+    let mut content = Content::new();
+    let mut window = window();
+    window.board = Board(Some(text.clone()));
+    run(&mut window, &mut content, &click());
+    run(&mut window, &mut content, &command_letter("v"));
+    let middle = Position { line: 3, column: 0 };
+    content.move_to(editor::Cursor {
+        position: middle,
+        selection: None,
+    });
+    run(&mut window, &mut content, &[]);
+    run(
+        &mut window,
+        &mut content,
+        &[typed("M"), typed("I"), typed("D")],
+    );
+    assert!(content.text().contains("\nMIDp4w1 "));
+    run(&mut window, &mut content, &document_key(false, false));
+    run(&mut window, &mut content, &command_z(false));
+    assert_eq!(content.text(), text);
+    assert_eq!(content.cursor().position, middle, "undone");
+    run(&mut window, &mut content, &document_key(true, false));
+    run(&mut window, &mut content, &command_z(true));
+    assert!(content.text().contains("\nMIDp4w1 "));
+    assert_eq!(
+        content.cursor().position,
+        Position { line: 3, column: 3 },
+        "redone"
+    );
+    assert_eq!(caret_rows(&window, 6).len(), 1, "redone, in view");
 }
 
 /// `named` pressed with `modifiers` held, as winit reports it: the

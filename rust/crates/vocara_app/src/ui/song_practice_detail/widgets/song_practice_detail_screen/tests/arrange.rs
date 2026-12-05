@@ -470,6 +470,7 @@ fn a_double_click_on_a_takes_name_asks_to_rename_it() {
 // renames it.
 #[test]
 fn a_double_click_on_a_buss_name_asks_to_rename_it() {
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
     use crate::ui::song_practice_detail::widgets::live_ui::{press, release};
 
     let mut h = with_buses(&["b1"]);
@@ -477,7 +478,9 @@ fn a_double_click_on_a_buss_name_asks_to_rename_it() {
     let messages: Vec<Message> = {
         let mut ui = h.ui();
         ui.point_at(at);
-        let _ = ui.simulate([press(), release(), press(), release()]);
+        // Handled at one tick of the clock the header times taps by.
+        let double = [press(), release(), press(), release()];
+        let _ = handled_at(tick(), || ui.simulate(double));
         ui.into_messages().collect()
     };
     assert!(
@@ -780,8 +783,11 @@ fn a_pinch_over_a_lane_zooms_about_the_pointers_time_and_the_slider_follows() {
     use crate::ui::core::widgets::pan_zoom::testing::Trackpad;
     use iced_winit::gesture::Phase;
 
+    // A minute's backing: room for two halvings of the span.
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.accompaniment = Some(Arc::new(backing()));
     let mut h = Harness::open(Setup {
-        practice: practice(vec![take("t1", "Take 1")]),
+        practice: p,
         ..Setup::default()
     });
     // The lanes' timeline starts right of the header column, which starts

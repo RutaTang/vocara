@@ -663,6 +663,42 @@ fn a_tap_outside_or_escape_dismisses_and_nothing_beneath_sees_it() {
     assert_eq!(ui.run(host_view(false), right_click()), vec![Host::Open]);
 }
 
+// A technique's name cut short in the marker menu's header showed no tip on
+// hover: the menu over the window never handed its header's tooltip on, so
+// the name could not be read whole there.
+#[test]
+fn a_name_the_marker_menus_header_cuts_shows_its_tip_on_hover() {
+    use crate::ui::core::widgets::material_tooltip::testing::shows_tip;
+    crate::ui::core::theme::font::install();
+    let view = |name: &'static str| {
+        move || {
+            let trigger = container(text("Marker")).width(120).height(30);
+            let menu = technique_marker_menu(name, "0:05", "m1", Some("t1")).map(|_| Host::Dismiss);
+            Element::from(
+                container(
+                    menu_host(trigger, Some(menu), Host::Dismiss)
+                        .anchor(MenuAnchor::Below(MENU_ANCHOR_BELOW_DY)),
+                )
+                .padding(Padding {
+                    top: 100.0,
+                    left: 300.0,
+                    ..Padding::ZERO
+                }),
+            )
+        }
+    };
+    let size = Size::new(1000.0, 800.0);
+    // On the header's name: under the trigger's bottom-left (300, 130), 4 px
+    // down, in the menu's padding and the row's inset.
+    let on_name = Point::new(
+        300.0 + MENU_PADDING + ROW_PADDING_X + 30.0,
+        134.0 + MENU_PADDING + MENU_ROW_HEIGHT / 2.0,
+    );
+    let long = "Belting with a bright twang right through the passaggio";
+    assert!(shows_tip(size, on_name, view(long)), "cut short");
+    assert!(!shows_tip(size, on_name, view("Twang")), "shown whole");
+}
+
 #[test]
 fn a_dropdown_opens_under_its_trigger() {
     let mut ui = LiveUi::new(Size::new(1000.0, 800.0));

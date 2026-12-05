@@ -750,8 +750,10 @@ fn a_note_in_silence_a_clip_was_dropped_over_stays_out_of_its_halves_after_a_spl
     assert_eq!(note_times(&stored.vocal_tracks[0]), [("n", 2000)]);
 }
 
-/// Closes `s` and opens the practice again, as a relaunch does.
-fn reopen(f: &Fixture, s: Screen) -> Screen {
+/// Closes `s` and opens the practice again, as a relaunch does: the
+/// arrange's view kept first, as the screen keeps it after each message.
+fn reopen(f: &Fixture, mut s: Screen) -> Screen {
+    s.vm.keep_view_state();
     drop(s);
     let mut s = f.screen(Parts::default());
     s.settle();
@@ -802,16 +804,15 @@ fn after_a_reopen_a_clip_dropped_over_a_note_in_silence_leaves_it_when_dragged_b
         notes: vec![note("own", 5000, None), note("after", 20_000, None)],
         ..AudioTrack::new("lane", AudioTrackKind::Vocal, "Take 1", at())
     };
-    let mut p = seed_practice(Some(vec![lane]));
-    p.timeline_duration_ms = 30_000;
+    // Laid out on the note's 20 s and its 3 s tail: the clip goes to its end.
     let (f, mut s) = Fixture::open(Setup {
-        practice: p,
+        practice: seed_practice(Some(vec![lane])),
         ..Setup::default()
     });
-    drag(&mut s, "lane", "a", 15_000);
+    drag(&mut s, "lane", "a", 13_000);
     assert_eq!(
         note_times(&s.track("lane")),
-        [("own", 20_000), ("after", 20_000)],
+        [("own", 18_000), ("after", 20_000)],
         "the clip now lies over the silence's note"
     );
     let mut s = reopen(&f, s);
@@ -823,11 +824,8 @@ fn after_a_reopen_a_clip_dropped_over_a_note_in_silence_leaves_it_when_dragged_b
     );
 }
 
-// A 24 s backing over a 16 s take, the loop at 19.7–24 s: deleting the
-// backing left a 0.15 s loop at 15.85 s, the playhead outside it, under a
-// ruler and a time display still as long as the backing.
-#[test]
-fn deleting_the_backing_fits_the_timeline_to_what_is_left_and_the_loop_with_it() {
+/// A 16 s take under a 24 s backing: laid out on 24 s and its 3.6 s tail.
+fn backing_over_take() -> SongPractice {
     let mut p = seed_practice(Some(vec![AudioTrack::new(
         "t1",
         AudioTrackKind::Vocal,
@@ -843,8 +841,24 @@ fn deleting_the_backing_fits_the_timeline_to_what_is_left_and_the_loop_with_it()
             Vec::new(),
         ),
     ));
+    p
+}
+
+/// The engine's last seek, in ms.
+fn last_seek(f: &Fixture) -> Option<u64> {
+    guard(&f.engine.calls)
+        .iter()
+        .rev()
+        .find_map(|c| c.strip_prefix("seek:").and_then(|ms| ms.parse().ok()))
+}
+
+// A 24 s backing over a 16 s take, the loop at 19.7–24 s: deleting the
+// backing left a 0.15 s loop at 15.85 s, the playhead outside it, under a
+// ruler and a time display still as long as the backing.
+#[test]
+fn deleting_the_backing_fits_the_timeline_to_what_is_left_and_the_loop_with_it() {
     let (_f, mut s) = Fixture::open(Setup {
-        practice: p,
+        practice: backing_over_take(),
         ..Setup::default()
     });
     assert_eq!(s.practice().timeline_duration_ms, 24_000 + 3600);
@@ -857,6 +871,189 @@ fn deleting_the_backing_fits_the_timeline_to_what_is_left_and_the_loop_with_it()
     let (on, start, end, _) = s.vm.playback().loop_state();
     assert_eq!((on, start, end), (true, 0, 16_000), "the whole content");
     assert!(s.vm.playback().position() < Duration::from_millis(16_000));
+}
+
+// The fitted timeline went to the store with the delete's save: the
+// practice's whole row rewritten under a fresh HLC for it alone, which on
+// sync beat a lyric, title or mix edit made meanwhile on another device.
+#[test]
+fn a_timeline_a_delete_fits_rides_only_with_a_change_to_the_practices_own_row() {
+    let mut p = backing_over_take();
+    p.timeline_duration_ms = 30_000;
+    let (f, mut s) = Fixture::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    s.act(|vm| vm.delete_track("acc"));
+    s.settle();
+    assert_eq!(s.practice().timeline_duration_ms, 18_400, "fitted here");
+    let stored = f.repo.stored();
+    assert!(stored.accompaniment.is_none(), "the delete saved");
+    assert_eq!(stored.timeline_duration_ms, 30_000, "the row's own length");
+    // A change of the row's own: the length goes with it.
+    let call = s.call(|vm| vm.set_lyrics_text("first line"));
+    assert!(s.landed(call));
+    s.settle();
+    assert_eq!(f.repo.stored().timeline_duration_ms, 18_400);
+}
+
+// The same for a timeline grown past its end: a take from another device
+// grew it, and the next save of a take's rename wrote the practice's row
+// for that alone.
+#[test]
+fn a_timeline_grown_past_its_end_is_no_reason_to_write_the_practices_row() {
+    let (f, mut s) = Fixture::open(Setup::default());
+    let mut stored = f.repo.stored();
+    let mut far = take("far", "Far", "/pool/far.wav");
+    far.clips[0].start_ms = 60_000;
+    stored.vocal_tracks.push(Arc::new(far));
+    stored.timeline_duration_ms = 20_000;
+    f.repo.s().stored = Some(stored);
+    s.act(|vm| vm.on_remote_applied(&remote("p1")));
+    s.settle();
+    assert_eq!(
+        s.practice().timeline_duration_ms,
+        61_000 + 9150,
+        "grown here"
+    );
+    s.act(|vm| vm.rename_track("single", "renamed"));
+    s.settle();
+    let stored = f.repo.stored();
+    assert_eq!(stored.vocal_tracks[0].display_name, "renamed");
+    assert_eq!(stored.timeline_duration_ms, 20_000, "the row's own length");
+}
+
+// Its length unwritten, a reopen lays the timeline out on what the practice
+// holds: the ruler and the loop keep to what is left.
+#[test]
+fn after_a_delete_a_reopen_fits_the_timeline_and_the_ruler_and_the_loop_agree() {
+    let (f, mut s) = Fixture::open(Setup {
+        practice: backing_over_take(),
+        ..Setup::default()
+    });
+    s.act(|vm| vm.playback_do(|p, h| p.toggle_loop(h)));
+    s.act(|vm| vm.delete_track("acc"));
+    s.settle();
+    let s = reopen(&f, s);
+    assert_eq!(s.practice().timeline_duration_ms, 18_400);
+    assert_eq!(
+        s.vm.with_playback(|p, h| p.view_span_ms(h)),
+        18_400,
+        "the ruler"
+    );
+    let (on, start, end, _) = s.vm.playback().loop_state();
+    assert_eq!((on, start, end), (true, 0, 16_000), "the loop");
+    // And deleted on another device while the practice was closed: what it
+    // holds reaches less far than when it was left.
+    let (f, mut s) = Fixture::open(Setup {
+        practice: backing_over_take(),
+        ..Setup::default()
+    });
+    s.vm.keep_view_state();
+    drop(s);
+    let mut stored = f.repo.stored();
+    stored.accompaniment = None;
+    f.repo.s().stored = Some(stored);
+    let mut s = f.screen(Parts::default());
+    s.settle();
+    assert_eq!(s.practice().timeline_duration_ms, 18_400);
+}
+
+// The timeline only ever grew so that a move could not rescale it under the
+// drag; and opened again on the content alone, the room a move left past it
+// was gone: a clip dragged left could not be dragged back after a reopen.
+#[test]
+fn a_move_never_shrinks_the_timeline_nor_does_a_reopen_after_it() {
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![two_clip_lane()])),
+        ..Setup::default()
+    });
+    // 6 s and its 2 s tail.
+    assert_eq!(s.practice().timeline_duration_ms, 8000);
+    drag(&mut s, "lane", "b", 500);
+    assert_eq!(s.practice().content_end_ms(), 3500);
+    assert_eq!(s.practice().timeline_duration_ms, 8000, "the move kept it");
+    let mut s = reopen(&f, s);
+    assert_eq!(s.practice().timeline_duration_ms, 8000, "and the reopen");
+    drag(&mut s, "lane", "b", 4000);
+    let b = s.track("lane");
+    let b = b.clips.iter().find(|c| c.id == "b").expect("b");
+    assert_eq!(b.start_ms, 4000, "dragged back past where it was");
+}
+
+// The playhead paused at 25 s, the loop off: another device deleted the
+// backing, and the reload took a shorter timeline with the playhead left
+// past its end, undrawn, the time readout past the length.
+#[test]
+fn a_delete_on_another_device_fits_the_timeline_and_holds_the_playhead() {
+    let (f, mut s) = Fixture::open(Setup {
+        practice: backing_over_take(),
+        ..Setup::default()
+    });
+    set_position(&mut s, 25_000);
+    let mut stored = f.repo.stored();
+    stored.accompaniment = None;
+    f.repo.s().stored = Some(stored);
+    s.act(|vm| vm.on_remote_applied(&remote("p1")));
+    s.settle();
+    assert!(s.practice().accompaniment.is_none());
+    assert_eq!(s.practice().timeline_duration_ms, 18_400, "fitted");
+    assert_eq!(last_seek(&f), Some(16_000), "to the audio's end");
+    // A remote change that deletes nothing keeps the timeline as it is.
+    let mut stored = f.repo.stored();
+    stored.title = "Renamed".into();
+    f.repo.s().stored = Some(stored);
+    s.act(|vm| vm.on_remote_applied(&remote("p1")));
+    s.settle();
+    assert_eq!(s.practice().title, "Renamed");
+    assert_eq!(s.practice().timeline_duration_ms, 18_400);
+}
+
+// A note at 50 s over a 60 s backing and a 30 s take: deleting the backing
+// fitted the timeline to the take's 30 s alone, and the note fell off the
+// end of its lane, where nothing could reach or open it.
+#[test]
+fn a_note_past_the_audio_stays_on_its_lane_when_the_backing_goes() {
+    use crate::ui::song_practice_detail::widgets::analysis_lanes::marker_box;
+    use vocara_model::models::lyric_line::LyricLine;
+    let mut take = AudioTrack::new("t1", AudioTrackKind::Vocal, "Take 1", at()).with_audio(
+        "/pool/t1.wav",
+        0,
+        30_000,
+        Vec::new(),
+    );
+    take.notes = vec![note("late", 50_000, None)];
+    let mut p = seed_practice(Some(vec![take]));
+    p.accompaniment = Some(Arc::new(
+        AudioTrack::new("acc", AudioTrackKind::Accompaniment, "Backing", at()).with_audio(
+            "/pool/acc.wav",
+            0,
+            60_000,
+            Vec::new(),
+        ),
+    ));
+    let (_f, mut s) = Fixture::open(Setup {
+        practice: p.clone(),
+        ..Setup::default()
+    });
+    s.act(|vm| vm.delete_track("acc"));
+    s.settle();
+    let timeline = s.practice().timeline_duration_ms;
+    assert_eq!(timeline, 50_000 + 7_500, "the note and its tail");
+    assert!(
+        marker_box(50_000, None, timeline, 0, 1000.0).is_some(),
+        "the note on its lane"
+    );
+    assert!(s.track("t1").notes.iter().any(|n| n.id == "late"));
+    // A timed lyric past the audio holds the timeline open the same way.
+    p.lyrics = vec![LyricLine::new("Last line", Some(54_000))];
+    let (_f, mut s) = Fixture::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    s.act(|vm| vm.delete_track("acc"));
+    s.settle();
+    assert_eq!(s.practice().timeline_duration_ms, 54_000 + 8_100);
 }
 
 // The arrange forgot which takes were folded out, the lanes each showed and
@@ -890,6 +1087,55 @@ fn a_reopen_restores_the_folded_takes_their_lanes_and_the_loop() {
     let s = reopen(&f, s);
     assert_eq!(s.vm.analysis().fold_out().0, ["single"]);
     assert!(!s.vm.playback().loop_state().0);
+}
+
+/// The default practice with a backing, which an opening selects first.
+fn with_backing() -> SongPractice {
+    let mut p = seed_practice(None);
+    p.accompaniment = Some(Arc::new(
+        AudioTrack::new("acc", AudioTrackKind::Accompaniment, "Backing", at()).with_audio(
+            "/pool/acc.wav",
+            0,
+            2000,
+            Vec::new(),
+        ),
+    ));
+    p
+}
+
+// Reopening a practice selected the backing every time: the dock and the
+// right panel opened on "The backing track has no voice analysis.", and the
+// take had to be selected again on every visit.
+#[test]
+fn a_reopen_selects_the_track_selected_when_it_was_left() {
+    let (f, mut s) = Fixture::open(Setup {
+        practice: with_backing(),
+        ..Setup::default()
+    });
+    assert_eq!(s.vm.selected_track_id(), Some("acc"), "the opening's own");
+    s.act(|vm| vm.select_track("multi"));
+    // What the screen does after each message.
+    s.vm.keep_view_state();
+    let s = reopen(&f, s);
+    assert_eq!(s.vm.selected_track_id(), Some("multi"));
+    assert_eq!(s.vm.selected_clip_id(), None);
+}
+
+#[test]
+fn a_kept_selection_the_arrange_no_longer_shows_leaves_the_openings_own() {
+    for kept in [serde_json::json!("gone"), serde_json::json!(7)] {
+        let owners = Arc::new(NoteOwnerStore::new(Arc::new(MemoryStorage::default())));
+        let serde_json::Value::Object(doc) = serde_json::json!({ "selected": kept }) else {
+            unreachable!()
+        };
+        owners.keep_view("p1", doc);
+        let (_f, s) = Fixture::open(Setup {
+            practice: with_backing(),
+            note_owners: Some(owners),
+            ..Setup::default()
+        });
+        assert_eq!(s.vm.selected_track_id(), Some("acc"), "{kept}");
+    }
 }
 
 #[test]

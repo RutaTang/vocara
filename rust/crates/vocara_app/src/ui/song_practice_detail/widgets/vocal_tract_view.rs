@@ -532,9 +532,9 @@ impl VocalTractState {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Source<'a> {
     Live,
-    /// A take: its name and colour.
+    /// The selected track (a take, or the backing): its name and colour.
     Take(&'a str, Color),
-    /// Take mode with no take selected.
+    /// Take mode with no track selected.
     NoTake,
 }
 

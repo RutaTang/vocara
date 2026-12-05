@@ -36,7 +36,7 @@ use vocara_model::util::dart_num::{clamp_f64, floor_to_i64, pow_f64};
 
 use super::Message;
 use crate::ui::core::theme::{alpha, font, Studio};
-use crate::ui::core::widgets::gesture::{Gesture, PanDoubleTap};
+use crate::ui::core::widgets::gesture::{tap_time, Gesture, PanDoubleTap};
 use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::pan_zoom::{self, Scroll};
 use crate::util::to_string_as_fixed;
@@ -461,7 +461,7 @@ impl canvas::Program<Message> for EqGraph<'_> {
         match event {
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let p = cursor.position_over(bounds)?;
-                state.gesture.press(p, Instant::now());
+                state.gesture.press(p, tap_time());
                 Some(canvas::Action::capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
@@ -483,7 +483,7 @@ impl canvas::Program<Message> for EqGraph<'_> {
                 }
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                match state.gesture.release(Instant::now())? {
+                match state.gesture.release(tap_time())? {
                     Gesture::PanEnd => {
                         state.dragging = None;
                         Some(canvas::Action::publish(self.on_commit.clone()).and_capture())
