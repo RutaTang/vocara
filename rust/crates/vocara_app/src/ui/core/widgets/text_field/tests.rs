@@ -2477,6 +2477,220 @@ fn redo_puts_the_caret_at_the_end_of_the_change_it_redoes_and_shows_it() {
     assert_eq!(caret_rows(&window, 6).len(), 1, "redone, in view");
 }
 
+/// `count` lines of "alpha beta gamma" and their number: each word at the
+/// same place on every line.
+fn numbered_lines(count: usize) -> String {
+    (1..=count)
+        .map(|i| format!("alpha beta gamma {i}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A drag in a six-line prose field over `content`, in a window with room
+/// above and below it: `at` with `events`, handled on the test's clock
+/// (100 ms a frame), its edits performed.
+fn drag_run(window: &mut Window, content: &mut Content, at: Point, events: &[Event]) {
+    let (messages, _) = window.run(prose_lines(content, 6.0), at, events, tick());
+    for message in messages {
+        if let Msg::Edit(action) = message {
+            content.perform(action);
+        }
+    }
+}
+
+/// The bottom of [`drag_run`]'s six-line text box.
+const SIX_LINES_BOTTOM: f32 = LINE_TOP + 16.0 * 6.0;
+
+/// A drag held below a multi-line field goes on scrolling it while the
+/// button is held, a line at a time as far as the pointer lies past the
+/// edge each 50 ms (faster further out), the selection's end on the last
+/// line in view; let go, it stops. The field took only the moves inside
+/// it, so it scrolled to the line just past its edge, then stopped.
+#[test]
+fn a_drag_held_below_a_multi_line_field_keeps_scrolling_it_until_let_go() {
+    let mut content = Content::with_text(&numbered_lines(60));
+    let mut window = Window::new(Size::new(400.0, 400.0));
+    // From the start of the first line (the left padding), to the ends of
+    // the lines (right of the text).
+    drag_run(
+        &mut window,
+        &mut content,
+        Point::new(TEXT_X - 4.0, LINE_TOP + 8.0),
+        &[press(mouse::Button::Left)],
+    );
+    let x = TEXT_X + 220.0;
+    let end_in_view = |content: &Content| {
+        let (line, vertical) = content.scroll();
+        assert_eq!(vertical, 0.0);
+        let last = line + 5;
+        assert_eq!(
+            content.cursor().position,
+            Position {
+                line: last,
+                column: format!("alpha beta gamma {}", last + 1).len(),
+            },
+            "the end on the last line in view"
+        );
+        line
+    };
+
+    // Half a line out: a line every other frame, and on.
+    let mut lines = Vec::new();
+    for _ in 0..6 {
+        drag_run(
+            &mut window,
+            &mut content,
+            Point::new(x, SIX_LINES_BOTTOM + 8.0),
+            &[],
+        );
+        lines.push(end_in_view(&content));
+    }
+    assert_eq!(lines, [0, 1, 1, 2, 2, 3], "half a line a frame");
+
+    // Four lines out: four lines a frame.
+    for _ in 0..3 {
+        drag_run(
+            &mut window,
+            &mut content,
+            Point::new(x, SIX_LINES_BOTTOM + 64.0),
+            &[],
+        );
+        lines.push(end_in_view(&content));
+    }
+    assert_eq!(lines[6..], [7, 11, 15], "four lines a frame");
+    assert!(content
+        .selection()
+        .is_some_and(|selected| selected.starts_with("alpha beta gamma 1\n")
+            && selected.ends_with("alpha beta gamma 21")));
+
+    // Let go, it stops where it was.
+    let at = Point::new(x, SIX_LINES_BOTTOM + 64.0);
+    drag_run(
+        &mut window,
+        &mut content,
+        at,
+        &[release(mouse::Button::Left)],
+    );
+    let (scroll, selection) = (content.scroll(), content.selection());
+    for _ in 0..3 {
+        drag_run(&mut window, &mut content, at, &[]);
+    }
+    assert_eq!(content.scroll(), scroll);
+    assert_eq!(content.selection(), selection);
+}
+
+/// A drag held above a multi-line field scrolls it up while the button is
+/// held, the selection's end on the first line in view. The field took
+/// no move above it: it never scrolled up.
+#[test]
+fn a_drag_held_above_a_multi_line_field_scrolls_it_up() {
+    let mut content = Content::with_text(&numbered_lines(60));
+    let mut window = Window::new(Size::new(400.0, 400.0));
+    content.perform(Action::Move(editor::Motion::DocumentEnd));
+    drag_run(&mut window, &mut content, Point::new(0.0, 300.0), &[]);
+    assert_eq!(content.scroll(), (54, 0.0), "at the end");
+
+    // From the end of the fourth line in view, to the starts of the
+    // lines (left of the text).
+    drag_run(
+        &mut window,
+        &mut content,
+        Point::new(TEXT_X + 220.0, LINE_TOP + 16.0 * 3.0 + 8.0),
+        &[press(mouse::Button::Left)],
+    );
+    let mut lines = Vec::new();
+    for at in [-16.0, -16.0, -16.0, -64.0, -64.0] {
+        drag_run(
+            &mut window,
+            &mut content,
+            Point::new(TEXT_X - 30.0, LINE_TOP + at),
+            &[],
+        );
+        let (line, _) = content.scroll();
+        assert_eq!(
+            content.cursor().position,
+            Position { line, column: 0 },
+            "the end at the start of the first line in view"
+        );
+        lines.push(line);
+    }
+    assert_eq!(lines, [53, 52, 51, 47, 43]);
+    assert!(content
+        .selection()
+        .is_some_and(|selected| selected.starts_with("alpha beta gamma 44\n")
+            && selected.ends_with("alpha beta gamma 58")));
+
+    drag_run(
+        &mut window,
+        &mut content,
+        Point::new(TEXT_X - 30.0, LINE_TOP - 64.0),
+        &[release(mouse::Button::Left)],
+    );
+    drag_run(
+        &mut window,
+        &mut content,
+        Point::new(TEXT_X - 30.0, LINE_TOP - 64.0),
+        &[],
+    );
+    assert_eq!(content.scroll().0, 43, "let go");
+}
+
+/// A double click's drag held below the field grows the word it selected
+/// by words as the field scrolls, and a triple click's the line by lines:
+/// the end at the edge of the word or the line under the pointer, on the
+/// last line in view. Neither drag did anything.
+#[test]
+fn a_double_or_triple_click_drag_held_below_the_field_scrolls_by_words_or_lines() {
+    let width = |text: &str| {
+        laid(&spec(text, 12.0, font::REGULAR), f32::INFINITY)
+            .min_bounds
+            .width
+    };
+    // In "beta" on the second line.
+    let beta = Point::new(TEXT_X + width("alpha be"), LINE_TOP + 16.0 + 8.0);
+    let below = Point::new(beta.x, SIX_LINES_BOTTOM + 32.0);
+    for clicks in [2, 3] {
+        let mut content = Content::with_text(&numbered_lines(60));
+        let mut window = Window::new(Size::new(400.0, 400.0));
+        for _ in 1..clicks {
+            drag_run(&mut window, &mut content, beta, &click());
+        }
+        drag_run(
+            &mut window,
+            &mut content,
+            beta,
+            &[press(mouse::Button::Left)],
+        );
+        for _ in 0..3 {
+            drag_run(&mut window, &mut content, below, &[]);
+        }
+        let (line, _) = content.scroll();
+        assert_eq!(line, 6, "two lines a frame");
+        let last = line + 5;
+        let (start, column) = if clicks == 2 {
+            ("beta gamma 2\n", "alpha beta".len())
+        } else {
+            (
+                "alpha beta gamma 2\n",
+                format!("alpha beta gamma {}", last + 1).len(),
+            )
+        };
+        assert_eq!(
+            content.cursor().position,
+            Position { line: last, column },
+            "{clicks} clicks"
+        );
+        let selected = content.selection().unwrap_or_default();
+        assert!(selected.starts_with(start), "{clicks} clicks: {selected:?}");
+        drag_run(
+            &mut window,
+            &mut content,
+            below,
+            &[release(mouse::Button::Left)],
+        );
+    }
+}
+
 /// `named` pressed with `modifiers` held, as winit reports it: the
 /// modifiers, the key with them and no text, the modifiers let go.
 fn held(modifiers: keyboard::Modifiers, named: Named) -> [Event; 3] {
