@@ -209,6 +209,40 @@ fn escape_and_the_barrier_cancel_it() {
     assert_eq!(picker.update(Message::Cancel), Some(None));
 }
 
+/// Like every dialog it takes no click while it settles, so the second
+/// press of the click that opened it neither picks nor cancels.
+#[test]
+fn it_takes_no_click_while_it_settles() {
+    use crate::ui::core::widgets::confirm_dialog::{testing, SETTLE};
+    use iced::time::Instant;
+    use iced::window::RedrawRequest;
+    let frame = |at| iced::Event::Window(iced::window::Event::RedrawRequested(at));
+    let t0 = Instant::now();
+    let picker = loaded(Some(library()));
+    // Its first frame asks for one by the end of the settle.
+    let asked = testing::frames_ask(picker.view(), &[t0]);
+    assert!(
+        matches!(asked[..], [RedrawRequest::At(at)] if at <= t0 + SETTLE),
+        "{asked:?}"
+    );
+    let settling: Vec<Message> = {
+        let mut ui = iced_test::simulator(picker.view());
+        let _ = ui.simulate([frame(t0)]);
+        ui.click("Mixed voice").expect("the row");
+        ui.point_at(Point::new(5.0, 100.0));
+        let _ = ui.simulate(iced_test::simulator::click());
+        ui.into_messages().collect()
+    };
+    assert_eq!(settling, []);
+    let settled: Vec<Message> = {
+        let mut ui = iced_test::simulator(picker.view());
+        let _ = ui.simulate([frame(t0), frame(t0 + SETTLE)]);
+        ui.click("Mixed voice").expect("the row");
+        ui.into_messages().collect()
+    };
+    assert_eq!(settled, [Message::Pick("t2".into())]);
+}
+
 // ----------------------------------------------------- the keyboard
 
 /// The keys a view reports, fed back into `picker` in turn: what the picker

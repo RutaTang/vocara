@@ -330,3 +330,138 @@ fn a_toast_up_as_home_opens_a_page_stays_up_over_it_until_its_time_is_up() {
     assert_eq!(app.routes(), [Some(Route::Home)]);
     assert!(!shows(&app, CREATE_FAILED), "Home does not show it again");
 }
+
+/// Where `label`'s button reads in the delete dialog, against the window's
+/// centre (the dialog is centred in it, so this holds at any size): the
+/// dialog opened on the first card's trash and closed again.
+fn dialog_label_from_centre(app: &mut App, label: &str) -> iced::Rectangle {
+    let size = iced::Size::new(1280.0, 800.0);
+    click(app, &char::from(Icon::Trash2).to_string());
+    assert_eq!(app.dialogs(), 1);
+    let bounds = iced_test::Simulator::with_size(iced::Settings::default(), size, app.view())
+        .find(label)
+        .expect("the dialog's button")
+        .bounds();
+    let task = app.update(app::Message::Dialog(confirm_dialog::Message::Cancel));
+    settle(app, task);
+    // Gone, not fading over the page.
+    let task = app.update(app::Message::Frame(
+        Instant::now() + 2 * confirm_dialog::TRANSITION,
+    ));
+    settle(app, task);
+    assert_eq!(app.dialogs(), 0);
+    iced::Rectangle {
+        x: bounds.x - size.width / 2.0,
+        y: bounds.y - size.height / 2.0,
+        ..bounds
+    }
+}
+
+/// A window, of a size a Mac's might be, in which some card's trash lies
+/// under the delete dialog's `label` button, and a point on both: within 8
+/// px of the trash's middle (its button is 24 px square) and within 10 px
+/// of the label across (its button's padding is 12) and 12 down (it is 28
+/// tall).
+fn a_window_with_a_trash_under(app: &mut App, label: &str) -> (iced::Size, iced::Point) {
+    use iced_test::selector::Candidate;
+    let text = dialog_label_from_centre(app, label);
+    let glyph = char::from(Icon::Trash2).to_string();
+    for width in (1024..=1920).step_by(8).map(|w| w as f32) {
+        let mut trashes = Vec::new();
+        let size = iced::Size::new(width, 900.0);
+        let _ = iced_test::Simulator::with_size(iced::Settings::default(), size, app.view()).find(
+            |candidate: Candidate<'_>| {
+                if let Candidate::Text {
+                    content,
+                    visible_bounds: Some(shown),
+                    ..
+                } = candidate
+                {
+                    if content == glyph {
+                        trashes.push(shown.center());
+                    }
+                }
+                None::<()>
+            },
+        );
+        let (left, right) = (
+            width / 2.0 + text.x - 10.0,
+            width / 2.0 + text.x + text.width + 10.0,
+        );
+        for trash in trashes {
+            // The dialog's buttons at the trash's height: the window
+            // twice as tall as the trash is below their middle.
+            let height = (2.0 * (trash.y - text.center_y())).round();
+            let (from, to) = ((trash.x - 8.0).max(left), (trash.x + 8.0).min(right));
+            if to - from >= 2.0 && (640.0..=1200.0).contains(&height) {
+                let at = iced::Point::new((from + to) / 2.0, trash.y);
+                return (iced::Size::new(width, height), at);
+            }
+        }
+    }
+    panic!("no window lines a trash up under {label}");
+}
+
+/// The app's window at `size`, the pointer at `at`.
+fn over(app: &App, size: iced::Size, at: iced::Point) -> iced_test::Simulator<'_, app::Message> {
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, app.view());
+    ui.point_at(at);
+    ui
+}
+
+// A double click on a card's trash: its first click opened the delete
+// dialog, and its second came down on the dialog where the trash had been.
+// At some window sizes that is the dialog's Cancel, which closed the dialog
+// at once, or its Delete, which deleted the practice unasked.
+#[test]
+fn a_double_click_on_a_cards_trash_neither_answers_nor_closes_its_delete_dialog() {
+    use iced::mouse::{Button, Event as Mouse};
+    use iced::{window, Event};
+    let frame = |at: Instant| Event::Window(window::Event::RedrawRequested(at));
+    let click_at = [
+        Event::Mouse(Mouse::ButtonPressed(Button::Left)),
+        Event::Mouse(Mouse::ButtonReleased(Button::Left)),
+    ];
+    for (label, deletes) in [("Delete", true), ("Cancel", false)] {
+        let library = Arc::new(Library::in_memory());
+        for n in 1..=16 {
+            library
+                .song_repo
+                .create_practice(&format!("Practice {n}"))
+                .expect("create");
+        }
+        let practices = || library.song_repo.list_practice_summaries().unwrap().len();
+        let mut app = boot(library.clone(), Services::detached);
+        let (size, at) = a_window_with_a_trash_under(&mut app, label);
+        let feed = |app: &mut App, messages: Vec<app::Message>| {
+            for message in messages {
+                let task = app.update(message);
+                settle(app, task);
+            }
+        };
+        // The first click, on the trash.
+        let mut ui = over(&app, size, at);
+        let _ = ui.simulate(click_at.clone());
+        let messages = ui.into_messages().collect();
+        feed(&mut app, messages);
+        assert_eq!(app.dialogs(), 1, "{label}: the dialog is up");
+        // The window draws it, and the second click comes down on it.
+        let mut ui = over(&app, size, at);
+        let t0 = Instant::now();
+        let _ = ui.simulate([frame(t0)]);
+        let _ = ui.simulate(click_at.clone());
+        let _ = ui.simulate([frame(t0 + confirm_dialog::SETTLE / 2)]);
+        let messages: Vec<app::Message> = ui.into_messages().collect();
+        feed(&mut app, messages);
+        assert_eq!(app.dialogs(), 1, "{label}: the dialog stays");
+        assert_eq!(practices(), 16, "{label}: nothing deleted");
+        // A click once it has settled is its answer.
+        let mut ui = over(&app, size, at);
+        let _ = ui.simulate([frame(t0), frame(t0 + confirm_dialog::SETTLE)]);
+        let _ = ui.simulate(click_at.clone());
+        let messages: Vec<app::Message> = ui.into_messages().collect();
+        feed(&mut app, messages);
+        assert_eq!(app.dialogs(), 0, "{label}: answered");
+        assert_eq!(practices(), if deletes { 15 } else { 16 }, "{label}");
+    }
+}

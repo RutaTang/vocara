@@ -1208,7 +1208,10 @@ fn separation_fill<'a>(progress: f64) -> Element<'a, Message> {
 
 /// `_SeparationOverlay`: a blocking overlay while stems are separated (a
 /// multi-minute background job). Nothing beneath takes a drop through it
-/// (said instead), nor a key, nor a tap.
+/// (said instead), nor a key, nor a tap. It comes up under the pointer of
+/// the click that confirmed the job (its dialog's button, where its own
+/// Cancel sits), so it takes no click while it settles
+/// (`confirm_dialog::settling`).
 fn separation_overlay<'a>(progress: Option<f64>, can_cancel: bool) -> Element<'a, Message> {
     use crate::ui::core::widgets::confirm_dialog;
     use crate::ui::core::widgets::controls::secondary_button;
@@ -1257,9 +1260,10 @@ fn separation_overlay<'a>(progress: Option<f64>, can_cancel: bool) -> Element<'a
         .center_y(Length::Fill)
         .style(fill(theme::DIALOG_BARRIER));
     // Its part of the title-bar band stays the window's.
-    holds_keyboard(window_backdrop(visible_drop_target(barrier, |_| {
-        Message::RefusedDrop(WAIT_FOR_SEPARATION)
-    })))
+    confirm_dialog::settling(holds_keyboard(window_backdrop(visible_drop_target(
+        barrier,
+        |_| Message::RefusedDrop(WAIT_FOR_SEPARATION),
+    ))))
 }
 
 /// The toast: the shared floating snack bar (`snack::floating_bar`, set 16
