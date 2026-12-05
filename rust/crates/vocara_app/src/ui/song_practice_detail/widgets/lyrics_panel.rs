@@ -465,6 +465,17 @@ struct Editor {
     focus_owed: bool,
 }
 
+/// The editor's text while the Focus view is up over it, and the lines it
+/// would save as, which the view shows.
+struct FocusDraft {
+    text: String,
+    /// The saved lyrics `lines` were worked out over: they keep these
+    /// lines' times, which a save landing or failing, or a sync, changes
+    /// while the text stays as typed.
+    saved: Vec<LyricLine>,
+    lines: Vec<LyricLine>,
+}
+
 /// A karaoke reader's latch (`_LyricsReaderState`).
 #[derive(Debug, Clone, PartialEq)]
 struct Reader {
@@ -482,9 +493,8 @@ pub struct LyricsPanelState {
     editors_made: u64,
     reader: Option<Reader>,
     focus_reader: Option<Reader>,
-    /// The editor's text while the Focus view is up over it, and the lines
-    /// it would save as, which the view shows.
-    focus_draft: Option<(String, Vec<LyricLine>)>,
+    /// The Focus view's lines while it is up over the editor.
+    focus_draft: Option<FocusDraft>,
     /// The sync list is on screen, built at this revision.
     sync_list: Option<u64>,
     /// The lists scrolling to a revealed line, each from where it was.
@@ -682,17 +692,28 @@ impl LyricsPanelState {
         }
 
         // The Focus view opened from the editor shows the text being edited
-        // (it showed the saved lyrics, without the edits).
+        // (it showed the saved lyrics, without the edits), worked out again
+        // when the text or the saved lyrics under it change: kept on the
+        // text alone, it lit lines by the times they had before a save or a
+        // sync changed them, until the next keystroke.
         let draft = self
             .editor
             .as_ref()
             .filter(|_| data.lyrics_focus && data.lyrics_mode == LyricsMode::Edit)
             .map(|editor| editor.content.text());
         match draft {
-            Some(text) if self.focus_draft.as_ref().is_some_and(|d| d.0 == text) => {}
+            Some(text)
+                if self
+                    .focus_draft
+                    .as_ref()
+                    .is_some_and(|d| d.text == text && d.saved == data.lyrics) => {}
             Some(text) => {
                 let lines = lines_after_edit(data.lyrics, &text);
-                self.focus_draft = Some((text, lines));
+                self.focus_draft = Some(FocusDraft {
+                    text,
+                    saved: data.lyrics.to_vec(),
+                    lines,
+                });
             }
             None => self.focus_draft = None,
         }
@@ -855,12 +876,9 @@ impl LyricsPanelState {
 
 /// What the Focus view reads: the lyrics, or, opened from the editor (its
 /// `draft`), the lines its text would save as, lit at the playhead.
-fn focus_data<'a>(
-    draft: &'a Option<(String, Vec<LyricLine>)>,
-    data: &RightPanelData<'a>,
-) -> RightPanelData<'a> {
+fn focus_data<'a>(draft: &'a Option<FocusDraft>, data: &RightPanelData<'a>) -> RightPanelData<'a> {
     match draft {
-        Some((_, lines)) => RightPanelData {
+        Some(FocusDraft { lines, .. }) => RightPanelData {
             has_lyrics: lines.iter().any(|l| !l.is_blank()),
             lyrics: lines,
             current_lyric_index: lyric_index_at(lines, data.position_ms).map_or(-1, |i| i as i64),
