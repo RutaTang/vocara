@@ -99,6 +99,7 @@ use crate::ui::core::widgets::controls::{
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
+use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, Glyph, Part};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -267,7 +268,7 @@ pub enum RightTab {
 }
 
 /// What the Lyrics tab shows (the view model's `LyricsMode`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum LyricsMode {
     #[default]
     Read,
@@ -1237,7 +1238,15 @@ fn lyrics_tab<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Elem
         } else {
             Space::new().height(0).into()
         };
-        let body = visible_drop_target(lyrics_body(state, data), |paths: Vec<PathBuf>| {
+        // The body swaps in place as a click changes the mode (the reader
+        // where the editor's Save was, the editor where "Paste lyrics"
+        // was): what comes in takes no second click of that click's double
+        // click (a line's seek, a caret in the new editor).
+        let body = just_placed(
+            (data.lyrics_mode, data.has_lyrics),
+            lyrics_body(state, data),
+        );
+        let body = visible_drop_target(body, |paths: Vec<PathBuf>| {
             // A drop has at least one file.
             Message::ImportLyricsFromFile(paths.into_iter().next().unwrap_or_default())
         });

@@ -41,6 +41,7 @@ use crate::ui::core::widgets::controls::{
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
+use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::line_icon::glyphs;
 use crate::ui::core::widgets::pan_zoom::{self, Held, Scroll};
 use crate::ui::core::widgets::slide::inert;
@@ -258,32 +259,33 @@ impl SongPracticeDetailScreen {
         let separation = vm
             .is_separating()
             .then(|| separation_overlay(vm.separation_progress(), vm.can_cancel_separation()));
-        // A closed one takes the open one's slot as it goes, taking no input.
+        // A closed one takes the open one's slot as it goes, taking no
+        // input. As it goes, and once it has gone, what it uncovers takes
+        // no second click of the double click that closed it (`closed`):
+        // a double click on Add pinned the note, then pressed the lane
+        // under the card, which opened another.
         let now = self.dialog_now;
         let editor = match (&self.note_editor, &self.closing_editor) {
-            (Some((editor, _)), _) => Some(
-                editor
-                    .view_at(self.editor_motion.fade(now))
-                    .map(Message::NoteEditor),
-            ),
-            (None, Some(going)) => Some(inert(
+            (Some((editor, _)), _) => editor
+                .view_at(self.editor_motion.fade(now))
+                .map(Message::NoteEditor),
+            (None, Some(going)) => closed(inert(
                 going.0.view_at(going.1.fade(now)).map(Message::NoteEditor),
             )),
-            (None, None) => None,
+            (None, None) => closed(Space::new()),
         };
         let picker = match (&self.picker, &self.closing_picker) {
-            (Some(open), _) => Some(
-                open.picker
-                    .view_at(self.picker_motion.fade(now))
-                    .map(Message::TechniquePicker),
-            ),
-            (None, Some(going)) => Some(inert(
+            (Some(open), _) => open
+                .picker
+                .view_at(self.picker_motion.fade(now))
+                .map(Message::TechniquePicker),
+            (None, Some(going)) => closed(inert(
                 going
                     .0
                     .view_at(going.1.fade(now))
                     .map(Message::TechniquePicker),
             )),
-            (None, None) => None,
+            (None, None) => closed(Space::new()),
         };
         let layers = stack![
             container(content)
@@ -301,8 +303,8 @@ impl SongPracticeDetailScreen {
                     .view()
                     .map(|snacks| click_through(snacks.map(super::snack_message)))
             ),
-            slot(editor),
-            slot(picker),
+            editor,
+            picker,
         ];
         // The keys nothing on the page took (`shortcuts`): Space is the
         // play button's (nothing while it is dead), Delete and Escape act on
@@ -1128,6 +1130,17 @@ pub const SCROLLBAR_HEIGHT: f32 = 10.0;
 /// An overlay's slot in the page's stack: the layer, or nothing in its place.
 fn slot(layer: Option<Element<'_, Message>>) -> Element<'_, Message> {
     layer.unwrap_or_else(|| Space::new().into())
+}
+
+/// The slot of a modal (the note editor, the technique picker) once it has
+/// closed: `going` (the closed one fading out, or nothing) over the whole
+/// page, newly in place, taking no click that would be the second of the
+/// double click that closed it, from what it uncovers (`just_placed`).
+fn closed<'a>(going: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    just_placed(
+        "closed",
+        container(going).width(Length::Fill).height(Length::Fill),
+    )
 }
 
 /// `_NoWorkspace`: `child` centred under a bar with the transport's back

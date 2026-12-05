@@ -76,6 +76,7 @@ use crate::ui::core::widgets::animated::animated_container;
 use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
 use crate::ui::core::widgets::controls::{icon_button, popup_button};
 use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, scrollable, Fading};
+use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::line_icon::glyphs;
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
 use crate::ui::core::widgets::studio_button::studio_button;
@@ -659,10 +660,25 @@ impl TechniqueLibraryScreen {
         .into()
     }
 
+    /// The cards, or what stands in for them. Each swaps in place for
+    /// another as a click changes it (the cards where Retry was, or where
+    /// the tag menu's row was), and takes no second click of that click's
+    /// double click: it opened a technique.
     fn body(&self) -> Element<'_, Message> {
         let vm = &self.vm;
+        let filter = (vm.active_tag().map(str::to_owned), self.tag_menu);
+        let (kind, body) = self.body_now();
+        just_placed((kind, filter), body)
+    }
+
+    /// [`Self::body`], with what it shows.
+    fn body_now(&self) -> (&'static str, Element<'_, Message>) {
+        let vm = &self.vm;
         if vm.load().running() && vm.all().is_empty() {
-            return center(spinner(36.0, 4.0, Studio::TEXT_SECONDARY)).into();
+            return (
+                "loading",
+                center(spinner(36.0, 4.0, Studio::TEXT_SECONDARY)).into(),
+            );
         }
         // A failed list read must read as an error (with Retry), never
         // collapse into the empty state — otherwise a load failure looks
@@ -671,31 +687,34 @@ impl TechniqueLibraryScreen {
         // is cached: with techniques already on screen, a failed refresh
         // shouldn't blank them out.
         if vm.load().error() && vm.all().is_empty() {
-            return error_state();
+            return ("error", error_state());
         }
         if vm.all().is_empty() {
-            return empty_state();
+            return ("empty", empty_state());
         }
         if vm.filtered().is_empty() {
             // The heading stays, so the filter can still be changed.
-            return column![
-                container(self.heading()).padding(Padding {
-                    bottom: 0.0,
-                    ..LIBRARY_PADDING
-                }),
-                center(
-                    studio_text(no_match(
-                        !dart_string::trim(vm.query()).is_empty(),
-                        vm.active_tag().is_some(),
-                    ))
-                    .size(type_scale::BODY)
-                    .line_height(iced::Pixels(18.0))
-                    .color(Studio::TEXT_FAINT),
-                ),
-            ]
-            .into();
+            return (
+                "no match",
+                column![
+                    container(self.heading()).padding(Padding {
+                        bottom: 0.0,
+                        ..LIBRARY_PADDING
+                    }),
+                    center(
+                        studio_text(no_match(
+                            !dart_string::trim(vm.query()).is_empty(),
+                            vm.active_tag().is_some(),
+                        ))
+                        .size(type_scale::BODY)
+                        .line_height(iced::Pixels(18.0))
+                        .color(Studio::TEXT_FAINT),
+                    ),
+                ]
+                .into(),
+            );
         }
-        grid(self)
+        ("cards", grid(self))
     }
 }
 impl Screen for TechniqueLibraryScreen {

@@ -14,6 +14,7 @@ pub mod fatal_open_screen;
 pub mod focus_traversal;
 pub mod held_modifiers;
 pub mod holds_keyboard;
+pub mod just_placed;
 pub mod keyed;
 pub mod last_press;
 pub mod line_icon;

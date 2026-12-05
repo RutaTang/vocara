@@ -47,9 +47,11 @@
 //! it; each slides up and back down as Material's fixed snack bar did, its
 //! time counted from the end of its entrance (`ui::snack`); the timer is a
 //! subscription. The
-//! header ignores its buttons for a double-tap's span after it switches
-//! modes, as Dart's `IgnorePointer` did, by dropping their messages. The
-//! prose fields are iced text editors that grow from their minimum to their
+//! header's buttons trade places as it switches modes (the read view's
+//! trash where Save was), and each, newly in place, takes no click that
+//! would be the second of the double click that switched it
+//! (`widgets::just_placed`), where Dart's `IgnorePointer` ignored every
+//! press for a double tap's span. The prose fields are iced text editors that grow from their minimum to their
 //! maximum lines, then scroll, as Flutter's did.
 //!
 //! # The look
@@ -113,6 +115,7 @@ use crate::ui::core::theme::{self, boxed, font, radius, type_scale, Studio};
 use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
 use crate::ui::core::widgets::controls::{icon_button, primary_button, secondary_button};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
+use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::on_escape::on_escape;
 use crate::ui::core::widgets::spectrogram_painter::{release_spectrogram_images, RenderRequest};
 use crate::ui::core::widgets::studio_hint::spinner;
@@ -185,10 +188,6 @@ pub const TAG_HEIGHT: f32 = 20.0;
 /// The widest an alias or a tag on the page is.
 pub const TAG_MAX_WIDTH: f32 = 240.0;
 
-/// How long the header ignores taps after it switches between edit and view
-/// (Flutter's `kDoubleTapTimeout`).
-pub const HEADER_SETTLE: Duration = Duration::from_millis(300);
-
 /// How long a snack bar shows (Material's default, 4 s).
 pub const SNACK_DURATION: Duration = Duration::from_millis(4000);
 
@@ -256,8 +255,6 @@ pub enum Message {
     Delete,
     /// The delete confirmation closed.
     DeleteConfirmed(bool),
-    /// The header's settle time after a mode switch is up.
-    HeaderSettled(u64),
     /// A single-line field of the edit form changed.
     Field(LineField, String),
     /// A prose field of the edit form was edited.
@@ -522,13 +519,6 @@ pub struct TechniqueDetailScreen {
     remote_applied: Arc<RemoteAppliedBroadcast>,
     /// Whether the page shows the edit form (`_editing`).
     editing: bool,
-    /// Set for a double-tap's span after the header switches between edit
-    /// and view. Its buttons trade places there (view's Delete sits where
-    /// Save was), so a double-click on Save, the save quick, opened the
-    /// Delete dialog; a double-click on Edit cancelled the edit it opened.
-    header_settling: bool,
-    /// Tags the settle timer, so a stale one ends nothing.
-    settle_seq: u64,
     /// A Delete's marker count is in flight, or a confirmed delete runs.
     /// The question waits for the count, so it no longer covered the trash
     /// button at once: a second press stacked a second question, and both
@@ -593,8 +583,6 @@ impl TechniqueDetailScreen {
             voiceprint: VoiceprintState::new(),
             remote_applied: services.library.remote_applied.clone(),
             editing: false,
-            header_settling: false,
-            settle_seq: 0,
             counting: false,
             deleting: false,
             form: None,
@@ -688,15 +676,6 @@ impl TechniqueDetailScreen {
             self.snacks.frame(at);
             return step;
         }
-        // The header ignores taps for a double-tap's span after it switches.
-        let header = matches!(
-            message,
-            Message::Back | Message::Edit | Message::Cancel | Message::Save | Message::Delete
-        );
-        if header && self.header_settling {
-            self.refresh(&mut step);
-            return step;
-        }
         match message {
             Message::Back => self.back(&mut step),
             Message::BackConfirmed(confirmed) => {
@@ -722,11 +701,6 @@ impl TechniqueDetailScreen {
                     self.deleting = true;
                     let next = self.vm.delete();
                     self.absorb(next, &mut step);
-                }
-            }
-            Message::HeaderSettled(seq) => {
-                if seq == self.settle_seq {
-                    self.header_settling = false;
                 }
             }
             Message::Field(field, value) => {
@@ -902,16 +876,10 @@ impl TechniqueDetailScreen {
         }
     }
 
-    /// `_setEditing`: switches the mode and has the header settle.
-    fn set_editing(&mut self, editing: bool, step: &mut Step) {
+    /// `_setEditing`: switches the mode. The header's buttons, newly in
+    /// place, settle themselves (see [`Self::header`]).
+    fn set_editing(&mut self, editing: bool) {
         self.editing = editing;
-        self.header_settling = true;
-        self.settle_seq += 1;
-        let seq = self.settle_seq;
-        step.task(Task::perform(
-            async { tokio::time::sleep(HEADER_SETTLE).await },
-            move |_| Message::HeaderSettled(seq),
-        ));
     }
 
     /// `_disposeForm`: the single point BOTH exits funnel through (cancel,
@@ -929,7 +897,7 @@ impl TechniqueDetailScreen {
     fn close_editor(&mut self, step: &mut Step) {
         let next = self.dispose_form();
         self.absorb(next, step);
-        self.set_editing(false, step);
+        self.set_editing(false);
     }
 
     /// `_handleBack`.
@@ -964,7 +932,7 @@ impl TechniqueDetailScreen {
         // keep-theirs branch.
         self.vm.begin_edit();
         self.form = Some(Box::new(EditForm::seed(&t)));
-        self.set_editing(true, step);
+        self.set_editing(true);
         // `autofocus: true` on the Name field.
         step.task(widget::operation::focus(NAME_FIELD));
     }
@@ -1182,28 +1150,40 @@ impl TechniqueDetailScreen {
         bar = bar
             .push(container(toolbar::title(title)).width(Length::Fill))
             .push(Space::new().width(12));
+        // The two modes' buttons trade places as the mode switches (the
+        // read view's trash where Save was, Cancel where Edit was), so each
+        // takes no click that would be the second of the double click that
+        // switched it: a double click on Save asked to delete what it had
+        // just saved, one on Edit cancelled the edit it opened, and one on
+        // Cancel opened the editor again.
         if self.editing {
             // The form's commit: Cancel, then the one primary action.
             bar = bar
-                .push(secondary_button(
-                    "Cancel",
-                    (!self.cancel_blocked()).then_some(Message::Cancel),
+                .push(just_placed(
+                    "cancel",
+                    secondary_button(
+                        "Cancel",
+                        (!self.cancel_blocked()).then_some(Message::Cancel),
+                    ),
                 ))
                 .push(Space::new().width(8))
-                .push(primary_button(
-                    "Save",
-                    (!self.save_blocked()).then_some(Message::Save),
+                .push(just_placed(
+                    "save",
+                    primary_button("Save", (!self.save_blocked()).then_some(Message::Save)),
                 ));
         } else if technique.is_some() {
             // Edit is shown but disabled while a practice take is recording
             // (or starting): the editor has no practice Stop to end it.
             bar = bar
-                .push(secondary_button(
-                    "Edit",
-                    vm.can_edit().then_some(Message::Edit),
+                .push(just_placed(
+                    "edit",
+                    secondary_button("Edit", vm.can_edit().then_some(Message::Edit)),
                 ))
                 .push(Space::new().width(6))
-                .push(icon_button(Icon::Trash2, Message::Delete).tooltip(DELETE_TIP));
+                .push(just_placed(
+                    "delete",
+                    icon_button(Icon::Trash2, Message::Delete).tooltip(DELETE_TIP),
+                ));
         }
         // The page's toolbar (`widgets::toolbar`).
         toolbar::page_toolbar(bar)
