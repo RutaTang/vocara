@@ -563,11 +563,11 @@ impl TechniqueLibraryScreen {
             Some(UNTAGGED_FILTER) => "Untagged",
             Some(tag) => tag,
         };
-        let trigger = container(
-            popup_button(label, Some(Message::OpenTagMenu))
-                .placeholder(self.vm.active_tag().is_none()),
-        )
-        .max_width(TAG_FILTER_MAX_WIDTH);
+        // The button's own cap, which cuts the label and keeps the chevron:
+        // a container's squeezed the chevron of a long tag to a dot.
+        let trigger = popup_button(label, Some(Message::OpenTagMenu))
+            .placeholder(self.vm.active_tag().is_none())
+            .max_width(TAG_FILTER_MAX_WIDTH);
         let menu = self.tag_menu.then(|| self.tag_menu());
         Anchored::new(trigger, menu, Message::DismissTagMenu).into()
     }
