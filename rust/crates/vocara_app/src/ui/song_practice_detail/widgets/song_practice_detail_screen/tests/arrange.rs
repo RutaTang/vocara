@@ -850,3 +850,168 @@ fn a_pinch_over_a_lane_zooms_about_the_pointers_time_and_the_slider_follows() {
         "{anchors:?}"
     );
 }
+
+/// The text `label` drawn on the row of the lane header reading `header`
+/// (a lane's chip, not a namesake elsewhere on the page).
+fn on_lane_row(h: &Harness, header: &str, label: &str) -> Option<iced::Rectangle> {
+    let row = h.find(header)?.bounds();
+    (0..)
+        .map_while(|n| h.ui().find(nth(label, n)).ok())
+        .map(|t| t.bounds())
+        .find(|b| b.x > row.x + row.width && (b.center_y() - row.center_y()).abs() < 16.0)
+}
+
+/// Clicks the middle of `at`.
+fn click_at(h: &mut Harness, at: iced::Rectangle) {
+    let messages = LiveUi::new(h.size).run(
+        h.screen.view(),
+        [
+            live_ui::move_to(at.center_x(), at.center_y()),
+            live_ui::press(),
+            live_ui::release(),
+        ],
+    );
+    h.feed(messages);
+}
+
+// The tester's case for the timeline's fit: two notes and a marker at
+// 23.7 s on Take 1, past every clip but the backing and Take 2's later
+// one. Deleting the backing, then that clip, shrank the timeline to 18.4 s:
+// the notes and the marker were drawn nowhere, while the lanes read
+// "2 notes" and "1 marker" and the Notes panel opened "Note at 0:23.7".
+#[test]
+fn notes_and_markers_past_the_audio_stay_on_their_lanes_as_deletes_fit_the_timeline() {
+    use crate::ui::song_practice_detail::view_model::analysis_cache::AnalysisLane;
+    use vocara_model::models::practice_note::PracticeNote;
+    use vocara_model::models::technique_marker::TechniqueMarker;
+    let clip = |id: &str, start_ms: i64, duration_ms: i64| AudioClip {
+        id: id.into(),
+        audio_file_path: format!("/pool/{id}.wav"),
+        duration_ms,
+        start_ms,
+        waveform_peaks: Vec::new(),
+    };
+    let note = |id: &str, position_ms: i64, content: &str| PracticeNote {
+        id: id.into(),
+        position_ms,
+        end_ms: None,
+        content: content.into(),
+        created_at: at(),
+        updated_at: at(),
+    };
+    let mut t1 = take("t1", "Take 1");
+    t1.clips = vec![clip("t1a", 0, 16_000)];
+    t1.notes = vec![
+        note("a", 23_700, "End note A"),
+        note("b", 23_900, "End note B"),
+    ];
+    t1.technique_markers = vec![TechniqueMarker {
+        id: "m1".into(),
+        position_ms: 23_700,
+        end_ms: None,
+        technique_id: "T1".into(),
+        technique_name: "Twang".into(),
+        created_at: at(),
+        updated_at: at(),
+    }];
+    let mut t2 = take("t2", "Take 2");
+    t2.clips = vec![clip("early", 0, 6000), clip("late", 14_000, 7000)];
+    let mut p = practice(vec![t1, t2]);
+    p.accompaniment = Some(Arc::new(
+        AudioTrack::new("acc", AudioTrackKind::Accompaniment, "Backing", at()).with_audio(
+            "/pool/acc.wav",
+            0,
+            26_000,
+            Vec::new(),
+        ),
+    ));
+    let techniques = vec![Technique::new("T1", "Twang", at(), at())];
+    let mut h = Harness::open(Setup {
+        practice: p,
+        techniques: techniques.clone(),
+        ..Setup::default()
+    });
+    // Take 1's Notes and Techniques lanes, folded out.
+    h.send(Message::Row {
+        track_id: "t1".into(),
+        message: track_row::Message::ToggleExpand,
+    });
+    for lane in [AnalysisLane::Notes, AnalysisLane::Technique] {
+        h.send(Message::Lanes {
+            track_id: "t1".into(),
+            message: analysis_lanes::Message::ToggleLane {
+                track_id: "t1".into(),
+                lane,
+            },
+        });
+    }
+    h.settle();
+    // The backing, then Take 2's later clip.
+    h.send(Message::Row {
+        track_id: "acc".into(),
+        message: track_row::Message::ContextMenu,
+    });
+    h.send(Message::TrackMenu(TrackAction::Delete));
+    h.answer(DialogResult::Confirmed(true));
+    h.settle();
+    assert!(h.practice().accompaniment.is_none(), "the backing went");
+    h.send(Message::Row {
+        track_id: "t2".into(),
+        message: track_row::Message::ClipContextMenu("late".into()),
+    });
+    h.click("Delete clip");
+    h.answer(DialogResult::Confirmed(true));
+    h.settle();
+    assert_eq!(h.track("t2").clips.len(), 1, "the later clip went");
+
+    let check = |h: &mut Harness, when: &str| {
+        // Fitted to the later note and its tail, not to the audio's 16 s.
+        assert_eq!(
+            h.practice().timeline_duration_ms,
+            23_900 + 3585,
+            "{when}: the timeline"
+        );
+        // Each lane draws what its header counts: the two notes as one
+        // cluster of 2, the marker as its pill.
+        let cluster = on_lane_row(h, "2 notes", "2")
+            .unwrap_or_else(|| panic!("{when}: the notes' cluster on their lane"));
+        let pill = on_lane_row(h, "1 marker", "Twang")
+            .unwrap_or_else(|| panic!("{when}: the marker's pill on its lane"));
+        // And each opens: the cluster lists both notes, each note its
+        // editor; the marker its menu.
+        click_at(h, cluster);
+        assert!(
+            matches!(h.screen.open_menu(), Some(OpenMenu::NoteCluster { ids, .. }) if ids == &["a", "b"]),
+            "{when}: {:?}",
+            h.screen.open_menu()
+        );
+        h.click("End note B");
+        let editor = h.screen.note_editor().expect("the note opened");
+        assert_eq!(editor.title(), "Note at 0:23.9", "{when}");
+        h.send(Message::NoteEditor(note_editor::Message::Cancel));
+        h.settle();
+        click_at(h, pill);
+        assert!(
+            matches!(h.screen.open_menu(), Some(OpenMenu::Marker { marker_id, .. }) if marker_id == "m1"),
+            "{when}: {:?}",
+            h.screen.open_menu()
+        );
+        assert!(h.shows("0:23.7"), "{when}: the marker's menu says when");
+        h.send(Message::DismissMenu);
+    };
+    check(&mut h, "after the deletes");
+
+    // And after the practice is left and opened again.
+    let (repo, services) = (Arc::clone(&h.repo), h.services.clone());
+    drop(h);
+    let mut h = Harness::open_on(
+        Setup {
+            repo: Some(repo),
+            techniques,
+            ..Setup::default()
+        },
+        services,
+    );
+    assert!(h.vm().analysis().is_track_expanded("t1"), "kept folded out");
+    check(&mut h, "after a reopen");
+}
