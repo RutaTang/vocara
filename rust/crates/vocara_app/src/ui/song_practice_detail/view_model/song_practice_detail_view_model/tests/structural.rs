@@ -1341,6 +1341,45 @@ fn a_kept_selection_the_arrange_no_longer_shows_leaves_the_openings_own() {
     }
 }
 
+// A take kept selected that the practice still holds but the arrange no
+// longer lists: another device made another interpretation active while
+// the page was closed, and the take belongs to the one left. Selected, it
+// would put a lane nothing shows under the inspector and the dock.
+#[test]
+fn a_kept_take_hidden_by_the_reopen_leaves_the_openings_own() {
+    let mut p = with_backing();
+    p.versions = vec![
+        version("v1", "Interpretation 1"),
+        version("v2", "Interpretation 2"),
+    ];
+    p.active_version_id = Some("v1".into());
+    for t in &mut p.vocal_tracks {
+        if t.id == "multi" {
+            Arc::make_mut(t).version_id = Some("v1".into());
+        }
+    }
+    let (f, mut s) = Fixture::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    s.act(|vm| vm.select_track("multi"));
+    assert_eq!(s.vm.selected_track_id(), Some("multi"));
+    s.vm.keep_view_state();
+    drop(s);
+    let mut stored = f.repo.stored();
+    stored.active_version_id = Some("v2".into());
+    f.repo.s().stored = Some(stored);
+    let mut s = f.screen(Parts::default());
+    s.settle();
+    let practice = s.practice();
+    let multi = practice.vocal_tracks.iter().find(|t| t.id == "multi");
+    assert!(
+        multi.is_some_and(|t| !practice.lists_take(t)),
+        "held, not listed"
+    );
+    assert_eq!(s.vm.selected_track_id(), Some("acc"), "the opening's own");
+}
+
 #[test]
 fn a_kept_view_is_held_to_the_practice_as_it_is_now() {
     use crate::ui::song_practice_detail::view_model::analysis_cache::AnalysisLane;
