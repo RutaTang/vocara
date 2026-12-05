@@ -1045,14 +1045,17 @@ pub fn right_panel<'a>(
     .into()
 }
 
-/// The count the Notes tab shows: every take's notes (the page title's).
-/// None with the backing selected: the tab says notes are for vocal takes
-/// only, and a count over that read as notes on the backing.
+/// The count the Notes tab shows: the notes it lists. The selected take's;
+/// every take's ("All notes") with nothing selected; none with the backing
+/// selected, which the tab says takes none (a count over that read as notes
+/// on the backing). It counted every take's over a take's list, so a take
+/// with none read "Notes 1" over "No notes on this take yet."
 fn notes_count(data: &RightPanelData<'_>) -> usize {
-    if data.selected_track.is_some_and(AudioTrack::is_backing) {
-        return 0;
+    match data.selected_track {
+        Some(track) if track.is_backing() => 0,
+        Some(_) => data.selected_track_notes.len(),
+        None => data.all_notes.len(),
     }
-    data.all_notes.len()
 }
 
 /// The count the Techniques tab shows: the markers it lists, the selected

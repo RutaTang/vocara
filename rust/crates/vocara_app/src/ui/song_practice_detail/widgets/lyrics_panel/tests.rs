@@ -1468,12 +1468,48 @@ fn with_the_backing_selected_the_notes_tab_counts_nothing() {
     assert!(bounds_of(&mut ui, &state, &vm, "1").is_none(), "no count");
 }
 
+// The badge counted every take's notes: with Take 2 selected (none) and a
+// note on Take 1, it read "Notes 1" over "No notes on this take yet.". It
+// counts what the list shows: the take's, or every take's with nothing
+// selected.
+#[test]
+fn the_notes_tab_counts_the_notes_it_lists() {
+    // No markers, so a "1" is the Notes tab's.
+    let mut take = annotated_take(AudioTrackKind::Vocal);
+    take.technique_markers.clear();
+    let mut vm = Vm::reading(Vec::new());
+    vm.tab = RightTab::Notes;
+    vm.all_notes = vec![NoteRef {
+        track_id: take.id.clone(),
+        track_name: take.display_name.clone(),
+        note: take.notes[0].clone(),
+    }];
+    let state = LyricsPanelState::new();
+    let mut ui = PanelUi::new(Size::new(300.0, 600.0));
+    vm.track = Some(AudioTrack::new(
+        "t2",
+        AudioTrackKind::Vocal,
+        "Take 2",
+        at(),
+    ));
+    assert!(bounds_of(&mut ui, &state, &vm, NO_NOTES_HINT).is_some());
+    assert!(bounds_of(&mut ui, &state, &vm, "1").is_none(), "Take 2's: none");
+    vm.track = Some(take);
+    assert!(bounds_of(&mut ui, &state, &vm, "1").is_some(), "Take 1's");
+    vm.track = None;
+    assert!(bounds_of(&mut ui, &state, &vm, "All notes").is_some());
+    assert!(bounds_of(&mut ui, &state, &vm, "1").is_some(), "every take's");
+}
+
 #[test]
 fn the_techniques_tab_counts_the_takes_markers_as_notes_counts_notes() {
-    // Notes had a count after its tab; Techniques had none.
+    // Notes had a count after its tab; Techniques had none. (No notes, so a
+    // "1" is the Techniques tab's.)
     let mut vm = Vm::reading(Vec::new());
     vm.tab = RightTab::Techniques;
-    vm.track = Some(annotated_take(AudioTrackKind::Vocal));
+    let mut take = annotated_take(AudioTrackKind::Vocal);
+    take.notes.clear();
+    vm.track = Some(take);
     let state = LyricsPanelState::new();
     let mut ui = PanelUi::new(Size::new(300.0, 600.0));
     let tab = bounds_of(&mut ui, &state, &vm, "Techniques")
