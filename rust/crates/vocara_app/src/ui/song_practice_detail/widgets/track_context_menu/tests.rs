@@ -403,6 +403,46 @@ fn the_studio_menu_marks_the_selected_item_and_reports_taps() {
         .is_ok());
 }
 
+// The inspector's Output and Send menus list the buses by name, grown to
+// the longest up to a cap, past which a name was cut in the middle with no
+// tooltip: it could be read whole nowhere in the menu. Cut, a row shows it
+// whole in a tip; whole, it has none.
+#[test]
+fn a_studio_menus_row_cut_short_shows_its_name_whole_in_a_tooltip() {
+    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
+    use iced::{Point, Size};
+    use iced_test::selector::{Candidate, Target};
+    let long = "An Extremely Long Reverb Hall Bus Name That Goes On Past The Widest Menu";
+    let items = || {
+        vec![
+            StudioMenuItem::new("Master", Pick::A).selected(true),
+            StudioMenuItem::new(long, Pick::B),
+        ]
+    };
+    let width = studio_menu_width(&items(), 224.0);
+    assert_eq!(width, STUDIO_MENU_MAX_WIDTH, "capped");
+    let view = || studio_menu(items(), width);
+    let mut ui = simulator(view());
+    let cut = ui
+        .find(|candidate: Candidate<'_>| match &candidate {
+            Candidate::Text { content, .. }
+                if content.contains('\u{2026}') && content.ends_with("Menu") =>
+            {
+                Some(Target::from(candidate))
+            }
+            _ => None,
+        })
+        .expect("the long name, cut in the middle")
+        .bounds();
+    let master = ui.find("Master").expect("Master").bounds();
+    let size = Size::new(800.0, 400.0);
+    assert!(tip_fades_in(size, cut.center(), view), "cut: its tip");
+    assert!(
+        !tip_fades_in(size, Point::new(cut.center_x(), master.center_y()), view),
+        "whole: none"
+    );
+}
+
 // ------------------------------------------------------------ the prompts
 
 #[test]

@@ -952,13 +952,17 @@ impl<'a, M: Clone + 'a> From<MenuRow<M>> for Element<'a, M> {
             );
         }
         // One line, cut in the middle where too long: its end tells a name
-        // from another ("Bus copy").
-        let mut labels = column![studio_text(r.label)
-            .size(type_scale::BODY)
-            .line_height(Pixels(type_scale::LINE))
-            .font(weight)
-            .color(color)
-            .ellipsis_middle()]
+        // from another ("Bus copy"); whole in a tooltip while cut, as a
+        // name is wherever it is cut (none could be read whole here).
+        let mut labels = column![name_tooltip(
+            studio_text(r.label.clone())
+                .size(type_scale::BODY)
+                .line_height(Pixels(type_scale::LINE))
+                .font(weight)
+                .color(color)
+                .ellipsis_middle(),
+            r.label,
+        )]
         .width(Length::Fill);
         let two_lines = r.subtitle.is_some();
         if let Some(subtitle) = r.subtitle {
