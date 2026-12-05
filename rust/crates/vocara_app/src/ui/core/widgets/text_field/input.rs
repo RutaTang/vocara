@@ -41,6 +41,7 @@ use iced::{
     Size, Theme, Vector,
 };
 use unicode_segmentation::UnicodeSegmentation;
+use vocara_model::util::name::without_breaks;
 
 pub use cursor::Cursor;
 use editor::Editor;
@@ -522,7 +523,7 @@ impl<Message> toolbar::Field<Message> for Menu<'_, Message> {
                 let Some(content) = clipboard.read(clipboard::Kind::Standard) else {
                     return;
                 };
-                let content: String = content.chars().filter(|c| !c.is_control()).collect();
+                let content = pasted(&content);
                 let before = snapshot(self.value, state.cursor);
                 let mut editor = Editor::new(self.value, &mut state.cursor);
                 editor.paste(Value::new(&content));
@@ -947,16 +948,11 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
 
                             let content = match state.is_pasting.take() {
                                 Some(content) => content,
-                                None => {
-                                    let content: String = clipboard
+                                None => Value::new(&pasted(
+                                    &clipboard
                                         .read(clipboard::Kind::Standard)
-                                        .unwrap_or_default()
-                                        .chars()
-                                        .filter(|c| !c.is_control())
-                                        .collect();
-
-                                    Value::new(&content)
-                                }
+                                        .unwrap_or_default(),
+                                )),
                             };
 
                             let before = (self.value.to_string(), state.cursor);
@@ -1988,6 +1984,20 @@ fn replace_paragraph(
         shaping: text::Shaping::Advanced,
         wrapping: text::Wrapping::default(),
     });
+}
+
+/// What a paste puts in the field: the clipboard's text on one line, each
+/// line or paragraph break in it a space, as the name it becomes is saved
+/// (`name::without_breaks`), and any other control character dropped, as
+/// iced's field drops them. A pasted U+2029, no control character, was kept
+/// and drawn as nothing: "Long name\u{2029}copy" read "Long namecopy" in
+/// the field and was saved "Long name copy"; a pasted line feed was dropped,
+/// "Long namecopy" saved as shown.
+fn pasted(content: &str) -> String {
+    without_breaks(content)
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect()
 }
 
 /// `_kCursorBlinkHalfPeriod`, iced's `CURSOR_BLINK_INTERVAL_MILLIS`.

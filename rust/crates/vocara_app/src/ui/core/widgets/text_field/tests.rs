@@ -551,6 +551,41 @@ fn cut_and_paste_change_the_text_as_flutters_did() {
     assert_eq!(messages, vec![Msg::Input("alpha beta gamma!".into())]);
 }
 
+// A pasted U+2029 (no control character) stayed in a name's field and was
+// drawn as nothing: "Long name\u{2029}copy" read "Long namecopy" there, and
+// was saved "Long name copy". A pasted line feed was dropped, "Long
+// namecopy" saved as shown. A paste takes each break as a space, as the
+// save does, by ⌘V and by the menu's Paste.
+#[test]
+fn a_paste_puts_a_space_for_each_break_as_the_save_does() {
+    for (pasted, shown) in [
+        ("name\u{2029}copy", "Long name copy"),
+        ("name\ncopy", "Long name copy"),
+        ("name\r\ncopy", "Long name copy"),
+        ("name\u{2028}copy\t!", "Long name copy!"),
+    ] {
+        // ⌘V with the caret at the end.
+        let mut window = window();
+        window.board = Board(Some(pasted.into()));
+        let end = Point::new(TEXT_X + width("Long ") + 20.0, MIDDLE);
+        window.run(field("Long "), end, &click(), Instant::now());
+        let (messages, _) = window.run(field("Long "), end, &command_letter("v"), Instant::now());
+        assert_eq!(input_of(messages).as_deref(), Some(shown), "⌘V {pasted:?}");
+
+        // The menu's Paste, past the end of the text.
+        let mut window = self::window();
+        window.board = Board(Some(pasted.into()));
+        window.run(field("Long "), end, &right_click(), Instant::now());
+        let paste = item_point(end, 1, 0, window.size);
+        let (messages, _) = window.run(field("Long "), paste, &click(), Instant::now());
+        assert_eq!(
+            input_of(messages).as_deref(),
+            Some(shown),
+            "Paste {pasted:?}"
+        );
+    }
+}
+
 #[test]
 fn a_right_click_on_the_selection_keeps_it() {
     let mut window = window();
