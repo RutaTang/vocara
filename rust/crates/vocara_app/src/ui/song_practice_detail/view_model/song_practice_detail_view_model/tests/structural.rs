@@ -873,6 +873,51 @@ fn deleting_the_backing_fits_the_timeline_to_what_is_left_and_the_loop_with_it()
     assert!(s.vm.playback().position() < Duration::from_millis(16_000));
 }
 
+// One clip left (0–16 s) under a loop at 6.1–16 s: deleting it ran the
+// loop's end on to the timeline's, 18.4 s, over silence, and kept that
+// timeline, where an empty practice opens on 20 s. Emptied, the practice
+// is laid out as a new one: its 20 s, and its loop the whole of it, as a
+// loop with no audio left in it goes back to the whole.
+#[test]
+fn deleting_the_last_clip_lays_the_practice_out_as_a_new_empty_one() {
+    let one_clip = AudioTrack::new("t1", AudioTrackKind::Vocal, "Take 1", at()).with_audio(
+        "/pool/t1.wav",
+        0,
+        16_000,
+        Vec::new(),
+    );
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![one_clip])),
+        ..Setup::default()
+    });
+    assert_eq!(s.practice().timeline_duration_ms, 18_400);
+    s.act(|vm| vm.playback_do(|p, h| p.set_loop_start(h, 6_100)));
+    s.act(|vm| vm.playback_do(|p, h| p.toggle_loop(h)));
+    let (on, start, end, _) = s.vm.playback().loop_state();
+    assert_eq!((on, start, end), (true, 6_100, 16_000));
+    let clip = s.track("t1").clips[0].id.clone();
+    s.act(|vm| vm.delete_clip("t1", &clip));
+    s.settle();
+    assert_eq!(s.practice().content_end_ms(), 0, "nothing left");
+    // A new empty practice, for the comparison.
+    let (_g, new) = Fixture::open(Setup {
+        practice: seed_practice(Some(Vec::new())),
+        ..Setup::default()
+    });
+    let empty = new.practice().timeline_duration_ms;
+    assert_eq!(empty, 20_000);
+    assert_eq!(s.practice().timeline_duration_ms, empty, "a new one's");
+    let (on, start, end, follows) = s.vm.playback().loop_state();
+    assert_eq!(
+        (on, start, end, follows),
+        (true, 0, empty, true),
+        "the whole of it, as a new one's"
+    );
+    // So it opens again.
+    let s = reopen(&f, s);
+    assert_eq!(s.practice().timeline_duration_ms, empty);
+}
+
 // The fitted timeline went to the store with the delete's save: the
 // practice's whole row rewritten under a fresh HLC for it alone, which on
 // sync beat a lyric, title or mix edit made meanwhile on another device.

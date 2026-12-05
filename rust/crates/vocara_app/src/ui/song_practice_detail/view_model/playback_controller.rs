@@ -138,6 +138,11 @@ pub struct PlaybackController {
     /// region itself (neither is saved), so a reopen starts from the default.
     loop_end_follows_content: bool,
 
+    /// Whether the practice had audio at the loop's last fit
+    /// ([`PlaybackController::ensure_loop_range`]): the last of it deleted,
+    /// the loop has nothing left to loop.
+    loop_had_audio: bool,
+
     // The timeline extent (the full arrangement, persisted) is the "fit all"
     // view. The zoom narrows the *visible* span — anchored at the start —
     // down to a 1-second window, so the grid can refine to one line per
@@ -196,6 +201,7 @@ impl PlaybackController {
             loop_start_ms: 0,
             loop_end_ms: 0,
             loop_end_follows_content: true,
+            loop_had_audio: false,
             view_span_ms: 0,
             view_start_ms: 0,
             follow_cursor: true,
@@ -596,7 +602,10 @@ impl PlaybackController {
     /// and goes back to the whole content, as a new practice's loop is.
     /// Pulled back by its end alone, a loop at 19.7–24 s became a 0.15 s
     /// sliver at 15.85 s when the backing went, the playhead left outside
-    /// it. A loop so reset or trimmed takes the playhead into it while it
+    /// it. So does any loop when the last of the audio goes (deleting the
+    /// last clip under a loop at 6.1–16 s ran its end on to the timeline's,
+    /// over silence): the emptied practice's loop is a new one's. A loop so
+    /// reset or trimmed takes the playhead into it while it
     /// is on; one that only grew with the content leaves it be (stopping a
     /// take past the content's end, or a take landing from another device,
     /// jumped it back to the loop's start). An opening's kept loop is held
@@ -608,10 +617,13 @@ impl PlaybackController {
         // pull it BACK when content shrinks — e.g. deleting the longest take
         // must not leave loopEnd cycling through a now-silent tail.
         let max = Self::loop_max_ms(host);
+        let audio = host.practice().is_some_and(|p| p.content_end_ms() > 0);
+        let emptied = std::mem::replace(&mut self.loop_had_audio, audio) && !audio;
         let mut cut = false;
-        if self.loop_end_ms > 0
-            && self.loop_start_ms > 0
-            && self.loop_start_ms > max - Self::MIN_LOOP_MS
+        if emptied
+            || (self.loop_end_ms > 0
+                && self.loop_start_ms > 0
+                && self.loop_start_ms > max - Self::MIN_LOOP_MS)
         {
             self.loop_start_ms = 0;
             self.loop_end_follows_content = true;

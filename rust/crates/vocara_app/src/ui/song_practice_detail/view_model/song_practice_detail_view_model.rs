@@ -1271,13 +1271,16 @@ impl Core {
     /// practice out on goes back to that. Deleting the backing left a 24 s
     /// ruler and time display over 16 s of audio, whose last 8 s no loop
     /// could reach (a loop keeps to the audio). A move never shrinks it (see
-    /// [`Core::ensure_timeline`]).
+    /// [`Core::ensure_timeline`]). Emptied, it is a new practice's, longer
+    /// or shorter: deleting the last clip (0–16 s) kept its 18.4 s, where an
+    /// empty practice opens on 20 s.
     fn fit_timeline_to_content(&mut self) {
         let Some(practice) = self.practice.as_deref() else {
             return;
         };
-        let fitted = timeline_for(timeline_extent(practice));
-        if practice.timeline_duration_ms > fitted {
+        let extent = timeline_extent(practice);
+        let fitted = timeline_for(extent);
+        if practice.timeline_duration_ms > fitted || extent <= 0 {
             self.set_timeline(fitted);
         }
     }
