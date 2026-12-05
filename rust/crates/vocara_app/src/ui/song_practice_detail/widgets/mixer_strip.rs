@@ -1104,7 +1104,8 @@ pub fn monitor_lock_message(mic: &MicInput) -> Option<&'static str> {
     }
 }
 
-/// The monitor knob's tooltip while it is allowed.
+/// The monitor knob's tooltip's first line while it is allowed (the
+/// second says a double click resets it).
 pub const MONITOR_TIP: &str = "Monitor level";
 
 /// The input strip's R: a take to start, or the one in flight to stop.
@@ -1136,11 +1137,13 @@ fn input_channel<'a>(mic: MicInput) -> Element<'a, Message> {
             monitor_readout(&mic),
             mic.monitor_allowed,
         );
-        // A locked monitor says why, and where to unlock it when it can be.
+        // A locked monitor says why, and where to unlock it when it can be;
+        // one that is not says what it is and that a double click resets
+        // it, as every resettable control says it.
         let knob: Element<'a, Message> = match monitor_lock_message(&mic) {
             // Material's tooltip prefers below.
             Some(why) => material_tooltip(knob, why, 0.0).max_width(280.0).into(),
-            None => material_tooltip(knob, MONITOR_TIP, 0.0).into(),
+            None => material_tooltip(knob, with_reset_hint(MONITOR_TIP), 0.0).into(),
         };
         vec![
             title("Input", false),

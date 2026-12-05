@@ -1433,6 +1433,31 @@ fn a_locked_monitor_reads_speaker_and_ignores_the_pointer() {
     );
 }
 
+// The monitor knob's tooltip read "Monitor level" alone, though a double
+// click puts it back off, where every other resettable control says so; a
+// locked one still says why it is locked, and nothing of a reset.
+#[test]
+fn the_monitor_knob_says_a_double_click_resets_it() {
+    use crate::ui::core::widgets::controls::RESET_HINT;
+    use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
+    let tracks = one_take();
+    let strip = |allowed| MixerStrip {
+        mic: MicInput {
+            monitor_allowed: allowed,
+            monitor_gain: 0.5,
+            ..MicInput::default()
+        },
+        ..desk(&tracks, &[], true)
+    };
+    let at = monitor_knob(&mut simulator(STRIP, strip(true).view()), "50%");
+    let hinted = format!("{MONITOR_TIP}\n{RESET_HINT}");
+    assert!(tip_reads(STRIP, at, strip(true).view(), &hinted));
+    let at = monitor_knob(&mut simulator(STRIP, strip(false).view()), "spkr");
+    let why = monitor_lock_message(&strip(false).mic).expect("locked");
+    assert!(tip_reads(STRIP, at, strip(false).view(), why));
+    assert!(!tip_reads(STRIP, at, strip(false).view(), &hinted));
+}
+
 #[test]
 fn r_records_and_i_arms_the_mic_as_the_toolbar_does() {
     let tracks = one_take();

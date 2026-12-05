@@ -440,6 +440,26 @@ fn a_double_click_puts_a_send_back_at_0_db() {
     assert_eq!(second.last(), Some(&Message::CommitFx));
 }
 
+// A send's level slider's tooltip read "Double-click to reset" with nothing
+// above it to say what it would reset, where the volume's names it.
+#[test]
+fn a_sends_level_tip_names_it_above_its_reset() {
+    use crate::ui::core::widgets::controls::RESET_HINT;
+    use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
+    let vm = Vm::new()
+        .track(with_sends(vocal("t1"), &["a"]))
+        .buses(vec![bus("a", "Reverb")]);
+    let target = bounds(&mut ui(), &vm, "Reverb");
+    // On the level's slider (see the tests above).
+    let at = Point::new(14.0 + 62.0 + 8.0 + 20.0, target.center_y() + 11.0 + 12.0);
+    assert!(tip_reads(
+        WINDOW,
+        at,
+        vm.view(),
+        &format!("{SEND_LEVEL_TIP}\n{RESET_HINT}")
+    ));
+}
+
 #[test]
 fn the_add_menu_offers_only_buses_no_slot_already_feeds() {
     let mut vm = Vm::new().track(with_sends(vocal("t1"), &["a"])).buses(vec![
