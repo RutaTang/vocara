@@ -2295,6 +2295,7 @@ impl SongPracticeDetailViewModel {
                 InterpretationsEffect::EnsureSelectedAnalysis => {
                     self.analysis_call(|a, h| a.ensure_selected_spectrogram(h));
                 }
+                InterpretationsEffect::FitTimeline => self.fit_timeline_after_delete(),
                 InterpretationsEffect::CleanUp(op, run) => {
                     self.c.out.push(Effect::InterpretationsCleanUp(op, run));
                 }

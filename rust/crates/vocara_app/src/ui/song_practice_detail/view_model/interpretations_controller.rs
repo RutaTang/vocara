@@ -121,6 +121,9 @@ pub enum InterpretationsEffect {
     /// Ask for the selected take's analysis again
     /// (`AnalysisCache::ensure_selected_spectrogram`); nothing waits for it.
     EnsureSelectedAnalysis,
+    /// Fit the timeline to what is left, as every delete does (the view
+    /// model's `fit_timeline_after_delete`); nothing waits for it.
+    FitTimeline,
     /// Run the busy gate's guarded action on a worker
     /// ([`BusyRun::into_task`]) and hand its outcome to
     /// [`InterpretationsController::cleaned_up`].
@@ -133,6 +136,7 @@ impl std::fmt::Debug for InterpretationsEffect {
             InterpretationsEffect::Resync(op) => f.debug_tuple("Resync").field(op).finish(),
             InterpretationsEffect::Save(op) => f.debug_tuple("Save").field(op).finish(),
             InterpretationsEffect::EnsureSelectedAnalysis => f.write_str("EnsureSelectedAnalysis"),
+            InterpretationsEffect::FitTimeline => f.write_str("FitTimeline"),
             InterpretationsEffect::CleanUp(op, _) => f.debug_tuple("CleanUp").field(op).finish(),
         }
     }
@@ -514,7 +518,13 @@ impl InterpretationsController {
             run,
             paths,
         });
-        vec![InterpretationsEffect::Resync(op)]
+        // Its takes went with it: left as it was, the timeline ran on over
+        // nothing past what is left, where Home's card and the next opening
+        // fitted it to that.
+        vec![
+            InterpretationsEffect::FitTimeline,
+            InterpretationsEffect::Resync(op),
+        ]
     }
 
     /// A delete that ends before its edit: the gate's run, with nothing to

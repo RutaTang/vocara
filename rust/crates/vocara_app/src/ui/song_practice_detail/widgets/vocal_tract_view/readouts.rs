@@ -490,7 +490,11 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
 }
 
 /// The vowels named on the map (F1, F2 in Hz of an adult male voice), and
-/// what the panel calls each.
+/// what the panel calls each: the one name a singer reads for the vowel
+/// everywhere, on the map's corners ([`MAP_CORNERS`]), in its caption, and
+/// in the Vowel tab's readout and on its chart's dots. They are a
+/// pronunciation guide's respellings: “ee” as in "see", “eh” "bed", “a”
+/// "cat", “ah” "father", “aw” "law", “oh” "go", “oo” "food".
 pub const VOWELS: [(&str, &str, f32, f32); 7] = [
     ("i", "ee", 280.0, 2250.0),
     ("ɛ", "eh", 530.0, 1840.0),
@@ -510,6 +514,18 @@ const CAPTION: f32 = 14.0;
 
 /// The map's own units (the mockup's 150 × 92 box).
 pub const MAP_SIZE: Size = Size::new(150.0, 92.0);
+
+/// The names at the quadrilateral's corners and where they sit (in the
+/// map's units): [i] top left, [u] top right, [æ] bottom left, [ɑ] bottom
+/// right, as [`VOWELS`] names them. In IPA ("i", "u", "æ", "ɑ", and "ɨ"
+/// between the top two, a vowel the panel never names), the corner the
+/// caption's “a” or “ah” stood for was the singer's guess.
+pub const MAP_CORNERS: [(&str, f32, f32); 4] = [
+    ("ee", 14.0, 14.0),
+    ("oo", 130.0, 14.0),
+    ("a", 40.0, 88.0),
+    ("ah", 104.0, 88.0),
+];
 
 /// Where (F1, F2) lands on the map, in its units: the quadrilateral's
 /// corners are [i] (top left), [u] (top right), [æ] (bottom left) and [ɑ]
@@ -585,15 +601,9 @@ impl canvas::Program<Message> for VowelMap {
             }),
             Stroke::default().with_color(MAP_EDGE).with_width(1.0),
         );
-        for (glyph, x, y) in [
-            ("i", 14.0, 14.0),
-            ("u", 130.0, 14.0),
-            ("æ", 40.0, 88.0),
-            ("ɑ", 104.0, 88.0),
-            ("ɨ", 74.0, 12.0),
-        ] {
+        for (name, x, y) in MAP_CORNERS {
             frame.fill_text(canvas::Text {
-                content: glyph.to_string(),
+                content: name.to_string(),
                 position: at(Point::new(x, y)),
                 color: Studio::TEXT_DISABLED,
                 size: Pixels(9.0 * s.max(0.8)),

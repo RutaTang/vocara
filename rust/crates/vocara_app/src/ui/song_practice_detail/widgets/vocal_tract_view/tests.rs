@@ -901,6 +901,22 @@ fn the_vowel_map_names_the_nearest_vowel() {
     assert!(close(u.x, 128.0, 0.5) && close(u.y, 16.0, 0.5));
 }
 
+// The map's corners read "i", "u", "æ" and "ɑ" (and "ɨ" between the top
+// two) over a caption naming the voice's vowel “ee”, “oo”, “a” or “ah”:
+// two names for one vowel on one card. The corners carry the caption's
+// names, the vowel each corner stands for as the panel names it.
+#[test]
+fn the_vowel_maps_corners_carry_the_names_its_caption_reads() {
+    let corners: Vec<&str> = readouts::MAP_CORNERS.iter().map(|c| c.0).collect();
+    assert_eq!(corners, ["ee", "oo", "a", "ah"]);
+    for (ipa, (name, ..)) in ["i", "u", "æ", "ɑ"].into_iter().zip(readouts::MAP_CORNERS) {
+        let named = readouts::VOWELS.iter().find(|v| v.0 == ipa).map(|v| v.1);
+        assert_eq!(named, Some(name), "{ipa}");
+    }
+    let names: Vec<&str> = readouts::VOWELS.iter().map(|v| v.1).collect();
+    assert_eq!(names, ["ee", "eh", "a", "ah", "aw", "oh", "oo"]);
+}
+
 #[test]
 fn the_bands_cover_the_last_two_seconds() {
     let st = fed(0.5, 2.3);

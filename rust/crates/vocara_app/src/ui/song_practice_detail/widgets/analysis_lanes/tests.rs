@@ -1381,7 +1381,7 @@ fn the_lane_tabs_fade_out_at_an_edge_with_more_beyond() {
         let c = c.into_rgba8();
         (0..3).all(|i| px[i].abs_diff(c[i]) <= 6)
     };
-    let edge = frame.pixel(width as usize - 1, y);
+    let edge = frame.pixel((width - SCROLLBAR_ROOM) as usize - 1, y);
     assert!(
         near(edge, Studio::BACKGROUND),
         "faded at the edge: {edge:?}"
@@ -1435,7 +1435,7 @@ fn an_arrow_over_a_faded_edge_pages_the_lane_tabs() {
         }
         n
     };
-    let right = WIDTH - EDGE_ARROW_WIDTH / 2.0;
+    let right = WIDTH - SCROLLBAR_ROOM - EDGE_ARROW_WIDTH / 2.0;
     let left = EDGE_ARROW_WIDTH / 2.0;
     let _ = ui.run(view(), [redraw()]);
     assert!(whole(&mut ui, "Pitch") && !whole(&mut ui, "Techniques"));
@@ -1451,6 +1451,146 @@ fn an_arrow_over_a_faded_edge_pages_the_lane_tabs() {
     let messages = ui.run(view(), [move_to(left, y), press(), release(), redraw()]);
     assert!(messages.is_empty(), "{messages:?}");
     assert!(whole(&mut ui, "Pitch"));
+}
+
+// A wheel or a trackpad's swipe over a lane-tab arrow did nothing (the strip
+// lost the pointer there), where the same a few pixels in scrolled the
+// tabs: the arrow is where the user looks for more. It scrolls the strip as
+// over the tabs; a press there still pages.
+#[test]
+fn a_wheel_or_a_swipe_over_a_lane_tab_arrow_scrolls_the_tabs() {
+    use crate::ui::core::widgets::pan_zoom::testing as pan_zoom;
+    use crate::ui::song_practice_detail::widgets::live_ui::scroll;
+    use iced_test::selector::{Candidate, Target};
+    const WIDTH: f32 = 330.0;
+    let lanes: BTreeSet<AnalysisLane> = [AnalysisLane::Pitch].into();
+    let view = || -> Element<'static, Message> {
+        container(lane_toolbar(&lanes, "t1"))
+            .width(WIDTH)
+            .style(fill(Studio::BACKGROUND))
+            .into()
+    };
+    let scrolled = |ui: &mut LiveUi| {
+        let strip = ui.find(view(), |c: Candidate<'_>| match &c {
+            Candidate::Scrollable { .. } => Some(Target::from(c)),
+            _ => None,
+        });
+        match strip {
+            Some(Target::Scrollable { translation, .. }) => translation.x,
+            other => panic!("the strip: {other:?}"),
+        }
+    };
+    let mut ui = LiveUi::new(Size::new(WIDTH, LANE_TOOLBAR_HEIGHT));
+    let y = LANE_TOOLBAR_HEIGHT / 2.0;
+    let (left, right) = (
+        EDGE_ARROW_WIDTH / 2.0,
+        WIDTH - SCROLLBAR_ROOM - EDGE_ARROW_WIDTH / 2.0,
+    );
+    let _ = ui.run(view(), [redraw()]);
+    assert_eq!(scrolled(&mut ui), 0.0);
+
+    // The wheel over the right arrow: on toward the end, no lane toggled.
+    let messages = ui.run(view(), [move_to(right, y), scroll(-100.0, 0.0), redraw()]);
+    assert!(messages.is_empty(), "{messages:?}");
+    let wheeled = scrolled(&mut ui);
+    assert!(wheeled > 0.0, "{wheeled}");
+
+    // A swipe over the left arrow, now shown: back toward the start.
+    let mut sent = vec![(move_to(left, y), None)];
+    sent.extend(pan_zoom::swipe(
+        &[(15.0, 0.0), (15.0, 0.0)],
+        iced::time::Instant::now(),
+    ));
+    sent.push((redraw(), None));
+    let messages = ui.run_sent(view(), sent);
+    assert!(messages.is_empty(), "{messages:?}");
+    let swiped = scrolled(&mut ui);
+    assert!(swiped < wheeled, "{swiped} < {wheeled}");
+
+    // A press on the arrow still pages, to the start.
+    let _ = ui.run(view(), [move_to(left, y), press(), release(), redraw()]);
+    assert_eq!(scrolled(&mut ui), 0.0);
+}
+
+// At 1100×720 the lane tabs' right arrow lay half under the timeline's
+// scrollbar: the pointer over the arrow brought the bar in, and a press on
+// the arrow's centre then paged the timeline down, not the tabs. The strip
+// ends short of the bar's track, so all of the arrow is the strip's.
+#[test]
+fn a_press_on_the_lane_tabs_right_arrow_pages_the_tabs_not_the_timeline() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::fading_scrollbar::Fading;
+    use iced::advanced::widget::operation::{self, Operation};
+    use iced::time::Instant;
+
+    /// Each scroll view's bounds and scroll, outermost first.
+    #[derive(Default)]
+    struct Scrolls(Vec<(Rectangle, Vector)>);
+    impl Operation for Scrolls {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn scrollable(
+            &mut self,
+            _id: Option<&iced::widget::Id>,
+            bounds: Rectangle,
+            _content_bounds: Rectangle,
+            translation: Vector,
+            _state: &mut dyn operation::Scrollable,
+        ) {
+            self.0.push((bounds, translation));
+        }
+    }
+
+    const WIDTH: f32 = 330.0;
+    let lanes: BTreeSet<AnalysisLane> = [AnalysisLane::Pitch].into();
+    // A take's lanes at the top of a timeline taller than its view.
+    let view = || -> Element<'static, Message> {
+        let take = column![
+            lane_toolbar(&lanes, "t1"),
+            Space::new().width(Length::Fill).height(600)
+        ];
+        container(
+            scrollable(take)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .fading(),
+        )
+        .style(fill(Studio::BACKGROUND))
+        .into()
+    };
+    let scrolls = |window: &mut Frames| {
+        let mut scrolls = Scrolls::default();
+        window.operate(view(), &mut scrolls);
+        match scrolls.0[..] {
+            [(_, timeline), (strip, tabs)] => (timeline, strip, tabs),
+            ref other => panic!("the timeline and the strip: {other:?}"),
+        }
+    };
+    let mut window = Frames::new(Size::new(WIDTH, 200.0));
+    let t0 = Instant::now();
+    let _ = window.frame(view(), &[], t0);
+    let (_, strip, _) = scrolls(&mut window);
+    let arrow = Point::new(
+        strip.x + strip.width - EDGE_ARROW_WIDTH / 2.0,
+        strip.center_y(),
+    );
+
+    // The pointer comes over the arrow, near enough the timeline's edge to
+    // bring its bar in; then, the bar shown, a press on the arrow.
+    window.point_at(arrow);
+    let mut at = t0;
+    for _ in 0..40 {
+        at += 10 * MS;
+        let _ = window.frame(view(), &[], at);
+    }
+    let _ = window.frame(view(), &[press(), release()], at + 10 * MS);
+    for i in 2..30 {
+        let _ = window.frame(view(), &[], at + i * 10 * MS);
+    }
+    let (timeline, _, tabs) = scrolls(&mut window);
+    assert_eq!(timeline, Vector::ZERO, "the timeline paged");
+    assert!(tabs.x > 0.0, "the tabs paged: {tabs:?}");
 }
 
 #[test]
@@ -1838,6 +1978,91 @@ fn a_lone_pill_just_before_a_range_is_held_back_clear_of_it() {
     );
 }
 
+// A range at 300–400 px, a point note at 306 px and a range from 312 px:
+// the note's pill, held back before the second range, lay over the first
+// range's label from 290 px, and the second range over the rest of it and
+// over its bar, so no press on the lane opened the first range and its
+// label was overprinted. Under the held-back pill, it is listed in the
+// pill's cluster.
+#[test]
+fn a_range_starting_under_a_held_back_pill_is_listed_in_its_cluster() {
+    // The pill, held back to 290, over the first range's start: taken in
+    // (a range's index past the points'), and the cluster, wider, held
+    // back before the second range.
+    assert_eq!(
+        lane_groups(&[306.0], &[(300.0, 100.0), (312.0, 200.0)], 1000.0, |_| {
+            34.0
+        }),
+        [vec![0, 1]]
+    );
+    assert_eq!(
+        chip_places(
+            &[(306.0, None, 34.0, true), (312.0, Some(200.0), 80.0, false)],
+            1000.0
+        ),
+        [(278.0, 34.0), (312.0, 80.0)]
+    );
+    // A cluster held back over one too.
+    assert_eq!(
+        lane_groups(
+            &[300.0, 304.0],
+            &[(290.0, 30.0), (312.0, 200.0)],
+            1000.0,
+            |_| 34.0
+        ),
+        [vec![0, 2, 1]]
+    );
+    // And at the lane's end, where a pill is held inside it.
+    assert_eq!(
+        lane_groups(&[995.0], &[(985.0, 22.0)], 1000.0, |_| 34.0),
+        [vec![0, 1]]
+    );
+    // A range starting before the held-back pill keeps its own chip.
+    assert_eq!(
+        lane_groups(&[306.0], &[(260.0, 100.0), (312.0, 200.0)], 1000.0, |_| {
+            34.0
+        }),
+        [vec![0]]
+    );
+    // The lane: the cluster lists both, in time order, and the second
+    // range opens from its label.
+    crate::ui::core::theme::font::install();
+    let dur = 30_000;
+    let body = f64::from(LANE_W - TRACK_HEADER_W);
+    let ms_at = |px: f32| round_to_i64(f64::from(px) * dur as f64 / body);
+    let mut t = track(0, 10_000);
+    t.notes = vec![
+        note("a", ms_at(300.0), Some(ms_at(400.0)), "Belt"),
+        note("p", ms_at(306.0), None, "Twang"),
+        note("r", ms_at(312.0), Some(ms_at(512.0)), "Phrase"),
+    ];
+    let view = || notes_lane(&t, dur, 0, 0);
+    let mut ui = LiveUi::new(Size::new(LANE_W, 56.0));
+    assert!(ui.find(view(), "Belt").is_none(), "no label of its own");
+    let count = ui.find(view(), "2").expect("the cluster's count").bounds();
+    let messages = ui.run(
+        view(),
+        [move_to(count.center_x(), LANE_CY), press(), release()],
+    );
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [Message::NoteCluster(ids)] if ids == &["a".to_string(), "p".to_string()]
+        ),
+        "{messages:?}"
+    );
+    let phrase = ui.find(view(), "Phrase").expect("its label").bounds();
+    assert!(phrase.x >= count.x + count.width, "{count:?} {phrase:?}");
+    let messages = ui.run(
+        view(),
+        [move_to(phrase.center_x(), LANE_CY), press(), release()],
+    );
+    assert!(
+        matches!(messages.as_slice(), [Message::EditNote(id)] if id == "r"),
+        "{messages:?}"
+    );
+}
+
 // Every range's label under a pill at the lane's start went to one place
 // past it, the later drawn over the earlier, so the earlier could not be
 // reached; and a short range's glyph went past its own bar, reading as a
@@ -1925,9 +2150,12 @@ fn labels_moved_past_a_pill_at_the_lanes_start_stack_and_stay_on_their_bars() {
 }
 
 // Over random lanes, laid out as the lane lays them out: the pointer reaches
-// each pill in the lane over its whole glyph (a range listed in a cluster
-// through that cluster), and each label moved past a pill at the lane's
-// start over its whole glyph too, which never ends past its own bar.
+// every range in the lane (its label, its bar, or the pill of the cluster
+// that lists it) and every point in it (its pill, or its cluster's); each
+// pill in the lane over its whole glyph, and each label moved past a pill
+// at the lane's start over its whole glyph too, which never ends past its
+// own bar. (A range is reached somewhere, however little: one starting
+// just before a pill or another range shows only the stretch up to it.)
 #[test]
 fn every_chip_on_a_random_lane_can_be_reached_and_no_label_leaves_its_bar() {
     let mut seed = 0x2545_f491_4f6c_dd1d_u64;
@@ -1937,6 +2165,12 @@ fn every_chip_on_a_random_lane_can_be_reached_and_no_label_leaves_its_bar() {
         seed ^= seed << 17;
         (seed >> 40) as f32 / (1u64 << 24) as f32 * below
     };
+    // What a chip is.
+    #[derive(Debug, Clone, Copy)]
+    enum Of {
+        Group(usize),
+        Range(usize),
+    }
     let width = 1000.0;
     let cluster = |n: usize| 27.0 + 7.0 * n.to_string().len() as f32;
     for lane in 0..20_000 {
@@ -1957,22 +2191,23 @@ fn every_chip_on_a_random_lane_can_be_reached_and_no_label_leaves_its_bar() {
         let groups = lane_groups(&points, &ranges, width, cluster);
         let listed = |r: usize| groups.iter().flatten().any(|&i| i == points.len() + r);
         // As the lane builds them: the pills, then the ranges not listed.
-        let mut chips: Vec<(f32, Option<f32>, f32, bool)> = Vec::new();
-        for group in &groups {
+        let mut built: Vec<(ChipShape, Of)> = Vec::new();
+        for (g, group) in groups.iter().enumerate() {
             let whole = group.len() > 1;
             let natural = if whole {
                 cluster(group.len())
             } else {
                 22.0 + next(150.0)
             };
-            chips.push((points[group[0]], None, natural, whole));
+            built.push(((points[group[0]], None, natural, whole), Of::Group(g)));
         }
         for (r, &(left, bar)) in ranges.iter().enumerate() {
             if !listed(r) {
-                chips.push((left, Some(bar), 27.0 + next(150.0), false));
+                built.push(((left, Some(bar), 27.0 + next(150.0), false), Of::Range(r)));
             }
         }
-        chips.sort_by(|a, b| a.0.total_cmp(&b.0));
+        built.sort_by(|a, b| a.0 .0.total_cmp(&b.0 .0));
+        let (chips, of): (Vec<_>, Vec<_>) = built.into_iter().unzip();
         let places = chip_places(&chips, width);
         // Each element in drawing order: its stretch, what the pointer
         // reaches it after (bars, then labels, then pills: MarkerChips) and
@@ -1998,10 +2233,10 @@ fn every_chip_on_a_random_lane_can_be_reached_and_no_label_leaves_its_bar() {
                 free = free
                     .into_iter()
                     .flat_map(|(x, y)| [(x, y.min(c)), (x.max(d), y)])
-                    .filter(|(x, y)| y - x > 0.01)
+                    .filter(|(x, y)| y > x)
                     .collect();
             }
-            free.retain(|(x, y)| y - x > 0.01);
+            free.retain(|(x, y)| y > x);
             free
         };
         // How much of chip `i`'s glyph (its label's first 22 px, in the
@@ -2018,6 +2253,9 @@ fn every_chip_on_a_random_lane_can_be_reached_and_no_label_leaves_its_bar() {
                 .sum();
             shown >= glyph.1 - glyph.0 - 0.02
         };
+        // Whether the pointer reaches chip `i` anywhere in the lane.
+        let reachable =
+            |i: usize| (0..elements.len()).any(|e| elements[e].3 == i && !reached(e).is_empty());
         let case = || format!("lane {lane}: {chips:?} at {places:?}, groups {groups:?}");
         for (i, &(left, bar, _, whole)) in chips.iter().enumerate() {
             let (at, w) = places[i];
@@ -2038,6 +2276,28 @@ fn every_chip_on_a_random_lane_can_be_reached_and_no_label_leaves_its_bar() {
                     );
                 }
                 _ => {}
+            }
+        }
+        // Every range starting in the lane (one at its end lies past it),
+        // and every point in it, through its own chip or its cluster's.
+        let chip_of = |member: usize| {
+            of.iter()
+                .position(|&o| match o {
+                    Of::Range(r) => points.len() + r == member,
+                    Of::Group(g) => groups[g].contains(&member),
+                })
+                .expect("its chip")
+        };
+        for (r, &(left, _)) in ranges.iter().enumerate() {
+            if left < width {
+                let i = chip_of(points.len() + r);
+                assert!(reachable(i), "range {r} (chip {i}) unreached: {}", case());
+            }
+        }
+        for (p, &left) in points.iter().enumerate() {
+            if (0.0..=width).contains(&left) {
+                let i = chip_of(p);
+                assert!(reachable(i), "point {p} (chip {i}) unreached: {}", case());
             }
         }
     }

@@ -1473,6 +1473,29 @@ fn the_vowel_tab_names_the_nearest_vowel_and_its_axes() {
     assert_eq!(vowel_at(&shown), "\u{2014}", "{shown:?}");
 }
 
+// The Vowel tab's chart named its dots "i", "e", "a", "o" and "u" beside a
+// readout naming the vowel “ee”, “eh”, “ah”, “oh” or “oo”: held on the
+// chart's "a", the readout said “ah”, and its own “a” (the vowel of "cat")
+// sat between the chart's "e" and "a". The dots carry the readout's names
+// (the Vocal tract tab's), each the one the readout gives a voice on it.
+#[test]
+fn the_vowel_charts_dots_carry_the_names_its_readout_gives_them() {
+    use crate::ui::core::widgets::spectrogram_painter::VOWEL_REFS;
+    use crate::ui::song_practice_detail::widgets::vocal_tract_view::readouts::{
+        quoted_vowel, VOWELS,
+    };
+    let dots: Vec<&str> = VOWEL_REFS.iter().map(|r| r.0).collect();
+    assert_eq!(dots, ["ee", "eh", "ah", "oh", "oo"]);
+    for (name, f1, f2) in VOWEL_REFS {
+        assert!(VOWELS.iter().any(|v| v.1 == name), "{name}");
+        assert_eq!(
+            quoted_vowel(f1 as f32, f2 as f32),
+            format!("\u{201c}{name}\u{201d}"),
+            "the readout on the {name} dot"
+        );
+    }
+}
+
 #[test]
 fn the_timbre_readouts_read_a_dash_where_there_is_no_voice() {
     let mut m = VoiceMetrics::clone(&step_metrics());
