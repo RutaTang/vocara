@@ -565,7 +565,8 @@ impl<'a, Message> TextEditor<'a, Message> {
 
     /// A drag's move to `position` (a point in the text box, `height`
     /// tall, or past it), onto the nearest line wholly in view as a click
-    /// is ([`onto_lines_in_view`]): the selection's end goes there, by
+    /// is ([`onto_lines_in_view`]), or past the start or the end of the
+    /// text in view to that end: the selection's end goes there, by
     /// characters, or by words or lines from the selection a ⇧-click grew
     /// or a double or a triple click made. Past the top, cosmic-text put
     /// it at the start of the first line's paragraph, out of view.
@@ -583,6 +584,7 @@ impl<'a, Message> TextEditor<'a, Message> {
             position,
             height,
             self.line_height_px(renderer),
+            true,
         );
         match state.pivot {
             Some(pivot) if state.granularity != Granularity::Character => {
@@ -738,16 +740,30 @@ enum Granularity {
 /// that line's paragraph, out of view above, and one below the last on the
 /// line under it, out of view too.
 ///
-/// Below the text, only in a field with text out of view ([`overflows`]):
-/// in one that shows all of its text, a click below it goes to the end of
-/// the text wherever it lands, in the box or in its padding. Moved onto
-/// the last line, a click in the padding of a short note's tall box went
-/// near that line's start, and one just above it to the end of the text.
+/// Below the text, only in a field with text out of view below
+/// ([`ends_in_view`]): in one that shows the end of its text (all of it,
+/// or scrolled to its end), a click below it goes to the end of the text
+/// wherever it lands, in the box or in its padding. Moved onto the last
+/// line, a click in the padding of a short note's tall box went near that
+/// line's start, and one just above it to the end of the text; and a drag
+/// held below a long note never reached the end of its last line, where a
+/// short note's did.
 /// Above the text, in any field: one in the top padding of a field that
-/// shows all of its text went to the start of the text.
-fn onto_lines_in_view(editor: &RendererEditor, position: Point, height: f32, line: f32) -> Point {
-    if (0.0..height).contains(&position.y)
-        || (position.y >= height && !overflows(editor, line, height))
+/// shows all of its text went to the start of the text. A drag (`dragged`)
+/// is the exception, as macOS's fields take one: past the top of a field
+/// scrolled to its top, it goes to the start of the text, so a drag held
+/// above one selects up to there.
+fn onto_lines_in_view(
+    editor: &RendererEditor,
+    position: Point,
+    height: f32,
+    line: f32,
+    dragged: bool,
+) -> Point {
+    let (above, below) = (position.y < 0.0, position.y >= height);
+    if !(above || below)
+        || (below && ends_in_view(editor, line, height))
+        || (above && dragged && starts_in_view(editor))
     {
         return position;
     }
@@ -1929,6 +1945,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                         click.position(),
                         layout.bounds().shrink(self.padding).height,
                         self.line_height_px(renderer),
+                        false,
                     );
                     // ⇧ held, the selection grows to the click, which a
                     // drag then carries on; without, iced's editor put the

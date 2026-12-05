@@ -3119,6 +3119,77 @@ fn a_one_line_fields_drag_ends_when_the_window_loses_focus() {
     assert_eq!(input_of(messages).as_deref(), Some("Xalpha beta gamma"));
 }
 
+/// A drag held below a long field selects to the end of its text once the
+/// field is scrolled to its end, as below a field that shows all of its
+/// text, and one held above it to its start once at its top, as macOS's
+/// fields do: by characters, words and lines. Moved onto the last line in
+/// view at the pointer's x, the drag stopped short of the last line's end
+/// (and above, of the first line's start). A click under the last line of
+/// a field at its end goes to the end of the text too.
+#[test]
+fn a_drag_held_past_a_long_fields_end_selects_to_the_end_of_its_text() {
+    let width = |text: &str| {
+        laid(&spec(text, 12.0, font::REGULAR), f32::INFINITY)
+            .min_bounds
+            .width
+    };
+    let text = numbered_lines(60);
+    let start = Position { line: 0, column: 0 };
+    let end = Position {
+        line: 59,
+        column: "alpha beta gamma 60".len(),
+    };
+    // A drag from "be|ta" on the `row`th line in view, by `clicks`, held at
+    // `y` with the pointer under where it started: where its end went.
+    let held = |at_end: bool, row: f32, clicks: usize, y: f32| {
+        let mut content = Content::with_text(&text);
+        if at_end {
+            content.perform(Action::Move(editor::Motion::DocumentEnd));
+        }
+        let mut window = Window::new(Size::new(400.0, 400.0));
+        drag_run(&mut window, &mut content, Point::new(0.0, 300.0), &[]);
+        let beta = Point::new(TEXT_X + width("alpha be"), LINE_TOP + 16.0 * row + 8.0);
+        for _ in 1..clicks {
+            drag_run(&mut window, &mut content, beta, &click());
+        }
+        drag_run(
+            &mut window,
+            &mut content,
+            beta,
+            &[press(mouse::Button::Left)],
+        );
+        let past = Point::new(beta.x, y);
+        for _ in 0..20 {
+            drag_run(&mut window, &mut content, past, &[]);
+        }
+        drag_run(
+            &mut window,
+            &mut content,
+            past,
+            &[release(mouse::Button::Left)],
+        );
+        (content.scroll(), content.cursor().position)
+    };
+    for clicks in [1, 2, 3] {
+        let below = held(false, 1.0, clicks, SIX_LINES_BOTTOM + 80.0);
+        assert_eq!(below, ((54, 0.0), end), "{clicks} clicks, below");
+        let above = held(true, 3.0, clicks, LINE_TOP - 80.0);
+        assert_eq!(above, ((0, 0.0), start), "{clicks} clicks, above");
+    }
+
+    // A click in the bottom padding of the field scrolled to its end, the
+    // caret left at the start.
+    let mut content = Content::with_text(&text);
+    let mut window = Window::new(Size::new(400.0, 400.0));
+    drag_run(&mut window, &mut content, Point::new(0.0, 300.0), &[]);
+    content.perform(Action::Scroll { lines: 1000 });
+    drag_run(&mut window, &mut content, Point::new(0.0, 300.0), &[]);
+    assert_eq!(content.scroll(), (54, 0.0));
+    let padding = Point::new(TEXT_X + 10.0, SIX_LINES_BOTTOM + 2.0);
+    drag_run(&mut window, &mut content, padding, &click());
+    assert_eq!(content.cursor().position, end, "a click in the padding");
+}
+
 /// `named` pressed with `modifiers` held, as winit reports it: the
 /// modifiers, the key with them and no text, the modifiers let go.
 fn held(modifiers: keyboard::Modifiers, named: Named) -> [Event; 3] {
