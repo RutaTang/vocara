@@ -4,7 +4,8 @@
 //! `deep_link_back_test.dart`'s technique cases, the technique part of
 //! `technique_library_journey_test.dart` (a created technique opens, then
 //! waits in the grid), and `technique_detail_journey_test.dart` (edit, save
-//! and cancel round-trips through the repository, and a dropped example).
+//! and cancel round-trips through the repository, and a dropped example),
+//! with Escape as the editor's Cancel.
 //! And a snack bar up as Back leaves, which stays up on the library (Dart's
 //! `ScaffoldMessenger` sat above the pages), the library's own waiting
 //! behind it.
@@ -327,6 +328,54 @@ fn cancel_discards_via_the_confirm_dialog() {
         "Twang",
         "a discarded edit never reaches the store"
     );
+}
+
+/// Escape pressed on the app as it is now, what it published fed back.
+fn escape(app: &mut App) {
+    let messages: Vec<app::Message> = {
+        let mut ui = ui(app);
+        let _ = ui.tap_key(iced::keyboard::Key::Named(
+            iced::keyboard::key::Named::Escape,
+        ));
+        ui.into_messages().collect()
+    };
+    feed(app, messages);
+}
+
+/// Escape outside a field is the editor's Cancel: with a change, the
+/// discard prompt (whose own Escape keeps editing), without, back to the
+/// read view. It did nothing, and the editor has no Back.
+#[test]
+fn escape_in_the_editor_cancels_it_asking_first_when_changed() {
+    let (library, id) = seeded();
+    let repo = library.technique_repo.clone();
+    let mut app = boot(library, &crate::router::technique_detail(&id));
+
+    click(&mut app, "Edit");
+    send(
+        &mut app,
+        Message::Field(LineField::Name, "Should Not Persist".into()),
+    );
+    escape(&mut app);
+    assert_eq!(app.dialogs(), 1, "a changed editor asks first");
+    assert!(shows(&app, DISCARD_TITLE));
+    escape(&mut app);
+    assert_eq!(app.dialogs(), 0);
+    assert!(technique(&app).1.editing(), "kept editing");
+    escape(&mut app);
+    click(&mut app, "Discard");
+    assert!(shows(&app, "Edit") && !shows(&app, EDIT_TITLE));
+    assert_eq!(repo.get_technique(&id).expect("stored").name, "Twang");
+
+    // Unchanged, straight back to the read view.
+    click(&mut app, "Edit");
+    escape(&mut app);
+    assert_eq!(app.dialogs(), 0);
+    assert!(!technique(&app).1.editing());
+    assert!(shows(&app, "Edit") && !shows(&app, EDIT_TITLE));
+    // The read view has no Cancel: Escape there does nothing.
+    escape(&mut app);
+    assert!(shows(&app, "Edit"));
 }
 
 // technique_detail_journey_test: 'Edit → drop a WAV example → Save persists
