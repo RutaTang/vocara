@@ -102,7 +102,7 @@ use super::track_context_menu::argb;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, clip, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::controls::{icon_button, labelled, msr_button, MsrKind};
-use crate::ui::core::widgets::gesture::{DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT};
+use crate::ui::core::widgets::gesture::{tap_time, DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
 use crate::ui::core::widgets::opacity_layer::{opacity_layer, Effects as _};
@@ -822,12 +822,13 @@ pub fn header_taps<'a, M: Clone + 'a>(
                 if let Some(at) = state.update(event, bounds, cursor, shell.is_event_captured()) {
                     let on_name = at.y < bounds.y + bounds.height / 2.0;
                     let double = state.last_tap.take().is_some_and(|(p, t)| {
-                        t.elapsed() <= DOUBLE_TAP_TIMEOUT && p.distance(at) <= DOUBLE_TAP_SLOP
+                        tap_time().saturating_duration_since(t) <= DOUBLE_TAP_TIMEOUT
+                            && p.distance(at) <= DOUBLE_TAP_SLOP
                     });
                     if double && on_name {
                         shell.publish(on_rename.clone());
                     } else {
-                        state.last_tap = Some((at, Instant::now()));
+                        state.last_tap = Some((at, tap_time()));
                         shell.publish(on_select.clone());
                     }
                 }

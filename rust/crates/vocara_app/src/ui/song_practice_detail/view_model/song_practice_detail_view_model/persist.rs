@@ -132,6 +132,9 @@ pub(in super::super) struct RunningSave {
     landing: Landing,
     hold: Hold,
     sent: Arc<SongPractice>,
+    /// What went to the store of `sent` (`Core::to_send`): the base of a
+    /// save queued behind this one, when the model moved on meanwhile.
+    wire: Arc<SongPractice>,
     stage: Stage,
     ok: bool,
 }
@@ -152,6 +155,21 @@ fn synced_of(output: Output) -> Result<(), SyncError> {
     }
 }
 
+/// Every clip of `p`: its backings' and its takes'.
+fn clips_of(p: &SongPractice) -> Vec<&AudioClip> {
+    let mut out = Vec::new();
+    if let Some(a) = &p.accompaniment {
+        out.extend(a.clips.iter());
+    }
+    if let Some(r) = &p.reference {
+        out.extend(r.clips.iter());
+    }
+    for t in &p.vocal_tracks {
+        out.extend(t.clips.iter());
+    }
+    out
+}
+
 /// Whether a clip `from` holds sits at another path in `to` — a re-read
 /// re-keying its lane's analysis (see `adopt_loaded`). Only then are the
 /// folded-out lanes refreshed: refreshing on every save recomputed lanes the
@@ -160,19 +178,6 @@ fn clip_paths_moved(from: Option<&SongPractice>, to: &SongPractice) -> bool {
     let Some(from) = from else {
         return false;
     };
-    fn clips_of(p: &SongPractice) -> Vec<&AudioClip> {
-        let mut out = Vec::new();
-        if let Some(a) = &p.accompaniment {
-            out.extend(a.clips.iter());
-        }
-        if let Some(r) = &p.reference {
-            out.extend(r.clips.iter());
-        }
-        for t in &p.vocal_tracks {
-            out.extend(t.clips.iter());
-        }
-        out
-    }
     let paths: std::collections::HashMap<&str, &str> = clips_of(from)
         .into_iter()
         .map(|c| (c.id.as_str(), c.audio_file_path.as_str()))
@@ -182,6 +187,16 @@ fn clip_paths_moved(from: Option<&SongPractice>, to: &SongPractice) -> bool {
             .get(c.id.as_str())
             .is_some_and(|was| *was != c.audio_file_path)
     })
+}
+
+/// Whether a re-read `to` lacks a clip `from` holds: a take, a backing or a
+/// clip deleted on another device.
+fn lost_a_clip(from: &SongPractice, to: &SongPractice) -> bool {
+    let kept: std::collections::HashSet<&str> =
+        clips_of(to).into_iter().map(|c| c.id.as_str()).collect();
+    clips_of(from)
+        .into_iter()
+        .any(|c| !kept.contains(c.id.as_str()))
 }
 
 impl SongPracticeDetailViewModel {
@@ -545,17 +560,35 @@ impl SongPracticeDetailViewModel {
     pub(super) fn adopt_loaded(&mut self, loaded: Loaded<SongPractice>) {
         let before = self.c.practice.clone();
         let moved = clip_paths_moved(before.as_deref(), &loaded.aggregate);
+        let lost = before
+            .as_deref()
+            .is_some_and(|held| lost_a_clip(held, &loaded.aggregate));
         let next = match before.as_deref() {
             None => loaded.aggregate,
             Some(held) => loaded.aggregate.sharing(held),
         };
         self.c.set_practice(next);
+        self.c.row_base = self.c.practice.clone();
         self.c.base_hashes = loaded.base_hashes;
         // Marks loaded for the first time belong where they lie.
         self.c.settle_clip_owners();
         let play_reference = self.mixer.play_reference();
         self.c.ensure_selection(play_reference);
-        self.c.ensure_timeline();
+        // The timeline is this screen's (see `Core::ensure_timeline`): an
+        // opening's fits what the practice holds; a re-read keeps the one
+        // on screen, fitted as a local delete fits it when a clip was
+        // deleted on another device. Taken from the row as it came, a
+        // delete there left the playhead past the new end, undrawn, and
+        // the time readout past the length.
+        match before.as_deref() {
+            None => self.c.open_timeline(),
+            Some(held) => {
+                self.c.keep_timeline(held.timeline_duration_ms);
+                if lost {
+                    self.fit_timeline_after_delete();
+                }
+            }
+        }
         self.c.persisted = self.c.practice.clone();
         self.ensure_loop_range();
         if self.shows_selected_analysis() {
@@ -580,10 +613,28 @@ impl SongPracticeDetailViewModel {
     fn adopt_saved_base(&mut self, sent: &Arc<SongPractice>, saved: Loaded<SongPractice>) {
         if self.c.is_current(sent) {
             self.c.set_practice(saved.aggregate.sharing(sent));
+            self.c.row_base = self.c.practice.clone();
+            self.c.keep_timeline(sent.timeline_duration_ms);
             self.c.persisted = self.c.practice.clone();
             self.c.base_hashes = saved.base_hashes;
         } else {
-            self.c.base_hashes = saved.sent_hashes.unwrap_or(saved.base_hashes);
+            self.adopt_sent_base(saved);
+        }
+    }
+
+    /// The base of a save queued behind the running one, whose model is
+    /// newer than what the running one sent: what that one sent, its
+    /// practice row as it went to the store (see `adopt_saved`).
+    fn adopt_sent_base(&mut self, saved: Loaded<SongPractice>) {
+        match saved.sent_hashes {
+            Some(sent_hashes) => {
+                self.c.row_base = self.c.running_save.as_ref().map(|r| Arc::clone(&r.wire));
+                self.c.base_hashes = sent_hashes;
+            }
+            None => {
+                self.c.row_base = Some(Arc::new(saved.aggregate));
+                self.c.base_hashes = saved.base_hashes;
+            }
         }
     }
 
@@ -601,11 +652,17 @@ impl SongPracticeDetailViewModel {
             let moved = clip_paths_moved(Some(sent), &saved.aggregate);
             // What the re-read reproduces keeps the objects it was sent as
             // (see SongPractice::sharing).
+            let lost = lost_a_clip(sent, &saved.aggregate);
             self.c.set_practice(saved.aggregate.sharing(sent));
+            self.c.row_base = self.c.practice.clone();
             self.c.base_hashes = saved.base_hashes;
-            // The re-read can hold content past the end of the timeline (a
-            // take from another device, merged in; see adopt_loaded).
-            self.c.ensure_timeline();
+            // The re-read carries the row's timeline, and can hold content
+            // past the end of this screen's (a take from another device,
+            // merged in) or lack a clip deleted there (see adopt_loaded).
+            self.c.keep_timeline(sent.timeline_duration_ms);
+            if lost {
+                self.fit_timeline_after_delete();
+            }
             self.c.persisted = self.c.practice.clone();
             // The re-read may move clips to other paths (see adopt_loaded),
             // re-keying their analysis: the dock and inspector look it up by
@@ -618,7 +675,7 @@ impl SongPracticeDetailViewModel {
                 self.analysis_call(|a, h| a.refresh_expanded_lanes(h));
             }
         } else {
-            self.c.base_hashes = saved.sent_hashes.unwrap_or(saved.base_hashes);
+            self.adopt_sent_base(saved);
         }
     }
 
@@ -630,16 +687,22 @@ impl SongPracticeDetailViewModel {
     pub(super) fn revert_to(&mut self, reloaded: Loaded<SongPractice>) {
         let before = self.c.lyrics().to_vec();
         self.c.reverts += 1;
+        let timeline = self.c.practice.as_deref().map(|p| p.timeline_duration_ms);
         let next = match self.c.practice.as_deref() {
             None => reloaded.aggregate,
             Some(held) => reloaded.aggregate.sharing(held),
         };
         self.c.set_practice(next);
+        self.c.row_base = self.c.practice.clone();
         self.c.base_hashes = reloaded.base_hashes;
-        // The stored timeline need not cover the content (a recovered or
-        // synced take past it): grown on load, it shrank back on a failed
-        // save's revert, the take cut off at the right edge.
-        self.c.ensure_timeline();
+        // This screen's timeline, grown to what the disk holds: the stored
+        // one need not cover the content (a recovered or synced take past
+        // it), and taken from the disk it shrank back on a failed save's
+        // revert, the take cut off at the right edge.
+        match timeline {
+            Some(ms) => self.c.keep_timeline(ms),
+            None => self.c.open_timeline(),
+        }
         self.c.persisted = self.c.practice.clone();
         // Nothing unsaved after it, the lines unchanged or not: kept set, an
         // unchanged Save wrote again, and a failing write toasted a failure
@@ -718,13 +781,15 @@ impl SongPracticeDetailViewModel {
         self.c.saving = true;
         let repo = Arc::clone(&self.c.repository);
         let base = self.c.base_hashes.clone();
-        let practice = Arc::clone(&sent);
+        let wire = self.c.to_send(&sent);
+        let practice = Arc::clone(&wire);
         self.c.running_save = Some(RunningSave {
             kind: q.kind,
             then: q.then,
             landing: q.landing,
             hold: q.hold,
             sent,
+            wire,
             stage: Stage::Writing,
             ok: false,
         });

@@ -1900,33 +1900,54 @@ impl Lane {
     }
 }
 
-/// A cluster pill's width: its glyph and a count of two figures (after the
-/// glyph's 5 px gap), in the chip's padding.
-pub const CLUSTER_WIDTH: f32 = CHIP_ICON_ONLY + 5.0 + 14.0;
+/// A cluster pill's width for `count` points, its label set in `font`:
+/// its glyph, the glyph's 5 px gap and the count as the label lays it out,
+/// in the chip's padding. What [`point_groups`] groups by, so that it is
+/// the width [`chip_places`] then places the pill at: grouped by a
+/// two-figure count, a "2" pill took in a point it would have been drawn
+/// clear of, and a "100" pill ran over the point after it.
+pub fn cluster_width(count: usize, font: iced::Font) -> f32 {
+    let figures = crate::ui::core::widgets::studio_text::line_width(
+        &count.to_string(),
+        type_scale::LABEL,
+        font,
+    );
+    CHIP_ICON_ONLY + 5.0 + figures
+}
 
 /// Which point chips a lane draws as one cluster: each group of `points`
 /// (their lefts, in timeline order, on a lane `width` wide) whose pills
 /// cannot each be drawn at their own time, a pill starting where its point
 /// is. A point joins the group before it while it starts under that
-/// group's pill: a lone pill's glyph ([`CHIP_ICON_ONLY`]) or a cluster's
-/// ([`CLUSTER_WIDTH`]). Points at one time always group. Near the lane's
-/// end a pill is held inside it by what it shows (a lone pill its glyph, a
-/// cluster its count): a point there counts from where its glyph would be
-/// drawn, and a group whose pill is held back over the one before it takes
-/// that one in. Each group is its points' indices, a lone point a group of
-/// one.
-pub fn point_groups(points: &[f32], width: f32) -> Vec<Vec<usize>> {
+/// group's pill: a lone pill's glyph ([`CHIP_ICON_ONLY`]) or a cluster's,
+/// `cluster` points wide ([`cluster_width`]). Points at one time always
+/// group. Near the lane's end a pill is held inside it by what it shows (a
+/// lone pill its glyph, a cluster its count), and a cluster is held back
+/// the same way before a range that starts on it, one of `walls` (the
+/// lane's ranges' starts), so the range drawn over it hides none of its
+/// count ([`chip_places`]). A point there counts from where its glyph
+/// would be drawn, and a group whose pill is held back over the one before
+/// it takes that one in. Each group is its points' indices, a lone point a
+/// group of one.
+pub fn point_groups(
+    points: &[f32],
+    walls: &[f32],
+    width: f32,
+    cluster: impl Fn(usize) -> f32,
+) -> Vec<Vec<usize>> {
     let in_view = |left: f32| (0.0..=width).contains(&left);
     // Where a group's pill starts and how far it reaches.
     let pill = |group: &[usize]| -> (f32, f32) {
         let left = points[group[0]];
-        let reach = if group.len() == 1 {
-            CHIP_ICON_ONLY
+        let (reach, end) = if group.len() == 1 {
+            (CHIP_ICON_ONLY, width)
         } else {
-            CLUSTER_WIDTH
+            // The first range to start after it, or the lane's end.
+            let wall = walls.iter().copied().filter(|&w| w > left);
+            (cluster(group.len()), wall.fold(width, f32::min))
         };
         let start = if in_view(left) {
-            left.min(width - reach).max(0.0)
+            left.min(end - reach).max(0.0)
         } else {
             left
         };
@@ -1948,9 +1969,9 @@ pub fn point_groups(points: &[f32], width: f32) -> Vec<Vec<usize>> {
             _ => groups.push(vec![i]),
         }
     }
-    // A cluster held back from the lane's end, wider than a lone pill, may
-    // now start under the pill before it: that group joins it (and the
-    // joined one may reach back further still).
+    // A cluster held back from the lane's end or a range, wider than a
+    // lone pill, may now start under the pill before it: that group joins
+    // it (and the joined one may reach back further still).
     let mut at = groups.len();
     while at >= 2 {
         let (start, _) = pill(&groups[at - 1]);
@@ -2037,7 +2058,10 @@ fn marker_lane<'a>(
         // with its diamond on the clip row.)
         points.sort_by(|a, b| a.0.total_cmp(&b.0));
         let lefts: Vec<f32> = points.iter().map(|(left, _)| *left).collect();
-        for group in point_groups(&lefts, size.width) {
+        // So far only the ranges.
+        let walls: Vec<f32> = chips.iter().map(|c| c.left).collect();
+        let count_width = |n: usize| cluster_width(n, style.label_font);
+        for group in point_groups(&lefts, &walls, size.width, count_width) {
             let (left, first) = points[group[0]];
             let whole = group.len() > 1;
             let (label, tip) = if group.len() == 1 {
@@ -2153,10 +2177,14 @@ pub const CHIP_MIN_LABELLED: f32 = CHIP_ICON_ONLY + 5.0 + 14.0;
 /// cluster's: its glyph and count) is held inside it by that, as the note
 /// diamonds are, reaching over its notes to the lane's end: one at the
 /// lane's end was drawn wholly past it, and could be neither seen nor
-/// opened, and a cluster held by its glyph alone read as one note. Every
-/// other pill starts at its note, level with the note's diamond on the clip
-/// row; points too close for that were made one cluster before
-/// ([`point_groups`]). A range's bar stays where its time is.
+/// opened, and a cluster held by its glyph alone read as one note. So is
+/// one with a chip after it, which was clipped at the lane's end. A
+/// cluster is held back the same way before the next chip, a range
+/// starting on it: drawn later, the range's bar and label covered the
+/// count and took its press. Every other pill starts at its note, level
+/// with the note's diamond on the clip row; points too close for that were
+/// made one cluster before ([`point_groups`]). A range's bar stays where
+/// its time is.
 pub fn chip_places(chips: &[(f32, Option<f32>, f32, bool)], width: f32) -> Vec<(f32, f32)> {
     let fit = |natural: f32, room: f32| {
         if natural <= room {
@@ -2171,21 +2199,19 @@ pub fn chip_places(chips: &[(f32, Option<f32>, f32, bool)], width: f32) -> Vec<(
     // Where the next chip in sight starts.
     let mut limit = width;
     for (i, &(left, bar, natural, whole)) in chips.iter().enumerate().rev() {
-        // What a point pill keeps however little room it has.
-        let least = if whole {
-            natural
-        } else {
-            CHIP_ICON_ONLY.min(natural)
-        };
+        // What a lone point pill keeps however little room it has.
+        let least = CHIP_ICON_ONLY.min(natural);
         let (left, w) = match bar {
             Some(bar) => (left, fit(natural, (limit - left).min(bar))),
             None if !(0.0..=width).contains(&left) => (left, natural),
-            // The last in sight, with no room for what it keeps before the
-            // lane's end: held inside by that, over its notes.
-            None if limit >= width && width - left < least => ((width - least).max(0.0), least),
+            // A cluster's count whole, before the next chip in sight (no
+            // later than the lane's end), over its notes.
+            None if whole => (left.min(limit - natural).max(0.0), natural),
+            // No room for what it keeps before the lane's end: held inside
+            // by that, over its notes.
+            None if width - left < least => ((width - least).max(0.0), least),
             // Never before its note: a pill with no room for its label
-            // shows its glyph alone where its note is; a cluster its count.
-            None if whole => (left, natural),
+            // shows its glyph alone where its note is.
             None => (left, fit(natural, limit - left)),
         };
         out[i] = (left, w);

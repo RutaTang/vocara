@@ -95,7 +95,9 @@ use crate::ui::core::widgets::controls::{
     METER_GAP, METER_WIDTH,
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
-use crate::ui::core::widgets::gesture::{DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT, PRECISE_PAN_SLOP};
+use crate::ui::core::widgets::gesture::{
+    tap_time, DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT, PRECISE_PAN_SLOP,
+};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
@@ -1456,7 +1458,7 @@ impl canvas::Program<Message> for VerticalFader<'_> {
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let p = cursor.position_over(bounds)?;
                 let dy = p.y - bounds.y;
-                let now = Instant::now();
+                let now = tap_time();
                 let double = state.last_click.take().is_some_and(|(at, up)| {
                     now.duration_since(up) <= DOUBLE_TAP_TIMEOUT
                         && at.distance(p) <= DOUBLE_TAP_SLOP
@@ -1498,7 +1500,7 @@ impl canvas::Program<Message> for VerticalFader<'_> {
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 let held = state.held.take()?;
-                state.last_click = (!held.dragged).then(|| (held.at, Instant::now()));
+                state.last_click = (!held.dragged).then(|| (held.at, tap_time()));
                 Some(if held.changed {
                     canvas::Action::publish(input.on_change_end.clone()).and_capture()
                 } else {

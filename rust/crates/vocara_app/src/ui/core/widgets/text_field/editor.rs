@@ -60,6 +60,7 @@ pub use iced::widget::text_editor::{
     Action, Cursor, Edit, Line, LineEnding, Motion, Position, Selection,
 };
 
+use super::super::gesture::Click;
 use super::super::held_modifiers;
 use super::super::pan_zoom::{self, Scroll, TOUCH_SLOP};
 use super::show_on_screen::{self, Request};
@@ -605,13 +606,20 @@ enum Granularity {
     Line,
 }
 
-/// A click at `position` in the text box (`height` tall) of `editor`, moved
-/// off the box's padding onto the nearest line wholly in view, at its x, as
-/// a macOS text view takes a click there: cosmic-text put a click above the
-/// first line in view at the start of that line's paragraph, out of view
-/// above, and one below the last on the line under it, out of view too.
-fn onto_lines_in_view(editor: &RendererEditor, position: Point, height: f32) -> Point {
-    if (0.0..height).contains(&position.y) {
+/// A click at `position` in the text box (`height` tall, its lines `line`
+/// tall) of `editor`, moved off the box's padding onto the nearest line
+/// wholly in view, at its x, as a macOS text view takes a click there:
+/// cosmic-text put a click above the first line in view at the start of
+/// that line's paragraph, out of view above, and one below the last on the
+/// line under it, out of view too.
+///
+/// Only in a field with text out of view ([`overflows`]): in one that
+/// shows all of its text, a click below it goes to the end of the text
+/// wherever it lands, in the box or in its padding. Moved onto the last
+/// line, a click in the padding of a short note's tall box went near that
+/// line's start, and one just above it to the end of the text.
+fn onto_lines_in_view(editor: &RendererEditor, position: Point, height: f32, line: f32) -> Point {
+    if (0.0..height).contains(&position.y) || !overflows(editor, line, height) {
         return position;
     }
     let in_view: Vec<(f32, f32)> = editor
@@ -837,15 +845,22 @@ fn overflows(editor: &RendererEditor, line: f32, height: f32) -> bool {
 /// puts it below the whole-pixel heights of the lines above it, as tall as
 /// its own (SkParagraph's lines: `crate::ui::core::text`).
 ///
-/// `None` while the caret's line is not laid out: cosmic-text lays out the
+/// `None` for a caret on a line not laid out: cosmic-text lays out the
 /// lines in view and the line a cursor moves to, at the field's next
 /// layout, and iced's editor panics asked for a caret on a line it has not
 /// ("Line layout should be cached"). The field does without the caret
-/// until then.
+/// until then. A range it draws whatever is laid out (a line not laid out
+/// has no part of it): held to the same rule, a selection whose moving end
+/// was scrolled out of view lost its whole highlight once the lines were
+/// shaped afresh (a face loaded), though copy and cut still took it.
 fn selection(editor: &RendererEditor) -> Option<Selection> {
     let buffer = editor.buffer();
-    let caret_line = editor.cursor().position.line;
-    buffer.lines.get(caret_line)?.layout_opt()?;
+    let cursor = editor.cursor();
+    // iced draws a range whenever cosmic-text holds a selection, even an
+    // empty one, and a caret only when it holds none.
+    if cursor.selection.is_none() {
+        buffer.lines.get(cursor.position.line)?.layout_opt()?;
+    }
     let pitch = buffer.metrics().line_height;
     let selection = editor.selection();
     if pitch <= 0.0 {
@@ -1041,6 +1056,14 @@ impl Content {
     pub fn is_empty(&self) -> bool {
         self.0.borrow().editor.is_empty()
     }
+
+    /// Where its view starts, as last laid out: the line and how far into
+    /// it.
+    #[cfg(test)]
+    pub(super) fn scroll(&self) -> (usize, f32) {
+        let scroll = self.0.borrow().editor.buffer().scroll();
+        (scroll.line, scroll.vertical)
+    }
 }
 
 impl Clone for Content {
@@ -1070,7 +1093,7 @@ impl fmt::Debug for Content {
 pub struct State {
     focus: Option<Focus>,
     preedit: Option<input_method::Preedit>,
-    last_click: Option<mouse::Click>,
+    last_click: Option<Click>,
     drag_click: Option<mouse::click::Kind>,
     partial_scroll: f32,
     /// A right-button press in the field, until it comes up.
@@ -1132,13 +1155,24 @@ impl State {
         restored
     }
 
-    /// Takes in that an edit of `kind` is published, the text and caret
-    /// `content`'s now; the view around shows the caret after it.
-    fn record(&mut self, content: &Content, kind: Kind) {
-        let before = Snapshot {
+    /// The text and caret `content` holds once its owner has put in the
+    /// undo or redo published last, while it waits for that; else its
+    /// own. The owner performs edits only after the update that publishes
+    /// them: a second ⌘Z of a key repeating faster than the frames went
+    /// from the text before the first, which the history took for a text
+    /// put in from outside, so it forgot every step.
+    fn current(&self, content: &Content) -> Snapshot<Cursor> {
+        self.restore.clone().unwrap_or_else(|| Snapshot {
             text: content.text(),
             cursor: content.cursor(),
-        };
+        })
+    }
+
+    /// Takes in that an edit of `kind` is published, the text and caret
+    /// `content`'s now (an undo's waiting, [`State::current`]); the view
+    /// around shows the caret after it.
+    fn record(&mut self, content: &Content, kind: Kind) {
+        let before = self.current(content);
         self.pending.get_or_insert_with(|| before.text.clone());
         self.history.record(before, kind, Instant::now());
         self.schedule(true);
@@ -1602,6 +1636,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                         &self.content.0.borrow().editor,
                         click.position(),
                         layout.bounds().shrink(self.padding).height,
+                        self.line_height_px(renderer),
                     );
                     // ⇧ held, the selection grows to the click, which a
                     // drag then carries on; without, iced's editor put the
@@ -1652,6 +1687,12 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
 
                     match action {
                         Some(action) => sink.act(action, shell),
+                        // A ⇧-click's selection grown here, not through the
+                        // owner: laid out again to scroll to its end.
+                        None if expanded.is_some() => {
+                            shell.invalidate_layout();
+                            shell.request_redraw();
+                        }
                         None => shell.request_redraw(),
                     }
                     shell.capture_event();
@@ -1660,6 +1701,11 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                     Some(pivot) if state.granularity != Granularity::Character => {
                         let _ =
                             self.expand_selection(position, true, state.granularity, Some(pivot));
+                        // Laid out again, so the field scrolls to the end
+                        // it moved, as a character drag's does through its
+                        // owner: it stayed put until some later layout
+                        // scrolled it on its own.
+                        shell.invalidate_layout();
                         shell.request_redraw();
                     }
                     _ => sink.act(Action::Drag(position), shell),
@@ -1691,11 +1737,13 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                     shell.capture_event();
                 }
                 Update::History(redo) => {
+                    // ⌘Z and ⇧⌘Z are key presses: the selection put back
+                    // grows by characters.
+                    state.granularity = Granularity::Character;
                     if !self.read_only {
-                        let current = Snapshot {
-                            text: self.content.text(),
-                            cursor: self.content.cursor(),
-                        };
+                        // From the text the last ⌘Z puts back, when its
+                        // owner has yet to put it in.
+                        let current = state.current(self.content);
                         let step = if redo {
                             state.history.redo(current)
                         } else {
@@ -1736,6 +1784,10 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                         shell.request_redraw();
                     }
                     Ime::Commit(text) => {
+                        // Text typed through an input method (an accent
+                        // held, a dead key, CJK) is a key press as well: a
+                        // ⇧-click after it grows by characters.
+                        state.granularity = Granularity::Character;
                         if !self.read_only {
                             state.toolbar = None;
                             state.record(self.content, Kind::Typing);
@@ -2100,7 +2152,7 @@ pub(super) fn command_motion(key: &keyboard::Key, command: bool) -> Option<Motio
 }
 
 enum Update<Message> {
-    Click(mouse::Click),
+    Click(Click),
     Drag(Point),
     Release,
     /// A scroll signal, in pixels down.
@@ -2137,11 +2189,9 @@ impl<Message> Update<Message> {
                         let cursor_position =
                             cursor_position - Vector::new(padding.left, padding.top);
 
-                        let click = mouse::Click::new(
-                            cursor_position,
-                            mouse::Button::Left,
-                            state.last_click,
-                        );
+                        // Counted on the pointer events' clock: a test's
+                        // double click came apart on a busy machine.
+                        let click = Click::new(cursor_position, state.last_click);
 
                         Some(Update::Click(click))
                     } else if state.focus.is_some() {

@@ -773,7 +773,7 @@ fn crowded_notes_start_at_their_notes_and_share_a_cluster_that_lists_them() {
     assert!(ui.find(view(), "Flat").is_none() && ui.find(view(), "Jaw").is_none());
     let cluster = ui.find(view(), "2").expect("the cluster's count").bounds();
     assert!(
-        cluster.x > x(8800) && cluster.x < x(8800) + CLUSTER_WIDTH,
+        cluster.x > x(8800) && cluster.x < x(8800) + cluster_width(2, font::REGULAR),
         "{cluster:?} at the first one's time, {}",
         x(8800)
     );
@@ -1446,30 +1446,127 @@ fn chips_stop_at_the_next_and_stay_inside_the_lane() {
 // at its diamond instead of starting there.
 #[test]
 fn points_too_close_to_draw_apart_share_one_cluster_at_the_first_ones_time() {
+    // A cluster's pill 41 px wide, whatever its count.
+    let groups = |points: &[f32]| point_groups(points, &[], 1000.0, |_| 41.0);
     // Apart: each its own.
-    assert_eq!(
-        point_groups(&[100.0, 130.0, 200.0], 1000.0),
-        [vec![0], vec![1], vec![2]]
-    );
+    assert_eq!(groups(&[100.0, 130.0, 200.0]), [vec![0], vec![1], vec![2]]);
     // Too close for the first one's glyph, or at the same time: one cluster,
     // which takes in what starts under its own pill.
     assert_eq!(
-        point_groups(&[100.0, 110.0, 110.0, 130.0, 200.0], 1000.0),
+        groups(&[100.0, 110.0, 110.0, 130.0, 200.0]),
         [vec![0, 1, 2, 3], vec![4]]
     );
     // At the lane's end, where the pills are held inside it.
-    assert_eq!(point_groups(&[985.0, 1000.0], 1000.0), [vec![0, 1]]);
+    assert_eq!(groups(&[985.0, 1000.0]), [vec![0, 1]]);
     // Past either edge: left as they are.
-    assert_eq!(point_groups(&[-15.0, 1015.0], 1000.0), [vec![0], vec![1]]);
+    assert_eq!(groups(&[-15.0, 1015.0]), [vec![0], vec![1]]);
     // A cluster held back from the end by its count takes in the pill it
     // would be drawn over.
-    assert_eq!(
-        point_groups(&[950.0, 985.0, 995.0], 1000.0),
-        [vec![0, 1, 2]]
+    assert_eq!(groups(&[950.0, 985.0, 995.0]), [vec![0, 1, 2]]);
+    assert_eq!(groups(&[900.0, 985.0, 995.0]), [vec![0], vec![1, 2]]);
+}
+
+// The lane grouped points by a cluster pill sized for a two-figure count
+// but drew each pill as wide as its count measures: a "2" pill took in a
+// note whose own pill would have been drawn clear of it, and a "100" pill
+// ran over the note after it without taking it in.
+#[test]
+fn a_cluster_groups_by_the_width_its_count_is_drawn_at() {
+    crate::ui::core::theme::font::install();
+    let dur = 30_000;
+    let body = f64::from(LANE_W - TRACK_HEADER_W);
+    let ms_at = |px: f32| round_to_i64(f64::from(px) * dur as f64 / body);
+    // `count` notes at one time, 100 px in, and one `gap` px after them.
+    let lane = |count: usize, gap: f32| {
+        let mut t = track(0, 10_000);
+        t.notes = (0..count)
+            .map(|i| note(&format!("n{i}"), ms_at(100.0), None, "Crowd"))
+            .chain([note("next", ms_at(100.0 + gap), None, "Lone")])
+            .collect();
+        t
+    };
+    let mut ui = LiveUi::new(Size::new(LANE_W, 56.0));
+    let (two, hundred) = (
+        cluster_width(2, font::REGULAR),
+        cluster_width(100, font::REGULAR),
     );
+    // Narrower and wider than a two-figure count's pill.
+    assert!(two + 4.0 < CHIP_ICON_ONLY + 19.0 && hundred - 4.0 > CHIP_ICON_ONLY + 19.0);
+    // Just clear of the "2" pill: a pill of its own beside it.
+    let t = lane(2, two + 2.0);
+    let count = ui.find(notes_lane(&t, dur, 0, 0), "2").expect("the count");
+    let lone = ui
+        .find(notes_lane(&t, dur, 0, 0), "Lone")
+        .expect("its own pill");
+    assert!(
+        count.bounds().x + count.bounds().width < lone.bounds().x,
+        "{:?} {:?}",
+        count.bounds(),
+        lone.bounds()
+    );
+    // Under the "100" pill: taken in.
+    let t = lane(100, hundred - 2.0);
+    assert!(ui.find(notes_lane(&t, dur, 0, 0), "101").is_some());
+    assert!(ui.find(notes_lane(&t, dur, 0, 0), "Lone").is_none());
+}
+
+// A point cluster just before a range marker drew under the range's bar
+// and label, which also took the press; one near the lane's end with a
+// range after it ran past the end and was clipped.
+#[test]
+fn a_clusters_count_stays_whole_and_inside_the_lane_before_a_range() {
+    let places = |chips: &[(f32, Option<f32>, f32, bool)]| chip_places(chips, 1000.0);
+    // Held back to end where the range starts, the range left where it is.
     assert_eq!(
-        point_groups(&[900.0, 985.0, 995.0], 1000.0),
-        [vec![0], vec![1, 2]]
+        places(&[(100.0, None, 34.0, true), (120.0, Some(200.0), 80.0, false)]),
+        [(86.0, 34.0), (120.0, 80.0)]
+    );
+    // Near the end: inside the lane, and before the range.
+    assert_eq!(
+        places(&[(975.0, None, 34.0, true), (990.0, Some(10.0), 80.0, false)]),
+        [(956.0, 34.0), (990.0, CHIP_ICON_ONLY)]
+    );
+    // A lone pill there is held inside the lane by its glyph.
+    assert_eq!(
+        places(&[(990.0, None, 80.0, false), (995.0, Some(5.0), 80.0, false)]),
+        [(978.0, CHIP_ICON_ONLY), (995.0, CHIP_ICON_ONLY)]
+    );
+    // The cluster held back takes in the pill it would be drawn over.
+    let groups = |points: &[f32]| point_groups(points, &[120.0], 1000.0, |_| 34.0);
+    assert_eq!(groups(&[100.0, 105.0]), [vec![0, 1]]);
+    assert_eq!(groups(&[70.0, 100.0, 105.0]), [vec![0, 1, 2]]);
+    assert_eq!(groups(&[40.0, 100.0, 105.0]), [vec![0], vec![1, 2]]);
+    // A point past the range's start is a pill of its own.
+    assert_eq!(groups(&[100.0, 105.0, 125.0]), [vec![0, 1], vec![2]]);
+    // The lane: the count reads whole and opens the cluster's list.
+    crate::ui::core::theme::font::install();
+    let dur = 30_000;
+    let body = f64::from(LANE_W - TRACK_HEADER_W);
+    let ms_at = |px: f32| round_to_i64(f64::from(px) * dur as f64 / body);
+    let x = |px: f32| TRACK_HEADER_W + px;
+    let mut t = track(0, 10_000);
+    t.technique_markers = vec![
+        marker("a", ms_at(400.0), None, "Twang"),
+        marker("b", ms_at(404.0), None, "Belt"),
+        marker("r", ms_at(420.0), Some(ms_at(700.0)), "Cry"),
+    ];
+    let view = || technique_lane(&t, dur, 0, 0);
+    let mut ui = LiveUi::new(Size::new(LANE_W, 56.0));
+    let count = ui.find(view(), "2").expect("the cluster's count").bounds();
+    assert!(
+        count.x + count.width <= x(420.0),
+        "{count:?} before the range"
+    );
+    let messages = ui.run(
+        view(),
+        [move_to(count.center_x(), LANE_CY), press(), release()],
+    );
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [Message::TechniqueCluster(ids)] if ids == &["a".to_string(), "b".to_string()]
+        ),
+        "{messages:?}"
     );
 }
 
@@ -1513,10 +1610,10 @@ fn a_cluster_at_the_lanes_end_keeps_its_count_over_its_notes() {
     assert_eq!(places(&[(1000.0, None, 34.0, true)]), [(966.0, 34.0)]);
     // With room, at its first note.
     assert_eq!(places(&[(900.0, None, 34.0, true)]), [(900.0, 34.0)]);
-    // A pill close after it never cuts its count.
+    // A pill after it, clear of it, leaves it at its note.
     assert_eq!(
-        places(&[(900.0, None, 41.0, true), (930.0, None, 60.0, false)]),
-        [(900.0, 41.0), (930.0, 60.0)]
+        places(&[(900.0, None, 41.0, true), (941.0, None, 50.0, false)]),
+        [(900.0, 41.0), (941.0, 50.0)]
     );
     // The lane: the pill reads "2", inside the lane, over both notes.
     let mut t = track(0, 24_000);
