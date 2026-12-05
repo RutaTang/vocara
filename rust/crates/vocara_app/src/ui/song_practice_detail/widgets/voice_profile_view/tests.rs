@@ -621,7 +621,7 @@ fn a_short_loudness_plot_labels_only_the_marks_whose_labels_clear_each_other() {
     assert_eq!(texts(&dyn_scale_labels(200.0, label_height)), every);
     assert_eq!(
         texts(&dyn_scale_labels(60.0, label_height)),
-        ["0 dBFS", "−24", "−60"]
+        ["0 dBFS", "−36", "−60"]
     );
     for height in (30..=200).map(f64::from) {
         let labels = dyn_scale_labels(height, label_height);
@@ -634,6 +634,34 @@ fn a_short_loudness_plot_labels_only_the_marks_whose_labels_clear_each_other() {
         // Top to bottom, none over another.
         for pair in labels.windows(2) {
             assert!(pair[0].bottom < pair[1].top, "{height} px: {shown:?}");
+        }
+    }
+}
+
+// Each mark between the ends was labelled wherever its label fit, and at
+// middle heights the labels read 0 dBFS, −24, −36, −60: steps of 24, 12
+// and 24 dB over guides every 12. They step evenly now, down to the foot,
+// which comes as soon as it may after the last.
+#[test]
+fn a_loudness_plots_scale_labels_step_evenly() {
+    let label_height = f64::from(
+        text::line_box(tabular_font(font::REGULAR), type_scale::AXIS, text::NATURAL).height,
+    );
+    for height in (30..=200).map(f64::from) {
+        let levels: Vec<f64> = dyn_scale_labels(height, label_height)
+            .iter()
+            .map(|label| label.db)
+            .collect();
+        let steps: Vec<f64> = levels.windows(2).map(|pair| pair[0] - pair[1]).collect();
+        let (to_foot, between) = steps.split_last().expect("two ends");
+        let stride = steps[0];
+        assert!(
+            between.iter().all(|&step| step == stride) && *to_foot <= stride,
+            "{height} px: {levels:?}"
+        );
+        // The shortest such stride that fits: all six where they all do.
+        if height >= 110.0 {
+            assert_eq!(levels.len(), 6, "{height} px");
         }
     }
 }
