@@ -1707,6 +1707,136 @@ fn a_key_typed_in_the_frame_of_an_undo_goes_where_it_puts_the_caret_back() {
     assert_eq!(content.text(), "one two\nthree");
 }
 
+/// ⌥← on macOS, ⌃← elsewhere: a move to the word before (iced's
+/// `Modifiers::jump`).
+fn word_left() -> [Event; 3] {
+    let held = if cfg!(target_os = "macos") {
+        keyboard::Modifiers::ALT
+    } else {
+        keyboard::Modifiers::CTRL
+    };
+    let key = keyboard::Key::Named(Named::ArrowLeft);
+    [
+        Event::Keyboard(keyboard::Event::ModifiersChanged(held)),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers: held,
+            text: None,
+            repeat: false,
+        }),
+        Event::Keyboard(keyboard::Event::ModifiersChanged(
+            keyboard::Modifiers::empty(),
+        )),
+    ]
+}
+
+/// "one two" with an X typed at `typed_at`, then `then` selected or the
+/// caret put there; ⌘Z and `events` in one frame, with `board` on the
+/// clipboard: the text and the clipboard after.
+fn undo_and(
+    typed_at: editor::Cursor,
+    then: editor::Cursor,
+    events: &[Event],
+    board: Option<&str>,
+) -> (Content, Option<String>) {
+    let mut content = Content::with_text("one two");
+    let mut window = window();
+    let at = Point::new(TEXT_X + 1.0, MIDDLE);
+    let run = |window: &mut Window, content: &mut Content, events: &[Event]| {
+        let now = tick();
+        let (messages, _) = window.run(prose(content, false), at, events, now);
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        window.run(prose(content, false), at, &[], now);
+    };
+    run(&mut window, &mut content, &click());
+    content.move_to(typed_at);
+    run(&mut window, &mut content, &[]);
+    run(&mut window, &mut content, &[typed("X")]);
+    content.move_to(then);
+    run(&mut window, &mut content, &[]);
+    window.board = Board(board.map(str::to_string));
+    let mut frame = command_z(false).to_vec();
+    frame.extend_from_slice(events);
+    run(&mut window, &mut content, &frame);
+    (content, window.board.0.clone())
+}
+
+/// A key that reads or moves the selection, in the frame of a ⌘Z before
+/// the owner has put the undo's text in, acts on the text, the caret and
+/// the selection the undo puts back. Read from the owner's text, ⌘X cut
+/// the word selected after the typing the undo took away, and its delete,
+/// made at the caret the undo put back with nothing selected, took the
+/// character after it ("one two" came back "onetwo"); ⌘C copied that
+/// word; and the undo's caret, put back after them, undid ⌘A and ⌥←.
+#[test]
+fn a_key_in_the_frame_of_an_undo_acts_on_what_the_undo_puts_back() {
+    let at = |column: usize| Position { line: 0, column };
+    let caret = |column: usize| editor::Cursor {
+        position: at(column),
+        selection: None,
+    };
+    let selecting = |from: usize, to: usize| editor::Cursor {
+        position: at(to),
+        selection: Some(at(from)),
+    };
+    // X typed after "one", then "two" selected: the undo puts back "one
+    // two" with the caret after "one" and nothing selected.
+    let after_one =
+        |events: &[Event], board: Option<&str>| undo_and(caret(3), selecting(5, 8), events, board);
+    // "two" selected and an X typed over it: the undo puts back "one two"
+    // with "two" selected.
+    let over_two =
+        |events: &[Event], board: Option<&str>| undo_and(selecting(4, 7), caret(5), events, board);
+
+    // ⌘X: nothing selected is nothing cut; what the undo selects is cut.
+    let (content, board) = after_one(&command_letter("x"), Some("Z"));
+    assert_eq!(content.text(), "one two", "cut, nothing selected");
+    assert_eq!(board.as_deref(), Some("Z"), "cut, nothing selected");
+    let (content, board) = over_two(&command_letter("x"), Some("Z"));
+    assert_eq!(content.text(), "one ", "cut, two selected");
+    assert_eq!(board.as_deref(), Some("two"), "cut, two selected");
+
+    // ⌘C, the same.
+    let (_, board) = after_one(&command_letter("c"), Some("Z"));
+    assert_eq!(board.as_deref(), Some("Z"), "copy, nothing selected");
+    let (content, board) = over_two(&command_letter("c"), Some("Z"));
+    assert_eq!(board.as_deref(), Some("two"), "copy, two selected");
+    assert_eq!(content.text(), "one two", "copy, two selected");
+
+    // ⌘A selects the whole text put back.
+    let (content, _) = after_one(&command_letter("a"), None);
+    assert_eq!(content.text(), "one two", "select all");
+    assert_eq!(
+        content.selection().as_deref(),
+        Some("one two"),
+        "select all"
+    );
+
+    // ⌥← goes a word back from the caret put back.
+    let (content, _) = after_one(&word_left(), None);
+    assert_eq!(content.text(), "one two", "word left");
+    assert_eq!(content.cursor(), caret(0), "word left");
+
+    // A paste, a delete and a backspace are made at the caret put back.
+    let (content, _) = after_one(&command_letter("v"), Some("Z"));
+    assert_eq!(content.text(), "oneZ two", "paste");
+    assert_eq!(content.cursor(), caret(4), "paste");
+    let (content, _) = after_one(&[key(Named::Delete)], None);
+    assert_eq!(content.text(), "onetwo", "delete");
+    let (content, _) = after_one(&[key(Named::Backspace)], None);
+    assert_eq!(content.text(), "on two", "backspace");
+    assert_eq!(content.cursor(), caret(2), "backspace");
+}
+
 /// ↓ on a multi-line field's last line takes the caret to the end of the
 /// text and ↑ on its first line to the start, as a macOS text view's do
 /// (cosmic-text left the caret where it was on that line, so a summary

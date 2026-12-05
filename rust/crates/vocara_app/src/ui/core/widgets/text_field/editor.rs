@@ -1315,6 +1315,52 @@ impl State {
         })
     }
 
+    /// The text and caret an undo or a redo puts back, while its owner has
+    /// yet to put them in ([`State::current`]), as a content to act on.
+    fn waiting(&self) -> Option<Content> {
+        self.restore.as_ref().map(|waiting| {
+            let mut scratch = Content::with_text(&waiting.text);
+            scratch.move_to(waiting.cursor);
+            scratch
+        })
+    }
+
+    /// The text selected: `content`'s, or, while an undo's or a redo's
+    /// text waits, the selection it puts back. Read from `content` in the
+    /// frame of a ⌘Z, ⌘X cut what the undo took away, and its delete, made
+    /// where the undo puts the caret back with nothing selected, took the
+    /// character after it; ⌘C copied what the undo took away.
+    fn selection(&self, content: &Content) -> Option<String> {
+        match self.waiting() {
+            Some(scratch) => scratch.selection(),
+            None => content.selection(),
+        }
+    }
+
+    /// Moves the caret or the selection by the action `of` makes of the
+    /// content it acts on: `content`'s, through `sink`; or, while an
+    /// undo's or a redo's text waits, the caret it puts back. Published, a
+    /// ⌘A or a ⌥← in the frame of a ⌘Z moved the owner's caret before the
+    /// undo's was put back over it, and was lost.
+    fn select<Message>(
+        &mut self,
+        content: &Content,
+        of: impl FnOnce(&Content) -> Action,
+        sink: Sink<'_, Message>,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let Some(mut scratch) = self.waiting() else {
+            sink.act(of(content), shell);
+            return;
+        };
+        let action = of(&scratch);
+        scratch.perform(action);
+        if let Some(waiting) = &mut self.restore {
+            waiting.cursor = scratch.cursor();
+        }
+        shell.request_redraw();
+    }
+
     /// Publishes `edit` through `sink`: as it is, or, while the owner has
     /// yet to put in an undo's or a redo's text (a key typed in the frame
     /// of its ⌘Z), made on that text at the caret it puts back, and the
@@ -1327,12 +1373,10 @@ impl State {
         sink: Sink<'_, Message>,
         shell: &mut Shell<'_, Message>,
     ) {
-        let Some(waiting) = &self.restore else {
+        let Some(mut scratch) = self.waiting() else {
             sink.act(Action::Edit(edit), shell);
             return;
         };
-        let mut scratch = Content::with_text(&waiting.text);
-        scratch.move_to(waiting.cursor);
         scratch.perform(Action::Edit(edit));
         let after = Snapshot {
             text: scratch.text(),
@@ -2024,13 +2068,16 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                                 state.drag_click = None;
                                 state.toolbar = None;
                             }
+                            // What an undo waiting puts back selected, if
+                            // one waits (`State::selection`).
                             Binding::Copy => {
-                                if let Some(selection) = content.selection() {
+                                if let Some(selection) = state.selection(content) {
                                     clipboard.write(clipboard::Kind::Standard, selection);
                                 }
                             }
                             Binding::Cut => {
-                                if let Some(selection) = content.selection().filter(|_| !read_only)
+                                if let Some(selection) =
+                                    state.selection(content).filter(|_| !read_only)
                                 {
                                     clipboard.write(clipboard::Kind::Standard, selection);
                                     edit(state, shell, Edit::Delete, Kind::Other);
@@ -2048,26 +2095,37 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                             }
                             // A keyboard move: the view around shows where
                             // the caret went (its text scrolls to it on its
-                            // own).
+                            // own). From the caret an undo waiting puts
+                            // back, if one waits (`State::select`).
                             Binding::Move(motion) => {
                                 state.schedule(false);
-                                sink.act(Action::Move(content.past_the_edge(motion)), shell);
+                                state.select(
+                                    content,
+                                    |content| Action::Move(content.past_the_edge(motion)),
+                                    sink,
+                                    shell,
+                                );
                             }
                             Binding::Select(motion) => {
                                 state.schedule(false);
-                                sink.act(Action::Select(content.past_the_edge(motion)), shell);
+                                state.select(
+                                    content,
+                                    |content| Action::Select(content.past_the_edge(motion)),
+                                    sink,
+                                    shell,
+                                );
                             }
                             Binding::SelectWord => {
                                 state.schedule(false);
-                                sink.act(Action::SelectWord, shell);
+                                state.select(content, |_| Action::SelectWord, sink, shell);
                             }
                             Binding::SelectLine => {
                                 state.schedule(false);
-                                sink.act(Action::SelectLine, shell);
+                                state.select(content, |_| Action::SelectLine, sink, shell);
                             }
                             Binding::SelectAll => {
                                 state.schedule(false);
-                                sink.act(Action::SelectAll, shell);
+                                state.select(content, |_| Action::SelectAll, sink, shell);
                             }
                             Binding::Insert(c) => {
                                 edit(state, shell, Edit::Insert(c), Kind::Typing);
