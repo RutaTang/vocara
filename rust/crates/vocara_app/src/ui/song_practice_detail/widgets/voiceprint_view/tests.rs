@@ -881,11 +881,16 @@ impl Frames {
 
     /// Draws a frame of `tab` over `src`; how many still layers recorded.
     fn draw(&mut self, tab: Tab, src: &Source) -> usize {
+        self.draw_in(tab, src, DOCK)
+    }
+
+    /// [`Frames::draw`], the dock `size`.
+    fn draw_in(&mut self, tab: Tab, src: &Source, size: Size) -> usize {
         let before = still_layer_draws();
         let state = VoiceprintState::new();
         let mut ui = UserInterface::build(
             tab(src, &state),
-            DOCK,
+            size,
             std::mem::take(&mut self.cache),
             &mut self.renderer,
         );
@@ -936,7 +941,35 @@ fn a_screen_notification_leaves_the_still_layers_alone() {
     }
 }
 
+fn steady_masks() -> usize {
+    STEADY_MASKS.with(std::cell::Cell::get)
+}
+
+#[test]
+fn the_timbre_curves_work_out_a_takes_steady_frames_once() {
+    // Each of the four curves worked out the take's steady frames again
+    // (every frame and its note changes) on every recording of the tab.
+    let mut src = analyzed(&sine(48000, 220.0, SR as f64));
+    let mut frames = Frames::new();
+    let before = steady_masks();
+    assert_eq!(frames.draw(timbre, &src), 1);
+    assert_eq!(steady_masks() - before, 1, "once for the four curves");
+    // A resize records the curves again, over the same frames.
+    let taller = Size::new(DOCK.width, DOCK.height + 40.0);
+    assert_eq!(frames.draw_in(timbre, &src, taller), 1);
+    assert_eq!(steady_masks() - before, 1, "a resize keeps them");
+    // A new analysis (a new Arc) has its own.
+    src.metrics = analyzed(&sine(48000, 220.0, SR as f64)).metrics;
+    assert_eq!(frames.draw_in(timbre, &src, taller), 1);
+    assert_eq!(steady_masks() - before, 2, "a new analysis works them out");
+}
+
 // ----------------------------------------------------------- the pieces
+
+/// Curve `c` of `m` as the timbre tab draws it, over `m`'s steady frames.
+fn curve_of(m: &VoiceMetrics, c: &[f32], duration_ms: i64, size: Size) -> Vec<Vec<Point>> {
+    timbre_curve(m, &m.steady_frames(), c, duration_ms, size)
+}
 
 #[test]
 fn a_seek_maps_the_panel_back_onto_the_absolute_timeline() {
@@ -1013,7 +1046,7 @@ fn a_timbre_curve_breaks_at_gaps_and_a_flat_one_draws_nothing() {
     // (`VoiceMetrics::steady_frames`).
     m.f0 = vec![220.0; 40];
     let size = Size::new(500.0, 100.0);
-    let runs = timbre_curve(&m, &m.ring, 500, size);
+    let runs = curve_of(&m, &m.ring, 500, size);
     // A non-finite value breaks the line, but is no silence: the frames
     // beside it are drawn (the take's first and last four are not, a
     // window's worth at its ends).
@@ -1027,9 +1060,9 @@ fn a_timbre_curve_breaks_at_gaps_and_a_flat_one_draws_nothing() {
     // Frames at their window centres on the time axis.
     assert!((runs[0][0].x as f64 - m.time_of_frame(4) * 1000.0).abs() < 1e-3);
     // The step's flat RING... here CPP: one value, no range.
-    assert!(timbre_curve(&m, &m.cpp, 500, size).is_empty());
-    assert!(timbre_curve(&m, &m.f3, 500, size).is_empty());
-    assert!(timbre_curve(&m, &m.ring, 0, size).is_empty());
+    assert!(curve_of(&m, &m.cpp, 500, size).is_empty());
+    assert!(curve_of(&m, &m.f3, 500, size).is_empty());
+    assert!(curve_of(&m, &m.ring, 0, size).is_empty());
 }
 
 #[test]
@@ -1053,7 +1086,7 @@ fn a_timbre_curve_breaks_where_there_is_no_voice_and_scales_to_the_voice() {
         })
         .collect();
     let size = Size::new(500.0, 100.0);
-    let runs = timbre_curve(&m, &m.ring, 500, size);
+    let runs = curve_of(&m, &m.ring, 500, size);
     assert_eq!(runs.iter().map(Vec::len).collect::<Vec<_>>(), [7, 7]);
     // The voiced extremes fill the plot, 7% in from its edges.
     let ys: Vec<f32> = runs.iter().flatten().map(|p| p.y).collect();
@@ -1061,7 +1094,7 @@ fn a_timbre_curve_breaks_where_there_is_no_voice_and_scales_to_the_voice() {
     assert!((ys.last().unwrap() - 7.0).abs() < 1e-3);
     // An audible frame with no pitch (breath) is no voice either.
     m.active = vec![1; 40];
-    assert_eq!(timbre_curve(&m, &m.ring, 500, size).len(), 2);
+    assert_eq!(curve_of(&m, &m.ring, 500, size).len(), 2);
 }
 
 /// Two notes on the production framing, frames 0..95 and 105..200, whose
@@ -1101,7 +1134,7 @@ fn a_notes_edge_frames_neither_draw_nor_set_a_timbre_curves_scale() {
     let m = notes_with_edges();
     // A millisecond a pixel.
     let size = Size::new(3000.0, 100.0);
-    let runs = timbre_curve(&m, &m.ring, 3000, size);
+    let runs = curve_of(&m, &m.ring, 3000, size);
     // Each note less a window's worth (4 frames) at each end.
     assert_eq!(runs.iter().map(Vec::len).collect::<Vec<_>>(), [87, 87]);
     let x = |f: usize| (m.time_of_frame(f as i64) * 1000.0) as f32;

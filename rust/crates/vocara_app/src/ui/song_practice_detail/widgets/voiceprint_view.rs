@@ -51,6 +51,7 @@
 //!   below their chip or above it when only there they fit
 //!   (`positionDependentBox`), kept 10 px inside the window.
 
+use std::cell::{Ref, RefCell};
 use std::f32::consts::FRAC_PI_2;
 use std::f64::consts::LN_2;
 use std::sync::Arc;
@@ -1489,7 +1490,9 @@ fn metrics_bar<'a>(
     // ends.
     let frame = t.filter(|_| m.frames > 0).map(|t| m.frame_at_time(t));
     let pitch = frame.map_or(f64::NAN, |fr| voiced_value_at(m, &m.f0, fr));
-    let at = |series: &[f32]| frame.map_or(f64::NAN, |fr| steady_value_at(m, series, fr));
+    // Whether the frame is steady is asked once for the four.
+    let steady = frame.filter(|&fr| m.is_steady(fr));
+    let at = |series: &[f32]| steady.map_or(f64::NAN, |fr| value_at(series, fr));
     row![
         f0_chip(pitch),
         metric_chip(
@@ -2331,6 +2334,47 @@ struct TimbreCurvesPainter {
     timeline_duration_ms: i64,
 }
 
+/// The timbre curves' canvas state: their recording, and the steady frames
+/// of the take they were drawn over ([`steady_mask`]), kept for the next
+/// recording of the same analysis (a resize). Each of the four curves
+/// worked the mask out again, every frame of the take and its note changes,
+/// on every recording.
+#[derive(Default)]
+struct TimbreCurvesState {
+    curves: KeyedCache<(Same<VoiceMetrics>, i64)>,
+    steady: RefCell<Option<(Same<VoiceMetrics>, Vec<bool>)>>,
+}
+
+impl TimbreCurvesState {
+    /// The steady frames of `m`, worked out once per analysis: a new one (a
+    /// re-analysis, a clip added to the lane) is a new `Arc`.
+    fn steady(&self, m: &Arc<VoiceMetrics>) -> Ref<'_, [bool]> {
+        let key = Same(Arc::clone(m));
+        let kept = matches!(&*self.steady.borrow(), Some((k, _)) if *k == key);
+        if !kept {
+            *self.steady.borrow_mut() = Some((key, steady_mask(m)));
+        }
+        Ref::map(self.steady.borrow(), |kept| {
+            kept.as_ref().map_or(&[][..], |(_, mask)| mask.as_slice())
+        })
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times the timbre curves worked out a take's steady frames,
+    /// on this thread.
+    static STEADY_MASKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The steady frames of `m` ([`VoiceMetrics::steady_frames`]), counted in
+/// tests.
+fn steady_mask(m: &VoiceMetrics) -> Vec<bool> {
+    #[cfg(test)]
+    STEADY_MASKS.with(|n| n.set(n.get() + 1));
+    m.steady_frames()
+}
+
 /// Curve `c`'s value at frame `fr` where the frame is voiced
 /// ([`VoiceMetrics::is_voiced`]), else NaN.
 fn voiced_value_at(m: &VoiceMetrics, c: &[f32], fr: usize) -> f64 {
@@ -2341,36 +2385,30 @@ fn voiced_value_at(m: &VoiceMetrics, c: &[f32], fr: usize) -> f64 {
     }
 }
 
-/// Curve `c`'s value at frame `fr` where the timbre curves draw it, the
-/// readouts read it and the take's averages count it: a steady frame
-/// ([`VoiceMetrics::is_steady`], a voiced frame away from its run's ends and
-/// from a note change inside it), else NaN.
-fn steady_value_at(m: &VoiceMetrics, c: &[f32], fr: usize) -> f64 {
-    if m.is_steady(fr) {
-        value_at(c, fr)
-    } else {
-        f64::NAN
-    }
-}
-
 /// The polylines of curve `c` of `m` in a `size` box spanning `duration_ms`:
-/// one per run of steady frames with finite values
-/// ([`VoiceMetrics::steady_frames`]: each run of voiced frames, cut at each
-/// note change inside it, less the frames at its ends and the change's; an
-/// unvoiced frame or a non-finite value breaks the line: the gaps between
-/// notes drew as full-height blocks; a note's ends and a legato change drew
-/// as spikes to the top, and set a range that squashed the note flat),
-/// each point at its frame's time, the curve scaled to its own range over
-/// those frames with 7% top/bottom padding so it doesn't touch the edges.
-/// Nothing for a flat or empty curve.
-pub fn timbre_curve(m: &VoiceMetrics, c: &[f32], duration_ms: i64, size: Size) -> Vec<Vec<Point>> {
+/// one per run of `steady` frames with finite values
+/// ([`VoiceMetrics::steady_frames`], worked out once for all four curves:
+/// each run of voiced frames, cut at each note change inside it, less the
+/// frames at its ends and the change's; an unvoiced frame or a non-finite
+/// value breaks the line: the gaps between notes drew as full-height
+/// blocks; a note's ends and a legato change drew as spikes to the top, and
+/// set a range that squashed the note flat), each point at its frame's
+/// time, the curve scaled to its own range over those frames with 7%
+/// top/bottom padding so it doesn't touch the edges. Nothing for a flat or
+/// empty curve.
+pub fn timbre_curve(
+    m: &VoiceMetrics,
+    steady: &[bool],
+    c: &[f32],
+    duration_ms: i64,
+    size: Size,
+) -> Vec<Vec<Point>> {
     let frames = m.frames;
     if frames == 0 || duration_ms <= 0 {
         return Vec::new();
     }
-    let steady = m.steady_frames();
     let drawn_value_at = |fr: usize| {
-        if steady[fr] {
+        if steady.get(fr) == Some(&true) {
             value_at(c, fr)
         } else {
             f64::NAN
@@ -2429,7 +2467,7 @@ fn recorded() {
 }
 
 impl<M> canvas::Program<M> for TimbreCurvesPainter {
-    type State = KeyedCache<(Same<VoiceMetrics>, i64)>;
+    type State = TimbreCurvesState;
 
     fn draw(
         &self,
@@ -2441,16 +2479,17 @@ impl<M> canvas::Program<M> for TimbreCurvesPainter {
     ) -> Vec<Geometry> {
         let size = bounds.size();
         let key = (Same(Arc::clone(&self.metrics)), self.timeline_duration_ms);
-        vec![state.draw(renderer, size, key, |frame| {
+        vec![state.curves.draw(renderer, size, key, |frame| {
             recorded();
             let m = &self.metrics;
+            let steady = state.steady(m);
             for (curve, color) in [
                 (&m.cpp, TIMBRE_CPP),
                 (&m.tilt, TIMBRE_TILT),
                 (&m.ring, TIMBRE_RING),
                 (&m.h1h2, TIMBRE_H1H2),
             ] {
-                let runs = timbre_curve(m, curve, self.timeline_duration_ms, size);
+                let runs = timbre_curve(m, &steady, curve, self.timeline_duration_ms, size);
                 if runs.is_empty() {
                     continue;
                 }
