@@ -2128,6 +2128,66 @@ fn a_shift_drag_by_words_and_a_shift_click_by_lines_scroll_to_the_moving_end() {
     assert_ne!(content.scroll(), (0, 0.0), "the click's frame");
 }
 
+/// Text an input method commits (an accent held, a dead key, CJK) and an
+/// undo are key presses: a ⇧-click after them grows the selection by
+/// characters, as after any key. After a double click they left it growing
+/// by words, so the ⇧-click's end jumped to a word's edge.
+#[test]
+fn after_an_input_methods_text_or_an_undo_a_shift_click_grows_by_characters() {
+    let shift = |down: bool| {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(if down {
+            keyboard::Modifiers::SHIFT
+        } else {
+            keyboard::Modifiers::empty()
+        }))
+    };
+    let [down, up] = click();
+    let shift_click = [shift(true), down, up, shift(false)];
+    let run = |window: &mut Window, content: &mut Content, at: Point, events: &[Event]| {
+        let (messages, _) = window.run(prose(content, false), at, events, tick());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        window.run(prose(content, false), at, &[], tick());
+    };
+    let first = |text: &str| Point::new(TEXT_X + width(text), MIDDLE);
+
+    // "é" from the accent menu over a double-clicked "beta".
+    let mut content = Content::with_text("alpha beta gamma");
+    let mut window = window();
+    for _ in 0..2 {
+        run(&mut window, &mut content, first("alpha be"), &click());
+    }
+    assert_eq!(content.selection().as_deref(), Some("beta"));
+    let commit = iced::advanced::input_method::Event::Commit("é".into());
+    run(
+        &mut window,
+        &mut content,
+        first("alpha be"),
+        &[Event::InputMethod(commit)],
+    );
+    assert_eq!(content.text(), "alpha é gamma");
+    run(&mut window, &mut content, first("alpha é gam"), &shift_click);
+    assert_eq!(content.selection().as_deref(), Some(" gam"));
+
+    // ⌘Z after a double click: "X" typed at the end taken back.
+    let mut content = Content::with_text("alpha beta gamma");
+    let mut window = self::window();
+    let end = first("alpha beta gamma");
+    run(&mut window, &mut content, end, &click());
+    run(&mut window, &mut content, end, &[typed("X")]);
+    assert_eq!(content.text(), "alpha beta gammaX");
+    for _ in 0..2 {
+        run(&mut window, &mut content, first("alpha be"), &click());
+    }
+    run(&mut window, &mut content, first("alpha be"), &command_z(false));
+    assert_eq!(content.text(), "alpha beta gamma");
+    run(&mut window, &mut content, first("alpha be"), &shift_click);
+    assert_eq!(content.selection().as_deref(), Some("ta gamma"));
+}
+
 /// `named` pressed with `modifiers` held, as winit reports it: the
 /// modifiers, the key with them and no text, the modifiers let go.
 fn held(modifiers: keyboard::Modifiers, named: Named) -> [Event; 3] {

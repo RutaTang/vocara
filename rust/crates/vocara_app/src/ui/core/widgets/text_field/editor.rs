@@ -1718,6 +1718,9 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                     shell.capture_event();
                 }
                 Update::History(redo) => {
+                    // ⌘Z and ⇧⌘Z are key presses: the selection put back
+                    // grows by characters.
+                    state.granularity = Granularity::Character;
                     if !self.read_only {
                         let current = Snapshot {
                             text: self.content.text(),
@@ -1763,6 +1766,10 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                         shell.request_redraw();
                     }
                     Ime::Commit(text) => {
+                        // Text typed through an input method (an accent
+                        // held, a dead key, CJK) is a key press as well: a
+                        // ⇧-click after it grows by characters.
+                        state.granularity = Granularity::Character;
                         if !self.read_only {
                             state.toolbar = None;
                             state.record(self.content, Kind::Typing);
