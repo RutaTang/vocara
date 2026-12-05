@@ -613,13 +613,17 @@ enum Granularity {
 /// that line's paragraph, out of view above, and one below the last on the
 /// line under it, out of view too.
 ///
-/// Only in a field with text out of view ([`overflows`]): in one that
-/// shows all of its text, a click below it goes to the end of the text
-/// wherever it lands, in the box or in its padding. Moved onto the last
-/// line, a click in the padding of a short note's tall box went near that
-/// line's start, and one just above it to the end of the text.
+/// Below the text, only in a field with text out of view ([`overflows`]):
+/// in one that shows all of its text, a click below it goes to the end of
+/// the text wherever it lands, in the box or in its padding. Moved onto
+/// the last line, a click in the padding of a short note's tall box went
+/// near that line's start, and one just above it to the end of the text.
+/// Above the text, in any field: one in the top padding of a field that
+/// shows all of its text went to the start of the text.
 fn onto_lines_in_view(editor: &RendererEditor, position: Point, height: f32, line: f32) -> Point {
-    if (0.0..height).contains(&position.y) || !overflows(editor, line, height) {
+    if (0.0..height).contains(&position.y)
+        || (position.y >= height && !overflows(editor, line, height))
+    {
         return position;
     }
     let in_view: Vec<(f32, f32)> = editor
@@ -1168,6 +1172,37 @@ impl State {
         })
     }
 
+    /// Publishes `edit` through `sink`: as it is, or, while the owner has
+    /// yet to put in an undo's or a redo's text (a key typed in the frame
+    /// of its ⌘Z), made on that text at the caret it puts back, and the
+    /// whole text published again with its caret to put back. Published
+    /// as it was, it went where the owner's caret was once it had pasted
+    /// that text: at its end.
+    fn publish<Message>(
+        &mut self,
+        edit: Edit,
+        sink: Sink<'_, Message>,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let Some(waiting) = &self.restore else {
+            sink.act(Action::Edit(edit), shell);
+            return;
+        };
+        let mut scratch = Content::with_text(&waiting.text);
+        scratch.move_to(waiting.cursor);
+        scratch.perform(Action::Edit(edit));
+        let after = Snapshot {
+            text: scratch.text(),
+            cursor: scratch.cursor(),
+        };
+        sink.act(Action::SelectAll, shell);
+        sink.act(
+            Action::Edit(Edit::Paste(Arc::new(after.text.clone()))),
+            shell,
+        );
+        self.restore = Some(after);
+    }
+
     /// Takes in that an edit of `kind` is published, the text and caret
     /// `content`'s now (an undo's waiting, [`State::current`]); the view
     /// around shows the caret after it.
@@ -1231,7 +1266,7 @@ impl Focus {
     const CURSOR_BLINK_INTERVAL_MILLIS: u128 = 500;
 
     fn now() -> Self {
-        let now = Instant::now();
+        let now = caret::blink_from();
 
         Self {
             updated_at: now,
@@ -1370,20 +1405,20 @@ impl<Message> toolbar::Field<Message> for Menu<'_, Message> {
                 if let Some(selection) = self.content.selection() {
                     clipboard.write(clipboard::Kind::Standard, selection);
                     self.state.record(self.content, Kind::Other);
-                    self.sink.act(Action::Edit(Edit::Delete), shell);
+                    self.state.publish(Edit::Delete, self.sink, shell);
                 }
             }
             Item::Paste if !self.read_only => {
                 if let Some(contents) = clipboard.read(clipboard::Kind::Standard) {
                     self.state.record(self.content, Kind::Other);
-                    self.sink
-                        .act(Action::Edit(Edit::Paste(Arc::new(contents))), shell);
+                    self.state
+                        .publish(Edit::Paste(Arc::new(contents)), self.sink, shell);
                 }
             }
             Item::Cut | Item::Paste => {}
         }
         if let Some(focus) = &mut self.state.focus {
-            focus.updated_at = Instant::now();
+            focus.updated_at = caret::blink_from();
         }
         shell.request_redraw();
     }
@@ -1562,7 +1597,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
             Event::Window(window::Event::Focused) => {
                 if let Some(focus) = &mut state.focus {
                     focus.is_window_focused = true;
-                    focus.updated_at = Instant::now();
+                    focus.updated_at = caret::blink_from();
 
                     shell.request_redraw();
                 }
@@ -1762,7 +1797,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                             state.restore = Some(step);
                             state.schedule(true);
                             if let Some(focus) = &mut state.focus {
-                                focus.updated_at = Instant::now();
+                                focus.updated_at = caret::blink_from();
                             }
                         }
                     }
@@ -1791,7 +1826,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                         if !self.read_only {
                             state.toolbar = None;
                             state.record(self.content, Kind::Typing);
-                            sink.act(Action::Edit(Edit::Paste(Arc::new(text))), shell);
+                            state.publish(Edit::Paste(Arc::new(text)), sink, shell);
                         }
                     }
                 },
@@ -1813,7 +1848,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                                     // A change to the text closes the menu.
                                     state.toolbar = None;
                                     state.record(content, kind);
-                                    sink.act(Action::Edit(edit), shell);
+                                    state.publish(edit, sink, shell);
                                 }
                             };
 
@@ -1908,7 +1943,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                     );
 
                     if let Some(focus) = &mut state.focus {
-                        focus.updated_at = Instant::now();
+                        focus.updated_at = caret::blink_from();
                     }
                 }
             }

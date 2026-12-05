@@ -1220,6 +1220,57 @@ fn a_cut_tag_in_the_tag_menu_reads_whole_in_a_tooltip() {
     assert!(!tip_comes(&h, None, short.center()), "whole");
 }
 
+// While a cut tag's tip showed in the tag menu, the menu reported nothing
+// of the pointer (iced asks only the innermost overlay, the tip, which
+// takes no input): the cards under the menu had the real cursor, drew
+// their hover (a card's trash under the menu) and set the pointer's shape.
+#[test]
+fn while_a_tags_tip_shows_in_the_tag_menu_the_cards_beneath_have_no_pointer() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    // Enough cards for some to lie under the menu.
+    let techniques = (0..12)
+        .map(|i| stored(&format!("Technique {i}"), &[LONG_TAG]))
+        .collect();
+    let mut h = Harness::library(techniques);
+    h.settle();
+    h.click("All tags");
+    assert!(h.screen.tag_menu_open());
+    let last = h.count(LONG_TAG) - 1;
+    let entry = h
+        .ui()
+        .find(nth(LONG_TAG, last))
+        .expect("the menu's entry")
+        .bounds();
+    let mut window = Frames::new(WIDE);
+    let t0 = iced::time::Instant::now();
+    window.frame(h.screen.view(), &[], t0);
+    window.frame(h.screen.view(), &[], t0 + 300 * MS);
+    window.point_at(entry.center());
+    window.frame(h.screen.view(), &[], t0 + 316 * MS);
+    let menus = window.interaction();
+    let entered = window.pixels().to_vec();
+    window.frame(h.screen.view(), &[], t0 + 700 * MS);
+    let tip = entered
+        .chunks(4)
+        .zip(window.pixels().chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(tip > 40, "the tip shows: {tip} pixels");
+    assert_eq!(window.interaction(), menus, "the menu's, under its tip");
+    window.frame(h.screen.view(), &[], t0 + 1300 * MS);
+    assert_eq!(window.interaction(), menus);
+    // Beside the menu, left of it and above the tip, where the card under
+    // the entry shows: nothing changed, the card drew no hover.
+    let w = WIDE.width as usize;
+    let (x0, x1) = (entry.x as usize - 120, entry.x as usize - 30);
+    let (y0, y1) = (60, (entry.y + entry.height) as usize + 4);
+    let hovered = (y0..y1)
+        .flat_map(|y| (x0..x1).map(move |x| (y * w + x) * 4))
+        .filter(|&i| entered[i..i + 4] != window.pixels()[i..i + 4])
+        .count();
+    assert_eq!(hovered, 0, "the card beneath drew its hover");
+}
+
 // The highlighted chip read as a toggle, but a second tap on it did
 // nothing: only the filter's menu cleared the filter. It shows every
 // technique again, which its tooltip says.

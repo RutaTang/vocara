@@ -258,18 +258,16 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
             .target
             .as_widget_mut()
             .layout(&mut tree.children[0], renderer, limits);
-        let mut cut = Cut(false);
-        if self.when_cut || self.cut_tip.is_some() {
-            self.target.as_widget_mut().operate(
+        let cut = (self.when_cut || self.cut_tip.is_some())
+            && studio_text::is_cut(
+                &mut self.target,
                 &mut tree.children[0],
                 Layout::new(&node),
                 renderer,
-                &mut cut,
             );
-        }
         let state = tree.state.downcast_mut::<State>();
-        state.wanted = !self.when_cut || cut.0;
-        state.cut = cut.0;
+        state.wanted = !self.when_cut || cut;
+        state.cut = cut;
         node
     }
 
@@ -432,24 +430,6 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
     }
 }
 
-/// Whether a text the operation went over was cut short.
-struct Cut(bool);
-
-impl Operation for Cut {
-    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
-        operate(self);
-    }
-
-    fn custom(
-        &mut self,
-        _id: Option<&iced::advanced::widget::Id>,
-        _bounds: Rectangle,
-        state: &mut dyn std::any::Any,
-    ) {
-        self.0 |= state.is::<studio_text::Cut>();
-    }
-}
-
 /// Flutter's `positionDependentBox` as the tooltip calls it (preferring
 /// below, 10 px from the window's edges): below the target by
 /// `vertical_offset` from its centre if it fits there or fits neither way,
@@ -584,6 +564,41 @@ pub mod testing {
         window.frame(view(), &[], t0 + 16 * MS);
         window.frame(view(), &[], t0 + 400 * MS);
         tip_fill(&window, size) > before + 40
+    }
+
+    /// How many pixels change between the frame the pointer comes to rest
+    /// at `at` in (at `t`) and one after a tip's fade there: the tip's
+    /// outline and text. Over a menu, on the tip's own fill, the fill
+    /// [`shows_tip`] counts does not tell it.
+    pub fn tip_change<'a, M: 'a>(
+        window: &mut Frames,
+        at: Point,
+        view: impl Fn() -> Element<'a, M>,
+        t: Instant,
+    ) -> usize {
+        window.point_at(at);
+        window.frame(view(), &[], t);
+        let entered = window.pixels().to_vec();
+        window.frame(view(), &[], t + 400 * MS);
+        entered
+            .chunks(4)
+            .zip(window.pixels().chunks(4))
+            .filter(|(a, b)| a != b)
+            .count()
+    }
+
+    /// Whether a tooltip fades in once the pointer rests at `at` over
+    /// `view`, drawn in a `size` window ([`tip_change`]): where it may lie
+    /// over a menu.
+    pub fn tip_fades_in<'a, M: 'a>(
+        size: Size,
+        at: Point,
+        view: impl Fn() -> Element<'a, M>,
+    ) -> bool {
+        let mut window = Frames::new(size);
+        let t0 = Instant::now();
+        window.frame(view(), &[], t0);
+        tip_change(&mut window, at, view, t0 + 16 * MS) > 200
     }
 }
 

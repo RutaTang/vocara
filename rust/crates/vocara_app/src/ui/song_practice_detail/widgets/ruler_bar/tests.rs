@@ -320,11 +320,34 @@ fn a_slow_drag_at_deep_zoom_moves_the_edge_as_far_as_the_pointer() {
     let messages = run(ruler(7500, VIEW_MS, 2000, 8000), from, drag(from, &steps));
     let e = ends(&messages);
     let moved = e.last().unwrap() - 8000;
-    let expected = 60.0 / f64::from(LANE_W) * VIEW_MS as f64;
+    let expected = 64.0 / f64::from(LANE_W) * VIEW_MS as f64;
     assert!(
         (moved as f64 - expected).abs() <= 2.0,
         "{moved} vs {expected}"
     );
+}
+
+// The edge's drag began where it won over a tap, its first move swallowed:
+// the handle then trailed the pointer by that move for the whole drag (at a
+// steady pace, one move behind). It takes the whole travel since the press.
+#[test]
+fn a_loop_handle_stays_under_the_pointer_from_its_drags_first_move() {
+    let r = ruler(0, TIMELINE_MS, 2000, 8000);
+    let ms = |from: f64, px: f32| (from + f64::from(px / LANE_W) * TIMELINE_MS as f64).round();
+    let end = at(8000.0);
+    let messages = run(r, end, drag(end, &[-30.0, -30.0, -30.0]));
+    let expected: Vec<i64> = [-30.0, -60.0, -90.0]
+        .iter()
+        .map(|px| ms(8000.0, *px) as i64)
+        .collect();
+    assert_eq!(ends(&messages), expected, "{messages:?}");
+    let start = at(2000.0);
+    let messages = run(r, start, drag(start, &[25.0, 25.0]));
+    let expected: Vec<i64> = [25.0, 50.0]
+        .iter()
+        .map(|px| ms(2000.0, *px) as i64)
+        .collect();
+    assert_eq!(starts(&messages), expected, "{messages:?}");
 }
 
 // ------------------------------------------------------------------ the body

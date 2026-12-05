@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use vocara_model::models::practice_summary::PracticeSummary;
 use vocara_model::models::song_practice::SongPractice;
+use vocara_model::util::dart_date_time::DateTime;
 use vocara_services::recording_finalizer::RecordingFinalizer;
 use vocara_store::repositories::SongPracticeRepository;
 use vocara_store::sync::sync_engine::RemoteApplied;
@@ -35,10 +36,10 @@ pub enum Effect {
     Create(Run<SongPractice, String>),
     /// The delete of practice `id` (`deleteProject`).
     Delete { id: String, run: Run<(), String> },
-    /// The retitle of practice `id`: the saved practice.
+    /// The retitle of practice `id`.
     Rename {
         id: String,
-        run: Run<SongPractice, String>,
+        run: Run<Retitled, String>,
     },
 }
 
@@ -85,8 +86,16 @@ pub enum Landing {
     /// Practice `id`'s retitle; boxed, as a create's.
     Renamed {
         id: String,
-        outcome: Box<Outcome<SongPractice, String>>,
+        outcome: Box<Outcome<Retitled, String>>,
     },
+}
+
+/// A retitle, saved: the practice as saved, and when it had last changed
+/// before (the save bumps `updated_at`, by which Home lists the practices).
+#[derive(Debug, Clone)]
+pub struct Retitled {
+    pub practice: SongPractice,
+    pub changed_before: DateTime,
 }
 
 /// A practice's retitle under way: the title it saves, the one asked for
@@ -106,7 +115,7 @@ impl Retitle {
 }
 
 /// A practice's retitle: `(id, title)`, the saved practice.
-type RetitleWork = dyn Fn(&str, &str) -> Result<SongPractice, String> + Send + Sync;
+type RetitleWork = dyn Fn(&str, &str) -> Result<Retitled, String> + Send + Sync;
 
 /// The home screen's view model (see the module docs).
 pub struct HomeViewModel {
@@ -133,6 +142,16 @@ pub struct HomeViewModel {
     rename_failed: bool,
 
     projects: Vec<PracticeSummary>,
+
+    /// The practices renamed on Home since it was last shown, each at when
+    /// it had last changed before (its first rename's
+    /// [`Retitled::changed_before`]), by which their cards stay ordered
+    /// until Home is shown again ([`HomeViewModel::release_order`]). A
+    /// rename saves the practice, which makes it the most recently changed
+    /// (the save's `updated_at` is what sync settles on, so it is bumped as
+    /// for any edit) and "Most recent first" put its card first: it moved
+    /// from under the pointer, which then opened the next card's menu.
+    held: HashMap<String, DateTime>,
 
     /// Set in [`HomeViewModel::dispose`]. Every command lands AFTER its
     /// repository call, so the page can be gone by then (leaving home while
@@ -217,6 +236,7 @@ impl HomeViewModel {
             renames: HashMap::new(),
             rename_failed: false,
             projects: Vec::new(),
+            held: HashMap::new(),
             disposed: false,
             missed_remote: false,
             list_epoch: 0,
@@ -317,6 +337,30 @@ impl HomeViewModel {
         }
     }
 
+    /// Home is shown again (a page pushed over it was popped): the cards
+    /// renamed since it was last shown go where the store lists them, a
+    /// rename counted as the change it is.
+    pub fn release_order(&mut self) {
+        if !self.held.is_empty() {
+            self.held.clear();
+            self.sort_cards();
+        }
+    }
+
+    /// Orders the cards as the store lists them (`sort_newest_first`: the
+    /// most recently changed first, then by id, descending, in Dart's
+    /// string order), each card renamed since Home was last shown by when
+    /// it had changed before its rename (`held`): where it was.
+    fn sort_cards(&mut self) {
+        let held = &self.held;
+        let changed = |p: &PracticeSummary| held.get(&p.id).copied().unwrap_or(p.updated_at);
+        self.projects.sort_by(|a, b| {
+            changed(b)
+                .compare_to(&changed(a))
+                .then_with(|| b.id.encode_utf16().cmp(a.id.encode_utf16()))
+        });
+    }
+
     /// Each card of a practice being retitled shows the title last asked
     /// for: a list read before the store took it holds the old one.
     fn show_renames(&mut self) {
@@ -385,6 +429,9 @@ impl HomeViewModel {
                     self.listed = true;
                     self.projects = projects.clone();
                     self.show_renames();
+                    if !self.held.is_empty() {
+                        self.sort_cards();
+                    }
                 }
                 self.load.finish(outcome);
             }
@@ -409,13 +456,17 @@ impl HomeViewModel {
                 let retitle = self.renames.remove(&id);
                 let next = retitle.as_ref().and_then(|r| r.next.clone());
                 let card = self.projects.iter_mut().find(|p| p.id == id);
-                // A load then brings the list as stored, in its order: the
-                // retitled practice now the most recently changed, a failed
+                // A load then brings the list as stored, in its order (but
+                // for the retitled card, held where it was: `held`), a failed
                 // one's title as it is. One that read before this is stale.
                 self.list_epoch += 1;
                 self.missed_remote = true;
                 let saved = match &*outcome {
-                    Ok(practice) => {
+                    Ok(Retitled {
+                        practice,
+                        changed_before,
+                    }) => {
+                        self.held.entry(id.clone()).or_insert(*changed_before);
                         if let Some(card) = card {
                             card.updated_at = practice.updated_at;
                             if next.is_none() {
@@ -493,8 +544,9 @@ fn rename_practice(
     repository: &dyn SongPracticeRepository,
     id: &str,
     title: &str,
-) -> vocara_store::Result<SongPractice> {
+) -> vocara_store::Result<Retitled> {
     let loaded = repository.load_practice(id)?;
+    let changed_before = loaded.aggregate.updated_at;
     let stored = &loaded.aggregate;
     let timeline = match stored.timeline_duration_ms {
         ms if ms <= 0 || ms < stored.timeline_extent_ms() => stored.opening_timeline_ms(),
@@ -506,7 +558,10 @@ fn rename_practice(
         ..loaded.aggregate
     };
     let saved = repository.save_practice_with_base(&practice, &loaded.base_hashes)?;
-    Ok(saved.aggregate)
+    Ok(Retitled {
+        practice: saved.aggregate,
+        changed_before,
+    })
 }
 
 #[cfg(test)]

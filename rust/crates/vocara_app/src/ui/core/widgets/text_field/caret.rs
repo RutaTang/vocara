@@ -17,10 +17,23 @@
 //!
 //! The blink (`_kCursorBlinkHalfPeriod`, 500 ms on and off, restarted
 //! whenever the text or the selection changes) is the one iced's fields
-//! already had, kept in the forks.
+//! already had, kept in the forks, restarted on the events' clock
+//! ([`blink_from`]).
 
 use iced::advanced::renderer::{self, Renderer as _};
+use iced::time::Instant;
 use iced::{Border, Color, Rectangle, Renderer, Shadow};
+
+/// When a caret's blink restarts, shown, for the key, click or focus
+/// being handled: when it is handled, on the input events' clock
+/// ([`pan_zoom::event_time`](crate::ui::core::widgets::pan_zoom::event_time),
+/// as a double click is timed): now in the app, the time a test hands its
+/// events in at. Read off the wall clock, a test's frame drawn at the time
+/// it handed in landed in the caret's hidden half whenever a busy machine
+/// had taken 500 ms since the key, and the caret was missing.
+pub fn blink_from() -> Instant {
+    crate::ui::core::widgets::pan_zoom::event_time()
+}
 
 /// `TextField.cursorWidth`'s default.
 pub const WIDTH: f32 = 2.0;
