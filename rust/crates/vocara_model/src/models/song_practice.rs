@@ -54,10 +54,12 @@ pub struct SongPractice {
     /// Lyrics for the song, in order; each line optionally synced to a timeline
     /// position. Empty until the user pastes/imports lyrics.
     pub lyrics: Vec<LyricLine>,
-    /// The total length of the shared timeline, independent of the content (set
-    /// by the user, like a project length in Logic). 0 means "not yet set" — the
-    /// view model defaults it to fit the content. The view maps time→x with this
-    /// so moving clips never rescales the timeline. Never less than [`SongPractice::content_end_ms`].
+    /// The total length of the shared timeline. 0 means "not yet set". The
+    /// detail view model works its own out from the content each time the
+    /// practice is opened, and keeps it here while the practice is open: the
+    /// view maps time→x with it, so moving clips never rescales the timeline.
+    /// As stored, it is the length last saved with a change to the practice's
+    /// own row (Home shows it), and may be stale.
     pub timeline_duration_ms: i64,
     pub created_at: DateTime,
     pub updated_at: DateTime,
