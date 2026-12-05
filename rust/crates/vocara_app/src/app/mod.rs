@@ -77,6 +77,7 @@ use crate::ui::core::widgets::confirm_dialog::{
 use crate::ui::core::widgets::fatal_open_screen::{self, FatalOpenScreen};
 use crate::ui::core::widgets::focus_traversal::focus_scope;
 use crate::ui::core::widgets::held_modifiers;
+use crate::ui::core::widgets::keyed::keyed;
 use crate::ui::core::widgets::slide::{cupertino, inert, slide};
 use crate::ui::core::widgets::toolbar;
 use crate::ui::home::widgets::update_notice::open_url_task;
@@ -252,6 +253,9 @@ struct OpenDialog {
     on_result: Box<dyn FnOnce(DialogResult) -> Message + Send>,
     /// Its route animation, coming in.
     motion: DialogMotion,
+    /// Which dialog the app opened it as (the count opened before it): its
+    /// widget state is its own, whichever dialog had its slot before.
+    serial: u64,
 }
 
 /// A dialog that closed, drawn as it goes.
@@ -266,6 +270,8 @@ struct Running {
     services: Services,
     router: Router<Page>,
     dialogs: Vec<OpenDialog>,
+    /// How many dialogs it has opened.
+    dialogs_opened: u64,
     /// Pages gone from the stack whose work is still landing (see
     /// [`Page::lingers`]): they get their messages, and nothing else, until
     /// it has.
@@ -742,6 +748,7 @@ impl App {
                             services,
                             router,
                             dialogs: Vec::new(),
+                            dialogs_opened: 0,
                             lingering: Vec::new(),
                             messenger: Messenger::default(),
                             closing: Vec::new(),
@@ -914,23 +921,37 @@ impl App {
                 ));
                 // A closed dialog fades out where it was (over the dialogs
                 // under it, under any opened since), taking no input (as its
-                // route went, Flutter's barrier ignored the pointer).
+                // route went, Flutter's barrier ignored the pointer). Those
+                // at a depth share one slot, there however many: iced
+                // matches a stack's layers by position, and a dialog that
+                // opened over one still fading moved down a slot when it
+                // went, built anew there, its settle started over and its
+                // field's focus lost. An open dialog keeps its slot, and its
+                // widget state is its own (`keyed`): one opened as the one
+                // there closed starts afresh.
                 let now = running.now;
                 let fading = |depth: usize| {
-                    running
-                        .closing
-                        .iter()
-                        .filter(move |c| c.depth == depth)
-                        .map(move |c| {
-                            inert(c.state.view_at(c.motion.fade(now)).map(Message::Dialog))
-                        })
+                    stack(
+                        running
+                            .closing
+                            .iter()
+                            .filter(|c| c.depth == depth)
+                            .map(|c| {
+                                inert(c.state.view_at(c.motion.fade(now)).map(Message::Dialog))
+                            }),
+                    )
+                    .width(Length::Fill)
+                    .height(Length::Fill)
                 };
                 for (depth, open) in running.dialogs.iter().enumerate() {
-                    layers = layers.extend(fading(depth));
+                    layers = layers.push(fading(depth));
                     let fade = open.motion.fade(now);
-                    layers = layers.push(open.state.view_at(fade).map(Message::Dialog));
+                    layers = layers.push(keyed(
+                        open.serial.to_string(),
+                        open.state.view_at(fade).map(Message::Dialog),
+                    ));
                 }
-                layers = layers.extend(fading(running.dialogs.len()));
+                layers = layers.push(fading(running.dialogs.len()));
                 // Around the dialogs too: a press on the band that a
                 // dialog's barrier or a full-window view covers is the
                 // window's as well (`toolbar::window_backdrop`). The
@@ -1059,7 +1080,9 @@ fn apply(running: &mut Running, update: PageUpdate) -> Task<Message> {
             state,
             on_result: pending.on_result,
             motion: DialogMotion::opening(Instant::now()),
+            serial: running.dialogs_opened,
         });
+        running.dialogs_opened += 1;
     }
     if let Some(navigation) = update.navigation {
         tasks.push(navigate(running, navigation));

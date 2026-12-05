@@ -369,6 +369,121 @@ fn a_dialog_fades_in_and_out_over_150_ms_on_frames_while_it_does() {
     assert_eq!(frames(&app, after + t), 0, "and the frames stop");
 }
 
+/// Opens a rename prompt for the page on top, as `open_dialog` opens its
+/// confirm dialog: the task that focuses its field.
+fn open_prompt(app: &mut App) -> Task<Message> {
+    use crate::ui::core::widgets::confirm_dialog::StudioPrompt;
+    let State::Running(running) = &mut app.state else {
+        panic!("running")
+    };
+    let page = running.router.top().0;
+    apply(
+        running,
+        PageUpdate {
+            task: Task::none(),
+            navigation: None,
+            dialog: Some(PendingDialog {
+                page,
+                dialog: StudioPrompt::new("Rename take").initial("Take 3").into(),
+                on_result: Box::new(|_| Message::Done),
+            }),
+        },
+    )
+}
+
+/// Runs the widget operations of `task` (a prompt's focus as it opens) on
+/// the app's view, as the window last drew it.
+fn run_operations(
+    window: &mut crate::ui::core::widgets::animated::testing::Frames,
+    app: &App,
+    task: Task<Message>,
+) {
+    use iced::futures::StreamExt;
+    use iced_test::runtime::Action;
+    let Some(actions) = iced_test::runtime::task::into_stream(task) else {
+        return;
+    };
+    let operations: Vec<_> = iced::futures::executor::block_on(
+        actions
+            .filter_map(|action| async move {
+                match action {
+                    Action::Widget(operation) => Some(operation),
+                    _ => None,
+                }
+            })
+            .collect(),
+    );
+    for mut operation in operations {
+        window.operate(app.view(), operation.as_mut());
+    }
+}
+
+/// An X typed into the app's window, as it last drew it: what that
+/// reported.
+fn typed_x(
+    window: &mut crate::ui::core::widgets::animated::testing::Frames,
+    app: &App,
+    at: Instant,
+) -> Vec<Message> {
+    let typed =
+        iced_test::simulator::press_key(keyboard::Key::Character("X".into()), Some("X".into()));
+    window.frame_messages(app.view(), &[typed], at).1
+}
+
+/// A dialog opened as one closed at its depth was still fading (Escape,
+/// then ⌫ within 150 ms) sat a slot above that one's, and moved down a
+/// slot when it went: built anew there, its settle started over, and its
+/// field lost the focus it opened with, typing going nowhere.
+#[test]
+fn a_dialog_keeps_its_state_when_one_fading_under_it_goes() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    let mut app = boot(None);
+    let mut window = Frames::new(Size::new(1024.0, 768.0));
+    let t0 = Instant::now();
+    open_dialog(&mut app);
+    window.frame(app.view(), &[], t0);
+    let _ = app.update(Message::Dialog(confirm_dialog::Message::Cancel));
+    let focus = open_prompt(&mut app);
+    window.frame(app.view(), &[], t0 + MS);
+    run_operations(&mut window, &app, focus);
+    let closing = |app: &App| match &app.state {
+        State::Running(running) => running.closing.len(),
+        _ => panic!("running"),
+    };
+    assert_eq!(closing(&app), 1, "the confirm dialog still fading");
+    let _ = app.update(Message::Frame(Instant::now() + confirm_dialog::TRANSITION));
+    assert_eq!(closing(&app), 0, "gone");
+    window.frame(app.view(), &[], t0 + 2 * MS);
+    let messages = typed_x(&mut window, &app, t0 + 3 * MS);
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [Message::Dialog(confirm_dialog::Message::Input(typed))] if typed == "X"
+        ),
+        "{messages:?}"
+    );
+}
+
+/// Nor does a dialog take the state of one that had its slot: one opened
+/// in the update that closed the one there (a page answering a dialog with
+/// another) starts afresh, its field unfocused until its own focus comes.
+#[test]
+fn a_dialog_opened_as_another_closes_starts_afresh() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    let mut app = boot(None);
+    let mut window = Frames::new(Size::new(1024.0, 768.0));
+    let t0 = Instant::now();
+    let focus = open_prompt(&mut app);
+    window.frame(app.view(), &[], t0);
+    run_operations(&mut window, &app, focus);
+    assert_eq!(typed_x(&mut window, &app, t0 + MS).len(), 1, "focused");
+    let _ = app.update(Message::Dialog(confirm_dialog::Message::Cancel));
+    let _ = open_prompt(&mut app);
+    window.frame(app.view(), &[], t0 + 2 * MS);
+    let messages = typed_x(&mut window, &app, t0 + 3 * MS);
+    assert!(messages.is_empty(), "{messages:?}");
+}
+
 #[test]
 fn a_page_that_leaves_takes_its_dialog_with_it() {
     let mut app = boot(Some("/settings"));
