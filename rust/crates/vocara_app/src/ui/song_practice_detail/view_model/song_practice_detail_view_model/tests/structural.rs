@@ -927,26 +927,42 @@ fn a_timeline_grown_past_its_end_is_no_reason_to_write_the_practices_row() {
 // holds: the ruler and the loop keep to what is left.
 #[test]
 fn after_a_delete_a_reopen_fits_the_timeline_and_the_ruler_and_the_loop_agree() {
+    // The row's own length as a save made before the delete left it.
+    let saved = || {
+        let mut p = backing_over_take();
+        p.timeline_duration_ms = 24_000 + 3600;
+        p
+    };
     let (f, mut s) = Fixture::open(Setup {
-        practice: backing_over_take(),
+        practice: saved(),
         ..Setup::default()
     });
     s.act(|vm| vm.playback_do(|p, h| p.toggle_loop(h)));
     s.act(|vm| vm.delete_track("acc"));
     s.settle();
-    let s = reopen(&f, s);
-    assert_eq!(s.practice().timeline_duration_ms, 18_400);
+    assert_eq!(f.repo.stored().timeline_duration_ms, 27_600, "unwritten");
+    // Opened where no timeline was kept (the first opening here since, or
+    // one after a build that kept none): on what it holds, not the row's.
+    let mut fresh = f.screen(Parts::default());
+    fresh.settle();
+    assert_eq!(fresh.practice().timeline_duration_ms, 18_400);
     assert_eq!(
-        s.vm.with_playback(|p, h| p.view_span_ms(h)),
+        fresh.vm.with_playback(|p, h| p.view_span_ms(h)),
         18_400,
         "the ruler"
     );
+    drop(fresh);
+    // Opened again where the view was kept: the loop keeps to the audio.
+    let s = reopen(&f, s);
+    assert_eq!(s.practice().timeline_duration_ms, 18_400);
+    assert_eq!(s.vm.with_playback(|p, h| p.view_span_ms(h)), 18_400);
     let (on, start, end, _) = s.vm.playback().loop_state();
     assert_eq!((on, start, end), (true, 0, 16_000), "the loop");
     // And deleted on another device while the practice was closed: what it
-    // holds reaches less far than when it was left.
+    // holds reaches less far than when it was left, and the kept timeline
+    // gives way to the opening's.
     let (f, mut s) = Fixture::open(Setup {
-        practice: backing_over_take(),
+        practice: saved(),
         ..Setup::default()
     });
     s.vm.keep_view_state();
@@ -1147,7 +1163,11 @@ fn a_split_or_a_merge_on_another_device_keeps_the_timeline_as_it_was() {
 // end of its lane, where nothing could reach or open it.
 #[test]
 fn a_note_past_the_audio_stays_on_its_lane_when_the_backing_goes() {
-    use crate::ui::song_practice_detail::widgets::analysis_lanes::marker_box;
+    use crate::ui::song_practice_detail::widgets::analysis_lanes::{
+        marker_box, notes_lane, Message,
+    };
+    use iced::{Settings, Size};
+    use iced_test::Simulator;
     use vocara_model::models::lyric_line::LyricLine;
     let mut take = AudioTrack::new("t1", AudioTrackKind::Vocal, "Take 1", at()).with_audio(
         "/pool/t1.wav",
@@ -1155,7 +1175,7 @@ fn a_note_past_the_audio_stays_on_its_lane_when_the_backing_goes() {
         30_000,
         Vec::new(),
     );
-    take.notes = vec![note("late", 50_000, None)];
+    take.notes = vec![note("early", 10_000, None), note("late", 50_000, None)];
     let mut p = seed_practice(Some(vec![take]));
     p.accompaniment = Some(Arc::new(
         AudioTrack::new("acc", AudioTrackKind::Accompaniment, "Backing", at()).with_audio(
@@ -1178,6 +1198,28 @@ fn a_note_past_the_audio_stays_on_its_lane_when_the_backing_goes() {
         "the note on its lane"
     );
     assert!(s.track("t1").notes.iter().any(|n| n.id == "late"));
+    // The notes lane as the arrange shows it, the whole timeline across:
+    // every note its header counts is drawn, and each opens from there.
+    let t1 = s.track("t1");
+    let mut ui = Simulator::with_size(
+        Settings::default(),
+        Size::new(1440.0, 56.0),
+        notes_lane(&t1, timeline, 0, 0),
+    );
+    assert!(ui.find("2 notes").is_ok(), "the lane's count");
+    for label in ["early", "late"] {
+        let _ = ui
+            .click(label)
+            .unwrap_or_else(|_| panic!("{label}: drawn on its lane"));
+    }
+    let opened: Vec<_> = ui.into_messages().collect();
+    assert!(
+        matches!(
+            opened.as_slice(),
+            [Message::EditNote(a), Message::EditNote(b)] if a == "early" && b == "late"
+        ),
+        "{opened:?}"
+    );
     // A timed lyric past the audio holds the timeline open the same way.
     p.lyrics = vec![LyricLine::new("Last line", Some(54_000))];
     let (_f, mut s) = Fixture::open(Setup {
