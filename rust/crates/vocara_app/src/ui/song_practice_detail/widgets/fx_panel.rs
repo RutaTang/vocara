@@ -963,16 +963,23 @@ fn module<'a>(
             }));
         }
     }
-    column![
-        container(content)
-            .width(Length::Fill)
-            .padding(MODULE_PADDING),
-        container(Space::new())
-            .width(Length::Fill)
-            .height(1)
-            .style(theme::fill(MODULE_LINE)),
-    ]
+    // On the panel's fill of its own: the module dragged to a new place in
+    // the chain is drawn over the others, and with none its rows showed
+    // through it over theirs ("Threshold" over "Threshold").
+    container(
+        column![
+            container(content)
+                .width(Length::Fill)
+                .padding(MODULE_PADDING),
+            container(Space::new())
+                .width(Length::Fill)
+                .height(1)
+                .style(theme::fill(MODULE_LINE)),
+        ]
+        .width(Length::Fill),
+    )
     .width(Length::Fill)
+    .style(theme::fill(Studio::PANEL))
     .into()
 }
 

@@ -683,11 +683,12 @@ fn a_drag_moves_the_clip_by_its_travel_on_the_timeline() {
 }
 
 #[test]
-fn a_selected_lane_highlights_its_selected_clip_or_all_of_them() {
-    assert!(clip_selected(true, None, "a"));
-    assert!(clip_selected(true, Some("a"), "a"));
-    assert!(!clip_selected(true, Some("b"), "a"));
-    assert!(!clip_selected(false, None, "a"));
+fn a_selected_lane_outlines_its_selected_clip_or_lights_all_of_them() {
+    assert_eq!(clip_look(true, None, "a"), ClipLook::Lit);
+    assert_eq!(clip_look(true, Some("a"), "a"), ClipLook::Selected);
+    assert_eq!(clip_look(true, Some("b"), "a"), ClipLook::Plain);
+    assert_eq!(clip_look(false, None, "a"), ClipLook::Plain);
+    assert_eq!(clip_look(false, Some("a"), "a"), ClipLook::Plain);
 }
 
 #[test]
@@ -776,6 +777,54 @@ fn the_selected_clips_outline_shows_over_the_clip_on_top() {
     // "a"'s right edge, inside "b".
     let edge = frame.pixel(lane_x(5000.0) as usize - 1, BODY_Y as usize);
     assert!(near(edge, Studio::CLIP_SELECTED_OUTLINE), "{edge:?}");
+}
+
+// After Escape a selected lane outlined each of its clips as the selected
+// one, though Delete then removed none. Only the clip Delete removes is
+// outlined; with none selected, the lane's clips are only lit.
+#[test]
+fn a_lane_with_no_clip_selected_lights_its_clips_but_outlines_none() {
+    let track = overlapping();
+    let near = |p: [u8; 4], c: Color| {
+        let c = c.into_rgba8();
+        (0..3).all(|i| (i32::from(p[i]) - i32::from(c[i])).abs() <= 2)
+    };
+    // "a"'s right edge (inside "b"), and its body clear of "b".
+    let (edge, body) = (lane_x(5000.0) as usize - 1, lane_x(2000.0) as usize);
+    let at = |row: TrackRow<'static, Message>| {
+        let frame = LiveUi::new(WINDOW).snapshot(row);
+        (
+            frame.pixel(edge, BODY_Y as usize),
+            frame.pixel(body, BODY_Y as usize),
+        )
+    };
+    let (lane_edge, lane_body) = at(row_of(track).selected(true));
+    let (clip_edge, clip_body) = at(row_of(track).selected(true).selected_clip_id(Some("a")));
+    let (_, other_body) = at(row_of(track).selected(true).selected_clip_id(Some("b")));
+    assert!(
+        near(clip_edge, Studio::CLIP_SELECTED_OUTLINE),
+        "{clip_edge:?}"
+    );
+    assert!(
+        !near(lane_edge, Studio::CLIP_SELECTED_OUTLINE),
+        "{lane_edge:?}"
+    );
+    assert_eq!(lane_body, clip_body, "lit as the selected clip is");
+    assert_ne!(
+        other_body, clip_body,
+        "not lit beside another selected clip"
+    );
+    // "b"'s bottom edge, clear of "a": the row its outline takes as the
+    // selected clip shows no outline with the lane alone selected.
+    let x = lane_x(7000.0) as usize;
+    let b_selected =
+        LiveUi::new(WINDOW).snapshot(row_of(track).selected(true).selected_clip_id(Some("b")));
+    let bottom = (BODY_Y as usize..TRACK_ROW_HEIGHT as usize)
+        .find(|&y| near(b_selected.pixel(x, y), Studio::CLIP_SELECTED_OUTLINE))
+        .expect("the selected clip's bottom outline");
+    let lane_only = LiveUi::new(WINDOW).snapshot(row_of(track).selected(true));
+    let edge = lane_only.pixel(x, bottom);
+    assert!(!near(edge, Studio::CLIP_SELECTED_OUTLINE), "{edge:?}");
 }
 
 #[test]
@@ -1257,6 +1306,21 @@ fn the_chevron_and_the_track_menu_say_what_they_are_in_a_tooltip() {
         let at = sim(view()).find(label).expect(label).bounds().center();
         assert!(shows_tip(WINDOW, at, view), "{label}");
     }
+}
+
+// The red dot on the selected take's header said nothing of what it
+// meant; it says, in a tooltip, that Record goes to that take.
+#[test]
+fn the_armed_takes_red_dot_says_record_goes_to_it() {
+    // On a selected header, whose fill is the tip's, the tip shows as the
+    // pixels it changes.
+    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
+    let track = take("t1", 5000, Vec::new());
+    let view = || -> Element<'_, Message> { row_of(&track).selected(true).armed(true).into() };
+    let at = sim(view()).find(ARMED).expect(ARMED).bounds().center();
+    assert!(tip_fades_in(WINDOW, at, view));
+    // Not armed: no dot.
+    assert!(sim(row_of(&track).selected(true)).find(ARMED).is_err());
 }
 
 // A bus and its copy read alike in the arrange: both headers read "Long

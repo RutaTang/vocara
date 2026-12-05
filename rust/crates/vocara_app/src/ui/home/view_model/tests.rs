@@ -155,6 +155,59 @@ fn a_rename_saves_the_title_and_a_blank_or_failed_one_keeps_it() {
     assert!(!vm.rename_failed());
 }
 
+// A renamed card was held in its place only once its rename landed: a list
+// read landing first (a remote change while the rename saved) put the card
+// on top, as the store lists it, and the rename's landing put it back. It
+// is held from the rename's start.
+#[test]
+fn a_renamed_card_holds_its_place_from_the_renames_start() {
+    let library = Library::in_memory();
+    let repo = library.song_repo.clone();
+    let typo = repo.create_practice("Frist").expect("create");
+    repo.create_practice("Later").expect("create");
+    let (mut vm, first) = HomeViewModel::new(repo.clone(), finalizer());
+    settle(&mut vm, Some(first));
+    assert_eq!(titles(&vm), ["Later", "Frist"]);
+    let rename = vm
+        .execute_rename(typo.id.clone(), "First".into())
+        .expect("a rename");
+    // The rename saves; a remote change's read, after it, lands first.
+    let renamed = rename.run();
+    let read = vm.on_remote_applied(&remote_change()).expect("a load");
+    let owed = vm.land(read.run());
+    assert!(owed.is_empty());
+    assert_eq!(titles(&vm), ["Later", "First"], "where it was");
+    let owed = vm.land(renamed);
+    settle(&mut vm, owed);
+    assert_eq!(titles(&vm), ["Later", "First"]);
+    vm.release_order();
+    assert_eq!(titles(&vm), ["First", "Later"], "Home shown again");
+}
+
+// A rename that fails changes nothing: its card goes where the store lists
+// it again, not held there until Home is shown again.
+#[test]
+fn a_failed_rename_gives_its_cards_place_up() {
+    let mut a = summary("a", "A");
+    a.updated_at = DateTime::local_ymd(2026, 1, 2);
+    let repo = FakePractices::with(vec![a, summary("b", "B")]);
+    let mut vm = loaded(&repo);
+    // Renamed here (which the fake refuses), changed on another device.
+    let rename = vm
+        .execute_rename("b".into(), "Bee".into())
+        .expect("a rename");
+    repo.state().practices[1].updated_at = DateTime::local_ymd(2026, 1, 3);
+    repo.state().practices.swap(0, 1);
+    let read = vm.on_remote_applied(&remote_change()).expect("a load");
+    let owed = vm.land(read.run());
+    assert!(owed.is_empty());
+    assert_eq!(ids(&vm), ["a", "b"], "held while the rename runs");
+    let owed = vm.land(rename.run());
+    assert!(vm.rename_failed());
+    settle(&mut vm, owed);
+    assert_eq!(ids(&vm), ["b", "a"], "as the store lists them");
+}
+
 // This build writes a practice's timeline only along with a change to the
 // rest of its row, so audio added since left the stored one short of it: an
 // older build, which grows a stored timeline that is unset or short of the

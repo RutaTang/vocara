@@ -1732,6 +1732,40 @@ fn a_rows_loop_tint_keeps_off_its_lane_tabs() {
     assert_ne!(tinted, bare, "above the tab");
 }
 
+// With Loop on over a practice with no take yet, the loop's tint left an
+// untinted dark box round "Record a take, drag in vocal audio, or click to
+// browse", as it did round the backing's hint. The page draws both hints
+// alike: the tint runs on under this one too.
+#[test]
+fn the_loops_tint_runs_under_the_empty_takes_hint_on_the_page() {
+    const HINT: &str = "Record a take, drag in vocal audio, or click to browse";
+    let mut p = practice(Vec::new());
+    p.accompaniment = Some(Arc::new(backing()));
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    let line = h.find(HINT).expect("the takes' hint").bounds();
+    let under = (line.center_x() as usize, line.y as usize - 1);
+    let beside = ((line.x + line.width + 40.0) as usize, line.y as usize - 1);
+    let plain = LiveUi::new(h.size).snapshot(h.screen.view());
+    h.send(Message::Transport(
+        detail_transport_bar::Message::ToggleLoop,
+    ));
+    assert!(h.vm().playback().loop_state().0, "Loop on");
+    let looped = LiveUi::new(h.size).snapshot(h.screen.view());
+    assert_ne!(
+        looped.pixel(beside.0, beside.1),
+        plain.pixel(beside.0, beside.1),
+        "beside it, tinted"
+    );
+    assert_eq!(
+        looped.pixel(under.0, under.1),
+        looped.pixel(beside.0, beside.1),
+        "under it, as beside it"
+    );
+}
+
 #[test]
 fn a_band_less_its_holes_is_covered_by_the_rest() {
     use iced::Rectangle;
@@ -3765,9 +3799,61 @@ fn deleting_an_interpretation_says_it_cannot_be_undone() {
     assert_eq!(confirm.title, "Delete \u{201c}Interpretation 1\u{201d}?");
     assert_eq!(
         confirm.body.as_deref(),
-        Some("This removes the interpretation and all of its takes. This cannot be undone.")
+        Some("This removes the interpretation and its 1 take. This cannot be undone.")
     );
     assert!(confirm.destructive);
+}
+
+// The question read "the interpretation and all of its takes": not how
+// many, nor that their notes and technique markers go with them. It counts
+// them, as a take's delete does: the interpretation's own takes only.
+#[test]
+fn deleting_an_interpretation_counts_its_takes_notes_and_markers() {
+    use vocara_model::models::technique_marker::TechniqueMarker;
+    let note = |id: &str| PracticeNote {
+        id: id.into(),
+        position_ms: 100,
+        end_ms: None,
+        content: id.into(),
+        created_at: at(),
+        updated_at: at(),
+    };
+    let mut t1 = take("t1", "Take 1");
+    t1.notes = vec![note("a"), note("b")];
+    let mut t2 = take("t2", "Take 2");
+    t2.notes = vec![note("c")];
+    t2.technique_markers = vec![TechniqueMarker {
+        id: "m1".into(),
+        position_ms: 200,
+        end_ms: None,
+        technique_id: "T1".into(),
+        technique_name: "Belt".into(),
+        created_at: at(),
+        updated_at: at(),
+    }];
+    // Another interpretation's take, and its note: they stay.
+    let mut other = take("t3", "Take 3");
+    other.version_id = Some("v2".into());
+    other.notes = vec![note("d")];
+    let mut p = practice(vec![t1, t2, other]);
+    p.versions
+        .push(Arc::new(TakeVersion::new("v2", "Interpretation 2", at())));
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    h.click("Interpretation 1");
+    h.send(Message::InterpretationMenu(InterpretationAction::Delete));
+    let Dialog::Confirm(confirm) = h.dialog() else {
+        panic!("a confirmation");
+    };
+    assert_eq!(
+        confirm.body.as_deref(),
+        Some(
+            "This removes the interpretation, its 2 takes, 3 notes and 1 technique marker. \
+             This cannot be undone."
+        )
+    );
 }
 
 // detail_arrange_journey: 'the "New take" button adds an empty vocal lane'.

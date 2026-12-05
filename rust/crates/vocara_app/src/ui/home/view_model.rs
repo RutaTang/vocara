@@ -99,12 +99,14 @@ pub struct Retitled {
 }
 
 /// A practice's retitle under way: the title it saves, the one asked for
-/// while it runs (saved after it), and what its card showed before either.
+/// while it runs (saved after it), what its card showed before either, and
+/// whether it put its card's place in `held` (given up if it fails).
 #[derive(Debug)]
 struct Retitle {
     title: String,
     next: Option<String>,
     before: Option<String>,
+    holds: bool,
 }
 
 impl Retitle {
@@ -144,9 +146,11 @@ pub struct HomeViewModel {
     projects: Vec<PracticeSummary>,
 
     /// The practices renamed on Home since it was last shown, each at when
-    /// it had last changed before (its first rename's
-    /// [`Retitled::changed_before`]), by which their cards stay ordered
-    /// until Home is shown again ([`HomeViewModel::release_order`]). A
+    /// it had last changed before (as its card read when its first rename
+    /// started, else that rename's [`Retitled::changed_before`]), by which
+    /// their cards stay ordered from the rename's start (one that fails
+    /// gives its place up) until Home is shown again
+    /// ([`HomeViewModel::release_order`]). A
     /// rename saves the practice, which makes it the most recently changed
     /// (the save's `updated_at` is what sync settles on, so it is bumped as
     /// for any edit) and "Most recent first" put its card first: it moved
@@ -311,17 +315,29 @@ impl HomeViewModel {
             return None;
         }
         let card = self.projects.iter_mut().find(|p| p.id == id);
+        let changed = card.as_ref().map(|card| card.updated_at);
         let before = card.map(|card| std::mem::replace(&mut card.title, title.clone()));
         if let Some(running) = self.renames.get_mut(&id) {
             running.next = Some(title);
             return None;
         }
+        // Held where it is from now on, not only once the save lands: a
+        // list read landing first (a remote change while it saves) moved
+        // the card to the top, and the landing moved it back.
+        let holds = match changed {
+            Some(changed) if !self.held.contains_key(&id) => {
+                self.held.insert(id.clone(), changed);
+                true
+            }
+            _ => false,
+        };
         self.renames.insert(
             id.clone(),
             Retitle {
                 title: title.clone(),
                 next: None,
                 before,
+                holds,
             },
         );
         Some(self.retitle_effect(id, title))
@@ -455,6 +471,7 @@ impl HomeViewModel {
             Landing::Renamed { id, outcome } => {
                 let retitle = self.renames.remove(&id);
                 let next = retitle.as_ref().and_then(|r| r.next.clone());
+                let mut holds = retitle.as_ref().is_some_and(|r| r.holds);
                 let card = self.projects.iter_mut().find(|p| p.id == id);
                 // A load then brings the list as stored, in its order (but
                 // for the retitled card, held where it was: `held`), a failed
@@ -466,7 +483,16 @@ impl HomeViewModel {
                         practice,
                         changed_before,
                     }) => {
-                        self.held.entry(id.clone()).or_insert(*changed_before);
+                        // Saved: held until Home is shown again, whatever
+                        // the next one asked for does, by when the practice
+                        // last changed before it as the save read it (a
+                        // take landing meanwhile is a change of its own).
+                        if holds {
+                            self.held.insert(id.clone(), *changed_before);
+                        } else {
+                            self.held.entry(id.clone()).or_insert(*changed_before);
+                        }
+                        holds = false;
                         if let Some(card) = card {
                             card.updated_at = practice.updated_at;
                             if next.is_none() {
@@ -477,6 +503,13 @@ impl HomeViewModel {
                     }
                     Err(_) => {
                         self.rename_failed = true;
+                        // Nothing changed: the card goes where the store
+                        // lists it again, unless a rename saved before holds
+                        // it (or the next one asked for still may).
+                        if holds && next.is_none() {
+                            self.held.remove(&id);
+                            holds = false;
+                        }
                         let before = retitle.as_ref().and_then(|r| r.before.clone());
                         if let (Some(card), None, Some(before)) = (card, &next, &before) {
                             card.title = before.clone();
@@ -491,6 +524,7 @@ impl HomeViewModel {
                             title: next.clone(),
                             next: None,
                             before: saved,
+                            holds,
                         },
                     );
                     effects.push(self.retitle_effect(id, next));

@@ -195,6 +195,11 @@ fn play_on_an_engine_that_failed_to_open_says_so_and_plays_nothing() {
 
     assert!(!engine.calls().contains(&"play".to_string()));
     assert_eq!(h.toasts, [PlaybackController::NO_DEVICE_MESSAGE]);
+    // In the app's own word for what is open.
+    assert_eq!(
+        PlaybackController::NO_DEVICE_MESSAGE,
+        "No audio device is available. Connect one, then reopen this practice."
+    );
 }
 
 #[test]

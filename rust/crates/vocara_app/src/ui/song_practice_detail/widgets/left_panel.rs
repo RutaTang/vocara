@@ -1316,11 +1316,14 @@ fn routing_section<'a, M: Clone + 'a>(
             .color(Studio::TEXT_PRIMARY)
             .wrapping(Wrapping::None)
             .into();
+        // A double click puts it back at 0 dB, where a new send starts, as
+        // the volume beside it and the faders go back to theirs.
         let slider: Element<'a, M> = thin_slider(
             send_fader_value(send.level_db) as f32,
             move |v| on(level_channel.send_level(i, send_level_at(f64::from(v)))),
             on(Message::CommitFx),
         )
+        .reset_to(send_fader_value(0.0) as f32)
         .into();
         let remove: Element<'a, M> = icon_button(Icon::X, on(channel.remove_send(i)))
             .panel()

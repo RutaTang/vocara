@@ -215,8 +215,14 @@ fn lost_content(from: &SongPractice, to: &SongPractice) -> bool {
     let (had, has) = (ids(from), ids(to));
     let (went, went_ms) = only_in(from, &has);
     let (came, came_ms) = only_in(to, &had);
-    // Each clip measured again from its file can be a millisecond off.
-    let same_audio = (went_ms - came_ms).abs() <= went + came;
+    // Each clip measured again from its file can be a millisecond off. A
+    // clip an earlier build measured (every Dart-era clip) holds its length
+    // on the waveform's 10 ms grid, short of its audio by as much as
+    // `exact_duration_ms` accepts (20 ms), and nothing measures it again:
+    // the clips a split or a merge makes from it, measured exactly, hold
+    // that much more.
+    let grown = came_ms - went_ms;
+    let same_audio = -(went + came) <= grown && grown <= 20 * went + came;
     went > 0 && !same_audio && to.timeline_extent_ms() < from.timeline_extent_ms()
 }
 
@@ -503,8 +509,8 @@ impl SongPracticeDetailViewModel {
         // saved the old value. Skip — that change's own save merges the
         // remote one and re-reads. The page is unchanged iff its practice is
         // `persisted` (see `Core::persisted`): a timeline the view changed
-        // alone is no change, or a reopen on a kept timeline skipped every
-        // remote change until the next save here wrote over it.
+        // alone is no change, or a fit or a growth skipped every remote
+        // change until the next save here wrote over it.
         let (Some(current), Some(persisted)) = (&self.c.practice, &self.c.persisted) else {
             return self.reload_done(then);
         };

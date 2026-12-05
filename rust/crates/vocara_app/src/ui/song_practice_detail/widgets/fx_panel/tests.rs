@@ -550,6 +550,35 @@ fn dragging_a_handle_reorders_the_bus_chain_and_a_short_drag_nothing() {
 }
 
 #[test]
+fn a_dragged_module_hides_the_one_it_is_carried_over() {
+    use crate::ui::core::widgets::animated::testing as anim;
+
+    let handle = handle_for(&mut simulator(SIZE, view(track(None))), "Equalizer");
+    // The rows from 14 to 23 under the EQ's header middle: at rest, the
+    // compressor's power button and name (its header 45 under the EQ's).
+    let band = |w: &anim::Frames| {
+        w.ink(
+            Point::new(0.0, handle.y + 34.0),
+            Point::new(W, handle.y + 43.0),
+        )
+    };
+    let mut window = anim::Frames::new(SIZE);
+    let t0 = Instant::now();
+    window.point_at(handle);
+    window.frame(view(track(None)), &[press()], t0);
+    assert!(band(&window) > 0x40, "the compressor's header shows");
+    // The EQ carried 20 down (short of the compressor's middle, so that
+    // stays put): its bottom padding now lies over that band.
+    window.point_at(Point::new(handle.x, handle.y + 20.0));
+    window.frame(view(track(None)), &[], t0 + 16 * anim::MS);
+    let [r, g, b, _] = Studio::PANEL.into_rgba8();
+    assert!(
+        band(&window) <= r.max(g).max(b),
+        "only the dragged module's own fill shows"
+    );
+}
+
+#[test]
 fn the_drop_lands_where_the_dragged_cards_middle_is() {
     let heights = [36.0, 36.0, 120.0, 36.0];
     // Barely moved: stays.
@@ -953,6 +982,51 @@ fn the_spectrum_keeps_above_the_axis_labels() {
     let loudest = spectrum_y(-30.0, -30.0, h);
     assert!(loudest < floor && loudest > 0.0, "{loudest}");
     assert!(spectrum_y(0.0, -30.0, h) == loudest);
+}
+
+// The same, on what the panel draws: a loud take's spectrum fills the plot
+// and leaves the labels' strip as it is with no spectrum at all. (The test
+// above checks only the mapping: a fill or clip run down the well's full
+// height again would have passed it.)
+#[test]
+fn a_loud_spectrum_drawn_leaves_the_axis_labels_strip_as_it_was() {
+    use crate::ui::core::widgets::animated::testing as anim;
+    fn panel<'a>(fx: &'a TrackFx, col: Option<&'a [f32]>) -> FxPanel<'a> {
+        FxPanel {
+            eq_input: col.map(|col| EqInput {
+                col,
+                bin_hz: BIN_HZ,
+            }),
+            ..track(Some(fx))
+        }
+    }
+    let fx = with(|fx| fx.eq_on = true);
+    let loud = column(|_| -6.0);
+    let well = eq_box(&mut simulator(SIZE, view(panel(&fx, None))));
+    // Drawn until the analyzer settles.
+    let drawn = |col: Option<&[f32]>| {
+        let mut window = anim::Frames::new(SIZE);
+        let mut t = Instant::now();
+        for _ in 0..600 {
+            if !window.frame(view(panel(&fx, col)), &[], t) {
+                break;
+            }
+            t += 16 * anim::MS;
+        }
+        window
+    };
+    let (blank, lit) = (drawn(None), drawn(Some(&loud)));
+    let plot = plot_height(f64::from(EQ_HEIGHT)) as f32;
+    let low = Point::new(well.center_x(), well.y + 0.8 * plot);
+    assert_ne!(lit.pixel(low), blank.pixel(low), "the plot, filled");
+    let strip = (well.y + plot + 2.0) as usize..(well.y + EQ_HEIGHT - 1.0) as usize;
+    assert!(!strip.is_empty());
+    for y in strip {
+        for x in (well.x + 2.0) as usize..(well.x + well.width - 2.0) as usize {
+            let at = Point::new(x as f32, y as f32);
+            assert_eq!(lit.pixel(at), blank.pixel(at), "{at:?}");
+        }
+    }
 }
 
 #[test]

@@ -1885,12 +1885,21 @@ impl SongPracticeDetailViewModel {
         // note or a clip drag made while the files copied, and kept the bus
         // and sends of a bus deleted meanwhile.
         let live = Arc::clone(&list[idx]);
-        // Numbered past the names of its interpretation's takes, as a bus's
-        // copy is: a second duplicate was "Take 1 copy" again.
+        // Numbered past the names of the takes listed with it, as a bus's
+        // copy is: a second duplicate was "Take 1 copy" again. Those of the
+        // active interpretation include a take whose own interpretation is
+        // gone ([`SongPractice::lists_take`]), which shows among them.
+        let listed = cur.lists_take(&live);
         let display_name = name::copy_name(
             &live.display_name,
             list.iter()
-                .filter(|t| t.version_id == live.version_id)
+                .filter(|t| {
+                    if listed {
+                        cur.lists_take(t)
+                    } else {
+                        t.version_id == live.version_id
+                    }
+                })
                 .map(|t| t.display_name.as_str()),
         );
         let copy = AudioTrack {
@@ -2697,6 +2706,7 @@ impl SongPracticeDetailViewModel {
     #[must_use]
     pub fn delete_note(&mut self, track_id: &str, note_id: &str) -> Vec<Effect> {
         let (track_id, note_id) = self.mark_now(track_id, note_id);
+        let reach = self.timeline_reach();
         self.c.update_track(&track_id, &|t| AudioTrack {
             notes: t
                 .notes
@@ -2706,6 +2716,7 @@ impl SongPracticeDetailViewModel {
                 .collect(),
             ..t.clone()
         });
+        self.fit_timeline_after_mark_delete(reach);
         self.save(SaveThen::Nothing);
         self.finish()
     }
@@ -2778,6 +2789,7 @@ impl SongPracticeDetailViewModel {
     #[must_use]
     pub fn delete_technique_marker(&mut self, track_id: &str, marker_id: &str) -> Vec<Effect> {
         let (track_id, marker_id) = self.mark_now(track_id, marker_id);
+        let reach = self.timeline_reach();
         self.c.update_track(&track_id, &|t| AudioTrack {
             technique_markers: t
                 .technique_markers
@@ -2787,6 +2799,7 @@ impl SongPracticeDetailViewModel {
                 .collect(),
             ..t.clone()
         });
+        self.fit_timeline_after_mark_delete(reach);
         self.save(SaveThen::Nothing);
         self.finish()
     }

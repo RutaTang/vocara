@@ -217,6 +217,37 @@ fn the_interpretation_menu_opens_under_its_button_wherever_it_is_pressed() {
     );
 }
 
+// The interpretation menu cut a long name short, and it could be read
+// whole nowhere in it. Cut, its row shows it whole in a tip, on the page,
+// in the menu's own scrolling list.
+#[test]
+fn a_long_interpretation_name_cut_in_its_menu_shows_whole_in_a_tooltip() {
+    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
+    let long = "A Very Long Interpretation Name That Runs On Past The Menu's Right Edge";
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.versions
+        .push(Arc::new(TakeVersion::new("v2", long, at())));
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    h.click("Interpretation 1");
+    assert_eq!(h.screen.open_menu(), Some(&OpenMenu::Interpretations));
+    let cut = h
+        .ui()
+        .find(|candidate: Candidate<'_>| match &candidate {
+            Candidate::Text { content, .. }
+                if content.contains('\u{2026}') && content.starts_with("A Very") =>
+            {
+                Some(Target::from(candidate))
+            }
+            _ => None,
+        })
+        .expect("the long name, cut")
+        .bounds();
+    assert!(tip_fades_in(h.size, cut.center(), || h.screen.view()));
+}
+
 // Switching an Accompaniment to an empty Original moved every row below the
 // backing by 4 px: its drop zone was taller than the lane it stood in for.
 #[test]

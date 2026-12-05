@@ -904,6 +904,41 @@ fn a_choice_on_a_reopened_page_lands_after_the_left_pages_waiting_ones() {
     assert_eq!(page.settings().monitor_reverb_wet(), 0.5);
 }
 
+/// A double click on the monitor reverb's slider puts it back at the
+/// amount it starts at (it had no double click, where the take offset
+/// below and the mixer's levels go back to theirs).
+#[test]
+fn a_double_click_resets_the_monitor_reverb_to_its_default() {
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
+    let mut page = Setup::new().mount();
+    page.send(Message::Choose(Choice::MonitorReverb(0.7)));
+    page.send(Message::ReverbReleased);
+    let messages: Vec<Message> = {
+        let mut ui = page.ui();
+        let slider = ui.find(REVERB_SLIDER).expect("the slider").bounds();
+        ui.point_at(iced::Point::new(
+            slider.x + slider.width * 0.9,
+            slider.center_y(),
+        ));
+        // A tick (100 ms) apart on the clock the slider counts clicks by.
+        for _ in 0..2 {
+            let _ = handled_at(tick(), || ui.simulate(iced_test::simulator::click()));
+        }
+        ui.into_messages().collect()
+    };
+    assert_eq!(
+        messages.last(),
+        Some(&Message::ReverbReleased),
+        "{messages:?}"
+    );
+    assert!(messages.contains(&Message::Choose(Choice::MonitorReverb(0.2))));
+    for message in messages {
+        page.send(message);
+    }
+    assert_eq!(page.settings().monitor_reverb_wet(), 0.2);
+    assert!(page.shows("20%"));
+}
+
 #[test]
 fn the_reverb_readout_rounds_the_wet_amount() {
     let mut page = Setup::new().mount();

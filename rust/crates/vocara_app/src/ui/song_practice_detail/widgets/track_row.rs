@@ -304,10 +304,28 @@ pub fn dragged_start_ms(base_start_ms: i64, dx: f64, lane_width: f64, dur: i64) 
     Some(base_start_ms + round_to_i64(dx / lane_width * dur as f64))
 }
 
-/// Whether a clip shows as selected: the lane is selected and either no
-/// clip is (every clip on the lane highlights) or this one is.
-pub fn clip_selected(lane_selected: bool, selected_clip_id: Option<&str>, clip_id: &str) -> bool {
-    lane_selected && selected_clip_id.is_none_or(|id| id == clip_id)
+/// How a clip shows the selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipLook {
+    Plain,
+    /// Its lane is selected and no clip is: its fill and header band light.
+    Lit,
+    /// The selected clip, the one Delete removes: lit, outlined in
+    /// `CLIP_SELECTED_OUTLINE`, its name white.
+    Selected,
+}
+
+/// How a clip shows: [`ClipLook::Selected`] when it is the lane's selected
+/// clip, [`ClipLook::Lit`] when its lane is selected with no clip (every
+/// clip on it lights). A lane with no clip selected, as Escape leaves it,
+/// outlined every clip as the selected one, while Delete removed none.
+pub fn clip_look(lane_selected: bool, selected_clip_id: Option<&str>, clip_id: &str) -> ClipLook {
+    match selected_clip_id {
+        _ if !lane_selected => ClipLook::Plain,
+        None => ClipLook::Lit,
+        Some(id) if id == clip_id => ClipLook::Selected,
+        Some(_) => ClipLook::Plain,
+    }
 }
 
 /// A lane's colour (`DESIGN.md`, Track colours) wherever it is drawn: its
@@ -754,10 +772,10 @@ fn header<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
         top = top.push(disclose_button(r.expanded, r.expandable));
     }
     if r.armed {
-        top = top.push(
-            container(Space::new().width(7).height(7))
-                .style(|_| boxed(Some(Studio::RECORD), 3.5, None)),
-        );
+        // A red dot alone did not say what it meant: its tooltip does.
+        let dot = container(Space::new().width(7).height(7))
+            .style(|_| boxed(Some(Studio::RECORD), 3.5, None));
+        top = top.push(labelled(material_tooltip(dot, ARMED, 6.0), ARMED));
     }
     top = top
         .push(header_name(r.label.clone()))
@@ -838,6 +856,10 @@ pub fn header_taps<'a, M: Clone + 'a>(
     .interaction(mouse::Interaction::Pointer)
     .into()
 }
+
+/// The armed take's red dot's tooltip (and label): the selected take is
+/// the one Record records into.
+pub const ARMED: &str = "Record goes to this take";
 
 /// The add-note button's tooltip (and label).
 pub const ADD_NOTE: &str = "Add note at playhead";
@@ -1226,7 +1248,7 @@ fn body<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
                 &label,
                 &v,
                 accent,
-                clip_selected(lane_selected, selected_clip_id.as_deref(), &clip.id),
+                clip_look(lane_selected, selected_clip_id.as_deref(), &clip.id),
                 muted,
                 block_height,
             );
@@ -1360,9 +1382,9 @@ fn region_header<'a>(name: &str, color: Color, name_color: Color) -> Element<'a,
 pub const CLIP_NAME: Color = Color::from_rgb8(0xD4, 0xD4, 0xDC);
 
 /// `_Region`: an audio region (`DESIGN.md`, Track colours) — filled with
-/// the track's `color` at 10 % (16 % selected), outlined at 32 %
+/// the track's `color` at 10 % (16 % lit), outlined at 32 %
 /// (`CLIP_SELECTED_OUTLINE` selected), a 13 px header band at 22 % (34 %
-/// selected) with the take's `name`, and the waveform under it (or
+/// lit) with the take's `name`, and the waveform under it (or
 /// "Analyzing…" until its peaks are in); a muted take's at 60 %. All of it
 /// over the arrange's background, so the clip is opaque.
 fn clip_region<'a>(
@@ -1370,10 +1392,11 @@ fn clip_region<'a>(
     name: &str,
     v: &VisibleSpan,
     color: Color,
-    selected: bool,
+    look: ClipLook,
     muted: bool,
     height: f32,
 ) -> Element<'a, Message> {
+    let selected = look == ClipLook::Selected;
     let inner: Element<'a, Message> = if clip.has_waveform() {
         WaveformPainter::sliced(clip_peaks(clip), v.slice.clone(), color)
             .opacity(if muted {
@@ -1391,7 +1414,7 @@ fn clip_region<'a>(
         )
         .into()
     };
-    let (fill_alpha, header_alpha) = if selected {
+    let (fill_alpha, header_alpha) = if look != ClipLook::Plain {
         (clip::FILL_SELECTED, clip::HEADER_SELECTED)
     } else {
         (clip::FILL, clip::HEADER)
