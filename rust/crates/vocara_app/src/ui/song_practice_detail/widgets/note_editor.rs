@@ -34,7 +34,7 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::ui::core::text;
-use crate::ui::core::widgets::waveform_painter::mark_time_label;
+use crate::ui::core::widgets::waveform_painter::mark_time_phrase;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{button, center, column, container, row, stack, Space};
 use iced::{
@@ -125,16 +125,13 @@ pub enum Step {
 pub type NormalizeRange = fn(i64, Option<i64>) -> (i64, Option<i64>);
 
 /// The header for a note kept at `position_ms` (to `end_ms` for a range):
-/// its time as its card in the Notes tab and the lane's stack menu read it
-/// ([`mark_time_label`]): `m:ss` (it wrote "00:12" where the panel beside
-/// it read "0:12"), to the tenth off the whole second (to the second alone,
-/// a note at 23.96 s read "Note at 0:23").
+/// its time as its card in the Notes tab and the lane's stack menu read it,
+/// "at" a point and "across" a range ([`mark_time_phrase`]): `m:ss` (it
+/// wrote "00:12" where the panel beside it read "0:12"), to the tenth off
+/// the whole second (to the second alone, a note at 23.96 s read "Note at
+/// 0:23").
 pub fn note_editor_title(position_ms: i64, end_ms: Option<i64>) -> String {
-    let at = mark_time_label(position_ms, end_ms);
-    match end_ms {
-        Some(_) => format!("Note across {at}"),
-        None => format!("Note at {at}"),
-    }
+    format!("Note {}", mark_time_phrase(position_ms, end_ms))
 }
 
 /// `Duration.inMilliseconds`.

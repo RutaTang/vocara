@@ -17,7 +17,7 @@ use super::{
 };
 use crate::router::{Navigation, Route};
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, Dialog, DialogMotion, DialogResult};
-use crate::ui::core::widgets::waveform_painter::{mark_time_label, time_label_among};
+use crate::ui::core::widgets::waveform_painter::{mark_time_phrase, time_label_among};
 use crate::ui::home::widgets::new_practice_dialog::rename_practice_dialog;
 use crate::ui::snack::{SnackBar, SnackStyle};
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
@@ -1458,11 +1458,7 @@ impl SongPracticeDetailScreen {
         let (s, e) = normalize_marker_range(start_ms, end_ms);
         // Its time as its marker will read it everywhere: "at 0:15" here
         // read "0:15.1" in the marker's menu.
-        let at = mark_time_label(s, e);
-        let title = match e {
-            Some(_) => format!("Add technique across {at}"),
-            None => format!("Add technique at {at}"),
-        };
+        let title = format!("Add technique {}", mark_time_phrase(s, e));
         self.picker_seq += 1;
         let seq = self.picker_seq;
         // An empty library offers the way to it, unless a take holds the
@@ -1590,11 +1586,7 @@ impl SongPracticeDetailScreen {
         // (or its range) as its menu reads it: a take's two Twang markers
         // read alike.
         let name = self.shown.technique_names.of(&marker).name;
-        let at = mark_time_label(marker.position_ms, marker.end_ms);
-        let at = match marker.end_ms {
-            Some(_) => format!("across {at}"),
-            None => format!("at {at}"),
-        };
+        let at = mark_time_phrase(marker.position_ms, marker.end_ms);
         let dialog = ConfirmDialog::new(format!("Remove \u{201c}{name}\u{201d} {at}?"))
             .body("This removes the technique marker from this take. This cannot be undone.")
             .confirm_label("Remove");
