@@ -1433,12 +1433,18 @@ impl Persistence {
                 let version_id = into
                     .and_then(|t| t.version_id.clone())
                     .or_else(|| practice.active_version().map(|v| v.id.clone()));
+                // In the next colour, never that of the lane it lands under,
+                // as the editor gives a new take.
+                let color = practice.next_take_color_at(
+                    practice.vocal_tracks.len(),
+                    version_id.as_deref(),
+                    None,
+                );
                 let mut tracks = practice.vocal_tracks.clone();
                 tracks.push(Arc::new(AudioTrack {
                     clips: vec![clip],
                     version_id,
-                    // In the next colour, as the editor gives a new take.
-                    color_value: Some(practice.next_take_color()),
+                    color_value: Some(color),
                     ..AudioTrack::new(
                         new_id(),
                         AudioTrackKind::Vocal,

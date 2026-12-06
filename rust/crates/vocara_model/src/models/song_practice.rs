@@ -172,16 +172,39 @@ impl SongPractice {
     /// rewriting it at load would be an edit nobody made (one that outranked
     /// other devices' changes and the parked interpretation's own).
     pub fn lists_take(&self, t: &AudioTrack) -> bool {
+        self.lists_version(t.version_id.as_deref())
+    }
+
+    /// [`SongPractice::lists_take`] for a take filed under `version_id`.
+    fn lists_version(&self, version_id: Option<&str>) -> bool {
         let Some(active) = self.active_version() else {
             return true;
         };
-        if t.version_id.as_deref() == Some(active.id.as_str()) {
+        if version_id == Some(active.id.as_str()) {
             return true;
         }
         !self
             .versions
             .iter()
-            .any(|v| Some(v.id.as_str()) == t.version_id.as_deref())
+            .any(|v| Some(v.id.as_str()) == version_id)
+    }
+
+    /// Whether a take is listed in the lanes a take filed under `version_id`
+    /// is listed in: the active interpretation's
+    /// ([`SongPractice::lists_take`]) when that take is listed there, else
+    /// those of its own interpretation (one not on screen).
+    pub fn listed_with<'a>(
+        &'a self,
+        version_id: Option<&'a str>,
+    ) -> impl Fn(&AudioTrack) -> bool + 'a {
+        let listed = self.lists_version(version_id);
+        move |t| {
+            if listed {
+                self.lists_take(t)
+            } else {
+                t.version_id.as_deref() == version_id
+            }
+        }
     }
 
     /// The colour a new take is given (ARGB, for its `color_value`), as a DAW
@@ -190,21 +213,45 @@ impl SongPractice {
     /// shares the colour of the one made before it. The palette's first when
     /// there is no take yet, or that take wears a colour off the palette.
     /// (A colour hashed from each take's id gave neighbouring takes the same
-    /// one, one take in five.) THE one implementation: the detail view
-    /// model's new, recorded, imported, duplicated and split takes and boot
-    /// recovery's all take it.
+    /// one, one take in five.) A new take is given it as
+    /// [`SongPractice::next_take_color_at`] passes it over its neighbours'.
     pub fn next_take_color(&self) -> i64 {
         self.next_take_color_avoiding(&[])
     }
 
+    /// The colour a new take filed under `version_id` is given when it goes
+    /// into [`SongPractice::vocal_tracks`] at `at` (their length for one
+    /// added at the end: a recording, an import, a new empty take, boot
+    /// recovery's): [`SongPractice::next_take_color`], passed over the
+    /// colours of the lanes it lands between (the takes listed with it
+    /// right above and right below) and of its `source`, the take a copy or
+    /// a split's second half is made of. THE one rule for every way a take
+    /// is added: the detail view model's and boot recovery's all take it.
+    /// Only copies and splits passed over their neighbours', so a copy
+    /// whose colour skipped ahead left the next colour on the last lane,
+    /// and a recording added under it wore the same.
+    pub fn next_take_color_at(
+        &self,
+        at: usize,
+        version_id: Option<&str>,
+        source: Option<&AudioTrack>,
+    ) -> i64 {
+        let listed = self.listed_with(version_id);
+        let (before, after) = self.vocal_tracks.split_at(at.min(self.vocal_tracks.len()));
+        let above = before.iter().rev().find(|t| listed(t));
+        let below = after.iter().find(|t| listed(t));
+        let avoid: Vec<&AudioTrack> = [source, above.map(|t| &**t), below.map(|t| &**t)]
+            .into_iter()
+            .flatten()
+            .collect();
+        self.next_take_color_avoiding(&avoid)
+    }
+
     /// [`SongPractice::next_take_color`], passed on to the palette's next
-    /// while one of `avoid` shows it: a take placed between others (a copy
-    /// under its source and the copies before it, a split's second half
-    /// under its first) wears neither its source's colour nor that of a
-    /// lane beside it. The next colour after a copy came round to its
-    /// source's, and a second copy wore its source's colour. Five colours
-    /// and at most three to avoid: one is always free.
-    pub fn next_take_color_avoiding(&self, avoid: &[&AudioTrack]) -> i64 {
+    /// while one of `avoid` shows it. The next colour after a copy came
+    /// round to its source's, and a second copy wore its source's colour.
+    /// Five colours and at most three to avoid: one is always free.
+    fn next_take_color_avoiding(&self, avoid: &[&AudioTrack]) -> i64 {
         let latest = self
             .vocal_tracks
             .iter()

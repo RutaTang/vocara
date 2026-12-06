@@ -282,19 +282,13 @@ pub(super) enum EditStep {
     },
 }
 
-/// Whether a take is listed beside `t` in `p`: under the active
-/// interpretation when `t` is listed there, else in `t`'s own. Those of the
-/// active interpretation include a take whose own interpretation is gone
-/// ([`SongPractice::lists_take`]), which shows among them.
+/// Whether a take is listed beside `t` in `p` ([`SongPractice::listed_with`]):
+/// under the active interpretation when `t` is listed there, else in `t`'s
+/// own. Those of the active interpretation include a take whose own
+/// interpretation is gone ([`SongPractice::lists_take`]), which shows among
+/// them.
 fn listed_beside<'a>(p: &'a SongPractice, t: &'a AudioTrack) -> impl Fn(&AudioTrack) -> bool + 'a {
-    let listed = p.lists_take(t);
-    move |other| {
-        if listed {
-            p.lists_take(other)
-        } else {
-            other.version_id == t.version_id
-        }
-    }
+    p.listed_with(t.version_id.as_deref())
 }
 
 fn failure_of(output: &Output) -> Option<Failure> {
@@ -1322,8 +1316,13 @@ impl SongPracticeDetailViewModel {
         // raw value would be filed under no interpretation at all and never
         // appear.
         track.version_id = practice.active_version().map(|v| v.id.clone());
-        // The next colour, as a DAW gives each new track.
-        track.color_value = Some(practice.next_take_color());
+        // The next colour, as a DAW gives each new track, never that of the
+        // lane it lands under.
+        track.color_value = Some(practice.next_take_color_at(
+            practice.vocal_tracks.len(),
+            track.version_id.as_deref(),
+            None,
+        ));
         let track_id = track.id.clone();
         let mut next = (*practice).clone();
         next.vocal_tracks.push(Arc::new(track));
@@ -1926,13 +1925,6 @@ impl SongPracticeDetailViewModel {
             }
             at = i + 1;
         }
-        let above = Arc::clone(&list[at - 1]);
-        let below = list[at..].iter().find(|t| beside(t)).cloned();
-        let avoid: Vec<&AudioTrack> = [Some(&live), Some(&above), below.as_ref()]
-            .into_iter()
-            .flatten()
-            .map(|t| t.as_ref())
-            .collect();
         let copy = AudioTrack {
             id: new_id(),
             display_name,
@@ -1940,7 +1932,7 @@ impl SongPracticeDetailViewModel {
             // A new take: the next colour, never its source's nor that of a
             // lane beside it, so the copy tells apart from them. The next
             // colour alone came round to the source's for a second copy.
-            color_value: Some(cur.next_take_color_avoiding(&avoid)),
+            color_value: Some(cur.next_take_color_at(at, live.version_id.as_deref(), Some(&live))),
             clips: live
                 .clips
                 .iter()
@@ -2199,12 +2191,6 @@ impl SongPracticeDetailViewModel {
         // losing the split (and the original file is already deleted by
         // then).
         let second_clip_id = new_id();
-        let beside = listed_beside(&cur, &live);
-        let below = list[idx + 1..].iter().find(|t| beside(t));
-        let avoid: Vec<&AudioTrack> = std::iter::once(&live)
-            .chain(below)
-            .map(|t| t.as_ref())
-            .collect();
         let second = AudioTrack {
             id: second_id.clone(),
             clips: vec![AudioClip {
@@ -2220,8 +2206,12 @@ impl SongPracticeDetailViewModel {
             created_at: DateTime::now(),
             // A new take: the next colour, as every new take gets, never
             // the first half's (its source's) under which it lands, nor
-            // that of the lane it lands above, as a copy's.
-            color_value: Some(cur.next_take_color_avoiding(&avoid)),
+            // that of the lane it lands above.
+            color_value: Some(cur.next_take_color_at(
+                idx + 1,
+                live.version_id.as_deref(),
+                Some(&live),
+            )),
             ..(*live).clone()
         };
         list[idx] = Arc::new(first);

@@ -1220,7 +1220,12 @@ impl Core {
         // Resolved, like create_empty_vocal_take: a recording or import must
         // land in an interpretation that is shown.
         track.version_id = target;
-        track.color_value = Some(practice.next_take_color());
+        // The next colour, never that of the lane it lands under.
+        track.color_value = Some(practice.next_take_color_at(
+            practice.vocal_tracks.len(),
+            track.version_id.as_deref(),
+            None,
+        ));
         let id = track.id.clone();
         let mut next = practice.clone();
         next.vocal_tracks.push(Arc::new(track));

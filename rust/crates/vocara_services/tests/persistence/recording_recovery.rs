@@ -391,6 +391,42 @@ fn a_recovered_take_is_given_the_colour_after_the_newest_takes() {
 }
 
 #[test]
+fn a_recovered_take_never_wears_the_colour_of_the_lane_it_lands_under() {
+    // The newest take is a copy listed above the last lane: the colour after
+    // the copy's (coral) is the last lane's (ochre), which the recovered
+    // take, added under it, wore too.
+    let m = Memory::new();
+    let practice = create_practice(&m);
+    let existing = m.root.join("existing.wav");
+    write(&existing, &mono_wav_gain(1200, 0.3));
+    let existing = text(&existing);
+    let [coral, ochre, sage, ..] = TAKE_COLORS;
+    let active = practice.active_version_id.clone();
+    let made = |name: &str, day: i64, color: i64| AudioTrack {
+        color_value: Some(color),
+        created_at: DateTime::local_ymd(2026, 1, day),
+        ..take_over(&existing, name, active.as_deref())
+    };
+    let practice = m
+        .song_repo()
+        .save_practice(&with_takes(
+            &practice,
+            vec![
+                made("Take 1", 1, sage),
+                made("Take 1 copy", 3, coral),
+                made("Take 2", 2, ochre),
+            ],
+        ))
+        .unwrap();
+    stage_orphan(&m.root, &practice.id, &mono_wav(4800), None);
+    assert_eq!(recover(&m, &fake_analyze()), 1);
+    let after = reload(&m, &practice.id);
+    let recovered = after.vocal_tracks.last().unwrap();
+    assert_eq!(recovered.display_name, "Take 3 (recovered)");
+    assert_eq!(recovered.color_value, Some(sage));
+}
+
+#[test]
 fn recovery_leaves_every_row_but_the_new_take_as_it_was_stored() {
     // Recovery saved without a base, so the store's own rows stood in as
     // one: a row this build re-encodes differently than it was stored (a
