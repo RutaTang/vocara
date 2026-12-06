@@ -382,8 +382,29 @@ pub fn time_range_label(start_ms: i64, end_ms: i64) -> String {
 /// nothing apart that the neighbour's own tenth did not.
 pub fn mark_time_label(start_ms: i64, end_ms: Option<i64>) -> String {
     match end_ms {
-        Some(end) if end > start_ms => time_range_label(start_ms, end),
+        Some(end) if is_mark_range(start_ms, end_ms) => time_range_label(start_ms, end),
         _ => time_label_among(start_ms, std::iter::empty()),
+    }
+}
+
+/// Whether a mark at `start_ms` (to `end_ms`) reads as a range: an end past
+/// its start. Every label and every wording of one goes by this, so a mark
+/// whose stored end is its start (old or synced data) reads as the point
+/// its label shows.
+pub fn is_mark_range(start_ms: i64, end_ms: Option<i64>) -> bool {
+    end_ms.is_some_and(|end| end > start_ms)
+}
+
+/// A mark's time in a sentence: "at 0:06" for a point, "across 0:06 – 0:08"
+/// for a range ([`mark_time_label`]). Going by a stored end alone, the
+/// remove question asked "Remove “Cry” across 0:06?" of a mark whose end
+/// was its start.
+pub fn mark_time_phrase(start_ms: i64, end_ms: Option<i64>) -> String {
+    let at = mark_time_label(start_ms, end_ms);
+    if is_mark_range(start_ms, end_ms) {
+        format!("across {at}")
+    } else {
+        format!("at {at}")
     }
 }
 
@@ -972,6 +993,19 @@ mod tests {
         assert_eq!(mark_time_label(23_960, None), "0:23.9");
         assert_eq!(mark_time_label(6_000, Some(9_000)), "0:06 \u{2013} 0:09");
         assert_eq!(mark_time_label(6_000, Some(6_000)), "0:06", "no span");
+    }
+
+    // Its wording goes by the same test as its label: a stored end at the
+    // start read "across 0:06".
+    #[test]
+    fn a_marks_time_says_across_only_for_a_range_its_label_shows() {
+        assert_eq!(mark_time_phrase(6_000, None), "at 0:06");
+        assert_eq!(mark_time_phrase(6_000, Some(6_000)), "at 0:06");
+        assert_eq!(mark_time_phrase(6_000, Some(5_000)), "at 0:06");
+        assert_eq!(
+            mark_time_phrase(6_000, Some(9_000)),
+            "across 0:06 \u{2013} 0:09"
+        );
     }
 
     // ------------------------------------------------ time_grid_interval_test

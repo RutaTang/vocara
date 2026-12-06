@@ -101,7 +101,7 @@ use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
 use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, Glyph, Part};
-use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
+use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip, text_tooltip};
 use crate::ui::core::widgets::on_escape::on_escape_in_field;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::text_field::editor::{self as text_editor, text_editor};
@@ -1833,8 +1833,9 @@ fn sync_line<'a>(
     // At most two lines of 13 px text, the second cut at its end (a word
     // too long for a line broken inside it, as every wrapped text is),
     // and the whole line in a tooltip while cut: the end of a long line
-    // could not be read while syncing it.
-    let words = material_tooltip(
+    // could not be read while syncing it. The tip waits for the pointer to
+    // rest there: at once, it covered the lines below being synced.
+    let words = text_tooltip(
         studio_text(l.text.as_str())
             .size(type_scale::TITLE)
             .line_height(iced::Pixels(20.0))
@@ -1843,10 +1844,7 @@ fn sync_line<'a>(
             .width(Length::Fill)
             .ellipsis(2),
         l.text.as_str(),
-        6.0,
-    )
-    .max_width(TEXT_TIP_WIDTH)
-    .when_cut();
+    );
     let face = container(row![container(time).width(52), words].align_y(Vertical::Top))
         .padding([6, 8])
         .width(Length::Fill)
@@ -2045,18 +2043,17 @@ pub const TILE_HOVER: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.03);
 /// editor a tap opens.
 pub const NOTE_LINES: usize = 3;
 
-/// How wide a cut note's or lyric's tooltip grows before it wraps.
-const TEXT_TIP_WIDTH: f32 = 320.0;
-
 /// `_NoteTile`: the note's time and text, at most [`NOTE_LINES`] lines of
 /// it cut at the end and whole in a tooltip while cut (and its take's name,
-/// in the all-notes list); a tap reports `on_tap`, in order.
+/// in the all-notes list); a tap reports `on_tap`, in order. The tip shows
+/// a bounded number of lines ([`text_tooltip`]): a very long note's filled
+/// the window's height.
 fn note_tile<'a>(
     note: &'a PracticeNote,
     subtitle: Option<&'a str>,
     on_tap: Vec<Message>,
 ) -> Element<'a, Message> {
-    let content = material_tooltip(
+    let content = text_tooltip(
         studio_text(note.content.as_str())
             .size(type_scale::BODY)
             .line_height(iced::Pixels(type_scale::LINE))
@@ -2064,10 +2061,7 @@ fn note_tile<'a>(
             .width(Length::Fill)
             .ellipsis(NOTE_LINES),
         note.content.as_str(),
-        6.0,
-    )
-    .max_width(TEXT_TIP_WIDTH)
-    .when_cut();
+    );
     let mut words = column![content].width(Length::Fill);
     if let Some(sub) = subtitle {
         words = words.push(Space::new().height(2)).push(

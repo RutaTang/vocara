@@ -417,11 +417,16 @@ fn a_stops_tail_added_during_the_wait_is_waited_on_by_the_next_run() {
             .with_total_budget(ms(600)),
     );
     // A stable finalizer waiting on a growing set, like the mic controller's.
+    // It says when it has read the set, so the test needs no sleeps to know
+    // which tails a run waits on: timed by sleeps, a loaded machine could
+    // land take 2's save after the exit request's run was cut off.
     let tails: Arc<Mutex<Vec<Gate>>> = Arc::default();
+    let (read_tails, reads) = mpsc::channel();
     let hold_for_stops = Finalizer::new({
         let tails = Arc::clone(&tails);
         move || {
             let snapshot = tails.lock().unwrap().clone();
+            let _ = read_tails.send(());
             for tail in snapshot {
                 tail.wait();
             }
@@ -431,15 +436,18 @@ fn a_stops_tail_added_during_the_wait_is_waited_on_by_the_next_run() {
     tails.lock().unwrap().push(first.clone());
     f.register(&hold_for_stops, false);
     let close = Quit::start(&f);
-    thread::sleep(ms(10));
+    reads.recv().unwrap(); // the close button's run waits on take 1's alone
     let saved = Arc::new(AtomicBool::new(false));
     let second = Gate::default();
     tails.lock().unwrap().push(second.clone());
+    // Take 2's save lands once a later run is waiting on it; a run that only
+    // waited on the tails of the close button's never asks.
     let later = {
         let (saved, second) = (Arc::clone(&saved), second.clone());
         thread::spawn(move || {
-            thread::sleep(ms(300));
-            saved.store(true, Ordering::SeqCst);
+            if reads.recv_timeout(Duration::from_secs(2)).is_ok() {
+                saved.store(true, Ordering::SeqCst);
+            }
             second.open();
         })
     };

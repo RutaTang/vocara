@@ -54,6 +54,7 @@ use super::media::technique_media_section::{rec_button, RecGlyph};
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, font, height, radius, type_scale, Studio};
 use crate::ui::core::widgets::controls::{ghost_button, secondary_button, tab, tab_strip, TabSize};
+use crate::ui::core::widgets::studio_controls::minus_sign;
 use crate::ui::core::widgets::studio_hint::{spinner, studio_hint};
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
@@ -662,10 +663,11 @@ impl GapRow {
         self.has() && (self.you - self.reference).abs() <= self.tolerance
     }
 
-    /// A value with its unit (`—` when unknown).
+    /// A value with its unit (`—` when unknown), with a true minus as the
+    /// gap beside it has: a Tilt read "-12.0 dB" beside "−0.5 dB".
     pub fn value_text(&self, v: f64) -> String {
         let shown = if v.is_finite() {
-            to_string_as_fixed(v, 1)
+            minus_sign(to_string_as_fixed(v, 1))
         } else {
             "—".to_string()
         };

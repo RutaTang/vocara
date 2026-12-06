@@ -104,13 +104,24 @@ fn a_deep_linked_technique_goes_back_to_the_library() {
     assert_eq!(app.routes(), vec![Some(Route::Techniques)]);
 }
 
+// One app per test: the window's last press is the thread's, so a second
+// app booted in the same test took its Back for the second click of a
+// double click on the first app's Back, at the same spot an instant
+// before, and its new page kept it.
+fn a_deep_linked_page_goes_back_home(start: &str) {
+    let mut app = boot(Some(start));
+    back(&mut app);
+    assert_eq!(app.routes(), vec![Some(Route::Home)], "{start}");
+}
+
 #[test]
-fn the_deep_linked_library_and_settings_go_back_home() {
-    for start in ["/techniques", "/settings"] {
-        let mut app = boot(Some(start));
-        back(&mut app);
-        assert_eq!(app.routes(), vec![Some(Route::Home)], "{start}");
-    }
+fn the_deep_linked_library_goes_back_home() {
+    a_deep_linked_page_goes_back_home("/techniques");
+}
+
+#[test]
+fn the_deep_linked_settings_go_back_home() {
+    a_deep_linked_page_goes_back_home("/settings");
 }
 
 #[test]

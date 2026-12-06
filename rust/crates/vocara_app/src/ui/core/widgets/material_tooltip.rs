@@ -17,7 +17,9 @@
 //! A name cut to fit its room ([`name_tooltip`]) has one only while it is
 //! cut ([`MaterialTooltip::when_cut`]): then the tip reads it whole. A tip
 //! can read otherwise while its target is cut
-//! ([`MaterialTooltip::or_while_cut`]).
+//! ([`MaterialTooltip::or_while_cut`]). A long text cut to fit
+//! ([`text_tooltip`]: a lyric line, a note) has one that waits for the
+//! pointer to rest on it and shows a bounded number of lines.
 
 use std::time::Duration;
 
@@ -48,6 +50,19 @@ pub const EXIT_DELAY: Duration = Duration::from_millis(100);
 /// How wide a name's tip grows before it wraps.
 pub const NAME_TIP_WIDTH: f32 = 280.0;
 
+/// How wide a long text's tip ([`text_tooltip`]) grows before it wraps.
+pub const TEXT_TIP_WIDTH: f32 = 320.0;
+
+/// How many lines a long text's tip shows at most, the rest cut with an
+/// ellipsis: a very long note's tip filled the window's height. Four times
+/// the three lines a note's card shows; a tap opens it whole.
+pub const TEXT_TIP_LINES: usize = 12;
+
+/// How long the pointer rests on a long text before its tip comes. A name's
+/// tip comes at once, as every Material tip does; a cut lyric line's came
+/// at once too and covered the lines below it being synced.
+pub const TEXT_TIP_WAIT: Duration = Duration::from_millis(500);
+
 /// `face`, which shows `name` cut to fit its room (a take's, a bus's, a
 /// practice's, an interpretation's or a technique's, cut in the middle so
 /// its end still tells it from its copy), with `name` whole in a tooltip
@@ -58,6 +73,24 @@ pub fn name_tooltip<'a, M: 'a>(
 ) -> Element<'a, M> {
     material_tooltip(face, name, 6.0)
         .max_width(NAME_TIP_WIDTH)
+        .when_cut()
+        .into()
+}
+
+/// `face`, a long text cut to fit its room (a lyric line, a note), with
+/// `text` whole in a tooltip below it while it is cut, as a name's is
+/// ([`name_tooltip`]); but the tip waits for the pointer to rest on it
+/// ([`TEXT_TIP_WAIT`]) and shows at most [`TEXT_TIP_LINES`] lines, so it
+/// neither comes over what is read beside it as the pointer passes nor
+/// fills the window.
+pub fn text_tooltip<'a, M: 'a>(
+    face: impl Into<Element<'a, M>>,
+    text: impl Into<String>,
+) -> Element<'a, M> {
+    material_tooltip(face, text, 6.0)
+        .max_width(TEXT_TIP_WIDTH)
+        .max_lines(TEXT_TIP_LINES)
+        .wait(TEXT_TIP_WAIT)
         .when_cut()
         .into()
 }
@@ -74,6 +107,8 @@ pub fn material_tooltip<'a, M: 'a>(
         tip: tip.into(),
         gap,
         max_width: None,
+        max_lines: None,
+        wait: Duration::ZERO,
         when_cut: false,
         cut_tip: None,
     }
@@ -85,6 +120,8 @@ pub struct MaterialTooltip<'a, M> {
     tip: String,
     gap: f32,
     max_width: Option<f32>,
+    max_lines: Option<usize>,
+    wait: Duration,
     when_cut: bool,
     cut_tip: Option<String>,
 }
@@ -93,6 +130,20 @@ impl<M> MaterialTooltip<'_, M> {
     /// Wraps the tip at `width`.
     pub fn max_width(mut self, width: f32) -> Self {
         self.max_width = Some(width);
+        self
+    }
+
+    /// Shows at most `lines` lines of the tip, the last cut at its end with
+    /// an ellipsis.
+    pub fn max_lines(mut self, lines: usize) -> Self {
+        self.max_lines = Some(lines);
+        self
+    }
+
+    /// Fades the tip in only once the pointer has been over the target for
+    /// `wait` (Flutter's `waitDuration`; none by default).
+    pub fn wait(mut self, wait: Duration) -> Self {
+        self.wait = wait;
         self
     }
 
@@ -115,9 +166,18 @@ impl<M> MaterialTooltip<'_, M> {
 
 impl<'a, M: 'a> From<MaterialTooltip<'a, M>> for Element<'a, M> {
     fn from(tooltip: MaterialTooltip<'a, M>) -> Self {
-        let max_width = tooltip.max_width;
+        let (max_width, max_lines) = (tooltip.max_width, tooltip.max_lines);
         let tip = |says: String| -> Element<'a, M> {
-            let mut tip = container(text(says).size(theme::TOOLTIP_TEXT_SIZE))
+            let says: Element<'a, M> = match max_lines {
+                // Laid out on the line the tip's text has unclamped.
+                Some(lines) => studio_text::studio_text(says)
+                    .size(theme::TOOLTIP_TEXT_SIZE)
+                    .line_height(text::LineHeight::default())
+                    .ellipsis(lines)
+                    .into(),
+                None => text(says).size(theme::TOOLTIP_TEXT_SIZE).into(),
+            };
+            let mut tip = container(says)
                 .padding(theme::TOOLTIP_PADDING)
                 .style(theme::tooltip);
             if let Some(width) = max_width {
@@ -130,6 +190,7 @@ impl<'a, M: 'a> From<MaterialTooltip<'a, M>> for Element<'a, M> {
             tip: tip(tooltip.tip),
             cut_tip: tooltip.cut_tip.map(tip),
             gap: tooltip.gap,
+            wait: tooltip.wait,
             when_cut: tooltip.when_cut,
         })
     }
@@ -141,6 +202,8 @@ struct Tooltip<'a, M> {
     /// What it reads instead while the target's text is cut.
     cut_tip: Option<Element<'a, M>>,
     gap: f32,
+    /// How long the pointer is over the target before the tip comes.
+    wait: Duration,
     when_cut: bool,
 }
 
@@ -159,6 +222,9 @@ struct State {
     cut: bool,
     /// When the hover exit's delay runs out, while it runs.
     exit_at: Option<Instant>,
+    /// The first frame with the pointer over the target since it entered:
+    /// a tip that waits counts from it.
+    entered_at: Option<Instant>,
     /// The last frame's time.
     now: Option<Instant>,
 }
@@ -176,15 +242,25 @@ impl State {
             .is_some_and(|now| self.fade.status(now) != Status::Dismissed)
     }
 
-    /// A frame at `at`: the tip heads where the pointer says.
-    fn frame<M>(&mut self, at: Instant, shell: &mut Shell<'_, M>) {
+    /// A frame at `at`: the tip heads where the pointer says, once the
+    /// pointer has been over the target for `wait`.
+    fn frame<M>(&mut self, at: Instant, wait: Duration, shell: &mut Shell<'_, M>) {
         let now = self.now.map_or(at, |was| was.max(at));
         self.now = Some(now);
+        if !self.hovered {
+            self.entered_at = None;
+        }
         let showing = matches!(self.fade.status(now), Status::Forward | Status::Completed);
+        let mut due = None;
         if self.hovered && self.wanted && !self.dismissed {
             self.exit_at = None;
             if !showing {
-                self.fade.forward(now);
+                let at = *self.entered_at.get_or_insert(now) + wait;
+                if at <= now {
+                    self.fade.forward(now);
+                } else {
+                    due = Some(at);
+                }
             }
         } else if showing {
             if self.dismissed {
@@ -200,8 +276,8 @@ impl State {
         }
         if self.fade.is_animating(now) {
             shell.request_redraw();
-        } else if let Some(exit_at) = self.exit_at {
-            shell.request_redraw_at(exit_at);
+        } else if let Some(at) = self.exit_at.or(due) {
+            shell.request_redraw_at(at);
         }
     }
 }
@@ -227,6 +303,7 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
             wanted: !self.when_cut,
             cut: false,
             exit_at: None,
+            entered_at: None,
             now: None,
         })
     }
@@ -295,7 +372,7 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
                     state.dismissed = true;
                 }
                 let was_up = state.is_up();
-                state.frame(*at, shell);
+                state.frame(*at, self.wait, shell);
                 // The tip came or went with this frame: the window laid its
                 // overlays out before the frame and draws them after it,
                 // pairing each with a node of that layout in turn. Without
@@ -316,8 +393,10 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
                 let hovered = cursor.is_over(layout.bounds());
                 if hovered != state.hovered {
                     state.hovered = hovered;
+                    // A new entry: a press before it no longer counts, and a
+                    // tip that waits waits afresh.
+                    state.entered_at = None;
                     if hovered {
-                        // A new entry: a press before it no longer counts.
                         state.dismissed = false;
                     }
                     shell.request_redraw();
@@ -617,10 +696,25 @@ pub mod testing {
         at: Point,
         view: impl Fn() -> Element<'a, M>,
     ) -> bool {
+        tip_fades_in_after(std::time::Duration::ZERO, size, at, view)
+    }
+
+    /// [`tip_fades_in`] for a tip that waits: the pointer rests at `at` for
+    /// `wait` first.
+    pub fn tip_fades_in_after<'a, M: 'a>(
+        wait: std::time::Duration,
+        size: Size,
+        at: Point,
+        view: impl Fn() -> Element<'a, M>,
+    ) -> bool {
         let mut window = Frames::new(size);
         let t0 = Instant::now();
         window.frame(view(), &[], t0);
-        tip_change(&mut window, at, view, t0 + 16 * MS) > 200
+        if !wait.is_zero() {
+            window.point_at(at);
+            window.frame(view(), &[], t0 + 16 * MS);
+        }
+        tip_change(&mut window, at, view, t0 + 16 * MS + wait) > 200
     }
 }
 

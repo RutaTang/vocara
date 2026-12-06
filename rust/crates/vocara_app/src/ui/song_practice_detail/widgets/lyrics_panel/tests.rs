@@ -1417,7 +1417,8 @@ fn a_note_tile_seeks_then_edits_its_note() {
 fn a_long_note_shows_three_lines_and_reads_whole_in_a_tooltip() {
     // The tip's fill is the card's, which lifts under the pointer: what
     // tells it is its outline and text.
-    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
+    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in_after;
+    use crate::ui::core::widgets::material_tooltip::TEXT_TIP_WAIT;
     let long = "Keep the onset soft and let the air lead the tone. ".repeat(20);
     let long = long.trim_end().to_string();
     let mut take = annotated_take(AudioTrackKind::Vocal);
@@ -1445,10 +1446,13 @@ fn a_long_note_shows_three_lines_and_reads_whole_in_a_tooltip() {
     let as_text = move || text.clone();
     let view = || right_panel(&state, vm.data(&as_text));
     assert!(
-        tip_fades_in(size, cut.center(), view),
+        tip_fades_in_after(TEXT_TIP_WAIT, size, cut.center(), view),
         "cut: whole in a tip"
     );
-    assert!(!tip_fades_in(size, short.center(), view), "whole: none");
+    assert!(
+        !tip_fades_in_after(TEXT_TIP_WAIT, size, short.center(), view),
+        "whole: none"
+    );
     assert_eq!(
         tap_label(&mut ui, &state, &vm, &long),
         vec![
@@ -1459,6 +1463,56 @@ fn a_long_note_shows_three_lines_and_reads_whole_in_a_tooltip() {
             },
         ]
     );
+}
+
+// A note of hundreds of lines had a tip as tall as the window, laid over
+// everything. Its tip shows a bounded number of lines, the rest cut with
+// an ellipsis; the editor a tap opens shows it whole.
+#[test]
+fn a_very_long_notes_tip_is_bounded() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::material_tooltip::{TEXT_TIP_LINES, TEXT_TIP_WAIT};
+    let long = "Keep the onset soft and let the air lead the tone. ".repeat(200);
+    let long = long.trim_end().to_string();
+    let mut take = annotated_take(AudioTrackKind::Vocal);
+    take.notes[0].content = long.clone();
+    let mut vm = Vm::reading(Vec::new());
+    vm.tab = RightTab::Notes;
+    vm.track = Some(take);
+    let state = LyricsPanelState::new();
+    let size = Size::new(300.0, 600.0);
+    let mut ui = PanelUi::new(size);
+    let cut = bounds_of(&mut ui, &state, &vm, &long)
+        .expect("the long note")
+        .bounds();
+    let text = vm.text.clone();
+    let as_text = move || text.clone();
+    let view = || right_panel(&state, vm.data(&as_text));
+    // The pointer rests on the card until its tip is up: the rows that
+    // changed past the card's own (which lifts under the pointer) are the
+    // tip's.
+    let mut window = Frames::new(size);
+    let t0 = std::time::Instant::now();
+    window.frame(view(), &[], t0);
+    let before = window.pixels().to_vec();
+    window.point_at(cut.center());
+    window.frame(view(), &[], t0 + 16 * MS);
+    let due = t0 + 16 * MS + TEXT_TIP_WAIT;
+    window.frame(view(), &[], due);
+    window.frame(view(), &[], due + 400 * MS);
+    let card = (cut.y - 40.0) as usize..(cut.y + cut.height + 20.0) as usize;
+    let row = size.width as usize * 4;
+    let rows = before
+        .chunks(row)
+        .zip(window.pixels().chunks(row))
+        .enumerate()
+        .filter(|(y, (a, b))| !card.contains(y) && a != b)
+        .count();
+    // Its lines of 11 px text (under 16 px each), its padding and outline:
+    // far less than the window, which it filled.
+    let most = TEXT_TIP_LINES as f32 * 16.0 + 16.0;
+    assert!(rows > 40, "a tip came: {rows}");
+    assert!((rows as f32) <= most, "{rows} rows, at most {most}");
 }
 
 // The Notes and Techniques cards showed nothing under the pointer, though
@@ -1900,7 +1954,8 @@ fn the_sync_list_stamps_the_line_tapped_and_shows_its_times() {
 // tap still stamps it.
 #[test]
 fn a_cut_sync_line_reads_whole_in_a_tooltip() {
-    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
+    use crate::ui::core::widgets::material_tooltip::testing::{tip_fades_in, tip_fades_in_after};
+    use crate::ui::core::widgets::material_tooltip::TEXT_TIP_WAIT;
     let word = "Pneumonoultramicroscopicsilicovolcanoconiosis".repeat(2);
     let long = format!("Sing {}", &word[..65]);
     assert_eq!(long.chars().count(), 70);
@@ -1922,11 +1977,20 @@ fn a_cut_sync_line_reads_whole_in_a_tooltip() {
     let text = vm.text.clone();
     let as_text = move || text.clone();
     let view = || right_panel(&state, vm.data(&as_text));
+    // Once the pointer rests on it: at once, the tip covered the lines
+    // below being synced as the pointer passed.
     assert!(
-        tip_fades_in(size, cut.center(), view),
+        !tip_fades_in(size, cut.center(), view),
+        "not as the pointer passes"
+    );
+    assert!(
+        tip_fades_in_after(TEXT_TIP_WAIT, size, cut.center(), view),
         "cut: whole in a tip"
     );
-    assert!(!tip_fades_in(size, whole.center(), view), "whole: none");
+    assert!(
+        !tip_fades_in_after(TEXT_TIP_WAIT, size, whole.center(), view),
+        "whole: none"
+    );
     assert_eq!(
         tap_label(&mut ui, &state, &vm, &long),
         vec![Message::StampLyricAt(2)]

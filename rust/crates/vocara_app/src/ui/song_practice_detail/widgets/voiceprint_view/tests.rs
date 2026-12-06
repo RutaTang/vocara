@@ -759,6 +759,30 @@ fn a_held_live_note_tunes_and_maps_its_register() {
     );
 }
 
+// Every readout's negative numbers take a true minus: the live H1−H2 line
+// read "H1−H2  -14.0 dB", a hyphen after the label's minus.
+#[test]
+fn a_pressed_live_note_reads_its_h1h2_with_a_true_minus() {
+    // A weak fundamental under a strong second harmonic: H1 below H2.
+    let n = 48000;
+    let samples: Vec<f32> = (0..n)
+        .map(|i| {
+            let t = i as f64 / SR as f64;
+            let w = 2.0 * std::f64::consts::PI * 220.0 * t;
+            (0.1 * w.sin() + 0.5 * (2.0 * w).sin()) as f32
+        })
+        .collect();
+    let src = live(&samples);
+    let state = VoiceprintState::new();
+    let shown = texts(&mut simulator(register, &src, &state, DOCK));
+    let line = shown
+        .iter()
+        .find(|t| t.starts_with("H1−H2  "))
+        .unwrap_or_else(|| panic!("the H1−H2 line: {shown:?}"));
+    assert!(line.starts_with("H1−H2  \u{2212}"), "{line:?}");
+    assert!(!line.contains('-'), "{line:?}");
+}
+
 // ---------------------------------------- analysis_frame_timing_test
 
 /// Silence, then a steady 220 Hz tone from exactly 500 ms; 1200 ms long.
@@ -1321,6 +1345,10 @@ fn at_a_notes_edge_the_timbre_readouts_read_what_the_curve_does() {
     }
     let shown = texts(&mut simulator(timbre, &src(at(50)), &state, DOCK));
     assert!(shown.iter().any(|t| t == "−10.0"), "{shown:?}");
+    // The reading whole (the widget tree's) with the minus its average
+    // has: it read "-10.0 dB" over "avg −9.6 dB".
+    assert!(shown.iter().any(|t| t == "−10.0 dB"), "{shown:?}");
+    assert!(!shown.iter().any(|t| t.starts_with('-')), "{shown:?}");
 }
 
 #[test]

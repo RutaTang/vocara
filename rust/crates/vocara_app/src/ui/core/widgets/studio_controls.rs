@@ -622,6 +622,13 @@ impl<'a, M: 'a> From<FixedWidthReadout> for Element<'a, M> {
     }
 }
 
+/// A number as a readout shows it, with a true minus sign (U+2212), as the
+/// design sets every number: the hyphen sits low and narrow among tabular
+/// figures, and a hyphen beside a minus read as two signs.
+pub fn minus_sign(text: impl Into<String>) -> String {
+    text.into().replace('-', "\u{2212}")
+}
+
 /// `FaderDbReadout.format`: a fader's linear gain in dB ("-14.0"; "0.0" from
 /// -0.05 dB up; "-∞" at or below 0.0001).
 pub fn fader_db(volume: f64) -> String {

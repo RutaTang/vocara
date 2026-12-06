@@ -103,7 +103,7 @@ use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip}
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
 use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_controls::{
-    fader_db, studio_pan_knob, FADER_TIP, PAN_KNOB_SIZE,
+    fader_db, minus_sign, studio_pan_knob, FADER_TIP, PAN_KNOB_SIZE,
 };
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::song_practice_detail::view_model::mixer_controller::bus_route_would_cycle;
@@ -591,11 +591,6 @@ const BUTTONS_AND_KNOB: f32 = 18.0 + 8.0 + PAN_KNOB_SIZE + 2.0 + KNOB_LABEL_HEIG
 /// default line).
 const KNOB_LABEL_HEIGHT: f32 = 10.0;
 
-/// A level with a true minus sign.
-fn minus_sign(text: String) -> String {
-    text.replace('-', "\u{2212}")
-}
-
 /// A strip's level as its dB field reads it: "−1.4", "0.0", "−∞".
 pub fn strip_db(volume: f64) -> String {
     minus_sign(fader_db(volume))
@@ -811,7 +806,7 @@ fn track_channel<'a>(
                             volume,
                         }),
                         on_change_end: Message::CommitTrackVolume,
-                        unity: 1.0,
+                        reset: 1.0,
                         tip: FADER_TIP,
                     }),
                 ),
@@ -916,7 +911,7 @@ fn bus_channel<'a>(b: &'a FxBus, selected: bool, buses: &'a [Arc<FxBus>]) -> Ele
                             volume,
                         }),
                         on_change_end: Message::CommitFx,
-                        unity: 1.0,
+                        reset: 1.0,
                         tip: FADER_TIP,
                     }),
                 ),
@@ -1044,7 +1039,7 @@ fn master_channel<'a>(value: f64) -> Element<'a, Message> {
                     Some(FaderInput {
                         on_changed: Box::new(|gain| Message::SetMasterVolumeLive { gain }),
                         on_change_end: Message::CommitMasterVolume,
-                        unity: 1.0,
+                        reset: 1.0,
                         tip: FADER_TIP,
                     }),
                 ),
@@ -1124,7 +1119,8 @@ pub const RECORD_GAIN_TIP: &str = "Record gain";
 /// input monitoring (the meter goes live), as the toolbar's Record and
 /// input monitoring do; the knob sets how loud you hear yourself (0 = off;
 /// locked on a speaker, where it would feed back); the fader sets how loud
-/// the voice records, its meter the live input; the dB field reads the
+/// the voice records (a double click puts it back at the +12 dB a new
+/// library starts with), its meter the live input; the dB field reads the
 /// record gain.
 fn input_channel<'a>(mic: MicInput) -> Element<'a, Message> {
     let body = strip_body(move |squeezed| {
@@ -1186,7 +1182,9 @@ fn input_channel<'a>(mic: MicInput) -> Element<'a, Message> {
                             db: record_gain_at(p),
                         }),
                         on_change_end: Message::CommitAudioGains,
-                        unity: record_gain_position(0.0),
+                        // Back to the gain a new library starts with: 0 dB
+                        // is the bottom of its travel, and read as off.
+                        reset: record_gain_position(AppSettingsService::DEFAULT_RECORD_GAIN_DB),
                         tip: RECORD_GAIN_TIP,
                     }),
                 ),
@@ -1449,7 +1447,8 @@ pub fn cap_grab(dy: f32, value: f64, height: f32) -> Option<f32> {
 /// was grabbed ([`cap_grab`]); a press elsewhere sets the level there at
 /// once. Every move while held sets the level from the pointer's y; the
 /// release saves it, once, if the press moved it. A double click resets it
-/// to 0 dB, as the pan knob's re-centers the pan.
+/// (a level to 0 dB, the record gain to where a new library starts it), as
+/// the pan knob's re-centers the pan.
 struct VerticalFader<'a> {
     value: f64,
     /// Each meter's level (0 to 1), left to right.
@@ -1461,8 +1460,9 @@ struct VerticalFader<'a> {
 struct FaderInput<'a> {
     on_changed: Box<dyn Fn(f64) -> Message + 'a>,
     on_change_end: Message,
-    /// The position that reads 0 dB, which a double click resets to.
-    unity: f64,
+    /// The position a double click resets to: 0 dB for a level, the
+    /// record gain a new library starts with for the Input's.
+    reset: f64,
     /// What it sets, its tooltip's first line (the reset said after).
     tip: &'static str,
 }
@@ -1523,8 +1523,9 @@ impl canvas::Program<Message> for VerticalFader<'_> {
                         && at.distance(p) <= DOUBLE_TAP_SLOP
                 });
                 let (level, grab) = if double {
-                    // Back to 0 dB, held there: a drag on goes on from it.
-                    (Some(input.unity), dy - vertical_fader_y(input.unity, h))
+                    // Back to its reset, held there: a drag on goes on
+                    // from it.
+                    (Some(input.reset), dy - vertical_fader_y(input.reset, h))
                 } else {
                     match cap_grab(dy, self.value, h) {
                         Some(grab) => (None, grab),

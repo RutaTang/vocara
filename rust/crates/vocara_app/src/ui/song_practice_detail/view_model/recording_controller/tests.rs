@@ -1157,9 +1157,15 @@ impl Screen {
         true
     }
 
-    /// Spins the event loop for `d` (Dart's `Future.delayed`).
+    /// Spins the event loop for `d` (Dart's `Future.delayed`), handling
+    /// first every answer already queued: a loaded machine could put the
+    /// thread past the deadline before its first turn, and an answer an
+    /// effect had queued (the monitor's permission) was never handled.
     fn pump_for(&mut self, d: Duration) {
         let deadline = Instant::now() + d;
+        while let Ok(msg) = self.rx.try_recv() {
+            self.dispatch(msg);
+        }
         while Instant::now() < deadline {
             self.turn(ms(1).min(deadline.saturating_duration_since(Instant::now())));
         }
@@ -2644,7 +2650,12 @@ fn flow_a_quit_while_rec_is_arming_leaves_no_empty_take_behind() {
     assert!(s.pump_until(|s| s.host.stored.vocal_tracks.len() == 2));
     assert!(s.c.is_starting_take());
     let quit = s.quit();
-    s.pump_for(ms(10));
+    // Served before the mic can arm: a 10 ms pump raced the quit's thread,
+    // and under load the take armed first and was kept.
+    assert!(
+        s.pump_until(|s| s.c.is_cancelling_start()),
+        "the quit cancels the start"
+    );
     assert!(!quit.load(Ordering::SeqCst), "the quit waits for the start");
     ready.open(); // the open answers (or times out)
     assert!(s.pump_until(|_| quit.load(Ordering::SeqCst)));
@@ -2665,7 +2676,14 @@ fn flow_a_quit_at_the_permission_prompt_leaves_at_once() {
     // Nothing is set up before the prompt answers, and a cancelled start
     // sets nothing up after it: waiting on the prompt held the quit for its
     // whole budget (seconds) for nothing.
-    let f = finalizer();
+    // A budget longer than the wait below: a quit waiting on the prompt
+    // cannot end inside it. (Held to 50 ms of pumping, a loaded machine's
+    // quit thread could miss it with nothing wrong.)
+    let f = Arc::new(
+        RecordingFinalizer::for_testing()
+            .with_per_finalizer_budget(Duration::from_secs(30))
+            .with_total_budget(Duration::from_secs(30)),
+    );
     let permission = Gate::new();
     let mic = FakeMic::flow(&f, Some(&permission), None);
     let mut s = Screen::flow(Opts::new(&f).mic(&mic), true);
@@ -2673,8 +2691,10 @@ fn flow_a_quit_at_the_permission_prompt_leaves_at_once() {
     s.pump_for(ms(10));
     assert!(s.c.is_starting_take());
     let quit = s.quit();
-    s.pump_for(ms(50));
-    assert!(quit.load(Ordering::SeqCst), "the quit waited on the prompt");
+    assert!(
+        s.pump_until(|_| quit.load(Ordering::SeqCst)),
+        "the quit waited on the prompt"
+    );
     permission.open(); // answered after the quit
     s.await_start(start);
     assert!(!s.c.is_recording());
@@ -2687,13 +2707,14 @@ fn flow_a_rec_pressed_during_a_quit_that_spent_its_budget_is_still_cancelled() {
     // registered between the two had no budget of its own there (the first
     // run had spent the quit's), so the exit left at once and the empty take
     // REC had saved stayed for good.
-    // Budgets wide enough that a loaded machine's slow arming still lands
-    // inside the exit's run (100 ms flaked under CI-like load); the wedged
-    // finalizer below spends the first run's whole budget all the same.
+    // The budgets only bound how long the wedged finalizer holds each run:
+    // the outcome waits on the exit's cancel being served, not on the clock
+    // (a 10 ms pump before the mic armed raced the quit's thread, and under
+    // load the take armed first and was kept, 400 ms budgets or not).
     let f = Arc::new(
         RecordingFinalizer::for_testing()
-            .with_per_finalizer_budget(ms(400))
-            .with_total_budget(ms(400)),
+            .with_per_finalizer_budget(ms(100))
+            .with_total_budget(ms(100)),
     );
     let ready = Gate::new();
     let mic = FakeMic::flow(&f, None, Some(&ready));
@@ -2709,8 +2730,14 @@ fn flow_a_rec_pressed_during_a_quit_that_spent_its_budget_is_still_cancelled() {
 
     let start = s.start();
     assert!(s.pump_until(|s| s.host.stored.vocal_tracks.len() == 2));
-    let exit = s.quit(); // the exit request's run
-    s.pump_for(ms(10));
+    let exit = s.quit();
+    // The exit request's run calls the start's finalizer, which cancels the
+    // start: with no budget of its own, the run called nothing and this
+    // never came.
+    assert!(
+        s.pump_until(|s| s.c.is_cancelling_start()),
+        "the exit's run cancels the start"
+    );
     ready.open();
     assert!(s.pump_until(|_| exit.load(Ordering::SeqCst)));
     s.await_start(start);
@@ -2783,6 +2810,7 @@ fn flow_two_backs_in_recs_arm_window_leave_the_page_once() {
     assert!(effects.is_empty(), "only the first Back leaves");
     ready.open();
     s.await_start(start);
+    assert!(s.pump_until(|s| s.leaves == 1));
     s.pump_for(ms(20));
     assert_eq!(s.leaves, 1, "double pop");
 }
