@@ -88,6 +88,10 @@ pub const ZOOM_SLIDER_WIDTH: f32 = 92.0;
 const ZOOM_SLIDER_HEIGHT: f32 = 16.0;
 pub const ZOOM_KNOB: f32 = 12.0;
 
+/// The zoom slider's tooltip: what it is, then what its double click does.
+pub const ZOOM_TIP: &str = "Zoom";
+pub const ZOOM_RESET_HINT: &str = "Double-click to show the whole timeline";
+
 /// The zoom icons' steps: out lengthens the visible span by a quarter, in
 /// shortens it by a fifth.
 pub const ZOOM_OUT_FACTOR: f64 = 1.25;
@@ -337,6 +341,10 @@ pub fn detail_transport_bar<'a>(bar: TransportBar<'a>) -> Element<'a, Message> {
     let left = flexible_row(left, 3);
 
     // Right: the timeline zoom, a thin slider between zoom out and zoom in.
+    // Its tooltip says what it is, as the sliders' do; a double click shows
+    // the whole timeline (zoom 0, where a new practice opens), as a DAW's
+    // zoom to fit does: a view has no level to go back to, and the whole
+    // timeline is the one zoom that never depends on where it was.
     let right = row![
         icon_button(glyphs::MINUS, Message::ZoomTimeline(ZOOM_OUT_FACTOR))
             .enabled(c.zoom_out.is_some())
@@ -350,7 +358,10 @@ pub fn detail_transport_bar<'a>(bar: TransportBar<'a>) -> Element<'a, Message> {
                 Message::CommitTimelineZoom,
             )
             .knob(ZOOM_KNOB)
-            .height(ZOOM_SLIDER_HEIGHT),
+            .height(ZOOM_SLIDER_HEIGHT)
+            .reset_to(0.0)
+            .tip(ZOOM_TIP)
+            .reset_hint(ZOOM_RESET_HINT),
         )
         .width(ZOOM_SLIDER_WIDTH),
         icon_button(glyphs::PLUS, Message::ZoomTimeline(ZOOM_IN_FACTOR))

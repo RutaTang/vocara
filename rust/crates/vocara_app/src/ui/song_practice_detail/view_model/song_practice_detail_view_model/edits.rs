@@ -282,6 +282,21 @@ pub(super) enum EditStep {
     },
 }
 
+/// Whether a take is listed beside `t` in `p`: under the active
+/// interpretation when `t` is listed there, else in `t`'s own. Those of the
+/// active interpretation include a take whose own interpretation is gone
+/// ([`SongPractice::lists_take`]), which shows among them.
+fn listed_beside<'a>(p: &'a SongPractice, t: &'a AudioTrack) -> impl Fn(&AudioTrack) -> bool + 'a {
+    let listed = p.lists_take(t);
+    move |other| {
+        if listed {
+            p.lists_take(other)
+        } else {
+            other.version_id == t.version_id
+        }
+    }
+}
+
 fn failure_of(output: &Output) -> Option<Failure> {
     match output {
         Output::Panicked(m) => Some(Failure::Other(m.clone())),
@@ -1783,7 +1798,8 @@ impl SongPracticeDetailViewModel {
         self.finish()
     }
 
-    /// Copies a vocal take (audio + notes) into a new lane right below it.
+    /// Copies a vocal take (audio + notes) into a new lane below it, after
+    /// its earlier copies.
     #[must_use]
     pub fn duplicate_track(&mut self, track_id: &str) -> Vec<Effect> {
         let src = self.c.track_by_id(track_id);
@@ -1890,26 +1906,41 @@ impl SongPracticeDetailViewModel {
         // copy is: a second duplicate was "Take 1 copy" again. Those of the
         // active interpretation include a take whose own interpretation is
         // gone ([`SongPractice::lists_take`]), which shows among them.
-        let listed = cur.lists_take(&live);
+        let beside = listed_beside(&cur, &live);
         let display_name = name::copy_name(
             &live.display_name,
             list.iter()
-                .filter(|t| {
-                    if listed {
-                        cur.lists_take(t)
-                    } else {
-                        t.version_id == live.version_id
-                    }
-                })
+                .filter(|t| beside(t))
                 .map(|t| t.display_name.as_str()),
         );
+        // After the source's copies listed under it, so they read in the
+        // order they were made: each went right under the source, the
+        // second copy above the first.
+        let mut at = idx + 1;
+        for (i, t) in list.iter().enumerate().skip(idx + 1) {
+            if !beside(t) {
+                continue;
+            }
+            if !name::is_copy_name(&live.display_name, &t.display_name) {
+                break;
+            }
+            at = i + 1;
+        }
+        let above = Arc::clone(&list[at - 1]);
+        let below = list[at..].iter().find(|t| beside(t)).cloned();
+        let avoid: Vec<&AudioTrack> = [Some(&live), Some(&above), below.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|t| t.as_ref())
+            .collect();
         let copy = AudioTrack {
             id: new_id(),
             display_name,
             created_at: DateTime::now(),
-            // A new take: the next colour, not its source's, so the copy
-            // under it tells apart from it.
-            color_value: Some(cur.next_take_color()),
+            // A new take: the next colour, never its source's nor that of a
+            // lane beside it, so the copy tells apart from them. The next
+            // colour alone came round to the source's for a second copy.
+            color_value: Some(cur.next_take_color_avoiding(&avoid)),
             clips: live
                 .clips
                 .iter()
@@ -1942,7 +1973,7 @@ impl SongPracticeDetailViewModel {
                 .collect(),
             ..(*live).clone()
         };
-        list.insert(idx + 1, Arc::new(copy));
+        list.insert(at, Arc::new(copy));
         self.c.set_practice(SongPractice {
             vocal_tracks: list,
             ..(*cur).clone()
@@ -2168,6 +2199,12 @@ impl SongPracticeDetailViewModel {
         // losing the split (and the original file is already deleted by
         // then).
         let second_clip_id = new_id();
+        let beside = listed_beside(&cur, &live);
+        let below = list[idx + 1..].iter().find(|t| beside(t));
+        let avoid: Vec<&AudioTrack> = std::iter::once(&live)
+            .chain(below)
+            .map(|t| t.as_ref())
+            .collect();
         let second = AudioTrack {
             id: second_id.clone(),
             clips: vec![AudioClip {
@@ -2181,8 +2218,10 @@ impl SongPracticeDetailViewModel {
             technique_markers: second_markers,
             display_name: format!("{} (2)", live.display_name),
             created_at: DateTime::now(),
-            // A new take: the next colour, as every new take gets.
-            color_value: Some(cur.next_take_color()),
+            // A new take: the next colour, as every new take gets, never
+            // the first half's (its source's) under which it lands, nor
+            // that of the lane it lands above, as a copy's.
+            color_value: Some(cur.next_take_color_avoiding(&avoid)),
             ..(*live).clone()
         };
         list[idx] = Arc::new(first);

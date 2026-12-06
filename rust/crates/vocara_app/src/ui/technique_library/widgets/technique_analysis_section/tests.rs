@@ -323,6 +323,10 @@ fn the_gap_table_compares_the_metrics_both_takes_have() {
     assert!(!ring.close(), "3 dB is past the 2 dB tolerance");
     let tilt = &rows[1];
     assert_eq!(tilt.delta_text(), "−0.5 dB");
+    // A true minus on the values too, as on the gap beside them: it read
+    // "-12.0 dB" beside "−0.5 dB".
+    assert_eq!(tilt.value_text(tilt.reference), "−12.0 dB");
+    assert_eq!(tilt.value_text(tilt.you), "−12.5 dB");
     assert!(tilt.close());
     let cpp = &rows[2];
     assert_eq!(cpp.value_text(cpp.reference), "— dB");

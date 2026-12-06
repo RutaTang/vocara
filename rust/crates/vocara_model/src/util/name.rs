@@ -55,6 +55,16 @@ pub fn copy_name<'a>(source: &str, taken: impl IntoIterator<Item = &'a str>) -> 
         .unwrap_or_else(|| name(taken.len() + 1))
 }
 
+/// Whether `name` is one [`copy_name`] gives a copy of what is named
+/// `source` ("`source` copy", "`source` copy 2"), or a copy of one of those
+/// ("`source` copy copy"): a duplicated take's place is after its source's
+/// copies, so the copies read in the order they were made.
+pub fn is_copy_name(source: &str, name: &str) -> bool {
+    name.strip_prefix(source)
+        .and_then(|rest| rest.strip_prefix(" copy"))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,5 +108,15 @@ mod tests {
             copy_name("Take 1 copy", ["Take 1", "Take 1 copy"]),
             "Take 1 copy copy"
         );
+    }
+
+    #[test]
+    fn a_copys_name_tells_it_from_a_name_that_only_starts_alike() {
+        for copy in ["Take 1 copy", "Take 1 copy 2", "Take 1 copy copy"] {
+            assert!(is_copy_name("Take 1", copy), "{copy}");
+        }
+        for other in ["Take 1", "Take 12 copy", "Take 1 copyist", "Take 2 copy"] {
+            assert!(!is_copy_name("Take 1", other), "{other}");
+        }
     }
 }

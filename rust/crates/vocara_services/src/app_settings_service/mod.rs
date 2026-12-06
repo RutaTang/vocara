@@ -793,6 +793,10 @@ impl AppSettingsService {
     /// mixer's monitor knob goes back to it on a double click.
     pub const DEFAULT_MONITOR_GAIN: f64 = DEFAULT_MONITOR_GAIN;
 
+    /// The record gain a new library starts with (+12 dB). The mixer's
+    /// Input fader goes back to it on a double click.
+    pub const DEFAULT_RECORD_GAIN_DB: f64 = DEFAULT_RECORD_GAIN_DB;
+
     /// The settings over `storage`, with the live CoreAudio device queries.
     pub fn new(storage: Arc<dyn SettingsStorage>) -> AppSettingsService {
         AppSettingsService::with_queries(storage, DeviceQueries::live())

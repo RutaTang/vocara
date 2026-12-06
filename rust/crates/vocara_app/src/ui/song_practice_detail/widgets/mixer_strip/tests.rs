@@ -1327,6 +1327,46 @@ fn the_input_strip_sets_the_record_gain_and_commits_the_gains() {
     assert_eq!(messages.last(), Some(&Message::CommitAudioGains));
 }
 
+// A double click on the Input fader put the record gain at +0.0 dB, the
+// bottom of its travel, where the take faders go back to 0 dB; a new
+// library starts it at +12 dB, and that is where it goes back to.
+#[test]
+fn a_double_click_puts_the_record_gain_back_where_a_new_library_starts_it() {
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
+    let mic = MicInput {
+        record_gain_db: 20.0,
+        monitor_gain: 0.5,
+        ..MicInput::default()
+    };
+    let tracks = one_take();
+    let view = || MixerStrip {
+        mic,
+        ..desk(&tracks, &[], true)
+    };
+    let mut ui = simulator(STRIP, view().view());
+    let label = text_at(&mut ui, "50%", 0).expect("the monitor's reading");
+    let field = text_at(&mut ui, "+20.0", 0).expect("the record gain's field");
+    let fader = fader_between(label, field, 1);
+    // On its cap, so the first click alone moves nothing.
+    let at = on_column(
+        fader,
+        vertical_fader_y(record_gain_position(20.0), fader.height),
+    );
+    let mut ui = simulator(STRIP, view().view());
+    ui.point_at(at);
+    // At successive ticks of the clock the fader times its clicks by.
+    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+    let messages: Vec<_> = ui.into_messages().collect();
+    match messages.as_slice() {
+        [Message::SetRecordGainDbLive { db }, Message::CommitAudioGains] => {
+            assert!((db - 12.0).abs() < 1e-9, "{db}");
+        }
+        other => panic!("reset and saved: {other:?}"),
+    }
+    assert_eq!(AppSettingsService::DEFAULT_RECORD_GAIN_DB, 12.0);
+}
+
 /// The input strip's monitor knob: over its reading.
 fn monitor_knob(ui: &mut Simulator<'_, Message>, reading: &str) -> Point {
     let label = text_at(ui, reading, 0).expect("the monitor's reading");
@@ -1567,7 +1607,7 @@ fn a_mixer_fader_says_a_double_click_resets_it() {
             Some(FaderInput {
                 on_changed: Box::new(|_| Message::CommitAudioGains),
                 on_change_end: Message::CommitAudioGains,
-                unity: 1.0,
+                reset: 1.0,
                 tip,
             }),
         ))

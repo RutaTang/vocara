@@ -759,6 +759,30 @@ fn a_held_live_note_tunes_and_maps_its_register() {
     );
 }
 
+// Every readout's negative numbers take a true minus: the live H1−H2 line
+// read "H1−H2  -14.0 dB", a hyphen after the label's minus.
+#[test]
+fn a_pressed_live_note_reads_its_h1h2_with_a_true_minus() {
+    // A weak fundamental under a strong second harmonic: H1 below H2.
+    let n = 48000;
+    let samples: Vec<f32> = (0..n)
+        .map(|i| {
+            let t = i as f64 / SR as f64;
+            let w = 2.0 * std::f64::consts::PI * 220.0 * t;
+            (0.1 * w.sin() + 0.5 * (2.0 * w).sin()) as f32
+        })
+        .collect();
+    let src = live(&samples);
+    let state = VoiceprintState::new();
+    let shown = texts(&mut simulator(register, &src, &state, DOCK));
+    let line = shown
+        .iter()
+        .find(|t| t.starts_with("H1−H2  "))
+        .unwrap_or_else(|| panic!("the H1−H2 line: {shown:?}"));
+    assert!(line.starts_with("H1−H2  \u{2212}"), "{line:?}");
+    assert!(!line.contains('-'), "{line:?}");
+}
+
 // ---------------------------------------- analysis_frame_timing_test
 
 /// Silence, then a steady 220 Hz tone from exactly 500 ms; 1200 ms long.
@@ -1103,7 +1127,10 @@ fn the_timbre_readouts_say_what_they_read_and_why_they_read_none() {
     // A take's timbre readouts say where they read "—".
     let tip = take_timbre_tip("Spectral tilt");
     assert!(
-        tip.ends_with("Reads “—” where no note is held: between notes, and as a note starts, ends or changes pitch."),
+        tip.ends_with(
+            "Reads “—” where no note is held: between notes, and as a note starts, ends or \
+             changes pitch (in a run of quick notes or a slow glide, not at every change)."
+        ),
         "{tip}"
     );
 }
@@ -1321,6 +1348,10 @@ fn at_a_notes_edge_the_timbre_readouts_read_what_the_curve_does() {
     }
     let shown = texts(&mut simulator(timbre, &src(at(50)), &state, DOCK));
     assert!(shown.iter().any(|t| t == "−10.0"), "{shown:?}");
+    // The reading whole (the widget tree's) with the minus its average
+    // has: it read "-10.0 dB" over "avg −9.6 dB".
+    assert!(shown.iter().any(|t| t == "−10.0 dB"), "{shown:?}");
+    assert!(!shown.iter().any(|t| t.starts_with('-')), "{shown:?}");
 }
 
 #[test]
@@ -1351,7 +1382,7 @@ fn the_timbre_tab_reads_h1h2_as_it_reads_the_curves_it_lists() {
     let shown = texts(&mut simulator(timbre, &src(at(92)), &state, DOCK));
     assert!(!shown.iter().any(|t| t.contains("25.0")), "{shown:?}");
     // Live, with the session's average: a second of voice, as the averages
-    // run `steady_reach` (384 ms) behind it.
+    // run `steady_reach` (480 ms) behind it.
     let live = live(&sine(48000, 220.0, SR as f64));
     let shown = texts(&mut simulator(timbre, &live, &state, DOCK));
     let avg = live.monitor.as_ref().unwrap().read().h1h2_avg();
