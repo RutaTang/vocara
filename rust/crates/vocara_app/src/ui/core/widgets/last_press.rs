@@ -270,8 +270,11 @@ impl Settle {
         }
         if self.last.is_none_or(|last| last < at) {
             if self.last.is_none() {
-                self.click = last;
-                self.settles = last
+                // One the root took in before this frame began (a test's
+                // clock may run either way).
+                self.click = last.filter(|click| click.at <= at);
+                self.settles = self
+                    .click
                     .filter(|click| opened(click, at, settle))
                     .map(|_| at + settle);
             }

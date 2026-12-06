@@ -431,7 +431,8 @@ fn edit_opens_the_form_with_cancel_and_save_in_the_header() {
 // trash where Save was), and each takes no click that would be the second
 // of the double click that switched it: a double click on Save, its clicks
 // 400 or 450 ms apart, asked to delete the technique it had just saved.
-// Once the system's double-click interval is over, a click there is meant.
+// Once it has settled (an interval from its first frame, the frame after
+// the one at which it does drawn), a click there is meant.
 #[test]
 fn a_double_click_on_save_does_not_reach_the_trash_that_takes_its_place() {
     let settle = confirm_dialog::settle();
@@ -452,21 +453,62 @@ fn a_double_click_on_save_does_not_reach_the_trash_that_takes_its_place() {
             trash.x <= save.x && save.x <= trash.x + trash.width,
             "the trash under the pointer: {trash:?}, {save:?}"
         );
-        clicks.frame(&h, ms(40));
+        clicks.drawn(&h, ms(40), after);
         let second = clicks.click(&h, after);
         h.feed(second);
         h.settle();
         h
     };
-    for after in [ms(80), ms(400), ms(450), settle - ms(1)] {
+    for after in [ms(80), settle * 4 / 5, settle - ms(1), settle + ms(40)] {
         let h = double_click(after);
         assert!(h.dialog.is_none(), "no Delete dialog {after:?} after");
         assert!(!h.screen.editing());
     }
-    let h = double_click(settle);
+    let h = double_click(ms(40) + settle + ms(17));
     assert!(
         matches!(h.dialog(), Dialog::Confirm(d) if d.title == "Delete \u{201c}Twang\u{201d}?"),
-        "a click once the interval is over is meant"
+        "a click once it has settled is meant"
+    );
+}
+
+// The other way: a double click on Edit opened the editor, and its second
+// click came down on Cancel, which took Edit's place, and left it.
+#[test]
+fn a_double_click_on_edit_does_not_reach_the_cancel_that_takes_its_place() {
+    let settle = confirm_dialog::settle();
+    let ms = Duration::from_millis;
+    // Between Cancel's label and Edit's: on both buttons.
+    let cancel = {
+        let mut h = Harness::loaded(Setup::new(twang(ID, vec![])));
+        h.edit();
+        h.find("Cancel").expect("Cancel")
+    };
+    // What the second click, `after` the first, left.
+    let double_click = |after: Duration| {
+        let mut h = Harness::loaded(Setup::new(twang(ID, vec![])));
+        let label = h.find("Edit").expect("Edit");
+        let at = (cancel.x + cancel.width + label.x) / 2.0;
+        assert!(label.x - at < 8.0, "{cancel:?} {label:?}");
+        let edit = Point::new(at, label.center_y());
+        let mut clicks = PressedAt::new(&h, edit);
+        let opened = clicks.click(&h, Duration::ZERO);
+        assert!(!opened.is_empty(), "Edit took the click");
+        h.feed(opened);
+        h.settle();
+        assert!(h.screen.editing(), "the editor opened");
+        clicks.drawn(&h, ms(40), after);
+        let second = clicks.click(&h, after);
+        h.feed(second);
+        h.settle();
+        h
+    };
+    for after in [ms(80), settle * 4 / 5, settle - ms(1)] {
+        assert!(double_click(after).screen.editing(), "{after:?} after");
+    }
+    // Once it has settled, a click there is meant.
+    assert!(
+        !double_click(ms(40) + settle + ms(17)).screen.editing(),
+        "a click once it has settled is meant"
     );
 }
 
@@ -480,6 +522,8 @@ struct PressedAt {
 
 impl PressedAt {
     fn new(h: &Harness, at: Point) -> Self {
+        // None of an earlier test's clicks on this thread.
+        crate::ui::core::widgets::last_press::forget();
         let t0 = iced::time::Instant::now();
         let mut window = Frames::new(Size::new(TALL.width, 900.0));
         window.point_at(at);
@@ -488,11 +532,13 @@ impl PressedAt {
         Self { window, t0 }
     }
 
-    /// A frame of the page `after` the first click.
-    fn frame(&mut self, h: &Harness, after: Duration) {
+    /// The page drawn from `from` after the first click, each frame it
+    /// asks for as the window would draw it, until just before `until`.
+    fn drawn(&mut self, h: &Harness, from: Duration, until: Duration) {
+        let until = self.t0 + until - Duration::from_millis(1);
         let _ = self
             .window
-            .frame(track(h.screen.view()), &[], self.t0 + after);
+            .drawn(|| track(h.screen.view()), self.t0 + from, until);
     }
 
     /// A click `after` the first: what it published.

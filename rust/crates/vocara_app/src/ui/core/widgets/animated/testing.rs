@@ -42,6 +42,8 @@ pub struct Frames {
     pixels: Vec<u8>,
     /// The cursor the last frame asked for.
     interaction: mouse::Interaction,
+    /// The frame the last frame asked for next.
+    asked: window::RedrawRequest,
 }
 
 impl Frames {
@@ -66,6 +68,7 @@ impl Frames {
             cursor: Point::new(-100.0, -100.0),
             pixels: Vec::new(),
             interaction: mouse::Interaction::None,
+            asked: window::RedrawRequest::Wait,
         }
     }
 
@@ -177,10 +180,13 @@ impl Frames {
         );
         self.cache = ui.into_cache();
         if let user_interface::State::Updated {
-            mouse_interaction, ..
+            mouse_interaction,
+            redraw_request,
+            ..
         } = state
         {
             self.interaction = mouse_interaction;
+            self.asked = redraw_request;
         }
         let more = matches!(
             state,
@@ -211,6 +217,30 @@ impl Frames {
     /// The cursor the last frame asked for under the pointer.
     pub fn interaction(&self) -> mouse::Interaction {
         self.interaction
+    }
+
+    /// Draws `view` at `at`, then each frame it asks for (the next a 60th
+    /// of a second on), as the window would, up to `until`: when the last
+    /// was drawn.
+    pub fn drawn<'a, M: 'a>(
+        &mut self,
+        view: impl Fn() -> Element<'a, M>,
+        at: Instant,
+        until: Instant,
+    ) -> Instant {
+        let mut at = at;
+        loop {
+            let _ = self.frame(view(), &[], at);
+            let next = match self.asked {
+                window::RedrawRequest::NextFrame => at + 16 * MS,
+                window::RedrawRequest::At(next) => next.max(at + MS),
+                window::RedrawRequest::Wait => return at,
+            };
+            if next > until {
+                return at;
+            }
+            at = next;
+        }
     }
 
     /// The last frame, drawn, as RGBA rows.
