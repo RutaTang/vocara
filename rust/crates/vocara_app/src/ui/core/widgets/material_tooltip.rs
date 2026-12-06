@@ -611,7 +611,8 @@ pub mod testing {
 
     /// Whether a tooltip fades in once the pointer rests at `at` over
     /// `view`, drawn in a `size` window ([`tip_change`]): where it may lie
-    /// over a menu.
+    /// over a menu. The pointer comes once `view` is on screen (a dialog
+    /// gives what is in it no pointer before its third frame).
     pub fn tip_fades_in<'a, M: 'a>(
         size: Size,
         at: Point,
@@ -619,8 +620,11 @@ pub mod testing {
     ) -> bool {
         let mut window = Frames::new(size);
         let t0 = Instant::now();
-        window.frame(view(), &[], t0);
-        tip_change(&mut window, at, view, t0 + 16 * MS) > 200
+        let shown = crate::ui::core::widgets::confirm_dialog::testing::first_frames(t0);
+        for at in shown {
+            window.frame(view(), &[], at);
+        }
+        tip_change(&mut window, at, view, shown[2] + 16 * MS) > 200
     }
 }
 
