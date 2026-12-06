@@ -11,8 +11,9 @@
 //! menu as it hides its caret.
 //!
 //! Its text scrolls as Flutter's did, not as iced's (which kept the caret
-//! 5 px in from the right edge as it moved, and the text at its start while
-//! unfocused): see [`scroll`].
+//! 5 px in from the right edge as it moved), but goes back to its start
+//! when the field loses the focus, as iced's and AppKit's did: see
+//! [`scroll`].
 
 mod cursor;
 mod editor;
@@ -41,6 +42,7 @@ use iced::{
     Size, Theme, Vector,
 };
 use unicode_segmentation::UnicodeSegmentation;
+use vocara_model::util::name::{is_line_break, without_breaks};
 
 pub use cursor::Cursor;
 use editor::Editor;
@@ -246,8 +248,13 @@ impl<'a, Message: Clone> TextInput<'a, Message> {
                 cursor::State::Index(position) => {
                     let x = glyph_x(state, position);
 
+                    // A frame drawn at a time before its key was handled
+                    // (two clocks) shows the caret, as the blink starts.
                     let is_caret_visible = !is_disabled
-                        && ((focus.now - focus.updated_at).as_millis()
+                        && (focus
+                            .now
+                            .saturating_duration_since(focus.updated_at)
+                            .as_millis()
                             / CURSOR_BLINK_INTERVAL_MILLIS)
                             .is_multiple_of(2);
 
@@ -433,7 +440,7 @@ fn double_click_word(value: &Value, index: usize, upstream: bool) -> (usize, usi
 /// Focuses the field's `state` (a click, a right-click, a focus
 /// operation), the caret shown afresh.
 fn focus(state: &mut State) {
-    let now = Instant::now();
+    let now = caret::blink_from();
     state.is_focused = Some(Focus {
         updated_at: now,
         now,
@@ -522,7 +529,7 @@ impl<Message> toolbar::Field<Message> for Menu<'_, Message> {
                 let Some(content) = clipboard.read(clipboard::Kind::Standard) else {
                     return;
                 };
-                let content: String = content.chars().filter(|c| !c.is_control()).collect();
+                let content = pasted(&content);
                 let before = snapshot(self.value, state.cursor);
                 let mut editor = Editor::new(self.value, &mut state.cursor);
                 editor.paste(Value::new(&content));
@@ -538,7 +545,7 @@ impl<Message> toolbar::Field<Message> for Menu<'_, Message> {
             }
         }
         if let Some(focus) = &mut state.is_focused {
-            focus.updated_at = Instant::now();
+            focus.updated_at = caret::blink_from();
         }
         shell.request_redraw();
     }
@@ -693,8 +700,9 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
 
                 if click_position.is_some() {
                     focus(state);
-                } else {
-                    state.is_focused = None;
+                } else if was_focused {
+                    state.unfocus();
+                    shell.request_redraw();
                 }
 
                 if let Some(cursor_position) = click_position {
@@ -772,8 +780,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                 } else if state.is_focused.is_some() {
                     // Any pointer down outside the field unfocuses it
                     // (`TextFieldTapRegion`'s tap outside).
-                    state.is_focused = None;
-                    state.toolbar = None;
+                    state.unfocus();
                     shell.request_redraw();
                 }
             }
@@ -832,7 +839,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                     }
 
                     if let Some(focus) = &mut state.is_focused {
-                        focus.updated_at = Instant::now();
+                        focus.updated_at = caret::blink_from();
                     }
 
                     // A drag shows the selection's moving end at once.
@@ -876,7 +883,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                                 state.cursor = step.cursor;
                                 shell.publish(on_input(step.text));
 
-                                focus.updated_at = Instant::now();
+                                focus.updated_at = caret::blink_from();
                                 state.toolbar = None;
                                 state.is_pasting = None;
                                 state.scroll.schedule(Reveal::Animate);
@@ -931,7 +938,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                                 Kind::Other,
                             );
 
-                            focus.updated_at = Instant::now();
+                            focus.updated_at = caret::blink_from();
                             state.toolbar = None;
                             state.scroll.schedule(Reveal::Animate);
                             update_cache(state, &self.value);
@@ -947,16 +954,11 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
 
                             let content = match state.is_pasting.take() {
                                 Some(content) => content,
-                                None => {
-                                    let content: String = clipboard
+                                None => Value::new(&pasted(
+                                    &clipboard
                                         .read(clipboard::Kind::Standard)
-                                        .unwrap_or_default()
-                                        .chars()
-                                        .filter(|c| !c.is_control())
-                                        .collect();
-
-                                    Value::new(&content)
-                                }
+                                        .unwrap_or_default(),
+                                )),
                             };
 
                             let before = (self.value.to_string(), state.cursor);
@@ -974,7 +976,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                             );
 
                             state.is_pasting = Some(content);
-                            focus.updated_at = Instant::now();
+                            focus.updated_at = caret::blink_from();
                             state.toolbar = None;
                             if before != (self.value.to_string(), state.cursor) {
                                 state.scroll.schedule(Reveal::Animate);
@@ -988,7 +990,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                             state.cursor.select_all(&self.value);
 
                             if cursor_before != state.cursor {
-                                focus.updated_at = Instant::now();
+                                focus.updated_at = caret::blink_from();
 
                                 shell.request_redraw();
                             }
@@ -1011,7 +1013,15 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
 
                         state.is_pasting = None;
 
-                        if let Some(c) = text.chars().next().filter(|c| !c.is_control()) {
+                        // A U+2028 or a U+2029 (no control character) goes
+                        // in as the space a paste puts for it (`pasted`).
+                        if let Some(c) = text.chars().next().filter(|c| !c.is_control()).map(|c| {
+                            if is_line_break(c) {
+                                ' '
+                            } else {
+                                c
+                            }
+                        }) {
                             let before = snapshot(&self.value, state.cursor);
                             let mut editor = Editor::new(&mut self.value, &mut state.cursor);
 
@@ -1028,7 +1038,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                                 Kind::Typing,
                             );
 
-                            focus.updated_at = Instant::now();
+                            focus.updated_at = caret::blink_from();
                             state.toolbar = None;
                             state.scroll.schedule(Reveal::Animate);
                             update_cache(state, &self.value);
@@ -1085,7 +1095,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                                 Kind::Deleting,
                             );
 
-                            focus.updated_at = Instant::now();
+                            focus.updated_at = caret::blink_from();
                             state.toolbar = None;
                             if before != (self.value.to_string(), state.cursor) {
                                 state.scroll.schedule(Reveal::Animate);
@@ -1123,7 +1133,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                                 Kind::Deleting,
                             );
 
-                            focus.updated_at = Instant::now();
+                            focus.updated_at = caret::blink_from();
                             state.toolbar = None;
                             if before != (self.value.to_string(), state.cursor) {
                                 state.scroll.schedule(Reveal::Animate);
@@ -1162,7 +1172,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                             }
 
                             if cursor_before != state.cursor {
-                                focus.updated_at = Instant::now();
+                                focus.updated_at = caret::blink_from();
 
                                 shell.request_redraw();
                             }
@@ -1186,7 +1196,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                             }
 
                             if cursor_before != state.cursor {
-                                focus.updated_at = Instant::now();
+                                focus.updated_at = caret::blink_from();
 
                                 shell.request_redraw();
                             }
@@ -1221,7 +1231,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                             }
 
                             if cursor_before != state.cursor {
-                                focus.updated_at = Instant::now();
+                                focus.updated_at = caret::blink_from();
 
                                 shell.request_redraw();
                             }
@@ -1257,7 +1267,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                             }
 
                             if cursor_before != state.cursor {
-                                focus.updated_at = Instant::now();
+                                focus.updated_at = caret::blink_from();
 
                                 shell.request_redraw();
                             }
@@ -1292,7 +1302,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                             }
 
                             if cursor_before != state.cursor {
-                                focus.updated_at = Instant::now();
+                                focus.updated_at = caret::blink_from();
 
                                 shell.request_redraw();
                             }
@@ -1313,14 +1323,14 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                             shell.capture_event();
                         }
                         keyboard::Key::Named(key::Named::Escape) => {
-                            state.is_focused = None;
+                            state.unfocus();
                             state.is_dragging = None;
                             state.is_pasting = None;
-                            state.toolbar = None;
 
                             state.keyboard_modifiers = keyboard::Modifiers::default();
 
                             shell.capture_event();
+                            shell.request_redraw();
                         }
                         _ => {}
                     }
@@ -1369,11 +1379,14 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                             return;
                         };
 
+                        // On one line, as a paste goes in: a U+2029 the
+                        // Character Viewer or an input method committed was
+                        // kept, drawn as nothing and saved as a space.
                         let before = snapshot(&self.value, state.cursor);
                         let mut editor = Editor::new(&mut self.value, &mut state.cursor);
-                        editor.paste(Value::new(text));
+                        editor.paste(Value::new(&pasted(text)));
 
-                        focus.updated_at = Instant::now();
+                        focus.updated_at = caret::blink_from();
                         state.is_pasting = None;
                         state.toolbar = None;
                         state.scroll.schedule(Reveal::Animate);
@@ -1512,13 +1525,17 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                     focus.is_window_focused = false;
                 }
                 state.toolbar = None;
+                // No drag outlives the window's focus: its release may go
+                // to the window that took it (alt-tab on Windows), and a
+                // move anywhere in the window went on moving the selection.
+                state.is_dragging = None;
             }
             Event::Window(window::Event::Focused) => {
                 let state = state(tree);
 
                 if let Some(focus) = &mut state.is_focused {
                     focus.is_window_focused = true;
-                    focus.updated_at = Instant::now();
+                    focus.updated_at = caret::blink_from();
                     state.scroll.schedule(Reveal::Animate);
 
                     shell.request_redraw();
@@ -1547,7 +1564,8 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                         focus.now = *now;
 
                         let millis_until_redraw = CURSOR_BLINK_INTERVAL_MILLIS
-                            - (*now - focus.updated_at).as_millis() % CURSOR_BLINK_INTERVAL_MILLIS;
+                            - now.saturating_duration_since(focus.updated_at).as_millis()
+                                % CURSOR_BLINK_INTERVAL_MILLIS;
 
                         shell.request_redraw_at(
                             *now + Duration::from_millis(millis_until_redraw as u64),
@@ -1707,7 +1725,9 @@ fn edited(
 ) {
     let after = snapshot(value, cursor);
     if after.text != before.text {
-        history.record(before, kind, Instant::now());
+        // On the events' clock, as the caret's blink is timed: a test's
+        // keys handed in a second apart are two runs of typing.
+        history.record(before, kind, pan_zoom::event_time());
         history.left(after);
     }
 }
@@ -1770,9 +1790,14 @@ impl State {
         self.scroll.schedule(Reveal::Animate);
     }
 
+    /// Unfocused, its text back at its start (see `scroll`): a long name
+    /// went on showing its last words in a field the user had left. A drag
+    /// in it ends: its release may never come.
     fn unfocus(&mut self) {
         self.is_focused = None;
         self.toolbar = None;
+        self.is_dragging = None;
+        self.scroll.to_start();
     }
 
     fn move_cursor_to_front(&mut self) {
@@ -1988,6 +2013,28 @@ fn replace_paragraph(
         shaping: text::Shaping::Advanced,
         wrapping: text::Wrapping::default(),
     });
+}
+
+/// What a paste puts in the field: the clipboard's text on one line, each
+/// line or paragraph break in it a space, as the name it becomes is saved
+/// (`name::without_breaks`), a tab a space too, and any other control
+/// character dropped, as iced's field drops them. A pasted U+2029, no
+/// control character, was kept and drawn as nothing: "Long name\u{2029}copy"
+/// read "Long namecopy" in the field and was saved "Long name copy"; a
+/// pasted line feed was dropped, "Long namecopy" saved as shown. A pasted
+/// tab was dropped with the control characters, so "Lead\tvox" was saved
+/// as "Leadvox", the two words joined.
+fn pasted(content: &str) -> String {
+    without_breaks(content)
+        .chars()
+        .filter_map(|c| match c {
+            // Every other whitespace control character is a line break,
+            // already a space.
+            '\t' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect()
 }
 
 /// `_kCursorBlinkHalfPeriod`, iced's `CURSOR_BLINK_INTERVAL_MILLIS`.

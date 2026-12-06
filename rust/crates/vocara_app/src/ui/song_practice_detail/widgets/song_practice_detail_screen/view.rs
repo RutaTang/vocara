@@ -41,6 +41,7 @@ use crate::ui::core::widgets::controls::{
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
+use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::line_icon::glyphs;
 use crate::ui::core::widgets::pan_zoom::{self, Held, Scroll};
 use crate::ui::core::widgets::slide::inert;
@@ -50,8 +51,7 @@ use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::toolbar::window_backdrop;
 use crate::ui::core::widgets::visible_drop_target::{unclaimed_drop, visible_drop_target};
 use crate::ui::core::widgets::waveform_painter::{
-    crisp, line_runs, playhead_x, time_label_among, time_range_label, PlayheadPainter,
-    TimelineGridPainter,
+    crisp, line_runs, mark_time_label, playhead_x, PlayheadPainter, TimelineGridPainter,
 };
 use crate::ui::core::widgets::wrap::Wrap;
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
@@ -258,32 +258,33 @@ impl SongPracticeDetailScreen {
         let separation = vm
             .is_separating()
             .then(|| separation_overlay(vm.separation_progress(), vm.can_cancel_separation()));
-        // A closed one takes the open one's slot as it goes, taking no input.
+        // A closed one takes the open one's slot as it goes, taking no
+        // input. As it goes, and once it has gone, what it uncovers takes
+        // no second click of the double click that closed it (`closed`):
+        // a double click on Add pinned the note, then pressed the lane
+        // under the card, which opened another.
         let now = self.dialog_now;
         let editor = match (&self.note_editor, &self.closing_editor) {
-            (Some((editor, _)), _) => Some(
-                editor
-                    .view_at(self.editor_motion.fade(now))
-                    .map(Message::NoteEditor),
-            ),
-            (None, Some(going)) => Some(inert(
+            (Some((editor, _)), _) => editor
+                .view_at(self.editor_motion.fade(now))
+                .map(Message::NoteEditor),
+            (None, Some(going)) => closed(inert(
                 going.0.view_at(going.1.fade(now)).map(Message::NoteEditor),
             )),
-            (None, None) => None,
+            (None, None) => closed(Space::new()),
         };
         let picker = match (&self.picker, &self.closing_picker) {
-            (Some(open), _) => Some(
-                open.picker
-                    .view_at(self.picker_motion.fade(now))
-                    .map(Message::TechniquePicker),
-            ),
-            (None, Some(going)) => Some(inert(
+            (Some(open), _) => open
+                .picker
+                .view_at(self.picker_motion.fade(now))
+                .map(Message::TechniquePicker),
+            (None, Some(going)) => closed(inert(
                 going
                     .0
                     .view_at(going.1.fade(now))
                     .map(Message::TechniquePicker),
             )),
-            (None, None) => None,
+            (None, None) => closed(Space::new()),
         };
         let layers = stack![
             container(content)
@@ -301,20 +302,29 @@ impl SongPracticeDetailScreen {
                     .view()
                     .map(|snacks| click_through(snacks.map(super::snack_message)))
             ),
-            slot(editor),
-            slot(picker),
+            editor,
+            picker,
         ];
         // The keys nothing on the page took (`shortcuts`): Space is the
         // play button's (nothing while it is dead), Delete and Escape act on
-        // the selected clip.
+        // the selected clip. With none selected, Escape is the open lyrics
+        // editor's Cancel, as it is in its field (`lyrics_panel`), its
+        // discard prompt included: it did nothing there.
         let play = controls(&self.transport_bar(practice))
             .play
             .map(Message::Transport);
         let clip_selected = vm.selected_clip_id().is_some();
+        let lyrics_editing = vm.lyrics_open()
+            && vm.right_tab() == RightTab::Lyrics
+            && vm.lyrics_mode() == LyricsMode::Edit
+            && !vm.lyrics_focus();
         let layers = page_shortcuts(layers, move |key| match key {
             Shortcut::PlayPause => play.clone(),
             Shortcut::DeleteClip => clip_selected.then_some(Message::DeleteSelectedClip),
-            Shortcut::Deselect => clip_selected.then_some(Message::DeselectClip),
+            Shortcut::Deselect if clip_selected => Some(Message::DeselectClip),
+            Shortcut::Deselect => lyrics_editing.then_some(Message::Lyrics(
+                lyrics_panel::Message::SetLyricsMode(lyrics_panel::LyricsMode::Read),
+            )),
         });
         // A drop beside every zone (the transport, the inspector, the
         // dock): said where audio goes, not let go without a word.
@@ -720,13 +730,22 @@ impl SongPracticeDetailScreen {
     /// a cluster's list (each entry its time and the start of its text), or
     /// a technique marker's menu.
     fn marker_menu<'a>(&self, track: &AudioTrack) -> Option<Element<'a, MarkerAction>> {
-        let entry = |at: i64,
-                     others: &mut dyn Iterator<Item = i64>,
-                     text: &str,
-                     action: MarkerAction| ClusterEntry {
-            time: time_label_among(at, others),
-            text: first_words(text),
-            action,
+        // A note by its first words; a marker by its technique's name,
+        // whole, which its row cuts in the middle as names are cut: two
+        // long names that start alike read the same cut to first words.
+        // Each by its time as everywhere else (`mark_time_label`).
+        let entry = |(start, end): (i64, Option<i64>), text: &str, action: MarkerAction| {
+            let name = matches!(action, MarkerAction::ShowMarker(_));
+            ClusterEntry {
+                time: mark_time_label(start, end),
+                text: if name {
+                    text.to_string()
+                } else {
+                    first_words(text)
+                },
+                action,
+                name,
+            }
         };
         let names = &self.shown.technique_names;
         match self.menu.as_ref()? {
@@ -738,11 +757,8 @@ impl SongPracticeDetailScreen {
                 let entries = notes
                     .iter()
                     .map(|n| {
-                        let mut others =
-                            notes.iter().filter(|o| o.id != n.id).map(|o| o.position_ms);
                         entry(
-                            n.position_ms,
-                            &mut others,
+                            (n.position_ms, n.end_ms),
                             &n.content,
                             MarkerAction::EditNote(n.id.clone()),
                         )
@@ -758,13 +774,8 @@ impl SongPracticeDetailScreen {
                 let entries = markers
                     .iter()
                     .map(|m| {
-                        let mut others = markers
-                            .iter()
-                            .filter(|o| o.id != m.id)
-                            .map(|o| o.position_ms);
                         entry(
-                            m.position_ms,
-                            &mut others,
+                            (m.position_ms, m.end_ms),
                             names.of(m).name,
                             MarkerAction::ShowMarker(m.id.clone()),
                         )
@@ -777,10 +788,7 @@ impl SongPracticeDetailScreen {
                     .technique_markers
                     .iter()
                     .find(|m| m.id == *marker_id)?;
-                let time = match m.end_ms {
-                    Some(end) if end > m.position_ms => time_range_label(m.position_ms, end),
-                    _ => time_label_among(m.position_ms, std::iter::empty()),
-                };
+                let time = mark_time_label(m.position_ms, m.end_ms);
                 // By its technique's name now; a technique deleted from
                 // the library has nothing to open.
                 let name = names.of(m);
@@ -1121,6 +1129,17 @@ fn slot(layer: Option<Element<'_, Message>>) -> Element<'_, Message> {
     layer.unwrap_or_else(|| Space::new().into())
 }
 
+/// The slot of a modal (the note editor, the technique picker) once it has
+/// closed: `going` (the closed one fading out, or nothing) over the whole
+/// page, newly in place, taking no click that would be the second of the
+/// double click that closed it, from what it uncovers (`just_placed`).
+fn closed<'a>(going: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    just_placed(
+        "closed",
+        container(going).width(Length::Fill).height(Length::Fill),
+    )
+}
+
 /// `_NoWorkspace`: `child` centred under a bar with the transport's back
 /// control. Without it there was no way back at all while loading or when
 /// the practice could not be loaded, and Home's open guard, released only
@@ -1208,7 +1227,10 @@ fn separation_fill<'a>(progress: f64) -> Element<'a, Message> {
 
 /// `_SeparationOverlay`: a blocking overlay while stems are separated (a
 /// multi-minute background job). Nothing beneath takes a drop through it
-/// (said instead), nor a key, nor a tap.
+/// (said instead), nor a key, nor a tap. It comes up under the pointer of
+/// the click that confirmed the job (its dialog's button, where its own
+/// Cancel sits), so it takes no click while it settles
+/// (`confirm_dialog::settling`).
 fn separation_overlay<'a>(progress: Option<f64>, can_cancel: bool) -> Element<'a, Message> {
     use crate::ui::core::widgets::confirm_dialog;
     use crate::ui::core::widgets::controls::secondary_button;
@@ -1257,9 +1279,10 @@ fn separation_overlay<'a>(progress: Option<f64>, can_cancel: bool) -> Element<'a
         .center_y(Length::Fill)
         .style(fill(theme::DIALOG_BARRIER));
     // Its part of the title-bar band stays the window's.
-    holds_keyboard(window_backdrop(visible_drop_target(barrier, |_| {
-        Message::RefusedDrop(WAIT_FOR_SEPARATION)
-    })))
+    confirm_dialog::settling(holds_keyboard(window_backdrop(visible_drop_target(
+        barrier,
+        |_| Message::RefusedDrop(WAIT_FOR_SEPARATION),
+    ))))
 }
 
 /// The toast: the shared floating snack bar (`snack::floating_bar`, set 16
@@ -1320,6 +1343,7 @@ fn section_row<'a>(
             content: content.into(),
             lines: playhead,
             clear: last_control,
+            tint: Tint::Clear,
         }))
         .height(Length::Fill),
         container(Space::new())
@@ -1426,6 +1450,7 @@ fn hint_lines(row: Element<'_, Message>, playhead: SectionPlayhead) -> Element<'
         content: row,
         lines: playhead,
         clear: hint_line,
+        tint: Tint::Under,
     })
 }
 
@@ -2062,6 +2087,21 @@ struct SectionLines<'a> {
     /// Where in the content's layout the box the lines stay clear of is
     /// ([`last_control`], [`hint_line`]).
     clear: fn(iced::advanced::Layout<'_>) -> Option<Rectangle>,
+    /// Whether the loop's tint keeps clear of that box too.
+    tint: Tint,
+}
+
+/// Where the loop's tint goes on a row whose lines keep clear of a box
+/// ([`section_marks`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tint {
+    /// Clear of it, as the lines are: a section row's controls, through a
+    /// ghost button of which ("New bus") it showed.
+    Clear,
+    /// Under it, evenly: a drop hint's line, on the hint's own box. Kept
+    /// off it there, it left an untinted dark box round "Drag a backing
+    /// track here, or click to browse" in the loop's band.
+    Under,
 }
 
 /// A section row's controls: the last of its content's row, if any.
@@ -2080,14 +2120,16 @@ const LINES_CLEARANCE: f32 = 4.0;
 /// What a section row draws under its content, as `(x, width, colour)`
 /// strips down the row, on a timeline part `w` wide from `x0`: the loop's
 /// tint, then its edges and the playhead, each a 1 px line, but none
-/// across the `controls`' box (and [`LINES_CLEARANCE`] beside it). Under a
-/// control with no fill of its own (a ghost button: "New bus"), the tint
-/// showed through it, its edge splitting the button in two.
+/// across the `controls`' box (and [`LINES_CLEARANCE`] beside it), the
+/// tint too as `tint` says. Under a control with no fill of its own (a
+/// ghost button: "New bus"), the tint showed through it, its edge
+/// splitting the button in two.
 pub(super) fn section_marks(
     lines: SectionPlayhead,
     x0: f32,
     w: f64,
     controls: Option<Rectangle>,
+    tint: Tint,
 ) -> Vec<(f32, f32, Color)> {
     let clear = |x: f32| {
         controls.is_some_and(|c| x >= c.x - LINES_CLEARANCE && x <= c.x + c.width + LINES_CLEARANCE)
@@ -2097,9 +2139,10 @@ pub(super) fn section_marks(
         .loop_range
         .and_then(|range| loop_marks(range, lines.view_start_ms, lines.span_ms, w))
     {
+        let clear_of = controls.filter(|_| tint == Tint::Clear);
         let tint = alpha(Studio::ACCENT, LOOP_TINT);
         let (left, right) = (x0 + left as f32, x0 + right as f32);
-        match controls.map(|c| (c.x - LINES_CLEARANCE, c.x + c.width + LINES_CLEARANCE)) {
+        match clear_of.map(|c| (c.x - LINES_CLEARANCE, c.x + c.width + LINES_CLEARANCE)) {
             Some((from, to)) if from < right && to > left => {
                 if from > left {
                     marks.push((left, from - left, tint));
@@ -2169,7 +2212,7 @@ impl iced::advanced::Widget<Message, Theme, Renderer> for SectionLines<'_> {
         let x0 = b.x + TIMELINE_H_MARGIN + TRACK_HEADER_W;
         let w = f64::from(b.width - TRACK_HEADER_W - 2.0 * TIMELINE_H_MARGIN);
         let controls = (self.clear)(layout);
-        for (x, width, color) in section_marks(self.lines, x0, w, controls) {
+        for (x, width, color) in section_marks(self.lines, x0, w, controls, self.tint) {
             renderer.fill_quad(
                 iced::advanced::renderer::Quad {
                     bounds: Rectangle::new(Point::new(x, b.y), Size::new(width, b.height)),
@@ -2730,6 +2773,53 @@ mod animations {
         assert!(filled(&window, 195.0), "end");
     }
 
+    /// The separation overlay comes up under the click that confirmed the
+    /// job (its dialog's button, where the overlay's Cancel sits): it
+    /// settles there as a dialog does, so that click's second press does
+    /// not cancel the job it has just started, and asks for the frames that
+    /// put it on screen and for those at which it has settled.
+    #[test]
+    fn the_separation_overlay_takes_no_click_where_the_job_was_confirmed_while_it_settles() {
+        use crate::ui::core::widgets::animated::testing::redraw;
+        use crate::ui::core::widgets::confirm_dialog::{self, testing};
+        use iced::window::RedrawRequest;
+        let settle = confirm_dialog::settle();
+        let t0 = Instant::now();
+        let view = || separation_overlay(Some(0.4), true);
+        let cancel = iced_test::simulator(view())
+            .find("Cancel")
+            .expect("Cancel")
+            .bounds()
+            .center();
+        let next = std::time::Duration::from_millis(16);
+        testing::opened_by_a_click(cancel, t0);
+        let mut frames = testing::first_frames(t0).to_vec();
+        frames.extend([t0 + settle, t0 + settle + next]);
+        assert_eq!(
+            testing::frames_ask(view(), &frames),
+            [
+                RedrawRequest::NextFrame,
+                RedrawRequest::NextFrame,
+                RedrawRequest::At(t0 + settle),
+                RedrawRequest::NextFrame,
+                RedrawRequest::Wait,
+            ]
+        );
+        let cancels = |then: &[Instant]| {
+            let mut ui = iced_test::simulator(view());
+            ui.point_at(cancel);
+            let _ = ui.simulate(testing::shown(t0));
+            let _ = ui.simulate(then.iter().map(|&at| redraw(at)));
+            let _ = ui.simulate(iced_test::simulator::click());
+            ui.into_messages()
+                .filter(|m| matches!(m, Message::CancelSeparation))
+                .count()
+        };
+        assert_eq!(cancels(&[]), 0, "settling");
+        assert_eq!(cancels(&[t0 + settle]), 0, "at its end");
+        assert_eq!(cancels(&[t0 + settle, t0 + settle + next]), 1, "settled");
+    }
+
     // The lane list's `Listener`: `onPointerPanZoomUpdate`'s `panDelta.dx`
     // and `onPointerSignal`'s scroll delta pan the view; the momentum
     // after a swipe reaches no `Listener`.
@@ -2995,6 +3085,54 @@ mod animations {
         assert!(x_of(clear) < line.x - 10.0, "{line:?}");
         assert!(drawn(clear, middle));
         assert!(drawn(clear, 2.0));
+    }
+
+    // With Loop on and the loop across the empty backing lane, the loop's
+    // tint was kept off the hint's line as the lines are, which left an
+    // untinted dark box round "Drag a backing track here, or click to
+    // browse". The tint runs on under it, as evenly as beside it; the
+    // loop's edges still stop clear of it.
+    #[test]
+    fn the_loops_tint_runs_evenly_under_a_drop_hints_line() {
+        const HINT: &str = "Drag a backing track here, or click to browse";
+        let x0 = TIMELINE_H_MARGIN + TRACK_HEADER_W;
+        let w = 1000.0;
+        let size = Size::new(x0 + w + TIMELINE_H_MARGIN, TRACK_ROW_HEIGHT);
+        let view = |loop_range: Option<(i64, i64)>| {
+            hint_lines(
+                hint_row(Icon::Music, HINT, false, Message::Browse(DropZone::Backing)),
+                SectionPlayhead {
+                    position_ms: -1,
+                    span_ms: 10_000,
+                    view_start_ms: 0,
+                    loop_range,
+                },
+            )
+        };
+        let line = iced_test::Simulator::with_size(iced::Settings::default(), size, view(None))
+            .find(HINT)
+            .expect("the hint's line")
+            .bounds();
+        let drawn = |loop_range: Option<(i64, i64)>| {
+            let mut window = Frames::new(size);
+            window.frame(view(loop_range), &[], Instant::now());
+            window
+        };
+        let plain = drawn(None);
+        let looped = drawn(Some((0, 9_900)));
+        // Clear of any glyph: just above the line, in the line's box.
+        let under = Point::new(line.center_x(), line.y - 1.0);
+        let beside = Point::new(line.x + line.width + 40.0, line.y - 1.0);
+        assert_ne!(
+            looped.pixel(beside),
+            plain.pixel(beside),
+            "beside it, tinted"
+        );
+        assert_eq!(
+            looped.pixel(under),
+            looped.pixel(beside),
+            "under it, as beside it"
+        );
     }
 
     // A lane's tab strip scrolls sideways itself (on a narrow lane): a swipe

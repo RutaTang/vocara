@@ -26,7 +26,7 @@ use vocara_model::models::voice_metrics::{note_name_for_midi, VoiceMetrics, Voic
 use vocara_model::util::dart_num::{clamp_f64, round_to_i64};
 use vocara_services::monitor_service::MonitorService;
 
-use super::analysis_lanes::{LoudnessLanePainter, DYNAMICS_DBFS};
+use super::analysis_lanes::{loudness_peak_of, LoudnessLanePainter, DYNAMICS_DBFS};
 use super::voiceprint_view::{
     header_row, nothing_to_show, plot_well, readout, scrolls_when_short, Readout, Swatch,
     READOUT_GAP, TAB_PADDING,
@@ -66,6 +66,10 @@ pub const DYNAMICS_EMPTY_HINT: &str = "Sing a passage to see your dynamics.";
 
 /// The Dynamics tab on Live before the mic has heard enough.
 pub const LIVE_DYNAMICS_HINT: &str = "Sing into the mic to measure your live dynamics.";
+
+/// What the loudness plot says over a take (or the mic) whose loudest
+/// moment lies under its scale's foot ([`below_scale`]).
+pub const BELOW_SCALE_HINT: &str = "Quieter than −60 dBFS, below this scale.";
 
 /// The live hint `_profileGuard` would show the Dynamics tab, which shows the
 /// live panel instead before it gets there.
@@ -189,26 +193,30 @@ pub fn dynamics_view<'a, M: 'a>(src: &dyn AnalysisSource) -> Element<'a, M> {
         let start_ms = src.analysis_start_ms();
         let span_ms = src.analysis_duration_ms();
         let position_ms = i64::try_from(src.position().as_millis()).unwrap_or(i64::MAX);
+        let peak = loudness_peak_of(&m);
         // Scrolling on a short dock, where the chart was crushed to a line.
         scrolls_when_short("dock-dynamics", move || {
-            let curve = dbfs_plot(stack![
-                LoudnessLanePainter {
-                    metrics: Arc::clone(&m),
-                    timeline_duration_ms: span_ms,
-                    start_ms: 0,
-                    view_start_ms: 0,
-                }
-                .view(),
-                canvas_widget(PlayheadPainter {
-                    position_ms,
-                    timeline_duration_ms: span_ms,
-                    color: Studio::PLAYHEAD,
-                    show_head: false,
-                    start_ms,
-                })
-                .width(Length::Fill)
-                .height(Length::Fill),
-            ]);
+            let curve = dbfs_plot(
+                stack![
+                    LoudnessLanePainter {
+                        metrics: Arc::clone(&m),
+                        timeline_duration_ms: span_ms,
+                        start_ms: 0,
+                        view_start_ms: 0,
+                    }
+                    .view(),
+                    canvas_widget(PlayheadPainter {
+                        position_ms,
+                        timeline_duration_ms: span_ms,
+                        color: Studio::PLAYHEAD,
+                        show_head: false,
+                        start_ms,
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+                ],
+                peak,
+            );
             column![
                 header_row("Loudness over time", None, 0.0),
                 dynamics_stats(p.dynamic_range_db(), p.soft_db, p.loud_db),
@@ -307,6 +315,15 @@ fn live_dynamics_panel<'a, M: 'a>(monitor: &MonitorService) -> Element<'a, M> {
         .height(Length::Fill)
         .into();
     }
+    // The plot shows only once enough voiced frames came, each over the
+    // voice-activity floor (−47 dBFS), so its peak is over the scale's
+    // foot today. It shares the take's note all the same, should that
+    // floor move.
+    let peak = loud
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .reduce(f64::max);
     scrolls_when_short("dock-dynamics-live", move || {
         column![
             header_row("Loudness (live)", Some(live_badge()), 0.0),
@@ -316,6 +333,7 @@ fn live_dynamics_panel<'a, M: 'a>(monitor: &MonitorService) -> Element<'a, M> {
                 canvas_widget(LiveLoudnessPainter { loud: loud.clone() })
                     .width(Length::Fill)
                     .height(Length::Fill),
+                peak,
             ),
         ]
         .padding(TAB_PADDING)
@@ -593,28 +611,112 @@ pub fn dyn_scale_marks() -> Vec<(f64, String)> {
 
 /// `plot` (the take's loudness or the mic's) on the dBFS scale: its labels
 /// left of the well ([`DynScaleLabels`]), its guides under the plot
-/// ([`DynGuides`]).
-fn dbfs_plot<'a, M: 'a>(plot: impl Into<Element<'a, M>>) -> Element<'a, M> {
+/// ([`DynGuides`]), and over it [`BELOW_SCALE_HINT`] when its loudest
+/// reading, `peak`, lies under the scale ([`below_scale`]).
+fn dbfs_plot<'a, M: 'a>(plot: impl Into<Element<'a, M>>, peak: Option<f64>) -> Element<'a, M> {
+    let mut well = stack![
+        canvas_widget(DynGuides)
+            .width(Length::Fill)
+            .height(Length::Fill),
+        plot.into(),
+    ];
+    if below_scale(peak) {
+        well = well.push(center(
+            text(BELOW_SCALE_HINT)
+                .size(type_scale::BODY)
+                .color(Studio::TEXT_FAINT),
+        ));
+    }
     row![
         canvas_widget(DynScaleLabels)
             .width(DYN_AXIS_WIDTH)
             .height(Length::Fill),
-        plot_well(stack![
-            canvas_widget(DynGuides)
-                .width(Length::Fill)
-                .height(Length::Fill),
-            plot.into(),
-        ]),
+        plot_well(well),
     ]
     .width(Length::Fill)
     .height(Length::Fill)
     .into()
 }
 
-/// The loudness plot's dBFS labels ([`dyn_scale_marks`]) in `TEXT_FAINT`,
+/// Whether a plot whose loudest reading is `peak` (dBFS) lies wholly under
+/// the scale's foot. A take that quiet still has frames counted as sung
+/// (their gate is under the take's own loudest), and drawn flat on the
+/// foot, with the span bar's ends pinned there, it read as silence, or as
+/// a fault, with nothing saying why.
+pub fn below_scale(peak: Option<f64>) -> bool {
+    peak.is_some_and(|peak| peak < DYN_LO)
+}
+
+/// A label of the loudness plot's scale, as [`dyn_scale_labels`] places it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DynLabel {
+    /// Its level (dBFS).
+    pub db: f64,
+    /// What it reads.
+    pub text: String,
+    /// How it sits on its level's height: hanging from it (the top's),
+    /// standing on it (the foot's) or centred on it.
+    pub align_y: Vertical,
+    /// Its box's top and bottom, down from the plot's top.
+    pub top: f64,
+    pub bottom: f64,
+}
+
+/// The least room between two of the loudness plot's scale labels: two
+/// that touched read as one.
+const DYN_LABEL_GAP: f64 = 2.0;
+
+/// The labels of the loudness plot's scale ([`dyn_scale_marks`]) on a plot
+/// `height` tall, for labels `label_height` tall: the top's ("0 dBFS")
+/// hanging from the plot's top and the foot's ("−60") standing on its
+/// foot, both always, and between them the marks at the shortest regular
+/// stride (every mark, every second, every third…) at which each label,
+/// those between centred on their guides, clears the next by
+/// [`DYN_LABEL_GAP`]. All six were drawn at any height: on the smallest
+/// dock's plot, about 60 px tall, "0 dBFS" overlapped "−12" and "−48"
+/// overlapped "−60". Each mark kept wherever it fit read as uneven steps
+/// at middle heights (0, −24, −36, −60). The guides stay at every mark.
+/// (Only a plot under two labels' height, which no dock leaves it, would
+/// have its two ends meet.)
+pub fn dyn_scale_labels(height: f64, label_height: f64) -> Vec<DynLabel> {
+    let marks = dyn_scale_marks();
+    let last = marks.len().saturating_sub(1);
+    let placed: Vec<DynLabel> = marks
+        .into_iter()
+        .enumerate()
+        .map(|(i, (db, text))| {
+            let y = dyn_plot_y(db, height);
+            let (align_y, top) = match i {
+                0 => (Vertical::Top, y),
+                i if i == last => (Vertical::Bottom, y - label_height),
+                _ => (Vertical::Center, y - label_height / 2.0),
+            };
+            DynLabel {
+                db,
+                text,
+                align_y,
+                top,
+                bottom: top + label_height,
+            }
+        })
+        .collect();
+    let at_stride =
+        |stride: usize| -> Vec<usize> { (0..last).step_by(stride).chain([last]).collect() };
+    let fits = |kept: &Vec<usize>| {
+        kept.windows(2)
+            .all(|pair| placed[pair[0]].bottom + DYN_LABEL_GAP <= placed[pair[1]].top)
+    };
+    let kept = (1..=last.max(1))
+        .map(at_stride)
+        .find(fits)
+        .unwrap_or_else(|| vec![0, last]);
+    kept.into_iter().map(|i| placed[i].clone()).collect()
+}
+
+/// The loudness plot's dBFS labels ([`dyn_scale_labels`]) in `TEXT_FAINT`,
 /// right-aligned 6 px from the column's edge at their levels' heights: the
 /// top's hanging from the plot's top, the foot's standing on its foot, the
-/// rest centred on their guides.
+/// rest centred on their guides, those that fit.
 struct DynScaleLabels;
 
 impl<M> canvas::Program<M> for DynScaleLabels {
@@ -629,27 +731,20 @@ impl<M> canvas::Program<M> for DynScaleLabels {
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
         let size = bounds.size();
+        let font = tabular_font(font::REGULAR);
+        let label_height = text::line_box(font, type_scale::AXIS, text::NATURAL).height;
         vec![cache.draw(renderer, size, |frame| {
-            let marks = dyn_scale_marks();
-            let last = marks.len().saturating_sub(1);
-            for (i, (db, label)) in marks.into_iter().enumerate() {
-                let align_y = match i {
-                    0 => Vertical::Top,
-                    i if i == last => Vertical::Bottom,
-                    _ => Vertical::Center,
-                };
+            let height = f64::from(size.height);
+            for label in dyn_scale_labels(height, f64::from(label_height)) {
                 frame.fill_text(canvas::Text {
-                    content: label,
-                    position: Point::new(
-                        size.width - 6.0,
-                        dyn_plot_y(db, f64::from(size.height)) as f32,
-                    ),
+                    content: label.text,
+                    position: Point::new(size.width - 6.0, dyn_plot_y(label.db, height) as f32),
                     color: Studio::TEXT_FAINT,
                     size: Pixels(type_scale::AXIS),
                     line_height: text::NATURAL,
-                    font: tabular_font(font::REGULAR),
+                    font,
                     align_x: Alignment::Right,
-                    align_y,
+                    align_y: label.align_y,
                     ..canvas::Text::default()
                 });
             }

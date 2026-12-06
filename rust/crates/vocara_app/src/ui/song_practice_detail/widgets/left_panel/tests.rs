@@ -417,6 +417,49 @@ fn a_send_pulled_all_the_way_down_is_off_not_at_minus_48_db() {
     assert_eq!(messages.last(), Some(&Message::CommitFx));
 }
 
+// A send's level had no double click back to 0 dB, where the volume
+// slider beside it, the faders and the FX sliders all go back to theirs.
+#[test]
+fn a_double_click_puts_a_send_back_at_0_db() {
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
+    let mut t = with_sends(vocal("t1"), &["a"]);
+    t.sends[0].level_db = -32.0;
+    let vm = Vm::new().track(t).buses(vec![bus("a", "Reverb")]);
+    let mut ui = ui();
+    let target = bounds(&mut ui, &vm, "Reverb");
+    // On the level's slider (see the test above), off its knob.
+    let y = target.center_y() + 11.0 + 12.0;
+    ui.point_at(Point::new(14.0 + 62.0 + 8.0 + 20.0, y));
+    // The clicks at successive ticks of the clock the slider times them
+    // by: a double click however busy the machine.
+    let mut click = || handled_at(tick(), || ui.run(vm.view(), [press(), release()]));
+    let first = click();
+    assert_ne!(send_levels(&first).last(), Some(&0.0), "{first:?}");
+    let second = click();
+    assert_eq!(send_levels(&second), [0.0], "{second:?}");
+    assert_eq!(second.last(), Some(&Message::CommitFx));
+}
+
+// A send's level slider's tooltip read "Double-click to reset" with nothing
+// above it to say what it would reset, where the volume's names it.
+#[test]
+fn a_sends_level_tip_names_it_above_its_reset() {
+    use crate::ui::core::widgets::controls::RESET_HINT;
+    use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
+    let vm = Vm::new()
+        .track(with_sends(vocal("t1"), &["a"]))
+        .buses(vec![bus("a", "Reverb")]);
+    let target = bounds(&mut ui(), &vm, "Reverb");
+    // On the level's slider (see the tests above).
+    let at = Point::new(14.0 + 62.0 + 8.0 + 20.0, target.center_y() + 11.0 + 12.0);
+    assert!(tip_reads(
+        WINDOW,
+        at,
+        vm.view(),
+        &format!("{SEND_LEVEL_TIP}\n{RESET_HINT}")
+    ));
+}
+
 #[test]
 fn the_add_menu_offers_only_buses_no_slot_already_feeds() {
     let mut vm = Vm::new().track(with_sends(vocal("t1"), &["a"])).buses(vec![
@@ -1048,6 +1091,20 @@ fn an_in_tune_straight_take_reads_as_such() {
     );
     assert_eq!(cells[0].dot, Some(GOOD));
     assert_eq!(cells[1].dot, None);
+    // The Singer's formant says what it weighs, and that the Timbre tab's
+    // Ring weighs the same ring another way.
+    let tips: Vec<Option<&str>> = cells.iter().map(|c| c.tip).collect();
+    assert_eq!(
+        tips,
+        vec![
+            None,
+            None,
+            None,
+            Some(voiceprint_view::SINGERS_FORMANT_TIP),
+            None,
+            None
+        ]
+    );
     let tabs: Vec<DockTab> = cells.iter().map(|c| c.tab).collect();
     assert_eq!(
         tabs,
@@ -1081,6 +1138,43 @@ fn an_in_tune_straight_take_reads_as_such() {
     ] {
         assert!(shown.contains(&t.to_string()), "{t} in {shown:?}");
     }
+}
+
+// The Summary's Singer's formant card read beside the Timbre tab's Ring
+// with nothing to tell the two apart. Its tip says what it weighs.
+#[test]
+fn the_singers_formant_card_reads_what_it_weighs_in_a_tooltip() {
+    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
+    let take = vocal("t1");
+    let m = sung(220.0, 0.0, 0.0, 120);
+    let p = profile();
+    let l = ltas(8.4, -12.5);
+    let reg = register();
+    let s = VoiceSummary {
+        metrics: Some(&m),
+        profile: Some(&p),
+        register: Some(&reg),
+        ltas: Some(&l),
+        ..summary(&take)
+    };
+    let size = Size::new(PANEL_WIDTH * 2.0, 600.0);
+    let mut ui = iced_test::Simulator::with_size(Settings::default(), size, voice_summary_view(s));
+    let card = |ui: &mut iced_test::Simulator<'_, Message>, label: &str| {
+        ui.find(label).expect("the card").bounds().center()
+    };
+    let formant = card(&mut ui, "Singer\u{2019}s formant");
+    let clarity = card(&mut ui, "Clarity");
+    let view = || {
+        voice_summary_view(VoiceSummary {
+            metrics: Some(&m),
+            profile: Some(&p),
+            register: Some(&reg),
+            ltas: Some(&l),
+            ..summary(&take)
+        })
+    };
+    assert!(tip_fades_in(size, formant, view));
+    assert!(!tip_fades_in(size, clarity, view));
 }
 
 #[test]

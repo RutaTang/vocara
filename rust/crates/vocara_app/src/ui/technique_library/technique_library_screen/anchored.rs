@@ -10,6 +10,9 @@
 //! while it is open nothing beneath sees the pointer or the keyboard. The menu is drawn
 //! from the current state on every view, so a reload landing while it is
 //! open updates it (Dart rebuilt it with a `ListenableBuilder` for that).
+//! It opens scrolled to its current row (`current_row`), as a macOS pop-up
+//! menu opens at its checked item: it opened at its top, the checked tag
+//! out of sight below.
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{tree, Operation, Tree};
@@ -19,6 +22,8 @@ use iced::{
 };
 
 use crate::ui::core::widgets::gesture::{any_tap_event, barrier_holds, AnyTap};
+use crate::ui::core::widgets::handed_on;
+use crate::ui::song_practice_detail::widgets::mixer_shared::reveal_current;
 
 /// The gap between the trigger's bottom and the menu.
 pub const GAP: f32 = 6.0;
@@ -76,11 +81,11 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for Anchored<'a, M> {
     }
 
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<AnyTap>()
+        tree::Tag::of::<Barrier>()
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(AnyTap::default())
+        tree::State::new(Barrier::default())
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -93,7 +98,7 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for Anchored<'a, M> {
     fn diff(&self, tree: &mut Tree) {
         if self.menu.is_none() {
             // The barrier's tap goes with the menu.
-            *tree.state.downcast_mut::<AnyTap>() = AnyTap::default();
+            *tree.state.downcast_mut::<Barrier>() = Barrier::default();
         }
         tree.children.resize_with(2, Tree::empty);
         tree.children[0].diff(&self.trigger);
@@ -202,13 +207,19 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for Anchored<'a, M> {
             return None;
         };
         match &mut self.menu {
-            Some(menu) => Some(overlay::Element::new(Box::new(Menu {
-                menu,
-                tree: menu_tree,
-                anchor: layout.bounds() + translation,
-                barrier: state.downcast_mut::<AnyTap>(),
-                on_dismiss: self.on_dismiss.clone(),
-            }))),
+            Some(menu) => {
+                let Barrier { tap, own, laid_out } = state.downcast_mut::<Barrier>();
+                Some(overlay::Element::new(Box::new(Menu {
+                    menu,
+                    tree: menu_tree,
+                    anchor: layout.bounds() + translation,
+                    barrier: tap,
+                    own,
+                    laid_out,
+                    seen: handed_on::Seen::default(),
+                    on_dismiss: self.on_dismiss.clone(),
+                })))
+            }
             None => self.trigger.as_widget_mut().overlay(
                 trigger_tree,
                 layout,
@@ -226,6 +237,17 @@ impl<'a, M: Clone + 'a> From<Anchored<'a, M>> for Element<'a, M, Theme, Renderer
     }
 }
 
+/// The menu's barrier: a tap on it in flight, and what the open menu
+/// shows under the pointer, for the overlays it hands on to report
+/// (`handed_on`).
+#[derive(Debug, Default)]
+struct Barrier {
+    tap: AnyTap,
+    own: mouse::Interaction,
+    /// The open menu has been laid out (scrolled to its current row).
+    laid_out: bool,
+}
+
 /// The open menu over the whole window.
 struct Menu<'a, 'b, M> {
     menu: &'b mut Element<'a, M, Theme, Renderer>,
@@ -233,6 +255,12 @@ struct Menu<'a, 'b, M> {
     anchor: Rectangle,
     /// A tap on the barrier in flight.
     barrier: &'b mut AnyTap,
+    /// What the menu shows under the pointer ([`Barrier::own`]).
+    own: &'b mut mouse::Interaction,
+    /// [`Barrier::laid_out`].
+    laid_out: &'b mut bool,
+    /// Where the overlays it hands on saw the pointer (`handed_on`).
+    seen: handed_on::Seen,
     on_dismiss: M,
 }
 
@@ -250,9 +278,14 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for Menu<'_, '_, M> {
             .as_widget_mut()
             .layout(self.tree, renderer, &limits);
         let at = position(self.anchor, node.size(), bounds);
+        let node = node.move_to(at);
+        // Opened, scrolled to its current row.
+        if !std::mem::replace(self.laid_out, true) {
+            reveal_current(self.menu, self.tree, &node, renderer);
+        }
         // The node spans the window (the barrier); its one child is the
         // menu.
-        layout::Node::with_children(bounds, vec![node.move_to(at)])
+        layout::Node::with_children(bounds, vec![node])
     }
 
     fn draw(
@@ -263,6 +296,7 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for Menu<'_, '_, M> {
         layout: Layout<'_>,
         cursor: mouse::Cursor,
     ) {
+        let cursor = handed_on::cursor(cursor, &self.seen);
         let Some(menu) = layout.children().next() else {
             return;
         };
@@ -288,15 +322,25 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for Menu<'_, '_, M> {
     // The menu's own overlays (a tooltip in one of its rows), handed on:
     // without, none would show, as a cut name's tip in the marker menu's
     // header never did.
+    //
+    // Handed on as they are, a tip showing over the menu took the pointer's
+    // interaction from it, and the page beneath had the real cursor
+    // (`handed_on`).
     fn overlay<'c>(
         &'c mut self,
         layout: Layout<'c>,
         renderer: &Renderer,
     ) -> Option<overlay::Element<'c, M, Theme, Renderer>> {
+        self.seen.set(None);
         let menu = layout.children().next()?;
-        self.menu
-            .as_widget_mut()
-            .overlay(self.tree, menu, renderer, &layout.bounds(), Vector::ZERO)
+        let overlay = self.menu.as_widget_mut().overlay(
+            self.tree,
+            menu,
+            renderer,
+            &layout.bounds(),
+            Vector::ZERO,
+        )?;
+        Some(handed_on::wrap(overlay, *self.own, &self.seen))
     }
 
     fn update(
@@ -308,6 +352,13 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for Menu<'_, '_, M> {
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, M>,
     ) {
+        // The pointer, and what the menu shows under it, for the overlays
+        // it hands on to report.
+        let cursor = handed_on::cursor(cursor, &self.seen);
+        let own = overlay::Overlay::<M, Theme, Renderer>::mouse_interaction(
+            self, layout, cursor, renderer,
+        );
+        *self.own = own;
         let Some(menu) = layout.children().next() else {
             return;
         };

@@ -75,9 +75,11 @@ use crate::ui::core::theme::{self, bare_button, boxed, font, height, radius, typ
 use crate::ui::core::widgets::animated::animated_container;
 use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
 use crate::ui::core::widgets::controls::{icon_button, popup_button};
-use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable, Fading};
+use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, scrollable, Fading};
+use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::line_icon::glyphs;
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
+use crate::ui::core::widgets::on_escape::on_escape_back;
 use crate::ui::core::widgets::studio_button::studio_button;
 use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -85,6 +87,7 @@ use crate::ui::core::widgets::text_field::text_input;
 use crate::ui::core::widgets::toolbar;
 use crate::ui::home::widgets::practice_project_card::{card_look, FILL_HOVERED};
 use crate::ui::snack::{fixed_bar, SnackEvent, SnackQueue, SnackStyle};
+use crate::ui::song_practice_detail::widgets::mixer_shared::current_row;
 use crate::ui::{Screen, SnackBar, Update};
 use crate::util::ActionError;
 
@@ -206,6 +209,8 @@ pub enum Message {
     /// A card's tag chip: filter to that tag, or, the tag the library is
     /// filtered by, show every technique again.
     TapTag(String),
+    /// The empty result's Clear: the search and the tag filter cleared.
+    ClearFilters,
     /// "New technique": ask for a name.
     NewTechnique,
     /// The new-technique dialog closed: the name to create, or `None`.
@@ -376,6 +381,11 @@ impl TechniqueLibraryScreen {
             Message::TapTag(tag) => {
                 let active = self.vm.is_tag_active(&tag);
                 self.vm.set_tag((!active).then_some(tag));
+                Step::none()
+            }
+            Message::ClearFilters => {
+                self.vm.set_query(String::new());
+                self.vm.set_tag(None);
                 Step::none()
             }
             Message::NewTechnique => self.show_new_technique_dialog().into(),
@@ -583,7 +593,10 @@ impl TechniqueLibraryScreen {
 
     /// The tag filter's menu (`DESIGN.md`, Menus): "All tags", "Untagged"
     /// when some technique has no tag, then every tag with its count; the
-    /// active filter checked.
+    /// active filter checked. A long one scrolls as the app's other menus
+    /// do: under the app's scrollbar, cut half a row into a row, and opened
+    /// scrolled to the checked row (`anchored`). It showed no sign that it
+    /// scrolled, and opened at its top, the checked tag out of sight.
     fn tag_menu(&self) -> Element<'_, Message> {
         let vm = &self.vm;
         let mut items = Column::new().width(Length::Fill).push(menu_item(
@@ -602,6 +615,17 @@ impl TechniqueLibraryScreen {
             ));
         }
         let facets = vm.tag_facets();
+        let above = if untagged > 0 { 2 } else { 1 };
+        // The checked row, which the menu opens scrolled to.
+        let checked = match vm.active_tag() {
+            Some(UNTAGGED_FILTER) if untagged > 0 => 1,
+            Some(_) => facets
+                .iter()
+                .position(|facet| vm.is_tag_active(&facet.tag))
+                .map_or(0, |i| above + i),
+            None => 0,
+        };
+        let cap = tag_menu_cap(above, facets.len(), checked);
         if !facets.is_empty() {
             // A 1 px separator, 4 above and below.
             items = items.push(container(rule()).padding([4, 6]));
@@ -615,9 +639,9 @@ impl TechniqueLibraryScreen {
                 Message::PickTag(Some(facet.tag)),
             ));
         }
-        container(no_scrollbar(scrollable(items.padding(4))))
+        container(fading_scrollbar(scrollable(items.padding(MENU_PADDING))))
             .width(MENU_WIDTH)
-            .max_height(440)
+            .max_height(cap)
             .style(theme::menu)
             .clip(true)
             .into()
@@ -654,10 +678,25 @@ impl TechniqueLibraryScreen {
         .into()
     }
 
+    /// The cards, or what stands in for them. Each swaps in place for
+    /// another as a click changes it (the cards where the empty result's
+    /// Clear or Retry was, or where the tag menu's row was), and takes no
+    /// second click of that click's double click: it opened a technique.
     fn body(&self) -> Element<'_, Message> {
         let vm = &self.vm;
+        let filter = (vm.active_tag().map(str::to_owned), self.tag_menu);
+        let (kind, body) = self.body_now();
+        just_placed((kind, filter), body)
+    }
+
+    /// [`Self::body`], with what it shows.
+    fn body_now(&self) -> (&'static str, Element<'_, Message>) {
+        let vm = &self.vm;
         if vm.load().running() && vm.all().is_empty() {
-            return center(spinner(36.0, 4.0, Studio::TEXT_SECONDARY)).into();
+            return (
+                "loading",
+                center(spinner(36.0, 4.0, Studio::TEXT_SECONDARY)).into(),
+            );
         }
         // A failed list read must read as an error (with Retry), never
         // collapse into the empty state — otherwise a load failure looks
@@ -666,31 +705,43 @@ impl TechniqueLibraryScreen {
         // is cached: with techniques already on screen, a failed refresh
         // shouldn't blank them out.
         if vm.load().error() && vm.all().is_empty() {
-            return error_state();
+            return ("error", error_state());
         }
         if vm.all().is_empty() {
-            return empty_state();
+            return ("empty", empty_state());
         }
         if vm.filtered().is_empty() {
-            // The heading stays, so the filter can still be changed.
-            return column![
-                container(self.heading()).padding(Padding {
-                    bottom: 0.0,
-                    ..LIBRARY_PADDING
-                }),
-                center(
-                    studio_text(no_match(
-                        !dart_string::trim(vm.query()).is_empty(),
-                        vm.active_tag().is_some(),
-                    ))
-                    .size(type_scale::BODY)
-                    .line_height(iced::Pixels(18.0))
-                    .color(Studio::TEXT_FAINT),
-                ),
-            ]
-            .into();
+            let searching = !dart_string::trim(vm.query()).is_empty();
+            let filtering = vm.active_tag().is_some();
+            // The heading stays, so the filter can still be changed, and a
+            // Clear under the line gives every technique back: the way out
+            // was the search field's x or the tag menu.
+            return (
+                "no match",
+                column![
+                    container(self.heading()).padding(Padding {
+                        bottom: 0.0,
+                        ..LIBRARY_PADDING
+                    }),
+                    center(
+                        column![
+                            studio_text(no_match(searching, filtering))
+                                .size(type_scale::BODY)
+                                .line_height(iced::Pixels(18.0))
+                                .color(Studio::TEXT_FAINT),
+                            Space::new().height(14),
+                            studio_button(
+                                clear_label(searching, filtering),
+                                Message::ClearFilters,
+                            ),
+                        ]
+                        .align_x(Horizontal::Center),
+                    ),
+                ]
+                .into(),
+            );
         }
-        grid(self)
+        ("cards", grid(self))
     }
 }
 impl Screen for TechniqueLibraryScreen {
@@ -719,6 +770,9 @@ impl Screen for TechniqueLibraryScreen {
                 .width(Length::Fill)
                 .height(Length::Fill)
         ];
+        // Escape is the back button's, once the search field and the tag
+        // menu have had theirs: it did nothing.
+        let page = on_escape_back(page, Message::Back);
         let mut layers = stack![container(page)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -775,6 +829,15 @@ pub fn no_match(searching: bool, filtering: bool) -> &'static str {
     }
 }
 
+/// The empty result's Clear, named for what it clears.
+pub fn clear_label(searching: bool, filtering: bool) -> &'static str {
+    match (searching, filtering) {
+        (true, false) => "Clear search",
+        (true, true) => "Clear search and filter",
+        (false, _) => "Clear filter",
+    }
+}
+
 /// The search field (`DESIGN.md`, Text fields): 28 px, the field's own
 /// well (its outline the accent at 60 % while focused), a 13 px search
 /// glyph in `TEXT_FAINT` inside it at the left, 12 px text. While it holds
@@ -826,8 +889,9 @@ fn search_field(query: &str) -> Element<'_, Message> {
 /// One row of the tag menu (`DESIGN.md`, Menus): 24 px, radius 4, a
 /// `HOVER` fill under the pointer; the label at 12 px with a check before
 /// the active filter, its count in `TEXT_FAINT` pinned to the right so
-/// every row's count lines up. A label cut with "…" reads whole in a
-/// tooltip, as a chip's does: a long tag could be read nowhere in the menu.
+/// every row's count lines up. A label cut with "…" (in the middle, as
+/// every tag is) reads whole in a tooltip, as a chip's does: a long tag
+/// could be read nowhere in the menu.
 fn menu_item<'a>(
     label: String,
     count: usize,
@@ -839,7 +903,7 @@ fn menu_item<'a>(
     } else {
         Space::new().width(12).into()
     };
-    button(
+    let row = button(
         row![
             check,
             Space::new().width(6),
@@ -850,7 +914,7 @@ fn menu_item<'a>(
                     .font(if active { font::MEDIUM } else { font::REGULAR })
                     .color(Studio::TEXT_PRIMARY)
                     .width(Length::Fill)
-                    .ellipsis(1),
+                    .ellipsis_middle(),
                 &label,
             ),
             Space::new().width(10),
@@ -873,8 +937,76 @@ fn menu_item<'a>(
         },
         ..theme::menu_item(t, status)
     })
-    .on_press(on_tap)
-    .into()
+    .on_press(on_tap);
+    // The menu opens scrolled to the checked row.
+    if active {
+        current_row(row)
+    } else {
+        row.into()
+    }
+}
+
+/// The tag menu's list padding, all round.
+const MENU_PADDING: f32 = 4.0;
+/// The tallest the tag menu gets.
+const MENU_MAX_HEIGHT: f32 = 440.0;
+/// The separator under "All tags" (and "Untagged"): 4, 1 and 4 px.
+const MENU_SEPARATOR: f32 = 9.0;
+
+/// How tall the tag menu is allowed to be, with `above` rows over the
+/// separator, `tags` rows under it, and the row at `checked` (counted from
+/// the top) checked: at most [`MENU_MAX_HEIGHT`], and, when its rows go
+/// past that, cut into a row at each end that hides more, as near that
+/// row's middle as it can be, so a menu that scrolls reads as one where it
+/// is cut (`track_context_menu`'s `scrolling_list_cap`). It opens scrolled
+/// to the checked row, centred where the list allows (`anchored`), so the
+/// ends it shows depend on that row: cut only at its bottom, a menu opened
+/// scrolled to its end showed a whole row at its top, and nothing said
+/// that "All tags" lay above it.
+fn tag_menu_cap(above: usize, tags: usize, checked: usize) -> f32 {
+    let row = height::PANEL_BUTTON;
+    let separator = if tags > 0 { MENU_SEPARATOR } else { 0.0 };
+    let whole = 2.0 * MENU_PADDING + (above + tags) as f32 * row + separator;
+    if whole <= MENU_MAX_HEIGHT {
+        return MENU_MAX_HEIGHT;
+    }
+    // The top of each row, the tags' after the separator.
+    let tops: Vec<f32> = (0..above + tags)
+        .map(|i| MENU_PADDING + i as f32 * row + if i >= above { separator } else { 0.0 })
+        .collect();
+    let checked = tops.get(checked).copied().unwrap_or(MENU_PADDING);
+    // How far an edge at `y` is from the middle of the row it cuts; `None`
+    // where it cuts no row (in the separator or the padding).
+    let off_middle = |y: f32| {
+        tops.iter()
+            .find(|&&top| top <= y && y < top + row)
+            .map(|&top| (y - top - row / 2.0).abs())
+    };
+    // Each height from the most down by half pixels, over two rows: how
+    // far its ends that hide more cut from their rows' middles (the worse
+    // of the two), where the menu opens scrolled.
+    let cut = |height: f32| {
+        let y = (checked + row / 2.0 - height / 2.0).clamp(0.0, whole - height);
+        let mut worst = 0.0_f32;
+        for (hides, edge) in [(y > 0.0, y), (y + height < whole, y + height)] {
+            if hides {
+                worst = worst.max(off_middle(edge)?);
+            }
+        }
+        Some(worst)
+    };
+    (0..=(4.0 * row) as usize)
+        .map(|i| MENU_MAX_HEIGHT - i as f32 / 2.0)
+        .filter_map(|height| cut(height).map(|worst| (height, worst)))
+        // The nearest the middle; of those, the tallest (the first).
+        .fold(
+            None,
+            |best: Option<(f32, f32)>, (height, worst)| match best {
+                Some((_, best_worst)) if best_worst <= worst => best,
+                _ => Some((height, worst)),
+            },
+        )
+        .map_or(MENU_MAX_HEIGHT, |(height, _)| height)
 }
 
 /// How the grid lays out at a content `width` (the page's, its padding
@@ -1047,19 +1179,33 @@ fn card_face<'a>(t: &'a Technique, vm: &TechniqueLibraryViewModel) -> Element<'a
 /// The tags on a card: up to three, then a "+N" overflow marker, on one
 /// line (a tag past the row's end is ellipsized). Tapping one filters the
 /// library to it; tapping the one it is filtered by shows every technique,
-/// which that chip's tooltip says.
+/// which that chip's tooltip says. The tag it is filtered by comes first:
+/// fourth or later, it was hidden in "+N", and the card showed neither why
+/// it matched nor the chip that clears the filter.
 fn tag_row<'a>(tags: &'a [String], vm: &TechniqueLibraryViewModel) -> Element<'a, Message> {
     let mut row = Row::new().spacing(4).align_y(Vertical::Center);
-    for tag in tags.iter().take(MAX_CHIPS) {
+    let mut tags: Vec<&String> = tags.iter().collect();
+    if let Some(at) = tags.iter().position(|tag| vm.is_tag_active(tag)) {
+        let active = tags.remove(at);
+        tags.insert(0, active);
+    }
+    let count = tags.len();
+    for tag in tags.into_iter().take(MAX_CHIPS) {
         let active = vm.is_tag_active(tag);
         let chip = container(tag_chip(tag, active)).max_width(TAG_MAX_WIDTH);
         row = row.push(if active {
-            material_tooltip(chip, SHOW_ALL_TIP, 6.0).into()
+            // While it cuts its tag, the tip reads the tag whole as well,
+            // as every other chip's does: "Show all techniques" alone
+            // left a long tag unread anywhere on its card.
+            material_tooltip(chip, SHOW_ALL_TIP, 6.0)
+                .max_width(WHOLE_TAG_TIP_WIDTH)
+                .or_while_cut(format!("{tag}\n{SHOW_ALL_TIP}"))
+                .into()
         } else {
             with_whole_tag(chip, tag)
         });
     }
-    let overflow = tags.len().saturating_sub(MAX_CHIPS);
+    let overflow = count.saturating_sub(MAX_CHIPS);
     if overflow > 0 {
         row = row.push(
             container(
@@ -1078,27 +1224,36 @@ fn tag_row<'a>(tags: &'a [String], vm: &TechniqueLibraryViewModel) -> Element<'a
 /// A tag `chip` reading `label`, with the whole label in a tooltip while
 /// the chip cuts it short with "…" (as laid out: `when_cut`): a long tag
 /// could not be read whole anywhere.
+///
+/// A tag's text is cut in the middle wherever it shows (a card's chips,
+/// the filter's button and menu, the technique page, the picker), as a
+/// name is: its end still tells two tags that start alike apart. The chips
+/// and the menu cut at the end and the button in the middle, so one tag
+/// read two ways.
 pub(crate) fn with_whole_tag<'a, M: 'a>(
     chip: impl Into<Element<'a, M>>,
     label: &str,
 ) -> Element<'a, M> {
     material_tooltip(chip, label.to_string(), 6.0)
-        .max_width(320.0)
+        .max_width(WHOLE_TAG_TIP_WIDTH)
         .when_cut()
         .into()
 }
 
+/// How wide a tip reading a whole tag grows before it wraps.
+const WHOLE_TAG_TIP_WIDTH: f32 = 320.0;
+
 /// A tag (`DESIGN.md`: small, neutral): 18 px, radius 4, 11 px
 /// `TEXT_SECONDARY` on `CONTROL` (`TEXT_PRIMARY` under the pointer); the
 /// tag the library is filtered by on `SEGMENT_SELECTED` in `TEXT_PRIMARY`.
-/// One line: a long tag is ellipsized.
+/// One line: a long tag is cut in the middle ([`with_whole_tag`]).
 fn tag_chip(label: &str, active: bool) -> Element<'_, Message> {
     button(
         container(
             studio_text(label)
                 .size(type_scale::LABEL)
                 .line_height(iced::Pixels(type_scale::LINE))
-                .ellipsis(1),
+                .ellipsis_middle(),
         )
         .center_y(Length::Fill),
     )

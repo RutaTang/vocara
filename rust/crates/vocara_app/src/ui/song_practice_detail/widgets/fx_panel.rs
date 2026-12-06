@@ -101,10 +101,11 @@ use crate::ui::core::theme::{self, font, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::controls::{
     draw_thin_slider, parameter_row, power_colors, thin_slider_knob_x, thin_slider_value,
-    SliderGrip, KNOB, KNOB_GRAB_SLACK, POWER_SIZE, SLIDER_FILL,
+    with_reset_hint, SliderGrip, KNOB, KNOB_GRAB_SLACK, POWER_SIZE, SLIDER_FILL,
 };
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
+use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
 use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -963,16 +964,23 @@ fn module<'a>(
             }));
         }
     }
-    column![
-        container(content)
-            .width(Length::Fill)
-            .padding(MODULE_PADDING),
-        container(Space::new())
-            .width(Length::Fill)
-            .height(1)
-            .style(theme::fill(MODULE_LINE)),
-    ]
+    // On the panel's fill of its own: the module dragged to a new place in
+    // the chain is drawn over the others, and with none its rows showed
+    // through it over theirs ("Threshold" over "Threshold").
+    container(
+        column![
+            container(content)
+                .width(Length::Fill)
+                .padding(MODULE_PADDING),
+            container(Space::new())
+                .width(Length::Fill)
+                .height(1)
+                .style(theme::fill(MODULE_LINE)),
+        ]
+        .width(Length::Fill),
+    )
     .width(Length::Fill)
+    .style(theme::fill(Studio::PANEL))
     .into()
 }
 
@@ -1157,13 +1165,17 @@ impl FxSliderRow<'_> {
 impl<'a> From<FxSliderRow<'a>> for Element<'a, Message> {
     fn from(row: FxSliderRow<'a>) -> Self {
         let value = fx_value_label(row.slider.value, row.unit);
-        parameter_row(
-            row.label,
-            canvas_widget(row.slider)
-                .width(Length::Fill)
-                .height(SLIDER_HEIGHT),
-            value,
-        )
+        let resets = row.slider.reset.is_some();
+        let slider = canvas_widget(row.slider)
+            .width(Length::Fill)
+            .height(SLIDER_HEIGHT);
+        // A double click's reset, said as every resettable slider says it.
+        let slider: Element<'a, Message> = if resets {
+            material_tooltip(slider, with_reset_hint(row.label), 6.0).into()
+        } else {
+            slider.into()
+        };
+        parameter_row(row.label, slider, value)
     }
 }
 

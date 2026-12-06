@@ -249,8 +249,9 @@ pub fn practice_project_card<'a, M: Clone + 'a>(
     PopupMenu::with_menu(hover(card, trash), menu, |m| m, Opens::AtSecondaryPress).into()
 }
 
-/// The waveform band: the practice's waveform (or "No recordings yet") and
-/// its length, on the band's well, its top corners the card's.
+/// The waveform band: the practice's waveform and its length, or "No
+/// recordings yet" and none with no audio anywhere, on the band's well, its
+/// top corners the card's.
 fn band<'a, M: 'a>(
     practice: &PracticeSummary,
     preview: Option<&PracticePreview>,
@@ -271,7 +272,11 @@ fn band<'a, M: 'a>(
             ..boxed(Some(Studio::WELL), 0.0, None)
         });
     let mut layers = stack![well].width(Length::Fill).height(BAND_HEIGHT);
-    let recorded = practice.take_count > 0 || practice.has_accompaniment;
+    // Audio somewhere: a take or a backing (its preview, once read, says
+    // whether any has a clip). Takes with no clip drew a blank band, and
+    // their timeline's length as the practice's.
+    let recorded = (practice.take_count > 0 || practice.has_accompaniment)
+        && preview.is_none_or(PracticePreview::has_audio);
     if !recorded {
         layers = layers.push(
             container(
@@ -300,7 +305,11 @@ fn band<'a, M: 'a>(
             }),
         );
     }
-    if let Some(length) = preview.map(|p| p.length_ms).filter(|ms| *ms > 0) {
+    if let Some(length) = preview
+        .filter(|p| recorded && p.has_audio())
+        .map(|p| p.length_ms)
+        .filter(|ms| *ms > 0)
+    {
         layers = layers.push(
             container(
                 studio_text(length_label(length))
@@ -529,6 +538,27 @@ mod tests {
         let mut ui = iced_test::simulator(card(&summary(0, 0, false), None));
         assert!(ui.find("No recordings yet").is_ok());
         assert!(ui.find("No takes yet").is_ok());
+    }
+
+    // Takes with no audio (each recording deleted, or none made) drew a
+    // blank band with their timeline's length, "0:20", as if a recording
+    // had not drawn. With no audio anywhere, the band says so and shows no
+    // length; audio whose waveform is not cached yet still shows its
+    // length.
+    #[test]
+    fn takes_with_no_audio_show_no_recordings_and_no_length() {
+        let p = summary(2, 0, false);
+        let silent = PracticePreview::compose("P1", 20_000, None, &[]);
+        assert!(!silent.has_audio());
+        let mut ui = iced_test::simulator(card(&p, Some(&silent)));
+        assert!(ui.find("No recordings yet").is_ok());
+        assert!(ui.find("0:20").is_err());
+        assert!(ui.find("2 takes").is_ok());
+        let uncached = PracticePreview::compose("P1", 20_000, Some(PreviewSource::Take), &[])
+            .of_track("P1-take", None);
+        let mut ui = iced_test::simulator(card(&p, Some(&uncached)));
+        assert!(ui.find("No recordings yet").is_err());
+        assert!(ui.find("0:20").is_ok());
     }
 
     // Cut at its end, "Scales, warm-up, day 1" and "…, day 2" read alike:

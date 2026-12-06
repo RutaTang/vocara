@@ -15,7 +15,9 @@
 //! `FadeTransition` around it: `opacity_layer::Effects`).
 //!
 //! A name cut to fit its room ([`name_tooltip`]) has one only while it is
-//! cut ([`MaterialTooltip::when_cut`]): then the tip reads it whole.
+//! cut ([`MaterialTooltip::when_cut`]): then the tip reads it whole. A tip
+//! can read otherwise while its target is cut
+//! ([`MaterialTooltip::or_while_cut`]).
 
 use std::time::Duration;
 
@@ -73,6 +75,7 @@ pub fn material_tooltip<'a, M: 'a>(
         gap,
         max_width: None,
         when_cut: false,
+        cut_tip: None,
     }
 }
 
@@ -83,6 +86,7 @@ pub struct MaterialTooltip<'a, M> {
     gap: f32,
     max_width: Option<f32>,
     when_cut: bool,
+    cut_tip: Option<String>,
 }
 
 impl<M> MaterialTooltip<'_, M> {
@@ -99,19 +103,32 @@ impl<M> MaterialTooltip<'_, M> {
         self.when_cut = true;
         self
     }
+
+    /// Reads `tip` instead while a text in the target is cut short (as
+    /// laid out, as for [`Self::when_cut`]): a chip whose tip says what a
+    /// tap on it does can say too what it cut.
+    pub fn or_while_cut(mut self, tip: impl Into<String>) -> Self {
+        self.cut_tip = Some(tip.into());
+        self
+    }
 }
 
 impl<'a, M: 'a> From<MaterialTooltip<'a, M>> for Element<'a, M> {
     fn from(tooltip: MaterialTooltip<'a, M>) -> Self {
-        let mut tip = container(text(tooltip.tip).size(theme::TOOLTIP_TEXT_SIZE))
-            .padding(theme::TOOLTIP_PADDING)
-            .style(theme::tooltip);
-        if let Some(width) = tooltip.max_width {
-            tip = tip.max_width(width);
-        }
+        let max_width = tooltip.max_width;
+        let tip = |says: String| -> Element<'a, M> {
+            let mut tip = container(text(says).size(theme::TOOLTIP_TEXT_SIZE))
+                .padding(theme::TOOLTIP_PADDING)
+                .style(theme::tooltip);
+            if let Some(width) = max_width {
+                tip = tip.max_width(width);
+            }
+            tip.into()
+        };
         Element::new(Tooltip {
             target: tooltip.target,
-            tip: tip.into(),
+            tip: tip(tooltip.tip),
+            cut_tip: tooltip.cut_tip.map(tip),
             gap: tooltip.gap,
             when_cut: tooltip.when_cut,
         })
@@ -121,6 +138,8 @@ impl<'a, M: 'a> From<MaterialTooltip<'a, M>> for Element<'a, M> {
 struct Tooltip<'a, M> {
     target: Element<'a, M>,
     tip: Element<'a, M>,
+    /// What it reads instead while the target's text is cut.
+    cut_tip: Option<Element<'a, M>>,
     gap: f32,
     when_cut: bool,
 }
@@ -135,6 +154,9 @@ struct State {
     /// Whether it has anything to say: always, or (`when_cut`) while the
     /// target's text was cut at its last layout.
     wanted: bool,
+    /// Whether the target's text was cut at its last layout (looked for
+    /// only `when_cut` or with a `cut_tip`).
+    cut: bool,
     /// When the hover exit's delay runs out, while it runs.
     exit_at: Option<Instant>,
     /// The last frame's time.
@@ -203,17 +225,27 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
             hovered: false,
             dismissed: false,
             wanted: !self.when_cut,
+            cut: false,
             exit_at: None,
             now: None,
         })
     }
 
     fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.target), Tree::new(&self.tip)]
+        std::iter::once(&self.target)
+            .chain([&self.tip])
+            .chain(&self.cut_tip)
+            .map(Tree::new)
+            .collect()
     }
 
     fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(&[self.target.as_widget(), self.tip.as_widget()]);
+        let children: Vec<_> = std::iter::once(&self.target)
+            .chain([&self.tip])
+            .chain(&self.cut_tip)
+            .map(Element::as_widget)
+            .collect();
+        tree.diff_children(&children);
     }
 
     fn layout(
@@ -226,16 +258,16 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
             .target
             .as_widget_mut()
             .layout(&mut tree.children[0], renderer, limits);
-        let mut cut = Cut(false);
-        if self.when_cut {
-            self.target.as_widget_mut().operate(
+        let cut = (self.when_cut || self.cut_tip.is_some())
+            && studio_text::is_cut(
+                &mut self.target,
                 &mut tree.children[0],
                 Layout::new(&node),
                 renderer,
-                &mut cut,
             );
-        }
-        tree.state.downcast_mut::<State>().wanted = !self.when_cut || cut.0;
+        let state = tree.state.downcast_mut::<State>();
+        state.wanted = !self.when_cut || cut;
+        state.cut = cut;
         node
     }
 
@@ -367,7 +399,7 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
             state, children, ..
         } = tree;
         let state = state.downcast_ref::<State>();
-        let (target_tree, tip_tree) = children.split_at_mut(1);
+        let (target_tree, tip_trees) = children.split_at_mut(1);
         let target = self.target.as_widget_mut().overlay(
             &mut target_tree[0],
             layout,
@@ -375,10 +407,15 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
             viewport,
             translation,
         );
+        let (tip, tip_tree) = match (&mut self.cut_tip, &mut tip_trees[..]) {
+            (Some(cut_tip), [_, cut_tree]) if state.cut => (cut_tip, cut_tree),
+            (_, [tree, ..]) => (&mut self.tip, tree),
+            (_, []) => unreachable!("a tooltip's tree holds its tip"),
+        };
         let tip = state.is_up().then(|| {
             overlay::Element::new(Box::new(Tip {
-                tip: &mut self.tip,
-                tree: &mut tip_tree[0],
+                tip,
+                tree: tip_tree,
                 target: layout.bounds() + translation,
                 gap: self.gap,
                 opacity: state.opacity(),
@@ -390,24 +427,6 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
                 overlay::Group::with_children(target.into_iter().chain(tip).collect()).overlay(),
             ),
         }
-    }
-}
-
-/// Whether a text the operation went over was cut short.
-struct Cut(bool);
-
-impl Operation for Cut {
-    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
-        operate(self);
-    }
-
-    fn custom(
-        &mut self,
-        _id: Option<&iced::advanced::widget::Id>,
-        _bounds: Rectangle,
-        state: &mut dyn std::any::Any,
-    ) {
-        self.0 |= state.is::<studio_text::Cut>();
     }
 }
 
@@ -500,6 +519,13 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for Tip<'_, '_, M> {
     ) -> mouse::Interaction {
         mouse::Interaction::None
     }
+
+    /// Its text, to whatever reads the window's (a test's find).
+    fn operate(&mut self, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
+        self.tip
+            .as_widget_mut()
+            .operate(self.tree, layout, renderer, operation);
+    }
 }
 
 /// What other modules' tests read of a tooltip.
@@ -538,6 +564,63 @@ pub mod testing {
         window.frame(view(), &[], t0 + 16 * MS);
         window.frame(view(), &[], t0 + 400 * MS);
         tip_fill(&window, size) > before + 40
+    }
+
+    /// How many pixels change between the frame the pointer comes to rest
+    /// at `at` in (at `t`) and one after a tip's fade there: the tip's
+    /// outline and text. Over a menu, on the tip's own fill, the fill
+    /// [`shows_tip`] counts does not tell it.
+    pub fn tip_change<'a, M: 'a>(
+        window: &mut Frames,
+        at: Point,
+        view: impl Fn() -> Element<'a, M>,
+        t: Instant,
+    ) -> usize {
+        window.point_at(at);
+        window.frame(view(), &[], t);
+        let entered = window.pixels().to_vec();
+        window.frame(view(), &[], t + 400 * MS);
+        entered
+            .chunks(4)
+            .zip(window.pixels().chunks(4))
+            .filter(|(a, b)| a != b)
+            .count()
+    }
+
+    /// Whether the tooltip that comes once the pointer rests at `at` over
+    /// `view`, in a `size` window, reads `tip` (which nothing read
+    /// before).
+    pub fn tip_reads<'a, M: 'a>(
+        size: Size,
+        at: Point,
+        view: impl Into<Element<'a, M>>,
+        tip: &str,
+    ) -> bool {
+        use iced::{mouse, window, Event};
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, view);
+        if ui.find(tip).is_ok() {
+            return false;
+        }
+        let moved = Event::Mouse(mouse::Event::CursorMoved { position: at });
+        let frame = |at| Event::Window(window::Event::RedrawRequested(at));
+        let t0 = Instant::now();
+        ui.point_at(at);
+        let _ = ui.simulate([moved.clone(), moved, frame(t0), frame(t0 + 300 * MS)]);
+        ui.find(tip).is_ok()
+    }
+
+    /// Whether a tooltip fades in once the pointer rests at `at` over
+    /// `view`, drawn in a `size` window ([`tip_change`]): where it may lie
+    /// over a menu.
+    pub fn tip_fades_in<'a, M: 'a>(
+        size: Size,
+        at: Point,
+        view: impl Fn() -> Element<'a, M>,
+    ) -> bool {
+        let mut window = Frames::new(size);
+        let t0 = Instant::now();
+        window.frame(view(), &[], t0);
+        tip_change(&mut window, at, view, t0 + 16 * MS) > 200
     }
 }
 

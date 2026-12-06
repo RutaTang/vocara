@@ -171,7 +171,7 @@ fn a_takes_rename_and_delete_say_take_and_the_backings_say_track() {
     };
     assert_eq!(
         delete.body.as_deref(),
-        Some("This removes the take, its audio and its notes.")
+        Some("This removes the take and its audio.")
     );
     let Dialog::Prompt(rename) = asked(&mut h, "acc", TrackAction::Rename) else {
         panic!("a prompt");
@@ -215,6 +215,37 @@ fn the_interpretation_menu_opens_under_its_button_wherever_it_is_pressed() {
         row.x < label.x + label.width / 2.0,
         "from the button's left edge, not the press: {row:?}, {label:?}"
     );
+}
+
+// The interpretation menu cut a long name short, and it could be read
+// whole nowhere in it. Cut, its row shows it whole in a tip, on the page,
+// in the menu's own scrolling list.
+#[test]
+fn a_long_interpretation_name_cut_in_its_menu_shows_whole_in_a_tooltip() {
+    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
+    let long = "A Very Long Interpretation Name That Runs On Past The Menu's Right Edge";
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.versions
+        .push(Arc::new(TakeVersion::new("v2", long, at())));
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    h.click("Interpretation 1");
+    assert_eq!(h.screen.open_menu(), Some(&OpenMenu::Interpretations));
+    let cut = h
+        .ui()
+        .find(|candidate: Candidate<'_>| match &candidate {
+            Candidate::Text { content, .. }
+                if content.contains('\u{2026}') && content.starts_with("A Very") =>
+            {
+                Some(Target::from(candidate))
+            }
+            _ => None,
+        })
+        .expect("the long name, cut")
+        .bounds();
+    assert!(tip_fades_in(h.size, cut.center(), || h.screen.view()));
 }
 
 // Switching an Accompaniment to an empty Original moved every row below the
@@ -612,6 +643,77 @@ fn a_deleted_techniques_marker_menu_offers_no_open_in_library() {
     assert!(h.shows(DELETED_TECHNIQUE), "why");
 }
 
+// Two techniques whose long names start alike read the same in a cluster's
+// list: cut to their first words ("An Absurdly Long Technique Name…"), as
+// a note's text is, with no tooltip. A technique's name is a name: cut in
+// the middle, its end shows, and it shows whole in a tip while it is cut.
+#[test]
+fn long_technique_names_that_start_alike_read_apart_in_a_clusters_list() {
+    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
+    use iced::Rectangle;
+    use vocara_model::models::technique::Technique;
+    use vocara_model::models::technique_marker::TechniqueMarker;
+    let name =
+        |end: &str| format!("An Absurdly Long Technique Name Made For Testing How It Cuts {end}");
+    let marker = |id: &str, technique: &str, end: &str| TechniqueMarker {
+        id: id.into(),
+        position_ms: 5_000,
+        end_ms: None,
+        technique_id: technique.into(),
+        technique_name: name(end),
+        created_at: at(),
+        updated_at: at(),
+    };
+    let mut t1 = take("t1", "Take 1");
+    t1.technique_markers = vec![marker("m1", "T1", "Alpha"), marker("m2", "T2", "Beta")];
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![t1]),
+        techniques: vec![
+            Technique::new("T1", name("Alpha"), at(), at()),
+            Technique::new("T2", name("Beta"), at(), at()),
+        ],
+        ..Setup::default()
+    });
+    h.settle();
+    h.send(Message::Lanes {
+        track_id: "t1".into(),
+        message: analysis_lanes::Message::TechniqueCluster(vec!["m1".into(), "m2".into()]),
+    });
+    // Each row's name, as it shows: cut, and its end still there.
+    let cut_ending = |end: &'static str| -> Option<Rectangle> {
+        h.ui()
+            .find(move |candidate: Candidate<'_>| match &candidate {
+                Candidate::Text { content, .. }
+                    if content.contains('\u{2026}')
+                        && content.starts_with("An")
+                        && content.ends_with(end) =>
+                {
+                    Some(Target::from(candidate))
+                }
+                _ => None,
+            })
+            .ok()
+            .map(|t| t.bounds())
+    };
+    let alpha = cut_ending("Alpha").expect("Alpha's row, cut in the middle");
+    let beta = cut_ending("Beta").expect("Beta's row, cut in the middle");
+    assert!(
+        tip_fades_in(h.size, alpha.center(), || h.screen.view()),
+        "Alpha whole"
+    );
+    assert!(
+        tip_fades_in(h.size, beta.center(), || h.screen.view()),
+        "Beta whole"
+    );
+    // A row opens its marker still.
+    h.click(&name("Beta"));
+    assert!(
+        matches!(h.screen.open_menu(), Some(OpenMenu::Marker { marker_id, .. }) if marker_id == "m2"),
+        "{:?}",
+        h.screen.open_menu()
+    );
+}
+
 // A marker's menu, or a cluster's, whose marks another device deleted drew
 // nothing but stayed open: it held the page as a menu does (the lyrics
 // editor kept waiting for the keyboard), and popped open by itself if the
@@ -768,11 +870,130 @@ fn the_delete_clip_question_counts_the_notes_and_markers_the_clip_owns() {
     };
     let a = asked("a");
     assert!(
-        a.ends_with(", its audio file and its 1 note and 1 technique marker."),
+        a.ends_with(", its audio file, its 1 note and 1 technique marker."),
         "{a}"
     );
     let b = asked("b");
     assert!(b.ends_with(", its audio file and its 2 notes."), "{b}");
+}
+
+// A delete's question listed what goes with two "and"s: "…, its audio file
+// and its 31 notes and 3 technique markers."
+#[test]
+fn a_delete_question_lists_what_goes_with_one_and() {
+    use update::removes;
+    let clip = "the clip at 0:06";
+    let cases = [
+        (
+            Some("its audio file"),
+            0,
+            0,
+            "the clip at 0:06 and its audio file",
+        ),
+        (
+            Some("its audio file"),
+            1,
+            0,
+            "the clip at 0:06, its audio file and its 1 note",
+        ),
+        (
+            Some("its audio file"),
+            31,
+            0,
+            "the clip at 0:06, its audio file and its 31 notes",
+        ),
+        (
+            Some("its audio file"),
+            0,
+            1,
+            "the clip at 0:06, its audio file and its 1 technique marker",
+        ),
+        (
+            Some("its audio file"),
+            0,
+            3,
+            "the clip at 0:06, its audio file and its 3 technique markers",
+        ),
+        (
+            Some("its audio file"),
+            1,
+            1,
+            "the clip at 0:06, its audio file, its 1 note and 1 technique marker",
+        ),
+        (
+            Some("its audio file"),
+            31,
+            3,
+            "the clip at 0:06, its audio file, its 31 notes and 3 technique markers",
+        ),
+        // No audio (a take whose clips were all deleted).
+        (None, 0, 0, "the clip at 0:06"),
+        (None, 2, 0, "the clip at 0:06 and its 2 notes"),
+        (
+            None,
+            2,
+            1,
+            "the clip at 0:06, its 2 notes and 1 technique marker",
+        ),
+    ];
+    for (audio, notes, markers, listed) in cases {
+        assert_eq!(
+            removes(clip, audio, notes, markers),
+            format!("This removes {listed}."),
+            "{audio:?} {notes} {markers}"
+        );
+    }
+}
+
+// The delete-take question read "This removes the take, its audio and its
+// notes." whatever the take held: no counts, and not a word of its
+// technique markers, which go too.
+#[test]
+fn the_delete_take_question_counts_the_notes_and_markers_that_go() {
+    use vocara_model::models::practice_note::PracticeNote;
+    use vocara_model::models::technique_marker::TechniqueMarker;
+    let note = |id: &str| PracticeNote {
+        id: id.into(),
+        position_ms: 100,
+        end_ms: None,
+        content: id.into(),
+        created_at: at(),
+        updated_at: at(),
+    };
+    let marker = |id: &str| TechniqueMarker {
+        id: id.into(),
+        position_ms: 200,
+        end_ms: None,
+        technique_id: "T1".into(),
+        technique_name: "Twang".into(),
+        created_at: at(),
+        updated_at: at(),
+    };
+    let mut t1 = take("t1", "Take 1");
+    t1.notes = (0..33).map(|n| note(&format!("n{n}"))).collect();
+    t1.technique_markers = (0..5).map(|n| marker(&format!("m{n}"))).collect();
+    let mut t2 = take("t2", "Take 2");
+    t2.clips.clear();
+    t2.technique_markers = vec![marker("only")];
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![t1, t2]),
+        ..Setup::default()
+    });
+    let Dialog::Confirm(delete) = asked(&mut h, "t1", TrackAction::Delete) else {
+        panic!("a confirmation");
+    };
+    assert_eq!(
+        delete.body.as_deref(),
+        Some("This removes the take, its audio, its 33 notes and 5 technique markers.")
+    );
+    // A take with no clip has no audio to lose.
+    let Dialog::Confirm(delete) = asked(&mut h, "t2", TrackAction::Delete) else {
+        panic!("a confirmation");
+    };
+    assert_eq!(
+        delete.body.as_deref(),
+        Some("This removes the take and its 1 technique marker.")
+    );
 }
 
 // A trackpad's pinch over the arrange did nothing. Fingers moving apart
@@ -849,4 +1070,169 @@ fn a_pinch_over_a_lane_zooms_about_the_pointers_time_and_the_slider_follows() {
         first > 0.0 && (second / first - 3.0).abs() < 1e-3,
         "{anchors:?}"
     );
+}
+
+/// The text `label` drawn on the row of the lane header reading `header`
+/// (a lane's chip, not a namesake elsewhere on the page).
+fn on_lane_row(h: &Harness, header: &str, label: &str) -> Option<iced::Rectangle> {
+    let row = h.find(header)?.bounds();
+    (0..)
+        .map_while(|n| h.ui().find(nth(label, n)).ok())
+        .map(|t| t.bounds())
+        .find(|b| b.x > row.x + row.width && (b.center_y() - row.center_y()).abs() < 16.0)
+}
+
+/// Clicks the middle of `at`.
+fn click_at(h: &mut Harness, at: iced::Rectangle) {
+    let messages = LiveUi::new(h.size).run(
+        h.screen.view(),
+        [
+            live_ui::move_to(at.center_x(), at.center_y()),
+            live_ui::press(),
+            live_ui::release(),
+        ],
+    );
+    h.feed(messages);
+}
+
+// The tester's case for the timeline's fit: two notes and a marker at
+// 23.7 s on Take 1, past every clip but the backing and Take 2's later
+// one. Deleting the backing, then that clip, shrank the timeline to 18.4 s:
+// the notes and the marker were drawn nowhere, while the lanes read
+// "2 notes" and "1 marker" and the Notes panel opened "Note at 0:23.7".
+#[test]
+fn notes_and_markers_past_the_audio_stay_on_their_lanes_as_deletes_fit_the_timeline() {
+    use crate::ui::song_practice_detail::view_model::analysis_cache::AnalysisLane;
+    use vocara_model::models::practice_note::PracticeNote;
+    use vocara_model::models::technique_marker::TechniqueMarker;
+    let clip = |id: &str, start_ms: i64, duration_ms: i64| AudioClip {
+        id: id.into(),
+        audio_file_path: format!("/pool/{id}.wav"),
+        duration_ms,
+        start_ms,
+        waveform_peaks: Vec::new(),
+    };
+    let note = |id: &str, position_ms: i64, content: &str| PracticeNote {
+        id: id.into(),
+        position_ms,
+        end_ms: None,
+        content: content.into(),
+        created_at: at(),
+        updated_at: at(),
+    };
+    let mut t1 = take("t1", "Take 1");
+    t1.clips = vec![clip("t1a", 0, 16_000)];
+    t1.notes = vec![
+        note("a", 23_700, "End note A"),
+        note("b", 23_900, "End note B"),
+    ];
+    t1.technique_markers = vec![TechniqueMarker {
+        id: "m1".into(),
+        position_ms: 23_700,
+        end_ms: None,
+        technique_id: "T1".into(),
+        technique_name: "Twang".into(),
+        created_at: at(),
+        updated_at: at(),
+    }];
+    let mut t2 = take("t2", "Take 2");
+    t2.clips = vec![clip("early", 0, 6000), clip("late", 14_000, 7000)];
+    let mut p = practice(vec![t1, t2]);
+    p.accompaniment = Some(Arc::new(
+        AudioTrack::new("acc", AudioTrackKind::Accompaniment, "Backing", at()).with_audio(
+            "/pool/acc.wav",
+            0,
+            26_000,
+            Vec::new(),
+        ),
+    ));
+    let techniques = vec![Technique::new("T1", "Twang", at(), at())];
+    let mut h = Harness::open(Setup {
+        practice: p,
+        techniques: techniques.clone(),
+        ..Setup::default()
+    });
+    // Take 1's Notes and Techniques lanes, folded out.
+    h.send(Message::Row {
+        track_id: "t1".into(),
+        message: track_row::Message::ToggleExpand,
+    });
+    for lane in [AnalysisLane::Notes, AnalysisLane::Technique] {
+        h.send(Message::Lanes {
+            track_id: "t1".into(),
+            message: analysis_lanes::Message::ToggleLane {
+                track_id: "t1".into(),
+                lane,
+            },
+        });
+    }
+    h.settle();
+    // The backing, then Take 2's later clip.
+    h.send(Message::Row {
+        track_id: "acc".into(),
+        message: track_row::Message::ContextMenu,
+    });
+    h.send(Message::TrackMenu(TrackAction::Delete));
+    h.answer(DialogResult::Confirmed(true));
+    h.settle();
+    assert!(h.practice().accompaniment.is_none(), "the backing went");
+    h.send(Message::Row {
+        track_id: "t2".into(),
+        message: track_row::Message::ClipContextMenu("late".into()),
+    });
+    h.click("Delete clip");
+    h.answer(DialogResult::Confirmed(true));
+    h.settle();
+    assert_eq!(h.track("t2").clips.len(), 1, "the later clip went");
+
+    let check = |h: &mut Harness, when: &str| {
+        // Fitted to the later note and its tail, not to the audio's 16 s.
+        assert_eq!(
+            h.practice().timeline_duration_ms,
+            23_900 + 3585,
+            "{when}: the timeline"
+        );
+        // Each lane draws what its header counts: the two notes as one
+        // cluster of 2, the marker as its pill.
+        let cluster = on_lane_row(h, "2 notes", "2")
+            .unwrap_or_else(|| panic!("{when}: the notes' cluster on their lane"));
+        let pill = on_lane_row(h, "1 marker", "Twang")
+            .unwrap_or_else(|| panic!("{when}: the marker's pill on its lane"));
+        // And each opens: the cluster lists both notes, each note its
+        // editor; the marker its menu.
+        click_at(h, cluster);
+        assert!(
+            matches!(h.screen.open_menu(), Some(OpenMenu::NoteCluster { ids, .. }) if ids == &["a", "b"]),
+            "{when}: {:?}",
+            h.screen.open_menu()
+        );
+        h.click("End note B");
+        let editor = h.screen.note_editor().expect("the note opened");
+        assert_eq!(editor.title(), "Note at 0:23.9", "{when}");
+        h.send(Message::NoteEditor(note_editor::Message::Cancel));
+        h.settle();
+        click_at(h, pill);
+        assert!(
+            matches!(h.screen.open_menu(), Some(OpenMenu::Marker { marker_id, .. }) if marker_id == "m1"),
+            "{when}: {:?}",
+            h.screen.open_menu()
+        );
+        assert!(h.shows("0:23.7"), "{when}: the marker's menu says when");
+        h.send(Message::DismissMenu);
+    };
+    check(&mut h, "after the deletes");
+
+    // And after the practice is left and opened again.
+    let (repo, services) = (Arc::clone(&h.repo), h.services.clone());
+    drop(h);
+    let mut h = Harness::open_on(
+        Setup {
+            repo: Some(repo),
+            techniques,
+            ..Setup::default()
+        },
+        services,
+    );
+    assert!(h.vm().analysis().is_track_expanded("t1"), "kept folded out");
+    check(&mut h, "after a reopen");
 }

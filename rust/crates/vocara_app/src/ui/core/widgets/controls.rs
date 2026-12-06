@@ -1097,6 +1097,19 @@ pub struct ThinSlider<'a, M> {
     origin: Option<f32>,
     /// The value a double click sets, if it sets one.
     reset: Option<f32>,
+    /// What it is, its tooltip's first line ([`ThinSlider::tip`]).
+    tip: Option<String>,
+}
+
+/// The line a resettable slider's or knob's tooltip ends with: a double
+/// click reset the take offset, a fader or a pan knob, and nothing said so.
+pub const RESET_HINT: &str = "Double-click to reset";
+
+/// The tooltip of a slider or knob a double click resets: `tip` (what it
+/// is, the tooltip's first line), then [`RESET_HINT`] on its own line. The
+/// one way every such control says it, a fader's, a knob's or a send's.
+pub fn with_reset_hint(tip: &str) -> String {
+    format!("{tip}\n{RESET_HINT}")
 }
 
 /// A thin slider at `value` (0 to 1).
@@ -1114,6 +1127,7 @@ pub fn thin_slider<'a, M>(
         height: SLIDER_HEIGHT,
         origin: None,
         reset: None,
+        tip: None,
     }
 }
 
@@ -1143,9 +1157,17 @@ impl<M> ThinSlider<'_, M> {
         self
     }
 
-    /// A double click sets `value` (a level's 0 dB), as a press would.
+    /// A double click sets `value` (a level's 0 dB), as a press would; its
+    /// tooltip says so ([`with_reset_hint`]).
     pub fn reset_to(mut self, value: f32) -> Self {
         self.reset = Some(value.clamp(0.0, 1.0));
+        self
+    }
+
+    /// A tooltip reading `tip` (what the slider is), then, when a double
+    /// click resets it, [`RESET_HINT`].
+    pub fn tip(mut self, tip: impl Into<String>) -> Self {
+        self.tip = Some(tip.into());
         self
     }
 }
@@ -1164,9 +1186,18 @@ pub fn thin_slider_knob_x(value: f32, width: f32, knob: f32) -> f32 {
 }
 
 impl<'a, M: Clone + 'a> From<ThinSlider<'a, M>> for Element<'a, M> {
-    fn from(s: ThinSlider<'a, M>) -> Self {
+    fn from(mut s: ThinSlider<'a, M>) -> Self {
         let height = s.height;
-        canvas_widget(s).width(Length::Fill).height(height).into()
+        let tip = match (s.tip.take(), s.reset) {
+            (Some(tip), Some(_)) => Some(with_reset_hint(&tip)),
+            (None, Some(_)) => Some(RESET_HINT.to_string()),
+            (tip, None) => tip,
+        };
+        let slider = canvas_widget(s).width(Length::Fill).height(height);
+        match tip {
+            Some(tip) => material_tooltip(slider, tip, 6.0).into(),
+            None => slider.into(),
+        }
     }
 }
 
@@ -1216,8 +1247,11 @@ impl SliderGrip {
         reset_x: Option<f32>,
     ) -> Option<f32> {
         let now = tap_time();
+        // Saturating: a test's events' clock can go back (std documents
+        // that `duration_since` may panic then).
         let double = self.last_click.take().is_some_and(|(at, up)| {
-            now.duration_since(up) <= DOUBLE_TAP_TIMEOUT && at.distance(p) <= DOUBLE_TAP_SLOP
+            now.saturating_duration_since(up) <= DOUBLE_TAP_TIMEOUT
+                && at.distance(p) <= DOUBLE_TAP_SLOP
         });
         let (set, grab, reset) = match reset_x {
             // Reset, held there: a drag on goes on from it.
@@ -2133,6 +2167,37 @@ mod tests {
             ui.into_messages().collect::<Vec<_>>(),
             vec![Msg::Level(0.5), Msg::Level(1.0), Msg::Done]
         );
+    }
+
+    // A double click reset a slider, a fader or a knob, and nothing said
+    // so. Each says it on its tooltip's last line, the same way.
+    #[test]
+    fn a_resettable_thin_slider_says_a_double_click_resets_it() {
+        use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
+        assert_eq!(with_reset_hint("Volume"), "Volume\nDouble-click to reset");
+        let size = Size::new(200.0, 120.0);
+        let at = Point::new(100.0, 20.0);
+        let view = |reset: bool, tip: bool| -> Element<'static, Msg> {
+            let mut slider = thin_slider(0.25, Msg::Level, Msg::Done);
+            if reset {
+                slider = slider.reset_to(1.0);
+            }
+            if tip {
+                slider = slider.tip("Volume");
+            }
+            container(slider).padding(10).width(200).into()
+        };
+        assert!(tip_reads(
+            size,
+            at,
+            view(true, true),
+            "Volume\nDouble-click to reset"
+        ));
+        // Untold what it is, it says the reset alone.
+        assert!(tip_reads(size, at, view(true, false), RESET_HINT));
+        // A slider a double click does not reset says nothing of it.
+        assert!(tip_reads(size, at, view(false, true), "Volume"));
+        assert!(!tip_reads(size, at, view(false, false), RESET_HINT));
     }
 
     // The inspector's volume: a press a little off the knob's centre jumped

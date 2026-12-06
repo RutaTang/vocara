@@ -139,6 +139,7 @@ use crate::ui::core::motion::{Controller, Curve};
 use crate::ui::core::theme::{self, font, type_scale, Studio, Zinc};
 use crate::ui::core::widgets::animated::ink_hover;
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
+use crate::ui::core::widgets::on_escape::on_escape_back;
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
 use crate::ui::core::widgets::slide::slide;
 use crate::ui::core::widgets::studio_hint::spinner;
@@ -892,8 +893,13 @@ impl LicensesPage {
         )
     }
 
-    /// The page.
+    /// The page, whose Escape is its back button's (it ignored the key).
     pub fn view(&self) -> Element<'static, Message> {
+        on_escape_back(self.page(), Message::Back)
+    }
+
+    /// [`Self::view`], but for Escape.
+    fn page(&self) -> Element<'static, Message> {
         let master: Element<'static, Message> = match &self.data {
             // `ConnectionState.waiting`: the about block over Material's
             // spinner, on a card with no elevation.
@@ -1543,6 +1549,23 @@ mod tests {
         };
         assert_eq!(messages, vec![Message::Back]);
         assert!(page.update(Message::Back));
+    }
+
+    /// Escape is the back button's, as on every page with one: the page
+    /// ignored the key. Gathering or gathered.
+    #[test]
+    fn escape_is_the_back_buttons() {
+        use iced::keyboard::{key::Named, Key};
+        let mut page = LicensesPage::new();
+        for _ in 0..2 {
+            let messages: Vec<Message> = {
+                let mut ui = iced_test::simulator(page.view());
+                let _ = ui.tap_key(Key::Named(Named::Escape));
+                ui.into_messages().collect()
+            };
+            assert_eq!(messages, vec![Message::Back]);
+            page.gathered(Ok(license_data()), Instant::now());
+        }
     }
 
     #[test]

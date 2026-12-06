@@ -139,6 +139,36 @@ impl Library {
         self.load(&created.id).aggregate
     }
 
+    /// A practice with two interpretations: "Main" (active) with a take of
+    /// `main_ms`, "Alt" with one of `alt_ms`, each over a file of its own,
+    /// persisted. Returns it and Alt's id.
+    fn seed_two_interpretations(&self, main_ms: i64, alt_ms: i64) -> (SongPractice, String) {
+        let created = self.repo.create_practice("Song").expect("created");
+        let dir = self.root.join("sources");
+        std::fs::create_dir_all(&dir).expect("a source folder");
+        let alt = vocara_model::models::take_version::TakeVersion::new(new_id(), "Alt", at());
+        let take =
+            |name: &str, ms: i64, version: &str| {
+                let path = dir.join(format!("{name}.wav"));
+                std::fs::write(&path, name.as_bytes()).expect("a source file");
+                let mut take = AudioTrack::new(new_id(), AudioTrackKind::Vocal, name, at())
+                    .with_audio(path.to_string_lossy().into_owned(), 0, ms, Vec::new());
+                take.version_id = Some(version.to_string());
+                Arc::new(take)
+            };
+        let main = created.active_version_id.clone().expect("its first");
+        let mut versions = created.versions.clone();
+        versions.push(Arc::new(alt.clone()));
+        self.repo
+            .save_practice(&SongPractice {
+                versions,
+                vocal_tracks: vec![take("Main", main_ms, &main), take("Alt", alt_ms, &alt.id)],
+                ..created.clone()
+            })
+            .expect("saved");
+        (self.load(&created.id).aggregate, alt.id)
+    }
+
     /// The practice's own row as stored: its HLC and its timeline.
     fn practice_row(&self, id: &str) -> (String, i64) {
         let row = self
@@ -147,6 +177,17 @@ impl Library {
             .expect("read")
             .expect("the practice's row");
         (row.hlc_packed, row.timeline_duration_ms)
+    }
+
+    /// The length Home's card shows for practice `id`.
+    fn home_length(&self, id: &str) -> i64 {
+        self.repo
+            .list_practice_previews()
+            .expect("the previews")
+            .into_iter()
+            .find(|p| p.id == id)
+            .expect("its preview")
+            .length_ms
     }
 
     /// Another device's lyrics land behind the screen's back.
@@ -546,10 +587,136 @@ fn homes_length_is_the_timeline_the_practice_opens_on() {
     );
 }
 
+// Notes added at the timeline's very end got no tail: it grew only once
+// what the practice held passed its end, where Home's card gave them one.
+// The page and a reopen showed 27.6 s, the card 0:31.
+#[test]
+fn notes_added_at_the_end_give_the_page_homes_tail_and_deleted_take_it_back() {
+    let lib = Library::new();
+    let p = lib.seed_with_backing(16_000, 24_000);
+    let owners = Arc::new(NoteOwnerStore::new(Arc::new(MemoryStorage::default())));
+    let f = finalizer();
+    let (_e, mut s) = lib.open_on(&p.id, None, &f, Some(&owners));
+    assert_eq!(s.practice().timeline_duration_ms, 24_000 + 3600);
+    let take = p.vocal_tracks[0].id.clone();
+    s.act(|vm| vm.add_note(&take, 27_400, None, "near the end"));
+    s.act(|vm| vm.add_note(&take, 27_600, None, "at the end"));
+    s.settle();
+    let page = s.practice().timeline_duration_ms;
+    assert_eq!(page, 27_600 + 4140, "the tail past the last note");
+    assert_eq!(lib.home_length(&p.id), page);
+    s.vm.keep_view_state();
+    drop(s);
+    let (_e, mut s) = lib.open_on(&p.id, None, &f, Some(&owners));
+    assert_eq!(s.practice().timeline_duration_ms, page, "and reopened");
+    // Deleted, the notes past the audio give their room back, as a clip's
+    // delete does.
+    let notes: Vec<String> = s.track(&take).notes.iter().map(|n| n.id.clone()).collect();
+    for id in &notes {
+        s.act(|vm| vm.delete_note(&take, id));
+    }
+    s.settle();
+    assert_eq!(s.practice().timeline_duration_ms, 24_000 + 3600, "fitted");
+    assert_eq!(lib.home_length(&p.id), 24_000 + 3600);
+}
+
+// Lyrics timed past the audio grew the page to 29.9 s; deleted, they left
+// it there over nothing, and a reopen put the kept 29.9 s back, where Home's
+// card showed 27.6 s. A delete past the audio fits it, as a clip's does.
+#[test]
+fn lyrics_deleted_past_the_audio_fit_the_page_to_homes_length() {
+    let lib = Library::new();
+    let p = lib.seed_with_backing(16_000, 24_000);
+    let owners = Arc::new(NoteOwnerStore::new(Arc::new(MemoryStorage::default())));
+    let f = finalizer();
+    let (_e, mut s) = lib.open_on(&p.id, None, &f, Some(&owners));
+    let call = s.call(|vm| vm.import_lyrics("[00:02.00]first\n[00:26.00]past the audio"));
+    assert!(s.landed(call));
+    s.settle();
+    assert_eq!(s.practice().timeline_duration_ms, 26_000 + 3900, "grown");
+    assert_eq!(lib.home_length(&p.id), 26_000 + 3900);
+    let call = s.call(|vm| vm.set_lyrics_text(""));
+    assert!(s.landed(call));
+    s.settle();
+    assert!(lib.load(&p.id).aggregate.lyrics.is_empty(), "deleted");
+    assert_eq!(s.practice().timeline_duration_ms, 24_000 + 3600, "fitted");
+    assert_eq!(lib.home_length(&p.id), 24_000 + 3600);
+    s.vm.keep_view_state();
+    drop(s);
+    let (_e, s) = lib.open_on(&p.id, None, &f, Some(&owners));
+    assert_eq!(s.practice().timeline_duration_ms, 24_000 + 3600, "reopened");
+}
+
+// Clearing the lyrics' times is a delete past the audio as well; tapping a
+// line earlier is a move, and keeps the timeline (it would rescale the view
+// under the playhead while the song plays).
+#[test]
+fn cleared_lyric_times_fit_the_timeline_but_a_line_tapped_earlier_keeps_it() {
+    let lib = Library::new();
+    let p = lib.seed_with_backing(16_000, 24_000);
+    let f = finalizer();
+    let (_e, mut s) = lib.open(&p.id, None, &f);
+    let call = s.call(|vm| vm.import_lyrics("[00:02.00]first\n[00:26.00]past the audio"));
+    assert!(s.landed(call));
+    s.settle();
+    assert_eq!(s.practice().timeline_duration_ms, 26_000 + 3900);
+    s.at_ms(5000);
+    s.act(|vm| vm.stamp_lyric_at(1));
+    s.settle();
+    assert_eq!(s.practice().lyrics[1].time_ms, Some(5000), "tapped");
+    assert_eq!(s.practice().timeline_duration_ms, 26_000 + 3900, "kept");
+    s.act(|vm| vm.clear_lyric_times());
+    s.settle();
+    assert_eq!(
+        s.practice().timeline_duration_ms,
+        26_000 + 3900,
+        "nothing past"
+    );
+    let call = s.call(|vm| vm.import_lyrics("[00:02.00]first\n[00:26.00]past the audio"));
+    assert!(s.landed(call));
+    s.settle();
+    s.act(|vm| vm.clear_lyric_times());
+    s.settle();
+    assert_eq!(s.practice().timeline_duration_ms, 24_000 + 3600, "fitted");
+}
+
+// "Main" with a 0–20 s take and "Alt" with a 0–60 s one open on 1:09.
+// Deleting "Alt" left the ruler and time display at 1:09 over 20 s of audio,
+// where Home's card showed 0:23 and a reopen gave 23 s: every other delete
+// fitted the timeline to what was left, this one never did.
+#[test]
+fn deleting_an_interpretation_fits_the_page_to_homes_length() {
+    let lib = Library::new();
+    let (p, alt) = lib.seed_two_interpretations(20_000, 60_000);
+    let f = finalizer();
+    let (_e, mut s) = lib.open(&p.id, None, &f);
+    assert_eq!(s.practice().timeline_duration_ms, 60_000 + 9000);
+    assert_eq!(lib.home_length(&p.id), 60_000 + 9000);
+    let row = lib.practice_row(&p.id);
+    s.act(|vm| vm.versions_do(|v, h| v.delete(&alt, h)));
+    s.settle();
+    let stored = lib.load(&p.id).aggregate;
+    assert_eq!(stored.versions.len(), 1, "the delete saved");
+    assert_eq!(stored.vocal_tracks.len(), 1);
+    assert_eq!(s.practice().timeline_duration_ms, 20_000 + 3000, "fitted");
+    assert_eq!(lib.home_length(&p.id), s.practice().timeline_duration_ms);
+    // The fit alone writes nothing of the practice's own row, and leaves
+    // the page as saved: another device's lyrics still show.
+    assert_eq!(lib.practice_row(&p.id), row, "the practice's row untouched");
+    lib.lyrics_elsewhere(&p.id, "from the other device");
+    s.act(|vm| vm.on_remote_applied(&remote(&p.id)));
+    s.settle();
+    assert_eq!(lyric(s.practice()), Some("from the other device"), "shown");
+    drop(s);
+    let (_e, s) = lib.open(&p.id, None, &f);
+    assert_eq!(s.practice().timeline_duration_ms, 20_000 + 3000, "reopened");
+}
+
 /// A practice with a 16 s take under a 24 s backing, opened, its take
-/// dragged to 10 s (within the timeline's tail, so the timeline stays as
-/// it is), left and opened again: the timeline put back is the one the
-/// move left, not what an opening lays the practice out on.
+/// dragged to 10 s (into the timeline's tail, which grows the timeline,
+/// tail included), left and opened again: on what an opening lays the
+/// practice out on, as Home's card shows it, which the practice's row
+/// (written only along with a change to the rest of it) lacks.
 fn reopened_after_a_move(lib: &Library, f: &Arc<RecordingFinalizer>) -> (SongPractice, Screen) {
     let p = lib.seed_with_backing(16_000, 24_000);
     let owners = Arc::new(NoteOwnerStore::new(Arc::new(MemoryStorage::default())));
@@ -558,15 +725,13 @@ fn reopened_after_a_move(lib: &Library, f: &Arc<RecordingFinalizer>) -> (SongPra
     s.vm.move_clip_start_live(&take.id, &take.clips[0].id, 10_000);
     s.act(|vm| vm.commit_track_move());
     s.settle();
-    assert_eq!(s.practice().timeline_duration_ms, 24_000 + 3600);
+    assert_eq!(s.practice().timeline_duration_ms, 26_000 + 3900, "grown");
     s.vm.keep_view_state();
     drop(s);
     let (_e, s) = lib.open_on(&p.id, None, f, Some(&owners));
-    assert_eq!(
-        s.practice().timeline_duration_ms,
-        24_000 + 3600,
-        "kept, where an opening lays 26 s out on 29.9 s"
-    );
+    assert_eq!(s.practice().timeline_duration_ms, 26_000 + 3900);
+    assert_eq!(lib.home_length(&p.id), 26_000 + 3900, "as Home shows it");
+    assert_ne!(lib.practice_row(&p.id).1, 26_000 + 3900, "not the row's");
     (p, s)
 }
 
@@ -583,12 +748,13 @@ fn lyric(p: &SongPractice) -> Option<&str> {
     p.lyrics.first().map(|l| l.text.as_str())
 }
 
-// The page changed nothing a save writes, but the timeline put back made it
-// count as holding an unsaved change: another device's lyrics never showed,
-// and the next rename here wrote the practice's whole row over them under a
-// fresh HLC, which sync then spread to the other device.
+// The page changed nothing a save writes, but a timeline its row lacked (put
+// back, as it then was, from the arrange's kept view) made it count as
+// holding an unsaved change: another device's lyrics never showed, and the
+// next rename here wrote the practice's whole row over them under a fresh
+// HLC, which sync then spread to the other device.
 #[test]
-fn after_a_reopen_on_a_kept_timeline_a_rename_keeps_another_devices_lyrics() {
+fn after_a_reopen_on_a_timeline_its_row_lacks_a_rename_keeps_another_devices_lyrics() {
     let lib = Library::new();
     let f = finalizer();
     let (p, mut s) = reopened_after_a_move(&lib, &f);
@@ -605,7 +771,7 @@ fn after_a_reopen_on_a_kept_timeline_a_rename_keeps_another_devices_lyrics() {
 
 // The same for another device's title and a lyric edit here.
 #[test]
-fn after_a_reopen_on_a_kept_timeline_a_lyric_edit_keeps_another_devices_title() {
+fn after_a_reopen_on_a_timeline_its_row_lacks_a_lyric_edit_keeps_another_devices_title() {
     let lib = Library::new();
     let f = finalizer();
     let (p, mut s) = reopened_after_a_move(&lib, &f);

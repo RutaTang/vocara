@@ -190,22 +190,88 @@ fn clip_paths_moved(from: Option<&SongPractice>, to: &SongPractice) -> bool {
 }
 
 /// Whether a re-read `to` lost content `from` held, as a delete on another
-/// device does: a clip went, none came, and what the practice holds reaches
-/// less far ([`SongPractice::timeline_extent_ms`]). Only then is the
-/// timeline fitted as a delete here fits it. A split or a merge there
+/// device does: what the practice holds reaches less far
+/// ([`SongPractice::timeline_extent_ms`]), and a clip went, what came in its
+/// place (if anything) holding other audio, or a note, a technique marker
+/// or a timed lyric line that reached past the new end went. Only then is
+/// the timeline fitted as a delete here fits it. A split or a merge there
 /// replaces the clips it takes with new ones over the same audio, measured
 /// again from their files (a split's halves can end a millisecond short,
 /// and a merge closes the gap between its two takes); a move keeps every
-/// clip. Neither is a delete, and counted as one, the room a move here left
-/// past the content was gone, where a move never shrinks the timeline.
+/// clip, note and marker, and a lyric line tapped earlier is the same line.
+/// None of them is a delete, and counted as one, the room a move here left
+/// past the content was gone, where a move never shrinks the timeline. A
+/// delete and a new take there that one reload brings are still a delete:
+/// the take holds other audio. Marks deleted there past the audio left the
+/// page over nothing, where the same delete here fits it.
 fn lost_content(from: &SongPractice, to: &SongPractice) -> bool {
     fn ids(p: &SongPractice) -> std::collections::HashSet<&str> {
         clips_of(p).into_iter().map(|c| c.id.as_str()).collect()
     }
+    /// The clips of `p` that `other` lacks: how many, and how long in all.
+    fn only_in(p: &SongPractice, other: &std::collections::HashSet<&str>) -> (i64, i64) {
+        clips_of(p)
+            .into_iter()
+            .filter(|c| !other.contains(c.id.as_str()))
+            .fold((0, 0), |(n, ms), c| (n + 1, ms + c.duration_ms))
+    }
+    let end = to.timeline_extent_ms();
+    if end >= from.timeline_extent_ms() {
+        return false;
+    }
     let (had, has) = (ids(from), ids(to));
-    !had.is_subset(&has)
-        && has.is_subset(&had)
-        && to.timeline_extent_ms() < from.timeline_extent_ms()
+    let (went, went_ms) = only_in(from, &has);
+    let (came, came_ms) = only_in(to, &had);
+    // Each clip measured again from its file can be a millisecond off. A
+    // clip an earlier build measured (every Dart-era clip) holds its length
+    // on the waveform's 10 ms grid, short of its audio by as much as
+    // `exact_duration_ms` accepts (20 ms), and nothing measures it again:
+    // the clips a split or a merge makes from it, measured exactly, hold
+    // that much more, and those an earlier build's split or merge makes,
+    // measured on the grid, that much less. A split takes one clip into
+    // more, a merge more into one: a clip replaced by as many new ones
+    // holding as much audio is a delete and a duplicate there (of a take as
+    // long as the one deleted), which counted as the same audio was never
+    // fitted.
+    let grown = came_ms - went_ms;
+    let same_audio = went != came && -(20 * came + went) <= grown && grown <= 20 * went + came;
+    (went > 0 && !same_audio) || marks_went_past(from, to, end)
+}
+
+/// Whether a note, a technique marker or a timed lyric line `from` holds
+/// that reached past `end` is gone from `to`: the note or marker (by its
+/// id), the lyric line or its time. A line keeps its place and its words
+/// when it is tapped to another time, which is a move.
+fn marks_went_past(from: &SongPractice, to: &SongPractice, end: i64) -> bool {
+    /// Each note's and technique marker's id and where it ends.
+    fn marks(p: &SongPractice) -> impl Iterator<Item = (&str, i64)> {
+        p.accompaniment
+            .iter()
+            .chain(p.reference.iter())
+            .chain(p.vocal_tracks.iter())
+            .flat_map(|t| {
+                let notes = t
+                    .notes
+                    .iter()
+                    .map(|n| (n.id.as_str(), n.position_ms, n.end_ms));
+                let markers = t
+                    .technique_markers
+                    .iter()
+                    .map(|m| (m.id.as_str(), m.position_ms, m.end_ms));
+                notes.chain(markers)
+            })
+            .map(|(id, at, until)| (id, until.map_or(at, |e| e.max(at))))
+    }
+    let kept: std::collections::HashSet<&str> = marks(to).map(|(id, _)| id).collect();
+    let mark_went = marks(from).any(|(id, until)| until > end && !kept.contains(id));
+    let line_went = from.lyrics.iter().enumerate().any(|(i, line)| {
+        line.time_ms.is_some_and(|t| t > end)
+            && !to
+                .lyrics
+                .get(i)
+                .is_some_and(|l| l.text == line.text && l.time_ms.is_some())
+    });
+    mark_went || line_went
 }
 
 impl SongPracticeDetailViewModel {
@@ -491,8 +557,8 @@ impl SongPracticeDetailViewModel {
         // saved the old value. Skip — that change's own save merges the
         // remote one and re-reads. The page is unchanged iff its practice is
         // `persisted` (see `Core::persisted`): a timeline the view changed
-        // alone is no change, or a reopen on a kept timeline skipped every
-        // remote change until the next save here wrote over it.
+        // alone is no change, or a fit or a growth skipped every remote
+        // change until the next save here wrote over it.
         let (Some(current), Some(persisted)) = (&self.c.practice, &self.c.persisted) else {
             return self.reload_done(then);
         };

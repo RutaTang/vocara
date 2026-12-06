@@ -535,6 +535,32 @@ fn the_back_chevron_leaves_for_home() {
     assert_eq!(h.navigations, vec![Navigation::PopOrGo(Route::Home)]);
 }
 
+/// Escape is the back chevron's, as on every page with one: it did
+/// nothing. The search field and the tag menu have it first (the tests
+/// below): in the field, the first gives up the focus, the next leaves.
+#[test]
+fn escape_leaves_for_home_as_the_back_chevron_does() {
+    let mut h = Harness::library(vec![stored("Twang", &["EVT"])]);
+    h.settle();
+    let messages = h.drive(|ui| {
+        let _ = ui.tap_key(keyboard::Key::Named(Named::Escape));
+    });
+    assert_eq!(messages, vec![Message::Back]);
+    assert_eq!(h.navigations, vec![Navigation::PopOrGo(Route::Home)]);
+
+    let messages = h.drive(|ui| {
+        ui.click(SEARCH).expect("the search field");
+        let _ = ui.tap_key(keyboard::Key::Named(Named::Escape));
+    });
+    assert!(messages.is_empty(), "the field's: {messages:?}");
+    let messages = h.drive(|ui| {
+        ui.click(SEARCH).expect("the search field");
+        let _ = ui.tap_key(keyboard::Key::Named(Named::Escape));
+        let _ = ui.tap_key(keyboard::Key::Named(Named::Escape));
+    });
+    assert_eq!(messages, vec![Message::Back]);
+}
+
 #[test]
 fn the_tag_menu_lists_tags_and_filters_on_select() {
     let mut h = Harness::library(vec![stored("Twang", &["EVT"]), stored("Curbing", &["CVT"])]);
@@ -655,6 +681,28 @@ fn typing_in_the_search_box_filters_the_cards() {
     h.send(Message::Query(String::new()));
     h.send(Message::PickTag(Some(UNTAGGED_FILTER.into())));
     assert!(h.shows("No techniques match this filter."));
+}
+
+// The empty result offered no way out: the search field's x or the tag
+// menu had to be found. A Clear under it, named for what it clears, gives
+// every technique back.
+#[test]
+fn the_empty_result_clears_the_search_and_the_filter() {
+    let mut h = Harness::library(vec![stored("Twang", &["EVT"]), stored("Curbing", &["CVT"])]);
+    h.settle();
+    h.send(Message::Query("zzz".into()));
+    assert!(h.shows("Clear search"));
+    h.send(Message::PickTag(Some("EVT".into())));
+    assert!(h.shows("Clear search and filter"));
+    assert_eq!(h.click("Clear search and filter"), [Message::ClearFilters]);
+    assert_eq!(h.screen.view_model().query(), "");
+    assert_eq!(h.screen.view_model().active_tag(), None);
+    assert_eq!(h.names().len(), 2, "every technique back");
+    assert!(!h.shows("Clear search"));
+
+    h.send(Message::PickTag(Some(UNTAGGED_FILTER.into())));
+    assert_eq!(h.click("Clear filter"), [Message::ClearFilters]);
+    assert_eq!(h.names().len(), 2);
 }
 
 /// Escape in the search field clears it, and so does the clear button
@@ -1220,6 +1268,184 @@ fn a_cut_tag_in_the_tag_menu_reads_whole_in_a_tooltip() {
     assert!(!tip_comes(&h, None, short.center()), "whole");
 }
 
+// Filtered by its fifth tag, a card showed its first three and "+2": the
+// tag it matched by was hidden, and so was the chip that clears the filter.
+// The tag it is filtered by comes first; and a tag is cut in the middle on
+// a card, as in the filter's button, so the two read alike.
+#[test]
+fn a_card_filtered_by_a_late_tag_shows_that_tag_first_cut_in_the_middle() {
+    let tags = ["Classical", "EVT", "Voice quality", "Twang", LONG_TAG];
+    let mut h = Harness::library(vec![stored("Belt", &tags)]);
+    h.settle();
+    h.send(Message::PickTag(Some(LONG_TAG.into())));
+    // The filter's button, then the card's chip.
+    assert_eq!(h.count(LONG_TAG), 2);
+    let first = h.ui().find(nth(LONG_TAG, 1)).expect("the card's chip");
+    let classical = h.find("Classical").expect("the next chip");
+    assert!(
+        first.bounds().x < classical.x,
+        "first: {:?}",
+        first.bounds()
+    );
+    assert!(h.shows("EVT"));
+    assert!(!h.shows("Voice quality"), "into the overflow");
+    assert!(h.shows("+2"));
+    // The chip's text, cut in the middle as the button's is (the button's
+    // first).
+    let mut seen = 0;
+    let middle = h.ui().find(move |candidate: Candidate<'_>| {
+        let Candidate::Text { content, .. } = &candidate else {
+            return None;
+        };
+        let cut = content.starts_with("Longtag")
+            && content.contains('\u{2026}')
+            && content.ends_with("mix");
+        seen += usize::from(cut);
+        (cut && seen == 2).then(|| Target::from(candidate))
+    });
+    let middle = middle.expect("the chip cut in the middle");
+    assert_eq!(middle.bounds().x, first.bounds().x);
+}
+
+// A long tag menu opened at its top: the checked tag, late in the list,
+// was out of sight, and nothing showed that the menu scrolled. It opens
+// scrolled to the checked row, and is cut half a row into a row, as the
+// app's other scrolling menus are.
+#[test]
+fn a_long_tag_menu_opens_at_its_checked_tag_cut_half_a_row_in() {
+    let techniques = (1..=30)
+        .map(|i| stored(&format!("Technique {i}"), &[&format!("Tag {i:02}")]))
+        .collect();
+    let mut h = Harness::library(techniques);
+    h.settle();
+    h.send(Message::PickTag(Some("Tag 28".into())));
+    h.send(Message::OpenTagMenu);
+    assert!(h.screen.tag_menu_open());
+    // The menu's entries come after the page's texts.
+    let last = h.count("Tag 28") - 1;
+    let entry = h.ui().find(nth("Tag 28", last)).expect("the menu's entry");
+    let shown = entry.visible_bounds().expect("the checked tag in sight");
+    assert!(
+        shown.height >= entry.bounds().height - 0.5,
+        "whole: {shown:?}"
+    );
+    let first = h
+        .ui()
+        .find(nth("All tags", 0))
+        .expect("the menu's first entry");
+    assert!(first.visible_bounds().is_none(), "scrolled past the top");
+
+    // 4 px in, "All tags", the 9 px separator, then 24 px rows: opened at
+    // its top, the 17th tag's middle is the last within 440 px (the
+    // 16th's, under "Untagged" too).
+    assert_eq!(
+        tag_menu_cap(1, 30, 0),
+        4.0 + 24.0 + 9.0 + 16.0 * 24.0 + 12.0
+    );
+    assert_eq!(
+        tag_menu_cap(2, 30, 0),
+        4.0 + 48.0 + 9.0 + 15.0 * 24.0 + 12.0
+    );
+    // A menu that fits keeps its whole height.
+    assert_eq!(tag_menu_cap(1, 3, 3), 440.0);
+}
+
+// A long tag menu showed that it scrolled only when it opened at its top:
+// opened at a checked tag at its end, it opened scrolled to its end with a
+// whole row at its top, and nothing said that "All tags" lay above. Each
+// end that hides more cuts a row now, wherever it opens.
+#[test]
+fn a_long_tag_menu_cuts_a_row_at_each_end_that_hides_more() {
+    let techniques = (1..=30)
+        .map(|i| stored(&format!("Technique {i}"), &[&format!("Tag {i:02}")]))
+        .collect();
+    let mut h = Harness::library(techniques);
+    h.settle();
+    let labels: Vec<String> = std::iter::once("All tags".to_string())
+        .chain((1..=30).map(|i| format!("Tag {i:02}")))
+        .collect();
+    for (checked, top_hides, bottom_hides) in [
+        (None, false, true),
+        (Some("Tag 15"), true, true),
+        (Some("Tag 30"), true, false),
+    ] {
+        h.send(Message::PickTag(checked.map(String::from)));
+        h.send(Message::OpenTagMenu);
+        // The menu's rows in sight, top to bottom (each label's last text
+        // is the menu's), and whether each is cut.
+        let shown: Vec<(&str, bool)> = labels
+            .iter()
+            .filter_map(|label| {
+                let last = h.count(label) - 1;
+                let entry = h.ui().find(nth(label, last)).expect("the menu's entry");
+                let shown = entry.visible_bounds()?;
+                Some((label.as_str(), shown.height < entry.bounds().height - 0.5))
+            })
+            .collect();
+        let (first, last) = (shown[0], shown[shown.len() - 1]);
+        assert_eq!(first.1, top_hides, "{checked:?}: the top, {first:?}");
+        assert_eq!(last.1, bottom_hides, "{checked:?}: the bottom, {last:?}");
+        assert_eq!(first.0 == "All tags", !top_hides, "{checked:?}");
+        assert_eq!(last.0 == "Tag 30", !bottom_hides, "{checked:?}");
+        if let Some(checked) = checked {
+            let whole = shown.iter().any(|&(label, cut)| label == checked && !cut);
+            assert!(whole, "{checked} in sight, whole: {shown:?}");
+        }
+        h.send(Message::DismissTagMenu);
+    }
+}
+
+// While a cut tag's tip showed in the tag menu, the menu reported nothing
+// of the pointer (iced asks only the innermost overlay, the tip, which
+// takes no input): the cards under the menu had the real cursor, drew
+// their hover (a card's trash under the menu) and set the pointer's shape.
+#[test]
+fn while_a_tags_tip_shows_in_the_tag_menu_the_cards_beneath_have_no_pointer() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    // Enough cards for some to lie under the menu.
+    let techniques = (0..12)
+        .map(|i| stored(&format!("Technique {i}"), &[LONG_TAG]))
+        .collect();
+    let mut h = Harness::library(techniques);
+    h.settle();
+    h.click("All tags");
+    assert!(h.screen.tag_menu_open());
+    let last = h.count(LONG_TAG) - 1;
+    let entry = h
+        .ui()
+        .find(nth(LONG_TAG, last))
+        .expect("the menu's entry")
+        .bounds();
+    let mut window = Frames::new(WIDE);
+    let t0 = iced::time::Instant::now();
+    window.frame(h.screen.view(), &[], t0);
+    window.frame(h.screen.view(), &[], t0 + 300 * MS);
+    window.point_at(entry.center());
+    window.frame(h.screen.view(), &[], t0 + 316 * MS);
+    let menus = window.interaction();
+    let entered = window.pixels().to_vec();
+    window.frame(h.screen.view(), &[], t0 + 700 * MS);
+    let tip = entered
+        .chunks(4)
+        .zip(window.pixels().chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(tip > 40, "the tip shows: {tip} pixels");
+    assert_eq!(window.interaction(), menus, "the menu's, under its tip");
+    window.frame(h.screen.view(), &[], t0 + 1300 * MS);
+    assert_eq!(window.interaction(), menus);
+    // Beside the menu, left of it and above the tip, where the card under
+    // the entry shows: nothing changed, the card drew no hover.
+    let w = WIDE.width as usize;
+    let (x0, x1) = (entry.x as usize - 120, entry.x as usize - 30);
+    let (y0, y1) = (60, (entry.y + entry.height) as usize + 4);
+    let hovered = (y0..y1)
+        .flat_map(|y| (x0..x1).map(move |x| (y * w + x) * 4))
+        .filter(|&i| entered[i..i + 4] != window.pixels()[i..i + 4])
+        .count();
+    assert_eq!(hovered, 0, "the card beneath drew its hover");
+}
+
 // The highlighted chip read as a toggle, but a second tap on it did
 // nothing: only the filter's menu cleared the filter. It shows every
 // technique again, which its tooltip says.
@@ -1240,4 +1466,46 @@ fn a_tap_on_the_active_tag_chip_shows_every_technique() {
     assert_eq!(h.click_nth("EVT", 1), vec![Message::TapTag("EVT".into())]);
     assert_eq!(h.screen.vm.active_tag(), None);
     assert!(h.shows("Curbing"));
+}
+
+/// Whether the tooltip that comes with the pointer resting at `at` reads
+/// `tip` (no text of the page read it before).
+fn tip_reads(h: &Harness, at: Point, tip: &str) -> bool {
+    use crate::ui::core::widgets::animated::testing::MS;
+    let frame = |at| iced::Event::Window(iced::window::Event::RedrawRequested(at));
+    let moved = iced::Event::Mouse(mouse::Event::CursorMoved { position: at });
+    let mut ui = h.ui();
+    if ui.find(tip).is_ok() {
+        return false;
+    }
+    let t0 = iced::time::Instant::now();
+    ui.point_at(at);
+    let _ = ui.simulate([moved.clone(), moved, frame(t0), frame(t0 + 300 * MS)]);
+    ui.find(tip).is_ok()
+}
+
+// The active chip's tip said only "Show all techniques": a long tag the
+// chip cut with "…" could not be read whole on its card, as every other
+// chip's tip reads it.
+#[test]
+fn a_cut_active_tag_chip_s_tip_reads_the_tag_whole_and_what_a_tap_does() {
+    let mut h = Harness::library(vec![stored("Twang", &[LONG_TAG]), stored("Belt", &["EVT"])]);
+    h.settle();
+    let whole = format!("{LONG_TAG}\n{SHOW_ALL_TIP}");
+    for tag in [LONG_TAG, "EVT"] {
+        h.send(Message::PickTag(Some(tag.into())));
+        // The filter button names it first; then the chip.
+        let chip = h.ui().find(nth(tag, 1)).expect("the chip").bounds();
+        if tag == LONG_TAG {
+            assert!(tip_reads(&h, chip.center(), &whole), "{tag}");
+        } else {
+            // Read whole on the chip, its tip says what a tap does alone.
+            assert!(!tip_reads(
+                &h,
+                chip.center(),
+                &format!("{tag}\n{SHOW_ALL_TIP}")
+            ));
+            assert!(tip_reads(&h, chip.center(), SHOW_ALL_TIP), "{tag}");
+        }
+    }
 }

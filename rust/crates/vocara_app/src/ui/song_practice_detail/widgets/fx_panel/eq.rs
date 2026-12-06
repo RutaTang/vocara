@@ -658,17 +658,24 @@ fn draw_grid(frame: &mut Frame, size: Size) {
     }
 }
 
-/// The input (pre) and output (post = input + response) spectra, drawn
-/// faintly behind the curve.
-fn draw_spectrum(frame: &mut Frame, size: Size, data: &SpectrumData, response: Option<&[f64]>) {
-    let (w, h) = (f64::from(size.width), f64::from(size.height));
-    // The ceiling maps near the top of the box; 80 dB shown vertically.
+/// Where the spectrum draws a level of `db`, under a top of scale `ceil`,
+/// in a graph `h` tall: 80 dB shown, the ceiling 10 % from the top, the
+/// floor on the axis labels' strip ([`plot_height`]), as the curve's is.
+/// Over the well's full height, a spectrum loud round 1 kHz (through the
+/// Telephone preset) covered "1k".
+pub fn spectrum_y(db: f64, ceil: f64, h: f64) -> f32 {
     const TOP: f64 = 0.10;
     const RANGE: f64 = 80.0;
-    let y_of = |db: f64| {
-        let t = clamp_f64((db - (data.ceil - RANGE)) / RANGE, 0.0, 1.0);
-        (h - t * (h * (1.0 - TOP))) as f32
-    };
+    let h = plot_height(h);
+    let t = clamp_f64((db - (ceil - RANGE)) / RANGE, 0.0, 1.0);
+    (h - t * (h * (1.0 - TOP))) as f32
+}
+
+/// The input (pre) and output (post = input + response) spectra, drawn
+/// faintly behind the curve, above the axis labels ([`spectrum_y`]).
+fn draw_spectrum(frame: &mut Frame, size: Size, data: &SpectrumData, response: Option<&[f64]>) {
+    let (w, h) = (f64::from(size.width), f64::from(size.height));
+    let y_of = |db: f64| spectrum_y(db, data.ceil, h);
     let mut pre = Vec::with_capacity(SPECTRUM_POINTS);
     let mut post = Vec::with_capacity(SPECTRUM_POINTS);
     for i in 0..SPECTRUM_POINTS {
@@ -679,7 +686,7 @@ fn draw_spectrum(frame: &mut Frame, size: Size, data: &SpectrumData, response: O
         let r = response.and_then(|r| r.get(i)).copied().unwrap_or(0.0);
         post.push(Point::new(x, y_of(pre_db + r)));
     }
-    let bottom = h as f32;
+    let bottom = plot_height(h) as f32;
     let fill_under = |frame: &mut Frame, pts: &[Point], color: Color| {
         let path = Path::new(|b| {
             b.move_to(pts[0]);
@@ -701,12 +708,9 @@ fn draw_spectrum(frame: &mut Frame, size: Size, data: &SpectrumData, response: O
                 .with_line_join(LineJoin::Round),
         );
     };
-    // Inside the well's outline.
+    // Inside the well's outline, above the labels.
     frame.with_clip(
-        Rectangle::new(
-            Point::new(1.0, 1.0),
-            Size::new(size.width - 2.0, size.height - 2.0),
-        ),
+        Rectangle::new(Point::new(1.0, 1.0), Size::new(size.width - 2.0, bottom)),
         |frame| {
             // Input (pre): the faintest; output (post): a touch brighter.
             fill_under(frame, &pre, alpha(Color::WHITE, 0.02));

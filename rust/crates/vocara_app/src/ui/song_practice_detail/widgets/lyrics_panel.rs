@@ -79,8 +79,8 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::widget::canvas::{self, Frame, Geometry};
 use iced::widget::text::{Alignment, Wrapping};
 use iced::widget::{
-    button, canvas as canvas_widget, center, column, container, responsive, row, stack, Column,
-    Space,
+    button, canvas as canvas_widget, center, column, container, hover, responsive, row, stack,
+    Column, Space,
 };
 use iced::{
     keyboard, mouse, widget, Border, Color, Element, Event, Length, Padding, Pixels, Point,
@@ -99,12 +99,14 @@ use crate::ui::core::widgets::controls::{
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
+use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, Glyph, Part};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
+use crate::ui::core::widgets::on_escape::on_escape_in_field;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::text_field::editor::{self as text_editor, text_editor};
 use crate::ui::core::widgets::visible_drop_target::visible_drop_target;
-use crate::ui::core::widgets::waveform_painter::{time_label_among, time_range_label};
+use crate::ui::core::widgets::waveform_painter::mark_time_label;
 use crate::ui::core::widgets::wrap::Wrap;
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
     lines_after_edit, lyric_index_at, MarkerName, TechniqueNames, DELETED_TECHNIQUE,
@@ -267,7 +269,7 @@ pub enum RightTab {
 }
 
 /// What the Lyrics tab shows (the view model's `LyricsMode`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum LyricsMode {
     #[default]
     Read,
@@ -1237,7 +1239,15 @@ fn lyrics_tab<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Elem
         } else {
             Space::new().height(0).into()
         };
-        let body = visible_drop_target(lyrics_body(state, data), |paths: Vec<PathBuf>| {
+        // The body swaps in place as a click changes the mode (the reader
+        // where the editor's Save was, the editor where "Paste lyrics"
+        // was): what comes in takes no second click of that click's double
+        // click (a line's seek, a caret in the new editor).
+        let body = just_placed(
+            (data.lyrics_mode, data.has_lyrics),
+            lyrics_body(state, data),
+        );
+        let body = visible_drop_target(body, |paths: Vec<PathBuf>| {
             // A drop has at least one file.
             Message::ImportLyricsFromFile(paths.into_iter().next().unwrap_or_default())
         });
@@ -1594,7 +1604,10 @@ pub fn can_save_lyrics(text: &str, lyrics: &[LyricLine]) -> bool {
 }
 
 /// `_LyricsEditor`: the lyrics as text, with Cancel and Save (dead while
-/// it has nothing to save: [`can_save_lyrics`]).
+/// it has nothing to save: [`can_save_lyrics`]). Escape in its field is its
+/// Cancel, as a sheet's Cancel answers it (`on_escape`), asking first when
+/// the text changed; one outside it is the page's (which lets go of a
+/// selected clip first, then cancels the editor too).
 fn lyrics_editor<'a>(
     state: &'a LyricsPanelState,
     editor: &'a Editor,
@@ -1626,14 +1639,15 @@ fn lyrics_editor<'a>(
                     Some(Studio::BORDER_STRONG),
                 )
             });
-        Element::from(
+        let cancel = Message::SetLyricsMode(LyricsMode::Read);
+        on_escape_in_field(
             container(
                 column![
                     well,
                     Space::new().height(if compact { 6 } else { 10 }),
                     row![
                         Space::new().width(Length::Fill),
-                        secondary_button("Cancel", Some(Message::SetLyricsMode(LyricsMode::Read))),
+                        secondary_button("Cancel", Some(cancel.clone())),
                         primary_button("Save", can_save.then_some(Message::ApplyEditedLyrics)),
                     ]
                     .spacing(8),
@@ -1648,6 +1662,7 @@ fn lyrics_editor<'a>(
             })
             .width(Length::Fill)
             .height(Length::Fill),
+            cancel,
         )
     })
     .into()
@@ -1815,14 +1830,23 @@ fn sync_line<'a>(
             Studio::TEXT_DISABLED
         })
         .wrapping(Wrapping::None);
-    // At most two lines of 13 px text, the second ellipsized.
-    let words = studio_text(l.text.as_str())
-        .size(type_scale::TITLE)
-        .line_height(iced::Pixels(20.0))
-        .font(if target { font::MEDIUM } else { font::REGULAR })
-        .color(if target { Color::WHITE } else { UPCOMING_LINE })
-        .width(Length::Fill)
-        .ellipsis(2);
+    // At most two lines of 13 px text, the second cut at its end (a word
+    // too long for a line broken inside it, as every wrapped text is),
+    // and the whole line in a tooltip while cut: the end of a long line
+    // could not be read while syncing it.
+    let words = material_tooltip(
+        studio_text(l.text.as_str())
+            .size(type_scale::TITLE)
+            .line_height(iced::Pixels(20.0))
+            .font(if target { font::MEDIUM } else { font::REGULAR })
+            .color(if target { Color::WHITE } else { UPCOMING_LINE })
+            .width(Length::Fill)
+            .ellipsis(2),
+        l.text.as_str(),
+        6.0,
+    )
+    .max_width(TEXT_TIP_WIDTH)
+    .when_cut();
     let face = container(row![container(time).width(52), words].align_y(Vertical::Top))
         .padding([6, 8])
         .width(Length::Fill)
@@ -1963,16 +1987,12 @@ fn notes_header<'a>(
         .into()
 }
 
-/// The time (or the range) pill of a card, as every time and range in the
-/// app reads ([`time_label_among`], [`time_range_label`]): 10 px tabular
+/// The time (or the range) pill of a card, as every place that names a
+/// note or a marker reads it ([`mark_time_label`]): 10 px tabular
 /// `TEXT_SECONDARY` on `CONTROL`, radius 4.
 fn time_chip<'a>(start_ms: i64, end_ms: Option<i64>) -> Element<'a, Message> {
-    let label = match end_ms {
-        Some(end) if end > start_ms => time_range_label(start_ms, end),
-        _ => time_label_among(start_ms, std::iter::empty()),
-    };
     container(
-        studio_text(label)
+        studio_text(mark_time_label(start_ms, end_ms))
             .size(type_scale::AXIS)
             .line_height(iced::Pixels(16.0))
             .font(font::MEDIUM)
@@ -1986,35 +2006,69 @@ fn time_chip<'a>(start_ms: i64, end_ms: Option<i64>) -> Element<'a, Message> {
 }
 
 /// A card: `content` on `SURFACE` with an inset `BORDER` outline, radius 8
-/// (padded `padding`, inside it), 6 px over the next.
+/// (padded `padding`, inside it).
 fn tile<'a>(content: Element<'a, Message>, padding: Padding) -> Element<'a, Message> {
-    container(
-        container(content)
-            .padding(padding)
-            .width(Length::Fill)
-            // Nothing the user wrote draws past the card.
-            .clip(true)
-            .style(|_| boxed(Some(Studio::SURFACE), radius::CARD, Some(Studio::BORDER))),
-    )
-    .padding(Padding {
-        bottom: 6.0,
-        ..Padding::ZERO
-    })
-    .into()
+    container(content)
+        .padding(padding)
+        .width(Length::Fill)
+        // Nothing the user wrote draws past the card.
+        .clip(true)
+        .style(|_| boxed(Some(Studio::SURFACE), radius::CARD, Some(Studio::BORDER)))
+        .into()
 }
 
-/// `_NoteTile`: the note's time and text (and its take's name, in the
-/// all-notes list); a tap reports `on_tap`, in order.
+/// A [`tile`] a tap acts on ([`tap_area`]), 6 px over the next. Under the
+/// pointer it lifts as the app's other clickable rows and cards show
+/// hover: a touch lighter ([`TILE_HOVER`] over it, about `HOVER`) with a
+/// `BORDER_STRONG` outline. It showed nothing, though a tap opens or seeks.
+fn tap_tile<'a>(
+    content: Element<'a, Message>,
+    padding: Padding,
+    on_tap: Vec<Message>,
+) -> Element<'a, Message> {
+    let lift = container(Space::new().width(Length::Fill).height(Length::Fill))
+        .style(|_| boxed(Some(TILE_HOVER), radius::CARD, Some(Studio::BORDER_STRONG)));
+    container(tap_area(hover(tile(content, padding), lift), on_tap))
+        .padding(Padding {
+            bottom: 6.0,
+            ..Padding::ZERO
+        })
+        .into()
+}
+
+/// What a hovered card draws over itself: `SURFACE` under it reads about
+/// as `HOVER`, its words as they were.
+pub const TILE_HOVER: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.03);
+
+/// How many lines of a note its card shows: a long note filled the tab and
+/// pushed the others out of sight. The rest reads in a tooltip, and in the
+/// editor a tap opens.
+pub const NOTE_LINES: usize = 3;
+
+/// How wide a cut note's or lyric's tooltip grows before it wraps.
+const TEXT_TIP_WIDTH: f32 = 320.0;
+
+/// `_NoteTile`: the note's time and text, at most [`NOTE_LINES`] lines of
+/// it cut at the end and whole in a tooltip while cut (and its take's name,
+/// in the all-notes list); a tap reports `on_tap`, in order.
 fn note_tile<'a>(
     note: &'a PracticeNote,
     subtitle: Option<&'a str>,
     on_tap: Vec<Message>,
 ) -> Element<'a, Message> {
-    let mut words = column![text(note.content.as_str())
-        .size(type_scale::BODY)
-        .line_height(iced::Pixels(type_scale::LINE))
-        .color(Studio::TEXT_PRIMARY)]
-    .width(Length::Fill);
+    let content = material_tooltip(
+        studio_text(note.content.as_str())
+            .size(type_scale::BODY)
+            .line_height(iced::Pixels(type_scale::LINE))
+            .color(Studio::TEXT_PRIMARY)
+            .width(Length::Fill)
+            .ellipsis(NOTE_LINES),
+        note.content.as_str(),
+        6.0,
+    )
+    .max_width(TEXT_TIP_WIDTH)
+    .when_cut();
+    let mut words = column![content].width(Length::Fill);
     if let Some(sub) = subtitle {
         words = words.push(Space::new().height(2)).push(
             studio_text(sub)
@@ -2029,7 +2083,7 @@ fn note_tile<'a>(
         Space::new().width(8),
         words
     ];
-    tap_area(tile(content.into(), Padding::from([9, 10])), on_tap)
+    tap_tile(content.into(), Padding::from([9, 10]), on_tap)
 }
 
 /// `_TechniquesView`: the selected take's technique markers, mirroring the
@@ -2068,8 +2122,10 @@ fn techniques_view<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
     tab_list(items)
 }
 
-/// The remove button's tooltip (and label) on a technique card.
-pub const REMOVE_TECHNIQUE: &str = "Remove technique";
+/// The remove button's tooltip (and label) on a technique card: the
+/// marker's menu item, which the confirmation names too. "Remove
+/// technique" read as if the technique left the library.
+pub const REMOVE_MARKER_TIP: &str = "Remove marker";
 
 /// `_TechniqueTile`: the marker's time, glyph and technique (by its name
 /// now), and a remove button. A marker whose technique was deleted from the
@@ -2084,7 +2140,11 @@ fn technique_tile<'a>(
     let remove = icon_button(panel_glyphs::TRASH, on_remove)
         .panel()
         .icon_size(13.0)
-        .tooltip(REMOVE_TECHNIQUE);
+        .tooltip(REMOVE_MARKER_TIP);
+    // Cut in the middle, as every name is, and whole in a tooltip while it
+    // is cut: a long name read "Extremely long technique…" with nothing
+    // to read it by. A deleted technique's tip says so, the name with it
+    // while cut.
     let label = studio_text(name.name)
         .size(type_scale::BODY)
         .line_height(iced::Pixels(type_scale::LINE))
@@ -2094,13 +2154,14 @@ fn technique_tile<'a>(
             Studio::TEXT_PRIMARY
         })
         .width(Length::Fill)
-        .ellipsis(1);
+        .ellipsis_middle();
     let label: Element<'a, Message> = if name.deleted {
         material_tooltip(label, DELETED_TECHNIQUE, 6.0)
             .max_width(240.0)
+            .or_while_cut(format!("{}\n{DELETED_TECHNIQUE}", name.name))
             .into()
     } else {
-        label.into()
+        name_tooltip(label, name.name)
     };
     let content = row![
         time_chip(marker.position_ms, marker.end_ms),
@@ -2119,10 +2180,7 @@ fn technique_tile<'a>(
         remove,
     ]
     .align_y(Vertical::Center);
-    tap_area(
-        tile(content.into(), ltrb(10.0, 5.0, 5.0, 5.0)),
-        vec![on_tap],
-    )
+    tap_tile(content.into(), ltrb(10.0, 5.0, 5.0, 5.0), vec![on_tap])
 }
 
 /// A tap target (`GestureDetector(onTap)` under a click cursor): a press and

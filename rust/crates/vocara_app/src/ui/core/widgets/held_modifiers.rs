@@ -17,6 +17,11 @@
 //! window's losing its focus lets them all go, as winit does then. A widget
 //! that has the event takes it in too, so one in a tree without that root
 //! (a test's) reads the changes it sees.
+//!
+//! The root takes in each click the same way, and what comes after it
+//! ([`last_press`]), for the dialog that comes up after it.
+//!
+//! [`last_press`]: super::last_press
 
 use std::cell::Cell;
 
@@ -48,8 +53,9 @@ pub fn saw(event: &Event) {
     HELD.with(|cell| cell.set(held));
 }
 
-/// `content`, each event taken in ([`saw`]) before any widget or overlay in
-/// it has it: the app's root.
+/// `content`, each event taken in ([`saw`], and a click and what comes
+/// after it by `last_press::saw`) before any widget or overlay in it has
+/// it: the app's root.
 pub fn track<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     Element::new(Track {
         content: content.into(),
@@ -138,6 +144,7 @@ impl<M> Widget<M, Theme, Renderer> for Track<'_, M> {
         viewport: &Rectangle,
     ) {
         saw(event);
+        super::last_press::saw(event, cursor);
         self.content.as_widget_mut().update(
             &mut tree.children[0],
             event,
@@ -231,6 +238,7 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for Seen<'_, M> {
         shell: &mut Shell<'_, M>,
     ) {
         saw(event);
+        super::last_press::saw(event, cursor);
         self.0
             .as_overlay_mut()
             .update(event, layout, cursor, renderer, clipboard, shell);
@@ -390,5 +398,22 @@ mod tests {
         menu.simulate([changed(both)]);
         menu.simulate([Event::Window(window::Event::Unfocused)]);
         assert_eq!(held(), keyboard::Modifiers::empty(), "under a menu");
+    }
+
+    /// A press on a menu (a "Rename…" whose click opens a prompt) is the
+    /// window's last too, though the menu takes it from all beneath.
+    #[test]
+    fn a_press_a_menu_takes_is_taken_in_as_the_last() {
+        use crate::ui::core::widgets::last_press::last;
+        for depth in [1, 2] {
+            let mut menu = iced_test::simulator(track(Element::new(Grasping(depth))));
+            let at = iced::Point::new(30.0 * depth as f32, 20.0);
+            menu.point_at(at);
+            let statuses = menu.simulate([Event::Mouse(mouse::Event::ButtonPressed(
+                mouse::Button::Left,
+            ))]);
+            assert_eq!(statuses, [event::Status::Captured], "the menu took it");
+            assert_eq!(last().map(|press| press.position), Some(at), "{depth}");
+        }
     }
 }

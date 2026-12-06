@@ -336,6 +336,20 @@ impl Page {
         }
     }
 
+    /// Presses Escape and handles what it reports.
+    fn escape(&mut self) {
+        let messages: Vec<Message> = {
+            let mut ui = self.ui();
+            let _ = ui.tap_key(iced::keyboard::Key::Named(
+                iced::keyboard::key::Named::Escape,
+            ));
+            ui.into_messages().collect()
+        };
+        for message in messages {
+            self.send(message);
+        }
+    }
+
     /// Clicks the widget with `id` and handles what it reports.
     fn click_id(&mut self, id: iced::widget::Id) {
         let messages: Vec<Message> = {
@@ -425,6 +439,15 @@ fn the_page_lays_out_its_sections_under_the_header() {
 fn the_back_chevron_pops_or_goes_home() {
     let mut page = Setup::new().mount();
     page.click("Back");
+    assert_eq!(page.navigations, [Navigation::PopOrGo(Route::Home)]);
+}
+
+/// Escape is the back chevron's, as on every page with one: it did
+/// nothing.
+#[test]
+fn escape_pops_or_goes_home_as_the_back_chevron_does() {
+    let mut page = Setup::new().mount();
+    page.escape();
     assert_eq!(page.navigations, [Navigation::PopOrGo(Route::Home)]);
 }
 
@@ -904,6 +927,41 @@ fn a_choice_on_a_reopened_page_lands_after_the_left_pages_waiting_ones() {
     assert_eq!(page.settings().monitor_reverb_wet(), 0.5);
 }
 
+/// A double click on the monitor reverb's slider puts it back at the
+/// amount it starts at (it had no double click, where the take offset
+/// below and the mixer's levels go back to theirs).
+#[test]
+fn a_double_click_resets_the_monitor_reverb_to_its_default() {
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
+    let mut page = Setup::new().mount();
+    page.send(Message::Choose(Choice::MonitorReverb(0.7)));
+    page.send(Message::ReverbReleased);
+    let messages: Vec<Message> = {
+        let mut ui = page.ui();
+        let slider = ui.find(REVERB_SLIDER).expect("the slider").bounds();
+        ui.point_at(iced::Point::new(
+            slider.x + slider.width * 0.9,
+            slider.center_y(),
+        ));
+        // A tick (100 ms) apart on the clock the slider counts clicks by.
+        for _ in 0..2 {
+            let _ = handled_at(tick(), || ui.simulate(iced_test::simulator::click()));
+        }
+        ui.into_messages().collect()
+    };
+    assert_eq!(
+        messages.last(),
+        Some(&Message::ReverbReleased),
+        "{messages:?}"
+    );
+    assert!(messages.contains(&Message::Choose(Choice::MonitorReverb(0.2))));
+    for message in messages {
+        page.send(message);
+    }
+    assert_eq!(page.settings().monitor_reverb_wet(), 0.2);
+    assert!(page.shows("20%"));
+}
+
 #[test]
 fn the_reverb_readout_rounds_the_wet_amount() {
     let mut page = Setup::new().mount();
@@ -939,6 +997,7 @@ fn a_manual_update_check_surfaces_a_newer_release_and_its_dialog() {
     let mut state = DialogState::new(Dialog::UpdateDownload(dialog.clone()));
     let later: Vec<_> = {
         let mut ui = Simulator::with_size(fonts(), TALL, state.view());
+        crate::ui::core::widgets::confirm_dialog::testing::show(&mut ui);
         assert!(ui.find("Vocara 9.9.9 is available").is_ok());
         assert!(ui.find("Better vibrato analysis.").is_ok());
         ui.click("Later").expect("Later");
@@ -1567,6 +1626,17 @@ fn licenses_opens_the_license_page_and_its_back_returns_to_settings() {
     assert!(page.navigations.is_empty(), "Settings stays");
 }
 
+/// Escape on the license page is its back button's: back to Settings, and
+/// no further (the page ignored the key).
+#[test]
+fn escape_on_the_license_page_returns_to_settings() {
+    let mut page = Setup::new().mount();
+    page.click("Licenses");
+    page.escape();
+    assert!(!page.screen.licenses_open());
+    assert!(page.navigations.is_empty(), "Settings stays");
+}
+
 /// Back from the license page puts Settings back where it was scrolled:
 /// the page took Settings' widgets, and with them its scroll.
 #[test]
@@ -1940,4 +2010,42 @@ fn a_cards_rows_show_no_ink_but_take_taps_under_the_click_cursor() {
     let (_, messages) = window.frame_messages(view(), &[press, release], t0 + 800 * MS);
     assert!(messages.is_empty());
     assert_ne!(window.interaction(), mouse::Interaction::Pointer);
+}
+
+// Settings → Take offset: a double click put it back at 0 ms, and nothing
+// said so.
+#[test]
+fn the_take_offset_says_a_double_click_resets_it() {
+    use crate::ui::core::widgets::controls::RESET_HINT;
+    use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
+    let size = Size::new(640.0, 120.0);
+    let bounds = Simulator::with_size(iced::Settings::default(), size, offset_row(12.0))
+        .find(OFFSET_SLIDER)
+        .expect("the slider")
+        .bounds();
+    assert!(tip_reads(
+        size,
+        bounds.center(),
+        offset_row(12.0),
+        &format!("{OFFSET_TIP}\n{RESET_HINT}")
+    ));
+}
+
+// Settings → Reverb: the slider's tooltip read "Double-click to reset" with
+// nothing above it to say what it would reset.
+#[test]
+fn the_monitor_reverb_tip_names_it_above_its_reset() {
+    use crate::ui::core::widgets::controls::RESET_HINT;
+    use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
+    let size = Size::new(640.0, 120.0);
+    let bounds = Simulator::with_size(iced::Settings::default(), size, reverb_row(0.4))
+        .find(REVERB_SLIDER)
+        .expect("the slider")
+        .bounds();
+    assert!(tip_reads(
+        size,
+        bounds.center(),
+        reverb_row(0.4),
+        &format!("{REVERB_TIP}\n{RESET_HINT}")
+    ));
 }

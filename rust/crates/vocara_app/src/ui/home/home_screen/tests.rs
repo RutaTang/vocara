@@ -333,8 +333,8 @@ fn a_cards_rename_retitles_the_practice_in_the_store() {
     assert!(home.shows("Bohemian Rhapsody"));
     assert_eq!(
         home.titles(),
-        ["Bohemian Rhapsody", "Later"],
-        "now the most recently changed"
+        ["Later", "Bohemian Rhapsody"],
+        "where it was, until Home is shown again"
     );
     // Cancelled, or blank, nothing changes.
     home.send(Message::Rename {
@@ -346,6 +346,56 @@ fn a_cards_rename_retitles_the_practice_in_the_store() {
         repo.get_practice(&typo.id).expect("kept").title,
         "Bohemian Rhapsody"
     );
+}
+
+// Renaming a practice moved its card to the front, "Most recent first" (the
+// rename is its latest change), from under the pointer: a right-click
+// there then opened the next practice's menu. It stays where it was, a
+// list read meanwhile (a sync's) too, until Home is shown again, when it
+// goes where the store lists it.
+#[test]
+fn a_renamed_card_stays_under_the_pointer_until_home_is_shown_again() {
+    let library = Library::in_memory();
+    let repo = library.song_repo.clone();
+    let typo = repo.create_practice("Bohemian Rapsody").expect("create");
+    repo.create_practice("Later").expect("create");
+    let mut home = Home::over(repo.clone());
+    let at = |home: &Home, title: &str| {
+        iced_test::simulator(home.screen.view())
+            .find(title)
+            .unwrap_or_else(|e| panic!("{title}: {e:?}"))
+            .bounds()
+    };
+    let before = at(&home, "Bohemian Rapsody");
+    home.send(Message::Rename {
+        id: typo.id.clone(),
+        title: typo.title.clone(),
+    });
+    home.answer(DialogResult::Text(Some("Bohemian Rhapsody".into())));
+    assert_eq!(
+        home.titles(),
+        ["Later", "Bohemian Rhapsody"],
+        "the read after the rename"
+    );
+    assert_eq!(
+        at(&home, "Bohemian Rhapsody").position(),
+        before.position(),
+        "under the pointer still"
+    );
+    home.send(Message::RemoteApplied(remote_applied(
+        &[],
+        &[typo.id.as_str()],
+        &[],
+    )));
+    assert_eq!(
+        home.titles(),
+        ["Later", "Bohemian Rhapsody"],
+        "a sync's read"
+    );
+    // Shown again (a page pushed over Home popped): the most recently
+    // changed first.
+    home.pop_back();
+    assert_eq!(home.titles(), ["Bohemian Rhapsody", "Later"]);
 }
 
 // A rename on Home did not wait for a save of the practice still landing (a

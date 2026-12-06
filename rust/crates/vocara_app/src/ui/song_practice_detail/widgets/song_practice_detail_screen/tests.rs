@@ -1324,6 +1324,8 @@ impl Harness {
     fn click_nth(&mut self, label: &str, n: usize) {
         let messages: Vec<Message> = {
             let mut ui = self.ui();
+            // On screen: a dialog takes no press before.
+            crate::ui::core::widgets::confirm_dialog::testing::show(&mut ui);
             ui.click(nth(label, n))
                 .unwrap_or_else(|e| panic!("{label} #{n}: {e:?}"));
             ui.into_messages().collect()
@@ -1384,6 +1386,11 @@ impl Harness {
             .filter(|n| matches!(n, Navigation::PopOrGo(Route::Home)))
             .count()
     }
+}
+
+/// The frames that put a dialog on screen, now: it takes no press before.
+fn shown_now() -> Vec<IcedEvent> {
+    crate::ui::core::widgets::confirm_dialog::testing::shown(Instant::now()).to_vec()
 }
 
 impl Drop for Harness {
@@ -1643,9 +1650,9 @@ fn a_section_rows_lines_stay_clear_of_its_controls() {
             .collect::<Vec<_>>()
     };
     // Under the controls (x 600): not drawn; clear of them (x 200): drawn.
-    let under = view::section_marks(lines(5000), 100.0, 1000.0, controls);
+    let under = view::section_marks(lines(5000), 100.0, 1000.0, controls, view::Tint::Clear);
     assert!(playheads(&under).is_empty(), "{under:?}");
-    let clear = view::section_marks(lines(1000), 100.0, 1000.0, controls);
+    let clear = view::section_marks(lines(1000), 100.0, 1000.0, controls, view::Tint::Clear);
     assert_eq!(playheads(&clear), [200.0]);
     // The loop's edges (x 300 and 1000) and its tint, clear of them too.
     let edges: Vec<f32> = clear
@@ -1658,22 +1665,23 @@ fn a_section_rows_lines_stay_clear_of_its_controls() {
         loop_range: Some((2000, 5000)),
         ..lines(1000)
     };
-    let marks = view::section_marks(looped, 100.0, 1000.0, controls);
+    let marks = view::section_marks(looped, 100.0, 1000.0, controls, view::Tint::Clear);
     assert!(
         !marks.iter().any(|m| m.1 == 1.0 && m.0 == 600.0),
         "the edge under the controls: {marks:?}"
     );
     // A row with no controls (Master's) draws every line.
-    let marks = view::section_marks(lines(5000), 100.0, 1000.0, None);
+    let marks = view::section_marks(lines(5000), 100.0, 1000.0, None, view::Tint::Clear);
     assert_eq!(playheads(&marks), [600.0]);
     // The loop's tint showed through a ghost button ("New bus"), its edge
     // splitting it: it stops either side of the controls as the lines do.
     let tint = crate::ui::core::theme::alpha(Studio::ACCENT, 0.05);
-    let tints: Vec<(f32, f32)> = view::section_marks(lines(5000), 100.0, 1000.0, controls)
-        .iter()
-        .filter(|m| m.2 == tint)
-        .map(|m| (m.0, m.1))
-        .collect();
+    let tints: Vec<(f32, f32)> =
+        view::section_marks(lines(5000), 100.0, 1000.0, controls, view::Tint::Clear)
+            .iter()
+            .filter(|m| m.2 == tint)
+            .map(|m| (m.0, m.1))
+            .collect();
     assert_eq!(tints, [(300.0, 276.0), (644.0, 356.0)]);
 }
 
@@ -1729,6 +1737,40 @@ fn a_rows_loop_tint_keeps_off_its_lane_tabs() {
     assert_ne!(tinted, bare, "beside the tab");
     let (tinted, bare) = at(600.0, 5);
     assert_ne!(tinted, bare, "above the tab");
+}
+
+// With Loop on over a practice with no take yet, the loop's tint left an
+// untinted dark box round "Record a take, drag in vocal audio, or click to
+// browse", as it did round the backing's hint. The page draws both hints
+// alike: the tint runs on under this one too.
+#[test]
+fn the_loops_tint_runs_under_the_empty_takes_hint_on_the_page() {
+    const HINT: &str = "Record a take, drag in vocal audio, or click to browse";
+    let mut p = practice(Vec::new());
+    p.accompaniment = Some(Arc::new(backing()));
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    let line = h.find(HINT).expect("the takes' hint").bounds();
+    let under = (line.center_x() as usize, line.y as usize - 1);
+    let beside = ((line.x + line.width + 40.0) as usize, line.y as usize - 1);
+    let plain = LiveUi::new(h.size).snapshot(h.screen.view());
+    h.send(Message::Transport(
+        detail_transport_bar::Message::ToggleLoop,
+    ));
+    assert!(h.vm().playback().loop_state().0, "Loop on");
+    let looped = LiveUi::new(h.size).snapshot(h.screen.view());
+    assert_ne!(
+        looped.pixel(beside.0, beside.1),
+        plain.pixel(beside.0, beside.1),
+        "beside it, tinted"
+    );
+    assert_eq!(
+        looped.pixel(under.0, under.1),
+        looped.pixel(beside.0, beside.1),
+        "under it, as beside it"
+    );
 }
 
 #[test]
@@ -2532,10 +2574,14 @@ fn a_drop_hint_clicked_browses_for_its_zone() {
 
 // --------------------------------------------------------------- the editors
 
-// The header read a note to the second: "Note at 0:23" for one at 23.96 s,
-// and two notes in one second alike.
+// A note's time read three ways: three notes at 0:00 read "0:00" in the
+// Notes tab, "0:00.0" in the lane's stack menu and "Note at 0:00.0" in the
+// editor, which added a tenth for a neighbour in the same second though it
+// told them no further apart. A note reads by its own time everywhere, to
+// the tenth only off the whole second (to the second alone, a note at
+// 23.96 s read "Note at 0:23").
 #[test]
-fn a_notes_editor_reads_its_time_to_the_tenth_beside_a_note_in_its_second() {
+fn a_notes_time_reads_the_same_in_the_stack_menu_and_the_editor() {
     let pinned = |id: &str, position_ms: i64| PracticeNote {
         id: id.into(),
         position_ms,
@@ -2545,12 +2591,30 @@ fn a_notes_editor_reads_its_time_to_the_tenth_beside_a_note_in_its_second() {
         updated_at: at(),
     };
     let mut t = take("t1", "Take 1");
-    t.notes = vec![pinned("sharp", 23_000), pinned("breath", 23_960)];
+    t.notes = vec![
+        pinned("a", 0),
+        pinned("b", 0),
+        pinned("c", 0),
+        pinned("sharp", 23_000),
+        pinned("breath", 23_960),
+    ];
     let mut h = Harness::open(Setup {
         practice: practice(vec![t]),
         ..Setup::default()
     });
-    for (note, title) in [("sharp", "Note at 0:23.0"), ("breath", "Note at 0:23.9")] {
+    let (whole, tenth) = (h.count("0:00"), h.count("0:00.0"));
+    h.send(Message::Lanes {
+        track_id: "t1".into(),
+        message: analysis_lanes::Message::NoteCluster(vec!["a".into(), "b".into(), "c".into()]),
+    });
+    assert_eq!(h.count("0:00") - whole, 3, "the stack menu's three");
+    assert_eq!(h.count("0:00.0"), tenth, "none to the tenth");
+    h.send(Message::DismissMenu);
+    for (note, title) in [
+        ("a", "Note at 0:00"),
+        ("sharp", "Note at 0:23"),
+        ("breath", "Note at 0:23.9"),
+    ] {
         h.send(Message::Lyrics(lyrics_panel::Message::EditNote {
             track_id: "t1".into(),
             note_id: note.into(),
@@ -2832,6 +2896,67 @@ fn the_technique_picker_lists_the_library_and_adds_the_pick() {
     assert_eq!(picker.title(), "Add technique at 0:15.1");
 }
 
+// Cry picked twice at 0:00 stacked two identical markers: two "0:00 · Cry"
+// rows in the list, one marker drawn over the other. The picker shows a
+// technique already there as added and does not add it again; elsewhere
+// it adds as before.
+#[test]
+fn a_technique_already_marked_at_the_playhead_is_not_added_twice() {
+    let mut h = Harness::open(Setup {
+        techniques: vec![
+            Technique::new("T1", "Cry", at(), at()),
+            Technique::new("T2", "Twang", at(), at()),
+        ],
+        ..Setup::default()
+    });
+    h.at_ms(0);
+    h.click(track_row::ADD_TECHNIQUE);
+    h.settle();
+    assert!(!h.shows(technique_picker::ADDED));
+    h.click("Cry");
+    h.settle();
+    assert_eq!(h.track("t1").technique_markers.len(), 1);
+
+    h.click(track_row::ADD_TECHNIQUE);
+    h.settle();
+    assert_eq!(h.count(technique_picker::ADDED), 1, "Cry, not Twang");
+    // A tap on it, and Return (the highlight passes it over to Twang), do
+    // not add a second Cry.
+    h.click("Cry");
+    assert!(h.screen.technique_picker().is_some(), "still open");
+    assert_eq!(
+        h.screen
+            .technique_picker()
+            .and_then(|p| p.highlighted())
+            .map(|t| t.name.as_str()),
+        Some("Twang")
+    );
+    h.send(Message::TechniquePicker(technique_picker::Message::Query(
+        "cry".into(),
+    )));
+    h.send(Message::TechniquePicker(
+        technique_picker::Message::PickHighlighted,
+    ));
+    h.send(Message::TechniquePicker(technique_picker::Message::Pick(
+        "T1".into(),
+    )));
+    assert!(h.screen.technique_picker().is_some(), "still open");
+    h.send(Message::TechniquePicker(technique_picker::Message::Cancel));
+    // Nor does the view model, whatever asks it.
+    drop(h.screen.vm.add_technique("t1", "T1", "Cry", 0, None));
+    let markers = &h.track("t1").technique_markers;
+    assert_eq!(markers.len(), 1, "{markers:?}");
+
+    // At another time it is added as before.
+    h.at_ms(2000);
+    h.click(track_row::ADD_TECHNIQUE);
+    h.settle();
+    assert!(!h.shows(technique_picker::ADDED));
+    h.click("Cry");
+    h.settle();
+    assert_eq!(h.track("t1").technique_markers.len(), 2);
+}
+
 // A technique renamed in the library left its markers on the old name, and
 // one deleted left them reading like a newer technique of that name: a
 // marker reads its technique's name now, and one whose technique was
@@ -3014,11 +3139,13 @@ fn the_note_editor_keeps_the_keyboard_as_a_snack_bar_comes_and_goes() {
     let title = h.find("Note at 0:00").expect("the editor").bounds();
     let mut ui = LiveUi::new(h.size);
     // Into the field, under the title, and typing.
-    let mut events = vec![
+    // On screen: a dialog takes no press before.
+    let mut events = shown_now();
+    events.extend([
         live_ui::move_to(title.x + 60.0, title.y + 50.0),
         live_ui::press(),
         live_ui::release(),
-    ];
+    ]);
     events.extend(typewrite("a"));
     let messages = ui.run(h.screen.view(), events);
     assert_eq!(typed_in_note(&messages), "a");
@@ -3052,11 +3179,13 @@ fn the_note_editor_keeps_the_keyboard_after_a_tap_on_its_barrier() {
     });
     let title = h.find("Note at 0:00").expect("the editor").bounds();
     let mut ui = LiveUi::new(h.size);
-    let mut events = vec![
+    // On screen: a dialog takes no press before.
+    let mut events = shown_now();
+    events.extend([
         live_ui::move_to(title.x + 60.0, title.y + 50.0),
         live_ui::press(),
         live_ui::release(),
-    ];
+    ]);
     events.extend(typewrite("a"));
     let messages = ui.run(h.screen.view(), events);
     assert_eq!(typed_in_note(&messages), "a");
@@ -3109,11 +3238,13 @@ fn the_technique_picker_keeps_the_keyboard_as_a_snack_bar_goes() {
             _ => None,
         })
     };
-    let mut events = vec![
+    // On screen: a dialog takes no press before.
+    let mut events = shown_now();
+    events.extend([
         live_ui::move_to(search.center_x(), search.center_y()),
         live_ui::press(),
         live_ui::release(),
-    ];
+    ]);
     events.extend(typewrite("t"));
     let messages = ui.run(h.screen.view(), events);
     assert_eq!(query(&messages).as_deref(), Some("t"));
@@ -3764,9 +3895,61 @@ fn deleting_an_interpretation_says_it_cannot_be_undone() {
     assert_eq!(confirm.title, "Delete \u{201c}Interpretation 1\u{201d}?");
     assert_eq!(
         confirm.body.as_deref(),
-        Some("This removes the interpretation and all of its takes. This cannot be undone.")
+        Some("This removes the interpretation and its 1 take. This cannot be undone.")
     );
     assert!(confirm.destructive);
+}
+
+// The question read "the interpretation and all of its takes": not how
+// many, nor that their notes and technique markers go with them. It counts
+// them, as a take's delete does: the interpretation's own takes only.
+#[test]
+fn deleting_an_interpretation_counts_its_takes_notes_and_markers() {
+    use vocara_model::models::technique_marker::TechniqueMarker;
+    let note = |id: &str| PracticeNote {
+        id: id.into(),
+        position_ms: 100,
+        end_ms: None,
+        content: id.into(),
+        created_at: at(),
+        updated_at: at(),
+    };
+    let mut t1 = take("t1", "Take 1");
+    t1.notes = vec![note("a"), note("b")];
+    let mut t2 = take("t2", "Take 2");
+    t2.notes = vec![note("c")];
+    t2.technique_markers = vec![TechniqueMarker {
+        id: "m1".into(),
+        position_ms: 200,
+        end_ms: None,
+        technique_id: "T1".into(),
+        technique_name: "Belt".into(),
+        created_at: at(),
+        updated_at: at(),
+    }];
+    // Another interpretation's take, and its note: they stay.
+    let mut other = take("t3", "Take 3");
+    other.version_id = Some("v2".into());
+    other.notes = vec![note("d")];
+    let mut p = practice(vec![t1, t2, other]);
+    p.versions
+        .push(Arc::new(TakeVersion::new("v2", "Interpretation 2", at())));
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    h.click("Interpretation 1");
+    h.send(Message::InterpretationMenu(InterpretationAction::Delete));
+    let Dialog::Confirm(confirm) = h.dialog() else {
+        panic!("a confirmation");
+    };
+    assert_eq!(
+        confirm.body.as_deref(),
+        Some(
+            "This removes the interpretation, its 2 takes, 3 notes and 1 technique marker. \
+             This cannot be undone."
+        )
+    );
 }
 
 // detail_arrange_journey: 'the "New take" button adds an empty vocal lane'.

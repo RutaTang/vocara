@@ -77,6 +77,7 @@ use crate::ui::core::widgets::confirm_dialog::{
 use crate::ui::core::widgets::fatal_open_screen::{self, FatalOpenScreen};
 use crate::ui::core::widgets::focus_traversal::focus_scope;
 use crate::ui::core::widgets::held_modifiers;
+use crate::ui::core::widgets::keyed::keyed;
 use crate::ui::core::widgets::slide::{cupertino, inert, slide};
 use crate::ui::core::widgets::toolbar;
 use crate::ui::home::widgets::update_notice::open_url_task;
@@ -252,6 +253,12 @@ struct OpenDialog {
     on_result: Box<dyn FnOnce(DialogResult) -> Message + Send>,
     /// Its route animation, coming in.
     motion: DialogMotion,
+    /// Which dialog the app opened it as (the count opened before it): its
+    /// widget state is its own, whichever dialog had its slot before.
+    serial: u64,
+    /// The same request made again while it was up (`apply`): each answered
+    /// as dismissed, after it is.
+    repeats: Vec<Box<dyn FnOnce() -> Message + Send>>,
 }
 
 /// A dialog that closed, drawn as it goes.
@@ -266,6 +273,8 @@ struct Running {
     services: Services,
     router: Router<Page>,
     dialogs: Vec<OpenDialog>,
+    /// How many dialogs it has opened.
+    dialogs_opened: u64,
     /// Pages gone from the stack whose work is still landing (see
     /// [`Page::lingers`]): they get their messages, and nothing else, until
     /// it has.
@@ -273,7 +282,8 @@ struct Running {
     /// The snack bars pages handed over, shown over the page on top.
     messenger: Messenger,
     /// The dialogs that closed, fading out (each dialog's route animation
-    /// running back), each over the dialogs that were under it.
+    /// running back), each over the dialogs that were under it: by depth,
+    /// and at a depth in the order they are drawn, the lowest first.
     closing: Vec<ClosingDialog>,
     /// The page transition running, if any.
     route: Option<RouteTransition>,
@@ -291,6 +301,26 @@ impl Running {
                 .route
                 .as_ref()
                 .is_some_and(|r| r.controller.is_animating(now))
+    }
+
+    /// The dialogs fading at `depth`, over the open dialogs under it and
+    /// under the one there, in the order they are drawn.
+    fn fading(&self, depth: usize) -> impl Iterator<Item = &ClosingDialog> {
+        self.closing.iter().filter(move |c| c.depth == depth)
+    }
+
+    /// Takes the open dialog at `depth` away. Those fading over it (one it
+    /// opened, closed a moment before) come down to its depth, over those
+    /// fading under it: they kept theirs, and were drawn only while as many
+    /// dialogs were open again, over any of those (a fade that vanished at
+    /// once, then showed over a dialog opened during it).
+    fn take_dialog(&mut self, depth: usize) -> OpenDialog {
+        for closing in &mut self.closing {
+            if closing.depth > depth {
+                closing.depth -= 1;
+            }
+        }
+        self.dialogs.remove(depth)
     }
 
     /// The pages as drawn at the last frame (see [`RouteTransition`]), each
@@ -742,6 +772,7 @@ impl App {
                             services,
                             router,
                             dialogs: Vec::new(),
+                            dialogs_opened: 0,
                             lingering: Vec::new(),
                             messenger: Messenger::default(),
                             closing: Vec::new(),
@@ -841,21 +872,30 @@ impl App {
         };
         match open.state.step(message) {
             DialogStep::Closed(result) => {
+                let depth = running.dialogs.len() - 1;
+                // Over those fading under it, under those fading over it.
+                let drawn = running.closing.partition_point(|c| c.depth <= depth);
                 let OpenDialog {
                     state,
                     on_result,
                     mut motion,
+                    repeats,
                     ..
-                } = running.dialogs.pop().expect("checked above");
+                } = running.take_dialog(depth);
                 // It goes from wherever it got.
                 motion.close(Instant::now());
-                running.closing.push(ClosingDialog {
-                    depth: running.dialogs.len(),
-                    state,
-                    motion,
-                });
+                running.closing.insert(
+                    drawn,
+                    ClosingDialog {
+                        depth,
+                        state,
+                        motion,
+                    },
+                );
                 let message = on_result(result);
-                self.update(message)
+                let answered = self.update(message);
+                let repeats: Vec<_> = repeats.into_iter().map(|r| self.update(r())).collect();
+                Task::batch(std::iter::once(answered).chain(repeats))
             }
             // The update dialog stays open: its URL is the fallback.
             DialogStep::OpenUrl(url) => open_url_task(url),
@@ -914,28 +954,38 @@ impl App {
                 ));
                 // A closed dialog fades out where it was (over the dialogs
                 // under it, under any opened since), taking no input (as its
-                // route went, Flutter's barrier ignored the pointer).
+                // route went, Flutter's barrier ignored the pointer). Those
+                // at a depth share one slot, there however many: iced
+                // matches a stack's layers by position, and a dialog that
+                // opened over one still fading moved down a slot when it
+                // went, built anew there, its settle started over and its
+                // field's focus lost. An open dialog keeps its slot, and its
+                // widget state is its own (`keyed`): one opened as the one
+                // there closed starts afresh.
                 let now = running.now;
                 let fading = |depth: usize| {
-                    running
-                        .closing
-                        .iter()
-                        .filter(move |c| c.depth == depth)
-                        .map(move |c| {
-                            inert(c.state.view_at(c.motion.fade(now)).map(Message::Dialog))
-                        })
+                    let fades = running.fading(depth).map(|c| {
+                        let view = c.state.view_at(c.motion.fade(now));
+                        inert(view.map(Message::Dialog))
+                    });
+                    stack(fades).width(Length::Fill).height(Length::Fill)
                 };
                 for (depth, open) in running.dialogs.iter().enumerate() {
-                    layers = layers.extend(fading(depth));
+                    layers = layers.push(fading(depth));
                     let fade = open.motion.fade(now);
-                    layers = layers.push(open.state.view_at(fade).map(Message::Dialog));
+                    layers = layers.push(keyed(
+                        open.serial.to_string(),
+                        open.state.view_at(fade).map(Message::Dialog),
+                    ));
                 }
-                layers = layers.extend(fading(running.dialogs.len()));
+                layers = layers.push(fading(running.dialogs.len()));
                 // Around the dialogs too: a press on the band that a
                 // dialog's barrier or a full-window view covers is the
                 // window's as well (`toolbar::window_backdrop`). The
                 // modifiers taken in before any of it has an event: a
-                // dialog takes their changes from the pages beneath.
+                // dialog takes their changes from the pages beneath. And
+                // each press, which a dialog that comes up after it settles
+                // around (`confirm_dialog::settling`).
                 held_modifiers::track(toolbar::drag_region(
                     layers,
                     Message::DragWindow,
@@ -1050,14 +1100,36 @@ fn opens_settings(running: &Running) -> bool {
 fn apply(running: &mut Running, update: PageUpdate) -> Task<Message> {
     let mut tasks = vec![update.task];
     if let Some(pending) = update.dialog {
-        let state = DialogState::new(pending.dialog);
-        tasks.push(state.focus());
-        running.dialogs.push(OpenDialog {
-            page: pending.page,
-            state,
-            on_result: pending.on_result,
-            motion: DialogMotion::opening(Instant::now()),
+        // Asked again by the page whose dialog is on top: the two clicks
+        // of a double click on its opener handled in one update (a slow
+        // frame), each asking. Two of it stacked up, and once the one on
+        // top was answered the other still asked (its Delete deleting
+        // again). The repeat is not shown: it is dismissed once the one up
+        // is answered, for a page that counts what it asked, as if it had
+        // stacked up under it (not before, which would hand the keyboard
+        // back to what lies under the dialog while it is still up).
+        let mut state = DialogState::new(pending.dialog);
+        let repeated = running.dialogs.last_mut().filter(|open| {
+            open.page == pending.page && open.state.dialog().asks_the_same_as(state.dialog())
         });
+        if let Some(open) = repeated {
+            let dismissed = state
+                .update(confirm_dialog::Message::Cancel)
+                .unwrap_or(DialogResult::Closed);
+            let on_result = pending.on_result;
+            open.repeats.push(Box::new(move || on_result(dismissed)));
+        } else {
+            tasks.push(state.focus());
+            running.dialogs.push(OpenDialog {
+                page: pending.page,
+                state,
+                on_result: pending.on_result,
+                motion: DialogMotion::opening(Instant::now()),
+                serial: running.dialogs_opened,
+                repeats: Vec::new(),
+            });
+            running.dialogs_opened += 1;
+        }
     }
     if let Some(navigation) = update.navigation {
         tasks.push(navigate(running, navigation));
@@ -1157,7 +1229,9 @@ fn retire(
     gone: PageId,
     mut page: Page,
 ) -> (Task<Message>, Option<Box<Page>>) {
-    running.dialogs.retain(|d| d.page != gone);
+    while let Some(depth) = running.dialogs.iter().position(|d| d.page == gone) {
+        running.take_dialog(depth);
+    }
     running
         .messenger
         .adopt(page.take_snack_bars(), Instant::now());

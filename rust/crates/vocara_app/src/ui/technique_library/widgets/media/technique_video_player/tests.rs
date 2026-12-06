@@ -317,11 +317,16 @@ fn the_fullscreen_button_enters_fullscreen_and_escape_leaves() {
 // The fullscreen view lies over the window's title-bar band, whose presses
 // nothing over it takes are the window's (the app's backdrop around the
 // page's overlay): a double press on the picture there left fullscreen and
-// zoomed the window too.
+// zoomed the window too. The presses are handed in on the events' clock
+// 100 ms apart, a double tap for the window, as the band's own shows: 60 ms
+// apart on the wall clock, a busy machine could put them past the double
+// tap's 300 ms, and no window zoomed whatever the picture did.
 #[test]
 fn a_double_press_on_the_fullscreen_picture_in_the_band_zooms_no_window() {
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
     use crate::ui::core::widgets::toolbar::{self, drag_region, window_backdrop};
     use iced::time::Instant;
+    use iced::widget::Space;
     use std::time::Duration;
     #[derive(Debug, Clone)]
     enum Window {
@@ -348,14 +353,27 @@ fn a_double_press_on_the_fullscreen_picture_in_the_band_zooms_no_window() {
         events.push(Event::Window(iced::window::Event::RedrawRequested(at)));
         events
     };
-    let mut ui = simulator(view(&video));
-    ui.point_at(Point::new(512.0, toolbar::HEIGHT / 2.0));
-    let t0 = Instant::now();
-    let _ = ui.simulate([Event::Window(iced::window::Event::RedrawRequested(t0))]);
-    let _ = ui.simulate(tap_then_frame(t0 + Duration::from_millis(600)));
-    std::thread::sleep(Duration::from_millis(60));
-    let _ = ui.simulate(tap_then_frame(t0 + Duration::from_millis(800)));
-    let sent: Vec<Window> = ui.into_messages().collect();
+    let double_press = |view: Element<'_, Window>| -> Vec<Window> {
+        let mut ui = simulator(view);
+        ui.point_at(Point::new(512.0, toolbar::HEIGHT / 2.0));
+        let t0 = Instant::now();
+        let _ = ui.simulate([Event::Window(iced::window::Event::RedrawRequested(t0))]);
+        let _ = handled_at(tick(), || {
+            ui.simulate(tap_then_frame(t0 + Duration::from_millis(600)))
+        });
+        let _ = handled_at(tick(), || {
+            ui.simulate(tap_then_frame(t0 + Duration::from_millis(800)))
+        });
+        ui.into_messages().collect()
+    };
+    // The band's own: the window zooms.
+    let bare = double_press(drag_region(
+        window_backdrop(Space::new().width(Length::Fill).height(Length::Fill)),
+        Window::Drag,
+        Window::Maximize,
+    ));
+    assert!(matches!(bare.as_slice(), [Window::Maximize]), "{bare:?}");
+    let sent = double_press(view(&video));
     assert!(
         matches!(
             sent.as_slice(),

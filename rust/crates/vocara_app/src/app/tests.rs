@@ -21,10 +21,12 @@ fn boot(start: Option<&str>) -> App {
     app
 }
 
-/// Clicks `label` on the app's current view and feeds the messages back.
+/// Clicks `label` on the app's current view, on screen (a dialog takes no
+/// press before), and feeds the messages back.
 fn click(app: &mut App, label: &str) {
     let messages: Vec<Message> = {
         let mut ui = iced_test::simulator(app.view());
+        confirm_dialog::testing::show(&mut ui);
         ui.click(label).unwrap_or_else(|e| panic!("{label}: {e:?}"));
         ui.into_messages().collect()
     };
@@ -369,6 +371,252 @@ fn a_dialog_fades_in_and_out_over_150_ms_on_frames_while_it_does() {
     assert_eq!(frames(&app, after + t), 0, "and the frames stop");
 }
 
+/// Opens a rename prompt for the page on top, as `open_dialog` opens its
+/// confirm dialog: the task that focuses its field.
+fn open_prompt(app: &mut App) -> Task<Message> {
+    use crate::ui::core::widgets::confirm_dialog::StudioPrompt;
+    let State::Running(running) = &mut app.state else {
+        panic!("running")
+    };
+    let page = running.router.top().0;
+    apply(
+        running,
+        PageUpdate {
+            task: Task::none(),
+            navigation: None,
+            dialog: Some(PendingDialog {
+                page,
+                dialog: StudioPrompt::new("Rename take").initial("Take 3").into(),
+                on_result: Box::new(|_| Message::Done),
+            }),
+        },
+    )
+}
+
+/// Runs the widget operations of `task` (a prompt's focus as it opens) on
+/// the app's view, as the window last drew it.
+fn run_operations(
+    window: &mut crate::ui::core::widgets::animated::testing::Frames,
+    app: &App,
+    task: Task<Message>,
+) {
+    use iced::futures::StreamExt;
+    use iced_test::runtime::Action;
+    let Some(actions) = iced_test::runtime::task::into_stream(task) else {
+        return;
+    };
+    let operations: Vec<_> = iced::futures::executor::block_on(
+        actions
+            .filter_map(|action| async move {
+                match action {
+                    Action::Widget(operation) => Some(operation),
+                    _ => None,
+                }
+            })
+            .collect(),
+    );
+    for mut operation in operations {
+        window.operate(app.view(), operation.as_mut());
+    }
+}
+
+/// An X typed into the app's window, as it last drew it: what that
+/// reported.
+fn typed_x(
+    window: &mut crate::ui::core::widgets::animated::testing::Frames,
+    app: &App,
+    at: Instant,
+) -> Vec<Message> {
+    let typed =
+        iced_test::simulator::press_key(keyboard::Key::Character("X".into()), Some("X".into()));
+    window.frame_messages(app.view(), &[typed], at).1
+}
+
+/// A dialog opened as one closed at its depth was still fading (Escape,
+/// then ⌫ within 150 ms) sat a slot above that one's, and moved down a
+/// slot when it went: built anew there, its settle started over, and its
+/// field lost the focus it opened with, typing going nowhere.
+#[test]
+fn a_dialog_keeps_its_state_when_one_fading_under_it_goes() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    let mut app = boot(None);
+    let mut window = Frames::new(Size::new(1024.0, 768.0));
+    let t0 = Instant::now();
+    open_dialog(&mut app);
+    window.frame(app.view(), &[], t0);
+    let _ = app.update(Message::Dialog(confirm_dialog::Message::Cancel));
+    let focus = open_prompt(&mut app);
+    window.frame(app.view(), &[], t0 + MS);
+    run_operations(&mut window, &app, focus);
+    let closing = |app: &App| match &app.state {
+        State::Running(running) => running.closing.len(),
+        _ => panic!("running"),
+    };
+    assert_eq!(closing(&app), 1, "the confirm dialog still fading");
+    let _ = app.update(Message::Frame(Instant::now() + confirm_dialog::TRANSITION));
+    assert_eq!(closing(&app), 0, "gone");
+    window.frame(app.view(), &[], t0 + 2 * MS);
+    let messages = typed_x(&mut window, &app, t0 + 3 * MS);
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [Message::Dialog(confirm_dialog::Message::Input(typed))] if typed == "X"
+        ),
+        "{messages:?}"
+    );
+}
+
+/// Nor does a dialog take the state of one that had its slot: one opened
+/// in the update that closed the one there (a page answering a dialog with
+/// another) starts afresh, its field unfocused until its own focus comes.
+#[test]
+fn a_dialog_opened_as_another_closes_starts_afresh() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    let mut app = boot(None);
+    let mut window = Frames::new(Size::new(1024.0, 768.0));
+    let t0 = Instant::now();
+    let focus = open_prompt(&mut app);
+    window.frame(app.view(), &[], t0);
+    run_operations(&mut window, &app, focus);
+    assert_eq!(typed_x(&mut window, &app, t0 + MS).len(), 1, "focused");
+    let _ = app.update(Message::Dialog(confirm_dialog::Message::Cancel));
+    let _ = open_prompt(&mut app);
+    window.frame(app.view(), &[], t0 + 2 * MS);
+    let messages = typed_x(&mut window, &app, t0 + 3 * MS);
+    assert!(messages.is_empty(), "{messages:?}");
+}
+
+/// The answers given, in turn: which asking each answered (its name), and
+/// whether it confirmed.
+type Answers = Arc<std::sync::Mutex<Vec<(&'static str, bool)>>>;
+
+/// Asks `dialog` for the page on top, as a screen's `Update::dialog` does,
+/// its answer noted in `answers` under `name` (a confirmed answer navigates
+/// to Settings, any other is `Done`): what the asking handed the app.
+fn ask_noted(
+    app: &mut App,
+    dialog: impl Into<confirm_dialog::Dialog>,
+    name: &'static str,
+    answers: &Answers,
+) -> Vec<Message> {
+    use iced::futures::StreamExt;
+    use iced_test::runtime::Action;
+    let State::Running(running) = &mut app.state else {
+        panic!("running")
+    };
+    let page = running.router.top().0;
+    let answers = answers.clone();
+    let task = apply(
+        running,
+        PageUpdate {
+            task: Task::none(),
+            navigation: None,
+            dialog: Some(PendingDialog {
+                page,
+                dialog: dialog.into(),
+                on_result: Box::new(move |r| {
+                    answers.lock().unwrap().push((name, r.confirmed()));
+                    if r.confirmed() {
+                        Message::Navigate(Navigation::Push(Route::Settings))
+                    } else {
+                        Message::Done
+                    }
+                }),
+            }),
+        },
+    );
+    let Some(actions) = iced_test::runtime::task::into_stream(task) else {
+        return Vec::new();
+    };
+    iced::futures::executor::block_on(
+        actions
+            .filter_map(|action| async move {
+                match action {
+                    Action::Output(message) => Some(message),
+                    _ => None,
+                }
+            })
+            .collect(),
+    )
+}
+
+/// [`ask_noted`], its answer unnoted.
+fn ask(app: &mut App, dialog: impl Into<confirm_dialog::Dialog>) -> Vec<Message> {
+    ask_noted(app, dialog, "", &Answers::default())
+}
+
+/// A double click on a dialog's opener whose two clicks were handled in
+/// one update (a slow frame) asked for it twice, and two stacked up: once
+/// the one on top was answered the other still asked, its Delete deleting
+/// again. It opens once, the repeat dismissed once it is answered.
+#[test]
+fn a_dialog_asked_again_while_it_is_up_opens_once() {
+    let mut app = boot(None);
+    let answers = Answers::default();
+    let title = "Delete “Take 3”?";
+    assert!(ask_noted(&mut app, ConfirmDialog::new(title), "asked", &answers).is_empty());
+    let repeat = ask_noted(&mut app, ConfirmDialog::new(title), "again", &answers);
+    assert!(repeat.is_empty(), "{repeat:?}");
+    assert_eq!(app.dialogs(), 1, "opened once");
+    // Another dialog from the page goes over it.
+    let other = ConfirmDialog::new("Delete “Take 4”?");
+    assert!(ask_noted(&mut app, other, "other", &answers).is_empty());
+    assert_eq!(app.dialogs(), 2);
+    let _ = app.update(Message::Dialog(confirm_dialog::Message::Cancel));
+    assert_eq!(*answers.lock().unwrap(), [("other", false)]);
+    // Answered, it asks nothing more: the repeat is dismissed after it.
+    click(&mut app, "Delete");
+    assert_eq!(app.dialogs(), 0);
+    assert_eq!(app.routes(), vec![Some(Route::Home), Some(Route::Settings)]);
+    assert_eq!(
+        *answers.lock().unwrap(),
+        [("other", false), ("asked", true), ("again", false)]
+    );
+}
+
+/// The dialogs as the app's view stacks them over the page, the lowest
+/// first: a confirm dialog's title, after a "~" while it fades out.
+fn stacked(app: &App) -> Vec<String> {
+    let State::Running(running) = &app.state else {
+        panic!("running")
+    };
+    let title = |state: &DialogState| match state.dialog() {
+        confirm_dialog::Dialog::Confirm(dialog) => dialog.title.clone(),
+        _ => String::new(),
+    };
+    let mut stacked = Vec::new();
+    for depth in 0..=running.dialogs.len() {
+        stacked.extend(
+            running
+                .fading(depth)
+                .map(|c| format!("~{}", title(&c.state))),
+        );
+        stacked.extend(running.dialogs.get(depth).map(|d| title(&d.state)));
+    }
+    stacked
+}
+
+/// A dialog that opened another, both closed within the fade (Escape,
+/// then Escape): the top one's fade stopped being drawn as the one under
+/// it closed, and showed again over a dialog opened during it. Each fades
+/// out where it was, under any dialog opened since.
+#[test]
+fn every_fading_dialog_is_drawn_under_any_opened_since() {
+    let mut app = boot(None);
+    let cancel = |app: &mut App| app.update(Message::Dialog(confirm_dialog::Message::Cancel));
+    let _ = ask(&mut app, ConfirmDialog::new("A"));
+    let _ = ask(&mut app, ConfirmDialog::new("B"));
+    let _ = cancel(&mut app);
+    assert_eq!(stacked(&app), ["A", "~B"]);
+    let _ = cancel(&mut app);
+    assert_eq!(stacked(&app), ["~A", "~B"], "B over A");
+    let _ = ask(&mut app, ConfirmDialog::new("D"));
+    assert_eq!(stacked(&app), ["~A", "~B", "D"], "under D");
+    // Opened over one fading, and closed: over it.
+    let _ = cancel(&mut app);
+    assert_eq!(stacked(&app), ["~A", "~B", "~D"]);
+}
+
 #[test]
 fn a_page_that_leaves_takes_its_dialog_with_it() {
     let mut app = boot(Some("/settings"));
@@ -379,8 +627,11 @@ fn a_page_that_leaves_takes_its_dialog_with_it() {
 
 /// What a press in the window's title-bar band that pans, then a double
 /// tap there, report on the app's view: whether it dragged the window and
-/// zoomed it, and what else it did.
+/// zoomed it, and what else it did. Each handed in on the events' clock
+/// 100 ms after the last (`tick`): 60 ms apart on the wall clock, a busy
+/// machine could put the taps past the double tap's 300 ms.
 fn moves_from_the_band(app: &App) -> (bool, bool, Vec<Message>) {
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
     use iced::{mouse, Event, Point};
     let at = Point::new(420.0, 20.0);
     let press = || Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
@@ -388,16 +639,16 @@ fn moves_from_the_band(app: &App) -> (bool, bool, Vec<Message>) {
     let mut ui = iced_test::simulator(app.view());
     ui.point_at(at);
     let moved = Point::new(at.x + 10.0, at.y);
-    let _ = ui.simulate([
-        press(),
-        Event::Mouse(mouse::Event::CursorMoved { position: moved }),
-        release(),
-    ]);
-    std::thread::sleep(std::time::Duration::from_millis(60));
+    let _ = handled_at(tick(), || {
+        ui.simulate([
+            press(),
+            Event::Mouse(mouse::Event::CursorMoved { position: moved }),
+            release(),
+        ])
+    });
     ui.point_at(at);
-    let _ = ui.simulate([press(), release()]);
-    std::thread::sleep(std::time::Duration::from_millis(60));
-    let _ = ui.simulate([press(), release()]);
+    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
     let mut dragged = false;
     let mut zoomed = false;
     let mut rest = Vec::new();

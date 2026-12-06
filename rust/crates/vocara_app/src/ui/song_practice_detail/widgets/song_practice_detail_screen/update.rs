@@ -17,11 +17,12 @@ use super::{
 };
 use crate::router::{Navigation, Route};
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, Dialog, DialogMotion, DialogResult};
-use crate::ui::core::widgets::waveform_painter::time_label_among;
+use crate::ui::core::widgets::waveform_painter::{mark_time_label, time_label_among};
 use crate::ui::home::widgets::new_practice_dialog::rename_practice_dialog;
 use crate::ui::snack::{SnackBar, SnackStyle};
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
-    normalize_marker_range, DockTab, Effect, LyricsMode, Reply, RightTab, Started, TechniqueNames,
+    normalize_marker_range, techniques_marked_at, DockTab, Effect, LyricsMode, Reply, RightTab,
+    Started, TechniqueNames,
 };
 use crate::ui::song_practice_detail::widgets::analysis_lanes;
 use crate::ui::song_practice_detail::widgets::bottom_dock::{self, resized_height};
@@ -42,6 +43,7 @@ use crate::ui::song_practice_detail::widgets::vocal_tract_view;
 use crate::ui::song_practice_detail::widgets::voiceprint_view as voiceprint;
 use crate::ui::technique_library::widgets::technique_detail_screen::DISCARD_TITLE;
 use crate::ui::Update;
+use crate::util::english::{and_list, count_of};
 
 impl SongPracticeDetailScreen {
     /// Handles one message; what it asked of the runtime. The arrange's
@@ -1336,18 +1338,12 @@ impl SongPracticeDetailScreen {
         end_ms: Option<i64>,
         step: &mut Step,
     ) {
-        let others: Vec<i64> = self
-            .vm
-            .track_by_id(&track_id)
-            .map(|t| t.notes.iter().map(|n| n.position_ms).collect())
-            .unwrap_or_default();
         let editor = NoteEditor::new(
             None,
             millis(start_ms),
             end_ms.map(millis),
             normalize_marker_range,
-        )
-        .among(others);
+        );
         step.task(editor.focus());
         self.open_editor();
         self.note_editor = Some((
@@ -1362,16 +1358,11 @@ impl SongPracticeDetailScreen {
 
     /// `_editNote`.
     fn edit_note(&mut self, track_id: String, note_id: &str, step: &mut Step) {
-        let Some((note, others)) = self.vm.track_by_id(&track_id).and_then(|t| {
-            let note = t.notes.iter().find(|n| n.id == note_id).cloned()?;
-            let others: Vec<i64> = t
-                .notes
-                .iter()
-                .filter(|n| n.id != note_id)
-                .map(|n| n.position_ms)
-                .collect();
-            Some((note, others))
-        }) else {
+        let Some(note) = self
+            .vm
+            .track_by_id(&track_id)
+            .and_then(|t| t.notes.iter().find(|n| n.id == note_id).cloned())
+        else {
             return;
         };
         let editor = NoteEditor::new(
@@ -1379,8 +1370,7 @@ impl SongPracticeDetailScreen {
             self.vm.position(),
             None,
             normalize_marker_range,
-        )
-        .among(others);
+        );
         step.task(editor.focus());
         self.open_editor();
         self.note_editor = Some((
@@ -1466,24 +1456,27 @@ impl SongPracticeDetailScreen {
         step: &mut Step,
     ) {
         let (s, e) = normalize_marker_range(start_ms, end_ms);
-        // Its times as every time and range in the app reads them.
+        // Its time as its marker will read it everywhere: "at 0:15" here
+        // read "0:15.1" in the marker's menu.
+        let at = mark_time_label(s, e);
         let title = match e {
-            Some(e) => format!(
-                "Add technique across {}",
-                crate::ui::core::widgets::waveform_painter::time_range_label(s, e)
-            ),
-            // To the tenth where the second is not enough, as the marker's
-            // menu then reads it: "at 0:15" here, "0:15.1" there.
-            None => format!(
-                "Add technique at {}",
-                time_label_among(s, std::iter::empty())
-            ),
+            Some(_) => format!("Add technique across {at}"),
+            None => format!("Add technique at {at}"),
         };
         self.picker_seq += 1;
         let seq = self.picker_seq;
         // An empty library offers the way to it, unless a take holds the
-        // page.
-        let picker = TechniquePicker::new(title).library_button(!self.vm.take_holds_screen());
+        // page. The techniques already marked just here show as added: a
+        // second, identical marker is not added (the view model's
+        // `add_technique`).
+        let marked = self
+            .vm
+            .track_by_id(&track_id)
+            .map(|t| techniques_marked_at(&t.technique_markers, s, e))
+            .unwrap_or_default();
+        let picker = TechniquePicker::new(title)
+            .library_button(!self.vm.take_holds_screen())
+            .marked(marked);
         step.task(picker.focus());
         self.picker_motion = DialogMotion::opening(Instant::now());
         self.closing_picker = None;
@@ -1594,10 +1587,15 @@ impl SongPracticeDetailScreen {
             return;
         };
         // By its technique's name now, as the marker reads, and its time
-        // as its menu reads it: a take's two Twang markers read alike.
+        // (or its range) as its menu reads it: a take's two Twang markers
+        // read alike.
         let name = self.shown.technique_names.of(&marker).name;
-        let at = time_label_among(marker.position_ms, std::iter::empty());
-        let dialog = ConfirmDialog::new(format!("Remove \u{201c}{name}\u{201d} at {at}?"))
+        let at = mark_time_label(marker.position_ms, marker.end_ms);
+        let at = match marker.end_ms {
+            Some(_) => format!("across {at}"),
+            None => format!("at {at}"),
+        };
+        let dialog = ConfirmDialog::new(format!("Remove \u{201c}{name}\u{201d} {at}?"))
             .body("This removes the technique marker from this take. This cannot be undone.")
             .confirm_label("Remove");
         self.ask(
@@ -1621,19 +1619,22 @@ impl SongPracticeDetailScreen {
         let Some(track) = self.vm.track_by_id(track_id) else {
             return;
         };
-        // A take is a take everywhere else on the page. A backing has no
-        // notes to lose (none can be added to it): it said "and its notes"
-        // all the same.
-        let body = if track.is_backing() {
-            removes(
-                "the track",
-                "its audio file",
-                track.notes.len(),
-                track.technique_markers.len(),
-            )
+        // A take is a take everywhere else on the page. What goes with it is
+        // counted, as a clip's delete counts it: a take's read "its audio
+        // and its notes", uncounted, and left out its technique markers,
+        // which go too. A backing has no notes to lose (none can be added
+        // to it): it said "and its notes" all the same.
+        let (what, audio) = if track.is_backing() {
+            ("the track", "its audio file")
         } else {
-            "This removes the take, its audio and its notes.".to_string()
+            ("the take", "its audio")
         };
+        let body = removes(
+            what,
+            (!track.clips.is_empty()).then_some(audio),
+            track.notes.len(),
+            track.technique_markers.len(),
+        );
         let dialog = ConfirmDialog::new(format!("Delete \u{201c}{}\u{201d}?", track.display_name))
             .body(body);
         self.ask(dialog, Asked::DeleteTrack(track.id.clone()), step);
@@ -1662,7 +1663,7 @@ impl SongPracticeDetailScreen {
         let (notes, markers) = self.vm.clip_marks(&track_id, &clip_id);
         let dialog = ConfirmDialog::new("Delete this clip?").body(removes(
             clip.as_deref().unwrap_or("the clip"),
-            "its audio file",
+            Some("its audio file"),
             notes,
             markers,
         ));
@@ -2022,7 +2023,11 @@ impl SongPracticeDetailScreen {
             BusAction::Rename => return self.rename_bus(id, &bus.name, step),
             BusAction::Duplicate => self.vm.mixer_do(|m, h| m.duplicate_bus(h, &id)),
             BusAction::Delete => {
-                self.ask(confirm_delete_bus(&bus.name), Asked::DeleteBus(id), step);
+                let Some(practice) = self.vm.practice() else {
+                    return;
+                };
+                let dialog = confirm_delete_bus(practice, &bus);
+                self.ask(dialog, Asked::DeleteBus(id), step);
                 return;
             }
         };
@@ -2075,10 +2080,31 @@ impl SongPracticeDetailScreen {
                 if self.refused(step) {
                     return;
                 }
-                let dialog = ConfirmDialog::new(format!("Delete \u{201c}{}\u{201d}?", a.name))
-                    .body(
-                    "This removes the interpretation and all of its takes. This cannot be undone.",
+                // What goes with it, counted, as a take's delete counts it:
+                // "all of its takes" did not say how many, nor that their
+                // notes and technique markers go too.
+                let takes: Vec<_> = self
+                    .vm
+                    .practice()
+                    .map(|p| p.vocal_tracks.iter())
+                    .into_iter()
+                    .flatten()
+                    .filter(|t| t.version_id.as_deref() == Some(a.id.as_str()))
+                    .collect();
+                let body = removes_counted(
+                    &[Some("the interpretation")],
+                    &[
+                        (takes.len(), "take", "takes"),
+                        (takes.iter().map(|t| t.notes.len()).sum(), "note", "notes"),
+                        (
+                            takes.iter().map(|t| t.technique_markers.len()).sum(),
+                            "technique marker",
+                            "technique markers",
+                        ),
+                    ],
                 );
+                let dialog = ConfirmDialog::new(format!("Delete \u{201c}{}\u{201d}?", a.name))
+                    .body(format!("{body} This cannot be undone."));
                 self.ask(dialog, Asked::DeleteInterpretation(a.id.clone()), step);
             }
         }
@@ -2352,28 +2378,48 @@ fn millis(ms: i64) -> Duration {
     Duration::from_millis(u64::try_from(ms).unwrap_or(0))
 }
 
-/// A delete's question body: "This removes `what`, `audio` and its 1 note",
-/// "… and its 2 notes and 1 technique marker", or "This removes `what` and
-/// `audio`." when no note or marker goes with it.
-fn removes(what: &str, audio: &str, notes: usize, markers: usize) -> String {
-    let count =
-        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
-    let marks = match (notes, markers) {
-        (0, 0) => return format!("This removes {what} and {audio}."),
-        (n, 0) => count(n, "note", "notes"),
-        (0, m) => count(m, "technique marker", "technique markers"),
-        (n, m) => format!(
-            "{} and {}",
-            count(n, "note", "notes"),
-            count(m, "technique marker", "technique markers")
-        ),
-    };
-    format!("This removes {what}, {audio} and its {marks}.")
+/// A delete's question body, what goes counted and listed as English lists
+/// it: "This removes `what`, `audio`, its 2 notes and 1 technique marker.",
+/// "This removes `what` and `audio`." when no note or marker goes with it,
+/// and no `audio` where there is none (a take with no clip). It read
+/// "`audio` and its 31 notes and 3 technique markers", two "and"s.
+pub(super) fn removes(what: &str, audio: Option<&str>, notes: usize, markers: usize) -> String {
+    removes_counted(
+        &[Some(what), audio],
+        &[
+            (notes, "note", "notes"),
+            (markers, "technique marker", "technique markers"),
+        ],
+    )
+}
+
+/// A delete's question body: the `named` things it removes, then the
+/// `counts` of what goes with them (how many, the noun for one and for
+/// more), those it has none of left out: "This removes the
+/// interpretation, its 2 takes, 3 notes and 1 technique marker.", "This
+/// removes the interpretation."
+pub(super) fn removes_counted(named: &[Option<&str>], counts: &[(usize, &str, &str)]) -> String {
+    let mut marks: Vec<String> = counts
+        .iter()
+        .filter(|(n, ..)| *n > 0)
+        .map(|&(n, one, many)| count_of(n, one, many))
+        .collect();
+    // One "its" for the marks: "its 2 notes and 1 technique marker".
+    if let Some(first) = marks.first_mut() {
+        first.insert_str(0, "its ");
+    }
+    let items: Vec<String> = named
+        .iter()
+        .flatten()
+        .map(|s| s.to_string())
+        .chain(marks)
+        .collect();
+    format!("This removes {}.", and_list(&items))
 }
 
 /// Where a clip starting at `start_ms` starts, beside the other clips of
 /// its take (starting at `others`): to the tenth where the second is not
-/// enough (`time_label_among`), as the note editor's header reads a note.
+/// enough (`time_label_among`).
 pub(super) fn clip_start_label(start_ms: i64, others: impl Iterator<Item = i64>) -> String {
     time_label_among(start_ms, others)
 }

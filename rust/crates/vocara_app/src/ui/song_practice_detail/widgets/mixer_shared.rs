@@ -41,7 +41,9 @@ use crate::ui::core::theme::{self, height, radius, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable};
 use crate::ui::core::widgets::gesture::{any_tap_event, barrier_holds, AnyTap};
+use crate::ui::core::widgets::handed_on;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon_stroked};
+use crate::ui::core::widgets::material_tooltip::name_tooltip;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::wrap::Wrap;
 
@@ -647,6 +649,9 @@ struct PopupState {
     down: Option<Point>,
     /// A tap on the open menu's barrier in flight.
     barrier: AnyTap,
+    /// What the open menu shows under the pointer, for the overlays it
+    /// hands on to report (`handed_on`).
+    own: mouse::Interaction,
 }
 
 impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for PopupMenu<'a, M> {
@@ -850,6 +855,7 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for PopupMenu<'a, M> {
                 state,
                 at: layout.bounds().position() + offset + translation,
                 picked: Rc::clone(&self.picked),
+                seen: handed_on::Seen::default(),
             }))),
             None => self.trigger.as_widget_mut().overlay(
                 trigger_tree,
@@ -878,6 +884,8 @@ struct MenuOverlay<'a, 'b, M> {
     state: &'b mut PopupState,
     at: Point,
     picked: Rc<Cell<bool>>,
+    /// Where the overlays it hands on saw the pointer (`handed_on`).
+    seen: handed_on::Seen,
 }
 
 impl<M> MenuOverlay<'_, '_, M> {
@@ -918,6 +926,7 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for MenuOverlay<'_, '_, M> {
         layout: Layout<'_>,
         cursor: mouse::Cursor,
     ) {
+        let cursor = handed_on::cursor(cursor, &self.seen);
         let Some(menu) = layout.children().next() else {
             return;
         };
@@ -943,15 +952,25 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for MenuOverlay<'_, '_, M> {
     // The menu's own overlays (a tooltip in one of its rows), handed on:
     // without, none would show, as a cut name's tip in the marker menu's
     // header never did.
+    //
+    // Handed on as they are, a tip showing over the menu took the pointer's
+    // interaction from it, and the page beneath had the real cursor
+    // (`handed_on`).
     fn overlay<'c>(
         &'c mut self,
         layout: Layout<'c>,
         renderer: &Renderer,
     ) -> Option<overlay::Element<'c, M, Theme, Renderer>> {
+        self.seen.set(None);
         let menu = layout.children().next()?;
-        self.menu
-            .as_widget_mut()
-            .overlay(self.tree, menu, renderer, &layout.bounds(), Vector::ZERO)
+        let overlay = self.menu.as_widget_mut().overlay(
+            self.tree,
+            menu,
+            renderer,
+            &layout.bounds(),
+            Vector::ZERO,
+        )?;
+        Some(handed_on::wrap(overlay, self.state.own, &self.seen))
     }
 
     fn update(
@@ -963,6 +982,13 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for MenuOverlay<'_, '_, M> {
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, M>,
     ) {
+        // The pointer, and what the menu shows under it, for the overlays
+        // it hands on to report.
+        let cursor = handed_on::cursor(cursor, &self.seen);
+        let own = overlay::Overlay::<M, Theme, Renderer>::mouse_interaction(
+            self, layout, cursor, renderer,
+        );
+        self.state.own = own;
         let Some(menu) = layout.children().next() else {
             return;
         };
@@ -1039,7 +1065,7 @@ struct CurrentRow;
 
 /// `content`, marked as its menu's current row for [`reveal_current`] (the
 /// studio menus' rows, `track_context_menu::MenuRow`, which are buttons).
-pub(super) fn current_row<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+pub(crate) fn current_row<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     Element::new(Current {
         content: content.into(),
     })
@@ -1156,8 +1182,8 @@ impl<M> Widget<M, Theme, Renderer> for Current<'_, M> {
 /// Scrolls the menu laid out as `node` so its current row shows, centred
 /// where the list allows; a menu with no current row, or one that fits,
 /// stays at its top. The studio menus (`track_context_menu::MenuHost`)
-/// open this way too.
-pub(super) fn reveal_current<M>(
+/// and the technique library's tag menu open this way too.
+pub(crate) fn reveal_current<M>(
     menu: &mut Element<'_, M>,
     tree: &mut Tree,
     node: &layout::Node,
@@ -1263,17 +1289,23 @@ impl<'a, M: Clone + 'a> MenuRow<'a, M> {
         let (color, font) = label_style(&item);
         // One line, as the inspector's menus set a name: a long bus name
         // ("Long Reverb Hall Bus Name") was cut without an ellipsis; cut at
-        // its end, it read as its copy did. Cut in the middle, the end shows.
-        let mut labels = column![container(
-            studio_text(item.label)
-                .size(13.0)
-                .line_height(iced::Pixels(LABEL_LINE))
-                .font(font)
-                .color(color)
-                .ellipsis_middle()
-        )
-        .width(Length::Fill)
-        .clip(true)];
+        // its end, it read as its copy did. Cut in the middle, the end shows,
+        // and the whole name in a tooltip while it is cut (past the menu's
+        // widest), as everywhere a name is cut.
+        let name = item.label.clone();
+        let mut labels = column![name_tooltip(
+            container(
+                studio_text(item.label)
+                    .size(13.0)
+                    .line_height(iced::Pixels(LABEL_LINE))
+                    .font(font)
+                    .color(color)
+                    .ellipsis_middle()
+            )
+            .width(Length::Fill)
+            .clip(true),
+            name,
+        )];
         if let Some(subtitle) = item.subtitle {
             labels = labels.push(Space::new().height(2)).push(
                 text(subtitle)
@@ -1406,11 +1438,25 @@ impl<M: Clone> Widget<M, Theme, Renderer> for MenuRow<'_, M> {
         event: &Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
-        _renderer: &Renderer,
-        _clipboard: &mut dyn Clipboard,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, M>,
-        _viewport: &Rectangle,
+        viewport: &Rectangle,
     ) {
+        // The label's tooltip (a name cut short) follows the pointer and
+        // the frames; nothing in a row takes a press of its own.
+        if let Some(content) = layout.children().next() {
+            self.content.as_widget_mut().update(
+                &mut tree.children[0],
+                event,
+                content,
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+        }
         let state = tree.state.downcast_mut::<RowState>();
         let bounds = layout.bounds();
         let hovered = cursor.is_over(bounds);
@@ -1451,6 +1497,25 @@ impl<M: Clone> Widget<M, Theme, Renderer> for MenuRow<'_, M> {
         } else {
             mouse::Interaction::None
         }
+    }
+
+    // The label's tooltip, handed on to the menu (which hands it on to the
+    // window).
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, Theme, Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout.children().next()?,
+            renderer,
+            viewport,
+            translation,
+        )
     }
 }
 

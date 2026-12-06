@@ -40,9 +40,11 @@ fn settle(app: &mut App, task: Task<app::Message>) {
     }
 }
 
-/// What clicking `label` reports.
+/// What clicking `label` reports, on screen (a dialog takes no press
+/// before).
 fn clicked(app: &App, label: &str) -> Vec<app::Message> {
     let mut ui = iced_test::simulator(app.view());
+    confirm_dialog::testing::show(&mut ui);
     ui.click(label).unwrap_or_else(|e| panic!("{label}: {e:?}"));
     ui.into_messages().collect()
 }
@@ -329,4 +331,200 @@ fn a_toast_up_as_home_opens_a_page_stays_up_over_it_until_its_time_is_up() {
     back(&mut app);
     assert_eq!(app.routes(), [Some(Route::Home)]);
     assert!(!shows(&app, CREATE_FAILED), "Home does not show it again");
+}
+
+/// Where `label`'s button reads in the delete dialog, against the window's
+/// centre (the dialog is centred in it, so this holds at any size): the
+/// dialog opened on the first card's trash and closed again.
+fn dialog_label_from_centre(app: &mut App, label: &str) -> iced::Rectangle {
+    let size = iced::Size::new(1280.0, 800.0);
+    click(app, &char::from(Icon::Trash2).to_string());
+    assert_eq!(app.dialogs(), 1);
+    let bounds = iced_test::Simulator::with_size(iced::Settings::default(), size, app.view())
+        .find(label)
+        .expect("the dialog's button")
+        .bounds();
+    let task = app.update(app::Message::Dialog(confirm_dialog::Message::Cancel));
+    settle(app, task);
+    // Gone, not fading over the page.
+    let task = app.update(app::Message::Frame(
+        Instant::now() + 2 * confirm_dialog::TRANSITION,
+    ));
+    settle(app, task);
+    assert_eq!(app.dialogs(), 0);
+    iced::Rectangle {
+        x: bounds.x - size.width / 2.0,
+        y: bounds.y - size.height / 2.0,
+        ..bounds
+    }
+}
+
+/// A window, of a size a Mac's might be, in which some card's trash lies
+/// under the delete dialog's `label` button, and a point on both: within 8
+/// px of the trash's middle (its button is 24 px square) and within 10 px
+/// of the label across (its button's padding is 12) and 12 down (it is 28
+/// tall).
+fn a_window_with_a_trash_under(app: &mut App, label: &str) -> (iced::Size, iced::Point) {
+    use iced_test::selector::Candidate;
+    let text = dialog_label_from_centre(app, label);
+    let glyph = char::from(Icon::Trash2).to_string();
+    for width in (1024..=1920).step_by(8).map(|w| w as f32) {
+        let mut trashes = Vec::new();
+        let size = iced::Size::new(width, 900.0);
+        let _ = iced_test::Simulator::with_size(iced::Settings::default(), size, app.view()).find(
+            |candidate: Candidate<'_>| {
+                if let Candidate::Text {
+                    content,
+                    visible_bounds: Some(shown),
+                    ..
+                } = candidate
+                {
+                    if content == glyph {
+                        trashes.push(shown.center());
+                    }
+                }
+                None::<()>
+            },
+        );
+        let (left, right) = (
+            width / 2.0 + text.x - 10.0,
+            width / 2.0 + text.x + text.width + 10.0,
+        );
+        for trash in trashes {
+            // The dialog's buttons at the trash's height: the window
+            // twice as tall as the trash is below their middle.
+            let height = (2.0 * (trash.y - text.center_y())).round();
+            let (from, to) = ((trash.x - 8.0).max(left), (trash.x + 8.0).min(right));
+            if to - from >= 2.0 && (640.0..=1200.0).contains(&height) {
+                let at = iced::Point::new((from + to) / 2.0, trash.y);
+                return (iced::Size::new(width, height), at);
+            }
+        }
+    }
+    panic!("no window lines a trash up under {label}");
+}
+
+/// The app's window at `size`, the pointer at `at`.
+fn over(app: &App, size: iced::Size, at: iced::Point) -> iced_test::Simulator<'_, app::Message> {
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, app.view());
+    ui.point_at(at);
+    ui
+}
+
+// A double click on a card's trash: its first click opened the delete
+// dialog, and its second came down on the dialog where the trash had been.
+// At some window sizes that is the dialog's Cancel, which closed the dialog
+// at once, or its Delete, which deleted the practice unasked.
+#[test]
+fn a_double_click_on_a_cards_trash_neither_answers_nor_closes_its_delete_dialog() {
+    use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+    use iced::mouse::{Button, Event as Mouse};
+    use iced::{window, Event};
+    let frame = |at: Instant| Event::Window(window::Event::RedrawRequested(at));
+    let click_at = [
+        Event::Mouse(Mouse::ButtonPressed(Button::Left)),
+        Event::Mouse(Mouse::ButtonReleased(Button::Left)),
+    ];
+    // As long as the system's double click may take (0.5 s by default,
+    // 0.3 to 1.5 s as set).
+    let interval = confirm_dialog::settle();
+    let just_before = interval - std::time::Duration::from_millis(1);
+    for (label, deletes) in [("Delete", true), ("Cancel", false)] {
+        let library = Arc::new(Library::in_memory());
+        for n in 1..=16 {
+            library
+                .song_repo
+                .create_practice(&format!("Practice {n}"))
+                .expect("create");
+        }
+        let practices = || library.song_repo.list_practice_summaries().unwrap().len();
+        let mut app = boot(library.clone(), Services::detached);
+        let (size, at) = a_window_with_a_trash_under(&mut app, label);
+        let feed = |app: &mut App, messages: Vec<app::Message>| {
+            for message in messages {
+                let task = app.update(message);
+                settle(app, task);
+            }
+        };
+        // The first click, on the trash.
+        let t0 = Instant::now();
+        let mut ui = over(&app, size, at);
+        let _ = handled_at(t0, || ui.simulate(click_at.clone()));
+        let messages = ui.into_messages().collect();
+        feed(&mut app, messages);
+        assert_eq!(app.dialogs(), 1, "{label}: the dialog is up");
+        // The window draws it, and the second click comes down on it:
+        // before it is on screen (handed in after its first frame), at
+        // once, and as late as a double click's may, or at the frame at
+        // which it settles, which it may have come before. At the frame
+        // after, it has settled, and a click is its answer, the only one.
+        let mut ui = over(&app, size, at);
+        let [_, _, on_screen] = confirm_dialog::testing::first_frames(t0);
+        let _ = ui.simulate([frame(t0)]);
+        let _ = handled_at(t0, || ui.simulate(click_at.clone()));
+        let _ = ui.simulate(confirm_dialog::testing::shown(t0));
+        let _ = handled_at(on_screen, || ui.simulate(click_at.clone()));
+        let _ = ui.simulate([frame(t0 + just_before)]);
+        let _ = handled_at(t0 + just_before, || ui.simulate(click_at.clone()));
+        let _ = ui.simulate([frame(t0 + interval)]);
+        let _ = handled_at(t0 + interval, || ui.simulate(click_at.clone()));
+        let next = t0 + interval + std::time::Duration::from_millis(16);
+        let _ = ui.simulate([frame(next)]);
+        let _ = handled_at(next, || ui.simulate(click_at.clone()));
+        let messages: Vec<app::Message> = ui.into_messages().collect();
+        assert!(
+            matches!(messages[..], [app::Message::Dialog(_)]),
+            "{label}: {messages:?}"
+        );
+        feed(&mut app, messages);
+        assert_eq!(app.dialogs(), 0, "{label}: answered");
+        assert_eq!(practices(), if deletes { 15 } else { 16 }, "{label}");
+    }
+}
+
+// A double click on a card's trash whose two clicks came in one update (a
+// slow frame): the trash asked twice, and two delete dialogs stacked up.
+// Answering the one on top left the other asking, its Delete deleting
+// again and its Cancel seeming not to take.
+#[test]
+fn a_double_click_on_a_cards_trash_in_one_update_opens_one_dialog() {
+    use iced::mouse::{Button, Event as Mouse};
+    use iced::Event;
+    let click = [
+        Event::Mouse(Mouse::ButtonPressed(Button::Left)),
+        Event::Mouse(Mouse::ButtonReleased(Button::Left)),
+    ];
+    let library = Arc::new(Library::in_memory());
+    for n in 1..=16 {
+        library
+            .song_repo
+            .create_practice(&format!("Practice {n}"))
+            .expect("create");
+    }
+    let mut app = boot(library.clone(), Services::detached);
+    let (size, at) = a_window_with_a_trash_under(&mut app, "Delete");
+    let mut ui = over(&app, size, at);
+    let _ = ui.simulate([click.clone(), click].concat());
+    let messages: Vec<app::Message> = ui.into_messages().collect();
+    assert_eq!(messages.len(), 2, "the trash asked twice");
+    for message in messages {
+        let task = app.update(message);
+        settle(&mut app, task);
+    }
+    assert_eq!(app.dialogs(), 1, "one dialog");
+    let answer: Vec<app::Message> = {
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, app.view());
+        confirm_dialog::testing::show(&mut ui);
+        ui.click("Delete").expect("the dialog's Delete");
+        ui.into_messages().collect()
+    };
+    for message in answer {
+        let task = app.update(message);
+        settle(&mut app, task);
+    }
+    assert_eq!(app.dialogs(), 0, "answered");
+    assert_eq!(
+        library.song_repo.list_practice_summaries().unwrap().len(),
+        15
+    );
 }

@@ -91,10 +91,12 @@ use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::motion::{self, Controller};
 use crate::ui::core::theme::{self, alpha, bare_button, boxed, font, radius, type_scale, Studio};
 use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
-use crate::ui::core::widgets::controls::{segmented, thin_slider, toggle_switch};
+use crate::ui::core::widgets::controls::{segmented, thin_slider, toggle_switch, with_reset_hint};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::gesture;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
+use crate::ui::core::widgets::material_tooltip::material_tooltip;
+use crate::ui::core::widgets::on_escape::on_escape_back;
 use crate::ui::core::widgets::slide::{cupertino, slide, PAGE_TRANSITION};
 use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -1209,8 +1211,10 @@ impl Screen for SettingsScreen {
     }
 
     fn view(&self) -> Element<'_, Message> {
+        // Escape is its back button's, as on every page with one: it did
+        // nothing. (The licenses page has its own, over this one.)
         let settings = || -> Element<'_, Message> {
-            column![
+            let page = column![
                 header(),
                 scrollable(self.body())
                     .id(SCROLL)
@@ -1218,8 +1222,8 @@ impl Screen for SettingsScreen {
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .fading(),
-            ]
-            .into()
+            ];
+            on_escape_back(page, Message::Back)
         };
         let route = self.licenses_route.as_ref().map(|r| cupertino(r, self.now));
         // Settings is the first of a stack whether a license page slides
@@ -1719,18 +1723,25 @@ fn notice<'a>(message: &'a str) -> Element<'a, Message> {
 
 /// The monitor reverb row: "Reverb", the thin slider (`DESIGN.md`, Slider)
 /// and its percentage, tabular, right-aligned. The slider's values are
-/// whole percents, as the Material slider's 0.01 steps were.
+/// whole percents, as the Material slider's 0.01 steps were. A double click
+/// puts it back at the amount it starts at, as the take offset below goes
+/// back to none and the mixer's levels to theirs; its tooltip names it
+/// above that hint, as the take offset's does.
 fn reverb_row<'a>(wet: f64) -> Element<'a, Message> {
     let value = wet.clamp(0.0, 1.0);
-    let reverb = container(thin_slider(
-        value as f32,
-        |wet| {
-            Message::Choose(Choice::MonitorReverb(
-                (f64::from(wet) * 100.0).round() / 100.0,
-            ))
-        },
-        Message::ReverbReleased,
-    ))
+    let reverb = container(
+        thin_slider(
+            value as f32,
+            |wet| {
+                Message::Choose(Choice::MonitorReverb(
+                    (f64::from(wet) * 100.0).round() / 100.0,
+                ))
+            },
+            Message::ReverbReleased,
+        )
+        .reset_to(AppSettingsService::DEFAULT_MONITOR_REVERB_WET as f32)
+        .tip(REVERB_TIP),
+    )
     .id(REVERB_SLIDER)
     .width(Length::Fill);
     container(
@@ -1758,6 +1769,12 @@ fn reverb_row<'a>(wet: f64) -> Element<'a, Message> {
     .padding(ROW_PADDING)
     .into()
 }
+
+/// The monitor reverb slider's tooltip's first line.
+pub const REVERB_TIP: &str = "Monitor reverb";
+
+/// The take offset slider's tooltip's first line.
+pub const OFFSET_TIP: &str = "Take offset";
 
 /// What the recording offset is for, under its row.
 pub const OFFSET_FOOTNOTE: &str = "Takes are lined up with the backing by the delay the app \
@@ -1804,6 +1821,8 @@ fn offset_row<'a>(ms: f64) -> Element<'a, Message> {
     ))
     .id(OFFSET_SLIDER)
     .width(Length::Fill);
+    // The double click's reset, said as every resettable slider says it.
+    let slider = material_tooltip(slider, with_reset_hint(OFFSET_TIP), 6.0);
     container(
         row![
             container(

@@ -54,8 +54,20 @@ fn enter_text(editor: &mut NoteEditor, text: &str) {
     );
 }
 
-/// Drives the editor's view once and feeds what it reported back.
+/// Drives the editor's view once, on screen (a dialog takes no press
+/// before), and feeds what it reported back.
 fn drive(editor: &mut NoteEditor, steps: impl FnOnce(&mut Simulator<'_, Message>)) -> Vec<Step> {
+    drive_from(editor, |ui| {
+        confirm_dialog::testing::show(ui);
+        steps(ui);
+    })
+}
+
+/// [`drive`], from its first frame: the frames are the steps' own.
+fn drive_from(
+    editor: &mut NoteEditor,
+    steps: impl FnOnce(&mut Simulator<'_, Message>),
+) -> Vec<Step> {
     let messages: Vec<Message> = {
         let mut ui = iced_test::simulator(editor.view());
         steps(&mut ui);
@@ -114,22 +126,17 @@ fn a_range_is_titled_by_its_span_earlier_edge_first() {
 }
 
 #[test]
-fn a_time_off_the_whole_second_or_shared_with_another_note_is_titled_to_the_tenth() {
-    // To the second alone, a note at 23.96 s read "Note at 0:23"; the
-    // delete-clip question reads a clip's start so.
+fn a_time_off_the_whole_second_is_titled_to_the_tenth() {
+    // To the second alone, a note at 23.96 s read "Note at 0:23".
     let end_breath = note(23_960, None, "End breath");
     let editor = NoteEditor::new(Some(&end_breath), ms(0), None, normalize);
     assert_eq!(editor.title(), "Note at 0:23.9");
+    // On the whole second, as its card in the Notes tab reads it, another
+    // note in its second or not.
     let whole = note(23_000, None, "Sharp ending");
     let editor = NoteEditor::new(Some(&whole), ms(0), None, normalize);
-    assert_eq!(editor.title(), "Note at 0:23", "a whole second alone");
-    let editor = NoteEditor::new(Some(&whole), ms(0), None, normalize).among([23_960, 40_000]);
-    assert_eq!(
-        editor.title(),
-        "Note at 0:23.0",
-        "beside another note in its second"
-    );
-    let range = NoteEditor::new(None, ms(12_000), Some(ms(20_450)), normalize).among([5_000]);
+    assert_eq!(editor.title(), "Note at 0:23");
+    let range = NoteEditor::new(None, ms(12_000), Some(ms(20_450)), normalize);
     assert_eq!(range.title(), "Note across 0:12 \u{2013} 0:20.4");
 }
 
@@ -196,6 +203,91 @@ fn cancel_escape_and_the_barrier_close_it_with_nothing() {
 fn click_barrier(ui: &mut Simulator<'_, Message>) {
     ui.point_at(iced::Point::new(5.0, 100.0));
     let _ = ui.simulate(iced_test::simulator::click());
+}
+
+/// It comes up where the click that opened it was (a note on the
+/// timeline): like every dialog it takes no click there while it settles,
+/// so that click's second press neither cancels nor saves it.
+#[test]
+fn it_takes_no_click_while_it_settles() {
+    use confirm_dialog::testing::{first_frames, frames_ask, opened_by_a_click, shown};
+    use iced::time::Instant;
+    use iced::window::RedrawRequest;
+    let settle = confirm_dialog::settle();
+    let next = std::time::Duration::from_millis(16);
+    let frame = |at| iced::Event::Window(iced::window::Event::RedrawRequested(at));
+    let t0 = Instant::now();
+    let existing = note(0, None, "breath");
+    let mut editor = NoteEditor::new(Some(&existing), Duration::ZERO, None, normalize);
+    let [cancel, save, delete] = {
+        let mut ui = iced_test::simulator(editor.view());
+        ["Cancel", "Save", "Delete"].map(|label| ui.find(label).expect(label).bounds().center())
+    };
+    // It asks for the frames that put it on screen, the frame at which it
+    // settles and the one after, and for none once it has.
+    opened_by_a_click(save, t0);
+    let mut frames = first_frames(t0).to_vec();
+    frames.extend([t0 + settle, t0 + settle + next]);
+    assert_eq!(
+        frames_ask(editor.view(), &frames),
+        [
+            RedrawRequest::NextFrame,
+            RedrawRequest::NextFrame,
+            RedrawRequest::At(t0 + settle),
+            RedrawRequest::NextFrame,
+            RedrawRequest::Wait,
+        ]
+    );
+    // Below the title-bar band, the barrier.
+    for at in [cancel, save, delete, iced::Point::new(5.0, 100.0)] {
+        opened_by_a_click(at, t0);
+        let steps = drive_from(&mut editor, |ui| {
+            ui.point_at(at);
+            let _ = ui.simulate(shown(t0));
+            let _ = ui.simulate(iced_test::simulator::click());
+        });
+        assert_eq!(steps, [], "{at:?}");
+    }
+    opened_by_a_click(cancel, t0);
+    let steps = drive_from(&mut editor, |ui| {
+        let _ = ui.simulate(shown(t0));
+        let _ = ui.simulate([frame(t0 + settle), frame(t0 + settle + next)]);
+        ui.click("Cancel").expect("the cancel button");
+    });
+    assert_eq!(steps, [Step::Closed(None)]);
+}
+
+/// A click in the title-bar band over the editor moves the window, and it
+/// took the keyboard from the editor's field: what was typed next went
+/// nowhere.
+#[test]
+fn a_press_in_the_title_bar_band_leaves_its_field_the_keyboard() {
+    use iced::mouse::{Button, Cursor, Event as Mouse};
+    use iced::Event;
+    let editor = NoteEditor::new(None, Duration::ZERO, None, normalize);
+    let in_band = iced::Point::new(300.0, 5.0);
+    let typed =
+        iced_test::simulator::press_key(keyboard::Key::Character("X".into()), Some("X".into()));
+    let messages = confirm_dialog::testing::opened_with(
+        editor.view(),
+        editor.focus(),
+        &[
+            (
+                Cursor::Available(in_band),
+                vec![
+                    Event::Mouse(Mouse::ButtonPressed(Button::Left)),
+                    Event::Mouse(Mouse::ButtonReleased(Button::Left)),
+                ],
+            ),
+            (Cursor::Unavailable, vec![typed]),
+        ],
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|m| matches!(m, Message::Edit(text_editor::Action::Edit(_)))),
+        "{messages:?}"
+    );
 }
 
 #[test]

@@ -18,9 +18,11 @@
 //!   state), hit-tested as the `Stack` was: the end handle over the start
 //!   handle over the body, inside the ruler. A press becomes a horizontal
 //!   drag once it has travelled more than [`HIT_SLOP`] across (a mouse's
-//!   `kPrecisePointerHitSlop`); the move that crossed it is swallowed
-//!   (`DragStartBehavior.start`). A press released before that, within
-//!   [`TAP_SLOP`] of where it went down, is a tap.
+//!   `kPrecisePointerHitSlop`); on the body, the move that crossed it is
+//!   swallowed (`DragStartBehavior.start`). A handle's edge takes the whole
+//!   travel since the press (`DragStartBehavior.down`), so it stays under
+//!   the pointer. A press released before that, within [`TAP_SLOP`] of
+//!   where it went down, is a tap.
 //! - `supportedDevices: kPointerDragDevices` (no trackpad): iced delivers a
 //!   two-finger trackpad swipe as `WheelScrolled`, never as a button drag,
 //!   and the ruler takes no wheel input, so a swipe over a handle or the
@@ -411,14 +413,12 @@ struct Press {
     /// Where the pointer last was, in window coordinates (a tap seeks where
     /// it is released: `onTapUp`'s position).
     last: Point,
-    /// The horizontal travel before the drag was accepted.
-    pending: f64,
     /// Whether the pointer strayed past the tap slop.
     strayed: bool,
     /// Whether it became a horizontal drag.
     dragging: bool,
-    /// A handle drag: how far the pointer has moved since the drag began
-    /// (`_dx`)...
+    /// How far across the pointer has moved since the press: the slop
+    /// before the drag is accepted, then a handle drag's travel (`_dx`)...
     dx: f64,
     /// ...and the edge it moves with where that edge was then (`_edge`,
     /// `_baseMs`), chosen by the drag's first movement.
@@ -505,7 +505,6 @@ impl canvas::Program<Message> for Handles {
                     handle: self.handle_at(p, w),
                     down: p,
                     last: Point::new(p.x + bounds.x, p.y + bounds.y),
-                    pending: 0.0,
                     strayed: false,
                     dragging: false,
                     dx: 0.0,
@@ -521,17 +520,21 @@ impl canvas::Program<Message> for Handles {
                 if press.down.distance(local) > TAP_SLOP {
                     press.strayed = true;
                 }
+                press.dx += delta;
                 if !press.dragging {
-                    press.pending += delta;
-                    if press.pending.abs() > HIT_SLOP {
-                        // The drag wins: it starts here, and the movement up
-                        // to now is swallowed (`DragStartBehavior.start`); a
-                        // handle's drag starts afresh (`onHorizontalDragStart`).
-                        press.dragging = true;
-                        press.dx = 0.0;
-                        press.edge = None;
+                    if press.dx.abs() <= HIT_SLOP {
+                        return None;
                     }
-                    return None;
+                    // The drag wins here. On the body the move that won is
+                    // swallowed (`DragStartBehavior.start`): the scrub
+                    // follows from the next. A handle's edge moves by the
+                    // whole travel since the press, this move's included:
+                    // started afresh from here (`onHorizontalDragStart`),
+                    // it lagged that far behind the pointer for the rest of
+                    // the drag, at a steady pace where the pointer had been
+                    // one move before.
+                    press.dragging = true;
+                    press.handle?;
                 }
                 if !live(dur, w) {
                     return None;
@@ -539,13 +542,9 @@ impl canvas::Program<Message> for Handles {
                 let Some(handle) = press.handle else {
                     return Some(canvas::Action::publish(self.seek_at(f64::from(local.x), w)));
                 };
-                press.dx += delta;
                 let (edge, base) = match press.edge {
                     Some(chosen) => chosen,
                     None => {
-                        if press.dx == 0.0 {
-                            return None;
-                        }
                         let chosen = self.choose_edge(handle, press.dx, w);
                         press.edge = Some(chosen);
                         chosen

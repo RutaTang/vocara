@@ -28,8 +28,9 @@ use super::super::recording_controller::RecordingOp;
 use super::jobs::{self, Failure, Output, ProgressCell};
 use super::persist::{Pending, SaveKind, SaveThen};
 use super::{
-    clamp_marker_end, clamp_note_end, normalize_marker_range, uncovered_spans, Call, ClipRiders,
-    Effect, JobKind, Reply, SelectionBefore, SongPracticeDetailViewModel, Started,
+    clamp_marker_end, clamp_note_end, normalize_marker_range, techniques_marked_at,
+    uncovered_spans, Call, ClipRiders, Effect, JobKind, Reply, SelectionBefore,
+    SongPracticeDetailViewModel, Started,
 };
 
 // --- Step state -------------------------------------------------------------------
@@ -1885,9 +1886,26 @@ impl SongPracticeDetailViewModel {
         // note or a clip drag made while the files copied, and kept the bus
         // and sends of a bus deleted meanwhile.
         let live = Arc::clone(&list[idx]);
+        // Numbered past the names of the takes listed with it, as a bus's
+        // copy is: a second duplicate was "Take 1 copy" again. Those of the
+        // active interpretation include a take whose own interpretation is
+        // gone ([`SongPractice::lists_take`]), which shows among them.
+        let listed = cur.lists_take(&live);
+        let display_name = name::copy_name(
+            &live.display_name,
+            list.iter()
+                .filter(|t| {
+                    if listed {
+                        cur.lists_take(t)
+                    } else {
+                        t.version_id == live.version_id
+                    }
+                })
+                .map(|t| t.display_name.as_str()),
+        );
         let copy = AudioTrack {
             id: new_id(),
-            display_name: format!("{} copy", live.display_name),
+            display_name,
             created_at: DateTime::now(),
             // A new take: the next colour, not its source's, so the copy
             // under it tells apart from it.
@@ -2689,6 +2707,7 @@ impl SongPracticeDetailViewModel {
     #[must_use]
     pub fn delete_note(&mut self, track_id: &str, note_id: &str) -> Vec<Effect> {
         let (track_id, note_id) = self.mark_now(track_id, note_id);
+        let reach = self.timeline_reach();
         self.c.update_track(&track_id, &|t| AudioTrack {
             notes: t
                 .notes
@@ -2698,6 +2717,7 @@ impl SongPracticeDetailViewModel {
                 .collect(),
             ..t.clone()
         });
+        self.fit_timeline_after_mark_delete(reach);
         self.save(SaveThen::Nothing);
         self.finish()
     }
@@ -2743,6 +2763,17 @@ impl SongPracticeDetailViewModel {
     ) -> Vec<Effect> {
         let now = DateTime::now();
         let (s, e) = normalize_marker_range(start_ms, end_ms);
+        // The same technique twice at the same time stacked two markers
+        // that drew as one and listed twice: the second is not added (the
+        // picker shows it as added).
+        let marked = self.c.track_by_id(track_id).is_some_and(|t| {
+            techniques_marked_at(&t.technique_markers, s, e)
+                .iter()
+                .any(|id| id == technique_id)
+        });
+        if marked {
+            return self.finish();
+        }
         let marker = TechniqueMarker {
             id: new_id(),
             position_ms: s,
@@ -2770,6 +2801,7 @@ impl SongPracticeDetailViewModel {
     #[must_use]
     pub fn delete_technique_marker(&mut self, track_id: &str, marker_id: &str) -> Vec<Effect> {
         let (track_id, marker_id) = self.mark_now(track_id, marker_id);
+        let reach = self.timeline_reach();
         self.c.update_track(&track_id, &|t| AudioTrack {
             technique_markers: t
                 .technique_markers
@@ -2779,6 +2811,7 @@ impl SongPracticeDetailViewModel {
                 .collect(),
             ..t.clone()
         });
+        self.fit_timeline_after_mark_delete(reach);
         self.save(SaveThen::Nothing);
         self.finish()
     }

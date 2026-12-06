@@ -87,7 +87,7 @@ use crate::ui::core::widgets::controls::{
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::line_icon::{self, glyphs, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
-use crate::ui::core::widgets::studio_controls::{fader_db, studio_pan_knob};
+use crate::ui::core::widgets::studio_controls::{fader_db, studio_pan_knob, FADER_TIP};
 use crate::ui::core::widgets::studio_hint::{spinner, studio_hint};
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::song_practice_detail::view_model::analysis_cache::DockTab;
@@ -568,6 +568,9 @@ pub struct SummaryCell {
     pub level: Option<f32>,
     /// The dock tab a tap opens.
     pub tab: DockTab,
+    /// What the card reads, in a tooltip, where its name alone could be
+    /// taken for another tab's measure.
+    pub tip: Option<&'static str>,
 }
 
 /// The display range of each metric card's bar, low to high: where a
@@ -640,6 +643,7 @@ pub fn summary_cells(
             }),
             level: in_tune.and_then(|p| metric_level(p, METRIC_RANGES[0])),
             tab: DockTab::Pitch,
+            tip: None,
         },
         SummaryCell {
             label: "Vibrato",
@@ -662,6 +666,7 @@ pub fn summary_cells(
                 .as_ref()
                 .and_then(|v| metric_level(v.rate_hz, METRIC_RANGES[1])),
             tab: DockTab::Vibrato,
+            tip: None,
         },
         SummaryCell {
             label: "Clarity",
@@ -676,6 +681,7 @@ pub fn summary_cells(
             dot: None,
             level: metric_level(m.cpp_avg, METRIC_RANGES[2]),
             tab: DockTab::Timbre,
+            tip: None,
         },
         SummaryCell {
             // The average spectrum's singer's formant, by the name the LTAS
@@ -689,6 +695,10 @@ pub fn summary_cells(
             dot: None,
             level: ltas.and_then(|l| metric_level(l.singers_formant_db, METRIC_RANGES[3])),
             tab: DockTab::Ltas,
+            // It read beside the Timbre tab's Ring, which the tab's tip
+            // called the singer's-formant ring, with nothing to tell them
+            // apart.
+            tip: Some(voiceprint_view::SINGERS_FORMANT_TIP),
         },
         SummaryCell {
             label: "Dynamics",
@@ -705,6 +715,7 @@ pub fn summary_cells(
                 None
             },
             tab: DockTab::Dynamics,
+            tip: None,
         },
         SummaryCell {
             label: "Brightness",
@@ -713,6 +724,7 @@ pub fn summary_cells(
             dot: None,
             level: ltas.and_then(|l| metric_level(l.alpha_ratio, METRIC_RANGES[5])),
             tab: DockTab::Ltas,
+            tip: None,
         },
     ]
 }
@@ -1187,7 +1199,8 @@ fn channel_footer<'a, M: Clone + 'a>(strip: &Strip<'a>, on: fn(Message) -> M) ->
                 move |v| on(volume_channel.volume_live(f64::from(v))),
                 on(channel.mix_commit()),
             )
-            .reset_to(1.0),
+            .reset_to(1.0)
+            .tip(FADER_TIP),
         )
         .width(Length::Fill),
         container(
@@ -1316,11 +1329,17 @@ fn routing_section<'a, M: Clone + 'a>(
             .color(Studio::TEXT_PRIMARY)
             .wrapping(Wrapping::None)
             .into();
+        // A double click puts it back at 0 dB, where a new send starts, as
+        // the volume beside it and the faders go back to theirs. Its
+        // tooltip names it, as the volume's does: the reset hint alone
+        // read as a line cut from something longer.
         let slider: Element<'a, M> = thin_slider(
             send_fader_value(send.level_db) as f32,
             move |v| on(level_channel.send_level(i, send_level_at(f64::from(v)))),
             on(Message::CommitFx),
         )
+        .reset_to(send_fader_value(0.0) as f32)
+        .tip(SEND_LEVEL_TIP)
         .into();
         let remove: Element<'a, M> = icon_button(Icon::X, on(channel.remove_send(i)))
             .panel()
@@ -1396,6 +1415,9 @@ pub const EMPTY_SLOT: &str = "None";
 
 /// A send's remove button's tooltip.
 pub const REMOVE_SEND: &str = "Remove send";
+
+/// A send's level slider's tooltip's first line.
+pub const SEND_LEVEL_TIP: &str = "Send level";
 
 /// A `size` px disc (the scorecard's pass / warn dot).
 fn disc<'a, M: 'a>(size: f32, color: Color) -> Element<'a, M> {
@@ -1858,8 +1880,8 @@ const METRIC_BAR_FILL: Color = Color::from_rgb8(0x8A, 0x8A, 0x96);
 
 /// `_Metric`: one metric card (`DESIGN.md`): its label (and a 6 px verdict
 /// dot where the metric has one), the reading (see [`readout`]), a 4 px bar
-/// at the cell's [`SummaryCell::level`] and the sub-line; a tap opens the
-/// matching dock tab.
+/// at the cell's [`SummaryCell::level`] and the sub-line, under its
+/// [`SummaryCell::tip`] if it has one; a tap opens the matching dock tab.
 fn metric<'a>(cell: SummaryCell) -> Element<'a, Message> {
     let mut top =
         row![container(card_label(cell.label)).width(Length::Fill)].align_y(Vertical::Center);
@@ -1867,7 +1889,7 @@ fn metric<'a>(cell: SummaryCell) -> Element<'a, Message> {
         top = top.push(disc(6.0, color));
     }
     let level = cell.level;
-    summary_card(
+    let card = summary_card(
         column![
             top,
             Space::new().height(2),
@@ -1885,7 +1907,11 @@ fn metric<'a>(cell: SummaryCell) -> Element<'a, Message> {
         ]
         .width(Length::Fill),
         cell.tab,
-    )
+    );
+    match cell.tip {
+        Some(tip) => material_tooltip(card, tip, 6.0).max_width(320.0).into(),
+        None => card,
+    }
 }
 
 /// A metric card's 4 px bar: a `CONTROL_ACTIVE` track, filled to `level`

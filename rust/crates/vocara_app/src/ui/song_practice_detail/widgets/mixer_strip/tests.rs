@@ -892,6 +892,172 @@ fn a_long_bus_and_its_copy_read_apart_in_their_menus_and_on_their_strips() {
     assert!(cut_ending(&mut ui, "sis"), "the name's end shows");
 }
 
+// A take routed to a long-named bus read "Long…lipsis" on its strip's
+// output button, with no tooltip: the name could be read only by opening
+// the menu, while the strip's title and the inspector's Output showed it
+// whole. Cut, it shows whole in a tip; whole ("Master"), it has none.
+#[test]
+fn a_strips_output_cut_short_shows_its_bus_whole_in_a_tooltip() {
+    use crate::ui::core::widgets::material_tooltip::testing::shows_tip;
+    let name = "Long Reverb Hall Bus Name For Testing Ellipsis";
+    let mut routed = (*take(0)).clone();
+    routed.bus_id = Some("bus1".into());
+    let tracks = vec![Arc::new(routed), take(1)];
+    let buses = vec![fx_bus("bus1", name)];
+    let size = Size::new(1200.0, 400.0);
+    let view = || desk(&tracks, &buses, true).view();
+    let mut ui = simulator(size, view());
+    // The routed output, the lowest of the name's cuts (the bus's strip's
+    // title is the other).
+    let mut cuts = Vec::new();
+    let _ = ui.find(|candidate: Candidate<'_>| {
+        if let Candidate::Text {
+            content, bounds, ..
+        } = &candidate
+        {
+            if content.contains('\u{2026}') && content.ends_with("sis") {
+                cuts.push(*bounds);
+            }
+        }
+        None::<Target>
+    });
+    let output = cuts
+        .iter()
+        .copied()
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("the routed output, cut");
+    assert!(cuts.len() == 2, "{cuts:?}");
+    assert!(shows_tip(size, output.center(), view), "cut: its tip");
+    let master = text_at(&mut ui, "Master", 0).expect("the other take's output");
+    assert!(!shows_tip(size, master.center(), view), "whole: no tip");
+}
+
+// A route menu grows to its longest name up to a cap, past which a row cuts
+// the name in the middle: with no tooltip, the name could not be read
+// whole anywhere in the menu.
+#[test]
+fn a_route_menus_row_cut_short_shows_its_name_whole_in_a_tooltip() {
+    use crate::ui::core::widgets::animated::testing::{Frames as Window, MS};
+    use crate::ui::core::widgets::material_tooltip::testing::tip_change;
+    let name = "An Extremely Long Reverb Hall Bus Name That Goes On Past The Widest Menu";
+    let tracks = takes(0..2);
+    let buses = vec![fx_bus("bus1", name)];
+    let size = Size::new(1200.0, 500.0);
+    let view = || desk(&tracks, &buses, true).view();
+    let mut ui = simulator(size, view());
+    let output = text_at(&mut ui, "Master", 1).expect("t1's output");
+    ui.click(nth("Master", 1)).expect("t1's output");
+    // The bus's cuts: its strip's title and, nearer the take's output, the
+    // menu's row.
+    let mut cuts = Vec::new();
+    let _ = ui.find(|candidate: Candidate<'_>| {
+        if let Candidate::Text {
+            content, bounds, ..
+        } = &candidate
+        {
+            if content.contains('\u{2026}') && content.starts_with("An") {
+                cuts.push(*bounds);
+            }
+        }
+        None::<Target>
+    });
+    let row = cuts
+        .iter()
+        .copied()
+        .min_by(|a, b| a.x.total_cmp(&b.x))
+        .expect("the bus's row, cut");
+    assert!(
+        cuts.len() == 2,
+        "the strip's title and the menu's row: {cuts:?}"
+    );
+    // The menu opened in a window drawn frame by frame and left to settle,
+    // then the pointer on the row. The menu is on the tip's own fill, so
+    // what tells the tip is what changes as it fades in: its outline and
+    // its text.
+    let mut window = Window::new(size);
+    let t0 = iced::time::Instant::now();
+    window.point_at(output.center());
+    window.frame(view(), &[], t0);
+    window.frame(view(), &[press(), release()], t0 + 16 * MS);
+    window.frame(view(), &[], t0 + 600 * MS);
+    let changed = tip_change(&mut window, row.center(), view, t0 + 616 * MS);
+    assert!(
+        changed > 200,
+        "the row's tip reads it whole: {changed} pixels"
+    );
+}
+
+// While a row's tip showed, the menu reported nothing of the pointer (iced
+// asks only the innermost overlay, the tip, which takes no input): the
+// strips beneath had the real cursor and its shape. The row keeps its
+// pointer, and a click on it under its tip still routes the take there.
+#[test]
+fn a_route_menus_row_keeps_the_pointer_and_its_click_under_its_tip() {
+    use crate::ui::core::widgets::animated::testing::{Frames as Window, MS};
+    use crate::ui::core::widgets::material_tooltip::testing::tip_change;
+    let name = "An Extremely Long Reverb Hall Bus Name That Goes On Past The Widest Menu";
+    let tracks = takes(0..2);
+    let buses = vec![fx_bus("bus1", name)];
+    let size = Size::new(1200.0, 500.0);
+    let view = || desk(&tracks, &buses, true).view();
+    let mut ui = simulator(size, view());
+    let output = text_at(&mut ui, "Master", 1).expect("t1's output");
+    ui.click(nth("Master", 1)).expect("t1's output");
+    // The menu's row: the cut nearest the take's output (the bus strip's
+    // title is the other).
+    let mut cuts = Vec::new();
+    let _ = ui.find(|candidate: Candidate<'_>| {
+        if let Candidate::Text {
+            content, bounds, ..
+        } = &candidate
+        {
+            if content.contains('\u{2026}') && content.starts_with("An") {
+                cuts.push(*bounds);
+            }
+        }
+        None::<Target>
+    });
+    let row = cuts
+        .iter()
+        .copied()
+        .min_by(|a, b| a.x.total_cmp(&b.x))
+        .expect("the bus's row, cut");
+    let mut window = Window::new(size);
+    let t0 = iced::time::Instant::now();
+    window.point_at(output.center());
+    window.frame(view(), &[], t0);
+    window.frame(view(), &[press(), release()], t0 + 16 * MS);
+    window.frame(view(), &[], t0 + 600 * MS);
+    let changed = tip_change(&mut window, row.center(), view, t0 + 616 * MS);
+    assert!(changed > 200, "its tip shows: {changed} pixels");
+    assert_eq!(
+        window.interaction(),
+        iced::mouse::Interaction::Pointer,
+        "the row's, under its tip"
+    );
+    // The pointer moving on along the row: the row still has it, and its
+    // tip stays (handed no pointer, the row's tooltip took it for gone).
+    let shown = window.pixels().to_vec();
+    window.point_at(row.center() + iced::Vector::new(4.0, 0.0));
+    window.frame(view(), &[], t0 + 1100 * MS);
+    window.frame(view(), &[], t0 + 1500 * MS);
+    let gone = shown
+        .chunks(4)
+        .zip(window.pixels().chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(gone < 50, "the tip stays: {gone} pixels changed");
+    assert_eq!(window.interaction(), iced::mouse::Interaction::Pointer);
+    let (_, picked) = window.frame_messages(view(), &[press(), release()], t0 + 1600 * MS);
+    assert_eq!(
+        picked,
+        vec![Message::SetTrackBus {
+            id: "t1".into(),
+            bus_id: Some("bus1".into())
+        }]
+    );
+}
+
 #[test]
 fn a_routed_take_reads_its_bus_and_goes_back_to_the_master() {
     let mut routed = (*take(0)).clone();
@@ -1203,6 +1369,44 @@ fn the_monitor_knob_sets_how_loud_you_hear_yourself() {
     assert_eq!(messages.last(), Some(&Message::CommitAudioGains));
 }
 
+// The monitor knob had no double click back to where it starts, where the
+// pan knob re-centers and the faders go back to 0 dB.
+#[test]
+fn a_double_click_puts_the_monitor_knob_back_off() {
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
+    let mic = MicInput {
+        monitor_gain: 0.5,
+        ..MicInput::default()
+    };
+    let tracks = one_take();
+    let view = || MixerStrip {
+        mic,
+        ..desk(&tracks, &[], true)
+    };
+    let mut ui = simulator(STRIP, view().view());
+    let at = monitor_knob(&mut ui, "50%");
+    ui.point_at(at);
+    // At successive ticks of the clock the knob times its clicks by.
+    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+    let first: Vec<_> = ui.into_messages().collect();
+    assert!(first.is_empty(), "a click alone sets nothing: {first:?}");
+    let mut ui = simulator(STRIP, view().view());
+    ui.point_at(at);
+    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert_eq!(
+        messages,
+        vec![
+            Message::SetMonitorGainLive {
+                gain: AppSettingsService::DEFAULT_MONITOR_GAIN
+            },
+            Message::CommitAudioGains,
+        ]
+    );
+    assert_eq!(AppSettingsService::DEFAULT_MONITOR_GAIN, 0.0);
+}
+
 #[test]
 fn a_locked_monitor_reads_speaker_and_ignores_the_pointer() {
     let mic = MicInput {
@@ -1227,6 +1431,31 @@ fn a_locked_monitor_reads_speaker_and_ignores_the_pointer() {
         )),
         "{messages:?}"
     );
+}
+
+// The monitor knob's tooltip read "Monitor level" alone, though a double
+// click puts it back off, where every other resettable control says so; a
+// locked one still says why it is locked, and nothing of a reset.
+#[test]
+fn the_monitor_knob_says_a_double_click_resets_it() {
+    use crate::ui::core::widgets::controls::RESET_HINT;
+    use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
+    let tracks = one_take();
+    let strip = |allowed| MixerStrip {
+        mic: MicInput {
+            monitor_allowed: allowed,
+            monitor_gain: 0.5,
+            ..MicInput::default()
+        },
+        ..desk(&tracks, &[], true)
+    };
+    let at = monitor_knob(&mut simulator(STRIP, strip(true).view()), "50%");
+    let hinted = format!("{MONITOR_TIP}\n{RESET_HINT}");
+    assert!(tip_reads(STRIP, at, strip(true).view(), &hinted));
+    let at = monitor_knob(&mut simulator(STRIP, strip(false).view()), "spkr");
+    let why = monitor_lock_message(&strip(false).mic).expect("locked");
+    assert!(tip_reads(STRIP, at, strip(false).view(), why));
+    assert!(!tip_reads(STRIP, at, strip(false).view(), &hinted));
 }
 
 #[test]
@@ -1323,4 +1552,46 @@ fn a_route_reads_its_bus_name_or_the_master() {
     assert_eq!(bus_name(&buses, None), "Master");
     assert_eq!(bus_name(&buses, Some("a")), "Verb");
     assert_eq!(bus_name(&buses, Some("gone")), "Master");
+}
+
+// A double click put a mixer fader back at 0 dB, and nothing said so.
+#[test]
+fn a_mixer_fader_says_a_double_click_resets_it() {
+    use crate::ui::core::widgets::controls::RESET_HINT;
+    use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
+    use iced::widget::container;
+    let fader = |tip: &'static str| -> Element<'static, Message> {
+        container(fader_meters(
+            0.5,
+            Vec::new(),
+            Some(FaderInput {
+                on_changed: Box::new(|_| Message::CommitAudioGains),
+                on_change_end: Message::CommitAudioGains,
+                unity: 1.0,
+                tip,
+            }),
+        ))
+        .padding(20)
+        .height(200)
+        .into()
+    };
+    let size = Size::new(200.0, 240.0);
+    let at = Point::new(20.0 + FADER_WIDTH / 2.0, 100.0);
+    for tip in [FADER_TIP, RECORD_GAIN_TIP] {
+        assert!(
+            tip_reads(size, at, fader(tip), &format!("{tip}\n{RESET_HINT}")),
+            "{tip}"
+        );
+    }
+    // A meter alone, with no fader to reset, has none.
+    let meter: Element<'static, Message> = container(fader_meters(0.5, Vec::new(), None))
+        .padding(20)
+        .height(200)
+        .into();
+    assert!(!tip_reads(
+        size,
+        at,
+        meter,
+        &format!("{FADER_TIP}\n{RESET_HINT}")
+    ));
 }

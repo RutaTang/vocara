@@ -91,18 +91,20 @@ use super::track_row::{bus_auto_color, bus_color, colour_menu, take_color};
 use crate::ui::core::theme::{self, alpha, font, radius, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::controls::{
-    draw_fader, draw_meter, labelled, msr_button, MsrKind, FADER_CAP, FADER_METER_GAP, FADER_WIDTH,
-    METER_GAP, METER_WIDTH,
+    draw_fader, draw_meter, labelled, msr_button, with_reset_hint, MsrKind, FADER_CAP,
+    FADER_METER_GAP, FADER_WIDTH, METER_GAP, METER_WIDTH,
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::gesture::{
     tap_time, DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT, PRECISE_PAN_SLOP,
 };
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon_inherit};
-use crate::ui::core::widgets::material_tooltip::material_tooltip;
+use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
 use crate::ui::core::widgets::painter::KeyedCache;
-use crate::ui::core::widgets::studio_controls::{fader_db, studio_pan_knob, PAN_KNOB_SIZE};
+use crate::ui::core::widgets::studio_controls::{
+    fader_db, studio_pan_knob, FADER_TIP, PAN_KNOB_SIZE,
+};
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::song_practice_detail::view_model::mixer_controller::bus_route_would_cycle;
 
@@ -641,9 +643,11 @@ fn output_row<'a>(output: Option<Element<'a, Message>>) -> Element<'a, Message> 
 /// an inset `BORDER_STRONG` outline (`CONTROL_ACTIVE` under the pointer
 /// when it opens a menu), 10 px `TEXT_SECONDARY`, 8 px in; as wide as the
 /// strip allows, a bus's name cut in the middle (its end tells it from its
-/// copy).
+/// copy), and whole in a tooltip while cut, as the strip's title and the
+/// inspector's Output are: "Long…lipsis" could be read only by opening
+/// the menu.
 fn output_face<'a>(label: &str, live: bool) -> Element<'a, Message> {
-    animated_container(
+    let face = animated_container(
         studio_text(label.to_string())
             .size(type_scale::AXIS)
             .line_height(iced::Pixels(14.0))
@@ -665,8 +669,8 @@ fn output_face<'a>(label: &str, live: bool) -> Element<'a, Message> {
             Studio::BORDER_STRONG,
             1.0,
         )
-    })
-    .into()
+    });
+    name_tooltip(face, label)
 }
 
 /// The output's pop-up, opening its destinations (Master first) in a menu
@@ -704,14 +708,18 @@ fn fader_meters<'a>(
     input: Option<FaderInput<'a>>,
 ) -> Element<'a, Message> {
     let width = fader_meters_width(meters.len());
-    canvas_widget(VerticalFader {
+    let tip = input.as_ref().map(|input| with_reset_hint(input.tip));
+    let fader = canvas_widget(VerticalFader {
         value: value.clamp(0.0, 1.0),
         meters,
         input,
     })
     .width(width)
-    .height(Length::Fill)
-    .into()
+    .height(Length::Fill);
+    match tip {
+        Some(tip) => material_tooltip(fader, tip, 6.0).into(),
+        None => fader.into(),
+    }
 }
 
 /// The width of a fader with `meters` meters beside it.
@@ -804,6 +812,7 @@ fn track_channel<'a>(
                         }),
                         on_change_end: Message::CommitTrackVolume,
                         unity: 1.0,
+                        tip: FADER_TIP,
                     }),
                 ),
             ),
@@ -908,6 +917,7 @@ fn bus_channel<'a>(b: &'a FxBus, selected: bool, buses: &'a [Arc<FxBus>]) -> Ele
                         }),
                         on_change_end: Message::CommitFx,
                         unity: 1.0,
+                        tip: FADER_TIP,
                     }),
                 ),
             ),
@@ -1035,6 +1045,7 @@ fn master_channel<'a>(value: f64) -> Element<'a, Message> {
                         on_changed: Box::new(|gain| Message::SetMasterVolumeLive { gain }),
                         on_change_end: Message::CommitMasterVolume,
                         unity: 1.0,
+                        tip: FADER_TIP,
                     }),
                 ),
             ),
@@ -1093,7 +1104,8 @@ pub fn monitor_lock_message(mic: &MicInput) -> Option<&'static str> {
     }
 }
 
-/// The monitor knob's tooltip while it is allowed.
+/// The monitor knob's tooltip's first line while it is allowed (the
+/// second says a double click resets it).
 pub const MONITOR_TIP: &str = "Monitor level";
 
 /// The input strip's R: a take to start, or the one in flight to stop.
@@ -1102,6 +1114,10 @@ pub const STOP_RECORDING_TIP: &str = "Stop recording";
 
 /// The input strip's I, as the transport's toggle of it is called.
 pub const INPUT_MONITOR_TIP: &str = "Input monitoring";
+
+/// The input strip's fader's tooltip's first line: how loud the voice
+/// records.
+pub const RECORD_GAIN_TIP: &str = "Record gain";
 
 /// `_MicInputChannel`, the input strip (72 px, the record colour's cap):
 /// R starts a take (or ends the one in flight, lit while it is) and I arms
@@ -1121,11 +1137,13 @@ fn input_channel<'a>(mic: MicInput) -> Element<'a, Message> {
             monitor_readout(&mic),
             mic.monitor_allowed,
         );
-        // A locked monitor says why, and where to unlock it when it can be.
+        // A locked monitor says why, and where to unlock it when it can be;
+        // one that is not says what it is and that a double click resets
+        // it, as every resettable control says it.
         let knob: Element<'a, Message> = match monitor_lock_message(&mic) {
             // Material's tooltip prefers below.
             Some(why) => material_tooltip(knob, why, 0.0).max_width(280.0).into(),
-            None => material_tooltip(knob, MONITOR_TIP, 0.0).into(),
+            None => material_tooltip(knob, with_reset_hint(MONITOR_TIP), 0.0).into(),
         };
         vec![
             title("Input", false),
@@ -1169,6 +1187,7 @@ fn input_channel<'a>(mic: MicInput) -> Element<'a, Message> {
                         }),
                         on_change_end: Message::CommitAudioGains,
                         unity: record_gain_position(0.0),
+                        tip: RECORD_GAIN_TIP,
                     }),
                 ),
             ),
@@ -1194,7 +1213,9 @@ pub fn level_after_drag(from: f64, dx: f64) -> f64 {
 /// knob: a 270° track, a 6.5 px cap with its pointer) for a level from 0
 /// to 1, its value arc from the start of the track; its reading under it
 /// at 10 px. Drag sideways to set it (the release commits the audio
-/// gains); disabled, it is drawn at 35 % and takes no input.
+/// gains); a double click puts it back where it starts, off, as the pan
+/// knob's re-centers and the faders go back to 0 dB (it had none);
+/// disabled, it is drawn at 35 % and takes no input.
 fn level_knob<'a>(value: f64, readout: String, enabled: bool) -> Element<'a, Message> {
     let knob: Element<'a, Message> = canvas_widget(LevelKnob {
         value: value.clamp(0.0, 1.0),
@@ -1236,6 +1257,12 @@ struct LevelKnob {
 struct KnobDrag {
     from: Option<(f32, f64)>,
     moved: bool,
+    /// Where the press went down, and whether it has travelled since, so
+    /// it is no click.
+    at: Option<Point>,
+    dragged: bool,
+    /// The last click's release: where and when (for a double click).
+    last_click: Option<(Point, Instant)>,
 }
 
 impl canvas::Program<Message> for LevelKnob {
@@ -1254,20 +1281,48 @@ impl canvas::Program<Message> for LevelKnob {
         match event {
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let p = cursor.position_over(bounds)?;
-                *state = KnobDrag {
-                    from: Some((p.x, self.value)),
-                    moved: false,
+                let now = tap_time();
+                // Saturating: a test's events' clock can go back.
+                let double = state.last_click.take().is_some_and(|(at, up)| {
+                    now.saturating_duration_since(up) <= DOUBLE_TAP_TIMEOUT
+                        && at.distance(p) <= DOUBLE_TAP_SLOP
+                });
+                // Reset, held there: a drag on goes on from it, and the
+                // release commits it.
+                let from = if double {
+                    AppSettingsService::DEFAULT_MONITOR_GAIN
+                } else {
+                    self.value
                 };
-                Some(canvas::Action::capture())
+                *state = KnobDrag {
+                    from: Some((p.x, from)),
+                    moved: double,
+                    at: Some(p),
+                    dragged: double,
+                    last_click: None,
+                };
+                Some(if double {
+                    canvas::Action::publish(Message::SetMonitorGainLive { gain: from })
+                        .and_capture()
+                } else {
+                    canvas::Action::capture()
+                })
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 let (x, from) = state.from?;
                 state.moved = true;
+                state.dragged |= state
+                    .at
+                    .is_some_and(|at| at.distance(*position) > PRECISE_PAN_SLOP);
                 let gain = level_after_drag(from, f64::from(position.x - x));
                 Some(canvas::Action::publish(Message::SetMonitorGainLive { gain }).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 state.from.take()?;
+                let at = state.at.take();
+                state.last_click = at
+                    .filter(|_| !std::mem::take(&mut state.dragged))
+                    .map(|at| (at, tap_time()));
                 let moved = std::mem::take(&mut state.moved);
                 Some(if moved {
                     canvas::Action::publish(Message::CommitAudioGains).and_capture()
@@ -1408,6 +1463,8 @@ struct FaderInput<'a> {
     on_change_end: Message,
     /// The position that reads 0 dB, which a double click resets to.
     unity: f64,
+    /// What it sets, its tooltip's first line (the reset said after).
+    tip: &'static str,
 }
 
 /// A press in flight.
@@ -1459,8 +1516,10 @@ impl canvas::Program<Message> for VerticalFader<'_> {
                 let p = cursor.position_over(bounds)?;
                 let dy = p.y - bounds.y;
                 let now = tap_time();
+                // Saturating: a test's events' clock can go back (std
+                // documents that `duration_since` may panic then).
                 let double = state.last_click.take().is_some_and(|(at, up)| {
-                    now.duration_since(up) <= DOUBLE_TAP_TIMEOUT
+                    now.saturating_duration_since(up) <= DOUBLE_TAP_TIMEOUT
                         && at.distance(p) <= DOUBLE_TAP_SLOP
                 });
                 let (level, grab) = if double {

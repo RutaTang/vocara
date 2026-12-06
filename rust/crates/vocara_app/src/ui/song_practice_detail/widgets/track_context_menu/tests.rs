@@ -7,8 +7,16 @@ use iced::keyboard::key::Named;
 use iced::widget::{column, container};
 use iced::{keyboard, Settings};
 use iced_test::simulator;
+use std::sync::Arc;
+use vocara_model::models::audio_fx::TrackFx;
+use vocara_model::models::audio_track::AudioTrack;
+use vocara_model::util::dart_date_time::DateTime;
 
 use super::*;
+
+fn at() -> DateTime {
+    DateTime::utc_ymd(2026, 1, 1)
+}
 use crate::ui::song_practice_detail::widgets::live_ui::{
     self, move_to, press, release, right_click, LiveUi,
 };
@@ -395,6 +403,46 @@ fn the_studio_menu_marks_the_selected_item_and_reports_taps() {
         .is_ok());
 }
 
+// The inspector's Output and Send menus list the buses by name, grown to
+// the longest up to a cap, past which a name was cut in the middle with no
+// tooltip: it could be read whole nowhere in the menu. Cut, a row shows it
+// whole in a tip; whole, it has none.
+#[test]
+fn a_studio_menus_row_cut_short_shows_its_name_whole_in_a_tooltip() {
+    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
+    use iced::{Point, Size};
+    use iced_test::selector::{Candidate, Target};
+    let long = "An Extremely Long Reverb Hall Bus Name That Goes On Past The Widest Menu";
+    let items = || {
+        vec![
+            StudioMenuItem::new("Master", Pick::A).selected(true),
+            StudioMenuItem::new(long, Pick::B),
+        ]
+    };
+    let width = studio_menu_width(&items(), 224.0);
+    assert_eq!(width, STUDIO_MENU_MAX_WIDTH, "capped");
+    let view = || studio_menu(items(), width);
+    let mut ui = simulator(view());
+    let cut = ui
+        .find(|candidate: Candidate<'_>| match &candidate {
+            Candidate::Text { content, .. }
+                if content.contains('\u{2026}') && content.ends_with("Menu") =>
+            {
+                Some(Target::from(candidate))
+            }
+            _ => None,
+        })
+        .expect("the long name, cut in the middle")
+        .bounds();
+    let master = ui.find("Master").expect("Master").bounds();
+    let size = Size::new(800.0, 400.0);
+    assert!(tip_fades_in(size, cut.center(), view), "cut: its tip");
+    assert!(
+        !tip_fades_in(size, Point::new(cut.center_x(), master.center_y()), view),
+        "whole: none"
+    );
+}
+
 // ------------------------------------------------------------ the prompts
 
 #[test]
@@ -406,14 +454,83 @@ fn the_rename_and_delete_bus_prompts_say_what_dart_said() {
     assert_eq!(p.confirm_label, "Rename");
     assert_eq!(p.cancel_label, "Cancel");
 
-    let d = confirm_delete_bus("Verb");
+    let verb = FxBus::new("b1", "Verb", TrackFx::flat());
+    let mut p = SongPractice::new("p1", "Song", at(), at());
+    p.fx_buses = vec![Arc::new(verb.clone())];
+    let d = confirm_delete_bus(&p, &verb);
     assert_eq!(d.title, "Delete \u{201c}Verb\u{201d}?");
     assert_eq!(
         d.body.as_deref(),
-        Some("Removing this FX bus re-routes anything feeding it to Master.")
+        Some("This removes the FX bus and its effects.")
     );
     assert_eq!(d.confirm_label, "Delete");
     assert!(d.destructive);
+}
+
+// The delete-bus question said a bus "re-routes anything feeding it to
+// Master", while a send into it was removed, not re-routed. It says what
+// happens to each, counted.
+#[test]
+fn the_delete_bus_prompt_says_where_outputs_go_and_that_sends_are_removed() {
+    use vocara_model::models::audio_fx::TrackSend;
+    use vocara_model::models::audio_track::AudioTrackKind;
+    let take = |id: &str, out: Option<&str>, send: Option<&str>| {
+        Arc::new(AudioTrack {
+            bus_id: out.map(str::to_string),
+            sends: send.map(|b| TrackSend::new(b, 0.0)).into_iter().collect(),
+            ..AudioTrack::new(id, AudioTrackKind::Vocal, id, at())
+        })
+    };
+    let bus = |id: &str, out: Option<&str>, send: Option<&str>| FxBus {
+        output_bus_id: out.map(str::to_string),
+        sends: send.map(|b| TrackSend::new(b, 0.0)).into_iter().collect(),
+        ..FxBus::new(id, id, TrackFx::flat())
+    };
+    let verb = bus("Verb", None, None);
+    let body = |takes: Vec<Arc<AudioTrack>>, buses: Vec<FxBus>| {
+        let mut p = SongPractice::new("p1", "Song", at(), at());
+        p.vocal_tracks = takes;
+        p.fx_buses = std::iter::once(verb.clone())
+            .chain(buses)
+            .map(Arc::new)
+            .collect();
+        confirm_delete_bus(&p, &verb).body.unwrap_or_default()
+    };
+    // An output routed to it, and a send.
+    assert_eq!(
+        body(
+            vec![
+                take("t1", Some("Verb"), None),
+                take("t2", None, Some("Verb"))
+            ],
+            Vec::new()
+        ),
+        "This removes the FX bus and its effects. 1 take routed to it will go to \
+         Master. 1 send to it will be removed."
+    );
+    // Takes and buses routed to it, sends from both, and one that feeds
+    // another bus, untouched.
+    assert_eq!(
+        body(
+            vec![
+                take("t1", Some("Verb"), Some("Verb")),
+                take("t2", Some("Verb"), None),
+                take("t3", Some("Echo"), Some("Echo")),
+            ],
+            vec![
+                bus("Echo", Some("Verb"), None),
+                bus("Hall", None, Some("Verb")),
+                bus("Room", Some("Verb"), Some("Verb")),
+            ]
+        ),
+        "This removes the FX bus and its effects. 2 takes and 2 buses routed to it \
+         will go to Master. 3 sends to it will be removed."
+    );
+    // Sends alone.
+    assert_eq!(
+        body(Vec::new(), vec![bus("Hall", None, Some("Verb"))]),
+        "This removes the FX bus and its effects. 1 send to it will be removed."
+    );
 }
 
 // ---------------------------------------------------------------- tints
@@ -699,6 +816,71 @@ fn a_name_the_marker_menus_header_cuts_shows_its_tip_on_hover() {
     assert!(!shows_tip(size, on_name, view("Twang")), "shown whole");
 }
 
+// While a tip showed over a menu (a technique's name its header cuts
+// short), the menu reported nothing of the pointer: iced asks only the
+// innermost overlay, the tip, which takes no input. The page beneath had
+// the real cursor under the menu, its hover and its pointer's shape (a
+// clip's grab).
+#[test]
+fn while_a_tip_shows_over_a_menu_the_page_beneath_has_no_pointer() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    crate::ui::core::theme::font::install();
+    let long = "Belting with a bright twang right through the passaggio";
+    let view = || {
+        // The page: a clip's grab all over, saying when the pointer comes
+        // onto it.
+        let page = iced::widget::mouse_area(
+            iced::widget::Space::new()
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .interaction(mouse::Interaction::Grab)
+        .on_enter(Host::Open);
+        let trigger = container(text("Marker")).width(120).height(30);
+        let menu = technique_marker_menu(long, "0:05", "m1", Some("t1")).map(|_| Host::Dismiss);
+        let host = container(
+            menu_host(trigger, Some(menu), Host::Dismiss)
+                .anchor(MenuAnchor::Below(MENU_ANCHOR_BELOW_DY)),
+        )
+        .padding(Padding {
+            top: 100.0,
+            left: 300.0,
+            ..Padding::ZERO
+        });
+        Element::from(iced::widget::stack![page, host])
+    };
+    // On the header's name (as in
+    // `a_name_the_marker_menus_header_cuts_shows_its_tip_on_hover`).
+    let on_name = Point::new(
+        300.0 + MENU_PADDING + ROW_PADDING_X + 30.0,
+        134.0 + MENU_PADDING + MENU_ROW_HEIGHT / 2.0,
+    );
+    let mut window = Frames::new(Size::new(1000.0, 800.0));
+    let t0 = iced::time::Instant::now();
+    window.frame(view(), &[], t0);
+    window.point_at(on_name);
+    let (_, mut seen) = window.frame_messages(view(), &[], t0 + 16 * MS);
+    let menus = window.interaction();
+    assert_ne!(menus, mouse::Interaction::Grab, "the menu's");
+    let entered = window.pixels().to_vec();
+    let (_, shown) = window.frame_messages(view(), &[], t0 + 400 * MS);
+    seen.extend(shown);
+    let tip = entered
+        .chunks(4)
+        .zip(window.pixels().chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(tip > 200, "the tip shows: {tip} pixels");
+    assert_eq!(window.interaction(), menus, "the menu's, under its tip");
+    let (_, later) = window.frame_messages(view(), &[], t0 + 500 * MS);
+    seen.extend(later);
+    assert_eq!(window.interaction(), menus);
+    assert!(
+        !seen.contains(&Host::Open),
+        "the page had the pointer: {seen:?}"
+    );
+}
+
 #[test]
 fn a_dropdown_opens_under_its_trigger() {
     let mut ui = LiveUi::new(Size::new(1000.0, 800.0));
@@ -769,6 +951,7 @@ fn a_cluster_list_grows_to_its_rows_keeps_each_time_and_cuts_its_text_at_the_end
                 time: "0:15.8".into(),
                 text: note(i),
                 action: MarkerAction::EditNote(format!("n{i}")),
+                name: false,
             })
             .collect()
     };
@@ -809,6 +992,7 @@ fn a_cluster_list_grows_to_its_rows_keeps_each_time_and_cuts_its_text_at_the_end
         time: "0:15.8".into(),
         text: "Many ".repeat(40),
         action: MarkerAction::EditNote("n".into()),
+        name: false,
     }];
     assert_eq!(cluster_menu_width(&long), STUDIO_MENU_MAX_WIDTH);
     let texts = shown(long);

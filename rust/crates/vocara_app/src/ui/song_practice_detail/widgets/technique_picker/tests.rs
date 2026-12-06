@@ -34,6 +34,7 @@ fn loaded(list: Option<Vec<Technique>>) -> TechniquePicker {
 /// What the picker shows, asked for `label`.
 fn shows(picker: &TechniquePicker, label: &str) -> bool {
     let mut ui = iced_test::simulator(picker.view());
+    confirm_dialog::testing::show(&mut ui);
     ui.find(label).is_ok()
 }
 
@@ -82,6 +83,7 @@ fn an_empty_library_offers_a_button_to_the_library() {
     let mut picker = loaded(Some(Vec::new()));
     let messages: Vec<Message> = {
         let mut ui = iced_test::simulator(picker.view());
+        confirm_dialog::testing::show(&mut ui);
         ui.click(OPEN_LIBRARY).expect("the button");
         ui.into_messages().collect()
     };
@@ -108,7 +110,62 @@ fn each_technique_shows_its_name_and_its_tags() {
     assert!(shows(&picker, "Vocal fry"));
     // The search field, with its hint.
     let mut ui = iced_test::simulator(picker.view());
+    confirm_dialog::testing::show(&mut ui);
     assert!(ui.find(picker.search_id()).is_ok());
+}
+
+// A long tag list was cut at its end ("Classical · EVT · Voice quality ·
+// …") with nothing to read the rest by, though the name above it had a
+// tooltip. Cut in the middle, as every tag is, it reads whole in a tooltip
+// while cut; a list that fits has none.
+#[test]
+fn a_cut_tag_list_reads_whole_in_a_tooltip() {
+    // The tip's fill is the card's: what tells it is its outline and text.
+    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
+    let tags = [
+        "Classical",
+        "EVT",
+        "Voice quality",
+        "Supercalifragilistic tag name here",
+        "Bright",
+    ];
+    let picker = loaded(Some(vec![
+        technique("t1", "Twang", &[], &tags),
+        technique("t2", "Belt", &[], &["EVT"]),
+    ]));
+    let at = |label: &str| {
+        let mut ui = iced_test::simulator(picker.view());
+        confirm_dialog::testing::show(&mut ui);
+        ui.find(label).expect(label).bounds()
+    };
+    let long = at(&tags.join(" · "));
+    let short = at("EVT");
+    let size = iced::Size::new(1024.0, 768.0);
+    assert!(tip_fades_in(size, long.center(), || picker.view()), "cut");
+    assert!(
+        !tip_fades_in(size, short.center(), || picker.view()),
+        "whole"
+    );
+    // Its start and its end show, as a name's do (laid out in the app's
+    // face, as the window lays it out).
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings {
+            default_font: crate::ui::core::theme::font::REGULAR,
+            ..iced::Settings::default()
+        },
+        size,
+        picker.view(),
+    );
+    let middle = ui.find(|candidate: iced_test::selector::Candidate<'_>| {
+        let iced_test::selector::Candidate::Text { content, .. } = &candidate else {
+            return None;
+        };
+        (content.starts_with("Classical")
+            && content.contains('\u{2026}')
+            && content.ends_with("Bright"))
+        .then(|| iced_test::selector::Target::from(candidate))
+    });
+    assert!(middle.is_ok(), "cut in the middle");
 }
 
 // --------------------------------------------------------- the search
@@ -144,6 +201,7 @@ fn the_search_matches_names_aliases_and_tags_in_any_case() {
 fn typing_goes_through_the_search_field() {
     let picker = loaded(Some(library()));
     let mut ui = iced_test::simulator(picker.view());
+    confirm_dialog::testing::show(&mut ui);
     ui.click(picker.search_id()).expect("the search field");
     let _ = ui.typewrite("fr");
     assert_eq!(
@@ -159,6 +217,7 @@ fn the_search_field_is_a_design_field_under_the_title() {
     // wide as the card's content, under the title (an 18 px line) and 12.
     let picker = loaded(Some(library()));
     let mut ui = iced_test::simulator(picker.view());
+    confirm_dialog::testing::show(&mut ui);
     let title = ui.find(DEFAULT_TITLE).expect("the title").bounds();
     let field = ui
         .find(picker.search_id())
@@ -182,6 +241,7 @@ fn a_tap_picks_the_technique() {
     picker.update(Message::Query("mix".into()));
     let messages: Vec<Message> = {
         let mut ui = iced_test::simulator(picker.view());
+        confirm_dialog::testing::show(&mut ui);
         ui.click("Mixed voice").expect("the row");
         ui.into_messages().collect()
     };
@@ -197,6 +257,7 @@ fn escape_and_the_barrier_cancel_it() {
     let mut picker = loaded(Some(library()));
     let messages: Vec<Message> = {
         let mut ui = iced_test::simulator(picker.view());
+        confirm_dialog::testing::show(&mut ui);
         let _ = ui.tap_key(keyboard::Key::Named(Named::Escape));
         // Below the title-bar band, whose clicks are the window's.
         ui.point_at(Point::new(5.0, 100.0));
@@ -209,6 +270,86 @@ fn escape_and_the_barrier_cancel_it() {
     assert_eq!(picker.update(Message::Cancel), Some(None));
 }
 
+/// Like every dialog it takes no click where the click that opened it came
+/// down while it settles, so that click's second press neither picks nor
+/// cancels.
+#[test]
+fn it_takes_no_click_while_it_settles() {
+    use crate::ui::core::widgets::confirm_dialog::{settle, testing};
+    use iced::time::Instant;
+    use iced::window::RedrawRequest;
+    let frame = |at| iced::Event::Window(iced::window::Event::RedrawRequested(at));
+    let t0 = Instant::now();
+    let settle = settle();
+    let picker = loaded(Some(library()));
+    let row = iced_test::simulator(picker.view())
+        .find("Mixed voice")
+        .expect("the row")
+        .bounds()
+        .center();
+    // It asks for the frames that put it on screen, the frame at which it
+    // settles and the one after, and for none once it has.
+    let next = std::time::Duration::from_millis(16);
+    testing::opened_by_a_click(row, t0);
+    let mut frames = testing::first_frames(t0).to_vec();
+    frames.extend([t0 + settle, t0 + settle + next]);
+    assert_eq!(
+        testing::frames_ask(picker.view(), &frames),
+        [
+            RedrawRequest::NextFrame,
+            RedrawRequest::NextFrame,
+            RedrawRequest::At(t0 + settle),
+            RedrawRequest::NextFrame,
+            RedrawRequest::Wait,
+        ]
+    );
+    // Below the title-bar band, the barrier.
+    for at in [row, Point::new(5.0, 100.0)] {
+        testing::opened_by_a_click(at, t0);
+        let mut ui = iced_test::simulator(picker.view());
+        ui.point_at(at);
+        let _ = ui.simulate(testing::shown(t0));
+        let _ = ui.simulate(iced_test::simulator::click());
+        assert_eq!(ui.into_messages().collect::<Vec<_>>(), [], "{at:?}");
+    }
+    testing::opened_by_a_click(row, t0);
+    let settled: Vec<Message> = {
+        let mut ui = iced_test::simulator(picker.view());
+        let _ = ui.simulate(testing::shown(t0));
+        let _ = ui.simulate([frame(t0 + settle), frame(t0 + settle + next)]);
+        ui.click("Mixed voice").expect("the row");
+        ui.into_messages().collect()
+    };
+    assert_eq!(settled, [Message::Pick("t2".into())]);
+}
+
+/// A click in the title-bar band over the picker moves the window, and it
+/// took the keyboard from the search: what was typed next went nowhere.
+#[test]
+fn a_press_in_the_title_bar_band_leaves_its_search_the_keyboard() {
+    use crate::ui::core::widgets::confirm_dialog::testing;
+    use iced::mouse::{Button, Cursor, Event as Mouse};
+    use iced::Event;
+    let picker = loaded(Some(library()));
+    let typed =
+        iced_test::simulator::press_key(keyboard::Key::Character("X".into()), Some("X".into()));
+    let messages = testing::opened_with(
+        picker.view(),
+        picker.focus(),
+        &[
+            (
+                Cursor::Available(Point::new(300.0, 5.0)),
+                vec![
+                    Event::Mouse(Mouse::ButtonPressed(Button::Left)),
+                    Event::Mouse(Mouse::ButtonReleased(Button::Left)),
+                ],
+            ),
+            (Cursor::Unavailable, vec![typed]),
+        ],
+    );
+    assert_eq!(messages, [Message::Query("X".into())]);
+}
+
 // ----------------------------------------------------- the keyboard
 
 /// The keys a view reports, fed back into `picker` in turn: what the picker
@@ -216,6 +357,7 @@ fn escape_and_the_barrier_cancel_it() {
 fn keys(picker: &mut TechniquePicker, keys: &[Named]) -> Option<Option<Technique>> {
     let messages: Vec<Message> = {
         let mut ui = iced_test::simulator(picker.view());
+        confirm_dialog::testing::show(&mut ui);
         ui.click(picker.search_id()).expect("the search field");
         for key in keys {
             let _ = ui.tap_key(keyboard::Key::Named(*key));
@@ -289,6 +431,7 @@ fn up_and_down_move_the_highlight_and_return_picks_it() {
     // the caret stays at the end of the search, where typing goes on.
     let messages: Vec<Message> = {
         let mut ui = iced_test::simulator(picker.view());
+        confirm_dialog::testing::show(&mut ui);
         ui.click(picker.search_id()).expect("the search field");
         let _ = ui.tap_key(keyboard::Key::Named(Named::End));
         let _ = ui.tap_key(keyboard::Key::Named(Named::ArrowUp));
@@ -307,6 +450,7 @@ fn up_and_down_move_the_highlight_and_return_picks_it() {
 fn the_card_keeps_its_place_as_the_list_filters() {
     let field_at = |picker: &TechniquePicker| {
         let mut ui = iced_test::simulator(picker.view());
+        confirm_dialog::testing::show(&mut ui);
         ui.find(picker.search_id())
             .expect("the search field")
             .bounds()
@@ -372,4 +516,50 @@ fn down_past_the_lists_bottom_asks_for_a_scroll_and_a_search_for_the_top() {
     assert!(picker.reveal.is_none(), "taken once");
     let _ = picker.update(Message::Query("Technique".into()));
     assert_eq!(picker.reveal, Some(0.0), "a new search starts at the top");
+}
+
+// ------------------------------------------------- already added
+
+// Picked twice at the same time, a technique stacked two identical
+// markers. One already marked where this one lands shows a check and
+// "Added", takes no tap and is not picked; the keyboard passes it over.
+#[test]
+fn a_technique_already_marked_here_shows_as_added_and_is_not_picked() {
+    let mut picker = TechniquePicker::new(DEFAULT_TITLE).marked(["t1".to_string()]);
+    picker.loaded(Some(library()));
+    let mut ui = iced_test::simulator(picker.view());
+    // Twang's row is the added one: the only row with the label.
+    let twang = ui.find("Twang").expect("Twang").bounds();
+    let added = ui.find(ADDED).expect("the label").bounds();
+    assert!(
+        (twang.y..twang.y + 34.0).contains(&added.center_y()),
+        "{twang:?} {added:?}"
+    );
+    ui.click("Twang").expect("the row");
+    ui.click("Mixed voice").expect("the row");
+    assert_eq!(
+        ui.into_messages().collect::<Vec<_>>(),
+        [Message::Pick("t2".into())],
+        "Twang takes no tap"
+    );
+    assert_eq!(
+        picker.update(Message::Pick("t1".into())),
+        None,
+        "still open"
+    );
+
+    // The highlight starts past it and Up does not go back to it.
+    assert_eq!(picker.highlighted().map(|t| t.id.as_str()), Some("t2"));
+    let _ = picker.update(Message::Previous);
+    assert_eq!(picker.highlighted().map(|t| t.id.as_str()), Some("t2"));
+    let _ = picker.update(Message::Next);
+    assert_eq!(picker.highlighted().map(|t| t.id.as_str()), Some("t3"));
+    // A search that finds only it: nothing to pick with Return.
+    let _ = picker.update(Message::Query("twang".into()));
+    assert_eq!(picker.highlighted(), None);
+    assert_eq!(keys(&mut picker, &[Named::Enter]), None);
+    // Unmarked, it is a row like the others.
+    let picker = loaded(Some(library()));
+    assert!(!shows(&picker, ADDED));
+    assert_eq!(picker.highlighted().map(|t| t.id.as_str()), Some("t1"));
 }

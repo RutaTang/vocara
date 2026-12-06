@@ -513,6 +513,81 @@ fn the_ltas_stats_read_a_dash_rather_than_fail_on_a_non_finite_value() {
     assert_eq!(dashes, 2);
 }
 
+// The Timbre tab's Ring tip called it the "singer's-formant ring" beside
+// an LTAS readout and a Summary card named the Singer's formant, which read
+// another number for the same take: one measure, it seemed, with two
+// values. Each tip says what it weighs and where, and that the other weighs
+// the same ring another way.
+#[test]
+fn ring_and_the_singers_formant_say_what_each_weighs_and_how_they_differ() {
+    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
+    assert!(RING_TIP.starts_with("Ring: "), "{RING_TIP}");
+    assert!(!RING_TIP.contains("formant ring"), "{RING_TIP}");
+    for words in [
+        "2\u{2013}4 kHz",
+        "below 2 kHz",
+        "moment by moment",
+        "Singer\u{2019}s formant",
+        "average spectrum",
+    ] {
+        assert!(RING_TIP.contains(words), "{words} in {RING_TIP}");
+    }
+    assert!(
+        SINGERS_FORMANT_TIP.starts_with("Singer\u{2019}s formant: "),
+        "{SINGERS_FORMANT_TIP}"
+    );
+    for words in [
+        "2.6\u{2013}3.8 kHz",
+        "below 2 kHz",
+        "average spectrum",
+        "Ring, in Timbre",
+        "moment by moment",
+    ] {
+        assert!(
+            SINGERS_FORMANT_TIP.contains(words),
+            "{words} in {SINGERS_FORMANT_TIP}"
+        );
+    }
+    // The take's Ring readout reads it, where it reads "—" after.
+    assert!(take_timbre_tip(RING_TIP).starts_with(RING_TIP));
+    assert!(!take_timbre_tip(RING_TIP).contains(".."));
+
+    // Each called the other's band "the same ring", though Ring's is 2–4
+    // kHz and the Singer's formant's 2.6–3.8 (`metrics.rs`'s `b2k`/`b4k`,
+    // `voice_metrics.rs`'s `finalize_ltas`): each names the other's band,
+    // and ends as the app's sentence tips do.
+    for tip in [RING_TIP, SINGERS_FORMANT_TIP] {
+        assert!(!tip.contains("the same ring"), "{tip}");
+        assert!(tip.ends_with('.'), "{tip}");
+        for band in ["2\u{2013}4 kHz", "2.6\u{2013}3.8 kHz"] {
+            assert!(tip.contains(band), "{band} in {tip}");
+        }
+    }
+
+    // The LTAS tab's readout has its tip (the legend, in the header, names
+    // the band the same).
+    let src = analyzed(&sine(48000, 220.0, SR as f64));
+    let state = synced(&src);
+    let mut ui = simulator(ltas, &src, &state, DOCK);
+    let mut labels = Vec::new();
+    let _ = ui.find(|candidate: Candidate<'_>| {
+        if let Candidate::Text {
+            content, bounds, ..
+        } = candidate
+        {
+            if content == "Singer\u{2019}s formant" {
+                labels.push(bounds);
+            }
+        }
+        None::<()>
+    });
+    let label = labels
+        .into_iter()
+        .find(|bounds| bounds.y > 30.0)
+        .expect("the readout, under the header");
+    assert!(tip_fades_in(DOCK, label.center(), || ltas(&src, &state)));
+}
+
 #[test]
 fn the_ltas_tab_names_its_average_and_its_stats() {
     let src = analyzed(&sine(48000, 220.0, SR as f64));
@@ -1030,7 +1105,7 @@ fn the_timbre_readouts_say_what_they_read_and_why_they_read_none() {
     assert!(
         tip.ends_with(
             "Reads “—” where no note is held: between notes, and as a note starts, ends or \
-             changes pitch (in a run of quick notes or a slow glide, not at every change)"
+             changes pitch (in a run of quick notes or a slow glide, not at every change)."
         ),
         "{tip}"
     );
@@ -1221,7 +1296,7 @@ fn at_a_notes_edge_the_timbre_readouts_read_what_the_curve_does() {
     (m.ring_avg, m.tilt_avg, m.cpp_avg) = m.timbre_averages();
     assert!((m.ring_avg - -9.55).abs() < 0.01, "{}", m.ring_avg);
     let avg = format!(
-        "avg {}",
+        "avg {} dB",
         to_string_as_fixed(m.ring_avg, 1).replacen('-', "−", 1)
     );
     let m = Arc::new(m);
@@ -1273,7 +1348,7 @@ fn the_timbre_tab_reads_h1h2_as_it_reads_the_curves_it_lists() {
     };
     let state = VoiceprintState::new();
     let shown = texts(&mut simulator(timbre, &src(at(50)), &state, DOCK));
-    for want in ["H1−H2", "3.5 dB", "avg 3.5"] {
+    for want in ["H1−H2", "3.5 dB", "avg 3.5 dB"] {
         assert!(shown.iter().any(|t| t == want), "{want}: {shown:?}");
     }
     let shown = texts(&mut simulator(timbre, &src(at(92)), &state, DOCK));
@@ -1356,13 +1431,72 @@ fn on_the_shortest_dock_the_vowel_tab_scrolls_to_its_readouts() {
             .and_then(|t| t.visible_bounds())
             .is_some_and(|v| v.height > 1.0)
     };
-    assert!(!visible(&mut ui, "frontness"), "F2's line lies below");
+    assert!(!visible(&mut ui, "Reference"), "the key lies below");
     ui.point_at(Point::new(500.0, 60.0));
     let _ = ui.simulate([iced::Event::Mouse(mouse::Event::WheelScrolled {
         delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -400.0 },
     })]);
-    assert!(visible(&mut ui, "frontness"), "scrolled into view");
+    assert!(visible(&mut ui, "2300"), "F2's value scrolled into view");
     assert!(visible(&mut ui, "Reference"));
+}
+
+// The Vowel tab named no vowel, beside the Vocal tract tab's map reading
+// "Vowel · “oh”", and its chart had no axis named: which way each formant
+// ran was the singer's guess. It names the vowel nearest by the map's own
+// rule, and its axes, each arrow pointing the way it grows.
+#[test]
+fn the_vowel_tab_names_the_nearest_vowel_and_its_axes() {
+    use crate::ui::song_practice_detail::widgets::vocal_tract_view::readouts::nearest_vowel;
+    let at = |ms: u64| Source {
+        track: Some(track(500)),
+        metrics: Some(step_metrics()),
+        duration_ms: 500,
+        position: Duration::from_millis(ms),
+        ..Source::default()
+    };
+    let state = VoiceprintState::new();
+    // At 100 ms the take sings F1 300, F2 2300 Hz: "ee" on the map.
+    let src = at(100);
+    let (f1, f2) = vowel_formants(src.position, 500, 0, &step_metrics());
+    assert_eq!(nearest_vowel(f1 as f32, f2 as f32), "ee");
+    let shown = texts(&mut simulator(vowel, &src, &state, DOCK));
+    let vowel_at = |shown: &[String]| {
+        let i = shown
+            .iter()
+            .position(|t| t == VOWEL_LABEL)
+            .expect("the readout");
+        shown[i + 1].clone()
+    };
+    assert_eq!(vowel_at(&shown), "\u{201c}ee\u{201d}", "{shown:?}");
+    assert!(shown.iter().any(|t| t == VOWEL_F2_AXIS), "{shown:?}");
+    assert_eq!(VOWEL_F1_AXIS, "\u{2190} Openness (F1)");
+    assert_eq!(VOWEL_F2_AXIS, "\u{2190} Frontness (F2)");
+    // Past the take: no formants, a dash.
+    let shown = texts(&mut simulator(vowel, &at(900), &state, DOCK));
+    assert_eq!(vowel_at(&shown), "\u{2014}", "{shown:?}");
+}
+
+// The Vowel tab's chart named its dots "i", "e", "a", "o" and "u" beside a
+// readout naming the vowel “ee”, “eh”, “ah”, “oh” or “oo”: held on the
+// chart's "a", the readout said “ah”, and its own “a” (the vowel of "cat")
+// sat between the chart's "e" and "a". The dots carry the readout's names
+// (the Vocal tract tab's), each the one the readout gives a voice on it.
+#[test]
+fn the_vowel_charts_dots_carry_the_names_its_readout_gives_them() {
+    use crate::ui::core::widgets::spectrogram_painter::VOWEL_REFS;
+    use crate::ui::song_practice_detail::widgets::vocal_tract_view::readouts::{
+        quoted_vowel, VOWELS,
+    };
+    let dots: Vec<&str> = VOWEL_REFS.iter().map(|r| r.0).collect();
+    assert_eq!(dots, ["ee", "eh", "ah", "oh", "oo"]);
+    for (name, f1, f2) in VOWEL_REFS {
+        assert!(VOWELS.iter().any(|v| v.1 == name), "{name}");
+        assert_eq!(
+            quoted_vowel(f1 as f32, f2 as f32),
+            format!("\u{201c}{name}\u{201d}"),
+            "the readout on the {name} dot"
+        );
+    }
 }
 
 #[test]

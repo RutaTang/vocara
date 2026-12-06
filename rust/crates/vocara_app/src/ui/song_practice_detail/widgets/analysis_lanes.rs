@@ -73,16 +73,17 @@ use vocara_model::util::dart_num::{clamp_f64, round_to_i64};
 
 use super::pitch_lane::{lane_visible_frames, pitch_lane, LANE_MARGIN_PX, PITCH_LANE_HEIGHT};
 use super::track_row::TRACK_HEADER_W;
+use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::controls::{tab, tab_strip, TabSize};
-use crate::ui::core::widgets::fading_scrollbar::scrollable;
+use crate::ui::core::widgets::fading_scrollbar::{self, scrollable};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, Glyph};
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::painter::{KeyedCache, Same};
 use crate::ui::core::widgets::spectrogram_painter::{
     FrequencyGridPainter, PowerSpectrumPainter, RenderRequest, Rendered, SpectrogramImage,
 };
-use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::core::widgets::studio_text::{self, studio_text};
 use crate::ui::core::widgets::waveform_painter::{crisp, line_runs, playhead_x, PlayheadPainter};
 use crate::ui::core::widgets::wrap::Wrap;
 pub use crate::ui::song_practice_detail::view_model::analysis_cache::AnalysisLane;
@@ -559,7 +560,8 @@ pub fn lane_toolbar<'a>(active: &BTreeSet<AnalysisLane>, track_id: &str) -> Elem
     }
     // Scroll rather than overflow where the lane is narrower than its tabs
     // (1100 px and below, with the side panels open), as the dock's strip
-    // does, the tabs faded out at an edge with more beyond it.
+    // does, the tabs faded out at an edge with more beyond it, under an
+    // arrow that pages the strip that way (`edge_faded`).
     let strip = scrollable(
         container(tabs)
             .padding([0, 8])
@@ -569,14 +571,35 @@ pub fn lane_toolbar<'a>(active: &BTreeSet<AnalysisLane>, track_id: &str) -> Elem
     .horizontal()
     .width(Length::Fill)
     .height(Length::Fill);
-    column![edge_faded(strip.into(), Studio::BACKGROUND), rule(true)]
+    let strip = container(edge_faded(strip.into(), Studio::BACKGROUND)).padding(Padding {
+        right: SCROLLBAR_ROOM,
+        ..Padding::ZERO
+    });
+    column![strip, rule(true)]
         .width(Length::Fill)
         .height(LANE_TOOLBAR_HEIGHT)
         .into()
 }
 
-/// How far in from an edge a sideways strip's tabs fade out.
+/// The room a lane's tab strip leaves at its right end for the timeline's
+/// scrollbar, which lies over the lanes' right edge: its track, the thumb
+/// and the margins beside it (`fading_scrollbar`). Once the bar shows, a
+/// press on its track is the bar's, so a press on the strip's right arrow
+/// there paged the timeline instead of the tabs (the arrow's outer half, at
+/// any window width).
+pub const SCROLLBAR_ROOM: f32 =
+    fading_scrollbar::THICKNESS + 2.0 * fading_scrollbar::CROSS_AXIS_MARGIN;
+
+/// How far a sideways strip's tabs fade out over, inside the arrow at an
+/// edge.
 pub const EDGE_FADE: f32 = 24.0;
+
+/// How wide the arrow at a faded edge is, from the edge in: a press there
+/// pages the strip that way.
+pub const EDGE_ARROW_WIDTH: f32 = 20.0;
+
+/// The arrow's glyph size.
+const EDGE_ARROW_SIZE: f32 = 14.0;
 
 /// Which edges of a sideways scroll view showing `translation` into
 /// `content` (in `bounds`) have more beyond them: `(left, right)`.
@@ -586,8 +609,13 @@ pub fn more_beyond(bounds: Rectangle, content: Rectangle, translation: Vector) -
 }
 
 /// `strip` (a sideways scroll view on `background`), its content faded out
-/// over [`EDGE_FADE`] at an edge with more beyond it. Cut at the lane's
-/// edge with no sign that it scrolled, the last tab read "Tec".
+/// over [`EDGE_FADE`] at an edge with more beyond it, inside a chevron
+/// pointing that way ([`EDGE_ARROW_WIDTH`]) which pages the strip on a
+/// press (the strip less what the arrows and fades cover: the tab cut at
+/// the edge comes in whole). Cut at the lane's edge
+/// with no sign that it scrolled, the last tab read "Tec"; faded, it still
+/// read as a tab cut short, and a mouse with no sideways wheel had no way
+/// to it.
 fn edge_faded<'a>(strip: Element<'a, Message>, background: Color) -> Element<'a, Message> {
     Element::new(EdgeFaded { strip, background })
 }
@@ -598,10 +626,11 @@ struct EdgeFaded<'a> {
     background: Color,
 }
 
-/// Which edges of the strip had more beyond them at its last event:
-/// `(left, right)`.
+/// Which edges of the strip had more beyond them at its last event,
+/// `(left, right)`, and the arrow the pointer was over (as
+/// [`edge_arrow_at`]).
 #[derive(Default)]
-struct Seen((bool, bool));
+struct Seen((bool, bool), Option<f32>);
 
 impl EdgeFaded<'_> {
     /// Reads the scroll view's bounds, content and scroll.
@@ -633,6 +662,66 @@ impl EdgeFaded<'_> {
             .as_widget_mut()
             .operate(&mut tree.children[0], layout, renderer, &mut read);
         read.0
+    }
+
+    /// Scrolls the strip `dx` sideways (within its content).
+    fn scroll_by(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, dx: f32) {
+        struct By(Option<f32>);
+        impl Operation for By {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+            fn scrollable(
+                &mut self,
+                _id: Option<&iced::advanced::widget::Id>,
+                bounds: Rectangle,
+                content_bounds: Rectangle,
+                _translation: Vector,
+                state: &mut dyn iced::advanced::widget::operation::Scrollable,
+            ) {
+                if let Some(x) = self.0.take() {
+                    state.scroll_by(
+                        iced::widget::scrollable::AbsoluteOffset { x, y: 0.0 },
+                        bounds,
+                        content_bounds,
+                    );
+                }
+            }
+        }
+        self.strip.as_widget_mut().operate(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            &mut By(Some(dx)),
+        );
+    }
+}
+
+/// The arrow `cursor` is over in a strip at `bounds` with more beyond its
+/// edges as `seen` says: −1 the left one, 1 the right.
+fn edge_arrow_at(
+    bounds: Rectangle,
+    (left, right): (bool, bool),
+    cursor: mouse::Cursor,
+) -> Option<f32> {
+    let at = cursor.position_over(bounds)?;
+    if left && at.x < bounds.x + EDGE_ARROW_WIDTH {
+        Some(-1.0)
+    } else if right && at.x >= bounds.x + bounds.width - EDGE_ARROW_WIDTH {
+        Some(1.0)
+    } else {
+        None
+    }
+}
+
+/// The cursor the strip gets: none while it is over an arrow, which lies
+/// over the strip's edge (the tab under it lit as if a press reached it);
+/// a wheel's scroll has it still (see `update`).
+fn strip_cursor(bounds: Rectangle, seen: (bool, bool), cursor: mouse::Cursor) -> mouse::Cursor {
+    if edge_arrow_at(bounds, seen, cursor).is_some() {
+        cursor.levitate()
+    } else {
+        cursor
     }
 }
 
@@ -695,16 +784,43 @@ impl Widget<Message, Theme, Renderer> for EdgeFaded<'_> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        self.strip.as_widget_mut().update(
-            &mut tree.children[0],
-            event,
-            layout,
-            cursor,
-            renderer,
-            clipboard,
-            shell,
-            viewport,
-        );
+        let bounds = layout.bounds();
+        let seen = tree.state.downcast_ref::<Seen>().0;
+        let arrow = edge_arrow_at(bounds, seen, cursor);
+        if let (Some(way), Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))) =
+            (arrow, event)
+        {
+            // A page: the strip less what its arrows and fades cover.
+            let page = (bounds.width - 2.0 * (EDGE_ARROW_WIDTH + EDGE_FADE)).max(EDGE_ARROW_WIDTH);
+            self.scroll_by(tree, layout, renderer, way * page);
+            shell.capture_event();
+        } else {
+            // A wheel's or a trackpad's scroll over an arrow scrolls the
+            // strip as over its tabs: without the pointer there, the strip
+            // took none, where the user looks for more.
+            let cursor = if matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. })) {
+                cursor
+            } else {
+                strip_cursor(bounds, seen, cursor)
+            };
+            self.strip.as_widget_mut().update(
+                &mut tree.children[0],
+                event,
+                layout,
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+        }
+        if matches!(event, Event::Mouse(mouse::Event::CursorMoved { .. }))
+            && arrow != tree.state.downcast_ref::<Seen>().1
+        {
+            // The arrow under the pointer lights.
+            tree.state.downcast_mut::<Seen>().1 = arrow;
+            shell.request_redraw();
+        }
         // After the strip took the event: a scroll it made shows at once.
         let seen = self
             .read(tree, layout, renderer)
@@ -726,17 +842,19 @@ impl Widget<Message, Theme, Renderer> for EdgeFaded<'_> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
+        use iced::advanced::text::Renderer as _;
         use iced::advanced::Renderer as _;
+        let seen = tree.state.downcast_ref::<Seen>().0;
         self.strip.as_widget().draw(
             &tree.children[0],
             renderer,
             theme,
             style,
             layout,
-            cursor,
+            strip_cursor(layout.bounds(), seen, cursor),
             viewport,
         );
-        let (left, right) = tree.state.downcast_ref::<Seen>().0;
+        let (left, right) = seen;
         if !left && !right {
             return;
         }
@@ -745,33 +863,79 @@ impl Widget<Message, Theme, Renderer> for EdgeFaded<'_> {
             return;
         };
         // Over the tabs' text (a layer of its own: within one, quads draw
-        // under text), in steps, opaque at the edge, clear EDGE_FADE in.
+        // under text): opaque under the arrow, then in steps, clear
+        // EDGE_FADE further in. (Over a fade's opaque end alone, the arrow
+        // crossed the tab's faded letters.)
         renderer.with_layer(shown, |renderer| {
+            let mut cover = |x: f32, width: f32, a: f32| {
+                renderer.fill_quad(
+                    renderer::Quad {
+                        bounds: Rectangle::new(
+                            Point::new(x, bounds.y),
+                            Size::new(width, bounds.height),
+                        ),
+                        border: Border::default(),
+                        shadow: Shadow::default(),
+                        snap: false,
+                    },
+                    alpha(self.background, a),
+                );
+            };
+            let right_edge = bounds.x + bounds.width;
+            if left {
+                cover(bounds.x, EDGE_ARROW_WIDTH, 1.0);
+            }
+            if right {
+                cover(right_edge - EDGE_ARROW_WIDTH, EDGE_ARROW_WIDTH, 1.0);
+            }
             const STEPS: u16 = 12;
             let step = EDGE_FADE / f32::from(STEPS);
             for i in 0..STEPS {
                 let a = 1.0 - (f32::from(i) + 0.5) / f32::from(STEPS);
-                let color = alpha(self.background, a);
-                let mut slice = |x: f32| {
-                    renderer.fill_quad(
-                        renderer::Quad {
-                            bounds: Rectangle::new(
-                                Point::new(x, bounds.y),
-                                Size::new(step, bounds.height),
-                            ),
-                            border: Border::default(),
-                            shadow: Shadow::default(),
-                            snap: false,
-                        },
-                        color,
-                    );
-                };
                 if left {
-                    slice(bounds.x + f32::from(i) * step);
+                    cover(bounds.x + EDGE_ARROW_WIDTH + f32::from(i) * step, step, a);
                 }
                 if right {
-                    slice(bounds.x + bounds.width - f32::from(i + 1) * step);
+                    cover(
+                        right_edge - EDGE_ARROW_WIDTH - f32::from(i + 1) * step,
+                        step,
+                        a,
+                    );
                 }
+            }
+            // The arrows; the one under the pointer lit.
+            let hovered = edge_arrow_at(bounds, seen, cursor);
+            let mut arrow = |icon: Icon, way: f32, x: f32| {
+                renderer.fill_text(
+                    iced::advanced::Text {
+                        content: char::from(icon).to_string(),
+                        bounds: Size::new(EDGE_ARROW_WIDTH, bounds.height),
+                        size: iced::Pixels(EDGE_ARROW_SIZE),
+                        line_height: iced::widget::text::LineHeight::Relative(1.0),
+                        font: icons::FONT,
+                        align_x: iced::advanced::text::Alignment::Center,
+                        align_y: Vertical::Center,
+                        shaping: iced::advanced::text::Shaping::Basic,
+                        wrapping: Wrapping::None,
+                    },
+                    Point::new(x, bounds.center_y()),
+                    if hovered == Some(way) {
+                        Studio::TEXT_PRIMARY
+                    } else {
+                        Studio::TEXT_SECONDARY
+                    },
+                    shown,
+                );
+            };
+            if left {
+                arrow(Icon::ChevronLeft, -1.0, bounds.x + EDGE_ARROW_WIDTH / 2.0);
+            }
+            if right {
+                arrow(
+                    Icon::ChevronRight,
+                    1.0,
+                    bounds.x + bounds.width - EDGE_ARROW_WIDTH / 2.0,
+                );
             }
         });
     }
@@ -784,6 +948,10 @@ impl Widget<Message, Theme, Renderer> for EdgeFaded<'_> {
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
+        let seen = tree.state.downcast_ref::<Seen>().0;
+        if edge_arrow_at(layout.bounds(), seen, cursor).is_some() {
+            return mouse::Interaction::Pointer;
+        }
         self.strip.as_widget().mouse_interaction(
             &tree.children[0],
             layout,
@@ -1700,6 +1868,11 @@ pub struct MarkerStyle {
     pub border: Color,
     pub label_color: Color,
     pub label_font: iced::Font,
+    /// Its labels are names (a technique's), cut in the middle where too
+    /// long, as names are everywhere, so their ends still tell them apart
+    /// ("An Absurdly…Alpha", "An Absurdly…Beta"); else a note's text, cut
+    /// at its end.
+    pub names: bool,
 }
 
 impl MarkerStyle {
@@ -1712,6 +1885,7 @@ impl MarkerStyle {
         border: Studio::BORDER_STRONG,
         label_color: Studio::TEXT_PRIMARY,
         label_font: font::REGULAR,
+        names: false,
     };
 
     /// `_MarkerStyle.technique`: the take's `color` at 16 % with a 40 %
@@ -1724,6 +1898,7 @@ impl MarkerStyle {
             border: alpha(color, 0.4),
             label_color: Studio::TEXT_PRIMARY,
             label_font: font::MEDIUM,
+            names: true,
         }
     }
 
@@ -1922,13 +2097,13 @@ pub fn cluster_width(count: usize, font: iced::Font) -> f32 {
 /// group's pill: a lone pill's glyph ([`CHIP_ICON_ONLY`]) or a cluster's,
 /// `cluster` points wide ([`cluster_width`]). Points at one time always
 /// group. Near the lane's end a pill is held inside it by what it shows (a
-/// lone pill its glyph, a cluster its count), and a cluster is held back
-/// the same way before a range that starts on it, one of `walls` (the
-/// lane's ranges' starts), so the range drawn over it hides none of its
-/// count ([`chip_places`]). A point there counts from where its glyph
-/// would be drawn, and a group whose pill is held back over the one before
-/// it takes that one in. Each group is its points' indices, a lone point a
-/// group of one.
+/// lone pill its glyph, a cluster its count), and held back the same way
+/// before a range that starts on it, one of `walls` (the lane's ranges'
+/// starts), so the range hides none of it (at the lane's start, with no
+/// room before the range, the range gives way: [`chip_places`]). A point
+/// there counts from where its glyph would be drawn, and a group whose
+/// pill is held back over the one before it takes that one in. Each group
+/// is its points' indices, a lone point a group of one.
 pub fn point_groups(
     points: &[f32],
     walls: &[f32],
@@ -1939,13 +2114,20 @@ pub fn point_groups(
     // Where a group's pill starts and how far it reaches.
     let pill = |group: &[usize]| -> (f32, f32) {
         let left = points[group[0]];
-        let (reach, end) = if group.len() == 1 {
-            (CHIP_ICON_ONLY, width)
+        let reach = if group.len() == 1 {
+            CHIP_ICON_ONLY
         } else {
-            // The first range to start after it, or the lane's end.
-            let wall = walls.iter().copied().filter(|&w| w > left);
-            (cluster(group.len()), wall.fold(width, f32::min))
+            cluster(group.len())
         };
+        // The first range to start after it (or with it: the lane orders a
+        // pill before a range at its time), or the lane's end. A lone pill
+        // held back by its glyph alone too: left at its note, the range
+        // drawn after it covered all but a sliver of it.
+        let end = walls
+            .iter()
+            .copied()
+            .filter(|&w| w >= left)
+            .fold(width, f32::min);
         let start = if in_view(left) {
             left.min(end - reach).max(0.0)
         } else {
@@ -1969,9 +2151,9 @@ pub fn point_groups(
             _ => groups.push(vec![i]),
         }
     }
-    // A cluster held back from the lane's end or a range, wider than a
-    // lone pill, may now start under the pill before it: that group joins
-    // it (and the joined one may reach back further still).
+    // A pill held back from the lane's end or a range may now start under
+    // the pill before it: that group joins it (and the joined one may reach
+    // back further still).
     let mut at = groups.len();
     while at >= 2 {
         let (start, _) = pill(&groups[at - 1]);
@@ -1981,6 +2163,112 @@ pub fn point_groups(
             groups[at - 2].extend(last);
         }
         at -= 1;
+    }
+    groups
+}
+
+/// The groups a marker lane draws its pills in: [`point_groups`] of its
+/// `points` (their lefts, in timeline order), with what a pill leaves
+/// nothing of taken into that pill's group, listed in its cluster: each of
+/// `ranges` (`(left, bar width)`, in timeline order) with no room on its
+/// bar for its label past the pill, each pill under the labels moved past
+/// it ([`chip_places`]), and each range starting under a pill held back
+/// over it, before the pill's point. They start under a pill that could
+/// not be held back clear of them (at the lane's start), under the labels
+/// moved past it, or under a pill held back before the next range (or the
+/// lane's end) over their start: drawn, nothing of such a range could be
+/// read, and often nothing reached (the pill over its label, the next
+/// range over its bar), and such a pill would cover a moved label's glyph.
+/// Each groups as a point at the time of the pill's first point, so the
+/// pill's count, and its width, take it in. A group's member is a point's
+/// index, or a range's past the points' (`points.len() + r`), the pill's
+/// point first and a range after the points at its pill's time; a range
+/// in no group draws as a range.
+pub fn lane_groups(
+    points: &[f32],
+    ranges: &[(f32, f32)],
+    width: f32,
+    cluster: impl Fn(usize) -> f32,
+) -> Vec<Vec<usize>> {
+    // What a chip of the lane is.
+    enum Of {
+        Range(usize),
+        Group(usize),
+    }
+    let n = points.len();
+    // Each member taken into another pill's group: the point it groups at.
+    let mut with: Vec<Option<usize>> = vec![None; n + ranges.len()];
+    // The point a member groups at, through those it was taken in with.
+    fn root_of(with: &[Option<usize>], mut m: usize) -> usize {
+        while let Some(w) = with[m] {
+            m = w;
+        }
+        m
+    }
+    let mut groups = Vec::new();
+    // Each round takes a member in at least, or ends: a pill that takes one
+    // in only grows, and may leave the next one no room.
+    for _ in 0..=with.len() {
+        let root = |m: usize| root_of(&with, m);
+        let mut members: Vec<(f32, usize)> = (0..n).map(|i| (points[root(i)], i)).collect();
+        members.extend(
+            (n..with.len())
+                .filter(|&m| with[m].is_some())
+                .map(|m| (points[root(m)], m)),
+        );
+        // Stable: a member taken in after the point it groups at.
+        members.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let lefts: Vec<f32> = members.iter().map(|m| m.0).collect();
+        let drawn = |r: usize| with[n + r].is_none();
+        let walls: Vec<f32> = (0..ranges.len())
+            .filter(|&r| drawn(r))
+            .map(|r| ranges[r].0)
+            .collect();
+        groups = point_groups(&lefts, &walls, width, &cluster)
+            .into_iter()
+            .map(|group| group.into_iter().map(|i| members[i].1).collect::<Vec<_>>())
+            .collect();
+        // The lane's chips as it lays them out, as the lane orders them
+        // (a pill before a range at its time), each lone pill's label and
+        // range's label as wide as its room lets it be: the lane draws it
+        // no wider, so what is clear of them here is clear there.
+        let mut chips: Vec<(ChipShape, Of)> = Vec::new();
+        for (g, group) in groups.iter().enumerate() {
+            let whole = group.len() > 1;
+            let natural = if whole {
+                cluster(group.len())
+            } else {
+                f32::MAX
+            };
+            chips.push(((points[group[0]], None, natural, whole), Of::Group(g)));
+        }
+        for r in (0..ranges.len()).filter(|&r| drawn(r)) {
+            let (left, bar) = ranges[r];
+            chips.push(((left, Some(bar), f32::MAX, false), Of::Range(r)));
+        }
+        chips.sort_by(|a, b| a.0 .0.total_cmp(&b.0 .0));
+        let laid: Vec<_> = chips.iter().map(|c| c.0).collect();
+        let (_, under) = lay_chips(&laid, width);
+        let mut taken = false;
+        for (chip, pill) in under {
+            let Of::Group(g) = chips[pill].1 else {
+                continue;
+            };
+            let at = root_of(&with, groups[g][0]);
+            let members = match chips[chip].1 {
+                Of::Range(r) => vec![n + r],
+                Of::Group(h) => groups[h].clone(),
+            };
+            for m in members {
+                if root_of(&with, m) != at {
+                    with[m] = Some(at);
+                    taken = true;
+                }
+            }
+        }
+        if !taken {
+            break;
+        }
     }
     groups
 }
@@ -2033,20 +2321,12 @@ fn marker_lane<'a>(
                 tip,
             )
         };
-        let mut chips: Vec<Chip<'a>> = Vec::new();
+        let mut ranges: Vec<(f32, f32, &LaneItem)> = Vec::new();
         let mut points: Vec<(f32, &LaneItem)> = Vec::new();
         for it in &items {
-            let style = styled(it);
             match marker_box(it.start_ms, it.end_ms, dur, view_start, w) {
                 Some(MarkerBox::Range { left, width }) => {
-                    let (label, tip) = tipped(it, range_label(style, &it.label, it.on_tap.clone()));
-                    chips.push(Chip {
-                        left: left as f32,
-                        whole: false,
-                        bar: Some((width as f32, range_bar(style, it.on_tap.clone()))),
-                        label,
-                        tip,
-                    });
+                    ranges.push((left as f32, width as f32, it));
                 }
                 Some(MarkerBox::Point { left }) => points.push((left as f32, it)),
                 None => {}
@@ -2055,14 +2335,23 @@ fn marker_lane<'a>(
         // Each pill at its own time; points too close for that share one
         // cluster pill at the first one's time, which lists them. (Moved
         // back to end at the next one, a crowded pill no longer lined up
-        // with its diamond on the clip row.)
+        // with its diamond on the clip row.) So does a range a pill leaves
+        // no room to reach.
         points.sort_by(|a, b| a.0.total_cmp(&b.0));
         let lefts: Vec<f32> = points.iter().map(|(left, _)| *left).collect();
-        // So far only the ranges.
-        let walls: Vec<f32> = chips.iter().map(|c| c.left).collect();
+        let bars: Vec<(f32, f32)> = ranges.iter().map(|r| (r.0, r.1)).collect();
         let count_width = |n: usize| cluster_width(n, style.label_font);
-        for group in point_groups(&lefts, &walls, size.width, count_width) {
-            let (left, first) = points[group[0]];
+        let groups = lane_groups(&lefts, &bars, size.width, count_width);
+        let member = |i: usize| match i.checked_sub(points.len()) {
+            Some(r) => ranges[r].2,
+            None => points[i].1,
+        };
+        let listed = |r: usize| groups.iter().flatten().any(|&i| i == points.len() + r);
+        let mut chips: Vec<Chip<'a>> = Vec::new();
+        for group in &groups {
+            // A point's: a range is taken in at a point's time, after it.
+            let left = points[group[0]].0;
+            let first = member(group[0]);
             let whole = group.len() > 1;
             let (label, tip) = if group.len() == 1 {
                 tipped(
@@ -2070,7 +2359,11 @@ fn marker_lane<'a>(
                     marker_chip(styled(first), &first.label, first.on_tap.clone()),
                 )
             } else {
-                let ids = group.iter().map(|&i| points[i].1.id.clone()).collect();
+                // Listed in time order: a range is taken in after the
+                // points, whatever its time.
+                let mut members: Vec<&LaneItem> = group.iter().map(|&i| member(i)).collect();
+                members.sort_by_key(|it| it.start_ms);
+                let ids = members.iter().map(|it| it.id.clone()).collect();
                 (
                     marker_chip(style, &group.len().to_string(), lane.cluster(ids)),
                     ChipTip::None,
@@ -2080,6 +2373,23 @@ fn marker_lane<'a>(
                 left,
                 whole,
                 bar: None,
+                label,
+                tip,
+            });
+        }
+        // After the pills, so a pill sorts before a range at its time and
+        // is held back before it: sorted after, it covered the range's
+        // label.
+        for (r, &(left, width, it)) in ranges.iter().enumerate() {
+            if listed(r) {
+                continue;
+            }
+            let style = styled(it);
+            let (label, tip) = tipped(it, range_label(style, &it.label, it.on_tap.clone()));
+            chips.push(Chip {
+                left,
+                whole: false,
+                bar: Some((width, range_bar(style, it.on_tap.clone()))),
                 label,
                 tip,
             });
@@ -2117,15 +2427,7 @@ fn range_label<'a>(style: MarkerStyle, label: &str, on_tap: Message) -> Element<
         line_icon(style.glyph, 10.0, style.icon_color),
         Space::new().width(5),
         // Clipped to its room: with none, not even the "…" shows.
-        container(
-            studio_text(label.to_string())
-                .size(type_scale::LABEL)
-                .line_height(iced::Pixels(type_scale::LINE))
-                .font(style.label_font)
-                .color(style.label_color)
-                .ellipsis(1),
-        )
-        .clip(true),
+        container(chip_label(style, label)).clip(true),
     ]
     .align_y(Vertical::Center);
     let face = container(content)
@@ -2178,14 +2480,45 @@ pub const CHIP_MIN_LABELLED: f32 = CHIP_ICON_ONLY + 5.0 + 14.0;
 /// diamonds are, reaching over its notes to the lane's end: one at the
 /// lane's end was drawn wholly past it, and could be neither seen nor
 /// opened, and a cluster held by its glyph alone read as one note. So is
-/// one with a chip after it, which was clipped at the lane's end. A
-/// cluster is held back the same way before the next chip, a range
-/// starting on it: drawn later, the range's bar and label covered the
-/// count and took its press. Every other pill starts at its note, level
-/// with the note's diamond on the clip row; points too close for that were
-/// made one cluster before ([`point_groups`]). A range's bar stays where
-/// its time is.
+/// one with a chip after it, which was clipped at the lane's end. A pill
+/// is held back the same way before the next chip, a range starting on it
+/// (a cluster by its count, a lone pill by its glyph): drawn later, the
+/// range's bar and label covered the pill, all but a sliver, and took its
+/// press. A range starting under a pill held back so, before its point, is
+/// listed in the pill's cluster instead ([`lane_groups`]): its label lay
+/// under the pill and its bar under the range after it, so that nothing of
+/// it could be read, and often nothing reached. At the lane's start, a
+/// range starting closer than that leaves no room for it: the pill stays
+/// at the start, over the range's bar, and takes the press before it
+/// ([`MarkerChips`]), and the range's label starts past the pill (it
+/// covered the count, which opened the range instead), the next such
+/// label past that one, but never past its own bar: a range with no room
+/// on its bar past them is listed in the pill's cluster instead
+/// ([`lane_groups`]), where a label past its bar read as a mark of its
+/// own, and ranges whose labels all went to one place under the pill
+/// could not be reached at all. Every other pill starts at its
+/// note, level with the note's diamond on the clip row; points too close
+/// for that were made one cluster before ([`point_groups`]). A range's bar
+/// stays where its time is.
 pub fn chip_places(chips: &[(f32, Option<f32>, f32, bool)], width: f32) -> Vec<(f32, f32)> {
+    lay_chips(chips, width).0
+}
+
+/// A chip as [`chip_places`] lays it out: its true left, a range's bar
+/// width (None for a point), its label's own width, whether it is a
+/// cluster's.
+type ChipShape = (f32, Option<f32>, f32, bool);
+
+/// Each chip's `(left, label width)`, as [`chip_places`] gives them.
+type ChipPlaces = Vec<(f32, f32)>;
+
+/// [`chip_places`], with the chips it left under a pill: each range whose
+/// label has no room on its bar past it, each pill under the labels moved
+/// past it, and each range starting under a pill held back over it (before
+/// the pill's point), by its index in `chips`, with the index of the pill
+/// over it.
+fn lay_chips(chips: &[ChipShape], width: f32) -> (ChipPlaces, Vec<(usize, usize)>) {
+    let in_view = |left: f32| (0.0..=width).contains(&left);
     let fit = |natural: f32, room: f32| {
         if natural <= room {
             natural
@@ -2196,20 +2529,23 @@ pub fn chip_places(chips: &[(f32, Option<f32>, f32, bool)], width: f32) -> Vec<(
         }
     };
     let mut out = vec![(0.0, 0.0); chips.len()];
+    // Where the chip after each starts (or the lane's end).
+    let mut limits = vec![width; chips.len()];
     // Where the next chip in sight starts.
     let mut limit = width;
     for (i, &(left, bar, natural, whole)) in chips.iter().enumerate().rev() {
+        limits[i] = limit;
         // What a lone point pill keeps however little room it has.
         let least = CHIP_ICON_ONLY.min(natural);
         let (left, w) = match bar {
             Some(bar) => (left, fit(natural, (limit - left).min(bar))),
-            None if !(0.0..=width).contains(&left) => (left, natural),
+            None if !in_view(left) => (left, natural),
             // A cluster's count whole, before the next chip in sight (no
             // later than the lane's end), over its notes.
             None if whole => (left.min(limit - natural).max(0.0), natural),
-            // No room for what it keeps before the lane's end: held inside
-            // by that, over its notes.
-            None if width - left < least => ((width - least).max(0.0), least),
+            // No room for what it keeps before the next chip in sight (or
+            // the lane's end): held back by that, over its notes.
+            None if limit - left < least => ((limit - least).max(0.0), least),
             // Never before its note: a pill with no room for its label
             // shows its glyph alone where its note is.
             None => (left, fit(natural, limit - left)),
@@ -2217,13 +2553,64 @@ pub fn chip_places(chips: &[(f32, Option<f32>, f32, bool)], width: f32) -> Vec<(
         out[i] = (left, w);
         limit = limit.min(left);
     }
-    out
+    // A range's label starts past a pill before it that could not be held
+    // back clear of it (at the lane's start), and past the labels already
+    // moved there, stopping where it did: drawn under the pill, it would
+    // show as a fragment past it. Its bar stays at its time, under the
+    // pill. A label with no room for its glyph on its bar past them stays
+    // where it was, under them: moved, it would end past its bar.
+    let mut past = f32::NEG_INFINITY;
+    let mut over = 0;
+    let mut under = Vec::new();
+    for (i, &(left, bar, natural, whole)) in chips.iter().enumerate() {
+        let (at, w) = out[i];
+        match bar {
+            None if whole || in_view(left) => {
+                // A pill starting under the labels moved past the one
+                // before it, which it would cover.
+                if at < past {
+                    under.push((i, over));
+                } else {
+                    over = i;
+                    // Held back over the start of a range before its point,
+                    // it covers that range's label, and the chips after it
+                    // the range's bar: nothing of the range could be read,
+                    // and often nothing reached. It goes under the pill,
+                    // listed in its cluster, as a range under a pill at the
+                    // lane's start is.
+                    for j in (0..i).rev().take_while(|&j| chips[j].0 >= at) {
+                        if chips[j].1.is_some() && out[j].0 < left {
+                            under.push((j, i));
+                        }
+                    }
+                }
+                past = past.max(at + w);
+            }
+            Some(bar) if at < past => {
+                if left + bar - past < CHIP_ICON_ONLY {
+                    under.push((i, over));
+                } else {
+                    let room = (limits[i] - past).min(left + bar - past);
+                    out[i] = (past, fit(natural, room));
+                    past += out[i].1;
+                }
+            }
+            _ => {}
+        }
+    }
+    (out, under)
 }
 
 /// A marker lane's chips, laid out together ([`chip_places`]), each wherever
 /// it lands, past either edge included (see [`Placed`]), `inset` in from
 /// the lane's top and bottom. The pointer reaches them only inside the
-/// lane, the topmost first.
+/// lane, the topmost first, but the pills (any but a lone one starting
+/// before the lane) before every range's label, and the labels before
+/// every bar: a pill at the lane's start can have a range's bar start under
+/// it, and a label moved past it can lie on the next range's bar
+/// ([`chip_places`]), each drawn later, but under the text (iced draws the
+/// chips' faces under their labels). Reached in drawing order, a pill
+/// there opened the range, and a moved label could not be reached at all.
 ///
 /// A label's tooltip shows as its chip says ([`ChipTip`]): one cut short
 /// shows its whole text (one cut to "…", or past the lane's edge, could not
@@ -2233,6 +2620,10 @@ pub(crate) struct MarkerChips<'a> {
     chips: Vec<(f32, Option<f32>, bool, ChipTip)>,
     /// Each chip's elements in drawing order: a range's bar, then its label.
     elements: Vec<Element<'a, Message>>,
+    /// `elements`' indices in the order the pointer reaches them, the last
+    /// first: the bars, then the ranges' labels, then the pills, each in
+    /// drawing order.
+    order: Vec<usize>,
     inset: f32,
     /// The playhead drawn over the chips (its time, the timeline's length
     /// and the view's start), broken around their labels.
@@ -2248,17 +2639,31 @@ impl<'a> MarkerChips<'a> {
     pub(crate) fn new(chips: Vec<Chip<'a>>, inset: f32) -> Self {
         let mut places = Vec::new();
         let mut elements = Vec::new();
+        let (mut bars, mut labels, mut pills) = (Vec::new(), Vec::new(), Vec::new());
         for chip in chips {
             let bar = chip.bar.map(|(w, bar)| {
+                bars.push(elements.len());
                 elements.push(bar);
                 w
             });
+            // A lone pill before the lane is cut by its edge, its width its
+            // label's own: over the lane's first chips, it would take their
+            // presses.
+            if bar.is_none() && (chip.whole || chip.left >= 0.0) {
+                pills.push(elements.len());
+            } else {
+                labels.push(elements.len());
+            }
             elements.push(chip.label);
             places.push((chip.left, bar, chip.whole, chip.tip));
         }
+        let mut order = bars;
+        order.extend(labels);
+        order.extend(pills);
         Self {
             chips: places,
             elements,
+            order,
             inset,
             playhead: None,
         }
@@ -2343,21 +2748,31 @@ impl Widget<Message, Theme, Renderer> for MarkerChips<'_> {
                 tips.push(false);
                 at += 1;
             }
-            // Cut short: narrower than its text, or past an edge.
-            let cut = label_w + 0.5 < natural
-                || label_left < -0.5
-                || label_left + label_w > size.width + 0.5;
+            let node = self.elements[at]
+                .as_widget_mut()
+                .layout(&mut tree.children[at], renderer, &exactly(label_w))
+                .move_to(Point::new(label_left, self.inset));
+            // Cut short: narrower than its text, past an edge, or its text
+            // cut inside its own room (a pill's label stops at 150 px, so
+            // its natural width is never more: a long name was cut there
+            // with no tip, and two that start alike read the same).
+            let mut cut = || {
+                label_w + 0.5 < natural
+                    || label_left < -0.5
+                    || label_left + label_w > size.width + 0.5
+                    || studio_text::is_cut(
+                        &mut self.elements[at],
+                        &mut tree.children[at],
+                        Layout::new(&node),
+                        renderer,
+                    )
+            };
             tips.push(match tip {
                 ChipTip::None => false,
-                ChipTip::WhenCut => cut,
+                ChipTip::WhenCut => cut(),
                 ChipTip::Always => true,
             });
-            nodes.push(
-                self.elements[at]
-                    .as_widget_mut()
-                    .layout(&mut tree.children[at], renderer, &exactly(label_w))
-                    .move_to(Point::new(label_left, self.inset)),
-            );
+            nodes.push(node);
             at += 1;
         }
         tree.state.downcast_mut::<ChipTips>().0 = tips;
@@ -2482,17 +2897,20 @@ impl Widget<Message, Theme, Renderer> for MarkerChips<'_> {
         viewport: &Rectangle,
     ) {
         let cursor = Placed::cursor(cursor, layout.bounds());
-        // The topmost first: a chip drawn over another takes the press.
+        // The topmost first: a chip drawn over another takes the press (a
+        // pill before a range's label, a label before a bar: see the
+        // type's docs).
         let children: Vec<Layout<'_>> = layout.children().collect();
-        for ((element, tree), child) in self
-            .elements
-            .iter_mut()
-            .zip(&mut tree.children)
-            .zip(children)
-            .rev()
-        {
-            element.as_widget_mut().update(
-                tree, event, child, cursor, renderer, clipboard, shell, viewport,
+        for &i in self.order.iter().rev() {
+            self.elements[i].as_widget_mut().update(
+                &mut tree.children[i],
+                event,
+                children[i],
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
             );
             if shell.is_event_captured() {
                 return;
@@ -2510,15 +2928,17 @@ impl Widget<Message, Theme, Renderer> for MarkerChips<'_> {
     ) -> mouse::Interaction {
         let cursor = Placed::cursor(cursor, layout.bounds());
         let children: Vec<Layout<'_>> = layout.children().collect();
-        self.elements
+        self.order
             .iter()
-            .zip(&tree.children)
-            .zip(children)
             .rev()
-            .map(|((element, tree), child)| {
-                element
-                    .as_widget()
-                    .mouse_interaction(tree, child, cursor, viewport, renderer)
+            .map(|&i| {
+                self.elements[i].as_widget().mouse_interaction(
+                    &tree.children[i],
+                    children[i],
+                    cursor,
+                    viewport,
+                    renderer,
+                )
             })
             .find(|i| *i != mouse::Interaction::None)
             .unwrap_or(mouse::Interaction::None)
@@ -2535,17 +2955,13 @@ impl<'a> From<MarkerChips<'a>> for Element<'a, Message> {
 /// one ellipsizes, and cut shorter still where [`chip_places`] says); a tap
 /// reports `on_tap`.
 fn marker_chip<'a>(style: MarkerStyle, label: &str, on_tap: Message) -> Element<'a, Message> {
-    let label_text = studio_text(label.to_string())
-        .size(type_scale::LABEL)
-        .line_height(iced::Pixels(type_scale::LINE))
-        .font(style.label_font)
-        .color(style.label_color)
-        .ellipsis(1);
     let content = row![
         line_icon(style.glyph, 10.0, style.icon_color),
         Space::new().width(5),
         // Clipped to its room: with none, not even the "…" shows.
-        container(label_text).max_width(150).clip(true),
+        container(chip_label(style, label))
+            .max_width(150)
+            .clip(true),
     ]
     .align_y(Vertical::Center);
     let face = container(content)
@@ -2556,6 +2972,21 @@ fn marker_chip<'a>(style: MarkerStyle, label: &str, on_tap: Message) -> Element<
         .clip(true)
         .style(move |_| boxed(Some(style.fill), 4.0, Some(style.border)));
     chip_button(face.into(), on_tap)
+}
+
+/// A chip's label: one line, ellipsized where it is too long, in the
+/// middle for a name ([`MarkerStyle::names`]).
+fn chip_label<'a>(style: MarkerStyle, label: &str) -> studio_text::StudioText<'a> {
+    let text = studio_text(label.to_string())
+        .size(type_scale::LABEL)
+        .line_height(iced::Pixels(type_scale::LINE))
+        .font(style.label_font)
+        .color(style.label_color);
+    if style.names {
+        text.ellipsis_middle()
+    } else {
+        text.ellipsis(1)
+    }
 }
 
 /// `_MarkerChip` as a range's bar: the chip's face stretched to its placed

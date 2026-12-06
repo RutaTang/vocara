@@ -8,9 +8,14 @@
 //!   `DragStartBehavior.start` (GestureDetector's default) the movement up to
 //!   that point is swallowed: the first update reports only what moves after.
 //! - A press released before that is a TAP. A tap whose press lands within
-//!   [`DOUBLE_TAP_TIMEOUT`] of the previous tap's release, within
-//!   [`DOUBLE_TAP_SLOP`] of its press and at least [`DOUBLE_TAP_MIN_TIME`]
-//!   after it, completes a DOUBLE TAP on release.
+//!   [`DOUBLE_TAP_TIMEOUT`] of the previous tap's release and within
+//!   [`DOUBLE_TAP_SLOP`] of its press completes a DOUBLE TAP on release.
+//!   Flutter's `kDoubleTapMinTime` (a second press at least 40 ms after the
+//!   first, against a touch screen's bounce) is left out: iced's events
+//!   carry no time, so a press is timed when it is handled
+//!   ([`tap_time`]), and on a busy frame both clicks of a real double
+//!   click are handled in one update, 0 ms apart, and the minimum threw
+//!   the double click away. A mouse does not bounce.
 //!
 //! Only the primary (left) button: Flutter's pan and double-tap recognizers
 //! take `kPrimaryButton` only.
@@ -31,11 +36,12 @@ pub const PRECISE_PAN_SLOP: f32 = 2.0;
 /// `kDoubleTapTimeout`.
 pub const DOUBLE_TAP_TIMEOUT: Duration = Duration::from_millis(300);
 
-/// `kDoubleTapMinTime`.
-pub const DOUBLE_TAP_MIN_TIME: Duration = Duration::from_millis(40);
-
 /// `kDoubleTapSlop`: how far the second tap may land from the first.
 pub const DOUBLE_TAP_SLOP: f32 = 100.0;
+
+/// How near the last a press must land to count on from it as a double
+/// click's second, as iced's `mouse::Click` counts ([`Click`]).
+pub const CLICK_SLOP: f32 = 6.0;
 
 /// `kTouchSlop`: how far a tap may travel from where it went down and still
 /// be a tap (the pre-accept slop of `PrimaryPointerGestureRecognizer`, which
@@ -56,7 +62,6 @@ pub enum Gesture {
 #[derive(Debug, Clone, Copy)]
 struct Down {
     at: Point,
-    time: Instant,
     last: Point,
     travelled: f32,
     panning: bool,
@@ -66,7 +71,6 @@ struct Down {
 #[derive(Debug, Clone, Copy)]
 struct FirstTap {
     at: Point,
-    down: Instant,
     up: Instant,
 }
 
@@ -82,21 +86,19 @@ impl PanDoubleTap {
     pub fn press(&mut self, at: Point, now: Instant) {
         let second_tap = match self.first_tap {
             Some(first)
-                if now.duration_since(first.up) <= DOUBLE_TAP_TIMEOUT
-                    && now.duration_since(first.down) >= DOUBLE_TAP_MIN_TIME
+                if now.saturating_duration_since(first.up) <= DOUBLE_TAP_TIMEOUT
                     && first.at.distance(at) <= DOUBLE_TAP_SLOP =>
             {
                 true
             }
             _ => {
-                // Timed out, too far or too soon: this press starts afresh.
+                // Timed out or too far: this press starts afresh.
                 self.first_tap = None;
                 false
             }
         };
         self.down = Some(Down {
             at,
-            time: now,
             last: at,
             travelled: 0.0,
             panning: false,
@@ -135,7 +137,6 @@ impl PanDoubleTap {
         }
         self.first_tap = Some(FirstTap {
             at: down.at,
-            down: down.time,
             up: now,
         });
         None
@@ -169,7 +170,7 @@ impl Click {
         let time = tap_time();
         let kind = match previous {
             Some(previous)
-                if previous.position.distance(position) < 6.0
+                if previous.position.distance(position) < CLICK_SLOP
                     && time.saturating_duration_since(previous.time)
                         <= Duration::from_millis(300)
                     && time >= previous.time =>
@@ -355,6 +356,20 @@ mod tests {
             g.release(t + Duration::from_millis(150)),
             Some(Gesture::DoubleTap)
         );
+    }
+
+    // On a busy frame both clicks of a double click are handled in one
+    // update, timed alike (`tap_time`): the 40 ms Flutter asks between the
+    // presses threw the double click away, and a fader or a knob was not
+    // reset.
+    #[test]
+    fn two_taps_handled_at_the_same_time_make_a_double_tap() {
+        let mut g = PanDoubleTap::default();
+        let t = Instant::now();
+        g.press(at(0.0), t);
+        assert_eq!(g.release(t), None);
+        g.press(at(0.0), t);
+        assert_eq!(g.release(t), Some(Gesture::DoubleTap));
     }
 
     #[test]

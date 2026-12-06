@@ -85,6 +85,7 @@ use crate::ui::core::widgets::confirm_dialog::{
 };
 use crate::ui::core::widgets::controls::icon_button;
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
+use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::line_icon::glyphs;
 use crate::ui::core::widgets::slide::inert;
 use crate::ui::core::widgets::studio_button::studio_button;
@@ -637,6 +638,10 @@ impl HomeScreen {
         )
     }
 
+    /// The list, or what stands in for it. Each swaps in place for
+    /// another as a click changes it (the list where Retry was, the empty
+    /// state's New practice where the last card's Delete dialog was), and
+    /// takes no second click of that click's double click (a card's open).
     fn body(&self) -> Element<'_, Message> {
         let vm = &self.vm;
         if vm.load().running() && vm.projects().is_empty() {
@@ -646,12 +651,15 @@ impl HomeScreen {
         // collapse into the empty state — otherwise a load failure looks
         // like "No practices yet".
         if vm.load().error() && vm.projects().is_empty() {
-            return error_state();
+            return just_placed("error", error_state());
         }
         if vm.projects().is_empty() {
-            return empty_state();
+            return just_placed("empty", empty_state());
         }
-        practice_grid(vm.projects(), &self.previews, &self.list_id)
+        just_placed(
+            "list",
+            practice_grid(vm.projects(), &self.previews, &self.list_id),
+        )
     }
 }
 
@@ -907,6 +915,9 @@ impl Screen for HomeScreen {
 
     /// The pushed practice was popped (Dart's awaited push completed).
     fn returned(&mut self, _services: &Services) -> Update<Message> {
+        // Shown again: a card renamed on the last visit goes where the
+        // store lists it (it stayed put meanwhile, under the pointer).
+        self.vm.release_order();
         // Back where it was: the pushed page took the list's widgets.
         let restore = self.restore_list_scroll();
         let opening = match self.opening.take() {

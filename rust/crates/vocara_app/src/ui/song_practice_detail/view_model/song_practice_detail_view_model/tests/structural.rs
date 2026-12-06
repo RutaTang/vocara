@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use vocara_model::models::audio_track::{AudioTrack, AudioTrackKind};
 use vocara_model::models::practice_note::PracticeNote;
-use vocara_model::models::song_practice::SongPractice;
+use vocara_model::models::song_practice::{timeline_for, SongPractice};
 use vocara_model::models::technique_marker::TechniqueMarker;
 use vocara_services::audio_dsp::write_wav_mono;
 use vocara_services::engine::media::MAX_PLAYBACK_DURATION;
@@ -786,6 +786,9 @@ fn after_a_reopen_a_clip_dropped_over_another_leaves_its_notes_when_dragged_back
     });
     drag(&mut s, "lane", "b", 500);
     let mut s = reopen(&f, s);
+    // The first drag stops at the reopened timeline's tail, which then
+    // grows (see `a_move_never_shrinks_the_timeline_and_a_reopen_lays_it_out_afresh`).
+    drag(&mut s, "lane", "b", 3000);
     drag(&mut s, "lane", "b", 3000);
     let stored = f.repo.stored();
     let lane = &stored.vocal_tracks[0];
@@ -873,6 +876,51 @@ fn deleting_the_backing_fits_the_timeline_to_what_is_left_and_the_loop_with_it()
     assert!(s.vm.playback().position() < Duration::from_millis(16_000));
 }
 
+// One clip left (0–16 s) under a loop at 6.1–16 s: deleting it ran the
+// loop's end on to the timeline's, 18.4 s, over silence, and kept that
+// timeline, where an empty practice opens on 20 s. Emptied, the practice
+// is laid out as a new one: its 20 s, and its loop the whole of it, as a
+// loop with no audio left in it goes back to the whole.
+#[test]
+fn deleting_the_last_clip_lays_the_practice_out_as_a_new_empty_one() {
+    let one_clip = AudioTrack::new("t1", AudioTrackKind::Vocal, "Take 1", at()).with_audio(
+        "/pool/t1.wav",
+        0,
+        16_000,
+        Vec::new(),
+    );
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![one_clip])),
+        ..Setup::default()
+    });
+    assert_eq!(s.practice().timeline_duration_ms, 18_400);
+    s.act(|vm| vm.playback_do(|p, h| p.set_loop_start(h, 6_100)));
+    s.act(|vm| vm.playback_do(|p, h| p.toggle_loop(h)));
+    let (on, start, end, _) = s.vm.playback().loop_state();
+    assert_eq!((on, start, end), (true, 6_100, 16_000));
+    let clip = s.track("t1").clips[0].id.clone();
+    s.act(|vm| vm.delete_clip("t1", &clip));
+    s.settle();
+    assert_eq!(s.practice().content_end_ms(), 0, "nothing left");
+    // A new empty practice, for the comparison.
+    let (_g, new) = Fixture::open(Setup {
+        practice: seed_practice(Some(Vec::new())),
+        ..Setup::default()
+    });
+    let empty = new.practice().timeline_duration_ms;
+    assert_eq!(empty, 20_000);
+    assert_eq!(s.practice().timeline_duration_ms, empty, "a new one's");
+    let (on, start, end, follows) = s.vm.playback().loop_state();
+    assert_eq!(
+        (on, start, end, follows),
+        (true, 0, empty, true),
+        "the whole of it, as a new one's"
+    );
+    // So it opens again.
+    let s = reopen(&f, s);
+    assert_eq!(s.practice().timeline_duration_ms, empty);
+}
+
 // The fitted timeline went to the store with the delete's save: the
 // practice's whole row rewritten under a fresh HLC for it alone, which on
 // sync beat a lyric, title or mix edit made meanwhile on another device.
@@ -941,8 +989,7 @@ fn after_a_delete_a_reopen_fits_the_timeline_and_the_ruler_and_the_loop_agree() 
     s.act(|vm| vm.delete_track("acc"));
     s.settle();
     assert_eq!(f.repo.stored().timeline_duration_ms, 27_600, "unwritten");
-    // Opened where no timeline was kept (the first opening here since, or
-    // one after a build that kept none): on what it holds, not the row's.
+    // Opened again: on what it holds, not the row's.
     let mut fresh = f.screen(Parts::default());
     fresh.settle();
     assert_eq!(fresh.practice().timeline_duration_ms, 18_400);
@@ -958,9 +1005,8 @@ fn after_a_delete_a_reopen_fits_the_timeline_and_the_ruler_and_the_loop_agree() 
     assert_eq!(s.vm.with_playback(|p, h| p.view_span_ms(h)), 18_400);
     let (on, start, end, _) = s.vm.playback().loop_state();
     assert_eq!((on, start, end), (true, 0, 16_000), "the loop");
-    // And deleted on another device while the practice was closed: what it
-    // holds reaches less far than when it was left, and the kept timeline
-    // gives way to the opening's.
+    // And deleted on another device while the practice was closed: the
+    // opening lays out what it holds now.
     let (f, mut s) = Fixture::open(Setup {
         practice: saved(),
         ..Setup::default()
@@ -975,11 +1021,14 @@ fn after_a_delete_a_reopen_fits_the_timeline_and_the_ruler_and_the_loop_agree() 
     assert_eq!(s.practice().timeline_duration_ms, 18_400);
 }
 
-// The timeline only ever grew so that a move could not rescale it under the
-// drag; and opened again on the content alone, the room a move left past it
-// was gone: a clip dragged left could not be dragged back after a reopen.
+// The timeline only ever grows under a move, so that a move cannot rescale
+// it under the drag. A reopen lays it out on what the practice holds, as
+// Home's card shows it (kept as the page was left, the page disagreed with
+// the card): the room a move left past the content is gone, but every drop
+// into the tail grows the timeline by a tail again, so a clip dragged left
+// is dragged back a tail at a time.
 #[test]
-fn a_move_never_shrinks_the_timeline_nor_does_a_reopen_after_it() {
+fn a_move_never_shrinks_the_timeline_and_a_reopen_lays_it_out_afresh() {
     let (f, mut s) = Fixture::open(Setup {
         practice: seed_practice(Some(vec![two_clip_lane()])),
         ..Setup::default()
@@ -990,11 +1039,41 @@ fn a_move_never_shrinks_the_timeline_nor_does_a_reopen_after_it() {
     assert_eq!(s.practice().content_end_ms(), 3500);
     assert_eq!(s.practice().timeline_duration_ms, 8000, "the move kept it");
     let mut s = reopen(&f, s);
-    assert_eq!(s.practice().timeline_duration_ms, 8000, "and the reopen");
+    assert_eq!(s.practice().timeline_duration_ms, 3500 + 2000, "the reopen");
+    let start = |s: &Screen| {
+        let lane = s.track("lane");
+        lane.clips.iter().find(|c| c.id == "b").expect("b").start_ms
+    };
     drag(&mut s, "lane", "b", 4000);
-    let b = s.track("lane");
-    let b = b.clips.iter().find(|c| c.id == "b").expect("b");
-    assert_eq!(b.start_ms, 4000, "dragged back past where it was");
+    assert_eq!(start(&s), 2500, "to the end of the tail");
+    assert_eq!(s.practice().timeline_duration_ms, 5500 + 2000, "grown");
+    drag(&mut s, "lane", "b", 4000);
+    assert_eq!(start(&s), 4000, "and on past where it was");
+}
+
+// What the practice holds reached into the tail without passing the end
+// (notes added at the very end), and the timeline grew only once it did:
+// the page gave the content no tail, where Home's card and the next
+// opening did.
+#[test]
+fn content_reaching_into_the_tail_grows_the_timeline_by_a_tail() {
+    let (_f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![two_clip_lane()])),
+        ..Setup::default()
+    });
+    assert_eq!(s.practice().timeline_duration_ms, 8000);
+    s.act(|vm| vm.add_note("lane", 7900, None, "at the end"));
+    s.settle();
+    assert_eq!(s.practice().timeline_duration_ms, 7900 + 2000);
+    assert_eq!(
+        s.practice().timeline_duration_ms,
+        s.practice().opening_timeline_ms(),
+        "what an opening lays it out on"
+    );
+    // A note deleted short of the end leaves the timeline as it is.
+    s.act(|vm| vm.delete_note("lane", "a-note"));
+    s.settle();
+    assert_eq!(s.practice().timeline_duration_ms, 7900 + 2000);
 }
 
 /// Another device's lyrics (`lyrics`) or title (`title`), stored behind the
@@ -1011,22 +1090,20 @@ fn changed_elsewhere(f: &Fixture, lyrics: Option<&str>, title: Option<&str>) {
 }
 
 // A reopen put back the timeline a move had left longer than what the
-// practice holds, and the page, changed in nothing a save writes, counted
-// as holding an unsaved change: another device's lyrics or title never
-// showed, and the next save here wrote the practice's row over them.
+// practice holds (as it then did), and the page, changed in nothing a save
+// writes, counted as holding an unsaved change: another device's lyrics or
+// title never showed, and the next save here wrote the practice's row over
+// them. A reopen still lays out a timeline the row lacks.
 #[test]
-fn after_a_reopen_on_a_kept_timeline_another_devices_lyrics_and_title_show() {
+fn after_a_reopen_on_a_timeline_its_row_lacks_another_devices_lyrics_and_title_show() {
     let (f, mut s) = Fixture::open(Setup {
         practice: seed_practice(Some(vec![two_clip_lane()])),
         ..Setup::default()
     });
     drag(&mut s, "lane", "b", 500);
     let mut s = reopen(&f, s);
-    assert_eq!(
-        s.practice().timeline_duration_ms,
-        8000,
-        "kept, where an opening lays the practice out on 5.5 s"
-    );
+    assert_eq!(s.practice().timeline_duration_ms, 5500);
+    assert_ne!(f.repo.stored().timeline_duration_ms, 5500, "not the row's");
     changed_elsewhere(&f, Some("from the other device"), None);
     let loads = f.repo.s().loads;
     s.act(|vm| vm.on_remote_applied(&remote("p1")));
@@ -1037,11 +1114,7 @@ fn after_a_reopen_on_a_kept_timeline_another_devices_lyrics_and_title_show() {
     s.act(|vm| vm.on_remote_applied(&remote("p1")));
     s.settle();
     assert_eq!(s.practice().title, "Renamed elsewhere");
-    assert_eq!(
-        s.practice().timeline_duration_ms,
-        8000,
-        "still the kept one"
-    );
+    assert_eq!(s.practice().timeline_duration_ms, 5500, "still the page's");
     // And this page's own next save carries both.
     s.act(|vm| vm.rename_track("lane", "Lead"));
     s.settle();
@@ -1051,9 +1124,10 @@ fn after_a_reopen_on_a_kept_timeline_another_devices_lyrics_and_title_show() {
 }
 
 // The same for a change that landed while the page was still reading: the
-// reload owed once the load is done was skipped as well.
+// reload owed once the load is done was skipped as well. A timeline an
+// earlier build kept with the view is passed over.
 #[test]
-fn a_remote_change_during_a_load_on_a_kept_timeline_shows_once_it_is_done() {
+fn a_remote_change_during_a_load_shows_once_it_is_done() {
     let owners = Arc::new(NoteOwnerStore::new(Arc::new(MemoryStorage::default())));
     let serde_json::Value::Object(doc) = serde_json::json!({
         "timeline": {"ms": 5000, "reach": 1000},
@@ -1073,7 +1147,12 @@ fn a_remote_change_during_a_load_on_a_kept_timeline_shows_once_it_is_done() {
     s.act(|vm| vm.on_remote_applied(&remote("p1")));
     gate.open();
     s.settle();
-    assert_eq!(s.practice().timeline_duration_ms, 5000, "the kept one");
+    assert_eq!(
+        s.practice().timeline_duration_ms,
+        s.practice().opening_timeline_ms(),
+        "the opening's, not the kept one"
+    );
+    assert_ne!(s.practice().timeline_duration_ms, 5000);
     assert_eq!(s.practice().lyrics[0].text, "from the other device");
     assert_eq!(s.practice().title, "Renamed elsewhere");
 }
@@ -1104,6 +1183,34 @@ fn a_delete_on_another_device_fits_the_timeline_and_holds_the_playhead() {
     s.settle();
     assert_eq!(s.practice().title, "Renamed");
     assert_eq!(s.practice().timeline_duration_ms, 18_400);
+}
+
+// Another device deleted the backing and recorded a short take, and one
+// reload brought both: a clip had come as well as gone, so the reload was
+// not read as a delete, and the page kept the backing's length where Home
+// showed the takes'.
+#[test]
+fn a_delete_and_a_new_take_on_another_device_in_one_reload_fit_the_timeline() {
+    let (f, mut s) = Fixture::open(Setup {
+        practice: backing_over_take(),
+        ..Setup::default()
+    });
+    assert_eq!(
+        s.practice().timeline_duration_ms,
+        timeline_for(24_000),
+        "the backing's"
+    );
+    let mut stored = f.repo.stored();
+    stored.accompaniment = None;
+    let mut short = take("t2", "Take 2", "/pool/t2.wav");
+    short.clips = vec![clip("c2", "/pool/t2.wav", 2000, 5000)];
+    stored.vocal_tracks.push(Arc::new(short));
+    f.repo.s().stored = Some(stored);
+    s.act(|vm| vm.on_remote_applied(&remote("p1")));
+    s.settle();
+    assert!(s.practice().accompaniment.is_none());
+    assert!(s.vm.track_by_id("t2").is_some(), "the new take, taken in");
+    assert_eq!(s.practice().timeline_duration_ms, 18_400, "fitted");
 }
 
 // A split or a merge gives the clips it takes new ids, so a reload read
@@ -1138,12 +1245,13 @@ fn a_split_or_a_merge_on_another_device_keeps_the_timeline_as_it_was() {
     s.settle();
     assert!(s.vm.track_by_id("lead-2").is_some(), "the split, taken in");
     assert_eq!(s.practice().timeline_duration_ms, 8000, "after a split");
-    // The second half dragged on to 5 s here (the timeline holds it), then
-    // merged there into the first, appended to it: the gap between them
-    // closes, and what the practice holds ends 3.5 s sooner.
+    // The second half dragged on to 5 s here (into the tail, which grows
+    // the timeline), then merged there into the first, appended to it: the
+    // gap between them closes, and what the practice holds ends 3.5 s
+    // sooner.
     drag(&mut s, "lead-2", "c2", 5000);
     assert_eq!(s.practice().content_end_ms(), 7499);
-    assert_eq!(s.practice().timeline_duration_ms, 8000);
+    assert_eq!(s.practice().timeline_duration_ms, 7499 + 2000);
     let mut stored = f.repo.stored();
     let first = Arc::clone(&stored.vocal_tracks[0]);
     stored.vocal_tracks = vec![Arc::new(AudioTrack {
@@ -1155,7 +1263,176 @@ fn a_split_or_a_merge_on_another_device_keeps_the_timeline_as_it_was() {
     s.settle();
     assert!(s.vm.track_by_id("lead-2").is_none(), "the merge, taken in");
     assert_eq!(s.practice().content_end_ms(), 3999);
-    assert_eq!(s.practice().timeline_duration_ms, 8000, "after a merge");
+    assert_eq!(s.practice().timeline_duration_ms, 9499, "after a merge");
+}
+
+// Clips an earlier build measured hold their lengths on the waveform's
+// 10 ms grid, short of their audio; a merge on another device measures its
+// joined file exactly, 20 ms longer than the two clips it took. The reload
+// read that as other audio, so as a delete, and fitted the timeline.
+#[test]
+fn a_merge_on_another_device_of_clips_an_earlier_build_measured_keeps_the_timeline() {
+    // 1.5 s and 2.5 s of audio, stored 10 ms short of each.
+    let mut lead = take("lead", "Lead", "/pool/lead.wav");
+    lead.clips = vec![clip("a", "/pool/lead.wav", 0, 1490)];
+    let mut harmony = take("harmony", "Harmony", "/pool/harmony.wav");
+    harmony.clips = vec![clip("b", "/pool/harmony.wav", 5000, 2490)];
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![lead, harmony])),
+        ..Setup::default()
+    });
+    let before = s.practice().timeline_duration_ms;
+    assert!(before >= 7490, "{before}");
+    // Harmony merged down into Lead there: the gap closes.
+    let mut stored = f.repo.stored();
+    let first = Arc::clone(&stored.vocal_tracks[0]);
+    stored.vocal_tracks = vec![Arc::new(AudioTrack {
+        clips: vec![clip("m", "/pool/merged.wav", 0, 1500 + 2500)],
+        ..(*first).clone()
+    })];
+    f.repo.s().stored = Some(stored);
+    s.act(|vm| vm.on_remote_applied(&remote("p1")));
+    s.settle();
+    assert!(s.vm.track_by_id("harmony").is_none(), "the merge, taken in");
+    assert_eq!(s.practice().content_end_ms(), 4000);
+    assert_eq!(s.practice().timeline_duration_ms, before, "kept");
+}
+
+/// Changes the stored practice behind the screen's back, as a sync from
+/// another device does, and has the screen read it again.
+fn elsewhere(f: &Fixture, s: &mut Screen, edit: impl FnOnce(&mut SongPractice)) {
+    let mut stored = f.repo.stored();
+    edit(&mut stored);
+    f.repo.s().stored = Some(stored);
+    s.act(|vm| vm.on_remote_applied(&remote("p1")));
+    s.settle();
+}
+
+/// Practice `p`'s take `t1`, changed by `edit`.
+fn edit_take(p: &mut SongPractice, edit: impl FnOnce(&mut AudioTrack)) {
+    let at = p
+        .vocal_tracks
+        .iter()
+        .position(|t| t.id == "t1")
+        .expect("take t1");
+    let mut take = (*p.vocal_tracks[at]).clone();
+    edit(&mut take);
+    p.vocal_tracks[at] = Arc::new(take);
+}
+
+// Over a 24 s backing, a note at 27 s, a technique marker at 26 s and a lyric
+// line timed at 25 s grew the page. Deleted on another device, they left it
+// there over nothing (Home's card and a reopen fitted it to what was left),
+// though the same deletes here fit it. A line tapped earlier there is a
+// move, which never shrinks the timeline.
+#[test]
+fn marks_deleted_on_another_device_past_the_audio_fit_the_timeline() {
+    use vocara_model::models::lyric_line::LyricLine;
+    let mut p = backing_over_take();
+    edit_take(&mut p, |t| {
+        t.notes = vec![note("early", 2000, None), note("late", 27_000, None)];
+        t.technique_markers = vec![marker("far", 26_000)];
+    });
+    p.lyrics = vec![
+        LyricLine::new("first", Some(2000)),
+        LyricLine::new("past the audio", Some(25_000)),
+    ];
+    let (f, mut s) = Fixture::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    assert_eq!(s.practice().timeline_duration_ms, timeline_for(27_000));
+    elsewhere(&f, &mut s, |p| {
+        edit_take(p, |t| t.notes.retain(|n| n.id != "late"))
+    });
+    assert_eq!(s.track("t1").notes.len(), 1);
+    assert_eq!(
+        s.practice().timeline_duration_ms,
+        timeline_for(26_000),
+        "fitted to the marker"
+    );
+    elsewhere(&f, &mut s, |p| {
+        edit_take(p, |t| t.technique_markers.clear())
+    });
+    assert_eq!(
+        s.practice().timeline_duration_ms,
+        timeline_for(25_000),
+        "fitted to the lyric line"
+    );
+    // A note deleted short of the end keeps it.
+    elsewhere(&f, &mut s, |p| edit_take(p, |t| t.notes.clear()));
+    assert_eq!(s.practice().timeline_duration_ms, timeline_for(25_000));
+    // Tapped earlier there: a move.
+    elsewhere(&f, &mut s, |p| p.lyrics[1].time_ms = Some(5000));
+    assert_eq!(s.practice().lyrics[1].time_ms, Some(5000));
+    assert_eq!(
+        s.practice().timeline_duration_ms,
+        timeline_for(25_000),
+        "kept"
+    );
+    // Tapped past the audio again (which grows it), then its time cleared.
+    elsewhere(&f, &mut s, |p| p.lyrics[1].time_ms = Some(25_500));
+    assert_eq!(s.practice().timeline_duration_ms, timeline_for(25_500));
+    elsewhere(&f, &mut s, |p| p.lyrics[1].time_ms = None);
+    assert_eq!(
+        s.practice().timeline_duration_ms,
+        timeline_for(24_000),
+        "fitted to the backing"
+    );
+    // And a line deleted.
+    elsewhere(&f, &mut s, |p| p.lyrics[1].time_ms = Some(25_500));
+    elsewhere(&f, &mut s, |p| p.lyrics.truncate(1));
+    assert_eq!(s.practice().timeline_duration_ms, timeline_for(24_000));
+}
+
+// Clips an earlier build splits are measured on the waveform's 10 ms grid,
+// short of their audio: halves 10 ms short each read as other audio, so as
+// a delete, and the room a move here had left past the content was gone.
+#[test]
+fn a_split_on_another_device_by_an_earlier_build_keeps_the_timeline() {
+    let mut lead = take("lead", "Lead", "/pool/lead.wav");
+    lead.clips = vec![clip("c", "/pool/lead.wav", 2000, 4000)];
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![lead])),
+        ..Setup::default()
+    });
+    drag(&mut s, "lead", "c", 0);
+    assert_eq!(s.practice().timeline_duration_ms, 8000);
+    elsewhere(&f, &mut s, |p| {
+        let lead = (*p.vocal_tracks[0]).clone();
+        p.vocal_tracks[0] = Arc::new(AudioTrack {
+            clips: vec![
+                clip("c1", "/pool/lead-1.wav", 0, 1490),
+                clip("c2", "/pool/lead-2.wav", 1500, 2490),
+            ],
+            ..lead
+        });
+    });
+    assert_eq!(s.practice().content_end_ms(), 3990);
+    assert_eq!(s.practice().timeline_duration_ms, 8000, "kept");
+}
+
+// Another device deleted the last take and duplicated one as long as it: a
+// clip went and one holding as much audio came, which read as a split, and
+// the page kept the deleted take's length.
+#[test]
+fn a_delete_and_a_duplicate_as_long_on_another_device_fit_the_timeline() {
+    let mut first = take("first", "Take 1", "/pool/first.wav");
+    first.clips = vec![clip("a", "/pool/first.wav", 0, 4000)];
+    let mut last = take("last", "Take 2", "/pool/last.wav");
+    last.clips = vec![clip("b", "/pool/last.wav", 10_000, 4000)];
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![first, last])),
+        ..Setup::default()
+    });
+    assert_eq!(s.practice().timeline_duration_ms, timeline_for(14_000));
+    elsewhere(&f, &mut s, |p| {
+        let mut copy = take("copy", "Take 1 copy", "/pool/first.wav");
+        copy.clips = vec![clip("a2", "/pool/first.wav", 0, 4000)];
+        p.vocal_tracks = vec![Arc::clone(&p.vocal_tracks[0]), Arc::new(copy)];
+    });
+    assert!(s.vm.track_by_id("last").is_none());
+    assert_eq!(s.practice().timeline_duration_ms, timeline_for(4000));
 }
 
 // A note at 50 s over a 60 s backing and a 30 s take: deleting the backing
@@ -1296,6 +1573,44 @@ fn a_reopen_selects_the_track_selected_when_it_was_left() {
     assert_eq!(s.vm.selected_clip_id(), None);
 }
 
+// A bus selected when the practice was left reopened on the backing: only
+// a track was kept. A bus, a take and the backing each come back.
+#[test]
+fn a_reopen_selects_the_bus_take_or_backing_selected_when_it_was_left() {
+    let (f, mut s) = Fixture::open(Setup {
+        practice: with_backing(),
+        ..Setup::default()
+    });
+    s.act(|vm| vm.mixer_do(|m, h| m.create_bus(h, "Verb")));
+    s.settle();
+    let bus = s.practice().fx_buses[0].id.clone();
+    s.vm.select_bus(Some(&bus));
+    let mut s = reopen(&f, s);
+    assert_eq!(s.vm.selected_bus_id(), Some(bus.as_str()));
+    assert_eq!(s.vm.selected_track_id(), None, "a bus or a track, not both");
+    s.act(|vm| vm.select_track("multi"));
+    let mut s = reopen(&f, s);
+    assert_eq!(s.vm.selected_track_id(), Some("multi"));
+    assert_eq!(s.vm.selected_bus_id(), None);
+    s.vm.select_bus(Some(&bus));
+    s.act(|vm| vm.select_track("acc"));
+    let s = reopen(&f, s);
+    assert_eq!(s.vm.selected_track_id(), Some("acc"));
+    assert_eq!(s.vm.selected_bus_id(), None);
+}
+
+// The right panel reopened on Lyrics whatever tab it was left on.
+#[test]
+fn a_reopen_shows_the_right_panels_tab_it_was_left_on() {
+    let (f, mut s) = Fixture::open(Setup::default());
+    assert_eq!(s.vm.right_tab(), RightTab::Lyrics, "the first opening's");
+    for tab in [RightTab::Techniques, RightTab::Notes, RightTab::Lyrics] {
+        s.vm.set_right_tab(tab);
+        s = reopen(&f, s);
+        assert_eq!(s.vm.right_tab(), tab);
+    }
+}
+
 #[test]
 fn a_kept_selection_the_arrange_no_longer_shows_leaves_the_openings_own() {
     for kept in [serde_json::json!("gone"), serde_json::json!(7)] {
@@ -1311,6 +1626,45 @@ fn a_kept_selection_the_arrange_no_longer_shows_leaves_the_openings_own() {
         });
         assert_eq!(s.vm.selected_track_id(), Some("acc"), "{kept}");
     }
+}
+
+// A take kept selected that the practice still holds but the arrange no
+// longer lists: another device made another interpretation active while
+// the page was closed, and the take belongs to the one left. Selected, it
+// would put a lane nothing shows under the inspector and the dock.
+#[test]
+fn a_kept_take_hidden_by_the_reopen_leaves_the_openings_own() {
+    let mut p = with_backing();
+    p.versions = vec![
+        version("v1", "Interpretation 1"),
+        version("v2", "Interpretation 2"),
+    ];
+    p.active_version_id = Some("v1".into());
+    for t in &mut p.vocal_tracks {
+        if t.id == "multi" {
+            Arc::make_mut(t).version_id = Some("v1".into());
+        }
+    }
+    let (f, mut s) = Fixture::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    s.act(|vm| vm.select_track("multi"));
+    assert_eq!(s.vm.selected_track_id(), Some("multi"));
+    s.vm.keep_view_state();
+    drop(s);
+    let mut stored = f.repo.stored();
+    stored.active_version_id = Some("v2".into());
+    f.repo.s().stored = Some(stored);
+    let mut s = f.screen(Parts::default());
+    s.settle();
+    let practice = s.practice();
+    let multi = practice.vocal_tracks.iter().find(|t| t.id == "multi");
+    assert!(
+        multi.is_some_and(|t| !practice.lists_take(t)),
+        "held, not listed"
+    );
+    assert_eq!(s.vm.selected_track_id(), Some("acc"), "the opening's own");
 }
 
 #[test]
@@ -1867,6 +2221,63 @@ fn duplicate_track_gives_the_copy_fresh_clip_note_and_marker_ids() {
     assert_eq!(copy.clips[0].audio_file_path, "/edit/dup0.wav");
     assert_ne!(copy.notes[0].id, "n1");
     assert_ne!(copy.technique_markers[0].id, "m1");
+}
+
+// Duplicated twice, a take gave two takes named "Take 1 copy": two headers
+// and two mixer strips that could not be told apart. Its copies are
+// numbered as a bus's are.
+#[test]
+fn a_take_duplicated_twice_numbers_its_second_copy() {
+    let (_f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![take("single", "Take 1", "/pool/take1.wav")])),
+        ..Setup::default()
+    });
+    for _ in 0..3 {
+        s.act(|vm| vm.duplicate_track("single"));
+        s.settle();
+    }
+    let names: Vec<String> = s
+        .practice()
+        .vocal_tracks
+        .iter()
+        .map(|t| t.display_name.clone())
+        .collect();
+    assert_eq!(
+        names,
+        ["Take 1", "Take 1 copy 3", "Take 1 copy 2", "Take 1 copy"]
+    );
+}
+
+// A take whose interpretation is gone (deleted on another device) shows
+// among the active interpretation's takes, but its name was not counted: a
+// copy of "Take 1" beside such a "Take 1 copy" was "Take 1 copy" again.
+#[test]
+fn a_copy_is_numbered_past_every_take_shown_beside_it() {
+    use vocara_model::models::take_version::TakeVersion;
+    let mut own = take("single", "Take 1", "/pool/take1.wav");
+    own.version_id = Some("v1".into());
+    let mut orphan = take("orphan", "Take 1 copy", "/pool/orphan.wav");
+    orphan.version_id = Some("gone".into());
+    let mut p = seed_practice(Some(vec![own, orphan]));
+    p.versions = vec![Arc::new(TakeVersion::new("v1", "Interpretation 1", at()))];
+    p.active_version_id = Some("v1".into());
+    let (_f, mut s) = Fixture::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    assert!(s
+        .vm
+        .track_by_id("orphan")
+        .is_some_and(|t| s.practice().lists_take(&t)));
+    s.act(|vm| vm.duplicate_track("single"));
+    s.settle();
+    let names: Vec<String> = s
+        .practice()
+        .vocal_tracks
+        .iter()
+        .map(|t| t.display_name.clone())
+        .collect();
+    assert_eq!(names, ["Take 1", "Take 1 copy 2", "Take 1 copy"]);
 }
 
 #[test]

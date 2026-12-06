@@ -159,6 +159,8 @@ struct Host {
     save_result: bool,
     saves: usize,
     ensure_selection_calls: usize,
+    /// The timeline fits asked for, and the practice's takes at each.
+    timeline_fits: Vec<Vec<String>>,
     /// The active interpretation at each engine resync, before its save.
     resynced_on: Vec<Option<String>>,
     recording: bool,
@@ -190,6 +192,7 @@ impl Host {
             save_result: true,
             saves: 0,
             ensure_selection_calls: 0,
+            timeline_fits: Vec::new(),
             resynced_on: Vec::new(),
             recording: false,
             separating: false,
@@ -278,6 +281,11 @@ fn drive(
             }
             InterpretationsEffect::EnsureSelectedAnalysis => {
                 host.analysis.ensured = true;
+                Vec::new()
+            }
+            InterpretationsEffect::FitTimeline => {
+                let takes = ids(&host.live().vocal_tracks, |t| &t.id);
+                host.timeline_fits.push(takes);
                 Vec::new()
             }
             InterpretationsEffect::CleanUp(op, run) => {
@@ -721,6 +729,8 @@ fn delete_removes_the_version_and_its_takes_falls_back_the_active_id_and_cleans_
     assert_eq!(host.saves, 1);
     assert!(host.toasts.is_empty());
     assert!(!host.gate.busy(), "handed back");
+    // The timeline fitted to what is left, once its takes went.
+    assert_eq!(host.timeline_fits, [["t2"]]);
 }
 
 #[test]
@@ -772,6 +782,7 @@ fn delete_refuses_to_remove_the_last_interpretation() {
     assert_eq!(host.live().versions.len(), 1);
     assert_eq!(host.toasts, ["Keep at least one interpretation."]);
     assert_eq!(host.saves, 0);
+    assert!(host.timeline_fits.is_empty());
 }
 
 #[test]
