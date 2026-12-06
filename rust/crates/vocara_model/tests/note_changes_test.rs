@@ -55,12 +55,17 @@ fn changes_at(f0: &[f32], sample_rate: i64) -> Vec<usize> {
     (0..f0.len()).filter(|&fr| changes[fr]).collect()
 }
 
-/// The take's steady frames, as `VoiceMetrics::steady_frames` works them out.
-fn steady(f0: &[f32], sample_rate: i64) -> Vec<bool> {
+/// [`changes_at`], and the take's steady frames as
+/// `VoiceMetrics::steady_frames` works them out, from one run of the rule.
+fn cuts_and_steady(f0: &[f32], sample_rate: i64) -> (Vec<usize>, Vec<bool>) {
     let pitch = pitch_of(f0);
     let voiced: Vec<bool> = pitch.iter().map(Option::is_some).collect();
     let changes = note_changes(&pitch, HOP, sample_rate);
-    steady_frames_between(&voiced, &changes, timbre_edge_frames(HOP, FFT))
+    let at = (0..f0.len()).filter(|&fr| changes[fr]).collect();
+    (
+        at,
+        steady_frames_between(&voiced, &changes, timbre_edge_frames(HOP, FFT)),
+    )
 }
 
 /// Every frame within two of each change (the first frame of its new note)
@@ -74,8 +79,12 @@ fn assert_cut_at(f0: &[f32], sample_rate: i64, changes: &[usize], case: &str) {
 /// What [`assert_cut_at`] finds wrong, if anything: a change whose frames
 /// stay steady, or else a cut far from every change.
 fn cut_miss(f0: &[f32], sample_rate: i64, changes: &[usize], case: &str) -> Option<String> {
-    let at = changes_at(f0, sample_rate);
-    let steady = steady(f0, sample_rate);
+    let (at, steady) = cuts_and_steady(f0, sample_rate);
+    cut_miss_of(&at, &steady, changes, case)
+}
+
+/// [`cut_miss`] of the cuts `at` and the `steady` frames they leave.
+fn cut_miss_of(at: &[usize], steady: &[bool], changes: &[usize], case: &str) -> Option<String> {
     if let Some(c) = changes
         .iter()
         .find(|&&c| steady[c - 2..=c + 2].contains(&true))
@@ -111,9 +120,11 @@ fn a_note_change_under_a_vibrato_is_cut_at_the_step_in_every_phase() {
                         let f0 = sung(SR, note, 260, extent, rate, phase);
                         let case =
                             format!("{} st ±{extent} at {rate} Hz, phase {phase:.2}", way * step);
-                        assert_cut_at(&f0, SR, &[130], &case);
+                        let (at, steady) = cuts_and_steady(&f0, SR);
+                        if let Some(miss) = cut_miss_of(&at, &steady, &[130], &case) {
+                            panic!("{miss}");
+                        }
                         // Each note's own frames stay steady.
-                        let steady = steady(&f0, SR);
                         assert!(
                             steady[4..122].iter().chain(&steady[138..256]).all(|&s| s),
                             "{case}"
