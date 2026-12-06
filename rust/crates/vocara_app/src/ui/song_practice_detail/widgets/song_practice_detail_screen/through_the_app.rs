@@ -130,9 +130,11 @@ fn ui(app: &App) -> Simulator<'_, app::Message> {
 }
 
 fn click(app: &mut App, label: &str) {
+    // On screen: a dialog takes no press before, its fade in and its first
+    // frames drawn.
+    app.on_screen();
     let messages: Vec<app::Message> = {
         let mut ui = ui(app);
-        // On screen: a dialog takes no press before.
         crate::ui::core::widgets::confirm_dialog::testing::show(&mut ui);
         ui.click(text_of(label))
             .unwrap_or_else(|e| panic!("{label}: {e:?}"));
@@ -366,6 +368,7 @@ fn a_double_click_on_a_notes_delete_asks_once_and_leaves_nothing_behind() {
         Event::Mouse(Mouse::ButtonPressed(Button::Left)),
         Event::Mouse(Mouse::ButtonReleased(Button::Left)),
     ];
+    app.on_screen();
     let messages: Vec<app::Message> = {
         let mut ui = ui(&app);
         confirm_dialog::testing::show(&mut ui);
@@ -381,6 +384,7 @@ fn a_double_click_on_a_notes_delete_asks_once_and_leaves_nothing_behind() {
     }
     assert_eq!(app.dialogs(), 1, "one dialog");
     // The dialog's Delete, over the editor's.
+    app.on_screen();
     let answer: Vec<app::Message> = {
         let mut ui = ui(&app);
         confirm_dialog::testing::show(&mut ui);

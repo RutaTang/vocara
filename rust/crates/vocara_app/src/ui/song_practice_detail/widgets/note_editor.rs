@@ -394,10 +394,13 @@ fn field_style(_: &iced::Theme, status: text_editor::Status) -> text_editor::Sty
 /// lies beneath.
 fn modal(content: Element<'_, Message>, fade: Fade) -> Element<'_, Message> {
     let barrier = barrier(BARRIER, fade.barrier, Some(Message::Dismiss));
-    let layers = settling(stack![
-        barrier,
-        center(confirm_dialog::modal_card(fade.card(content))).align_x(Horizontal::Center)
-    ]);
+    let layers = settling(
+        stack![
+            barrier,
+            center(confirm_dialog::modal_card(fade.card(content))).align_x(Horizontal::Center)
+        ],
+        fade,
+    );
     let submits = Wrap::<Message, ()>::new(
         layers,
         Box::new(|_, event, _, _, shell| {

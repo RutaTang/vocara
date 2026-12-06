@@ -123,9 +123,11 @@ fn feed(app: &mut App, messages: Vec<app::Message>) {
 }
 
 fn click_nth(app: &mut App, label: &str, n: usize) {
+    // On screen: a dialog takes no press before, its fade in and its first
+    // frames drawn.
+    app.on_screen();
     let messages: Vec<app::Message> = {
         let mut ui = ui(app);
-        // On screen: a dialog takes no press before.
         crate::ui::core::widgets::confirm_dialog::testing::show(&mut ui);
         ui.click(nth(label, n))
             .unwrap_or_else(|e| panic!("{label} #{n}: {e:?}"));

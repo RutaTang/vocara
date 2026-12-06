@@ -42,7 +42,10 @@ fn settle(app: &mut App, task: Task<app::Message>) {
 
 /// What clicking `label` reports, on screen (a dialog takes no press
 /// before).
-fn clicked(app: &App, label: &str) -> Vec<app::Message> {
+fn clicked(app: &mut App, label: &str) -> Vec<app::Message> {
+    // On screen: a dialog takes no press before, its fade in and its first
+    // frames drawn.
+    app.on_screen();
     let mut ui = iced_test::simulator(app.view());
     confirm_dialog::testing::show(&mut ui);
     ui.click(label).unwrap_or_else(|e| panic!("{label}: {e:?}"));
@@ -272,7 +275,7 @@ fn the_update_dialog_covers_the_window() {
 
     click(&mut app, "Download");
     // Its task would open the browser: not run here.
-    for message in clicked(&app, "Open Download Page") {
+    for message in clicked(&mut app, "Open Download Page") {
         let _ = app.update(message);
     }
     assert_eq!(app.dialogs(), 1, "it stays open: its URL is the fallback");
@@ -458,6 +461,7 @@ fn a_double_click_on_a_cards_trash_neither_answers_nor_closes_its_delete_dialog(
         // once, and as late as a double click's may, or at the frame at
         // which it settles, which it may have come before. At the frame
         // after, it has settled, and a click is its answer, the only one.
+        app.on_screen();
         let mut ui = over(&app, size, at);
         let [_, _, on_screen] = confirm_dialog::testing::first_frames(t0);
         let _ = ui.simulate([frame(t0)]);
@@ -512,6 +516,7 @@ fn a_double_click_on_a_cards_trash_in_one_update_opens_one_dialog() {
         settle(&mut app, task);
     }
     assert_eq!(app.dialogs(), 1, "one dialog");
+    app.on_screen();
     let answer: Vec<app::Message> = {
         let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, app.view());
         confirm_dialog::testing::show(&mut ui);

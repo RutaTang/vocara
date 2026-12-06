@@ -806,11 +806,19 @@ pub const SETTLE_RANGE: (Duration, Duration) = (DOUBLE_TAP_TIMEOUT, Duration::fr
 /// take a second or so: a double click's second on a clip menu's Delete
 /// clip row, which lies under the dialog's red Delete, came in after the
 /// dialog's first frame and deleted the clip unasked, and one on the
-/// barrier closed the dialog as it came. So it takes no press until its
-/// third frame (by the second the first was on screen), and asks for those
-/// frames at once; until then the pointer is the arrow over it (its look
-/// shows at once, over what the window still shows). The root takes in
-/// each press all the same.
+/// barrier closed the dialog as it came. So it takes no press until the
+/// third frame that shows it (by the second the first was on screen), and
+/// asks for those frames at once; until then the pointer is the arrow over
+/// it (its look shows at once, over what the window still shows). The root
+/// takes in each press all the same.
+///
+/// A frame shows it when it draws its card at least half in (`fade`, as its
+/// host draws it, [`SHOWN_FROM`]). Its host's clock is the frames the app
+/// has handled, and the app handles a frame's time after the next frame is
+/// drawn: its first two frames drew it at nothing, its third barely, and on
+/// a slow machine a click a second after the menu went, where nothing new
+/// had been drawn yet, was taken by a dialog drawn at nothing (at Delete's
+/// spot it deleted the clip).
 ///
 /// Its clock is the window's frames (`RedrawRequested`), as the animated
 /// widgets' is, and the press's is the pointer events' (`gesture::tap_time`),
@@ -819,24 +827,34 @@ pub const SETTLE_RANGE: (Duration, Duration) = (DOUBLE_TAP_TIMEOUT, Duration::fr
 /// a press is settled at that time: it settles until the frame after the
 /// one at which it settles, and asks for both. A test feeds it its first
 /// three frames (`testing::shown`) before it can be clicked.
-pub fn settling<'a, M: 'a>(modal: impl Into<Element<'a, M>>) -> Element<'a, M> {
+pub fn settling<'a, M: 'a>(modal: impl Into<Element<'a, M>>, fade: Fade) -> Element<'a, M> {
     Element::new(Settling {
         content: modal.into(),
         settle: settle(),
+        shown: fade.card >= SHOWN_FROM,
     })
 }
+
+/// How far in a modal's card must be drawn for a frame to show it
+/// ([`settling`]): drawn fainter, as at its fade's start, nothing in it
+/// could be made out.
+pub const SHOWN_FROM: f32 = 0.5;
 
 struct Settling<'a, M> {
     content: Element<'a, M>,
     /// How long it settles, from the click that opened it ([`settle`]).
     settle: Duration,
+    /// Whether a frame of it shows it ([`SHOWN_FROM`]).
+    shown: bool,
 }
 
 /// A [`settling`] modal's state.
 #[derive(Debug, Default)]
 struct Settle {
-    /// How many frames have drawn it, up to [`SEEN_AT`].
+    /// How many frames have shown it, up to [`SEEN_AT`].
     frames: u8,
+    /// When the last frame that showed it began.
+    shown: Option<iced::time::Instant>,
     /// When the last frame that drew it began, and the one before.
     last: Option<iced::time::Instant>,
     before: Option<iced::time::Instant>,
@@ -854,27 +872,38 @@ struct Settle {
     unseen: Vec<Pointer>,
 }
 
-/// The frame from which a press a modal gets came after it was on screen:
-/// it came after the frame before began (`settling`), after the first had
-/// been drawn.
+/// The frame that shows a modal from which a press it gets came after it
+/// was on screen: it came after the frame before began (`settling`), after
+/// the first that showed it had been drawn.
 const SEEN_AT: u8 = 3;
 
 impl Settle {
-    /// A frame at `at`, for a modal that settles over `settle` from the
-    /// window's last click, `last`: the frame it asks for next.
+    /// A frame at `at`, which shows the modal or not (`shown`), for a modal
+    /// that settles over `settle` from the window's last click, `last`: the
+    /// frame it asks for next.
     fn frame(
         &mut self,
         at: iced::time::Instant,
         settle: Duration,
         last: Option<Click>,
+        shown: bool,
     ) -> window::RedrawRequest {
         // The window hands a frame in again when an update it set off
-        // changed what it draws.
-        if self.last.is_none_or(|last| last < at) {
-            self.before = self.last.replace(at);
+        // changed what it draws: it shows the modal if what it draws does.
+        if shown && self.shown.is_none_or(|shown| shown < at) {
+            self.shown = Some(at);
             self.frames = (self.frames + 1).min(SEEN_AT);
-            self.next(at, settle, last);
         }
+        if self.last.is_none_or(|last| last < at) {
+            let first = self.last.is_none();
+            self.before = self.last.replace(at);
+            self.next(at, settle, last, first);
+        }
+        self.settling = self.seen()
+            && self
+                .around
+                .zip(self.before)
+                .is_some_and(|((_, settles), before)| before < settles);
         if !self.seen() {
             return window::RedrawRequest::NextFrame;
         }
@@ -886,9 +915,10 @@ impl Settle {
         }
     }
 
-    /// What a new frame at `at` tells of the click it settles around.
-    fn next(&mut self, at: iced::time::Instant, settle: Duration, last: Option<Click>) {
-        if self.frames == 1 {
+    /// What a new frame at `at`, the first to draw the modal or a later
+    /// one, tells of the click it settles around.
+    fn next(&mut self, at: iced::time::Instant, settle: Duration, last: Option<Click>, first: bool) {
+        if first {
             self.around = last
                 .filter(|click| opened(click, at, settle))
                 .map(|click| (click, at + settle));
@@ -902,11 +932,6 @@ impl Settle {
                 }
             }
         }
-        self.settling = self.seen()
-            && self
-                .around
-                .zip(self.before)
-                .is_some_and(|((_, settles), before)| before < settles);
     }
 
     /// Whether a press it gets now came after it was on screen.
@@ -1039,7 +1064,12 @@ impl<M> Widget<M, Theme, Renderer> for Settling<'_, M> {
         let settle = tree.state.downcast_mut::<Settle>();
         let mut given = cursor;
         if let Event::Window(window::Event::RedrawRequested(at)) = event {
-            shell.request_redraw_at(settle.frame(*at, self.settle, last_press::last_click()));
+            shell.request_redraw_at(settle.frame(
+                *at,
+                self.settle,
+                last_press::last_click(),
+                self.shown,
+            ));
         }
         match pressed(event) {
             // Not on screen when it came: the press was meant for what the
@@ -1170,10 +1200,13 @@ fn modal_with_return<'a>(
     on_return: Option<Message>,
 ) -> Element<'a, Message> {
     let barrier = barrier(theme::DIALOG_BARRIER, fade.barrier, Some(Message::Cancel));
-    let layers = settling(stack![
-        barrier,
-        center(modal_card(fade.card(content))).align_x(Horizontal::Center)
-    ]);
+    let layers = settling(
+        stack![
+            barrier,
+            center(modal_card(fade.card(content))).align_x(Horizontal::Center)
+        ],
+        fade,
+    );
     Wrap::<Message, ()>::new(
         // A dialog route's scope: Tab goes round its fields.
         focus_scope(layers),

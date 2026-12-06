@@ -588,7 +588,7 @@ fn modal(content: Element<'_, Message>, fade: Fade) -> Element<'_, Message> {
     let card = container(confirm_dialog::modal_card(fade.card(content)))
         .height(CARD_MAX_HEIGHT + 2.0 * CARD_MARGIN)
         .align_y(Vertical::Top);
-    let layers = settling(stack![barrier, center(card)]);
+    let layers = settling(stack![barrier, center(card)], fade);
     let modal = Wrap::<Message, ()>::new(
         // A dialog route's scope: Tab goes round its fields.
         focus_scope(layers),

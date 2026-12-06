@@ -1444,6 +1444,30 @@ impl App {
         }
     }
 
+    /// Lets every dialog come all the way in, as frames past its fade
+    /// would (a dialog takes no press until frames have shown it,
+    /// `confirm_dialog::settling`): the app's, and the song pages' own
+    /// (their note editor, their picker).
+    pub(crate) fn on_screen(&mut self) {
+        let past = Instant::now() + confirm_dialog::TRANSITION;
+        let _ = self.update(Message::Frame(past));
+        let State::Running(running) = &self.state else {
+            return;
+        };
+        let songs: Vec<PageId> = running
+            .router
+            .pages()
+            .filter(|(_, page)| matches!(page, Page::Song(_)))
+            .map(|(id, _)| id)
+            .collect();
+        for id in songs {
+            let _ = self.update(Message::Song(
+                id,
+                song_practice_detail::Message::DialogFrame(past),
+            ));
+        }
+    }
+
     /// Pushes `page` as a push navigation would (a test's page, over its
     /// fakes); `opening` makes its first task once it has its id.
     pub(crate) fn push_page(
