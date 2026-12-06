@@ -594,11 +594,13 @@ pub fn metric_level(value: f64, (lo, hi): (f64, f64)) -> Option<f32> {
         .then(|| ((value - lo) / (hi - lo)).clamp(0.0, 1.0) as f32)
 }
 
-/// Whole dB, or "—" for a value with no reading. (Dart rounded without a
-/// guard, which throws on a non-finite value.)
+/// Whole dB with a true minus, or "—" for a value with no reading. (Dart
+/// rounded without a guard, which throws on a non-finite value.) The
+/// singer's formant and the brightness run −30 to 0 dB, and read "-14 dB"
+/// with a hyphen.
 fn whole_db(v: f64) -> String {
     if v.is_finite() {
-        format!("{} dB", round_to_i64(v))
+        minus_sign(format!("{} dB", round_to_i64(v)))
     } else {
         "—".to_string()
     }
@@ -675,7 +677,7 @@ pub fn summary_cells(
             value: if m.cpp_avg.is_nan() {
                 "—".to_string()
             } else {
-                format!("{} dB", to_string_as_fixed(m.cpp_avg, 1))
+                minus_sign(format!("{} dB", to_string_as_fixed(m.cpp_avg, 1)))
             },
             sub: "avg CPP".to_string(),
             dot: None,
@@ -740,7 +742,7 @@ pub fn quality_warning(m: &VoiceMetrics) -> Option<String> {
     } else if m.is_low_snr() {
         Some(format!(
             "Low SNR ({} dB) — record closer to the mic / quieter.",
-            round_to_i64(m.snr_db)
+            minus_sign(round_to_i64(m.snr_db).to_string())
         ))
     } else {
         None
@@ -1682,14 +1684,12 @@ pub fn split_unit(value: &str) -> (&str, &str) {
 /// `TEXT_FAINT` after it), labelled with the whole reading for the widget
 /// tree.
 fn readout<'a>(value: &str) -> Element<'a, Message> {
-    let (number, unit) = split_unit(value);
-    // A typographic minus: the hyphen sits low and narrow among tabular
-    // figures.
-    let number = match number.strip_prefix('-') {
-        Some(rest) => format!("−{rest}"),
-        None => number.to_string(),
-    };
-    let mut line = row![studio_text(number)
+    // A typographic minus (the hyphen sits low and narrow among tabular
+    // figures), in the number shown and the label it reads by alike: only
+    // the number's own leading hyphen was turned, so the label kept it.
+    let value = minus_sign(value);
+    let (number, unit) = split_unit(&value);
+    let mut line = row![studio_text(number.to_string())
         .size(studio_theme::type_scale::READOUT)
         .line_height(Pixels(22.0))
         .font(font::SEMIBOLD)
@@ -1712,7 +1712,7 @@ fn readout<'a>(value: &str) -> Element<'a, Message> {
             }),
         );
     }
-    labelled(line, value.to_string())
+    labelled(line, value)
 }
 
 /// `_RangeRow`: the sung range ("A3 – E5", its span in semitones) and a

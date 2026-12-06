@@ -372,6 +372,26 @@ fn a_clipped_or_noisy_take_is_flagged() {
              for a trustworthy analysis."
         )
     );
+    // Noise louder than the voice: a true minus, the words' hyphens kept.
+    let noisier = analysis_with(|m| m.snr_db = -3.2);
+    assert_eq!(
+        quality_warning(&noisier.metrics).as_deref(),
+        Some(
+            "Low signal-to-noise (\u{2212}3 dB). Record closer to the mic, or somewhere \
+             quieter, for a trustworthy analysis."
+        )
+    );
+}
+
+// A gap, or a value, just under zero read "−0.0 dB".
+#[test]
+fn a_gap_just_under_zero_reads_zero() {
+    let tilt = GapRow::new("Tilt", -12.0, -12.04);
+    assert_eq!(tilt.delta_text(), "+0.0 dB");
+    assert_eq!(tilt.value_text(-0.04), "0.0 dB");
+    assert_eq!(tilt.value_text(-12.04), "\u{2212}12.0 dB");
+    let under = GapRow::new("Tilt", -12.0, -12.06);
+    assert_eq!(under.delta_text(), "\u{2212}0.1 dB");
 }
 
 #[test]

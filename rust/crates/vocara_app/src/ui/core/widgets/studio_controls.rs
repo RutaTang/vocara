@@ -624,9 +624,44 @@ impl<'a, M: 'a> From<FixedWidthReadout> for Element<'a, M> {
 
 /// A number as a readout shows it, with a true minus sign (U+2212), as the
 /// design sets every number: the hyphen sits low and narrow among tabular
-/// figures, and a hyphen beside a minus read as two signs.
+/// figures, and a hyphen beside a minus read as two signs. Only a hyphen
+/// that signs a number (a figure, a point or "∞" after it) is one; a
+/// word's stays. A number that reads as zero keeps no sign, as
+/// [`fader_db`] reads "0.0" from -0.05 dB up: a reading just under zero
+/// ("-0.0", from -0.04) read "−0.0 dB".
 pub fn minus_sign(text: impl Into<String>) -> String {
-    text.into().replace('-', "\u{2212}")
+    let text = text.into();
+    let mut out = String::with_capacity(text.len() + 2);
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find('-') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        let figures = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(rest.len());
+        let number = &rest[..figures];
+        let signs = !number.is_empty() || rest.starts_with('∞');
+        let zero = number.contains(|c: char| c.is_ascii_digit())
+            && number.bytes().all(|b| b == b'0' || b == b'.');
+        if !signs {
+            out.push('-');
+        } else if !zero {
+            out.push('\u{2212}');
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A signed reading as a readout shows it, `digits` after the point: "+1.5",
+/// "−1.5" with a true minus. One that reads as zero takes the plus an exact
+/// zero has ("+0.0"): taken from the value's own sign, a reading just under
+/// zero read "−0.0".
+pub fn signed_fixed(v: f64, digits: usize) -> String {
+    let figure = to_string_as_fixed(v.abs(), digits);
+    let zero = figure.bytes().all(|b| b == b'0' || b == b'.');
+    let sign = if v >= 0.0 || zero { '+' } else { '\u{2212}' };
+    format!("{sign}{figure}")
 }
 
 /// `FaderDbReadout.format`: a fader's linear gain in dB ("-14.0"; "0.0" from
@@ -647,11 +682,11 @@ pub fn fader_db(volume: f64) -> String {
 /// wrapped onto two lines in a font as wide as the system one; this box fits.
 pub const FADER_DB_READOUT_WIDTH: f32 = 46.0;
 
-/// `FaderDbReadout(volume)`: "-14.0 dB" in a 46 px box, 10 px w600
+/// `FaderDbReadout(volume)`: "−14.0 dB" in a 46 px box, 10 px w600
 /// `Studio.textSecondary`, tabular figures.
 pub fn fader_db_readout<'a, M: 'a>(volume: f64) -> Element<'a, M> {
     fixed_width_readout(
-        format!("{} dB", fader_db(volume)),
+        minus_sign(format!("{} dB", fader_db(volume))),
         FADER_DB_READOUT_WIDTH,
         10.0,
     )
@@ -1162,6 +1197,30 @@ mod tests {
         assert_eq!(fader_db(0.9945), "0.0"); // -0.048 dB
     }
 
+    // A reading just under zero read "−0.0 dB" (H1−H2, the gap table,
+    // Timbre), and a signed one "−0.0" where zero reads "+0.0".
+    #[test]
+    fn a_reading_of_zero_has_no_minus() {
+        assert_eq!(minus_sign("-14.0 dB"), "\u{2212}14.0 dB");
+        assert_eq!(minus_sign("-0.05 dB"), "\u{2212}0.05 dB");
+        assert_eq!(minus_sign("-∞ dB"), "\u{2212}∞ dB");
+        assert_eq!(minus_sign("-0.0 dB"), "0.0 dB");
+        assert_eq!(minus_sign("-0"), "0");
+        assert_eq!(minus_sign("0.0"), "0.0");
+        assert_eq!(minus_sign("-10 / -0.0"), "\u{2212}10 / 0.0");
+        // A word's hyphen is no sign.
+        assert_eq!(
+            minus_sign("signal-to-noise -3 dB"),
+            "signal-to-noise \u{2212}3 dB"
+        );
+        assert_eq!(signed_fixed(2.5, 1), "+2.5");
+        assert_eq!(signed_fixed(-2.5, 1), "\u{2212}2.5");
+        assert_eq!(signed_fixed(0.0, 1), "+0.0");
+        assert_eq!(signed_fixed(-0.04, 1), "+0.0");
+        assert_eq!(signed_fixed(-0.0, 0), "+0");
+        assert_eq!(signed_fixed(-0.06, 1), "\u{2212}0.1");
+    }
+
     /// The readout's text bounds, the readout boxed at the left edge.
     fn readout_text_bounds(readout: Element<'static, Msg>, text: &str) -> Rectangle {
         let mut ui = simulator(container(row![readout]));
@@ -1174,9 +1233,9 @@ mod tests {
     fn the_db_readout_reads_on_one_line_inside_its_width_at_any_level() {
         for (volume, text) in [
             (1.0, "0.0 dB"),
-            (0.2, "-14.0 dB"),
-            (0.00011, "-79.2 dB"),
-            (0.0, "-∞ dB"),
+            (0.2, "\u{2212}14.0 dB"),
+            (0.00011, "\u{2212}79.2 dB"),
+            (0.0, "\u{2212}∞ dB"),
         ] {
             let drawn = readout_text_bounds(fader_db_readout(volume), text);
             assert!(drawn.x >= -0.01, "{text}: {drawn:?}");

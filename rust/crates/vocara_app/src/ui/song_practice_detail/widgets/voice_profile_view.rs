@@ -32,6 +32,7 @@ use super::voiceprint_view::{
     READOUT_GAP, TAB_PADDING,
 };
 use crate::ui::core::theme::{alpha, boxed, font, type_scale, Studio};
+use crate::ui::core::widgets::studio_controls::minus_sign;
 use crate::ui::core::widgets::studio_hint::studio_hint;
 use crate::ui::core::widgets::studio_text::{studio_text, tabular_font};
 use crate::ui::core::widgets::waveform_painter::PlayheadPainter;
@@ -598,7 +599,7 @@ pub fn dyn_scale_marks() -> Vec<(f64, String)> {
     (0..=steps)
         .map(|i| {
             let db = DYN_HI - i as f64 * DYN_STEP_DB;
-            let figure = round_to_i64(db).to_string().replacen('-', "\u{2212}", 1);
+            let figure = minus_sign(round_to_i64(db).to_string());
             let label = if i == 0 {
                 format!("{figure} dBFS")
             } else {

@@ -1086,7 +1086,8 @@ fn an_in_tune_straight_take_reads_as_such() {
             // Not "Ring": the Timbre tab's Ring is another measure.
             ("Singer\u{2019}s formant", "8 dB", "avg spectrum"),
             ("Dynamics", "20 dB", "soft → loud"),
-            ("Brightness", "-13 dB", "α ratio"),
+            // A true minus, as the Timbre tab's readings have.
+            ("Brightness", "\u{2212}13 dB", "α ratio"),
         ]
     );
     assert_eq!(cells[0].dot, Some(GOOD));
@@ -1138,6 +1139,45 @@ fn an_in_tune_straight_take_reads_as_such() {
     ] {
         assert!(shown.contains(&t.to_string()), "{t} in {shown:?}");
     }
+}
+
+// The summary's Singer's formant and Brightness (−30 to 0 dB, so nearly
+// always negative) read "-14 dB" with a hyphen, shown and labelled, beside
+// the Timbre tab's "−10.0 dB"; a Clarity just under zero read "−0.0 dB".
+#[test]
+fn the_summary_reads_its_levels_with_a_true_minus() {
+    let take = vocal("t1");
+    let mut m = (*sung(220.0, 0.0, 0.0, 120)).clone();
+    m.cpp_avg = -0.04;
+    let m = Arc::new(m);
+    let p = profile();
+    let l = ltas(-14.2, -6.0);
+    let reg = register();
+    let s = VoiceSummary {
+        metrics: Some(&m),
+        profile: Some(&p),
+        register: Some(&reg),
+        ltas: Some(&l),
+        ..summary(&take)
+    };
+    let shown = summary_texts(s);
+    for t in [
+        "\u{2212}14 dB",
+        "\u{2212}14",
+        "\u{2212}6 dB",
+        "\u{2212}6",
+        "0.0 dB",
+        "0.0",
+    ] {
+        assert!(shown.contains(&t.to_string()), "{t} in {shown:?}");
+    }
+    assert!(
+        !shown
+            .iter()
+            .any(|t| t.starts_with(['-', '\u{2212}']) && t.contains("0.0")),
+        "{shown:?}"
+    );
+    assert!(!shown.iter().any(|t| t.starts_with('-')), "{shown:?}");
 }
 
 // The Summary's Singer's formant card read beside the Timbre tab's Ring
@@ -1273,6 +1313,12 @@ fn a_clipped_or_noisy_take_is_flagged_above_the_summary() {
     assert_eq!(
         quality_warning(&m).as_deref(),
         Some("Low SNR (4 dB) — record closer to the mic / quieter.")
+    );
+    // Noise louder than the voice: a true minus, the words' hyphens kept.
+    m.snr_db = -3.2;
+    assert_eq!(
+        quality_warning(&m).as_deref(),
+        Some("Low SNR (\u{2212}3 dB) — record closer to the mic / quieter.")
     );
     m.snr_db = 30.0;
     assert_eq!(quality_warning(&m), None);

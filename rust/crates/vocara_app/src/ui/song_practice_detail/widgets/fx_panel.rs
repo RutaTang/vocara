@@ -108,6 +108,7 @@ use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
 use crate::ui::core::widgets::painter::KeyedCache;
+use crate::ui::core::widgets::studio_controls::minus_sign;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::util::to_string_as_fixed;
 
@@ -293,7 +294,7 @@ pub const BYPASSED: &str = "Bypassed";
 
 /// The compressor's badge: "GR −2.1 dB", "GR 0.0 dB".
 pub fn gr_badge(gr: f64) -> String {
-    format!("GR {} dB", gr_readout(gr)).replace('-', "\u{2212}")
+    minus_sign(format!("GR {} dB", gr_readout(gr)))
 }
 
 impl<'a> FxPanel<'a> {
@@ -1118,7 +1119,7 @@ pub fn fx_value_label(v: f64, unit: &str) -> String {
         "ms" => format!("{} ms", fine(v)),
         _ => format!("{}%", (v * 100.0).round() as i64),
     };
-    label.replace('-', "\u{2212}")
+    minus_sign(label)
 }
 
 /// `_slider`: a parameter row (`controls::parameter_row`) — the 62 px

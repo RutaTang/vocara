@@ -116,6 +116,7 @@ fn small_rates_and_times_keep_a_decimal_in_their_readout() {
     // The other units, with a true minus sign.
     assert_eq!(fx_value_label(4.0, ":1"), "4.0 : 1");
     assert_eq!(fx_value_label(-18.4, "dB"), "\u{2212}18 dB");
+    assert_eq!(fx_value_label(-0.4, "dB"), "0 dB");
     assert_eq!(fx_value_label(0.255, ""), "26%");
 }
 
@@ -1049,6 +1050,9 @@ fn the_readout_pill_reads_frequency_and_signed_gain() {
         readout_pill_text(&band(2500.0, -6.0)),
         "2.5 kHz  ·  −6.0 dB"
     );
+    // Just under zero it read "−0.0 dB"; zero is "+0.0" either side.
+    assert_eq!(readout_pill_text(&band(250.0, -0.04)), "250 Hz  ·  +0.0 dB");
+    assert_eq!(readout_pill_text(&band(250.0, 0.0)), "250 Hz  ·  +0.0 dB");
     assert_eq!(fmt_hz(999.6), "1000 Hz");
 }
 

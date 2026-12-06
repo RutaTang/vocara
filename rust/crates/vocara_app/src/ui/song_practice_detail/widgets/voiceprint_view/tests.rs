@@ -513,6 +513,29 @@ fn the_ltas_stats_read_a_dash_rather_than_fail_on_a_non_finite_value() {
     assert_eq!(dashes, 2);
 }
 
+// The LTAS tab's stats (−30 to 0 dB, so nearly always negative) read
+// "Brightness α  -14 dB" beside the Timbre tab's "−10.0 dB": the number's
+// shown minus was set, the reading it is labelled by kept the hyphen.
+#[test]
+fn the_ltas_stats_read_with_a_true_minus() {
+    let base = analyzed(&sine(48000, 220.0, SR as f64));
+    let l = Ltas::clone(base.ltas.as_ref().unwrap());
+    let src = Source {
+        ltas: Some(Arc::new(Ltas {
+            alpha_ratio: -14.2,
+            singers_formant_db: -21.6,
+            ..l
+        })),
+        ..base
+    };
+    let state = synced(&src);
+    let shown = texts(&mut simulator(ltas, &src, &state, DOCK));
+    for want in ["\u{2212}14 dB", "\u{2212}14", "\u{2212}22 dB", "\u{2212}22"] {
+        assert!(shown.iter().any(|t| t == want), "{want}: {shown:?}");
+    }
+    assert!(!shown.iter().any(|t| t.starts_with('-')), "{shown:?}");
+}
+
 // The Timbre tab's Ring tip called it the "singer's-formant ring" beside
 // an LTAS readout and a Summary card named the Singer's formant, which read
 // another number for the same take: one measure, it seemed, with two
@@ -1349,6 +1372,41 @@ fn at_a_notes_edge_the_timbre_readouts_read_what_the_curve_does() {
     // has: it read "-10.0 dB" over "avg −9.6 dB".
     assert!(shown.iter().any(|t| t == "−10.0 dB"), "{shown:?}");
     assert!(!shown.iter().any(|t| t.starts_with('-')), "{shown:?}");
+}
+
+// A reading just under zero read "−0.0 dB": Ring's, here, and H1−H2's,
+// whose average is set the same way.
+#[test]
+fn a_timbre_reading_just_under_zero_reads_zero() {
+    let mut m = notes_with_edges();
+    m.ring = m
+        .ring
+        .iter()
+        .map(|&r| if r < -30.0 { r } else { -0.04 })
+        .collect();
+    m.h1h2 = vec![-0.03; m.frames];
+    (m.ring_avg, m.tilt_avg, m.cpp_avg) = m.timbre_averages();
+    m.h1h2_avg = m.h1h2_average();
+    let m = Arc::new(m);
+    let at = Duration::from_millis(round_to_i64(m.time_of_frame(50) * 1000.0) as u64);
+    let src = Source {
+        track: Some(track(3000)),
+        metrics: Some(Arc::clone(&m)),
+        duration_ms: 3000,
+        position: at,
+        ..Source::default()
+    };
+    let state = VoiceprintState::new();
+    let shown = texts(&mut simulator(timbre, &src, &state, DOCK));
+    for want in ["0.0 dB", "avg 0.0 dB"] {
+        assert!(shown.iter().any(|t| t == want), "{want}: {shown:?}");
+    }
+    assert!(
+        !shown
+            .iter()
+            .any(|t| t.contains("\u{2212}0.0") || t.contains("-0.0")),
+        "{shown:?}"
+    );
 }
 
 #[test]

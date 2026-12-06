@@ -39,6 +39,7 @@ use crate::ui::core::theme::{alpha, font, Studio};
 use crate::ui::core::widgets::gesture::{tap_time, Gesture, PanDoubleTap};
 use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::pan_zoom::{self, Scroll};
+use crate::ui::core::widgets::studio_controls::signed_fixed;
 use crate::util::to_string_as_fixed;
 
 pub const EQ_MIN_HZ: f64 = 20.0;
@@ -200,14 +201,13 @@ pub fn fmt_hz(f: f64) -> String {
     }
 }
 
-/// `_ReadoutPill`'s text: the dragged band's "freq  ·  ±gain".
+/// `_ReadoutPill`'s text: the dragged band's "freq  ·  ±gain" (a gain just
+/// under zero reads "+0.0" as zero does, not "−0.0").
 pub fn readout_pill_text(band: &EqBand) -> String {
-    let g = band.gain_db;
-    let sign = if g >= 0.0 { '+' } else { '−' };
     format!(
-        "{}  ·  {sign}{} dB",
+        "{}  ·  {} dB",
         fmt_hz(band.freq),
-        to_string_as_fixed(g.abs(), 1)
+        signed_fixed(band.gain_db, 1)
     )
 }
 
