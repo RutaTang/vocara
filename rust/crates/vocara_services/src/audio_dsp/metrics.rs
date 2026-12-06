@@ -5,7 +5,7 @@
 use std::f64::consts::LN_10;
 
 use vocara_model::models::spectrogram::Spectrogram;
-use vocara_model::models::voice_metrics::VoiceMetrics;
+use vocara_model::models::voice_metrics::{steady_frames_of, VoiceMetrics};
 use vocara_model::util::dart_num::{
     ceil_to_i64, clamp_i64, compare_f64, floor_to_i64, round_to_i64,
 };
@@ -417,6 +417,25 @@ impl MetricsPass {
                 f3[fr] = c as f32;
             }
         }
+        // The steady frames, decided on each voiced frame's own pitch, before
+        // the median: the median moved a note's step into its neighbours'
+        // values, cut it in two and slid it a frame or more, and the
+        // note-change rule missed a third to a half of the semitones sung
+        // with a vibrato. A voiced frame YIN found no pitch on (out of band)
+        // keeps the median's.
+        let own_pitch: Vec<Option<f64>> = (0..n_frames)
+            .map(|fr| {
+                let (raw, smoothed) = (f64::from(rf0[fr]), f64::from(f0[fr]));
+                (voiced_mask[fr] == 1 && smoothed.is_finite() && smoothed > 0.0).then(|| {
+                    if raw.is_finite() && raw > 0.0 {
+                        raw
+                    } else {
+                        smoothed
+                    }
+                })
+            })
+            .collect();
+        let steady = steady_frames_of(&own_pitch, hop as i64, fft_size as i64, sample_rate);
         // --- Input quality: peak level, clipping, SNR ---------------------
         let peak_dbfs = if len == 0 {
             f64::NAN
@@ -465,7 +484,7 @@ impl MetricsPass {
             f2,
             f3,
             h1h2,
-            steady: None,
+            steady: Some(steady),
             active,
             h1h2_avg: f64::NAN,
             ring_avg: f64::NAN,
