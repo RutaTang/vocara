@@ -457,12 +457,31 @@ impl PlaybackController {
             lo,
             hi,
         );
-        if span == self.view_span_ms(host) {
+        if !self.set_view_span(host, span) {
             return;
         }
-        self.view_span_ms = span;
         self.recenter_view_on_playhead(host);
         self.viewport_changed();
+    }
+
+    /// Puts the visible span at `span`: whether it changed. A span that
+    /// shows the whole timeline is fit-all (0), the view every page opens
+    /// in, which keeps showing the whole timeline as it grows (a take
+    /// recorded past the end, a longer import). Kept as the length the
+    /// timeline had, a double click on the zoom slider, a zoom out to its
+    /// end or a wheel out past it showed only that much once the timeline
+    /// grew, and the slider no longer read 0.
+    fn set_view_span(&mut self, host: &dyn PlaybackHost, span: i64) -> bool {
+        let span = if span >= self.extent_ms(host) {
+            0
+        } else {
+            span
+        };
+        if span == self.view_span_ms {
+            return false;
+        }
+        self.view_span_ms = span;
+        true
     }
 
     /// The slider's release: the zoom is transient, so there is nothing to
@@ -477,10 +496,9 @@ impl PlaybackController {
             VIEW_MIN_MS,
             self.extent_ms(host),
         );
-        if span == self.view_span_ms(host) {
+        if !self.set_view_span(host, span) {
             return;
         }
-        self.view_span_ms = span;
         self.recenter_view_on_playhead(host);
         self.viewport_changed();
     }
@@ -496,12 +514,11 @@ impl PlaybackController {
             VIEW_MIN_MS,
             self.extent_ms(host),
         );
-        if next == span {
-            return;
-        }
         let anchor = clamp_f64(anchor, 0.0, 1.0);
         let at = self.view_start_ms(host) as f64 + anchor * span as f64;
-        self.view_span_ms = next;
+        if !self.set_view_span(host, next) {
+            return;
+        }
         let max_start = self.max_view_start(host);
         self.view_start_ms = clamp_i64(round_to_i64(at - anchor * next as f64), 0, max_start);
         self.follow_cursor = false;
