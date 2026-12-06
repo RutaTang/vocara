@@ -809,8 +809,13 @@ pub const SETTLE_RANGE: (Duration, Duration) = (DOUBLE_TAP_TIMEOUT, Duration::fr
 /// barrier closed the dialog as it came. So it takes no press until the
 /// third frame that shows it (by the second the first was on screen), and
 /// asks for those frames at once; until then the pointer is the arrow over
-/// it (its look shows at once, over what the window still shows). The root
-/// takes in each press all the same.
+/// it (its look shows at once, over what the window still shows), and
+/// nothing in it is given the pointer (a button showed its hover under the
+/// arrow). The root takes in each press all the same. A press in the
+/// title-bar band is the window's then too, and its release may never come
+/// (the window's drag takes it): a button or finger pressed again was let
+/// go, and the dialog waits on no release of its earlier press (the next
+/// click's was taken for it, and the button it pressed stayed down).
 ///
 /// A frame shows it when it draws its card at least half in (`fade`, as its
 /// host draws it, [`SHOWN_FROM`]). Its host's clock is the frames the app
@@ -1022,7 +1027,8 @@ impl<M> Widget<M, Theme, Renderer> for Settling<'_, M> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        let cursor = if tree.state.downcast_ref::<Settle>().holds(cursor) {
+        let settle = tree.state.downcast_ref::<Settle>();
+        let cursor = if !settle.seen() || settle.holds(cursor) {
             mouse::Cursor::Unavailable
         } else {
             cursor
@@ -1071,12 +1077,23 @@ impl<M> Widget<M, Theme, Renderer> for Settling<'_, M> {
                 self.shown,
             ));
         }
+        if let Some((pointer, true)) = pressed(event) {
+            // Pressed again: its last press was let go where this never saw
+            // (the window's drag took its release), and its next release is
+            // this press's.
+            settle.unseen.retain(|p| *p != pointer);
+            settle.passed_on.retain(|p| *p != pointer);
+        }
         match pressed(event) {
             // Not on screen when it came: the press was meant for what the
-            // window showed.
+            // window showed. One in the title-bar band is still the
+            // window's, whose drag may take its release.
             Some((pointer, true)) if !settle.seen() => {
-                settle.unseen.push(pointer);
-                let_band_press_through(event, cursor);
+                if is_band_press(event, cursor) {
+                    let_band_press_through(event, cursor);
+                } else {
+                    settle.unseen.push(pointer);
+                }
                 shell.capture_event();
                 return;
             }
@@ -1102,8 +1119,9 @@ impl<M> Widget<M, Theme, Renderer> for Settling<'_, M> {
             // A wheel is no part of a double click: what is under the
             // pointer scrolls.
             None if matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. })) => {}
-            // Nothing is hovered where nothing takes a press.
-            None if settle.holds(cursor) => given = mouse::Cursor::Unavailable,
+            // Nothing is hovered where nothing takes a press: before it is
+            // on screen, anywhere.
+            None if !settle.seen() || settle.holds(cursor) => given = mouse::Cursor::Unavailable,
             None => {}
         }
         self.content.as_widget_mut().update(
@@ -2383,6 +2401,86 @@ mod tests {
                 let messages = ui.into_messages().collect::<Vec<_>>();
                 assert_eq!(messages, [answer], "{name}, then {at:?}");
             }
+        }
+    }
+
+    /// A press in the title-bar band before the dialog was on screen moved
+    /// the window, whose drag took its release: the dialog waited on that
+    /// release, took the next click's for it, and the button that click
+    /// pressed stayed down, doing nothing.
+    #[test]
+    fn a_window_drag_before_a_dialog_is_on_screen_leaves_the_next_click_whole() {
+        use crate::ui::core::widgets::toolbar::drag_region;
+        use iced::mouse::Button;
+        #[derive(Debug, Clone, PartialEq)]
+        enum Seen {
+            Dialog(Message),
+            Drag,
+            Zoom,
+        }
+        let t0 = iced::time::Instant::now();
+        let state = DialogState::new(ConfirmDialog::new("Delete?"));
+        let (cancel, _) = buttons(&state);
+        // No click opened it.
+        testing::opened_by_a_click(Point::ORIGIN, t0 - 10 * settle());
+        let mut ui = iced_test::simulator(drag_region(
+            state.view().map(Seen::Dialog),
+            Seen::Drag,
+            Seen::Zoom,
+        ));
+        let [first, second, third] = testing::shown(t0);
+        let _ = ui.simulate([first]);
+        // Pressed in the band and dragged: the window moves, and the
+        // system keeps the release.
+        let in_band = Point::new(300.0, 5.0);
+        ui.point_at(in_band);
+        testing::pressed(in_band, t0 + Duration::from_millis(5));
+        let _ = ui.simulate([press(Button::Left)]);
+        let _ = ui.simulate([mouse(iced::mouse::Event::CursorMoved {
+            position: Point::new(340.0, 5.0),
+        })]);
+        let _ = ui.simulate([second, third]);
+        ui.point_at(cancel);
+        let _ = ui.simulate([press(Button::Left), release(Button::Left)]);
+        assert_eq!(
+            ui.into_messages().collect::<Vec<_>>(),
+            [Seen::Drag, Seen::Dialog(Message::Cancel)]
+        );
+    }
+
+    /// Before it was on screen the dialog gave what is in it the pointer:
+    /// the button under it showed its hover under the arrow.
+    #[test]
+    fn nothing_in_a_dialog_shows_a_hover_before_it_is_on_screen() {
+        use crate::ui::core::widgets::animated::testing::{near, Frames};
+        use crate::ui::core::widgets::controls::dialog_button_colors;
+        use iced::widget::button;
+        let t0 = iced::time::Instant::now();
+        let state = DialogState::new(ConfirmDialog::new("Delete?"));
+        let (_, delete) = buttons(&state);
+        let label = iced_test::simulator(state.view())
+            .find("Delete")
+            .expect("Delete")
+            .bounds();
+        let fill = Point::new(label.x - 6.0, delete.y);
+        let fill_of = |status| {
+            dialog_button_colors(DialogButton::Destructive, status)
+                .0
+                .expect("filled")
+        };
+        // No click opened it.
+        testing::opened_by_a_click(Point::ORIGIN, t0 - 10 * settle());
+        let mut window = Frames::new(iced::Size::new(1024.0, 768.0));
+        window.point_at(delete);
+        for (n, at) in testing::first_frames(t0).into_iter().enumerate() {
+            window.frame(state.view(), &[], at);
+            let hover = if n < 2 {
+                button::Status::Active
+            } else {
+                button::Status::Hovered
+            };
+            let shown = window.pixel(fill);
+            assert!(near(shown, fill_of(hover)), "frame {n}: {shown:?}");
         }
     }
 
