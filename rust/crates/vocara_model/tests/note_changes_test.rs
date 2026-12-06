@@ -469,8 +469,8 @@ fn random_take(rng: &mut Rng, frames: usize) -> Vec<Option<f64>> {
 }
 
 // The live monitor's averages keep the take's rule a frame at a time, on
-// any singing: each frame decided once the rule's reach follows it in its
-// run, or when its run ends (a silence, or the stream finishing mid-note).
+// any singing: each frame decided once the rule's reach follows it, silence
+// or voice, or when the stream finishes (mid-note, as a take's end).
 // That reach is how far Live runs behind the voice: 480 ms at 48 kHz. A
 // pitch that is no Hz (NaN, zero, negative) is a frame unvoiced, in both.
 #[test]
