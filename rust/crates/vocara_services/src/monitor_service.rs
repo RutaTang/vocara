@@ -569,9 +569,10 @@ impl MonitorState {
             // The take's rule, as the frames come: a frame counts once it
             // is known to be past its run's edges and clear of a note
             // change, which ends a run and starts the next as a silence
-            // between them would.
+            // between them would. It reads each frame's own pitch, as the
+            // take's does: the readout's trailing median moved a step.
             self.steady.push(
-                voiced.then_some(f.f0),
+                voiced.then_some(f.f0_raw),
                 (f.ring, f.tilt, f.cpp, f.h1h2),
                 |frame| self.sums.add(frame),
             );
@@ -856,14 +857,17 @@ mod tests {
         let params = AnalysisParams::default();
         let hop = params.hop as i64;
         let edge = timbre_edge_frames(hop, params.fft_size as i64);
+        // Voiced where the frame's own pitch is one: a voiced frame the
+        // tracker gives no pitch yet (as a note starts) is a silence to the
+        // stream, as it is to a take's mask.
         let voiced: Vec<bool> = frames
             .iter()
-            .map(|f| f.active && f.f0_confidence > 0.0)
+            .map(|f| f.active && f.f0_confidence > 0.0 && f.f0_raw.is_finite() && f.f0_raw > 0.0)
             .collect();
         let pitch: Vec<Option<f64>> = frames
             .iter()
             .zip(&voiced)
-            .map(|(f, &v)| v.then_some(f.f0))
+            .map(|(f, &v)| v.then_some(f.f0_raw))
             .collect();
         let steps = note_changes(&pitch, hop, SR);
         frames[..before]
@@ -882,7 +886,9 @@ mod tests {
         let mut data = sine(24000, 220.0, SR);
         data.extend(vec![0.0; 9600]);
         data.extend(sine(24000, 330.0, SR));
-        data.extend(vec![0.0; 9600]);
+        // A frame is decided once `steady_reach` frames (480 ms) follow it,
+        // silence too: 600 ms of it, so the last note's are all in.
+        data.extend(vec![0.0; 28800]);
         let monitor = live(&data);
         let mut analyzer = LiveVoiceAnalyzer::new(SAMPLE_RATE, AnalysisParams::default());
         let mut frames: Vec<LiveFrame> = Vec::new();
@@ -957,7 +963,8 @@ mod tests {
                 data.push((0.25 * phase.sin() + 0.1 * (2.0 * phase).sin()) as f32);
             }
         }
-        data.extend(vec![0.0; 9600]);
+        // Past `steady_reach` (480 ms), as above.
+        data.extend(vec![0.0; 28800]);
         let monitor = live(&data);
         let mut analyzer = LiveVoiceAnalyzer::new(SAMPLE_RATE, AnalysisParams::default());
         let mut frames: Vec<LiveFrame> = Vec::new();
@@ -966,7 +973,7 @@ mod tests {
         }
         let pitch: Vec<Option<f64>> = frames
             .iter()
-            .map(|f| (f.active && f.f0_confidence > 0.0).then_some(f.f0))
+            .map(|f| (f.active && f.f0_confidence > 0.0).then_some(f.f0_raw))
             .collect();
         let stepped = vocara_model::models::voice_metrics::note_changes(&pitch, 512, SR);
         assert!(stepped.contains(&true), "the change is a step");

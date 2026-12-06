@@ -1578,12 +1578,17 @@ fn metrics_bar<'a>(
 /// A take's timbre readout's tip: `what` it reads, then where it reads "—"
 /// (the frames its curve leaves out too), a sentence ending in a full stop
 /// as `what` may. It read "—" beside the pitch on a note's first frames
-/// with nothing saying why.
+/// with nothing saying why. The note-change rule reads each note 128 ms
+/// either side of a change, and leaves in some of the changes between
+/// notes shorter than that, and some glides of 75 ms or more
+/// (`note_changes` measures how many): the tip says so rather than promise
+/// "—" at every change.
 pub fn take_timbre_tip(what: &str) -> String {
     let what = what.strip_suffix('.').unwrap_or(what);
     format!(
         "{what}. Reads \u{201C}\u{2014}\u{201D} where no note is held: between notes, and as a \
-         note starts, ends or changes pitch."
+         note starts, ends or changes pitch (in a run of quick notes or a slow glide, not at \
+         every change)."
     )
 }
 
