@@ -556,6 +556,105 @@ fn a_double_click_on_a_dialogs_delete_leaves_what_lies_beneath_alone() {
     }
 }
 
+// A double click on Home's Techniques: its first click pushed the library,
+// and its second pressed whatever of the library had come in under the
+// pointer: its search field, which took the keys typed next. A page a click
+// pushed takes no second click of that click (`Page::view`): handed in
+// before the page is drawn, or after.
+#[test]
+fn a_double_click_on_homes_techniques_leaves_the_library_alone() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+    use crate::ui::core::widgets::slide::PAGE_TRANSITION;
+    use iced::keyboard::{self, key, Key, Location, Modifiers};
+    use iced::mouse::{Button, Event as Mouse};
+    use iced::Event;
+    use vocara_model::models::technique::Technique;
+    use vocara_model::util::dart_date_time::DateTime;
+    let typed = Key::Character("g".into());
+    // A click, then a key typed.
+    let click_and_type = [
+        Event::Mouse(Mouse::ButtonPressed(Button::Left)),
+        Event::Mouse(Mouse::ButtonReleased(Button::Left)),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: typed.clone(),
+            modified_key: typed,
+            physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+            location: Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: Some("g".into()),
+            repeat: false,
+        }),
+    ];
+    let size = iced::Size::new(1280.0, 800.0);
+    // What the second click, `after` the first, and the key typed after it
+    // did; the first after `frames` frames of the library since (or each
+    // it asked for).
+    let double_click = |frames: Option<u32>, after: std::time::Duration| {
+        let library = Arc::new(Library::in_memory());
+        let day = DateTime::local_ymd(2026, 6, 20);
+        library
+            .technique_repo
+            .save_technique(&Technique::new(
+                "01J0000000000000000000TWNG",
+                "Twang",
+                day,
+                day,
+            ))
+            .expect("saved");
+        let mut app = boot(library, Services::detached);
+        let at = iced_test::Simulator::with_size(iced::Settings::default(), size, app.view())
+            .find("Techniques")
+            .expect("Home's Techniques")
+            .bounds()
+            .center();
+        let mut window = Frames::new(size);
+        window.point_at(at);
+        let t0 = Instant::now();
+        let _ = window.frame(app.view(), &[], t0 - 100 * MS);
+        let (_, messages) = handled_at(t0, || {
+            window.frame_messages(app.view(), &click_and_type[..2], t0)
+        });
+        for message in messages {
+            let task = app.update(message);
+            settle(&mut app, task);
+        }
+        assert_eq!(app.routes(), [Some(Route::Home), Some(Route::Techniques)]);
+        // Its first frame late, as on a slow machine: the library has slid
+        // all the way in by then, under the pointer.
+        let _ = app.update(app::Message::Frame(t0 + PAGE_TRANSITION + 100 * MS));
+        let second = t0 + after;
+        match frames {
+            Some(frames) => {
+                for n in 0..frames {
+                    let _ = window.frame(app.view(), &[], t0 + (n + 1) * 16 * MS);
+                }
+            }
+            None => {
+                let _ = window.drawn(|| app.view(), t0 + 16 * MS, second - MS);
+            }
+        }
+        let (_, messages) = handled_at(second, || {
+            window.frame_messages(app.view(), &click_and_type, second)
+        });
+        messages
+    };
+    let interval = confirm_dialog::settle();
+    // The library's search field lies there: a click once it has settled
+    // takes the keys.
+    assert!(
+        !double_click(None, interval + 100 * MS).is_empty(),
+        "a click there, settled"
+    );
+    for (frames, after) in [(0, 100 * MS), (1, 100 * MS), (3, interval * 4 / 5)] {
+        let messages = double_click(Some(frames), after);
+        assert!(
+            messages.is_empty(),
+            "{frames} frames, {after:?}: {messages:?}"
+        );
+    }
+}
+
 // A double click on a card's trash whose two clicks came in one update (a
 // slow frame): the trash asked twice, and two delete dialogs stacked up.
 // Answering the one on top left the other asking, its Delete deleting
