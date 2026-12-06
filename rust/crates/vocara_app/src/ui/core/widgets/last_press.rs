@@ -252,6 +252,18 @@ pub struct Settle {
 pub const SEEN_AT: u8 = 3;
 
 impl Settle {
+    /// What came up after the window's last click, `click`, as it was
+    /// built (a view built after the update a click set off): it settles
+    /// around that click, and keeps a press near it from before its first
+    /// frame (one that came while the update ran is handed in after it,
+    /// when the window took it in before that frame).
+    pub fn after(click: Option<Click>) -> Self {
+        Self {
+            click,
+            ..Self::default()
+        }
+    }
+
     /// A frame at `at`, which shows it or not (`shown`: a dialog's card
     /// drawn short of half in does not), the window's last click `last`,
     /// for what settles over `settle`: the frame it asks for next.
@@ -270,9 +282,10 @@ impl Settle {
         }
         if self.last.is_none_or(|last| last < at) {
             if self.last.is_none() {
-                // One the root took in before this frame began (a test's
-                // clock may run either way).
-                self.click = last.filter(|click| click.at <= at);
+                // The click it came after ([`Settle::after`]), else the
+                // window's last; one the root took in before this frame
+                // began (a test's clock may run either way).
+                self.click = self.click.or(last).filter(|click| click.at <= at);
                 self.settles = self
                     .click
                     .filter(|click| opened(click, at, settle))

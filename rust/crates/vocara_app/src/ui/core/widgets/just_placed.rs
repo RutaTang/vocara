@@ -103,10 +103,12 @@ struct State {
 }
 
 impl State {
+    /// Made anew (built after the update a click set off: the window's
+    /// last click is the one that put it there).
     fn new(key: u64) -> Self {
         Self {
             key,
-            settle: Settle::default(),
+            settle: Settle::after(last_press::last_click()),
             kept: Vec::new(),
         }
     }
@@ -395,7 +397,13 @@ mod tests {
     #[test]
     fn the_second_click_of_a_double_click_on_what_was_there_is_not_taken() {
         let settle = settle();
-        for after in [100 * MS, settle / 2, settle * 4 / 5, settle - MS, settle + 40 * MS] {
+        for after in [
+            100 * MS,
+            settle / 2,
+            settle * 4 / 5,
+            settle - MS,
+            settle + 40 * MS,
+        ] {
             assert_eq!(second_click(SAVE, after), [], "{after:?} after");
         }
         // Once it has settled, a click there is meant.
@@ -411,9 +419,7 @@ mod tests {
     fn after_slow_frames(first: Duration, draw: Duration, frames: u32) -> Vec<Msg> {
         let t0 = Instant::now();
         let mut window = window();
-        let _ = handled_at(t0, || {
-            window.frame(bar(true), &[press(), release()], t0)
-        });
+        let _ = handled_at(t0, || window.frame(bar(true), &[press(), release()], t0));
         for n in 0..frames {
             let _ = window.frame(bar(false), &[], t0 + first + n * draw);
         }
@@ -436,14 +442,26 @@ mod tests {
     fn a_double_clicks_second_handled_after_slow_frames_is_not_taken() {
         let settle = settle();
         let ms = |n| n * MS;
-        assert_eq!(after_slow_frames(ms(350), ms(400), 1), [], "the first frame");
+        assert_eq!(
+            after_slow_frames(ms(350), ms(400), 1),
+            [],
+            "the first frame"
+        );
         assert_eq!(after_slow_frames(ms(350), ms(400), 2), [], "the second");
-        assert_eq!(after_slow_frames(settle + ms(100), ms(400), 1), [], "a slow save");
+        assert_eq!(
+            after_slow_frames(settle + ms(100), ms(400), 1),
+            [],
+            "a slow save"
+        );
         // On screen: the frame before began within the interval of the
         // first.
         assert_eq!(after_slow_frames(ms(30), settle / 3, 3), [], "on screen");
         // A press from then on came after the frame before began, past it.
-        assert_eq!(after_slow_frames(ms(30), settle, 4), [Msg::Delete], "settled");
+        assert_eq!(
+            after_slow_frames(ms(30), settle, 4),
+            [Msg::Delete],
+            "settled"
+        );
     }
 
     /// A double click on an open panel's file: its first click closed the

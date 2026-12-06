@@ -1365,7 +1365,10 @@ pub(crate) mod testing {
             Self {
                 ui,
                 renderer,
-                cursor: at.map_or(iced::mouse::Cursor::Unavailable, iced::mouse::Cursor::Available),
+                cursor: at.map_or(
+                    iced::mouse::Cursor::Unavailable,
+                    iced::mouse::Cursor::Available,
+                ),
                 messages: Vec::new(),
             }
         }
