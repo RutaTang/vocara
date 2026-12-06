@@ -52,6 +52,8 @@ fn a_quit_waits_for_a_save_still_landing_a_large_file_past_its_budget_instead_of
     // Each flush is short, but together they outlast one budget window. Two
     // or more land in every window, so only a step stalled for a whole window
     // (not scheduling jitter on a loaded machine) could read as a wedge.
+    // Timed on purpose: the reading is the asset store's real one, which
+    // moves only as the real flushes end (300 ms each, in 800 ms windows).
     let tmp = tempfile::tempdir().unwrap();
     // Pre-made, so every flush the slow store sees comes AFTER the copy: the
     // landing tail this file is about.
@@ -93,7 +95,9 @@ fn a_quit_waits_for_a_save_still_landing_a_large_file_past_its_budget_instead_of
     };
 
     // Quit once the copy is done and the file is landing.
-    first_flush.recv().unwrap();
+    first_flush
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the import never flushed");
     assert!(!landed.load(Ordering::SeqCst));
     finalizer.finalize_all();
     let landed_when_quit_returned = landed.load(Ordering::SeqCst);
