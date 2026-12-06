@@ -528,6 +528,8 @@ fn a_technique_already_marked_here_shows_as_added_and_is_not_picked() {
     let mut picker = TechniquePicker::new(DEFAULT_TITLE).marked(["t1".to_string()]);
     picker.loaded(Some(library()));
     let mut ui = iced_test::simulator(picker.view());
+    // On screen first: it takes no press before it is drawn.
+    confirm_dialog::testing::show(&mut ui);
     // Twang's row is the added one: the only row with the label.
     let twang = ui.find("Twang").expect("Twang").bounds();
     let added = ui.find(ADDED).expect("the label").bounds();
@@ -562,4 +564,43 @@ fn a_technique_already_marked_here_shows_as_added_and_is_not_picked() {
     let picker = loaded(Some(library()));
     assert!(!shows(&picker, ADDED));
     assert_eq!(picker.highlighted().map(|t| t.id.as_str()), Some("t1"));
+}
+
+/// What `picker` draws at the left of `name`'s row (in its padding, clear of
+/// the icon), once it is on screen.
+fn row_fill(picker: &TechniquePicker, name: &str) -> iced::Color {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use iced::time::Instant;
+    let mut ui = iced_test::simulator(picker.view());
+    confirm_dialog::testing::show(&mut ui);
+    let label = ui.find(name).expect("the row").bounds();
+    let mut window = Frames::new(iced::Size::new(1024.0, 768.0));
+    let t0 = Instant::now();
+    for i in 0..60 {
+        if !window.frame(picker.view(), &[], t0 + MS * (16 * i)) {
+            break;
+        }
+    }
+    // The row's 10 px padding, then its 14 px icon and a 10 px gap.
+    window.pixel(Point::new(label.x - 30.0, label.center_y()))
+}
+
+// Every match added: Return picks nothing, and the one row still stood
+// highlighted as if it would.
+#[test]
+fn a_row_that_cannot_be_picked_is_never_drawn_highlighted() {
+    use crate::ui::core::widgets::animated::testing::near;
+    let mut picker = loaded(Some(library()));
+    let _ = picker.update(Message::Query("twang".into()));
+    assert!(
+        near(row_fill(&picker, "Twang"), Studio::HOVER),
+        "a row Return picks is highlighted"
+    );
+
+    let mut picker = TechniquePicker::new(DEFAULT_TITLE).marked(["t1".to_string()]);
+    picker.loaded(Some(library()));
+    let _ = picker.update(Message::Query("twang".into()));
+    assert_eq!(picker.highlighted(), None);
+    let fill = row_fill(&picker, "Twang");
+    assert!(!near(fill, Studio::HOVER), "{fill:?}");
 }
