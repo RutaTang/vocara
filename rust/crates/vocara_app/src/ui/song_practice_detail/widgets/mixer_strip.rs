@@ -103,7 +103,7 @@ use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip}
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
 use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_controls::{
-    fader_db, studio_pan_knob, FADER_TIP, PAN_KNOB_SIZE,
+    fader_db, minus_sign, studio_pan_knob, FADER_TIP, PAN_KNOB_SIZE,
 };
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::song_practice_detail::view_model::mixer_controller::bus_route_would_cycle;
@@ -590,11 +590,6 @@ const BUTTONS_AND_KNOB: f32 = 18.0 + 8.0 + PAN_KNOB_SIZE + 2.0 + KNOB_LABEL_HEIG
 /// A knob's value label's height: 10 px text on a 10 px line (`studio_text`'s
 /// default line).
 const KNOB_LABEL_HEIGHT: f32 = 10.0;
-
-/// A level with a true minus sign.
-fn minus_sign(text: String) -> String {
-    text.replace('-', "\u{2212}")
-}
 
 /// A strip's level as its dB field reads it: "−1.4", "0.0", "−∞".
 pub fn strip_db(volume: f64) -> String {

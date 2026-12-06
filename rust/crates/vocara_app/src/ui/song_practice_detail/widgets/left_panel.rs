@@ -87,7 +87,7 @@ use crate::ui::core::widgets::controls::{
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::line_icon::{self, glyphs, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
-use crate::ui::core::widgets::studio_controls::{fader_db, studio_pan_knob, FADER_TIP};
+use crate::ui::core::widgets::studio_controls::{fader_db, minus_sign, studio_pan_knob, FADER_TIP};
 use crate::ui::core::widgets::studio_hint::{spinner, studio_hint};
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::song_practice_detail::view_model::analysis_cache::DockTab;
@@ -1156,11 +1156,6 @@ struct Strip<'a> {
     soloed: bool,
     pan: f64,
     volume: f64,
-}
-
-/// A number with a true minus sign (U+2212), as the design sets numbers.
-pub fn minus_sign(text: String) -> String {
-    text.replace('-', "\u{2212}")
 }
 
 /// The footer's level readout: "−1.4 dB", "0.0 dB", "−∞ dB".
