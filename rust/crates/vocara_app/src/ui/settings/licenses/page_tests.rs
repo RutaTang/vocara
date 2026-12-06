@@ -185,7 +185,8 @@ impl Window {
         })];
         all.extend_from_slice(events);
         let renderer = &mut self.renderer;
-        let _ = gesture::update_each(&all, wheels, |events| {
+        let arrivals = gesture::arrivals(cursor, &all);
+        let _ = gesture::update_each(&all, wheels, &arrivals, |events| {
             ui.update(
                 events,
                 gesture::cursor(cursor),

@@ -486,6 +486,75 @@ fn a_double_click_on_a_cards_trash_neither_answers_nor_closes_its_delete_dialog(
     }
 }
 
+// The double click on a card's trash under the dialog's Delete, on a slow
+// machine: a slow frame held back its second press with its release and
+// the hand's move after them, 20 px on and still over Delete. Handed in
+// with the pointer where it ended up, away from the first click, the press
+// was no double click's, and Delete deleted the practice unasked. Each
+// press is judged where it came down.
+#[test]
+fn a_double_clicks_second_press_batched_with_a_move_on_leaves_the_dialog_asking() {
+    use crate::ui::core::widgets::animated::testing::{move_to, Frames, MS};
+    use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+    use iced::mouse::{Button, Event as Mouse};
+    use iced::Event;
+    let click = [
+        Event::Mouse(Mouse::ButtonPressed(Button::Left)),
+        Event::Mouse(Mouse::ButtonReleased(Button::Left)),
+    ];
+    let library = Arc::new(Library::in_memory());
+    for n in 1..=16 {
+        library
+            .song_repo
+            .create_practice(&format!("Practice {n}"))
+            .expect("create");
+    }
+    let practices = || library.song_repo.list_practice_summaries().unwrap().len();
+    let mut app = boot(library.clone(), Services::detached);
+    let (size, at) = a_window_with_a_trash_under(&mut app, "Delete");
+    let feed = |app: &mut App, messages: Vec<app::Message>| {
+        for message in messages {
+            let task = app.update(message);
+            settle(app, task);
+        }
+    };
+    let mut window = Frames::new(size);
+    window.point_at(at);
+    // The first click, on the trash.
+    let t0 = Instant::now();
+    let _ = window.frame(app.view(), &[], t0 - 100 * MS);
+    let (_, messages) = handled_at(t0, || window.frame_messages(app.view(), &click, t0));
+    feed(&mut app, messages);
+    assert_eq!(app.dialogs(), 1, "the dialog is up");
+    // The hand moves on 20 px toward the middle of Delete's label: still
+    // over Delete (its button reaches 12 px past the label).
+    app.on_screen();
+    let label = iced_test::Simulator::with_size(iced::Settings::default(), size, app.view())
+        .find("Delete")
+        .expect("the dialog's Delete")
+        .bounds();
+    let on = iced::Point::new(
+        if at.x <= label.center_x() {
+            at.x + 20.0
+        } else {
+            at.x - 20.0
+        },
+        at.y,
+    );
+    assert!((label.x - 12.0..label.x + label.width + 12.0).contains(&on.x));
+    // The dialog on screen, and the second click with the move after it,
+    // in one batch.
+    for frame in confirm_dialog::testing::first_frames(t0 + 16 * MS) {
+        let _ = window.frame(app.view(), &[], frame);
+    }
+    let second = t0 + 100 * MS;
+    let mut batch = click.to_vec();
+    batch.push(move_to(on));
+    let (_, messages) = handled_at(second, || window.frame_batch(app.view(), &batch, second));
+    assert!(messages.is_empty(), "{messages:?}");
+    assert_eq!((app.dialogs(), practices()), (1, 16), "still asking");
+}
+
 // A double click on the delete dialog's Delete: its first click answered
 // the dialog, which closed, and its second came down on Home beneath it,
 // where a card's trash lay at some window sizes, and asked to delete

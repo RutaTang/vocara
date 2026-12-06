@@ -1,4 +1,4 @@
-//! The window's last press, when it was handled and where ([`last`]), and
+//! The window's last press, when and where it came down ([`last`]), and
 //! its last click ([`last_click`]): when it went down and where, and when
 //! it was let go, for what comes up under the pointer after it ([`Settle`]:
 //! a dialog, `confirm_dialog::settling`; a control that took another's
@@ -54,7 +54,7 @@ pub fn pressed(event: &Event) -> Option<(Pointer, bool)> {
 /// A press of a button or a finger.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Press {
-    /// When it was handled, on the pointer events' clock
+    /// When it went down, on the pointer events' clock
     /// (`gesture::tap_time`, which a test sets).
     pub at: Instant,
     /// Where it came down in the window.
@@ -213,8 +213,9 @@ pub fn saw(event: &Event, cursor: mouse::Cursor) {
 /// in once that frame is drawn, and those that came while it was drawn
 /// after the next. So a press it gets after a frame came after the frame
 /// before began, and one it gets after the third that showed it came after
-/// it was on screen. A press timed by when it was handled (`tap_time`)
-/// would read as late as the frames were slow.
+/// it was on screen. A press's time (`tap_time`) is when it happened only
+/// where the platform tells it (a mouse button's, on macOS); elsewhere it
+/// is when it was handled, as late as the frames were slow.
 ///
 /// A click may have put it there if it ended within `settle` (a double
 /// click's interval) before the first frame began ([`opened`]), or is still

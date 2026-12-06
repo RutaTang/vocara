@@ -143,11 +143,13 @@ impl PanDoubleTap {
     }
 }
 
-/// When a pointer event is handled, for timing a double click: the pointer
+/// When a pointer event happened, for timing a double click: the pointer
 /// events' clock ([`pan_zoom::event_time`](super::pan_zoom::event_time)),
-/// now in the app, the time a test hands its events in at. Read off the
-/// wall clock, a test's double click came apart into two single clicks
-/// when the machine was busy.
+/// in the app a press's or release's time as the platform told it (macOS),
+/// else when it is handled, and the time a test hands its events in at.
+/// Timed when handled, a double click whose second click a slow frame held
+/// back came apart into two single clicks; read off the wall clock, a
+/// test's did when the machine was busy.
 pub fn tap_time() -> Instant {
     super::pan_zoom::event_time()
 }
@@ -480,5 +482,35 @@ mod tests {
             keyboard::Event::ModifiersChanged(shift)
         )));
         assert!(!barrier_holds(&Event::Window(window::Event::Unfocused)));
+    }
+
+    // A slow frame held back a double click's second press: handled 400 ms
+    // after the first, it read as a single click, and the field selected
+    // no word. Each is timed by when it happened, as the platform told the
+    // run loop (macOS's `NSEvent.timestamp`), and makes a double click.
+    #[test]
+    fn a_double_click_is_timed_by_when_its_presses_happened() {
+        use super::super::pan_zoom::testing::handled_at;
+        use iced::advanced::mouse::click::Kind;
+        use iced_winit::gesture::{arriving, Arrival};
+        let ms = Duration::from_millis;
+        let pressed = |previous: Option<Click>, at: Option<Instant>| {
+            let arrival = Arrival {
+                cursor: iced::mouse::Cursor::Available(Point::ORIGIN),
+                time: at,
+            };
+            arriving(Some(arrival), || Click::new(Point::ORIGIN, previous))
+        };
+        // The first handled as it happened, 400 ms ago; the second, 200 ms
+        // after it, handled now.
+        let first_at = Instant::now() - ms(400);
+        let first = handled_at(first_at, || pressed(None, Some(first_at)));
+        let second = pressed(Some(first), Some(first_at + ms(200)));
+        assert_eq!(second.kind(), Kind::Double);
+        assert_eq!(second.time, first_at + ms(200));
+        // Untimed (a finger's, or off macOS), a press is timed now, when
+        // it is handled.
+        let before = Instant::now();
+        assert!(pressed(None, None).time >= before);
     }
 }

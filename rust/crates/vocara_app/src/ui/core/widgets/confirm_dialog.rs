@@ -2356,6 +2356,50 @@ mod tests {
         assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Seen::Drag]);
     }
 
+    /// G1 on a slow machine: a double click on "Delete clip" opened the
+    /// dialog with its red Delete under the pointer, and a slow frame held
+    /// back the second press with its release and the hand's move after
+    /// them, 20 px on and still over Delete. The batch went in with the
+    /// pointer where it ended up, away from the opening click, so the press
+    /// was no double click's and Delete took it: the clip went, unasked. A
+    /// press is judged where it came down.
+    #[test]
+    fn a_second_press_batched_with_a_move_on_is_judged_where_it_came_down() {
+        use crate::ui::core::widgets::animated::testing::{move_to, Frames, MS};
+        use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+        use iced::mouse::Button;
+        let state = DialogState::new(ConfirmDialog::new("Delete this clip?"));
+        let delete = iced_test::simulator(state.view())
+            .find("Delete")
+            .expect("Delete")
+            .bounds();
+        // The opening click on Delete's label, the hand then 20 px on,
+        // still over it.
+        let at = Point::new(delete.x + 2.0, delete.center_y());
+        let on = Point::new(at.x + 20.0, at.y);
+        assert!(on.x - at.x >= CLICK_SLOP && on.x < delete.x + delete.width);
+        let click_and_move = [press(Button::Left), release(Button::Left), move_to(on)];
+        let size = iced::Size::new(1024.0, 768.0);
+        let t0 = iced::time::Instant::now();
+        // The second click `after` the first, a frame after the dialog is
+        // on screen.
+        let second_click = |after: Duration| {
+            testing::opened_by_a_click(at, t0);
+            let mut window = Frames::new(size);
+            window.point_at(at);
+            let _ = window.drawn(|| state.view(), t0, t0 + after - MS);
+            let second = t0 + after;
+            let (_, messages) = handled_at(second, || {
+                window.frame_batch(state.view(), &click_and_move, second)
+            });
+            messages
+        };
+        let settling = second_click(100 * MS);
+        assert!(settling.is_empty(), "settling: {settling:?}");
+        // Settled, the same batch is a click on Delete.
+        assert_eq!(second_click(settle() + 100 * MS), [Message::Confirm]);
+    }
+
     /// A clip menu's Delete clip row lies under the dialog's red Delete,
     /// and a take's or a bus's menu's Delete row under its barrier: a
     /// double click on one, 450 ms apart, deleted the clip unasked, or

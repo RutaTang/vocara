@@ -90,10 +90,15 @@ thread_local! {
     };
 }
 
-/// When a pointer event is handled: iced's events carry no time stamp, so
-/// now (a test sets it, [`testing::set_event_time`]).
+/// When a pointer event happened: iced's events carry no time stamp, so a
+/// mouse button's, when the run loop read it from the platform (macOS's,
+/// `iced_winit::gesture::Arrival::time`), else now, when it is handled (a
+/// test sets it, [`testing::set_event_time`]).
 pub fn event_time() -> Instant {
-    EVENT_TIME.with(Cell::get).unwrap_or_else(Instant::now)
+    EVENT_TIME
+        .with(Cell::get)
+        .or_else(|| gesture::arrival().and_then(|arrival| arrival.time))
+        .unwrap_or_else(Instant::now)
 }
 
 /// A pan-zoom gesture's arena (`GestureArenaManager`'s for its pointer):
@@ -292,9 +297,10 @@ pub mod testing {
     }
 
     /// Runs `f` with its pointer events handled at `at` on this thread. The
-    /// widgets time a double click by when its clicks' events are handled
-    /// (`gesture::tap_time`), so a test's clicks handed in at times 100 ms
-    /// apart make one however long a busy machine took between them.
+    /// widgets time a double click by its clicks' events' times
+    /// (`gesture::tap_time`; a test's events carry none, and are timed when
+    /// handled), so a test's clicks handed in at times 100 ms apart make one
+    /// however long a busy machine took between them.
     pub fn handled_at<R>(at: Instant, f: impl FnOnce() -> R) -> R {
         set_event_time(Some(at));
         let ran = f();

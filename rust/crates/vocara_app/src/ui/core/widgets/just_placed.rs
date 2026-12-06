@@ -31,8 +31,9 @@
 //! once it has settled, or on a control no click put in place (a key's, or
 //! one there from the start that a test never drew).
 //!
-//! It times a press by its frames, as the dialog does, not by when the
-//! press was handled: the window hands in what came while it was busy
+//! It times a press by its frames, as the dialog does, not by the press's
+//! time, which is when it was handled where the platform does not tell
+//! when it happened: the window hands in what came while it was busy
 //! after a frame, so a press it gets after a frame came after the frame
 //! before began. Timed by when it was handled, a double click on Save,
 //! its second press handled after a slow frame of the read bar, read as
