@@ -3052,6 +3052,47 @@ fn a_marker_reads_its_techniques_name_now_and_says_when_it_was_deleted() {
     assert!(DELETED_TECHNIQUE.contains("deleted from the library"));
 }
 
+// A marker kept with its end at its start (old or synced data) reads as a
+// point everywhere, so its remove question says "at" with the point it
+// shows: it asked "Remove “Cry” across 0:06?", going by the stored end.
+#[test]
+fn a_marker_whose_end_is_its_start_is_asked_about_at_its_point() {
+    use vocara_model::models::technique_marker::TechniqueMarker;
+    let mut t = take("t1", "Take 1");
+    t.technique_markers = vec![TechniqueMarker {
+        id: "m1".into(),
+        position_ms: 6000,
+        end_ms: Some(6000),
+        technique_id: "T1".into(),
+        technique_name: "Cry".into(),
+        created_at: at(),
+        updated_at: at(),
+    }];
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![t]),
+        techniques: vec![Technique::new("T1", "Cry", at(), at())],
+        ..Setup::default()
+    });
+    h.send(Message::Lanes {
+        track_id: "t1".into(),
+        message: analysis_lanes::Message::EditTechnique("m1".into()),
+    });
+    h.click(crate::ui::song_practice_detail::widgets::track_context_menu::REMOVE_MARKER);
+    let Dialog::Confirm(confirm) = h.dialog() else {
+        panic!("a confirmation");
+    };
+    assert_eq!(confirm.title, "Remove \u{201c}Cry\u{201d} at 0:06?");
+    // The editor's title goes by the same test.
+    assert_eq!(
+        note_editor::note_editor_title(6000, Some(6000)),
+        "Note at 0:06"
+    );
+    assert_eq!(
+        note_editor::note_editor_title(6000, Some(9000)),
+        "Note across 0:06 \u{2013} 0:09"
+    );
+}
+
 // Every applied sync page read the names again, and the reads run side by
 // side: an older read's reply landing last put its older names back. Now
 // only a page that carries a technique reads them, and an older reply is

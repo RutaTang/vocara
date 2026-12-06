@@ -388,12 +388,13 @@ impl TechniquePicker {
             return hint("No techniques match.");
         }
         let highlight = self.highlight.min(filtered.len() - 1);
-        let rows = Column::with_children(
-            filtered
-                .into_iter()
-                .enumerate()
-                .map(|(i, t)| technique_row(t, i == highlight, self.is_marked(t))),
-        )
+        let rows = Column::with_children(filtered.into_iter().enumerate().map(|(i, t)| {
+            // A row Return cannot pick is never drawn as the one it
+            // would: with every match added, the first one stood
+            // highlighted while Return did nothing.
+            let added = self.is_marked(t);
+            technique_row(t, i == highlight && !added, added)
+        }))
         .width(Length::Fill)
         .padding(LIST_PADDING);
         container(

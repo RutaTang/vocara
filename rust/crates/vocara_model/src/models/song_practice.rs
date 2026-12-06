@@ -22,6 +22,12 @@ use crate::util::dart_date_time::DateTime;
 use crate::util::dart_num::clamp_f64;
 use crate::Result;
 
+/// The colour a take shows (ARGB): its own, or the one its id derives.
+fn shown_color(t: &AudioTrack) -> i64 {
+    t.color_value
+        .unwrap_or(TAKE_COLORS[default_take_color_index(&t.id)])
+}
+
 /// A single singing-practice project — the unit shown as a card on the home
 /// screen and opened in the multi-track detail view.
 ///
@@ -188,22 +194,29 @@ impl SongPractice {
     /// model's new, recorded, imported, duplicated and split takes and boot
     /// recovery's all take it.
     pub fn next_take_color(&self) -> i64 {
+        self.next_take_color_avoiding(&[])
+    }
+
+    /// [`SongPractice::next_take_color`], passed on to the palette's next
+    /// while one of `avoid` shows it: a take placed between others (a copy
+    /// under its source and the copies before it, a split's second half
+    /// under its first) wears neither its source's colour nor that of a
+    /// lane beside it. The next colour after a copy came round to its
+    /// source's, and a second copy wore its source's colour. Five colours
+    /// and at most three to avoid: one is always free.
+    pub fn next_take_color_avoiding(&self, avoid: &[&AudioTrack]) -> i64 {
         let latest = self
             .vocal_tracks
             .iter()
             .max_by(|a, b| a.created_at.compare_to(&b.created_at));
-        let shown = latest.map(|t| {
-            t.color_value
-                .unwrap_or(TAKE_COLORS[default_take_color_index(&t.id)])
-        });
-        let next = shown
-            .and_then(|c| {
-                TAKE_COLORS
-                    .iter()
-                    .position(|p| p & 0xFFFF_FFFF == c & 0xFFFF_FFFF)
-            })
+        let same = |a: i64, b: i64| a & 0xFFFF_FFFF == b & 0xFFFF_FFFF;
+        let next = latest
+            .and_then(|t| TAKE_COLORS.iter().position(|p| same(*p, shown_color(t))))
             .map_or(0, |i| (i + 1) % TAKE_COLORS.len());
-        TAKE_COLORS[next]
+        (0..TAKE_COLORS.len())
+            .map(|k| TAKE_COLORS[(next + k) % TAKE_COLORS.len()])
+            .find(|c| !avoid.iter().any(|t| same(*c, shown_color(t))))
+            .unwrap_or(TAKE_COLORS[next])
     }
 
     /// One past the highest existing "Take N" / "Take N (recovered)" label among

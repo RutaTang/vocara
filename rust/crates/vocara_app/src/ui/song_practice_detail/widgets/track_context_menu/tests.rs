@@ -443,6 +443,39 @@ fn a_studio_menus_row_cut_short_shows_its_name_whole_in_a_tooltip() {
     );
 }
 
+// The interpretation menu's current row, cut, showed no tooltip, where the
+// same name showed one once another row was current: the mark that opens
+// the menu scrolled to the current row (`current_row`) kept the row's
+// tooltip from the window.
+#[test]
+fn a_studio_menus_current_row_cut_short_shows_its_name_whole_too() {
+    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
+    use iced::Size;
+    use iced_test::selector::{Candidate, Target};
+    let long = "A Very Long Interpretation Name That Runs On Past The Menu's Right Edge";
+    let items = || {
+        vec![
+            StudioMenuItem::new("Interpretation 1", Pick::A),
+            StudioMenuItem::new(long, Pick::B).selected(true),
+        ]
+    };
+    let width = studio_menu_width(&items(), 224.0);
+    let view = || studio_menu(items(), width);
+    let mut ui = simulator(view());
+    let cut = ui
+        .find(|candidate: Candidate<'_>| match &candidate {
+            Candidate::Text { content, .. }
+                if content.contains('\u{2026}') && content.starts_with("A Very") =>
+            {
+                Some(Target::from(candidate))
+            }
+            _ => None,
+        })
+        .expect("the current row's name, cut in the middle")
+        .bounds();
+    assert!(tip_fades_in(Size::new(800.0, 400.0), cut.center(), view));
+}
+
 // ------------------------------------------------------------ the prompts
 
 #[test]

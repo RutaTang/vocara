@@ -94,6 +94,7 @@ use crate::ui::core::widgets::spectrogram_painter::{
     RenderRequest, Rendered, SpectrogramImage, VowelSpacePainter, F0_COLOR, FORMANT_COLORS,
     SINGERS_FORMANT_BAND, SPECTRUM_ENVELOPE, SPECTRUM_FILL,
 };
+use crate::ui::core::widgets::studio_controls::minus_sign;
 use crate::ui::core::widgets::studio_hint::studio_hint;
 use crate::ui::core::widgets::studio_text::{studio_text, tabular_font};
 use crate::ui::core::widgets::waveform_painter::PlayheadPainter;
@@ -1369,7 +1370,9 @@ fn live_register_panel<'a>(m: &MonitorState) -> Element<'a, Message> {
             .color(label_color),
         Space::new().height(2),
         studio_text(if has_now {
-            format!("H1−H2  {} dB", to_string_as_fixed(h, 1))
+            // A true minus, as every readout's numbers have: drawn as is,
+            // a pressed note's read "H1−H2  -3.2 dB".
+            format!("H1−H2  {} dB", minus_sign(to_string_as_fixed(h, 1)))
         } else {
             "Hold a sustained note".to_string()
         })
@@ -1641,21 +1644,19 @@ fn metric_chip<'a>(
     avg: f64,
     color: Color,
 ) -> Element<'a, Message> {
+    // Both with a true minus: the value kept a hyphen, which read
+    // "-10.0 dB" over "avg −12.5 dB" wherever the reading was read out
+    // whole (its label for the widget tree).
     let fmt = |v: f64| {
         if v.is_nan() {
             "—".to_string()
         } else {
-            format!("{} dB", to_string_as_fixed(v, 1).replacen('-', "−", 1))
+            minus_sign(format!("{} dB", to_string_as_fixed(v, 1)))
         }
-    };
-    let value = if value.is_nan() {
-        "—".to_string()
-    } else {
-        format!("{} dB", to_string_as_fixed(value, 1))
     };
     with_tip(
         readout(
-            Readout::new(label, value)
+            Readout::new(label, fmt(value))
                 .swatch(Swatch::Line(color))
                 .sub(format!("avg {}", fmt(avg))),
         ),
