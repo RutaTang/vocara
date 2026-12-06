@@ -150,6 +150,14 @@ thread_local! {
     };
 }
 
+/// Forgets every press and click taken in: the window has had none (a new
+/// app's). What is taken in is the window's, kept for its thread (the one
+/// the app's updates run on, which has one window), as the widgets that
+/// read it have no other way to the app.
+pub fn forget() {
+    SEEN.with(|cell| cell.set(Seen::default()));
+}
+
 /// The window's last press, if it has had one.
 pub fn last() -> Option<Press> {
     SEEN.with(Cell::get).press

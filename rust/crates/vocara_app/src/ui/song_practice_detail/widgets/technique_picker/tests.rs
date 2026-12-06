@@ -535,6 +535,8 @@ fn a_technique_already_marked_here_shows_as_added_and_is_not_picked() {
         (twang.y..twang.y + 34.0).contains(&added.center_y()),
         "{twang:?} {added:?}"
     );
+    // On screen: a dialog takes no press before.
+    confirm_dialog::testing::show(&mut ui);
     ui.click("Twang").expect("the row");
     ui.click("Mixed voice").expect("the row");
     assert_eq!(

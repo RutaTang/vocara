@@ -78,6 +78,7 @@ use crate::ui::core::widgets::fatal_open_screen::{self, FatalOpenScreen};
 use crate::ui::core::widgets::focus_traversal::focus_scope;
 use crate::ui::core::widgets::held_modifiers;
 use crate::ui::core::widgets::keyed::keyed;
+use crate::ui::core::widgets::last_press;
 use crate::ui::core::widgets::slide::{cupertino, inert, slide};
 use crate::ui::core::widgets::toolbar;
 use crate::ui::home::widgets::update_notice::open_url_task;
@@ -476,6 +477,11 @@ impl App {
         );
         // Every page's toolbar ends with the environment's badge.
         toolbar::set_environment_badge(&boot.environment.badge());
+        // Its window has had no press yet: none from before it (a test's
+        // last app, on the same thread) is one a page or a dialog of its
+        // own settles around, which kept the first click on a deep-linked
+        // page's Back where the last app's Back had been clicked.
+        last_press::forget();
         let app = App {
             boot,
             window: None,
