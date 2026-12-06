@@ -12,6 +12,7 @@ use crate::router::{Navigation, PageId, Route, RouteError};
 use crate::services::Services;
 use crate::ui::core::theme::{self, font, type_scale, Studio};
 use crate::ui::core::widgets::controls::secondary_button;
+use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::toolbar;
 use crate::ui::home::HomeScreen;
 use crate::ui::settings::SettingsScreen;
@@ -120,16 +121,23 @@ impl Page {
         })
     }
 
-    /// The page's content, its messages tagged with its id.
+    /// The page's content, its messages tagged with its id. A page a click
+    /// brought in takes no click that would be the second of that click's
+    /// double click (`just_placed`): a double click on Home's Techniques
+    /// pressed whatever of the library had come in under the pointer, and
+    /// one on a technique's card whatever of its page.
     pub fn view(&self, id: PageId) -> Element<'_, Message> {
         if let Page::NotFound(error) = self {
             return not_found(error);
         }
-        with_screen!(
-            self,
-            screen,
-            wrap => screen.view().map(move |m| wrap(id, m)),
-            unreachable!("handled above")
+        just_placed(
+            id,
+            with_screen!(
+                self,
+                screen,
+                wrap => screen.view().map(move |m| wrap(id, m)),
+                unreachable!("handled above")
+            ),
         )
     }
 

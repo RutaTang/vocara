@@ -370,6 +370,23 @@ pub fn time_range_label(start_ms: i64, end_ms: i64) -> String {
     )
 }
 
+/// When a note or a technique marker is, as every place that names one
+/// reads it: its card in the Notes or Techniques tab, the lane's stack
+/// menu, the note editor's and the technique picker's titles, the marker's
+/// menu and its remove question. A point by its own time alone
+/// ([`time_label_among`] with no neighbours: to the tenth only off the
+/// whole second), a range as every range reads ([`time_range_label`]).
+/// Three notes at 0:00 read "0:00" in the list, "0:00.0" in the stack menu
+/// and "Note at 0:00.0" in the editor, which named them beside the take's
+/// other notes: a tenth added for a neighbour in the same second told
+/// nothing apart that the neighbour's own tenth did not.
+pub fn mark_time_label(start_ms: i64, end_ms: Option<i64>) -> String {
+    match end_ms {
+        Some(end) if end > start_ms => time_range_label(start_ms, end),
+        _ => time_label_among(start_ms, std::iter::empty()),
+    }
+}
+
 /// How many parts the ruler's minor ticks cut a major `interval` (ms) into:
 /// whole, round steps (10 s into 2 s, 30 s into 5 s, a minute into 10 s).
 pub fn minor_divisions(interval_ms: i64) -> i64 {
@@ -944,6 +961,17 @@ mod tests {
         // Within one second: both to the tenth, so they read apart.
         assert_eq!(time_range_label(6_000, 6_800), "0:06.0 \u{2013} 0:06.8");
         assert_eq!(time_range_label(65_000, 70_000), "1:05 \u{2013} 1:10");
+    }
+
+    // A note's or a marker's time reads by itself alone: three notes at
+    // 0:00 read "0:00" in the list and "0:00.0" beside each other.
+    #[test]
+    fn a_marks_time_reads_by_itself_and_a_range_as_ranges_do() {
+        assert_eq!(mark_time_label(0, None), "0:00");
+        assert_eq!(mark_time_label(23_000, None), "0:23");
+        assert_eq!(mark_time_label(23_960, None), "0:23.9");
+        assert_eq!(mark_time_label(6_000, Some(9_000)), "0:06 \u{2013} 0:09");
+        assert_eq!(mark_time_label(6_000, Some(6_000)), "0:06", "no span");
     }
 
     // ------------------------------------------------ time_grid_interval_test

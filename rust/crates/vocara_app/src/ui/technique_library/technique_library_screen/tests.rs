@@ -535,6 +535,32 @@ fn the_back_chevron_leaves_for_home() {
     assert_eq!(h.navigations, vec![Navigation::PopOrGo(Route::Home)]);
 }
 
+/// Escape is the back chevron's, as on every page with one: it did
+/// nothing. The search field and the tag menu have it first (the tests
+/// below): in the field, the first gives up the focus, the next leaves.
+#[test]
+fn escape_leaves_for_home_as_the_back_chevron_does() {
+    let mut h = Harness::library(vec![stored("Twang", &["EVT"])]);
+    h.settle();
+    let messages = h.drive(|ui| {
+        let _ = ui.tap_key(keyboard::Key::Named(Named::Escape));
+    });
+    assert_eq!(messages, vec![Message::Back]);
+    assert_eq!(h.navigations, vec![Navigation::PopOrGo(Route::Home)]);
+
+    let messages = h.drive(|ui| {
+        ui.click(SEARCH).expect("the search field");
+        let _ = ui.tap_key(keyboard::Key::Named(Named::Escape));
+    });
+    assert!(messages.is_empty(), "the field's: {messages:?}");
+    let messages = h.drive(|ui| {
+        ui.click(SEARCH).expect("the search field");
+        let _ = ui.tap_key(keyboard::Key::Named(Named::Escape));
+        let _ = ui.tap_key(keyboard::Key::Named(Named::Escape));
+    });
+    assert_eq!(messages, vec![Message::Back]);
+}
+
 #[test]
 fn the_tag_menu_lists_tags_and_filters_on_select() {
     let mut h = Harness::library(vec![stored("Twang", &["EVT"]), stored("Curbing", &["CVT"])]);
@@ -655,6 +681,28 @@ fn typing_in_the_search_box_filters_the_cards() {
     h.send(Message::Query(String::new()));
     h.send(Message::PickTag(Some(UNTAGGED_FILTER.into())));
     assert!(h.shows("No techniques match this filter."));
+}
+
+// The empty result offered no way out: the search field's x or the tag
+// menu had to be found. A Clear under it, named for what it clears, gives
+// every technique back.
+#[test]
+fn the_empty_result_clears_the_search_and_the_filter() {
+    let mut h = Harness::library(vec![stored("Twang", &["EVT"]), stored("Curbing", &["CVT"])]);
+    h.settle();
+    h.send(Message::Query("zzz".into()));
+    assert!(h.shows("Clear search"));
+    h.send(Message::PickTag(Some("EVT".into())));
+    assert!(h.shows("Clear search and filter"));
+    assert_eq!(h.click("Clear search and filter"), [Message::ClearFilters]);
+    assert_eq!(h.screen.view_model().query(), "");
+    assert_eq!(h.screen.view_model().active_tag(), None);
+    assert_eq!(h.names().len(), 2, "every technique back");
+    assert!(!h.shows("Clear search"));
+
+    h.send(Message::PickTag(Some(UNTAGGED_FILTER.into())));
+    assert_eq!(h.click("Clear filter"), [Message::ClearFilters]);
+    assert_eq!(h.names().len(), 2);
 }
 
 /// Escape in the search field clears it, and so does the clear button
@@ -1287,13 +1335,64 @@ fn a_long_tag_menu_opens_at_its_checked_tag_cut_half_a_row_in() {
         .expect("the menu's first entry");
     assert!(first.visible_bounds().is_none(), "scrolled past the top");
 
-    // 4 px in, "All tags", the 9 px separator, then 24 px rows: the 17th
-    // tag's middle is the last within 440 px (the 16th's, under
-    // "Untagged" too).
-    assert_eq!(tag_menu_cap(1, 30), 4.0 + 24.0 + 9.0 + 16.0 * 24.0 + 12.0);
-    assert_eq!(tag_menu_cap(2, 30), 4.0 + 48.0 + 9.0 + 15.0 * 24.0 + 12.0);
+    // 4 px in, "All tags", the 9 px separator, then 24 px rows: opened at
+    // its top, the 17th tag's middle is the last within 440 px (the
+    // 16th's, under "Untagged" too).
+    assert_eq!(
+        tag_menu_cap(1, 30, 0),
+        4.0 + 24.0 + 9.0 + 16.0 * 24.0 + 12.0
+    );
+    assert_eq!(
+        tag_menu_cap(2, 30, 0),
+        4.0 + 48.0 + 9.0 + 15.0 * 24.0 + 12.0
+    );
     // A menu that fits keeps its whole height.
-    assert_eq!(tag_menu_cap(1, 3), 440.0);
+    assert_eq!(tag_menu_cap(1, 3, 3), 440.0);
+}
+
+// A long tag menu showed that it scrolled only when it opened at its top:
+// opened at a checked tag at its end, it opened scrolled to its end with a
+// whole row at its top, and nothing said that "All tags" lay above. Each
+// end that hides more cuts a row now, wherever it opens.
+#[test]
+fn a_long_tag_menu_cuts_a_row_at_each_end_that_hides_more() {
+    let techniques = (1..=30)
+        .map(|i| stored(&format!("Technique {i}"), &[&format!("Tag {i:02}")]))
+        .collect();
+    let mut h = Harness::library(techniques);
+    h.settle();
+    let labels: Vec<String> = std::iter::once("All tags".to_string())
+        .chain((1..=30).map(|i| format!("Tag {i:02}")))
+        .collect();
+    for (checked, top_hides, bottom_hides) in [
+        (None, false, true),
+        (Some("Tag 15"), true, true),
+        (Some("Tag 30"), true, false),
+    ] {
+        h.send(Message::PickTag(checked.map(String::from)));
+        h.send(Message::OpenTagMenu);
+        // The menu's rows in sight, top to bottom (each label's last text
+        // is the menu's), and whether each is cut.
+        let shown: Vec<(&str, bool)> = labels
+            .iter()
+            .filter_map(|label| {
+                let last = h.count(label) - 1;
+                let entry = h.ui().find(nth(label, last)).expect("the menu's entry");
+                let shown = entry.visible_bounds()?;
+                Some((label.as_str(), shown.height < entry.bounds().height - 0.5))
+            })
+            .collect();
+        let (first, last) = (shown[0], shown[shown.len() - 1]);
+        assert_eq!(first.1, top_hides, "{checked:?}: the top, {first:?}");
+        assert_eq!(last.1, bottom_hides, "{checked:?}: the bottom, {last:?}");
+        assert_eq!(first.0 == "All tags", !top_hides, "{checked:?}");
+        assert_eq!(last.0 == "Tag 30", !bottom_hides, "{checked:?}");
+        if let Some(checked) = checked {
+            let whole = shown.iter().any(|&(label, cut)| label == checked && !cut);
+            assert!(whole, "{checked} in sight, whole: {shown:?}");
+        }
+        h.send(Message::DismissTagMenu);
+    }
 }
 
 // While a cut tag's tip showed in the tag menu, the menu reported nothing

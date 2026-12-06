@@ -336,6 +336,20 @@ impl Page {
         }
     }
 
+    /// Presses Escape and handles what it reports.
+    fn escape(&mut self) {
+        let messages: Vec<Message> = {
+            let mut ui = self.ui();
+            let _ = ui.tap_key(iced::keyboard::Key::Named(
+                iced::keyboard::key::Named::Escape,
+            ));
+            ui.into_messages().collect()
+        };
+        for message in messages {
+            self.send(message);
+        }
+    }
+
     /// Clicks the widget with `id` and handles what it reports.
     fn click_id(&mut self, id: iced::widget::Id) {
         let messages: Vec<Message> = {
@@ -425,6 +439,15 @@ fn the_page_lays_out_its_sections_under_the_header() {
 fn the_back_chevron_pops_or_goes_home() {
     let mut page = Setup::new().mount();
     page.click("Back");
+    assert_eq!(page.navigations, [Navigation::PopOrGo(Route::Home)]);
+}
+
+/// Escape is the back chevron's, as on every page with one: it did
+/// nothing.
+#[test]
+fn escape_pops_or_goes_home_as_the_back_chevron_does() {
+    let mut page = Setup::new().mount();
+    page.escape();
     assert_eq!(page.navigations, [Navigation::PopOrGo(Route::Home)]);
 }
 
@@ -1600,6 +1623,17 @@ fn licenses_opens_the_license_page_and_its_back_returns_to_settings() {
     page.click_id(licenses::BACK);
     assert!(!page.screen.licenses_open());
     assert!(page.shows("Check for updates"));
+    assert!(page.navigations.is_empty(), "Settings stays");
+}
+
+/// Escape on the license page is its back button's: back to Settings, and
+/// no further (the page ignored the key).
+#[test]
+fn escape_on_the_license_page_returns_to_settings() {
+    let mut page = Setup::new().mount();
+    page.click("Licenses");
+    page.escape();
+    assert!(!page.screen.licenses_open());
     assert!(page.navigations.is_empty(), "Settings stays");
 }
 

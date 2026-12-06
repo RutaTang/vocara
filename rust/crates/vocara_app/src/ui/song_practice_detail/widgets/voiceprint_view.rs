@@ -143,18 +143,21 @@ const H1H2_SPAN_DB: f64 = 16.0;
 /// session's): its peak at 2.6–3.8 kHz over its peak from 50 Hz to 2 kHz.
 /// The two read different numbers for one take. The tip called Ring the
 /// "singer's-formant ring" beside a Summary card named the Singer's
-/// formant, as if one measure read two values.
+/// formant, as if one measure read two values. Each tip then named its own
+/// band and called the other's "the same ring", though the bands differ:
+/// each names the other's band now. Both are sentences, and end as the
+/// app's sentence tips do, with a full stop.
 pub const RING_TIP: &str = "Ring: how strong the voice\u{2019}s ring at 2\u{2013}4 kHz is \
     against its strongest harmonic below 2 kHz, moment by moment; higher carries more. The \
-    Singer\u{2019}s formant weighs the same ring on the average spectrum instead, so the two \
-    read different numbers: compare each with itself";
+    Singer\u{2019}s formant weighs a narrower band, 2.6\u{2013}3.8 kHz, on the average \
+    spectrum instead, so the two read different numbers: compare each with itself.";
 
 /// The Singer's formant readout's tooltip, in the LTAS tab and on the
 /// Summary's card (see [`RING_TIP`]).
 pub const SINGERS_FORMANT_TIP: &str = "Singer\u{2019}s formant: how strong the ring at \
     2.6\u{2013}3.8 kHz is against the strongest harmonic below 2 kHz, on the average \
-    spectrum; higher carries more. Ring, in Timbre, weighs the same ring moment by \
-    moment instead, so the two read different numbers: compare each with itself";
+    spectrum; higher carries more. Ring, in Timbre, weighs a wider band, 2\u{2013}4 kHz, \
+    moment by moment instead, so the two read different numbers: compare each with itself.";
 
 /// The H1−H2 readout's tooltip, Live and Take.
 const H1H2_TIP: &str =
@@ -1570,12 +1573,14 @@ fn metrics_bar<'a>(
 }
 
 /// A take's timbre readout's tip: `what` it reads, then where it reads "—"
-/// (the frames its curve leaves out too). It read "—" beside the pitch on a
-/// note's first frames with nothing saying why.
+/// (the frames its curve leaves out too), a sentence ending in a full stop
+/// as `what` may. It read "—" beside the pitch on a note's first frames
+/// with nothing saying why.
 pub fn take_timbre_tip(what: &str) -> String {
+    let what = what.strip_suffix('.').unwrap_or(what);
     format!(
         "{what}. Reads \u{201C}\u{2014}\u{201D} where no note is held: between notes, and as a \
-         note starts, ends or changes pitch"
+         note starts, ends or changes pitch."
     )
 }
 
@@ -1622,7 +1627,8 @@ fn f0_chip<'a>(hz: f64) -> Element<'a, Message> {
 }
 
 /// `_Metric`: one timbre readout — the value at the playhead (or live) and
-/// the average, keyed to its curve by `color`.
+/// the average, keyed to its curve by `color`. Both in dB: the average read
+/// "avg −12.5" under "−10.0 dB", and beside the Summary's "−63 dB".
 fn metric_chip<'a>(
     label: &'static str,
     tip: impl Into<String>,
@@ -1634,7 +1640,7 @@ fn metric_chip<'a>(
         if v.is_nan() {
             "—".to_string()
         } else {
-            to_string_as_fixed(v, 1).replacen('-', "−", 1)
+            format!("{} dB", to_string_as_fixed(v, 1).replacen('-', "−", 1))
         }
     };
     let value = if value.is_nan() {

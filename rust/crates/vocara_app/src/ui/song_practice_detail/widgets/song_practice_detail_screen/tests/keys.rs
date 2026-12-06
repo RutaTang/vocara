@@ -231,9 +231,8 @@ fn the_note_editor_holds_the_keyboard() {
     assert!(h.dialog.is_none(), "no delete asked");
 }
 
-// A focused field's keys are its own: Space types, and Escape, which the
-// lyrics editor lets go by as it gives up the focus, does not also let go
-// of the clip.
+// A focused field's keys are its own: Space types, and Escape, the
+// editor's Cancel there, does not also let go of the clip.
 #[test]
 fn the_lyrics_editor_keeps_its_keys() {
     let (mut h, _) = clip_selected();
@@ -264,4 +263,57 @@ fn the_lyrics_editor_keeps_its_keys() {
         h.vm().selected_clip_id().is_some(),
         "the clip stays selected"
     );
+    assert_eq!(
+        h.vm().lyrics_mode(),
+        crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::LyricsMode::Read,
+        "nothing typed to lose: the editor closed"
+    );
+}
+
+// Escape did nothing in the lyrics editor but take the focus out of its
+// field. As in the technique editor it is the editor's Cancel, asking
+// first over changed text: in its field at once, and outside it once
+// nothing else on the page takes it (a selected clip is let go of first).
+// The discard prompt's own Escape keeps editing (the app's dialogs take
+// every key: `app`'s tests).
+#[test]
+fn escape_is_the_lyrics_editors_cancel() {
+    use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::LyricsMode;
+    use crate::ui::technique_library::widgets::technique_detail_screen::DISCARD_TITLE;
+    let (mut h, _) = clip_selected();
+    h.click("Paste lyrics");
+    h.send(Message::Lyrics(lyrics_panel::Message::PastedLyrics(Some(
+        "First line".into(),
+    ))));
+    assert_eq!(h.vm().lyrics_mode(), LyricsMode::Edit);
+    let asks = |h: &Harness| matches!(h.dialog(), Dialog::Confirm(d) if d.title == DISCARD_TITLE);
+
+    // In the field: the first Escape asks.
+    let mut ui = LiveUi::new(h.size);
+    let field = ui
+        .find(h.screen.view(), h.screen.lyrics.editor_id())
+        .expect("the lyrics editor")
+        .bounds();
+    ui.point_at(field.center());
+    let focused = ui.run(h.screen.view(), [live_ui::press(), live_ui::release()]);
+    h.feed(focused);
+    tap(&mut h, &mut ui, Named::Escape);
+    assert!(asks(&h), "the pasted text is unsaved");
+    h.answer(DialogResult::Confirmed(false));
+    assert_eq!(h.vm().lyrics_mode(), LyricsMode::Edit, "kept editing");
+    assert!(h.vm().selected_clip_id().is_some());
+
+    // Outside it, the selected clip first, then the editor.
+    let mut ui = LiveUi::new(h.size);
+    tap(&mut h, &mut ui, Named::Escape);
+    assert!(h.dialog.is_none());
+    assert_eq!(h.vm().selected_clip_id(), None, "let go of the clip");
+    assert_eq!(h.vm().lyrics_mode(), LyricsMode::Edit);
+    tap(&mut h, &mut ui, Named::Escape);
+    assert!(asks(&h));
+    h.answer(DialogResult::Confirmed(true));
+    assert_eq!(h.vm().lyrics_mode(), LyricsMode::Read, "discarded");
+    assert!(!h.vm().has_lyrics(), "nothing saved");
+    // The reader has no Cancel: Escape there does nothing.
+    assert!(tap(&mut h, &mut ui, Named::Escape).is_empty());
 }

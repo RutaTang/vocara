@@ -96,6 +96,7 @@ use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::gesture;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
+use crate::ui::core::widgets::on_escape::on_escape_back;
 use crate::ui::core::widgets::slide::{cupertino, slide, PAGE_TRANSITION};
 use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -1210,8 +1211,10 @@ impl Screen for SettingsScreen {
     }
 
     fn view(&self) -> Element<'_, Message> {
+        // Escape is its back button's, as on every page with one: it did
+        // nothing. (The licenses page has its own, over this one.)
         let settings = || -> Element<'_, Message> {
-            column![
+            let page = column![
                 header(),
                 scrollable(self.body())
                     .id(SCROLL)
@@ -1219,8 +1222,8 @@ impl Screen for SettingsScreen {
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .fading(),
-            ]
-            .into()
+            ];
+            on_escape_back(page, Message::Back)
         };
         let route = self.licenses_route.as_ref().map(|r| cupertino(r, self.now));
         // Settings is the first of a stack whether a license page slides

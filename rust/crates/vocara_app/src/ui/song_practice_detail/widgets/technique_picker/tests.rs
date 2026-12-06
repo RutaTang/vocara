@@ -517,3 +517,49 @@ fn down_past_the_lists_bottom_asks_for_a_scroll_and_a_search_for_the_top() {
     let _ = picker.update(Message::Query("Technique".into()));
     assert_eq!(picker.reveal, Some(0.0), "a new search starts at the top");
 }
+
+// ------------------------------------------------- already added
+
+// Picked twice at the same time, a technique stacked two identical
+// markers. One already marked where this one lands shows a check and
+// "Added", takes no tap and is not picked; the keyboard passes it over.
+#[test]
+fn a_technique_already_marked_here_shows_as_added_and_is_not_picked() {
+    let mut picker = TechniquePicker::new(DEFAULT_TITLE).marked(["t1".to_string()]);
+    picker.loaded(Some(library()));
+    let mut ui = iced_test::simulator(picker.view());
+    // Twang's row is the added one: the only row with the label.
+    let twang = ui.find("Twang").expect("Twang").bounds();
+    let added = ui.find(ADDED).expect("the label").bounds();
+    assert!(
+        (twang.y..twang.y + 34.0).contains(&added.center_y()),
+        "{twang:?} {added:?}"
+    );
+    ui.click("Twang").expect("the row");
+    ui.click("Mixed voice").expect("the row");
+    assert_eq!(
+        ui.into_messages().collect::<Vec<_>>(),
+        [Message::Pick("t2".into())],
+        "Twang takes no tap"
+    );
+    assert_eq!(
+        picker.update(Message::Pick("t1".into())),
+        None,
+        "still open"
+    );
+
+    // The highlight starts past it and Up does not go back to it.
+    assert_eq!(picker.highlighted().map(|t| t.id.as_str()), Some("t2"));
+    let _ = picker.update(Message::Previous);
+    assert_eq!(picker.highlighted().map(|t| t.id.as_str()), Some("t2"));
+    let _ = picker.update(Message::Next);
+    assert_eq!(picker.highlighted().map(|t| t.id.as_str()), Some("t3"));
+    // A search that finds only it: nothing to pick with Return.
+    let _ = picker.update(Message::Query("twang".into()));
+    assert_eq!(picker.highlighted(), None);
+    assert_eq!(keys(&mut picker, &[Named::Enter]), None);
+    // Unmarked, it is a row like the others.
+    let picker = loaded(Some(library()));
+    assert!(!shows(&picker, ADDED));
+    assert_eq!(picker.highlighted().map(|t| t.id.as_str()), Some("t1"));
+}

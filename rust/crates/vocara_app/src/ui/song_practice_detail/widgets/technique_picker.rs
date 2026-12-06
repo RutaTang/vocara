@@ -26,9 +26,15 @@
 //! app's other empty states offer their next step: the picker closes and
 //! the screen opens the library over the page ([`TechniquePicker::opens_library`]).
 //!
+//! A technique already marked where this one lands (the same take, the
+//! same time or range) shows a check and "Added" and cannot be picked
+//! again ([`TechniquePicker::marked`]): picked twice, it stacked two
+//! identical markers that read as one in the lane and twice in the list.
+//!
 //! The keyboard picks too, as a macOS search list does: one row is
 //! highlighted (the first match, while the search changes), Up and Down
-//! move the highlight, and Return picks it. The card's top stays put while
+//! move the highlight, and Return picks it. Like a menu's disabled items,
+//! the rows already added are passed over. The card's top stays put while
 //! the list grows and shrinks under the search, so the field does not move
 //! under the caret as the user types.
 
@@ -116,6 +122,8 @@ pub struct TechniquePicker {
     library_button: bool,
     /// The picker closed to open the library.
     opens_library: bool,
+    /// The techniques (their ids) already marked where this one lands.
+    marked: Vec<String>,
 }
 
 impl TechniquePicker {
@@ -133,7 +141,43 @@ impl TechniquePicker {
             reveal: None,
             library_button: true,
             opens_library: false,
+            marked: Vec::new(),
         }
+    }
+
+    /// The techniques (their ids) already marked where the picked one
+    /// lands: shown as added, and not picked again.
+    pub fn marked(mut self, ids: impl IntoIterator<Item = String>) -> Self {
+        self.marked = ids.into_iter().collect();
+        self
+    }
+
+    /// Whether `t` is already marked where the picked one lands.
+    fn is_marked(&self, t: &Technique) -> bool {
+        self.marked.contains(&t.id)
+    }
+
+    /// The row a highlight at `from` moves to, as the filtered list stands:
+    /// the nearest one below it (`down`) or above it that can be picked,
+    /// or `from` when there is none.
+    fn step_from(&self, from: usize, down: bool) -> usize {
+        let filtered = self.filtered();
+        let addable = |i: &usize| !self.is_marked(filtered[*i]);
+        let next = if down {
+            (from + 1..filtered.len()).find(addable)
+        } else {
+            (0..from.min(filtered.len())).rev().find(addable)
+        };
+        next.unwrap_or(from)
+    }
+
+    /// The row highlighted as a list appears: its first that can be picked.
+    fn first_highlight(&self) -> usize {
+        let filtered = self.filtered();
+        filtered
+            .iter()
+            .position(|t| !self.is_marked(t))
+            .unwrap_or(0)
     }
 
     /// Whether an empty library offers its button to the library (it does
@@ -167,7 +211,7 @@ impl TechniquePicker {
     pub fn loaded(&mut self, list: Option<Vec<Technique>>) {
         self.failed = list.is_none();
         self.all = Some(list.unwrap_or_default());
-        self.highlight = 0;
+        self.highlight = self.first_highlight();
     }
 
     /// Whether the library is still loading.
@@ -198,12 +242,15 @@ impl TechniquePicker {
         all.iter().filter(|t| matches(t)).collect()
     }
 
-    /// The highlighted technique: the first match until Up or Down moves
-    /// the highlight.
+    /// The highlighted technique: the first match that can be picked until
+    /// Up or Down moves the highlight; none when every match is added.
     pub fn highlighted(&self) -> Option<&Technique> {
         let filtered = self.filtered();
         let last = filtered.len().checked_sub(1)?;
-        filtered.get(self.highlight.min(last)).copied()
+        filtered
+            .get(self.highlight.min(last))
+            .copied()
+            .filter(|t| !self.is_marked(t))
     }
 
     /// Where the list scrolls so the highlighted row shows whole, if it does
@@ -236,18 +283,18 @@ impl TechniquePicker {
             Message::Query(query) => {
                 // A new search highlights its first match, at the top.
                 self.query = query;
-                self.highlight = 0;
+                self.highlight = self.first_highlight();
                 self.reveal = Some(0.0);
                 None
             }
             Message::Previous => {
-                self.highlight = self.highlight.saturating_sub(1);
+                self.highlight = self.step_from(self.highlight, false);
                 self.reveal = self.reveal_highlight();
                 None
             }
             Message::Next => {
                 let last = self.filtered().len().saturating_sub(1);
-                self.highlight = (self.highlight + 1).min(last);
+                self.highlight = self.step_from(self.highlight.min(last), true);
                 self.reveal = self.reveal_highlight();
                 None
             }
@@ -261,10 +308,12 @@ impl TechniquePicker {
                 self.opens_library = self.library_button;
                 Some(None)
             }
+            // One already added stays as it is: the picker stays open.
             Message::Pick(id) => self
                 .all
                 .as_ref()
                 .and_then(|all| all.iter().find(|t| t.id == id))
+                .filter(|t| !self.is_marked(t))
                 .map(|t| Some(t.clone())),
         }
     }
@@ -343,7 +392,7 @@ impl TechniquePicker {
             filtered
                 .into_iter()
                 .enumerate()
-                .map(|(i, t)| technique_row(t, i == highlight)),
+                .map(|(i, t)| technique_row(t, i == highlight, self.is_marked(t))),
         )
         .width(Length::Fill)
         .padding(LIST_PADDING);
@@ -405,7 +454,9 @@ pub const SEARCH_TEXT_INSET: f32 = 9.0 + 14.0 + 7.0;
 /// `_TechniqueRow`: a list row (`HOVER` under the pointer and while
 /// `highlighted`, radius 4), 10 px in: a 14 px `TEXT_SECONDARY` waypoints
 /// glyph, the name (12 px medium) and, when it has tags, them joined by
-/// " · " under it (11 px `TEXT_FAINT`) — one line each.
+/// " · " under it (11 px `TEXT_FAINT`) — one line each. One already
+/// `added` here ends in a check and "Added" (11 px `TEXT_FAINT`) and takes
+/// no tap, with no hover.
 /// A row's height, as [`technique_row`] lays it out: its 6 px padding above
 /// and below, the name's line, and the tags' line when it has tags.
 fn row_height(t: &Technique) -> f32 {
@@ -437,7 +488,7 @@ fn reveal(heights: &[f32], index: usize, offset: f32, viewport: f32) -> Option<f
     }
 }
 
-fn technique_row(t: &Technique, highlighted: bool) -> Element<'_, Message> {
+fn technique_row(t: &Technique, highlighted: bool, added: bool) -> Element<'_, Message> {
     let mut labels = column![name_tooltip(
         studio_text(t.name.as_str())
             .size(theme::type_scale::BODY)
@@ -462,20 +513,35 @@ fn technique_row(t: &Technique, highlighted: bool) -> Element<'_, Message> {
             &tags,
         ));
     }
-    button(
-        row![
-            icons::icon(Icon::Waypoints, 14.0, Studio::TEXT_SECONDARY),
-            labels,
-        ]
-        .spacing(10)
-        .align_y(Vertical::Center),
-    )
-    .width(Length::Fill)
-    .padding([6, 10])
-    .style(move |theme, status| row_style(theme, status, highlighted))
-    .on_press(Message::Pick(t.id.clone()))
-    .into()
+    let mut content = row![
+        icons::icon(Icon::Waypoints, 14.0, Studio::TEXT_SECONDARY),
+        labels,
+    ]
+    .spacing(10)
+    .align_y(Vertical::Center);
+    if added {
+        content = content.push(
+            row![
+                icons::icon(Icon::Check, 12.0, Studio::TEXT_FAINT),
+                text(ADDED)
+                    .size(theme::type_scale::LABEL)
+                    .line_height(Pixels(14.0))
+                    .color(Studio::TEXT_FAINT),
+            ]
+            .spacing(4)
+            .align_y(Vertical::Center),
+        );
+    }
+    button(content)
+        .width(Length::Fill)
+        .padding([6, 10])
+        .style(move |theme, status| row_style(theme, status, highlighted))
+        .on_press_maybe((!added).then(|| Message::Pick(t.id.clone())))
+        .into()
 }
+
+/// What a row already marked where the picked one lands says.
+pub const ADDED: &str = "Added";
 
 /// A list row's face: `HOVER` under the pointer at once, and while it is
 /// the highlighted row, radius 4.
