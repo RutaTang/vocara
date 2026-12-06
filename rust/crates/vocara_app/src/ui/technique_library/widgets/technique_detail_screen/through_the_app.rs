@@ -560,9 +560,13 @@ fn a_library_snack_bar_waits_behind_it() {
 
 // ------------------------------------------------ a video in fullscreen
 
-/// What a drag on the page toolbar's empty area sends.
+/// What a drag on the page toolbar's empty area sends, in a window that
+/// has had no press: each drag here is a fresh window's, whose views are all
+/// new, and those would take its press, at the last drag's spot an instant
+/// after it, for the second of a double click (`just_placed`).
 fn drag_the_bar(app: &App) -> Vec<app::Message> {
     use iced::mouse;
+    crate::ui::core::widgets::last_press::forget();
     let mut ui = ui(app);
     ui.point_at(iced::Point::new(600.0, 10.0));
     let _ = ui.simulate([

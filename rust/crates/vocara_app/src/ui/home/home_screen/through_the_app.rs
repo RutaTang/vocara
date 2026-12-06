@@ -621,8 +621,9 @@ fn a_double_click_on_homes_techniques_leaves_the_library_alone() {
         }
         assert_eq!(app.routes(), [Some(Route::Home), Some(Route::Techniques)]);
         // Its first frame late, as on a slow machine: the library has slid
-        // all the way in by then, under the pointer.
-        let _ = app.update(app::Message::Frame(t0 + PAGE_TRANSITION + 100 * MS));
+        // all the way in by then, under the pointer (the slide runs on the
+        // wall clock from the push).
+        let _ = app.update(app::Message::Frame(Instant::now() + PAGE_TRANSITION));
         let second = t0 + after;
         match frames {
             Some(frames) => {
