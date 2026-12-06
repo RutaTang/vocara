@@ -56,13 +56,48 @@ pub fn copy_name<'a>(source: &str, taken: impl IntoIterator<Item = &'a str>) -> 
 }
 
 /// Whether `name` is one [`copy_name`] gives a copy of what is named
-/// `source` ("`source` copy", "`source` copy 2"), or a copy of one of those
-/// ("`source` copy copy"): a duplicated take's place is after its source's
-/// copies, so the copies read in the order they were made.
+/// `source` ("`source` copy", "`source` copy 2"), or one the app makes of
+/// such a copy: its copy ("`source` copy copy", "`source` copy 2 copy 3")
+/// or a split's second half ("`source` copy (2)"). A duplicated take's
+/// place is after its source's copies, so the copies read in the order
+/// they were made. Only these forms count: any "`source` copy …" did, and
+/// a take the user named "Take 1 copy of the chorus" was taken for a copy
+/// of Take 1, the next copy going under it.
 pub fn is_copy_name(source: &str, name: &str) -> bool {
-    name.strip_prefix(source)
-        .and_then(|rest| rest.strip_prefix(" copy"))
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    let Some(mut rest) = name.strip_prefix(source) else {
+        return false;
+    };
+    let mut copied = false;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix(" copy") {
+            // " copy", or " copy N" as `copy_name` numbers them (from 2).
+            rest = match after.strip_prefix(' ') {
+                Some(n) => {
+                    let digits = n.find(|c: char| !c.is_ascii_digit()).unwrap_or(n.len());
+                    let number = &n[..digits];
+                    if number.is_empty() || number.starts_with('0') || number == "1" {
+                        // " copy" then something else, as "copy of the chorus".
+                        after
+                    } else {
+                        &n[digits..]
+                    }
+                }
+                None => after,
+            };
+            copied = true;
+        } else if let Some(after) = rest.strip_prefix(" (2)").filter(|_| copied) {
+            // A split copy's second half.
+            rest = after;
+        } else {
+            return false;
+        }
+        // What is left goes on with the next form or ends the name: "copyist"
+        // or "copy2" is not a copy.
+        if !rest.is_empty() && !rest.starts_with(' ') {
+            return false;
+        }
+    }
+    copied
 }
 
 #[cfg(test)]
@@ -112,11 +147,38 @@ mod tests {
 
     #[test]
     fn a_copys_name_tells_it_from_a_name_that_only_starts_alike() {
-        for copy in ["Take 1 copy", "Take 1 copy 2", "Take 1 copy copy"] {
+        for copy in [
+            "Take 1 copy",
+            "Take 1 copy 2",
+            "Take 1 copy 12",
+            "Take 1 copy copy",
+            "Take 1 copy 2 copy 3",
+            "Take 1 copy (2)",
+            "Take 1 copy (2) copy",
+        ] {
             assert!(is_copy_name("Take 1", copy), "{copy}");
         }
-        for other in ["Take 1", "Take 12 copy", "Take 1 copyist", "Take 2 copy"] {
+        for other in [
+            "Take 1",
+            "Take 12 copy",
+            "Take 1 copyist",
+            "Take 2 copy",
+            // Names a user types, which no copy is given.
+            "Take 1 copy of the chorus",
+            "Take 1 copy edit",
+            "Take 1 copy 2 final",
+            "Take 1 copy2",
+            "Take 1 copy 1",
+            "Take 1 copy 02",
+            "Take 1 Copy",
+            "Take 1 copy ",
+            // A split's second half, and its copy, are the half's own.
+            "Take 1 (2)",
+            "Take 1 (2) copy",
+        ] {
             assert!(!is_copy_name("Take 1", other), "{other}");
         }
+        assert!(is_copy_name("Verse", "Verse copy"));
+        assert!(!is_copy_name("Verse", "Verse copy edit"));
     }
 }

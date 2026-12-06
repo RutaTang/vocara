@@ -1914,17 +1914,17 @@ impl SongPracticeDetailViewModel {
         );
         // After the source's copies listed under it, so they read in the
         // order they were made: each went right under the source, the
-        // second copy above the first.
-        let mut at = idx + 1;
-        for (i, t) in list.iter().enumerate().skip(idx + 1) {
-            if !beside(t) {
-                continue;
-            }
-            if !name::is_copy_name(&live.display_name, &t.display_name) {
-                break;
-            }
-            at = i + 1;
-        }
+        // second copy above the first. After the last lane named as one,
+        // past any between: a copy renamed since ("Harmony") no longer
+        // reads as one, and stopping at it put the next copy above the
+        // older copies under it. A lane keeps no record of the take it was
+        // copied from, so its name is all there is to go by.
+        let at = list
+            .iter()
+            .enumerate()
+            .skip(idx + 1)
+            .rfind(|(_, t)| beside(t) && name::is_copy_name(&live.display_name, &t.display_name))
+            .map_or(idx + 1, |(i, _)| i + 1);
         let copy = AudioTrack {
             id: new_id(),
             display_name,

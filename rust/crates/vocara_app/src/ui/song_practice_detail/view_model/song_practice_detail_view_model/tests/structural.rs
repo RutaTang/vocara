@@ -2322,6 +2322,73 @@ fn a_copy_is_numbered_past_every_take_shown_beside_it() {
     assert_eq!(names, ["Take 1", "Take 1 copy", "Take 1 copy 2"]);
 }
 
+fn lane_names(s: &Screen) -> Vec<String> {
+    s.practice()
+        .vocal_tracks
+        .iter()
+        .map(|t| t.display_name.clone())
+        .collect()
+}
+
+// A take the user named "Take 1 copy of the chorus" was taken for a copy of
+// Take 1 (any "Take 1 copy …" was), so Take 1's copy went under it instead
+// of right under Take 1.
+#[test]
+fn a_take_only_named_like_a_copy_is_not_one() {
+    let (_f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![
+            take("single", "Take 1", "/pool/take1.wav"),
+            take("chorus", "Take 1 copy of the chorus", "/pool/chorus.wav"),
+            take("two", "Take 2", "/pool/take2.wav"),
+        ])),
+        ..Setup::default()
+    });
+    s.act(|vm| vm.duplicate_track("single"));
+    s.settle();
+    assert_eq!(
+        lane_names(&s),
+        [
+            "Take 1",
+            "Take 1 copy",
+            "Take 1 copy of the chorus",
+            "Take 2"
+        ]
+    );
+}
+
+// Duplicated twice, then the first copy renamed "Harmony": the next copy
+// (named "Take 1 copy" again, the name being free) stopped at "Harmony",
+// above it and above "Take 1 copy 2", the newest copy over the older ones.
+#[test]
+fn a_copy_goes_after_the_older_copies_one_of_them_renamed() {
+    let (_f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![
+            take("single", "Take 1", "/pool/take1.wav"),
+            take("two", "Take 2", "/pool/take2.wav"),
+        ])),
+        ..Setup::default()
+    });
+    for _ in 0..2 {
+        s.act(|vm| vm.duplicate_track("single"));
+        s.settle();
+    }
+    let first = s.practice().vocal_tracks[1].id.clone();
+    s.act(|vm| vm.rename_track(&first, "Harmony"));
+    s.settle();
+    s.act(|vm| vm.duplicate_track("single"));
+    s.settle();
+    assert_eq!(
+        lane_names(&s),
+        [
+            "Take 1",
+            "Harmony",
+            "Take 1 copy 2",
+            "Take 1 copy",
+            "Take 2"
+        ]
+    );
+}
+
 #[test]
 fn a_duplicate_is_of_the_take_as_it_is_once_the_files_are_copied() {
     // Built from the snapshot taken before the copies, it missed a rename and
