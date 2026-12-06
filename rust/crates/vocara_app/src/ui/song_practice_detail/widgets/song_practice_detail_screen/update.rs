@@ -17,11 +17,12 @@ use super::{
 };
 use crate::router::{Navigation, Route};
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, Dialog, DialogMotion, DialogResult};
-use crate::ui::core::widgets::waveform_painter::time_label_among;
+use crate::ui::core::widgets::waveform_painter::{mark_time_label, time_label_among};
 use crate::ui::home::widgets::new_practice_dialog::rename_practice_dialog;
 use crate::ui::snack::{SnackBar, SnackStyle};
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
-    normalize_marker_range, DockTab, Effect, LyricsMode, Reply, RightTab, Started, TechniqueNames,
+    normalize_marker_range, techniques_marked_at, DockTab, Effect, LyricsMode, Reply, RightTab,
+    Started, TechniqueNames,
 };
 use crate::ui::song_practice_detail::widgets::analysis_lanes;
 use crate::ui::song_practice_detail::widgets::bottom_dock::{self, resized_height};
@@ -1337,18 +1338,12 @@ impl SongPracticeDetailScreen {
         end_ms: Option<i64>,
         step: &mut Step,
     ) {
-        let others: Vec<i64> = self
-            .vm
-            .track_by_id(&track_id)
-            .map(|t| t.notes.iter().map(|n| n.position_ms).collect())
-            .unwrap_or_default();
         let editor = NoteEditor::new(
             None,
             millis(start_ms),
             end_ms.map(millis),
             normalize_marker_range,
-        )
-        .among(others);
+        );
         step.task(editor.focus());
         self.open_editor();
         self.note_editor = Some((
@@ -1363,16 +1358,11 @@ impl SongPracticeDetailScreen {
 
     /// `_editNote`.
     fn edit_note(&mut self, track_id: String, note_id: &str, step: &mut Step) {
-        let Some((note, others)) = self.vm.track_by_id(&track_id).and_then(|t| {
-            let note = t.notes.iter().find(|n| n.id == note_id).cloned()?;
-            let others: Vec<i64> = t
-                .notes
-                .iter()
-                .filter(|n| n.id != note_id)
-                .map(|n| n.position_ms)
-                .collect();
-            Some((note, others))
-        }) else {
+        let Some(note) = self
+            .vm
+            .track_by_id(&track_id)
+            .and_then(|t| t.notes.iter().find(|n| n.id == note_id).cloned())
+        else {
             return;
         };
         let editor = NoteEditor::new(
@@ -1380,8 +1370,7 @@ impl SongPracticeDetailScreen {
             self.vm.position(),
             None,
             normalize_marker_range,
-        )
-        .among(others);
+        );
         step.task(editor.focus());
         self.open_editor();
         self.note_editor = Some((
@@ -1467,24 +1456,27 @@ impl SongPracticeDetailScreen {
         step: &mut Step,
     ) {
         let (s, e) = normalize_marker_range(start_ms, end_ms);
-        // Its times as every time and range in the app reads them.
+        // Its time as its marker will read it everywhere: "at 0:15" here
+        // read "0:15.1" in the marker's menu.
+        let at = mark_time_label(s, e);
         let title = match e {
-            Some(e) => format!(
-                "Add technique across {}",
-                crate::ui::core::widgets::waveform_painter::time_range_label(s, e)
-            ),
-            // To the tenth where the second is not enough, as the marker's
-            // menu then reads it: "at 0:15" here, "0:15.1" there.
-            None => format!(
-                "Add technique at {}",
-                time_label_among(s, std::iter::empty())
-            ),
+            Some(_) => format!("Add technique across {at}"),
+            None => format!("Add technique at {at}"),
         };
         self.picker_seq += 1;
         let seq = self.picker_seq;
         // An empty library offers the way to it, unless a take holds the
-        // page.
-        let picker = TechniquePicker::new(title).library_button(!self.vm.take_holds_screen());
+        // page. The techniques already marked just here show as added: a
+        // second, identical marker is not added (the view model's
+        // `add_technique`).
+        let marked = self
+            .vm
+            .track_by_id(&track_id)
+            .map(|t| techniques_marked_at(&t.technique_markers, s, e))
+            .unwrap_or_default();
+        let picker = TechniquePicker::new(title)
+            .library_button(!self.vm.take_holds_screen())
+            .marked(marked);
         step.task(picker.focus());
         self.picker_motion = DialogMotion::opening(Instant::now());
         self.closing_picker = None;
@@ -1595,10 +1587,15 @@ impl SongPracticeDetailScreen {
             return;
         };
         // By its technique's name now, as the marker reads, and its time
-        // as its menu reads it: a take's two Twang markers read alike.
+        // (or its range) as its menu reads it: a take's two Twang markers
+        // read alike.
         let name = self.shown.technique_names.of(&marker).name;
-        let at = time_label_among(marker.position_ms, std::iter::empty());
-        let dialog = ConfirmDialog::new(format!("Remove \u{201c}{name}\u{201d} at {at}?"))
+        let at = mark_time_label(marker.position_ms, marker.end_ms);
+        let at = match marker.end_ms {
+            Some(_) => format!("across {at}"),
+            None => format!("at {at}"),
+        };
+        let dialog = ConfirmDialog::new(format!("Remove \u{201c}{name}\u{201d} {at}?"))
             .body("This removes the technique marker from this take. This cannot be undone.")
             .confirm_label("Remove");
         self.ask(
@@ -2422,7 +2419,7 @@ pub(super) fn removes_counted(named: &[Option<&str>], counts: &[(usize, &str, &s
 
 /// Where a clip starting at `start_ms` starts, beside the other clips of
 /// its take (starting at `others`): to the tenth where the second is not
-/// enough (`time_label_among`), as the note editor's header reads a note.
+/// enough (`time_label_among`).
 pub(super) fn clip_start_label(start_ms: i64, others: impl Iterator<Item = i64>) -> String {
     time_label_among(start_ms, others)
 }

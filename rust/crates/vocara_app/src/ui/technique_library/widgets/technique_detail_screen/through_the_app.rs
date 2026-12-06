@@ -346,7 +346,9 @@ fn escape(app: &mut App) {
 
 /// Escape outside a field is the editor's Cancel: with a change, the
 /// discard prompt (whose own Escape keeps editing), without, back to the
-/// read view. It did nothing, and the editor has no Back.
+/// read view. It did nothing, and the editor has no Back. In the read view
+/// it is the back button's, as on every page with one: it did nothing
+/// there either.
 #[test]
 fn escape_in_the_editor_cancels_it_asking_first_when_changed() {
     let (library, id) = seeded();
@@ -375,9 +377,10 @@ fn escape_in_the_editor_cancels_it_asking_first_when_changed() {
     assert_eq!(app.dialogs(), 0);
     assert!(!technique(&app).1.editing());
     assert!(shows(&app, "Edit") && !shows(&app, EDIT_TITLE));
-    // The read view has no Cancel: Escape there does nothing.
+    // The read view has no Cancel: Escape there goes back, as its back
+    // button does (to the library, under this deep link).
     escape(&mut app);
-    assert!(shows(&app, "Edit"));
+    assert_eq!(app.routes(), [Some(Route::Techniques)]);
 }
 
 // technique_detail_journey_test: 'Edit → drop a WAV example → Save persists
@@ -658,6 +661,13 @@ fn a_fullscreen_video_covers_the_whole_window_and_takes_its_keys() {
                 ))
             )
         )),
+        "{sent:?}"
+    );
+    // The page beneath, whose Escape is Back, has none of it.
+    assert!(
+        !sent
+            .iter()
+            .any(|m| matches!(m, app::Message::Technique(_, Message::Back))),
         "{sent:?}"
     );
     feed(&mut app, sent);

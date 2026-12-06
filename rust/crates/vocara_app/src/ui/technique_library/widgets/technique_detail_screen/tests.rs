@@ -8,7 +8,7 @@
 //! service, an analysis, a recorder; `tests::support`) and fake media
 //! players. Its jobs run here, on the test thread, in order, when a test
 //! says so; a kind can be held back where the Dart test parked its fake on
-//! a completer. The header's settle timer is fired by hand.
+//! a completer.
 
 use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
@@ -28,7 +28,10 @@ use vocara_services::mic_recording_controller::MicRecordingStart;
 
 use super::*;
 use crate::app::library::Library;
-use crate::ui::core::widgets::confirm_dialog::{Dialog, DialogResult};
+use crate::ui::core::widgets::animated::testing::Frames;
+use crate::ui::core::widgets::confirm_dialog::{self, Dialog, DialogResult};
+use crate::ui::core::widgets::held_modifiers::track;
+use crate::ui::core::widgets::pan_zoom::testing::handled_at;
 use crate::ui::technique_library::view_model::technique_detail_view_model::tests::support::{
     example, remote, twang, write_file, FakeMedia, Outcome, Setup, StartMode, ID,
 };
@@ -192,12 +195,6 @@ impl Harness {
         self.settle();
     }
 
-    /// The header's settle time is up.
-    fn settle_header(&mut self) {
-        let seq = self.screen.settle_seq;
-        self.send(Message::HeaderSettled(seq));
-    }
-
     /// The open dialog.
     fn dialog(&self) -> &Dialog {
         &self.dialog.as_ref().expect("a dialog is open").dialog
@@ -261,11 +258,10 @@ impl Harness {
             .count()
     }
 
-    /// Opens the editor, as a tap on Edit does, and lets the header settle.
+    /// Opens the editor, as a tap on Edit does.
     fn edit(&mut self) {
         self.click("Edit");
         self.settle();
-        self.settle_header();
         assert!(self.screen.editing(), "the editor opened");
     }
 
@@ -431,30 +427,91 @@ fn edit_opens_the_form_with_cancel_and_save_in_the_header() {
     assert_eq!(h.screen.form().map(EditForm::name), Some("Twang"));
 }
 
-// The header ignores taps for a double-tap's span after it switches: its
-// buttons trade places there (view's Delete sits where Save was), so a
-// double-click on Save opened the Delete dialog, and a double-click on Edit
-// cancelled the edit it opened.
+// The header's buttons trade places as it switches modes (the read view's
+// trash where Save was), and each takes no click that would be the second
+// of the double click that switched it: a double click on Save, its clicks
+// 400 or 450 ms apart, asked to delete the technique it had just saved.
+// Once the system's double-click interval is over, a click there is meant.
 #[test]
-fn the_header_ignores_a_double_click_across_a_mode_switch() {
-    let mut h = Harness::loaded(Setup::new(twang(ID, vec![])));
-    h.click("Edit");
-    assert!(h.screen.editing());
-    // The second click of the double-click lands on Cancel.
-    h.click("Cancel");
-    assert!(h.screen.editing(), "the edit it opened stays open");
-    h.settle_header();
-    h.click("Save");
-    h.settle();
-    assert!(!h.screen.editing(), "saved, back in the read view");
-    // The second click of a double-click on Save lands on Delete.
-    h.click(DELETE_TIP);
-    h.settle();
-    assert!(h.dialog.is_none(), "no Delete dialog");
-    h.settle_header();
-    h.click(DELETE_TIP);
-    h.settle();
-    assert!(matches!(h.dialog(), Dialog::Confirm(d) if d.title == "Delete \u{201c}Twang\u{201d}?"));
+fn a_double_click_on_save_does_not_reach_the_trash_that_takes_its_place() {
+    let settle = confirm_dialog::settle();
+    let ms = Duration::from_millis;
+    // What the second click, `after` the first, left.
+    let double_click = |after: Duration| {
+        let mut h = Harness::loaded(Setup::new(twang(ID, vec![])));
+        h.edit();
+        let save = h.find("Save").expect("Save").center();
+        let mut clicks = PressedAt::new(&h, save);
+        let saved = clicks.click(&h, Duration::ZERO);
+        assert!(matches!(saved[..], [Message::Save]), "{saved:?}");
+        h.feed(saved);
+        h.settle();
+        assert!(!h.screen.editing(), "saved, back in the read view");
+        let trash = h.find(DELETE_TIP).expect("the trash");
+        assert!(
+            trash.x <= save.x && save.x <= trash.x + trash.width,
+            "the trash under the pointer: {trash:?}, {save:?}"
+        );
+        clicks.frame(&h, ms(40));
+        let second = clicks.click(&h, after);
+        h.feed(second);
+        h.settle();
+        h
+    };
+    for after in [ms(80), ms(400), ms(450), settle - ms(1)] {
+        let h = double_click(after);
+        assert!(h.dialog.is_none(), "no Delete dialog {after:?} after");
+        assert!(!h.screen.editing());
+    }
+    let h = double_click(settle);
+    assert!(
+        matches!(h.dialog(), Dialog::Confirm(d) if d.title == "Delete \u{201c}Twang\u{201d}?"),
+        "a click once the interval is over is meant"
+    );
+}
+
+/// Clicks on the page at one point, on a window that keeps the page's
+/// widget state from frame to frame as the app's does, timed from when the
+/// first came: each press taken in by the app's root (`last_press`).
+struct PressedAt {
+    window: Frames,
+    t0: iced::time::Instant,
+}
+
+impl PressedAt {
+    fn new(h: &Harness, at: Point) -> Self {
+        let t0 = iced::time::Instant::now();
+        let mut window = Frames::new(Size::new(TALL.width, 900.0));
+        window.point_at(at);
+        // Drawn long before.
+        let _ = window.frame(track(h.screen.view()), &[], t0 - Duration::from_secs(5));
+        Self { window, t0 }
+    }
+
+    /// A frame of the page `after` the first click.
+    fn frame(&mut self, h: &Harness, after: Duration) {
+        let _ = self
+            .window
+            .frame(track(h.screen.view()), &[], self.t0 + after);
+    }
+
+    /// A click `after` the first: what it published.
+    fn click(&mut self, h: &Harness, after: Duration) -> Vec<Message> {
+        use iced::mouse::{Button, Event as Mouse};
+        let at = self.t0 + after;
+        let click = [
+            IcedEvent::Mouse(Mouse::ButtonPressed(Button::Left)),
+            IcedEvent::Mouse(Mouse::ButtonReleased(Button::Left)),
+        ];
+        let (_, messages) = handled_at(at, || {
+            self.window
+                .frame_messages(track(h.screen.view()), &click, at)
+        });
+        messages
+            .into_iter()
+            .filter(|m| !matches!(m, Message::Media(media_section::Message::Hover(..))))
+            .collect()
+    }
 }
 
 // technique_detail_layout_test: 'dropping only unsupported files reports
@@ -816,6 +873,40 @@ fn save_while_an_example_take_records_keeps_cancel_and_the_form_frozen() {
     assert!(!h.shows("Cancel"), "back in the read view");
 }
 
+// The editor opens with its Name field focused, and the first Escape there
+// only took the focus out of the field: a second was needed. As a sheet's
+// Cancel answers Escape in its field, the first is the editor's Cancel,
+// asking first over a change.
+#[test]
+fn escape_in_a_field_of_the_editor_is_its_cancel() {
+    use iced::keyboard::{key::Named, Key};
+    let escape_in = |h: &Harness, field: widget::Id| -> Vec<Message> {
+        let mut ui = h.ui();
+        ui.click(field).expect("the field");
+        let _ = ui.tap_key(Key::Named(Named::Escape));
+        ui.into_messages().collect()
+    };
+    let mut h = Harness::loaded(Setup::new(twang(ID, vec![])));
+    h.edit();
+    let messages = escape_in(&h, NAME_FIELD);
+    assert!(
+        messages.iter().any(|m| matches!(m, Message::Cancel)),
+        "{messages:?}"
+    );
+    h.feed(messages);
+    assert!(!h.screen.editing(), "nothing changed: closed at once");
+
+    h.edit();
+    h.send(Message::Field(LineField::Name, "Changed".into()));
+    let messages = escape_in(&h, ProseField::Summary.id());
+    h.feed(messages);
+    assert!(
+        matches!(h.dialog(), Dialog::Confirm(d) if d.title == DISCARD_TITLE),
+        "a change: asks first"
+    );
+    assert!(h.screen.editing());
+}
+
 // The editor's Cancel: a clean form closes at once; a dirty one asks first,
 // and "Keep editing" keeps it (technique_detail_journey_test's Cancel).
 #[test]
@@ -825,7 +916,6 @@ fn cancel_asks_before_discarding_typed_edits() {
     h.click("Cancel");
     assert!(h.dialog.is_none(), "nothing to lose: no prompt");
     assert!(!h.screen.editing());
-    h.settle_header();
 
     h.edit();
     h.send(Message::Field(LineField::Name, "Should Not Persist".into()));

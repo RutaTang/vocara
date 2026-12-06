@@ -41,6 +41,7 @@ use crate::ui::core::widgets::controls::{
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
+use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::line_icon::glyphs;
 use crate::ui::core::widgets::pan_zoom::{self, Held, Scroll};
 use crate::ui::core::widgets::slide::inert;
@@ -50,8 +51,7 @@ use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::toolbar::window_backdrop;
 use crate::ui::core::widgets::visible_drop_target::{unclaimed_drop, visible_drop_target};
 use crate::ui::core::widgets::waveform_painter::{
-    crisp, line_runs, playhead_x, time_label_among, time_range_label, PlayheadPainter,
-    TimelineGridPainter,
+    crisp, line_runs, mark_time_label, playhead_x, PlayheadPainter, TimelineGridPainter,
 };
 use crate::ui::core::widgets::wrap::Wrap;
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
@@ -258,32 +258,33 @@ impl SongPracticeDetailScreen {
         let separation = vm
             .is_separating()
             .then(|| separation_overlay(vm.separation_progress(), vm.can_cancel_separation()));
-        // A closed one takes the open one's slot as it goes, taking no input.
+        // A closed one takes the open one's slot as it goes, taking no
+        // input. As it goes, and once it has gone, what it uncovers takes
+        // no second click of the double click that closed it (`closed`):
+        // a double click on Add pinned the note, then pressed the lane
+        // under the card, which opened another.
         let now = self.dialog_now;
         let editor = match (&self.note_editor, &self.closing_editor) {
-            (Some((editor, _)), _) => Some(
-                editor
-                    .view_at(self.editor_motion.fade(now))
-                    .map(Message::NoteEditor),
-            ),
-            (None, Some(going)) => Some(inert(
+            (Some((editor, _)), _) => editor
+                .view_at(self.editor_motion.fade(now))
+                .map(Message::NoteEditor),
+            (None, Some(going)) => closed(inert(
                 going.0.view_at(going.1.fade(now)).map(Message::NoteEditor),
             )),
-            (None, None) => None,
+            (None, None) => closed(Space::new()),
         };
         let picker = match (&self.picker, &self.closing_picker) {
-            (Some(open), _) => Some(
-                open.picker
-                    .view_at(self.picker_motion.fade(now))
-                    .map(Message::TechniquePicker),
-            ),
-            (None, Some(going)) => Some(inert(
+            (Some(open), _) => open
+                .picker
+                .view_at(self.picker_motion.fade(now))
+                .map(Message::TechniquePicker),
+            (None, Some(going)) => closed(inert(
                 going
                     .0
                     .view_at(going.1.fade(now))
                     .map(Message::TechniquePicker),
             )),
-            (None, None) => None,
+            (None, None) => closed(Space::new()),
         };
         let layers = stack![
             container(content)
@@ -301,20 +302,29 @@ impl SongPracticeDetailScreen {
                     .view()
                     .map(|snacks| click_through(snacks.map(super::snack_message)))
             ),
-            slot(editor),
-            slot(picker),
+            editor,
+            picker,
         ];
         // The keys nothing on the page took (`shortcuts`): Space is the
         // play button's (nothing while it is dead), Delete and Escape act on
-        // the selected clip.
+        // the selected clip. With none selected, Escape is the open lyrics
+        // editor's Cancel, as it is in its field (`lyrics_panel`), its
+        // discard prompt included: it did nothing there.
         let play = controls(&self.transport_bar(practice))
             .play
             .map(Message::Transport);
         let clip_selected = vm.selected_clip_id().is_some();
+        let lyrics_editing = vm.lyrics_open()
+            && vm.right_tab() == RightTab::Lyrics
+            && vm.lyrics_mode() == LyricsMode::Edit
+            && !vm.lyrics_focus();
         let layers = page_shortcuts(layers, move |key| match key {
             Shortcut::PlayPause => play.clone(),
             Shortcut::DeleteClip => clip_selected.then_some(Message::DeleteSelectedClip),
-            Shortcut::Deselect => clip_selected.then_some(Message::DeselectClip),
+            Shortcut::Deselect if clip_selected => Some(Message::DeselectClip),
+            Shortcut::Deselect => lyrics_editing.then_some(Message::Lyrics(
+                lyrics_panel::Message::SetLyricsMode(lyrics_panel::LyricsMode::Read),
+            )),
         });
         // A drop beside every zone (the transport, the inspector, the
         // dock): said where audio goes, not let go without a word.
@@ -723,20 +733,20 @@ impl SongPracticeDetailScreen {
         // A note by its first words; a marker by its technique's name,
         // whole, which its row cuts in the middle as names are cut: two
         // long names that start alike read the same cut to first words.
-        let entry =
-            |at: i64, others: &mut dyn Iterator<Item = i64>, text: &str, action: MarkerAction| {
-                let name = matches!(action, MarkerAction::ShowMarker(_));
-                ClusterEntry {
-                    time: time_label_among(at, others),
-                    text: if name {
-                        text.to_string()
-                    } else {
-                        first_words(text)
-                    },
-                    action,
-                    name,
-                }
-            };
+        // Each by its time as everywhere else (`mark_time_label`).
+        let entry = |(start, end): (i64, Option<i64>), text: &str, action: MarkerAction| {
+            let name = matches!(action, MarkerAction::ShowMarker(_));
+            ClusterEntry {
+                time: mark_time_label(start, end),
+                text: if name {
+                    text.to_string()
+                } else {
+                    first_words(text)
+                },
+                action,
+                name,
+            }
+        };
         let names = &self.shown.technique_names;
         match self.menu.as_ref()? {
             OpenMenu::NoteCluster { ids, .. } => {
@@ -747,11 +757,8 @@ impl SongPracticeDetailScreen {
                 let entries = notes
                     .iter()
                     .map(|n| {
-                        let mut others =
-                            notes.iter().filter(|o| o.id != n.id).map(|o| o.position_ms);
                         entry(
-                            n.position_ms,
-                            &mut others,
+                            (n.position_ms, n.end_ms),
                             &n.content,
                             MarkerAction::EditNote(n.id.clone()),
                         )
@@ -767,13 +774,8 @@ impl SongPracticeDetailScreen {
                 let entries = markers
                     .iter()
                     .map(|m| {
-                        let mut others = markers
-                            .iter()
-                            .filter(|o| o.id != m.id)
-                            .map(|o| o.position_ms);
                         entry(
-                            m.position_ms,
-                            &mut others,
+                            (m.position_ms, m.end_ms),
                             names.of(m).name,
                             MarkerAction::ShowMarker(m.id.clone()),
                         )
@@ -786,10 +788,7 @@ impl SongPracticeDetailScreen {
                     .technique_markers
                     .iter()
                     .find(|m| m.id == *marker_id)?;
-                let time = match m.end_ms {
-                    Some(end) if end > m.position_ms => time_range_label(m.position_ms, end),
-                    _ => time_label_among(m.position_ms, std::iter::empty()),
-                };
+                let time = mark_time_label(m.position_ms, m.end_ms);
                 // By its technique's name now; a technique deleted from
                 // the library has nothing to open.
                 let name = names.of(m);
@@ -1128,6 +1127,17 @@ pub const SCROLLBAR_HEIGHT: f32 = 10.0;
 /// An overlay's slot in the page's stack: the layer, or nothing in its place.
 fn slot(layer: Option<Element<'_, Message>>) -> Element<'_, Message> {
     layer.unwrap_or_else(|| Space::new().into())
+}
+
+/// The slot of a modal (the note editor, the technique picker) once it has
+/// closed: `going` (the closed one fading out, or nothing) over the whole
+/// page, newly in place, taking no click that would be the second of the
+/// double click that closed it, from what it uncovers (`just_placed`).
+fn closed<'a>(going: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    just_placed(
+        "closed",
+        container(going).width(Length::Fill).height(Length::Fill),
+    )
 }
 
 /// `_NoWorkspace`: `child` centred under a bar with the transport's back
