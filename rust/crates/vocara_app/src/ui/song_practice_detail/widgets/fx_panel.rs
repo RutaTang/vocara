@@ -100,7 +100,7 @@ use super::mixer_shared::{keyed_row, popup_face, tap, MenuItem, Opens, PopupMenu
 use crate::ui::core::theme::{self, font, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::controls::{
-    draw_thin_slider, parameter_row, power_colors, thin_slider_knob_x, thin_slider_value,
+    draw_thin_slider, parameter_row, power_colors, switched, thin_slider_knob_x, thin_slider_value,
     with_reset_hint, SliderGrip, KNOB, KNOB_GRAB_SLACK, POWER_SIZE, SLIDER_FILL,
 };
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable};
@@ -1090,7 +1090,8 @@ fn power_toggle<'a>(on: bool, on_tap: Vec<Message>) -> Element<'a, Message> {
     .height(POWER_SIZE)
     .align((0.0, 0.0))
     .style(move |hovered| Decoration::fill(power_colors(on, hovered).0, POWER_SIZE / 2.0));
-    tap(face, on_tap, Some(mouse::Interaction::Pointer))
+    // A double click leaves the effect as its first click did (`switched`).
+    switched(on, tap(face, on_tap, Some(mouse::Interaction::Pointer)))
 }
 
 /// An FX parameter's readout, with a true minus sign. Below 10 Hz or 10 ms

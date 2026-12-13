@@ -1343,12 +1343,12 @@ fn lyrics_toolbar<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
                     Message::BrowseImport,
                     false
                 ),
-                panel_button(
-                    panel_glyphs::EDIT,
-                    EDIT_TIP,
-                    toggle(LyricsMode::Edit),
-                    mode == LyricsMode::Edit
-                ),
+                // Edit and Sync are toggles: a double click leaves the
+                // editor or the sync list open (`switched`).
+                icon_button(panel_glyphs::EDIT, toggle(LyricsMode::Edit))
+                    .panel()
+                    .tooltip(EDIT_TIP)
+                    .toggle(mode == LyricsMode::Edit),
                 // Nothing saved yet has no lines to sync.
                 icon_button(panel_glyphs::SYNC, toggle(LyricsMode::Sync))
                     .panel()
@@ -1357,7 +1357,7 @@ fn lyrics_toolbar<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
                     } else {
                         SYNC_SAVE_FIRST_TIP
                     })
-                    .active(mode == LyricsMode::Sync)
+                    .toggle(mode == LyricsMode::Sync)
                     .enabled(data.has_lyrics),
                 panel_button(
                     panel_glyphs::FOCUS,

@@ -1289,7 +1289,13 @@ fn the_meter_bar_polls_at_20_hz_until_still_then_waits() {
     let fx = with(|fx| fx.comp_on = true);
     let mut frames = Frames::new(SIZE);
     let t0 = Instant::now();
-    let first = frames.run(view(track(Some(&fx))), Point::ORIGIN, &[redraw(t0)]);
+    let mut first = frames.run(view(track(Some(&fx))), Point::ORIGIN, &[redraw(t0)]);
+    // The power toggles ask for the frames that put them on screen
+    // (`switched`); past those the panel asks for the meter's polls alone.
+    for k in 1..3 {
+        let at = t0 + k * Duration::from_millis(16);
+        first = frames.run(view(track(Some(&fx))), Point::ORIGIN, &[redraw(at)]);
+    }
     assert_eq!(
         first.redraw,
         window::RedrawRequest::At(t0 + GrMeter::POLL),

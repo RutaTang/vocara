@@ -3021,6 +3021,112 @@ fn a_double_click_on_the_note_editors_add_leaves_what_it_uncovers_alone() {
     }
 }
 
+/// A click at `at` on the page as the app draws it (fed to the page), then
+/// one `after` it at the same place, the page drawn between as the app
+/// draws it: what the first sent, and what the second did.
+fn double_click_at(h: &mut Harness, at: Point, after: Duration) -> (Vec<Message>, Vec<Message>) {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::confirm_dialog::settle;
+    use crate::ui::core::widgets::held_modifiers::track;
+    use crate::ui::core::widgets::last_press;
+    use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+    use iced::mouse;
+    let click = [
+        IcedEvent::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        IcedEvent::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ];
+    last_press::forget();
+    let interval = settle();
+    let mut window = Frames::new(h.size);
+    window.point_at(at);
+    // The page on screen a while, then clicked.
+    let t0 = Instant::now() + interval * 2;
+    let _ = window.drawn(|| track(h.screen.view()), t0 - interval, t0 - MS);
+    let (_, first) = handled_at(t0, || {
+        window.frame_messages(track(h.screen.view()), &click, t0)
+    });
+    h.feed(first.clone());
+    let second = t0 + after;
+    let _ = window.drawn(|| track(h.screen.view()), t0 + 16 * MS, second - MS);
+    let (_, sent) = handled_at(second, || {
+        window.frame_messages(track(h.screen.view()), &click, second)
+    });
+    h.feed(sent.clone());
+    (first, sent)
+}
+
+/// A double click on the lyrics' Edit opened the editor and closed it
+/// again: its second click pressed Edit, now on, which leads back to
+/// reading. A double click on the side panel's rail opened the panel and
+/// closed it again, its Hide having come in under the pointer. The second
+/// click goes nowhere; a click once the double click is over switches back
+/// as ever.
+#[test]
+fn a_double_click_on_a_toggle_leaves_it_as_its_first_click_did() {
+    use crate::ui::core::widgets::animated::testing::MS;
+    use crate::ui::core::widgets::confirm_dialog::settle;
+    use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::LyricsMode;
+    use lyrics_panel::LyricsMode as Panel;
+    use vocara_model::models::lyric_line::LyricLine;
+    let interval = settle();
+    let page = || {
+        let mut p = practice(vec![take("t1", "Take 1")]);
+        p.lyrics = vec![
+            LyricLine::new("First line", Some(1200)),
+            LyricLine::new("Second line", Some(4800)),
+        ];
+        Harness::open(Setup {
+            practice: p,
+            ..Setup::default()
+        })
+    };
+    let edit = lyrics_panel::Message::SetLyricsMode;
+    for (after, second) in [
+        (100 * MS, vec![]),
+        (interval * 4 / 5, vec![]),
+        (interval + 100 * MS, vec![edit(Panel::Read)]),
+    ] {
+        let mut h = page();
+        let at = h
+            .find(lyrics_panel::EDIT_TIP)
+            .expect("Edit")
+            .bounds()
+            .center();
+        let (first, sent) = double_click_at(&mut h, at, after);
+        let lyrics = |sent: Vec<Message>| -> Vec<lyrics_panel::Message> {
+            sent.into_iter()
+                .filter_map(|m| match m {
+                    Message::Lyrics(m) => Some(m),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(lyrics(first), [edit(Panel::Edit)]);
+        assert_eq!(lyrics(sent), second, "Edit, {after:?} after");
+        let open = second.is_empty();
+        let mode = if open {
+            LyricsMode::Edit
+        } else {
+            LyricsMode::Read
+        };
+        assert_eq!(h.vm().lyrics_mode(), mode, "{after:?} after");
+    }
+    // The rail, where the open panel's Hide comes.
+    for (after, open) in [(100 * MS, true), (interval + 100 * MS, false)] {
+        let mut h = page();
+        let hide = h
+            .find(lyrics_panel::HIDE_TIP)
+            .expect("Hide")
+            .bounds()
+            .center();
+        h.send(Message::Lyrics(lyrics_panel::Message::ToggleLyricsPanel));
+        let rail = h.find(lyrics_panel::SHOW_TIP).expect("the rail").bounds();
+        assert!(rail.contains(hide), "the rail lies where Hide comes");
+        let _ = double_click_at(&mut h, hide, after);
+        assert_eq!(h.vm().lyrics_open(), open, "the rail, {after:?} after");
+    }
+}
+
 #[test]
 fn a_closed_dialog_whose_last_frame_came_late_still_goes() {
     // Its last frame handled just before the end, the clock past it when
