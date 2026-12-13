@@ -139,7 +139,7 @@ mod edits;
 mod hosts;
 mod jobs;
 mod lyrics;
-pub use lyrics::{lines_after_edit, lyric_index_at};
+pub use lyrics::{lines_after_edit, lyric_index_at, lyrics_file_extension, DROP_A_LYRICS_FILE};
 mod persist;
 
 #[cfg(test)]

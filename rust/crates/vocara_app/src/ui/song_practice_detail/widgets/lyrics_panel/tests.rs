@@ -418,7 +418,10 @@ fn a_drop_while_editing_reseeds_the_editor_with_the_import() {
     });
     assert_eq!(
         dropped,
-        vec![Message::ImportLyricsFromFile("/tmp/song.lrc".into())]
+        vec![Message::ImportLyricsFromFile(
+            "/tmp/song.lrc".into(),
+            LyricsFileVia::Dropped
+        )]
     );
     import(&mut state, &mut vm, "/tmp/song.lrc");
     sync(&mut ui, &mut state, &vm);
@@ -783,7 +786,10 @@ fn a_lyrics_file_dropped_on_the_focus_overlay_is_imported() {
     });
     assert_eq!(
         dropped,
-        vec![Message::ImportLyricsFromFile("/tmp/song.lrc".into())]
+        vec![Message::ImportLyricsFromFile(
+            "/tmp/song.lrc".into(),
+            LyricsFileVia::Dropped
+        )]
     );
 }
 

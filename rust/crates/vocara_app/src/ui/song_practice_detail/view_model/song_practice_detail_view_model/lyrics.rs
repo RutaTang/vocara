@@ -27,6 +27,18 @@ pub(super) enum LyricsThen {
 /// A dropped lyrics file is read no further than this.
 const LYRICS_FILE_CAP: u64 = 512 * 1024;
 
+/// What a dropped file that is no lyrics file is told.
+pub const DROP_A_LYRICS_FILE: &str = "Drop a .lrc or .txt lyrics file.";
+
+/// The extension of `path`, lower-cased with its dot, when it names a file
+/// the lyrics import reads (`.lrc`, `.txt`, `.text`).
+pub fn lyrics_file_extension(path: &str) -> Option<String> {
+    let ext = path
+        .rfind('.')
+        .map_or(String::new(), |dot| path[dot..].to_lowercase());
+    matches!(ext.as_str(), ".lrc" | ".txt" | ".text").then_some(ext)
+}
+
 fn any_timed(lines: &[LyricLine]) -> bool {
     lines.iter().any(LyricLine::is_synced)
 }
@@ -401,24 +413,23 @@ impl SongPracticeDetailViewModel {
         }
     }
 
-    /// Imports lyrics from a DROPPED file: validates the type + size, reads,
-    /// and replaces the lyrics — with feedback on every failure path so the
-    /// drop never silently does nothing, OOMs on a huge file, or overwrites
-    /// the lyrics with the contents of an unrelated file.
+    /// Imports lyrics from a dropped (or chosen) file: validates the type +
+    /// size, reads, and replaces the lyrics — with feedback on every failure
+    /// path so the drop never silently does nothing, OOMs on a huge file, or
+    /// overwrites the lyrics with the contents of an unrelated file. (The
+    /// page turns a file of another type away before it asks to replace the
+    /// lyrics, in the words of how the file came: [`lyrics_file_extension`].)
     pub fn import_lyrics_from_file(&mut self, path: &str) -> Started {
         let call = self.next_call();
         // No take or edit guard, as for pasted lyrics: the text goes onto the
         // live model and its write queues behind any other. Refused, the same
         // lines dropped mid-take were turned away while pasted ones were
         // taken.
-        let ext = path
-            .rfind('.')
-            .map_or(String::new(), |dot| path[dot..].to_lowercase());
-        if !matches!(ext.as_str(), ".lrc" | ".txt" | ".text") {
-            self.c.toast("Drop a .lrc or .txt lyrics file.");
+        let Some(ext) = lyrics_file_extension(path) else {
+            self.c.toast(DROP_A_LYRICS_FILE);
             self.c.reply(Reply::Done(call));
             return self.started(call);
-        }
+        };
         let path = path.to_string();
         self.c.job(
             JobKind::ReadLyrics,

@@ -360,10 +360,10 @@ pub enum Message {
     /// which answers with [`Message::ImportLyricsFromFile`].
     BrowseImport,
     /// A file dropped on the tab or picked (`_importDrop(path)`), or dropped
-    /// on the Focus view: `vm.importLyricsFromFile(path)`, between
-    /// [`LyricsPanelState::begin_import`] and
+    /// on the Focus view, and how it came: `vm.importLyricsFromFile(path)`,
+    /// between [`LyricsPanelState::begin_import`] and
     /// [`LyricsPanelState::end_import`].
-    ImportLyricsFromFile(PathBuf),
+    ImportLyricsFromFile(PathBuf, LyricsFileVia),
     /// The editor was used: hand it to [`LyricsPanelState::perform`]; an
     /// edit is `vm.lyricsDraft = text`.
     EditorAction(text_editor::Action),
@@ -437,6 +437,16 @@ pub struct ScrollStart {
     pub motion: ScrollMotion,
 }
 
+/// How a lyrics file came to the import: chosen in the open panel, or
+/// dropped. A file of another type is turned away in its words ("Choose …",
+/// "Drop …"): a song picked in the panel was told to "Drop a .lrc or .txt
+/// lyrics file."
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LyricsFileVia {
+    Chosen,
+    Dropped,
+}
+
 /// The platform's open panel for a lyrics file, filtered to the extensions
 /// the import accepts (`_browseImport`); a picked file comes back as
 /// [`Message::ImportLyricsFromFile`], a cancel as nothing. Call it from
@@ -446,7 +456,10 @@ pub fn browse_lyrics_file() -> Task<Message> {
         .add_filter("Lyrics", &LYRICS_FILE_EXTENSIONS)
         .pick_file();
     Task::future(picking).then(|file| match file {
-        Some(file) => Task::done(Message::ImportLyricsFromFile(file.path().to_path_buf())),
+        Some(file) => Task::done(Message::ImportLyricsFromFile(
+            file.path().to_path_buf(),
+            LyricsFileVia::Chosen,
+        )),
         None => Task::none(),
     })
 }
@@ -1249,7 +1262,10 @@ fn lyrics_tab<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Elem
         );
         let body = visible_drop_target(body, |paths: Vec<PathBuf>| {
             // A drop has at least one file.
-            Message::ImportLyricsFromFile(paths.into_iter().next().unwrap_or_default())
+            Message::ImportLyricsFromFile(
+                paths.into_iter().next().unwrap_or_default(),
+                LyricsFileVia::Dropped,
+            )
         });
         Element::from(column![top, body].width(Length::Fill).height(Length::Fill))
     })
@@ -2255,7 +2271,10 @@ pub fn lyrics_focus_overlay<'a>(
         if editing {
             Message::Toast(EXIT_FOCUS_TO_IMPORT.to_string())
         } else {
-            Message::ImportLyricsFromFile(paths.into_iter().next().unwrap_or_default())
+            Message::ImportLyricsFromFile(
+                paths.into_iter().next().unwrap_or_default(),
+                LyricsFileVia::Dropped,
+            )
         }
     });
     // An opaque layer: nothing beneath it sees the pointer. It lies over

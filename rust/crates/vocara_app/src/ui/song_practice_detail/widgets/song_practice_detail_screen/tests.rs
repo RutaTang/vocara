@@ -3691,7 +3691,12 @@ fn importing_a_lyrics_file_over_lyrics_asks_first() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let file = dir.path().join("song.txt");
     std::fs::write(&file, "imported one\nimported two").expect("lyrics");
-    let import = || Message::Lyrics(lyrics_panel::Message::ImportLyricsFromFile(file.clone()));
+    let import = || {
+        Message::Lyrics(lyrics_panel::Message::ImportLyricsFromFile(
+            file.clone(),
+            lyrics_panel::LyricsFileVia::Chosen,
+        ))
+    };
     let mut p = practice(vec![take("t1", "Take 1")]);
     p.lyrics = vec![
         LyricLine::new("First line", Some(1200)),
@@ -3730,6 +3735,38 @@ fn importing_a_lyrics_file_over_lyrics_asks_first() {
     assert!(h.dialog.is_none());
     h.settle();
     assert_eq!(h.vm().lyrics().len(), 2);
+}
+
+// A song picked in the lyrics import's open panel (or dropped) over lyrics
+// asked "Replace the current lyrics?", and, replaced, was refused with "Drop
+// a .lrc or .txt lyrics file.", though nothing was dropped. A file of
+// another type is turned away before the question, in the words of how it
+// came; the lyrics are kept.
+#[test]
+fn a_file_that_is_no_lyrics_file_is_turned_away_before_the_question() {
+    use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::DROP_A_LYRICS_FILE;
+    use lyrics_panel::LyricsFileVia;
+    use vocara_model::models::lyric_line::LyricLine;
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.lyrics = vec![LyricLine::new("First line", Some(1200))];
+    for (via, said) in [
+        (LyricsFileVia::Chosen, "Choose a .lrc or .txt lyrics file."),
+        (LyricsFileVia::Dropped, DROP_A_LYRICS_FILE),
+    ] {
+        let mut h = Harness::open(Setup {
+            practice: p.clone(),
+            ..Setup::default()
+        });
+        h.send(Message::Lyrics(
+            lyrics_panel::Message::ImportLyricsFromFile("/songs/backing.wav".into(), via),
+        ));
+        assert!(h.dialog.is_none(), "nothing asked");
+        assert_eq!(h.screen.snack(), Some(said));
+        h.settle();
+        let lines: Vec<String> = h.vm().lyrics().iter().map(|l| l.text.clone()).collect();
+        assert_eq!(lines, ["First line"], "kept");
+    }
+    assert_eq!(DROP_A_LYRICS_FILE, "Drop a .lrc or .txt lyrics file.");
 }
 
 // Saving the lyrics editor empty deleted every line and its time with no
@@ -3839,6 +3876,7 @@ fn a_cancelled_dialog_from_the_lyrics_editor_gives_it_the_keyboard_back() {
 
     h.send(panel(lyrics_panel::Message::ImportLyricsFromFile(
         file.clone(),
+        lyrics_panel::LyricsFileVia::Dropped,
     )));
     assert!(h.dialog.is_some(), "Replace the current lyrics?");
     assert_eq!(

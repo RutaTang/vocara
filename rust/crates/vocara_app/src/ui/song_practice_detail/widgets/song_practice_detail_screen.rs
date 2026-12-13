@@ -175,6 +175,10 @@ pub const NOT_LOADED: &str = "Could not load this practice.";
 /// A drop with nothing the engine can play.
 pub const NO_AUDIO_IN_DROP: &str = "No supported audio files in the drop.";
 
+/// A file of another type chosen in the lyrics import's open panel (a
+/// dropped one is told `DROP_A_LYRICS_FILE`).
+pub const CHOOSE_A_LYRICS_FILE: &str = "Choose a .lrc or .txt lyrics file.";
+
 /// A drop beside every drop zone (on the transport, the inspector, the
 /// dock): where audio goes.
 pub const DROP_ON_A_LANE: &str = "Drop audio on the backing track or a take.";

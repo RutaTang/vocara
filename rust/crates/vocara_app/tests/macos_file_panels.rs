@@ -1303,7 +1303,8 @@ mod macos {
                     &out,
                     Ok(messages) if matches!(
                         messages.as_slice(),
-                        [lyrics_panel::Message::ImportLyricsFromFile(path)] if same_file(path, &verse)
+                        [lyrics_panel::Message::ImportLyricsFromFile(path, lyrics_panel::LyricsFileVia::Chosen)]
+                            if same_file(path, &verse)
                     )
                 ),
                 format!(
