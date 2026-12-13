@@ -1322,10 +1322,11 @@ impl Harness {
     }
 
     fn click_nth(&mut self, label: &str, n: usize) {
+        // On screen: a dialog takes no press before.
+        let shown = shown_now(self);
         let messages: Vec<Message> = {
             let mut ui = self.ui();
-            // On screen: a dialog takes no press before.
-            crate::ui::core::widgets::confirm_dialog::testing::show(&mut ui);
+            let _ = ui.simulate(shown);
             ui.click(nth(label, n))
                 .unwrap_or_else(|e| panic!("{label} #{n}: {e:?}"));
             ui.into_messages().collect()
@@ -1388,9 +1389,13 @@ impl Harness {
     }
 }
 
-/// The frames that put a dialog on screen, now: it takes no press before.
-fn shown_now() -> Vec<IcedEvent> {
-    crate::ui::core::widgets::confirm_dialog::testing::shown(Instant::now()).to_vec()
+/// The frames that put the page's dialog on screen, now, once its fade is
+/// in (the page has handled a frame past its end): it takes no press
+/// before.
+fn shown_now(h: &mut Harness) -> Vec<IcedEvent> {
+    use crate::ui::core::widgets::confirm_dialog::{testing, TRANSITION};
+    h.send(Message::DialogFrame(Instant::now() + TRANSITION));
+    testing::shown(Instant::now()).to_vec()
 }
 
 impl Drop for Harness {
@@ -2808,6 +2813,143 @@ fn the_note_editor_and_the_picker_come_in_and_go_over_150_ms() {
     assert!(h.screen.closing_picker.is_none(), "dropped once gone");
 }
 
+/// The page draws its note editor at the time of the frame before the
+/// last, as the app draws its dialogs (its clock is the frames it has
+/// handled, and it handles one once the next is drawn): the editor's first
+/// two frames drew it at nothing and its third barely. It takes a press
+/// once three frames have shown it, its card at least half in.
+#[test]
+fn the_note_editor_takes_no_press_until_three_frames_have_shown_it() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::confirm_dialog::{testing, DialogMotion, SHOWN_FROM};
+    use iced::mouse;
+    let mut h = Harness::open(Setup::default());
+    h.click(track_row::ADD_NOTE);
+    // Its fade from `t0`, past the page's clock; its frames a 60th of a
+    // second apart.
+    let t0 = Instant::now() + std::time::Duration::from_secs(1);
+    h.screen.editor_motion = DialogMotion::opening(t0);
+    let frame = |k: u32| t0 + 16 * k * MS;
+    // No click opened it near where it is clicked.
+    testing::opened_by_a_click(Point::new(5.0, 5.0), t0 - 1000 * MS);
+    let cancel = h.find("Cancel").expect("its Cancel").bounds().center();
+    let mut window = Frames::new(h.size);
+    window.point_at(cancel);
+    let click = [
+        IcedEvent::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        IcedEvent::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ];
+    // The frames that have shown it.
+    let mut shown = 0;
+    for k in 1..=20 {
+        // Frame `k` drawn at the time of frame `k - 2`.
+        if k > 2 {
+            h.send(Message::DialogFrame(frame(k - 2)));
+        }
+        let card = h.screen.editor_motion.fade(h.screen.dialog_now).card;
+        // A click handed in after the frame before.
+        let events: &[IcedEvent] = if k > 1 { &click } else { &[] };
+        let (_, messages) = window.frame_messages(h.screen.view(), events, frame(k));
+        let cancelled = messages
+            .iter()
+            .any(|m| matches!(m, Message::NoteEditor(note_editor::Message::Cancel)));
+        assert_eq!(
+            cancelled,
+            shown >= 3,
+            "a click after frame {}, {shown} of them showing it",
+            k - 1
+        );
+        if cancelled {
+            // The fifth frame drew it short of half in, the sixth past.
+            assert_eq!(k, 9);
+            return;
+        }
+        if card >= SHOWN_FROM {
+            shown += 1;
+        }
+    }
+    panic!("no click taken");
+}
+
+/// A double click on the note editor's Add pinned the note, then pressed
+/// what the card had covered (here a take's row, which it selected). What a
+/// closed modal uncovers takes no second click of the click that closed it
+/// (`closed`): handed in before the page is drawn again, or after.
+#[test]
+fn a_double_click_on_the_note_editors_add_leaves_what_it_uncovers_alone() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::confirm_dialog::{settle, DialogMotion};
+    use crate::ui::core::widgets::held_modifiers::track;
+    use crate::ui::core::widgets::last_press;
+    use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+    use iced::mouse;
+    let click = [
+        IcedEvent::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        IcedEvent::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ];
+    let interval = settle();
+    // What the second click, `after` the first, did; the first after
+    // `frames` frames of the page since (or each it asked for).
+    let double_click = |frames: Option<u32>, after: Duration| -> Vec<Message> {
+        last_press::forget();
+        // Takes enough to lie under the editor's card.
+        let mut h = Harness::open(Setup {
+            practice: practice(
+                (1..=12)
+                    .map(|n| take(&format!("t{n}"), &format!("Take {n}")))
+                    .collect(),
+            ),
+            ..Setup::default()
+        });
+        h.size = Size::new(1200.0, 800.0);
+        h.click(track_row::ADD_NOTE);
+        h.send(Message::NoteEditor(note_editor::Message::Edit(
+            iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(
+                Arc::new("breath runs out here".into()),
+            )),
+        )));
+        h.screen.editor_motion = DialogMotion::shown();
+        let add = h.find("Add").expect("its Add").bounds().center();
+        // Drawn as the app draws it, which sees each click.
+        let mut window = Frames::new(h.size);
+        window.point_at(add);
+        // The editor on screen a while, its Add then clicked.
+        let t0 = Instant::now() + interval * 2;
+        let _ = window.drawn(|| track(h.screen.view()), t0 - interval, t0 - MS);
+        let (_, messages) = handled_at(t0, || {
+            window.frame_messages(track(h.screen.view()), &click, t0)
+        });
+        h.feed(messages);
+        assert!(h.screen.note_editor().is_none(), "added");
+        let second = t0 + after;
+        match frames {
+            Some(frames) => {
+                for n in 0..frames {
+                    let _ = window.frame(track(h.screen.view()), &[], t0 + (n + 1) * 16 * MS);
+                }
+            }
+            None => {
+                let _ = window.drawn(|| track(h.screen.view()), t0 + 16 * MS, second - MS);
+            }
+        }
+        let (_, messages) = handled_at(second, || {
+            window.frame_messages(track(h.screen.view()), &click, second)
+        });
+        messages
+    };
+    // Something of the page lies there: a click once it has settled is
+    // taken.
+    let settled = double_click(None, interval + 100 * MS);
+    assert!(!settled.is_empty(), "a click there, settled");
+    for (frames, after) in [(0, 100 * MS), (1, 100 * MS), (3, interval * 4 / 5)] {
+        let messages = double_click(Some(frames), after);
+        assert!(
+            messages.is_empty(),
+            "{frames} frames, {after:?}: {messages:?}"
+        );
+    }
+}
+
 #[test]
 fn a_closed_dialog_whose_last_frame_came_late_still_goes() {
     // Its last frame handled just before the end, the clock past it when
@@ -3181,7 +3323,7 @@ fn the_note_editor_keeps_the_keyboard_as_a_snack_bar_comes_and_goes() {
     let mut ui = LiveUi::new(h.size);
     // Into the field, under the title, and typing.
     // On screen: a dialog takes no press before.
-    let mut events = shown_now();
+    let mut events = shown_now(&mut h);
     events.extend([
         live_ui::move_to(title.x + 60.0, title.y + 50.0),
         live_ui::press(),
@@ -3221,7 +3363,7 @@ fn the_note_editor_keeps_the_keyboard_after_a_tap_on_its_barrier() {
     let title = h.find("Note at 0:00").expect("the editor").bounds();
     let mut ui = LiveUi::new(h.size);
     // On screen: a dialog takes no press before.
-    let mut events = shown_now();
+    let mut events = shown_now(&mut h);
     events.extend([
         live_ui::move_to(title.x + 60.0, title.y + 50.0),
         live_ui::press(),
@@ -3280,7 +3422,7 @@ fn the_technique_picker_keeps_the_keyboard_as_a_snack_bar_goes() {
         })
     };
     // On screen: a dialog takes no press before.
-    let mut events = shown_now();
+    let mut events = shown_now(&mut h);
     events.extend([
         live_ui::move_to(search.center_x(), search.center_y()),
         live_ui::press(),

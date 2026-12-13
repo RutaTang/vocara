@@ -42,6 +42,8 @@ pub struct Frames {
     pixels: Vec<u8>,
     /// The cursor the last frame asked for.
     interaction: mouse::Interaction,
+    /// The frame the last frame asked for next.
+    asked: window::RedrawRequest,
 }
 
 impl Frames {
@@ -66,6 +68,7 @@ impl Frames {
             cursor: Point::new(-100.0, -100.0),
             pixels: Vec::new(),
             interaction: mouse::Interaction::None,
+            asked: window::RedrawRequest::Wait,
         }
     }
 
@@ -93,7 +96,7 @@ impl Frames {
         events: &[Event],
         at: Instant,
     ) -> (bool, Vec<M>) {
-        self.run(view, events, &[], at, true)
+        self.run(view, events, &[], at, true, false)
     }
 
     /// [`Frames::frame_messages`] for `sent`: events, each wheel event's
@@ -111,7 +114,7 @@ impl Frames {
             .filter(|(event, _)| matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. })))
             .map(|(_, wheel)| *wheel)
             .collect();
-        self.run(view, &events, &wheels, at, true)
+        self.run(view, &events, &wheels, at, true, false)
     }
 
     /// [`Frames::frame`] with the pointer held still: no move is sent,
@@ -122,7 +125,22 @@ impl Frames {
         events: &[Event],
         at: Instant,
     ) -> bool {
-        self.run(view, events, &[], at, false).0
+        self.run(view, events, &[], at, false, false).0
+    }
+
+    /// [`Frames::frame_messages`] for `events` as the run loop hands in a
+    /// slow frame's batch: the pointer follows each move among them as it
+    /// comes and stays where they leave it; each event sees it there (the
+    /// window's cursor once the batch is in) but a button's or a finger's,
+    /// which sees it where it was as that event came in
+    /// (`iced_winit::gesture::Arrival`).
+    pub fn frame_batch<'a, M>(
+        &mut self,
+        view: impl Into<Element<'a, M>>,
+        events: &[Event],
+        at: Instant,
+    ) -> (bool, Vec<M>) {
+        self.run(view, events, &[], at, true, true)
     }
 
     fn run<'a, M>(
@@ -132,7 +150,17 @@ impl Frames {
         wheels: &[Option<Wheel>],
         at: Instant,
         moved: bool,
+        batch: bool,
     ) -> (bool, Vec<M>) {
+        // Where the pointer is as the frame's events begin.
+        let start = self.cursor;
+        if batch {
+            for event in events {
+                if let Event::Mouse(mouse::Event::CursorMoved { position }) = event {
+                    self.cursor = *position;
+                }
+            }
+        }
         let cursor = mouse::Cursor::Available(self.cursor);
         let mut ui = UserInterface::build(
             view,
@@ -143,10 +171,12 @@ impl Frames {
         let mut messages = Vec::new();
         let mut events = events.to_vec();
         if moved {
-            events.insert(0, move_to(self.cursor));
+            events.insert(0, move_to(start));
         }
         let renderer = &mut self.renderer;
-        let _ = gesture::update_each(&events, wheels, |events| {
+        // Each press and release where the pointer was as it came in.
+        let arrivals = gesture::arrivals(mouse::Cursor::Available(start), &events);
+        let _ = gesture::update_each(&events, wheels, &arrivals, |events| {
             ui.update(
                 events,
                 gesture::cursor(cursor),
@@ -177,10 +207,13 @@ impl Frames {
         );
         self.cache = ui.into_cache();
         if let user_interface::State::Updated {
-            mouse_interaction, ..
+            mouse_interaction,
+            redraw_request,
+            ..
         } = state
         {
             self.interaction = mouse_interaction;
+            self.asked = redraw_request;
         }
         let more = matches!(
             state,
@@ -211,6 +244,30 @@ impl Frames {
     /// The cursor the last frame asked for under the pointer.
     pub fn interaction(&self) -> mouse::Interaction {
         self.interaction
+    }
+
+    /// Draws `view` at `at`, then each frame it asks for (the next a 60th
+    /// of a second on), as the window would, up to `until`: when the last
+    /// was drawn.
+    pub fn drawn<'a, M: 'a>(
+        &mut self,
+        view: impl Fn() -> Element<'a, M>,
+        at: Instant,
+        until: Instant,
+    ) -> Instant {
+        let mut at = at;
+        loop {
+            let _ = self.frame(view(), &[], at);
+            let next = match self.asked {
+                window::RedrawRequest::NextFrame => at + 16 * MS,
+                window::RedrawRequest::At(next) => next.max(at + MS),
+                window::RedrawRequest::Wait => return at,
+            };
+            if next > until {
+                return at;
+            }
+            at = next;
+        }
     }
 
     /// The last frame, drawn, as RGBA rows.

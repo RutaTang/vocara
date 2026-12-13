@@ -73,7 +73,7 @@ use vocara_store::sync::sync_engine::RemoteApplied;
 use super::view_model::{Effect, HomeViewModel, Landing};
 use super::widgets::new_practice_dialog::{new_practice_dialog, rename_practice_dialog};
 use super::widgets::practice_project_card::practice_project_card;
-use super::widgets::update_notice::{self, update_notice_banner};
+use super::widgets::update_notice::{self, shows_banner, update_notice_banner};
 use crate::app::library::RemoteAppliedBroadcast;
 use crate::router::Route;
 use crate::services::Services;
@@ -642,7 +642,11 @@ impl HomeScreen {
     /// another as a click changes it (the list where Retry was, the empty
     /// state's New practice where the last card's Delete dialog was), and
     /// takes no second click of that click's double click (a card's open).
-    fn body(&self) -> Element<'_, Message> {
+    /// So does the list as the update banner over it comes or goes
+    /// (`banner`): dismissed, it moved the cards up under the pointer, and
+    /// a quick second click on its cross opened the card or asked to
+    /// delete it.
+    fn body(&self, banner: bool) -> Element<'_, Message> {
         let vm = &self.vm;
         if vm.load().running() && vm.projects().is_empty() {
             return center(spinner(36.0, 4.0, Studio::TEXT_SECONDARY)).into();
@@ -651,13 +655,13 @@ impl HomeScreen {
         // collapse into the empty state — otherwise a load failure looks
         // like "No practices yet".
         if vm.load().error() && vm.projects().is_empty() {
-            return just_placed("error", error_state());
+            return just_placed(("error", banner), error_state());
         }
         if vm.projects().is_empty() {
-            return just_placed("empty", empty_state());
+            return just_placed(("empty", banner), empty_state());
         }
         just_placed(
-            "list",
+            ("list", banner),
             practice_grid(vm.projects(), &self.previews, &self.list_id),
         )
     }
@@ -872,7 +876,7 @@ impl Screen for HomeScreen {
         let page = column![
             self.header(),
             update_notice_banner(&self.updates, &self.updater).map(Message::Banner),
-            container(self.body())
+            container(self.body(shows_banner(&self.updates, &self.updater)))
                 .width(Length::Fill)
                 .height(Length::Fill),
         ];
