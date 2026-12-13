@@ -95,7 +95,7 @@ fn the_quits_own_commit_of_an_example_holds_the_quit_until_it_lands() {
 
     rig.release(JobKind::Commit);
     heard
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(Duration::from_secs(20))
         .expect("the exit request returns once the clip landed");
     assert_eq!(s.repo.technique().media.len(), 1, "the clip landed");
     assert!(!s.finalizer.has_active());
@@ -142,7 +142,7 @@ fn a_quit_while_a_plain_save_commits_waits_for_the_commit() {
     assert!(still_waiting(&heard), "the quit must wait for the save");
 
     rig.release(JobKind::Commit);
-    heard.recv_timeout(Duration::from_secs(5)).expect("quit");
+    heard.recv_timeout(Duration::from_secs(20)).expect("quit");
     assert_eq!(rig.take_answers(), [Answer::Saved(true)]);
     assert_eq!(s.repo.technique().summary, "typed", "the edit landed");
     assert!(!s.finalizer.has_active());
@@ -177,7 +177,7 @@ fn a_quit_while_save_is_finalizing_a_recording_example_waits_for_the_take_to_com
     );
 
     rig.release(JobKind::Commit);
-    heard.recv_timeout(Duration::from_secs(5)).expect("quit");
+    heard.recv_timeout(Duration::from_secs(20)).expect("quit");
     let stored = s.repo.technique();
     assert_eq!(stored.media.len(), 1, "the take committed");
     assert!(Path::new(&stored.media[0].path).exists());

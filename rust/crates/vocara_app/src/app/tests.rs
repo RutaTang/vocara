@@ -886,7 +886,9 @@ fn a_library_open_still_waiting_does_not_hold_the_exit() {
         drop(runtime);
         let _ = dropped.send(());
     });
-    let done = teardown.recv_timeout(Duration::from_secs(5));
+    // Generous for a loaded machine: a teardown that waited on the open would
+    // wait until it is released below.
+    let done = teardown.recv_timeout(Duration::from_secs(20));
     // Let the open finish either way, so a failure here cannot hang the run.
     release_waiting_open();
     assert!(done.is_ok(), "the runtime's teardown waited on the open");

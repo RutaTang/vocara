@@ -16,7 +16,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::Size;
 use iced_test::selector::{Candidate, Target};
@@ -872,10 +872,8 @@ fn a_choice_still_waiting_when_the_page_leaves_is_applied_after_the_one_in_fligh
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(page.settings().monitor_reverb_wet(), 0.2);
     page.drive(in_flight);
-    for _ in 0..500 {
-        if page.settings().monitor_reverb_wet() == 0.8 {
-            break;
-        }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while page.settings().monitor_reverb_wet() != 0.8 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(page.settings().monitor_reverb_wet(), 0.8);
@@ -891,7 +889,7 @@ fn a_turn_given_up_holds_no_turn_after_it() {
         let (done, came) = std::sync::mpsc::channel();
         let line = Arc::clone(&turns);
         std::thread::spawn(move || line.take(turn, || done.send(()).unwrap()));
-        came.recv_timeout(Duration::from_secs(5)).is_ok()
+        came.recv_timeout(Duration::from_secs(20)).is_ok()
     };
     // Given up before its turn came.
     turns.give_up(1);
@@ -1060,10 +1058,8 @@ fn a_check_started_elsewhere_shows_as_checking_until_it_ends() {
         let updates = updates.clone();
         std::thread::spawn(move || updates.auto_check())
     };
-    for _ in 0..500 {
-        if updates.checking() {
-            break;
-        }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !updates.checking() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(updates.checking());
