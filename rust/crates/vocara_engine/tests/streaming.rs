@@ -1773,8 +1773,14 @@ fn a_pump_running_beside_the_render_never_hands_it_a_misplaced_frame() {
     let mut tl = 0i64;
     let (mut played, mut silent, mut misplaced) = (0usize, 0usize, Vec::new());
     let mut out = vec![0.0; BLOCK * 4 * CHANNELS];
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
-    while std::time::Instant::now() < deadline {
+    // At least 1.5 s of it, and then until a second of audio has played: a pump starved of
+    // the CPU on a loaded machine left the render mostly silence, and the run proved nothing
+    // (bounded, for a pump that never delivers).
+    const ENOUGH: usize = 48_000;
+    let started = std::time::Instant::now();
+    let least = std::time::Duration::from_millis(1500);
+    let most = std::time::Duration::from_secs(20);
+    while started.elapsed() < least || (played < ENOUGH && started.elapsed() < most) {
         if next(2) == 0 {
             for _ in 0..1 + next(4) {
                 tl = next(300_000) as i64;
@@ -1810,7 +1816,7 @@ fn a_pump_running_beside_the_render_never_hands_it_a_misplaced_frame() {
     eprintln!("{played} frames played, {silent} silent");
     assert!(misplaced.is_empty(), "misplaced frames: {misplaced:?}");
     assert!(
-        played * 50 > played + silent,
+        played >= ENOUGH,
         "the stream barely played: {played} played, {silent} silent"
     );
 }
