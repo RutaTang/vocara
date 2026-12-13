@@ -440,11 +440,80 @@ fn random_phrase(rng: &mut Rng) -> Phrase {
     p
 }
 
+/// A run of sixteen quick notes of `lo` to `hi` ms at 330 Hz, each a
+/// semitone or two from the last and within three of the first, between
+/// two held notes.
+fn quick_run(timbre: Timbre, lo: f64, hi: f64, extent: f64, seed: u64) -> Phrase {
+    let mut rng = Rng(seed * 7919);
+    let mut p = Phrase::new(330.0, timbre).vibrato(5.5, extent, 0.1);
+    p.rest(300.0).hold(300.0);
+    let mut level = 0.0f64;
+    for _ in 0..16 {
+        let size = if rng.next() < 0.5 { 1.0 } else { 2.0 };
+        let way = if level > 3.0 || (level > -3.0 && rng.next() < 0.5) {
+            -1.0
+        } else {
+            1.0
+        };
+        level += way * size;
+        p.step(level).hold(rng.range(lo, hi));
+    }
+    p.hold(300.0).rest(300.0);
+    p
+}
+
+/// The most steady frames of [`a_quick_runs_large_spikes_are_cut`]'s runs
+/// that may spike by more than 10 dB: 46 measured (44 to 46 with noise
+/// 100 dB down added), against 206 before quick runs were read for.
+const QUICK_RUN_LARGE_SPIKES: usize = 80;
+
+// In a run of notes of 80 to 120 ms the rule reads each note 128 ms either
+// side of a change, across two or three notes: a fit beside a change reads
+// the next one too and misses less, and a third to two thirds of the
+// changes were left in, their two-note frames spiking the Ring by up to
+// 40 dB. A frame whose Ring stands out from its neighbours' by 10 dB,
+// where a short reading of the pitch reads a step, is cut now. Not every
+// two-note frame is (one whose Ring does not stand out, or whose step the
+// short reading misses, stays): in eight such runs, through the take and
+// Live, the frames spiking by more than 10 dB fall from 206 to 46, the
+// largest spike from 39.6 dB to 21.6, and no frame away from a change is
+// lost.
+#[test]
+fn a_quick_runs_large_spikes_are_cut() {
+    let (mut large, mut misses) = (0, Misses::default());
+    for timbre in [Timbre::Plain, Timbre::Voice] {
+        for extent in [0.0, 0.3] {
+            for seed in [3, 4] {
+                let p = quick_run(timbre, 80.0, 120.0, extent, seed);
+                let (truth, samples) = (p.truth(), p.samples());
+                let analyses = [
+                    ("take", take(&samples)),
+                    ("Live", live(&samples, |f| f.f0_raw)),
+                ];
+                for (which, a) in analyses {
+                    let v = judge(&truth, &a);
+                    large += v.spikes.iter().filter(|s| s.1 > 10.0).count();
+                    if v.stray.len() > AT_AN_END {
+                        let case = format!("{timbre:?}, ±{extent}, seed {seed}");
+                        misses.0.push(format!("{which}, {case}: {v:?}"));
+                    }
+                }
+            }
+        }
+    }
+    misses.assert_none();
+    assert!(
+        large <= QUICK_RUN_LARGE_SPIKES,
+        "{large} steady frames spike by more than 10 dB"
+    );
+}
+
 // The live monitor keeps the take's rule a frame at a time: on random
 // singing through Live's own analysis, its steady frames are the rule's on
-// Live's own frames, exactly. And Live's frames are the take's, near
-// enough that the two agree on all but a few frames in a hundred (the two
-// analyses voice a frame or two differently at a note's ends).
+// Live's own frames (their pitch and Ring), exactly. And Live's frames are
+// the take's, near enough that the two agree on all but a few frames in a
+// hundred (the two analyses voice a frame or two differently at a note's
+// ends).
 #[test]
 fn live_keeps_the_takes_steady_frames_on_random_singing() {
     let mut rng = Rng(0x5eed_0003);
@@ -455,7 +524,7 @@ fn live_keeps_the_takes_steady_frames_on_random_singing() {
         let pitch: Vec<Option<f64>> = (0..l.voiced.len())
             .map(|fr| l.voiced[fr].then_some(l.f0_raw[fr]))
             .collect();
-        let want = steady_frames_of(&pitch, HOP as i64, WIN as i64, 48000);
+        let want = steady_frames_of(&pitch, &l.ring, HOP as i64, WIN as i64, 48000);
         assert_eq!(l.steady, want);
         let t = take(&samples);
         let n = t.steady.len().min(l.steady.len());

@@ -140,10 +140,9 @@ impl VoiceMetrics {
     }
 
     /// Per frame, whether it measures its note's timbre
-    /// ([`steady_frames_between`] the voiced frames and the note changes
-    /// inside their runs, [`note_changes`], or the [steady] mask the analysis
-    /// or a merge placed): what the timbre curves draw, the readouts read and
-    /// [ring_avg]/[tilt_avg]/[cpp_avg] average.
+    /// ([`steady_frames_of`] its pitch and Ring, or the [steady] mask the
+    /// analysis or a merge placed): what the timbre curves draw, the
+    /// readouts read and [ring_avg]/[tilt_avg]/[cpp_avg] average.
     pub fn steady_frames(&self) -> Vec<bool> {
         if let Some(steady) = &self.steady {
             return (0..self.frames)
@@ -174,7 +173,10 @@ impl VoiceMetrics {
         let pitch: Vec<Option<f64>> = (from..to)
             .map(|fr| self.is_voiced(fr).then(|| f64::from(self.f0[fr])))
             .collect();
-        steady_frames_of(&pitch, self.hop, self.fft_size, self.sample_rate)
+        let ring: Vec<f64> = (from..to)
+            .map(|fr| self.ring.get(fr).map_or(f64::NAN, |&v| f64::from(v)))
+            .collect();
+        steady_frames_of(&pitch, &ring, self.hop, self.fft_size, self.sample_rate)
     }
 
     /// The ring, tilt and CPP averages over the take's steady frames: NaN
@@ -1082,7 +1084,8 @@ fn semitone_of(hz: Option<f64>) -> f64 {
 pub fn steady_reach(hop: i64, fft_size: i64, sample_rate: i64) -> usize {
     let (side, ramps) = reading_spans(hop, sample_rate);
     let longest = ramps.into_iter().max().unwrap_or(2);
-    timbre_edge_frames(hop, fft_size) + change_reach(side, longest) - 1
+    let edge = timbre_edge_frames(hop, fft_size);
+    (edge + change_reach(side, longest) - 1).max(quick_reach(edge).1)
 }
 
 /// Whether the fit at frame `at` of `readings` (one a frame) is a change:
@@ -1234,20 +1237,21 @@ fn readings_of(fit: &NoteFit, semitones: &[f64]) -> Vec<Reading> {
     })
 }
 
-/// [`steady_frames_between`] the voiced frames and [`note_changes`], as
-/// frames come (the live monitor's): each frame is decided once
-/// [`steady_reach`] more follow it, or at [`SteadyStream::finish`], and
-/// handed back with its `T` if steady. The take's rule exactly, a frame at
-/// a time: each frame's fit is made once, as soon as the frames it reads
-/// are in, from the same frames a take's is.
+/// [`steady_frames_of`], as frames come (the live monitor's): each frame
+/// is decided once [`steady_reach`] more follow it, or at
+/// [`SteadyStream::finish`], and handed back with its `T` if steady. The
+/// take's rule exactly, a frame at a time: each frame's fit is made once,
+/// as soon as the frames it reads are in, from the same frames a take's
+/// is.
 #[derive(Debug, Clone)]
 pub struct SteadyStream<T> {
     fit: NoteFit,
     scratch: Scratch,
     edge: usize,
     /// The frames kept, the first of them frame `first` of the stream:
-    /// semitones (NaN where unvoiced), value, whether stepped into.
+    /// semitones (NaN where unvoiced), Ring, value, whether stepped into.
     semitones: VecDeque<f64>,
+    rings: VecDeque<f64>,
     values: VecDeque<T>,
     steps: VecDeque<bool>,
     /// The fits made, from frame `first` on.
@@ -1269,6 +1273,7 @@ impl<T: Clone> SteadyStream<T> {
             scratch: Scratch::default(),
             edge: timbre_edge_frames(hop, fft_size),
             semitones: VecDeque::new(),
+            rings: VecDeque::new(),
             values: VecDeque::new(),
             steps: VecDeque::new(),
             readings: VecDeque::new(),
@@ -1280,10 +1285,11 @@ impl<T: Clone> SteadyStream<T> {
     }
 
     /// Takes in the next frame, its pitch `Some` when voiced (a pitch that
-    /// is not a finite positive Hz counts as unvoiced): `steady` gets each
-    /// frame's value now decided steady, in frame order.
-    pub fn push(&mut self, pitch: Option<f64>, value: T, mut steady: impl FnMut(T)) {
+    /// is not a finite positive Hz counts as unvoiced) and its Ring in dB:
+    /// `steady` gets each frame's value now decided steady, in frame order.
+    pub fn push(&mut self, pitch: Option<f64>, ring: f64, value: T, mut steady: impl FnMut(T)) {
         self.semitones.push_back(semitone_of(pitch));
+        self.rings.push_back(ring);
         self.values.push_back(value);
         self.steps.push_back(false);
         self.count += 1;
@@ -1304,6 +1310,7 @@ impl<T: Clone> SteadyStream<T> {
     /// Forgets the frames.
     pub fn clear(&mut self) {
         self.semitones.clear();
+        self.rings.clear();
         self.values.clear();
         self.steps.clear();
         self.readings.clear();
@@ -1347,20 +1354,27 @@ impl<T: Clone> SteadyStream<T> {
             }
             self.changed += 1;
         }
-        // A frame reads the voicing and the steps `edge` either side; a
-        // frame's step is known once the changes before it are.
+        // A frame reads the voicing and the steps `edge` either side, and
+        // the pitch and Ring `quick_reach` either side; a frame's step is
+        // known once the changes before it are.
+        let (quick_back, quick_ahead) = quick_reach(self.edge);
         let decide_to = if ended {
             self.count
         } else {
-            (self.changed + 1).saturating_sub(self.edge)
+            (self.changed + 1)
+                .saturating_sub(self.edge)
+                .min(self.count.saturating_sub(quick_ahead))
         };
+        let semitones: &[f64] = self.semitones.make_contiguous();
+        let rings: &[f64] = self.rings.make_contiguous();
         while self.decided < decide_to {
             let fr = self.decided - self.first;
             let edge = self.edge;
-            let voiced = |j: usize| self.semitones.get(j).is_some_and(|s| s.is_finite());
+            let voiced = |j: usize| semitones.get(j).is_some_and(|s| s.is_finite());
             let is = self.decided >= edge
                 && (fr - edge..=fr + edge).all(voiced)
-                && !(fr + 1 - edge..=fr + edge).any(|j| self.steps.get(j) == Some(&true));
+                && !(fr + 1 - edge..=fr + edge).any(|j| self.steps.get(j) == Some(&true))
+                && !quick_two_notes(semitones, rings, fr, edge);
             if is {
                 steady(self.values[fr].clone());
             }
@@ -1370,9 +1384,10 @@ impl<T: Clone> SteadyStream<T> {
         let keep_from = made
             .saturating_sub(self.fit.side)
             .min(self.changed.saturating_sub(self.fit.best_within))
-            .min(self.decided.saturating_sub(self.edge));
+            .min(self.decided.saturating_sub(self.edge.max(quick_back)));
         while self.first < keep_from {
             self.semitones.pop_front();
+            self.rings.pop_front();
             self.values.pop_front();
             self.steps.pop_front();
             self.readings.pop_front();
@@ -1381,22 +1396,220 @@ impl<T: Clone> SteadyStream<T> {
     }
 }
 
+/// How far a steady frame's Ring must stand from its neighbours' to be
+/// read as a two-note window's in a run of quick notes
+/// ([`quick_two_notes`]), in dB: above or below every voiced frame three
+/// and four frames away (a window away, at the defaults), on both sides,
+/// by more than this. A window holding two notes reads garbage, Ring
+/// jumping by up to 40 dB; one note's frames read within a few dB of each
+/// other, though a note with partials near 2 kHz swings by tens of dB
+/// under a vibrato, which is why the pitch must also step there.
+const QUICK_RING_DB: f64 = 10.0;
+
+/// How much better than one note the short reading's two notes must fit
+/// the pitch ([`quick_two_notes`]), with [`QUICK_NOISE`] added to both:
+/// twice as well. A held note's frames, and a slide's, fit one note.
+const QUICK_GAIN: f64 = 2.0;
+
+/// The tracker's noise for the short reading, in semitones² (mean
+/// squared).
+const QUICK_NOISE: f64 = 0.002;
+
+/// The ramps the short reading tries: the tracker's two and three frames.
+const QUICK_RAMPS: [usize; 2] = [2, 3];
+
+/// A short reading at one frame ([`quick_reading`]).
+#[derive(Clone, Copy, Debug)]
+struct QuickReading {
+    /// How far the second note's level is from the first's, in semitones.
+    change: f64,
+    /// Its miss of the pitch and one note's, in semitones² (mean squared).
+    miss: f64,
+    one_note: f64,
+    /// The ramp's length in frames.
+    ramp: usize,
+}
+
+/// The short reading at frame `k` of `semitones` over a ramp of `ramp`
+/// frames: `side` frames either side of the ramp fitted as two notes
+/// sharing one slope, and as one note with one slope. `None` unless all
+/// its frames are voiced (the frames past either end are not).
+fn quick_fit(semitones: &[f64], k: isize, side: usize, ramp: usize) -> Option<QuickReading> {
+    let pitch = |j: isize| -> Option<f64> {
+        let s = *semitones.get(usize::try_from(j).ok()?)?;
+        s.is_finite().then_some(s)
+    };
+    let (side, g) = (side as isize, ramp as isize);
+    if (k - side..k + g + side).any(|j| pitch(j).is_none()) {
+        return None;
+    }
+    // Each frame read: its distance from the ramp's middle, its pitch.
+    let middle = (ramp as f64 - 1.0) / 2.0;
+    let point = |j: isize| ((j - k) as f64 - middle, pitch(j).unwrap_or(f64::NAN));
+    let (first, second) = (k - side..k, k + g..k + g + side);
+    let means = |frames: &mut dyn Iterator<Item = isize>, n: f64| {
+        let (x, y) = frames
+            .map(point)
+            .fold((0.0, 0.0), |(sx, sy), (x, y)| (sx + x, sy + y));
+        (x / n, y / n)
+    };
+    let centred = |frames: &mut dyn Iterator<Item = isize>, (mx, my): (f64, f64)| {
+        frames.map(point).fold((0.0, 0.0), |(sxy, sxx), (x, y)| {
+            (sxy + (x - mx) * (y - my), sxx + (x - mx) * (x - mx))
+        })
+    };
+    let squared = |frames: &mut dyn Iterator<Item = isize>, level: f64, slope: f64| {
+        frames.map(point).fold(0.0, |sum, (x, y)| {
+            let e = y - level - slope * x;
+            sum + e * e
+        })
+    };
+    let n = side as f64;
+    // Two notes, one slope.
+    let (a, b) = (means(&mut first.clone(), n), means(&mut second.clone(), n));
+    let (a_xy, a_xx) = centred(&mut first.clone(), a);
+    let (b_xy, b_xx) = centred(&mut second.clone(), b);
+    let slope = (a_xy + b_xy) / (a_xx + b_xx);
+    let (first_level, second_level) = (a.1 - slope * a.0, b.1 - slope * b.0);
+    let miss = (squared(&mut first.clone(), first_level, slope)
+        + squared(&mut second.clone(), second_level, slope))
+        / (2.0 * n);
+    // One note, one slope.
+    let both = || first.clone().chain(second.clone());
+    let one = means(&mut both(), 2.0 * n);
+    let (xy, xx) = centred(&mut both(), one);
+    let one_slope = xy / xx;
+    let one_level = one.1 - one_slope * one.0;
+    let one_note = squared(&mut both(), one_level, one_slope) / (2.0 * n);
+    Some(QuickReading {
+        change: second_level - first_level,
+        miss,
+        one_note,
+        ramp,
+    })
+}
+
+/// The short reading at frame `k` ([`quick_fit`]) over the ramp that fits
+/// best, a longer one only where it fits clearly better ([`RAMP_GAIN`]).
+fn quick_reading(semitones: &[f64], k: isize, side: usize) -> Option<QuickReading> {
+    let mut best: Option<QuickReading> = None;
+    for ramp in QUICK_RAMPS {
+        let Some(r) = quick_fit(semitones, k, side, ramp) else {
+            continue;
+        };
+        if best.is_some_and(|b| (r.miss + QUICK_NOISE) * RAMP_GAIN >= b.miss + QUICK_NOISE) {
+            continue;
+        }
+        best = Some(r);
+    }
+    best
+}
+
+/// Whether a short reading reads a step: its notes' levels move
+/// [`NOTE_CHANGE_SEMITONES`] or more, and it fits clearly better than one
+/// note ([`QUICK_GAIN`]).
+fn quick_step(r: &QuickReading) -> bool {
+    r.change.abs() >= NOTE_CHANGE_SEMITONES
+        && (r.miss + QUICK_NOISE) * QUICK_GAIN < r.one_note + QUICK_NOISE
+}
+
+/// The ramp of the step the short reading reads at frame `k`, if it does
+/// and misses the pitch least of the steps read within `best_within`
+/// frames either side (the earliest, on a tie).
+fn quick_step_at(semitones: &[f64], k: isize, side: usize, best_within: usize) -> Option<usize> {
+    let r = quick_reading(semitones, k, side).filter(quick_step)?;
+    let best_within = best_within as isize;
+    let closest = (k - best_within..=k + best_within).all(|j| {
+        j == k
+            || quick_reading(semitones, j, side)
+                .filter(quick_step)
+                .is_none_or(|q| q.miss > r.miss || (q.miss == r.miss && j > k))
+    });
+    closest.then_some(r.ramp)
+}
+
+/// How many frames [`quick_two_notes`] reads before a frame and after it,
+/// for runs' edges of `edge` frames: the short readings of the steps
+/// whose ramps reach the frame, and of those they are measured against.
+fn quick_reach(edge: usize) -> (usize, usize) {
+    let longest = QUICK_RAMPS[QUICK_RAMPS.len() - 1];
+    let (side, best_within) = (edge, edge / 2);
+    (
+        longest - 1 + best_within + side,
+        1 + best_within + longest + side - 1,
+    )
+}
+
+/// Whether steady frame `fr` is a two-note window's in a run of quick
+/// notes, which the note-change rule leaves in: its Ring (`ring`, dB, one
+/// a frame) stands out from its neighbours' ([`QUICK_RING_DB`]), and a
+/// short reading reads a step whose ramp reaches it, from the frame before
+/// the ramp to the ramp's last. The rule reads each note over 128 ms
+/// either side of a change, and in a run of notes of 80 to 120 ms that
+/// spans two or three notes: a fit beside the change reads the next one
+/// too and misses less, and the change is left in, spiking as a step does.
+/// The short reading reads a window's frames (`edge`) either side, inside
+/// one note each. Ring alone is no sign (a vibrato swings it), nor the
+/// short reading alone (it reads a step at many a vibrato's swing).
+fn quick_two_notes(semitones: &[f64], ring: &[f64], fr: usize, edge: usize) -> bool {
+    let voiced_ring = |j: usize| -> Option<f64> {
+        let (s, r) = (*semitones.get(j)?, *ring.get(j)?);
+        (s.is_finite() && r.is_finite()).then_some(r)
+    };
+    let Some(here) = voiced_ring(fr) else {
+        return false;
+    };
+    // The Ring's range over the voiced frames a window away on one side.
+    let range = |frames: std::ops::RangeInclusive<usize>| {
+        frames.filter_map(voiced_ring).fold(None, |range, v| {
+            Some(range.map_or((v, v), |(lo, hi): (f64, f64)| (lo.min(v), hi.max(v))))
+        })
+    };
+    let (near, far) = (edge.saturating_sub(1).max(1), edge.max(1));
+    let before = if fr >= near {
+        range(fr.saturating_sub(far)..=fr - near)
+    } else {
+        None
+    };
+    let (Some(before), Some(after)) = (before, range(fr + near..=fr + far)) else {
+        return false;
+    };
+    let (lo, hi) = (before.0.min(after.0), before.1.max(after.1));
+    if here - hi <= QUICK_RING_DB && lo - here <= QUICK_RING_DB {
+        return false;
+    }
+    let (longest, best_within) = (QUICK_RAMPS[QUICK_RAMPS.len() - 1] as isize, edge / 2);
+    let fr = fr as isize;
+    (fr - (longest - 1)..=fr + 1).any(|k| {
+        quick_step_at(semitones, k, edge, best_within)
+            .is_some_and(|ramp| k - 1 <= fr && fr < k + ramp as isize)
+    })
+}
+
 /// Per frame of `pitch` (Hz, `None` where unvoiced; a value that is not a
-/// finite positive Hz counts as unvoiced, as in [`SteadyStream`]), whether
-/// it measures its note's timbre: [`steady_frames_between`] the voiced
-/// frames and the [`note_changes`] of their pitch.
+/// finite positive Hz counts as unvoiced, as in [`SteadyStream`]) and its
+/// Ring (`ring`, dB), whether it measures its note's timbre:
+/// [`steady_frames_between`] the voiced frames and the [`note_changes`] of
+/// their pitch, less the two-note windows of quick runs the changes leave
+/// in ([`quick_two_notes`]).
 pub fn steady_frames_of(
     pitch: &[Option<f64>],
+    ring: &[f64],
     hop: i64,
     fft_size: i64,
     sample_rate: i64,
 ) -> Vec<bool> {
-    let voiced: Vec<bool> = pitch
-        .iter()
-        .map(|&hz| semitone_of(hz).is_finite())
-        .collect();
+    let semitones = semitones_of(pitch);
+    let voiced: Vec<bool> = semitones.iter().map(|s| s.is_finite()).collect();
     let steps = note_changes(pitch, hop, sample_rate);
-    steady_frames_between(&voiced, &steps, timbre_edge_frames(hop, fft_size))
+    let edge = timbre_edge_frames(hop, fft_size);
+    let mut steady = steady_frames_between(&voiced, &steps, edge);
+    for (fr, steady) in steady.iter_mut().enumerate() {
+        if *steady && quick_two_notes(&semitones, ring, fr, edge) {
+            *steady = false;
+        }
+    }
+    steady
 }
 
 /// Per frame of [voiced], whether it measures its note's timbre: voiced,

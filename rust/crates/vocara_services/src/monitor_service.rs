@@ -573,6 +573,7 @@ impl MonitorState {
             // take's does: the readout's trailing median moved a step.
             self.steady.push(
                 voiced.then_some(f.f0_raw),
+                f.ring,
                 (f.ring, f.tilt, f.cpp, f.h1h2),
                 |frame| self.sums.add(frame),
             );

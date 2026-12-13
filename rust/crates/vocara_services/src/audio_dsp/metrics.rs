@@ -435,7 +435,16 @@ impl MetricsPass {
                 })
             })
             .collect();
-        let steady = steady_frames_of(&own_pitch, hop as i64, fft_size as i64, sample_rate);
+        // And the frames of a quick run whose window holds two notes, which
+        // read on the Ring curve as the step does (`steady_frames_of`).
+        let ring_db: Vec<f64> = ring.iter().map(|&v| f64::from(v)).collect();
+        let steady = steady_frames_of(
+            &own_pitch,
+            &ring_db,
+            hop as i64,
+            fft_size as i64,
+            sample_rate,
+        );
         // --- Input quality: peak level, clipping, SNR ---------------------
         let peak_dbfs = if len == 0 {
             f64::NAN

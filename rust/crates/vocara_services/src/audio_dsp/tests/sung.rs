@@ -609,7 +609,7 @@ pub fn live(samples: &[f32], pitch: impl Fn(&super::super::LiveFrame) -> f64) ->
             a.f0_raw.push(f.f0_raw);
             a.ring.push(f.ring);
             a.h1h2.push(f.h1h2);
-            stream.push(voiced.then(|| pitch(&f)), fr, |fr| steady.push(fr));
+            stream.push(voiced.then(|| pitch(&f)), f.ring, fr, |fr| steady.push(fr));
         });
     }
     stream.finish(|fr| steady.push(fr));
