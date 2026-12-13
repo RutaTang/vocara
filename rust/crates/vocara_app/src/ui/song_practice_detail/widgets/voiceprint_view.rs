@@ -160,9 +160,10 @@ pub const SINGERS_FORMANT_TIP: &str = "Singer\u{2019}s formant: how strong the r
     spectrum; higher carries more. Ring, in Timbre, weighs a wider band, 2\u{2013}4 kHz, \
     moment by moment instead, so the two read different numbers: compare each with itself.";
 
-/// The H1−H2 readout's tooltip, Live and Take.
-const H1H2_TIP: &str =
-    "First harmonic over the second: higher = lighter, breathier (toward head voice), lower = fuller (chest)";
+/// The H1−H2 readout's tooltip, Live and Take: a sentence, ending as the
+/// app's sentence tips do, with a full stop.
+const H1H2_TIP: &str = "First harmonic over the second: higher = lighter, breathier \
+    (toward head voice), lower = fuller (chest).";
 
 const CHEST_COLOR: Color = Studio::REGISTER_CHEST; // warm = chest
 const HEAD_COLOR: Color = Studio::REGISTER_HEAD; // cool = head
@@ -1490,14 +1491,14 @@ fn live_metrics_bar<'a>(m: &MonitorState) -> Element<'a, Message> {
         metric_chip("Ring", RING_TIP, m.ring(), m.ring_avg(), TIMBRE_RING),
         metric_chip(
             "Tilt",
-            "Spectral tilt: higher = brighter/pressed",
+            "Spectral tilt: higher = brighter/pressed.",
             m.tilt(),
             m.tilt_avg(),
             TIMBRE_TILT,
         ),
         metric_chip(
             "CPP",
-            "Cepstral peak prominence: higher = cleaner",
+            "Cepstral peak prominence: higher = cleaner.",
             m.cpp(),
             m.cpp_avg(),
             TIMBRE_CPP,
@@ -1592,9 +1593,10 @@ pub fn take_timbre_tip(what: &str) -> String {
     )
 }
 
-/// The F0 readout's tooltip: the frame's pitch, not its note's.
+/// The F0 readout's tooltip: the frame's pitch, not its note's. A sentence,
+/// with its full stop.
 const F0_TIP: &str = "Fundamental pitch (F0) of the moment at the playhead, vibrato and \
-                      all; the Pitch lane reads the note\u{2019}s median";
+                      all; the Pitch lane reads the note\u{2019}s median.";
 
 /// The height of a readout (its label, value and sub-line), for its
 /// tooltip's placement.

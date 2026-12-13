@@ -1208,6 +1208,15 @@ fn every_frequency_axis_writes_its_unit() {
     assert_eq!(khz_label(5), "5 kHz");
 }
 
+// The F0 and H1−H2 readouts' tips ended with no full stop, where the
+// app's other sentence tips (Ring's, the Singer's formant's) end with one.
+#[test]
+fn the_readouts_tips_end_as_sentences() {
+    for tip in [F0_TIP, H1H2_TIP, RING_TIP, SINGERS_FORMANT_TIP] {
+        assert!(tip.ends_with('.'), "{tip}");
+    }
+}
+
 #[test]
 fn a_timbre_curve_breaks_at_gaps_and_a_flat_one_draws_nothing() {
     let mut m = VoiceMetrics::clone(&step_metrics());
