@@ -1918,6 +1918,13 @@ impl SongPracticeDetailViewModel {
                 self.start_next_save();
             }
         }
+        // The timeline may have shrunk under a zoom's span (a delete, the
+        // end of a take run past it): a span over all of it is fit-all.
+        let host = PlaybackView {
+            c: &self.c,
+            recording: &self.recording,
+        };
+        self.playback.fit_if_whole(&host);
         std::mem::take(&mut self.c.out)
     }
 

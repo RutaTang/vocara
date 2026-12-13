@@ -484,6 +484,19 @@ impl PlaybackController {
         true
     }
 
+    /// Back to fit-all (0) when the visible span set by a zoom covers the
+    /// whole timeline: the timeline shrank under it (a take deleted, a
+    /// take recorded past the end and discarded). Showing the whole
+    /// timeline with the slider at 0, the span was still kept, and once the
+    /// timeline grew again (a take run past the end) only that much showed,
+    /// with nothing to tell the user to zoom out. The view model asks after
+    /// every change.
+    pub fn fit_if_whole(&mut self, host: &dyn PlaybackHost) {
+        if self.view_span_ms > 0 && self.view_span_ms >= self.extent_ms(host) {
+            self.view_span_ms = 0;
+        }
+    }
+
     /// The slider's release: the zoom is transient, so there is nothing to
     /// persist.
     pub fn commit_timeline_zoom(&mut self) {}

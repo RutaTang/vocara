@@ -876,6 +876,33 @@ fn deleting_the_backing_fits_the_timeline_to_what_is_left_and_the_loop_with_it()
     assert!(s.vm.playback().position() < Duration::from_millis(16_000));
 }
 
+// Zoomed in a little (to 22 s of 27.6 s), then the backing deleted: the
+// timeline fitted to 18.4 s, under the zoom's span, and the whole of it
+// showed with the slider at 0. The span was kept all the same: the take
+// dragged on into the tail twice grew the timeline to 24.3 s, of which
+// only 22 s showed, the slider off 0 though nobody had zoomed since.
+#[test]
+fn a_zoom_the_timeline_shrank_under_is_fit_all_again() {
+    let (_f, mut s) = Fixture::open(Setup {
+        practice: backing_over_take(),
+        ..Setup::default()
+    });
+    s.act(|vm| vm.playback_do(|p, h| p.zoom_timeline(h, 0.8)));
+    assert!(s.vm.with_playback(|p, h| p.timeline_zoom(h)) > 0.0, "zoomed");
+    s.act(|vm| vm.delete_track("acc"));
+    s.settle();
+    assert_eq!(s.practice().timeline_duration_ms, 16_000 + 2400);
+    let clip = s.track("t1").clips[0].id.clone();
+    // A drag reaches as far as the timeline's end, growing it by its tail.
+    drag(&mut s, "t1", &clip, 10_000);
+    drag(&mut s, "t1", &clip, 10_000);
+    assert!(s.practice().timeline_duration_ms > 22_080, "grown past the zoom");
+    let (zoom, span, extent) = s.vm.with_playback(|p, h| {
+        (p.timeline_zoom(h), p.view_span_ms(h), p.extent_ms(h))
+    });
+    assert_eq!((zoom, span), (0.0, extent), "the whole timeline");
+}
+
 // One clip left (0–16 s) under a loop at 6.1–16 s: deleting it ran the
 // loop's end on to the timeline's, 18.4 s, over silence, and kept that
 // timeline, where an empty practice opens on 20 s. Emptied, the practice
