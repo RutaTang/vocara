@@ -1186,7 +1186,10 @@ fn an_infinite_clarity_reads_as_none() {
     let mut m = (*sung(220.0, 0.0, 0.0, 120)).clone();
     m.cpp_avg = f64::NEG_INFINITY;
     let cells = summary_cells(&Arc::new(m), &profile(), Some(&ltas(8.4, -12.5)));
-    let clarity = cells.iter().find(|c| c.label == "Clarity").expect("Clarity");
+    let clarity = cells
+        .iter()
+        .find(|c| c.label == "Clarity")
+        .expect("Clarity");
     assert_eq!(clarity.value, "\u{2014}");
 }
 

@@ -888,7 +888,10 @@ fn a_zoom_the_timeline_shrank_under_is_fit_all_again() {
         ..Setup::default()
     });
     s.act(|vm| vm.playback_do(|p, h| p.zoom_timeline(h, 0.8)));
-    assert!(s.vm.with_playback(|p, h| p.timeline_zoom(h)) > 0.0, "zoomed");
+    assert!(
+        s.vm.with_playback(|p, h| p.timeline_zoom(h)) > 0.0,
+        "zoomed"
+    );
     s.act(|vm| vm.delete_track("acc"));
     s.settle();
     assert_eq!(s.practice().timeline_duration_ms, 16_000 + 2400);
@@ -896,10 +899,12 @@ fn a_zoom_the_timeline_shrank_under_is_fit_all_again() {
     // A drag reaches as far as the timeline's end, growing it by its tail.
     drag(&mut s, "t1", &clip, 10_000);
     drag(&mut s, "t1", &clip, 10_000);
-    assert!(s.practice().timeline_duration_ms > 22_080, "grown past the zoom");
-    let (zoom, span, extent) = s.vm.with_playback(|p, h| {
-        (p.timeline_zoom(h), p.view_span_ms(h), p.extent_ms(h))
-    });
+    assert!(
+        s.practice().timeline_duration_ms > 22_080,
+        "grown past the zoom"
+    );
+    let (zoom, span, extent) =
+        s.vm.with_playback(|p, h| (p.timeline_zoom(h), p.view_span_ms(h), p.extent_ms(h)));
     assert_eq!((zoom, span), (0.0, extent), "the whole timeline");
 }
 

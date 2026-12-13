@@ -434,9 +434,9 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
                     && !state.dismissed
                     && !state.is_up()
                     && matches!(event, mouse::Event::CursorMoved { .. })
-                    && pointer.zip(state.pointer).is_none_or(|(at, rest)| {
-                        at.distance(rest) > RESTING_SLOP
-                    })
+                    && pointer
+                        .zip(state.pointer)
+                        .is_none_or(|(at, rest)| at.distance(rest) > RESTING_SLOP)
                 {
                     // A move over the target before its tip came: the tip
                     // waits for a rest, so it waits afresh, from here. Only
@@ -1170,7 +1170,10 @@ mod tests {
         let start = Point::new(10.0, 10.0);
         let mut window = Events::new(Size::new(200.0, 100.0));
         window.run(view(false), start, &[move_to(start), redraw(t0)]);
-        assert!(!moved(&mut window, false, Point::new(11.0, 11.0)), "a drift");
+        assert!(
+            !moved(&mut window, false, Point::new(11.0, 11.0)),
+            "a drift"
+        );
         assert!(moved(&mut window, false, Point::new(16.0, 10.0)), "a move");
 
         // Nothing to say: the target's text is not cut (it has none).
@@ -1182,6 +1185,9 @@ mod tests {
         let mut window = Events::new(Size::new(200.0, 100.0));
         window.run(view(false), start, &[move_to(start), redraw(t0)]);
         window.run(view(false), start, &[press()]);
-        assert!(!moved(&mut window, false, Point::new(16.0, 10.0)), "pressed");
+        assert!(
+            !moved(&mut window, false, Point::new(16.0, 10.0)),
+            "pressed"
+        );
     }
 }
