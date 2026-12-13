@@ -479,6 +479,27 @@ fn random_take(rng: &mut Rng, frames: usize) -> Vec<Option<f64>> {
     out
 }
 
+// A take's fits are shared out over the cores in runs of 2048 frames or
+// more; the live stream makes them a frame at a time on one thread. Each
+// fit reads the pitch alone, so a long take's changes are the same either
+// way, at the runs' joins too.
+#[test]
+fn a_long_takes_fits_over_the_cores_are_the_streams() {
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    let pitch = random_take(&mut rng, 4700);
+    let voiced: Vec<bool> = pitch.iter().map(|p| p.is_some()).collect();
+    let changes = note_changes(&pitch, HOP, SR);
+    assert!(changes.contains(&true));
+    let want = steady_frames_between(&voiced, &changes, timbre_edge_frames(HOP, FFT));
+    let mut stream = SteadyStream::new(HOP, FFT, SR);
+    let mut got = vec![false; pitch.len()];
+    for (fr, &p) in pitch.iter().enumerate() {
+        stream.push(p, fr, |fr| got[fr] = true);
+    }
+    stream.finish(|fr| got[fr] = true);
+    assert_eq!(got, want);
+}
+
 // The live monitor's averages keep the take's rule a frame at a time, on
 // any singing: each frame decided once the rule's reach follows it, silence
 // or voice, or when the stream finishes (mid-note, as a take's end).
