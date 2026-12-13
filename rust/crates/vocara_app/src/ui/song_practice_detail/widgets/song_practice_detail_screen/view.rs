@@ -28,8 +28,8 @@ use vocara_model::util::dart_num::round_to_i64;
 use super::shortcuts::{page_shortcuts, Shortcut};
 use super::{
     ms, selected_track_ref, DropZone, InterpretationAction, Message, OpenMenu, Shown,
-    SongPracticeDetailScreen, DROP_ON_A_LANE, FINISHING_SAVE, MIN_TIMELINE_HEIGHT, NOT_LOADED,
-    WAIT_FOR_SAVE, WAIT_FOR_SEPARATION,
+    SongPracticeDetailScreen, DELETE_INTERPRETATION, DROP_ON_A_LANE, FINISHING_SAVE,
+    MIN_TIMELINE_HEIGHT, NEW_INTERPRETATION, NOT_LOADED, WAIT_FOR_SAVE, WAIT_FOR_SEPARATION,
 };
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::motion::Curve;
@@ -79,7 +79,7 @@ use crate::ui::song_practice_detail::widgets::timeline::{
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
     bus_context_menu, clip_context_menu, cluster_menu, menu_host, studio_menu_with_actions,
     technique_marker_menu, track_context_menu, BusMenu, ClusterEntry, MarkerAction, MenuAnchor,
-    StudioMenuItem, TrackMenu, MENU_ANCHOR_BELOW_DY,
+    StudioMenuItem, TrackMenu, MENU_ANCHOR_BELOW_DY, RENAME,
 };
 use crate::ui::song_practice_detail::widgets::track_row::bus_color;
 use crate::ui::song_practice_detail::widgets::track_row::{
@@ -712,7 +712,7 @@ impl SongPracticeDetailScreen {
                 Some(track_context_menu(&self.track_menu(track, practice)).map(Message::TrackMenu))
             }
             Some(OpenMenu::Clip { track_id, .. }) if *track_id == track.id => {
-                Some(clip_context_menu(true).map(Message::ClipMenu))
+                Some(clip_context_menu(track.is_backing()).map(Message::ClipMenu))
             }
             Some(
                 OpenMenu::NoteCluster { track_id, .. }
@@ -917,14 +917,15 @@ impl SongPracticeDetailScreen {
                 .selected(Some(v.id.as_str()) == active)
             })
             .collect();
+        // Each of them asks first (a name, a confirmation): "…", as the
+        // lane menus' rows that do.
         let mut actions = vec![
-            StudioMenuItem::new("New interpretation", InterpretationAction::Create)
-                .icon(Icon::Plus),
-            StudioMenuItem::new("Rename", InterpretationAction::Rename).icon(Icon::Pencil),
+            StudioMenuItem::new(NEW_INTERPRETATION, InterpretationAction::Create).icon(Icon::Plus),
+            StudioMenuItem::new(RENAME, InterpretationAction::Rename).icon(Icon::Pencil),
         ];
         if practice.versions.len() > 1 {
             actions.push(
-                StudioMenuItem::new("Delete", InterpretationAction::Delete)
+                StudioMenuItem::new(DELETE_INTERPRETATION, InterpretationAction::Delete)
                     .icon(Icon::Trash2)
                     .danger(true),
             );

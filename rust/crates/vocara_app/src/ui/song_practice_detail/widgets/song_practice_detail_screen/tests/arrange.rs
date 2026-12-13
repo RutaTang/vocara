@@ -129,7 +129,7 @@ fn the_delete_clip_question_reads_tenths_where_the_second_is_not_enough() {
             track_id: "t1".into(),
             message: track_row::Message::ClipContextMenu(clip.into()),
         });
-        h.click("Delete clip");
+        h.click(DELETE_CLIP);
         let Dialog::Confirm(confirm) = h.dialog() else {
             panic!("a confirmation");
         };
@@ -204,7 +204,7 @@ fn the_interpretation_menu_opens_under_its_button_wherever_it_is_pressed() {
     h.feed(messages);
     assert_eq!(h.screen.open_menu(), Some(&OpenMenu::Interpretations));
     let row = ui
-        .find(h.screen.view(), nth("New interpretation", 0))
+        .find(h.screen.view(), nth(NEW_INTERPRETATION, 0))
         .expect("the menu")
         .bounds();
     assert!(
@@ -409,7 +409,7 @@ fn a_click_on_a_buss_lane_selects_it_and_a_right_click_opens_its_menu() {
     assert_eq!(h.vm().selected_bus_id(), Some("a"));
     // At the click, not at the header.
     let menu = ui
-        .find(h.screen.view(), "Rename")
+        .find(h.screen.view(), RENAME)
         .expect("the bus menu")
         .bounds();
     assert!(menu.x > label.x + track_row::TRACK_HEADER_W, "{menu:?}");
@@ -805,7 +805,7 @@ fn the_delete_clip_question_names_the_clip_by_its_take_and_start() {
             track_id: "t1".into(),
             message: track_row::Message::ClipContextMenu(clip.into()),
         });
-        h.click("Delete clip");
+        h.click(DELETE_CLIP);
         let Dialog::Confirm(confirm) = h.dialog() else {
             panic!("a confirmation");
         };
@@ -860,7 +860,7 @@ fn the_delete_clip_question_counts_the_notes_and_markers_the_clip_owns() {
             track_id: "t1".into(),
             message: track_row::Message::ClipContextMenu(clip.into()),
         });
-        h.click("Delete clip");
+        h.click(DELETE_CLIP);
         let Dialog::Confirm(confirm) = h.dialog() else {
             panic!("a confirmation");
         };
@@ -1180,7 +1180,7 @@ fn notes_and_markers_past_the_audio_stay_on_their_lanes_as_deletes_fit_the_timel
         track_id: "t2".into(),
         message: track_row::Message::ClipContextMenu("late".into()),
     });
-    h.click("Delete clip");
+    h.click(DELETE_CLIP);
     h.answer(DialogResult::Confirmed(true));
     h.settle();
     assert_eq!(h.track("t2").clips.len(), 1, "the later clip went");

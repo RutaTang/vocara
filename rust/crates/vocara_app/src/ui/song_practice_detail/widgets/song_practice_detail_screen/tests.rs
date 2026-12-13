@@ -105,6 +105,7 @@ use crate::ui::song_practice_detail::view_model::recording_controller::TakeAnaly
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::DockTab;
 use crate::ui::song_practice_detail::widgets::live_ui::{self, LiveUi};
 use crate::ui::song_practice_detail::widgets::mixer_strip;
+use crate::ui::song_practice_detail::widgets::track_context_menu::{DELETE_CLIP, RENAME};
 use crate::ui::song_practice_detail::widgets::track_row::TRACK_ROW_HEIGHT;
 use crate::ui::DialogRequest;
 
@@ -3476,7 +3477,7 @@ fn deleting_a_clip_asks_first_as_deleting_a_take_does() {
         track_id: "t1".into(),
         message: track_row::Message::ClipContextMenu("c2".into()),
     });
-    h.click("Delete clip");
+    h.click(DELETE_CLIP);
     let Dialog::Confirm(confirm) = h.dialog() else {
         panic!("a confirmation");
     };
@@ -3493,7 +3494,7 @@ fn deleting_a_clip_asks_first_as_deleting_a_take_does() {
         track_id: "t1".into(),
         message: track_row::Message::ClipContextMenu("c2".into()),
     });
-    h.click("Delete clip");
+    h.click(DELETE_CLIP);
     h.answer(DialogResult::Confirmed(true));
     h.settle();
     let clips: Vec<String> = h.track("t1").clips.iter().map(|c| c.id.clone()).collect();
@@ -3774,7 +3775,7 @@ fn a_cancelled_dialog_from_the_lyrics_editor_gives_it_the_keyboard_back() {
         track_id: "t1".into(),
         message: track_row::Message::ClipContextMenu("c2".into()),
     });
-    h.click("Delete clip");
+    h.click(DELETE_CLIP);
     let Dialog::Confirm(confirm) = h.dialog() else {
         panic!("a confirmation");
     };
@@ -3918,9 +3919,14 @@ fn paste_lyrics_opens_the_editor_on_the_clipboards_text() {
 }
 
 // playhead_repaint_test: 'deleting the backing's clip asks to delete the
-// backing' — a backing lane is its one clip.
+// backing' — a backing lane is its one clip. Its menu says so: it read
+// "Export clip…" and "Delete clip", as a take's clip menu does, and the
+// delete removed the whole backing.
 #[test]
 fn deleting_the_backings_clip_asks_to_delete_the_backing() {
+    use crate::ui::song_practice_detail::widgets::track_context_menu::{
+        DELETE_TRACK, EXPORT_AUDIO, EXPORT_CLIP,
+    };
     let mut p = practice(vec![take("t1", "Take 1")]);
     p.accompaniment = Some(Arc::new(backing()));
     let mut h = Harness::open(Setup {
@@ -3932,7 +3938,9 @@ fn deleting_the_backings_clip_asks_to_delete_the_backing() {
         track_id: "acc".into(),
         message: track_row::Message::ClipContextMenu(clip),
     });
-    h.click("Delete clip");
+    assert!(h.shows(EXPORT_AUDIO), "as the backing's lane menu reads");
+    assert!(!h.shows(EXPORT_CLIP) && !h.shows(DELETE_CLIP));
+    h.click(DELETE_TRACK);
     let Dialog::Confirm(confirm) = h.dialog() else {
         panic!("a confirmation");
     };
@@ -3952,7 +3960,7 @@ fn a_lanes_menu_offers_the_take_as_it_is_now_after_a_rename() {
         track_id: "t1".into(),
         message: track_row::Message::ContextMenu,
     });
-    h.click("Rename");
+    h.click(RENAME);
     h.answer(DialogResult::Text(Some("Lead".into())));
     h.settle();
     assert_eq!(h.track("t1").display_name, "Lead");
@@ -3960,7 +3968,7 @@ fn a_lanes_menu_offers_the_take_as_it_is_now_after_a_rename() {
         track_id: "t1".into(),
         message: track_row::Message::ContextMenu,
     });
-    h.click("Rename");
+    h.click(RENAME);
     let Dialog::Prompt(prompt) = h.dialog() else {
         panic!("a prompt");
     };
@@ -3977,7 +3985,7 @@ fn a_take_and_a_practice_are_named_on_one_line() {
         track_id: "t1".into(),
         message: track_row::Message::ContextMenu,
     });
-    h.click("Rename");
+    h.click(RENAME);
     h.answer(DialogResult::Text(Some("Lead\u{2029}vox\r\n".into())));
     h.settle();
     assert_eq!(h.track("t1").display_name, "Lead vox");
@@ -3995,9 +4003,9 @@ fn the_interpretation_switcher_opens_its_menu_and_creates_one() {
     let mut h = Harness::open(Setup::default());
     h.click("Interpretation 1");
     assert_eq!(h.screen.open_menu(), Some(&OpenMenu::Interpretations));
-    assert!(h.shows("New interpretation"));
+    assert!(h.shows(NEW_INTERPRETATION));
     assert_eq!(h.count("Interpretation 1"), 2, "the chip, and its menu row");
-    h.click("New interpretation");
+    h.click(NEW_INTERPRETATION);
     assert!(h.screen.open_menu().is_none(), "the menu closes first");
     let Dialog::Prompt(prompt) = h.dialog() else {
         panic!("a prompt");
@@ -4050,7 +4058,7 @@ fn a_long_interpretation_menu_opens_on_the_current_one_with_its_actions_in_sight
         shown(&h, "Interpretation 1", 0).is_none(),
         "the list opened scrolled to it"
     );
-    for action in ["New interpretation", "Rename", "Delete"] {
+    for action in [NEW_INTERPRETATION, RENAME, DELETE_INTERPRETATION] {
         let (seen, whole) = shown(&h, action, 0).unwrap_or_else(|| panic!("{action} in sight"));
         assert_eq!(seen.height, whole.height, "{action} whole");
         assert!(seen.y > row.y, "{action} under the list");

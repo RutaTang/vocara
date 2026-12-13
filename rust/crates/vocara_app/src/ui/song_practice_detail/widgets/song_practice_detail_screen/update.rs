@@ -1941,7 +1941,17 @@ impl SongPracticeDetailScreen {
         match action {
             ClipAction::Delete => self.ask_delete_clip(track_id, clip_id, step),
             ClipAction::Export => {
-                let fx = self.vm.export_clip_audio(&track_id, &clip_id);
+                // A backing lane's menu reads "Export audio…", as its lane
+                // menu does, and exports the track as that one does.
+                let backing = self
+                    .vm
+                    .track_by_id(&track_id)
+                    .is_some_and(|t| t.is_backing());
+                let fx = if backing {
+                    self.vm.export_track_audio(&track_id)
+                } else {
+                    self.vm.export_clip_audio(&track_id, &clip_id)
+                };
                 self.absorb(fx, step);
             }
         }

@@ -12,7 +12,9 @@ use vocara_model::models::audio_fx::TrackFx;
 use vocara_model::models::audio_track::{AudioTrack, AudioTrackKind};
 use vocara_model::models::fx_bus::FxBus;
 
-use crate::ui::song_practice_detail::widgets::track_context_menu::argb;
+use crate::ui::song_practice_detail::widgets::track_context_menu::{
+    argb, DELETE_BUS, DELETE_TAKE, RENAME,
+};
 use crate::ui::song_practice_detail::widgets::track_row::take_color;
 use vocara_model::util::dart_date_time::DateTime;
 
@@ -649,7 +651,7 @@ fn a_strip_selects_its_take_and_its_buttons_reach_the_take() {
     let title = text_at(&mut ui, "Take 1", 0).expect("t1's title");
     ui.point_at(title.center());
     let _ = ui.simulate([right_press(), right_release()]);
-    ui.click(nth("Delete take", 0)).expect("the menu's delete");
+    ui.click(nth(DELETE_TAKE, 0)).expect("the menu's delete");
     assert_eq!(
         ui.into_messages().collect::<Vec<_>>(),
         vec![
@@ -678,9 +680,9 @@ fn a_take_strips_menu_renames_colours_duplicates_and_deletes_as_its_lane() {
         let _ = ui.simulate([right_press(), right_release()]);
     };
     for (row, action) in [
-        ("Rename", TrackAction::Rename),
+        (RENAME, TrackAction::Rename),
         ("Duplicate", TrackAction::Duplicate),
-        ("Delete take", TrackAction::Delete),
+        (DELETE_TAKE, TrackAction::Delete),
     ] {
         let mut ui = simulator(STRIP, desk(&tracks, &[], false).view());
         open(&mut ui);
@@ -722,9 +724,9 @@ fn a_take_strips_menu_renames_colours_duplicates_and_deletes_as_its_lane() {
 fn a_bus_strips_menu_is_its_lanes() {
     let buses = vec![fx_bus("b1", "Lead Vox")];
     for (row, action) in [
-        ("Rename", BusAction::Rename),
+        (RENAME, BusAction::Rename),
         ("Duplicate", BusAction::Duplicate),
-        ("Delete", BusAction::Delete),
+        (DELETE_BUS, BusAction::Delete),
         (
             crate::ui::song_practice_detail::widgets::track_context_menu::AUTO,
             BusAction::PickColor(None),
@@ -1181,7 +1183,7 @@ mod deleting_a_bus_asks_first {
         let title = text_at(&mut ui, "Lead Vox", 0).expect("the bus strip");
         ui.point_at(title.center());
         let _ = ui.simulate([right_press(), right_release()]);
-        ui.click(nth("Delete", 0)).expect("the menu's delete");
+        ui.click(nth(DELETE_BUS, 0)).expect("the menu's delete");
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             vec![Message::SelectBus { id: "b1".into() }, delete()]
@@ -1211,7 +1213,7 @@ mod deleting_a_bus_asks_first {
         let title = text_at(&mut ui, "Lead Vox", 0).expect("the bus strip");
         ui.point_at(title.center());
         let _ = ui.simulate([right_press(), right_release()]);
-        ui.click(nth("Rename", 0)).expect("Rename");
+        ui.click(nth(RENAME, 0)).expect("Rename");
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             vec![
@@ -1231,22 +1233,22 @@ mod deleting_a_bus_asks_first {
         let title = text_at(&mut ui, "Lead Vox", 0).expect("the bus strip");
         ui.point_at(title.center());
         let _ = ui.simulate([right_press(), right_release()]);
-        assert!(text_at(&mut ui, "Rename", 0).is_some());
+        assert!(text_at(&mut ui, RENAME, 0).is_some());
         // The "+ Bus" button sits under the barrier, which dismisses on a
         // tap's release (`ModalBarrier`), not its press.
         let add = text_at(&mut ui, ADD_BUS_LABEL, 0).expect("the add-bus tile");
         ui.point_at(add.center());
         let _ = ui.simulate([press()]);
-        assert!(text_at(&mut ui, "Rename", 0).is_some(), "still open");
+        assert!(text_at(&mut ui, RENAME, 0).is_some(), "still open");
         let _ = ui.simulate([release()]);
-        assert!(text_at(&mut ui, "Rename", 0).is_none(), "closed");
+        assert!(text_at(&mut ui, RENAME, 0).is_none(), "closed");
         // A secondary click outside dismisses as well.
         ui.point_at(title.center());
         let _ = ui.simulate([right_press(), right_release()]);
-        assert!(text_at(&mut ui, "Rename", 0).is_some());
+        assert!(text_at(&mut ui, RENAME, 0).is_some());
         ui.point_at(add.center());
         let _ = ui.simulate([right_press(), right_release()]);
-        assert!(text_at(&mut ui, "Rename", 0).is_none(), "closed again");
+        assert!(text_at(&mut ui, RENAME, 0).is_none(), "closed again");
         // Only the bus each opening selected.
         assert!(ui
             .into_messages()
