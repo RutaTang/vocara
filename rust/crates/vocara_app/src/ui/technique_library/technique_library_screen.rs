@@ -1328,7 +1328,7 @@ fn state_message<'a>(
 fn error_state<'a>() -> Element<'a, Message> {
     state_message(
         Icon::TriangleAlert,
-        "Could not load your techniques",
+        "Couldn\u{2019}t load your techniques",
         "Something went wrong reading your library. Your data is safe.",
         Some(
             studio_button("Retry", Message::Retry)

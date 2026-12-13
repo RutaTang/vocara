@@ -142,7 +142,7 @@ pub const EDIT_TITLE: &str = "Edit technique";
 /// The header's title before the technique has loaded.
 pub const TITLE: &str = "Technique";
 /// Over a load that failed.
-pub const NOT_LOADED: &str = "This technique could not be loaded.";
+pub const NOT_LOADED: &str = "This technique couldn\u{2019}t be loaded.";
 /// The snack bar for a Save with the name cleared.
 pub const NAME_REQUIRED: &str = "Give the technique a name.";
 /// The snack bar after a save that did not persist.

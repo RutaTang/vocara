@@ -463,7 +463,7 @@ const DROPPED: &str = "Recording dropped about 1000 ms of audio while the disk w
                        The take has small gaps.";
 
 /// Home's toast for a practice that could not be created.
-const CREATE_FAILED: &str = "Could not create the practice. Please try again.";
+const CREATE_FAILED: &str = "Couldn\u{2019}t create the practice. Please try again.";
 
 /// The app at Home over `services`, with the take-flow page (a backing and
 /// a take, over the page tests' fakes) pushed over it as Home pushes a

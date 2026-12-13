@@ -136,7 +136,7 @@ fn an_example_whose_file_could_not_be_read_can_be_tried_again() {
         .vm
         .reference_analysis_failure_message()
         .unwrap()
-        .contains("could not be read"));
+        .contains("couldn\u{2019}t be read"));
     assert!(rig.vm.can_retry_reference_analysis());
 
     s.analysis.st().outcome = Outcome::Refuse(MediaError::TooLong {

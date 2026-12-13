@@ -877,7 +877,7 @@ impl AudioEditService {
         // test); the source rides in as `new`.
         let out = self.punch_in(practice_id, path, path, 0)?;
         out.ok_or_else(|| {
-            AudioEditError::Format("This file could not be converted for playback.".into())
+            AudioEditError::Format("This file couldn\u{2019}t be converted for playback.".into())
         })
     }
 

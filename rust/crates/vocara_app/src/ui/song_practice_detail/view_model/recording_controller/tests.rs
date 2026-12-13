@@ -1422,7 +1422,7 @@ fn a_take_that_never_lands_still_unmutes_the_take_it_punched_into() {
     assert_eq!(s.saves, 0, "nothing landed to save");
     assert_eq!(
         s.host.toasts,
-        ["Recording failed. The take could not be saved."]
+        ["Recording failed. The take couldn\u{2019}t be saved."]
     );
 }
 
@@ -2012,7 +2012,7 @@ fn a_recorded_partial_that_will_not_analyze_now_is_left_for_recovery() {
     assert_eq!(
         s.host.toasts,
         [
-            "Recording hit a disk error, and the take could not be read yet. It was kept, \
+            "Recording hit a disk error, and the take couldn\u{2019}t be read yet. It was kept, \
              and Vocara will try to recover it the next time it opens."
         ]
     );
@@ -2037,7 +2037,7 @@ fn a_partial_that_is_no_recording_is_deleted() {
     assert_eq!(guard(&s.files.s).deleted, [path]);
     assert_eq!(
         s.host.toasts,
-        ["Recording failed. The take could not be saved."]
+        ["Recording failed. The take couldn\u{2019}t be saved."]
     );
 }
 
@@ -2227,7 +2227,7 @@ fn a_failed_write_stops_the_take_at_once_and_keeps_what_landed() {
     assert_eq!(
         s.host.toasts,
         [
-            "Recording stopped: the take could not be written to disk, which may be full. \
+            "Recording stopped: the take couldn\u{2019}t be written to disk, which may be full. \
              What was recorded up to then is being saved.",
             "Recording hit a disk error. The take may be incomplete.",
         ]

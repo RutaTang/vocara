@@ -728,7 +728,7 @@ impl ProcessSourceSeparationService {
             .spawn()
             .map_err(|_| {
                 SeparationError::Failed(
-                    "Could not start the separation engine. Is Python installed?".into(),
+                    "Couldn\u{2019}t start the separation engine. Is Python installed?".into(),
                 )
             })?;
         let pid = child.id() as i32;

@@ -127,7 +127,7 @@ pub const LEFT_BEHIND_LATER: &str = "Not now";
 
 /// The toast when the answer could not be kept.
 pub const CONSENT_NOT_SAVED: &str =
-    "Your update choice could not be saved. Vocara will ask again next time.";
+    "Your update choice couldn\u{2019}t be saved. Vocara will ask again next time.";
 
 /// How long the "Loading practice" dialog holds before the push (so it
 /// never just flashes).
@@ -156,9 +156,9 @@ const LIBRARY_PADDING: Padding = Padding {
 pub const DELETE_PRACTICE_BODY: &str =
     "This removes the practice with its takes, recordings and notes. This cannot be undone.";
 
-const CREATE_FAILED: &str = "Could not create the practice. Please try again.";
-const DELETE_FAILED: &str = "Could not delete the practice. Please try again.";
-const RENAME_FAILED: &str = "Could not rename the practice. Please try again.";
+const CREATE_FAILED: &str = "Couldn\u{2019}t create the practice. Please try again.";
+const DELETE_FAILED: &str = "Couldn\u{2019}t delete the practice. Please try again.";
+const RENAME_FAILED: &str = "Couldn\u{2019}t rename the practice. Please try again.";
 
 /// A delay the screen is waiting out (see the module docs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1127,7 +1127,7 @@ fn empty_state<'a>() -> Element<'a, Message> {
 fn error_state<'a>() -> Element<'a, Message> {
     state_message(
         Icon::TriangleAlert,
-        "Could not load your practices",
+        "Couldn\u{2019}t load your practices",
         "Something went wrong reading your library. Your data is safe.",
         Some(
             studio_button("Retry", Message::Retry)

@@ -134,15 +134,15 @@ pub const SCROLL: iced::widget::Id = iced::widget::Id::new("settings-scroll");
 
 /// The toasts.
 pub const REPAIR_FAILED: &str = "The repair did not finish. It is safe to try again later.";
-pub const SAVE_PANEL_FAILED: &str = "Could not open the save dialog.";
+pub const SAVE_PANEL_FAILED: &str = "Couldn\u{2019}t open the save dialog.";
 pub const DIAGNOSTICS_INTO_APP_STORAGE: &str =
     "That folder holds Vocara\u{2019}s own files. Save the diagnostics somewhere else.";
 pub const DIAGNOSTICS_SAVED: &str =
     "Diagnostics saved. The file holds technical logs only, never your audio.";
-pub const DIAGNOSTICS_FAILED: &str = "Could not save the diagnostics file.";
+pub const DIAGNOSTICS_FAILED: &str = "Couldn\u{2019}t save the diagnostics file.";
 pub const DEVICES_REFRESHED: &str = "Device lists refreshed.";
 pub const AUTO_CHECK_NOT_SAVED: &str =
-    "Could not save the update setting. It applies until Vocara quits.";
+    "Couldn\u{2019}t save the update setting. It applies until Vocara quits.";
 
 /// The "Check automatically" row's explanation: what an automatic check
 /// sends, and what it does not.
@@ -153,7 +153,8 @@ pub const AUTO_CHECK_SUBTITLE: &str =
 pub const AUTO_CHECK_SWITCH: iced::widget::Id = iced::widget::Id::new("settings-auto-check-switch");
 
 /// The banners.
-const PERSIST_FAILED: &str = "Your settings could not be saved to disk. They are in effect now, \
+const PERSIST_FAILED: &str =
+    "Your settings couldn\u{2019}t be saved to disk. They are in effect now, \
      but the app will start with the previous ones. Check that the disk is not full or locked.";
 const BLUETOOTH_CONFLICT: &str =
     "The microphone is a Bluetooth headset. Bluetooth can\u{2019}t do \
@@ -305,9 +306,10 @@ pub fn update_subtitle(
             if updates.last_checked_at().is_none() {
                 "Compares this build against the latest release.".to_string()
             } else if updates.manifest_unreadable() {
-                "The update information could not be read. You can try again later.".to_string()
+                "The update information couldn\u{2019}t be read. You can try again later."
+                    .to_string()
             } else {
-                "Could not reach the update server. You can try again later.".to_string()
+                "Couldn\u{2019}t reach the update server. You can try again later.".to_string()
             }
         }
     }

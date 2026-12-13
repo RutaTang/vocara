@@ -100,7 +100,7 @@ fn an_example_whose_write_failed_is_stopped_at_once_and_what_landed_is_kept() {
     assert_eq!(
         rig.vm.recording_notice(),
         Some(
-            "Recording stopped: the example could not be written to disk, which may be \
+            "Recording stopped: the example couldn\u{2019}t be written to disk, which may be \
              full. What was recorded up to then is being saved."
         )
     );
@@ -123,7 +123,7 @@ fn a_practice_take_whose_write_failed_is_stopped_at_once() {
     assert!(!rig.vm.is_recording_practice(), "stopped on the tick");
     assert_eq!(
         rig.vm.recording_notice(),
-        Some("Recording stopped: the take could not be written to disk, which may be full.")
+        Some("Recording stopped: the take couldn\u{2019}t be written to disk, which may be full.")
     );
 }
 

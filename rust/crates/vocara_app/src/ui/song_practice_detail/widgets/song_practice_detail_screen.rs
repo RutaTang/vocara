@@ -170,7 +170,7 @@ pub const CAPTURE_PUMP_PERIOD: Duration = Duration::from_millis(30);
 pub const SEPARATION_PROGRESS_PERIOD: Duration = Duration::from_millis(100);
 
 /// Over a load that failed.
-pub const NOT_LOADED: &str = "Could not load this practice.";
+pub const NOT_LOADED: &str = "Couldn\u{2019}t load this practice.";
 
 /// A drop with nothing the engine can play.
 pub const NO_AUDIO_IN_DROP: &str = "No supported audio files in the drop.";

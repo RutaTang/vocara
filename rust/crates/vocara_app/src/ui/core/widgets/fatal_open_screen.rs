@@ -105,7 +105,7 @@ impl FatalOpenScreen {
     /// folder (for backups or support) plus quit.
     pub fn open_failed(detail: impl Into<String>) -> Self {
         Self {
-            title: "Vocara could not open its library.".into(),
+            title: "Vocara couldn\u{2019}t open its library.".into(),
             message: "Quit and reopen Vocara to try again. If this keeps happening, \
                       the details below can help."
                 .into(),
@@ -244,7 +244,7 @@ mod tests {
         let detail = "SqliteException(11): database disk image is malformed";
         let screen = FatalOpenScreen::open_failed(detail);
         let mut ui = iced_test::simulator(screen.view());
-        assert!(ui.find("Vocara could not open its library.").is_ok());
+        assert!(ui.find("Vocara couldn\u{2019}t open its library.").is_ok());
         assert!(ui.find(detail).is_ok());
         assert_eq!(
             clicks(&screen, &[REVEAL_LIBRARY, QUIT, COPY_DETAILS]),

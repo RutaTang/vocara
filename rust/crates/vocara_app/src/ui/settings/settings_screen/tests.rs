@@ -429,7 +429,7 @@ fn the_page_lays_out_its_sections_under_the_header() {
     assert!(at("Audio input") < footnote && footnote < at("Recording"));
     assert!(footnote < at("Reverb"));
     // Nothing to warn about, nothing to mark, nothing to choose between.
-    assert!(!page.shows_containing("could not be saved"));
+    assert!(!page.shows_containing("couldn\u{2019}t be saved"));
     assert!(!page.shows_containing("Bluetooth"));
     assert!(!page.shows("Headphones only"));
     assert!(!page.shows("Input channel"));
@@ -704,11 +704,11 @@ fn a_bluetooth_headset_mic_is_warned_about() {
 #[test]
 fn settings_that_did_not_reach_the_disk_say_so() {
     let mut page = Setup::new().storage(Arc::new(FullDisk)).mount();
-    assert!(!page.shows_containing("could not be saved"));
+    assert!(!page.shows_containing("couldn\u{2019}t be saved"));
     page.send(Message::Choose(Choice::MonitorReverb(0.5)));
     assert!(page.settings().persist_failed());
     assert!(page.shows(
-        "Your settings could not be saved to disk. They are in effect now, but the app will \
+        "Your settings couldn\u{2019}t be saved to disk. They are in effect now, but the app will \
          start with the previous ones. Check that the disk is not full or locked."
     ));
     // In effect all the same.
@@ -1028,7 +1028,7 @@ fn a_failed_manual_check_degrades_to_a_gentle_retry_line() {
     ));
     let mut page = Setup::new().updates(offline).mount();
     page.click("Check for updates");
-    assert!(page.shows("Could not reach the update server. You can try again later."));
+    assert!(page.shows("Couldn\u{2019}t reach the update server. You can try again later."));
     assert!(page.dialog.is_none());
 
     // A manifest that was reached but could not be read is not blamed on
@@ -1039,7 +1039,7 @@ fn a_failed_manual_check_degrades_to_a_gentle_retry_line() {
     ));
     let mut page = Setup::new().updates(unreadable).mount();
     page.click("Check for updates");
-    assert!(page.shows("The update information could not be read. You can try again later."));
+    assert!(page.shows("The update information couldn\u{2019}t be read. You can try again later."));
 }
 
 #[test]
@@ -1459,8 +1459,11 @@ fn a_save_panel_that_fails_to_open_says_so() {
             })
             .mount();
         page.click("Export diagnostics…");
-        assert_eq!(page.screen.toast(), Some("Could not open the save dialog."));
-        assert!(page.shows("Could not open the save dialog."));
+        assert_eq!(
+            page.screen.toast(),
+            Some("Couldn\u{2019}t open the save dialog.")
+        );
+        assert!(page.shows("Couldn\u{2019}t open the save dialog."));
         assert!(!page.screen.exporting());
     }
 }
@@ -1503,7 +1506,7 @@ fn a_copy_that_fails_says_so_and_still_drops_the_bundle() {
     let mut page = Setup::new().hooks(move |_| hooks).mount();
     page.click("Export diagnostics…");
     assert_eq!(page.screen.toast(), Some(DIAGNOSTICS_FAILED));
-    assert!(page.shows("Could not save the diagnostics file."));
+    assert!(page.shows("Couldn\u{2019}t save the diagnostics file."));
     let bundles = calls.bundles.lock().unwrap().clone();
     assert_eq!(bundles.len(), 1);
     assert!(

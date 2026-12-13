@@ -60,7 +60,7 @@ pub enum MediaError {
     /// in): unlike the other refusals, the same file can decode on another
     /// try. A kind of [`MediaError::Unsupported`] in Dart (a subclass); see
     /// [`MediaError::is_unsupported`].
-    #[error("The file could not be read. Check the disk and try again.")]
+    #[error("The file couldn\u{2019}t be read. Check the disk and try again.")]
     Read,
     /// No engine to decode with: the Dart path where the native library could
     /// not be loaded and the call threw something that was none of the above.

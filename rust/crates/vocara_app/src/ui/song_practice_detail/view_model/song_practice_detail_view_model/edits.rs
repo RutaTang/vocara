@@ -1177,7 +1177,7 @@ impl SongPracticeDetailViewModel {
         }
         self.ensure_selection_analyzed();
         self.c.notify();
-        self.c.toast("Could not save the separated track.");
+        self.c.toast("Couldn\u{2019}t save the separated track.");
         self.separation_clean_up(sep, Ok(()));
     }
 

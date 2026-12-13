@@ -490,7 +490,7 @@ fn a_load_failure_shows_the_error_state_and_retry_reloads() {
 
     // The error state — never the empty-library pitch — with a Retry
     // button.
-    assert!(h.shows("Could not load your techniques"));
+    assert!(h.shows("Couldn\u{2019}t load your techniques"));
     assert!(h.shows("Something went wrong reading your library. Your data is safe."));
     assert!(h.shows("Retry"));
     assert!(!h.shows("Build your technique library"));
@@ -499,7 +499,7 @@ fn a_load_failure_shows_the_error_state_and_retry_reloads() {
     assert_eq!(h.click("Retry"), vec![Message::Retry]);
     h.settle();
     assert!(h.shows("Twang"));
-    assert!(!h.shows("Could not load your techniques"));
+    assert!(!h.shows("Couldn\u{2019}t load your techniques"));
 }
 
 #[test]
