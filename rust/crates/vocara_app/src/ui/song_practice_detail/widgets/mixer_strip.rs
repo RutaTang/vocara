@@ -103,7 +103,7 @@ use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip}
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
 use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_controls::{
-    fader_db, minus_sign, studio_pan_knob, FADER_TIP, PAN_KNOB_SIZE,
+    fader_db, minus_sign, signed_fixed, studio_pan_knob, FADER_TIP, PAN_KNOB_SIZE,
 };
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::song_practice_detail::view_model::mixer_controller::bus_route_would_cycle;
@@ -596,9 +596,11 @@ pub fn strip_db(volume: f64) -> String {
     minus_sign(fader_db(volume))
 }
 
-/// The input strip's record gain as its dB field reads it: "+12.0".
+/// The input strip's record gain as its dB field reads it: "+12.0",
+/// "−3.5", and "+0.0" for any gain that reads as zero (one just under it
+/// read "−0.0").
 pub fn record_gain_label(db: f64) -> String {
-    minus_sign(format!("{db:+.1}"))
+    signed_fixed(db, 1)
 }
 
 /// The dB field (`DESIGN.md`, Fader): 20 px, `INSET`, radius 4, 8 px in

@@ -202,6 +202,24 @@ fn both_views_render_a_normal_take() {
     }
 }
 
+// Softest and Loudest (below full scale, so negative) were labelled
+// "-12 dBFS" with a hyphen under the "−12" they showed.
+#[test]
+fn the_dynamics_levels_read_with_a_true_minus() {
+    let src = analyzed(&sine(48000, 220.0, SR as f64));
+    let shown = texts(&mut simulator(dynamics, &src));
+    let levels: Vec<&String> = shown
+        .iter()
+        .filter(|t| t.ends_with(" dBFS") && *t != "0 dBFS")
+        .collect();
+    assert!(levels.len() >= 2, "{shown:?}");
+    assert!(
+        levels.iter().all(|t| t.starts_with('\u{2212}')),
+        "{levels:?}"
+    );
+    assert!(!shown.iter().any(|t| t.starts_with('-')), "{shown:?}");
+}
+
 #[test]
 fn on_a_short_dock_each_tab_opens_at_its_top() {
     // Drawn in the same place, Dynamics opened scrolled where Range had

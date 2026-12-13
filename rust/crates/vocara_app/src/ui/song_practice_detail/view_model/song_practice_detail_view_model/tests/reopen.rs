@@ -29,7 +29,10 @@ fn a_practice_reopened_while_an_edit_is_still_saving_shows_the_edit() {
     let (f, mut first) = Fixture::open(Setup::default());
     let gate = rename_and_leave(&f, &mut first);
     let mut reopened = f.screen(Parts::default());
-    thread::sleep(Duration::from_millis(20));
+    // The reopened screen has read the practice, from before the edit,
+    // while the edit's save is still parked: the case, every run.
+    reopened.pump_until(|s| s.vm.practice().is_some());
+    assert_eq!(reopened.track("single").display_name, "Take 1");
     gate.open();
     first.settle();
     reopened.settle();

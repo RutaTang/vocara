@@ -342,9 +342,10 @@ pub fn detail_transport_bar<'a>(bar: TransportBar<'a>) -> Element<'a, Message> {
 
     // Right: the timeline zoom, a thin slider between zoom out and zoom in.
     // Its tooltip says what it is, as the sliders' do; a double click shows
-    // the whole timeline (zoom 0, where a new practice opens), as a DAW's
-    // zoom to fit does: a view has no level to go back to, and the whole
-    // timeline is the one zoom that never depends on where it was.
+    // the whole timeline (zoom 0: the fit every page opens with, which
+    // keeps showing the whole timeline as it grows), as a DAW's zoom to fit
+    // does: a view has no level to go back to, and the whole timeline is
+    // the one zoom that never depends on where it was.
     let right = row![
         icon_button(glyphs::MINUS, Message::ZoomTimeline(ZOOM_OUT_FACTOR))
             .enabled(c.zoom_out.is_some())

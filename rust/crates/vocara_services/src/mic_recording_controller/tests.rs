@@ -523,6 +523,23 @@ fn rig() -> Rig {
     rig_with(RecordingFinalizer::for_testing())
 }
 
+/// A rig whose quit tells when a run is waiting on what it found to finish:
+/// the run reads its progress only with work pending, right before it
+/// starts that work and waits (on the production budget, seconds). A check
+/// that the quit has not returned yet, made once this is set, holds a run
+/// that is waiting; made after a sleep, it also held one that had not begun.
+fn rig_probed() -> (Rig, Arc<AtomicBool>) {
+    let waiting = Arc::new(AtomicBool::new(false));
+    let rig = rig_with(RecordingFinalizer::for_testing().with_progress({
+        let waiting = Arc::clone(&waiting);
+        move || {
+            waiting.store(true, Ordering::SeqCst);
+            0
+        }
+    }));
+    (rig, waiting)
+}
+
 fn rig_with(finalizer: RecordingFinalizer) -> Rig {
     let fake = Fake::new();
     let engine = Arc::new(GraphAudioPlaybackService::with_bindings(
@@ -1340,7 +1357,9 @@ fn the_quit_finalizer_is_registered_only_while_armed_and_runs_the_owner_callback
     assert!(!rig.finalizer.has_active());
 }
 
-// Real time: the quit's clock runs on its own.
+// Real time: the quit's clock runs on its own. A slow machine only spends
+// more of the 60 ms budget before the exit request, the case this plays;
+// the two 2 s bounds sit some 30 times over the 50 ms windows they time.
 #[test]
 fn a_take_re_armed_while_a_cut_off_quit_waited_is_stopped_by_the_exit_request() {
     // The controller registers the same finalizer for every take, marked as
@@ -1391,7 +1410,7 @@ fn a_take_re_armed_while_a_cut_off_quit_waited_is_stopped_by_the_exit_request() 
 
 #[test]
 fn guard_stop_finalize_holds_the_quit_over_the_tail_and_releases_it_once_done() {
-    let rig = rig();
+    let (rig, quit_waiting) = rig_probed();
     let dest = Dest::new(TAKE);
     let c = Arc::new(controller(&rig, granted()));
 
@@ -1416,7 +1435,9 @@ fn guard_stop_finalize_holds_the_quit_over_the_tail_and_releases_it_once_done() 
             done.store(true, Ordering::SeqCst);
         })
     };
-    thread::sleep(ms(100));
+    wait_until("the quit to wait on the tail", || {
+        quit_waiting.load(Ordering::SeqCst)
+    });
     assert!(
         !quit_done.load(Ordering::SeqCst),
         "quit must wait for the in-flight tail"
@@ -1447,7 +1468,7 @@ fn begin_stop_finalize_holds_the_quit_from_the_call() {
 
 #[test]
 fn overlapping_tails_the_earlier_completing_keeps_the_quit_held_for_the_later() {
-    let rig = rig();
+    let (rig, quit_waiting) = rig_probed();
     let c = controller(&rig, granted());
 
     let t1 = c.begin_stop_finalize();
@@ -1466,7 +1487,9 @@ fn overlapping_tails_the_earlier_completing_keeps_the_quit_held_for_the_later() 
             done.store(true, Ordering::SeqCst);
         })
     };
-    thread::sleep(ms(50));
+    wait_until("the quit to wait on the later tail", || {
+        quit_waiting.load(Ordering::SeqCst)
+    });
     assert!(!quit_done.load(Ordering::SeqCst));
 
     drop(t2);

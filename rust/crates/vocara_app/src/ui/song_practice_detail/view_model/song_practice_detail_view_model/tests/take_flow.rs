@@ -2144,3 +2144,133 @@ fn a_reopen_during_an_import_on_the_old_screen_catches_up_on_it() {
         "the imported take shows"
     );
 }
+
+// --- Take colours ---------------------------------------------------------------------------
+
+/// Each lane listed on screen, by name, with the colour it shows.
+fn lane_colours(p: &SongPractice) -> Vec<(String, i64)> {
+    use vocara_model::models::audio_track::{default_take_color_index, TAKE_COLORS};
+    p.active_vocal_tracks()
+        .iter()
+        .map(|t| {
+            let shown = t
+                .color_value
+                .unwrap_or(TAKE_COLORS[default_take_color_index(&t.id)]);
+            (t.display_name.clone(), shown & 0xFFFF_FFFF)
+        })
+        .collect()
+}
+
+/// REC with nothing armed (the backing selected): a new take.
+fn record_new_take(s: &mut Screen) {
+    s.select("acc");
+    s.record();
+    s.stop();
+    s.settle();
+}
+
+#[test]
+fn a_take_recorded_after_copies_never_wears_the_colour_of_the_lane_above() {
+    // Takes 1 to 4 coral, ochre, sage and periwinkle; Take 1's first copy
+    // lilac, its second sage (passing over coral, its source's, and ochre,
+    // Take 2's under it). Take 5 then got the colour after the newest take,
+    // the second copy's sage: periwinkle, under Take 4, periwinkle too.
+    use vocara_model::models::audio_track::TAKE_COLORS;
+    let [coral, ochre, sage, periwinkle, lilac] = TAKE_COLORS.map(|c| c & 0xFFFF_FFFF);
+    let w = World::new(SongPractice {
+        vocal_tracks: Vec::new(),
+        ..seed(true)
+    });
+    let mic = FakeMic::new(&w.finalizer);
+    let mut s = w.pump_vm(Open::graph(&Graph::new(), &mic));
+    for _ in 0..4 {
+        record_new_take(&mut s);
+    }
+    let take1 = s.practice().vocal_tracks[0].id.clone();
+    for _ in 0..2 {
+        s.act(|vm| vm.duplicate_track(&take1));
+        s.settle();
+    }
+    record_new_take(&mut s);
+    let lane = |name: &str, c: i64| (name.to_string(), c);
+    assert_eq!(
+        lane_colours(s.practice()),
+        [
+            lane("Take 1", coral),
+            lane("Take 1 copy", lilac),
+            lane("Take 1 copy 2", sage),
+            lane("Take 2", ochre),
+            lane("Take 3", sage),
+            lane("Take 4", periwinkle),
+            lane("Take 5", lilac),
+        ]
+    );
+}
+
+#[test]
+fn no_two_lanes_side_by_side_share_a_colour_however_takes_are_added() {
+    // Every way a take is added (a recording, an import, a new empty take, a
+    // copy, a split's second half) passes over the colours of the lanes it
+    // lands between, so over any run of them no two lanes beside each other
+    // share one: five colours, at most three to avoid. Only copies and
+    // splits did, and a recording or an import could land under a lane of
+    // its own colour. The runs are drawn from a fixed seed, so a failure
+    // repeats.
+    let mut state: u64 = 0x5EED_C010;
+    let mut draw = |n: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(state >> 33).expect("fits") % n
+    };
+    let mut splits = 0;
+    for run in 0..60 {
+        let w = World::new(seed(true));
+        let mic = FakeMic::new(&w.finalizer);
+        let mut s = w.pump_vm(Open::graph(&Graph::new(), &mic));
+        let mut done = Vec::new();
+        for _ in 0..12 {
+            let lanes = s.practice().active_vocal_tracks();
+            let lane = Arc::clone(&lanes[draw(lanes.len())]);
+            match draw(5) {
+                0 => {
+                    record_new_take(&mut s);
+                    done.push("record".to_string());
+                }
+                1 => {
+                    let call = s.call(|vm| vm.add_vocal_take("/src/song.wav"));
+                    s.await_reply(call);
+                    s.settle();
+                    done.push("import".to_string());
+                }
+                2 => {
+                    s.act(|vm| vm.new_take());
+                    s.settle();
+                    done.push("new take".to_string());
+                }
+                3 => {
+                    s.act(|vm| vm.duplicate_track(&lane.id));
+                    s.settle();
+                    done.push(format!("copy {}", lane.display_name));
+                }
+                _ => {
+                    let Some(clip) = lane.clips.first() else {
+                        continue; // an empty take has nothing to split
+                    };
+                    let before = s.practice().vocal_tracks.len();
+                    s.at_ms(u64::try_from(clip.start_ms + clip.duration_ms / 2).expect("ms"));
+                    s.act(|vm| vm.split_track_at_playhead(&lane.id));
+                    s.settle();
+                    assert_eq!(s.practice().vocal_tracks.len(), before + 1, "split");
+                    splits += 1;
+                    done.push(format!("split {}", lane.display_name));
+                }
+            }
+            let lanes = lane_colours(s.practice());
+            for pair in lanes.windows(2) {
+                assert_ne!(pair[0].1, pair[1].1, "run {run}: {done:?} left {lanes:x?}");
+            }
+        }
+    }
+    assert!(splits > 0, "the runs split no take");
+}

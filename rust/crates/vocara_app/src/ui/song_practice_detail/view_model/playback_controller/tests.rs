@@ -668,3 +668,40 @@ fn the_zoom_slider_round_trips_between_fit_all_and_a_one_second_window() {
     c.set_timeline_zoom_live(&h, 0.0);
     assert_eq!(c.view_span_ms(&h), 300_000);
 }
+
+// A double click on the zoom slider (its 0) kept the span the timeline had
+// then: once a take recorded past the end, or a longer import, grew the
+// timeline, the view showed only that much of it and the slider read above
+// 0. Showing the whole timeline is the fit a page opens with, which keeps
+// fitting, however the view got there.
+#[test]
+fn the_whole_timeline_stays_in_view_as_it_grows() {
+    type Fit = fn(&mut PlaybackController, &Host);
+    let fits: [(&str, Fit); 3] = [
+        ("the slider's double click", |c, h| {
+            c.set_timeline_zoom_live(h, 0.0);
+        }),
+        ("zoom out to the end", |c, h| c.zoom_timeline(h, 100.0)),
+        ("the wheel out past it", |c, h| {
+            c.zoom_timeline_at(h, 100.0, 0.5)
+        }),
+    ];
+    for (how, fit) in fits {
+        let (mut c, _engine, mut h) = controller(60_000);
+        c.set_timeline_zoom_live(&h, 0.5);
+        assert!(c.view_span_ms(&h) < 60_000, "{how}");
+        fit(&mut c, &h);
+        assert_eq!(c.view_span_ms(&h), 60_000, "{how}");
+        // A take running past the end: the timeline reaches past its head.
+        h.recording = true;
+        c.set_recording_position(&h, ms(65_000));
+        assert_eq!(c.view_span_ms(&h), 70_000, "{how}: while recording");
+        assert_eq!(c.timeline_zoom(&h), 0.0, "{how}: while recording");
+        // Saved, the timeline is the take's.
+        h.recording = false;
+        h.practice.timeline_duration_ms = 75_000;
+        assert_eq!(c.view_span_ms(&h), 75_000, "{how}: saved");
+        assert_eq!(c.view_start_ms(&h), 0, "{how}: saved");
+        assert_eq!(c.timeline_zoom(&h), 0.0, "{how}: saved");
+    }
+}

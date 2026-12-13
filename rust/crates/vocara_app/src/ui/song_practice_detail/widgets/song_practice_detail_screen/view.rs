@@ -1391,9 +1391,9 @@ fn buses_header<'a>(playhead: SectionPlayhead) -> Element<'a, Message> {
 /// A level's readout beside a header's slider: "−0.9 dB", 11 px tabular
 /// `TEXT_FAINT`, right-aligned in 46 px.
 fn level_readout<'a>(volume: f64) -> Element<'a, Message> {
-    use crate::ui::core::widgets::studio_controls::{fader_db, FADER_DB_READOUT_WIDTH};
+    use crate::ui::core::widgets::studio_controls::{fader_db, minus_sign, FADER_DB_READOUT_WIDTH};
     container(
-        studio_text(format!("{} dB", fader_db(volume).replace('-', "−")))
+        studio_text(minus_sign(format!("{} dB", fader_db(volume))))
             .size(theme::type_scale::LABEL)
             .line_height(iced::Pixels(theme::type_scale::LINE))
             .tabular()
