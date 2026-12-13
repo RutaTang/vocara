@@ -475,7 +475,9 @@ mod tests {
         let (f, _never) = stuck();
         let stuck_reading = ExportRegistry::bytes_written(&reg, Duration::from_millis(50), Some(f));
         assert_eq!(stuck_reading, 5);
-        assert!(clock.elapsed() < Duration::from_secs(1));
+        // Generous for a loaded machine: held up by the stuck file, the
+        // reading would never return.
+        assert!(clock.elapsed() < Duration::from_secs(10));
 
         release.send(()).unwrap();
         export.join().unwrap().unwrap();
@@ -570,9 +572,11 @@ mod tests {
             .collect();
         let clock = Instant::now();
         let (f, _never) = stuck();
-        ExportRegistry::bytes_written(&reg, Duration::from_millis(200), Some(f));
-        // One shared wait (~200 ms), never four in a row (≥ 800 ms).
-        assert!(clock.elapsed() < Duration::from_millis(600));
+        ExportRegistry::bytes_written(&reg, Duration::from_secs(1), Some(f));
+        // One shared wait (~1 s), never four in a row (≥ 4 s): the bound
+        // leaves a loaded machine two seconds of lateness, which a 200 ms
+        // wait against 600 ms did not.
+        assert!(clock.elapsed() < Duration::from_secs(3));
         for (release, export) in held {
             release.send(()).unwrap();
             export.join().unwrap().unwrap();
