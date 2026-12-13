@@ -291,6 +291,23 @@ fn listed_beside<'a>(p: &'a SongPractice, t: &'a AudioTrack) -> impl Fn(&AudioTr
     p.listed_with(t.version_id.as_deref())
 }
 
+/// Whether `t` holds the audio `source` does, as a copy of it does until
+/// its clips are edited: each clip where the source's is and as long, of
+/// the same file (a saved copy pools to its source's) or drawn with the
+/// same waveform (a copy's is its source's; no two recordings draw alike).
+/// No lane records the take it was copied from; this is what tells a
+/// renamed copy.
+fn same_audio(source: &AudioTrack, t: &AudioTrack) -> bool {
+    !source.clips.is_empty()
+        && source.clips.len() == t.clips.len()
+        && source.clips.iter().zip(&t.clips).all(|(a, b)| {
+            a.start_ms == b.start_ms
+                && a.duration_ms == b.duration_ms
+                && (a.audio_file_path == b.audio_file_path
+                    || (!a.waveform_peaks.is_empty() && a.waveform_peaks == b.waveform_peaks))
+        })
+}
+
 fn failure_of(output: &Output) -> Option<Failure> {
     match output {
         Output::Panicked(m) => Some(Failure::Other(m.clone())),
@@ -1912,19 +1929,23 @@ impl SongPracticeDetailViewModel {
                 .filter(|t| beside(t))
                 .map(|t| t.display_name.as_str()),
         );
-        // After the source's copies listed under it, so they read in the
-        // order they were made: each went right under the source, the
-        // second copy above the first. After the last lane named as one,
-        // past any between: a copy renamed since ("Harmony") no longer
-        // reads as one, and stopping at it put the next copy above the
-        // older copies under it. A lane keeps no record of the take it was
-        // copied from, so its name is all there is to go by.
-        let at = list
-            .iter()
-            .enumerate()
-            .skip(idx + 1)
-            .rfind(|(_, t)| beside(t) && name::is_copy_name(&live.display_name, &t.display_name))
-            .map_or(idx + 1, |(i, _)| i + 1);
+        // After the source's copies listed right under it, so they read in
+        // the order they were made: each went right under the source, the
+        // second copy above the first. A lane is one of them by its name,
+        // or, renamed since ("Harmony"), by holding the source's audio:
+        // stopping at a renamed copy put the next copy above the older ones
+        // under it. Only the lanes right under the source: a copy dragged
+        // away to the bottom took the next copy far from its source.
+        let mut at = idx + 1;
+        for (i, t) in list.iter().enumerate().skip(idx + 1) {
+            if !beside(t) {
+                continue;
+            }
+            if !name::is_copy_name(&live.display_name, &t.display_name) && !same_audio(&live, t) {
+                break;
+            }
+            at = i + 1;
+        }
         let copy = AudioTrack {
             id: new_id(),
             display_name,

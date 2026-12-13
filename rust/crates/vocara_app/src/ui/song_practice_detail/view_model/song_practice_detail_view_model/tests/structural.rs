@@ -2356,15 +2356,22 @@ fn a_take_only_named_like_a_copy_is_not_one() {
     );
 }
 
+/// A recorded take: one clip at 0 drawn with its own waveform, as a take's
+/// analysis draws it.
+fn recorded(id: &str, name: &str, path: &str, peaks: Vec<f64>) -> AudioTrack {
+    AudioTrack::new(id, AudioTrackKind::Vocal, name, at()).with_audio(path, 0, 1000, peaks)
+}
+
 // Duplicated twice, then the first copy renamed "Harmony": the next copy
 // (named "Take 1 copy" again, the name being free) stopped at "Harmony",
 // above it and above "Take 1 copy 2", the newest copy over the older ones.
+// "Harmony" still holds Take 1's audio, which tells it for a copy.
 #[test]
 fn a_copy_goes_after_the_older_copies_one_of_them_renamed() {
     let (_f, mut s) = Fixture::open(Setup {
         practice: seed_practice(Some(vec![
-            take("single", "Take 1", "/pool/take1.wav"),
-            take("two", "Take 2", "/pool/take2.wav"),
+            recorded("single", "Take 1", "/pool/take1.wav", vec![0.2, 0.7, 0.4]),
+            recorded("two", "Take 2", "/pool/take2.wav", vec![0.5, 0.1, 0.3]),
         ])),
         ..Setup::default()
     });
@@ -2385,6 +2392,45 @@ fn a_copy_goes_after_the_older_copies_one_of_them_renamed() {
             "Take 1 copy 2",
             "Take 1 copy",
             "Take 2"
+        ]
+    );
+}
+
+// A copy dragged to the bottom (to compare with the last take) took the
+// next copy of its source down there with it, several lanes from the take
+// duplicated: the walk went to the last lane named as a copy wherever it
+// was. A copy goes after the copies right under its source.
+#[test]
+fn a_copy_goes_right_under_its_source_when_an_older_copy_was_moved_away() {
+    let (_f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![
+            recorded("t1", "Take 1", "/pool/take1.wav", vec![0.2, 0.7, 0.4]),
+            recorded("t2", "Take 2", "/pool/take2.wav", vec![0.5, 0.1, 0.3]),
+            recorded("t3", "Take 3", "/pool/take3.wav", vec![0.6, 0.6, 0.2]),
+            recorded("t4", "Take 4", "/pool/take4.wav", vec![0.3, 0.8, 0.1]),
+        ])),
+        ..Setup::default()
+    });
+    s.act(|vm| vm.duplicate_track("t1"));
+    s.settle();
+    let copy = s.practice().vocal_tracks[1].id.clone();
+    s.act(|vm| vm.move_vocal_track_to_lane_of(&copy, "t4"));
+    s.settle();
+    assert_eq!(
+        lane_names(&s),
+        ["Take 1", "Take 2", "Take 3", "Take 4", "Take 1 copy"]
+    );
+    s.act(|vm| vm.duplicate_track("t1"));
+    s.settle();
+    assert_eq!(
+        lane_names(&s),
+        [
+            "Take 1",
+            "Take 1 copy 2",
+            "Take 2",
+            "Take 3",
+            "Take 4",
+            "Take 1 copy"
         ]
     );
 }
