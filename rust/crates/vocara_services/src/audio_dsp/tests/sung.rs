@@ -483,8 +483,12 @@ pub fn judge(truth: &Truth, a: &Analysed) -> Verdict {
         if !a.steady[fr] || truth.excused[fr] {
             continue;
         }
-        let Some(note) = truth.near[fr] else { continue };
-        for (curve, r) in [&a.ring, &a.h1h2].into_iter().zip(ranges[note]) {
+        // A note shorter than a window has no frame of its own, and no
+        // range to judge by: the last such has no entry at all.
+        let Some(&note_ranges) = truth.near[fr].and_then(|note| ranges.get(note)) else {
+            continue;
+        };
+        for (curve, r) in [&a.ring, &a.h1h2].into_iter().zip(note_ranges) {
             if let Some((lo, hi)) = r {
                 let off = (lo - curve[fr]).max(curve[fr] - hi);
                 if curve[fr].is_finite() && off > SPIKE_DB {
@@ -605,7 +609,7 @@ pub fn live(samples: &[f32], pitch: impl Fn(&super::super::LiveFrame) -> f64) ->
             a.f0_raw.push(f.f0_raw);
             a.ring.push(f.ring);
             a.h1h2.push(f.h1h2);
-            stream.push(voiced.then(|| pitch(&f)), fr, |fr| steady.push(fr));
+            stream.push(voiced.then(|| pitch(&f)), f.ring, fr, |fr| steady.push(fr));
         });
     }
     stream.finish(|fr| steady.push(fr));

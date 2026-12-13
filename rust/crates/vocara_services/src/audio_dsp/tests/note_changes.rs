@@ -6,13 +6,22 @@
 //! steady frame may spike, and the notes keep their own frames.
 //!
 //! The thresholds are the rule's measured behaviour with a margin: a
-//! change costs each note at most [`AT_A_CHANGE`] frames beside it.
+//! change costs each note at most [`AT_A_CHANGE`] frames beside it (up to
+//! eight measured on these kinds), and the other bounds sit at least half
+//! as much again above the most measured, on these phrases and on some
+//! 2800 more of the same kinds. They were measured on Linux x86-64; CI
+//! runs on macOS, whose libm can round the synthesis's sines and powers
+//! differently in the last bit. To see what a difference that small
+//! moves, every phrase here was also run with noise 100 and 120 dB down
+//! added to its samples, far above the last bit of a sample: every
+//! verdict counted the same but the quick runs', whose spiking and
+//! two-note frames moved by up to two ([`QUICK_RUN_LARGE_SPIKES`]).
 
 use std::f64::consts::PI;
 
 use vocara_model::models::voice_metrics::steady_frames_of;
 
-use super::sung::{judge, live, take, Analysed, Phrase, Rng, Timbre, Verdict, HOP, WIN};
+use super::sung::{judge, live, take, Analysed, Phrase, Rng, Timbre, Truth, Verdict, HOP, WIN};
 
 /// The most frames of a note a change may cost beside it: the frames whose
 /// windows reach the step (four), the cut's own reach past them (four),
@@ -50,25 +59,26 @@ const EXACT: Bounds = Bounds {
 /// first or last frame a third of a semitone off the note (at 660 Hz, or
 /// at 196 Hz in Live), and a fit with three or four frames on that side
 /// reads a change there. Up to eight frames, measured.
-const AT_AN_END: usize = 10;
+const AT_AN_END: usize = 12;
 
 /// What a phrase of steps under a vibrato `extent` semitones wide may
-/// show (1080 phrases of steps of 1 to 3 semitones, at 220, 440 and 660 Hz,
-/// four phases and five rates, measured through both analyses): under a
-/// vibrato of a semitone or wider, a step that falls on the vibrato's
-/// swing the other way can leave up to six steady frames (nine at ±1.5)
-/// whose windows hold two notes, none spiking, and up to eight frames of
-/// a held note read as a change (41 at ±1.5, at 660 Hz).
+/// show (1800 phrases of steps of 1 to 3 semitones, at 220, 440 and
+/// 660 Hz, at five rates and eight phases, measured through both analyses):
+/// under a vibrato of a semitone or wider, a step that falls on the
+/// vibrato's swing the other way can leave up to six steady frames (nine
+/// at ±1.5) whose windows hold two notes, none spiking, and the fit can
+/// read a change mid-note, losing up to ten frames of a held note (42 at
+/// ±1.5, at 660 Hz; 38 in Live).
 fn under_a_vibrato(extent: f64) -> Bounds {
     if extent > 1.0 {
         Bounds {
-            two_notes: 9,
-            stray: 45,
+            two_notes: 14,
+            stray: 63,
         }
     } else if extent >= 1.0 {
         Bounds {
             two_notes: 9,
-            stray: AT_AN_END,
+            stray: 15,
         }
     } else {
         Bounds {
@@ -154,6 +164,44 @@ fn a_step_under_a_vibrato_leaves_no_spike_steady() {
             }
         }
     }
+    // And the two phrases measured nearest the bounds at ±1.5: one that
+    // loses 42 frames of its notes (38 in Live), and one that leaves nine
+    // two-note frames in.
+    for (base, step, rate, phase) in [(660.0, -2.0, 6.5, 1.0), (220.0, 1.0, 6.0, 1.5 * PI + 0.3)] {
+        let mut p = Phrase::new(base, Timbre::Voice).vibrato(rate, 1.5, phase);
+        steps(&mut p, step, &SEVEN, |p, to| {
+            p.step(to);
+        });
+        let case = format!("{step} st ±1.5 at {rate} Hz, phase {phase:.2}, from {base} Hz");
+        misses.check(&p, under_a_vibrato(1.5), &case);
+    }
+    misses.assert_none();
+}
+
+/// The notes of the phrases under a wide vibrato: seven, as in the corpus
+/// the bounds were measured on.
+const SEVEN: [f64; 7] = [410.0, 455.0, 380.0, 430.0, 470.0, 400.0, 445.0];
+
+// Under a vibrato of ±1.5 a fit on the vibrato's flank traded its ramp
+// against the swing and read a move of most of a semitone mid-note: these
+// phrases at 220 Hz lost 8 to 21 frames of their notes' middles, away from
+// any change. A change must now move its level by nearly half the
+// vibrato's swing as well, which a step does.
+#[test]
+fn a_wide_vibrato_keeps_its_notes_middles() {
+    let mut misses = Misses::default();
+    for (step, phase) in [(3.0, 0.3), (3.0, PI + 0.3), (-2.0, 0.3), (-2.0, PI + 0.3)] {
+        let mut p = Phrase::new(220.0, Timbre::Voice).vibrato(6.5, 1.5, phase);
+        steps(&mut p, step, &SEVEN, |p, to| {
+            p.step(to);
+        });
+        let b = Bounds {
+            two_notes: under_a_vibrato(1.5).two_notes,
+            stray: AT_AN_END,
+        };
+        let case = format!("{step} st, ±1.5 at 6.5 Hz, phase {phase:.2}");
+        misses.check(&p, b, &case);
+    }
     misses.assert_none();
 }
 
@@ -189,7 +237,7 @@ fn a_straight_move_of_seven_tenths_of_a_semitone_or_more_is_cut() {
 
 // Scales and arpeggios of 150 to 300 ms notes: each change is cut, and
 // the notes between keep their frames but for a few (up to ten in a
-// phrase, measured over 256 figures).
+// phrase, measured over 256 figures; the bound allows 15).
 #[test]
 fn scales_and_arpeggios_are_cut_at_every_change() {
     let mut misses = Misses::default();
@@ -215,7 +263,7 @@ fn scales_and_arpeggios_are_cut_at_every_change() {
                     &p,
                     Bounds {
                         two_notes: 0,
-                        stray: 12,
+                        stray: 15,
                     },
                     &case,
                 );
@@ -231,7 +279,8 @@ fn scales_and_arpeggios_are_cut_at_every_change() {
 // measured over 180 phrases at 220 and 523 Hz, of the changes by glides of
 // 40, 75, 110 and 150 ms, 198 of 216, 125 of 144, 75 of 144 and 67 of 72
 // are cleared (V's rule: 170, 25, 0 and 0), and the frames left in spike
-// up to 12 dB, a third of a step's spike.
+// up to 12 dB, a third of a step's spike. A note can lose up to 13 frames
+// away from a glide (the bound allows 20).
 #[test]
 fn a_quick_glide_between_notes_is_cut() {
     let mut misses = Misses::default();
@@ -262,7 +311,7 @@ fn a_quick_glide_between_notes_is_cut() {
                 &p,
                 Bounds {
                     two_notes: 0,
-                    stray: 12,
+                    stray: 20,
                 },
                 &case,
             );
@@ -336,7 +385,7 @@ fn a_change_near_an_onset_a_release_a_dropout_or_a_slip_is_cut() {
 // What is no change keeps its frames: a vibrato alone up to ±1.5 at 3 to
 // 8 Hz, a slide of 2 or 3 semitones over 600 ms under a vibrato, and a held
 // note with up to ±30 cents of jitter. All but a few, measured: a vibrato
-// of ±1.5 has lost up to 13 frames of a two-second note, ±30 cents of
+// of ±1.5 has lost up to seven frames of a two-second note, ±30 cents of
 // jitter under a vibrato up to 32; ±20 cents or less, and a slide, none.
 #[test]
 fn a_vibrato_a_slide_and_jitter_keep_their_frames() {
@@ -366,7 +415,7 @@ fn a_vibrato_a_slide_and_jitter_keep_their_frames() {
         p.rest(300.0).hold(2000.0).rest(300.0);
         let b = Bounds {
             two_notes: 0,
-            stray: if cents > 20.0 { 35 } else { AT_AN_END },
+            stray: if cents > 20.0 { 48 } else { AT_AN_END },
         };
         misses.check(&p, b, &format!("±{cents} cents of jitter"));
     }
@@ -413,11 +462,80 @@ fn random_phrase(rng: &mut Rng) -> Phrase {
     p
 }
 
+/// A run of sixteen quick notes of `lo` to `hi` ms at 330 Hz, each a
+/// semitone or two from the last and within three of the first, between
+/// two held notes.
+fn quick_run(timbre: Timbre, lo: f64, hi: f64, extent: f64, seed: u64) -> Phrase {
+    let mut rng = Rng(seed * 7919);
+    let mut p = Phrase::new(330.0, timbre).vibrato(5.5, extent, 0.1);
+    p.rest(300.0).hold(300.0);
+    let mut level = 0.0f64;
+    for _ in 0..16 {
+        let size = if rng.next() < 0.5 { 1.0 } else { 2.0 };
+        let way = if level > 3.0 || (level > -3.0 && rng.next() < 0.5) {
+            -1.0
+        } else {
+            1.0
+        };
+        level += way * size;
+        p.step(level).hold(rng.range(lo, hi));
+    }
+    p.hold(300.0).rest(300.0);
+    p
+}
+
+/// The most steady frames of [`a_quick_runs_large_spikes_are_cut`]'s runs
+/// that may spike by more than 10 dB: 46 measured (44 to 46 with noise
+/// 100 dB down added), against 206 before quick runs were read for.
+const QUICK_RUN_LARGE_SPIKES: usize = 80;
+
+// In a run of notes of 80 to 120 ms the rule reads each note 128 ms either
+// side of a change, across two or three notes: a fit beside a change reads
+// the next one too and misses less, and a third to two thirds of the
+// changes were left in, their two-note frames spiking the Ring by up to
+// 40 dB. A frame whose Ring stands out from its neighbours' by 10 dB,
+// where a short reading of the pitch reads a step, is cut now. Not every
+// two-note frame is (one whose Ring does not stand out, or whose step the
+// short reading misses, stays): in eight such runs, through the take and
+// Live, the frames spiking by more than 10 dB fall from 206 to 46, the
+// largest spike from 39.6 dB to 21.6, and no frame away from a change is
+// lost.
+#[test]
+fn a_quick_runs_large_spikes_are_cut() {
+    let (mut large, mut misses) = (0, Misses::default());
+    for timbre in [Timbre::Plain, Timbre::Voice] {
+        for extent in [0.0, 0.3] {
+            for seed in [3, 4] {
+                let p = quick_run(timbre, 80.0, 120.0, extent, seed);
+                let (truth, samples) = (p.truth(), p.samples());
+                let analyses = [
+                    ("take", take(&samples)),
+                    ("Live", live(&samples, |f| f.f0_raw)),
+                ];
+                for (which, a) in analyses {
+                    let v = judge(&truth, &a);
+                    large += v.spikes.iter().filter(|s| s.1 > 10.0).count();
+                    if v.stray.len() > AT_AN_END {
+                        let case = format!("{timbre:?}, ±{extent}, seed {seed}");
+                        misses.0.push(format!("{which}, {case}: {v:?}"));
+                    }
+                }
+            }
+        }
+    }
+    misses.assert_none();
+    assert!(
+        large <= QUICK_RUN_LARGE_SPIKES,
+        "{large} steady frames spike by more than 10 dB"
+    );
+}
+
 // The live monitor keeps the take's rule a frame at a time: on random
 // singing through Live's own analysis, its steady frames are the rule's on
-// Live's own frames, exactly. And Live's frames are the take's, near
-// enough that the two agree on all but a few frames in a hundred (the two
-// analyses voice a frame or two differently at a note's ends).
+// Live's own frames (their pitch and Ring), exactly. And Live's frames are
+// the take's, near enough that the two agree on all but a few frames in a
+// hundred (the two analyses voice a frame or two differently at a note's
+// ends).
 #[test]
 fn live_keeps_the_takes_steady_frames_on_random_singing() {
     let mut rng = Rng(0x5eed_0003);
@@ -428,7 +546,7 @@ fn live_keeps_the_takes_steady_frames_on_random_singing() {
         let pitch: Vec<Option<f64>> = (0..l.voiced.len())
             .map(|fr| l.voiced[fr].then_some(l.f0_raw[fr]))
             .collect();
-        let want = steady_frames_of(&pitch, HOP as i64, WIN as i64, 48000);
+        let want = steady_frames_of(&pitch, &l.ring, HOP as i64, WIN as i64, 48000);
         assert_eq!(l.steady, want);
         let t = take(&samples);
         let n = t.steady.len().min(l.steady.len());
@@ -439,4 +557,33 @@ fn live_keeps_the_takes_steady_frames_on_random_singing() {
         agree * 100 >= frames * 97,
         "{agree} of {frames} frames agree"
     );
+}
+
+// The judge reads each note's range from the note's own frames (those
+// whose window holds it alone). A note shorter than a window has none, and
+// the last such has no range at all: judging a steady frame beside it read
+// past the ranges' end and panicked.
+#[test]
+fn the_judge_reads_a_note_with_no_frame_of_its_own() {
+    let frames = 12;
+    let truth = Truth {
+        span: vec![0.0; frames],
+        pure: (0..frames).map(|fr| (fr < 8).then_some(0)).collect(),
+        near: (0..frames).map(|fr| Some(usize::from(fr >= 8))).collect(),
+        excused: vec![false; frames],
+    };
+    let a = Analysed {
+        voiced: vec![true; frames],
+        f0: vec![440.0; frames],
+        f0_raw: vec![440.0; frames],
+        steady: vec![true; frames],
+        ring: (0..frames)
+            .map(|fr| if fr < 8 { -20.0 } else { 10.0 })
+            .collect(),
+        h1h2: vec![5.0; frames],
+    };
+    let v = judge(&truth, &a);
+    // The second note's frames, with no range of their own, are not judged.
+    assert!(v.spikes.is_empty(), "{v:?}");
+    assert_eq!(v.notes_gone, 0);
 }

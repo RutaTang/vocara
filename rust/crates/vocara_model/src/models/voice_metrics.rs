@@ -140,10 +140,9 @@ impl VoiceMetrics {
     }
 
     /// Per frame, whether it measures its note's timbre
-    /// ([`steady_frames_between`] the voiced frames and the note changes
-    /// inside their runs, [`note_changes`], or the [steady] mask the analysis
-    /// or a merge placed): what the timbre curves draw, the readouts read and
-    /// [ring_avg]/[tilt_avg]/[cpp_avg] average.
+    /// ([`steady_frames_of`] its pitch and Ring, or the [steady] mask the
+    /// analysis or a merge placed): what the timbre curves draw, the
+    /// readouts read and [ring_avg]/[tilt_avg]/[cpp_avg] average.
     pub fn steady_frames(&self) -> Vec<bool> {
         if let Some(steady) = &self.steady {
             return (0..self.frames)
@@ -174,7 +173,10 @@ impl VoiceMetrics {
         let pitch: Vec<Option<f64>> = (from..to)
             .map(|fr| self.is_voiced(fr).then(|| f64::from(self.f0[fr])))
             .collect();
-        steady_frames_of(&pitch, self.hop, self.fft_size, self.sample_rate)
+        let ring: Vec<f64> = (from..to)
+            .map(|fr| self.ring.get(fr).map_or(f64::NAN, |&v| f64::from(v)))
+            .collect();
+        steady_frames_of(&pitch, &ring, self.hop, self.fft_size, self.sample_rate)
     }
 
     /// The ring, tilt and CPP averages over the take's steady frames: NaN
@@ -260,8 +262,17 @@ const NOTE_SIDE_LEAST_FRAMES: usize = 3;
 pub const NOTE_GLIDE_MS: [f64; 5] = [30.0, 55.0, 85.0, 115.0, 150.0];
 
 /// The fastest a note's level may drift (a slide, a sag), in semitones a
-/// second: a slide of three semitones over 600 ms drifts five. Faster is a
-/// glide, which the fit reads as a ramp between two notes.
+/// second: a slide of three semitones over 600 ms drifts five. A faster
+/// move the fit reads as it reads a glide, a ramp between two levels.
+/// Through the tracker it still reads a slide of up to some 12 semitones a
+/// second as one note (a siren up an octave and back at 12 keeps 96% of
+/// its frames), and cuts 55 to 70% of the frames of one at 15 to 25. Those
+/// frames read the Ring no further off the held notes' than a slide's at 12
+/// does (up to 11 dB, as a glide's up to 12, against a step's 35 to 40),
+/// so the cut clears no spike there; but a drift fast enough to keep them
+/// reads glides as one note too: at 16 semitones a second, 104 more of
+/// 792 changes by glides were left in, and steady two-note frames
+/// doubled.
 pub const NOTE_DRIFT_SEMITONES_PER_SECOND: f64 = 9.375;
 
 /// The vibrato rates the fit tries, times a second: 3 to 8, a quarter
@@ -312,6 +323,17 @@ const ONE_NOTE_GAIN: f64 = 1.5;
 /// more, however small their misses.
 const ONE_NOTE_NOISE: f64 = 0.004;
 
+/// How far a change's level must move against the vibrato its fit reads:
+/// by this share of the vibrato's swing either way, or more (0.68 semitone
+/// under a vibrato of ±1.5). Under so wide a vibrato a fit on the
+/// vibrato's flank can still trade a ramp against the swing, read a move
+/// of most of a semitone mid-note and miss the pitch clearly less than one
+/// note does, and the frames around it were cut: up to 21 of a held note
+/// at 220 Hz, and over 1080 phrases of steps under vibratos up to ±1.5,
+/// 1175 frames of held notes in the take (762 with this). A step moves
+/// the level further against a vibrato as wide.
+const NOTE_CHANGE_VIBRATO_SHARE: f64 = 0.45;
+
 /// `ms` in frames of `hop` samples at `sample_rate`, at least one.
 fn frames_in(ms: f64, hop: i64, sample_rate: i64) -> usize {
     if hop <= 0 || sample_rate <= 0 {
@@ -342,25 +364,58 @@ struct NoteFit {
     /// into the next note and reads a level there too, but misses the
     /// pitch by more than the fit at the change.
     best_within: usize,
-    /// Per ramp, per vibrato rate: each frame's terms, from `side` frames
-    /// before the ramp to `side` after it; and the terms' sums of products
-    /// over all of them, for a reading with every frame voiced.
-    terms: Vec<Vec<(Vec<Terms>, [Terms; 6])>>,
+    /// Per ramp, per vibrato rate: the fit's terms ([`RateTerms`]).
+    terms: Vec<Vec<RateTerms>>,
     /// The same for one note over those frames ([`ONE_NOTE_GAIN`]): one
     /// level and one drift, the second level's and drift's terms naught.
-    one_note: Vec<Vec<(Vec<Terms>, [Terms; 6])>>,
+    one_note: Vec<Vec<RateTerms>>,
+}
+
+/// The fit's terms at one ramp and vibrato rate: each frame's, from `side`
+/// frames before the ramp to `side` after it; and, for a reading with
+/// every frame voiced, their normal matrix (the sums of their products,
+/// with [`FIT_RIDGE`]) and its eliminations ([`Eliminations`]), the same
+/// at every frame.
+#[derive(Debug, Clone)]
+struct RateTerms {
+    rows: Vec<Terms>,
+    normal: [Terms; 6],
+    eliminated: Eliminations,
+}
+
+/// The note-change fit's spans at a framing, in frames ([`NoteFit`]):
+/// [`NOTE_READ_MS`] each side, at least [`NOTE_READ_LEAST_FRAMES`]; and the
+/// ramps tried, shortest first: the tracker's two and three frames, and
+/// each of [`NOTE_GLIDE_MS`] on top of two.
+fn reading_spans(hop: i64, sample_rate: i64) -> (usize, Vec<usize>) {
+    let side = frames_in(NOTE_READ_MS, hop, sample_rate).max(NOTE_READ_LEAST_FRAMES);
+    let mut ramps = vec![2, 3];
+    for ms in NOTE_GLIDE_MS {
+        let ramp = frames_in(ms, hop, sample_rate) + 2;
+        if !ramps.contains(&ramp) {
+            ramps.push(ramp);
+        }
+    }
+    (side, ramps)
+}
+
+/// How many frames after a frame [`change_at`] compares its fit with, for
+/// readings of `side` frames each side and ramps up to `longest`: half a
+/// reading, or the longest ramp past its first frame.
+fn change_ahead(side: usize, longest: usize) -> usize {
+    (side / 2).max(longest - 1)
+}
+
+/// How many frames past a frame whether it is a change reads: the fits
+/// [`change_ahead`] of it, each over its longest ramp and its notes'
+/// readings.
+fn change_reach(side: usize, longest: usize) -> usize {
+    change_ahead(side, longest) + longest + side - 1
 }
 
 impl NoteFit {
     fn new(hop: i64, sample_rate: i64) -> Self {
-        let side = frames_in(NOTE_READ_MS, hop, sample_rate).max(NOTE_READ_LEAST_FRAMES);
-        let mut ramps = vec![2, 3];
-        for ms in NOTE_GLIDE_MS {
-            let ramp = frames_in(ms, hop, sample_rate) + 2;
-            if !ramps.contains(&ramp) {
-                ramps.push(ramp);
-            }
-        }
+        let (side, ramps) = reading_spans(hop, sample_rate);
         let secs = if hop > 0 && sample_rate > 0 {
             hop as f64 / sample_rate as f64
         } else {
@@ -371,27 +426,34 @@ impl NoteFit {
             .take_while(|rate| *rate <= VIBRATO_RATE_HIGH + 1e-9)
             .map(|rate| 2.0 * std::f64::consts::PI * rate * secs)
             .collect();
-        let terms_of =
-            |terms_at: fn(f64, usize, f64) -> Terms| -> Vec<Vec<(Vec<Terms>, [Terms; 6])>> {
-                ramps
-                    .iter()
-                    .map(|&ramp| {
-                        rates
-                            .iter()
-                            .map(|&w| {
-                                let rows: Vec<Terms> = (0..2 * side + ramp)
-                                    .map(|o| terms_at(o as f64 - side as f64, ramp, w))
-                                    .collect();
-                                let mut all = [[0.0; 6]; 6];
-                                for row in &rows {
-                                    add_products(&mut all, row);
-                                }
-                                (rows, all)
-                            })
-                            .collect()
-                    })
-                    .collect()
-            };
+        let terms_of = |terms_at: fn(f64, usize, f64) -> Terms| -> Vec<Vec<RateTerms>> {
+            ramps
+                .iter()
+                .map(|&ramp| {
+                    rates
+                        .iter()
+                        .map(|&w| {
+                            let rows: Vec<Terms> = (0..2 * side + ramp)
+                                .map(|o| terms_at(o as f64 - side as f64, ramp, w))
+                                .collect();
+                            let mut normal = [[0.0; 6]; 6];
+                            for row in &rows {
+                                add_products(&mut normal, row);
+                            }
+                            mirror(&mut normal);
+                            for (i, line) in normal.iter_mut().enumerate() {
+                                line[i] += FIT_RIDGE;
+                            }
+                            RateTerms {
+                                rows,
+                                normal,
+                                eliminated: Eliminations::of(&normal),
+                            }
+                        })
+                        .collect()
+                })
+                .collect()
+        };
         let (terms, one_note) = (terms_of(Self::terms_at), terms_of(Self::one_note_at));
         Self {
             side,
@@ -435,25 +497,18 @@ impl NoteFit {
         self.ramps.iter().copied().max().unwrap_or(2)
     }
 
-    /// How many frames after a frame [`change_at`] compares its fit with.
+    /// [`change_ahead`] at this framing.
     fn ahead(&self) -> usize {
-        self.best_within.max(self.longest() - 1)
-    }
-
-    /// How many frames past a frame whether it is a change reads: the fits
-    /// [`NoteFit::ahead`] of it, each over its longest ramp and its notes'
-    /// readings.
-    fn reach(&self) -> usize {
-        self.ahead() + self.longest() + self.side - 1
+        change_ahead(self.side, self.longest())
     }
 
     /// The fit of the notes either side of a ramp starting at frame `k` of
     /// `semitones` (NaN where unvoiced), over each ramp; the frames past
     /// either end of `semitones` count as unvoiced.
-    fn reading(&self, semitones: &[f64], k: usize) -> Reading {
+    fn reading(&self, semitones: &[f64], k: usize, scratch: &mut Scratch) -> Reading {
         let mut best: Option<Reading> = None;
         for (ri, &ramp) in self.ramps.iter().enumerate() {
-            let Some(reading) = self.reading_over(semitones, k, ri, ramp) else {
+            let Some(reading) = self.reading_over(semitones, k, ri, ramp, scratch) else {
                 continue;
             };
             best = match best {
@@ -469,12 +524,13 @@ impl NoteFit {
                 miss: f64::INFINITY,
                 ramp: 2,
                 one_note: f64::INFINITY,
+                vibrato: 0.0,
             };
         };
         // One note's fit is read only where it may matter: a change.
         if best.change.abs() >= NOTE_CHANGE_SEMITONES {
             let ri = self.ramps.iter().position(|&r| r == best.ramp).unwrap_or(0);
-            best.one_note = self.one_note_over(semitones, k, ri, best.ramp);
+            best.one_note = self.one_note_over(semitones, k, ri, best.ramp, scratch);
         }
         best
     }
@@ -482,11 +538,20 @@ impl NoteFit {
     /// [`NoteFit::reading`] over the ramp `ramp`, the `ri`th: `None` when
     /// the frames around it are not one note's run joined across the ramp,
     /// or either side holds fewer than [`NOTE_SIDE_LEAST_FRAMES`].
-    fn reading_over(&self, semitones: &[f64], k: usize, ri: usize, ramp: usize) -> Option<Reading> {
-        let (voiced, y, every) = self.frames_read(semitones, k, ramp)?;
+    fn reading_over(
+        &self,
+        semitones: &[f64],
+        k: usize,
+        ri: usize,
+        ramp: usize,
+        scratch: &mut Scratch,
+    ) -> Option<Reading> {
+        let every = self.frames_read(semitones, k, ramp, scratch)?;
+        let levels = LevelSums::of(&self.terms[ri][0].rows, scratch, every);
         let mut best: Option<Reading> = None;
-        for (rows, all) in &self.terms[ri] {
-            let Some((change, miss)) = self.fit(rows, all, every, &voiced, &y, ramp) else {
+        for terms in &self.terms[ri] {
+            let Some((change, miss, vibrato)) = self.fit(terms, every, &levels, ramp, scratch)
+            else {
                 continue;
             };
             if best.is_none_or(|b| miss < b.miss) {
@@ -495,6 +560,7 @@ impl NoteFit {
                     miss,
                     ramp,
                     one_note: f64::INFINITY,
+                    vibrato,
                 });
             }
         }
@@ -503,28 +569,37 @@ impl NoteFit {
 
     /// One note's least miss over the frames [`NoteFit::reading_over`] reads,
     /// at any vibrato rate ([`ONE_NOTE_GAIN`]).
-    fn one_note_over(&self, semitones: &[f64], k: usize, ri: usize, ramp: usize) -> f64 {
-        let Some((voiced, y, every)) = self.frames_read(semitones, k, ramp) else {
+    fn one_note_over(
+        &self,
+        semitones: &[f64],
+        k: usize,
+        ri: usize,
+        ramp: usize,
+        scratch: &mut Scratch,
+    ) -> f64 {
+        let Some(every) = self.frames_read(semitones, k, ramp, scratch) else {
             return f64::INFINITY;
         };
+        let levels = LevelSums::of(&self.one_note[ri][0].rows, scratch, every);
         self.one_note[ri]
             .iter()
-            .filter_map(|(rows, all)| self.fit(rows, all, every, &voiced, &y, ramp))
-            .map(|(_, miss)| miss)
+            .filter_map(|terms| self.fit(terms, every, &levels, ramp, scratch))
+            .map(|(_, miss, _)| miss)
             .fold(f64::INFINITY, f64::min)
     }
 
-    /// The frames a reading at `k` over `ramp` reads: which are voiced, and
-    /// joined to the ramp across no gap longer than `bridge` frames; their
-    /// pitch; and whether all are. `None` when the frames around the ramp
-    /// are not one note's run joined across it, or either side holds fewer
-    /// than [`NOTE_SIDE_LEAST_FRAMES`].
+    /// The frames a reading at `k` over `ramp` reads, into `scratch`: which
+    /// are voiced, and joined to the ramp across no gap longer than
+    /// `bridge` frames; and their pitch. Whether all are; `None` when the
+    /// frames around the ramp are not one note's run joined across it, or
+    /// either side holds fewer than [`NOTE_SIDE_LEAST_FRAMES`].
     fn frames_read(
         &self,
         semitones: &[f64],
         k: usize,
         ramp: usize,
-    ) -> Option<(Vec<bool>, Vec<f64>, bool)> {
+        scratch: &mut Scratch,
+    ) -> Option<bool> {
         let at = |j: isize| -> f64 {
             if j < 0 {
                 f64::NAN
@@ -536,7 +611,9 @@ impl NoteFit {
         let (side, g) = (self.side as isize, ramp as isize);
         // The frames read: voiced, and joined to the ramp across no gap
         // longer than `bridge` frames.
-        let mut voiced = vec![false; 2 * self.side + ramp];
+        let voiced = &mut scratch.voiced;
+        voiced.clear();
+        voiced.resize(2 * self.side + ramp, false);
         let mut gap = 0;
         for j in (k - side..k).rev() {
             if at(j).is_finite() {
@@ -582,93 +659,127 @@ impl NoteFit {
         let count =
             |keep: &[bool], from: usize, to: usize| keep[from..to].iter().filter(|&&v| v).count();
         let (before, after) = (0..self.side, self.side + ramp..2 * self.side + ramp);
-        if count(&voiced, before.start, before.end) < NOTE_SIDE_LEAST_FRAMES
-            || count(&voiced, after.start, after.end) < NOTE_SIDE_LEAST_FRAMES
+        if count(voiced, before.start, before.end) < NOTE_SIDE_LEAST_FRAMES
+            || count(voiced, after.start, after.end) < NOTE_SIDE_LEAST_FRAMES
         {
             return None;
         }
         let every = voiced.iter().all(|&v| v);
-        let y: Vec<f64> = (0..voiced.len())
-            .map(|o| at(k - side + o as isize))
-            .collect();
-        Some((voiced, y, every))
+        scratch.y.clear();
+        scratch
+            .y
+            .extend((0..voiced.len()).map(|o| at(k - side + o as isize)));
+        Some(every)
     }
 
-    /// One fit at one vibrato rate (`rows`, their sums `all`) of the frames
-    /// `y` marked `voiced`: the change its notes' levels move beyond their
-    /// drift, and its miss ([`Reading::miss`]). A frame the first fit
-    /// misses by far ([`FIT_OUTLIER_SEMITONES`]) is left out of a second.
+    /// One fit at one vibrato rate (`terms`) of the frames `scratch` read
+    /// ([`NoteFit::frames_read`]), the sums of their level and drift terms
+    /// `levels`: the change its notes' levels move beyond their drift, and
+    /// its miss ([`Reading::miss`]), and its vibrato's size
+    /// ([`Reading::vibrato`]). A frame the first fit misses by far
+    /// ([`FIT_OUTLIER_SEMITONES`]) is left out of a second.
     fn fit(
         &self,
-        rows: &[Terms],
-        all: &[Terms; 6],
+        terms: &RateTerms,
         every: bool,
-        voiced: &[bool],
-        y: &[f64],
+        levels: &LevelSums,
         ramp: usize,
-    ) -> Option<(f64, f64)> {
-        let solve = |keep: &[bool], every: bool| -> Option<(Terms, f64)> {
-            let mut normal = if every {
-                *all
-            } else {
-                let mut sums = [[0.0; 6]; 6];
-                for (row, _) in rows.iter().zip(keep).filter(|(_, k)| **k) {
-                    add_products(&mut sums, row);
-                }
-                sums
-            };
+        scratch: &mut Scratch,
+    ) -> Option<(f64, f64, f64)> {
+        let Scratch {
+            voiced,
+            y,
+            misses,
+            middle,
+            keep,
+        } = scratch;
+        let rows = &terms.rows;
+        let mut rhs = [0.0; 6];
+        rhs[..4].copy_from_slice(&levels.pitch);
+        for ((row, &v), _) in rows
+            .iter()
+            .zip(y.iter())
+            .zip(voiced.iter())
+            .filter(|(_, on)| **on)
+        {
+            rhs[4] += row[4] * v;
+            rhs[5] += row[5] * v;
+        }
+        // The first fit, of every frame read: with every frame voiced, its
+        // normal matrix is the same at every frame, and eliminated once.
+        // Else each sum adds the frames in order, as one sum over all six
+        // terms would: the level and drift terms' sums are the same at
+        // every rate, and added once.
+        let mut c = if every {
+            solve_drift_capped(&terms.normal, Some(&terms.eliminated), rhs, self.drift)?
+        } else {
+            let mut normal = [[0.0; 6]; 6];
+            for (line, shared) in normal.iter_mut().zip(&levels.products) {
+                line[..4].copy_from_slice(shared);
+            }
+            for (row, _) in rows.iter().zip(voiced.iter()).filter(|(_, on)| **on) {
+                add_vibrato_products(&mut normal, row);
+            }
+            mirror(&mut normal);
             for (i, line) in normal.iter_mut().enumerate() {
                 line[i] += FIT_RIDGE;
             }
-            let mut rhs = [0.0; 6];
-            for ((row, &v), _) in rows.iter().zip(y).zip(keep).filter(|(_, k)| **k) {
-                for (r, t) in rhs.iter_mut().zip(row) {
-                    *r += t * v;
-                }
-            }
-            let c = solve_drift_capped(normal, rhs, self.drift)?;
-            let mut sse = 0.0;
-            for ((row, &v), _) in rows.iter().zip(y).zip(keep).filter(|(_, k)| **k) {
-                let e = v - dot(row, &c);
-                sse += e * e;
-            }
-            Some((c, sse))
+            solve_drift_capped(&normal, None, rhs, self.drift)?
         };
-        let (mut c, mut sse) = solve(voiced, every)?;
-        let mut misses: Vec<f64> = rows
-            .iter()
-            .zip(y)
-            .zip(voiced)
-            .filter(|(_, on)| **on)
-            .map(|((row, &v), _)| (v - dot(row, &c)).abs())
-            .collect();
-        let middle = misses.len() / 2;
-        let typical = if misses.is_empty() {
-            0.0
-        } else {
-            *misses.select_nth_unstable_by(middle, f64::total_cmp).1
-        };
-        let limit = FIT_OUTLIER_SEMITONES.max(FIT_OUTLIER_MISSES * typical);
-        let keep: Vec<bool> = rows
-            .iter()
-            .zip(y)
-            .zip(voiced)
-            .map(|((row, &v), &on)| on && (v - dot(row, &c)).abs() <= limit)
-            .collect();
+        // Each voiced frame's miss, worked out once. No frame missed by
+        // FIT_OUTLIER_SEMITONES or less is left out, whatever the middle
+        // miss: where none is missed by more, there is no second fit to
+        // make; and where more than half are missed by a third of that or
+        // less, so is the middle miss, and the least a frame is left out
+        // for is FIT_OUTLIER_SEMITONES itself.
+        if misses.len() < rows.len() {
+            misses.resize(rows.len(), 0.0);
+        }
+        let (mut sse, mut n, mut small, mut within) = (0.0, 0, 0, true);
+        let frames = rows.iter().zip(y.iter()).zip(voiced.iter());
+        for (((row, &v), _), miss) in frames.zip(misses.iter_mut()).filter(|((_, on), _)| **on) {
+            let e = v - dot(row, &c);
+            sse += e * e;
+            *miss = e.abs();
+            n += 1;
+            within &= *miss <= FIT_OUTLIER_SEMITONES;
+            small += usize::from(FIT_OUTLIER_MISSES * *miss <= FIT_OUTLIER_SEMITONES);
+        }
         let side = self.side;
-        let kept = |from: usize, to: usize| keep[from..to].iter().filter(|&&k| k).count();
-        let n = voiced.iter().filter(|&&on| on).count();
-        if keep != voiced
-            && kept(0, side) >= NOTE_SIDE_LEAST_FRAMES
-            && kept(side + ramp, 2 * side + ramp) >= NOTE_SIDE_LEAST_FRAMES
-        {
-            (c, sse) = solve(&keep, false)?;
-            // A frame left out still counts, as missed by the least a frame
-            // is left out for: else a fit a frame or two off a step, which
-            // leaves out the other note's first frames, would miss less
-            // than the fit at it.
-            let left_out = n - keep.iter().filter(|&&k| k).count();
-            sse += left_out as f64 * FIT_OUTLIER_SEMITONES * FIT_OUTLIER_SEMITONES;
+        if !within {
+            let limit = if small > n / 2 {
+                FIT_OUTLIER_SEMITONES
+            } else {
+                middle.clear();
+                let voiced_misses = misses.iter().zip(voiced.iter()).filter(|(_, on)| **on);
+                middle.extend(voiced_misses.map(|(&miss, _)| miss));
+                let typical = if middle.is_empty() {
+                    0.0
+                } else {
+                    *middle.select_nth_unstable_by(n / 2, f64::total_cmp).1
+                };
+                FIT_OUTLIER_SEMITONES.max(FIT_OUTLIER_MISSES * typical)
+            };
+            keep.clear();
+            keep.extend(
+                voiced
+                    .iter()
+                    .zip(misses.iter())
+                    .map(|(&on, &miss)| on && miss <= limit),
+            );
+            let kept = |from: usize, to: usize| keep[from..to].iter().filter(|&&k| k).count();
+            if keep != voiced
+                && kept(0, side) >= NOTE_SIDE_LEAST_FRAMES
+                && kept(side + ramp, 2 * side + ramp) >= NOTE_SIDE_LEAST_FRAMES
+            {
+                (c, sse) = self.fit_kept(rows, y, keep)?;
+                // A frame left out still counts, as missed by the least a
+                // frame is left out for: else a fit a frame or two off a
+                // step, which leaves out the other note's first frames,
+                // would miss less than the fit at it.
+                let left_out = n - keep.iter().filter(|&&k| k).count();
+                sse += left_out as f64 * FIT_OUTLIER_SEMITONES * FIT_OUTLIER_SEMITONES;
+            }
         }
         // The miss per frame of the notes, the ramp's frames not counted:
         // they add their miss but not their number, or a longer ramp's fit
@@ -676,15 +787,122 @@ impl NoteFit {
         let notes = voiced[..side].iter().chain(&voiced[side + ramp..]);
         let notes = notes.filter(|&&on| on).count();
         let change = (c[1] - c[0]) - (ramp as f64 + 1.0) * (c[2] + c[3]) / 2.0;
-        Some((change, sse / notes.max(1) as f64))
+        Some((change, sse / notes.max(1) as f64, c[4].hypot(c[5])))
+    }
+
+    /// The fit of the frames `keep` marks alone, and its squared miss of
+    /// them.
+    fn fit_kept(&self, rows: &[Terms], y: &[f64], keep: &[bool]) -> Option<(Terms, f64)> {
+        let mut normal = [[0.0; 6]; 6];
+        for (row, _) in rows.iter().zip(keep).filter(|(_, k)| **k) {
+            add_products(&mut normal, row);
+        }
+        mirror(&mut normal);
+        for (i, line) in normal.iter_mut().enumerate() {
+            line[i] += FIT_RIDGE;
+        }
+        let mut rhs = [0.0; 6];
+        for ((row, &v), _) in rows.iter().zip(y).zip(keep).filter(|(_, k)| **k) {
+            for (r, t) in rhs.iter_mut().zip(row) {
+                *r += t * v;
+            }
+        }
+        let c = solve_drift_capped(&normal, None, rhs, self.drift)?;
+        let mut sse = 0.0;
+        for ((row, &v), _) in rows.iter().zip(y).zip(keep).filter(|(_, k)| **k) {
+            let e = v - dot(row, &c);
+            sse += e * e;
+        }
+        Some((c, sse))
     }
 }
 
-/// Adds `row`'s products of terms into `sums`.
+/// The buffers a reading works in, kept from frame to frame: a take's
+/// analysis and Live's frames allocate nothing for their fits.
+#[derive(Debug, Clone, Default)]
+struct Scratch {
+    /// The frames read ([`NoteFit::frames_read`]): which are voiced, and
+    /// their pitch.
+    voiced: Vec<bool>,
+    y: Vec<f64>,
+    /// Each voiced frame's miss of a fit (stale where not voiced), the
+    /// voiced frames' misses to find their middle in, and the frames kept
+    /// for the fit made again.
+    misses: Vec<f64>,
+    middle: Vec<f64>,
+    keep: Vec<bool>,
+}
+
+/// A reading's sums over its voiced frames of the level and drift terms
+/// (the first four of [`Terms`], the same at every vibrato rate): their
+/// products with each other (as [`add_products`] adds them, on the
+/// diagonal and above it), and with the pitch.
+struct LevelSums {
+    products: [[f64; 4]; 4],
+    pitch: [f64; 4],
+}
+
+impl LevelSums {
+    /// The sums over the frames `scratch` read of `rows`' level and drift
+    /// terms, in frame order; the products only where not `every` frame is
+    /// voiced (else the reading's own sums of all frames hold them).
+    fn of(rows: &[Terms], scratch: &Scratch, every: bool) -> Self {
+        let mut sums = LevelSums {
+            products: [[0.0; 4]; 4],
+            pitch: [0.0; 4],
+        };
+        let frames = rows.iter().zip(&scratch.y).zip(&scratch.voiced);
+        for ((row, &v), _) in frames.filter(|(_, on)| **on) {
+            if !every {
+                for i in 0..4 {
+                    if row[i] != 0.0 {
+                        for j in i..4 {
+                            sums.products[i][j] += row[i] * row[j];
+                        }
+                    }
+                }
+            }
+            for (p, &t) in sums.pitch.iter_mut().zip(row) {
+                *p += t * v;
+            }
+        }
+        sums
+    }
+}
+
+/// [`add_products`] for the products that hold a vibrato term (the last
+/// two of [`Terms`]) alone.
+fn add_vibrato_products(sums: &mut [Terms; 6], row: &Terms) {
+    for i in 0..6 {
+        if row[i] != 0.0 {
+            for j in i.max(4)..6 {
+                sums[i][j] += row[i] * row[j];
+            }
+        }
+    }
+}
+
+/// Adds `row`'s products of terms into `sums`, on the diagonal and above
+/// it ([`mirror`] fills in the rest). A product with a term naught at the
+/// frame (each note's terms are, on the other note's frames) is not added:
+/// it would leave the sum as it is.
 fn add_products(sums: &mut [Terms; 6], row: &Terms) {
-    for (i, line) in sums.iter_mut().enumerate() {
-        for (j, s) in line.iter_mut().enumerate() {
-            *s += row[i] * row[j];
+    for i in 0..6 {
+        if row[i] != 0.0 {
+            for j in i..6 {
+                sums[i][j] += row[i] * row[j];
+            }
+        }
+    }
+}
+
+/// Fills in `sums` below the diagonal from above it: each product of two
+/// terms is the same either way round, and so is each sum of them.
+fn mirror<const N: usize>(sums: &mut [[f64; N]; N]) {
+    for i in 1..N {
+        let (above, from_here) = sums.split_at_mut(i);
+        for (below, line) in from_here[0].iter_mut().zip(above.iter()) {
+            *below = line[i];
         }
     }
 }
@@ -695,10 +913,24 @@ fn dot(a: &Terms, b: &Terms) -> f64 {
 
 /// The least-squares terms for `normal`·c = `rhs`, each note's drift (terms
 /// 2 and 3) held within `cap` either way: a drift past it is set at the cap
-/// and the rest fitted again.
-fn solve_drift_capped(normal: [Terms; 6], rhs: Terms, cap: f64) -> Option<Terms> {
+/// and the rest fitted again. `eliminated`, where `normal` is shared by
+/// many fits, holds its eliminations, each made once.
+fn solve_drift_capped(
+    normal: &[Terms; 6],
+    eliminated: Option<&Eliminations>,
+    rhs: Terms,
+    cap: f64,
+) -> Option<Terms> {
+    let solve = |fixed: &[Option<f64>; 6]| -> Option<Terms> {
+        let (mut a, mut b) = (*normal, rhs);
+        hold(&mut a, &mut b, fixed);
+        match eliminated {
+            Some(eliminated) => Some(eliminated.held(fixed)?.solve(b)),
+            None => Some(Elimination::of(a)?.solve(b)),
+        }
+    };
     let mut fixed: [Option<f64>; 6] = [None; 6];
-    let mut c = solve6(normal, rhs, &fixed)?;
+    let mut c = solve(&fixed)?;
     for _ in 0..2 {
         let mut changed = false;
         for i in [2, 3] {
@@ -710,14 +942,14 @@ fn solve_drift_capped(normal: [Terms; 6], rhs: Terms, cap: f64) -> Option<Terms>
         if !changed {
             break;
         }
-        c = solve6(normal, rhs, &fixed)?;
+        c = solve(&fixed)?;
     }
     Some(c)
 }
 
-/// Solves `a`·c = `b` with the terms `fixed` holds set, by elimination with
-/// partial pivoting; `None` when the rest are singular.
-fn solve6(mut a: [Terms; 6], mut b: Terms, fixed: &[Option<f64>; 6]) -> Option<Terms> {
+/// Sets in `a`·c = `b` the terms `fixed` holds: each one's column moved
+/// over to `b`, and its row made its own.
+fn hold(a: &mut [Terms; 6], b: &mut Terms, fixed: &[Option<f64>; 6]) {
     for (i, f) in fixed.iter().enumerate() {
         if let Some(v) = *f {
             for r in 0..6 {
@@ -729,30 +961,97 @@ fn solve6(mut a: [Terms; 6], mut b: Terms, fixed: &[Option<f64>; 6]) -> Option<T
             b[i] = v;
         }
     }
-    for col in 0..6 {
-        let pivot = (col..6).max_by(|&x, &y| a[x][col].abs().total_cmp(&a[y][col].abs()))?;
-        if a[pivot][col].abs() < 1e-12 {
-            return None;
-        }
-        a.swap(col, pivot);
-        b.swap(col, pivot);
-        for r in col + 1..6 {
-            let f = a[r][col] / a[col][col];
-            if f != 0.0 {
-                let pivot_row = a[col];
-                for (x, p) in a[r][col..].iter_mut().zip(&pivot_row[col..]) {
-                    *x -= f * p;
+}
+
+/// A normal matrix's eliminations ([`Elimination`]) with each set of the
+/// notes' drifts held ([`solve_drift_capped`]): none, the first's, the
+/// second's, both. Which a matrix with terms held eliminates to does not
+/// hang on what they are held at. `None` where singular.
+#[derive(Debug, Clone)]
+struct Eliminations([Option<Elimination>; 4]);
+
+impl Eliminations {
+    fn of(normal: &[Terms; 6]) -> Self {
+        Self(std::array::from_fn(|held| {
+            let mut fixed = [None; 6];
+            fixed[2] = (held & 1 != 0).then_some(1.0);
+            fixed[3] = (held & 2 != 0).then_some(1.0);
+            let (mut a, mut b) = (*normal, [0.0; 6]);
+            hold(&mut a, &mut b, &fixed);
+            Elimination::of(a)
+        }))
+    }
+
+    /// The elimination with the drifts `fixed` holds held (it holds no
+    /// other term).
+    fn held(&self, fixed: &[Option<f64>; 6]) -> Option<&Elimination> {
+        let held = usize::from(fixed[2].is_some()) | usize::from(fixed[3].is_some()) << 1;
+        self.0[held].as_ref()
+    }
+}
+
+/// A matrix eliminated by rows with partial pivoting: the row swapped in
+/// at each column, the multiple of it taken off each row below, and the
+/// upper triangle left. The right-hand side goes through the same steps in
+/// the same order whenever it is solved, so a matrix many fits share (a
+/// reading with every frame voiced) is eliminated once, and each fit gets
+/// exactly what eliminating it afresh would give.
+#[derive(Debug, Clone)]
+struct Elimination {
+    pivots: [usize; 6],
+    multiples: [Terms; 6],
+    upper: [Terms; 6],
+}
+
+impl Elimination {
+    /// `None` when `a` is singular.
+    fn of(mut a: [Terms; 6]) -> Option<Self> {
+        let mut pivots = [0; 6];
+        let mut multiples = [[0.0; 6]; 6];
+        for col in 0..6 {
+            let pivot = (col..6).max_by(|&x, &y| a[x][col].abs().total_cmp(&a[y][col].abs()))?;
+            if a[pivot][col].abs() < 1e-12 {
+                return None;
+            }
+            a.swap(col, pivot);
+            pivots[col] = pivot;
+            let pivot_row = a[col];
+            for r in col + 1..6 {
+                let f = a[r][col] / pivot_row[col];
+                if f != 0.0 {
+                    for (x, p) in a[r][col..].iter_mut().zip(&pivot_row[col..]) {
+                        *x -= f * p;
+                    }
+                    multiples[r][col] = f;
                 }
-                b[r] -= f * b[col];
             }
         }
+        Some(Self {
+            pivots,
+            multiples,
+            upper: a,
+        })
     }
-    let mut x = [0.0; 6];
-    for r in (0..6).rev() {
-        let s: f64 = (r + 1..6).map(|c| a[r][c] * x[c]).sum();
-        x[r] = (b[r] - s) / a[r][r];
+
+    /// The c with `a`·c = `b`.
+    fn solve(&self, mut b: Terms) -> Terms {
+        for col in 0..6 {
+            b.swap(col, self.pivots[col]);
+            for r in col + 1..6 {
+                let f = self.multiples[r][col];
+                if f != 0.0 {
+                    b[r] -= f * b[col];
+                }
+            }
+        }
+        let a = &self.upper;
+        let mut x = [0.0; 6];
+        for r in (0..6).rev() {
+            let s: f64 = (r + 1..6).map(|c| a[r][c] * x[c]).sum();
+            x[r] = (b[r] - s) / a[r][r];
+        }
+        x
     }
-    Some(x)
 }
 
 /// The fit of the notes around a ramp ([`NoteFit::reading`]).
@@ -771,6 +1070,9 @@ struct Reading {
     /// One note's miss over the same frames, as `miss` is counted
     /// ([`ONE_NOTE_GAIN`]); infinite where not read (no change).
     one_note: f64,
+    /// The fit's vibrato, its swing either way, in semitones
+    /// ([`NOTE_CHANGE_VIBRATO_SHARE`]).
+    vibrato: f64,
 }
 
 /// Semitones above A4 per frame, NaN where unvoiced (or the Hz is not a
@@ -791,12 +1093,17 @@ fn semitone_of(hz: Option<f64>) -> f64 {
 /// 480 ms, at the defaults, how far the live monitor's averages run behind
 /// the voice ([`SteadyStream`]).
 pub fn steady_reach(hop: i64, fft_size: i64, sample_rate: i64) -> usize {
-    timbre_edge_frames(hop, fft_size) + NoteFit::new(hop, sample_rate).reach() - 1
+    let (side, ramps) = reading_spans(hop, sample_rate);
+    let longest = ramps.into_iter().max().unwrap_or(2);
+    let edge = timbre_edge_frames(hop, fft_size);
+    (edge + change_reach(side, longest) - 1).max(quick_reach(edge).1)
 }
 
 /// Whether the fit at frame `at` of `readings` (one a frame) is a change:
-/// its notes' levels move [`NOTE_CHANGE_SEMITONES`] or more, and it misses
-/// the pitch least within `best_within` frames before it and to
+/// its notes' levels move [`NOTE_CHANGE_SEMITONES`] or more, and by
+/// [`NOTE_CHANGE_VIBRATO_SHARE`] of its vibrato; it misses the pitch
+/// clearly less than one note does ([`ONE_NOTE_GAIN`]); and it misses it
+/// least within `best_within` frames before it and to
 /// `best_within` after it or its ramp's end, whichever is further (the
 /// earliest, on a tie). A glide's ramp that ends at a step reads the
 /// step too, but misses by more than the fit at the step. If so, how many
@@ -806,6 +1113,7 @@ pub fn steady_reach(hop: i64, fft_size: i64, sample_rate: i64) -> usize {
 fn change_at(readings: &[Reading], at: usize, best_within: usize) -> Option<usize> {
     let r = readings[at];
     if r.change.abs() < NOTE_CHANGE_SEMITONES
+        || r.change.abs() < NOTE_CHANGE_VIBRATO_SHARE * r.vibrato
         || (r.miss + ONE_NOTE_NOISE) * ONE_NOTE_GAIN >= r.one_note + ONE_NOTE_NOISE
     {
         return None;
@@ -831,8 +1139,9 @@ fn change_at(readings: &[Reading], at: usize, best_within: usize) -> Option<usiz
 /// more (a tracker's octave slip, a stray frame) is left out of it, and
 /// charged that half semitone ([`FIT_OUTLIER_SEMITONES`]). The frame is a
 /// change where three things hold: the second level moves
-/// [`NOTE_CHANGE_SEMITONES`] or more from the first, beyond the drift; the
-/// fit misses the pitch clearly less than one note does over the same
+/// [`NOTE_CHANGE_SEMITONES`] or more from the first, beyond the drift, and
+/// by nearly half the vibrato's swing or more ([`NOTE_CHANGE_VIBRATO_SHARE`]);
+/// the fit misses the pitch clearly less than one note does over the same
 /// frames ([`ONE_NOTE_GAIN`]); and it misses the pitch least of the fits
 /// from half a reading (64 ms) before it to half a reading or its ramp's
 /// end after it. A vibrato swings both notes alike and never moves a
@@ -851,23 +1160,29 @@ fn change_at(readings: &[Reading], at: usize, best_within: usize) -> Option<usiz
 /// at changes 60 ms from an onset, a release or a dropout, and beside a
 /// tracker's octave slip. What it misses or gets wrong:
 /// - under a vibrato of ±1 or ±1.5 a step that falls on the vibrato's
-///   swing the other way can leave a few two-note frames in (7 and 25
-///   changes of 2160), none of them spiking;
+///   swing the other way can leave a few two-note frames in (7 and 28
+///   changes of 2160 in the take, 5 and 27 in Live), none of them spiking;
 /// - a glide is left in more often the longer it takes: of the changes by
 ///   glides of 40, 75, 110 and 150 ms, 198 of 216, 125 of 144, 75 of 144
 ///   and 67 of 72 are cleared, and the frames left in spike up to 12 dB;
 /// - in a run of quick notes the fits reach across several notes: about
 ///   half the changes beside a note of 100 to 120 ms are left in, three in
 ///   four beside one of 80 to 100 ms, one in five beside one of 120 to
-///   140 ms;
+///   140 ms. [`steady_frames_of`] then cuts most of their frames that spike
+///   ([`quick_two_notes`]): of 256 such changes, 90 are still left in and
+///   17 of those spike by more than 10 dB (19 of 92 in Live);
 /// - it cuts some frames of a held note: up to eight at a phrase's start
 ///   or end, where the tracker's first or last frame reads off the note;
-///   up to 41 of a phrase under a vibrato of ±1.5 at 660 Hz; up to 32 of a
-///   two-second note under ±30 cents of jitter (none under ±20); some ten
-///   mid-note in a few phases of a scale of 250 ms notes under a vibrato,
-///   where a fit reaches the steps either side;
+///   up to 42 of a phrase under a vibrato of ±1.5 at 660 Hz (38 in Live),
+///   and up to ten under ±1; up to 32 of a two-second note under ±30
+///   cents of jitter (none under ±20); some ten mid-note in a few phases
+///   of a scale of 250 ms notes under a vibrato, where a fit reaches the
+///   steps either side;
 /// - a jump, a slide and a jump the same way (a scoop between two steps)
 ///   under a vibrato is read as one slow move and left in;
+/// - a slide faster than some 12 semitones a second (a siren up an octave
+///   in under a second) is read as a glide, and half its frames or more
+///   are cut ([`NOTE_DRIFT_SEMITONES_PER_SECOND`]);
 /// - on a clean track, which no tracker gives, a step of half a semitone
 ///   is cut;
 /// - at 16 kHz and under (64 ms frames at 8 kHz) a vibrato swings within
@@ -879,7 +1194,7 @@ pub fn note_changes(pitch: &[Option<f64>], hop: i64, sample_rate: i64) -> Vec<bo
     let fit = NoteFit::new(hop, sample_rate);
     let semitones = semitones_of(pitch);
     let n = semitones.len();
-    let readings: Vec<Reading> = (0..n).map(|k| fit.reading(&semitones, k)).collect();
+    let readings = readings_of(&fit, &semitones);
     let mut steps = vec![false; n];
     for at in 0..n {
         if let Some(ramp) = change_at(&readings, at, fit.best_within) {
@@ -891,19 +1206,69 @@ pub fn note_changes(pitch: &[Option<f64>], hop: i64, sample_rate: i64) -> Vec<bo
     steps
 }
 
-/// [`steady_frames_between`] the voiced frames and [`note_changes`], as
-/// frames come (the live monitor's): each frame is decided once
-/// [`steady_reach`] more follow it, or at [`SteadyStream::finish`], and
-/// handed back with its `T` if steady. The take's rule exactly, a frame at
-/// a time: each frame's fit is made once, as soon as the frames it reads
-/// are in, from the same frames a take's is.
+/// The fewest frames whose fits [`readings_of`] makes on a thread of their
+/// own: some 300 ms of work, against a thread's start of a few dozen µs.
+const READINGS_PER_THREAD_LEAST: usize = 2048;
+
+/// Each frame's fit ([`NoteFit::reading`]) of `semitones`, shared out over
+/// the machine's cores in runs of frames: a take's analysis makes some
+/// 150 fits a frame, a few seconds' work for ten minutes on one core. Each
+/// fit reads `semitones` alone, so it is the same whichever thread makes
+/// it, and the frames come back in order.
+fn readings_of(fit: &NoteFit, semitones: &[f64]) -> Vec<Reading> {
+    let n = semitones.len();
+    let read = |from: usize, to: usize| -> Vec<Reading> {
+        let mut scratch = Scratch::default();
+        (from..to)
+            .map(|k| fit.reading(semitones, k, &mut scratch))
+            .collect()
+    };
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let per_thread = n.div_ceil(cores).max(READINGS_PER_THREAD_LEAST);
+    if per_thread >= n {
+        return read(0, n);
+    }
+    let read = &read;
+    std::thread::scope(|scope| {
+        // The first run on this thread, the rest each on its own; a run
+        // whose thread cannot start is read here.
+        let rest: Vec<_> = (per_thread..n)
+            .step_by(per_thread)
+            .map(|from| {
+                let to = (from + per_thread).min(n);
+                let thread = std::thread::Builder::new()
+                    .name("vocara-note-fits".to_string())
+                    .spawn_scoped(scope, move || read(from, to));
+                (from, to, thread.ok())
+            })
+            .collect();
+        let mut readings = read(0, per_thread);
+        for (from, to, thread) in rest {
+            match thread.map(|t| t.join()) {
+                Some(Ok(run)) => readings.extend(run),
+                Some(Err(panic)) => std::panic::resume_unwind(panic),
+                None => readings.extend(read(from, to)),
+            }
+        }
+        readings
+    })
+}
+
+/// [`steady_frames_of`], as frames come (the live monitor's): each frame
+/// is decided once [`steady_reach`] more follow it, or at
+/// [`SteadyStream::finish`], and handed back with its `T` if steady. The
+/// take's rule exactly, a frame at a time: each frame's fit is made once,
+/// as soon as the frames it reads are in, from the same frames a take's
+/// is.
 #[derive(Debug, Clone)]
 pub struct SteadyStream<T> {
     fit: NoteFit,
+    scratch: Scratch,
     edge: usize,
     /// The frames kept, the first of them frame `first` of the stream:
-    /// semitones (NaN where unvoiced), value, whether stepped into.
+    /// semitones (NaN where unvoiced), Ring, value, whether stepped into.
     semitones: VecDeque<f64>,
+    rings: VecDeque<f64>,
     values: VecDeque<T>,
     steps: VecDeque<bool>,
     /// The fits made, from frame `first` on.
@@ -922,8 +1287,10 @@ impl<T: Clone> SteadyStream<T> {
     pub fn new(hop: i64, fft_size: i64, sample_rate: i64) -> Self {
         Self {
             fit: NoteFit::new(hop, sample_rate),
+            scratch: Scratch::default(),
             edge: timbre_edge_frames(hop, fft_size),
             semitones: VecDeque::new(),
+            rings: VecDeque::new(),
             values: VecDeque::new(),
             steps: VecDeque::new(),
             readings: VecDeque::new(),
@@ -935,10 +1302,11 @@ impl<T: Clone> SteadyStream<T> {
     }
 
     /// Takes in the next frame, its pitch `Some` when voiced (a pitch that
-    /// is not a finite positive Hz counts as unvoiced): `steady` gets each
-    /// frame's value now decided steady, in frame order.
-    pub fn push(&mut self, pitch: Option<f64>, value: T, mut steady: impl FnMut(T)) {
+    /// is not a finite positive Hz counts as unvoiced) and its Ring in dB:
+    /// `steady` gets each frame's value now decided steady, in frame order.
+    pub fn push(&mut self, pitch: Option<f64>, ring: f64, value: T, mut steady: impl FnMut(T)) {
         self.semitones.push_back(semitone_of(pitch));
+        self.rings.push_back(ring);
         self.values.push_back(value);
         self.steps.push_back(false);
         self.count += 1;
@@ -959,6 +1327,7 @@ impl<T: Clone> SteadyStream<T> {
     /// Forgets the frames.
     pub fn clear(&mut self) {
         self.semitones.clear();
+        self.rings.clear();
         self.values.clear();
         self.steps.clear();
         self.readings.clear();
@@ -984,7 +1353,8 @@ impl<T: Clone> SteadyStream<T> {
         let semitones = self.semitones.make_contiguous();
         while self.first + self.readings.len() < fits_to {
             let k = self.readings.len();
-            self.readings.push_back(self.fit.reading(semitones, k));
+            let reading = self.fit.reading(semitones, k, &mut self.scratch);
+            self.readings.push_back(reading);
         }
         // A change reads the fits `best_within` before it and `ahead` after.
         let made = self.first + self.readings.len();
@@ -1001,20 +1371,27 @@ impl<T: Clone> SteadyStream<T> {
             }
             self.changed += 1;
         }
-        // A frame reads the voicing and the steps `edge` either side; a
-        // frame's step is known once the changes before it are.
+        // A frame reads the voicing and the steps `edge` either side, and
+        // the pitch and Ring `quick_reach` either side; a frame's step is
+        // known once the changes before it are.
+        let (quick_back, quick_ahead) = quick_reach(self.edge);
         let decide_to = if ended {
             self.count
         } else {
-            (self.changed + 1).saturating_sub(self.edge)
+            (self.changed + 1)
+                .saturating_sub(self.edge)
+                .min(self.count.saturating_sub(quick_ahead))
         };
+        let semitones: &[f64] = self.semitones.make_contiguous();
+        let rings: &[f64] = self.rings.make_contiguous();
         while self.decided < decide_to {
             let fr = self.decided - self.first;
             let edge = self.edge;
-            let voiced = |j: usize| self.semitones.get(j).is_some_and(|s| s.is_finite());
+            let voiced = |j: usize| semitones.get(j).is_some_and(|s| s.is_finite());
             let is = self.decided >= edge
                 && (fr - edge..=fr + edge).all(voiced)
-                && !(fr + 1 - edge..=fr + edge).any(|j| self.steps.get(j) == Some(&true));
+                && !(fr + 1 - edge..=fr + edge).any(|j| self.steps.get(j) == Some(&true))
+                && !quick_two_notes(semitones, rings, fr, edge);
             if is {
                 steady(self.values[fr].clone());
             }
@@ -1024,9 +1401,10 @@ impl<T: Clone> SteadyStream<T> {
         let keep_from = made
             .saturating_sub(self.fit.side)
             .min(self.changed.saturating_sub(self.fit.best_within))
-            .min(self.decided.saturating_sub(self.edge));
+            .min(self.decided.saturating_sub(self.edge.max(quick_back)));
         while self.first < keep_from {
             self.semitones.pop_front();
+            self.rings.pop_front();
             self.values.pop_front();
             self.steps.pop_front();
             self.readings.pop_front();
@@ -1035,22 +1413,220 @@ impl<T: Clone> SteadyStream<T> {
     }
 }
 
+/// How far a steady frame's Ring must stand from its neighbours' to be
+/// read as a two-note window's in a run of quick notes
+/// ([`quick_two_notes`]), in dB: above or below every voiced frame three
+/// and four frames away (a window away, at the defaults), on both sides,
+/// by more than this. A window holding two notes reads garbage, Ring
+/// jumping by up to 40 dB; one note's frames read within a few dB of each
+/// other, though a note with partials near 2 kHz swings by tens of dB
+/// under a vibrato, which is why the pitch must also step there.
+const QUICK_RING_DB: f64 = 10.0;
+
+/// How much better than one note the short reading's two notes must fit
+/// the pitch ([`quick_two_notes`]), with [`QUICK_NOISE`] added to both:
+/// twice as well. A held note's frames, and a slide's, fit one note.
+const QUICK_GAIN: f64 = 2.0;
+
+/// The tracker's noise for the short reading, in semitones² (mean
+/// squared).
+const QUICK_NOISE: f64 = 0.002;
+
+/// The ramps the short reading tries: the tracker's two and three frames.
+const QUICK_RAMPS: [usize; 2] = [2, 3];
+
+/// A short reading at one frame ([`quick_reading`]).
+#[derive(Clone, Copy, Debug)]
+struct QuickReading {
+    /// How far the second note's level is from the first's, in semitones.
+    change: f64,
+    /// Its miss of the pitch and one note's, in semitones² (mean squared).
+    miss: f64,
+    one_note: f64,
+    /// The ramp's length in frames.
+    ramp: usize,
+}
+
+/// The short reading at frame `k` of `semitones` over a ramp of `ramp`
+/// frames: `side` frames either side of the ramp fitted as two notes
+/// sharing one slope, and as one note with one slope. `None` unless all
+/// its frames are voiced (the frames past either end are not).
+fn quick_fit(semitones: &[f64], k: isize, side: usize, ramp: usize) -> Option<QuickReading> {
+    let pitch = |j: isize| -> Option<f64> {
+        let s = *semitones.get(usize::try_from(j).ok()?)?;
+        s.is_finite().then_some(s)
+    };
+    let (side, g) = (side as isize, ramp as isize);
+    if (k - side..k + g + side).any(|j| pitch(j).is_none()) {
+        return None;
+    }
+    // Each frame read: its distance from the ramp's middle, its pitch.
+    let middle = (ramp as f64 - 1.0) / 2.0;
+    let point = |j: isize| ((j - k) as f64 - middle, pitch(j).unwrap_or(f64::NAN));
+    let (first, second) = (k - side..k, k + g..k + g + side);
+    let means = |frames: &mut dyn Iterator<Item = isize>, n: f64| {
+        let (x, y) = frames
+            .map(point)
+            .fold((0.0, 0.0), |(sx, sy), (x, y)| (sx + x, sy + y));
+        (x / n, y / n)
+    };
+    let centred = |frames: &mut dyn Iterator<Item = isize>, (mx, my): (f64, f64)| {
+        frames.map(point).fold((0.0, 0.0), |(sxy, sxx), (x, y)| {
+            (sxy + (x - mx) * (y - my), sxx + (x - mx) * (x - mx))
+        })
+    };
+    let squared = |frames: &mut dyn Iterator<Item = isize>, level: f64, slope: f64| {
+        frames.map(point).fold(0.0, |sum, (x, y)| {
+            let e = y - level - slope * x;
+            sum + e * e
+        })
+    };
+    let n = side as f64;
+    // Two notes, one slope.
+    let (a, b) = (means(&mut first.clone(), n), means(&mut second.clone(), n));
+    let (a_xy, a_xx) = centred(&mut first.clone(), a);
+    let (b_xy, b_xx) = centred(&mut second.clone(), b);
+    let slope = (a_xy + b_xy) / (a_xx + b_xx);
+    let (first_level, second_level) = (a.1 - slope * a.0, b.1 - slope * b.0);
+    let miss = (squared(&mut first.clone(), first_level, slope)
+        + squared(&mut second.clone(), second_level, slope))
+        / (2.0 * n);
+    // One note, one slope.
+    let both = || first.clone().chain(second.clone());
+    let one = means(&mut both(), 2.0 * n);
+    let (xy, xx) = centred(&mut both(), one);
+    let one_slope = xy / xx;
+    let one_level = one.1 - one_slope * one.0;
+    let one_note = squared(&mut both(), one_level, one_slope) / (2.0 * n);
+    Some(QuickReading {
+        change: second_level - first_level,
+        miss,
+        one_note,
+        ramp,
+    })
+}
+
+/// The short reading at frame `k` ([`quick_fit`]) over the ramp that fits
+/// best, a longer one only where it fits clearly better ([`RAMP_GAIN`]).
+fn quick_reading(semitones: &[f64], k: isize, side: usize) -> Option<QuickReading> {
+    let mut best: Option<QuickReading> = None;
+    for ramp in QUICK_RAMPS {
+        let Some(r) = quick_fit(semitones, k, side, ramp) else {
+            continue;
+        };
+        if best.is_some_and(|b| (r.miss + QUICK_NOISE) * RAMP_GAIN >= b.miss + QUICK_NOISE) {
+            continue;
+        }
+        best = Some(r);
+    }
+    best
+}
+
+/// Whether a short reading reads a step: its notes' levels move
+/// [`NOTE_CHANGE_SEMITONES`] or more, and it fits clearly better than one
+/// note ([`QUICK_GAIN`]).
+fn quick_step(r: &QuickReading) -> bool {
+    r.change.abs() >= NOTE_CHANGE_SEMITONES
+        && (r.miss + QUICK_NOISE) * QUICK_GAIN < r.one_note + QUICK_NOISE
+}
+
+/// The ramp of the step the short reading reads at frame `k`, if it does
+/// and misses the pitch least of the steps read within `best_within`
+/// frames either side (the earliest, on a tie).
+fn quick_step_at(semitones: &[f64], k: isize, side: usize, best_within: usize) -> Option<usize> {
+    let r = quick_reading(semitones, k, side).filter(quick_step)?;
+    let best_within = best_within as isize;
+    let closest = (k - best_within..=k + best_within).all(|j| {
+        j == k
+            || quick_reading(semitones, j, side)
+                .filter(quick_step)
+                .is_none_or(|q| q.miss > r.miss || (q.miss == r.miss && j > k))
+    });
+    closest.then_some(r.ramp)
+}
+
+/// How many frames [`quick_two_notes`] reads before a frame and after it,
+/// for runs' edges of `edge` frames: the short readings of the steps
+/// whose ramps reach the frame, and of those they are measured against.
+fn quick_reach(edge: usize) -> (usize, usize) {
+    let longest = QUICK_RAMPS[QUICK_RAMPS.len() - 1];
+    let (side, best_within) = (edge, edge / 2);
+    (
+        longest - 1 + best_within + side,
+        1 + best_within + longest + side - 1,
+    )
+}
+
+/// Whether steady frame `fr` is a two-note window's in a run of quick
+/// notes, which the note-change rule leaves in: its Ring (`ring`, dB, one
+/// a frame) stands out from its neighbours' ([`QUICK_RING_DB`]), and a
+/// short reading reads a step whose ramp reaches it, from the frame before
+/// the ramp to the ramp's last. The rule reads each note over 128 ms
+/// either side of a change, and in a run of notes of 80 to 120 ms that
+/// spans two or three notes: a fit beside the change reads the next one
+/// too and misses less, and the change is left in, spiking as a step does.
+/// The short reading reads a window's frames (`edge`) either side, inside
+/// one note each. Ring alone is no sign (a vibrato swings it), nor the
+/// short reading alone (it reads a step at many a vibrato's swing).
+fn quick_two_notes(semitones: &[f64], ring: &[f64], fr: usize, edge: usize) -> bool {
+    let voiced_ring = |j: usize| -> Option<f64> {
+        let (s, r) = (*semitones.get(j)?, *ring.get(j)?);
+        (s.is_finite() && r.is_finite()).then_some(r)
+    };
+    let Some(here) = voiced_ring(fr) else {
+        return false;
+    };
+    // The Ring's range over the voiced frames a window away on one side.
+    let range = |frames: std::ops::RangeInclusive<usize>| {
+        frames.filter_map(voiced_ring).fold(None, |range, v| {
+            Some(range.map_or((v, v), |(lo, hi): (f64, f64)| (lo.min(v), hi.max(v))))
+        })
+    };
+    let (near, far) = (edge.saturating_sub(1).max(1), edge.max(1));
+    let before = if fr >= near {
+        range(fr.saturating_sub(far)..=fr - near)
+    } else {
+        None
+    };
+    let (Some(before), Some(after)) = (before, range(fr + near..=fr + far)) else {
+        return false;
+    };
+    let (lo, hi) = (before.0.min(after.0), before.1.max(after.1));
+    if here - hi <= QUICK_RING_DB && lo - here <= QUICK_RING_DB {
+        return false;
+    }
+    let (longest, best_within) = (QUICK_RAMPS[QUICK_RAMPS.len() - 1] as isize, edge / 2);
+    let fr = fr as isize;
+    (fr - (longest - 1)..=fr + 1).any(|k| {
+        quick_step_at(semitones, k, edge, best_within)
+            .is_some_and(|ramp| k - 1 <= fr && fr < k + ramp as isize)
+    })
+}
+
 /// Per frame of `pitch` (Hz, `None` where unvoiced; a value that is not a
-/// finite positive Hz counts as unvoiced, as in [`SteadyStream`]), whether
-/// it measures its note's timbre: [`steady_frames_between`] the voiced
-/// frames and the [`note_changes`] of their pitch.
+/// finite positive Hz counts as unvoiced, as in [`SteadyStream`]) and its
+/// Ring (`ring`, dB), whether it measures its note's timbre:
+/// [`steady_frames_between`] the voiced frames and the [`note_changes`] of
+/// their pitch, less the two-note windows of quick runs the changes leave
+/// in ([`quick_two_notes`]).
 pub fn steady_frames_of(
     pitch: &[Option<f64>],
+    ring: &[f64],
     hop: i64,
     fft_size: i64,
     sample_rate: i64,
 ) -> Vec<bool> {
-    let voiced: Vec<bool> = pitch
-        .iter()
-        .map(|&hz| semitone_of(hz).is_finite())
-        .collect();
+    let semitones = semitones_of(pitch);
+    let voiced: Vec<bool> = semitones.iter().map(|s| s.is_finite()).collect();
     let steps = note_changes(pitch, hop, sample_rate);
-    steady_frames_between(&voiced, &steps, timbre_edge_frames(hop, fft_size))
+    let edge = timbre_edge_frames(hop, fft_size);
+    let mut steady = steady_frames_between(&voiced, &steps, edge);
+    for (fr, steady) in steady.iter_mut().enumerate() {
+        if *steady && quick_two_notes(&semitones, ring, fr, edge) {
+            *steady = false;
+        }
+    }
+    steady
 }
 
 /// Per frame of [voiced], whether it measures its note's timbre: voiced,

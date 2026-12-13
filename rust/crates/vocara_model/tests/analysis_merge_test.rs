@@ -552,8 +552,10 @@ fn the_live_stream_finds_the_steady_frames_a_take_does() {
     assert!(want.contains(&true) && want.contains(&false));
     let mut stream = SteadyStream::new(512, 2048, 48000);
     let mut got = vec![false; f0.len()];
+    // A flat Ring: no frame is cut as a quick run's, and the steady frames
+    // are the changes' alone.
     for (fr, &p) in pitch.iter().enumerate() {
-        stream.push(p, fr, |fr| got[fr] = true);
+        stream.push(p, -20.0, fr, |fr| got[fr] = true);
     }
     // The end of the input ends the last run.
     stream.finish(|fr| got[fr] = true);

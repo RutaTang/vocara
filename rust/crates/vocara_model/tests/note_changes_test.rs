@@ -7,7 +7,8 @@
 use std::f64::consts::PI;
 
 use vocara_model::models::voice_metrics::{
-    note_changes, steady_frames_between, steady_reach, timbre_edge_frames, SteadyStream,
+    note_changes, steady_frames_between, steady_frames_of, steady_reach, timbre_edge_frames,
+    SteadyStream,
 };
 
 /// The app's analysis framing: 512 samples a frame, a 2048-sample window.
@@ -479,15 +480,42 @@ fn random_take(rng: &mut Rng, frames: usize) -> Vec<Option<f64>> {
     out
 }
 
+// A take's fits are shared out over the cores in runs of 2048 frames or
+// more; the live stream makes them a frame at a time on one thread. Each
+// fit reads the pitch alone, so a long take's changes are the same either
+// way, at the runs' joins too. (A flat Ring: the steady frames are the
+// changes' alone.)
+#[test]
+fn a_long_takes_fits_over_the_cores_are_the_streams() {
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    let pitch = random_take(&mut rng, 4700);
+    let voiced: Vec<bool> = pitch.iter().map(|p| p.is_some()).collect();
+    let changes = note_changes(&pitch, HOP, SR);
+    assert!(changes.contains(&true));
+    let want = steady_frames_between(&voiced, &changes, timbre_edge_frames(HOP, FFT));
+    let ring = vec![-20.0; pitch.len()];
+    assert_eq!(steady_frames_of(&pitch, &ring, HOP, FFT, SR), want);
+    let mut stream = SteadyStream::new(HOP, FFT, SR);
+    let mut got = vec![false; pitch.len()];
+    for (fr, &p) in pitch.iter().enumerate() {
+        stream.push(p, -20.0, fr, |fr| got[fr] = true);
+    }
+    stream.finish(|fr| got[fr] = true);
+    assert_eq!(got, want);
+}
+
 // The live monitor's averages keep the take's rule a frame at a time, on
 // any singing: each frame decided once the rule's reach follows it, silence
 // or voice, or when the stream finishes (mid-note, as a take's end).
 // That reach is how far Live runs behind the voice: 480 ms at 48 kHz. A
 // pitch that is no Hz (NaN, zero, negative) is a frame unvoiced, in both.
+// The Ring spikes now and then, at a step or anywhere, so that the quick
+// runs' frames are cut in some takes.
 #[test]
 fn the_live_stream_matches_the_take_on_random_singing() {
     assert_eq!(steady_reach(HOP, FFT, SR), 45);
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let mut cut_as_quick = 0;
     for sample_rate in [48000, 96000, 44100, 22050] {
         for _ in 0..60 {
             let frames = 200 + rng.below(400);
@@ -496,16 +524,35 @@ fn the_live_stream_matches_the_take_on_random_singing() {
                 let fr = rng.below(pitch.len());
                 pitch[fr] = Some([f64::NAN, 0.0, -220.0][rng.below(3)]);
             }
+            let ring: Vec<f64> = (0..pitch.len())
+                .map(|fr| {
+                    let stepped = fr > 0
+                        && pitch[fr]
+                            .zip(pitch[fr - 1])
+                            .is_some_and(|(a, b)| (a / b).ln().abs() > 0.03);
+                    let spike = if stepped || rng.below(40) == 0 {
+                        30.0
+                    } else {
+                        0.0
+                    };
+                    -20.0 + 4.0 * rng.next() + spike
+                })
+                .collect();
             let voiced: Vec<bool> = pitch
                 .iter()
                 .map(|p| p.is_some_and(|hz| hz.is_finite() && hz > 0.0))
                 .collect();
             let changes = note_changes(&pitch, HOP, sample_rate);
-            let want = steady_frames_between(&voiced, &changes, timbre_edge_frames(HOP, FFT));
+            let edge = timbre_edge_frames(HOP, FFT);
+            let by_changes = steady_frames_between(&voiced, &changes, edge);
+            let want = steady_frames_of(&pitch, &ring, HOP, FFT, sample_rate);
+            cut_as_quick += (0..want.len())
+                .filter(|&fr| by_changes[fr] && !want[fr])
+                .count();
             let mut stream = SteadyStream::new(HOP, FFT, sample_rate);
             let mut got = vec![false; pitch.len()];
-            for (fr, &p) in pitch.iter().enumerate() {
-                stream.push(p, fr, |fr| got[fr] = true);
+            for (fr, (&p, &r)) in pitch.iter().zip(&ring).enumerate() {
+                stream.push(p, r, fr, |fr| got[fr] = true);
             }
             stream.finish(|fr| got[fr] = true);
             assert_eq!(got, want, "at {sample_rate}");
@@ -514,14 +561,86 @@ fn the_live_stream_matches_the_take_on_random_singing() {
             for fr in (0..pitch.len()).step_by(7) {
                 let from = fr.saturating_sub(reach);
                 let to = (fr + reach + 1).min(pitch.len());
-                let part = &pitch[from..to];
-                let local = steady_frames_between(
-                    &voiced[from..to],
-                    &note_changes(part, HOP, sample_rate),
-                    timbre_edge_frames(HOP, FFT),
-                );
+                let local =
+                    steady_frames_of(&pitch[from..to], &ring[from..to], HOP, FFT, sample_rate);
                 assert_eq!(local[fr - from], want[fr], "frame {fr} at {sample_rate}");
             }
+        }
+    }
+    assert!(cut_as_quick > 0, "no frame was cut as a quick run's");
+}
+
+/// A run of quick notes of `note_ms`, stepping `step` semitones up and back
+/// from A4, between two held notes, as the tracker reads it (each step
+/// smeared over two frames), with each frame's Ring: -20 dB on a note, and
+/// +15 dB on the frames whose window holds two notes (the two smeared and
+/// the one before them), as a step reads.
+fn quick_run(note_ms: f64, step: f64, notes: usize) -> (Vec<Option<f64>>, Vec<f64>, Vec<bool>) {
+    let note = frames_of(note_ms, SR);
+    let (mut semitones, mut two) = (vec![0.0; 40], vec![false; 40]);
+    for i in 0..notes {
+        let level = if i % 2 == 0 { step } else { 0.0 };
+        let from = *semitones.last().unwrap_or(&0.0);
+        *two.last_mut().unwrap_or(&mut false) = true;
+        semitones.push(from + (level - from) / 3.0);
+        semitones.push(from + 2.0 * (level - from) / 3.0);
+        semitones.extend(std::iter::repeat_n(level, note - 2));
+        two.extend([true, true]);
+        two.extend(std::iter::repeat_n(false, note - 2));
+    }
+    let last = *semitones.last().unwrap_or(&0.0);
+    semitones.extend(std::iter::repeat_n(last, 40));
+    two.extend(std::iter::repeat_n(false, 40));
+    let pitch: Vec<Option<f64>> = semitones.iter().map(|&s| Some(f64::from(hz(s)))).collect();
+    let ring = two.iter().map(|&t| if t { 15.0 } else { -20.0 }).collect();
+    (pitch, ring, two)
+}
+
+// In a run of quick notes the rule's readings (128 ms either side) span two
+// or three notes, a fit beside a change reads the next one too, and some
+// changes are left in: their two-note windows spike the Ring by up to
+// 40 dB. A frame whose Ring stands out from its neighbours', where a short
+// reading reads the step, is cut, and no other. Ring alone is no sign: a
+// held note whose Ring swings by 30 dB (its partials crossing the band)
+// keeps its frames under an ordinary vibrato.
+#[test]
+fn a_quick_runs_spiking_two_note_frames_are_cut() {
+    let edge = timbre_edge_frames(HOP, FFT);
+    let mut left_by_the_changes = 0;
+    for (note_ms, step) in [(80.0, 2.0), (90.0, -2.0), (100.0, 3.0), (110.0, 1.0)] {
+        let (pitch, ring, two) = quick_run(note_ms, step, 9);
+        let voiced = vec![true; pitch.len()];
+        let by_changes = steady_frames_between(&voiced, &note_changes(&pitch, HOP, SR), edge);
+        left_by_the_changes += (0..pitch.len())
+            .filter(|&fr| two[fr] && by_changes[fr])
+            .count();
+        let steady = steady_frames_of(&pitch, &ring, HOP, FFT, SR);
+        let left: Vec<usize> = (0..pitch.len())
+            .filter(|&fr| two[fr] && steady[fr])
+            .collect();
+        assert!(left.is_empty(), "{note_ms} ms, {step}: {left:?}");
+        // Nothing else is cut.
+        let cut: Vec<usize> = (0..pitch.len())
+            .filter(|&fr| by_changes[fr] && !steady[fr] && !two[fr])
+            .collect();
+        assert!(cut.is_empty(), "{note_ms} ms, {step}: {cut:?}");
+    }
+    assert!(left_by_the_changes > 0, "the changes alone leave some in");
+    // A held note under a vibrato, its Ring swinging by 30 dB.
+    for extent in [0.0, 0.25, 0.5] {
+        for phase in phases(4) {
+            let f0 = sung(SR, |_| 0.0, 200, extent, 5.5, phase);
+            let pitch = pitch_of(&f0);
+            let ring: Vec<f64> = (0..f0.len())
+                .map(|fr| -20.0 + 15.0 * (fr as f64 * 0.9 + phase).sin())
+                .collect();
+            let voiced = vec![true; pitch.len()];
+            let by_changes = steady_frames_between(&voiced, &note_changes(&pitch, HOP, SR), edge);
+            assert_eq!(
+                steady_frames_of(&pitch, &ring, HOP, FFT, SR),
+                by_changes,
+                "±{extent} at {phase}"
+            );
         }
     }
 }
