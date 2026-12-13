@@ -2529,7 +2529,11 @@ fn the_window_moves_from_the_band_over_the_lyrics_focus_view() {
     );
     // Its Exit button keeps its press (released on it: it exits).
     let mut ui = window();
-    let exit = ui.find("Exit focus").expect("the button").bounds().center();
+    let exit = ui
+        .find(lyrics_panel::EXIT_FOCUS_TIP)
+        .expect("the button")
+        .bounds()
+        .center();
     ui.point_at(exit);
     let _ = ui.simulate([
         IcedEvent::Mouse(Mouse::ButtonPressed(Button::Left)),

@@ -207,7 +207,10 @@ pub const SYNC_TIP: &str = "Sync lyrics to the song";
 /// (the editor's first lyrics). It still read [`SYNC_TIP`], which said what
 /// the button could not do.
 pub const SYNC_SAVE_FIRST_TIP: &str = "Save lyrics first to sync them";
-pub const FOCUS_TIP: &str = "Focus view";
+/// The way into the Focus view and the way out, named alike, as Enter and
+/// Exit Full Screen are: "Focus view" and "Exit focus" read as two things.
+pub const FOCUS_TIP: &str = "Enter focus view";
+pub const EXIT_FOCUS_TIP: &str = "Exit focus view";
 /// The header's hide button's tooltip (and label).
 pub const HIDE_TIP: &str = "Hide side panel";
 /// The rail's label: it shows the panel again.
@@ -254,7 +257,7 @@ pub const SYNC_HINT: &str = "Play, then press Space (or Tap) on each line as you
 pub const LYRICS_FILE_EXTENSIONS: [&str; 3] = ["lrc", "txt", "text"];
 
 /// The Focus view's answer to a drop while the panel's editor is open.
-pub const EXIT_FOCUS_TO_IMPORT: &str = "Exit focus to import into the lyrics you are editing.";
+pub const EXIT_FOCUS_TO_IMPORT: &str = "Exit focus view to import into the lyrics you are editing.";
 
 /// The editor's placeholder.
 pub const EDITOR_PLACEHOLDER: &str = "Paste lyrics (plain text or .lrc), one line each…";
@@ -2250,7 +2253,7 @@ pub fn lyrics_focus_overlay<'a>(
                 Icon::Minimize2,
                 Message::SetLyricsFocus(false)
             )
-            .tooltip("Exit focus")
+            .tooltip(EXIT_FOCUS_TIP)
         )
         .padding(Padding {
             top: 12.0,
