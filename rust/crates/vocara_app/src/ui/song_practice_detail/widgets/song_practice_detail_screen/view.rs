@@ -23,6 +23,8 @@ use iced::{
 use vocara_model::models::audio_track::AudioTrack;
 use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::song_practice::SongPractice;
+use vocara_model::models::take_version::TakeVersion;
+use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::dart_num::round_to_i64;
 
 use super::shortcuts::{page_shortcuts, Shortcut};
@@ -54,7 +56,9 @@ use crate::ui::core::widgets::waveform_painter::{
     crisp, line_runs, mark_time_label, playhead_x, PlayheadPainter, TimelineGridPainter,
 };
 use crate::ui::core::widgets::wrap::Wrap;
+use crate::ui::home::widgets::practice_project_card::relative_date;
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
+use crate::ui::song_practice_detail::view_model::interpretations_controller::same_name;
 use crate::ui::song_practice_detail::view_model::interpretations_controller::InterpretationsController;
 use crate::ui::song_practice_detail::view_model::mixer_controller::SoloResolution;
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
@@ -87,6 +91,7 @@ use crate::ui::song_practice_detail::widgets::track_row::{
     track_menu_button, track_row, TIMELINE_H_MARGIN, TRACK_HEADER_W, TRACK_ROW_HEIGHT,
 };
 use crate::ui::song_practice_detail::widgets::vocal_tract_view::{self, VocalTract};
+use crate::util::english::count_of;
 
 /// What `vm.lyricsAsText()` gives a view (only the update side reads it).
 static NO_TEXT: fn() -> String = String::new;
@@ -904,17 +909,25 @@ impl SongPracticeDetailScreen {
 
     /// The interpretation dropdown's menu: one row per interpretation, then
     /// new / rename / delete (delete only while there is more than one).
+    /// Two of one name (another device can bring one: a create and a rename
+    /// refuse another's name here) are told apart under their names
+    /// ([`interpretation_subtitle`]).
     fn interpretations_menu<'a>(&'a self, practice: &'a SongPractice) -> Element<'a, Message> {
         let active = practice.active_version().map(|v| v.id.as_str());
+        let now = DateTime::now();
         let items: Vec<StudioMenuItem<InterpretationAction>> = practice
             .versions
             .iter()
             .map(|v| {
-                StudioMenuItem::new(
+                let item = StudioMenuItem::new(
                     v.name.clone(),
                     InterpretationAction::SetActive(v.id.clone()),
                 )
-                .selected(Some(v.id.as_str()) == active)
+                .selected(Some(v.id.as_str()) == active);
+                match interpretation_subtitle(practice, v, &now) {
+                    Some(subtitle) => item.subtitle(subtitle),
+                    None => item,
+                }
             })
             .collect();
         // Each of them asks first (a name, a confirmation): "…", as the
@@ -2703,6 +2716,43 @@ impl<M> canvas::Program<M> for ProgressBar {
         }
         vec![frame.into_geometry()]
     }
+}
+
+/// What tells an interpretation apart in the menu from another of its
+/// name: its takes, counted, and when it was made ("2 takes · Today,
+/// 2:03 PM"); `None` while no other has its name ([`same_name`]). A create
+/// and a rename refuse another's name, but two devices can each make one:
+/// the menu then listed two rows alike.
+pub(super) fn interpretation_subtitle(
+    practice: &SongPractice,
+    version: &TakeVersion,
+    now: &DateTime,
+) -> Option<String> {
+    let alike = practice
+        .versions
+        .iter()
+        .filter(|v| same_name(&v.name, &version.name))
+        .count();
+    if alike < 2 {
+        return None;
+    }
+    let takes = practice
+        .vocal_tracks
+        .iter()
+        .filter(|t| t.version_id.as_deref() == Some(version.id.as_str()))
+        .count();
+    let takes = match takes {
+        0 => "No takes".to_string(),
+        n => count_of(n, "take", "takes"),
+    };
+    let made = version.created_at.to_local();
+    let (hour, minute) = (made.hour(), made.minute());
+    let meridiem = if hour < 12 { "AM" } else { "PM" };
+    let hour = (hour + 11) % 12 + 1;
+    let date = relative_date(&version.created_at, now);
+    Some(format!(
+        "{takes} \u{b7} {date}, {hour}:{minute:02} {meridiem}"
+    ))
 }
 
 /// The start of a note's text for a menu row: its first words, up to six

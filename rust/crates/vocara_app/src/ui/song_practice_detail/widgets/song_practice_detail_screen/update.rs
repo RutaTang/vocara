@@ -20,6 +20,10 @@ use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, Dialog, DialogMoti
 use crate::ui::core::widgets::waveform_painter::{mark_time_phrase, time_label_among};
 use crate::ui::home::widgets::new_practice_dialog::rename_practice_dialog;
 use crate::ui::snack::{SnackBar, SnackStyle};
+use crate::ui::song_practice_detail::view_model::interpretations_controller::{
+    name_taken_message as interpretation_name_taken, InterpretationsController,
+};
+use crate::ui::song_practice_detail::view_model::mixer_controller::bus_name_taken;
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
     normalize_marker_range, techniques_marked_at, DockTab, Effect, LyricsMode, Reply, RightTab,
     Started, TechniqueNames,
@@ -1796,8 +1800,16 @@ impl SongPracticeDetailScreen {
         self.ask(prompt, Asked::RenamePractice, step);
     }
 
+    /// Asks for a bus's new name: not another bus's, which the output and
+    /// send menus list buses by alone.
     fn rename_bus(&mut self, bus_id: String, current: &str, step: &mut Step) {
-        let mut prompt = rename_dialog(current);
+        let others = self.vm.practice().map(|p| p.fx_buses.iter());
+        let taken = others
+            .into_iter()
+            .flatten()
+            .filter(|b| b.id != bus_id)
+            .map(|b| (b.name.clone(), bus_name_taken(&b.name)));
+        let mut prompt = rename_dialog(current).taken(taken.collect::<Vec<_>>());
         prompt.title = "Rename bus".to_string();
         prompt.hint = "Bus name".to_string();
         self.ask(prompt, Asked::RenameBus(bus_id), step);
@@ -2036,6 +2048,19 @@ impl SongPracticeDetailScreen {
         self.absorb(fx, step);
     }
 
+    /// The names a create or a rename of an interpretation may not take:
+    /// every other interpretation's (all of them but `except`), each with
+    /// why. The menu lists them by name alone.
+    fn interpretation_names(&self, except: Option<&str>) -> Vec<(String, String)> {
+        let versions = self.vm.practice().map(|p| p.versions.iter());
+        versions
+            .into_iter()
+            .flatten()
+            .filter(|v| Some(v.id.as_str()) != except)
+            .map(|v| (v.name.clone(), interpretation_name_taken(&v.name)))
+            .collect()
+    }
+
     /// A row of the interpretation dropdown.
     fn interpretation_action(&mut self, action: InterpretationAction, step: &mut Step) {
         if self.menu.take() != Some(OpenMenu::Interpretations) {
@@ -2058,8 +2083,8 @@ impl SongPracticeDetailScreen {
                 if refuses {
                     return;
                 }
-                let next = crate::ui::song_practice_detail::view_model::interpretations_controller::InterpretationsController::next_default_name(self.vm.practice());
-                let mut prompt = rename_dialog(&next);
+                let next = InterpretationsController::next_default_name(self.vm.practice());
+                let mut prompt = rename_dialog(&next).taken(self.interpretation_names(None));
                 prompt.title = "New interpretation".to_string();
                 prompt.hint = "e.g. Tender, Powerful".to_string();
                 prompt.confirm_label = "Create".to_string();
@@ -2069,7 +2094,8 @@ impl SongPracticeDetailScreen {
                 let Some(a) = active else {
                     return;
                 };
-                let mut prompt = rename_dialog(&a.name);
+                let mut prompt =
+                    rename_dialog(&a.name).taken(self.interpretation_names(Some(&a.id)));
                 prompt.title = "Rename interpretation".to_string();
                 prompt.hint = "Interpretation name".to_string();
                 self.ask(prompt, Asked::RenameInterpretation(a.id.clone()), step);

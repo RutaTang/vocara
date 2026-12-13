@@ -46,6 +46,19 @@ use crate::util::ActionError;
 #[cfg(test)]
 mod tests;
 
+/// Whether two interpretation names are the same name as a reader takes
+/// them: on one line, as a name is saved ([`one_line`]), trimmed, case
+/// aside.
+pub fn same_name(a: &str, b: &str) -> bool {
+    one_line(a).to_lowercase() == one_line(b).to_lowercase()
+}
+
+/// Why a create or a rename refuses `name`, another interpretation's as
+/// that one has it.
+pub fn name_taken_message(name: &str) -> String {
+    format!("An interpretation named \u{201c}{name}\u{201d} already exists.")
+}
+
 /// What the controller needs of the analysis cache (Dart's tests faked the
 /// cache for exactly these).
 pub trait InterpretationsAnalysis {
@@ -248,15 +261,51 @@ impl InterpretationsController {
 
     /// The name a new interpretation gets when it is given none:
     /// "Interpretation N" numbered on from how many there are, past any name
-    /// already taken. Numbered by the count alone, a second "Interpretation
-    /// 2" followed the first of two being deleted.
+    /// already taken ([`same_name`]). Numbered by the count alone, a second
+    /// "Interpretation 2" followed the first of two being deleted.
     pub fn next_default_name(practice: Option<&SongPractice>) -> String {
         let all = Self::all(practice);
         let mut n = all.len() + 1;
-        while all.iter().any(|v| v.name == format!("Interpretation {n}")) {
+        while all
+            .iter()
+            .any(|v| same_name(&v.name, &format!("Interpretation {n}")))
+        {
             n += 1;
         }
         format!("Interpretation {n}")
+    }
+
+    /// The interpretation of `practice` other than `except` that is named
+    /// `name` ([`same_name`]), if one is. An interpretation is picked by its
+    /// name alone in the menu: two of one name could not be told apart, so
+    /// a create or a rename refuses another's.
+    pub fn named_like<'p>(
+        practice: &'p SongPractice,
+        name: &str,
+        except: Option<&str>,
+    ) -> Option<&'p Arc<TakeVersion>> {
+        practice
+            .versions
+            .iter()
+            .filter(|v| Some(v.id.as_str()) != except)
+            .find(|v| same_name(&v.name, name))
+    }
+
+    /// Refuses `name` when another interpretation has it, saying so.
+    fn refused_for_name(
+        host: &mut dyn InterpretationsHost,
+        name: &str,
+        except: Option<&str>,
+    ) -> bool {
+        let Some(other) = host
+            .practice()
+            .and_then(|p| Self::named_like(p, name, except))
+            .map(|v| v.name.clone())
+        else {
+            return false;
+        };
+        host.toast(name_taken_message(&other));
+        true
     }
 
     /// Switches which interpretation is shown/played; the other
@@ -352,6 +401,11 @@ impl InterpretationsController {
             return Vec::new();
         }
         let trimmed = one_line(name);
+        // Asked before the name dialog closed (it refuses another's name),
+        // but another device may have brought one since.
+        if !trimmed.is_empty() && Self::refused_for_name(host, &trimmed, None) {
+            return Vec::new();
+        }
         self.playback.pause();
         // Re-read the LIVE practice after the pause (see set_active): a take
         // recorded/imported during it must survive the rebuild, and the
@@ -391,12 +445,17 @@ impl InterpretationsController {
         host: &mut dyn InterpretationsHost,
     ) -> Vec<InterpretationsEffect> {
         let trimmed = one_line(name);
+        if host.practice().is_none() || trimmed.is_empty() {
+            return Vec::new();
+        }
+        // Another's name, refused (the rename dialog refuses it too; another
+        // device may have brought it since).
+        if Self::refused_for_name(host, &trimmed, Some(version_id)) {
+            return Vec::new();
+        }
         let Some(practice) = host.practice() else {
             return Vec::new();
         };
-        if trimmed.is_empty() {
-            return Vec::new();
-        }
         let versions = practice
             .versions
             .iter()

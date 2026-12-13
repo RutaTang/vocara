@@ -697,6 +697,37 @@ fn rename_with_a_blank_name_is_a_no_op() {
     assert_eq!(host.saves, 0);
 }
 
+#[test]
+fn a_name_another_interpretation_has_is_refused_whatever_its_case_and_spaces() {
+    // The menu lists interpretations by name alone, so two "One"s could not
+    // be told apart there.
+    let (mut host, mut c) = Host::new(two("v1"));
+    let e = c.rename("v2", "  one ", &mut host);
+    drive(&mut c, &mut host, e);
+    assert_eq!(host.live().versions[1].name, "Two");
+    assert_eq!(host.saves, 0);
+    assert_eq!(
+        host.toasts,
+        ["An interpretation named \u{201c}One\u{201d} already exists."]
+    );
+
+    // Its own name, in another case, is a plain rename.
+    let e = c.rename("v2", "TWO", &mut host);
+    drive(&mut c, &mut host, e);
+    assert_eq!(host.live().versions[1].name, "TWO");
+}
+
+#[test]
+fn create_refuses_a_name_another_interpretation_has() {
+    let (mut host, mut c) = Host::new(one());
+    let e = c.create("ONE", &mut host);
+    drive(&mut c, &mut host, e);
+    assert_eq!(host.live().versions.len(), 1);
+    assert_eq!(host.saves, 0);
+    assert_eq!(host.engine.log(), Vec::<&str>::new(), "nothing paused");
+    assert_eq!(host.toasts.len(), 1);
+}
+
 // --- delete ---------------------------------------------------------------------
 
 fn two_versions() -> (Host, InterpretationsController) {

@@ -164,6 +164,18 @@ fn reachable_buses<'a>(
     result
 }
 
+/// A bus name as two names are the same name to a reader: on one line, as
+/// it is saved, trimmed, case aside. Two buses of one name could not be
+/// told apart in the output and send menus, which list them by name alone.
+fn bus_name_key(name: &str) -> String {
+    one_line(name).to_lowercase()
+}
+
+/// Why a rename refuses another bus's name, `name` as that bus has it.
+pub fn bus_name_taken(name: &str) -> String {
+    format!("A bus named \u{201c}{name}\u{201d} already exists.")
+}
+
 /// What a channel's output moved onto the bus `bus_name` says of the send
 /// into it the move removed (see [`without_sends_to`]): the send's row and
 /// level went without a word.
@@ -1289,9 +1301,11 @@ impl MixerController {
         name_for: impl Fn(i64) -> String,
         first: i64,
     ) -> String {
-        let taken: HashSet<&str> = buses.iter().map(|b| b.name.as_str()).collect();
+        // Taken as a rename takes them (`bus_name_key`): "bus 2" is
+        // "Bus 2".
+        let taken: HashSet<String> = buses.iter().map(|b| bus_name_key(&b.name)).collect();
         let mut n = first;
-        while taken.contains(name_for(n).as_str()) {
+        while taken.contains(&bus_name_key(&name_for(n))) {
             n += 1;
         }
         name_for(n)
@@ -1343,6 +1357,18 @@ impl MixerController {
         let practice = host.practice()?;
         let trimmed = one_line(name);
         if trimmed.is_empty() {
+            return None;
+        }
+        // Another bus's name, refused: the output and send menus list buses
+        // by name alone (the rename dialog refuses it too; another device
+        // may have brought it since).
+        if let Some(other) = practice
+            .fx_buses
+            .iter()
+            .find(|b| b.id != bus_id && bus_name_key(&b.name) == bus_name_key(&trimmed))
+        {
+            let message = bus_name_taken(&other.name);
+            host.toast(&message);
             return None;
         }
         let next = SongPractice {

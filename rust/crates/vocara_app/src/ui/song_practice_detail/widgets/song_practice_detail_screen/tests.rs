@@ -4024,6 +4024,54 @@ fn the_interpretation_switcher_opens_its_menu_and_creates_one() {
     assert!(h.shows("Tender"), "the chip shows the new interpretation");
 }
 
+// A create and a rename refuse another interpretation's name, but another
+// device can still bring two alike: the menu then read two rows the same.
+// Each of the two says under its name how many takes it has and when it
+// was made; a name of its own says nothing more.
+#[test]
+fn two_interpretations_of_one_name_are_told_apart_in_their_menu() {
+    let made = DateTime::local(2026, 6, 18, 21, 5, 0, 0, 0).expect("a date");
+    let mut p = practice(vec![take("t1", "Take 1"), take("t2", "Take 2")]);
+    p.versions = vec![
+        Arc::new(TakeVersion::new("v1", "Belted", at())),
+        Arc::new(TakeVersion::new("v2", "belted ", made)),
+        Arc::new(TakeVersion::new("v3", "Soft", at())),
+    ];
+    let now = DateTime::local_ymd(2026, 6, 20);
+    let subtitle = |id: &str| {
+        let v = p.versions.iter().find(|v| v.id == id).expect("a version");
+        view::interpretation_subtitle(&p, v, &now)
+    };
+    assert_eq!(
+        subtitle("v1").as_deref(),
+        Some("2 takes \u{b7} Today, 12:00 AM")
+    );
+    assert_eq!(
+        subtitle("v2").as_deref(),
+        Some("No takes \u{b7} Jun 18, 9:05 PM")
+    );
+    assert_eq!(subtitle("v3"), None);
+
+    // The menu shows them.
+    let today = DateTime::now();
+    let shown: Vec<String> = ["v1", "v2"]
+        .iter()
+        .map(|id| {
+            let v = p.versions.iter().find(|v| v.id == *id).expect("a version");
+            view::interpretation_subtitle(&p, v, &today).expect("a subtitle")
+        })
+        .collect();
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    h.click("Belted");
+    assert_eq!(h.screen.open_menu(), Some(&OpenMenu::Interpretations));
+    for subtitle in &shown {
+        assert!(h.shows(subtitle), "{subtitle} under its row");
+    }
+}
+
 // With twenty interpretations at the smallest window the menu opened at
 // its top: the current one (the twentieth) was checked out of sight, and
 // New, Rename and Delete lay below the fold with no sign the menu scrolled.

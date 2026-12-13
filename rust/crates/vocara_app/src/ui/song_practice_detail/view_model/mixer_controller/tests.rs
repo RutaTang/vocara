@@ -1057,6 +1057,23 @@ fn a_bus_is_renamed_to_its_trimmed_name_and_never_to_nothing() {
     assert_eq!(h.saves, 1);
 }
 
+#[test]
+fn a_bus_is_never_renamed_to_another_buss_name() {
+    // The output and send menus list buses by name alone.
+    let mut h = host(vec![], vec![bus("busA"), bus("busB")]);
+    h.edit(|m, s| m.rename_bus(s, "busA", "Verb"));
+    h.edit(|m, s| m.rename_bus(s, "busB", " VERB "));
+    assert_eq!(h.bus("busB").name, "busB");
+    assert_eq!(h.saves, 1);
+    assert_eq!(
+        h.s.toasts,
+        ["A bus named \u{201c}Verb\u{201d} already exists."]
+    );
+    // Its own name in another case is a plain rename.
+    h.edit(|m, s| m.rename_bus(s, "busA", "VERB"));
+    assert_eq!(h.bus("busA").name, "VERB");
+}
+
 // --- bus solo --------------------------------------------------------------------
 
 #[test]
