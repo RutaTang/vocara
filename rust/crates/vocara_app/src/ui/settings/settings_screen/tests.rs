@@ -16,7 +16,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::Size;
 use iced_test::selector::{Candidate, Target};
@@ -859,6 +859,20 @@ fn choices_apply_one_at_a_time_in_order_and_a_reverb_drag_collapses() {
     assert!(page.shows("70%"));
 }
 
+/// Waits (bounded) until `count` threads wait in line for their turn to
+/// apply choices to `settings`.
+fn until_parked_in_line(settings: &Arc<AppSettingsService>, count: usize) {
+    let line = turn_line(settings);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while line.turns.lock().parked < count {
+        assert!(
+            Instant::now() < deadline,
+            "{count} threads never waited in line"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 // Dart applied each choice the moment it was made: one still waiting when
 // the page goes is applied all the same, after the one in flight.
 #[test]
@@ -869,13 +883,11 @@ fn a_choice_still_waiting_when_the_page_leaves_is_applied_after_the_one_in_fligh
     assert!(run_task(waiting).is_empty());
     page.screen.dispose(&page.services);
     // Its turn comes after the one in flight, which has not run yet.
-    std::thread::sleep(Duration::from_millis(50));
+    until_parked_in_line(&page.services.app_settings, 1);
     assert_eq!(page.settings().monitor_reverb_wet(), 0.2);
     page.drive(in_flight);
-    for _ in 0..500 {
-        if page.settings().monitor_reverb_wet() == 0.8 {
-            break;
-        }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while page.settings().monitor_reverb_wet() != 0.8 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(page.settings().monitor_reverb_wet(), 0.8);
@@ -891,7 +903,7 @@ fn a_turn_given_up_holds_no_turn_after_it() {
         let (done, came) = std::sync::mpsc::channel();
         let line = Arc::clone(&turns);
         std::thread::spawn(move || line.take(turn, || done.send(()).unwrap()));
-        came.recv_timeout(Duration::from_secs(5)).is_ok()
+        came.recv_timeout(Duration::from_secs(20)).is_ok()
     };
     // Given up before its turn came.
     turns.give_up(1);
@@ -919,8 +931,8 @@ fn a_choice_on_a_reopened_page_lands_after_the_left_pages_waiting_ones() {
     page.screen = reopened;
     let newer = page.send_held(Message::Choose(Choice::MonitorReverb(0.5)));
     let newer = std::thread::spawn(move || run_task(newer));
-    // It waits for the left page's choices.
-    std::thread::sleep(Duration::from_millis(50));
+    // It waits for the left page's choices, behind their flush.
+    until_parked_in_line(&page.services.app_settings, 2);
     assert_eq!(page.settings().monitor_reverb_wet(), 0.2);
     page.drive(in_flight);
     newer.join().expect("the newer choice applied");
@@ -1060,10 +1072,8 @@ fn a_check_started_elsewhere_shows_as_checking_until_it_ends() {
         let updates = updates.clone();
         std::thread::spawn(move || updates.auto_check())
     };
-    for _ in 0..500 {
-        if updates.checking() {
-            break;
-        }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !updates.checking() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(updates.checking());

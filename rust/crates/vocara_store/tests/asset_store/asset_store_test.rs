@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use vocara_store::db::AssetStore;
 use vocara_store::Error;
@@ -488,28 +488,49 @@ fn a_landed_import_leaves_nothing_counted_as_still_copying() {
     assert_eq!(AssetStore::copies_in_flight(), 0);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_copy_in_flight_is_counted_while_its_bytes_land() {
     let _g = alone();
     // The quit's only evidence that a Save past its budget is still working.
+    // The source is a pipe this test feeds, so the copy is under way, every
+    // run, while the reading is taken: a poll beside a large file's copy
+    // found nothing whenever the copy was done before the poll had a turn.
     let f = Fixture::new();
-    let src = f.make_src("huge.wav", &vec![7u8; 32 << 20]);
+    let src = f.root().join("live.wav");
+    let c_path = std::ffi::CString::new(src.to_str().unwrap()).unwrap();
+    // SAFETY: a valid NUL-terminated path, alive for the call.
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0, "mkfifo");
     let baseline = AssetStore::bytes_being_copied();
-    let mut copying = false;
-    let mut seen = baseline;
     let store = f.store.clone();
-    let import = thread::spawn(move || store.import_file(&src, AssetStore::DEFAULT_KIND));
-    while !copying || seen == baseline {
-        if import.is_finished() {
-            break;
-        }
-        copying |= AssetStore::copies_in_flight() == 1;
-        seen = seen.max(AssetStore::bytes_being_copied());
+    let path = src.to_str().unwrap().to_string();
+    let import = thread::spawn(move || store.import_file(&path, AssetStore::DEFAULT_KIND));
+    // Opening the pipe waits for the copy to open it too: bounded, so an
+    // import that failed before its copy fails the test instead of hanging.
+    let (opened_tx, opened) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = opened_tx.send(fs::OpenOptions::new().write(true).open(&src));
+    });
+    let mut feed = opened
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the copy opened its source")
+        .unwrap();
+    // Back once the copy has read all but a pipe's buffer of it (64 KiB at
+    // most), every byte it read already written to staging but the chunk in
+    // hand: at least half of it is on file. (A landing step adds only one.)
+    feed.write_all(&vec![7u8; 256 * 1024]).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while AssetStore::bytes_being_copied() - baseline < 128 * 1024 {
+        assert!(Instant::now() < deadline, "its bytes were never counted");
         thread::sleep(Duration::from_millis(1));
     }
+    assert_eq!(AssetStore::copies_in_flight(), 1, "the copy is listed");
+    assert!(
+        !import.is_finished(),
+        "the copy is still waiting for its end"
+    );
+    drop(feed); // the source ends: the copy finishes and the file lands
     import.join().unwrap().unwrap();
-    assert!(copying, "the copy was never listed");
-    assert!(seen > baseline, "its bytes were never counted");
     assert_eq!(AssetStore::copies_in_flight(), 0);
 }
 

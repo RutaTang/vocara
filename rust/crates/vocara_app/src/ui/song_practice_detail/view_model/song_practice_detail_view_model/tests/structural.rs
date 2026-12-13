@@ -4,7 +4,7 @@
 //! reload, take numbering, the save chain and its failures. (Its separation
 //! cases are `separation`'s; its sync-cursor cases, `lyrics_cursor`'s.)
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -164,19 +164,25 @@ fn a_file_just_over_the_length_limit_says_so() {
 /// import returns at once.
 #[test]
 fn the_length_check_runs_off_the_ui_thread() {
+    // The probe holds until the test lets it go, which it only does once the
+    // call is back. A call that ran the probe itself can only come back once
+    // the probe gave up waiting, so the flag says which it was without
+    // timing the call.
     let (release, wait) = std::sync::mpsc::channel::<()>();
     let wait = Mutex::new(wait);
+    let probe_done = Arc::new(AtomicBool::new(false));
+    let done = Arc::clone(&probe_done);
     let (_f, mut s) = Fixture::open(Setup {
         probe: Some(Arc::new(move |_: &str| {
-            let _ = guard(&wait).recv_timeout(Duration::from_secs(10));
+            let _ = guard(&wait).recv_timeout(Duration::from_secs(20));
+            done.store(true, Ordering::SeqCst);
             Ok(Some(MAX_PLAYBACK_DURATION + Duration::from_secs(60)))
         })),
         ..Setup::default()
     });
-    let started = std::time::Instant::now();
     let call = s.call(|vm| vm.add_vocal_take("/src/placeholder.wav"));
     assert!(
-        started.elapsed() < Duration::from_secs(5),
+        !probe_done.load(Ordering::SeqCst),
         "the call waited on the probe"
     );
     release.send(()).expect("the probe waits");

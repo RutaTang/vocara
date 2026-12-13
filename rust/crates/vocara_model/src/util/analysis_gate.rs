@@ -134,12 +134,16 @@ mod tests {
     use std::sync::mpsc;
     use std::sync::{Arc, Mutex};
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use super::*;
 
+    /// Bounded: a condition that never holds fails the test instead of
+    /// hanging the run.
     fn until(cond: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
         while !cond() {
+            assert!(Instant::now() < deadline, "the condition never held");
             thread::sleep(Duration::from_millis(1));
         }
     }
