@@ -1386,15 +1386,17 @@ impl SongPracticeDetailScreen {
         let Some((editor, _)) = self.note_editor.as_mut() else {
             return;
         };
-        let dismissed = matches!(m, note_editor::Message::Dismiss);
-        let note_editor::Step::Closed(result) = editor.update(m) else {
-            // A tap on the barrier keeps a note with unsaved text open, but
-            // the press took the keyboard out of the field (any press
-            // outside a field does): what was typed next went nowhere.
-            if dismissed {
-                step.task(editor.focus());
+        let result = match editor.update(m) {
+            note_editor::Step::Stay => return,
+            // Cancel, Escape or a tap outside over unsaved text: asked
+            // over the editor, as the lyrics editor's Cancel asks. Kept, the
+            // editor takes the keyboard back, which the dialog (and the
+            // press outside, as any press outside a field) took.
+            note_editor::Step::AskDiscard => {
+                let dialog = editor.discard_dialog();
+                return self.ask(dialog, Asked::DiscardNote, step);
             }
-            return;
+            note_editor::Step::Closed(result) => result,
         };
         // Delete is asked first, as removing a technique marker is (the
         // note went at once, with nothing to go back to), over the editor:
@@ -1862,13 +1864,18 @@ impl SongPracticeDetailScreen {
                 }
                 return;
             }
-            // Asked over the note editor: it goes with the note; kept, it
-            // takes the keyboard back, which the dialog's press took.
+            // Asked over the note editor: it goes with the note (or its
+            // unsaved text); kept, it takes the keyboard back, which the
+            // dialog's press took.
             Asked::DeleteNote { track_id, note_id } if confirmed => {
                 self.close_note_editor();
                 self.vm.delete_note(&track_id, &note_id)
             }
-            Asked::DeleteNote { .. } => {
+            Asked::DiscardNote if confirmed => {
+                self.close_note_editor();
+                return;
+            }
+            Asked::DeleteNote { .. } | Asked::DiscardNote => {
                 if let Some((editor, _)) = &self.note_editor {
                     step.task(editor.focus());
                 }

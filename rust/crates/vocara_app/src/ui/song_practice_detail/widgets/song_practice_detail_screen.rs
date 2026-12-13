@@ -285,6 +285,9 @@ pub enum Asked {
         track_id: String,
         note_id: String,
     },
+    /// The note editor left (Cancel, Escape, a tap outside) over unsaved
+    /// text.
+    DiscardNote,
 }
 
 /// A result that is cloneable (the screen's messages are) but landed once:

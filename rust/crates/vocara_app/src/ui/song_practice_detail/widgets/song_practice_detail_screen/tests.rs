@@ -2751,6 +2751,77 @@ fn cancelling_a_notes_delete_goes_back_to_its_editor_with_its_edits() {
     );
 }
 
+// Escape (the note editor's Cancel) threw a note's typed text away without
+// a word, where the lyrics and technique editors ask; a tap outside kept
+// the card up with no word why. Both ask first, over the editor: kept
+// (Keep editing, or the question's Escape), the editor takes the keyboard
+// back with its text; discarded, it closes and the note is as it was.
+// Unchanged, it closes at once.
+#[test]
+fn leaving_a_changed_note_asks_before_its_edits_go() {
+    use crate::ui::technique_library::widgets::technique_detail_screen::DISCARD_TITLE;
+    let mut t = take("t1", "Take 1");
+    t.notes = vec![PracticeNote {
+        id: "n1".into(),
+        position_ms: 3_000,
+        end_ms: None,
+        content: "flat here".into(),
+        created_at: at(),
+        updated_at: at(),
+    }];
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![t]),
+        ..Setup::default()
+    });
+    let edit_note = |h: &mut Harness| {
+        h.send(Message::Lyrics(lyrics_panel::Message::EditNote {
+            track_id: "t1".into(),
+            note_id: "n1".into(),
+        }));
+    };
+    edit_note(&mut h);
+    h.send(Message::NoteEditor(note_editor::Message::Edit(
+        iced::widget::text_editor::Action::Move(iced::widget::text_editor::Motion::DocumentEnd),
+    )));
+    h.send(Message::NoteEditor(note_editor::Message::Edit(
+        iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(Arc::new(
+            " extra".into(),
+        ))),
+    )));
+    let field = h.screen.note_editor().expect("open").input_id();
+    for leave in [note_editor::Message::Cancel, note_editor::Message::Dismiss] {
+        for keep in [DialogResult::Confirmed(false), DialogResult::Closed] {
+            h.send(Message::NoteEditor(leave.clone()));
+            let Dialog::Confirm(confirm) = h.dialog() else {
+                panic!("a confirmation");
+            };
+            assert_eq!(confirm.title, DISCARD_TITLE);
+            assert_eq!(confirm.cancel_label, "Keep editing");
+            let editor = h.screen.note_editor().expect("open under the question");
+            assert_eq!(editor.text(), "flat here extra");
+            assert_eq!(h.answer_focusing(keep), Some(field.clone()));
+            let editor = h.screen.note_editor().expect("kept");
+            assert_eq!(editor.text(), "flat here extra", "its edit kept");
+        }
+    }
+    h.send(Message::NoteEditor(note_editor::Message::Cancel));
+    h.answer(DialogResult::Confirmed(true));
+    h.settle();
+    assert!(h.screen.note_editor().is_none(), "discarded");
+    assert_eq!(
+        h.repo.stored().vocal_tracks[0].notes[0].content,
+        "flat here"
+    );
+    // Nothing changed: Cancel and a tap outside close it at once.
+    for leave in [note_editor::Message::Cancel, note_editor::Message::Dismiss] {
+        edit_note(&mut h);
+        h.send(Message::NoteEditor(leave));
+        assert!(h.dialog.is_none(), "nothing asked");
+        assert!(h.screen.note_editor().is_none());
+        h.settle();
+    }
+}
+
 #[test]
 fn the_note_editor_and_the_picker_come_in_and_go_over_150_ms() {
     use crate::ui::core::widgets::confirm_dialog::testing::{assert_comes_in, assert_goes};
@@ -3351,7 +3422,8 @@ fn the_note_editor_keeps_the_keyboard_as_a_snack_bar_comes_and_goes() {
 }
 
 // A tap on the barrier keeps a note with unsaved text open, but the press
-// took the keyboard out of the field: what was typed next went nowhere.
+// took the keyboard out of the field: what was typed next went nowhere. It
+// asks whether to discard the text now; kept, the field has the keyboard.
 #[test]
 fn the_note_editor_keeps_the_keyboard_after_a_tap_on_its_barrier() {
     use iced_test::simulator::typewrite;
@@ -3382,14 +3454,18 @@ fn the_note_editor_keeps_the_keyboard_after_a_tap_on_its_barrier() {
             live_ui::release(),
         ],
     );
-
-    for message in messages {
+    let mut handle = |h: &mut Harness, message| {
         let mut step = h.screen.handle(message);
         let task = std::mem::replace(&mut step.update.task, Task::none());
         h.absorb(step);
         ui.perform(h.screen.view(), task);
+    };
+    for message in messages {
+        handle(&mut h, message);
     }
     assert!(h.screen.note_editor().is_some(), "kept open");
+    let request = h.dialog.take().expect("asked whether to discard");
+    handle(&mut h, (request.on_result)(DialogResult::Confirmed(false)));
     let messages = ui.run(h.screen.view(), typewrite("b"));
     assert_eq!(typed_in_note(&messages), "b", "typing goes on");
 }

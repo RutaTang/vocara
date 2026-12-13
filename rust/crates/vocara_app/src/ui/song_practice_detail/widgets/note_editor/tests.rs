@@ -290,27 +290,67 @@ fn a_press_in_the_title_bar_band_leaves_its_field_the_keyboard() {
     );
 }
 
+// A stray click outside the card threw the typed text away silently; kept
+// open since, it gave no word why. Escape and Cancel threw it away without
+// a word, where the lyrics and technique editors ask. Over changed text all
+// three ask first, the text kept meanwhile.
 #[test]
-fn the_barrier_keeps_a_note_with_unsaved_text_open() {
-    // A stray click outside the card threw the typed text away silently.
+fn cancel_escape_and_the_barrier_ask_first_over_unsaved_text() {
+    let leaves: [fn(&mut Simulator<'_, Message>); 3] = [click_barrier, tap_escape, click_cancel];
     let mut editor = NoteEditor::new(None, Duration::ZERO, None, normalize);
     enter_text(&mut editor, "breath runs out");
-    let steps = drive(&mut editor, click_barrier);
-    assert_eq!(steps, vec![Step::Stay]);
-    assert_eq!(editor.text(), "breath runs out");
+    for leave in leaves {
+        assert_eq!(drive(&mut editor, leave), vec![Step::AskDiscard]);
+        assert_eq!(editor.text(), "breath runs out");
+    }
     // An existing note edited: the same.
     let existing = note(0, None, "breath");
     let mut editing = NoteEditor::new(Some(&existing), Duration::ZERO, None, normalize);
     enter_text(&mut editing, "breath, then flat");
-    assert_eq!(drive(&mut editing, click_barrier), vec![Step::Stay]);
-    // Changed back, nothing is lost: the barrier dismisses it.
-    enter_text(&mut editing, "breath ");
-    assert_eq!(drive(&mut editing, click_barrier), vec![Step::Closed(None)]);
-    // Escape is a deliberate cancel.
-    let steps = drive(&mut editor, |ui| {
-        let _ = ui.tap_key(keyboard::Key::Named(Named::Escape));
-    });
-    assert_eq!(steps, vec![Step::Closed(None)]);
+    for leave in leaves {
+        assert_eq!(drive(&mut editing, leave), vec![Step::AskDiscard]);
+    }
+    // Changed back, nothing is lost: each closes it at once.
+    for leave in leaves {
+        let mut editing = NoteEditor::new(Some(&existing), Duration::ZERO, None, normalize);
+        enter_text(&mut editing, "breath ");
+        assert_eq!(drive(&mut editing, leave), vec![Step::Closed(None)]);
+    }
+}
+
+fn tap_escape(ui: &mut Simulator<'_, Message>) {
+    let _ = ui.tap_key(keyboard::Key::Named(Named::Escape));
+}
+
+fn click_cancel(ui: &mut Simulator<'_, Message>) {
+    ui.click("Cancel").expect("the cancel button");
+}
+
+// The question is the lyrics and technique editors' own; its Escape keeps
+// editing, and Return does not discard.
+#[test]
+fn the_discard_question_is_the_other_editors_own() {
+    use crate::ui::technique_library::widgets::technique_detail_screen::DISCARD_TITLE;
+    let existing = note(0, None, "breath");
+    for (editor, body) in [
+        (
+            NoteEditor::new(Some(&existing), Duration::ZERO, None, normalize),
+            "Your edits to this note have not been saved yet. This cannot be undone.",
+        ),
+        (
+            NoteEditor::new(None, Duration::ZERO, None, normalize),
+            "The note you typed has not been added yet. This cannot be undone.",
+        ),
+    ] {
+        let dialog = editor.discard_dialog();
+        assert_eq!(dialog.title, DISCARD_TITLE);
+        assert_eq!(dialog.body.as_deref(), Some(body));
+        assert_eq!(
+            (dialog.confirm_label.as_str(), dialog.cancel_label.as_str()),
+            ("Discard", "Keep editing")
+        );
+        assert!(dialog.destructive);
+    }
 }
 
 /// Cmd+Return (Ctrl+Return off macOS).
