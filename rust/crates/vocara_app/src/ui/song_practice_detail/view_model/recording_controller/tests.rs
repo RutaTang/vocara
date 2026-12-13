@@ -1147,7 +1147,9 @@ impl Screen {
 
     /// Spins the event loop until `ready` (bounded).
     fn pump_until(&mut self, ready: impl Fn(&Screen) -> bool) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // Generous: a quit that is meant to end waits out a production
+        // budget of 5 s, and a loaded machine can take longer still.
+        let deadline = Instant::now() + Duration::from_secs(20);
         while !ready(self) {
             if Instant::now() > deadline {
                 return false;

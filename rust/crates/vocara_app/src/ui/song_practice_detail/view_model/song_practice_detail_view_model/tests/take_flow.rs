@@ -1517,7 +1517,16 @@ fn a_quit_at_the_permission_prompt_leaves_at_once() {
     // Nothing is set up before the prompt answers, and a cancelled start
     // sets nothing up after it: waiting on the prompt held the quit for its
     // whole budget (seconds) for nothing.
-    let w = World::new(seed(true));
+    // Dart gave it 50 ms. Here the budget is a minute, so a quit that waits
+    // on the prompt cannot end inside the 20 s wait below, and a loaded
+    // machine's quit thread has all of that wait to come back.
+    let budget = Duration::from_secs(60);
+    let finalizer = Arc::new(
+        RecordingFinalizer::for_testing()
+            .with_per_finalizer_budget(budget)
+            .with_total_budget(budget),
+    );
+    let w = World::with_finalizer(seed(true), &finalizer);
     let permission = Gate::new();
     let mic = FakeMic::gated(&w.finalizer, Some(&permission), None);
     let mut s = w.pump_vm(Open::graph(&Graph::new(), &mic));
@@ -1525,9 +1534,7 @@ fn a_quit_at_the_permission_prompt_leaves_at_once() {
     s.pump_for(ms(10));
     assert!(s.vm.recording().is_starting_take());
     let quit = quit(&w.finalizer);
-    // Dart gave it 50 ms. A wait on the prompt holds the quit for its whole
-    // budget (5 s): a second tells the two apart on a loaded machine too.
-    let left = s.pump_within(ms(1000), |_| quit.load(Ordering::SeqCst));
+    let left = s.pump_within(Duration::from_secs(20), |_| quit.load(Ordering::SeqCst));
     assert!(left, "the quit waited on the prompt");
     permission.open(); // answered after the quit
     s.await_start();
