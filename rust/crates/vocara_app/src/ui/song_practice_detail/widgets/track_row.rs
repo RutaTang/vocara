@@ -1133,8 +1133,10 @@ impl LaneState {
                 match g.hit(local(p), bounds.size()) {
                     Hit::Clip(id) => shell.publish(Message::ClipContextMenu(id)),
                     Hit::Lane => shell.publish(Message::ContextMenu),
-                    // A note marker takes taps only.
-                    Hit::Note(_) => {}
+                    // A note's diamond opens its note, as a click does and
+                    // as a right-click on its pill in the notes lane does.
+                    // It did nothing.
+                    Hit::Note(id) => shell.publish(Message::EditNote(id)),
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {

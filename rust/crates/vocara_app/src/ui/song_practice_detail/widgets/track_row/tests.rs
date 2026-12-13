@@ -934,11 +934,15 @@ fn a_note_marker_opens_its_note() {
     );
     ui.point_at(at);
     let _ = ui.simulate(iced_test::simulator::click());
-    // It takes taps only.
+    // A right-click (a Control-click comes as one) opens it too, as one on
+    // its pill in the notes lane does: it did nothing.
     let _ = ui.simulate(right_click());
     assert_eq!(
         ui.into_messages().collect::<Vec<_>>(),
-        vec![Message::EditNote("n1".into())]
+        vec![
+            Message::EditNote("n1".into()),
+            Message::EditNote("n1".into())
+        ]
     );
 }
 
