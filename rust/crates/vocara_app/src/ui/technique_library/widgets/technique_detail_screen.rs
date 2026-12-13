@@ -156,8 +156,12 @@ pub const DROP_ON_EXAMPLES: &str = "Drop audio or video clips on Examples.";
 pub const DISCARD_TITLE: &str = "Discard unsaved changes?";
 
 /// The acoustic signature's placeholder in the editor: the readings by the
-/// names the app gives them everywhere else ("Ring", not "RING").
-pub const ACOUSTIC_HINT: &str = "How it reads in Ring, tilt, CPP, formants";
+/// names the app gives them everywhere else ("Ring", not "RING"; "Tilt", as
+/// the Timbre tab writes it).
+pub const ACOUSTIC_HINT: &str = "How it reads in Ring, Tilt, CPP, formants";
+/// The editor's labels for the fields that take a list.
+pub const ALIASES_LABEL: &str = "Aliases (comma-separated)";
+pub const TAGS_LABEL: &str = "Tags (comma-separated)";
 /// The read view's placeholder for a prose field with nothing in it.
 pub const EMPTY_CONTENT: &str = "Not written yet";
 /// The read view's placeholder beside aliases or tags when there are none.
@@ -1284,14 +1288,14 @@ impl TechniqueDetailScreen {
             line("Name", &form.name, "e.g. Twang", LineField::Name),
             Space::new().height(FIELD_GAP),
             line(
-                "Aliases (comma separated)",
+                ALIASES_LABEL,
                 &form.aliases,
                 "e.g. Edge, Brassy quality",
                 LineField::Aliases,
             ),
             Space::new().height(FIELD_GAP),
             line(
-                "Tags (comma separated)",
+                TAGS_LABEL,
                 &form.tags,
                 "e.g. EVT, Voice quality, Resonance",
                 LineField::Tags,
