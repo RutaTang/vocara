@@ -78,6 +78,12 @@ opt-level = 3
 [profile.dev.package.libm]
 opt-level = 3
 
+# The Timbre analysis's note-change rule (vocara_model's voice_metrics) fits each analysis frame's
+# neighbourhood some 150 times, for the take and for Live: unoptimised it is too slow for the live
+# view of a debug build, and its tests take many minutes. Optimised in every profile.
+[profile.dev.package.vocara_model]
+opt-level = 3
+
 [profile.release]
 # Default panic = "unwind", NOT abort: every engine C ABI entry point is
 # wrapped in catch_unwind, and that guard only works when panics unwind. An

@@ -155,6 +155,11 @@ pub struct LiveFrame {
     pub tilt: f64,
     pub cpp: f64,
     pub f0: f64,
+    /// This frame's own pitch (YIN's), unsmoothed, where [f0] is: what the
+    /// note-change rule reads (`SteadyStream`), as a take's rule reads
+    /// each frame's own. Behind the trailing median a step reached [f0]
+    /// cut in two, a frame or more later, and the rule missed it.
+    pub f0_raw: f64,
     pub f1: f64,
     pub f2: f64,
     pub f3: f64,
@@ -520,6 +525,11 @@ impl LiveCore {
             tilt,
             cpp,
             f0: smooth_gated(&mut self.f0_h, yin_f0, sustained && f0_voiced),
+            f0_raw: if sustained && f0_voiced {
+                yin_f0
+            } else {
+                f64::NAN
+            },
             f1,
             f2,
             f3,
