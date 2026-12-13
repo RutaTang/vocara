@@ -319,8 +319,10 @@ const ONE_NOTE_NOISE: f64 = 0.004;
 /// under a vibrato of ±1.5). Under so wide a vibrato a fit on the
 /// vibrato's flank can still trade a ramp against the swing, read a move
 /// of most of a semitone mid-note and miss the pitch clearly less than one
-/// note does, and the frames around it were cut: up to some 40 of a held
-/// note. A step moves the level further against a vibrato as wide.
+/// note does, and the frames around it were cut: up to 21 of a held note
+/// at 220 Hz, and over 1080 phrases of steps under vibratos up to ±1.5,
+/// 1175 frames of held notes in the take (762 with this). A step moves
+/// the level further against a vibrato as wide.
 const NOTE_CHANGE_VIBRATO_SHARE: f64 = 0.45;
 
 /// `ms` in frames of `hop` samples at `sample_rate`, at least one.
@@ -1149,21 +1151,24 @@ fn change_at(readings: &[Reading], at: usize, best_within: usize) -> Option<usiz
 /// at changes 60 ms from an onset, a release or a dropout, and beside a
 /// tracker's octave slip. What it misses or gets wrong:
 /// - under a vibrato of ±1 or ±1.5 a step that falls on the vibrato's
-///   swing the other way can leave a few two-note frames in (7 and 25
-///   changes of 2160), none of them spiking;
+///   swing the other way can leave a few two-note frames in (7 and 28
+///   changes of 2160 in the take, 5 and 27 in Live), none of them spiking;
 /// - a glide is left in more often the longer it takes: of the changes by
 ///   glides of 40, 75, 110 and 150 ms, 198 of 216, 125 of 144, 75 of 144
 ///   and 67 of 72 are cleared, and the frames left in spike up to 12 dB;
 /// - in a run of quick notes the fits reach across several notes: about
 ///   half the changes beside a note of 100 to 120 ms are left in, three in
 ///   four beside one of 80 to 100 ms, one in five beside one of 120 to
-///   140 ms;
+///   140 ms. [`steady_frames_of`] then cuts most of their frames that spike
+///   ([`quick_two_notes`]): of 256 such changes, 90 are still left in and
+///   17 of those spike by more than 10 dB (19 of 92 in Live);
 /// - it cuts some frames of a held note: up to eight at a phrase's start
 ///   or end, where the tracker's first or last frame reads off the note;
-///   up to 41 of a phrase under a vibrato of ±1.5 at 660 Hz; up to 32 of a
-///   two-second note under ±30 cents of jitter (none under ±20); some ten
-///   mid-note in a few phases of a scale of 250 ms notes under a vibrato,
-///   where a fit reaches the steps either side;
+///   up to 42 of a phrase under a vibrato of ±1.5 at 660 Hz (38 in Live),
+///   and up to ten under ±1; up to 32 of a two-second note under ±30
+///   cents of jitter (none under ±20); some ten mid-note in a few phases
+///   of a scale of 250 ms notes under a vibrato, where a fit reaches the
+///   steps either side;
 /// - a jump, a slide and a jump the same way (a scoop between two steps)
 ///   under a vibrato is read as one slow move and left in;
 /// - on a clean track, which no tracker gives, a step of half a semitone

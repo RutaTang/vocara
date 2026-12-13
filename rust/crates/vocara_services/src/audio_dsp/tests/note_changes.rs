@@ -6,7 +6,16 @@
 //! steady frame may spike, and the notes keep their own frames.
 //!
 //! The thresholds are the rule's measured behaviour with a margin: a
-//! change costs each note at most [`AT_A_CHANGE`] frames beside it.
+//! change costs each note at most [`AT_A_CHANGE`] frames beside it (up to
+//! eight measured on these kinds), and the other bounds sit at least half
+//! as much again above the most measured, on these phrases and on some
+//! 2800 more of the same kinds. They were measured on Linux x86-64; CI
+//! runs on macOS, whose libm can round the synthesis's sines and powers
+//! differently in the last bit. To see what a difference that small
+//! moves, every phrase here was also run with noise 100 and 120 dB down
+//! added to its samples, far above the last bit of a sample: every
+//! verdict counted the same but the quick runs', whose spiking and
+//! two-note frames moved by up to two ([`QUICK_RUN_LARGE_SPIKES`]).
 
 use std::f64::consts::PI;
 
@@ -50,25 +59,26 @@ const EXACT: Bounds = Bounds {
 /// first or last frame a third of a semitone off the note (at 660 Hz, or
 /// at 196 Hz in Live), and a fit with three or four frames on that side
 /// reads a change there. Up to eight frames, measured.
-const AT_AN_END: usize = 10;
+const AT_AN_END: usize = 12;
 
 /// What a phrase of steps under a vibrato `extent` semitones wide may
-/// show (1080 phrases of steps of 1 to 3 semitones, at 220, 440 and 660 Hz,
-/// four phases and five rates, measured through both analyses): under a
-/// vibrato of a semitone or wider, a step that falls on the vibrato's
-/// swing the other way can leave up to six steady frames (nine at ±1.5)
-/// whose windows hold two notes, none spiking, and up to eight frames of
-/// a held note read as a change (41 at ±1.5, at 660 Hz).
+/// show (1800 phrases of steps of 1 to 3 semitones, at 220, 440 and
+/// 660 Hz, at five rates and eight phases, measured through both analyses):
+/// under a vibrato of a semitone or wider, a step that falls on the
+/// vibrato's swing the other way can leave up to six steady frames (nine
+/// at ±1.5) whose windows hold two notes, none spiking, and the fit can
+/// read a change mid-note, losing up to ten frames of a held note (42 at
+/// ±1.5, at 660 Hz; 38 in Live).
 fn under_a_vibrato(extent: f64) -> Bounds {
     if extent > 1.0 {
         Bounds {
-            two_notes: 9,
-            stray: 45,
+            two_notes: 14,
+            stray: 63,
         }
     } else if extent >= 1.0 {
         Bounds {
             two_notes: 9,
-            stray: AT_AN_END,
+            stray: 15,
         }
     } else {
         Bounds {
@@ -154,6 +164,17 @@ fn a_step_under_a_vibrato_leaves_no_spike_steady() {
             }
         }
     }
+    // And the two phrases measured nearest the bounds at ±1.5: one that
+    // loses 42 frames of its notes (38 in Live), and one that leaves nine
+    // two-note frames in.
+    for (base, step, rate, phase) in [(660.0, -2.0, 6.5, 1.0), (220.0, 1.0, 6.0, 1.5 * PI + 0.3)] {
+        let mut p = Phrase::new(base, Timbre::Voice).vibrato(rate, 1.5, phase);
+        steps(&mut p, step, &SEVEN, |p, to| {
+            p.step(to);
+        });
+        let case = format!("{step} st ±1.5 at {rate} Hz, phase {phase:.2}, from {base} Hz");
+        misses.check(&p, under_a_vibrato(1.5), &case);
+    }
     misses.assert_none();
 }
 
@@ -216,7 +237,7 @@ fn a_straight_move_of_seven_tenths_of_a_semitone_or_more_is_cut() {
 
 // Scales and arpeggios of 150 to 300 ms notes: each change is cut, and
 // the notes between keep their frames but for a few (up to ten in a
-// phrase, measured over 256 figures).
+// phrase, measured over 256 figures; the bound allows 15).
 #[test]
 fn scales_and_arpeggios_are_cut_at_every_change() {
     let mut misses = Misses::default();
@@ -242,7 +263,7 @@ fn scales_and_arpeggios_are_cut_at_every_change() {
                     &p,
                     Bounds {
                         two_notes: 0,
-                        stray: 12,
+                        stray: 15,
                     },
                     &case,
                 );
@@ -258,7 +279,8 @@ fn scales_and_arpeggios_are_cut_at_every_change() {
 // measured over 180 phrases at 220 and 523 Hz, of the changes by glides of
 // 40, 75, 110 and 150 ms, 198 of 216, 125 of 144, 75 of 144 and 67 of 72
 // are cleared (V's rule: 170, 25, 0 and 0), and the frames left in spike
-// up to 12 dB, a third of a step's spike.
+// up to 12 dB, a third of a step's spike. A note can lose up to 13 frames
+// away from a glide (the bound allows 20).
 #[test]
 fn a_quick_glide_between_notes_is_cut() {
     let mut misses = Misses::default();
@@ -289,7 +311,7 @@ fn a_quick_glide_between_notes_is_cut() {
                 &p,
                 Bounds {
                     two_notes: 0,
-                    stray: 12,
+                    stray: 20,
                 },
                 &case,
             );
@@ -363,7 +385,7 @@ fn a_change_near_an_onset_a_release_a_dropout_or_a_slip_is_cut() {
 // What is no change keeps its frames: a vibrato alone up to ±1.5 at 3 to
 // 8 Hz, a slide of 2 or 3 semitones over 600 ms under a vibrato, and a held
 // note with up to ±30 cents of jitter. All but a few, measured: a vibrato
-// of ±1.5 has lost up to 13 frames of a two-second note, ±30 cents of
+// of ±1.5 has lost up to seven frames of a two-second note, ±30 cents of
 // jitter under a vibrato up to 32; ±20 cents or less, and a slide, none.
 #[test]
 fn a_vibrato_a_slide_and_jitter_keep_their_frames() {
@@ -393,7 +415,7 @@ fn a_vibrato_a_slide_and_jitter_keep_their_frames() {
         p.rest(300.0).hold(2000.0).rest(300.0);
         let b = Bounds {
             two_notes: 0,
-            stray: if cents > 20.0 { 35 } else { AT_AN_END },
+            stray: if cents > 20.0 { 48 } else { AT_AN_END },
         };
         misses.check(&p, b, &format!("±{cents} cents of jitter"));
     }
