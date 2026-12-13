@@ -129,6 +129,11 @@ fn the_gr_readout_reads_the_reduction_as_a_cut() {
     // The compressor's badge reads it with a true minus sign.
     assert_eq!(gr_badge(0.0), "GR 0.0 dB");
     assert_eq!(gr_badge(2.1), "GR \u{2212}2.1 dB");
+    // No reading is a dash: it read "-NaN", "GR -NaN dB".
+    for none in [f64::NAN, f64::INFINITY] {
+        assert_eq!(gr_readout(none), "\u{2014}");
+        assert_eq!(gr_badge(none), "GR \u{2014}");
+    }
 }
 
 #[test]

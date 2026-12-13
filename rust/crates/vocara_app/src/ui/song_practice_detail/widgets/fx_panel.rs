@@ -292,8 +292,12 @@ pub fn bands_badge(bands: &[EqBand]) -> String {
 /// A bypassed module's badge.
 pub const BYPASSED: &str = "Bypassed";
 
-/// The compressor's badge: "GR −2.1 dB", "GR 0.0 dB".
+/// The compressor's badge: "GR −2.1 dB", "GR 0.0 dB", "GR —" with no
+/// reading.
 pub fn gr_badge(gr: f64) -> String {
+    if !gr.is_finite() {
+        return "GR \u{2014}".to_string();
+    }
     minus_sign(format!("GR {} dB", gr_readout(gr)))
 }
 
@@ -1436,9 +1440,12 @@ impl GrMeter {
     }
 }
 
-/// `_GrMeter`'s readout: "0.0" under 0.05 dB, else "-6.0".
+/// `_GrMeter`'s readout: "0.0" under 0.05 dB, else "-6.0"; "—" with no
+/// reading (the engine's meter read NaN): it read "-NaN".
 pub fn gr_readout(gr: f64) -> String {
-    if gr < 0.05 {
+    if !gr.is_finite() {
+        "\u{2014}".to_string()
+    } else if gr < 0.05 {
         "0.0".to_string()
     } else {
         format!("-{}", to_string_as_fixed(gr, 1))

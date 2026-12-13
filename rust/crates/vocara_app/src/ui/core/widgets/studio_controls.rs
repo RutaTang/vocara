@@ -656,8 +656,12 @@ pub fn minus_sign(text: impl Into<String>) -> String {
 /// A signed reading as a readout shows it, `digits` after the point: "+1.5",
 /// "−1.5" with a true minus. One that reads as zero takes the plus an exact
 /// zero has ("+0.0"): taken from the value's own sign, a reading just under
-/// zero read "−0.0".
+/// zero read "−0.0". No reading (NaN, infinite) is a dash: signed, it
+/// read "−NaN" or "+Infinity".
 pub fn signed_fixed(v: f64, digits: usize) -> String {
+    if !v.is_finite() {
+        return "\u{2014}".to_string();
+    }
     let figure = to_string_as_fixed(v.abs(), digits);
     let zero = figure.bytes().all(|b| b == b'0' || b == b'.');
     let sign = if v >= 0.0 || zero { '+' } else { '\u{2212}' };
@@ -1219,6 +1223,9 @@ mod tests {
         assert_eq!(signed_fixed(-0.04, 1), "+0.0");
         assert_eq!(signed_fixed(-0.0, 0), "+0");
         assert_eq!(signed_fixed(-0.06, 1), "\u{2212}0.1");
+        for none in [f64::NAN, -f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(signed_fixed(none, 1), "\u{2014}", "{none}");
+        }
     }
 
     /// The readout's text bounds, the readout boxed at the left edge.

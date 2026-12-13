@@ -674,7 +674,8 @@ pub fn summary_cells(
             label: "Clarity",
             // In dB, as the Timbre tab reads it; the take's average, which
             // that tab reads under the value at the playhead.
-            value: if m.cpp_avg.is_nan() {
+            // A dash for no reading, an infinite one too ("-Infinity dB").
+            value: if !m.cpp_avg.is_finite() {
                 "—".to_string()
             } else {
                 minus_sign(format!("{} dB", to_string_as_fixed(m.cpp_avg, 1)))

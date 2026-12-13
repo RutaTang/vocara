@@ -1647,9 +1647,10 @@ fn metric_chip<'a>(
 ) -> Element<'a, Message> {
     // Both with a true minus: the value kept a hyphen, which read
     // "-10.0 dB" over "avg −12.5 dB" wherever the reading was read out
-    // whole (its label for the widget tree).
+    // whole (its label for the widget tree). No reading is a dash, an
+    // infinite one too (a silent frame's level): it read "-Infinity dB".
     let fmt = |v: f64| {
-        if v.is_nan() {
+        if !v.is_finite() {
             "—".to_string()
         } else {
             minus_sign(format!("{} dB", to_string_as_fixed(v, 1)))

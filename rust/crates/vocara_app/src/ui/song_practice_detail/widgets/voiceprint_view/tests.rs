@@ -1377,6 +1377,30 @@ fn at_a_notes_edge_the_timbre_readouts_read_what_the_curve_does() {
     assert!(!shown.iter().any(|t| t.starts_with('-')), "{shown:?}");
 }
 
+// Only NaN read "—": an infinite level read "-Infinity dB", its hyphen
+// kept, as did an infinite average under it.
+#[test]
+fn an_infinite_timbre_reading_reads_as_none() {
+    let mut m = notes_with_edges();
+    m.h1h2 = vec![f32::NEG_INFINITY; m.frames];
+    m.h1h2_avg = f64::NEG_INFINITY;
+    let m = Arc::new(m);
+    let at = Duration::from_millis(round_to_i64(m.time_of_frame(50) * 1000.0) as u64);
+    let src = Source {
+        track: Some(track(3000)),
+        metrics: Some(Arc::clone(&m)),
+        duration_ms: 3000,
+        position: at,
+        ..Source::default()
+    };
+    let state = VoiceprintState::new();
+    let shown = texts(&mut simulator(timbre, &src, &state, DOCK));
+    for want in ["\u{2014}", "avg \u{2014}"] {
+        assert!(shown.iter().any(|t| t == want), "{want}: {shown:?}");
+    }
+    assert!(!shown.iter().any(|t| t.contains("Infinity")), "{shown:?}");
+}
+
 // A reading just under zero read "−0.0 dB": Ring's, here, and H1−H2's,
 // whose average is set the same way.
 #[test]

@@ -1180,6 +1180,16 @@ fn the_summary_reads_its_levels_with_a_true_minus() {
     assert!(!shown.iter().any(|t| t.starts_with('-')), "{shown:?}");
 }
 
+// Only NaN read "—": an infinite average clarity read "-Infinity dB".
+#[test]
+fn an_infinite_clarity_reads_as_none() {
+    let mut m = (*sung(220.0, 0.0, 0.0, 120)).clone();
+    m.cpp_avg = f64::NEG_INFINITY;
+    let cells = summary_cells(&Arc::new(m), &profile(), Some(&ltas(8.4, -12.5)));
+    let clarity = cells.iter().find(|c| c.label == "Clarity").expect("Clarity");
+    assert_eq!(clarity.value, "\u{2014}");
+}
+
 // The Summary's Singer's formant card read beside the Timbre tab's Ring
 // with nothing to tell the two apart. Its tip says what it weighs.
 #[test]
