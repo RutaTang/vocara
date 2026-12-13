@@ -1279,10 +1279,13 @@ fn separation_overlay<'a>(progress: Option<f64>, can_cancel: bool) -> Element<'a
         .center_y(Length::Fill)
         .style(fill(theme::DIALOG_BARRIER));
     // Its part of the title-bar band stays the window's.
-    confirm_dialog::settling(holds_keyboard(window_backdrop(visible_drop_target(
-        barrier,
-        |_| Message::RefusedDrop(WAIT_FOR_SEPARATION),
-    ))))
+    // It does not fade: it shows from its first frame.
+    confirm_dialog::settling(
+        holds_keyboard(window_backdrop(visible_drop_target(barrier, |_| {
+            Message::RefusedDrop(WAIT_FOR_SEPARATION)
+        }))),
+        confirm_dialog::Fade::SHOWN,
+    )
 }
 
 /// The toast: the shared floating snack bar (`snack::floating_bar`, set 16

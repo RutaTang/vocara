@@ -77,7 +77,9 @@ use crate::ui::core::widgets::confirm_dialog::{
 use crate::ui::core::widgets::fatal_open_screen::{self, FatalOpenScreen};
 use crate::ui::core::widgets::focus_traversal::focus_scope;
 use crate::ui::core::widgets::held_modifiers;
+use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::keyed::keyed;
+use crate::ui::core::widgets::last_press;
 use crate::ui::core::widgets::slide::{cupertino, inert, slide};
 use crate::ui::core::widgets::toolbar;
 use crate::ui::home::widgets::update_notice::open_url_task;
@@ -275,6 +277,10 @@ struct Running {
     dialogs: Vec<OpenDialog>,
     /// How many dialogs it has opened.
     dialogs_opened: u64,
+    /// How many dialogs have gone (closed, or gone with their page): what
+    /// one uncovers takes no second click of the click that closed it
+    /// ([`App::view`]).
+    dialogs_gone: u64,
     /// Pages gone from the stack whose work is still landing (see
     /// [`Page::lingers`]): they get their messages, and nothing else, until
     /// it has.
@@ -315,6 +321,7 @@ impl Running {
     /// dialogs were open again, over any of those (a fade that vanished at
     /// once, then showed over a dialog opened during it).
     fn take_dialog(&mut self, depth: usize) -> OpenDialog {
+        self.dialogs_gone += 1;
         for closing in &mut self.closing {
             if closing.depth > depth {
                 closing.depth -= 1;
@@ -476,6 +483,11 @@ impl App {
         );
         // Every page's toolbar ends with the environment's badge.
         toolbar::set_environment_badge(&boot.environment.badge());
+        // Its window has had no press yet: none from before it (a test's
+        // last app, on the same thread) is one a page or a dialog of its
+        // own settles around, which kept the first click on a deep-linked
+        // page's Back where the last app's Back had been clicked.
+        last_press::forget();
         let app = App {
             boot,
             window: None,
@@ -773,6 +785,7 @@ impl App {
                             router,
                             dialogs: Vec::new(),
                             dialogs_opened: 0,
+                            dialogs_gone: 0,
                             lingering: Vec::new(),
                             messenger: Messenger::default(),
                             closing: Vec::new(),
@@ -979,6 +992,15 @@ impl App {
                     ));
                 }
                 layers = layers.push(fading(running.dialogs.len()));
+                // A dialog that closes uncovers what it lay over (the page,
+                // a dialog under it) at once, its fade taking no input: a
+                // double click on its Delete or its Cancel answered it, and
+                // the second click came down on what lay beneath (a Home
+                // card's trash, which asked to delete another practice).
+                // What it uncovers takes no second click of the click that
+                // closed it, near that click (`just_placed`; none after a
+                // key, unless a click came just before).
+                let layers = just_placed(("dialogs gone", running.dialogs_gone), layers);
                 // Around the dialogs too: a press on the band that a
                 // dialog's barrier or a full-window view covers is the
                 // window's as well (`toolbar::window_backdrop`). The
@@ -1435,6 +1457,30 @@ impl App {
         match &self.state {
             State::Running(r) => &r.services,
             _ => panic!("the app is not running"),
+        }
+    }
+
+    /// Lets every dialog come all the way in, as frames past its fade
+    /// would (a dialog takes no press until frames have shown it,
+    /// `confirm_dialog::settling`): the app's, and the song pages' own
+    /// (their note editor, their picker).
+    pub(crate) fn on_screen(&mut self) {
+        let past = Instant::now() + confirm_dialog::TRANSITION;
+        let _ = self.update(Message::Frame(past));
+        let State::Running(running) = &self.state else {
+            return;
+        };
+        let songs: Vec<PageId> = running
+            .router
+            .pages()
+            .filter(|(_, page)| matches!(page, Page::Song(_)))
+            .map(|(id, _)| id)
+            .collect();
+        for id in songs {
+            let _ = self.update(Message::Song(
+                id,
+                song_practice_detail::Message::DialogFrame(past),
+            ));
         }
     }
 

@@ -544,6 +544,10 @@ async fn run_instance<P>(
     // vocara: each wheel event's gesture, in order (`gesture`), and the
     // embedder state each window's scrolls run through.
     let mut wheels: Vec<(window::Id, Option<gesture::Wheel>)> = Vec::new();
+    // vocara: where the pointer was, and when, as each button and touch
+    // event came in, in order (`gesture::Arrival`).
+    let mut arrivals: Vec<(window::Id, Option<gesture::Arrival>)> =
+        Vec::new();
     let mut embedders: FxHashMap<window::Id, gesture::Embedder> =
         FxHashMap::default();
     // vocara: each window's drag in from another app (`drop_pointer`).
@@ -1201,6 +1205,13 @@ async fn run_instance<P>(
                                 &mut system_theme,
                             );
                         } else {
+                            // vocara: a mouse button event's time, read
+                            // while AppKit still dispatches it and before a
+                            // control-click becomes the right button's (see
+                            // `gesture`).
+                            let button_time =
+                                gesture::button_time(&window_event);
+
                             // vocara: a control-click is the right button's
                             // on macOS, its release too (`secondary_click`).
                             let window_event = match window_event {
@@ -1312,6 +1323,18 @@ async fn run_instance<P>(
                                 ) {
                                     wheels.push((id, wheel));
                                 }
+                                // vocara: one arrival per button and touch
+                                // event: the cursor once it is in (winit
+                                // moved it there first; a touch moves it).
+                                if gesture::is_arrival(&event) {
+                                    arrivals.push((
+                                        id,
+                                        Some(gesture::Arrival {
+                                            cursor: window.state.cursor(),
+                                            time: button_time,
+                                        }),
+                                    ));
+                                }
                                 events.push((id, event));
                             }
 
@@ -1367,6 +1390,19 @@ async fn run_instance<P>(
                                 }
                             });
 
+                            // vocara: the window's button and touch
+                            // events' arrivals, in order.
+                            let mut window_arrivals = vec![];
+
+                            arrivals.retain(|(window_id, arrival)| {
+                                if *window_id == id {
+                                    window_arrivals.push(*arrival);
+                                    false
+                                } else {
+                                    true
+                                }
+                            });
+
                             if window_events.is_empty() && messages.is_empty() {
                                 continue;
                             }
@@ -1397,15 +1433,20 @@ async fn run_instance<P>(
                             }
 
                             // vocara: each wheel event on its own, its
-                            // gesture `gesture::current`.
+                            // gesture `gesture::current`, and each button
+                            // and touch event, its arrival
+                            // `gesture::arrival`.
                             let (ui_state, statuses) = gesture::update_each(
                                 &window_events,
                                 &window_wheels,
+                                &window_arrivals,
                                 |events| {
                                     interface.update(
                                         events,
                                         // vocara: an inertia cancel where
-                                        // its touch was.
+                                        // its touch was, a button or touch
+                                        // event where the pointer was as
+                                        // it came in.
                                         gesture::cursor(window.state.cursor()),
                                         &mut window.renderer,
                                         &mut clipboard,
@@ -1460,8 +1501,10 @@ async fn run_instance<P>(
                             interact_span.finish();
                         }
 
-                        // vocara: the gestures of the events below.
+                        // vocara: the gestures and arrivals of the events
+                        // below.
                         wheels.clear();
+                        arrivals.clear();
 
                         for (id, event) in events.drain(..) {
                             runtime.broadcast(

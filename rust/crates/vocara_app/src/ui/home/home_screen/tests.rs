@@ -1163,6 +1163,112 @@ fn dismissing_the_banner_hides_it_for_the_rest_of_the_run() {
     assert!(updates.notice_dismissed());
 }
 
+/// Dismissing the update banner moved the scrolled list up under the
+/// pointer, and the second click of a double click on its cross came down
+/// on a card, which opened the practice or asked to delete it. The list
+/// takes no second click of the click that moved it: handed in before the
+/// list is drawn again, or after.
+#[test]
+fn a_double_click_on_the_banners_cross_does_not_reach_the_card_moved_under_it() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::held_modifiers::track;
+    use crate::ui::core::widgets::last_press;
+    use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+    use iced::advanced::widget::operation::scrollable::scroll_to;
+    use iced::mouse::{Button, Event as Mouse};
+    use iced::widget::scrollable::AbsoluteOffset;
+    use iced::Event;
+    let click = [
+        Event::Mouse(Mouse::ButtonPressed(Button::Left)),
+        Event::Mouse(Mouse::ButtonReleased(Button::Left)),
+    ];
+    let practices: Vec<_> = (1..=40)
+        .map(|n| summary(&format!("p{n}"), &format!("Practice {n}")))
+        .collect();
+    let banner = "Vocara 9.9.9 is available.";
+    let size = iced::Size::new(1280.0, 800.0);
+    // Home with the banner up, its list scrolled `down` in a window with
+    // the pointer on the cross, drawn at `t0`.
+    let mount = |down: f32, t0: Instant| {
+        last_press::forget();
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let mut services = services_over(FakePractices::with(practices.clone()));
+        services.update_check = newer_available(&fetches);
+        let mut home = Home::mount(services);
+        home.fire(Timer::UpdateCheck);
+        assert!(home.shows(banner));
+        let at =
+            iced_test::Simulator::with_size(iced::Settings::default(), size, home.screen.view())
+                .find(glyph(Icon::X).as_str())
+                .expect("the cross")
+                .bounds()
+                .center();
+        let mut window = Frames::new(size);
+        window.point_at(at);
+        let _ = window.frame(track(home.screen.view()), &[], t0 - 200 * MS);
+        window.operate(
+            track(home.screen.view()),
+            &mut scroll_to::<()>(
+                home.screen.list_id.clone(),
+                AbsoluteOffset {
+                    x: None,
+                    y: Some(down),
+                },
+            ),
+        );
+        let _ = window.frame(track(home.screen.view()), &[], t0 - 100 * MS);
+        (home, window)
+    };
+    // What a click did, but for the list telling where it is scrolled to.
+    let did = |messages: Vec<Message>| -> Vec<Message> {
+        messages
+            .into_iter()
+            .filter(|message| !matches!(message, Message::ListScrolled(_)))
+            .collect()
+    };
+    // Scrolled so that a card lies under the cross once the banner is
+    // gone: a click there, long after, does something.
+    let down = (0..40)
+        .map(|n| n as f32 * 10.0)
+        .find(|&down| {
+            let t0 = Instant::now();
+            let (mut home, mut window) = mount(down, t0);
+            home.send(Message::Banner(update_notice::Message::Dismiss));
+            let _ = window.drawn(|| track(home.screen.view()), t0, t0 + 100 * MS);
+            let late = t0 + 200 * MS;
+            let (_, messages) = handled_at(late, || {
+                window.frame_messages(track(home.screen.view()), &click, late)
+            });
+            !did(messages).is_empty()
+        })
+        .expect("a card under the cross");
+    let settle = crate::ui::core::widgets::confirm_dialog::settle();
+    for (frames, after) in [(0, 100 * MS), (1, 100 * MS), (3, settle * 4 / 5)] {
+        let t0 = Instant::now();
+        let (mut home, mut window) = mount(down, t0);
+        let (_, messages) = handled_at(t0, || {
+            window.frame_messages(track(home.screen.view()), &click, t0)
+        });
+        for message in did(messages) {
+            home.send(message);
+        }
+        assert!(!home.shows(banner), "dismissed");
+        for n in 0..frames {
+            let _ = window.frame(track(home.screen.view()), &[], t0 + (n + 1) * 16 * MS);
+        }
+        let second = t0 + after;
+        let (_, messages) = handled_at(second, || {
+            window.frame_messages(track(home.screen.view()), &click, second)
+        });
+        let messages = did(messages);
+        assert!(
+            messages.is_empty(),
+            "{frames} frames, {after:?}: {} messages",
+            messages.len()
+        );
+    }
+}
+
 /// A release with its image, on a copy that can replace itself: the check
 /// also finds that out, so the banner offers the one click. "Update now"
 /// downloads, and the banner follows the download to the install, after

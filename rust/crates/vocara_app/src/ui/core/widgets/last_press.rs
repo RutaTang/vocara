@@ -1,11 +1,11 @@
-//! The window's last press, when it was handled and where ([`last`]), and
-//! its last click ([`last_click`]): when it went down and where, when it
-//! was let go, and when the window last took something in since (an event,
-//! a frame), for a dialog that comes up after it
-//! (`confirm_dialog::settling`). A dialog a click opened comes up under the
-//! pointer while that click may still be a double click's first, and takes
-//! no press near it until it no longer can be; one a key opened, or one
-//! that came up on its own, has no such click to wait out.
+//! The window's last press, when and where it came down ([`last`]), and
+//! its last click ([`last_click`]): when it went down and where, and when
+//! it was let go, for what comes up under the pointer after it ([`Settle`]:
+//! a dialog, `confirm_dialog::settling`; a control that took another's
+//! place, `just_placed`). What a click put there comes up while that click
+//! may still be a double click's first, and takes no press near it until
+//! it no longer can be; what a key put there, or what came up on its own,
+//! has no such click to wait out.
 //!
 //! A click on a native panel over the window (an open panel's "Open") is
 //! one the window never sees, but its double click's second press comes
@@ -21,11 +21,12 @@
 //! beneath.
 
 use std::cell::Cell;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use iced::window::RedrawRequest;
 use iced::{keyboard, mouse, touch, window, Event, Point};
 
-use super::gesture::tap_time;
+use super::gesture::{tap_time, CLICK_SLOP, DOUBLE_TAP_SLOP};
 
 /// A button or a finger.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -53,7 +54,7 @@ pub fn pressed(event: &Event) -> Option<(Pointer, bool)> {
 /// A press of a button or a finger.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Press {
-    /// When it was handled, on the pointer events' clock
+    /// When it went down, on the pointer events' clock
     /// (`gesture::tap_time`, which a test sets).
     pub at: Instant,
     /// Where it came down in the window.
@@ -80,12 +81,6 @@ pub struct Click {
     pub released: Option<Instant>,
     /// Whether a key went down since it ended.
     pub keyed: bool,
-    /// When the window last took something in since it ended (since it
-    /// went down, while it is held), the last frame aside: an event, or a
-    /// frame before that one.
-    seen: Instant,
-    /// The last frame the window drew since it ended.
-    frame: Option<Instant>,
     /// What pressed it, whose release lets it go.
     by: Option<Pointer>,
 }
@@ -94,17 +89,6 @@ impl Click {
     /// When it ended: its release, or its press while it is held.
     pub fn ended(&self) -> Instant {
         self.released.unwrap_or(self.at)
-    }
-
-    /// When the window last took something in (an event, a frame) since
-    /// it ended, before a frame at `at`: a dialog that frame first draws
-    /// takes a press only once it is on screen (`confirm_dialog::settling`),
-    /// so one it takes came after then.
-    pub fn seen_before(&self, at: Instant) -> Instant {
-        match self.frame {
-            Some(frame) if frame != at => self.seen.max(frame),
-            _ => self.seen,
-        }
     }
 }
 
@@ -132,8 +116,6 @@ impl Seen {
             finger: matches!(by, Some(Pointer::Finger(_))),
             released,
             keyed: false,
-            seen: at,
-            frame: None,
             by,
         });
     }
@@ -150,6 +132,14 @@ thread_local! {
     };
 }
 
+/// Forgets every press and click taken in: the window has had none (a new
+/// app's). What is taken in is the window's, kept for its thread (the one
+/// the app's updates run on, which has one window), as the widgets that
+/// read it have no other way to the app.
+pub fn forget() {
+    SEEN.with(|cell| cell.set(Seen::default()));
+}
+
 /// The window's last press, if it has had one.
 pub fn last() -> Option<Press> {
     SEEN.with(Cell::get).press
@@ -162,9 +152,9 @@ pub fn last_click() -> Option<Click> {
 }
 
 /// Takes in `event`, the pointer at `cursor`: a press of a button or a
-/// finger, or its release; whatever comes after it (a frame, a key, a
-/// move); the window losing its focus, or getting it back. A press with no
-/// pointer over the window is an overlay's, which took it in first.
+/// finger, or its release; a key after it; the window losing its focus, or
+/// getting it back. A press with no pointer over the window is an
+/// overlay's, which took it in first.
 pub fn saw(event: &Event, cursor: mouse::Cursor) {
     SEEN.with(|cell| {
         let mut seen = cell.get();
@@ -182,25 +172,14 @@ pub fn saw(event: &Event, cursor: mouse::Cursor) {
             }
             (Some((by, false)), _) => {
                 let now = tap_time();
-                match seen.click.as_mut() {
-                    // Since it ended, what came while it was held does not
-                    // count.
-                    Some(last) if last.by == Some(by) && last.released.is_none() => {
-                        last.released = Some(now);
-                        last.keyed = false;
-                        last.seen = now;
-                        last.frame = None;
-                    }
-                    Some(last) => last.seen = last.seen.max(now),
-                    None => {}
-                }
-            }
-            (None, Event::Window(window::Event::RedrawRequested(at))) => {
-                if let Some(last) = seen.click.as_mut().filter(|last| last.frame != Some(*at)) {
-                    if let Some(frame) = last.frame {
-                        last.seen = last.seen.max(frame);
-                    }
-                    last.frame = Some(*at);
+                // Since it ended, a key while it was held does not count.
+                if let Some(last) = seen
+                    .click
+                    .as_mut()
+                    .filter(|last| last.by == Some(by) && last.released.is_none())
+                {
+                    last.released = Some(now);
+                    last.keyed = false;
                 }
             }
             // Got back (not got at launch): a click on a panel over it may
@@ -214,7 +193,6 @@ pub fn saw(event: &Event, cursor: mouse::Cursor) {
                     seen.unfocused = true;
                 }
                 if let Some(last) = seen.click.as_mut() {
-                    last.seen = last.seen.max(tap_time());
                     last.keyed |=
                         matches!(event, Event::Keyboard(keyboard::Event::KeyPressed { .. }));
                 }
@@ -222,6 +200,188 @@ pub fn saw(event: &Event, cursor: mouse::Cursor) {
         }
         cell.set(seen);
     });
+}
+
+/// What has just come up under the pointer (a dialog,
+/// `confirm_dialog::settling`; a control that took another's place,
+/// `just_placed`), and the click that may have put it there: the window's
+/// last click as its first frame began, unless that click cannot have.
+///
+/// It takes in its frames ([`Settle::frame`]): it is on screen ([`seen`])
+/// from the third that shows it. The window hands in a frame before the
+/// presses it took while busy: those that came before a frame began come
+/// in once that frame is drawn, and those that came while it was drawn
+/// after the next. So a press it gets after a frame came after the frame
+/// before began, and one it gets after the third that showed it came after
+/// it was on screen. A press's time (`tap_time`) is when it happened only
+/// where the platform tells it (a mouse button's, on macOS); elsewhere it
+/// is when it was handled, as late as the frames were slow.
+///
+/// A click may have put it there if it ended within `settle` (a double
+/// click's interval) before the first frame began ([`opened`]), or is still
+/// held: the second press of its double click comes within `settle` of its
+/// end, and any press it takes once it is on screen came after that frame.
+/// It settles until `settle` after that frame, or after the click's release
+/// where that comes later (a click held as it came up), and a press it gets
+/// is settled if the frame before began by then ([`settling`]). Before it
+/// is on screen a press near the click may be its double click's second
+/// however late its first frame came, a slow update having held both: what
+/// a press could have put there ([`holds`]).
+///
+/// [`seen`]: Settle::seen
+/// [`settling`]: Settle::settling
+/// [`holds`]: Settle::holds
+#[derive(Debug, Default)]
+pub struct Settle {
+    /// How many frames have shown it, up to [`SEEN_AT`].
+    frames: u8,
+    /// When the last frame that showed it began.
+    shown: Option<Instant>,
+    /// When the last frame that drew it began, and the one before.
+    last: Option<Instant>,
+    before: Option<Instant>,
+    /// The window's last click as its first frame began.
+    click: Option<Click>,
+    /// When it settles around that click, if that click may have put it
+    /// there.
+    settles: Option<Instant>,
+}
+
+/// The frame that shows it from which a press it gets came after it was on
+/// screen ([`Settle`]): it came after the frame before began, after the
+/// first that showed it had been drawn.
+pub const SEEN_AT: u8 = 3;
+
+impl Settle {
+    /// What came up after the window's last click, `click`, as it was
+    /// built (a view built after the update a click set off): it settles
+    /// around that click, and keeps a press near it from before its first
+    /// frame (one that came while the update ran is handed in after it,
+    /// when the window took it in before that frame).
+    pub fn after(click: Option<Click>) -> Self {
+        Self {
+            click,
+            ..Self::default()
+        }
+    }
+
+    /// A frame at `at`, which shows it or not (`shown`: a dialog's card
+    /// drawn short of half in does not), the window's last click `last`,
+    /// for what settles over `settle`: the frame it asks for next.
+    pub fn frame(
+        &mut self,
+        at: Instant,
+        settle: Duration,
+        last: Option<Click>,
+        shown: bool,
+    ) -> RedrawRequest {
+        // The window hands a frame in again when an update it set off
+        // changed what it draws.
+        if shown && self.shown.is_none_or(|shown| shown < at) {
+            self.shown = Some(at);
+            self.frames = (self.frames + 1).min(SEEN_AT);
+        }
+        if self.last.is_none_or(|last| last < at) {
+            if self.last.is_none() {
+                // The click it came after ([`Settle::after`]), else the
+                // window's last; one the root took in before this frame
+                // began (a test's clock may run either way).
+                self.click = self.click.or(last).filter(|click| click.at <= at);
+                self.settles = self
+                    .click
+                    .filter(|click| opened(click, at, settle))
+                    .map(|_| at + settle);
+            }
+            self.before = self.last.replace(at);
+        }
+        let _ = self.took_in(last, settle);
+        if !self.seen() {
+            return RedrawRequest::NextFrame;
+        }
+        match self.settles {
+            Some(settles) if at < settles => RedrawRequest::At(settles),
+            // At or past it, but a press may yet have come before it.
+            Some(_) if self.settling() => RedrawRequest::NextFrame,
+            _ => RedrawRequest::Wait,
+        }
+    }
+
+    /// Takes in the window's last click, `last`, at an event: if the click
+    /// it settles around was held as it came up and has been let go since,
+    /// a double click's second may come until `settle` after, and it asks
+    /// for the frame at which it then settles.
+    pub fn took_in(&mut self, last: Option<Click>, settle: Duration) -> Option<RedrawRequest> {
+        let (click, now) = self.click.as_mut().zip(last)?;
+        let released = now.released.filter(|_| now.serial == click.serial)?;
+        if click.released.is_some() {
+            return None;
+        }
+        *click = now;
+        let settles = self.settles.as_mut()?;
+        *settles = (*settles).max(released + settle);
+        Some(RedrawRequest::At(*settles))
+    }
+
+    /// The window got its focus back: what it showed while it had not (a
+    /// window minimized or behind another) may not have been seen, and the
+    /// click that brings it to the front is taken in with the focus.
+    pub fn refocused(&mut self) {
+        self.frames = 0;
+    }
+
+    /// Whether a press it gets now came after it was on screen.
+    pub fn seen(&self) -> bool {
+        self.frames >= SEEN_AT
+    }
+
+    /// Whether a press it gets now may have come before it settles.
+    pub fn settling(&self) -> bool {
+        self.settles
+            .zip(self.before)
+            .is_some_and(|(settles, before)| before < settles)
+    }
+
+    /// Whether a press it gets now, the pointer at `at`, may be the second
+    /// of the double click whose first put it there: near that click, while
+    /// it settles, or before it is on screen if a click could have put it
+    /// there (one that came down somewhere, near which only a double click's
+    /// second lands, or any that may have opened it).
+    pub fn holds(&self, at: Option<Point>) -> bool {
+        let placed = self.settles.is_some() || self.click.is_some_and(|c| c.position.is_some());
+        self.near(at) && (self.settling() || !self.seen() && placed)
+    }
+
+    /// Whether the pointer, at `at`, is where the click's double click's
+    /// second would come down: within [`CLICK_SLOP`] of it, or
+    /// [`DOUBLE_TAP_SLOP`] of a finger's, whose second tap lands further
+    /// off. A click the window never saw came down anywhere, unless a key
+    /// went down since: then what came up is the key's.
+    fn near(&self, at: Option<Point>) -> bool {
+        self.click.is_some_and(|click| match (click.position, at) {
+            (Some(press), Some(at)) if click.finger => at.distance(press) <= DOUBLE_TAP_SLOP,
+            (Some(press), Some(at)) => at.distance(press) < CLICK_SLOP,
+            (Some(_), None) => true,
+            (None, _) => !click.keyed,
+        })
+    }
+}
+
+/// Whether `click` may have put there what a frame at `at` first draws,
+/// over `settle` ([`Settle`]): it is still held, or it ended within
+/// `settle` before that frame began. A press taken once that is on screen
+/// came after that frame began: had the click ended `settle` or more
+/// before, the press is no double click's second. The window may have
+/// taken nothing in since (a window left idle after a panel's click, a
+/// dialog that came up on its own much later): it settled for up to 1.5 s
+/// all the same, deaf to clicks on what the user could read.
+pub fn opened(click: &Click, at: Instant, settle: Duration) -> bool {
+    // After a key what came up may well be the key's: what settles around a
+    // click settles only near it, but around a click the window never saw
+    // nothing in it would take a click.
+    if click.keyed && click.position.is_none() {
+        return false;
+    }
+    click.released.is_none() || at.saturating_duration_since(click.ended()) < settle
 }
 
 #[cfg(test)]
@@ -271,12 +431,10 @@ mod tests {
             })
         );
         // Frames while it is held, then its release elsewhere: let go where
-        // it came down, nothing taken in since.
+        // it came down.
         let frame = |at| Event::Window(window::Event::RedrawRequested(at));
         let _ = ui.simulate([frame(t0 + ms(16)), frame(t0 + ms(32))]);
-        let held = last_click().expect("the press");
-        assert_eq!(held.seen_before(t0 + ms(32)), t0 + ms(16), "by that frame");
-        assert_eq!(held.seen_before(t0 + ms(48)), t0 + ms(32), "by a later");
+        assert_eq!(last_click(), Some(pressed), "held");
         ui.point_at(Point::new(90.0, 10.0));
         let _ = handled_at(t0 + ms(150), || {
             ui.simulate([Event::Mouse(mouse::Event::ButtonReleased(
@@ -288,18 +446,14 @@ mod tests {
             (released.serial, released.position, released.released),
             (pressed.serial, pressed.position, Some(t0 + ms(150)))
         );
-        assert_eq!(released.seen_before(t0 + ms(170)), t0 + ms(150));
-        // A frame since, the same frame again (a frame whose update
-        // rebuilt the view), then a key.
-        let _ = ui.simulate([frame(t0 + ms(170)), frame(t0 + ms(170))]);
-        let drawn = last_click().expect("the press");
-        assert_eq!(drawn.seen_before(t0 + ms(170)), t0 + ms(150));
-        assert!(!drawn.keyed);
+        assert_eq!(released.ended(), t0 + ms(150));
+        // A frame since, then a key.
+        let _ = ui.simulate([frame(t0 + ms(170))]);
+        assert!(!last_click().expect("the press").keyed);
         let _ = handled_at(t0 + ms(400), || {
             ui.tap_key(keyboard::Key::Named(keyboard::key::Named::Backspace))
         });
         let keyed = last_click().expect("the press");
-        assert_eq!(keyed.seen_before(t0 + ms(420)), t0 + ms(400));
         assert!(keyed.keyed);
         // A move is no press, but taken in; another button's is another
         // click.
@@ -310,7 +464,6 @@ mod tests {
         });
         let after = last_click().expect("the press");
         assert_eq!(after.serial, pressed.serial);
-        assert_eq!(after.seen_before(t0 + ms(520)), t0 + ms(500));
         let _ = ui.simulate([Event::Mouse(mouse::Event::ButtonPressed(
             mouse::Button::Right,
         ))]);
