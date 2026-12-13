@@ -312,6 +312,15 @@ const ONE_NOTE_GAIN: f64 = 1.5;
 /// more, however small their misses.
 const ONE_NOTE_NOISE: f64 = 0.004;
 
+/// How far a change's level must move against the vibrato its fit reads:
+/// by this share of the vibrato's swing either way, or more (0.68 semitone
+/// under a vibrato of ±1.5). Under so wide a vibrato a fit on the
+/// vibrato's flank can still trade a ramp against the swing, read a move
+/// of most of a semitone mid-note and miss the pitch clearly less than one
+/// note does, and the frames around it were cut: up to some 40 of a held
+/// note. A step moves the level further against a vibrato as wide.
+const NOTE_CHANGE_VIBRATO_SHARE: f64 = 0.45;
+
 /// `ms` in frames of `hop` samples at `sample_rate`, at least one.
 fn frames_in(ms: f64, hop: i64, sample_rate: i64) -> usize {
     if hop <= 0 || sample_rate <= 0 {
@@ -502,6 +511,7 @@ impl NoteFit {
                 miss: f64::INFINITY,
                 ramp: 2,
                 one_note: f64::INFINITY,
+                vibrato: 0.0,
             };
         };
         // One note's fit is read only where it may matter: a change.
@@ -527,7 +537,8 @@ impl NoteFit {
         let levels = LevelSums::of(&self.terms[ri][0].rows, scratch, every);
         let mut best: Option<Reading> = None;
         for terms in &self.terms[ri] {
-            let Some((change, miss)) = self.fit(terms, every, &levels, ramp, scratch) else {
+            let Some((change, miss, vibrato)) = self.fit(terms, every, &levels, ramp, scratch)
+            else {
                 continue;
             };
             if best.is_none_or(|b| miss < b.miss) {
@@ -536,6 +547,7 @@ impl NoteFit {
                     miss,
                     ramp,
                     one_note: f64::INFINITY,
+                    vibrato,
                 });
             }
         }
@@ -559,7 +571,7 @@ impl NoteFit {
         self.one_note[ri]
             .iter()
             .filter_map(|terms| self.fit(terms, every, &levels, ramp, scratch))
-            .map(|(_, miss)| miss)
+            .map(|(_, miss, _)| miss)
             .fold(f64::INFINITY, f64::min)
     }
 
@@ -650,7 +662,8 @@ impl NoteFit {
     /// One fit at one vibrato rate (`terms`) of the frames `scratch` read
     /// ([`NoteFit::frames_read`]), the sums of their level and drift terms
     /// `levels`: the change its notes' levels move beyond their drift, and
-    /// its miss ([`Reading::miss`]). A frame the first fit misses by far
+    /// its miss ([`Reading::miss`]), and its vibrato's size
+    /// ([`Reading::vibrato`]). A frame the first fit misses by far
     /// ([`FIT_OUTLIER_SEMITONES`]) is left out of a second.
     fn fit(
         &self,
@@ -659,7 +672,7 @@ impl NoteFit {
         levels: &LevelSums,
         ramp: usize,
         scratch: &mut Scratch,
-    ) -> Option<(f64, f64)> {
+    ) -> Option<(f64, f64, f64)> {
         let Scratch {
             voiced,
             y,
@@ -761,7 +774,7 @@ impl NoteFit {
         let notes = voiced[..side].iter().chain(&voiced[side + ramp..]);
         let notes = notes.filter(|&&on| on).count();
         let change = (c[1] - c[0]) - (ramp as f64 + 1.0) * (c[2] + c[3]) / 2.0;
-        Some((change, sse / notes.max(1) as f64))
+        Some((change, sse / notes.max(1) as f64, c[4].hypot(c[5])))
     }
 
     /// The fit of the frames `keep` marks alone, and its squared miss of
@@ -1044,6 +1057,9 @@ struct Reading {
     /// One note's miss over the same frames, as `miss` is counted
     /// ([`ONE_NOTE_GAIN`]); infinite where not read (no change).
     one_note: f64,
+    /// The fit's vibrato, its swing either way, in semitones
+    /// ([`NOTE_CHANGE_VIBRATO_SHARE`]).
+    vibrato: f64,
 }
 
 /// Semitones above A4 per frame, NaN where unvoiced (or the Hz is not a
@@ -1070,8 +1086,10 @@ pub fn steady_reach(hop: i64, fft_size: i64, sample_rate: i64) -> usize {
 }
 
 /// Whether the fit at frame `at` of `readings` (one a frame) is a change:
-/// its notes' levels move [`NOTE_CHANGE_SEMITONES`] or more, and it misses
-/// the pitch least within `best_within` frames before it and to
+/// its notes' levels move [`NOTE_CHANGE_SEMITONES`] or more, and by
+/// [`NOTE_CHANGE_VIBRATO_SHARE`] of its vibrato; it misses the pitch
+/// clearly less than one note does ([`ONE_NOTE_GAIN`]); and it misses it
+/// least within `best_within` frames before it and to
 /// `best_within` after it or its ramp's end, whichever is further (the
 /// earliest, on a tie). A glide's ramp that ends at a step reads the
 /// step too, but misses by more than the fit at the step. If so, how many
@@ -1081,6 +1099,7 @@ pub fn steady_reach(hop: i64, fft_size: i64, sample_rate: i64) -> usize {
 fn change_at(readings: &[Reading], at: usize, best_within: usize) -> Option<usize> {
     let r = readings[at];
     if r.change.abs() < NOTE_CHANGE_SEMITONES
+        || r.change.abs() < NOTE_CHANGE_VIBRATO_SHARE * r.vibrato
         || (r.miss + ONE_NOTE_NOISE) * ONE_NOTE_GAIN >= r.one_note + ONE_NOTE_NOISE
     {
         return None;
@@ -1106,8 +1125,9 @@ fn change_at(readings: &[Reading], at: usize, best_within: usize) -> Option<usiz
 /// more (a tracker's octave slip, a stray frame) is left out of it, and
 /// charged that half semitone ([`FIT_OUTLIER_SEMITONES`]). The frame is a
 /// change where three things hold: the second level moves
-/// [`NOTE_CHANGE_SEMITONES`] or more from the first, beyond the drift; the
-/// fit misses the pitch clearly less than one note does over the same
+/// [`NOTE_CHANGE_SEMITONES`] or more from the first, beyond the drift, and
+/// by nearly half the vibrato's swing or more ([`NOTE_CHANGE_VIBRATO_SHARE`]);
+/// the fit misses the pitch clearly less than one note does over the same
 /// frames ([`ONE_NOTE_GAIN`]); and it misses the pitch least of the fits
 /// from half a reading (64 ms) before it to half a reading or its ramp's
 /// end after it. A vibrato swings both notes alike and never moves a

@@ -157,6 +157,33 @@ fn a_step_under_a_vibrato_leaves_no_spike_steady() {
     misses.assert_none();
 }
 
+/// The notes of the phrases under a wide vibrato: seven, as in the corpus
+/// the bounds were measured on.
+const SEVEN: [f64; 7] = [410.0, 455.0, 380.0, 430.0, 470.0, 400.0, 445.0];
+
+// Under a vibrato of ±1.5 a fit on the vibrato's flank traded its ramp
+// against the swing and read a move of most of a semitone mid-note: these
+// phrases at 220 Hz lost 8 to 21 frames of their notes' middles, away from
+// any change. A change must now move its level by nearly half the
+// vibrato's swing as well, which a step does.
+#[test]
+fn a_wide_vibrato_keeps_its_notes_middles() {
+    let mut misses = Misses::default();
+    for (step, phase) in [(3.0, 0.3), (3.0, PI + 0.3), (-2.0, 0.3), (-2.0, PI + 0.3)] {
+        let mut p = Phrase::new(220.0, Timbre::Voice).vibrato(6.5, 1.5, phase);
+        steps(&mut p, step, &SEVEN, |p, to| {
+            p.step(to);
+        });
+        let b = Bounds {
+            two_notes: under_a_vibrato(1.5).two_notes,
+            stray: AT_AN_END,
+        };
+        let case = format!("{step} st, ±1.5 at 6.5 Hz, phase {phase:.2}");
+        misses.check(&p, b, &case);
+    }
+    misses.assert_none();
+}
+
 // A straight move between 0.7 and 1 semitone held two notes in its
 // windows as a semitone's does and spiked as high, but a semitone was the
 // threshold: they all stayed in. At six pitches, in both timbres.
