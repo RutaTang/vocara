@@ -252,6 +252,48 @@ fn a_short_take_strip_scrolls_too() {
     );
 }
 
+// Short, the strip scrolls above its footer and Output, pinned whole under
+// it; at 1100 x 720 with the mixer open all of it scrolled, and they lay
+// under the fold. Too short to leave the rest any room, all of it scrolls.
+#[test]
+fn a_short_strip_pins_its_footer_and_output_under_the_rest() {
+    let body = |vm: &Vm| vm.height.expect("a height") - HEADER_HEIGHT;
+    for vm in [
+        Vm::new().track(vocal("t1")).buses(vec![bus("a", "Reverb")]),
+        Vm::new()
+            .bus(bus("a", "Reverb"))
+            .buses(vec![bus("a", "Reverb"), bus("b", "Delay")]),
+    ] {
+        let vm = vm.height(HEADER_HEIGHT + MIN_FOOTER_PINNED_HEIGHT);
+        let mut ui = ui();
+        assert!(scrolls(&mut ui, &vm));
+        for label in ["M", "Output"] {
+            let (_, whole, seen) = texts(&mut ui, vm.view())
+                .into_iter()
+                .find(|(c, _, _)| c == label)
+                .unwrap_or_else(|| panic!("{label} on the strip"));
+            let seen = seen.unwrap_or_else(|| panic!("{label} in sight"));
+            assert!(
+                (seen.height - whole.height).abs() < 0.01,
+                "{label} whole at {}: {seen:?} of {whole:?}",
+                body(&vm)
+            );
+        }
+        let m = bounds(&mut ui, &vm, "M");
+        assert!(
+            m.y > HEADER_HEIGHT + MIN_FOOTER_PINNED_HEIGHT - 40.0,
+            "{m:?}"
+        );
+        // Shorter, the footer scrolls with the rest.
+        let vm = vm.height(HEADER_HEIGHT + MIN_FOOTER_PINNED_HEIGHT - 1.0);
+        let (_, _, seen) = texts(&mut ui, vm.view())
+            .into_iter()
+            .find(|(c, _, _)| c == "M")
+            .expect("M on the strip");
+        assert!(seen.is_none(), "under the fold at {}", body(&vm));
+    }
+}
+
 #[test]
 fn a_tall_strip_pins_its_footer() {
     let vm = Vm::new().track(vocal("t1")).buses(vec![bus("a", "Reverb")]);

@@ -4506,6 +4506,47 @@ fn inspecting(fx: TrackFx) -> Harness {
     h
 }
 
+// At 1100 x 720 with the mixer open the inspector's strip scrolled as one
+// column: its footer (M, S, pan, volume) and its Output lay under the fold,
+// a fading scrollbar the only sign of them. At the smallest window too.
+// They are pinned under the rest now, which scrolls, whole in sight.
+#[test]
+fn a_short_inspector_keeps_its_footer_and_output_in_sight() {
+    for size in [Size::new(1100.0, 720.0), Size::new(960.0, 600.0)] {
+        let mut h = inspecting(TrackFx::flat());
+        h.send(Message::Dock(bottom_dock::Message::ShowDockTab(
+            DockTab::Mixer,
+        )));
+        h.settle();
+        h.size = size;
+        let dock = h.find("Mixer").expect("the dock's tab strip").bounds();
+        // The inspector's, above the dock (the mixer's strips have an M
+        // each too).
+        let whole = |label: &str| {
+            let mut ui = h.ui();
+            (0..)
+                .map_while(|n| ui.find(nth(label, n)).ok())
+                .filter(|t| {
+                    let b = t.bounds();
+                    b.x < left_panel::PANEL_WIDTH && b.y + b.height <= dock.y
+                })
+                .map(|t| (t.visible_bounds(), t.bounds()))
+                .collect::<Vec<_>>()
+        };
+        for label in ["Output", "M", "S"] {
+            let found = whole(label);
+            assert!(
+                matches!(
+                    found.as_slice(),
+                    [(Some(seen), b)] if (seen.height - b.height).abs() < 0.01
+                        && (seen.width - b.width).abs() < 0.01
+                ),
+                "{label} at {size:?}: {found:?}"
+            );
+        }
+    }
+}
+
 /// An inspector pop-up left open while a landing selects another channel is
 /// closed, not left open unseen to pop up again when its channel is shown.
 #[test]
