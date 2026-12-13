@@ -130,7 +130,11 @@ fn a_quit_waits_for_a_save_still_landing_a_large_file_past_its_budget() {
     };
 
     // Quit once the copy is done and the file is landing.
-    first_flush.recv().unwrap();
+    // Bounded: an import that failed before its first flush leaves the
+    // sender in the store this test holds, and an unbounded wait hung.
+    first_flush
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the import reached its first flush");
     assert!(!landed.load(Ordering::SeqCst));
     let budget = Duration::from_millis(800);
     let ceiling = Duration::from_secs(20);

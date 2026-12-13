@@ -876,6 +876,38 @@ fn deleting_the_backing_fits_the_timeline_to_what_is_left_and_the_loop_with_it()
     assert!(s.vm.playback().position() < Duration::from_millis(16_000));
 }
 
+// Zoomed in a little (to 22 s of 27.6 s), then the backing deleted: the
+// timeline fitted to 18.4 s, under the zoom's span, and the whole of it
+// showed with the slider at 0. The span was kept all the same: the take
+// dragged on into the tail twice grew the timeline to 24.3 s, of which
+// only 22 s showed, the slider off 0 though nobody had zoomed since.
+#[test]
+fn a_zoom_the_timeline_shrank_under_is_fit_all_again() {
+    let (_f, mut s) = Fixture::open(Setup {
+        practice: backing_over_take(),
+        ..Setup::default()
+    });
+    s.act(|vm| vm.playback_do(|p, h| p.zoom_timeline(h, 0.8)));
+    assert!(
+        s.vm.with_playback(|p, h| p.timeline_zoom(h)) > 0.0,
+        "zoomed"
+    );
+    s.act(|vm| vm.delete_track("acc"));
+    s.settle();
+    assert_eq!(s.practice().timeline_duration_ms, 16_000 + 2400);
+    let clip = s.track("t1").clips[0].id.clone();
+    // A drag reaches as far as the timeline's end, growing it by its tail.
+    drag(&mut s, "t1", &clip, 10_000);
+    drag(&mut s, "t1", &clip, 10_000);
+    assert!(
+        s.practice().timeline_duration_ms > 22_080,
+        "grown past the zoom"
+    );
+    let (zoom, span, extent) =
+        s.vm.with_playback(|p, h| (p.timeline_zoom(h), p.view_span_ms(h), p.extent_ms(h)));
+    assert_eq!((zoom, span), (0.0, extent), "the whole timeline");
+}
+
 // One clip left (0–16 s) under a loop at 6.1–16 s: deleting it ran the
 // loop's end on to the timeline's, 18.4 s, over silence, and kept that
 // timeline, where an empty practice opens on 20 s. Emptied, the practice
@@ -2320,6 +2352,119 @@ fn a_copy_is_numbered_past_every_take_shown_beside_it() {
         .map(|t| t.display_name.clone())
         .collect();
     assert_eq!(names, ["Take 1", "Take 1 copy", "Take 1 copy 2"]);
+}
+
+fn lane_names(s: &Screen) -> Vec<String> {
+    s.practice()
+        .vocal_tracks
+        .iter()
+        .map(|t| t.display_name.clone())
+        .collect()
+}
+
+// A take the user named "Take 1 copy of the chorus" was taken for a copy of
+// Take 1 (any "Take 1 copy …" was), so Take 1's copy went under it instead
+// of right under Take 1.
+#[test]
+fn a_take_only_named_like_a_copy_is_not_one() {
+    let (_f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![
+            take("single", "Take 1", "/pool/take1.wav"),
+            take("chorus", "Take 1 copy of the chorus", "/pool/chorus.wav"),
+            take("two", "Take 2", "/pool/take2.wav"),
+        ])),
+        ..Setup::default()
+    });
+    s.act(|vm| vm.duplicate_track("single"));
+    s.settle();
+    assert_eq!(
+        lane_names(&s),
+        [
+            "Take 1",
+            "Take 1 copy",
+            "Take 1 copy of the chorus",
+            "Take 2"
+        ]
+    );
+}
+
+/// A recorded take: one clip at 0 drawn with its own waveform, as a take's
+/// analysis draws it.
+fn recorded(id: &str, name: &str, path: &str, peaks: Vec<f64>) -> AudioTrack {
+    AudioTrack::new(id, AudioTrackKind::Vocal, name, at()).with_audio(path, 0, 1000, peaks)
+}
+
+// Duplicated twice, then the first copy renamed "Harmony": the next copy
+// (named "Take 1 copy" again, the name being free) stopped at "Harmony",
+// above it and above "Take 1 copy 2", the newest copy over the older ones.
+// "Harmony" still holds Take 1's audio, which tells it for a copy.
+#[test]
+fn a_copy_goes_after_the_older_copies_one_of_them_renamed() {
+    let (_f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![
+            recorded("single", "Take 1", "/pool/take1.wav", vec![0.2, 0.7, 0.4]),
+            recorded("two", "Take 2", "/pool/take2.wav", vec![0.5, 0.1, 0.3]),
+        ])),
+        ..Setup::default()
+    });
+    for _ in 0..2 {
+        s.act(|vm| vm.duplicate_track("single"));
+        s.settle();
+    }
+    let first = s.practice().vocal_tracks[1].id.clone();
+    s.act(|vm| vm.rename_track(&first, "Harmony"));
+    s.settle();
+    s.act(|vm| vm.duplicate_track("single"));
+    s.settle();
+    assert_eq!(
+        lane_names(&s),
+        [
+            "Take 1",
+            "Harmony",
+            "Take 1 copy 2",
+            "Take 1 copy",
+            "Take 2"
+        ]
+    );
+}
+
+// A copy dragged to the bottom (to compare with the last take) took the
+// next copy of its source down there with it, several lanes from the take
+// duplicated: the walk went to the last lane named as a copy wherever it
+// was. A copy goes after the copies right under its source.
+#[test]
+fn a_copy_goes_right_under_its_source_when_an_older_copy_was_moved_away() {
+    let (_f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![
+            recorded("t1", "Take 1", "/pool/take1.wav", vec![0.2, 0.7, 0.4]),
+            recorded("t2", "Take 2", "/pool/take2.wav", vec![0.5, 0.1, 0.3]),
+            recorded("t3", "Take 3", "/pool/take3.wav", vec![0.6, 0.6, 0.2]),
+            recorded("t4", "Take 4", "/pool/take4.wav", vec![0.3, 0.8, 0.1]),
+        ])),
+        ..Setup::default()
+    });
+    s.act(|vm| vm.duplicate_track("t1"));
+    s.settle();
+    let copy = s.practice().vocal_tracks[1].id.clone();
+    s.act(|vm| vm.move_vocal_track_to_lane_of(&copy, "t4"));
+    s.settle();
+    assert_eq!(
+        lane_names(&s),
+        ["Take 1", "Take 2", "Take 3", "Take 4", "Take 1 copy"]
+    );
+    s.act(|vm| vm.duplicate_track("t1"));
+    s.settle();
+    assert_eq!(
+        lane_names(&s),
+        [
+            "Take 1",
+            "Take 1 copy 2",
+            "Take 2",
+            "Take 3",
+            "Take 4",
+            "Take 1 copy"
+        ]
+    );
 }
 
 #[test]

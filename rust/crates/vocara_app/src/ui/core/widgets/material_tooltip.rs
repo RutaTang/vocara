@@ -19,7 +19,8 @@
 //! can read otherwise while its target is cut
 //! ([`MaterialTooltip::or_while_cut`]). A long text cut to fit
 //! ([`text_tooltip`]: a lyric line, a note) has one that waits for the
-//! pointer to rest on it and shows a bounded number of lines.
+//! pointer to rest on it and shows a bounded number of lines. A tip can
+//! prefer to sit above its target ([`MaterialTooltip::above`]).
 
 use std::time::Duration;
 
@@ -63,6 +64,11 @@ pub const TEXT_TIP_LINES: usize = 12;
 /// at once too and covered the lines below it being synced.
 pub const TEXT_TIP_WAIT: Duration = Duration::from_millis(500);
 
+/// How far, in points, the pointer can drift from where a tip's wait began
+/// and still be resting: a hand on a mouse or a trackpad is never quite
+/// still, and each such drift started the wait again.
+const RESTING_SLOP: f32 = 2.0;
+
 /// `face`, which shows `name` cut to fit its room (a take's, a bus's, a
 /// practice's, an interpretation's or a technique's, cut in the middle so
 /// its end still tells it from its copy), with `name` whole in a tooltip
@@ -86,13 +92,12 @@ pub fn name_tooltip<'a, M: 'a>(
 pub fn text_tooltip<'a, M: 'a>(
     face: impl Into<Element<'a, M>>,
     text: impl Into<String>,
-) -> Element<'a, M> {
+) -> MaterialTooltip<'a, M> {
     material_tooltip(face, text, 6.0)
         .max_width(TEXT_TIP_WIDTH)
         .max_lines(TEXT_TIP_LINES)
         .wait(TEXT_TIP_WAIT)
         .when_cut()
-        .into()
 }
 
 /// A tooltip reading `tip` below `target`, its top `gap` below the target's
@@ -111,6 +116,7 @@ pub fn material_tooltip<'a, M: 'a>(
         wait: Duration::ZERO,
         when_cut: false,
         cut_tip: None,
+        prefer_below: true,
     }
 }
 
@@ -124,6 +130,7 @@ pub struct MaterialTooltip<'a, M> {
     wait: Duration,
     when_cut: bool,
     cut_tip: Option<String>,
+    prefer_below: bool,
 }
 
 impl<M> MaterialTooltip<'_, M> {
@@ -140,10 +147,21 @@ impl<M> MaterialTooltip<'_, M> {
         self
     }
 
-    /// Fades the tip in only once the pointer has been over the target for
-    /// `wait` (Flutter's `waitDuration`; none by default).
+    /// Fades the tip in only once the pointer has rested on the target for
+    /// `wait` (none by default): each move over it starts the wait again.
+    /// Counted from the pointer's entry (Flutter's `waitDuration`), a tip
+    /// came under a pointer moving slowly along a long row, or resting
+    /// there a while after a move.
     pub fn wait(mut self, wait: Duration) -> Self {
         self.wait = wait;
+        self
+    }
+
+    /// Places the tip above the target, and below it only where only there
+    /// it fits (Flutter's `preferBelow: false`): over what was read before
+    /// the target rather than what is read after it.
+    pub fn above(mut self) -> Self {
+        self.prefer_below = false;
         self
     }
 
@@ -192,6 +210,7 @@ impl<'a, M: 'a> From<MaterialTooltip<'a, M>> for Element<'a, M> {
             gap: tooltip.gap,
             wait: tooltip.wait,
             when_cut: tooltip.when_cut,
+            prefer_below: tooltip.prefer_below,
         })
     }
 }
@@ -202,9 +221,12 @@ struct Tooltip<'a, M> {
     /// What it reads instead while the target's text is cut.
     cut_tip: Option<Element<'a, M>>,
     gap: f32,
-    /// How long the pointer is over the target before the tip comes.
+    /// How long the pointer rests on the target before the tip comes.
     wait: Duration,
     when_cut: bool,
+    /// Where the tip fits both ways (or neither): below the target, else
+    /// above it ([`MaterialTooltip::above`]).
+    prefer_below: bool,
 }
 
 /// The tooltip's state: its `AnimationController` and what drives it.
@@ -222,9 +244,12 @@ struct State {
     cut: bool,
     /// When the hover exit's delay runs out, while it runs.
     exit_at: Option<Instant>,
-    /// The first frame with the pointer over the target since it entered:
-    /// a tip that waits counts from it.
+    /// The first frame with the pointer over the target since it entered
+    /// or last moved there: a tip that waits counts from it.
     entered_at: Option<Instant>,
+    /// Where the pointer was over the target when the wait last began (its
+    /// entry, or a move past [`RESTING_SLOP`] from there).
+    pointer: Option<Point>,
     /// The last frame's time.
     now: Option<Instant>,
 }
@@ -304,6 +329,7 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
             cut: false,
             exit_at: None,
             entered_at: None,
+            pointer: None,
             now: None,
         })
     }
@@ -389,16 +415,35 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
                     shell.request_redraw();
                 }
             }
-            Event::Mouse(_) => {
+            Event::Mouse(event) => {
                 let hovered = cursor.is_over(layout.bounds());
+                let pointer = cursor.position().filter(|_| hovered);
                 if hovered != state.hovered {
                     state.hovered = hovered;
                     // A new entry: a press before it no longer counts, and a
                     // tip that waits waits afresh.
                     state.entered_at = None;
+                    state.pointer = pointer;
                     if hovered {
                         state.dismissed = false;
                     }
+                    shell.request_redraw();
+                } else if hovered
+                    && !self.wait.is_zero()
+                    && state.wanted
+                    && !state.dismissed
+                    && !state.is_up()
+                    && matches!(event, mouse::Event::CursorMoved { .. })
+                    && pointer
+                        .zip(state.pointer)
+                        .is_none_or(|(at, rest)| at.distance(rest) > RESTING_SLOP)
+                {
+                    // A move over the target before its tip came: the tip
+                    // waits for a rest, so it waits afresh, from here. Only
+                    // where a tip can come: every move over a target with
+                    // nothing to say, or after a press, asked for a frame.
+                    state.entered_at = None;
+                    state.pointer = pointer;
                     shell.request_redraw();
                 }
             }
@@ -497,6 +542,7 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
                 tree: tip_tree,
                 target: layout.bounds() + translation,
                 gap: self.gap,
+                prefer_below: self.prefer_below,
                 opacity: state.opacity(),
             }))
         });
@@ -509,17 +555,23 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
     }
 }
 
-/// Flutter's `positionDependentBox` as the tooltip calls it (preferring
-/// below, 10 px from the window's edges): below the target by
-/// `vertical_offset` from its centre if it fits there or fits neither way,
-/// else above; across, centred on the target and kept 10 px inside the
-/// window, or centred in it when it is too wide for that.
-fn position_dependent_box(window: Size, tip: Size, target: Point, vertical_offset: f32) -> Point {
+/// Flutter's `positionDependentBox` as the tooltip calls it (10 px from
+/// the window's edges): `vertical_offset` from the target's centre, below
+/// it (`prefer_below`) or above it where it fits both ways or neither, else
+/// on the side where it fits; across, centred on the target and kept 10 px
+/// inside the window, or centred in it when it is too wide for that.
+fn position_dependent_box(
+    window: Size,
+    tip: Size,
+    target: Point,
+    vertical_offset: f32,
+    prefer_below: bool,
+) -> Point {
     const MARGIN: f32 = 10.0;
     let fits_below = target.y + vertical_offset + tip.height <= window.height - MARGIN;
     let fits_above = target.y - vertical_offset - tip.height >= MARGIN;
     let below = if fits_above == fits_below {
-        true
+        prefer_below
     } else {
         fits_below
     };
@@ -543,6 +595,7 @@ struct Tip<'a, 'b, M> {
     tree: &'b mut Tree,
     target: Rectangle,
     gap: f32,
+    prefer_below: bool,
     opacity: f32,
 }
 
@@ -565,6 +618,7 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for Tip<'_, '_, M> {
             node.size(),
             self.target.center(),
             self.target.height / 2.0 + self.gap,
+            self.prefer_below,
         );
         node.move_to(Point::new(at.x.round(), at.y.round()))
     }
@@ -1009,23 +1063,131 @@ mod tests {
         let window = Size::new(200.0, 100.0);
         let tip = Size::new(30.0, 24.0);
         // Below, centred on the target.
-        let below = position_dependent_box(window, tip, Point::new(100.0, 20.0), 20.0);
+        let below = position_dependent_box(window, tip, Point::new(100.0, 20.0), 20.0, true);
         assert_eq!(below, Point::new(85.0, 40.0));
         // Kept 10 px inside the window's sides.
-        let left = position_dependent_box(window, tip, Point::new(5.0, 20.0), 20.0);
+        let left = position_dependent_box(window, tip, Point::new(5.0, 20.0), 20.0, true);
         assert_eq!(left.x, 10.0);
-        let right = position_dependent_box(window, tip, Point::new(198.0, 20.0), 20.0);
+        let right = position_dependent_box(window, tip, Point::new(198.0, 20.0), 20.0, true);
         assert_eq!(right.x, 160.0);
         // No room below: above.
-        let above = position_dependent_box(window, tip, Point::new(100.0, 80.0), 20.0);
+        let above = position_dependent_box(window, tip, Point::new(100.0, 80.0), 20.0, true);
         assert_eq!(above, Point::new(85.0, 36.0));
         // Room neither way: below, held 10 px above the bottom edge.
         let tall = Size::new(30.0, 90.0);
-        let neither = position_dependent_box(window, tall, Point::new(100.0, 50.0), 20.0);
+        let neither = position_dependent_box(window, tall, Point::new(100.0, 50.0), 20.0, true);
         assert_eq!(neither.y, 70.0);
         // Too wide for the margins: centred in the window.
-        let wide =
-            position_dependent_box(window, Size::new(185.0, 24.0), Point::new(5.0, 20.0), 20.0);
+        let wide = position_dependent_box(
+            window,
+            Size::new(185.0, 24.0),
+            Point::new(5.0, 20.0),
+            20.0,
+            true,
+        );
         assert_eq!(wide.x, 7.5);
+        // Preferring above: above where it fits both ways, below only where
+        // only there it fits.
+        let middle = Point::new(100.0, 50.0);
+        assert_eq!(
+            position_dependent_box(window, tip, middle, 15.0, true).y,
+            65.0
+        );
+        assert_eq!(
+            position_dependent_box(window, tip, middle, 15.0, false).y,
+            11.0
+        );
+        let top = Point::new(100.0, 20.0);
+        assert_eq!(
+            position_dependent_box(window, tip, top, 20.0, false).y,
+            40.0
+        );
+    }
+
+    // A tip that waits came once the pointer had been over its target for
+    // the wait, however it moved there meanwhile: under a pointer moving
+    // slowly along a long row, or resting on it a while after a move.
+    #[test]
+    fn a_tip_that_waits_comes_once_the_pointer_rests() {
+        let view = || -> Element<'_, ()> {
+            container(
+                material_tooltip(Space::new().width(40).height(20), "Tip", 10.0)
+                    .wait(Duration::from_millis(500)),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+        };
+        let mut window = Frames::new(Size::new(200.0, 100.0));
+        let t0 = Instant::now();
+        window.frame(view(), &[], t0);
+        // Along the target for a second, a move every 200 ms.
+        for i in 0..6u32 {
+            window.point_at(Point::new(5.0 + 6.0 * i as f32, 10.0));
+            window.frame(view(), &[], t0 + i * 200 * MS);
+        }
+        // 300 ms after the last move (each frame moves the pointer to where
+        // it is, which is no move), the hand on the mouse drifting a point:
+        // still a rest.
+        window.point_at(Point::new(36.0, 11.0));
+        window.frame(view(), &[], t0 + 1300 * MS);
+        assert!(near(on_tip(&window), BACKGROUND), "still moving: none");
+        // Rested for the wait since the last move: it comes.
+        window.point_at(Point::new(35.0, 11.0));
+        window.frame(view(), &[], t0 + 1500 * MS);
+        window.frame(view(), &[], t0 + 1650 * MS);
+        assert!(near(on_tip(&window), tip_at(1.0)), "rested: shown");
+        // Once shown, a move over the target keeps it.
+        window.point_at(Point::new(30.0, 12.0));
+        window.frame(view(), &[], t0 + 1700 * MS);
+        assert!(near(on_tip(&window), tip_at(1.0)), "kept");
+    }
+
+    // A tip that waits started its wait again at every move over its target,
+    // and asked for a frame to do it: also over a cut-only tip's target that
+    // was not cut, or after a press had sent the tip away, where no tip
+    // could come, and for a drift of a fraction of a point.
+    #[test]
+    fn a_move_asks_for_a_frame_only_where_a_tip_can_come() {
+        use crate::ui::core::widgets::animated::testing::{move_to, redraw};
+        use crate::ui::song_practice_detail::widgets::mixer_shared::testing::{
+            press, Frames as Events,
+        };
+        let view = |when_cut: bool| -> Element<'_, ()> {
+            let tip = material_tooltip(Space::new().width(40).height(20), "Tip", 10.0)
+                .wait(Duration::from_millis(500));
+            container(if when_cut { tip.when_cut() } else { tip })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        };
+        // Whether the pointer moved to `to` asked for a frame.
+        let moved = |window: &mut Events, when_cut: bool, to: Point| {
+            window.run(view(when_cut), to, &[move_to(to)]).redraw
+                == window::RedrawRequest::NextFrame
+        };
+        let t0 = Instant::now();
+        let start = Point::new(10.0, 10.0);
+        let mut window = Events::new(Size::new(200.0, 100.0));
+        window.run(view(false), start, &[move_to(start), redraw(t0)]);
+        assert!(
+            !moved(&mut window, false, Point::new(11.0, 11.0)),
+            "a drift"
+        );
+        assert!(moved(&mut window, false, Point::new(16.0, 10.0)), "a move");
+
+        // Nothing to say: the target's text is not cut (it has none).
+        let mut window = Events::new(Size::new(200.0, 100.0));
+        window.run(view(true), start, &[move_to(start), redraw(t0)]);
+        assert!(!moved(&mut window, true, Point::new(16.0, 10.0)), "not cut");
+
+        // Sent away by a press, until the pointer enters again.
+        let mut window = Events::new(Size::new(200.0, 100.0));
+        window.run(view(false), start, &[move_to(start), redraw(t0)]);
+        window.run(view(false), start, &[press()]);
+        assert!(
+            !moved(&mut window, false, Point::new(16.0, 10.0)),
+            "pressed"
+        );
     }
 }

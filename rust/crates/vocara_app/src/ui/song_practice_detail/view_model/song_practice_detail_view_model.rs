@@ -1220,7 +1220,12 @@ impl Core {
         // Resolved, like create_empty_vocal_take: a recording or import must
         // land in an interpretation that is shown.
         track.version_id = target;
-        track.color_value = Some(practice.next_take_color());
+        // The next colour, never that of the lane it lands under.
+        track.color_value = Some(practice.next_take_color_at(
+            practice.vocal_tracks.len(),
+            track.version_id.as_deref(),
+            None,
+        ));
         let id = track.id.clone();
         let mut next = practice.clone();
         next.vocal_tracks.push(Arc::new(track));
@@ -1913,6 +1918,13 @@ impl SongPracticeDetailViewModel {
                 self.start_next_save();
             }
         }
+        // The timeline may have shrunk under a zoom's span (a delete, the
+        // end of a take run past it): a span over all of it is fit-all.
+        let host = PlaybackView {
+            c: &self.c,
+            recording: &self.recording,
+        };
+        self.playback.fit_if_whole(&host);
         std::mem::take(&mut self.c.out)
     }
 

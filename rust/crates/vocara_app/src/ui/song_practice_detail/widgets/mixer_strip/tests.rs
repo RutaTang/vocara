@@ -1531,6 +1531,9 @@ fn the_db_fields_read_with_a_true_minus_sign() {
     assert_eq!(strip_db(0.0), "\u{2212}∞");
     assert_eq!(record_gain_label(12.0), "+12.0");
     assert_eq!(record_gain_label(0.0), "+0.0");
+    assert_eq!(record_gain_label(-3.5), "\u{2212}3.5");
+    // Just under zero it read "−0.0".
+    assert_eq!(record_gain_label(-0.04), "+0.0");
 }
 
 #[test]

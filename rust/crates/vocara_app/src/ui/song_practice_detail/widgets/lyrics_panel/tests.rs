@@ -2019,6 +2019,55 @@ fn a_cut_sync_line_reads_whole_in_a_tooltip() {
     );
 }
 
+// While syncing, a user rests on the next line well past the tip's wait
+// for the singer to reach it, and a cut line's tip came below it, over the
+// lines read next. It sits above the line, over those already synced; the
+// lines below stay as they were.
+#[test]
+fn a_cut_sync_lines_tip_sits_above_it() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::material_tooltip::TEXT_TIP_WAIT;
+    let word = "Pneumonoultramicroscopicsilicovolcanoconiosis".repeat(2);
+    let long = format!("Sing {}", &word[..65]);
+    let mut lines = twelve_lines();
+    lines[6] = LyricLine::new(long.clone(), None);
+    let mut vm = Vm::reading(lines);
+    vm.set_lyrics_mode(LyricsMode::Sync);
+    let mut state = LyricsPanelState::new();
+    let size = Size::new(300.0, 600.0);
+    let mut ui = PanelUi::new(size);
+    sync(&mut ui, &mut state, &vm);
+    let cut = bounds_of(&mut ui, &state, &vm, &long)
+        .expect("the long line")
+        .bounds();
+    let text = vm.text.clone();
+    let as_text = move || text.clone();
+    let view = || right_panel(&state, vm.data(&as_text));
+    // The pointer rests on the line, a second past the wait.
+    let mut window = Frames::new(size);
+    let t0 = std::time::Instant::now();
+    window.frame(view(), &[], t0);
+    window.point_at(cut.center());
+    window.frame(view(), &[], t0 + 16 * MS);
+    let rested = window.pixels().to_vec();
+    window.frame(view(), &[], t0 + 16 * MS + TEXT_TIP_WAIT);
+    window.frame(view(), &[], t0 + 16 * MS + TEXT_TIP_WAIT + 1000 * MS);
+    let row = size.width as usize * 4;
+    let changed: Vec<usize> = rested
+        .chunks(row)
+        .zip(window.pixels().chunks(row))
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .map(|(y, _)| y)
+        .collect();
+    assert!(changed.len() > 20, "a tip came: {changed:?}");
+    let top = cut.y as usize;
+    assert!(
+        changed.iter().all(|&y| y < top),
+        "the tip lies over the line or below it (the line from {top}): {changed:?}"
+    );
+}
+
 // ------------------------------------------------- the reveal's animation
 
 fn scroll_of(state: &LyricsPanelState, at: std::time::Instant) -> Option<f32> {

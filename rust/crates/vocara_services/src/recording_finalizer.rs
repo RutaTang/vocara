@@ -173,6 +173,10 @@ struct State {
 
     /// The token the next landing tail takes.
     next_tail: u64,
+
+    /// How many [`RecordingFinalizer::landed`] calls are waiting (see
+    /// [`RecordingFinalizer::landed_waiting`]).
+    landed_waiting: usize,
 }
 
 /// The registry (see the module doc).
@@ -459,16 +463,15 @@ impl RecordingFinalizer {
         let Some(tails) = s.landing.get(practice_id).cloned() else {
             return;
         };
+        s.landed_waiting += 1;
         loop {
             let still_landing = s
                 .landing
                 .get(practice_id)
                 .is_some_and(|now| tails.iter().any(|t| now.contains(t)));
-            if !still_landing {
-                return;
-            }
             let left = self.per_finalizer_budget.saturating_sub(started.elapsed());
-            if left.is_zero() {
+            if !still_landing || left.is_zero() {
+                s.landed_waiting -= 1;
                 return;
             }
             s = self
@@ -477,6 +480,14 @@ impl RecordingFinalizer {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
+    }
+
+    /// How many [`RecordingFinalizer::landed`] calls are waiting now, each
+    /// on the takes that were landing when it was asked: a take listed after
+    /// that is not theirs to wait for. What a test waits on before it lists
+    /// one, where a sleep could end before the call had asked.
+    pub fn landed_waiting(&self) -> usize {
+        self.lock().landed_waiting
     }
 
     /// Returns once nothing of [practice_id] is landing: every tail landing

@@ -80,7 +80,7 @@ use vocara_services::monitor_service::{MonitorService, MonitorState};
 
 use super::left_panel::split_unit;
 use super::live_spectrogram::live_spectrogram;
-use super::pitch_lane::{note_vibrato_of, pitch_lane, pitch_notes_of, pitch_range_of};
+use super::pitch_lane::{cents_str, note_vibrato_of, pitch_lane, pitch_notes_of, pitch_range_of};
 use super::vocal_tract_view::readouts::quoted_vowel;
 use crate::ui::core::theme::{self, boxed, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::cap_label::cap_label;
@@ -722,10 +722,12 @@ pub fn ltas_tab<'a>(src: &'a dyn AnalysisSource) -> Element<'a, Message> {
     })
 }
 
-/// `_dbOrDash`: a stat that cannot be measured reads as a dash.
+/// `_dbOrDash`: a stat that cannot be measured reads as a dash; one that
+/// can, with a true minus (both of the LTAS tab's run −30 to 0 dB, and
+/// read "-14 dB" beside the Timbre tab's "−10.0 dB").
 fn db_or_dash(v: f64) -> String {
     if v.is_finite() {
-        format!("{} dB", round_to_i64(v))
+        minus_sign(format!("{} dB", round_to_i64(v)))
     } else {
         "—".to_string()
     }
@@ -1454,17 +1456,16 @@ fn live_tuner<'a>(m: &MonitorState) -> Element<'a, Message> {
                     .width(Length::Fill)
                     .height(Length::Fill),
                 container(
-                    studio_text(format!(
-                        "{}{}¢",
-                        if cents >= 0.0 { '+' } else { '−' },
-                        round_to_i64(cents.abs())
-                    ))
-                    .size(type_scale::READOUT)
-                    .line_height(Pixels(22.0))
-                    .font(font::SEMIBOLD)
-                    .tabular()
-                    .color(color)
-                    .align_x(Horizontal::Right)
+                    // As the pitch lane reads a note: signed by the whole
+                    // cents shown, so just flat of a note reads "+0¢", not
+                    // "−0¢".
+                    studio_text(cents_str(cents))
+                        .size(type_scale::READOUT)
+                        .line_height(Pixels(22.0))
+                        .font(font::SEMIBOLD)
+                        .tabular()
+                        .color(color)
+                        .align_x(Horizontal::Right)
                 )
                 .width(64)
                 .align_x(Horizontal::Right),
@@ -1648,9 +1649,10 @@ fn metric_chip<'a>(
 ) -> Element<'a, Message> {
     // Both with a true minus: the value kept a hyphen, which read
     // "-10.0 dB" over "avg −12.5 dB" wherever the reading was read out
-    // whole (its label for the widget tree).
+    // whole (its label for the widget tree). No reading is a dash, an
+    // infinite one too (a silent frame's level): it read "-Infinity dB".
     let fmt = |v: f64| {
-        if v.is_nan() {
+        if !v.is_finite() {
             "—".to_string()
         } else {
             minus_sign(format!("{} dB", to_string_as_fixed(v, 1)))
@@ -1944,12 +1946,14 @@ pub(crate) fn readout<'a, M: 'a>(r: Readout) -> Element<'a, M> {
 /// A reading as `DESIGN.md`'s big readout: the number 18 px semibold
 /// tabular (a typographic minus), its unit 11 px `TEXT_FAINT` after it.
 fn value_line<'a, M: 'a>(value: &str) -> Element<'a, M> {
-    let (number, unit) = split_unit(value);
-    let shown = match number.strip_prefix('-') {
-        Some(rest) => format!("−{rest}"),
-        None => number.to_string(),
-    };
-    let plain = unit.is_empty() && shown == value;
+    // The whole reading with a true minus, the number shown and the label
+    // it reads by alike: only the number's own leading hyphen was turned,
+    // so the label read "-14 dB" under a shown "−14", and a "-0.0" read
+    // "−0.0".
+    let value = minus_sign(value);
+    let (number, unit) = split_unit(&value);
+    let shown = number.to_string();
+    let plain = unit.is_empty();
     let mut line = row![studio_text(shown)
         .size(type_scale::READOUT)
         .line_height(Pixels(22.0))
@@ -1975,7 +1979,7 @@ fn value_line<'a, M: 'a>(value: &str) -> Element<'a, M> {
     if plain {
         line.into()
     } else {
-        labelled(line, value.to_string())
+        labelled(line, value)
     }
 }
 
