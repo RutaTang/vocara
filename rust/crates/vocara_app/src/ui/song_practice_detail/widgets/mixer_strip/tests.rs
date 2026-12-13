@@ -894,6 +894,60 @@ fn a_long_bus_and_its_copy_read_apart_in_their_menus_and_on_their_strips() {
     assert!(cut_ending(&mut ui, "sis"), "the name's end shows");
 }
 
+// A take named "Take 1 copy 2 copy" read "Take…copy" on its strip, as
+// did other copies of a take's copies: cut at whole words, its numbers
+// kept first, each tells which it is, a lone "…" between its start and its
+// end, and still shows whole in its tooltip.
+#[test]
+fn copies_of_copies_read_apart_on_their_strips() {
+    crate::ui::core::theme::font::install();
+    let names = ["Take 1 copy 2 copy", "Take 1 copy copy", "Take 1 copy 2"];
+    let tracks: Vec<Arc<AudioTrack>> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            Arc::new(AudioTrack {
+                display_name: (*name).to_string(),
+                ..(*take(i)).clone()
+            })
+        })
+        .collect();
+    assert_eq!(
+        strip_title(names[0]).as_deref(),
+        Some("Take\u{2026}2 copy"),
+        "its end, where its copies differ, with its number"
+    );
+    assert_eq!(strip_title(names[1]).as_deref(), Some("Take 1\u{2026}copy"));
+    assert!(!title_is_cut(names[2]), "whole where it fits");
+    // One word, or no first and last word that fit around "…": cut at a
+    // letter, as before.
+    assert_eq!(strip_title("Supercalifragilisticexpialidocious"), None);
+    assert_eq!(strip_title("Reverberation big Chamberlain"), None);
+
+    let mut ui = simulator(Size::new(1200.0, 400.0), desk(&tracks, &[], true).view());
+    let mut shown = Vec::new();
+    let _ = ui.find(|candidate: Candidate<'_>| {
+        if let Candidate::Text { content, .. } = &candidate {
+            if content.starts_with("Take") {
+                shown.push(content.to_string());
+            }
+        }
+        None::<Target>
+    });
+    for expected in ["Take\u{2026}2 copy", "Take 1\u{2026}copy", "Take 1 copy 2"] {
+        assert!(
+            shown.iter().any(|s| s == expected),
+            "{expected} on a strip: {shown:?}"
+        );
+    }
+    assert!(
+        shown
+            .iter()
+            .all(|s| s.matches('\u{2026}').count() <= 1 && !s.contains("...")),
+        "{shown:?}"
+    );
+}
+
 // A take routed to a long-named bus read "Long…lipsis" on its strip's
 // output button, with no tooltip: the name could be read only by opening
 // the menu, while the strip's title and the inspector's Output showed it
