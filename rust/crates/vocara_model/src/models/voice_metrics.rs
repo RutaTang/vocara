@@ -262,8 +262,17 @@ const NOTE_SIDE_LEAST_FRAMES: usize = 3;
 pub const NOTE_GLIDE_MS: [f64; 5] = [30.0, 55.0, 85.0, 115.0, 150.0];
 
 /// The fastest a note's level may drift (a slide, a sag), in semitones a
-/// second: a slide of three semitones over 600 ms drifts five. Faster is a
-/// glide, which the fit reads as a ramp between two notes.
+/// second: a slide of three semitones over 600 ms drifts five. A faster
+/// move the fit reads as it reads a glide, a ramp between two levels.
+/// Through the tracker it still reads a slide of up to some 12 semitones a
+/// second as one note (a siren up an octave and back at 12 keeps 96% of
+/// its frames), and cuts 55 to 70% of the frames of one at 15 to 25. Those
+/// frames read the Ring no further off the held notes' than a slide's at 12
+/// does (up to 11 dB, as a glide's up to 12, against a step's 35 to 40),
+/// so the cut clears no spike there; but a drift fast enough to keep them
+/// reads glides as one note too: at 16 semitones a second, 104 more of
+/// 792 changes by glides were left in, and steady two-note frames
+/// doubled.
 pub const NOTE_DRIFT_SEMITONES_PER_SECOND: f64 = 9.375;
 
 /// The vibrato rates the fit tries, times a second: 3 to 8, a quarter
@@ -1171,6 +1180,9 @@ fn change_at(readings: &[Reading], at: usize, best_within: usize) -> Option<usiz
 ///   steps either side;
 /// - a jump, a slide and a jump the same way (a scoop between two steps)
 ///   under a vibrato is read as one slow move and left in;
+/// - a slide faster than some 12 semitones a second (a siren up an octave
+///   in under a second) is read as a glide, and half its frames or more
+///   are cut ([`NOTE_DRIFT_SEMITONES_PER_SECOND`]);
 /// - on a clean track, which no tracker gives, a step of half a semitone
 ///   is cut;
 /// - at 16 kHz and under (64 ms frames at 8 kHz) a vibrato swings within
