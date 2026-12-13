@@ -604,12 +604,14 @@ pub fn licenses() -> &'static [LicenseEntry] {
     license_data().licenses()
 }
 
-/// `licensesPackageDetailText`.
+/// `licensesPackageDetailText`: a package's count of licenses under its
+/// name, a label and not a sentence, so with no full stop (macOS writes
+/// "3 items" under a folder, not "3 items.").
 pub fn licenses_detail_text(count: usize) -> String {
     match count {
-        0 => "No licenses.".to_string(),
-        1 => "1 license.".to_string(),
-        n => format!("{n} licenses."),
+        0 => "No licenses".to_string(),
+        1 => "1 license".to_string(),
+        n => format!("{n} licenses"),
     }
 }
 
@@ -1454,9 +1456,10 @@ mod tests {
         assert_eq!(data.licenses_of("alpha").len(), 2);
         assert_eq!(data.licenses_of("zeta").len(), 1);
         assert!(data.licenses_of("nope").is_empty());
-        assert_eq!(licenses_detail_text(0), "No licenses.");
-        assert_eq!(licenses_detail_text(1), "1 license.");
-        assert_eq!(licenses_detail_text(2), "2 licenses.");
+        // A count under a name, with no full stop.
+        assert_eq!(licenses_detail_text(0), "No licenses");
+        assert_eq!(licenses_detail_text(1), "1 license");
+        assert_eq!(licenses_detail_text(2), "2 licenses");
     }
 
     #[test]
@@ -1523,7 +1526,7 @@ mod tests {
             assert!(ui.find(application_version().as_str()).is_ok());
             assert!(ui.find("© 2026 Ruta Tang. All rights reserved.").is_ok());
             assert!(ui.find("Powered by iced").is_ok());
-            assert!(ui.find("2 licenses.").is_ok());
+            assert!(ui.find("2 licenses").is_ok());
             // The first package is shown until another is picked.
             assert!(ui.find("First license").is_ok());
             assert!(ui.find("Second license").is_err());
@@ -1632,9 +1635,7 @@ mod tests {
         let t0 = Instant::now();
         assert!(page.is_animating(t0), "frames while they fill in");
         assert_eq!(shown(&page), [false; 3], "none yet");
-        assert!(iced_test::simulator(page.view())
-            .find("3 licenses.")
-            .is_ok());
+        assert!(iced_test::simulator(page.view()).find("3 licenses").is_ok());
         page.frame(t0);
         assert_eq!(shown(&page), [true, false, false]);
         page.frame(t0);
