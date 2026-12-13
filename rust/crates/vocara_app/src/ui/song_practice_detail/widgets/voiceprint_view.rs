@@ -2276,8 +2276,9 @@ fn label_text(
     }
 }
 
-/// `_FreqAxisPainter`: the frequency axis — `1k`, `2k`, … in `TEXT_FAINT`,
-/// right-aligned 6 px from its edge at each kHz's height.
+/// `_FreqAxisPainter`: the frequency axis — `1 kHz`, `2 kHz`, … in
+/// `TEXT_FAINT` ([`khz_label`]), right-aligned 6 px from its edge at each
+/// kHz's height.
 struct FreqAxisPainter {
     max_hz: f64,
 }
@@ -2303,7 +2304,7 @@ impl<M> canvas::Program<M> for FreqAxisPainter {
             while hz <= self.max_hz {
                 let y = f64::from(size.height) * (1.0 - hz / self.max_hz);
                 frame.fill_text(label_text(
-                    format!("{}k", round_to_i64(hz / 1000.0)),
+                    khz_label(round_to_i64(hz / 1000.0)),
                     Point::new(size.width - 6.0, y as f32),
                     Studio::TEXT_FAINT,
                     Alignment::Right,
@@ -2313,6 +2314,13 @@ impl<M> canvas::Program<M> for FreqAxisPainter {
             }
         })]
     }
+}
+
+/// A frequency axis's label for `k` kHz, "1 kHz": the spectrogram's axis
+/// read "1k" beside the power spectrum's and the LTAS's "1 kHz", and a bare
+/// "k" reads as a thousand of something rather than a frequency.
+pub fn khz_label(k: i64) -> String {
+    format!("{k} kHz")
 }
 
 /// Where `_FreqAxisLabels` puts each kHz label under a `width`-wide
@@ -2368,7 +2376,7 @@ impl<M> canvas::Program<M> for FreqAxisLabels {
                     _ => 0.0,
                 };
                 frame.fill_text(label_text(
-                    format!("{k} kHz"),
+                    khz_label(k),
                     Point::new(x as f32 + inset, size.height - 4.0),
                     Studio::TEXT_DISABLED,
                     align,

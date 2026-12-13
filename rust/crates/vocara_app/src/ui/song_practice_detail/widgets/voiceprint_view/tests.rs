@@ -1200,6 +1200,14 @@ fn the_khz_labels_sit_on_their_frequencies() {
     assert!(freq_axis_labels(f64::INFINITY, 450.0).is_empty());
 }
 
+// The spectrogram's axis read "1k", "2k" beside the power spectrum's and
+// the LTAS's "1 kHz": every frequency axis in the dock writes the unit.
+#[test]
+fn every_frequency_axis_writes_its_unit() {
+    assert_eq!(khz_label(0), "0 kHz");
+    assert_eq!(khz_label(5), "5 kHz");
+}
+
 #[test]
 fn a_timbre_curve_breaks_at_gaps_and_a_flat_one_draws_nothing() {
     let mut m = VoiceMetrics::clone(&step_metrics());

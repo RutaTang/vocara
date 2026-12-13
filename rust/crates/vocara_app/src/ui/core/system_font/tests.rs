@@ -410,7 +410,7 @@ pub(crate) const CANVAS_LABELS: [LabelStyle; 8] = [
         size: 10.0,
         weight: Weight::Normal,
         tabular: false,
-        samples: &["1k", "4k", "8k"],
+        samples: &["1 kHz", "4 kHz", "8 kHz"],
     },
     LabelStyle {
         name: "the time ruler (waveform_painter.dart `TimeRulerPainter`: 10, \
