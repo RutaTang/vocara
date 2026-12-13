@@ -10,12 +10,21 @@
 //! the helpers here return only once the registration is made.
 //!
 //! A test waits for a state (a finalizer called, a run started, a call
-//! waiting), never for a sleep to let something happen: under load a sleep
-//! could end first, and the test then ran another scenario, or failed with
-//! nothing wrong. A sleep left here only ages a quit's clock past a budget,
-//! which it does however late it wakes. Every wait is bounded, so a test
-//! that goes wrong fails instead of hanging. What is still timed is a
-//! budget the code under test is about, with the margins said where it is.
+//! waiting) before it checks what follows from it, never for a sleep to let
+//! something happen: under load a sleep could end first, and the test then
+//! ran another scenario, or failed with nothing wrong. The sleeps left here
+//! do one of two things. Most age a quit's clock past a budget, which they
+//! do however late they wake. A few give something that must not happen
+//! (a quit returning while a save is held, `settled` returning before the
+//! take lands) a moment to happen before checking that it has not. Such a
+//! check never fails with nothing wrong, but on a machine slow enough it
+//! can pass before the work it watches has begun. Where the code shows a
+//! state that proves the work under way, the check waits for it first (a
+//! quit's run reading its progress, see [`waiting_shown`]); a `settled`
+//! call, and a quit waiting on another's run, show none. Every wait is
+//! bounded, so a test that goes wrong fails instead of hanging. What is
+//! still timed is a budget the code under test is about, with the margins
+//! said where it is.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -89,6 +98,22 @@ impl Drop for Never {
 
 fn shared(f: RecordingFinalizer) -> Arc<RecordingFinalizer> {
     Arc::new(f)
+}
+
+/// [`shared`], with a gate that opens once a quit's run is under way with
+/// work to wait on: a run reads its progress only with finalizers pending,
+/// right before it calls them and waits. (The reading stays at 0, as
+/// `for_testing`'s does.)
+fn waiting_shown(f: RecordingFinalizer) -> (Arc<RecordingFinalizer>, Gate) {
+    let waiting = Gate::default();
+    let f = f.with_progress({
+        let waiting = waiting.clone();
+        move || {
+            waiting.open();
+            0
+        }
+    });
+    (shared(f), waiting)
 }
 
 /// `finalizer.hold(work)` on a thread of its own, returned once the hold is
@@ -822,7 +847,8 @@ fn settled_waits_out_a_landing_past_the_budget_and_one_listed_while_it_waits() {
         });
     }
     // Past the 20 ms budget. Nothing it waits on settles meanwhile, so
-    // these checks hold however late anything wakes.
+    // these checks hold however late anything wakes; a settled call shows
+    // nothing to wait for, so one that began late is checked for less.
     thread::sleep(ms(60));
     assert!(!done.load(Ordering::SeqCst), "no budget caps it");
 
@@ -872,7 +898,7 @@ fn a_held_save_that_stops_progressing_is_still_cut_off() {
 #[test]
 fn a_held_save_keeps_the_quit_waiting_until_it_settles_and_only_that_long() {
     let _serial = serial();
-    let f = shared(RecordingFinalizer::for_testing());
+    let (f, waiting) = waiting_shown(RecordingFinalizer::for_testing());
     let commit = Gate::default();
     let saved = {
         let commit = commit.clone();
@@ -884,6 +910,12 @@ fn a_held_save_keeps_the_quit_waiting_until_it_settles_and_only_that_long() {
     assert!(f.has_active(), "held from the first call");
 
     let quit = Quit::start(&f);
+    assert!(
+        waiting.opened_within(LIVENESS),
+        "the quit's run never took the save up"
+    );
+    // A run waiting on the save, against its 5 s budget: given a moment to
+    // return early, it has not.
     thread::sleep(ms(50));
     assert!(!quit.is_done(), "the quit waits for the airborne save");
 
@@ -1060,12 +1092,16 @@ fn settled_within_gives_up_at_its_limit_and_answers_once_the_take_lands() {
 fn the_guard_forms_hold_and_list_until_dropped() {
     let _serial = serial();
     // A save handed off to another thread is held from the hand-off on.
-    let f = shared(RecordingFinalizer::for_testing());
+    let (f, waiting) = waiting_shown(RecordingFinalizer::for_testing());
     let hold = f.begin_hold();
     let landing = f.begin_landing("p");
     assert!(f.has_active());
     assert!(f.is_landing("p"));
     let quit = Quit::start(&f);
+    assert!(
+        waiting.opened_within(LIVENESS),
+        "the quit's run never took the save up"
+    );
     thread::sleep(ms(30));
     assert!(!quit.is_done(), "the quit waits for the handed-off save");
     let worker = thread::spawn(move || {
@@ -1105,7 +1141,9 @@ fn concurrent_quits_share_one_run() {
     );
     let exit = Quit::start(&f);
     // The close's run waits on its finalizer for 5 s: whenever the exit
-    // request's run gets going, it cannot be done.
+    // request's run gets going, it cannot be done. (A quit waiting on
+    // another's run shows nothing to wait for; the one call counted below
+    // is what shows the run shared.)
     thread::sleep(ms(30));
     assert!(!exit.is_done(), "the exit request waits on the close's run");
     release.open();
