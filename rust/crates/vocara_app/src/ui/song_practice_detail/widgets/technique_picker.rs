@@ -209,10 +209,16 @@ impl TechniquePicker {
         self.search.clone()
     }
 
-    /// The library read completed: `None` when it could not be read.
+    /// The library read completed: `None` when it could not be read. The
+    /// list reads by name, A to Z whatever the case: in the library's order,
+    /// the one changed last first, it read as no order at all in a list
+    /// one picks a name from, and a technique moved each time it was
+    /// edited. The search finds one just made.
     pub fn loaded(&mut self, list: Option<Vec<Technique>>) {
         self.failed = list.is_none();
-        self.all = Some(list.unwrap_or_default());
+        let mut all = list.unwrap_or_default();
+        all.sort_by_cached_key(|t| (t.name.to_lowercase(), t.name.clone(), t.id.clone()));
+        self.all = Some(all);
         self.highlight = self.first_highlight();
     }
 
