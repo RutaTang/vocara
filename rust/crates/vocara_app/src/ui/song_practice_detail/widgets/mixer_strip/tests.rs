@@ -12,7 +12,9 @@ use vocara_model::models::audio_fx::TrackFx;
 use vocara_model::models::audio_track::{AudioTrack, AudioTrackKind};
 use vocara_model::models::fx_bus::FxBus;
 
-use crate::ui::song_practice_detail::widgets::track_context_menu::argb;
+use crate::ui::song_practice_detail::widgets::track_context_menu::{
+    argb, DELETE_BUS, DELETE_TAKE, RENAME,
+};
 use crate::ui::song_practice_detail::widgets::track_row::take_color;
 use vocara_model::util::dart_date_time::DateTime;
 
@@ -649,7 +651,7 @@ fn a_strip_selects_its_take_and_its_buttons_reach_the_take() {
     let title = text_at(&mut ui, "Take 1", 0).expect("t1's title");
     ui.point_at(title.center());
     let _ = ui.simulate([right_press(), right_release()]);
-    ui.click(nth("Delete take", 0)).expect("the menu's delete");
+    ui.click(nth(DELETE_TAKE, 0)).expect("the menu's delete");
     assert_eq!(
         ui.into_messages().collect::<Vec<_>>(),
         vec![
@@ -678,9 +680,9 @@ fn a_take_strips_menu_renames_colours_duplicates_and_deletes_as_its_lane() {
         let _ = ui.simulate([right_press(), right_release()]);
     };
     for (row, action) in [
-        ("Rename", TrackAction::Rename),
+        (RENAME, TrackAction::Rename),
         ("Duplicate", TrackAction::Duplicate),
-        ("Delete take", TrackAction::Delete),
+        (DELETE_TAKE, TrackAction::Delete),
     ] {
         let mut ui = simulator(STRIP, desk(&tracks, &[], false).view());
         open(&mut ui);
@@ -722,9 +724,9 @@ fn a_take_strips_menu_renames_colours_duplicates_and_deletes_as_its_lane() {
 fn a_bus_strips_menu_is_its_lanes() {
     let buses = vec![fx_bus("b1", "Lead Vox")];
     for (row, action) in [
-        ("Rename", BusAction::Rename),
+        (RENAME, BusAction::Rename),
         ("Duplicate", BusAction::Duplicate),
-        ("Delete", BusAction::Delete),
+        (DELETE_BUS, BusAction::Delete),
         (
             crate::ui::song_practice_detail::widgets::track_context_menu::AUTO,
             BusAction::PickColor(None),
@@ -890,6 +892,60 @@ fn a_long_bus_and_its_copy_read_apart_in_their_menus_and_on_their_strips() {
     };
     assert!(cut_ending(&mut ui, "copy"), "the copy's end shows");
     assert!(cut_ending(&mut ui, "sis"), "the name's end shows");
+}
+
+// A take named "Take 1 copy 2 copy" read "Take…copy" on its strip, as
+// did other copies of a take's copies: cut at whole words, its numbers
+// kept first, each tells which it is, a lone "…" between its start and its
+// end, and still shows whole in its tooltip.
+#[test]
+fn copies_of_copies_read_apart_on_their_strips() {
+    crate::ui::core::theme::font::install();
+    let names = ["Take 1 copy 2 copy", "Take 1 copy copy", "Take 1 copy 2"];
+    let tracks: Vec<Arc<AudioTrack>> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            Arc::new(AudioTrack {
+                display_name: (*name).to_string(),
+                ..(*take(i)).clone()
+            })
+        })
+        .collect();
+    assert_eq!(
+        strip_title(names[0]).as_deref(),
+        Some("Take\u{2026}2 copy"),
+        "its end, where its copies differ, with its number"
+    );
+    assert_eq!(strip_title(names[1]).as_deref(), Some("Take 1\u{2026}copy"));
+    assert!(!title_is_cut(names[2]), "whole where it fits");
+    // One word, or no first and last word that fit around "…": cut at a
+    // letter, as before.
+    assert_eq!(strip_title("Supercalifragilisticexpialidocious"), None);
+    assert_eq!(strip_title("Reverberation big Chamberlain"), None);
+
+    let mut ui = simulator(Size::new(1200.0, 400.0), desk(&tracks, &[], true).view());
+    let mut shown = Vec::new();
+    let _ = ui.find(|candidate: Candidate<'_>| {
+        if let Candidate::Text { content, .. } = &candidate {
+            if content.starts_with("Take") {
+                shown.push(content.to_string());
+            }
+        }
+        None::<Target>
+    });
+    for expected in ["Take\u{2026}2 copy", "Take 1\u{2026}copy", "Take 1 copy 2"] {
+        assert!(
+            shown.iter().any(|s| s == expected),
+            "{expected} on a strip: {shown:?}"
+        );
+    }
+    assert!(
+        shown
+            .iter()
+            .all(|s| s.matches('\u{2026}').count() <= 1 && !s.contains("...")),
+        "{shown:?}"
+    );
 }
 
 // A take routed to a long-named bus read "Long…lipsis" on its strip's
@@ -1181,7 +1237,7 @@ mod deleting_a_bus_asks_first {
         let title = text_at(&mut ui, "Lead Vox", 0).expect("the bus strip");
         ui.point_at(title.center());
         let _ = ui.simulate([right_press(), right_release()]);
-        ui.click(nth("Delete", 0)).expect("the menu's delete");
+        ui.click(nth(DELETE_BUS, 0)).expect("the menu's delete");
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             vec![Message::SelectBus { id: "b1".into() }, delete()]
@@ -1211,7 +1267,7 @@ mod deleting_a_bus_asks_first {
         let title = text_at(&mut ui, "Lead Vox", 0).expect("the bus strip");
         ui.point_at(title.center());
         let _ = ui.simulate([right_press(), right_release()]);
-        ui.click(nth("Rename", 0)).expect("Rename");
+        ui.click(nth(RENAME, 0)).expect("Rename");
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             vec![
@@ -1231,22 +1287,22 @@ mod deleting_a_bus_asks_first {
         let title = text_at(&mut ui, "Lead Vox", 0).expect("the bus strip");
         ui.point_at(title.center());
         let _ = ui.simulate([right_press(), right_release()]);
-        assert!(text_at(&mut ui, "Rename", 0).is_some());
+        assert!(text_at(&mut ui, RENAME, 0).is_some());
         // The "+ Bus" button sits under the barrier, which dismisses on a
         // tap's release (`ModalBarrier`), not its press.
         let add = text_at(&mut ui, ADD_BUS_LABEL, 0).expect("the add-bus tile");
         ui.point_at(add.center());
         let _ = ui.simulate([press()]);
-        assert!(text_at(&mut ui, "Rename", 0).is_some(), "still open");
+        assert!(text_at(&mut ui, RENAME, 0).is_some(), "still open");
         let _ = ui.simulate([release()]);
-        assert!(text_at(&mut ui, "Rename", 0).is_none(), "closed");
+        assert!(text_at(&mut ui, RENAME, 0).is_none(), "closed");
         // A secondary click outside dismisses as well.
         ui.point_at(title.center());
         let _ = ui.simulate([right_press(), right_release()]);
-        assert!(text_at(&mut ui, "Rename", 0).is_some());
+        assert!(text_at(&mut ui, RENAME, 0).is_some());
         ui.point_at(add.center());
         let _ = ui.simulate([right_press(), right_release()]);
-        assert!(text_at(&mut ui, "Rename", 0).is_none(), "closed again");
+        assert!(text_at(&mut ui, RENAME, 0).is_none(), "closed again");
         // Only the bus each opening selected.
         assert!(ui
             .into_messages()

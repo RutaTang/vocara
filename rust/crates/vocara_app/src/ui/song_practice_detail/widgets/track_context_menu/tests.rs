@@ -42,8 +42,8 @@ fn hides_extract_backing_when_the_engine_is_unavailable() {
     // vm.separationAvailable, so an unavailable engine reaches the menu as
     // can_separate: false.
     let menu = TrackMenu::default();
-    assert!(!shows(track_context_menu(&menu), "Extract backing"));
-    assert!(!shows(track_context_menu(&menu), "Re-extract backing"));
+    assert!(!shows(track_context_menu(&menu), EXTRACT_BACKING));
+    assert!(!shows(track_context_menu(&menu), REEXTRACT_BACKING));
 }
 
 #[test]
@@ -52,12 +52,12 @@ fn shows_extract_backing_when_the_engine_is_available() {
         can_separate: true,
         ..TrackMenu::default()
     };
-    assert!(shows(track_context_menu(&menu), "Extract backing"));
+    assert!(shows(track_context_menu(&menu), EXTRACT_BACKING));
     let again = TrackMenu {
         reseparate: true,
         ..menu
     };
-    assert!(shows(track_context_menu(&again), "Re-extract backing"));
+    assert!(shows(track_context_menu(&again), REEXTRACT_BACKING));
 }
 
 #[test]
@@ -106,18 +106,122 @@ fn hides_add_audio_clip_on_a_backing_lane() {
 
 #[test]
 fn offers_export_clip_and_runs_the_action() {
-    let mut ui = simulator(clip_context_menu(true));
-    ui.click("Export clip…").expect("the row");
+    let mut ui = simulator(clip_context_menu(false));
+    ui.click(EXPORT_CLIP).expect("the row");
     assert_eq!(
         ui.into_messages().collect::<Vec<_>>(),
         vec![ClipAction::Export]
     );
 }
 
+// A backing lane is its one clip, and its clip menu acts on the track: it
+// read "Export clip…" and "Delete clip", and the delete removed the whole
+// backing. It now says what its lane menu says.
 #[test]
-fn omits_export_clip_when_no_export_action_is_wired() {
-    assert!(!shows(clip_context_menu(false), "Export clip…"));
-    assert!(shows(clip_context_menu(false), "Delete clip"));
+fn a_backing_lanes_clip_menu_names_the_track_it_acts_on() {
+    for (label, action) in [
+        (EXPORT_AUDIO, ClipAction::Export),
+        (DELETE_TRACK, ClipAction::Delete),
+    ] {
+        let mut ui = simulator(clip_context_menu(true));
+        ui.click(label).expect(label);
+        assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![action]);
+    }
+    for clip_only in [EXPORT_CLIP, DELETE_CLIP] {
+        assert!(!shows(clip_context_menu(true), clip_only), "{clip_only}");
+    }
+    // The backing's lane menu says the same.
+    let lane = TrackMenu {
+        can_export: true,
+        ..TrackMenu::default()
+    };
+    assert!(shows(track_context_menu(&lane), EXPORT_AUDIO));
+    assert!(shows(track_context_menu(&lane), DELETE_TRACK));
+    // A take's clip menu still names the clip.
+    assert!(shows(clip_context_menu(false), DELETE_CLIP));
+}
+
+// A row that opens a dialog (a name, a confirmation, a file, a note's text,
+// a technique) ends in "…", as a macOS menu item that asks for more does;
+// one that acts at once does not. Every delete asked first and read
+// "Delete take" or "Delete", Rename's prompt followed "Rename".
+#[test]
+fn a_row_ends_in_an_ellipsis_exactly_when_a_dialog_follows() {
+    const ELLIPSIS: char = '\u{2026}';
+    let asks = [
+        RENAME,
+        EXTRACT_BACKING,
+        REEXTRACT_BACKING,
+        ADD_NOTE_AT_PLAYHEAD,
+        ADD_TECHNIQUE_AT_PLAYHEAD,
+        "Add audio clip at playhead\u{2026}",
+        EXPORT_TAKE,
+        EXPORT_AUDIO,
+        EXPORT_CLIP,
+        DELETE_TAKE,
+        DELETE_TRACK,
+        DELETE_BUS,
+        DELETE_CLIP,
+    ];
+    for label in asks {
+        assert!(label.ends_with(ELLIPSIS), "{label}");
+    }
+    let vocal = TrackMenu {
+        can_merge_down: true,
+        can_export: true,
+        ..vocal()
+    };
+    let backing = TrackMenu {
+        can_separate: true,
+        can_export: true,
+        ..TrackMenu::default()
+    };
+    let menus: [(Element<'static, ()>, &[&str]); 6] = [
+        (
+            track_context_menu(&vocal).map(|_| ()),
+            &[
+                RENAME,
+                ADD_NOTE_AT_PLAYHEAD,
+                ADD_TECHNIQUE_AT_PLAYHEAD,
+                "Add audio clip at playhead\u{2026}",
+                EXPORT_TAKE,
+                DELETE_TAKE,
+            ],
+        ),
+        (
+            track_context_menu(&backing).map(|_| ()),
+            &[RENAME, EXTRACT_BACKING, EXPORT_AUDIO, DELETE_TRACK],
+        ),
+        (strip_track_menu(&vocal).map(|_| ()), &[RENAME, DELETE_TAKE]),
+        (
+            bus_context_menu(&BusMenu::default()).map(|_| ()),
+            &[RENAME, DELETE_BUS],
+        ),
+        (
+            clip_context_menu(false).map(|_| ()),
+            &[EXPORT_CLIP, DELETE_CLIP],
+        ),
+        (
+            clip_context_menu(true).map(|_| ()),
+            &[EXPORT_AUDIO, DELETE_TRACK],
+        ),
+    ];
+    for (menu, labels) in menus {
+        let mut ui = simulator(menu);
+        for label in labels {
+            assert!(ui.find(*label).is_ok(), "{label}");
+        }
+    }
+    // The rows that act at once take none.
+    for now in [
+        "Duplicate",
+        "Split at playhead",
+        "Merge with take below",
+        "Re-analyze waveform",
+    ] {
+        assert!(!now.ends_with(ELLIPSIS));
+        assert!(shows(track_context_menu(&vocal), now), "{now}");
+    }
 }
 
 // ------------------------------------------------------- the rows
@@ -125,8 +229,8 @@ fn omits_export_clip_when_no_export_action_is_wired() {
 #[test]
 fn vocal_only_rows_follow_the_lane_kind() {
     let rows = [
-        "Add note at playhead",
-        "Add technique at playhead",
+        ADD_NOTE_AT_PLAYHEAD,
+        ADD_TECHNIQUE_AT_PLAYHEAD,
         "Add audio clip at playhead…",
         "Duplicate",
         "Split at playhead",
@@ -157,14 +261,17 @@ fn vocal_only_rows_follow_the_lane_kind() {
         "Merge with take below"
     ));
     // The delete row names what goes.
-    assert!(shows(track_context_menu(&vocal()), "Delete take"));
-    assert!(shows(track_context_menu(&TrackMenu::default()), "Delete"));
+    assert!(shows(track_context_menu(&vocal()), DELETE_TAKE));
+    assert!(shows(
+        track_context_menu(&TrackMenu::default()),
+        DELETE_TRACK
+    ));
     assert!(!shows(
         track_context_menu(&TrackMenu::default()),
-        "Delete take"
+        DELETE_TAKE
     ));
     // Always: the color caption, rename and re-analyze.
-    for row in ["Color", "Rename", "Re-analyze waveform"] {
+    for row in ["Color", RENAME, "Re-analyze waveform"] {
         assert!(shows(track_context_menu(&vocal()), row), "{row}");
     }
 }
@@ -177,15 +284,15 @@ fn each_row_reports_its_action() {
         ..vocal()
     };
     for (label, action) in [
-        ("Rename", TrackAction::Rename),
-        ("Add note at playhead", TrackAction::AddNote),
-        ("Add technique at playhead", TrackAction::AddTechnique),
+        (RENAME, TrackAction::Rename),
+        (ADD_NOTE_AT_PLAYHEAD, TrackAction::AddNote),
+        (ADD_TECHNIQUE_AT_PLAYHEAD, TrackAction::AddTechnique),
         ("Duplicate", TrackAction::Duplicate),
         ("Split at playhead", TrackAction::Split),
         ("Merge with take below", TrackAction::MergeDown),
-        ("Export take…", TrackAction::Export),
+        (EXPORT_TAKE, TrackAction::Export),
         ("Re-analyze waveform", TrackAction::Reanalyze),
-        ("Delete take", TrackAction::Delete),
+        (DELETE_TAKE, TrackAction::Delete),
     ] {
         let mut ui = simulator(track_context_menu(&menu));
         ui.click(label).expect(label);
@@ -195,7 +302,7 @@ fn each_row_reports_its_action() {
         can_separate: true,
         ..TrackMenu::default()
     }));
-    ui.click("Extract backing").expect("the row");
+    ui.click(EXTRACT_BACKING).expect("the row");
     assert_eq!(
         ui.into_messages().collect::<Vec<_>>(),
         vec![TrackAction::Separate]
@@ -205,9 +312,9 @@ fn each_row_reports_its_action() {
 #[test]
 fn the_bus_menu_offers_color_rename_duplicate_and_delete() {
     for (label, action) in [
-        ("Rename", BusAction::Rename),
+        (RENAME, BusAction::Rename),
         ("Duplicate", BusAction::Duplicate),
-        ("Delete", BusAction::Delete),
+        (DELETE_BUS, BusAction::Delete),
     ] {
         let mut ui = simulator(bus_context_menu(&BusMenu::default()));
         assert!(ui.find("Color").is_ok());
@@ -217,7 +324,7 @@ fn the_bus_menu_offers_color_rename_duplicate_and_delete() {
     for absent in [
         "Split at playhead",
         "Re-analyze waveform",
-        "Add note at playhead",
+        ADD_NOTE_AT_PLAYHEAD,
     ] {
         assert!(!shows(bus_context_menu(&BusMenu::default()), absent));
     }
@@ -340,7 +447,7 @@ fn a_swatch_answers_the_pointer() {
 #[test]
 fn the_menu_is_its_fixed_width() {
     let mut ui = menu_ui(&vocal());
-    let rename = ui.find("Rename").expect("the row").bounds();
+    let rename = ui.find(RENAME).expect("the row").bounds();
     // The row's label starts after the menu's padding, the row's 8 px
     // inset, a 14 px icon and an 8 px gap; the row is 26 px tall, its label
     // centred in it.
@@ -708,7 +815,7 @@ fn the_host_pops_the_menu_where_it_was_right_clicked() {
     // The screen opens the menu: its card's top-left is at the press (the
     // first row's label [`LABEL_IN`] in from it).
     let rename = ui
-        .find(host_view(true), "Rename")
+        .find(host_view(true), RENAME)
         .expect("the menu is open")
         .bounds();
     assert!((rename.x - (150.0 + LABEL_IN)).abs() < 0.5, "{rename:?}");
@@ -767,12 +874,12 @@ fn a_menu_opened_near_the_corner_is_pulled_inside_the_window() {
     };
     ui.point_at(Point::new(990.0, 790.0));
     assert_eq!(ui.run(view(false), right_click()), vec![Host::Open]);
-    let rename = ui.find(view(true), "Rename").expect("open").bounds();
+    let rename = ui.find(view(true), RENAME).expect("open").bounds();
     assert!(
         (rename.x - (1000.0 - 8.0 - MENU_WIDTH + LABEL_IN)).abs() < 0.5,
         "{rename:?}"
     );
-    let delete = ui.find(view(true), "Delete take").expect("open").bounds();
+    let delete = ui.find(view(true), DELETE_TAKE).expect("open").bounds();
     assert!(delete.y + delete.height < 800.0 - 8.0, "{delete:?}");
 }
 

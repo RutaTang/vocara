@@ -60,7 +60,7 @@ use iced::alignment::Vertical;
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, canvas as canvas_widget, column, container, responsive, row, stack, Space,
+    button, canvas as canvas_widget, column, container, mouse_area, responsive, row, stack, Space,
 };
 use iced::{
     mouse, window, Border, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer,
@@ -3006,8 +3006,12 @@ fn range_bar<'a>(style: MarkerStyle, on_tap: Message) -> Element<'a, Message> {
 }
 
 /// A chip's face as a button reporting `on_tap`, drawing nothing of its own.
+/// A right-click (a Control-click comes as one) reports it too: it opens
+/// what a click opens, the note's editor, the marker's menu or a cluster's
+/// list, the menus at the pointer. It did nothing, though a right-click on
+/// the lane's clip or the lane opens their menus.
 fn chip_button<'a>(face: Element<'a, Message>, on_tap: Message) -> Element<'a, Message> {
-    button(face)
+    let button = button(face)
         .padding(0)
         .height(Length::Fill)
         .style(|_: &Theme, _| button::Style {
@@ -3017,8 +3021,8 @@ fn chip_button<'a>(face: Element<'a, Message>, on_tap: Message) -> Element<'a, M
             shadow: Shadow::default(),
             snap: false,
         })
-        .on_press(on_tap)
-        .into()
+        .on_press(on_tap.clone());
+    mouse_area(button).on_right_press(on_tap).into()
 }
 
 /// The background gesture of a marker lane (`GestureDetector(onTapUp,

@@ -223,6 +223,26 @@ pub enum TrackAction {
     Delete,
 }
 
+/// The lane menus' rows that open a dialog end in "…", as a macOS menu
+/// item does that asks for more before it acts (a name, a confirmation, a
+/// file, a note's text, a technique); the others act at once. Each delete
+/// names what goes: the clip menu's "Delete clip" on a backing lane deleted
+/// the whole backing, and the lanes' "Delete" did not say which.
+pub const RENAME: &str = "Rename\u{2026}";
+pub const ADD_NOTE_AT_PLAYHEAD: &str = "Add note at playhead\u{2026}";
+pub const ADD_TECHNIQUE_AT_PLAYHEAD: &str = "Add technique at playhead\u{2026}";
+pub const EXTRACT_BACKING: &str = "Extract backing\u{2026}";
+pub const REEXTRACT_BACKING: &str = "Re-extract backing\u{2026}";
+pub const EXPORT_TAKE: &str = "Export take\u{2026}";
+pub const EXPORT_AUDIO: &str = "Export audio\u{2026}";
+pub const EXPORT_CLIP: &str = "Export clip\u{2026}";
+pub const DELETE_TAKE: &str = "Delete take\u{2026}";
+/// A backing lane's delete: the dialog that follows says it removes "the
+/// track", as its rename prompt calls it one.
+pub const DELETE_TRACK: &str = "Delete track\u{2026}";
+pub const DELETE_BUS: &str = "Delete bus\u{2026}";
+pub const DELETE_CLIP: &str = "Delete clip\u{2026}";
+
 /// `showTrackContextMenu`'s menu: the color grid, Rename, the backing's
 /// extract, the vocal-take actions, export, re-analyze, and delete.
 pub fn track_context_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
@@ -233,15 +253,15 @@ pub fn track_context_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
             TrackAction::PickColor
         ),
         menu_divider(),
-        menu_row(Some(Icon::Pencil), "Rename", TrackAction::Rename),
+        menu_row(Some(Icon::Pencil), RENAME, TrackAction::Rename),
     ];
     if menu.can_separate {
         rows = rows.push(menu_row(
             Some(Icon::WandSparkles),
             if menu.reseparate {
-                "Re-extract backing"
+                REEXTRACT_BACKING
             } else {
-                "Extract backing"
+                EXTRACT_BACKING
             },
             TrackAction::Separate,
         ));
@@ -252,12 +272,12 @@ pub fn track_context_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
         rows = rows
             .push(menu_row(
                 Some(Icon::StickyNote),
-                "Add note at playhead",
+                ADD_NOTE_AT_PLAYHEAD,
                 TrackAction::AddNote,
             ))
             .push(menu_row(
                 Some(Icon::Waypoints),
-                "Add technique at playhead",
+                ADD_TECHNIQUE_AT_PLAYHEAD,
                 TrackAction::AddTechnique,
             ))
             .push(menu_row(
@@ -289,9 +309,9 @@ pub fn track_context_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
         rows = rows.push(menu_row(
             Some(Icon::Download),
             if menu.is_vocal {
-                "Export take…"
+                EXPORT_TAKE
             } else {
-                "Export audio…"
+                EXPORT_AUDIO
             },
             TrackAction::Export,
         ));
@@ -303,19 +323,18 @@ pub fn track_context_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
             TrackAction::Reanalyze,
         ))
         .push(menu_divider())
-        .push(
-            MenuRow::new(
-                if menu.is_vocal {
-                    "Delete take"
-                } else {
-                    "Delete"
-                },
-                TrackAction::Delete,
-            )
-            .icon(Icon::Trash2)
-            .danger(true),
-        );
+        .push(delete_track_row(menu.is_vocal));
     menu_card(rows, MENU_WIDTH)
+}
+
+/// A lane's delete row, by what it deletes: a take, or a backing track.
+fn delete_track_row(is_vocal: bool) -> MenuRow<TrackAction> {
+    MenuRow::new(
+        if is_vocal { DELETE_TAKE } else { DELETE_TRACK },
+        TrackAction::Delete,
+    )
+    .icon(Icon::Trash2)
+    .danger(true)
 }
 
 /// A mixer strip's take menu: the lane menu's colour grid, Rename,
@@ -330,7 +349,7 @@ pub fn strip_track_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
             TrackAction::PickColor
         ),
         menu_divider(),
-        menu_row(Some(Icon::Pencil), "Rename", TrackAction::Rename),
+        menu_row(Some(Icon::Pencil), RENAME, TrackAction::Rename),
     ];
     if menu.is_vocal {
         rows = rows.push(menu_row(
@@ -339,18 +358,9 @@ pub fn strip_track_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
             TrackAction::Duplicate,
         ));
     }
-    rows = rows.push(menu_divider()).push(
-        MenuRow::new(
-            if menu.is_vocal {
-                "Delete take"
-            } else {
-                "Delete"
-            },
-            TrackAction::Delete,
-        )
-        .icon(Icon::Trash2)
-        .danger(true),
-    );
+    rows = rows
+        .push(menu_divider())
+        .push(delete_track_row(menu.is_vocal));
     menu_card(rows, MENU_WIDTH)
 }
 
@@ -385,10 +395,10 @@ pub fn bus_context_menu<'a>(menu: &BusMenu) -> Element<'a, BusAction> {
             BusAction::PickColor
         ),
         menu_divider(),
-        menu_row(Some(Icon::Pencil), "Rename", BusAction::Rename),
+        menu_row(Some(Icon::Pencil), RENAME, BusAction::Rename),
         menu_row(Some(Icon::Copy), "Duplicate", BusAction::Duplicate),
         menu_divider(),
-        MenuRow::new("Delete", BusAction::Delete)
+        MenuRow::new(DELETE_BUS, BusAction::Delete)
             .icon(Icon::Trash2)
             .danger(true),
     ];
@@ -453,21 +463,22 @@ pub enum ClipAction {
 }
 
 /// `showClipContextMenu`'s menu for a single clip: export (the per-clip
-/// escape hatch for multi-clip lanes), when the screen wires it, and delete.
-pub fn clip_context_menu<'a>(can_export: bool) -> Element<'a, ClipAction> {
-    let mut rows = Column::new();
-    if can_export {
-        rows = rows.push(menu_row(
-            Some(Icon::Download),
-            "Export clip…",
-            ClipAction::Export,
-        ));
-    }
-    rows = rows.push(
-        MenuRow::new("Delete clip", ClipAction::Delete)
+/// escape hatch for multi-clip lanes) and delete. On a `backing` lane,
+/// which is its one clip, they act on the track, and say so as its lane
+/// menu does: "Export audio…" and "Delete track…". It read "Export clip…"
+/// and "Delete clip", and the delete removed the whole backing.
+pub fn clip_context_menu<'a>(backing: bool) -> Element<'a, ClipAction> {
+    let (export, delete) = if backing {
+        (EXPORT_AUDIO, DELETE_TRACK)
+    } else {
+        (EXPORT_CLIP, DELETE_CLIP)
+    };
+    let rows = column![
+        menu_row(Some(Icon::Download), export, ClipAction::Export),
+        MenuRow::new(delete, ClipAction::Delete)
             .icon(Icon::Trash2)
             .danger(true),
-    );
+    ];
     menu_card(rows, MENU_WIDTH)
 }
 

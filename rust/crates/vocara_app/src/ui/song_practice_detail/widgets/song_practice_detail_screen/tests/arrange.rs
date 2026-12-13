@@ -129,7 +129,7 @@ fn the_delete_clip_question_reads_tenths_where_the_second_is_not_enough() {
             track_id: "t1".into(),
             message: track_row::Message::ClipContextMenu(clip.into()),
         });
-        h.click("Delete clip");
+        h.click(DELETE_CLIP);
         let Dialog::Confirm(confirm) = h.dialog() else {
             panic!("a confirmation");
         };
@@ -204,7 +204,7 @@ fn the_interpretation_menu_opens_under_its_button_wherever_it_is_pressed() {
     h.feed(messages);
     assert_eq!(h.screen.open_menu(), Some(&OpenMenu::Interpretations));
     let row = ui
-        .find(h.screen.view(), nth("New interpretation", 0))
+        .find(h.screen.view(), nth(NEW_INTERPRETATION, 0))
         .expect("the menu")
         .bounds();
     assert!(
@@ -409,7 +409,7 @@ fn a_click_on_a_buss_lane_selects_it_and_a_right_click_opens_its_menu() {
     assert_eq!(h.vm().selected_bus_id(), Some("a"));
     // At the click, not at the header.
     let menu = ui
-        .find(h.screen.view(), "Rename")
+        .find(h.screen.view(), RENAME)
         .expect("the bus menu")
         .bounds();
     assert!(menu.x > label.x + track_row::TRACK_HEADER_W, "{menu:?}");
@@ -479,6 +479,66 @@ fn a_mixer_strips_menu_runs_its_lanes_actions() {
         .fx_buses
         .iter()
         .any(|b| b.color_value == Some(0xFFB48FD0)));
+}
+
+// An interpretation could be renamed to another's name, and its menu then
+// read two rows alike; a bus's output and send menus too. Their name
+// dialogs refuse another's name, its case and spaces aside, but not their
+// own; a take may share a name, as a DAW's tracks may.
+#[test]
+fn a_name_dialog_refuses_another_interpretations_or_buss_name() {
+    let mut p = practice(vec![take("t1", "Take 1"), take("t2", "Take 2")]);
+    p.versions = vec![
+        Arc::new(TakeVersion::new("v1", "Belted", at())),
+        Arc::new(TakeVersion::new("v2", "Soft", at())),
+    ];
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    h.click("Belted");
+    h.send(Message::InterpretationMenu(InterpretationAction::Rename));
+    let Dialog::Prompt(rename) = h.dialog.take().expect("a dialog").dialog else {
+        panic!("a prompt");
+    };
+    assert!(rename.refusal(" soft ").is_some());
+    assert_eq!(rename.refusal("BELTED"), None, "its own name");
+    h.click("Belted");
+    h.send(Message::InterpretationMenu(InterpretationAction::Create));
+    let Dialog::Prompt(create) = h.dialog.take().expect("a dialog").dialog else {
+        panic!("a prompt");
+    };
+    assert!(create.refusal("belted").is_some() && create.refusal("Soft").is_some());
+
+    h.send(Message::NewBus);
+    h.settle();
+    h.send(Message::NewBus);
+    h.settle();
+    let buses: Vec<(String, String)> = h
+        .practice()
+        .fx_buses
+        .iter()
+        .map(|b| (b.id.clone(), b.name.clone()))
+        .collect();
+    let strip = |m: mixer_strip::Message| Message::Dock(bottom_dock::Message::Mixer(m));
+    h.send(strip(mixer_strip::Message::BusMenu {
+        id: buses[1].0.clone(),
+        action: BusAction::Rename,
+    }));
+    let Dialog::Prompt(rename) = h.dialog.take().expect("a dialog").dialog else {
+        panic!("a prompt");
+    };
+    assert!(rename.refusal(&buses[0].1.to_uppercase()).is_some());
+    assert_eq!(rename.refusal(&buses[1].1), None, "its own name");
+
+    h.send(strip(mixer_strip::Message::TrackMenu {
+        id: "t2".into(),
+        action: TrackAction::Rename,
+    }));
+    let Dialog::Prompt(rename) = h.dialog.take().expect("a dialog").dialog else {
+        panic!("a prompt");
+    };
+    assert_eq!(rename.refusal("Take 1"), None, "takes may share a name");
 }
 
 // A double click on a take's name in its header asks for its new name.
@@ -805,7 +865,7 @@ fn the_delete_clip_question_names_the_clip_by_its_take_and_start() {
             track_id: "t1".into(),
             message: track_row::Message::ClipContextMenu(clip.into()),
         });
-        h.click("Delete clip");
+        h.click(DELETE_CLIP);
         let Dialog::Confirm(confirm) = h.dialog() else {
             panic!("a confirmation");
         };
@@ -860,7 +920,7 @@ fn the_delete_clip_question_counts_the_notes_and_markers_the_clip_owns() {
             track_id: "t1".into(),
             message: track_row::Message::ClipContextMenu(clip.into()),
         });
-        h.click("Delete clip");
+        h.click(DELETE_CLIP);
         let Dialog::Confirm(confirm) = h.dialog() else {
             panic!("a confirmation");
         };
@@ -1180,7 +1240,7 @@ fn notes_and_markers_past_the_audio_stay_on_their_lanes_as_deletes_fit_the_timel
         track_id: "t2".into(),
         message: track_row::Message::ClipContextMenu("late".into()),
     });
-    h.click("Delete clip");
+    h.click(DELETE_CLIP);
     h.answer(DialogResult::Confirmed(true));
     h.settle();
     assert_eq!(h.track("t2").clips.len(), 1, "the later clip went");

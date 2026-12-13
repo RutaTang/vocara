@@ -252,13 +252,20 @@ pub enum OpenMenu {
 pub enum InterpretationAction {
     /// Show and play this interpretation (`versions.setActive`).
     SetActive(String),
-    /// "New interpretation": ask for a name, then create it.
+    /// [`NEW_INTERPRETATION`]: ask for a name, then create it.
     Create,
-    /// "Rename": ask for a new name for the active one.
+    /// "Rename…" (`track_context_menu::RENAME`): ask for a new name for
+    /// the active one.
     Rename,
-    /// "Delete": ask, then delete the active one.
+    /// [`DELETE_INTERPRETATION`]: ask, then delete the active one.
     Delete,
 }
+
+/// The interpretation dropdown's create and delete rows. Each asks first
+/// (a name, a confirmation), so each ends in "…", as the lane menus' rows
+/// that ask do; the delete names what goes, as theirs do.
+pub const NEW_INTERPRETATION: &str = "New interpretation\u{2026}";
+pub const DELETE_INTERPRETATION: &str = "Delete interpretation\u{2026}";
 
 /// What a studio dialog the screen asked was for.
 #[derive(Debug, Clone, PartialEq, Eq)]

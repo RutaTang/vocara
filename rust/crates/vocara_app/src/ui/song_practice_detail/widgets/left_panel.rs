@@ -105,9 +105,19 @@ pub const RAIL_WIDTH: f32 = 34.0;
 
 /// Below this body height the pinned-footer layout cannot fit its fixed
 /// chrome (take header + channel-strip footer) and would overflow; the strip
-/// falls back to scrolling as one column instead. Generous on purpose: near
-/// this height the FX list has no usable room anyway (`_kMinPinnedHeight`).
+/// falls back to scrolling above its footer instead ([`short_strip`]).
+/// Generous on purpose: near this height the FX list has no usable room
+/// anyway (`_kMinPinnedHeight`).
 pub const MIN_PINNED_HEIGHT: f32 = 420.0;
+
+/// Below [`MIN_PINNED_HEIGHT`] the strip above the footer scrolls, the
+/// footer and the "Output" row pinned under it (about 96 px), down to this
+/// body height; below it, too short to leave the scrolling part any room,
+/// the whole strip scrolls. At 1100 × 720 with the mixer open (a body under
+/// 300 px), and at the smallest window with it open (under 200), all of it
+/// scrolled and the footer lay under the fold, a fading scrollbar the only
+/// sign that it was there.
+pub const MIN_FOOTER_PINNED_HEIGHT: f32 = 150.0;
 
 /// The FX panel's fixed window inside the scrolling column (it needs a
 /// bounded height), and the dry backing's message's.
@@ -981,13 +991,12 @@ fn take_body<'a, M: Clone + 'a>(
             pan: track.pan,
             volume: track.volume,
         };
-        let routing = is_vocal.then(|| routing_section(insp, &strip, on));
         let footer = channel_footer(&strip, on);
         let dry = || empty("Backing track plays dry, with no effects.", true, false);
         if size.height < MIN_PINNED_HEIGHT {
-            // Degenerate height (tiny window with the dock open): scroll the
-            // whole strip. The FX panel needs a bounded height, so it gets a
-            // fixed window inside the scrolling column.
+            // Short (a small window with the dock open): the strip scrolls
+            // above its footer. The FX panel needs a bounded height, so it
+            // gets a fixed window inside the scrolling column.
             let middle: Element<'a, M> = if is_vocal {
                 container(fx_panel())
                     .width(Length::Fill)
@@ -999,8 +1008,10 @@ fn take_body<'a, M: Clone + 'a>(
                     .height(SCROLLED_DRY_HEIGHT)
                     .into()
             };
-            scrolled(column![identity, middle].extend(routing).push(footer))
+            let routing = is_vocal.then(|| routing_rows(insp, &strip, on));
+            short_strip(size, column![identity, middle], routing, footer)
         } else {
+            let routing = is_vocal.then(|| routing_section(insp, &strip, on));
             let middle: Element<'a, M> = if is_vocal {
                 container(fx_panel())
                     .width(Length::Fill)
@@ -1053,17 +1064,18 @@ fn bus_body<'a, M: Clone + 'a>(
             pan: bus.pan,
             volume: bus.volume,
         };
-        let routing = routing_section(insp, &strip, on);
         let footer = channel_footer(&strip, on);
-        // The take strip's degenerate-height fallback, for the same reason:
-        // pinned, the header and footer overflowed a short panel and pushed
-        // the bus's fader, mute/solo and pan under the dock.
+        // The take strip's short layout, for the same reason: pinned, the
+        // header and footer overflowed a short panel and pushed the bus's
+        // fader, mute/solo and pan under the dock.
         if size.height < MIN_PINNED_HEIGHT {
             let fx = container(fx_panel())
                 .width(Length::Fill)
                 .height(SCROLLED_FX_HEIGHT);
-            scrolled(column![identity, fx, routing, footer])
+            let routing = routing_rows(insp, &strip, on);
+            short_strip(size, column![identity, fx], Some(routing), footer)
         } else {
+            let routing = routing_section(insp, &strip, on);
             let fx = container(fx_panel())
                 .width(Length::Fill)
                 .height(Length::Fill);
@@ -1074,6 +1086,34 @@ fn bus_body<'a, M: Clone + 'a>(
         }
     })
     .into()
+}
+
+/// A strip shorter than [`MIN_PINNED_HEIGHT`]: `top` (its identity and FX)
+/// and its sends scroll, its "Output" row and `footer` pinned under them,
+/// as the tall strip pins its footer; below [`MIN_FOOTER_PINNED_HEIGHT`]
+/// all of it scrolls.
+fn short_strip<'a, M: 'a>(
+    size: Size,
+    top: Column<'a, M>,
+    routing: Option<RoutingRows<'a, M>>,
+    footer: Element<'a, M>,
+) -> Element<'a, M> {
+    let (sends, output) = match routing {
+        Some(RoutingRows { sends, output }) => (sends, Some(output)),
+        None => (Vec::new(), None),
+    };
+    if size.height < MIN_FOOTER_PINNED_HEIGHT {
+        let routing = (!sends.is_empty() || output.is_some())
+            .then(|| routing_block(sends.into_iter().chain(output)));
+        return scrolled(top.extend(routing).push(footer));
+    }
+    let sends = (!sends.is_empty()).then(|| routing_block(sends));
+    column![scrolled(top.extend(sends))]
+        .extend(output.map(|row| routing_block([row])))
+        .push(footer)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 /// The strip as one scrolling column.
@@ -1293,9 +1333,38 @@ fn routing_section<'a, M: Clone + 'a>(
     strip: &Strip<'a>,
     on: fn(Message) -> M,
 ) -> Element<'a, M> {
+    let RoutingRows { sends, output } = routing_rows(insp, strip, on);
+    routing_block(sends.into_iter().chain([output]))
+}
+
+/// The routing's rows: its sends' and the empty slot's, and the "Output"
+/// row, which a short strip pins with its footer ([`short_strip`]).
+struct RoutingRows<'a, M> {
+    sends: Vec<Element<'a, M>>,
+    output: Element<'a, M>,
+}
+
+/// `rows` of the routing under a hairline, inset.
+fn routing_block<'a, M: 'a>(rows: impl IntoIterator<Item = Element<'a, M>>) -> Element<'a, M> {
+    column![
+        hline(HAIRLINE),
+        container(Column::with_children(rows).spacing(8).width(Length::Fill))
+            .width(Length::Fill)
+            .padding([10.0, INSET]),
+    ]
+    .width(Length::Fill)
+    .into()
+}
+
+/// [`routing_section`]'s rows.
+fn routing_rows<'a, M: Clone + 'a>(
+    insp: Inspector<'a>,
+    strip: &Strip<'a>,
+    on: fn(Message) -> M,
+) -> RoutingRows<'a, M> {
     let sends = strip.sends;
     let channel = &strip.channel;
-    let mut col = Column::new().spacing(8).width(Length::Fill);
+    let mut rows: Vec<Element<'a, M>> = Vec::new();
     for (i, send) in sends.iter().enumerate() {
         let menu = InspectorMenu::RetargetSend(channel.clone(), i);
         let opened = open_menu(
@@ -1344,19 +1413,22 @@ fn routing_section<'a, M: Clone + 'a>(
             .icon_size(12.0)
             .tooltip(REMOVE_SEND)
             .into();
-        col = col.push(column![
-            routing_row(if i == 0 { "Send" } else { "" }, target, level),
-            row![
-                Space::new().width(PARAMETER_LABEL_WIDTH),
-                container(slider).width(Length::Fill),
-                container(remove)
-                    .width(PARAMETER_VALUE_WIDTH)
-                    .align_x(Horizontal::Right),
+        rows.push(
+            column![
+                routing_row(if i == 0 { "Send" } else { "" }, target, level),
+                row![
+                    Space::new().width(PARAMETER_LABEL_WIDTH),
+                    container(slider).width(Length::Fill),
+                    container(remove)
+                        .width(PARAMETER_VALUE_WIDTH)
+                        .align_x(Horizontal::Right),
+                ]
+                .spacing(8)
+                .height(height::PANEL_BUTTON)
+                .align_y(Vertical::Center),
             ]
-            .spacing(8)
-            .height(height::PANEL_BUTTON)
-            .align_y(Vertical::Center),
-        ]);
+            .into(),
+        );
     }
     if can_add_send(sends, strip.dest, &strip.targets) {
         let addable = addable_targets(sends, strip.dest, &strip.targets);
@@ -1372,7 +1444,7 @@ fn routing_section<'a, M: Clone + 'a>(
             },
             SEND_MENU_WIDTH,
         );
-        col = col.push(routing_row(
+        rows.push(routing_row(
             if sends.is_empty() { "Send" } else { "" },
             menu_popup(EMPTY_SLOT.to_string(), true, menu, opened, on),
             Space::new().into(),
@@ -1395,17 +1467,15 @@ fn routing_section<'a, M: Clone + 'a>(
         },
         OUTPUT_MENU_WIDTH,
     );
-    col = col.push(routing_row(
+    let output = routing_row(
         "Output",
         menu_popup(output_name(dest, insp.fx_buses), false, menu, opened, on),
         Space::new().into(),
-    ));
-    column![
-        hline(HAIRLINE),
-        container(col).width(Length::Fill).padding([10.0, INSET]),
-    ]
-    .width(Length::Fill)
-    .into()
+    );
+    RoutingRows {
+        sends: rows,
+        output,
+    }
 }
 
 /// The empty send slot's pop-up text.

@@ -141,7 +141,7 @@ fn delete_and_backspace_ask_to_delete_the_selected_clip_as_its_menu_does() {
         track_id: "t1".into(),
         message: track_row::Message::ClipContextMenu(clip.clone()),
     });
-    h.click("Delete clip");
+    h.click(DELETE_CLIP);
     let Dialog::Confirm(by_menu) = h.dialog().clone() else {
         panic!("a confirmation");
     };

@@ -270,7 +270,7 @@ fn the_interpretation_switcher_opens_its_menu() {
         .expect("an interpretation");
     // The pop-up reads the active interpretation.
     click(&mut app, &active);
-    assert!(shows(&app, "New interpretation"));
+    assert!(shows(&app, NEW_INTERPRETATION));
     assert!(shows(&app, &active), "the seeded interpretation is listed");
 }
 

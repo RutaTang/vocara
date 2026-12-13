@@ -42,7 +42,9 @@ use vocara_services::audio_dsp::{compute_spectrogram, compute_voice_metrics, Ana
 use super::*;
 use crate::ui::core::theme::app_theme;
 use crate::ui::song_practice_detail::widgets::live_spectrogram::tests::{raster, sine, Raster};
-use crate::ui::song_practice_detail::widgets::live_ui::{move_to, press, redraw, release, LiveUi};
+use crate::ui::song_practice_detail::widgets::live_ui::{
+    move_to, press, redraw, release, right_click, LiveUi,
+};
 
 const SR: i64 = 48000;
 const HOP: i64 = 512;
@@ -613,6 +615,52 @@ fn a_press_on_a_chip_is_the_chips_not_the_lanes() {
         [move_to(x, LANE_CY), press(), release()],
     );
     assert!(matches!(messages.as_slice(), [Message::EditNote(id)] if id == "n1"));
+}
+
+// A right-click (a Control-click comes as one) on a note's pill, a
+// technique marker's, a range's or a cluster's did nothing, though one on
+// the lane's clip opens its menu. It opens what a click opens: the note's
+// editor, the marker's menu, the cluster's list.
+#[test]
+fn a_right_click_on_a_chip_opens_what_a_click_opens() {
+    let mut t = annotated(0, 1000);
+    t.notes.push(note("n3", 1500, None, "close"));
+    t.notes.push(note("n4", 1510, None, "by"));
+    let mut ui = LiveUi::new(Size::new(LANE_W, 56.0));
+    // 10 px into the chip of what starts at `ms` of the 2 s window.
+    let x = |ms: f32| TRACK_HEADER_W + (LANE_W - TRACK_HEADER_W) * ms / 2000.0 + 10.0;
+    let mut right = |lane: Element<'_, Message>, ms: f32| {
+        let [down, up] = right_click();
+        ui.run(lane, [move_to(x(ms), LANE_CY), down, up])
+    };
+    let opened = right(notes_lane(&t, 2000, 0, 0), 200.0);
+    assert!(
+        matches!(opened.as_slice(), [Message::EditNote(id)] if id == "n1"),
+        "{opened:?}"
+    );
+    let opened = right(notes_lane(&t, 2000, 0, 0), 600.0);
+    assert!(
+        matches!(opened.as_slice(), [Message::EditNote(id)] if id == "n2"),
+        "the range: {opened:?}"
+    );
+    let opened = right(notes_lane(&t, 2000, 0, 0), 1500.0);
+    assert!(
+        matches!(opened.as_slice(), [Message::NoteCluster(ids)] if ids == &["n3", "n4"]),
+        "the cluster: {opened:?}"
+    );
+    let opened = right(technique_lane(&t, 2000, 0, 0), 100.0);
+    assert!(
+        matches!(opened.as_slice(), [Message::EditTechnique(id)] if id == "m1"),
+        "{opened:?}"
+    );
+    let opened = right(technique_lane(&t, 2000, 0, 0), 600.0);
+    assert!(
+        matches!(opened.as_slice(), [Message::EditTechnique(id)] if id == "m2"),
+        "the range: {opened:?}"
+    );
+    // The lane between them still takes none.
+    let opened = right(technique_lane(&t, 2000, 0, 0), 1200.0);
+    assert!(opened.is_empty(), "{opened:?}");
 }
 
 // A note at the lane's end was placed wholly past it: neither seen nor

@@ -105,6 +105,7 @@ use crate::ui::song_practice_detail::view_model::recording_controller::TakeAnaly
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::DockTab;
 use crate::ui::song_practice_detail::widgets::live_ui::{self, LiveUi};
 use crate::ui::song_practice_detail::widgets::mixer_strip;
+use crate::ui::song_practice_detail::widgets::track_context_menu::{DELETE_CLIP, RENAME};
 use crate::ui::song_practice_detail::widgets::track_row::TRACK_ROW_HEIGHT;
 use crate::ui::DialogRequest;
 
@@ -3662,7 +3663,7 @@ fn deleting_a_clip_asks_first_as_deleting_a_take_does() {
         track_id: "t1".into(),
         message: track_row::Message::ClipContextMenu("c2".into()),
     });
-    h.click("Delete clip");
+    h.click(DELETE_CLIP);
     let Dialog::Confirm(confirm) = h.dialog() else {
         panic!("a confirmation");
     };
@@ -3679,7 +3680,7 @@ fn deleting_a_clip_asks_first_as_deleting_a_take_does() {
         track_id: "t1".into(),
         message: track_row::Message::ClipContextMenu("c2".into()),
     });
-    h.click("Delete clip");
+    h.click(DELETE_CLIP);
     h.answer(DialogResult::Confirmed(true));
     h.settle();
     let clips: Vec<String> = h.track("t1").clips.iter().map(|c| c.id.clone()).collect();
@@ -3998,7 +3999,7 @@ fn a_cancelled_dialog_from_the_lyrics_editor_gives_it_the_keyboard_back() {
         track_id: "t1".into(),
         message: track_row::Message::ClipContextMenu("c2".into()),
     });
-    h.click("Delete clip");
+    h.click(DELETE_CLIP);
     let Dialog::Confirm(confirm) = h.dialog() else {
         panic!("a confirmation");
     };
@@ -4142,9 +4143,14 @@ fn paste_lyrics_opens_the_editor_on_the_clipboards_text() {
 }
 
 // playhead_repaint_test: 'deleting the backing's clip asks to delete the
-// backing' — a backing lane is its one clip.
+// backing' — a backing lane is its one clip. Its menu says so: it read
+// "Export clip…" and "Delete clip", as a take's clip menu does, and the
+// delete removed the whole backing.
 #[test]
 fn deleting_the_backings_clip_asks_to_delete_the_backing() {
+    use crate::ui::song_practice_detail::widgets::track_context_menu::{
+        DELETE_TRACK, EXPORT_AUDIO, EXPORT_CLIP,
+    };
     let mut p = practice(vec![take("t1", "Take 1")]);
     p.accompaniment = Some(Arc::new(backing()));
     let mut h = Harness::open(Setup {
@@ -4156,7 +4162,9 @@ fn deleting_the_backings_clip_asks_to_delete_the_backing() {
         track_id: "acc".into(),
         message: track_row::Message::ClipContextMenu(clip),
     });
-    h.click("Delete clip");
+    assert!(h.shows(EXPORT_AUDIO), "as the backing's lane menu reads");
+    assert!(!h.shows(EXPORT_CLIP) && !h.shows(DELETE_CLIP));
+    h.click(DELETE_TRACK);
     let Dialog::Confirm(confirm) = h.dialog() else {
         panic!("a confirmation");
     };
@@ -4176,7 +4184,7 @@ fn a_lanes_menu_offers_the_take_as_it_is_now_after_a_rename() {
         track_id: "t1".into(),
         message: track_row::Message::ContextMenu,
     });
-    h.click("Rename");
+    h.click(RENAME);
     h.answer(DialogResult::Text(Some("Lead".into())));
     h.settle();
     assert_eq!(h.track("t1").display_name, "Lead");
@@ -4184,7 +4192,7 @@ fn a_lanes_menu_offers_the_take_as_it_is_now_after_a_rename() {
         track_id: "t1".into(),
         message: track_row::Message::ContextMenu,
     });
-    h.click("Rename");
+    h.click(RENAME);
     let Dialog::Prompt(prompt) = h.dialog() else {
         panic!("a prompt");
     };
@@ -4201,7 +4209,7 @@ fn a_take_and_a_practice_are_named_on_one_line() {
         track_id: "t1".into(),
         message: track_row::Message::ContextMenu,
     });
-    h.click("Rename");
+    h.click(RENAME);
     h.answer(DialogResult::Text(Some("Lead\u{2029}vox\r\n".into())));
     h.settle();
     assert_eq!(h.track("t1").display_name, "Lead vox");
@@ -4219,9 +4227,9 @@ fn the_interpretation_switcher_opens_its_menu_and_creates_one() {
     let mut h = Harness::open(Setup::default());
     h.click("Interpretation 1");
     assert_eq!(h.screen.open_menu(), Some(&OpenMenu::Interpretations));
-    assert!(h.shows("New interpretation"));
+    assert!(h.shows(NEW_INTERPRETATION));
     assert_eq!(h.count("Interpretation 1"), 2, "the chip, and its menu row");
-    h.click("New interpretation");
+    h.click(NEW_INTERPRETATION);
     assert!(h.screen.open_menu().is_none(), "the menu closes first");
     let Dialog::Prompt(prompt) = h.dialog() else {
         panic!("a prompt");
@@ -4238,6 +4246,54 @@ fn the_interpretation_switcher_opens_its_menu_and_creates_one() {
         .collect();
     assert_eq!(names, ["Interpretation 1", "Tender"]);
     assert!(h.shows("Tender"), "the chip shows the new interpretation");
+}
+
+// A create and a rename refuse another interpretation's name, but another
+// device can still bring two alike: the menu then read two rows the same.
+// Each of the two says under its name how many takes it has and when it
+// was made; a name of its own says nothing more.
+#[test]
+fn two_interpretations_of_one_name_are_told_apart_in_their_menu() {
+    let made = DateTime::local(2026, 6, 18, 21, 5, 0, 0, 0).expect("a date");
+    let mut p = practice(vec![take("t1", "Take 1"), take("t2", "Take 2")]);
+    p.versions = vec![
+        Arc::new(TakeVersion::new("v1", "Belted", at())),
+        Arc::new(TakeVersion::new("v2", "belted ", made)),
+        Arc::new(TakeVersion::new("v3", "Soft", at())),
+    ];
+    let now = DateTime::local_ymd(2026, 6, 20);
+    let subtitle = |id: &str| {
+        let v = p.versions.iter().find(|v| v.id == id).expect("a version");
+        view::interpretation_subtitle(&p, v, &now)
+    };
+    assert_eq!(
+        subtitle("v1").as_deref(),
+        Some("2 takes \u{b7} Today, 12:00 AM")
+    );
+    assert_eq!(
+        subtitle("v2").as_deref(),
+        Some("No takes \u{b7} Jun 18, 9:05 PM")
+    );
+    assert_eq!(subtitle("v3"), None);
+
+    // The menu shows them.
+    let today = DateTime::now();
+    let shown: Vec<String> = ["v1", "v2"]
+        .iter()
+        .map(|id| {
+            let v = p.versions.iter().find(|v| v.id == *id).expect("a version");
+            view::interpretation_subtitle(&p, v, &today).expect("a subtitle")
+        })
+        .collect();
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    h.click("Belted");
+    assert_eq!(h.screen.open_menu(), Some(&OpenMenu::Interpretations));
+    for subtitle in &shown {
+        assert!(h.shows(subtitle), "{subtitle} under its row");
+    }
 }
 
 // With twenty interpretations at the smallest window the menu opened at
@@ -4274,7 +4330,7 @@ fn a_long_interpretation_menu_opens_on_the_current_one_with_its_actions_in_sight
         shown(&h, "Interpretation 1", 0).is_none(),
         "the list opened scrolled to it"
     );
-    for action in ["New interpretation", "Rename", "Delete"] {
+    for action in [NEW_INTERPRETATION, RENAME, DELETE_INTERPRETATION] {
         let (seen, whole) = shown(&h, action, 0).unwrap_or_else(|| panic!("{action} in sight"));
         assert_eq!(seen.height, whole.height, "{action} whole");
         assert!(seen.y > row.y, "{action} under the list");
@@ -4672,6 +4728,47 @@ fn inspecting(fx: TrackFx) -> Harness {
     h.settle();
     h.repo.s().saves = 0;
     h
+}
+
+// At 1100 x 720 with the mixer open the inspector's strip scrolled as one
+// column: its footer (M, S, pan, volume) and its Output lay under the fold,
+// a fading scrollbar the only sign of them. At the smallest window too.
+// They are pinned under the rest now, which scrolls, whole in sight.
+#[test]
+fn a_short_inspector_keeps_its_footer_and_output_in_sight() {
+    for size in [Size::new(1100.0, 720.0), Size::new(960.0, 600.0)] {
+        let mut h = inspecting(TrackFx::flat());
+        h.send(Message::Dock(bottom_dock::Message::ShowDockTab(
+            DockTab::Mixer,
+        )));
+        h.settle();
+        h.size = size;
+        let dock = h.find("Mixer").expect("the dock's tab strip").bounds();
+        // The inspector's, above the dock (the mixer's strips have an M
+        // each too).
+        let whole = |label: &str| {
+            let mut ui = h.ui();
+            (0..)
+                .map_while(|n| ui.find(nth(label, n)).ok())
+                .filter(|t| {
+                    let b = t.bounds();
+                    b.x < left_panel::PANEL_WIDTH && b.y + b.height <= dock.y
+                })
+                .map(|t| (t.visible_bounds(), t.bounds()))
+                .collect::<Vec<_>>()
+        };
+        for label in ["Output", "M", "S"] {
+            let found = whole(label);
+            assert!(
+                matches!(
+                    found.as_slice(),
+                    [(Some(seen), b)] if (seen.height - b.height).abs() < 0.01
+                        && (seen.width - b.width).abs() < 0.01
+                ),
+                "{label} at {size:?}: {found:?}"
+            );
+        }
+    }
 }
 
 /// An inspector pop-up left open while a landing selects another channel is

@@ -164,6 +164,9 @@ pub struct StudioPrompt {
     pub initial: Option<String>,
     pub confirm_label: String,
     pub cancel_label: String,
+    /// Names the field may not take ([`StudioPrompt::taken`]), each with
+    /// why.
+    pub taken: Vec<(String, String)>,
 }
 
 impl StudioPrompt {
@@ -175,7 +178,28 @@ impl StudioPrompt {
             initial: None,
             confirm_label: "Create".to_string(),
             cancel_label: "Cancel".to_string(),
+            taken: Vec::new(),
         }
+    }
+
+    /// Names the field may not take, each with why (another
+    /// interpretation's, another bus's): while the field holds one, case
+    /// and surrounding whitespace aside, the confirm button waits for
+    /// another, Return does nothing, and the field says why under it, as
+    /// the new technique's name does. A name another already had was
+    /// accepted, and the menu then listed two rows alike.
+    pub fn taken(mut self, names: impl IntoIterator<Item = (String, String)>) -> Self {
+        self.taken = names.into_iter().collect();
+        self
+    }
+
+    /// Why the field may not hold `text`, if it may not.
+    pub fn refusal(&self, text: &str) -> Option<&str> {
+        let name = same_name_key(text);
+        self.taken
+            .iter()
+            .find(|(taken, _)| same_name_key(taken) == name)
+            .map(|(_, why)| why.as_str())
     }
 
     pub fn label(mut self, label: impl Into<String>) -> Self {
@@ -419,11 +443,14 @@ impl DialogState {
             (Message::Cancel | Message::Decline, Dialog::Prompt(_)) => {
                 DialogStep::Closed(DialogResult::Text(None))
             }
-            // An empty field confirms nothing: the button is disabled and
-            // Return does nothing, the dialog staying open.
-            (Message::Confirm, Dialog::Prompt(_)) => match prompt_text(&self.text) {
-                Some(t) => DialogStep::Closed(DialogResult::Text(Some(t.to_string()))),
-                None => DialogStep::Stay,
+            // An empty field, or a name it may not take, confirms nothing:
+            // the button is disabled and Return does nothing, the dialog
+            // staying open.
+            (Message::Confirm, Dialog::Prompt(p)) => match prompt_text(&self.text) {
+                Some(t) if p.refusal(t).is_none() => {
+                    DialogStep::Closed(DialogResult::Text(Some(t.to_string())))
+                }
+                _ => DialogStep::Stay,
             },
         }
     }
@@ -457,6 +484,12 @@ impl DialogState {
 fn prompt_text(text: &str) -> Option<&str> {
     let t = text.trim();
     (!t.is_empty()).then_some(t)
+}
+
+/// A name as two names are the same name to a reader: on one line, as it
+/// is saved, trimmed, case aside.
+fn same_name_key(name: &str) -> String {
+    vocara_model::util::name::one_line(name).to_lowercase()
 }
 
 /// The task that focuses the field `id` and selects all its text, so typing
@@ -579,6 +612,9 @@ fn prompt_card<'a>(p: &'a StudioPrompt, value: &str, input: widget::Id) -> Eleme
             .push(field_label(p.label.as_str()))
             .push(Space::new().height(6));
     }
+    let text = prompt_text(value);
+    let refusal = text.and_then(|t| p.refusal(t));
+    let marked = refusal.is_some();
     let field = super::text_field::text_input(&p.hint, value)
         .id(input)
         .on_input(Message::Input)
@@ -587,17 +623,38 @@ fn prompt_card<'a>(p: &'a StudioPrompt, value: &str, input: widget::Id) -> Eleme
         .line_height(Pixels(type_scale::LINE))
         .padding(theme::FIELD_PADDING)
         .caret_color(Studio::ACCENT)
-        .style(theme::field);
-    content = content
-        .push(field)
-        .push(Space::new().height(20))
-        .push(buttons(
-            &p.cancel_label,
-            Message::Cancel,
-            &p.confirm_label,
-            prompt_text(value).map(|_| Message::Confirm),
-            DialogButton::Primary,
-        ));
+        .style(move |theme: &Theme, status| {
+            let style = theme::field(theme, status);
+            // A name it may not take: outlined in `RECORD`, focused or
+            // not, as a technique's field marks one.
+            if marked {
+                widget::text_input::Style {
+                    border: iced::Border {
+                        color: Studio::RECORD,
+                        ..style.border
+                    },
+                    ..style
+                }
+            } else {
+                style
+            }
+        });
+    content = content.push(field);
+    if let Some(why) = refusal {
+        content = content.push(Space::new().height(6)).push(
+            studio_text(why.to_string())
+                .size(type_scale::LABEL)
+                .line_height(Pixels(type_scale::LINE))
+                .color(Studio::RECORD_TEXT),
+        );
+    }
+    content = content.push(Space::new().height(20)).push(buttons(
+        &p.cancel_label,
+        Message::Cancel,
+        &p.confirm_label,
+        text.filter(|_| !marked).map(|_| Message::Confirm),
+        DialogButton::Primary,
+    ));
     card(content.into())
 }
 
@@ -2784,6 +2841,39 @@ mod tests {
             ui.click("Create").expect("the confirm button");
         });
         assert_eq!(messages, vec![Message::Confirm]);
+    }
+
+    /// A name another already has (case and spaces aside) keeps the
+    /// confirm button disabled and Return idle, and says why under the
+    /// field: two interpretations named alike could not be told apart in
+    /// their menu.
+    #[test]
+    fn a_prompt_refuses_a_taken_name_and_says_why_under_the_field() {
+        let why = "An interpretation named \u{201c}Belted\u{201d} already exists.";
+        let mut state = DialogState::new(
+            StudioPrompt::new("Rename interpretation")
+                .confirm_label("Rename")
+                .initial("Soft")
+                .taken([("Belted".to_string(), why.to_string())]),
+        );
+        let messages = run(&mut state, |ui| {
+            assert!(ui.find(why).is_err(), "nothing to say yet");
+        });
+        assert!(messages.is_empty());
+        state.update(Message::Input("  belted ".into()));
+        let messages = run(&mut state, |ui| {
+            let field = ui.find("  belted ").expect("the field").bounds();
+            let reason = ui.find(why).expect("the reason").bounds();
+            assert!(reason.y >= field.y + field.height, "under the field");
+            ui.click("Rename").expect("the confirm button");
+        });
+        assert!(messages.is_empty(), "the button sent nothing: {messages:?}");
+        assert_eq!(state.step(Message::Confirm), DialogStep::Stay);
+        state.update(Message::Input("Belted 2".into()));
+        assert_eq!(
+            state.update(Message::Confirm),
+            Some(DialogResult::Text(Some("Belted 2".into())))
+        );
     }
 
     /// A prompt opened with a name in its field selects it, as a macOS
