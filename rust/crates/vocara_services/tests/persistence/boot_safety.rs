@@ -604,7 +604,9 @@ fn a_repair_waiting_for_a_pull_run_does_not_hold_up_saves_meanwhile() {
         scope.spawn(move || {
             let _ = saved_tx.send(gate.shared(|| true));
         });
-        let saved_meanwhile = saved.recv_timeout(Duration::from_secs(1));
+        // Generous for a loaded machine: a save that waited for the pull
+        // run would wait until the resume below, which never comes first.
+        let saved_meanwhile = saved.recv_timeout(Duration::from_secs(20));
 
         resume.send(()).unwrap();
         let pull_failed = pull.join().unwrap().failed();

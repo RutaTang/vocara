@@ -275,6 +275,14 @@ fn a_launch_keeps_waiting_out_an_owners_long_boot_tells_the_app_once_and_opens_h
             let _ = tx.send(lock);
         });
     }
+    // Told once it has waited past its 200 ms: waited for, where a fixed
+    // look 800 ms in found nothing told yet whenever the launch's thread ran
+    // late on a loaded machine.
+    let deadline = Instant::now() + HELPER_TIMEOUT;
+    while told.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "the app was never told");
+        thread::sleep(Duration::from_millis(5));
+    }
     assert!(
         rx.recv_timeout(Duration::from_millis(800)).is_err(),
         "went on without a hold"
