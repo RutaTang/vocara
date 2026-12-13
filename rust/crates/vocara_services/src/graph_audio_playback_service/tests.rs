@@ -1111,16 +1111,17 @@ fn seek_emits_the_position_at_once_and_set_loop_converts_to_frames() {
     assert_eq!(fake.s().transport, ["seek 72000", "loop true 48000 120000"]);
 }
 
-/// The subscription's next event, waiting up to 5 s for it.
+/// The subscription's next event, waiting up to 20 s for it.
 fn next_event<T>(sub: &mut Subscription<T>) -> T {
-    for _ in 0..500 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while std::time::Instant::now() < deadline {
         match sub.try_recv() {
             Ok(event) => return event,
             Err(TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(10)),
             Err(TryRecvError::Disconnected) => panic!("the stream ended"),
         }
     }
-    panic!("no event within 5 s")
+    panic!("no event within 20 s")
 }
 
 #[test]

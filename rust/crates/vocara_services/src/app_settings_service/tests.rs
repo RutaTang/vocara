@@ -68,15 +68,15 @@ impl FakeStorage {
         s.gate_open = false;
     }
 
-    /// Waits until a read is parked on the gate.
+    /// Waits until a read is parked on the gate (bounded: a read that never
+    /// comes fails the test instead of hanging the run).
     fn wait_parked(&self) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
         let mut s = self.s();
         while s.parked == 0 {
-            s = self
-                .gate
-                .wait_timeout(s, Duration::from_secs(10))
-                .unwrap()
-                .0;
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!left.is_zero(), "no read parked on the gate");
+            s = self.gate.wait_timeout(s, left).unwrap().0;
         }
     }
 

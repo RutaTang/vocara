@@ -235,8 +235,17 @@ mod tests {
     fn an_idle_chain_starts_again_for_the_next_job() {
         let chain = SyncChain::new();
         assert_eq!(chain.add(|| 1).wait().unwrap(), 1);
-        // The worker ended with the empty queue; a later job starts another.
-        thread::sleep(Duration::from_millis(5));
+        // The worker ended with the empty queue (waited for: a sleep let the
+        // next job find the worker still draining whenever it ran late); a
+        // later job starts another.
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while chain.inner.lock().draining {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the worker never ended"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
         assert_eq!(chain.add(|| 2).wait().unwrap(), 2);
     }
 
