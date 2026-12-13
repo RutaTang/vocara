@@ -282,8 +282,10 @@ fn a_repair_waiting_for_a_pull_run_does_not_hold_up_saves_meanwhile() {
             let _ = saved_tx.send(());
         });
     }
+    // Generous for a loaded machine: a save that waited for the pull run
+    // would wait until the resume below, which never comes first.
     assert!(
-        saved.recv_timeout(Duration::from_secs(1)).is_ok(),
+        saved.recv_timeout(Duration::from_secs(20)).is_ok(),
         "a save must not wait for the pull run"
     );
 

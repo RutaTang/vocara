@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use vocara_model::models::technique::Technique;
 use vocara_services::mic_recording_controller::{MicEvent, AEC_BYPASSED_NOTICE};
@@ -143,6 +143,15 @@ fn a_degraded_input_is_said_and_the_take_goes_on() {
     assert!(rig.vm.is_recording_practice());
 }
 
+/// Waits (bounded) until the quit's call is queued for the view model.
+fn until_quit_queued(rig: &Rig) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !rig.vm.quit.pending() {
+        assert!(Instant::now() < deadline, "the quit's call never came");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
 fn a_quit_waiting_on_the_page_is_answered_by_the_tick_once_its_take_is_cleaned_up() {
     let s = setup();
@@ -156,9 +165,7 @@ fn a_quit_waiting_on_the_page_is_answered_by_the_tick_once_its_take_is_cleaned_u
     // The controller's quit finalize, on a finalizer thread.
     let quit = Arc::clone(&rig.vm.quit);
     let waiting = thread::spawn(move || quit.request_and_wait());
-    while !rig.vm.quit.pending() {
-        thread::sleep(Duration::from_millis(1));
-    }
+    until_quit_queued(&rig);
     assert!(rig.vm.next_tick_due().is_some(), "the tick is due at once");
 
     rig.hold(JobKind::DeleteTake);
@@ -186,9 +193,7 @@ fn a_quit_waiting_on_a_page_that_goes_away_is_answered() {
     let mut rig = s.loaded();
     let quit = Arc::clone(&rig.vm.quit);
     let waiting = thread::spawn(move || quit.request_and_wait());
-    while !rig.vm.quit.pending() {
-        thread::sleep(Duration::from_millis(1));
-    }
+    until_quit_queued(&rig);
     rig.dispose();
     waiting.join().unwrap();
     // And a later one at once.

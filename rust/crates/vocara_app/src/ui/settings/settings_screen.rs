@@ -945,9 +945,25 @@ struct Served {
     count: u64,
     /// Later turns that will never be taken ([`Turns::give_up`]).
     given_up: BTreeSet<u64>,
+    /// Threads waiting in [`Turns::take`] for their turn, so a test can wait
+    /// until one is waiting rather than sleep and hope it got there.
+    #[cfg(test)]
+    parked: usize,
 }
 
 impl Served {
+    #[cfg(test)]
+    fn note_parked(&mut self, parking: bool) {
+        if parking {
+            self.parked += 1;
+        } else {
+            self.parked -= 1;
+        }
+    }
+
+    #[cfg(not(test))]
+    fn note_parked(&mut self, _parking: bool) {}
+
     /// The turn served, and every one given up right after it.
     fn advance(&mut self) {
         self.count += 1;
@@ -970,10 +986,12 @@ impl Turns {
         }
         let mut served = self.lock();
         while served.count < turn {
+            served.note_parked(true);
             served = self
                 .next
                 .wait(served)
                 .unwrap_or_else(PoisonError::into_inner);
+            served.note_parked(false);
         }
         drop(served);
         let _done = Done(self);

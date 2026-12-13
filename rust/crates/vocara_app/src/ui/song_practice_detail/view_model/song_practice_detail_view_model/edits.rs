@@ -282,19 +282,30 @@ pub(super) enum EditStep {
     },
 }
 
-/// Whether a take is listed beside `t` in `p`: under the active
-/// interpretation when `t` is listed there, else in `t`'s own. Those of the
-/// active interpretation include a take whose own interpretation is gone
-/// ([`SongPractice::lists_take`]), which shows among them.
+/// Whether a take is listed beside `t` in `p` ([`SongPractice::listed_with`]):
+/// under the active interpretation when `t` is listed there, else in `t`'s
+/// own. Those of the active interpretation include a take whose own
+/// interpretation is gone ([`SongPractice::lists_take`]), which shows among
+/// them.
 fn listed_beside<'a>(p: &'a SongPractice, t: &'a AudioTrack) -> impl Fn(&AudioTrack) -> bool + 'a {
-    let listed = p.lists_take(t);
-    move |other| {
-        if listed {
-            p.lists_take(other)
-        } else {
-            other.version_id == t.version_id
-        }
-    }
+    p.listed_with(t.version_id.as_deref())
+}
+
+/// Whether `t` holds the audio `source` does, as a copy of it does until
+/// its clips are edited: each clip where the source's is and as long, of
+/// the same file (a saved copy pools to its source's) or drawn with the
+/// same waveform (a copy's is its source's; no two recordings draw alike).
+/// No lane records the take it was copied from; this is what tells a
+/// renamed copy.
+fn same_audio(source: &AudioTrack, t: &AudioTrack) -> bool {
+    !source.clips.is_empty()
+        && source.clips.len() == t.clips.len()
+        && source.clips.iter().zip(&t.clips).all(|(a, b)| {
+            a.start_ms == b.start_ms
+                && a.duration_ms == b.duration_ms
+                && (a.audio_file_path == b.audio_file_path
+                    || (!a.waveform_peaks.is_empty() && a.waveform_peaks == b.waveform_peaks))
+        })
 }
 
 fn failure_of(output: &Output) -> Option<Failure> {
@@ -1322,8 +1333,13 @@ impl SongPracticeDetailViewModel {
         // raw value would be filed under no interpretation at all and never
         // appear.
         track.version_id = practice.active_version().map(|v| v.id.clone());
-        // The next colour, as a DAW gives each new track.
-        track.color_value = Some(practice.next_take_color());
+        // The next colour, as a DAW gives each new track, never that of the
+        // lane it lands under.
+        track.color_value = Some(practice.next_take_color_at(
+            practice.vocal_tracks.len(),
+            track.version_id.as_deref(),
+            None,
+        ));
         let track_id = track.id.clone();
         let mut next = (*practice).clone();
         next.vocal_tracks.push(Arc::new(track));
@@ -1913,26 +1929,23 @@ impl SongPracticeDetailViewModel {
                 .filter(|t| beside(t))
                 .map(|t| t.display_name.as_str()),
         );
-        // After the source's copies listed under it, so they read in the
-        // order they were made: each went right under the source, the
-        // second copy above the first.
+        // After the source's copies listed right under it, so they read in
+        // the order they were made: each went right under the source, the
+        // second copy above the first. A lane is one of them by its name,
+        // or, renamed since ("Harmony"), by holding the source's audio:
+        // stopping at a renamed copy put the next copy above the older ones
+        // under it. Only the lanes right under the source: a copy dragged
+        // away to the bottom took the next copy far from its source.
         let mut at = idx + 1;
         for (i, t) in list.iter().enumerate().skip(idx + 1) {
             if !beside(t) {
                 continue;
             }
-            if !name::is_copy_name(&live.display_name, &t.display_name) {
+            if !name::is_copy_name(&live.display_name, &t.display_name) && !same_audio(&live, t) {
                 break;
             }
             at = i + 1;
         }
-        let above = Arc::clone(&list[at - 1]);
-        let below = list[at..].iter().find(|t| beside(t)).cloned();
-        let avoid: Vec<&AudioTrack> = [Some(&live), Some(&above), below.as_ref()]
-            .into_iter()
-            .flatten()
-            .map(|t| t.as_ref())
-            .collect();
         let copy = AudioTrack {
             id: new_id(),
             display_name,
@@ -1940,7 +1953,7 @@ impl SongPracticeDetailViewModel {
             // A new take: the next colour, never its source's nor that of a
             // lane beside it, so the copy tells apart from them. The next
             // colour alone came round to the source's for a second copy.
-            color_value: Some(cur.next_take_color_avoiding(&avoid)),
+            color_value: Some(cur.next_take_color_at(at, live.version_id.as_deref(), Some(&live))),
             clips: live
                 .clips
                 .iter()
@@ -2199,12 +2212,6 @@ impl SongPracticeDetailViewModel {
         // losing the split (and the original file is already deleted by
         // then).
         let second_clip_id = new_id();
-        let beside = listed_beside(&cur, &live);
-        let below = list[idx + 1..].iter().find(|t| beside(t));
-        let avoid: Vec<&AudioTrack> = std::iter::once(&live)
-            .chain(below)
-            .map(|t| t.as_ref())
-            .collect();
         let second = AudioTrack {
             id: second_id.clone(),
             clips: vec![AudioClip {
@@ -2220,8 +2227,12 @@ impl SongPracticeDetailViewModel {
             created_at: DateTime::now(),
             // A new take: the next colour, as every new take gets, never
             // the first half's (its source's) under which it lands, nor
-            // that of the lane it lands above, as a copy's.
-            color_value: Some(cur.next_take_color_avoiding(&avoid)),
+            // that of the lane it lands above.
+            color_value: Some(cur.next_take_color_at(
+                idx + 1,
+                live.version_id.as_deref(),
+                Some(&live),
+            )),
             ..(*live).clone()
         };
         list[idx] = Arc::new(first);

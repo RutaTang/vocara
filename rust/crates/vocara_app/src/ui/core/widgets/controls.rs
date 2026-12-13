@@ -1177,8 +1177,8 @@ impl<M> ThinSlider<'_, M> {
 
     /// What its tooltip says a double click does, in place of
     /// [`RESET_HINT`], where "reset" would not say where it goes: the
-    /// timeline zoom is a view, kept as the page last left it, and its
-    /// double click shows the whole timeline.
+    /// timeline zoom is a view, not saved (every page opens showing the
+    /// whole timeline), and its double click shows the whole timeline.
     pub fn reset_hint(mut self, hint: &'static str) -> Self {
         self.reset_hint = Some(hint);
         self

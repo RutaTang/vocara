@@ -29,7 +29,10 @@ fn a_practice_reopened_while_an_edit_is_still_saving_shows_the_edit() {
     let (f, mut first) = Fixture::open(Setup::default());
     let gate = rename_and_leave(&f, &mut first);
     let mut reopened = f.screen(Parts::default());
-    thread::sleep(Duration::from_millis(20));
+    // The reopened screen has read the practice, from before the edit,
+    // while the edit's save is still parked: the case, every run.
+    reopened.pump_until(|s| s.vm.practice().is_some());
+    assert_eq!(reopened.track("single").display_name, "Take 1");
     gate.open();
     first.settle();
     reopened.settle();
@@ -44,14 +47,25 @@ fn a_practice_reopened_while_an_edit_is_still_saving_shows_the_edit() {
 #[test]
 fn a_reopen_behind_a_stuck_save_opens_at_once_and_shows_the_edit_once_it_lands() {
     // Waiting out every landing save held each reopen behind a wedged one for
-    // the finalizer's whole budget, only to load the old state anyway.
-    let (f, mut first) = Fixture::open(Setup::default());
+    // the finalizer's whole budget, only to load the old state anyway. The
+    // budget here is a minute, so a reopen that waits it out cannot pass the
+    // bound below however slow the machine is, and the bound can leave a
+    // loaded machine room to load the practice.
+    let budget = Duration::from_secs(60);
+    let (f, mut first) = Fixture::open(Setup {
+        finalizer: Some(Arc::new(
+            RecordingFinalizer::for_testing()
+                .with_per_finalizer_budget(budget)
+                .with_total_budget(budget),
+        )),
+        ..Setup::default()
+    });
     let gate = rename_and_leave(&f, &mut first);
     let started = Instant::now();
     let mut reopened = f.screen(Parts::default());
     reopened.pump_until(|s| s.vm.practice().is_some());
     assert!(
-        started.elapsed() < Duration::from_millis(1500),
+        started.elapsed() < Duration::from_secs(10),
         "opened at once"
     );
     assert_eq!(

@@ -22,8 +22,10 @@ fn boot(start: Option<&str>) -> App {
 }
 
 /// Clicks `label` on the app's current view, on screen (a dialog takes no
-/// press before), and feeds the messages back.
+/// press before: its fade in, then its first frames), and feeds the
+/// messages back.
 fn click(app: &mut App, label: &str) {
+    app.on_screen();
     let messages: Vec<Message> = {
         let mut ui = iced_test::simulator(app.view());
         confirm_dialog::testing::show(&mut ui);
@@ -380,6 +382,78 @@ fn a_dialog_fades_in_and_out_over_150_ms_on_frames_while_it_does() {
     let _ = app.update(Message::Frame(after + t));
     assert!(running(&app).closing.is_empty(), "dropped once gone");
     assert_eq!(frames(&app, after + t), 0, "and the frames stop");
+}
+
+fn running_mut(app: &mut App) -> &mut Running {
+    let State::Running(running) = &mut app.state else {
+        panic!("running")
+    };
+    running
+}
+
+/// The app draws a frame at the time of the frame before the last (its
+/// clock is the frames it has handled, and it handles one once the next is
+/// drawn), so a dialog's first two frames drew it at nothing and its third
+/// barely. On a slow machine a click a second after the menu that asked for
+/// it went, with nothing of the dialog yet drawn where it landed, was taken
+/// by it (on Delete, it deleted). It takes a press once three frames have
+/// shown it, its card at least half in.
+#[test]
+fn a_dialog_takes_no_press_until_three_frames_have_shown_it() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use iced::{mouse, Event, Point};
+    let mut app = boot(None);
+    open_dialog(&mut app);
+    // Its fade from `t0`, its frames a 60th of a second apart.
+    let t0 = Instant::now();
+    running_mut(&mut app).dialogs[0].motion = DialogMotion::opening(t0);
+    let frame = |k: u32| t0 + 16 * k * MS;
+    // No click opened it near where it is clicked.
+    confirm_dialog::testing::opened_by_a_click(Point::new(5.0, 5.0), t0 - Duration::from_secs(10));
+    let delete = iced_test::simulator(app.view())
+        .find("Delete")
+        .expect("Delete")
+        .bounds()
+        .center();
+    let mut window = Frames::new(Size::new(1024.0, 768.0));
+    window.point_at(delete);
+    let click = [
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ];
+    // The frames that have shown it.
+    let mut shown = 0;
+    for k in 1..=20 {
+        // Frame `k` drawn at the time of frame `k - 2`.
+        if k > 2 {
+            let _ = app.update(Message::Frame(frame(k - 2)));
+        }
+        let card = {
+            let running = running_mut(&mut app);
+            running.dialogs[0].motion.fade(running.now).card
+        };
+        // A click handed in after the frame before.
+        let events: &[Event] = if k > 1 { &click } else { &[] };
+        let (_, messages) = window.frame_messages(app.view(), events, frame(k));
+        let confirmed = messages
+            .iter()
+            .any(|m| matches!(m, Message::Dialog(confirm_dialog::Message::Confirm)));
+        assert_eq!(
+            confirmed,
+            shown >= 3,
+            "a click after frame {}, {shown} of them showing it",
+            k - 1
+        );
+        if confirmed {
+            // The fifth frame drew it short of half in, the sixth past.
+            assert_eq!(k, 9);
+            return;
+        }
+        if card >= confirm_dialog::SHOWN_FROM {
+            shown += 1;
+        }
+    }
+    panic!("no click taken");
 }
 
 /// Opens a rename prompt for the page on top, as `open_dialog` opens its
@@ -812,7 +886,9 @@ fn a_library_open_still_waiting_does_not_hold_the_exit() {
         drop(runtime);
         let _ = dropped.send(());
     });
-    let done = teardown.recv_timeout(Duration::from_secs(5));
+    // Generous for a loaded machine: a teardown that waited on the open would
+    // wait until it is released below.
+    let done = teardown.recv_timeout(Duration::from_secs(20));
     // Let the open finish either way, so a failure here cannot hang the run.
     release_waiting_open();
     assert!(done.is_ok(), "the runtime's teardown waited on the open");

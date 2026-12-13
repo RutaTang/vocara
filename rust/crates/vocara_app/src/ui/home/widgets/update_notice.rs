@@ -162,6 +162,15 @@ pub enum Message {
     Dismiss,
 }
 
+/// Whether [`update_notice_banner`] has something to say: an offer not
+/// dismissed this run, an update under way, or a failure.
+pub fn shows_banner(updates: &UpdateCheckService, updater: &SelfUpdate) -> bool {
+    match updater.phase() {
+        Phase::Idle => updates.available().is_some() && !updates.notice_dismissed(),
+        _ => true,
+    }
+}
+
 /// `UpdateNoticeBanner(updates: ...)`, with the self-update's states (see
 /// the module docs): nothing until there is something to say — an offer
 /// not dismissed this run, an update under way, or a failure — and the

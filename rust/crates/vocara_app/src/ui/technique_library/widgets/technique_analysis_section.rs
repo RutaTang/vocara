@@ -54,7 +54,7 @@ use super::media::technique_media_section::{rec_button, RecGlyph};
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, font, height, radius, type_scale, Studio};
 use crate::ui::core::widgets::controls::{ghost_button, secondary_button, tab, tab_strip, TabSize};
-use crate::ui::core::widgets::studio_controls::minus_sign;
+use crate::ui::core::widgets::studio_controls::{minus_sign, signed_fixed};
 use crate::ui::core::widgets::studio_hint::{spinner, studio_hint};
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
@@ -674,14 +674,15 @@ impl GapRow {
         format!("{shown} {}", self.unit)
     }
 
-    /// The signed gap (you − reference) with its unit, or `—`.
+    /// The signed gap (you − reference) with its unit, or `—`. A gap that
+    /// reads as zero is "+0.0", as an exact one is: just under, it read
+    /// "−0.0 dB".
     pub fn delta_text(&self) -> String {
         if !self.has() {
             return "—".to_string();
         }
         let delta = self.you - self.reference;
-        let sign = if delta >= 0.0 { '+' } else { '−' };
-        format!("{sign}{} {}", to_string_as_fixed(delta.abs(), 1), self.unit)
+        format!("{} {}", signed_fixed(delta, 1), self.unit)
     }
 }
 
@@ -822,7 +823,7 @@ pub fn quality_warning(metrics: &VoiceMetrics) -> Option<String> {
         Some(format!(
             "Low signal-to-noise ({} dB). Record closer to the mic, or somewhere quieter, \
              for a trustworthy analysis.",
-            round_to_i64(metrics.snr_db)
+            minus_sign(round_to_i64(metrics.snr_db).to_string())
         ))
     } else {
         None

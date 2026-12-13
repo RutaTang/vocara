@@ -1834,7 +1834,10 @@ fn sync_line<'a>(
     // too long for a line broken inside it, as every wrapped text is),
     // and the whole line in a tooltip while cut: the end of a long line
     // could not be read while syncing it. The tip waits for the pointer to
-    // rest there: at once, it covered the lines below being synced.
+    // rest there (at once, it covered the lines below being synced), and
+    // sits above the line, over those already synced: a user waits on the
+    // next line for the singer well past the wait, and the tip below it
+    // covered the lines read next.
     let words = text_tooltip(
         studio_text(l.text.as_str())
             .size(type_scale::TITLE)
@@ -1844,7 +1847,8 @@ fn sync_line<'a>(
             .width(Length::Fill)
             .ellipsis(2),
         l.text.as_str(),
-    );
+    )
+    .above();
     let face = container(row![container(time).width(52), words].align_y(Vertical::Top))
         .padding([6, 8])
         .width(Length::Fill)

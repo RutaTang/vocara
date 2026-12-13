@@ -152,7 +152,8 @@ impl Window {
         // The events handled at `now`, a click counted from it: on the wall
         // clock, a double click came apart when the machine was busy.
         set_event_time(Some(now));
-        let (_, statuses) = iced_winit::gesture::update_each(&all, wheels, |events| {
+        let arrivals = iced_winit::gesture::arrivals(cursor, &all);
+        let (_, statuses) = iced_winit::gesture::update_each(&all, wheels, &arrivals, |events| {
             let cursor = iced_winit::gesture::cursor(cursor);
             ui.update(events, cursor, renderer, board, &mut messages)
         });

@@ -1279,10 +1279,13 @@ fn separation_overlay<'a>(progress: Option<f64>, can_cancel: bool) -> Element<'a
         .center_y(Length::Fill)
         .style(fill(theme::DIALOG_BARRIER));
     // Its part of the title-bar band stays the window's.
-    confirm_dialog::settling(holds_keyboard(window_backdrop(visible_drop_target(
-        barrier,
-        |_| Message::RefusedDrop(WAIT_FOR_SEPARATION),
-    ))))
+    // It does not fade: it shows from its first frame.
+    confirm_dialog::settling(
+        holds_keyboard(window_backdrop(visible_drop_target(barrier, |_| {
+            Message::RefusedDrop(WAIT_FOR_SEPARATION)
+        }))),
+        confirm_dialog::Fade::SHOWN,
+    )
 }
 
 /// The toast: the shared floating snack bar (`snack::floating_bar`, set 16
@@ -1388,9 +1391,9 @@ fn buses_header<'a>(playhead: SectionPlayhead) -> Element<'a, Message> {
 /// A level's readout beside a header's slider: "−0.9 dB", 11 px tabular
 /// `TEXT_FAINT`, right-aligned in 46 px.
 fn level_readout<'a>(volume: f64) -> Element<'a, Message> {
-    use crate::ui::core::widgets::studio_controls::{fader_db, FADER_DB_READOUT_WIDTH};
+    use crate::ui::core::widgets::studio_controls::{fader_db, minus_sign, FADER_DB_READOUT_WIDTH};
     container(
-        studio_text(format!("{} dB", fader_db(volume).replace('-', "−")))
+        studio_text(minus_sign(format!("{} dB", fader_db(volume))))
             .size(theme::type_scale::LABEL)
             .line_height(iced::Pixels(theme::type_scale::LINE))
             .tabular()

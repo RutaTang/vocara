@@ -199,9 +199,9 @@ pub fn oplog_count(db: &AppDatabase) -> i64 {
     count(db, "SELECT COUNT(*) FROM oplog", &[])
 }
 
-/// Spins (up to 5 s) until [cond] holds.
+/// Spins (up to 20 s, for a loaded machine) until [cond] holds.
 pub fn wait_until(what: &str, cond: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while !cond() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(2));

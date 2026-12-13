@@ -6081,18 +6081,24 @@ mod record_writer_tests {
         // The writer drains the ring once on its way to the idle wait: a thread first scheduled
         // after the pushes below drained them there, correctly, and failed the test. A command
         // round-trip first (a Stop with no take only acks): once it is answered the thread is
-        // running, with just that drain, of an empty ring, left before it parks.
+        // running, with just that drain left before it parks. A thread that ran late on a loaded
+        // machine can still make that drain during the pushes (some of them, or all), so one
+        // batch drained is allowed: the drain that let it park. A second an idle writer never
+        // touches.
         assert!(w.stop());
-        std::thread::sleep(std::time::Duration::from_millis(50)); // reach the idle wait
-        for _ in 0..10 {
-            assert!(prod.push([0.5, 0.0]));
+        let mut drained = 0;
+        loop {
+            let before = prod.free();
+            for _ in 0..10 {
+                assert!(prod.push([0.5, 0.0]));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if prod.free() == before - 10 {
+                break;
+            }
+            drained += 1;
+            assert!(drained < 2, "an idle writer woke up and drained the ring");
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        assert_eq!(
-            prod.free(),
-            prod.capacity() - 10,
-            "an idle writer woke up and drained the ring"
-        );
         // A command still wakes it at once; the take's Start sweeps the stale frames.
         let path = temp_wav("idle_parks");
         assert!(w.start(path.to_str().unwrap()));

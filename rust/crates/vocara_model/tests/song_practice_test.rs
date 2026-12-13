@@ -410,14 +410,107 @@ fn a_new_take_passes_over_the_colours_it_must_not_wear() {
     let two = take_made("two", 1, Some(coral));
     let p = practice_of(vec![Arc::clone(&one), Arc::clone(&copy), Arc::clone(&two)]);
     assert_eq!(p.next_take_color(), sage, "after the newest, the copy");
-    assert_eq!(p.next_take_color_avoiding(&[&one, &copy, &two]), periwinkle);
-    // Past every one to avoid, round the palette.
+    // A second copy of one, under the first, above two.
+    assert_eq!(p.next_take_color_at(2, None, Some(&one)), periwinkle);
+    // Past every one to avoid, round the palette: periwinkle above, lilac
+    // below, a coral source.
+    let p = practice_of(vec![
+        take_made("above", 0, Some(periwinkle)),
+        take_made("below", 0, Some(lilac)),
+        take_made("newest", 5, Some(sage)),
+    ]);
+    let source = take_made("source", 0, Some(coral));
+    assert_eq!(p.next_take_color_at(1, None, Some(&source)), ochre);
+    // Nothing in the way: the next colour.
     let p = practice_of(vec![take_made("a", 0, Some(sage))]);
-    let avoid = [periwinkle, lilac, coral].map(|c| take_made("x", 0, Some(c)));
-    let avoid: Vec<&AudioTrack> = avoid.iter().map(|t| t.as_ref()).collect();
-    assert_eq!(p.next_take_color_avoiding(&avoid), ochre);
-    // Nothing to avoid: the next colour.
-    assert_eq!(p.next_take_color_avoiding(&[]), p.next_take_color());
+    assert_eq!(p.next_take_color_at(1, None, None), p.next_take_color());
+    assert_eq!(
+        practice_of(Vec::new()).next_take_color_at(0, None, None),
+        coral
+    );
+}
+
+// Record Takes 1 to 4 (coral, ochre, sage, periwinkle), duplicate Take 1
+// twice (lilac, then sage: coral, lilac and ochre are its source's and its
+// neighbours'), record Take 5: the colour after the newest, the second
+// copy's sage, is periwinkle, and Take 5 wore it under Take 4, periwinkle
+// too. Only copies and splits passed over their neighbours'.
+#[test]
+fn a_take_added_at_the_end_never_wears_the_colour_of_the_lane_above() {
+    let [coral, ochre, sage, periwinkle, lilac] = TAKE_COLORS;
+    let p = practice_of(vec![
+        take_made("Take 1", 0, Some(coral)),
+        take_made("Take 1 copy", 4, Some(lilac)),
+        take_made("Take 1 copy 2", 5, Some(sage)),
+        take_made("Take 2", 1, Some(ochre)),
+        take_made("Take 3", 2, Some(sage)),
+        take_made("Take 4", 3, Some(periwinkle)),
+    ]);
+    assert_eq!(p.next_take_color(), periwinkle);
+    assert_eq!(
+        p.next_take_color_at(p.vocal_tracks.len(), None, None),
+        lilac
+    );
+}
+
+// The lanes a new take lands between are those listed with it: a take of
+// another interpretation stored between them is not on screen beside it.
+#[test]
+fn a_new_take_passes_over_the_colours_of_the_lanes_listed_with_it_only() {
+    let [coral, ochre, sage, _, _] = TAKE_COLORS;
+    let filed = |id: &str, minute: i64, color: i64, version: &str| {
+        Arc::new(AudioTrack {
+            version_id: Some(version.into()),
+            ..(*take_made(id, minute, Some(color))).clone()
+        })
+    };
+    let p = SongPractice {
+        versions: vec![
+            Arc::new(TakeVersion::new("v1", "Interpretation 1", d2026())),
+            Arc::new(TakeVersion::new("v2", "Interpretation 2", d2026())),
+        ],
+        active_version_id: Some("v1".into()),
+        ..practice_of(vec![filed("a", 0, ochre, "v1"), filed("b", 1, coral, "v2")])
+    };
+    // After the newest (b, coral), ochre: a's, above it in v1.
+    assert_eq!(p.next_take_color(), ochre);
+    assert_eq!(p.next_take_color_at(2, Some("v1"), None), sage);
+    // In v2, not on screen, b is above it.
+    assert_eq!(p.next_take_color_at(2, Some("v2"), None), ochre);
+    // A take whose interpretation is gone shows among the active one's.
+    assert_eq!(p.next_take_color_at(2, Some("gone"), None), sage);
+}
+
+// Wherever a take lands, beside whatever colours, it wears neither its
+// neighbours' nor its source's: five colours, at most three to avoid.
+#[test]
+fn a_new_take_never_wears_a_neighbours_or_its_sources_colour() {
+    let n = TAKE_COLORS.len();
+    for len in 0..=4u32 {
+        for code in 0..n.pow(len) {
+            let colours: Vec<i64> = (0..len).map(|i| TAKE_COLORS[code / n.pow(i) % n]).collect();
+            let p = practice_of(
+                colours
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| take_made(&format!("t{i}"), (i * 7 % 5) as i64, Some(*c)))
+                    .collect(),
+            );
+            for at in 0..=colours.len() {
+                let sources = std::iter::once(None).chain(p.vocal_tracks.iter().map(Some));
+                for source in sources {
+                    let c = p.next_take_color_at(at, None, source.map(|t| &**t));
+                    let own = source.and_then(|t| t.color_value);
+                    let near = colours[at.saturating_sub(1)..(at + 1).min(colours.len())]
+                        .iter()
+                        .chain(own.as_ref());
+                    for other in near {
+                        assert_ne!(c, *other, "{colours:x?} at {at}");
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]

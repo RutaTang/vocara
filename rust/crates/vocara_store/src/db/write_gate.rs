@@ -51,6 +51,24 @@ struct GateState {
     /// The ticket allowed to run next: exclusive sections are serialized
     /// among themselves in call order.
     serving: u64,
+    /// How many sections are parked waiting for their turn: what the tests
+    /// wait for before they check that a section has not run.
+    #[cfg(test)]
+    parked: usize,
+}
+
+impl GateState {
+    #[cfg(test)]
+    fn note_parked(&mut self, parking: bool) {
+        if parking {
+            self.parked += 1;
+        } else {
+            self.parked -= 1;
+        }
+    }
+
+    #[cfg(not(test))]
+    fn note_parked(&mut self, _parking: bool) {}
 }
 
 impl WriteGate {
@@ -65,8 +83,11 @@ impl WriteGate {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn wait<'a>(&self, guard: MutexGuard<'a, GateState>) -> MutexGuard<'a, GateState> {
-        self.changed.wait(guard).unwrap_or_else(|e| e.into_inner())
+    fn wait<'a>(&self, mut guard: MutexGuard<'a, GateState>) -> MutexGuard<'a, GateState> {
+        guard.note_parked(true);
+        guard = self.changed.wait(guard).unwrap_or_else(|e| e.into_inner());
+        guard.note_parked(false);
+        guard
     }
 
     /// Runs [op] under the shared side of the gate. Overlaps freely with
@@ -136,7 +157,7 @@ mod tests {
     use std::sync::mpsc;
     use std::sync::{Arc, Mutex as StdMutex};
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     type Log = Arc<StdMutex<Vec<&'static str>>>;
 
@@ -150,6 +171,18 @@ mod tests {
 
     fn snapshot(log: &Log) -> Vec<&'static str> {
         log.lock().unwrap().clone()
+    }
+
+    /// Waits (bounded) until the gate's bookkeeping shows `what`. A section
+    /// the test then expects to be held is known to be held, where a sleep
+    /// passed without testing it whenever that thread had not got to the
+    /// gate yet.
+    fn wait_for(gate: &WriteGate, what: &str, cond: impl Fn(&GateState) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !cond(&gate.lock()) {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[test]
@@ -176,9 +209,9 @@ mod tests {
             thread::spawn(move || gate.exclusive(|| push(&log, "exclusive")))
         };
 
-        // Give the exclusive every chance to (incorrectly) jump the queue.
-        thread::sleep(Duration::from_millis(20));
+        wait_for(&gate, "the exclusive to wait", |s| s.parked == 1);
         assert_eq!(snapshot(&log), ["shared-start"]);
+        assert!(!gate.lock().exclusive_running);
 
         release_tx.send(()).unwrap();
         s.join().unwrap();
@@ -198,7 +231,7 @@ mod tests {
             thread::spawn(move || {
                 gate.shared(|| {
                     a_tx.send(()).unwrap();
-                    b_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    b_rx.recv_timeout(Duration::from_secs(20)).unwrap();
                 })
             })
         };
@@ -207,7 +240,7 @@ mod tests {
             thread::spawn(move || {
                 gate.shared(|| {
                     b_tx.send(()).unwrap();
-                    a_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    a_rx.recv_timeout(Duration::from_secs(20)).unwrap();
                 })
             })
         };
@@ -229,7 +262,7 @@ mod tests {
                     started_tx.send(()).unwrap();
                     // Let the exclusive queue up mid-section, then re-enter
                     // the gate the way the import does inside a save.
-                    thread::sleep(Duration::from_millis(10));
+                    wait_for(&gate, "the exclusive to queue", |s| s.parked == 1);
                     gate.shared(|| push(&log, "nested"));
                     push(&log, "outer-end");
                 })
@@ -273,7 +306,7 @@ mod tests {
             let (gate, log) = (gate.clone(), log.clone());
             thread::spawn(move || gate.shared(|| push(&log, "shared")))
         };
-        thread::sleep(Duration::from_millis(20));
+        wait_for(&gate, "the shared section to wait", |s| s.parked == 1);
         assert_eq!(snapshot(&log), ["exclusive-start"]);
 
         release_tx.send(()).unwrap();
@@ -309,7 +342,7 @@ mod tests {
             thread::spawn(move || gate.exclusive(|| push(&log, "x2")))
         };
 
-        thread::sleep(Duration::from_millis(20));
+        wait_for(&gate, "the second exclusive to wait", |s| s.parked == 1);
         assert_eq!(snapshot(&log), ["x1-start"]);
 
         release_tx.send(()).unwrap();
@@ -335,11 +368,11 @@ mod tests {
         };
         started_rx.recv().unwrap();
         let mut queued = Vec::new();
-        for name in ["a", "b", "c"] {
-            let (gate, log) = (gate.clone(), log.clone());
-            queued.push(thread::spawn(move || gate.exclusive(|| push(&log, name))));
+        for (taken, name) in (2..).zip(["a", "b", "c"]) {
+            let (g, log) = (gate.clone(), log.clone());
+            queued.push(thread::spawn(move || g.exclusive(|| push(&log, name))));
             // Each takes its ticket before the next is spawned.
-            thread::sleep(Duration::from_millis(10));
+            wait_for(&gate, "the ticket to be taken", |s| s.next_ticket == taken);
         }
         release_tx.send(()).unwrap();
         hold.join().unwrap();

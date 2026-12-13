@@ -3756,8 +3756,10 @@ mod feeder_slot_tests {
             super::pump_round(&round_slots, &transport);
             let _ = done_tx.send(());
         });
+        // Generous for a loaded machine: a round that waited on the stuck slot would wait
+        // until it is let go below.
         let finished = done_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
+            .recv_timeout(std::time::Duration::from_secs(20))
             .is_ok();
         drop(stuck);
         worker.join().unwrap();
