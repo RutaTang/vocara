@@ -351,16 +351,39 @@ struct NoteFit {
     one_note: Vec<Vec<(Vec<Terms>, [Terms; 6])>>,
 }
 
+/// The note-change fit's spans at a framing, in frames ([`NoteFit`]):
+/// [`NOTE_READ_MS`] each side, at least [`NOTE_READ_LEAST_FRAMES`]; and the
+/// ramps tried, shortest first: the tracker's two and three frames, and
+/// each of [`NOTE_GLIDE_MS`] on top of two.
+fn reading_spans(hop: i64, sample_rate: i64) -> (usize, Vec<usize>) {
+    let side = frames_in(NOTE_READ_MS, hop, sample_rate).max(NOTE_READ_LEAST_FRAMES);
+    let mut ramps = vec![2, 3];
+    for ms in NOTE_GLIDE_MS {
+        let ramp = frames_in(ms, hop, sample_rate) + 2;
+        if !ramps.contains(&ramp) {
+            ramps.push(ramp);
+        }
+    }
+    (side, ramps)
+}
+
+/// How many frames after a frame [`change_at`] compares its fit with, for
+/// readings of `side` frames each side and ramps up to `longest`: half a
+/// reading, or the longest ramp past its first frame.
+fn change_ahead(side: usize, longest: usize) -> usize {
+    (side / 2).max(longest - 1)
+}
+
+/// How many frames past a frame whether it is a change reads: the fits
+/// [`change_ahead`] of it, each over its longest ramp and its notes'
+/// readings.
+fn change_reach(side: usize, longest: usize) -> usize {
+    change_ahead(side, longest) + longest + side - 1
+}
+
 impl NoteFit {
     fn new(hop: i64, sample_rate: i64) -> Self {
-        let side = frames_in(NOTE_READ_MS, hop, sample_rate).max(NOTE_READ_LEAST_FRAMES);
-        let mut ramps = vec![2, 3];
-        for ms in NOTE_GLIDE_MS {
-            let ramp = frames_in(ms, hop, sample_rate) + 2;
-            if !ramps.contains(&ramp) {
-                ramps.push(ramp);
-            }
-        }
+        let (side, ramps) = reading_spans(hop, sample_rate);
         let secs = if hop > 0 && sample_rate > 0 {
             hop as f64 / sample_rate as f64
         } else {
@@ -435,16 +458,9 @@ impl NoteFit {
         self.ramps.iter().copied().max().unwrap_or(2)
     }
 
-    /// How many frames after a frame [`change_at`] compares its fit with.
+    /// [`change_ahead`] at this framing.
     fn ahead(&self) -> usize {
-        self.best_within.max(self.longest() - 1)
-    }
-
-    /// How many frames past a frame whether it is a change reads: the fits
-    /// [`NoteFit::ahead`] of it, each over its longest ramp and its notes'
-    /// readings.
-    fn reach(&self) -> usize {
-        self.ahead() + self.longest() + self.side - 1
+        change_ahead(self.side, self.longest())
     }
 
     /// The fit of the notes either side of a ramp starting at frame `k` of
@@ -791,7 +807,9 @@ fn semitone_of(hz: Option<f64>) -> f64 {
 /// 480 ms, at the defaults, how far the live monitor's averages run behind
 /// the voice ([`SteadyStream`]).
 pub fn steady_reach(hop: i64, fft_size: i64, sample_rate: i64) -> usize {
-    timbre_edge_frames(hop, fft_size) + NoteFit::new(hop, sample_rate).reach() - 1
+    let (side, ramps) = reading_spans(hop, sample_rate);
+    let longest = ramps.into_iter().max().unwrap_or(2);
+    timbre_edge_frames(hop, fft_size) + change_reach(side, longest) - 1
 }
 
 /// Whether the fit at frame `at` of `readings` (one a frame) is a change:

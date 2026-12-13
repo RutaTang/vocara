@@ -12,7 +12,7 @@ use std::f64::consts::PI;
 
 use vocara_model::models::voice_metrics::steady_frames_of;
 
-use super::sung::{judge, live, take, Analysed, Phrase, Rng, Timbre, Verdict, HOP, WIN};
+use super::sung::{judge, live, take, Analysed, Phrase, Rng, Timbre, Truth, Verdict, HOP, WIN};
 
 /// The most frames of a note a change may cost beside it: the frames whose
 /// windows reach the step (four), the cut's own reach past them (four),
@@ -439,4 +439,33 @@ fn live_keeps_the_takes_steady_frames_on_random_singing() {
         agree * 100 >= frames * 97,
         "{agree} of {frames} frames agree"
     );
+}
+
+// The judge reads each note's range from the note's own frames (those
+// whose window holds it alone). A note shorter than a window has none, and
+// the last such has no range at all: judging a steady frame beside it read
+// past the ranges' end and panicked.
+#[test]
+fn the_judge_reads_a_note_with_no_frame_of_its_own() {
+    let frames = 12;
+    let truth = Truth {
+        span: vec![0.0; frames],
+        pure: (0..frames).map(|fr| (fr < 8).then_some(0)).collect(),
+        near: (0..frames).map(|fr| Some(usize::from(fr >= 8))).collect(),
+        excused: vec![false; frames],
+    };
+    let a = Analysed {
+        voiced: vec![true; frames],
+        f0: vec![440.0; frames],
+        f0_raw: vec![440.0; frames],
+        steady: vec![true; frames],
+        ring: (0..frames)
+            .map(|fr| if fr < 8 { -20.0 } else { 10.0 })
+            .collect(),
+        h1h2: vec![5.0; frames],
+    };
+    let v = judge(&truth, &a);
+    // The second note's frames, with no range of their own, are not judged.
+    assert!(v.spikes.is_empty(), "{v:?}");
+    assert_eq!(v.notes_gone, 0);
 }
