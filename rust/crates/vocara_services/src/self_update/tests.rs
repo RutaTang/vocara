@@ -151,6 +151,8 @@ struct Fixture {
     installer: Arc<FakeInstaller>,
     service: SelfUpdate,
     changes: Arc<AtomicUsize>,
+    /// How many times the update has asked whether work is under way.
+    work_checks: Arc<AtomicUsize>,
 }
 
 fn fixture(transport: Arc<FakeTransport>) -> Fixture {
@@ -163,13 +165,18 @@ fn fixture_with_takes(transport: Arc<FakeTransport>, take: Arc<AtomicBool>) -> F
     let updates = tempfile::tempdir().unwrap();
     let dir = updates.path().join("updates");
     let installer = Arc::new(FakeInstaller::default());
+    let work_checks = Arc::new(AtomicUsize::new(0));
+    let checks = Arc::clone(&work_checks);
     let service = SelfUpdate::new(
         Box::new(move || Ok(dir.clone())),
         Arc::new(Shared(transport)),
         Arc::clone(&installer) as Arc<dyn Installer>,
         "0.3.0",
     )
-    .waiting_on_work(move || take.load(Ordering::SeqCst));
+    .waiting_on_work(move || {
+        checks.fetch_add(1, Ordering::SeqCst);
+        take.load(Ordering::SeqCst)
+    });
     let changes = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&changes);
     service.add_listener(Box::new(move || {
@@ -180,6 +187,7 @@ fn fixture_with_takes(transport: Arc<FakeTransport>, take: Arc<AtomicBool>) -> F
         installer,
         service,
         changes,
+        work_checks,
     }
 }
 
@@ -189,6 +197,22 @@ impl Fixture {
             self.service.wait_for_workers(Duration::from_secs(10)),
             "the update thread never ended"
         );
+    }
+
+    /// Waits (up to ten seconds) until the update has looked at the work
+    /// under way `more` more times: each look found it still running, and
+    /// an update that stopped waiting would have gone on after it. A fixed
+    /// sleep passed without one look whenever the update's thread ran late.
+    fn until_work_checked(&self, more: usize) {
+        let target = self.work_checks.load(Ordering::SeqCst) + more;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while self.work_checks.load(Ordering::SeqCst) < target {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the update stopped looking at the work under way"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// What is left under the updates directory.
@@ -253,7 +277,7 @@ fn an_update_waits_for_the_take_before_it_installs() {
     until_phase(&fx, Phase::WaitingForWork);
     assert!(fx.service.phase().busy());
     assert!(!fx.service.wants_quit(), "no quit while the take runs");
-    std::thread::sleep(Duration::from_millis(300));
+    fx.until_work_checked(2);
     assert!(fx.installer.installed.lock().unwrap().is_empty());
     take.store(false, Ordering::SeqCst);
     fx.settle();
@@ -296,7 +320,7 @@ fn a_take_started_while_installing_is_waited_for_before_the_swap() {
     verified.send(()).unwrap();
     until_phase(&fx, Phase::WaitingForWork);
     assert!(!fx.service.wants_quit(), "no quit while the take runs");
-    std::thread::sleep(Duration::from_millis(300));
+    fx.until_work_checked(2);
     assert_eq!(fx.installer.swaps(), 0, "no helper while the take runs");
     take.store(false, Ordering::SeqCst);
     fx.settle();
