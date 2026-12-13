@@ -64,6 +64,11 @@ pub const TEXT_TIP_LINES: usize = 12;
 /// at once too and covered the lines below it being synced.
 pub const TEXT_TIP_WAIT: Duration = Duration::from_millis(500);
 
+/// How far, in points, the pointer can drift from where a tip's wait began
+/// and still be resting: a hand on a mouse or a trackpad is never quite
+/// still, and each such drift started the wait again.
+const RESTING_SLOP: f32 = 2.0;
+
 /// `face`, which shows `name` cut to fit its room (a take's, a bus's, a
 /// practice's, an interpretation's or a technique's, cut in the middle so
 /// its end still tells it from its copy), with `name` whole in a tooltip
@@ -242,7 +247,8 @@ struct State {
     /// The first frame with the pointer over the target since it entered
     /// or last moved there: a tip that waits counts from it.
     entered_at: Option<Instant>,
-    /// Where the pointer was over the target at its last event.
+    /// Where the pointer was over the target when the wait last began (its
+    /// entry, or a move past [`RESTING_SLOP`] from there).
     pointer: Option<Point>,
     /// The last frame's time.
     now: Option<Instant>,
@@ -417,23 +423,29 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
                     // A new entry: a press before it no longer counts, and a
                     // tip that waits waits afresh.
                     state.entered_at = None;
+                    state.pointer = pointer;
                     if hovered {
                         state.dismissed = false;
                     }
                     shell.request_redraw();
                 } else if hovered
                     && !self.wait.is_zero()
+                    && state.wanted
+                    && !state.dismissed
                     && !state.is_up()
                     && matches!(event, mouse::Event::CursorMoved { .. })
-                    && pointer != state.pointer
+                    && pointer.zip(state.pointer).is_none_or(|(at, rest)| {
+                        at.distance(rest) > RESTING_SLOP
+                    })
                 {
                     // A move over the target before its tip came: the tip
-                    // waits for a rest, so it waits afresh. (A move to where
-                    // the pointer already was is none.)
+                    // waits for a rest, so it waits afresh, from here. Only
+                    // where a tip can come: every move over a target with
+                    // nothing to say, or after a press, asked for a frame.
                     state.entered_at = None;
+                    state.pointer = pointer;
                     shell.request_redraw();
                 }
-                state.pointer = pointer;
             }
             _ => {}
         }
@@ -1110,10 +1122,13 @@ mod tests {
             window.frame(view(), &[], t0 + i * 200 * MS);
         }
         // 300 ms after the last move (each frame moves the pointer to where
-        // it is, which is no move).
+        // it is, which is no move), the hand on the mouse drifting a point:
+        // still a rest.
+        window.point_at(Point::new(36.0, 11.0));
         window.frame(view(), &[], t0 + 1300 * MS);
         assert!(near(on_tip(&window), BACKGROUND), "still moving: none");
         // Rested for the wait since the last move: it comes.
+        window.point_at(Point::new(35.0, 11.0));
         window.frame(view(), &[], t0 + 1500 * MS);
         window.frame(view(), &[], t0 + 1650 * MS);
         assert!(near(on_tip(&window), tip_at(1.0)), "rested: shown");
@@ -1121,5 +1136,47 @@ mod tests {
         window.point_at(Point::new(30.0, 12.0));
         window.frame(view(), &[], t0 + 1700 * MS);
         assert!(near(on_tip(&window), tip_at(1.0)), "kept");
+    }
+
+    // A tip that waits started its wait again at every move over its target,
+    // and asked for a frame to do it: also over a cut-only tip's target that
+    // was not cut, or after a press had sent the tip away, where no tip
+    // could come, and for a drift of a fraction of a point.
+    #[test]
+    fn a_move_asks_for_a_frame_only_where_a_tip_can_come() {
+        use crate::ui::core::widgets::animated::testing::{move_to, redraw};
+        use crate::ui::song_practice_detail::widgets::mixer_shared::testing::{
+            press, Frames as Events,
+        };
+        let view = |when_cut: bool| -> Element<'_, ()> {
+            let tip = material_tooltip(Space::new().width(40).height(20), "Tip", 10.0)
+                .wait(Duration::from_millis(500));
+            container(if when_cut { tip.when_cut() } else { tip })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        };
+        // Whether the pointer moved to `to` asked for a frame.
+        let moved = |window: &mut Events, when_cut: bool, to: Point| {
+            window.run(view(when_cut), to, &[move_to(to)]).redraw
+                == window::RedrawRequest::NextFrame
+        };
+        let t0 = Instant::now();
+        let start = Point::new(10.0, 10.0);
+        let mut window = Events::new(Size::new(200.0, 100.0));
+        window.run(view(false), start, &[move_to(start), redraw(t0)]);
+        assert!(!moved(&mut window, false, Point::new(11.0, 11.0)), "a drift");
+        assert!(moved(&mut window, false, Point::new(16.0, 10.0)), "a move");
+
+        // Nothing to say: the target's text is not cut (it has none).
+        let mut window = Events::new(Size::new(200.0, 100.0));
+        window.run(view(true), start, &[move_to(start), redraw(t0)]);
+        assert!(!moved(&mut window, true, Point::new(16.0, 10.0)), "not cut");
+
+        // Sent away by a press, until the pointer enters again.
+        let mut window = Events::new(Size::new(200.0, 100.0));
+        window.run(view(false), start, &[move_to(start), redraw(t0)]);
+        window.run(view(false), start, &[press()]);
+        assert!(!moved(&mut window, false, Point::new(16.0, 10.0)), "pressed");
     }
 }
