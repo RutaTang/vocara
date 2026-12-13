@@ -12,13 +12,15 @@
 //! Dart's result: `None` (cancelled), the new text, or deleted.
 //!
 //! Like `showDialog`'s route: Escape cancels, and nothing beneath sees a key
-//! while it is open. A tap on the barrier cancels too, but not over text the
-//! user changed: a stray click outside the card threw what they had typed
-//! away without a word. The text field is multi-line (3 to 6 lines, then it
-//! scrolls), so Return breaks the line, and Cmd+Return (Ctrl+Return off
-//! macOS) saves. (Dart owned the field's controller in the dialog's state,
-//! disposed only after the exit transition; the state here is plain data and
-//! goes with the editor.)
+//! while it is open. A tap on the barrier cancels too. Over text the user
+//! changed, Cancel, Escape and the barrier ask first
+//! ([`Step::AskDiscard`]), as the lyrics and technique editors' Cancel
+//! does: Escape threw what they had typed away without a word, and a click
+//! outside kept the card up with no word why. The text field is multi-line
+//! (3 to 6 lines, then it scrolls), so Return breaks the line, and
+//! Cmd+Return (Ctrl+Return off macOS) saves. (Dart owned the field's
+//! controller in the dialog's state, disposed only after the exit
+//! transition; the state here is plain data and goes with the editor.)
 //!
 //! It comes in and goes as a dialog route did: the screen keeps its
 //! `confirm_dialog::DialogMotion` and draws it with
@@ -46,12 +48,13 @@ use vocara_model::util::dart_string;
 
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{self, font, Studio};
-use crate::ui::core::widgets::confirm_dialog::{self, barrier, settling, Fade};
+use crate::ui::core::widgets::confirm_dialog::{self, barrier, settling, ConfirmDialog, Fade};
 use crate::ui::core::widgets::controls::{dialog_button_colors, DialogButton};
 use crate::ui::core::widgets::focus_traversal::focus_scope;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::text_field::editor::{self as text_editor, text_editor};
 use crate::ui::core::widgets::wrap::Wrap;
+use crate::ui::technique_library::widgets::technique_detail_screen::DISCARD_TITLE;
 
 #[cfg(test)]
 mod tests;
@@ -98,9 +101,9 @@ pub enum Message {
     Edit(text_editor::Action),
     /// Add / Save.
     Save,
-    /// Cancel, or Escape.
+    /// Cancel, or Escape: cancels, or asks first over changed text.
     Cancel,
-    /// A tap on the barrier: cancels, unless the text was changed.
+    /// A tap on the barrier: as [`Message::Cancel`].
     Dismiss,
     /// Cmd+Return (Ctrl+Return off macOS): Add / Save, when it is live.
     Submit,
@@ -113,6 +116,11 @@ pub enum Message {
 pub enum Step {
     /// It stays open (with its text edited).
     Stay,
+    /// It stays open, but the user asked to leave it over text they
+    /// changed: the host asks whether to discard it
+    /// ([`NoteEditor::discard_dialog`]), closing it on Discard and handing
+    /// it the keyboard back on Keep editing.
+    AskDiscard,
     /// It closed with Dart's result: `None` when cancelled (or saved with
     /// nothing to save), else the text to keep or the delete.
     Closed(Option<NoteEditorResult>),
@@ -237,6 +245,21 @@ impl NoteEditor {
         dart_string::trim(&self.content.text()) != dart_string::trim(&self.initial)
     }
 
+    /// What the host asks over changed text ([`Step::AskDiscard`]): the
+    /// lyrics and technique editors' question, its Escape keeping the editor
+    /// as it was.
+    pub fn discard_dialog(&self) -> ConfirmDialog {
+        ConfirmDialog::new(DISCARD_TITLE)
+            .body(if self.editing {
+                "Your edits to this note have not been saved yet. This cannot be undone."
+            } else {
+                "The note you typed has not been added yet. This cannot be undone."
+            })
+            .confirm_label("Discard")
+            .cancel_label("Keep editing")
+            .destructive(true)
+    }
+
     /// Handles `message`: whether the editor stays open or closes, and with
     /// what.
     pub fn update(&mut self, message: Message) -> Step {
@@ -245,9 +268,8 @@ impl NoteEditor {
                 self.content.perform(action);
                 Step::Stay
             }
-            Message::Cancel => Step::Closed(None),
-            Message::Dismiss if self.changed() => Step::Stay,
-            Message::Dismiss => Step::Closed(None),
+            Message::Cancel | Message::Dismiss if self.changed() => Step::AskDiscard,
+            Message::Cancel | Message::Dismiss => Step::Closed(None),
             Message::Submit if !self.can_save() => Step::Stay,
             Message::Submit => self.update(Message::Save),
             Message::Delete => Step::Closed(Some(NoteEditorResult {

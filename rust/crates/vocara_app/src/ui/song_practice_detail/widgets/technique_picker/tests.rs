@@ -115,11 +115,12 @@ fn each_technique_shows_its_name_and_its_tags() {
 }
 
 // A long tag list was cut at its end ("Classical · EVT · Voice quality ·
-// …") with nothing to read the rest by, though the name above it had a
-// tooltip. Cut in the middle, as every tag is, it reads whole in a tooltip
-// while cut; a list that fits has none.
+// …"), then in the middle, mid-tag, its start and its end read as one
+// list. A row shows the first three tags and how many more, as a library
+// card does; the tooltip reads every tag. A list of three or fewer reads
+// whole, with a tooltip only while cut.
 #[test]
-fn a_cut_tag_list_reads_whole_in_a_tooltip() {
+fn a_long_tag_list_shows_its_first_tags_and_how_many_more() {
     // The tip's fill is the card's: what tells it is its outline and text.
     use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
     let tags = [
@@ -129,6 +130,16 @@ fn a_cut_tag_list_reads_whole_in_a_tooltip() {
         "Supercalifragilistic tag name here",
         "Bright",
     ];
+    let owned = |tags: &[&str]| -> Vec<String> { tags.iter().map(|t| t.to_string()).collect() };
+    assert_eq!(
+        tag_line(&owned(&tags)),
+        "Classical \u{b7} EVT \u{b7} Voice quality +2"
+    );
+    assert_eq!(
+        tag_line(&owned(&tags[..3])),
+        "Classical \u{b7} EVT \u{b7} Voice quality"
+    );
+    assert_eq!(tag_line(&owned(&["EVT"])), "EVT");
     let picker = loaded(Some(vec![
         technique("t1", "Twang", &[], &tags),
         technique("t2", "Belt", &[], &["EVT"]),
@@ -138,34 +149,14 @@ fn a_cut_tag_list_reads_whole_in_a_tooltip() {
         confirm_dialog::testing::show(&mut ui);
         ui.find(label).expect(label).bounds()
     };
-    let long = at(&tags.join(" · "));
+    let long = at("Classical \u{b7} EVT \u{b7} Voice quality +2");
     let short = at("EVT");
     let size = iced::Size::new(1024.0, 768.0);
-    assert!(tip_fades_in(size, long.center(), || picker.view()), "cut");
+    assert!(tip_fades_in(size, long.center(), || picker.view()), "more");
     assert!(
         !tip_fades_in(size, short.center(), || picker.view()),
         "whole"
     );
-    // Its start and its end show, as a name's do (laid out in the app's
-    // face, as the window lays it out).
-    let mut ui = iced_test::Simulator::with_size(
-        iced::Settings {
-            default_font: crate::ui::core::theme::font::REGULAR,
-            ..iced::Settings::default()
-        },
-        size,
-        picker.view(),
-    );
-    let middle = ui.find(|candidate: iced_test::selector::Candidate<'_>| {
-        let iced_test::selector::Candidate::Text { content, .. } = &candidate else {
-            return None;
-        };
-        (content.starts_with("Classical")
-            && content.contains('\u{2026}')
-            && content.ends_with("Bright"))
-        .then(|| iced_test::selector::Target::from(candidate))
-    });
-    assert!(middle.is_ok(), "cut in the middle");
 }
 
 // --------------------------------------------------------- the search
@@ -177,7 +168,7 @@ fn names(picker: &TechniquePicker) -> Vec<&str> {
 #[test]
 fn the_search_matches_names_aliases_and_tags_in_any_case() {
     let mut picker = loaded(Some(library()));
-    assert_eq!(names(&picker), ["Twang", "Mixed voice", "Vocal fry"]);
+    assert_eq!(names(&picker), ["Mixed voice", "Twang", "Vocal fry"]);
     for (query, expected) in [
         ("tw", vec!["Twang"]),
         ("  MIXED ", vec!["Mixed voice"]),
@@ -185,7 +176,7 @@ fn the_search_matches_names_aliases_and_tags_in_any_case() {
         ("creak", vec!["Vocal fry"]),
         ("belt", vec!["Mixed voice"]),
         ("o", vec!["Mixed voice", "Vocal fry"]),
-        ("   ", vec!["Twang", "Mixed voice", "Vocal fry"]),
+        ("   ", vec!["Mixed voice", "Twang", "Vocal fry"]),
         ("zzz", vec![]),
     ] {
         picker.update(Message::Query(query.into()));
@@ -195,6 +186,23 @@ fn the_search_matches_names_aliases_and_tags_in_any_case() {
     picker.update(Message::Query("zzz".into()));
     assert!(shows(&picker, "No techniques match."));
     assert!(!shows(&picker, "Twang"));
+}
+
+// The list came in the library's order, the technique changed last
+// first: it read as no order at all where one looks for a name, and moved
+// a technique each time it was edited. It reads by name, A to Z whatever
+// the case.
+#[test]
+fn the_list_reads_by_name() {
+    let picker = loaded(Some(vec![
+        technique("t1", "twang", &[], &[]),
+        technique("t2", "Belt", &[], &[]),
+        technique("t3", "Vocal fry", &[], &[]),
+        technique("t4", "cry", &[], &[]),
+    ]));
+    assert_eq!(names(&picker), ["Belt", "cry", "twang", "Vocal fry"]);
+    // The first row is the one Return picks.
+    assert_eq!(picker.highlighted().map(|t| t.id.as_str()), Some("t2"));
 }
 
 #[test]
@@ -395,8 +403,9 @@ fn return_picks_the_first_match() {
 /// first match again.
 #[test]
 fn up_and_down_move_the_highlight_and_return_picks_it() {
+    // By name: Mixed voice, Twang, Vocal fry.
     let mut picker = loaded(Some(library()));
-    assert_eq!(picker.highlighted().map(|t| t.id.as_str()), Some("t1"));
+    assert_eq!(picker.highlighted().map(|t| t.id.as_str()), Some("t2"));
     assert_eq!(
         keys(
             &mut picker,
@@ -421,7 +430,7 @@ fn up_and_down_move_the_highlight_and_return_picks_it() {
                 Named::Enter
             ]
         ),
-        Some(Some(library()[1].clone()))
+        Some(Some(library()[0].clone()))
     );
     let mut picker = loaded(Some(library()));
     picker.update(Message::Next);
@@ -525,45 +534,46 @@ fn down_past_the_lists_bottom_asks_for_a_scroll_and_a_search_for_the_top() {
 // "Added", takes no tap and is not picked; the keyboard passes it over.
 #[test]
 fn a_technique_already_marked_here_shows_as_added_and_is_not_picked() {
-    let mut picker = TechniquePicker::new(DEFAULT_TITLE).marked(["t1".to_string()]);
+    // Mixed voice, the first row (the list reads by name).
+    let mut picker = TechniquePicker::new(DEFAULT_TITLE).marked(["t2".to_string()]);
     picker.loaded(Some(library()));
     let mut ui = iced_test::simulator(picker.view());
     // On screen first: it takes no press before it is drawn.
     confirm_dialog::testing::show(&mut ui);
-    // Twang's row is the added one: the only row with the label.
-    let twang = ui.find("Twang").expect("Twang").bounds();
+    // Mixed voice's row is the added one: the only row with the label.
+    let mixed = ui.find("Mixed voice").expect("Mixed voice").bounds();
     let added = ui.find(ADDED).expect("the label").bounds();
     assert!(
-        (twang.y..twang.y + 34.0).contains(&added.center_y()),
-        "{twang:?} {added:?}"
+        (mixed.y..mixed.y + 34.0).contains(&added.center_y()),
+        "{mixed:?} {added:?}"
     );
-    ui.click("Twang").expect("the row");
     ui.click("Mixed voice").expect("the row");
+    ui.click("Twang").expect("the row");
     assert_eq!(
         ui.into_messages().collect::<Vec<_>>(),
-        [Message::Pick("t2".into())],
-        "Twang takes no tap"
+        [Message::Pick("t1".into())],
+        "Mixed voice takes no tap"
     );
     assert_eq!(
-        picker.update(Message::Pick("t1".into())),
+        picker.update(Message::Pick("t2".into())),
         None,
         "still open"
     );
 
     // The highlight starts past it and Up does not go back to it.
-    assert_eq!(picker.highlighted().map(|t| t.id.as_str()), Some("t2"));
+    assert_eq!(picker.highlighted().map(|t| t.id.as_str()), Some("t1"));
     let _ = picker.update(Message::Previous);
-    assert_eq!(picker.highlighted().map(|t| t.id.as_str()), Some("t2"));
+    assert_eq!(picker.highlighted().map(|t| t.id.as_str()), Some("t1"));
     let _ = picker.update(Message::Next);
     assert_eq!(picker.highlighted().map(|t| t.id.as_str()), Some("t3"));
     // A search that finds only it: nothing to pick with Return.
-    let _ = picker.update(Message::Query("twang".into()));
+    let _ = picker.update(Message::Query("mixed".into()));
     assert_eq!(picker.highlighted(), None);
     assert_eq!(keys(&mut picker, &[Named::Enter]), None);
     // Unmarked, it is a row like the others.
     let picker = loaded(Some(library()));
     assert!(!shows(&picker, ADDED));
-    assert_eq!(picker.highlighted().map(|t| t.id.as_str()), Some("t1"));
+    assert_eq!(picker.highlighted().map(|t| t.id.as_str()), Some("t2"));
 }
 
 /// What `picker` draws at the left of `name`'s row (in its padding, clear of

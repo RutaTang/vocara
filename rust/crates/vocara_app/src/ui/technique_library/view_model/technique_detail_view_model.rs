@@ -994,11 +994,11 @@ impl TechniqueDetailViewModel {
         // A practice take is never saved (only analyzed), so it is told no
         // such thing.
         self.recording_notice = Some(if self.recording_example {
-            "Recording stopped: the example could not be written to disk, which may be \
+            "Recording stopped: the example couldn\u{2019}t be written to disk, which may be \
              full. What was recorded up to then is being saved."
                 .to_string()
         } else {
-            "Recording stopped: the take could not be written to disk, which may be full."
+            "Recording stopped: the take couldn\u{2019}t be written to disk, which may be full."
                 .to_string()
         });
         if self.recording_example {
@@ -2147,7 +2147,7 @@ impl TechniqueDetailViewModel {
                     if !recording_clean {
                         self.recording_notice = Some(if result.is_none() {
                             // A practice take is analyzed, never saved.
-                            "Recording failed. The take could not be analyzed.".to_string()
+                            "Recording failed. The take couldn\u{2019}t be analyzed.".to_string()
                         } else {
                             "Recording hit a disk error. The take may be incomplete.".to_string()
                         });
@@ -2167,8 +2167,9 @@ impl TechniqueDetailViewModel {
             Err(e) => {
                 if ours {
                     if !recording_clean {
-                        self.recording_notice =
-                            Some("Recording failed. The take could not be analyzed.".to_string());
+                        self.recording_notice = Some(
+                            "Recording failed. The take couldn\u{2019}t be analyzed.".to_string(),
+                        );
                     }
                     self.practice = None;
                     self.practice_failed = true;
@@ -2394,7 +2395,7 @@ impl TechniqueDetailViewModel {
                 let Some(partial) = partial.ok().flatten() else {
                     vm.example_temp_path = None;
                     vm.recording_notice =
-                        Some("Recording failed. The example could not be saved.".to_string());
+                        Some("Recording failed. The example couldn\u{2019}t be saved.".to_string());
                     vm.saving_example = false;
                     vm.busy_ended(next);
                     then(vm, None, next);

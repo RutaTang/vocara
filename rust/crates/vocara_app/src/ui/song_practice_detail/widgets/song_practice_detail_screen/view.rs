@@ -244,6 +244,21 @@ impl SongPracticeDetailScreen {
             detail_transport_bar(self.transport_bar(practice)).map(Message::Transport),
             catch_up_guard(workspace.into(), vm.catching_up()),
         ];
+        // A click that shows or hides a panel (the inspector, the right
+        // panel, the dock) or the Focus view moves what lies under the
+        // pointer: the rail's click put the right panel's Hide there, the
+        // dock's chevron the lanes. What comes in takes no second click of
+        // that click's double click (`just_placed`): a double click on a
+        // rail opened the panel and closed it again.
+        let content = just_placed(
+            (
+                vm.inspector_open(),
+                vm.lyrics_open(),
+                vm.analysis().dock_open(),
+                vm.lyrics_focus(),
+            ),
+            content,
+        );
         // Every overlay keeps its slot, empty while it is not shown: iced
         // matches a stack's layers by position, so a layer coming or going
         // moved the ones above it and made them anew — a snack bar's did the
@@ -291,7 +306,9 @@ impl SongPracticeDetailScreen {
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .style(fill(Studio::BACKGROUND)),
-            slot(focus),
+            // What a click on Focus brings in over the page takes no
+            // second click of its double click either.
+            just_placed(vm.lyrics_focus(), slot(focus)),
             slot(separation),
             // A toast spans the page's bottom, over the inspector's last
             // row, the lyrics' Save or Tap and the dock's tabs, for seconds:
@@ -309,14 +326,15 @@ impl SongPracticeDetailScreen {
         // play button's (nothing while it is dead), Delete and Escape act on
         // the selected clip. With none selected, Escape is the open lyrics
         // editor's Cancel, as it is in its field (`lyrics_panel`), its
-        // discard prompt included: it did nothing there.
+        // discard prompt included, and Sync's Done: it did nothing in
+        // either, and Sync had no key out of it.
         let play = controls(&self.transport_bar(practice))
             .play
             .map(Message::Transport);
         let clip_selected = vm.selected_clip_id().is_some();
         let lyrics_editing = vm.lyrics_open()
             && vm.right_tab() == RightTab::Lyrics
-            && vm.lyrics_mode() == LyricsMode::Edit
+            && vm.lyrics_mode() != LyricsMode::Read
             && !vm.lyrics_focus();
         let layers = page_shortcuts(layers, move |key| match key {
             Shortcut::PlayPause => play.clone(),

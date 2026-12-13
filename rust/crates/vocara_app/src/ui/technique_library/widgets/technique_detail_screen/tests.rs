@@ -372,15 +372,27 @@ fn an_empty_technique_shows_every_field_with_a_placeholder() {
     assert_eq!(h.count("No examples yet"), 1);
 }
 
-// The acoustic signature's placeholder read "RING", where the app writes
-// "Ring" (the Timbre tab, the technique's own analysis).
+// The acoustic signature's placeholder read "RING" and "tilt", where the
+// app writes "Ring" and "Tilt" (the Timbre tab, the technique's own
+// analysis).
 #[test]
 fn the_acoustic_signature_placeholder_names_ring_as_the_app_does() {
-    assert_eq!(ACOUSTIC_HINT, "How it reads in Ring, tilt, CPP, formants");
+    assert_eq!(ACOUSTIC_HINT, "How it reads in Ring, Tilt, CPP, formants");
     let mut h = Harness::loaded(Setup::new(twang(ID, vec![])));
     h.edit();
     let form = h.screen.form.as_deref().expect("the form");
     assert!(form.acoustic.text().is_empty(), "the placeholder shows");
+}
+
+// The list fields' labels read "comma separated": a compound modifier,
+// written hyphenated (as Apple's style guide writes it).
+#[test]
+fn the_list_fields_say_comma_separated_with_a_hyphen() {
+    assert_eq!(ALIASES_LABEL, "Aliases (comma-separated)");
+    assert_eq!(TAGS_LABEL, "Tags (comma-separated)");
+    let mut h = Harness::loaded(Setup::new(twang(ID, vec![])));
+    h.edit();
+    assert!(h.shows(ALIASES_LABEL) && h.shows(TAGS_LABEL));
 }
 
 // technique_detail_layout_test: 'a failed load shows the error state, not

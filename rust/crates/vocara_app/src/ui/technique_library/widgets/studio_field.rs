@@ -368,11 +368,11 @@ mod tests {
     #[test]
     fn the_caption_reads_in_sentence_case_over_the_field() {
         let mut ui = iced_test::simulator(Element::from(
-            studio_field("Aliases (comma separated)", "Edge")
+            studio_field("Aliases (comma-separated)", "Edge")
                 .hint("e.g. Edge")
                 .on_input(Msg::Input),
         ));
-        assert!(ui.find("Aliases (comma separated)").is_ok());
+        assert!(ui.find("Aliases (comma-separated)").is_ok());
         assert!(ui.find("ALIASES (COMMA SEPARATED)").is_err());
         assert!(ui.find("Edge").is_ok(), "the field shows its value");
     }

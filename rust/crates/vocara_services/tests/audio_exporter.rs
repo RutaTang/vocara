@@ -237,12 +237,12 @@ fn a_save_panel_that_fails_to_open_says_so() {
     let failing = f.exporter(&picks(), |_| Err("panel failed".into()));
     assert_eq!(
         f.export_take(&failing).as_deref(),
-        Some("Could not open the save dialog.")
+        Some("Couldn\u{2019}t open the save dialog.")
     );
     let panicking = f.exporter(&picks(), |_| panic!("panel failed"));
     assert_eq!(
         f.export_take(&panicking).as_deref(),
-        Some("Could not open the save dialog.")
+        Some("Couldn\u{2019}t open the save dialog.")
     );
     assert!(!panicking.exporting(), "a failed panel releases the export");
 }
@@ -319,7 +319,7 @@ fn a_copy_that_fails_is_blamed_on_the_destination_while_the_source_is_there() {
     let exporter = f.exporter(&picks(), move |_| Ok(Some(to.clone())));
     assert_eq!(
         f.export_take(&exporter).as_deref(),
-        Some("Could not export the audio to that location.")
+        Some("Couldn\u{2019}t export the audio to that location.")
     );
 }
 

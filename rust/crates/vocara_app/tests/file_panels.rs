@@ -68,9 +68,10 @@ fn the_lyrics_import_asks_for_one_lyrics_file() {
     );
     assert_eq!(
         run(task),
-        [lyrics_panel::Message::ImportLyricsFromFile(PathBuf::from(
-            "/songs/verse.lrc"
-        ))]
+        [lyrics_panel::Message::ImportLyricsFromFile(
+            PathBuf::from("/songs/verse.lrc"),
+            lyrics_panel::LyricsFileVia::Chosen,
+        )]
     );
 }
 

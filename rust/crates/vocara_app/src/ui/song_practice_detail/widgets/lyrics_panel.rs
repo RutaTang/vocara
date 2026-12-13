@@ -207,7 +207,10 @@ pub const SYNC_TIP: &str = "Sync lyrics to the song";
 /// (the editor's first lyrics). It still read [`SYNC_TIP`], which said what
 /// the button could not do.
 pub const SYNC_SAVE_FIRST_TIP: &str = "Save lyrics first to sync them";
-pub const FOCUS_TIP: &str = "Focus view";
+/// The way into the Focus view and the way out, named alike, as Enter and
+/// Exit Full Screen are: "Focus view" and "Exit focus" read as two things.
+pub const FOCUS_TIP: &str = "Enter focus view";
+pub const EXIT_FOCUS_TIP: &str = "Exit focus view";
 /// The header's hide button's tooltip (and label).
 pub const HIDE_TIP: &str = "Hide side panel";
 /// The rail's label: it shows the panel again.
@@ -254,7 +257,7 @@ pub const SYNC_HINT: &str = "Play, then press Space (or Tap) on each line as you
 pub const LYRICS_FILE_EXTENSIONS: [&str; 3] = ["lrc", "txt", "text"];
 
 /// The Focus view's answer to a drop while the panel's editor is open.
-pub const EXIT_FOCUS_TO_IMPORT: &str = "Exit focus to import into the lyrics you are editing.";
+pub const EXIT_FOCUS_TO_IMPORT: &str = "Exit focus view to import into the lyrics you are editing.";
 
 /// The editor's placeholder.
 pub const EDITOR_PLACEHOLDER: &str = "Paste lyrics (plain text or .lrc), one line each…";
@@ -360,10 +363,10 @@ pub enum Message {
     /// which answers with [`Message::ImportLyricsFromFile`].
     BrowseImport,
     /// A file dropped on the tab or picked (`_importDrop(path)`), or dropped
-    /// on the Focus view: `vm.importLyricsFromFile(path)`, between
-    /// [`LyricsPanelState::begin_import`] and
+    /// on the Focus view, and how it came: `vm.importLyricsFromFile(path)`,
+    /// between [`LyricsPanelState::begin_import`] and
     /// [`LyricsPanelState::end_import`].
-    ImportLyricsFromFile(PathBuf),
+    ImportLyricsFromFile(PathBuf, LyricsFileVia),
     /// The editor was used: hand it to [`LyricsPanelState::perform`]; an
     /// edit is `vm.lyricsDraft = text`.
     EditorAction(text_editor::Action),
@@ -437,6 +440,16 @@ pub struct ScrollStart {
     pub motion: ScrollMotion,
 }
 
+/// How a lyrics file came to the import: chosen in the open panel, or
+/// dropped. A file of another type is turned away in its words ("Choose …",
+/// "Drop …"): a song picked in the panel was told to "Drop a .lrc or .txt
+/// lyrics file."
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LyricsFileVia {
+    Chosen,
+    Dropped,
+}
+
 /// The platform's open panel for a lyrics file, filtered to the extensions
 /// the import accepts (`_browseImport`); a picked file comes back as
 /// [`Message::ImportLyricsFromFile`], a cancel as nothing. Call it from
@@ -446,7 +459,10 @@ pub fn browse_lyrics_file() -> Task<Message> {
         .add_filter("Lyrics", &LYRICS_FILE_EXTENSIONS)
         .pick_file();
     Task::future(picking).then(|file| match file {
-        Some(file) => Task::done(Message::ImportLyricsFromFile(file.path().to_path_buf())),
+        Some(file) => Task::done(Message::ImportLyricsFromFile(
+            file.path().to_path_buf(),
+            LyricsFileVia::Chosen,
+        )),
         None => Task::none(),
     })
 }
@@ -1249,7 +1265,10 @@ fn lyrics_tab<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Elem
         );
         let body = visible_drop_target(body, |paths: Vec<PathBuf>| {
             // A drop has at least one file.
-            Message::ImportLyricsFromFile(paths.into_iter().next().unwrap_or_default())
+            Message::ImportLyricsFromFile(
+                paths.into_iter().next().unwrap_or_default(),
+                LyricsFileVia::Dropped,
+            )
         });
         Element::from(column![top, body].width(Length::Fill).height(Length::Fill))
     })
@@ -1327,12 +1346,12 @@ fn lyrics_toolbar<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
                     Message::BrowseImport,
                     false
                 ),
-                panel_button(
-                    panel_glyphs::EDIT,
-                    EDIT_TIP,
-                    toggle(LyricsMode::Edit),
-                    mode == LyricsMode::Edit
-                ),
+                // Edit and Sync are toggles: a double click leaves the
+                // editor or the sync list open (`switched`).
+                icon_button(panel_glyphs::EDIT, toggle(LyricsMode::Edit))
+                    .panel()
+                    .tooltip(EDIT_TIP)
+                    .toggle(mode == LyricsMode::Edit),
                 // Nothing saved yet has no lines to sync.
                 icon_button(panel_glyphs::SYNC, toggle(LyricsMode::Sync))
                     .panel()
@@ -1341,7 +1360,7 @@ fn lyrics_toolbar<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
                     } else {
                         SYNC_SAVE_FIRST_TIP
                     })
-                    .active(mode == LyricsMode::Sync)
+                    .toggle(mode == LyricsMode::Sync)
                     .enabled(data.has_lyrics),
                 panel_button(
                     panel_glyphs::FOCUS,
@@ -2238,7 +2257,7 @@ pub fn lyrics_focus_overlay<'a>(
                 Icon::Minimize2,
                 Message::SetLyricsFocus(false)
             )
-            .tooltip("Exit focus")
+            .tooltip(EXIT_FOCUS_TIP)
         )
         .padding(Padding {
             top: 12.0,
@@ -2259,7 +2278,10 @@ pub fn lyrics_focus_overlay<'a>(
         if editing {
             Message::Toast(EXIT_FOCUS_TO_IMPORT.to_string())
         } else {
-            Message::ImportLyricsFromFile(paths.into_iter().next().unwrap_or_default())
+            Message::ImportLyricsFromFile(
+                paths.into_iter().next().unwrap_or_default(),
+                LyricsFileVia::Dropped,
+            )
         }
     });
     // An opaque layer: nothing beneath it sees the pointer. It lies over

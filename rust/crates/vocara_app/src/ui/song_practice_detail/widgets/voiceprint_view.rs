@@ -160,9 +160,10 @@ pub const SINGERS_FORMANT_TIP: &str = "Singer\u{2019}s formant: how strong the r
     spectrum; higher carries more. Ring, in Timbre, weighs a wider band, 2\u{2013}4 kHz, \
     moment by moment instead, so the two read different numbers: compare each with itself.";
 
-/// The H1−H2 readout's tooltip, Live and Take.
-const H1H2_TIP: &str =
-    "First harmonic over the second: higher = lighter, breathier (toward head voice), lower = fuller (chest)";
+/// The H1−H2 readout's tooltip, Live and Take: a sentence, ending as the
+/// app's sentence tips do, with a full stop.
+const H1H2_TIP: &str = "First harmonic over the second: higher = lighter, breathier \
+    (toward head voice), lower = fuller (chest).";
 
 const CHEST_COLOR: Color = Studio::REGISTER_CHEST; // warm = chest
 const HEAD_COLOR: Color = Studio::REGISTER_HEAD; // cool = head
@@ -1491,14 +1492,14 @@ fn live_metrics_bar<'a>(m: &MonitorState) -> Element<'a, Message> {
         metric_chip("Ring", RING_TIP, m.ring(), m.ring_avg(), TIMBRE_RING),
         metric_chip(
             "Tilt",
-            "Spectral tilt: higher = brighter/pressed",
+            "Spectral tilt: higher = brighter/pressed.",
             m.tilt(),
             m.tilt_avg(),
             TIMBRE_TILT,
         ),
         metric_chip(
             "CPP",
-            "Cepstral peak prominence: higher = cleaner",
+            "Cepstral peak prominence: higher = cleaner.",
             m.cpp(),
             m.cpp_avg(),
             TIMBRE_CPP,
@@ -1593,9 +1594,10 @@ pub fn take_timbre_tip(what: &str) -> String {
     )
 }
 
-/// The F0 readout's tooltip: the frame's pitch, not its note's.
+/// The F0 readout's tooltip: the frame's pitch, not its note's. A sentence,
+/// with its full stop.
 const F0_TIP: &str = "Fundamental pitch (F0) of the moment at the playhead, vibrato and \
-                      all; the Pitch lane reads the note\u{2019}s median";
+                      all; the Pitch lane reads the note\u{2019}s median.";
 
 /// The height of a readout (its label, value and sub-line), for its
 /// tooltip's placement.
@@ -2280,8 +2282,9 @@ fn label_text(
     }
 }
 
-/// `_FreqAxisPainter`: the frequency axis — `1k`, `2k`, … in `TEXT_FAINT`,
-/// right-aligned 6 px from its edge at each kHz's height.
+/// `_FreqAxisPainter`: the frequency axis — `1 kHz`, `2 kHz`, … in
+/// `TEXT_FAINT` ([`khz_label`]), right-aligned 6 px from its edge at each
+/// kHz's height.
 struct FreqAxisPainter {
     max_hz: f64,
 }
@@ -2307,7 +2310,7 @@ impl<M> canvas::Program<M> for FreqAxisPainter {
             while hz <= self.max_hz {
                 let y = f64::from(size.height) * (1.0 - hz / self.max_hz);
                 frame.fill_text(label_text(
-                    format!("{}k", round_to_i64(hz / 1000.0)),
+                    khz_label(round_to_i64(hz / 1000.0)),
                     Point::new(size.width - 6.0, y as f32),
                     Studio::TEXT_FAINT,
                     Alignment::Right,
@@ -2317,6 +2320,13 @@ impl<M> canvas::Program<M> for FreqAxisPainter {
             }
         })]
     }
+}
+
+/// A frequency axis's label for `k` kHz, "1 kHz": the spectrogram's axis
+/// read "1k" beside the power spectrum's and the LTAS's "1 kHz", and a bare
+/// "k" reads as a thousand of something rather than a frequency.
+pub fn khz_label(k: i64) -> String {
+    format!("{k} kHz")
 }
 
 /// Where `_FreqAxisLabels` puts each kHz label under a `width`-wide
@@ -2372,7 +2382,7 @@ impl<M> canvas::Program<M> for FreqAxisLabels {
                     _ => 0.0,
                 };
                 frame.fill_text(label_text(
-                    format!("{k} kHz"),
+                    khz_label(k),
                     Point::new(x as f32 + inset, size.height - 4.0),
                     Studio::TEXT_DISABLED,
                     align,

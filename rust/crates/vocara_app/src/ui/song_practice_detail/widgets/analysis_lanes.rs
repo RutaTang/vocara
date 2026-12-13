@@ -75,7 +75,7 @@ use super::pitch_lane::{lane_visible_frames, pitch_lane, LANE_MARGIN_PX, PITCH_L
 use super::track_row::TRACK_HEADER_W;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, fill, font, type_scale, Studio};
-use crate::ui::core::widgets::controls::{tab, tab_strip, TabSize};
+use crate::ui::core::widgets::controls::{switched, tab, tab_strip, TabSize};
 use crate::ui::core::widgets::fading_scrollbar::{self, scrollable};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, Glyph};
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
@@ -548,14 +548,20 @@ pub fn lane_toolbar<'a>(active: &BTreeSet<AnalysisLane>, track_id: &str) -> Elem
     let mut tabs = row![].spacing(2).align_y(Vertical::Center);
     for l in AnalysisLane::ALL {
         let track_id = track_id.to_string();
-        tabs = tabs.push(tab_strip(
-            vec![tab(l, lane_label(l))],
-            active.contains(&l).then_some(l),
-            TabSize::Lane,
-            move |lane| Message::ToggleLane {
-                track_id: track_id.clone(),
-                lane,
-            },
+        let on = active.contains(&l);
+        // A double click leaves the lane as its first click did
+        // (`switched`).
+        tabs = tabs.push(switched(
+            on,
+            tab_strip(
+                vec![tab(l, lane_label(l))],
+                on.then_some(l),
+                TabSize::Lane,
+                move |lane| Message::ToggleLane {
+                    track_id: track_id.clone(),
+                    lane,
+                },
+            ),
         ));
     }
     // Scroll rather than overflow where the lane is narrower than its tabs

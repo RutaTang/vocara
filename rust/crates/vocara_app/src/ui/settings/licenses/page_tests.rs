@@ -296,7 +296,7 @@ fn the_toolbar_and_the_detail_header_place_their_titles() {
     // The header's column: the package over its count, no gap, both at the
     // column's start, the column centred on the card and in the toolbar.
     let name = window.find(&page, "first", 1);
-    let count = window.find(&page, "3 licenses.", 1);
+    let count = window.find(&page, "3 licenses", 1);
     assert!(close(name.x, count.x), "{name:?} {count:?}");
     let column = name.width.max(count.width);
     let card_centre = (CARD_LEFT + CARD_RIGHT) / 2.0;
@@ -347,7 +347,7 @@ fn the_package_rows_are_64_tall_with_their_baselines_at_32_and_48() {
     let mut window = Window::new();
     let (page, _) = settled(&mut window);
     let first = window.find(&page, "first", 0);
-    let count = window.find(&page, "3 licenses.", 0);
+    let count = window.find(&page, "3 licenses", 0);
     let second = window.find(&page, "second", 0);
     let (title_y, subtitle_y, height) = two_line(TITLE_SIZE, SUBTITLE_SIZE);
     assert_eq!(height, 64.0);

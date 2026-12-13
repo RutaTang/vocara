@@ -42,6 +42,7 @@ use iced::{
 };
 
 use super::gesture::{tap_time, DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT, PRECISE_PAN_SLOP};
+use super::just_placed::just_placed;
 use super::line_icon::{glyphs, line_icon_inherit, line_icon_stroked, Glyph};
 use super::material_tooltip::{material_tooltip, name_tooltip};
 use super::studio_text::studio_text;
@@ -149,6 +150,7 @@ pub struct IconButton<'a, M> {
     tooltip: Option<Cow<'a, str>>,
     active: bool,
     accent: bool,
+    toggle: bool,
 }
 
 /// A 28 px toolbar icon button showing `icon`, pressing `on_press`.
@@ -161,6 +163,7 @@ pub fn icon_button<'a, M>(icon: impl Into<IconSource>, on_press: M) -> IconButto
         tooltip: None,
         active: false,
         accent: false,
+        toggle: false,
     }
 }
 
@@ -192,6 +195,15 @@ impl<'a, M> IconButton<'a, M> {
     /// [`TOGGLE_ON`] fill, under the pointer too ([`icon_button_fill`]).
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
+        self
+    }
+
+    /// A toggle, on or off: shown as [`active`](Self::active), and a click
+    /// that switches it is not undone by its double click's second
+    /// ([`switched`]).
+    pub fn toggle(mut self, on: bool) -> Self {
+        self.active = on;
+        self.toggle = true;
         self
     }
 
@@ -242,7 +254,7 @@ impl<'a, M: Clone + 'a> From<IconButton<'a, M>> for Element<'a, M> {
     fn from(b: IconButton<'a, M>) -> Self {
         let side = b.size.side();
         let corner = b.size.radius();
-        let (active, accent) = (b.active, b.accent);
+        let (active, accent, toggle) = (b.active, b.accent, b.toggle);
         let disabled = b.on_press.is_none();
         let face = container(inherit_icon(b.icon, b.icon_size.unwrap_or(b.size.icon())))
             .center_x(side)
@@ -261,6 +273,11 @@ impl<'a, M: Clone + 'a> From<IconButton<'a, M>> for Element<'a, M> {
                 )
             });
         let target = holding_presses(target, disabled);
+        let target = if toggle {
+            switched(active, target)
+        } else {
+            target
+        };
         match b.tooltip {
             // Below the button, its top 6 px clear of it; the tip is also
             // its label for the widget tree.
@@ -484,6 +501,18 @@ pub fn group_button<'a, M: Clone + 'a>(
     on_press: Option<M>,
     active: bool,
 ) -> Element<'a, M> {
+    grouped(icon, tip, on_press, active, false)
+}
+
+/// A [`group_button`], or (`toggle`) a [`group_toggle`]'s button, on while
+/// `active`.
+fn grouped<'a, M: Clone + 'a>(
+    icon: impl Into<IconSource>,
+    tip: impl Into<String>,
+    on_press: Option<M>,
+    active: bool,
+    toggle: bool,
+) -> Element<'a, M> {
     let icon = icon.into();
     let disabled = on_press.is_none();
     let face = container(inherit_icon(icon, super::line_icon::DENSE_SIZE))
@@ -493,11 +522,26 @@ pub fn group_button<'a, M: Clone + 'a>(
         .padding(0)
         .on_press_maybe(on_press)
         .style(move |_, status| styled(None, icon_button_color(status, active, false), 0.0, None));
+    let target = holding_presses(target, disabled);
+    let target = if toggle {
+        switched(active, target)
+    } else {
+        target
+    };
     let tip: String = tip.into();
-    labelled(
-        material_tooltip(holding_presses(target, disabled), tip.clone(), 6.0),
-        tip,
-    )
+    labelled(material_tooltip(target, tip.clone(), 6.0), tip)
+}
+
+/// `target`, a toggle's button, `on` or off: the second click of the
+/// double click that switched it does not switch it back
+/// ([`just_placed`], which a switch starts afresh). Double clicked, the
+/// lyrics' Edit opened the editor and closed it again, the Mixer tab showed
+/// the mixer and hid it, Loop came on and went off: a toggle that is left
+/// as it was looks as if it took no click. A click once that double click
+/// is over switches it as ever. Inside the tooltip, so the tooltip the
+/// press sent away stays away.
+pub fn switched<'a, M: 'a>(on: bool, target: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    just_placed(on, target)
 }
 
 /// `target`, a button, taking every press over it while `disabled`, as a
@@ -534,14 +578,15 @@ pub const TOGGLE_INSET: f32 = 3.0;
 /// The fill is there on and off, clear while off: a click that toggles it
 /// changes no widget, so the button and its tooltip keep their state. Off
 /// as the bare button and on in a stack, each click made them anew, and the
-/// tooltip the click had sent away came back at the next move.
+/// tooltip the click had sent away came back at the next move. A double
+/// click leaves it as its first click did ([`switched`]).
 pub fn group_toggle<'a, M: Clone + 'a>(
     icon: impl Into<IconSource>,
     tip: impl Into<String>,
     on_press: Option<M>,
     on: bool,
 ) -> Element<'a, M> {
-    let toggle = group_button(icon, tip, on_press, on);
+    let toggle = grouped(icon, tip, on_press, on, true);
     let fill = container(
         container(Space::new())
             .width(Length::Fill)
@@ -1510,14 +1555,17 @@ pub fn power_colors(on: bool, hovered: bool) -> (Color, Color) {
 /// caller's). A press sends `on_toggle`.
 pub fn power_button<'a, M: Clone + 'a>(on: bool, on_toggle: M) -> Element<'a, M> {
     let glyph = line_icon_inherit(glyphs::POWER, 10.0).stroke(1.25);
-    button(container(glyph).center_x(POWER_SIZE).center_y(POWER_SIZE))
-        .padding(0)
-        .on_press(on_toggle)
-        .style(move |_, status| {
-            let (fill, glyph) = power_colors(on, is_hovered(status));
-            styled(Some(fill), glyph, POWER_SIZE / 2.0, None)
-        })
-        .into()
+    // A double click leaves it as its first click did (`switched`).
+    switched(
+        on,
+        button(container(glyph).center_x(POWER_SIZE).center_y(POWER_SIZE))
+            .padding(0)
+            .on_press(on_toggle)
+            .style(move |_, status| {
+                let (fill, glyph) = power_colors(on, is_hovered(status));
+                styled(Some(fill), glyph, POWER_SIZE / 2.0, None)
+            }),
+    )
 }
 
 // ------------------------------------------------------------------ switch
@@ -1575,21 +1623,24 @@ pub fn toggle_switch<'a, M: Clone + 'a>(on: bool, on_toggle: Option<M>) -> Eleme
             Horizontal::Left
         })
         .align_y(Vertical::Center);
-    button(face)
-        .padding(0)
-        .width(SWITCH_WIDTH)
-        .height(SWITCH_HEIGHT)
-        .on_press_maybe(on_toggle)
-        .style(move |_, status| {
-            let hovered = is_hovered(status) && status != button::Status::Disabled;
-            styled(
-                Some(switch_track(on, hovered)),
-                Studio::TEXT_PRIMARY,
-                SWITCH_HEIGHT / 2.0,
-                (!on).then_some(Studio::BORDER_STRONG),
-            )
-        })
-        .into()
+    // A double click leaves it as its first click did (`switched`).
+    switched(
+        on,
+        button(face)
+            .padding(0)
+            .width(SWITCH_WIDTH)
+            .height(SWITCH_HEIGHT)
+            .on_press_maybe(on_toggle)
+            .style(move |_, status| {
+                let hovered = is_hovered(status) && status != button::Status::Disabled;
+                styled(
+                    Some(switch_track(on, hovered)),
+                    Studio::TEXT_PRIMARY,
+                    SWITCH_HEIGHT / 2.0,
+                    (!on).then_some(Studio::BORDER_STRONG),
+                )
+            }),
+    )
 }
 
 // ------------------------------------------------------------------- M S R
@@ -1721,9 +1772,16 @@ impl<'a, M: Clone + 'a> From<MsrButton<'a, M>> for Element<'a, M> {
             };
             styled(Some(fill), text, radius::SMALL, None)
         });
+        // Mute, solo and the input strip's monitoring are toggles: a double
+        // click leaves them as its first click did (`switched`). Record arm
+        // starts or stops a take, and a stop answers every click.
+        let target = match kind {
+            MsrKind::Record => target.into(),
+            MsrKind::Mute | MsrKind::Solo => switched(on, target),
+        };
         match tip {
             Some(tip) => material_tooltip(target, tip, 6.0).into(),
-            None => target.into(),
+            None => target,
         }
     }
 }
@@ -1966,6 +2024,89 @@ mod tests {
             window.frame(view(!on), &[], t0 + 600 * MS);
             assert_eq!(tip(&window), 0, "on: {on}: the tip came back");
         }
+    }
+
+    /// A double click on a toggle left it as it was, as if it took no
+    /// click: its first click switched it, its second switched it back (the
+    /// lyrics' Edit opened the editor and closed it, Loop came on and went
+    /// off). The second goes nowhere; a click once that double click is over
+    /// switches it as ever. Record arm, which starts and stops a take,
+    /// answers every click.
+    #[test]
+    fn a_double_click_leaves_a_toggle_as_its_first_click_did() {
+        use crate::ui::core::widgets::animated::testing::MS;
+        use crate::ui::core::widgets::confirm_dialog::settle;
+        use crate::ui::core::widgets::held_modifiers::track;
+        use crate::ui::core::widgets::last_press;
+        use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+        use std::time::Duration;
+        type Toggle = fn(bool) -> Element<'static, Msg>;
+        let toggles: [(&str, Toggle); 7] = [
+            ("icon button", |on| {
+                icon_button(glyphs::PLUS, Msg::Go)
+                    .tooltip("Edit lyrics")
+                    .toggle(on)
+                    .into()
+            }),
+            ("group toggle", |on| {
+                ToolbarGroup::new()
+                    .push(group_toggle(glyphs::LOOP, "Loop", Some(Msg::Go), on))
+                    .into()
+            }),
+            ("mute", |on| {
+                msr_button(MsrKind::Mute, on, Some(Msg::Go)).into()
+            }),
+            ("solo", |on| {
+                msr_button(MsrKind::Solo, on, Some(Msg::Go)).into()
+            }),
+            ("switch", |on| toggle_switch(on, Some(Msg::Go))),
+            ("power", |on| power_button(on, Msg::Go)),
+            ("switched", |on| {
+                switched(
+                    on,
+                    button(Space::new().width(30).height(20)).on_press(Msg::Go),
+                )
+            }),
+        ];
+        // Each at (10, 10), at least 20 px a side: the pointer inside.
+        let at = Point::new(16.0, 16.0);
+        let interval = settle();
+        // What a click on `toggle`, off, then one `after` it on what that
+        // click made of it (switched or `same`), sent.
+        let second_click = |toggle: Toggle, same: bool, after: Duration| -> Vec<Msg> {
+            last_press::forget();
+            let view = |on: bool| track(container(toggle(on)).padding(10));
+            let t0 = Instant::now() + interval * 2;
+            let mut window = Frames::new(Size::new(120.0, 80.0));
+            window.point_at(at);
+            let _ = window.drawn(|| view(false), t0 - interval, t0 - MS);
+            let (_, first) = handled_at(t0, || {
+                window.frame_messages(view(false), &[press(), release()], t0)
+            });
+            assert_eq!(first, [Msg::Go], "the first click switches it");
+            let second = t0 + after;
+            let _ = window.drawn(|| view(!same), t0 + 30 * MS, second - MS);
+            let (_, sent) = handled_at(second, || {
+                window.frame_messages(view(!same), &[press(), release()], second)
+            });
+            sent
+        };
+        for (name, toggle) in toggles {
+            for after in [100 * MS, interval * 4 / 5] {
+                assert_eq!(second_click(toggle, false, after), [], "{name}, {after:?}");
+            }
+            let late = interval + 100 * MS;
+            assert_eq!(second_click(toggle, false, late), [Msg::Go], "{name}: late");
+            // A click it ignored (the page did not switch it) leaves no
+            // double click to wait out.
+            assert_eq!(
+                second_click(toggle, true, 100 * MS),
+                [Msg::Go],
+                "{name}: same"
+            );
+        }
+        let record: Toggle = |on| msr_button(MsrKind::Record, on, Some(Msg::Go)).into();
+        assert_eq!(second_click(record, false, 100 * MS), [Msg::Go], "record");
     }
 
     #[test]

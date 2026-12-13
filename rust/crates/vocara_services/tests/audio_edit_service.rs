@@ -583,7 +583,7 @@ fn ensure_streamable_wav_transcodes_anything_else_and_says_so_when_that_fails() 
         service(dir.path()).with_punch_in(Arc::new(|_: &str, _: &str, _: &str, _| Ok(None)));
     match failing.ensure_streamable_wav(PRACTICE, &src) {
         Err(AudioEditError::Format(m)) => {
-            assert_eq!(m, "This file could not be converted for playback.")
+            assert_eq!(m, "This file couldn\u{2019}t be converted for playback.")
         }
         other => panic!("{other:?}"),
     }

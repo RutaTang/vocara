@@ -189,7 +189,7 @@ impl AudioExporter {
         let dest = match picked {
             Ok(Ok(Some(dest))) => dest,
             Ok(Ok(None)) => return None, // user cancelled
-            Ok(Err(_)) | Err(_) => return Some("Could not open the save dialog.".into()),
+            Ok(Err(_)) | Err(_) => return Some("Couldn\u{2019}t open the save dialog.".into()),
         };
         // Again, after the panel: it can stay open indefinitely, and the file can
         // go meanwhile (a sync removed it, a failed import's revert deleted its
@@ -221,7 +221,7 @@ impl AudioExporter {
         {
             // Blamed on the destination only when the source is still there.
             return Some(if file_exists(source) {
-                format!("Could not export the {medium} to that location.")
+                format!("Couldn\u{2019}t export the {medium} to that location.")
             } else {
                 missing
             });

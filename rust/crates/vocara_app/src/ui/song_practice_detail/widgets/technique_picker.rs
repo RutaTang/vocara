@@ -57,13 +57,15 @@ use crate::ui::core::theme::{self, font, Studio};
 use crate::ui::core::widgets::confirm_dialog::{self, barrier, settling, Fade};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::focus_traversal::focus_scope;
-use crate::ui::core::widgets::material_tooltip::name_tooltip;
+use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
 use crate::ui::core::widgets::studio_button::studio_button;
 use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::text_field::text_input;
 use crate::ui::core::widgets::wrap::Wrap;
-use crate::ui::technique_library::technique_library_screen::with_whole_tag;
+use crate::ui::technique_library::technique_library_screen::{
+    with_whole_tag, MAX_CHIPS, WHOLE_TAG_TIP_WIDTH,
+};
 
 /// `showTechniquePicker`'s default title.
 pub const DEFAULT_TITLE: &str = "Add technique at playhead";
@@ -207,10 +209,16 @@ impl TechniquePicker {
         self.search.clone()
     }
 
-    /// The library read completed: `None` when it could not be read.
+    /// The library read completed: `None` when it could not be read. The
+    /// list reads by name, A to Z whatever the case: in the library's order,
+    /// the one changed last first, it read as no order at all in a list
+    /// one picks a name from, and a technique moved each time it was
+    /// edited. The search finds one just made.
     pub fn loaded(&mut self, list: Option<Vec<Technique>>) {
         self.failed = list.is_none();
-        self.all = Some(list.unwrap_or_default());
+        let mut all = list.unwrap_or_default();
+        all.sort_by_cached_key(|t| (t.name.to_lowercase(), t.name.clone(), t.id.clone()));
+        self.all = Some(all);
         self.highlight = self.first_highlight();
     }
 
@@ -454,8 +462,9 @@ pub const SEARCH_TEXT_INSET: f32 = 9.0 + 14.0 + 7.0;
 
 /// `_TechniqueRow`: a list row (`HOVER` under the pointer and while
 /// `highlighted`, radius 4), 10 px in: a 14 px `TEXT_SECONDARY` waypoints
-/// glyph, the name (12 px medium) and, when it has tags, them joined by
-/// " · " under it (11 px `TEXT_FAINT`) — one line each. One already
+/// glyph, the name (12 px medium) and, when it has tags, the first of them
+/// and how many more ([`tag_line`]) under it (11 px `TEXT_FAINT`) — one
+/// line each. One already
 /// `added` here ends in a check and "Added" (11 px `TEXT_FAINT`) and takes
 /// no tap, with no hover.
 /// A row's height, as [`technique_row`] lays it out: its 6 px padding above
@@ -501,18 +510,24 @@ fn technique_row(t: &Technique, highlighted: bool, added: bool) -> Element<'_, M
     )]
     .width(Length::Fill);
     if !t.tags.is_empty() {
-        // Cut as every tag is (in the middle), and whole in a tooltip while
-        // cut, as the name above it is: a long list read "Classical · EVT ·
-        // Voice quality · …" with nothing to read the rest by.
-        let tags = t.tags.join(" · ");
-        labels = labels.push(with_whole_tag(
-            studio_text(tags.clone())
-                .size(theme::type_scale::LABEL)
-                .line_height(Pixels(14.0))
-                .color(Studio::TEXT_FAINT)
-                .ellipsis_middle(),
-            &tags,
-        ));
+        // The first tags and how many more ([`tag_line`]), cut as every tag
+        // is (in the middle) where even they do not fit; every tag in a
+        // tooltip, as the name above it is. The whole list on one line was
+        // cut in the middle of a tag, its start and its end read as one
+        // list ("Classical · EVT · Vo…ue · Bright").
+        let whole = t.tags.join(" · ");
+        let line = studio_text(tag_line(&t.tags))
+            .size(theme::type_scale::LABEL)
+            .line_height(Pixels(14.0))
+            .color(Studio::TEXT_FAINT)
+            .ellipsis_middle();
+        labels = labels.push(if t.tags.len() > MAX_CHIPS {
+            material_tooltip(line, whole, 6.0)
+                .max_width(WHOLE_TAG_TIP_WIDTH)
+                .into()
+        } else {
+            with_whole_tag(line, &whole)
+        });
     }
     let mut content = row![
         icons::icon(Icon::Waypoints, 14.0, Studio::TEXT_SECONDARY),
@@ -539,6 +554,17 @@ fn technique_row(t: &Technique, highlighted: bool, added: bool) -> Element<'_, M
         .style(move |theme, status| row_style(theme, status, highlighted))
         .on_press_maybe((!added).then(|| Message::Pick(t.id.clone())))
         .into()
+}
+
+/// What a row says of a technique's `tags`: the first [`MAX_CHIPS`] joined
+/// by " · ", then how many more ("Belt · Twang · Cry +19"), as a library
+/// card shows them.
+pub fn tag_line(tags: &[String]) -> String {
+    let first: Vec<&str> = tags.iter().take(MAX_CHIPS).map(String::as_str).collect();
+    match tags.len().saturating_sub(MAX_CHIPS) {
+        0 => first.join(" · "),
+        more => format!("{} +{more}", first.join(" · ")),
+    }
 }
 
 /// What a row already marked where the picked one lands says.

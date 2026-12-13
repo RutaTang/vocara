@@ -418,7 +418,10 @@ fn a_drop_while_editing_reseeds_the_editor_with_the_import() {
     });
     assert_eq!(
         dropped,
-        vec![Message::ImportLyricsFromFile("/tmp/song.lrc".into())]
+        vec![Message::ImportLyricsFromFile(
+            "/tmp/song.lrc".into(),
+            LyricsFileVia::Dropped
+        )]
     );
     import(&mut state, &mut vm, "/tmp/song.lrc");
     sync(&mut ui, &mut state, &vm);
@@ -783,7 +786,10 @@ fn a_lyrics_file_dropped_on_the_focus_overlay_is_imported() {
     });
     assert_eq!(
         dropped,
-        vec![Message::ImportLyricsFromFile("/tmp/song.lrc".into())]
+        vec![Message::ImportLyricsFromFile(
+            "/tmp/song.lrc".into(),
+            LyricsFileVia::Dropped
+        )]
     );
 }
 
@@ -803,7 +809,7 @@ fn while_editing_the_focus_overlay_says_why_it_takes_no_drop() {
         )
     });
     assert_eq!(dropped.len(), 1);
-    assert!(matches!(&dropped[0], Message::Toast(t) if t.contains("Exit focus")));
+    assert!(matches!(&dropped[0], Message::Toast(t) if t == EXIT_FOCUS_TO_IMPORT));
 }
 
 // Focus opened from the editor showed the saved lyrics, not the edits: a
@@ -944,6 +950,22 @@ fn five_lines() -> Vec<LyricLine> {
     (0..5)
         .map(|i| LyricLine::new(format!("line {i}"), None))
         .collect()
+}
+
+/// The Focus view's way in read "Focus view" and its way out "Exit focus":
+/// they name the same view, as Enter and Exit Full Screen do, and so does
+/// the drop that asks to leave it.
+#[test]
+fn the_focus_views_way_in_and_way_out_name_it_alike() {
+    assert_eq!(FOCUS_TIP, "Enter focus view");
+    assert_eq!(EXIT_FOCUS_TIP, "Exit focus view");
+    assert!(EXIT_FOCUS_TO_IMPORT.starts_with(EXIT_FOCUS_TIP));
+    let mut vm = Vm::reading(five_lines());
+    vm.focus = true;
+    let mut state = LyricsPanelState::new();
+    let mut ui = PanelUi::new(Size::new(1200.0, 800.0));
+    sync_focus(&mut ui, &mut state, &vm);
+    assert!(focus_on_screen(&mut ui, &state, &vm, EXIT_FOCUS_TIP));
 }
 
 /// Escape leaves the Focus view, as it leaves a video's fullscreen, and

@@ -170,10 +170,14 @@ pub const CAPTURE_PUMP_PERIOD: Duration = Duration::from_millis(30);
 pub const SEPARATION_PROGRESS_PERIOD: Duration = Duration::from_millis(100);
 
 /// Over a load that failed.
-pub const NOT_LOADED: &str = "Could not load this practice.";
+pub const NOT_LOADED: &str = "Couldn\u{2019}t load this practice.";
 
 /// A drop with nothing the engine can play.
 pub const NO_AUDIO_IN_DROP: &str = "No supported audio files in the drop.";
+
+/// A file of another type chosen in the lyrics import's open panel (a
+/// dropped one is told `DROP_A_LYRICS_FILE`).
+pub const CHOOSE_A_LYRICS_FILE: &str = "Choose a .lrc or .txt lyrics file.";
 
 /// A drop beside every drop zone (on the transport, the inspector, the
 /// dock): where audio goes.
@@ -285,6 +289,9 @@ pub enum Asked {
         track_id: String,
         note_id: String,
     },
+    /// The note editor left (Cancel, Escape, a tap outside) over unsaved
+    /// text.
+    DiscardNote,
 }
 
 /// A result that is cloneable (the screen's messages are) but landed once:

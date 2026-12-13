@@ -2113,13 +2113,13 @@ impl RecordingController {
                 analysis
             }
             Some(TakeRead::Unreadable) => {
-                host.toast("Recording failed. The take could not be saved.");
+                host.toast("Recording failed. The take couldn\u{2019}t be saved.");
                 self.end_finalize(Ok(()), host);
                 return self.finish();
             }
             Some(TakeRead::Held) => {
                 host.toast(
-                    "Recording hit a disk error, and the take could not be read yet. \
+                    "Recording hit a disk error, and the take couldn\u{2019}t be read yet. \
                      It was kept, and Vocara will try to recover it the next time it opens.",
                 );
                 self.end_finalize(Ok(()), host);
@@ -2817,7 +2817,8 @@ impl Drop for RecordingController {
 
 /// What the song page says when a write to the take's WAV failed mid-take
 /// and the take was stopped for it.
-const RECORD_WRITE_FAILED_NOTICE: &str = "Recording stopped: the take could not be written to \
+const RECORD_WRITE_FAILED_NOTICE: &str =
+    "Recording stopped: the take couldn\u{2019}t be written to \
      disk, which may be full. What was recorded up to then is being saved.";
 
 /// What the song page says when a take reached the longest one it keeps.

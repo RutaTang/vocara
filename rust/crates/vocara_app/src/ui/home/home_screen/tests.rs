@@ -258,7 +258,7 @@ fn the_list_shows_a_spinner_while_it_loads_then_the_cards() {
     {
         let mut ui = iced_test::simulator(screen.view());
         assert!(ui.find("No practices yet").is_err(), "loading, not empty");
-        assert!(ui.find("Could not load your practices").is_err());
+        assert!(ui.find("Couldn\u{2019}t load your practices").is_err());
     }
     let mut home = Home {
         screen,
@@ -279,13 +279,13 @@ fn a_failed_read_shows_the_error_with_a_retry_never_the_empty_state() {
     let repo = FakePractices::with(vec![summary("a", "Kept")]);
     repo.state().unreadable = true;
     let mut home = Home::over(repo.clone());
-    assert!(home.shows("Could not load your practices"));
+    assert!(home.shows("Couldn\u{2019}t load your practices"));
     assert!(home.shows("Something went wrong reading your library. Your data is safe."));
     assert!(!home.shows("No practices yet"));
     repo.state().unreadable = false;
     home.click("Retry");
     assert!(home.shows("Kept"));
-    assert!(!home.shows("Could not load your practices"));
+    assert!(!home.shows("Couldn\u{2019}t load your practices"));
 }
 
 #[test]

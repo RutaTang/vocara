@@ -92,7 +92,7 @@ use crate::ui::core::widgets::confirm_dialog::{
     self, buttons, card as dialog_card, field_label, modal, title, DialogResult, Fade,
 };
 use crate::ui::core::widgets::controls::{
-    dialog_button_colors, icon_button, labelled, DialogButton,
+    dialog_button_colors, icon_button, labelled, switched, DialogButton,
 };
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
@@ -659,8 +659,10 @@ impl<'a> TechniqueMediaSection<'a> {
             None => Space::new().height(audio::HEIGHT).into(),
         };
 
+        // The name and the chevron toggle the analysis: a double click
+        // leaves it as its first click did (`switched`).
         let mut body: Column<'a, M> = column![
-            Element::from(header).map(on_message.clone()),
+            switched(expanded, header).map(on_message.clone()),
             Space::new().height(8),
             player.map(on_message.clone()),
         ];

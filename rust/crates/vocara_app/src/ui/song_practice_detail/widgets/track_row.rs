@@ -101,7 +101,7 @@ use vocara_model::util::dart_num::round_to_i64;
 use super::track_context_menu::argb;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, clip, fill, font, type_scale, Studio};
-use crate::ui::core::widgets::controls::{icon_button, labelled, msr_button, MsrKind};
+use crate::ui::core::widgets::controls::{icon_button, labelled, msr_button, switched, MsrKind};
 use crate::ui::core::widgets::gesture::{tap_time, DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
@@ -957,7 +957,11 @@ fn disclose_button<'a>(expanded: bool, expandable: bool) -> Element<'a, Message>
         })
         .on_press_maybe(expandable.then_some(Message::ToggleExpand));
     let label = if expanded { HIDE_LANES } else { SHOW_LANES };
-    labelled(material_tooltip(target, label, 6.0), label)
+    // A double click leaves the lanes as its first click did (`switched`).
+    labelled(
+        material_tooltip(switched(expanded, target), label, 6.0),
+        label,
+    )
 }
 
 /// The ⋯ button's label.

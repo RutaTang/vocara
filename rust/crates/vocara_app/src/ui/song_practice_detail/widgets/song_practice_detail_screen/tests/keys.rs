@@ -317,3 +317,40 @@ fn escape_is_the_lyrics_editors_cancel() {
     // The reader has no Cancel: Escape there does nothing.
     assert!(tap(&mut h, &mut ui, Named::Escape).is_empty());
 }
+
+// Escape left the lyrics editor but not Sync: there was no key out of it
+// but a click on Done or on Sync again. It is Sync's Done once nothing else
+// on the page takes it (a selected clip is let go of first); Space there
+// still stamps the next line.
+#[test]
+fn escape_leaves_sync() {
+    use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::LyricsMode;
+    use vocara_model::models::lyric_line::LyricLine;
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.lyrics = vec![
+        LyricLine::new("First line", None),
+        LyricLine::new("Second line", None),
+    ];
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    let clip = h.track("t1").clips[0].id.clone();
+    h.send(Message::Row {
+        track_id: "t1".into(),
+        message: track_row::Message::SelectClip(clip),
+    });
+    h.send(Message::Lyrics(lyrics_panel::Message::SetLyricsMode(
+        lyrics_panel::LyricsMode::Sync,
+    )));
+    assert_eq!(h.vm().lyrics_mode(), LyricsMode::Sync);
+    let mut ui = LiveUi::new(h.size);
+    tap(&mut h, &mut ui, Named::Escape);
+    assert_eq!(h.vm().selected_clip_id(), None, "let go of the clip");
+    assert_eq!(h.vm().lyrics_mode(), LyricsMode::Sync);
+    tap(&mut h, &mut ui, Named::Escape);
+    assert!(h.dialog.is_none());
+    assert_eq!(h.vm().lyrics_mode(), LyricsMode::Read, "out of Sync");
+    // The reader has nothing to leave.
+    assert!(tap(&mut h, &mut ui, Named::Escape).is_empty());
+}

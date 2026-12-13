@@ -313,6 +313,56 @@ fn adding_a_note_via_the_take_header_persists_it_on_the_take() {
     assert_eq!(notes, ["breath runs out here"]);
 }
 
+/// Escape pressed in the app as it is now, and what it led to.
+fn escape(app: &mut App) {
+    app.on_screen();
+    let messages: Vec<app::Message> = {
+        let mut ui = ui(app);
+        confirm_dialog::testing::show(&mut ui);
+        let _ = ui.tap_key(iced::keyboard::Key::Named(
+            iced::keyboard::key::Named::Escape,
+        ));
+        ui.into_messages().collect()
+    };
+    for message in messages {
+        let task = app.update(message);
+        settle(app, task);
+    }
+}
+
+// Escape in the note editor threw what was typed away without a word. Over
+// typed text it asks first, as the lyrics editor does; the question's own
+// Escape closes the question alone, the editor kept with its text; its
+// Discard closes both.
+#[test]
+fn escape_over_a_typed_note_asks_and_the_questions_escape_keeps_editing() {
+    use crate::ui::technique_library::widgets::technique_detail_screen::DISCARD_TITLE;
+    let (library, id, _dir) = seeded(1);
+    let mut app = boot(library.clone(), Some(&crate::router::song_practice(&id)));
+    click(&mut app, track_row::ADD_NOTE);
+    send(
+        &mut app,
+        Message::NoteEditor(note_editor::Message::Edit(
+            iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(
+                Arc::new("breath runs out".into()),
+            )),
+        )),
+    );
+    escape(&mut app);
+    assert_eq!(app.dialogs(), 1, "asked");
+    assert!(shows(&app, DISCARD_TITLE));
+    escape(&mut app);
+    assert_eq!(app.dialogs(), 0, "the question closed");
+    let editor = song(&app).1.note_editor().expect("the editor kept");
+    assert_eq!(editor.text(), "breath runs out");
+    escape(&mut app);
+    click(&mut app, "Discard");
+    assert_eq!(app.dialogs(), 0);
+    assert!(song(&app).1.note_editor().is_none(), "discarded");
+    let stored = library.song_repo.get_practice(&id).expect("stored");
+    assert!(stored.vocal_tracks.iter().all(|t| t.notes.is_empty()));
+}
+
 /// The `n`th text reading `label`, in tree order (from 0).
 fn nth_text(label: &str, n: usize) -> impl FnMut(Candidate<'_>) -> Option<Target> + Send {
     let label = label.to_string();
@@ -413,7 +463,7 @@ const DROPPED: &str = "Recording dropped about 1000 ms of audio while the disk w
                        The take has small gaps.";
 
 /// Home's toast for a practice that could not be created.
-const CREATE_FAILED: &str = "Could not create the practice. Please try again.";
+const CREATE_FAILED: &str = "Couldn\u{2019}t create the practice. Please try again.";
 
 /// The app at Home over `services`, with the take-flow page (a backing and
 /// a take, over the page tests' fakes) pushed over it as Home pushes a

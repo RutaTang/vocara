@@ -2529,7 +2529,11 @@ fn the_window_moves_from_the_band_over_the_lyrics_focus_view() {
     );
     // Its Exit button keeps its press (released on it: it exits).
     let mut ui = window();
-    let exit = ui.find("Exit focus").expect("the button").bounds().center();
+    let exit = ui
+        .find(lyrics_panel::EXIT_FOCUS_TIP)
+        .expect("the button")
+        .bounds()
+        .center();
     ui.point_at(exit);
     let _ = ui.simulate([
         IcedEvent::Mouse(Mouse::ButtonPressed(Button::Left)),
@@ -2751,6 +2755,77 @@ fn cancelling_a_notes_delete_goes_back_to_its_editor_with_its_edits() {
     );
 }
 
+// Escape (the note editor's Cancel) threw a note's typed text away without
+// a word, where the lyrics and technique editors ask; a tap outside kept
+// the card up with no word why. Both ask first, over the editor: kept
+// (Keep editing, or the question's Escape), the editor takes the keyboard
+// back with its text; discarded, it closes and the note is as it was.
+// Unchanged, it closes at once.
+#[test]
+fn leaving_a_changed_note_asks_before_its_edits_go() {
+    use crate::ui::technique_library::widgets::technique_detail_screen::DISCARD_TITLE;
+    let mut t = take("t1", "Take 1");
+    t.notes = vec![PracticeNote {
+        id: "n1".into(),
+        position_ms: 3_000,
+        end_ms: None,
+        content: "flat here".into(),
+        created_at: at(),
+        updated_at: at(),
+    }];
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![t]),
+        ..Setup::default()
+    });
+    let edit_note = |h: &mut Harness| {
+        h.send(Message::Lyrics(lyrics_panel::Message::EditNote {
+            track_id: "t1".into(),
+            note_id: "n1".into(),
+        }));
+    };
+    edit_note(&mut h);
+    h.send(Message::NoteEditor(note_editor::Message::Edit(
+        iced::widget::text_editor::Action::Move(iced::widget::text_editor::Motion::DocumentEnd),
+    )));
+    h.send(Message::NoteEditor(note_editor::Message::Edit(
+        iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(Arc::new(
+            " extra".into(),
+        ))),
+    )));
+    let field = h.screen.note_editor().expect("open").input_id();
+    for leave in [note_editor::Message::Cancel, note_editor::Message::Dismiss] {
+        for keep in [DialogResult::Confirmed(false), DialogResult::Closed] {
+            h.send(Message::NoteEditor(leave.clone()));
+            let Dialog::Confirm(confirm) = h.dialog() else {
+                panic!("a confirmation");
+            };
+            assert_eq!(confirm.title, DISCARD_TITLE);
+            assert_eq!(confirm.cancel_label, "Keep editing");
+            let editor = h.screen.note_editor().expect("open under the question");
+            assert_eq!(editor.text(), "flat here extra");
+            assert_eq!(h.answer_focusing(keep), Some(field.clone()));
+            let editor = h.screen.note_editor().expect("kept");
+            assert_eq!(editor.text(), "flat here extra", "its edit kept");
+        }
+    }
+    h.send(Message::NoteEditor(note_editor::Message::Cancel));
+    h.answer(DialogResult::Confirmed(true));
+    h.settle();
+    assert!(h.screen.note_editor().is_none(), "discarded");
+    assert_eq!(
+        h.repo.stored().vocal_tracks[0].notes[0].content,
+        "flat here"
+    );
+    // Nothing changed: Cancel and a tap outside close it at once.
+    for leave in [note_editor::Message::Cancel, note_editor::Message::Dismiss] {
+        edit_note(&mut h);
+        h.send(Message::NoteEditor(leave));
+        assert!(h.dialog.is_none(), "nothing asked");
+        assert!(h.screen.note_editor().is_none());
+        h.settle();
+    }
+}
+
 #[test]
 fn the_note_editor_and_the_picker_come_in_and_go_over_150_ms() {
     use crate::ui::core::widgets::confirm_dialog::testing::{assert_comes_in, assert_goes};
@@ -2947,6 +3022,112 @@ fn a_double_click_on_the_note_editors_add_leaves_what_it_uncovers_alone() {
             messages.is_empty(),
             "{frames} frames, {after:?}: {messages:?}"
         );
+    }
+}
+
+/// A click at `at` on the page as the app draws it (fed to the page), then
+/// one `after` it at the same place, the page drawn between as the app
+/// draws it: what the first sent, and what the second did.
+fn double_click_at(h: &mut Harness, at: Point, after: Duration) -> (Vec<Message>, Vec<Message>) {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::confirm_dialog::settle;
+    use crate::ui::core::widgets::held_modifiers::track;
+    use crate::ui::core::widgets::last_press;
+    use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+    use iced::mouse;
+    let click = [
+        IcedEvent::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        IcedEvent::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ];
+    last_press::forget();
+    let interval = settle();
+    let mut window = Frames::new(h.size);
+    window.point_at(at);
+    // The page on screen a while, then clicked.
+    let t0 = Instant::now() + interval * 2;
+    let _ = window.drawn(|| track(h.screen.view()), t0 - interval, t0 - MS);
+    let (_, first) = handled_at(t0, || {
+        window.frame_messages(track(h.screen.view()), &click, t0)
+    });
+    h.feed(first.clone());
+    let second = t0 + after;
+    let _ = window.drawn(|| track(h.screen.view()), t0 + 16 * MS, second - MS);
+    let (_, sent) = handled_at(second, || {
+        window.frame_messages(track(h.screen.view()), &click, second)
+    });
+    h.feed(sent.clone());
+    (first, sent)
+}
+
+/// A double click on the lyrics' Edit opened the editor and closed it
+/// again: its second click pressed Edit, now on, which leads back to
+/// reading. A double click on the side panel's rail opened the panel and
+/// closed it again, its Hide having come in under the pointer. The second
+/// click goes nowhere; a click once the double click is over switches back
+/// as ever.
+#[test]
+fn a_double_click_on_a_toggle_leaves_it_as_its_first_click_did() {
+    use crate::ui::core::widgets::animated::testing::MS;
+    use crate::ui::core::widgets::confirm_dialog::settle;
+    use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::LyricsMode;
+    use lyrics_panel::LyricsMode as Panel;
+    use vocara_model::models::lyric_line::LyricLine;
+    let interval = settle();
+    let page = || {
+        let mut p = practice(vec![take("t1", "Take 1")]);
+        p.lyrics = vec![
+            LyricLine::new("First line", Some(1200)),
+            LyricLine::new("Second line", Some(4800)),
+        ];
+        Harness::open(Setup {
+            practice: p,
+            ..Setup::default()
+        })
+    };
+    let edit = lyrics_panel::Message::SetLyricsMode;
+    for (after, second) in [
+        (100 * MS, vec![]),
+        (interval * 4 / 5, vec![]),
+        (interval + 100 * MS, vec![edit(Panel::Read)]),
+    ] {
+        let mut h = page();
+        let at = h
+            .find(lyrics_panel::EDIT_TIP)
+            .expect("Edit")
+            .bounds()
+            .center();
+        let (first, sent) = double_click_at(&mut h, at, after);
+        let lyrics = |sent: Vec<Message>| -> Vec<lyrics_panel::Message> {
+            sent.into_iter()
+                .filter_map(|m| match m {
+                    Message::Lyrics(m) => Some(m),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(lyrics(first), [edit(Panel::Edit)]);
+        assert_eq!(lyrics(sent), second, "Edit, {after:?} after");
+        let open = second.is_empty();
+        let mode = if open {
+            LyricsMode::Edit
+        } else {
+            LyricsMode::Read
+        };
+        assert_eq!(h.vm().lyrics_mode(), mode, "{after:?} after");
+    }
+    // The rail, where the open panel's Hide comes.
+    for (after, open) in [(100 * MS, true), (interval + 100 * MS, false)] {
+        let mut h = page();
+        let hide = h
+            .find(lyrics_panel::HIDE_TIP)
+            .expect("Hide")
+            .bounds()
+            .center();
+        h.send(Message::Lyrics(lyrics_panel::Message::ToggleLyricsPanel));
+        let rail = h.find(lyrics_panel::SHOW_TIP).expect("the rail").bounds();
+        assert!(rail.contains(hide), "the rail lies where Hide comes");
+        let _ = double_click_at(&mut h, hide, after);
+        assert_eq!(h.vm().lyrics_open(), open, "the rail, {after:?} after");
     }
 }
 
@@ -3351,7 +3532,8 @@ fn the_note_editor_keeps_the_keyboard_as_a_snack_bar_comes_and_goes() {
 }
 
 // A tap on the barrier keeps a note with unsaved text open, but the press
-// took the keyboard out of the field: what was typed next went nowhere.
+// took the keyboard out of the field: what was typed next went nowhere. It
+// asks whether to discard the text now; kept, the field has the keyboard.
 #[test]
 fn the_note_editor_keeps_the_keyboard_after_a_tap_on_its_barrier() {
     use iced_test::simulator::typewrite;
@@ -3382,14 +3564,18 @@ fn the_note_editor_keeps_the_keyboard_after_a_tap_on_its_barrier() {
             live_ui::release(),
         ],
     );
-
-    for message in messages {
+    let mut handle = |h: &mut Harness, message| {
         let mut step = h.screen.handle(message);
         let task = std::mem::replace(&mut step.update.task, Task::none());
         h.absorb(step);
         ui.perform(h.screen.view(), task);
+    };
+    for message in messages {
+        handle(&mut h, message);
     }
     assert!(h.screen.note_editor().is_some(), "kept open");
+    let request = h.dialog.take().expect("asked whether to discard");
+    handle(&mut h, (request.on_result)(DialogResult::Confirmed(false)));
     let messages = ui.run(h.screen.view(), typewrite("b"));
     assert_eq!(typed_in_note(&messages), "b", "typing goes on");
 }
@@ -3615,7 +3801,12 @@ fn importing_a_lyrics_file_over_lyrics_asks_first() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let file = dir.path().join("song.txt");
     std::fs::write(&file, "imported one\nimported two").expect("lyrics");
-    let import = || Message::Lyrics(lyrics_panel::Message::ImportLyricsFromFile(file.clone()));
+    let import = || {
+        Message::Lyrics(lyrics_panel::Message::ImportLyricsFromFile(
+            file.clone(),
+            lyrics_panel::LyricsFileVia::Chosen,
+        ))
+    };
     let mut p = practice(vec![take("t1", "Take 1")]);
     p.lyrics = vec![
         LyricLine::new("First line", Some(1200)),
@@ -3654,6 +3845,38 @@ fn importing_a_lyrics_file_over_lyrics_asks_first() {
     assert!(h.dialog.is_none());
     h.settle();
     assert_eq!(h.vm().lyrics().len(), 2);
+}
+
+// A song picked in the lyrics import's open panel (or dropped) over lyrics
+// asked "Replace the current lyrics?", and, replaced, was refused with "Drop
+// a .lrc or .txt lyrics file.", though nothing was dropped. A file of
+// another type is turned away before the question, in the words of how it
+// came; the lyrics are kept.
+#[test]
+fn a_file_that_is_no_lyrics_file_is_turned_away_before_the_question() {
+    use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::DROP_A_LYRICS_FILE;
+    use lyrics_panel::LyricsFileVia;
+    use vocara_model::models::lyric_line::LyricLine;
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.lyrics = vec![LyricLine::new("First line", Some(1200))];
+    for (via, said) in [
+        (LyricsFileVia::Chosen, "Choose a .lrc or .txt lyrics file."),
+        (LyricsFileVia::Dropped, DROP_A_LYRICS_FILE),
+    ] {
+        let mut h = Harness::open(Setup {
+            practice: p.clone(),
+            ..Setup::default()
+        });
+        h.send(Message::Lyrics(
+            lyrics_panel::Message::ImportLyricsFromFile("/songs/backing.wav".into(), via),
+        ));
+        assert!(h.dialog.is_none(), "nothing asked");
+        assert_eq!(h.screen.snack(), Some(said));
+        h.settle();
+        let lines: Vec<String> = h.vm().lyrics().iter().map(|l| l.text.clone()).collect();
+        assert_eq!(lines, ["First line"], "kept");
+    }
+    assert_eq!(DROP_A_LYRICS_FILE, "Drop a .lrc or .txt lyrics file.");
 }
 
 // Saving the lyrics editor empty deleted every line and its time with no
@@ -3763,6 +3986,7 @@ fn a_cancelled_dialog_from_the_lyrics_editor_gives_it_the_keyboard_back() {
 
     h.send(panel(lyrics_panel::Message::ImportLyricsFromFile(
         file.clone(),
+        lyrics_panel::LyricsFileVia::Dropped,
     )));
     assert!(h.dialog.is_some(), "Replace the current lyrics?");
     assert_eq!(

@@ -13,7 +13,8 @@ use vocara_model::config::app_config::AppConfig;
 use super::{
     backing_set_toast, is_audio_path, ms, panel_data, Asked, Awaited, DropRun, DropZone,
     InterpretationAction, Message, NoteTarget, OpenMenu, OpenPicker, Owed, Render, RunKind,
-    SongPracticeDetailScreen, Source, Step, NO_AUDIO_IN_DROP, RECORD_AFTER_THE_UPDATE,
+    SongPracticeDetailScreen, Source, Step, CHOOSE_A_LYRICS_FILE, NO_AUDIO_IN_DROP,
+    RECORD_AFTER_THE_UPDATE,
 };
 use crate::router::{Navigation, Route};
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, Dialog, DialogMotion, DialogResult};
@@ -21,8 +22,8 @@ use crate::ui::core::widgets::waveform_painter::{mark_time_phrase, time_label_am
 use crate::ui::home::widgets::new_practice_dialog::rename_practice_dialog;
 use crate::ui::snack::{SnackBar, SnackStyle};
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
-    normalize_marker_range, techniques_marked_at, DockTab, Effect, LyricsMode, Reply, RightTab,
-    Started, TechniqueNames,
+    lyrics_file_extension, normalize_marker_range, techniques_marked_at, DockTab, Effect,
+    LyricsMode, Reply, RightTab, Started, TechniqueNames, DROP_A_LYRICS_FILE,
 };
 use crate::ui::song_practice_detail::widgets::analysis_lanes;
 use crate::ui::song_practice_detail::widgets::bottom_dock::{self, resized_height};
@@ -1100,7 +1101,7 @@ impl SongPracticeDetailScreen {
                 step.task(lyrics_panel::browse_lyrics_file().map(Message::Lyrics));
                 return;
             }
-            P::ImportLyricsFromFile(path) => return self.import_lyrics_file(path, step),
+            P::ImportLyricsFromFile(path, via) => return self.import_lyrics_file(path, via, step),
             P::EditorAction(action) => {
                 if let Some(text) = self.lyrics.perform(action) {
                     self.vm.set_lyrics_draft(Some(text));
@@ -1386,15 +1387,17 @@ impl SongPracticeDetailScreen {
         let Some((editor, _)) = self.note_editor.as_mut() else {
             return;
         };
-        let dismissed = matches!(m, note_editor::Message::Dismiss);
-        let note_editor::Step::Closed(result) = editor.update(m) else {
-            // A tap on the barrier keeps a note with unsaved text open, but
-            // the press took the keyboard out of the field (any press
-            // outside a field does): what was typed next went nowhere.
-            if dismissed {
-                step.task(editor.focus());
+        let result = match editor.update(m) {
+            note_editor::Step::Stay => return,
+            // Cancel, Escape or a tap outside over unsaved text: asked
+            // over the editor, as the lyrics editor's Cancel asks. Kept, the
+            // editor takes the keyboard back, which the dialog (and the
+            // press outside, as any press outside a field) took.
+            note_editor::Step::AskDiscard => {
+                let dialog = editor.discard_dialog();
+                return self.ask(dialog, Asked::DiscardNote, step);
             }
-            return;
+            note_editor::Step::Closed(result) => result,
         };
         // Delete is asked first, as removing a technique marker is (the
         // note went at once, with nothing to go back to), over the editor:
@@ -1733,8 +1736,24 @@ impl SongPracticeDetailScreen {
     /// A lyrics file dropped or picked: asked first over the lyrics there
     /// are, as Clear is. The import took every line and its tap time at
     /// once, saved, with nothing to go back to. With no lyrics there is
-    /// nothing to lose.
-    fn import_lyrics_file(&mut self, path: PathBuf, step: &mut Step) {
+    /// nothing to lose. A file of another type is turned away first, in the
+    /// words of how it came: a song picked in the open panel was asked
+    /// "Replace the current lyrics?", then, replaced, refused with "Drop a
+    /// .lrc or .txt lyrics file." (Whether a lyrics file reads as lyrics is
+    /// known once it is read, off this thread, after the question.)
+    fn import_lyrics_file(
+        &mut self,
+        path: PathBuf,
+        via: lyrics_panel::LyricsFileVia,
+        step: &mut Step,
+    ) {
+        if lyrics_file_extension(&path.to_string_lossy()).is_none() {
+            let refusal = match via {
+                lyrics_panel::LyricsFileVia::Chosen => CHOOSE_A_LYRICS_FILE,
+                lyrics_panel::LyricsFileVia::Dropped => DROP_A_LYRICS_FILE,
+            };
+            return self.toast(refusal.to_string());
+        }
         if self.vm.lyrics().iter().any(|l| !l.is_blank()) {
             let dialog = ConfirmDialog::new("Replace the current lyrics?")
                 .body("The file\u{2019}s lyrics replace every line here, and their times.")
@@ -1862,13 +1881,18 @@ impl SongPracticeDetailScreen {
                 }
                 return;
             }
-            // Asked over the note editor: it goes with the note; kept, it
-            // takes the keyboard back, which the dialog's press took.
+            // Asked over the note editor: it goes with the note (or its
+            // unsaved text); kept, it takes the keyboard back, which the
+            // dialog's press took.
             Asked::DeleteNote { track_id, note_id } if confirmed => {
                 self.close_note_editor();
                 self.vm.delete_note(&track_id, &note_id)
             }
-            Asked::DeleteNote { .. } => {
+            Asked::DiscardNote if confirmed => {
+                self.close_note_editor();
+                return;
+            }
+            Asked::DeleteNote { .. } | Asked::DiscardNote => {
                 if let Some((editor, _)) = &self.note_editor {
                     step.task(editor.focus());
                 }
