@@ -115,11 +115,12 @@ fn each_technique_shows_its_name_and_its_tags() {
 }
 
 // A long tag list was cut at its end ("Classical · EVT · Voice quality ·
-// …") with nothing to read the rest by, though the name above it had a
-// tooltip. Cut in the middle, as every tag is, it reads whole in a tooltip
-// while cut; a list that fits has none.
+// …"), then in the middle, mid-tag, its start and its end read as one
+// list. A row shows the first three tags and how many more, as a library
+// card does; the tooltip reads every tag. A list of three or fewer reads
+// whole, with a tooltip only while cut.
 #[test]
-fn a_cut_tag_list_reads_whole_in_a_tooltip() {
+fn a_long_tag_list_shows_its_first_tags_and_how_many_more() {
     // The tip's fill is the card's: what tells it is its outline and text.
     use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
     let tags = [
@@ -129,6 +130,16 @@ fn a_cut_tag_list_reads_whole_in_a_tooltip() {
         "Supercalifragilistic tag name here",
         "Bright",
     ];
+    let owned = |tags: &[&str]| -> Vec<String> { tags.iter().map(|t| t.to_string()).collect() };
+    assert_eq!(
+        tag_line(&owned(&tags)),
+        "Classical \u{b7} EVT \u{b7} Voice quality +2"
+    );
+    assert_eq!(
+        tag_line(&owned(&tags[..3])),
+        "Classical \u{b7} EVT \u{b7} Voice quality"
+    );
+    assert_eq!(tag_line(&owned(&["EVT"])), "EVT");
     let picker = loaded(Some(vec![
         technique("t1", "Twang", &[], &tags),
         technique("t2", "Belt", &[], &["EVT"]),
@@ -138,34 +149,14 @@ fn a_cut_tag_list_reads_whole_in_a_tooltip() {
         confirm_dialog::testing::show(&mut ui);
         ui.find(label).expect(label).bounds()
     };
-    let long = at(&tags.join(" · "));
+    let long = at("Classical \u{b7} EVT \u{b7} Voice quality +2");
     let short = at("EVT");
     let size = iced::Size::new(1024.0, 768.0);
-    assert!(tip_fades_in(size, long.center(), || picker.view()), "cut");
+    assert!(tip_fades_in(size, long.center(), || picker.view()), "more");
     assert!(
         !tip_fades_in(size, short.center(), || picker.view()),
         "whole"
     );
-    // Its start and its end show, as a name's do (laid out in the app's
-    // face, as the window lays it out).
-    let mut ui = iced_test::Simulator::with_size(
-        iced::Settings {
-            default_font: crate::ui::core::theme::font::REGULAR,
-            ..iced::Settings::default()
-        },
-        size,
-        picker.view(),
-    );
-    let middle = ui.find(|candidate: iced_test::selector::Candidate<'_>| {
-        let iced_test::selector::Candidate::Text { content, .. } = &candidate else {
-            return None;
-        };
-        (content.starts_with("Classical")
-            && content.contains('\u{2026}')
-            && content.ends_with("Bright"))
-        .then(|| iced_test::selector::Target::from(candidate))
-    });
-    assert!(middle.is_ok(), "cut in the middle");
 }
 
 // --------------------------------------------------------- the search

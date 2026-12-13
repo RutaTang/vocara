@@ -1241,7 +1241,7 @@ pub(crate) fn with_whole_tag<'a, M: 'a>(
 }
 
 /// How wide a tip reading a whole tag grows before it wraps.
-const WHOLE_TAG_TIP_WIDTH: f32 = 320.0;
+pub(crate) const WHOLE_TAG_TIP_WIDTH: f32 = 320.0;
 
 /// A tag (`DESIGN.md`: small, neutral): 18 px, radius 4, 11 px
 /// `TEXT_SECONDARY` on `CONTROL` (`TEXT_PRIMARY` under the pointer); the
