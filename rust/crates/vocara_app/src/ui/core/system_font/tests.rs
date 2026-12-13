@@ -394,7 +394,7 @@ pub(crate) const CANVAS_LABELS: [LabelStyle; 8] = [
         size: 9.0,
         weight: Weight::Normal,
         tabular: false,
-        samples: &["ee", "eh", "ah", "oh", "oo"],
+        samples: &["ee", "eh", "a", "ah", "aw", "oh", "oo"],
     },
     LabelStyle {
         name: "the formant markers (spectrogram_painter.dart \

@@ -1213,17 +1213,22 @@ const F1_HI: f64 = 1000.0;
 const F2_LO: f64 = 600.0;
 const F2_HI: f64 = 2700.0;
 
-/// Reference vowels (label, F1, F2) — neutral adult values — named as
-/// the Vowel tab's readout beside the chart and the Vocal tract tab name
-/// them (`vocal_tract_view::readouts::VOWELS`), each the name the readout
-/// gives a voice on its dot. As "i", "e", "a", "o" and "u", the dot "a"
-/// read “ah” in the readout, whose “a” is the vowel of "cat".
-pub const VOWEL_REFS: [(&str, f64, f64); 5] = [
-    ("ee", 300.0, 2300.0),
-    ("eh", 500.0, 1900.0),
-    ("ah", 750.0, 1150.0),
-    ("oh", 450.0, 850.0),
-    ("oo", 350.0, 750.0),
+/// Reference vowels (label, F1, F2) — neutral adult values — the seven the
+/// Vowel tab's readout beside the chart and the Vocal tract tab's map name
+/// a voice by, where they place them
+/// (`vocal_tract_view::readouts::VOWELS`), so a voice on a dot reads its
+/// name. As "i", "e", "a", "o" and "u", the dot "a" read “ah” in the
+/// readout, whose “a” is the vowel of "cat"; as five of the seven, at
+/// places of their own, the readout named a voice “a” or “aw” where the
+/// chart had no such dot.
+pub const VOWEL_REFS: [(&str, f64, f64); 7] = [
+    ("ee", 280.0, 2250.0),
+    ("eh", 530.0, 1840.0),
+    ("a", 690.0, 1660.0),
+    ("ah", 720.0, 1090.0),
+    ("aw", 570.0, 840.0),
+    ("oh", 450.0, 880.0),
+    ("oo", 310.0, 870.0),
 ];
 
 /// Where a vowel with formants (`f1`, `f2`) sits on a `size` chart.
