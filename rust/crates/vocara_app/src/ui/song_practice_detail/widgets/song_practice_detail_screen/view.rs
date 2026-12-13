@@ -326,14 +326,15 @@ impl SongPracticeDetailScreen {
         // play button's (nothing while it is dead), Delete and Escape act on
         // the selected clip. With none selected, Escape is the open lyrics
         // editor's Cancel, as it is in its field (`lyrics_panel`), its
-        // discard prompt included: it did nothing there.
+        // discard prompt included, and Sync's Done: it did nothing in
+        // either, and Sync had no key out of it.
         let play = controls(&self.transport_bar(practice))
             .play
             .map(Message::Transport);
         let clip_selected = vm.selected_clip_id().is_some();
         let lyrics_editing = vm.lyrics_open()
             && vm.right_tab() == RightTab::Lyrics
-            && vm.lyrics_mode() == LyricsMode::Edit
+            && vm.lyrics_mode() != LyricsMode::Read
             && !vm.lyrics_focus();
         let layers = page_shortcuts(layers, move |key| match key {
             Shortcut::PlayPause => play.clone(),
