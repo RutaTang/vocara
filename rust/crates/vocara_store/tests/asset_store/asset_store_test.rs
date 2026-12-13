@@ -525,7 +525,10 @@ fn a_copy_in_flight_is_counted_while_its_bytes_land() {
         thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(AssetStore::copies_in_flight(), 1, "the copy is listed");
-    assert!(!import.is_finished(), "the copy is still waiting for its end");
+    assert!(
+        !import.is_finished(),
+        "the copy is still waiting for its end"
+    );
     drop(feed); // the source ends: the copy finishes and the file lands
     import.join().unwrap().unwrap();
     assert_eq!(AssetStore::copies_in_flight(), 0);
