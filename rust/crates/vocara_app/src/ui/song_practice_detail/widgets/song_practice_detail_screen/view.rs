@@ -82,7 +82,8 @@ use crate::ui::song_practice_detail::widgets::timeline::{
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
     bus_context_menu, clip_context_menu, cluster_menu, menu_host, note_menu,
     studio_menu_with_actions, technique_marker_menu, told_apart, track_context_menu, BusMenu,
-    ClusterEntry, MarkerAction, MenuAnchor, StudioMenuItem, TrackMenu, MENU_ANCHOR_BELOW_DY,
+    BusSubtitles, ClusterEntry, MarkerAction, MenuAnchor, StudioMenuItem, TrackMenu,
+    MENU_ANCHOR_BELOW_DY,
 };
 use crate::ui::song_practice_detail::widgets::track_row::bus_color;
 use crate::ui::song_practice_detail::widgets::track_row::{
@@ -627,10 +628,11 @@ impl SongPracticeDetailScreen {
             // Keyed by bus, as the take rows are: unkeyed, a bus deleted
             // above one whose fader was being dragged handed the rest of the
             // drag to the next.
+            let told_apart = BusSubtitles::of(&practice.fx_buses, &practice.vocal_tracks);
             for b in &practice.fx_buses {
                 list = list.push(
                     LaneKey::Bus(id_key(&b.id)),
-                    banded(self.bus_row(b, practice, dur, view_start)),
+                    banded(self.bus_row(b, told_apart.get(b), practice, dur, view_start)),
                 );
             }
         }
@@ -987,10 +989,12 @@ impl SongPracticeDetailScreen {
     /// solo, the level and its dB; a tap selects the bus for the inspector,
     /// a right-click or ⋯ opens its menu), and its timeline area: the
     /// composite of every take routed into it, which a click selects the
-    /// bus from and a right-click opens its menu on.
+    /// bus from and a right-click opens its menu on. `about` tells it from
+    /// another of its name ([`BusSubtitles`]).
     fn bus_row<'a>(
         &'a self,
         bus: &'a FxBus,
+        about: Option<String>,
         practice: &'a SongPractice,
         dur: i64,
         view_start: i64,
@@ -1002,7 +1006,7 @@ impl SongPracticeDetailScreen {
         let fader_id = bus.id.clone();
         let content = column![
             row![
-                header_name(bus.name.as_str()),
+                header_name(bus.name.as_str(), about.as_deref()),
                 track_menu_button(Message::OpenBusMenu(id.clone())),
             ]
             .align_y(Vertical::Center),
@@ -1098,7 +1102,7 @@ impl SongPracticeDetailScreen {
         let vm = &*self.vm;
         let volume = practice.master_volume;
         let content = column![
-            header_name("Master"),
+            header_name("Master", None),
             Space::new().height(Length::Fill),
             row![
                 container(studio_fader(

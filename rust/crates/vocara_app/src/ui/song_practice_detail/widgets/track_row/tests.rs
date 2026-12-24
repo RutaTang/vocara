@@ -1338,7 +1338,7 @@ fn a_long_header_name_keeps_its_end_and_shows_whole_in_a_tooltip() {
 
     let header = |name: &'static str| {
         move || -> Element<'static, ()> {
-            container(container(header_name(name)).width(TRACK_HEADER_W - 40.0))
+            container(container(header_name(name, None)).width(TRACK_HEADER_W - 40.0))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()

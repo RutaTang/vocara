@@ -100,7 +100,7 @@ use crate::ui::core::widgets::gesture::{
     tap_time, DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT, PRECISE_PAN_SLOP,
 };
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon_inherit};
-use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
+use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
 use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_controls::{
@@ -548,8 +548,9 @@ fn fader_slot<'a>(squeezed: bool, child: Element<'a, Message>) -> Element<'a, Me
 /// the strip is selected); cut, it shows whole in a tooltip. Cut at the
 /// end, "Long Reverb Hall Bus Name" and its copy both read "Long Rever…".
 /// 4 px either side: "Take … 2 copy" has no room in less of the strip, and
-/// "Take … copy" is what other copies of a take's copies read.
-fn title<'a>(label: &str, selected: bool) -> Element<'a, Message> {
+/// "Take … copy" is what other copies of a take's copies read. `about`, in
+/// the tooltip, tells it from another strip's of its name.
+fn title<'a>(label: &str, about: Option<&str>, selected: bool) -> Element<'a, Message> {
     let face = container(
         studio_text(label.to_string())
             .size(type_scale::LABEL)
@@ -568,7 +569,7 @@ fn title<'a>(label: &str, selected: bool) -> Element<'a, Message> {
     .height(26)
     .padding(Padding::from([0, 4]))
     .center_y(26);
-    name_tooltip(face, label)
+    told_apart_tooltip(face, label, about)
 }
 
 /// A strip's buttons row (M / S, R / I): 22 × 18, 3 px apart, 8 px above
@@ -646,8 +647,8 @@ fn output_row<'a>(output: Option<Element<'a, Message>>) -> Element<'a, Message> 
 /// strip allows, a bus's name cut in the middle (its end tells it from its
 /// copy), and whole in a tooltip while cut, as the strip's title and the
 /// inspector's Output are: "Long…lipsis" could be read only by opening
-/// the menu.
-fn output_face<'a>(label: &str, live: bool) -> Element<'a, Message> {
+/// the menu. `about`, there too, tells it from another of its name.
+fn output_face<'a>(label: &str, about: Option<&str>, live: bool) -> Element<'a, Message> {
     let face = animated_container(
         studio_text(label.to_string())
             .size(type_scale::AXIS)
@@ -671,16 +672,20 @@ fn output_face<'a>(label: &str, live: bool) -> Element<'a, Message> {
             1.0,
         )
     });
-    name_tooltip(face, label)
+    told_apart_tooltip(face, label, about)
 }
 
 /// The output's pop-up, opening its destinations (Master first) in a menu
 /// just below it, at least [`ROUTE_MENU_WIDTH`] wide and as wide as its
 /// longest name needs ([`menu_width`]).
-fn route_popup<'a>(label: &str, options: Vec<MenuItem<Message>>) -> Element<'a, Message> {
+fn route_popup<'a>(
+    label: &str,
+    about: Option<String>,
+    options: Vec<MenuItem<Message>>,
+) -> Element<'a, Message> {
     let width = menu_width(&options, ROUTE_MENU_WIDTH);
     container(PopupMenu::new(
-        output_face(label, true),
+        output_face(label, about.as_deref(), true),
         options,
         width,
         Opens::BelowOnTap,
@@ -691,8 +696,8 @@ fn route_popup<'a>(label: &str, options: Vec<MenuItem<Message>>) -> Element<'a, 
 
 /// An output that routes nowhere else (the backing's, a take's with no
 /// bus, the master's): its face alone.
-fn fixed_output<'a>(label: &str) -> Element<'a, Message> {
-    container(output_face(label, false))
+fn fixed_output<'a>(label: &str, about: Option<String>) -> Element<'a, Message> {
+    container(output_face(label, about.as_deref(), false))
         .padding(Padding::from([0, 6]))
         .into()
 }
@@ -773,12 +778,16 @@ fn track_channel<'a>(
                     .selected(routed == Some(b.id.as_str())),
                 );
             }
-            route_popup(bus_name(buses, routed), options)
+            route_popup(
+                bus_name(buses, routed),
+                told_apart.output(routed, buses),
+                options,
+            )
         } else {
-            fixed_output(MASTER)
+            fixed_output(MASTER, told_apart.master())
         };
         vec![
-            title(&t.display_name, selected),
+            title(&t.display_name, None, selected),
             buttons_row(vec![
                 msr_button(
                     MsrKind::Mute,
@@ -890,7 +899,7 @@ fn bus_channel<'a>(
             );
         }
         vec![
-            title(&b.name, selected),
+            title(&b.name, told_apart.get(b).as_deref(), selected),
             buttons_row(vec![
                 msr_button(
                     MsrKind::Mute,
@@ -935,6 +944,7 @@ fn bus_channel<'a>(
             db_field(strip_db(b.volume)),
             output_row(Some(route_popup(
                 bus_name(buses, b.output_bus_id.as_deref()),
+                told_apart.output(b.output_bus_id.as_deref(), buses),
                 options,
             ))),
         ]
@@ -1043,7 +1053,7 @@ impl canvas::Program<Message> for DashedOutline {
 fn master_channel<'a>(value: f64) -> Element<'a, Message> {
     let body = strip_body(move |squeezed| {
         vec![
-            title("Master", false),
+            title("Master", None, false),
             // Where the M/S row and the pan knob sit on a take's strip, so
             // the fader lines up with the channels' faders.
             Space::new().height(BUTTONS_AND_KNOB).into(),
@@ -1061,7 +1071,7 @@ fn master_channel<'a>(value: f64) -> Element<'a, Message> {
                 ),
             ),
             db_field(strip_db(value)),
-            output_row(Some(fixed_output(STEREO_OUT))),
+            output_row(Some(fixed_output(STEREO_OUT, None))),
         ]
     });
     strip_frame(body, MASTER_STRIP_WIDTH, Studio::TRACK_MASTER, false)
@@ -1158,7 +1168,7 @@ fn input_channel<'a>(mic: MicInput) -> Element<'a, Message> {
             None => material_tooltip(knob, with_reset_hint(MONITOR_TIP), 0.0).into(),
         };
         vec![
-            title("Input", false),
+            title("Input", None, false),
             buttons_row(vec![
                 // R and I say what they do, as M and S do: "I" is not
                 // self-explanatory, and R starts or stops a take.

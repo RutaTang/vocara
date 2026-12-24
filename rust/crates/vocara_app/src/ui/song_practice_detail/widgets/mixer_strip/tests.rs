@@ -860,6 +860,33 @@ fn the_output_menus_tell_two_buses_of_one_name_apart() {
     }
 }
 
+// Two strips read "Bus 1", in one colour where each was its device's first
+// bus, and a take's output "Bus 1" whichever it went to: the tooltip of
+// each says which.
+#[test]
+fn a_strip_of_a_name_two_buses_have_says_which_it_is_in_its_tooltip() {
+    use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
+    let mut routed = (*take(0)).clone();
+    routed.bus_id = Some("b".into());
+    let tracks = [Arc::new(routed)];
+    let mut a = (*fx_bus("a", "Bus 1")).clone();
+    a.output_bus_id = Some("b".into());
+    let buses = [Arc::new(a), fx_bus("b", "Bus 1")];
+    let size = Size::new(1200.0, 400.0);
+    let view = || desk(&tracks, &buses, true).view();
+    let mut ui = simulator(size, view());
+    let (a, b) = (
+        "Bus 1 \u{b7} Nothing routed to it",
+        "Bus 1 \u{b7} 1 take and 1 bus",
+    );
+    // The desk's, left to right: the take's output, the first bus's title
+    // and output, the second's title.
+    for (n, tip) in [b, a, b, b].into_iter().enumerate() {
+        let at = text_at(&mut ui, "Bus 1", n).expect("on the desk").center();
+        assert!(tip_reads(size, at, view(), tip), "{n}");
+    }
+}
+
 // The strip's output menu wrapped a long bus name and cut its second
 // line ("Long Reverb Hall"); the inspector's ellipsized it on one line. The
 // menu now grows to the name, and shows it on one line, whole.

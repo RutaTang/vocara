@@ -1531,3 +1531,29 @@ fn notes_and_markers_past_the_audio_stay_on_their_lanes_as_deletes_fit_the_timel
     assert!(h.vm().analysis().is_track_expanded("t1"), "kept folded out");
     check(&mut h, "after a reopen");
 }
+
+// Two devices each added a first bus offline: two lanes read "Bus 1", in
+// one colour. Each says in a tooltip on its name which it is, as the output
+// menus do.
+#[test]
+fn a_bus_lane_of_a_name_two_buses_have_says_which_it_is_in_its_tooltip() {
+    use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
+    let mut routed = take("t1", "Take 1");
+    routed.bus_id = Some("b2".into());
+    let mut p = practice(vec![routed]);
+    p.fx_buses = ["b1", "b2"]
+        .map(|id| Arc::new(FxBus::new(id, "Bus 1", TrackFx::flat())))
+        .to_vec();
+    let h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    // The output of the take, in the inspector, then the two lanes.
+    let said = ["1 take", "Nothing routed to it", "1 take"];
+    for (n, about) in said.into_iter().enumerate() {
+        let name = h.ui().find(nth("Bus 1", n)).expect("the bus's name");
+        let at = name.visible_bounds().expect("in sight").center();
+        let tip = format!("Bus 1 \u{b7} {about}");
+        assert!(tip_reads(h.size, at, h.screen.view(), &tip), "{n}: {tip}");
+    }
+}

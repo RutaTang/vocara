@@ -86,7 +86,7 @@ use crate::ui::core::widgets::controls::{
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::line_icon::{self, glyphs, line_icon_inherit};
-use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
+use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
 use crate::ui::core::widgets::studio_controls::{fader_db, minus_sign, studio_pan_knob, FADER_TIP};
 use crate::ui::core::widgets::studio_hint::{spinner, studio_hint};
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -990,10 +990,12 @@ fn take_body<'a, M: Clone + 'a>(
     on: fn(Message) -> M,
 ) -> Element<'a, M> {
     let is_vocal = !track.is_backing() && insp.supports_effects;
+    let told_apart = BusSubtitles::of(insp.fx_buses, insp.takes);
     responsive(move |size| {
         let identity = identity_block(
             take_dot_color(track),
             &track.display_name,
+            None,
             take_subtitle(track, insp.active_interpretation),
             // The FX panel's preset row closes the block.
             !is_vocal,
@@ -1021,7 +1023,7 @@ fn take_body<'a, M: Clone + 'a>(
                 scrolled_height: SCROLLED_DRY_HEIGHT,
             }
         };
-        let routing = is_vocal.then(|| routing_rows(insp, &strip, on));
+        let routing = is_vocal.then(|| routing_rows(insp, &strip, &told_apart, on));
         strip_body(size, identity, middle, routing, footer)
     })
     .into()
@@ -1035,8 +1037,15 @@ fn bus_body<'a, M: Clone + 'a>(
     fx_panel: impl Fn() -> Element<'a, M> + 'a,
     on: fn(Message) -> M,
 ) -> Element<'a, M> {
+    let told_apart = BusSubtitles::of(insp.fx_buses, insp.takes);
     responsive(move |size| {
-        let identity = identity_block(bus_color(bus), &bus.name, "FX bus".to_string(), false);
+        let identity = identity_block(
+            bus_color(bus),
+            &bus.name,
+            told_apart.get(bus).as_deref(),
+            "FX bus".to_string(),
+            false,
+        );
         // A bus never routes or sends into itself, nor into a bus that
         // already reaches it: the feedback loop is not even offered (it was,
         // and then refused with a toast).
@@ -1062,7 +1071,7 @@ fn bus_body<'a, M: Clone + 'a>(
             content: fx_panel(),
             scrolled_height: SCROLLED_FX_HEIGHT,
         };
-        let routing = routing_rows(insp, &strip, on);
+        let routing = routing_rows(insp, &strip, &told_apart, on);
         strip_body(size, identity, fx, Some(routing), footer)
     })
     .into()
@@ -1168,13 +1177,15 @@ const OUTPUT_GAP: f32 = 4.0;
 
 /// The selected channel's identity (`_TakeHeader`, `_BusBody`'s header):
 /// an 8 px colour square (radius 2) and the name in 13 px semibold (cut in
-/// the middle, whole in a tooltip: a bus and its copy read apart), the
-/// meta under it in 11 px `TEXT_FAINT`, set in past the square. `closed`:
+/// the middle, whole in a tooltip: a bus and its copy read apart; `about`,
+/// there too, tells a bus from another of its name), the meta under it in
+/// 11 px `TEXT_FAINT`, set in past the square. `closed`:
 /// nothing follows inside the block (no preset row), so it ends with its
 /// own padding and hairline.
 fn identity_block<'a, M: 'a>(
     color: Color,
     name: &'a str,
+    about: Option<&str>,
     meta: String,
     closed: bool,
 ) -> Element<'a, M> {
@@ -1185,7 +1196,7 @@ fn identity_block<'a, M: 'a>(
                 2.0,
                 None
             )),
-            name_tooltip(
+            told_apart_tooltip(
                 studio_text(name)
                     .size(type_scale::TITLE)
                     .font(font::SEMIBOLD)
@@ -1194,6 +1205,7 @@ fn identity_block<'a, M: 'a>(
                     .width(Length::Fill)
                     .ellipsis_middle(),
                 name,
+                about,
             ),
         ]
         .spacing(8)
@@ -1322,9 +1334,11 @@ fn open_menu<'a, M: Clone + 'a>(
 }
 
 /// A pop-up button (`DESIGN.md`) reading `label`, filling its column, that
-/// opens `menu` below itself (`menuAnchorBelow(anchor)`).
+/// opens `menu` below itself (`menuAnchorBelow(anchor)`). `about` tells
+/// what it reads from another of its name, in its tooltip.
 fn menu_popup<'a, M: Clone + 'a>(
     label: String,
+    about: Option<String>,
     placeholder: bool,
     menu: InspectorMenu,
     opened: Option<Element<'a, M>>,
@@ -1332,6 +1346,7 @@ fn menu_popup<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let trigger = popup_button(label, Some(on(Message::OpenMenu(menu))))
         .width(Length::Fill)
+        .about(about)
         .placeholder(placeholder);
     menu_host(trigger, opened, on(Message::DismissMenu))
         .anchor(MenuAnchor::Below(MENU_ANCHOR_BELOW_DY))
@@ -1411,13 +1426,13 @@ fn routing_block<'a, M: 'a>(
 fn routing_rows<'a, M: Clone + 'a>(
     insp: Inspector<'a>,
     strip: &Strip<'a>,
+    // Of every bus, not of those a menu offers: "1 of 2" is the same bus in
+    // each of them.
+    told_apart: &BusSubtitles,
     on: fn(Message) -> M,
 ) -> RoutingRows<'a, M> {
     let sends = strip.sends;
     let channel = &strip.channel;
-    // Of every bus, not of those a menu offers: "1 of 2" is the same bus in
-    // each of them.
-    let told_apart = || BusSubtitles::of(insp.fx_buses, insp.takes);
     let mut rows: Vec<Element<'a, M>> = Vec::new();
     let mut rows_height = 0.0;
     for (i, send) in sends.iter().enumerate() {
@@ -1426,12 +1441,11 @@ fn routing_rows<'a, M: Clone + 'a>(
             insp,
             &menu,
             || {
-                let told = told_apart();
                 retarget_options(sends, i, strip.dest, &strip.targets)
                     .iter()
                     .map(|b| {
                         StudioMenuItem::new(b.name.clone(), on(channel.retarget_send(i, &b.id)))
-                            .subtitle_maybe(told.get(b))
+                            .subtitle_maybe(told_apart.get(b))
                             .selected(b.id == send.bus_id)
                     })
                     .collect()
@@ -1441,6 +1455,11 @@ fn routing_rows<'a, M: Clone + 'a>(
         let level_channel = channel.clone();
         let target = menu_popup(
             send_name(&send.bus_id, &strip.targets),
+            strip
+                .targets
+                .iter()
+                .find(|b| b.id == send.bus_id)
+                .and_then(|b| told_apart.get(b)),
             false,
             menu,
             opened,
@@ -1495,12 +1514,11 @@ fn routing_rows<'a, M: Clone + 'a>(
             insp,
             &menu,
             || {
-                let told = told_apart();
                 addable
                     .iter()
                     .map(|b| {
                         StudioMenuItem::new(b.name.clone(), on(channel.add_send(&b.id)))
-                            .subtitle_maybe(told.get(b))
+                            .subtitle_maybe(told_apart.get(b))
                     })
                     .collect()
             },
@@ -1508,7 +1526,7 @@ fn routing_rows<'a, M: Clone + 'a>(
         );
         rows.push(routing_row(
             if sends.is_empty() { "Send" } else { "" },
-            menu_popup(EMPTY_SLOT.to_string(), true, menu, opened, on),
+            menu_popup(EMPTY_SLOT.to_string(), None, true, menu, opened, on),
             Space::new().into(),
         ));
         rows_height += height::CONTROL;
@@ -1519,13 +1537,12 @@ fn routing_rows<'a, M: Clone + 'a>(
         insp,
         &menu,
         || {
-            let told = told_apart();
             let mut items = vec![StudioMenuItem::new(MASTER, on(strip.channel.route(None)))
-                .subtitle_maybe(told.master())
+                .subtitle_maybe(told_apart.master())
                 .selected(dest.is_none())];
             items.extend(strip.outputs.iter().map(|b| {
                 StudioMenuItem::new(b.name.clone(), on(strip.channel.route(Some(&b.id))))
-                    .subtitle_maybe(told.get(b))
+                    .subtitle_maybe(told_apart.get(b))
                     .selected(dest == Some(b.id.as_str()))
             }));
             items
@@ -1534,7 +1551,14 @@ fn routing_rows<'a, M: Clone + 'a>(
     );
     let output = routing_row(
         "Output",
-        menu_popup(output_name(dest, insp.fx_buses), false, menu, opened, on),
+        menu_popup(
+            output_name(dest, insp.fx_buses),
+            told_apart.output(dest, insp.fx_buses),
+            false,
+            menu,
+            opened,
+            on,
+        ),
         Space::new().into(),
     );
     RoutingRows {

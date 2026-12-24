@@ -105,7 +105,7 @@ use crate::ui::core::theme::{alpha, boxed, clip, fill, font, type_scale, Studio}
 use crate::ui::core::widgets::controls::{icon_button, labelled, msr_button, view_toggle, MsrKind};
 use crate::ui::core::widgets::gesture::{tap_time, DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, line_icon_inherit};
-use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
+use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
 use crate::ui::core::widgets::opacity_layer::{opacity_layer, Effects as _};
 use crate::ui::core::widgets::studio_controls::studio_fader;
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -750,10 +750,12 @@ pub fn header_frame<'a, M: 'a>(
 
 /// A header's name: 12 px medium `TEXT_PRIMARY`, as the user typed it,
 /// cut in the middle where it is too long and then whole in a tooltip (a
-/// take's or a bus's: cut at its end, a bus and its copy read alike).
-pub fn header_name<'a, M: 'a>(name: impl Into<String>) -> Element<'a, M> {
+/// take's or a bus's: cut at its end, a bus and its copy read alike). A
+/// bus's that another has too says there what tells it from the other
+/// (`about`).
+pub fn header_name<'a, M: 'a>(name: impl Into<String>, about: Option<&str>) -> Element<'a, M> {
     let name = name.into();
-    name_tooltip(
+    told_apart_tooltip(
         studio_text(name.clone())
             .size(type_scale::BODY)
             .line_height(iced::Pixels(type_scale::LINE))
@@ -762,6 +764,7 @@ pub fn header_name<'a, M: 'a>(name: impl Into<String>) -> Element<'a, M> {
             .width(Length::Fill)
             .ellipsis_middle(),
         name,
+        about,
     )
 }
 
@@ -783,7 +786,7 @@ fn header<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
         top = top.push(labelled(material_tooltip(dot, ARMED, 6.0), ARMED));
     }
     top = top
-        .push(header_name(r.label.clone()))
+        .push(header_name(r.label.clone(), None))
         .push(track_menu_button(Message::ContextMenu));
     let mut controls = row![
         msr_button(MsrKind::Mute, track.muted, Some(Message::ToggleMute)).size(20.0, 18.0),

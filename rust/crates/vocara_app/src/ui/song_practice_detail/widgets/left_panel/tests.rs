@@ -794,6 +794,39 @@ fn the_bus_menus_tell_two_buses_of_one_name_apart() {
     assert_eq!(count(&mut ui, &vm, fed), 1);
 }
 
+// Closed, a pop-up read "Bus 1" whichever of the two it was, and so did the
+// title of either: a tooltip says which, as the menus do.
+#[test]
+fn a_name_two_buses_have_says_which_it_is_in_its_tooltip() {
+    use crate::ui::core::widgets::material_tooltip::testing::{shows_tip, tip_reads};
+
+    let mut t = with_sends(vocal("t1"), &["b"]);
+    t.bus_id = Some("a".into());
+    let buses = vec![bus("a", "Bus 1"), bus("b", "Bus 1"), bus("c", "Room")];
+    let mut vm = Vm::new().track(t.clone()).buses(buses.clone());
+    vm.takes = vec![Arc::new(t.clone())];
+    let tip = |vm: &Vm, label: &str, n: usize, tip: &str| {
+        let at = nth(&mut ui(), vm, label, n).center();
+        tip_reads(WINDOW, at, vm.view(), tip)
+    };
+    // The send's target, then the output.
+    assert!(tip(&vm, "Bus 1", 0, "Bus 1 \u{b7} 1 send"));
+    assert!(tip(&vm, "Bus 1", 1, "Bus 1 \u{b7} 1 take"));
+    // The master while a bus has its name.
+    vm.track.as_mut().expect("the take").bus_id = None;
+    vm.buses[0] = bus("a", MASTER);
+    assert!(tip(&vm, MASTER, 0, "Master \u{b7} The main output"));
+    // A bus's title; one with a name of its own, shown whole, has no tip.
+    let takes = vec![Arc::new(t)];
+    let mut selected = Vm::new().bus(Arc::clone(&buses[1])).buses(buses.clone());
+    selected.takes = takes.clone();
+    assert!(tip(&selected, "Bus 1", 0, "Bus 1 \u{b7} 1 send"));
+    let mut selected = Vm::new().bus(Arc::clone(&buses[2])).buses(buses);
+    selected.takes = takes;
+    let title = nth(&mut ui(), &selected, "Room", 0).center();
+    assert!(!shows_tip(WINDOW, title, || selected.view()));
+}
+
 #[test]
 fn removing_a_send_passes_the_slot_index() {
     let vm = Vm::new()

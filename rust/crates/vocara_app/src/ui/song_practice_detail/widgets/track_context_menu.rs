@@ -509,7 +509,8 @@ pub fn told_apart(names: &[&str], about: impl Fn(usize) -> String) -> Vec<Option
 }
 
 /// What the output and send menus say under a bus another shares its name
-/// with ([`told_apart`]), by its id: what feeds it ("2 takes and 1 send"),
+/// with ([`told_apart`]), and the tooltip of its name in its lane, its
+/// strips and those menus' faces, by its id: what feeds it ("2 takes and 1 send"),
 /// and its place among them, as the mixer stands them, where that is the
 /// same. Those menus list buses by name alone, and a take went to the wrong
 /// one of two "Bus 1". The master is in the output menus by its name as
@@ -561,6 +562,15 @@ impl BusSubtitles {
     /// What the master's row says under its name, if a bus shares it.
     pub fn master(&self) -> Option<String> {
         self.as_master.then(|| MAIN_OUTPUT.to_string())
+    }
+
+    /// What tells the output `dest` goes to, one of `buses` or else the
+    /// master, from another of its name.
+    pub fn output(&self, dest: Option<&str>, buses: &[Arc<FxBus>]) -> Option<String> {
+        match buses.iter().find(|b| Some(b.id.as_str()) == dest) {
+            Some(bus) => self.get(bus),
+            None => self.master(),
+        }
     }
 }
 
