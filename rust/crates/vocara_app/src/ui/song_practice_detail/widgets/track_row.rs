@@ -490,6 +490,8 @@ pub enum Message {
     Rename,
     /// A note marker (the note's id) was tapped, to edit it.
     EditNote(String),
+    /// A right-click on a note marker (the note's id): its menu.
+    NoteContextMenu(String),
     AddNote,
     AddTechnique,
     ToggleMute,
@@ -1140,10 +1142,8 @@ impl LaneState {
                 match g.hit(local(p), bounds.size()) {
                     Hit::Clip(id) => shell.publish(Message::ClipContextMenu(id)),
                     Hit::Lane => shell.publish(Message::ContextMenu),
-                    // A note's diamond opens its note, as a click does and
-                    // as a right-click on its pill in the notes lane does.
-                    // It did nothing.
-                    Hit::Note(id) => shell.publish(Message::EditNote(id)),
+                    // As a right-click on its pill in the notes lane does.
+                    Hit::Note(id) => shell.publish(Message::NoteContextMenu(id)),
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {

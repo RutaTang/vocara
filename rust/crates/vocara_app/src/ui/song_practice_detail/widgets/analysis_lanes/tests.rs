@@ -619,10 +619,11 @@ fn a_press_on_a_chip_is_the_chips_not_the_lanes() {
 
 // A right-click (a Control-click comes as one) on a note's pill, a
 // technique marker's, a range's or a cluster's did nothing, though one on
-// the lane's clip opens its menu. It opens what a click opens: the note's
-// editor, the marker's menu, the cluster's list.
+// the lane's clip opens its menu; then one on a note opened the note's
+// editor, as a click does, where the others open a menu. It opens a menu on
+// each: the note's, the marker's, the cluster's list.
 #[test]
-fn a_right_click_on_a_chip_opens_what_a_click_opens() {
+fn a_right_click_on_a_chip_opens_its_menu() {
     let mut t = annotated(0, 1000);
     t.notes.push(note("n3", 1500, None, "close"));
     t.notes.push(note("n4", 1510, None, "by"));
@@ -635,12 +636,12 @@ fn a_right_click_on_a_chip_opens_what_a_click_opens() {
     };
     let opened = right(notes_lane(&t, 2000, 0, 0), 200.0);
     assert!(
-        matches!(opened.as_slice(), [Message::EditNote(id)] if id == "n1"),
+        matches!(opened.as_slice(), [Message::NoteMenu(id)] if id == "n1"),
         "{opened:?}"
     );
     let opened = right(notes_lane(&t, 2000, 0, 0), 600.0);
     assert!(
-        matches!(opened.as_slice(), [Message::EditNote(id)] if id == "n2"),
+        matches!(opened.as_slice(), [Message::NoteMenu(id)] if id == "n2"),
         "the range: {opened:?}"
     );
     let opened = right(notes_lane(&t, 2000, 0, 0), 1500.0);
@@ -2444,6 +2445,7 @@ fn a_lane_chip_cut_short_shows_its_name_and_a_deleted_ones_says_so() {
         end_ms: None,
         label: label.into(),
         on_tap: Message::EditTechnique(id.into()),
+        on_menu: Message::EditTechnique(id.into()),
         gone,
     };
     let items = vec![
@@ -2493,6 +2495,7 @@ fn long_technique_names_that_start_alike_read_apart_on_their_pills() {
         end_ms,
         label: name(end),
         on_tap: Message::EditTechnique(id.into()),
+        on_menu: Message::EditTechnique(id.into()),
         gone: None,
     };
     // 180 px apart on a 600 px lane: room for a whole 150 px label each.

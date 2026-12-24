@@ -3,6 +3,7 @@
 //! colours, and what a lane's menu calls the take.
 
 use super::*;
+use crate::ui::song_practice_detail::widgets::track_context_menu::{DELETE_NOTE, EDIT_NOTE};
 
 /// The colour of `name`'s header stripe, as drawn.
 fn stripe(h: &Harness, name: &str) -> [u8; 4] {
@@ -895,6 +896,159 @@ fn a_marker_or_cluster_menu_closes_when_its_marks_are_deleted_remotely() {
     assert!(h.shows("0:08.8") && h.shows("Jaw"));
     remote_edit(&mut h, &|t| t.notes.retain(|n| n.id != "second"));
     assert_eq!(h.screen.open_menu(), None, "the cluster's list");
+    h.send(Message::Lanes {
+        track_id: "t1".into(),
+        message: analysis_lanes::Message::NoteMenu("early".into()),
+    });
+    assert!(h.shows(EDIT_NOTE));
+    remote_edit(&mut h, &|t| t.notes.clear());
+    assert_eq!(h.screen.open_menu(), None, "the note's menu");
+}
+
+// A right-click on a note opened its editor at once, where one on a
+// technique marker opens its menu.
+#[test]
+fn a_right_click_on_a_note_opens_its_menu_which_opens_or_deletes_it() {
+    let note = |t: &AudioTrack| t.notes.iter().any(|n| n.id == "first");
+    let mut h = crowded_take();
+    let open = |h: &mut Harness| {
+        h.send(Message::Row {
+            track_id: "t1".into(),
+            message: track_row::Message::NoteContextMenu("first".into()),
+        });
+        assert!(h.screen.note_editor().is_none(), "a menu, not the editor");
+    };
+    open(&mut h);
+    h.click(EDIT_NOTE);
+    assert!(h.screen.note_editor().is_some() && h.screen.open_menu().is_none());
+    h.send(Message::NoteEditor(note_editor::Message::Cancel));
+    open(&mut h);
+    h.click(DELETE_NOTE);
+    let Dialog::Confirm(confirm) = h.dialog() else {
+        panic!("a confirmation");
+    };
+    assert_eq!(confirm.title, "Delete this note?");
+    h.answer(DialogResult::Confirmed(false));
+    assert!(note(&h.track("t1")), "kept");
+    open(&mut h);
+    h.click(DELETE_NOTE);
+    h.answer(DialogResult::Confirmed(true));
+    h.settle();
+    assert!(!note(&h.track("t1")), "deleted");
+}
+
+// A menu row ends in "…" exactly when a dialog follows it (a name, a
+// confirmation, a file, a note's text, a technique), as a macOS menu item
+// that asks for more does. Each row of each menu, picked: the test before
+// compared the labels with a list of them.
+#[test]
+fn a_menu_row_ends_in_an_ellipsis_exactly_when_a_dialog_follows() {
+    // An export asks where to save only what is there to be saved: a file,
+    // which none of the picks reads.
+    let on_disk = |track: AudioTrack| {
+        track.with_audio(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"),
+            0,
+            1000,
+            Vec::new(),
+        )
+    };
+    let page = || {
+        let t1 = on_disk((*crowded_take().track("t1")).clone());
+        let mut p = practice(vec![t1, take("t2", "Take 2")]);
+        p.reference = Some(Arc::new(AudioTrack {
+            kind: AudioTrackKind::Reference,
+            ..on_disk(backing())
+        }));
+        p.fx_buses = vec![Arc::new(FxBus::new("b1", "Verb", TrackFx::flat()))];
+        p.versions
+            .push(Arc::new(TakeVersion::new("v2", "Soft", at())));
+        let mut h = Harness::open(Setup {
+            practice: p,
+            separation: true,
+            techniques: vec![Technique::new("T1", "Twang", at(), at())],
+            ..Setup::default()
+        });
+        // The original's lane, not the (missing) accompaniment's.
+        h.send(Message::SetPlayReference(true));
+        h.settle();
+        h
+    };
+    let row = |track_id: &str, message: track_row::Message| Message::Row {
+        track_id: track_id.into(),
+        message,
+    };
+    let lanes = |message: analysis_lanes::Message| Message::Lanes {
+        track_id: "t1".into(),
+        message,
+    };
+    let clip = page().track("t1").clips[0].id.clone();
+    let menus = [
+        (row("t1", track_row::Message::ContextMenu), 10),
+        // A backing's and a bus's "Auto" colour among theirs.
+        (row("acc", track_row::Message::ContextMenu), 6),
+        (row("t1", track_row::Message::ClipContextMenu(clip)), 2),
+        (Message::OpenBusMenu("b1".into()), 4),
+        (lanes(analysis_lanes::Message::NoteMenu("first".into())), 2),
+        (
+            lanes(analysis_lanes::Message::EditTechnique("m1".into())),
+            2,
+        ),
+        (Message::OpenInterpretations, 5),
+    ];
+    for (open, expected) in menus {
+        let texts = |h: &Harness| {
+            let mut texts: Vec<String> = Vec::new();
+            let _ = h.ui().find(|c: Candidate<'_>| {
+                if let Candidate::Text { content, .. } = &c {
+                    texts.push(content.to_string());
+                }
+                None::<Target>
+            });
+            texts
+        };
+        let opened = |h: &mut Harness| {
+            h.send(open.clone());
+            assert!(h.screen.open_menu().is_some(), "{open:?}");
+        };
+        let mut h = page();
+        opened(&mut h);
+        let with_menu = texts(&h);
+        // The menu's texts, its icons aside: those the page does not have,
+        // or has fewer of, once it is closed.
+        h.send(Message::DismissMenu);
+        let mut on_page = texts(&h);
+        let labels: Vec<String> = with_menu
+            .into_iter()
+            .filter(|text| text.contains(char::is_alphanumeric))
+            .filter(|text| match on_page.iter().position(|t| t == text) {
+                Some(i) => {
+                    on_page.swap_remove(i);
+                    false
+                }
+                None => true,
+            })
+            .collect();
+        let mut rows = 0;
+        for label in labels {
+            let mut h = page();
+            opened(&mut h);
+            let last = h.count(&label) - 1;
+            h.click_nth(&label, last);
+            if h.screen.open_menu().is_some() {
+                continue; // a caption, not a row
+            }
+            h.settle();
+            rows += 1;
+            let asks = h.dialog.is_some()
+                || h.screen.note_editor().is_some()
+                || h.screen.technique_picker().is_some()
+                || !h.picks.is_empty()
+                || h.save_panels.load(Ordering::SeqCst) > 0;
+            assert_eq!(label.ends_with('\u{2026}'), asks, "{label:?} in {open:?}");
+        }
+        assert_eq!(rows, expected, "every row of {open:?}");
+    }
 }
 
 // A practice could not be renamed anywhere; its toolbar title's double click

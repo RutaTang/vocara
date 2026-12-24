@@ -516,7 +516,14 @@ impl SongPracticeDetailScreen {
             track_row::Message::ClipContextMenu(clip_id) => {
                 let fx = self.vm.select_clip(id, &clip_id);
                 self.absorb(fx, step);
-                self.menu = Some(OpenMenu::Clip { track_id, clip_id });
+                // A backing lane is its one clip, which covers most of it:
+                // the lane's menu, whole. Two of its rows alone came up.
+                let backing = self.vm.track_by_id(id).is_some_and(|t| t.is_backing());
+                self.menu = Some(if backing {
+                    OpenMenu::Track(track_id)
+                } else {
+                    OpenMenu::Clip { track_id, clip_id }
+                });
                 return;
             }
             track_row::Message::Rename => return self.rename_track(id, step),
@@ -531,6 +538,10 @@ impl SongPracticeDetailScreen {
             }
             track_row::Message::EditNote(note_id) => {
                 return self.edit_note(track_id, &note_id, step)
+            }
+            track_row::Message::NoteContextMenu(note_id) => {
+                self.menu = Some(OpenMenu::Note { track_id, note_id });
+                return;
             }
             track_row::Message::AddNote => {
                 let at = ms(self.vm.position());
@@ -593,6 +604,10 @@ impl SongPracticeDetailScreen {
             analysis_lanes::Message::EditNote(note_id) => {
                 return self.edit_note(track_id, &note_id, step)
             }
+            analysis_lanes::Message::NoteMenu(note_id) => {
+                self.menu = Some(OpenMenu::Note { track_id, note_id });
+                return;
+            }
             analysis_lanes::Message::AddTechnique { start_ms, end_ms } => {
                 return self.add_technique_at(track_id, start_ms, end_ms, step);
             }
@@ -648,7 +663,7 @@ impl SongPracticeDetailScreen {
     }
 
     /// Whether the open menu is a marker lane's whose marks are gone: its
-    /// take no longer shown, its marker deleted, or every note or marker of
+    /// take no longer shown, its marker or note deleted, or every note or marker of
     /// its cluster (a remote delete sync applied). The view draws nothing
     /// for it then (`marker_menu`), as for a stale inspector menu, and it
     /// would still hold the page and pop open by itself at its old press if
@@ -657,6 +672,7 @@ impl SongPracticeDetailScreen {
         let track_id = match &self.menu {
             Some(
                 OpenMenu::Marker { track_id, .. }
+                | OpenMenu::Note { track_id, .. }
                 | OpenMenu::NoteCluster { track_id, .. }
                 | OpenMenu::MarkerCluster { track_id, .. },
             ) => track_id,
@@ -669,6 +685,7 @@ impl SongPracticeDetailScreen {
             Some(OpenMenu::Marker { marker_id, .. }) => {
                 !take.technique_markers.iter().any(|m| m.id == *marker_id)
             }
+            Some(OpenMenu::Note { note_id, .. }) => !take.notes.iter().any(|n| n.id == *note_id),
             Some(OpenMenu::NoteCluster { ids, .. }) => {
                 !take.notes.iter().any(|n| ids.contains(&n.id))
             }
@@ -1414,13 +1431,8 @@ impl SongPracticeDetailScreen {
             Some((_, NoteTarget::Edit { track_id, note_id })),
         ) = (&result, &self.note_editor)
         {
-            let asked = Asked::DeleteNote {
-                track_id: track_id.clone(),
-                note_id: note_id.clone(),
-            };
-            let dialog = ConfirmDialog::new("Delete this note?")
-                .body("This removes the note from this take. This cannot be undone.");
-            return self.ask(dialog, asked, step);
+            let (track_id, note_id) = (track_id.clone(), note_id.clone());
+            return self.ask_delete_note(track_id, note_id, step);
         }
         let Some(target) = self.close_note_editor() else {
             return;
@@ -1443,6 +1455,13 @@ impl SongPracticeDetailScreen {
             },
         };
         self.absorb(fx, step);
+    }
+
+    /// The note editor's Delete, and its menu's.
+    fn ask_delete_note(&mut self, track_id: String, note_id: String, step: &mut Step) {
+        let dialog = ConfirmDialog::new("Delete this note?")
+            .body("This removes the note from this take. This cannot be undone.");
+        self.ask(dialog, Asked::DeleteNote { track_id, note_id }, step);
     }
 
     /// The note editor closes, fading out where it was: what it edited.
@@ -2023,24 +2042,15 @@ impl SongPracticeDetailScreen {
         match action {
             ClipAction::Delete => self.ask_delete_clip(track_id, clip_id, step),
             ClipAction::Export => {
-                // A backing lane's menu reads "Export audio…", as its lane
-                // menu does, and exports the track as that one does.
-                let backing = self
-                    .vm
-                    .track_by_id(&track_id)
-                    .is_some_and(|t| t.is_backing());
-                let fx = if backing {
-                    self.vm.export_track_audio(&track_id)
-                } else {
-                    self.vm.export_clip_audio(&track_id, &clip_id)
-                };
+                let fx = self.vm.export_clip_audio(&track_id, &clip_id);
                 self.absorb(fx, step);
             }
         }
     }
 
     /// A row of a marker lane's menu: a cluster's entry opens its note, or
-    /// its marker's menu; a marker's menu opens its technique in the
+    /// its marker's menu; a note's menu opens its note or asks to delete
+    /// it; a marker's menu opens its technique in the
     /// library (as the rest of the app reaches it, so Back returns here) or
     /// asks to remove it.
     fn marker_action(&mut self, action: MarkerAction, step: &mut Step) {
@@ -2048,7 +2058,8 @@ impl SongPracticeDetailScreen {
             Some(
                 OpenMenu::NoteCluster { track_id, .. }
                 | OpenMenu::MarkerCluster { track_id, .. }
-                | OpenMenu::Marker { track_id, .. },
+                | OpenMenu::Marker { track_id, .. }
+                | OpenMenu::Note { track_id, .. },
             ) => track_id,
             other => {
                 self.menu = other;
@@ -2057,6 +2068,7 @@ impl SongPracticeDetailScreen {
         };
         match action {
             MarkerAction::EditNote(id) => self.edit_note(track_id, &id, step),
+            MarkerAction::DeleteNote(id) => self.ask_delete_note(track_id, id, step),
             MarkerAction::ShowMarker(marker_id) => {
                 self.menu = Some(OpenMenu::Marker {
                     track_id,

@@ -653,7 +653,7 @@ fn label_text<'a, M: 'a>(label: impl Into<Cow<'a, str>>, size: f32) -> Element<'
 ///
 /// Its label is mostly a name the user gave (a bus, an interpretation):
 /// too long, it is cut in the middle, so a bus and its copy still read
-/// apart ("Long Rever…copy"), and shows whole in a tooltip.
+/// apart ("Long … copy"), and shows whole in a tooltip.
 pub struct PopupButton<'a, M> {
     label: Cow<'a, str>,
     on_press: Option<M>,

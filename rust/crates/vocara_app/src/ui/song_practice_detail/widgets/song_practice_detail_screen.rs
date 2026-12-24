@@ -245,6 +245,8 @@ pub enum OpenMenu {
     MarkerCluster { track_id: String, ids: Vec<String> },
     /// A technique marker's menu.
     Marker { track_id: String, marker_id: String },
+    /// A note's menu.
+    Note { track_id: String, note_id: String },
 }
 
 /// A row of the interpretation dropdown.
@@ -254,17 +256,19 @@ pub enum InterpretationAction {
     SetActive(String),
     /// [`NEW_INTERPRETATION`]: ask for a name, then create it.
     Create,
-    /// "Rename…" (`track_context_menu::RENAME`): ask for a new name for
-    /// the active one.
+    /// [`RENAME_INTERPRETATION`]: ask for a new name for the active one.
     Rename,
     /// [`DELETE_INTERPRETATION`]: ask, then delete the active one.
     Delete,
 }
 
-/// The interpretation dropdown's create and delete rows. Each asks first
-/// (a name, a confirmation), so each ends in "…", as the lane menus' rows
-/// that ask do; the delete names what goes, as theirs do.
+/// The interpretation dropdown's create, rename and delete rows. Each asks
+/// first (a name, a confirmation), so each ends in "…", as the lane menus'
+/// rows that ask do, and each names what it acts on: a "Rename…" between
+/// the two others did not, under a list of interpretations of which it
+/// renames the one checked.
 pub const NEW_INTERPRETATION: &str = "New interpretation\u{2026}";
+pub const RENAME_INTERPRETATION: &str = "Rename interpretation\u{2026}";
 pub const DELETE_INTERPRETATION: &str = "Delete interpretation\u{2026}";
 
 /// What a studio dialog the screen asked was for.
