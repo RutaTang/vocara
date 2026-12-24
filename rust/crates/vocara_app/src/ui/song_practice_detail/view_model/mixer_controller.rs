@@ -52,7 +52,7 @@ use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::song_practice::SongPractice;
 use vocara_model::util::dart_num::{clamp_f64, clamp_i64, floor_to_i64, pow_f64};
 use vocara_model::util::id::new_id;
-use vocara_model::util::name::{copy_name, one_line};
+use vocara_model::util::name::{copy_name, name_key, one_line, same_name};
 use vocara_services::graph_audio_playback_service::{
     GraphAudioPlaybackService, SyncError, SyncHandle,
 };
@@ -162,13 +162,6 @@ fn reachable_buses<'a>(
         }
     }
     result
-}
-
-/// A bus name as two names are the same name to a reader: on one line, as
-/// it is saved, trimmed, case aside. Two buses of one name could not be
-/// told apart in the output and send menus, which list them by name alone.
-fn bus_name_key(name: &str) -> String {
-    one_line(name).to_lowercase()
 }
 
 /// Why a rename refuses another bus's name, `name` as that bus has it.
@@ -1301,11 +1294,10 @@ impl MixerController {
         name_for: impl Fn(i64) -> String,
         first: i64,
     ) -> String {
-        // Taken as a rename takes them (`bus_name_key`): "bus 2" is
-        // "Bus 2".
-        let taken: HashSet<String> = buses.iter().map(|b| bus_name_key(&b.name)).collect();
+        // Taken as a rename takes them (`same_name`): "bus 2" is "Bus 2".
+        let taken: HashSet<String> = buses.iter().map(|b| name_key(&b.name)).collect();
         let mut n = first;
-        while taken.contains(&bus_name_key(&name_for(n))) {
+        while taken.contains(&name_key(&name_for(n))) {
             n += 1;
         }
         name_for(n)
@@ -1365,7 +1357,7 @@ impl MixerController {
         if let Some(other) = practice
             .fx_buses
             .iter()
-            .find(|b| b.id != bus_id && bus_name_key(&b.name) == bus_name_key(&trimmed))
+            .find(|b| b.id != bus_id && same_name(&b.name, &trimmed))
         {
             let message = bus_name_taken(&other.name);
             host.toast(&message);

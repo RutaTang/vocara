@@ -26,6 +26,7 @@ use vocara_model::models::song_practice::SongPractice;
 use vocara_model::models::take_version::TakeVersion;
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::dart_num::round_to_i64;
+use vocara_model::util::name::same_name;
 
 use super::shortcuts::{page_shortcuts, Shortcut};
 use super::{
@@ -58,7 +59,6 @@ use crate::ui::core::widgets::waveform_painter::{
 use crate::ui::core::widgets::wrap::Wrap;
 use crate::ui::home::widgets::practice_project_card::relative_date;
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
-use crate::ui::song_practice_detail::view_model::interpretations_controller::same_name;
 use crate::ui::song_practice_detail::view_model::interpretations_controller::InterpretationsController;
 use crate::ui::song_practice_detail::view_model::mixer_controller::SoloResolution;
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{

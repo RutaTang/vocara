@@ -57,6 +57,7 @@ use iced::{
     keyboard, mouse, widget, window, Background, Color, Element, Event, Length, Pixels, Rectangle,
     Renderer, Size, Theme, Vector,
 };
+use vocara_model::util::name::same_name;
 
 use super::controls::{dialog_button, secondary_button, DialogButton};
 use super::focus_traversal::focus_scope;
@@ -183,11 +184,11 @@ impl StudioPrompt {
     }
 
     /// Names the field may not take, each with why (another
-    /// interpretation's, another bus's): while the field holds one, case
-    /// and surrounding whitespace aside, the confirm button waits for
-    /// another, Return does nothing, and the field says why under it, as
-    /// the new technique's name does. A name another already had was
-    /// accepted, and the menu then listed two rows alike.
+    /// interpretation's, another bus's): while the field holds one
+    /// ([`same_name`]), the confirm button waits for another, Return does
+    /// nothing, and the field says why under it, as the new technique's
+    /// name does. A name another already had was accepted, and the menu
+    /// then listed two rows alike.
     pub fn taken(mut self, names: impl IntoIterator<Item = (String, String)>) -> Self {
         self.taken = names.into_iter().collect();
         self
@@ -195,10 +196,9 @@ impl StudioPrompt {
 
     /// Why the field may not hold `text`, if it may not.
     pub fn refusal(&self, text: &str) -> Option<&str> {
-        let name = same_name_key(text);
         self.taken
             .iter()
-            .find(|(taken, _)| same_name_key(taken) == name)
+            .find(|(taken, _)| same_name(taken, text))
             .map(|(_, why)| why.as_str())
     }
 
@@ -484,12 +484,6 @@ impl DialogState {
 fn prompt_text(text: &str) -> Option<&str> {
     let t = text.trim();
     (!t.is_empty()).then_some(t)
-}
-
-/// A name as two names are the same name to a reader: on one line, as it
-/// is saved, trimmed, case aside.
-fn same_name_key(name: &str) -> String {
-    vocara_model::util::name::one_line(name).to_lowercase()
 }
 
 /// The task that focuses the field `id` and selects all its text, so typing

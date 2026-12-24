@@ -5,6 +5,9 @@
 //! the text layout split such a name in two wherever it showed it.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
+
+use unicode_normalization::UnicodeNormalization;
 
 use super::dart_string;
 
@@ -38,20 +41,74 @@ pub fn one_line(s: &str) -> String {
     dart_string::trim(&without_breaks(s)).to_string()
 }
 
+/// `text` with its case folded, by Unicode's full case folding: "Straße"
+/// and "STRASSE" are one word, as are a Greek word's σ and its final ς.
+/// Lower case alone keeps "ß" from "SS" and "ς" from "Σ"; the way up and
+/// down again brings them together, for every character as Unicode's table
+/// has it but the dotless "ı", a letter of its own whose capital is "I".
+fn fold_case(text: impl Iterator<Item = char>) -> String {
+    let mut folded = String::new();
+    for c in text {
+        if c == 'ı' {
+            folded.push(c);
+        } else {
+            folded.extend(
+                c.to_lowercase()
+                    .flat_map(char::to_uppercase)
+                    .flat_map(char::to_lowercase),
+            );
+        }
+    }
+    folded
+}
+
+/// What `name` is compared by: two names of one key are the same name to a
+/// reader ([`same_name`]). On one line as it is saved, trimmed, each run of
+/// spaces inside it one space (an ideographic one too), its case folded
+/// ([`fold_case`]) and its characters composed (NFC).
+///
+/// NFC, not NFKC: a decomposed "é" and a composed one look the same and
+/// are one character typed two ways, while NFKC also joins what a reader
+/// tells apart ("Take²" and "Take2", "Ⅳ" and "IV"), and a name would be
+/// refused for one that reads otherwise.
+pub fn name_key(name: &str) -> String {
+    fold_case(spaced(name).nfd()).nfc().collect()
+}
+
+/// `name` on one line, trimmed, its words one space apart.
+fn spaced(name: &str) -> String {
+    name.split(|c| dart_string::is_whitespace(c) || is_line_break(c))
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Whether two names are the same name as a reader takes them
+/// ([`name_key`]): the one rule for the interpretations, the buses and the
+/// techniques, each picked from a list by its name alone, and for the
+/// prompts that name them. Each had a rule of its own, in lower case and
+/// trimmed only: "Straße" went in beside "STRASSE", and "Lead  vox" beside
+/// "Lead vox".
+pub fn same_name(a: &str, b: &str) -> bool {
+    name_key(a) == name_key(b)
+}
+
 /// The name of a copy of what is named `source`, beside the names `taken`:
 /// "`source` copy", then "`source` copy 2", "`source` copy 3" and on, the
 /// first not taken (a duplicated bus's, a duplicated take's). Two
 /// duplicates of one take were both "Take 1 copy", one header and one
-/// strip indistinguishable from the other.
+/// strip indistinguishable from the other. Taken as [`same_name`] has it:
+/// beside a "verb copy", a copy of "Verb" is "Verb copy 2", or it would
+/// have a name its own rename refuses.
 pub fn copy_name<'a>(source: &str, taken: impl IntoIterator<Item = &'a str>) -> String {
-    let taken: std::collections::HashSet<&str> = taken.into_iter().collect();
+    let taken: HashSet<String> = taken.into_iter().map(name_key).collect();
     let name = |n: usize| match n {
         1 => format!("{source} copy"),
         n => format!("{source} copy {n}"),
     };
     (1..)
         .map(name)
-        .find(|candidate| !taken.contains(candidate.as_str()))
+        .find(|candidate| !taken.contains(&name_key(candidate)))
         .unwrap_or_else(|| name(taken.len() + 1))
 }
 
@@ -123,6 +180,45 @@ mod tests {
     }
 
     #[test]
+    fn a_name_is_the_same_name_however_it_is_typed() {
+        for (a, b) in [
+            // Case, folded in full.
+            ("Tender", "TENDER"),
+            ("Straße", "STRASSE"),
+            ("STRAẞE", "strasse"),
+            ("ΟΔΟΣ", "οδος"),
+            ("οδοσ", "οδος"),
+            // Composed and decomposed, in either case.
+            ("Caf\u{E9}", "Cafe\u{301}"),
+            ("CAF\u{C9}", "cafe\u{301}"),
+            // A name's ends and its breaks.
+            (" Verse\n", "Verse"),
+            ("Verse\u{2029}two", "Verse two"),
+            ("Verse\u{1C}two", "Verse two"),
+            // The spaces inside it, whichever and however many.
+            ("Lead  vox", "Lead vox"),
+            ("Lead\u{A0}\tvox", "Lead vox"),
+            ("\u{3000}情\u{3000}歌\u{3000}", "情 歌"),
+        ] {
+            assert!(same_name(a, b), "{a:?} and {b:?}");
+            assert!(same_name(b, a), "{b:?} and {a:?}");
+        }
+        for (a, b) in [
+            ("Verse", "Verses"),
+            ("Cafe", "Caf\u{E9}"),
+            ("Leadvox", "Lead vox"),
+            ("情歌", "情 歌"),
+            // Told apart by eye, though NFKC joins them.
+            ("Take²", "Take2"),
+            ("ＡＢ", "AB"),
+            // The Turkish letters.
+            ("kır", "kir"),
+        ] {
+            assert!(!same_name(a, b), "{a:?} and {b:?}");
+        }
+    }
+
+    #[test]
     fn a_copys_name_is_numbered_past_the_names_taken() {
         assert_eq!(copy_name("Take 1", ["Take 1"]), "Take 1 copy");
         assert_eq!(
@@ -137,6 +233,12 @@ mod tests {
         assert_eq!(
             copy_name("Verb", ["Verb", "Verb copy", "Verb copy 3"]),
             "Verb copy 2"
+        );
+        // A name is taken as a rename takes it, however it is typed.
+        assert_eq!(copy_name("Verb", ["Verb", "verb  COPY"]), "Verb copy 2");
+        assert_eq!(
+            copy_name("Caf\u{E9}", ["Caf\u{E9}", "Cafe\u{301} copy"]),
+            "Caf\u{E9} copy 2"
         );
         // A copy of a copy is that copy's copy.
         assert_eq!(

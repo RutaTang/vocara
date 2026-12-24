@@ -502,6 +502,12 @@ fn a_name_dialog_refuses_another_interpretations_or_buss_name() {
         panic!("a prompt");
     };
     assert!(rename.refusal(" soft ").is_some());
+    assert!(rename.refusal("Ｓoft").is_none(), "another name to the eye");
+    assert!(rename
+        .clone()
+        .taken([("Straße".into(), "taken".into())])
+        .refusal("STRASSE")
+        .is_some());
     assert_eq!(rename.refusal("BELTED"), None, "its own name");
     h.click("Belted");
     h.send(Message::InterpretationMenu(InterpretationAction::Create));

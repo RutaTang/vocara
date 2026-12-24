@@ -1048,6 +1048,17 @@ fn a_second_copy_of_a_bus_gets_a_name_of_its_own() {
 }
 
 #[test]
+fn a_buss_copy_is_never_named_what_a_rename_would_refuse() {
+    // Compared exactly, the copy of "Verb" beside a "verb copy" was
+    // "Verb copy".
+    let mut h = host(vec![], vec![bus("busA"), bus("busB")]);
+    h.edit(|m, s| m.rename_bus(s, "busA", "Verb"));
+    h.edit(|m, s| m.rename_bus(s, "busB", "verb copy"));
+    h.edit(|m, s| m.duplicate_bus(s, "busA"));
+    assert_eq!(h.bus_names(), ["Verb", "Verb copy 2", "verb copy"]);
+}
+
+#[test]
 fn a_bus_is_renamed_to_its_trimmed_name_and_never_to_nothing() {
     let mut h = host(vec![], vec![bus("busA")]);
     h.edit(|m, s| m.rename_bus(s, "busA", "  Verb \u{FEFF}"));
@@ -1072,6 +1083,10 @@ fn a_bus_is_never_renamed_to_another_buss_name() {
     // Its own name in another case is a plain rename.
     h.edit(|m, s| m.rename_bus(s, "busA", "VERB"));
     assert_eq!(h.bus("busA").name, "VERB");
+    // The names' one rule (`util::name::same_name`), not lower case alone.
+    h.edit(|m, s| m.rename_bus(s, "busA", "Straße  hall"));
+    h.edit(|m, s| m.rename_bus(s, "busB", "STRASSE HALL"));
+    assert_eq!(h.bus("busB").name, "busB");
 }
 
 // --- bus solo --------------------------------------------------------------------

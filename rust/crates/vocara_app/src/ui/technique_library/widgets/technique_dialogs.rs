@@ -20,13 +20,12 @@
 use iced::widget::{column, Space};
 use iced::{widget, Element, Task};
 use vocara_model::util::dart_string;
+use vocara_model::util::name::same_name;
 
 use super::studio_field::studio_field;
 use crate::ui::core::widgets::confirm_dialog::{buttons, card, modal, title, DialogResult, Fade};
 use crate::ui::core::widgets::controls::DialogButton;
-use crate::ui::technique_library::view_model::technique_library_view_model::{
-    name_taken_message, same_name,
-};
+use crate::ui::technique_library::view_model::technique_library_view_model::name_taken_message;
 
 pub use crate::ui::core::widgets::confirm_dialog::Message;
 
