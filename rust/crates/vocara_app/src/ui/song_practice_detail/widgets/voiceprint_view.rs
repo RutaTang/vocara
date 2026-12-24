@@ -1591,7 +1591,7 @@ pub fn take_timbre_tip(what: &str) -> String {
     format!(
         "{what}. Reads \u{201C}\u{2014}\u{201D} where no note is held: between notes, and as a \
          note starts, ends or changes pitch. In quick runs, trills and glides between \
-         notes, some note changes still show a value, and under a very wide vibrato it can \
+         notes, some note changes still show a value, and under a wide vibrato it can \
          read \u{201C}\u{2014}\u{201D} mid-note."
     )
 }

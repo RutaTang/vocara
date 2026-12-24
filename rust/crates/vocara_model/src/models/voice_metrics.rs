@@ -238,8 +238,9 @@ pub fn timbre_edge_frames(hop: i64, fft_size: i64) -> usize {
 /// a step over two or three frames, the fit reads a straight move of 0.7
 /// semitone as 0.6 to 0.7: from 0.6, every move of 0.7 or more is a change.
 /// (A clean track's step, in one frame, reads a third over its size: there
-/// half a semitone is one, and 0.4 is not.) A vibrato never moves the
-/// level, however wide: the fit takes it out.
+/// half a semitone is one, and 0.4 is not.) The fit takes a vibrato out as a
+/// sine, however wide. A wide one that swings unevenly it can read as a move
+/// of the level mid-note ([`note_changes`] says what that costs).
 pub const NOTE_CHANGE_SEMITONES: f64 = 0.6;
 
 /// How far each note's pitch is read on either side of a note change, to
@@ -1173,17 +1174,28 @@ fn change_at(readings: &[Reading], at: usize, best_within: usize) -> Option<usiz
 ///
 /// Measured through the app's own analyses, the take's and Live's, on
 /// phrases sung at 48 kHz (`vocara_services`' end-to-end tests, and some
-/// 2800 phrases more): every frame whose window holds two notes is out at
+/// 4700 phrases more): every frame whose window holds two notes is out at
 /// steps of 1 to 3 semitones and wide intervals under a vibrato up to
-/// ±0.75 semitone in every phase tried, at straight moves of 0.7 semitone
-/// and more, at the changes of scales and arpeggios of 150 ms notes and
-/// longer, at glides of 20 ms (and of 40 ms over two semitones or more),
-/// at changes 60 ms from an onset, a release or a dropout, and beside a
-/// tracker's octave slip. What it misses or gets wrong:
-/// - under a vibrato of ±1 or ±1.5 a step that falls on the vibrato's
-///   swing the other way can leave a few two-note frames in (7 and 28
-///   changes of 2160 in the take, 5 and 27 in Live). None of them spikes the
-///   Ring; one frame of Live's reads its H1−H2 3.3 dB off its note's;
+/// ±0.75 semitone, but for a few that spike nothing, at straight moves of
+/// 0.7 semitone and more, at the changes of scales and arpeggios of 150 ms
+/// notes and longer, at glides of 20 ms (and of 40 ms over two semitones or
+/// more), at changes 60 ms from an onset, a release or a dropout, and
+/// beside a tracker's octave slip. What it misses or gets wrong:
+/// - a step that falls on the vibrato's swing the other way can leave a few
+///   two-note frames in: under ±1 and ±1.5, at 7 and 28 changes of 2160 in
+///   the take (5 and 27 in Live); under ±0.5 and ±0.75, up to three frames
+///   at 1 and 9 changes of 3840 (2 and 8 in Live), all of two or three
+///   semitones. None of them spikes the Ring; one frame of Live's reads its
+///   H1−H2 3.3 dB off its note's;
+/// - it takes a vibrato for a sine. What is left of one that swings unevenly
+///   it can read as a move of the level, and a held note loses many of its
+///   frames, in the take and in Live alike (those kept are still the note's
+///   own). Of two-second notes at 220 to 523 Hz under a vibrato of 5 to
+///   6.5 Hz with a second harmonic of 10%, 57% of the frames are kept at
+///   ±0.75 semitone and 36% at ±1, and all at ±0.5; with one of 5%, 92% at
+///   ±1 and 38% at ±1.5; with one of 15%, 66% at ±0.5. Under a sine 99% or
+///   more are kept up to ±1.5. Every phrase measured is synthesized: how
+///   unevenly singers swing is not known here;
 /// - a glide is left in more often the longer it takes: of the changes by
 ///   glides of 40, 75, 110 and 150 ms, 198 of 216, 125 of 144, 75 of 144
 ///   and 67 of 72 are cleared, and the frames left in spike up to 12 dB;
@@ -1197,11 +1209,12 @@ fn change_at(readings: &[Reading], at: usize, best_within: usize) -> Option<usiz
 /// - that cut looks for a frame whose Ring stands out from the frames three
 ///   and four either side, and where those hold two notes as well it stays:
 ///   in dense runs, in fast trills and at a lone grace note, sung in a voice
-///   with little over 2 kHz. A trill up and back 8 times a second there
-///   keeps some 30 frames that spike by more than 10 dB, up to 36 dB (43 in
-///   one at 440 Hz), and a grace note of 60 ms one of 41 dB. A voice with
-///   partials over 2 kHz spikes 12 dB at most in any of these, and the cut
-///   hardly fires;
+///   with little over 2 kHz. A trill of sixteen notes, up and back 8 times a
+///   second, there keeps 19 to 41 frames that spike by more than 10 dB: by
+///   up to 25 dB at 220 Hz, and by up to 54 dB at 523 Hz. A grace note of
+///   60 ms keeps one of 41 dB. A voice with partials over 2 kHz spikes 12 dB
+///   at most in any of these (15 dB in a whole-tone trill that moves
+///   smoothly from note to note), and the cut hardly fires;
 /// - it cuts some frames of a held note: up to eight at a phrase's start
 ///   or end, where the tracker's first or last frame reads off the note;
 ///   up to 46 of a phrase under a vibrato of ±1.5 at 660 Hz (38 in Live),
@@ -1242,8 +1255,9 @@ pub fn note_changes(pitch: &[Option<f64>], hop: i64, sample_rate: i64) -> Vec<bo
 const READINGS_PER_THREAD_LEAST: usize = 2048;
 
 /// How many frames' fits a thread makes before it takes on more: some 40 ms
-/// of work, the longest the analysis waits at the end for a helper the
-/// system gives little time.
+/// of work on a core of its own. At the end the analysis waits for the runs
+/// its helpers are still at, one each at most: longer than that where the
+/// system gives a helper a slow core or little time.
 const READINGS_PER_RUN: usize = 256;
 
 /// Each frame's fit ([`NoteFit::reading`]) of `semitones`, shared out in
@@ -1459,8 +1473,18 @@ const QUICK_NOISE: f64 = 0.002;
 /// to 7.5 Hz a step was read at 43% of the frames, and only the Ring kept
 /// them (one swinging twice a cycle by 20 dB either way lost a quarter of a
 /// held note's frames, a third at 6.5 Hz). With this one is read at 1 frame
-/// in 10,000; and of the steps in quick runs, whose notes hold their level,
-/// one in a thousand is taken for a vibrato.
+/// in 10,000 under a vibrato that swings as a sine; at 3 in 100 with 20
+/// cents of jitter or a second harmonic of 15%, and at 11 in 100 with one of
+/// 25%.
+///
+/// What it costs: of the steps in quick runs, whose notes hold their level,
+/// one in a thousand is taken for a vibrato, and over 714 other phrases
+/// (steps, scales, glides, trills, random singing) 12 more frames that spike
+/// by more than 10 dB stay in (399, and 402 in Live). A whole-tone trill
+/// sung with smooth moves of 60 ms between its notes swings as a wide
+/// vibrato does: over sixty of them, at 65 to 110 ms a note, 69 frames stay
+/// that would be cut, 14 of them spiking by more than 10 dB (85 against 71),
+/// by up to 15 dB either way.
 const QUICK_VIBRATO_GAIN: f64 = 1.5;
 
 /// The ramps the short reading tries, for windows `edge` frames long: the

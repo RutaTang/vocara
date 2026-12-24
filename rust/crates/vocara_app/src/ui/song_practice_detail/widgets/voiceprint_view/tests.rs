@@ -1153,7 +1153,7 @@ fn the_timbre_readouts_say_what_they_read_and_why_they_read_none() {
         tip.ends_with(
             "Reads “—” where no note is held: between notes, and as a note starts, ends or \
              changes pitch. In quick runs, trills and glides between notes, some note changes \
-             still show a value, and under a very wide vibrato it can read “—” mid-note."
+             still show a value, and under a wide vibrato it can read “—” mid-note."
         ),
         "{tip}"
     );

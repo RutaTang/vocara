@@ -625,7 +625,8 @@ fn quick_run(note_ms: f64, step: f64, notes: usize) -> QuickRun {
 // changes are left in: their two-note windows spike the Ring by up to
 // 40 dB. Where a frame's Ring stands out from its neighbours' and a short
 // reading reads the step, the frame is cut: no steady frame spikes, and
-// every note that had a steady frame keeps one. Ring alone is no sign: a
+// each note keeps the steady frames whose windows hold it alone, but for one
+// at most (four to seven of a quick note's here). Ring alone is no sign: a
 // held note whose Ring swings by 30 dB (its partials crossing the band)
 // keeps its frames under an ordinary vibrato.
 #[test]
@@ -646,10 +647,11 @@ fn a_quick_runs_spikes_are_cut_and_no_note_is_lost() {
         left_by_the_changes += spikes(&by_changes).len();
         assert_eq!(spikes(&steady), [0; 0], "{note_ms} ms, {step}");
         for note in &run.notes {
-            let keeps = |steady: &[bool]| steady[note.clone()].contains(&true);
+            let kept = |steady: &[bool]| steady[note.clone()].iter().filter(|&&s| s).count();
+            let (kept, of) = (kept(&steady), kept(&by_changes));
             assert!(
-                keeps(&steady) || !keeps(&by_changes),
-                "{note_ms} ms, {step}: the note at {note:?} is lost"
+                kept + 1 >= of && (kept > 0 || of == 0),
+                "{note_ms} ms, {step}: the note at {note:?} keeps {kept} of its {of} frames"
             );
         }
     }

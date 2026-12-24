@@ -69,12 +69,14 @@ const AT_AN_END: usize = 12;
 /// at ±1.5) whose windows hold two notes, none spiking (of 1080 more such
 /// phrases, one spikes: a frame of Live's, its H1−H2 3.3 dB off), and the
 /// fit can read a change mid-note, losing up to ten frames of a held note
-/// (42 at ±1.5, at 660 Hz; 38 in Live).
+/// (46 at ±1.5, at 660 Hz; 38 in Live). A narrower one leaves none in on
+/// the phrases here; of 3840 changes more under ±0.75, nine left up to three
+/// frames, none spiking.
 fn under_a_vibrato(extent: f64) -> Bounds {
     if extent > 1.0 {
         Bounds {
             two_notes: 14,
-            stray: 63,
+            stray: 69,
         }
     } else if extent >= 1.0 {
         Bounds {
@@ -166,9 +168,12 @@ fn a_step_under_a_vibrato_leaves_no_spike_steady() {
         }
     }
     // And the two phrases measured nearest the bounds at ±1.5: one that
-    // loses 42 frames of its notes (38 in Live), and one that leaves nine
-    // two-note frames in.
-    for (base, step, rate, phase) in [(660.0, -2.0, 6.5, 1.0), (220.0, 1.0, 6.0, 1.5 * PI + 0.3)] {
+    // loses 46 frames of its notes, and one that leaves nine two-note
+    // frames in.
+    for (base, step, rate, phase) in [
+        (660.0, -2.0, 6.5, 0.5 * PI + 0.3),
+        (220.0, 1.0, 6.0, 1.5 * PI + 0.3),
+    ] {
         let mut p = Phrase::new(base, Timbre::Voice).vibrato(rate, 1.5, phase);
         steps(&mut p, step, &SEVEN, |p, to| {
             p.step(to);

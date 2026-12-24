@@ -10,6 +10,7 @@
 //! together, and lent out: an analysis that finds none spare does all its
 //! work on its own thread, and never waits for another's.
 
+use std::panic::resume_unwind;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use super::analysis_gate::analysis_gate;
@@ -54,7 +55,8 @@ impl SpareCores {
     ///
     /// The runs are the same whoever fills them, so what is filled in does
     /// not hang on how many cores there were. A panic in `fill` comes back
-    /// to the caller, once every thread has stopped.
+    /// to the caller as it was raised, once every thread has stopped: left
+    /// to the scope, a helper's said only that a thread panicked.
     pub fn fill_in_runs<T: Send>(
         &self,
         name: &str,
@@ -73,16 +75,25 @@ impl SpareCores {
         };
         let loan = self.borrow(helpers);
         std::thread::scope(|scope| {
-            for _ in 0..loan.cores {
-                // A helper that cannot start leaves its runs to the others.
-                let _ = std::thread::Builder::new()
-                    .name(name.to_string())
-                    .spawn_scoped(scope, || {
-                        lower_priority();
-                        work();
-                    });
-            }
+            let helpers: Vec<_> = (0..loan.cores)
+                .filter_map(|_| {
+                    // A helper that cannot start leaves its runs to the
+                    // others.
+                    std::thread::Builder::new()
+                        .name(name.to_string())
+                        .spawn_scoped(scope, || {
+                            lower_priority();
+                            work();
+                        })
+                        .ok()
+                })
+                .collect();
             work();
+            for helper in helpers {
+                if let Err(panic) = helper.join() {
+                    resume_unwind(panic);
+                }
+            }
         });
     }
 
@@ -237,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn a_panic_reaches_the_caller_and_gives_the_cores_back() {
+    fn a_helpers_panic_reaches_the_caller_as_raised_and_gives_the_cores_back() {
         let cores = SpareCores::new(2);
         let met = Meeting::default();
         let caller = thread::current().id();
@@ -247,7 +258,8 @@ mod tests {
                 assert!(thread::current().id() == caller, "a helper's panic");
             });
         }));
-        assert!(filled.is_err());
+        let panic = filled.unwrap_err();
+        assert_eq!(panic.downcast_ref(), Some(&"a helper's panic"));
         assert_eq!(cores.lent(), 0);
     }
 
