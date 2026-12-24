@@ -151,6 +151,7 @@ pub(super) fn panel_data<'a>(
         sync_index: vm.sync_index() as i64,
         current_lyric_index: vm.current_lyric_index(position_ms).map_or(-1, |i| i as i64),
         position_ms,
+        running: vm.playback().is_playing() || vm.is_recording(),
         selected_track: vm
             .practice()
             .and_then(|p| selected_track_ref(vm, p))

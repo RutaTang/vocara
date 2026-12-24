@@ -217,6 +217,7 @@ struct Vm {
     session: u64,
     sync_index: i64,
     position_ms: i64,
+    running: bool,
     under_dialog: bool,
     revision: u64,
     track: Option<AudioTrack>,
@@ -250,6 +251,7 @@ impl Vm {
             session: 0,
             sync_index: 0,
             position_ms: 0,
+            running: false,
             under_dialog: false,
             revision: 0,
             track: None,
@@ -317,6 +319,7 @@ impl Vm {
             sync_index: self.sync_index,
             current_lyric_index: self.current_lyric_index(),
             position_ms: self.position_ms,
+            running: self.running,
             selected_track: self.track.as_ref(),
             selected_track_notes: self.track.as_ref().map_or(&[], |t| &t.notes),
             selected_track_techniques: self.track.as_ref().map_or(&[], |t| &t.technique_markers),
@@ -991,6 +994,7 @@ fn escape_leaves_the_focus_view_and_space_plays_or_pauses() {
 #[test]
 fn space_stamps_nothing_hidden_beneath_the_focus_view_and_again_after() {
     let mut vm = Vm::reading(five_lines());
+    vm.running = true;
     vm.set_lyrics_mode(LyricsMode::Sync);
     let mut state = LyricsPanelState::new();
     let mut ui = PanelUi::new(Size::new(1200.0, 800.0));
@@ -1141,7 +1145,7 @@ fn bounds_of(
 fn edit_and_sync_keep_their_actions_on_screen_on_a_short_panel() {
     let actions: [(LyricsMode, &[&str]); 2] = [
         (LyricsMode::Edit, &["Cancel", "Save"]),
-        (LyricsMode::Sync, &["Clear", "Tap (Space)", "Done"]),
+        (LyricsMode::Sync, &["Clear", "Tap", "Done"]),
     ];
     for (mode, labels) in actions {
         // 173: the minimum window with the dock open at its default height.
@@ -1182,7 +1186,7 @@ fn tap_label(ui: &mut PanelUi, state: &LyricsPanelState, vm: &Vm, label: &str) -
 fn at_the_floor_the_actions_still_take_their_taps() {
     let (vm, state, mut ui) = short_panel(LyricsMode::Sync, 120.0);
     assert_eq!(
-        tap_label(&mut ui, &state, &vm, "Tap (Space)"),
+        tap_label(&mut ui, &state, &vm, "Tap"),
         vec![Message::StampNextLyric]
     );
     assert_eq!(

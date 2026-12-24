@@ -318,6 +318,77 @@ fn escape_is_the_lyrics_editors_cancel() {
     assert!(tap(&mut h, &mut ui, Named::Escape).is_empty());
 }
 
+// In Sync, Space stamped the lines whether the song played or not: stopped,
+// line after line got 0:00. Stopped, it plays, as anywhere on the page (Sync
+// has no transport of its own to click first); running, it marks the line the
+// playhead reached.
+#[test]
+fn space_in_sync_plays_the_stopped_song_and_marks_the_lines_as_it_runs() {
+    use vocara_model::models::lyric_line::LyricLine;
+    let lines = || {
+        vec![
+            LyricLine::new("First line", None),
+            LyricLine::new("Second line", None),
+        ]
+    };
+    let to_sync = || {
+        Message::Lyrics(lyrics_panel::Message::SetLyricsMode(
+            lyrics_panel::LyricsMode::Sync,
+        ))
+    };
+    let stamps = |messages: &[Message]| {
+        let stamp =
+            |m: &&Message| matches!(m, Message::Lyrics(lyrics_panel::Message::StampNextLyric));
+        messages.iter().filter(stamp).count()
+    };
+    let times = |h: &Harness| -> Vec<Option<i64>> {
+        h.practice().lyrics.iter().map(|l| l.time_ms).collect()
+    };
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.lyrics = lines();
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    h.send(to_sync());
+    let mut ui = LiveUi::new(h.size);
+
+    let stopped = tap(&mut h, &mut ui, Named::Space);
+    assert!(plays(&stopped) && stamps(&stopped) == 0, "{stopped:?}");
+    assert!(h.vm().playback().is_playing());
+    assert_eq!(times(&h), [None, None], "nothing stamped at 0:00");
+
+    let playing = tap(&mut h, &mut ui, Named::Space);
+    assert!(!plays(&playing) && stamps(&playing) == 1, "{playing:?}");
+    assert!(h.vm().playback().is_playing(), "and it plays on");
+    assert!(matches!(times(&h)[..], [Some(_), None]), "{:?}", times(&h));
+
+    // Paused again, Space plays again.
+    h.send(Message::Transport(
+        detail_transport_bar::Message::TogglePlay,
+    ));
+    let paused = tap(&mut h, &mut ui, Named::Space);
+    assert!(plays(&paused) && stamps(&paused) == 0, "{paused:?}");
+
+    // A take recording runs the playhead too, with no backing playing.
+    let (mut setup, mic) = take_flow_setup(None, ok_analyze());
+    setup.practice.accompaniment = None;
+    setup.practice.lyrics = lines();
+    let mut h = Harness::open(setup);
+    mic.wire_quit(h.vm().recording().quit_hook());
+    h.send(to_sync());
+    h.send(Message::Transport(
+        detail_transport_bar::Message::StartRecording,
+    ));
+    h.pump_until(|h| h.vm().is_recording());
+    let mut ui = LiveUi::new(h.size);
+    assert_eq!(stamps(&press(&h, &mut ui, Named::Space)), 1);
+    h.send(Message::Transport(
+        detail_transport_bar::Message::StopRecording,
+    ));
+    h.settle();
+}
+
 // Escape left the lyrics editor but not Sync: there was no key out of it
 // but a click on Done or on Sync again. It is Sync's Done, a clip selected
 // or not: a take clicked to go back in it is selected, and Escape then only

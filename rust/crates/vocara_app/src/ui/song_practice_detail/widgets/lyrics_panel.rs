@@ -250,7 +250,7 @@ pub const NO_TECHNIQUES_HINT: &str = "No techniques on this take yet.\nUse + to 
                                       playhead, or click or drag in the timeline lane.";
 
 /// The sync view's how-to hint.
-pub const SYNC_HINT: &str = "Play, then press Space (or Tap) on each line as you reach it. \
+pub const SYNC_HINT: &str = "Press Space to play, then Space or Tap on each line as you reach it. \
                              Click a line to re-time it.";
 
 /// The Focus view's answer to a drop while the panel's editor is open.
@@ -318,6 +318,9 @@ pub struct RightPanelData<'a> {
     /// The playhead (ms): where the Focus view, opened from the editor,
     /// reads the line it lights in the text being edited.
     pub position_ms: i64,
+    /// The song plays, or a take records: the playhead a line is stamped at
+    /// runs.
+    pub running: bool,
     /// `vm.selectedTrack`.
     pub selected_track: Option<&'a AudioTrack>,
     /// `vm.selectedTrackNotes`.
@@ -1704,7 +1707,8 @@ fn sync_hint<'a>() -> Element<'a, Message> {
 }
 
 /// `_LyricsSync`: the lines with their times, the next one to stamp
-/// outlined; Space or Tap stamps it, a click re-times a line.
+/// outlined; Tap, or Space while the song plays, stamps it, a click re-times
+/// a line.
 fn lyrics_sync<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Element<'a, Message> {
     let view = responsive(move |size| {
         let pin_hint = size.height >= PINNED_HINT_MIN_HEIGHT;
@@ -1763,7 +1767,7 @@ fn lyrics_sync<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Ele
                     Space::new().width(Length::Fill),
                     secondary_button("Done", Some(Message::SetLyricsMode(LyricsMode::Read))),
                     Space::new().width(8),
-                    primary_button("Tap (Space)", Some(Message::StampNextLyric)),
+                    primary_button("Tap", Some(Message::StampNextLyric)),
                 ])
                 .padding([10, 12]),
             ]
@@ -1771,22 +1775,24 @@ fn lyrics_sync<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Ele
             .height(Length::Fill),
         )
     });
-    space_stamps(view.into())
+    space_stamps(view.into(), data.running)
 }
 
 /// The sync view takes a Space press nothing else took (Dart's autofocused
 /// `Focus(onKeyEvent)`): it stamps the next line, and the key is handled.
-fn space_stamps(content: Element<'_, Message>) -> Element<'_, Message> {
+/// Only while the playhead is `running`: stopped, the key is the page's, and
+/// plays the song (it stamped line after line at 0:00).
+fn space_stamps(content: Element<'_, Message>, running: bool) -> Element<'_, Message> {
     Wrap::<Message, ()>::new(
         content,
-        Box::new(|_, event, _, _, shell| {
+        Box::new(move |_, event, _, _, shell| {
             if let Event::Keyboard(keyboard::Event::KeyPressed {
                 key: keyboard::Key::Named(keyboard::key::Named::Space),
                 repeat: false,
                 ..
             }) = event
             {
-                if !shell.is_event_captured() {
+                if running && !shell.is_event_captured() {
                     shell.publish(Message::StampNextLyric);
                     shell.capture_event();
                 }
