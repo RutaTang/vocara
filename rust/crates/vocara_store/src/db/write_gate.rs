@@ -185,6 +185,17 @@ mod tests {
         }
     }
 
+    /// Joins `section`, waiting at most 20 s: one whose turn never comes
+    /// fails the test that lost it instead of hanging the suite.
+    fn join_within<T>(section: thread::JoinHandle<T>) -> thread::Result<T> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !section.is_finished() {
+            assert!(Instant::now() < deadline, "a section never ended");
+            thread::sleep(Duration::from_millis(1));
+        }
+        section.join()
+    }
+
     #[test]
     fn exclusive_waits_for_every_in_flight_shared_section() {
         let gate = Arc::new(WriteGate::new());
@@ -214,8 +225,8 @@ mod tests {
         assert!(!gate.lock().exclusive_running);
 
         release_tx.send(()).unwrap();
-        s.join().unwrap();
-        x.join().unwrap();
+        join_within(s).unwrap();
+        join_within(x).unwrap();
         assert_eq!(snapshot(&log), ["shared-start", "shared-end", "exclusive"]);
     }
 
@@ -244,8 +255,8 @@ mod tests {
                 })
             })
         };
-        a.join().unwrap();
-        b.join().unwrap();
+        join_within(a).unwrap();
+        join_within(b).unwrap();
     }
 
     #[test]
@@ -274,8 +285,8 @@ mod tests {
             thread::spawn(move || gate.exclusive(|| push(&log, "exclusive")))
         };
 
-        outer.join().unwrap();
-        excl.join().unwrap();
+        join_within(outer).unwrap();
+        join_within(excl).unwrap();
         assert_eq!(
             snapshot(&log),
             ["outer-start", "nested", "outer-end", "exclusive"]
@@ -310,8 +321,8 @@ mod tests {
         assert_eq!(snapshot(&log), ["exclusive-start"]);
 
         release_tx.send(()).unwrap();
-        x.join().unwrap();
-        s.join().unwrap();
+        join_within(x).unwrap();
+        join_within(s).unwrap();
         assert_eq!(
             snapshot(&log),
             ["exclusive-start", "exclusive-end", "shared"]
@@ -346,8 +357,8 @@ mod tests {
         assert_eq!(snapshot(&log), ["x1-start"]);
 
         release_tx.send(()).unwrap();
-        x1.join().unwrap();
-        x2.join().unwrap();
+        join_within(x1).unwrap();
+        join_within(x2).unwrap();
         assert_eq!(snapshot(&log), ["x1-start", "x1-end", "x2"]);
     }
 
@@ -375,9 +386,9 @@ mod tests {
             wait_for(&gate, "the ticket to be taken", |s| s.next_ticket == taken);
         }
         release_tx.send(()).unwrap();
-        hold.join().unwrap();
+        join_within(hold).unwrap();
         for q in queued {
-            q.join().unwrap();
+            join_within(q).unwrap();
         }
         assert_eq!(snapshot(&log), ["a", "b", "c"]);
     }
@@ -392,15 +403,21 @@ mod tests {
         // A panicking section releases the gate too.
         let gate = Arc::new(gate);
         let g = gate.clone();
-        assert!(thread::spawn(move || g.exclusive(|| panic!("boom")))
-            .join()
-            .is_err());
+        let failed = thread::spawn(move || g.exclusive(|| panic!("boom")));
+        assert!(join_within::<()>(failed).is_err());
         let g = gate.clone();
-        assert!(thread::spawn(move || g.shared(|| panic!("boom")))
-            .join()
-            .is_err());
+        let failed = thread::spawn(move || g.shared(|| panic!("boom")));
+        assert!(join_within::<()>(failed).is_err());
         // Both sides still work after the failures.
-        assert_eq!(gate.shared(|| 1), 1);
-        assert_eq!(gate.exclusive(|| 2), 2);
+        let g = gate.clone();
+        assert_eq!(
+            join_within(thread::spawn(move || g.shared(|| 1))).unwrap(),
+            1
+        );
+        let g = gate.clone();
+        assert_eq!(
+            join_within(thread::spawn(move || g.exclusive(|| 2))).unwrap(),
+            2
+        );
     }
 }

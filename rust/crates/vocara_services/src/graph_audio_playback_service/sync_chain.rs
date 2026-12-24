@@ -159,6 +159,16 @@ mod tests {
         log.lock().unwrap().push(entry.to_string());
     }
 
+    /// `ticket`'s own [`SyncTicket::wait`], on a thread waited on for at most
+    /// 20 s: a chain that lost a job, or deadlocked on it, fails the test
+    /// instead of hanging the suite.
+    fn settled<R: Send + 'static>(ticket: SyncTicket<R>) -> thread::Result<R> {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || tx.send(ticket.wait()));
+        rx.recv_timeout(Duration::from_secs(20))
+            .expect("the job settles")
+    }
+
     #[test]
     fn jobs_run_one_at_a_time_in_the_order_they_were_queued() {
         let chain = SyncChain::new();
@@ -173,8 +183,8 @@ mod tests {
         };
         let a = chain.add(job("a"));
         let b = chain.add(job("b"));
-        a.wait().unwrap();
-        b.wait().unwrap();
+        settled(a).unwrap();
+        settled(b).unwrap();
         assert_eq!(
             *log.lock().unwrap(),
             ["a:start", "a:end", "b:start", "b:end"]
@@ -201,9 +211,9 @@ mod tests {
                 push(&log, "commit:end");
             }
         };
-        chain.add(commit).wait().unwrap();
+        settled(chain.add(commit)).unwrap();
         // Let the queued rebuild run.
-        chain.add(|| ()).wait().unwrap();
+        settled(chain.add(|| ())).unwrap();
         assert_eq!(
             *log.lock().unwrap(),
             ["commit:start", "commit:end", "rebuild"]
@@ -225,16 +235,16 @@ mod tests {
             let ran = Arc::clone(&ran);
             chain.add(move || push(&ran, "after"))
         };
-        let payload = failed.wait().unwrap_err();
+        let payload = settled(failed).unwrap_err();
         assert_eq!(panic_message(&*payload), "commit rejected");
-        after.wait().unwrap();
+        settled(after).unwrap();
         assert_eq!(*ran.lock().unwrap(), ["boom", "after"]);
     }
 
     #[test]
     fn an_idle_chain_starts_again_for_the_next_job() {
         let chain = SyncChain::new();
-        assert_eq!(chain.add(|| 1).wait().unwrap(), 1);
+        assert_eq!(settled(chain.add(|| 1)).unwrap(), 1);
         // The worker ended with the empty queue (waited for: a sleep let the
         // next job find the worker still draining whenever it ran late); a
         // later job starts another.
@@ -246,7 +256,7 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(chain.add(|| 2).wait().unwrap(), 2);
+        assert_eq!(settled(chain.add(|| 2)).unwrap(), 2);
     }
 
     #[test]
@@ -257,7 +267,7 @@ mod tests {
             let ran = Arc::clone(&ran);
             drop(chain.add(move || push(&ran, "fire-and-forget")));
         }
-        chain.add(|| ()).wait().unwrap();
+        settled(chain.add(|| ())).unwrap();
         assert_eq!(*ran.lock().unwrap(), ["fire-and-forget"]);
     }
 
