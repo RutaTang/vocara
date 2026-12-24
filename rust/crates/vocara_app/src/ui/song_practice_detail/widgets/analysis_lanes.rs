@@ -75,7 +75,7 @@ use super::pitch_lane::{lane_visible_frames, pitch_lane, LANE_MARGIN_PX, PITCH_L
 use super::track_row::TRACK_HEADER_W;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, fill, font, type_scale, Studio};
-use crate::ui::core::widgets::controls::{switched, tab, tab_strip, TabSize};
+use crate::ui::core::widgets::controls::{tab, tab_strip, view_toggle, TabSize};
 use crate::ui::core::widgets::fading_scrollbar::{self, scrollable};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, Glyph};
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
@@ -550,8 +550,8 @@ pub fn lane_toolbar<'a>(active: &BTreeSet<AnalysisLane>, track_id: &str) -> Elem
         let track_id = track_id.to_string();
         let on = active.contains(&l);
         // A double click leaves the lane as its first click did
-        // (`switched`).
-        tabs = tabs.push(switched(
+        // (`view_toggle`).
+        tabs = tabs.push(view_toggle(
             on,
             tab_strip(
                 vec![tab(l, lane_label(l))],

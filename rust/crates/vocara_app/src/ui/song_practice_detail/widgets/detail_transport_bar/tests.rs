@@ -209,6 +209,81 @@ fn stop_and_record_while_the_take_is_still_arming_cancel_it() {
     assert_eq!(tap(arming, RECORD_LABEL), vec![Message::StopRecording]);
 }
 
+/// What a click on the control labelled `label` on `before` reports, then
+/// what one 100 ms after it reports on `after`, what the first made of the
+/// bar, drawn between as the app draws it.
+fn double_click<'a>(
+    before: impl Fn() -> TransportBar<'a>,
+    after: impl Fn() -> TransportBar<'a>,
+    label: &str,
+) -> [Vec<Message>; 2] {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::confirm_dialog::settle;
+    use crate::ui::core::widgets::held_modifiers::track;
+    use crate::ui::core::widgets::last_press;
+    use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+    use iced::time::Instant;
+    let click = [
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ];
+    let before = || track(detail_transport_bar(before()));
+    let after = || track(detail_transport_bar(after()));
+    let mut ui = Simulator::with_size(Settings::default(), WINDOW, before());
+    let at = bounds_of(&mut ui, label).center();
+    drop(ui);
+    last_press::forget();
+    let mut window = Frames::new(Size::new(WINDOW.width, BAR_HEIGHT));
+    window.point_at(at);
+    let first = Instant::now() + settle() * 2;
+    let _ = window.drawn(before, first - settle(), first - MS);
+    let (_, one) = handled_at(first, || window.frame_messages(before(), &click, first));
+    let second = first + 100 * MS;
+    let _ = window.drawn(after, first + 16 * MS, second - MS);
+    let (_, two) = handled_at(second, || window.frame_messages(after(), &click, second));
+    [one, two]
+}
+
+/// Double clicked, Stop recording ended the take and, where it had landed
+/// by the second click, started another. A Record clicked by mistake is
+/// still stopped by the click after it.
+#[test]
+fn a_double_click_on_stop_recording_starts_no_new_take() {
+    let p = practice(&["t1"], "Hai Kuo");
+    let idle = || bar(&p);
+    let recording = || TransportBar {
+        is_recording: true,
+        ..bar(&p)
+    };
+    assert_eq!(
+        double_click(recording, idle, RECORD_LABEL),
+        [vec![Message::StopRecording], vec![]]
+    );
+    let arming = || TransportBar {
+        is_starting_take: true,
+        ..bar(&p)
+    };
+    assert_eq!(
+        double_click(idle, arming, RECORD_LABEL),
+        [vec![Message::StartRecording], vec![Message::StopRecording]]
+    );
+}
+
+/// Pause and Play answer every click: the second of a double click on Pause
+/// plays on from there, which costs nothing, unlike a take that starts.
+#[test]
+fn a_double_click_on_pause_plays_on() {
+    let p = practice(&["t1"], "Hai Kuo");
+    let playing = || TransportBar {
+        is_playing: true,
+        ..bar(&p)
+    };
+    assert_eq!(
+        double_click(playing, || bar(&p), "Pause"),
+        [vec![Message::TogglePlay], vec![Message::TogglePlay]]
+    );
+}
+
 #[test]
 fn the_zoom_icons_step_the_timeline_out_and_in() {
     let p = practice(&["t1"], "Hai Kuo");

@@ -199,15 +199,10 @@ impl SongPracticeDetailScreen {
                     self.ask_delete_clip(track, clip, &mut step);
                 }
             }
-            Message::DeselectClip => {
-                // Selecting the clip's take lets go of the clip.
-                if let (Some(track), Some(_)) =
-                    (self.vm.selected_track_id(), self.vm.selected_clip_id())
-                {
-                    let track = track.to_string();
-                    let fx = self.vm.select_track(&track);
-                    self.absorb(fx, &mut step);
-                }
+            Message::DeselectClip => self.deselect_clip(&mut step),
+            Message::LeaveSync => {
+                self.deselect_clip(&mut step);
+                self.set_lyrics_mode(lyrics_panel::LyricsMode::Read, &mut step);
             }
             Message::Inspector(m) => self.inspector(m, Source::Inspector, &mut step),
             Message::Fx(m) => self.fx(m, &mut step),
@@ -1765,6 +1760,16 @@ impl SongPracticeDetailScreen {
             return self.ask(dialog, Asked::ImportLyrics(path), step);
         }
         self.import_lyrics_now(path, step);
+    }
+
+    /// Lets go of the selected clip, its take staying selected.
+    fn deselect_clip(&mut self, step: &mut Step) {
+        // Selecting the clip's take lets go of the clip.
+        if let (Some(track), Some(_)) = (self.vm.selected_track_id(), self.vm.selected_clip_id()) {
+            let track = track.to_string();
+            let fx = self.vm.select_track(&track);
+            self.absorb(fx, step);
+        }
     }
 
     /// The Lyrics tab's mode. Leaving the editor (Cancel, the toolbar's
