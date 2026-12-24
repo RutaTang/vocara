@@ -613,6 +613,42 @@ fn renaming_one_of_two_named_alike_opens_with_nothing_to_say() {
     assert!(prompt(&h).refusal("Hall").is_some());
 }
 
+// Closed, the button read "Soft" whichever of the two was on: its tooltip
+// says which, as the menu does. One of a name of its own has no tip.
+#[test]
+fn the_button_of_an_interpretation_another_is_named_as_says_which_it_is() {
+    use crate::ui::core::widgets::material_tooltip::testing::{shows_tip, tip_reads};
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.versions = vec![
+        Arc::new(TakeVersion::new("v1", "Soft", at())),
+        Arc::new(TakeVersion::new("v2", "Belted", at())),
+        Arc::new(TakeVersion::new("v3", "Soft", at())),
+    ];
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    let date =
+        crate::ui::home::widgets::practice_project_card::relative_date(&at(), &DateTime::now());
+    for (on, takes) in [("v1", "1 take"), ("v3", "No takes")] {
+        h.click(&h.practice().active_version().expect("one").name.clone());
+        h.send(Message::InterpretationMenu(
+            InterpretationAction::SetActive(on.into()),
+        ));
+        h.settle();
+        let button = h.find("Soft").expect("the button").bounds().center();
+        let tip = format!("Soft \u{b7} {takes} \u{b7} {date}, 12:00 AM");
+        assert!(tip_reads(h.size, button, h.screen.view(), &tip), "{tip}");
+    }
+    h.click("Soft");
+    h.send(Message::InterpretationMenu(
+        InterpretationAction::SetActive("v2".into()),
+    ));
+    h.settle();
+    let button = h.find("Belted").expect("the button").bounds().center();
+    assert!(!shows_tip(h.size, button, || h.screen.view()));
+}
+
 // A name dialog holds the names taken as it opens. One another device brings
 // meanwhile was refused only once the dialog had closed, in a toast, and
 // the name typed was gone: the dialog opens again over it, saying why.

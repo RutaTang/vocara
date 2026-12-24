@@ -918,7 +918,8 @@ impl SongPracticeDetailScreen {
 
     /// `TakesHeader`: the "Vocal takes" section row, with the "New take"
     /// ghost button and the pop-up of the song's interpretations (its menu
-    /// switches between them).
+    /// switches between them). Where another has the name on it, its
+    /// tooltip says which this is, as the menu does.
     fn takes_header<'a>(
         &'a self,
         practice: &'a SongPractice,
@@ -926,10 +927,22 @@ impl SongPracticeDetailScreen {
     ) -> Element<'a, Message> {
         let active = practice.active_version();
         let name = active.map_or("Interpretation", |v| v.name.as_str());
+        // Told apart only where another has the name: this is drawn at
+        // every frame of a playback, and asks the system how it writes a
+        // time.
+        let about = active
+            .filter(|v| {
+                InterpretationsController::named_like(practice, name, Some(&v.id)).is_some()
+            })
+            .and_then(|v| {
+                let at = practice.versions.iter().position(|of| of.id == v.id)?;
+                self.told_apart(practice).swap_remove(at)
+            });
         // On a narrow centre pane a long name gives way (ellipsized) rather
         // than pushing the chevron off the row.
         let dropdown = popup_button(name, Some(Message::OpenInterpretations))
-            .max_width(INTERPRETATION_MAX_WIDTH);
+            .max_width(INTERPRETATION_MAX_WIDTH)
+            .about(about);
         let menu = (self.menu == Some(OpenMenu::Interpretations))
             .then(|| self.interpretations_menu(practice));
         // Under its button, as the inspector's pop-ups open: at the press it
@@ -944,22 +957,27 @@ impl SongPracticeDetailScreen {
         )
     }
 
+    /// What tells the interpretations of `practice` apart, now
+    /// ([`interpretation_subtitles`]).
+    fn told_apart(&self, practice: &SongPractice) -> Vec<Option<String>> {
+        interpretation_subtitles(
+            practice,
+            &DateTime::now(),
+            (self.uses_24_hours)().unwrap_or(false),
+        )
+    }
+
     /// The interpretation dropdown's menu: one row per interpretation, then
     /// new / rename / delete (delete only while there is more than one).
     /// Two of one name (another device can bring one: a create and a rename
     /// refuse another's name here) are told apart under their names
-    /// ([`interpretation_subtitles`]).
+    /// ([`Self::told_apart`]).
     fn interpretations_menu<'a>(&'a self, practice: &'a SongPractice) -> Element<'a, Message> {
         let active = practice.active_version().map(|v| v.id.as_str());
-        let subtitles = interpretation_subtitles(
-            practice,
-            &DateTime::now(),
-            (self.uses_24_hours)().unwrap_or(false),
-        );
         let items: Vec<StudioMenuItem<InterpretationAction>> = practice
             .versions
             .iter()
-            .zip(subtitles)
+            .zip(self.told_apart(practice))
             .map(|(v, subtitle)| {
                 StudioMenuItem::new(
                     v.name.clone(),
