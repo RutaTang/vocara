@@ -36,7 +36,9 @@
 //! logout; [`vocara_services::quit_request`]), kills the separation
 //! sidecars, finalizes the recordings ([`quit::QuitHooks`]), writes the
 //! dock's layout and the notes' clips still waiting to be, then exits —
-//! once, however many requests arrive meanwhile. An installed update quits
+//! once, however many requests arrive meanwhile. Over text typed and not
+//! saved yet it asks first, as a navigation that would drop it does (the
+//! `leaving` module). An installed update quits
 //! the same way: once the self-update has staged it and started the helper
 //! that swaps the bundle when this process is gone
 //! ([`vocara_services::self_update`], `Phase::Relaunching`), the app runs
@@ -45,6 +47,7 @@
 //! self-update for as long as it runs, which also redraws the banner, the
 //! dialog and Settings as the download moves.
 
+mod leaving;
 pub mod library;
 mod messenger;
 mod page;
@@ -63,6 +66,7 @@ use vocara_services::app_menu::PreferencesRequests;
 use vocara_services::quit_request::QuitRequests;
 use vocara_services::self_update::{ListenerId, SelfUpdate};
 
+use self::leaving::Leaving;
 use self::library::{LibraryOpen, OpenLibrary};
 use self::messenger::Messenger;
 use self::page::{erase, with_screen, PageUpdate};
@@ -85,7 +89,7 @@ use crate::ui::core::widgets::toolbar;
 use crate::ui::home::widgets::update_notice::open_url_task;
 use crate::ui::snack::SnackEvent;
 use crate::ui::{home, settings, song_practice_detail, technique_library};
-use crate::ui::{Screen, SnackBar};
+use crate::ui::{Screen, SnackBar, Unsaved};
 pub use vocara_model::config::environment::AppEnvironment;
 
 pub use self::page::Page;
@@ -261,6 +265,9 @@ struct OpenDialog {
     /// The same request made again while it was up (`apply`): each answered
     /// as dismissed, after it is.
     repeats: Vec<Box<dyn FnOnce() -> Message + Send>>,
+    /// The app's own question over unsaved text: what goes on when the text
+    /// is discarded.
+    leaving: Option<Leaving>,
 }
 
 /// A dialog that closed, drawn as it goes.
@@ -293,6 +300,10 @@ struct Running {
     closing: Vec<ClosingDialog>,
     /// The page transition running, if any.
     route: Option<RouteTransition>,
+    /// The unsaved text was discarded for an update's relaunch, which quits
+    /// once it has installed, without asking again. An update that fails
+    /// (or is cancelled) after all takes it back: the text is still there.
+    relaunch_agreed: bool,
     /// The last frame's time, what the drawing reads.
     now: Instant,
 }
@@ -309,10 +320,49 @@ impl Running {
                 .is_some_and(|r| r.controller.is_animating(now))
     }
 
+    /// The text typed and not saved yet on the pages `of` picks, the lowest
+    /// page's first.
+    fn unsaved(&self, of: impl Fn(PageId) -> bool) -> Vec<(PageId, Unsaved)> {
+        self.router
+            .pages()
+            .filter(|(id, _)| of(*id))
+            .flat_map(|(id, page)| page.unsaved().into_iter().map(move |u| (id, u)))
+            .collect()
+    }
+
+    /// What the app's own question over unsaved text stands for, while it
+    /// is up.
+    fn leaving(&self) -> Option<&Leaving> {
+        self.dialogs.iter().find_map(|d| d.leaving.as_ref())
+    }
+
     /// The dialogs fading at `depth`, over the open dialogs under it and
     /// under the one there, in the order they are drawn.
     fn fading(&self, depth: usize) -> impl Iterator<Item = &ClosingDialog> {
         self.closing.iter().filter(move |c| c.depth == depth)
+    }
+
+    /// Opens a dialog of page `page`, over those open: the task that puts
+    /// the keyboard in its field, if it has one.
+    fn open(
+        &mut self,
+        page: PageId,
+        state: DialogState,
+        on_result: Box<dyn FnOnce(DialogResult) -> Message + Send>,
+        leaving: Option<Leaving>,
+    ) -> Task<Message> {
+        let focus = state.focus();
+        self.dialogs.push(OpenDialog {
+            page,
+            state,
+            on_result,
+            motion: DialogMotion::opening(Instant::now()),
+            serial: self.dialogs_opened,
+            repeats: Vec::new(),
+            leaving,
+        });
+        self.dialogs_opened += 1;
+        focus
     }
 
     /// Takes the open dialog at `depth` away. Those fading over it (one it
@@ -562,7 +612,10 @@ impl App {
         if let State::Running(running) = &mut self.state {
             running.messenger.gather(&mut running.router);
         }
-        task
+        match self.hold_the_relaunch() {
+            Some(asked) => Task::batch([task, asked]),
+            None => task,
+        }
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
@@ -790,6 +843,7 @@ impl App {
                             messenger: Messenger::default(),
                             closing: Vec::new(),
                             route: None,
+                            relaunch_agreed: false,
                             now: Instant::now(),
                         }));
                         task
@@ -832,6 +886,95 @@ impl App {
         }
     }
 
+    /// Quits the app: through the quit guard ([`Self::quit_now`]), once the
+    /// user has let go of the text not saved yet, if any page holds some.
+    fn quit(&mut self) -> Task<Message> {
+        if self.closing {
+            return Task::none();
+        }
+        let asks = matches!(&self.state, State::Running(running)
+            if !running.relaunch_agreed && !running.unsaved(|_| true).is_empty());
+        if !asks {
+            return self.quit_now();
+        }
+        QuitRequests::global().answered();
+        if matches!(&self.state, State::Running(r) if r.leaving() == Some(&Leaving::Quit)) {
+            // Already asked: a second close click or Cmd+Q asks nothing more.
+            return Task::none();
+        }
+        // In place of the question a Back (or an update) asked, and of the
+        // one the editor's own Cancel did: under this one, they asked about
+        // the same text again once it was kept.
+        let mut tasks = Vec::new();
+        while let State::Running(running) = &mut self.state {
+            let asked = running.dialogs.iter().position(|d| d.leaving.is_some());
+            let editors = running
+                .dialogs
+                .last()
+                .is_some_and(|d| leaving::is_an_editors_question(d.state.dialog()));
+            if let Some(depth) = asked {
+                // An editor that asked the same under it hears so.
+                for repeat in running.take_dialog(depth).repeats {
+                    tasks.push(self.update(repeat()));
+                }
+            } else if editors {
+                tasks.push(self.dialog(confirm_dialog::Message::Cancel));
+            } else {
+                let unsaved = running.unsaved(|_| true);
+                tasks.push(ask_first(running, unsaved, Leaving::Quit));
+                break;
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    /// Tells the self-update whether any page holds text not saved yet, for
+    /// which it holds its install, and, once nothing else holds it, asks
+    /// about the text: not over another dialog (the update's own aside),
+    /// but as soon as that one is answered.
+    fn hold_the_relaunch(&mut self) -> Option<Task<Message>> {
+        let State::Running(running) = &mut self.state else {
+            return None;
+        };
+        let update = Arc::clone(&running.services.self_update);
+        running.relaunch_agreed &= update.phase().busy();
+        let unsaved = running.unsaved(|_| !running.relaunch_agreed);
+        update.set_unsaved_edits(!unsaved.is_empty());
+        let free = running
+            .dialogs
+            .last()
+            .is_none_or(|d| matches!(d.state.dialog(), Dialog::UpdateDownload(_)));
+        (!self.closing && free && !unsaved.is_empty() && update.waits_for_edits())
+            .then(|| ask_first(running, unsaved, Leaving::Relaunch))
+    }
+
+    /// The question over unsaved text was answered: `leaving` goes on, or,
+    /// the text kept, it does not, and its editor is shown.
+    fn answered(&mut self, leaving: Leaving, discard: bool) -> Task<Message> {
+        let State::Running(running) = &mut self.state else {
+            return Task::none();
+        };
+        if !discard {
+            // The update too, if it waited for the text: a relaunch some
+            // time later, as the text was saved, was asked for by nobody.
+            // "Update now" starts it afresh.
+            if running.services.self_update.waits_for_edits() {
+                running.services.self_update.cancel();
+            }
+            return show_unsaved(running);
+        }
+        match leaving {
+            Leaving::Page(navigation) => carry_out(running, navigation),
+            Leaving::Quit => self.quit_now(),
+            // The install goes on by itself, then quits.
+            Leaving::Relaunch => {
+                running.relaunch_agreed = true;
+                running.services.self_update.set_unsaved_edits(false);
+                Task::none()
+            }
+        }
+    }
+
     /// The quit guard: kill the separation sidecars (synchronously), then
     /// finalize the recordings off the UI thread and write the documents
     /// still waiting to be (the dock's layout and the notes' clips are
@@ -839,7 +982,7 @@ impl App {
     /// wait for: a change in that moment was lost), then exit — whatever
     /// happened (a panic in a hook still quits: a guard left set made every
     /// later close click do nothing). Once only.
-    fn quit(&mut self) -> Task<Message> {
+    fn quit_now(&mut self) -> Task<Message> {
         if self.closing {
             return Task::none();
         }
@@ -893,6 +1036,7 @@ impl App {
                     on_result,
                     mut motion,
                     repeats,
+                    leaving,
                     ..
                 } = running.take_dialog(depth);
                 // It goes from wherever it got.
@@ -905,8 +1049,13 @@ impl App {
                         motion,
                     },
                 );
-                let message = on_result(result);
-                let answered = self.update(message);
+                let answered = match leaving {
+                    Some(leaving) => self.answered(leaving, result.confirmed()),
+                    None => {
+                        let message = on_result(result);
+                        self.update(message)
+                    }
+                };
                 let repeats: Vec<_> = repeats.into_iter().map(|r| self.update(r())).collect();
                 Task::batch(std::iter::once(answered).chain(repeats))
             }
@@ -1141,16 +1290,7 @@ fn apply(running: &mut Running, update: PageUpdate) -> Task<Message> {
             let on_result = pending.on_result;
             open.repeats.push(Box::new(move || on_result(dismissed)));
         } else {
-            tasks.push(state.focus());
-            running.dialogs.push(OpenDialog {
-                page: pending.page,
-                state,
-                on_result: pending.on_result,
-                motion: DialogMotion::opening(Instant::now()),
-                serial: running.dialogs_opened,
-                repeats: Vec::new(),
-            });
-            running.dialogs_opened += 1;
+            tasks.push(running.open(pending.page, state, pending.on_result, None));
         }
     }
     if let Some(navigation) = update.navigation {
@@ -1159,8 +1299,71 @@ fn apply(running: &mut Running, update: PageUpdate) -> Task<Message> {
     Task::batch(tasks)
 }
 
-/// Carries out a navigation on the page stack.
+/// A navigation on the page stack: asked first when a page it drops holds
+/// text not saved yet (the `leaving` module). It is every navigation there
+/// is, whichever page, menu or key asked for it.
 fn navigate(running: &mut Running, navigation: Navigation) -> Task<Message> {
+    if running.leaving().is_some() {
+        // Asked under the question (the second Back of a double click handled
+        // in one update): the answer takes the first where it goes.
+        return Task::none();
+    }
+    let top = running.router.top().0;
+    let pops = running.router.can_pop();
+    let unsaved = running.unsaved(|page| match &navigation {
+        Navigation::Push(_) => false,
+        Navigation::Pop => pops && page == top,
+        Navigation::PopOrGo(_) => !pops || page == top,
+        Navigation::Go(_) => true,
+    });
+    if unsaved.is_empty() {
+        return carry_out(running, navigation);
+    }
+    let editors = running.dialogs.last();
+    if editors.is_some_and(|d| leaving::is_an_editors_question(d.state.dialog())) {
+        // The editor's own question is up over that text (an Escape and a
+        // Back handled in one update): one question is enough.
+        return Task::none();
+    }
+    ask_first(running, unsaved, Leaving::Page(navigation))
+}
+
+/// Asks whether to discard what is `unsaved` (something), which `leaving`
+/// loses: it goes on, or not, on the answer ([`App::answered`]).
+fn ask_first(
+    running: &mut Running,
+    unsaved: Vec<(PageId, Unsaved)>,
+    leaving: Leaving,
+) -> Task<Message> {
+    let page = running.router.top().0;
+    let unsaved = unsaved.into_iter().map(|(_, u)| u).collect();
+    let state = DialogState::new(leaving::question(unsaved, &leaving));
+    running.open(page, state, Box::new(|_| Message::Done), Some(leaving))
+}
+
+/// "Keep editing": the page on top of those holding unsaved text comes to
+/// the top (Settings over a song goes), and shows the editor holding it,
+/// with the keyboard.
+fn show_unsaved(running: &mut Running) -> Task<Message> {
+    let Some((page, _)) = running.unsaved(|_| true).pop() else {
+        return Task::none();
+    };
+    let mut tasks = Vec::new();
+    while running.router.top().0 != page {
+        tasks.push(carry_out(running, Navigation::Pop));
+    }
+    let Running {
+        services, router, ..
+    } = running;
+    let shown = router
+        .get_mut(page)
+        .and_then(|p| p.keep_editing(page, services));
+    tasks.extend(shown.map(|update| apply(running, update)));
+    Task::batch(tasks)
+}
+
+/// Carries out a navigation on the page stack.
+fn carry_out(running: &mut Running, navigation: Navigation) -> Task<Message> {
     let services = running.services.clone();
     let mut opening = None;
     let open = |route: Route, opening: &mut Option<page::Opening>| {
@@ -1450,6 +1653,12 @@ pub fn run(boot: Boot) -> iced::Result {
     application.font(crate::ui::core::icons::FONT_BYTES).run()
 }
 
+/// Held by a test that asks for a quit as macOS does: the quit requests
+/// ([`QuitRequests::global`]) are the process's, and a quit asked for in one
+/// test was a repeat in another.
+#[cfg(test)]
+pub(crate) static QUIT_REQUESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 impl App {
     /// The services the pages open over, once running.
@@ -1458,6 +1667,19 @@ impl App {
             State::Running(r) => &r.services,
             _ => panic!("the app is not running"),
         }
+    }
+
+    /// Runs `updater` as the app's self-update.
+    pub(crate) fn set_self_update(&mut self, updater: Arc<SelfUpdate>) {
+        match &mut self.state {
+            State::Running(r) => r.services.self_update = updater,
+            _ => panic!("the app is not running"),
+        }
+    }
+
+    /// Whether the quit guard runs, or has: the app is going.
+    pub(crate) fn quitting(&self) -> bool {
+        self.closing
     }
 
     /// Lets every dialog come all the way in, as frames past its fade

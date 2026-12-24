@@ -2285,8 +2285,10 @@ impl TechniqueDetailViewModel {
     /// mid-import).
     ///
     /// Not quit-guarded past the stop, deliberately: the clip only lands in
-    /// the in-memory draft, which a quit discards like any unsaved edit, so
-    /// holding the exit for the import would persist nothing. A Save while
+    /// the in-memory draft, so holding the exit for the import would persist
+    /// nothing. The app asks before it quits over the draft, as over any
+    /// unsaved edit, the import still running included (`saving_example`,
+    /// see `ui::Screen::unsaved`). A Save while
     /// the take records runs this same tail and its commit under the quit
     /// gate instead (see `save`).
     pub fn stop_example_recording(&mut self) -> Next {

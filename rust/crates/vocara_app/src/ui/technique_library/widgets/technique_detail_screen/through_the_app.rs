@@ -385,6 +385,53 @@ fn escape_in_the_editor_cancels_it_asking_first_when_changed() {
     assert_eq!(app.routes(), [Some(Route::Techniques)]);
 }
 
+// The editor has no Back, but whatever else drops the page, and a quit,
+// lost its text without a word: asked first, once; kept, the field in use
+// has the keyboard, and a quit is off.
+#[test]
+fn whatever_drops_the_editor_and_a_quit_ask_first() {
+    use crate::router::{Navigation, Route};
+    let (library, id) = seeded();
+    let mut app = boot(library, &crate::router::technique_detail(&id));
+    click(&mut app, "Edit");
+    send(&mut app, Message::Field(LineField::Aliases, "Edge".into()));
+    let leaves = [
+        app::Message::Navigate(Navigation::Go(Route::Home)),
+        app::Message::Navigate(Navigation::PopOrGo(Route::Techniques)),
+        app::Message::CloseRequested(window::Id::unique()),
+        app::Message::QuitRequested,
+    ];
+    for leave in leaves {
+        let what = format!("{leave:?}");
+        let task = app.update(leave);
+        settle(&mut app, task);
+        assert_eq!(app.dialogs(), 1, "{what}");
+        assert!(shows(&app, DISCARD_TITLE), "{what}");
+        app.on_screen();
+        let kept = app.update(app::Message::Dialog(confirm_dialog::Message::Cancel));
+        assert_eq!(
+            crate::ui::home::testing::focused_after(app.view(), SIZE, kept),
+            Some(LineField::Aliases.id()),
+            "{what}"
+        );
+        assert_eq!(app.dialogs(), 0, "{what}");
+        assert!(technique(&app).1.editing() && !app.quitting(), "{what}");
+    }
+    let task = app.update(app::Message::QuitRequested);
+    settle(&mut app, task);
+    click(&mut app, "Discard");
+    assert!(app.quitting());
+
+    // Nothing changed: nothing to ask.
+    let (library, id) = seeded();
+    let mut app = boot(library, &crate::router::technique_detail(&id));
+    click(&mut app, "Edit");
+    let task = app.update(app::Message::QuitRequested);
+    settle(&mut app, task);
+    assert_eq!(app.dialogs(), 0);
+    assert!(app.quitting());
+}
+
 // technique_detail_journey_test: 'Edit → drop a WAV example → Save persists
 // the media'.
 #[test]

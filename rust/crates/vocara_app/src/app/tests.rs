@@ -945,6 +945,7 @@ fn a_terminate_from_macos_reaches_the_app_as_a_quit_request() {
     use iced::futures::StreamExt;
     use vocara_services::quit_request::{QuitRequests, Verdict};
 
+    let _ours = QUIT_REQUESTS.lock().unwrap_or_else(|e| e.into_inner());
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let mut requests = Box::pin(quit_requests());
     assert_eq!(

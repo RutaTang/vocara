@@ -10,10 +10,13 @@
 //! round-tripping through the store. (`ui_journey_test.dart` runs through
 //! this page from Home's own journeys.) And the toast a take's finalize
 //! shows as Back leaves, which stays up on Home (Dart's `ScaffoldMessenger`
-//! sat above the pages) until its time is up or Home toasts over it.
+//! sat above the pages) until its time is up or Home toasts over it. And
+//! the lyrics and the note typed and not saved yet, which a Back, a quit
+//! and an update's relaunch ask about first (`app::leaving`).
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced::Size;
 use iced_test::selector::{Candidate, Target};
@@ -26,6 +29,7 @@ use vocara_services::audio_dsp::write_wav_mono;
 
 use super::*;
 use crate::app::library::{Library, LibraryOpen};
+use crate::app::quit::{NoQuitHooks, QuitHooks};
 use crate::app::{self, App, Boot, LibraryEvent, Page};
 use crate::router::{Navigation, PageId, Route};
 use crate::services::ServicesFactory;
@@ -96,9 +100,20 @@ fn boot(library: Arc<Library>, start: Option<&str>) -> App {
 
 /// [`boot`], over the services `services` makes.
 fn boot_over(library: Arc<Library>, start: Option<&str>, services: ServicesFactory) -> App {
+    boot_hooked(library, start, services, Arc::new(NoQuitHooks))
+}
+
+/// [`boot_over`], a quit running `hooks`.
+fn boot_hooked(
+    library: Arc<Library>,
+    start: Option<&str>,
+    services: ServicesFactory,
+    hooks: Arc<dyn QuitHooks>,
+) -> App {
     let mut boot = Boot::new(AppEnvironment::Dev);
     boot.start = start.map(str::to_string);
     boot.services = services;
+    boot.quit_hooks = hooks;
     let (mut app, _open) = App::new(boot);
     let task = app.update(app::Message::Library(LibraryEvent::Finished(
         LibraryOpen::Opened(library),
@@ -554,4 +569,528 @@ fn a_home_toast_replaces_the_takes_toast() {
     time_up(&mut app);
     assert!(!shows(&app, CREATE_FAILED), "then goes in its own time");
     assert!(!shows(&app, DROPPED), "with nothing left behind it");
+}
+
+// ------------------------------------------- text typed and not saved yet
+
+use crate::ui::home::testing::focused_after;
+use crate::ui::home::widgets::update_notice::testing::{image, release, updates_waiting_on};
+use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
+    LyricsMode, RightTab,
+};
+use crate::ui::technique_library::widgets::technique_detail_screen::DISCARD_TITLE;
+use iced::widget::text_editor::{Action, Edit};
+use vocara_services::self_update::Phase;
+
+const LYRICS_BODY: &str =
+    "Your edits to the lyrics have not been saved yet. This cannot be undone.";
+
+fn lyrics(app: &mut App, message: lyrics_panel::Message) {
+    send(app, Message::Lyrics(message));
+}
+
+/// Opens the lyrics editor and types `text` into it.
+fn type_lyrics(app: &mut App, text: &str) {
+    lyrics(
+        app,
+        lyrics_panel::Message::SetLyricsMode(lyrics_panel::LyricsMode::Edit),
+    );
+    paste_lyrics(app, text);
+}
+
+fn paste_lyrics(app: &mut App, text: &str) {
+    lyrics(
+        app,
+        lyrics_panel::Message::EditorAction(Action::Edit(Edit::Paste(Arc::new(text.into())))),
+    );
+}
+
+fn type_note(app: &mut App, text: &str) {
+    send(
+        app,
+        Message::NoteEditor(note_editor::Message::Edit(Action::Edit(Edit::Paste(
+            Arc::new(text.into()),
+        )))),
+    );
+}
+
+/// The song at `id`, pushed over Home as a card's click pushes it.
+fn over_home(library: Arc<Library>, id: &str) -> App {
+    let mut app = boot(library, None);
+    let task = app.update(app::Message::Navigate(Navigation::Push(Route::Song {
+        id: id.into(),
+    })));
+    settle(&mut app, task);
+    app
+}
+
+/// Answers the dialog on top as its button `label` does: the field that
+/// then holds the keyboard, if the answer gives it to one.
+fn answer(app: &mut App, message: confirm_dialog::Message) -> Option<iced::widget::Id> {
+    app.on_screen();
+    let task = app.update(app::Message::Dialog(message));
+    focused_after(app.view(), SIZE, task)
+}
+
+/// Counts the quits that went through the quit guard.
+#[derive(Default)]
+struct CountedQuits(AtomicUsize);
+
+impl QuitHooks for CountedQuits {
+    fn kill_separation_sidecars(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+    fn finalize_recordings(&self) {}
+}
+
+/// The song at `id` in an app that counts its quits.
+fn counting_quits(library: Arc<Library>, id: &str) -> (App, Arc<CountedQuits>) {
+    let hooks = Arc::new(CountedQuits::default());
+    let app = boot_hooked(
+        library,
+        Some(&crate::router::song_practice(id)),
+        Services::detached,
+        hooks.clone(),
+    );
+    (app, hooks)
+}
+
+fn close_window(app: &mut App) {
+    let task = app.update(app::Message::CloseRequested(iced::window::Id::unique()));
+    settle(app, task);
+}
+
+fn cmd_q(app: &mut App) {
+    let task = app.update(app::Message::QuitRequested);
+    settle(app, task);
+}
+
+// Back threw the lyrics being typed away: Home opened at once, and the text
+// was gone. It asks first, as the editor's own Cancel does.
+#[test]
+fn back_over_typed_lyrics_asks_before_it_drops_them() {
+    let (library, id, _dir) = seeded(1);
+    let mut app = over_home(library.clone(), &id);
+    type_lyrics(&mut app, "First line");
+    back(&mut app);
+    assert_eq!(app.dialogs(), 1, "asked");
+    assert!(shows(&app, DISCARD_TITLE) && shows(&app, LYRICS_BODY));
+    assert_eq!(app.routes().len(), 2, "still on the song");
+
+    let editor = song(&app).1.lyrics.editor_id();
+    assert_eq!(
+        answer(&mut app, confirm_dialog::Message::Cancel),
+        Some(editor),
+        "kept, the editor has the keyboard again"
+    );
+    assert_eq!(app.dialogs(), 0);
+    assert_eq!(
+        song(&app).1.lyrics.editor_text().as_deref(),
+        Some("First line")
+    );
+
+    // (Not clicked: so soon, there, it is the first click's double click.)
+    send(
+        &mut app,
+        Message::Transport(detail_transport_bar::Message::Back),
+    );
+    click(&mut app, "Discard");
+    assert_eq!(app.routes(), [Some(Route::Home)], "discarded, it goes");
+    assert_eq!(app.dialogs(), 0);
+    let stored = library.song_repo.get_practice(&id).expect("stored");
+    assert!(stored.lyrics.is_empty());
+}
+
+// A deep link's Back replaces the whole stack, and a menu or a key may ask
+// for any other page: whatever drops the song asks. One Back of two handled
+// in one update is enough to ask.
+#[test]
+fn whatever_drops_the_song_asks_once_about_its_lyrics() {
+    let (library, id, _dir) = seeded(1);
+    let song_page = [Some(Route::Song { id: id.clone() })];
+    for navigation in [
+        Navigation::PopOrGo(Route::Home),
+        Navigation::Go(Route::Techniques),
+        Navigation::Go(Route::Song { id: id.clone() }),
+    ] {
+        let mut app = boot(library.clone(), Some(&crate::router::song_practice(&id)));
+        type_lyrics(&mut app, "First line");
+        for _ in 0..2 {
+            let task = app.update(app::Message::Navigate(navigation.clone()));
+            settle(&mut app, task);
+        }
+        assert_eq!(app.dialogs(), 1, "{navigation:?}");
+        assert_eq!(app.routes(), song_page);
+        answer(&mut app, confirm_dialog::Message::Cancel);
+        assert_eq!(app.dialogs(), 0);
+        assert_eq!(app.routes(), song_page, "{navigation:?}");
+        assert_eq!(
+            song(&app).1.view_model().lyrics_draft(),
+            Some("First line"),
+            "{navigation:?}"
+        );
+    }
+}
+
+// Lyrics not changed, or saved, have nothing to lose.
+#[test]
+fn back_over_lyrics_unchanged_or_saved_asks_nothing() {
+    let (library, id, _dir) = seeded(1);
+    let mut app = over_home(library.clone(), &id);
+    lyrics(
+        &mut app,
+        lyrics_panel::Message::SetLyricsMode(lyrics_panel::LyricsMode::Edit),
+    );
+    back(&mut app);
+    assert_eq!(app.routes(), [Some(Route::Home)], "an empty editor");
+
+    let mut app = over_home(library.clone(), &id);
+    type_lyrics(&mut app, "First line");
+    lyrics(&mut app, lyrics_panel::Message::ApplyEditedLyrics);
+    back(&mut app);
+    assert_eq!(app.routes(), [Some(Route::Home)], "saved");
+    let stored = library.song_repo.get_practice(&id).expect("stored");
+    assert_eq!(stored.lyrics.len(), 1);
+
+    // Opened again, unchanged.
+    let (mut app, quits) = counting_quits(library, &id);
+    lyrics(
+        &mut app,
+        lyrics_panel::Message::SetLyricsMode(lyrics_panel::LyricsMode::Edit),
+    );
+    close_window(&mut app);
+    assert_eq!(app.dialogs(), 0);
+    assert_eq!(quits.0.load(Ordering::SeqCst), 1);
+}
+
+// A Save still landing as Back is pressed: the text is on its way to the
+// library, which the page that left (or the quit) waits for.
+#[test]
+fn back_while_the_lyrics_are_being_saved_asks_nothing() {
+    let (library, id, _dir) = seeded(1);
+    let mut app = over_home(library.clone(), &id);
+    // Pasted with times, which the lyrics then read without: they differ from
+    // the text from the moment they are set.
+    type_lyrics(&mut app, "[00:01.00]First line");
+    let (page, _) = song(&app);
+    let saving = app.update(app::Message::Song(
+        page,
+        Message::Lyrics(lyrics_panel::Message::ApplyEditedLyrics),
+    ));
+    let task = app.update(app::Message::Navigate(Navigation::PopOrGo(Route::Home)));
+    assert_eq!(app.dialogs(), 0);
+    assert_eq!(app.routes(), [Some(Route::Home)]);
+    settle(&mut app, Task::batch([saving, task]));
+    let stored = library.song_repo.get_practice(&id).expect("stored");
+    assert_eq!(stored.lyrics.len(), 1, "saved");
+}
+
+// The lyrics wait as a draft while another tab shows, and under a page
+// pushed over the song: neither asks, and a Back from the other tab does.
+// Kept, the editor comes out from behind the tab, or the closed panel.
+#[test]
+fn a_draft_behind_another_tab_is_asked_about_and_brought_out() {
+    let (library, id, _dir) = seeded(1);
+    let mut app = over_home(library, &id);
+    type_lyrics(&mut app, "First line");
+    lyrics(
+        &mut app,
+        lyrics_panel::Message::SetRightTab(lyrics_panel::RightTab::Notes),
+    );
+    let task = app.update(app::Message::PreferencesRequested);
+    settle(&mut app, task);
+    assert_eq!(app.routes().last(), Some(&Some(Route::Settings)));
+    assert_eq!(app.dialogs(), 0, "a page over it loses nothing");
+    let task = app.update(app::Message::Navigate(Navigation::Pop));
+    settle(&mut app, task);
+    assert_eq!(app.dialogs(), 0, "nor does closing that page");
+    assert_eq!(song(&app).1.view_model().lyrics_draft(), Some("First line"));
+
+    lyrics(&mut app, lyrics_panel::Message::ToggleLyricsPanel);
+    assert!(!song(&app).1.view_model().lyrics_open());
+    back(&mut app);
+    assert!(shows(&app, LYRICS_BODY));
+    let focused = answer(&mut app, confirm_dialog::Message::Cancel);
+    let screen = song(&app).1;
+    assert!(screen.view_model().lyrics_open());
+    assert_eq!(screen.view_model().right_tab(), RightTab::Lyrics);
+    assert_eq!(screen.lyrics.editor_text().as_deref(), Some("First line"));
+    assert_eq!(focused, Some(screen.lyrics.editor_id()));
+}
+
+// The note editor leaves the page's toolbar in reach: its Back threw the
+// typed note away too.
+#[test]
+fn back_over_a_typed_note_asks_before_it_drops_it() {
+    let (library, id, _dir) = seeded(1);
+    let mut app = over_home(library, &id);
+    click(&mut app, track_row::ADD_NOTE);
+    type_note(&mut app, "breath runs out");
+    let leave = |app: &mut App| {
+        let task = app.update(app::Message::Navigate(Navigation::PopOrGo(Route::Home)));
+        settle(app, task);
+    };
+    leave(&mut app);
+    assert_eq!(app.dialogs(), 1);
+    assert!(shows(&app, note_editor::DISCARD_NEW_TITLE));
+    assert!(
+        answer(&mut app, confirm_dialog::Message::Cancel).is_some(),
+        "kept, its field has the keyboard again"
+    );
+    let editor = song(&app).1.note_editor().expect("kept");
+    assert_eq!(editor.text(), "breath runs out");
+
+    // Over unsaved lyrics as well, both are named.
+    lyrics(
+        &mut app,
+        lyrics_panel::Message::SetLyricsMode(lyrics_panel::LyricsMode::Edit),
+    );
+    paste_lyrics(&mut app, "First line");
+    leave(&mut app);
+    assert_eq!(app.dialogs(), 1, "one question");
+    assert!(shows(
+        &app,
+        "Your edits to the lyrics and this note have not been saved yet. This cannot be undone."
+    ));
+    click(&mut app, "Discard");
+    assert_eq!(app.routes(), [Some(Route::Home)]);
+}
+
+// Closing the window and quitting lost the text without a word. The quit
+// asks, once however often it is asked for; kept, nothing is quit, and the
+// next quit asks again; discarded, the quit guard runs, once.
+#[test]
+fn a_quit_over_unsaved_lyrics_asks_once_and_goes_only_when_discarded() {
+    let (library, id, _dir) = seeded(1);
+    let (mut app, quits) = counting_quits(library, &id);
+    type_lyrics(&mut app, "First line");
+    for ask in [close_window, cmd_q] {
+        ask(&mut app);
+        close_window(&mut app);
+        cmd_q(&mut app);
+        assert_eq!(app.dialogs(), 1, "one question");
+        assert!(shows(&app, LYRICS_BODY));
+        let editor = song(&app).1.lyrics.editor_id();
+        assert_eq!(
+            answer(&mut app, confirm_dialog::Message::Cancel),
+            Some(editor)
+        );
+        assert_eq!(app.dialogs(), 0, "no second question under it");
+        assert!(!app.quitting());
+    }
+    assert_eq!(quits.0.load(Ordering::SeqCst), 0);
+    cmd_q(&mut app);
+    click(&mut app, "Discard");
+    assert!(app.quitting(), "discarded, it quits");
+    assert_eq!(app.dialogs(), 0);
+    close_window(&mut app);
+    assert_eq!(quits.0.load(Ordering::SeqCst), 1);
+}
+
+// macOS's quit is one the app is asked for, a repeat of it ignored while it
+// is under way. Over the question it is not: the next Cmd+Q did nothing for
+// a minute, then ended the process with the text unsaved.
+#[test]
+fn a_quit_kept_back_leaves_the_next_cmd_q_to_ask_again() {
+    use vocara_services::quit_request::{QuitRequests, Verdict};
+    let _ours = app::QUIT_REQUESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let (library, id, _dir) = seeded(1);
+    let (mut app, _quits) = counting_quits(library, &id);
+    type_lyrics(&mut app, "First line");
+    let now = std::time::Instant::now();
+    for _ in 0..2 {
+        assert_eq!(QuitRequests::global().terminate(now), Verdict::Asked);
+        cmd_q(&mut app);
+        answer(&mut app, confirm_dialog::Message::Cancel);
+    }
+    assert!(!app.quitting());
+}
+
+// The song may lie under another page as the app quits: its lyrics are as
+// unsaved there. Kept, the pages over it go, and its editor shows.
+#[test]
+fn a_quit_from_settings_asks_about_the_song_under_it() {
+    let (library, id, _dir) = seeded(1);
+    let (mut app, quits) = counting_quits(library, &id);
+    type_lyrics(&mut app, "First line");
+    lyrics(
+        &mut app,
+        lyrics_panel::Message::SetRightTab(lyrics_panel::RightTab::Notes),
+    );
+    let task = app.update(app::Message::PreferencesRequested);
+    settle(&mut app, task);
+    cmd_q(&mut app);
+    assert!(shows(&app, LYRICS_BODY));
+    click(&mut app, "Keep editing");
+    assert_eq!(app.routes(), [Some(Route::Song { id })], "back on the song");
+    assert_eq!(
+        song(&app).1.lyrics.editor_text().as_deref(),
+        Some("First line")
+    );
+    assert_eq!(quits.0.load(Ordering::SeqCst), 0);
+}
+
+// A quit over a question already up about the text (the editor's own from
+// its Cancel, or a Back's) takes its place: kept, the same question was
+// still there under it.
+#[test]
+fn a_quit_takes_the_place_of_the_question_already_up() {
+    let (library, id, _dir) = seeded(1);
+    let (mut app, quits) = counting_quits(library, &id);
+    type_lyrics(&mut app, "First line");
+    let cancel: fn(&mut App) = |app| {
+        lyrics(
+            app,
+            lyrics_panel::Message::SetLyricsMode(lyrics_panel::LyricsMode::Read),
+        );
+    };
+    for first in [cancel, back] {
+        first(&mut app);
+        assert_eq!(app.dialogs(), 1);
+        cmd_q(&mut app);
+        assert_eq!(app.dialogs(), 1, "one question");
+        answer(&mut app, confirm_dialog::Message::Cancel);
+        assert_eq!(app.dialogs(), 0, "nothing left asking");
+        assert_eq!(
+            song(&app).1.lyrics.editor_text().as_deref(),
+            Some("First line")
+        );
+    }
+    // The page counts none of its own questions as still open: the editor's
+    // Cancel asks, and is answered, as before.
+    cancel(&mut app);
+    click(&mut app, "Discard");
+    assert_eq!(song(&app).1.view_model().lyrics_mode(), LyricsMode::Read);
+    cmd_q(&mut app);
+    assert_eq!(quits.0.load(Ordering::SeqCst), 1, "nothing left to ask");
+}
+
+// A dialog asking something else stays under the quit's question, to be
+// answered once the text is kept.
+#[test]
+fn a_quit_kept_back_leaves_another_dialog_up() {
+    let (library, id, _dir) = seeded(1);
+    let (mut app, _quits) = counting_quits(library, &id);
+    type_lyrics(&mut app, "First line");
+    lyrics(&mut app, lyrics_panel::Message::ApplyEditedLyrics);
+    lyrics(
+        &mut app,
+        lyrics_panel::Message::SetLyricsMode(lyrics_panel::LyricsMode::Edit),
+    );
+    lyrics(
+        &mut app,
+        lyrics_panel::Message::EditorAction(Action::SelectAll),
+    );
+    lyrics(
+        &mut app,
+        lyrics_panel::Message::EditorAction(Action::Edit(Edit::Delete)),
+    );
+    lyrics(&mut app, lyrics_panel::Message::ApplyEditedLyrics);
+    assert!(shows(&app, "Delete the lyrics?"));
+    cmd_q(&mut app);
+    assert!(shows(&app, LYRICS_BODY));
+    answer(&mut app, confirm_dialog::Message::Cancel);
+    assert_eq!(app.dialogs(), 1);
+    assert!(shows(&app, "Delete the lyrics?"));
+}
+
+/// Waits (up to ten seconds) for the self-update to hold for the text, and
+/// has the app hear it, as its subscription does.
+fn until_the_update_waits(app: &mut App) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let update = app.services().self_update.clone();
+    while !update.waits_for_edits() {
+        assert!(std::time::Instant::now() < deadline, "{:?}", update.phase());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let task = app.update(app::Message::UpdaterChanged);
+    settle(app, task);
+}
+
+// "Update now" relaunches the app when it is ready, over whatever was typed
+// meanwhile. It asks before it installs, while keeping the text can still
+// call it off; discarded, it installs and quits, asking nothing more.
+#[test]
+fn an_update_ready_to_relaunch_asks_about_unsaved_lyrics_first() {
+    let (library, id, _dir) = seeded(1);
+    let (mut app, quits) = counting_quits(library, &id);
+    let fake = updates_waiting_on(false, Default::default());
+    app.set_self_update(fake.updater.clone());
+    type_lyrics(&mut app, "First line");
+    for keep in [true, false] {
+        assert!(fake.updater.start(&release(Some(&image()))));
+        until_the_update_waits(&mut app);
+        assert_eq!(app.dialogs(), 1, "asked, by itself");
+        assert!(shows(
+            &app,
+            &format!("Vocara relaunches to install the update. {LYRICS_BODY}")
+        ));
+        let task = app.update(app::Message::UpdaterChanged);
+        settle(&mut app, task);
+        assert_eq!(app.dialogs(), 1, "once");
+        assert_eq!(fake.installer.installs.load(Ordering::SeqCst), 0);
+        if keep {
+            answer(&mut app, confirm_dialog::Message::Cancel);
+            fake.settle();
+            assert_eq!(fake.updater.phase(), Phase::Idle, "called off");
+            assert_eq!(
+                song(&app).1.lyrics.editor_text().as_deref(),
+                Some("First line")
+            );
+            let task = app.update(app::Message::UpdaterChanged);
+            settle(&mut app, task);
+            assert_eq!(app.dialogs(), 0);
+        } else {
+            click(&mut app, "Discard");
+            fake.settle();
+        }
+    }
+    assert_eq!(fake.updater.phase(), Phase::Relaunching);
+    assert!(!app.quitting(), "until it hears that it installed");
+    let task = app.update(app::Message::UpdaterChanged);
+    settle(&mut app, task);
+    assert_eq!(app.dialogs(), 0, "not asked again");
+    assert_eq!(quits.0.load(Ordering::SeqCst), 1);
+}
+
+// A quit asked over the update's question is what the answer is about: the
+// app goes, the update with it.
+#[test]
+fn a_quit_while_the_update_asks_quits_once_discarded() {
+    let (library, id, _dir) = seeded(1);
+    let (mut app, quits) = counting_quits(library, &id);
+    let fake = updates_waiting_on(false, Default::default());
+    app.set_self_update(fake.updater.clone());
+    type_lyrics(&mut app, "First line");
+    assert!(fake.updater.start(&release(Some(&image()))));
+    until_the_update_waits(&mut app);
+    cmd_q(&mut app);
+    assert_eq!(app.dialogs(), 1, "the quit's, in the update's place");
+    assert!(shows(&app, LYRICS_BODY));
+    click(&mut app, "Discard");
+    assert_eq!(quits.0.load(Ordering::SeqCst), 1);
+    fake.updater.cancel();
+    fake.settle();
+}
+
+// A lyrics file imported over text typed and not saved yet replaced it
+// without asking when the song had no saved lyrics.
+#[test]
+fn importing_lyrics_over_typed_ones_asks_first() {
+    let (library, id, dir) = seeded(1);
+    let file = dir.path().join("song.txt");
+    std::fs::write(&file, "imported one\nimported two").expect("lyrics");
+    let mut app = boot(library, Some(&crate::router::song_practice(&id)));
+    type_lyrics(&mut app, "First line");
+    lyrics(
+        &mut app,
+        lyrics_panel::Message::ImportLyricsFromFile(file, lyrics_panel::LyricsFileVia::Dropped),
+    );
+    assert_eq!(app.dialogs(), 1);
+    assert!(shows(&app, "Replace the current lyrics?"));
+    answer(&mut app, confirm_dialog::Message::Cancel);
+    assert_eq!(
+        song(&app).1.lyrics.editor_text().as_deref(),
+        Some("First line")
+    );
 }

@@ -19,7 +19,7 @@ use crate::ui::settings::SettingsScreen;
 use crate::ui::song_practice_detail::SongPracticeDetailScreen;
 use crate::ui::technique_library::detail::TechniqueDetailScreen;
 use crate::ui::technique_library::TechniqueLibraryScreen;
-use crate::ui::{Screen, SnackBar, Update};
+use crate::ui::{Screen, SnackBar, Unsaved, Update};
 
 /// One open page.
 #[derive(Debug)]
@@ -173,6 +173,23 @@ impl Page {
                 .with((id, wrap))
                 .map(|((id, wrap), m)| wrap(id, m)),
             Subscription::none()
+        )
+    }
+
+    /// The text typed on the page and not saved yet (see
+    /// [`Screen::unsaved`]).
+    pub fn unsaved(&self) -> Vec<Unsaved> {
+        with_screen!(self, screen, _wrap => screen.unsaved(), Vec::new())
+    }
+
+    /// Has the page show the editor holding that text (see
+    /// [`Screen::keep_editing`]).
+    pub fn keep_editing(&mut self, id: PageId, services: &Services) -> Option<PageUpdate> {
+        with_screen!(
+            self,
+            screen,
+            wrap => Some(erase(screen.keep_editing(services), id, wrap)),
+            None
         )
     }
 
