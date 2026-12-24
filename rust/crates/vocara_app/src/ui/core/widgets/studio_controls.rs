@@ -986,14 +986,14 @@ mod tests {
 
     #[test]
     fn a_double_tap_re_centers_and_commits() {
-        use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
+        use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick, unhurried_tick};
         let c = Point::new(512.0, 384.0);
         let mut ui = simulator(knob_at(0.7));
         ui.point_at(c);
-        // The second tap a tick (100 ms) after the first, on the clock the
-        // knob times them by.
+        // The second tap 400 ms after the first, on the clock the knob
+        // times them by.
         let _ = handled_at(tick(), || ui.simulate([press(), release()]));
-        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+        let _ = handled_at(unhurried_tick(), || ui.simulate([press(), release()]));
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             vec![Msg::Pan(0.0), Msg::Commit]
@@ -1171,17 +1171,37 @@ mod tests {
 
     #[test]
     fn a_double_click_resets_the_fader_to_0_db() {
-        use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
+        use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick, unhurried_tick};
         let mut ui = simulator(fader());
         ui.point_at(Point::new(100.0, 8.0));
-        // A tick apart on the clock the fader times its clicks by.
+        // 400 ms apart on the clock the fader times its clicks by.
         let _ = handled_at(tick(), || ui.simulate([press(), release()]));
-        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+        let _ = handled_at(unhurried_tick(), || ui.simulate([press(), release()]));
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             vec![Msg::Level(FADER_UNITY), Msg::End]
         );
         assert_eq!(fader_db(FADER_UNITY), "0.0");
+    }
+
+    /// Two quick clicks along the fader, meant for two levels, put it back
+    /// at 0 dB where they came within 100 px and 300 ms.
+    #[test]
+    fn two_quick_clicks_apart_on_the_fader_set_two_levels() {
+        use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick, unhurried_tick};
+        for second_at in [tick, unhurried_tick] {
+            let mut ui = simulator(fader());
+            ui.point_at(Point::new(40.0, 8.0));
+            let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+            ui.point_at(Point::new(70.0, 8.0));
+            let _ = handled_at(second_at(), || ui.simulate([press(), release()]));
+            let set: Vec<_> = ui.into_messages().collect();
+            assert!(
+                matches!(set[..], [Msg::Level(a), Msg::End, Msg::Level(b), Msg::End]
+                    if a < b && b < 0.5),
+                "{set:?}"
+            );
+        }
     }
 
     #[test]

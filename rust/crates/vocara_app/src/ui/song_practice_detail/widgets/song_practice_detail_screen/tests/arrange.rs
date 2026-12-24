@@ -1082,6 +1082,42 @@ fn a_double_click_on_the_practice_title_renames_the_practice() {
     assert!(h.shows("Hai Kuo Tian Kong"), "the toolbar reads it");
 }
 
+/// A double click at a Mac's usual speed (350 to 450 ms between its clicks)
+/// on the practice's title or a take's name opened no rename, but a hurried
+/// one did.
+#[test]
+fn a_double_click_at_a_macs_usual_speed_renames_the_practice_and_a_take() {
+    for apart in [120, 350, 450].map(Duration::from_millis) {
+        let mut h = two_takes();
+        let title = h.practice().title.clone();
+        let at = h.find(&title).expect("the title").bounds().center();
+        let (_, second) = double_click_at(&mut h, at, apart);
+        let renames = |sent: &Message| {
+            use detail_transport_bar::Message::RenamePractice;
+            matches!(sent, Message::Transport(RenamePractice))
+        };
+        assert!(second.iter().any(renames), "{apart:?}: {second:?}");
+        let mut h = two_takes();
+        let at = {
+            let mut ui = h.ui();
+            // Its header's: the first is the inspector's.
+            let name = ui.find(nth("Take 1", 1)).expect("the take's name");
+            name.visible_bounds().expect("in sight").center()
+        };
+        let (_, second) = double_click_at(&mut h, at, apart);
+        assert!(
+            second.iter().any(|sent| matches!(
+                sent,
+                Message::Row {
+                    message: track_row::Message::Rename,
+                    ..
+                }
+            )),
+            "{apart:?}: {second:?}"
+        );
+    }
+}
+
 // "Delete this clip?" did not say which, over overlapping clips.
 #[test]
 fn the_delete_clip_question_names_the_clip_by_its_take_and_start() {

@@ -467,14 +467,14 @@ fn a_press_on_the_cap_holds_it_where_it_was_grabbed() {
 
 #[test]
 fn a_double_click_resets_a_fader_to_0_db() {
-    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick, unhurried_tick};
     let tracks = take_at(0.5);
     let mut ui = simulator(STRIP, desk(&tracks, &[], false).view());
     let fader = bus_fader(&mut ui, 0, &strip_db(0.5));
     ui.point_at(on_column(fader, vertical_fader_y(0.5, fader.height)));
-    // At successive ticks of the clock the fader times its clicks by.
+    // 400 ms apart on the clock the fader times its clicks by.
     let _ = handled_at(tick(), || ui.simulate([press(), release()]));
-    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+    let _ = handled_at(unhurried_tick(), || ui.simulate([press(), release()]));
     let messages: Vec<_> = ui.into_messages().collect();
     assert_eq!(
         messages,
@@ -1590,7 +1590,7 @@ fn the_monitor_knob_sets_how_loud_you_hear_yourself() {
 // pan knob re-centers and the faders go back to 0 dB.
 #[test]
 fn a_double_click_puts_the_monitor_knob_back_off() {
-    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick, unhurried_tick};
     let mic = MicInput {
         monitor_gain: 0.5,
         ..MicInput::default()
@@ -1610,7 +1610,7 @@ fn a_double_click_puts_the_monitor_knob_back_off() {
     let mut ui = simulator(STRIP, view().view());
     ui.point_at(at);
     let _ = handled_at(tick(), || ui.simulate([press(), release()]));
-    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+    let _ = handled_at(unhurried_tick(), || ui.simulate([press(), release()]));
     let messages: Vec<_> = ui.into_messages().collect();
     assert_eq!(
         messages,

@@ -103,7 +103,7 @@ use super::track_context_menu::argb;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, clip, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::controls::{icon_button, labelled, msr_button, view_toggle, MsrKind};
-use crate::ui::core::widgets::gesture::{tap_time, DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT};
+use crate::ui::core::widgets::gesture::{is_double, tap_time};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
 use crate::ui::core::widgets::opacity_layer::{opacity_layer, Effects as _};
@@ -824,12 +824,11 @@ fn header<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
 }
 
 /// A lane header's taps over `content` (a take's or a bus's): a tap selects
-/// the lane (`on_select`), a second one on the name's row (the header's top
-/// half) within a double click's time and slop renames it (`on_rename`),
-/// as in a DAW, and a right-click opens its menu (`on_menu`). The first
-/// click of a double click selects; elsewhere on the header a double click
-/// is two taps. A press a control in it took (a button, the fader) is no
-/// tap.
+/// the lane (`on_select`), a double click's second (`gesture::is_double`) on
+/// the name's row (the header's top half) renames it (`on_rename`), as in a
+/// DAW, and a right-click opens its menu (`on_menu`). The first click of a
+/// double click selects; elsewhere on the header a double click is two
+/// taps. A press a control in it took (a button, the fader) is no tap.
 pub fn header_taps<'a, M: Clone + 'a>(
     content: impl Into<Element<'a, M>>,
     on_select: M,
@@ -847,10 +846,10 @@ pub fn header_taps<'a, M: Clone + 'a>(
             _ => {
                 if let Some(at) = state.update(event, bounds, cursor, shell.is_event_captured()) {
                     let on_name = at.y < bounds.y + bounds.height / 2.0;
-                    let double = state.last_tap.take().is_some_and(|(p, t)| {
-                        tap_time().saturating_duration_since(t) <= DOUBLE_TAP_TIMEOUT
-                            && p.distance(at) <= DOUBLE_TAP_SLOP
-                    });
+                    let double = state
+                        .last_tap
+                        .take()
+                        .is_some_and(|(p, t)| is_double(p, t, at, tap_time()));
                     if double && on_name {
                         shell.publish(on_rename.clone());
                     } else {
