@@ -884,7 +884,8 @@ impl<'a, M: Clone + 'a> From<PopupMenu<'a, M>> for Element<'a, M> {
 /// The open menu over the whole window: a barrier with no color
 /// (`barrierDismissible`), so a tap outside the menu (any button, landing
 /// on its release within the tap slop: `gesture::AnyTap`), Escape or the
-/// window losing the focus closes it, and nothing beneath sees the pointer or the keyboard meanwhile.
+/// window losing the focus closes it, and nothing beneath sees the pointer
+/// or the keyboard meanwhile.
 struct MenuOverlay<'a, 'b, M> {
     menu: &'b mut Element<'a, M>,
     tree: &'b mut Tree,
