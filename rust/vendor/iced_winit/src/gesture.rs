@@ -96,17 +96,23 @@
 //! batch held a double click's second press, its release and the moves
 //! after them, so a hand that moved on 6 px or more after the click had
 //! the press judged where it ended up (a dialog's guard let it through,
-//! and the button there took it). So the run loop records, as each mouse
-//! button's press or release and each finger's press, lift or loss comes
-//! in, where the window's cursor is then ([`Arrival`]: winit moves the
-//! cursor to a press or release first, and a touch carries its place), and
-//! hands each such event to the interface on its own with that cursor
-//! ([`update_each`], [`cursor`]). It also reads, while it converts a mouse
-//! button's event, the `NSEvent` AppKit is dispatching, checks it is the
-//! one winit made the event of, and records its time: the widgets time a
-//! press by when it happened ([`arrival`]), not by when a slow frame let it
-//! be handled. Off macOS (winit drops X11's times) and for a finger there
-//! is no time.
+//! and the button there took it). So the run loop records, as each event
+//! comes in, where the window's cursor is then ([`Arrival`]: winit moves
+//! the cursor to a press or release first, and a touch carries its place),
+//! and hands each mouse button's press or release and each finger's press,
+//! lift or loss to the interface on its own with that cursor, as it does
+//! each wheel event, and the events between them, a run at a time, with
+//! the cursor their last left ([`update_each`], [`cursor`]). With the
+//! batch's last cursor, the moves before a press told a widget the pointer
+//! was where it went after it: a menu that lights the row under a move and
+//! takes the press for that row picked the row the hand had moved on to,
+//! a drag jumped there before its release, and a wheel turned before the
+//! hand moved on scrolled what it moved to. It also reads, while it
+//! converts a mouse button's event, the `NSEvent` AppKit is dispatching,
+//! checks it is the one winit made the event of, and records its time: the
+//! widgets time a press by when it happened ([`arrival`]), not by when a
+//! slow frame let it be handled. Off macOS (winit drops X11's times) and
+//! for a finger there is no time.
 
 use crate::core::event;
 use crate::core::mouse;
@@ -234,17 +240,18 @@ pub fn with<R>(wheel: Option<Wheel>, f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// Where the pointer was and when, as a button or touch event came in
-/// ([`is_arrival`]; see the module docs).
+/// Where the pointer was and when, as an event came in (see the module
+/// docs).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Arrival {
     /// The window's cursor once it was in: where a press or release came
-    /// down (winit moves the cursor there first), where a finger was.
+    /// down (winit moves the cursor there first), where a finger was, where
+    /// a move went.
     pub cursor: mouse::Cursor,
     /// When it happened (`NSEvent.timestamp`, on this process's clock): a
     /// mouse button's on macOS, when the event AppKit was dispatching is
-    /// the one winit made it of ([`button_time`]); none for a finger, and
-    /// none off macOS.
+    /// the one winit made it of ([`button_time`]); none for any other
+    /// event, and none off macOS.
     pub time: Option<Instant>,
 }
 
@@ -252,14 +259,16 @@ thread_local! {
     static ARRIVAL: Cell<Option<Arrival>> = const { Cell::new(None) };
 }
 
-/// The button or touch event being handled now: where the pointer was,
-/// and when, as it came in, if the run loop recorded it.
+/// The event being handled now, or the last of its run ([`update_each`]):
+/// where the pointer was, and when, as it came in, if the run loop recorded
+/// it.
 pub fn arrival() -> Option<Arrival> {
     ARRIVAL.with(Cell::get)
 }
 
 /// Runs `f` with [`arrival`] answering `arrival` (on this thread), as the
-/// run loop does around each button or touch event; a test feeds its own.
+/// run loop does around each event it hands in on its own, and each run of
+/// the others; a test feeds its own.
 pub fn arriving<R>(arrival: Option<Arrival>, f: impl FnOnce() -> R) -> R {
     struct Restore(Option<Arrival>);
 
@@ -273,9 +282,9 @@ pub fn arriving<R>(arrival: Option<Arrival>, f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// Whether the run loop records `event`'s [`Arrival`] and hands it to the
-/// interface on its own: a mouse button's press or release, a finger's
-/// press, lift or loss.
+/// Whether the run loop hands `event` to the interface on its own, where
+/// and when it came in ([`Arrival`]): a mouse button's press or release, a
+/// finger's press, lift or loss.
 pub fn is_arrival(event: &Event) -> bool {
     matches!(
         event,
@@ -289,11 +298,10 @@ pub fn is_arrival(event: &Event) -> bool {
     )
 }
 
-/// The arrivals of `events`' button and touch events ([`is_arrival`]), in
-/// order, as the run loop's window state records them: the cursor
-/// `cursor` before the first event, following each move, leave and touch
-/// as it comes; no times. Public so a test harness dispatches as the run
-/// loop does.
+/// The arrivals of `events`, one each, as the run loop's window state
+/// records them: the cursor `cursor` before the first event, following each
+/// move, leave and touch as it comes; no times. Public so a test harness
+/// dispatches as the run loop does.
 pub fn arrivals(
     cursor: mouse::Cursor,
     events: &[Event],
@@ -301,7 +309,7 @@ pub fn arrivals(
     let mut cursor = cursor;
     events
         .iter()
-        .filter_map(|event| {
+        .map(|event| {
             match event {
                 Event::Mouse(mouse::Event::CursorMoved { position })
                 | Event::Touch(
@@ -315,16 +323,17 @@ pub fn arrivals(
                 }
                 _ => {}
             }
-            is_arrival(event).then_some(Some(Arrival { cursor, time: None }))
+            Some(Arrival { cursor, time: None })
         })
         .collect()
 }
 
 /// The cursor the widgets get with the event being handled: an inertia
-/// cancel's where its touch was ([`Wheel::position`]), a button or touch
-/// event's where the pointer was as it came in ([`Arrival::cursor`]), any
-/// other's `cursor`, the window's. The run loop's, public so a test
-/// harness dispatches as it does.
+/// cancel's where its touch was ([`Wheel::position`]), any other's where
+/// the pointer was as it came in, or the last of its run did
+/// ([`Arrival::cursor`]), and `cursor`, the window's, where that was not
+/// recorded. The run loop's, public so a test harness dispatches as it
+/// does.
 pub fn cursor(cursor: mouse::Cursor) -> mouse::Cursor {
     if let Some(position) = current().and_then(|wheel| wheel.position) {
         return mouse::Cursor::Available(position);
@@ -1047,12 +1056,14 @@ mod touches {
 
 /// Hands `events` to `update` in order, each wheel event in a call of its
 /// own with its gesture (the next of `wheels`, one per wheel event) as
-/// [`current`], and each button or touch event ([`is_arrival`]) in a call
-/// of its own with its arrival (the next of `arrivals`, one per such
-/// event) as [`arrival`], and merges what the calls return as one call
-/// over them all would have: any outdated, else the last cursor, the
-/// soonest redraw, the first input method enabled, any layout change. The
-/// run loop's dispatch, public so a test harness dispatches as it does.
+/// [`current`], each button or touch event ([`is_arrival`]) in a call of
+/// its own, and the events between them a run at a time; each call with
+/// the last arrival recorded of its events (of `arrivals`, one per event,
+/// none for those past their end) as [`arrival`]. Merges what the calls
+/// return as one call over them all would have: any outdated, else the last
+/// cursor, the soonest redraw, the first input method enabled, any layout
+/// change. The run loop's dispatch, public so a test harness dispatches as
+/// it does.
 pub fn update_each(
     events: &[Event],
     wheels: &[Option<Wheel>],
@@ -1067,37 +1078,36 @@ pub fn update_each(
         return update(events);
     }
     let mut wheels = wheels.iter().copied();
-    let mut arrivals = arrivals.iter().copied();
     let mut merged: Option<user_interface::State> = None;
     let mut statuses = Vec::with_capacity(events.len());
-    let mut rest = events;
-    while !rest.is_empty() {
-        let (state, run) = if is_wheel(&rest[0]) {
-            let wheel = wheels.next().flatten();
-            let (state, run) = with(wheel, || update(&rest[..1]));
-            rest = &rest[1..];
-            (state, run)
-        } else if is_arrival(&rest[0]) {
-            let arrival = arrivals.next().flatten();
-            let (state, run) = arriving(arrival, || update(&rest[..1]));
-            rest = &rest[1..];
-            (state, run)
+    let mut start = 0;
+    while start < events.len() {
+        let end = if alone(&events[start]) {
+            start + 1
         } else {
-            let end = rest.iter().position(alone).unwrap_or(rest.len());
-            let (state, run) = update(&rest[..end]);
-            rest = &rest[end..];
-            (state, run)
+            events[start..]
+                .iter()
+                .position(alone)
+                .map_or(events.len(), |run| start + run)
         };
+        let run = &events[start..end];
+        let wheel = if is_wheel(&run[0]) {
+            wheels.next().flatten()
+        } else {
+            None
+        };
+        let arrival = arrivals
+            .get(start..end.min(arrivals.len()))
+            .and_then(|run| run.iter().rev().find_map(|arrival| *arrival));
+        let (state, run) = with(wheel, || arriving(arrival, || update(run)));
+        start = end;
         statuses.extend(run);
         merged = Some(match merged {
             None => state,
             Some(before) => merge(before, state),
         });
     }
-    (
-        merged.unwrap_or(user_interface::State::Outdated),
-        statuses,
-    )
+    (merged.unwrap_or(user_interface::State::Outdated), statuses)
 }
 
 /// Two updates' states as one: see [`update_each`].
@@ -1141,7 +1151,7 @@ mod tests {
         Pointer, Vector, Wheel, arrival, arrivals, current, cursor, end_event,
         pinch_event, same_button, update_each,
     };
-    use crate::core::{Event, Point, mouse, touch};
+    use crate::core::{Event, Point, keyboard, mouse, touch};
     use crate::runtime::user_interface;
 
     const MS: Duration = Duration::from_millis(1);
@@ -1484,16 +1494,13 @@ mod tests {
     fn a_press_in_a_batch_is_handed_in_where_it_came_down() {
         let t = Instant::now();
         let events = [moved(10.0), PRESS, RELEASE, moved(30.0)];
-        let recorded = [
-            Some(Arrival {
+        let mut recorded = arrivals(at(0.0), &events);
+        for (n, time) in [(1, t), (2, t + 80 * MS)] {
+            recorded[n] = Some(Arrival {
                 cursor: at(10.0),
-                time: Some(t),
-            }),
-            Some(Arrival {
-                cursor: at(10.0),
-                time: Some(t + 80 * MS),
-            }),
-        ];
+                time: Some(time),
+            });
+        }
         let calls = calls(&events, &[], &recorded, at(30.0));
         let seen: Vec<_> = calls
             .iter()
@@ -1502,13 +1509,61 @@ mod tests {
         assert_eq!(
             seen,
             [
-                (vec![moved(10.0)], at(30.0), None),
-                (vec![PRESS], at(10.0), recorded[0]),
-                (vec![RELEASE], at(10.0), recorded[1]),
-                (vec![moved(30.0)], at(30.0), None),
+                (vec![moved(10.0)], at(10.0), recorded[0]),
+                (vec![PRESS], at(10.0), recorded[1]),
+                (vec![RELEASE], at(10.0), recorded[2]),
+                (vec![moved(30.0)], at(30.0), recorded[3]),
             ]
         );
         assert_eq!(super::arrival(), None, "none after");
+    }
+
+    // The moves before a button's or a wheel's event leave the pointer
+    // where they went, not where a later move took it: a drag's move handed
+    // in where the hand went after its release dragged on to there, and a
+    // wheel's event scrolled what the hand moved to after it.
+    #[test]
+    fn each_run_of_moves_leaves_the_pointer_where_its_last_went() {
+        let key = Event::Keyboard(keyboard::Event::ModifiersChanged(
+            keyboard::Modifiers::SHIFT,
+        ));
+        let events = [
+            scroll_event(),
+            moved(10.0),
+            moved(20.0),
+            key.clone(),
+            PRESS,
+            moved(40.0),
+            RELEASE,
+            Event::Mouse(mouse::Event::CursorLeft),
+            scroll_event(),
+            moved(90.0),
+        ];
+        let recorded = arrivals(at(3.0), &events);
+        let calls = calls(&events, &[None, None], &recorded, at(90.0));
+        let cursors: Vec<_> = calls
+            .iter()
+            .map(|(run, cursor, ..)| (run.len(), *cursor))
+            .collect();
+        assert_eq!(
+            cursors,
+            [
+                (1, at(3.0)),
+                (3, at(20.0)),
+                (1, at(20.0)),
+                (1, at(40.0)),
+                (1, at(40.0)),
+                (1, mouse::Cursor::Unavailable),
+                (1, mouse::Cursor::Unavailable),
+                (1, at(90.0)),
+            ]
+        );
+    }
+
+    fn scroll_event() -> Event {
+        Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Pixels { x: 0.0, y: 1.0 },
+        })
     }
 
     #[test]
@@ -1520,8 +1575,7 @@ mod tests {
     }
 
     // Wheels go on their own as before, with their gestures; a finger's
-    // press, lift and loss with their arrivals; a finger's move stays in
-    // its run.
+    // press, lift and loss too; a finger's move stays in its run.
     #[test]
     fn wheels_and_fingers_each_go_alone_with_their_own() {
         let finger = touch::Finger(1);
@@ -1560,33 +1614,30 @@ mod tests {
             lifted.clone(),
         ];
         let recorded = arrivals(at(0.0), &events);
+        let arrived = |x: f32| {
+            Some(Arrival {
+                cursor: at(x),
+                time: None,
+            })
+        };
         assert_eq!(
             recorded,
-            [
-                Some(Arrival {
-                    cursor: at(5.0),
-                    time: None
-                }),
-                Some(Arrival {
-                    cursor: at(9.0),
-                    time: None
-                }),
-            ]
+            [arrived(5.0), arrived(7.0), arrived(7.0), arrived(9.0)]
         );
         let calls = calls(&events, &[Some(wheel)], &recorded, at(9.0));
         let seen: Vec<_> = calls
             .iter()
-            .map(|(run, cursor, arrival, wheel)| {
-                (run.clone(), *cursor, arrival.is_some(), wheel.is_some())
+            .map(|(run, cursor, _, wheel)| {
+                (run.clone(), *cursor, wheel.is_some())
             })
             .collect();
         assert_eq!(
             seen,
             [
-                (vec![pressed], at(5.0), true, false),
-                (vec![slid], at(9.0), false, false),
-                (vec![scrolled], at(9.0), false, true),
-                (vec![lifted], at(9.0), true, false),
+                (vec![pressed], at(5.0), false),
+                (vec![slid], at(7.0), false),
+                (vec![scrolled], at(7.0), true),
+                (vec![lifted], at(9.0), false),
             ]
         );
     }
@@ -1611,18 +1662,30 @@ mod tests {
             [
                 Some(at(3.0)),
                 Some(at(20.0)),
+                Some(at(20.0)),
+                Some(mouse::Cursor::Unavailable),
                 Some(mouse::Cursor::Unavailable)
             ]
         );
     }
 
     // A button event with no arrival recorded (a harness's that records
-    // none) still goes alone, at the window's cursor.
+    // none) still goes alone, at the window's cursor; a run has the last
+    // recorded of its events' (text macOS inserts is given none).
     #[test]
     fn a_button_with_no_arrival_is_at_the_windows_cursor() {
         let calls = calls(&[moved(1.0), PRESS, moved(2.0)], &[], &[], at(2.0));
         assert_eq!(calls.len(), 3);
         assert_eq!((calls[1].1, calls[1].2), (at(2.0), None));
+        let mut recorded = arrivals(at(0.0), &[moved(1.0), moved(1.5), PRESS]);
+        recorded[1] = None;
+        let calls = self::calls(
+            &[moved(1.0), moved(1.5), PRESS],
+            &[],
+            &recorded,
+            at(9.0),
+        );
+        assert_eq!((calls[0].1, calls[1].1), (at(1.0), at(1.5)));
     }
 
     // winit's view makes its button of the `NSEvent`'s `buttonNumber`, and

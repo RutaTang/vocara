@@ -130,10 +130,10 @@ impl Frames {
 
     /// [`Frames::frame_messages`] for `events` as the run loop hands in a
     /// slow frame's batch: the pointer follows each move among them as it
-    /// comes and stays where they leave it; each event sees it there (the
-    /// window's cursor once the batch is in) but a button's or a finger's,
-    /// which sees it where it was as that event came in
-    /// (`iced_winit::gesture::Arrival`).
+    /// comes and stays where they leave it; a button's, a finger's or a
+    /// wheel's event sees it where it was as that event came in, and the
+    /// events between them, a run at a time, where the run left it
+    /// (`iced_winit::gesture::update_each`).
     pub fn frame_batch<'a, M>(
         &mut self,
         view: impl Into<Element<'a, M>>,
@@ -174,7 +174,7 @@ impl Frames {
             events.insert(0, move_to(start));
         }
         let renderer = &mut self.renderer;
-        // Each press and release where the pointer was as it came in.
+        // Where the pointer was as each came in.
         let arrivals = gesture::arrivals(mouse::Cursor::Available(start), &events);
         let _ = gesture::update_each(&events, wheels, &arrivals, |events| {
             ui.update(

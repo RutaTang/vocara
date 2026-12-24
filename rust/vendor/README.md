@@ -180,18 +180,20 @@ SkParagraph does), and keep the version iced's renderers use.
   iced hands a frame's events to the interface in one update with one
   cursor, where the pointer was once they were all in, so a slow frame's
   double click had its second press judged where the hand had moved on
-  to (a dialog's guard let it through to the button there). `src/lib.rs`
-  records, as each mouse button's press or release and each finger's
-  press, lift or loss is converted, the window's cursor then
-  (`gesture::Arrival`: winit moves the cursor to a press first, a touch
-  carries its place) and, on macOS, the time of the `NSEvent` AppKit is
-  dispatching when it is the one winit made the event of (its type and
-  `buttonNumber`, read before a control-click becomes the right button's;
-  `gesture::button_time`); `gesture::update_each` hands each such event
-  to the interface in an update of its own with its arrival set
-  (`gesture::arrival`), and `gesture::cursor` gives it the arrival's
-  cursor. The app times a pointer event by its arrival's time where there
-  is one (`pan_zoom::event_time`); off macOS winit drops the times.
+  to (a dialog's guard let it through to the button there), and a drag let
+  go went on to there. `src/lib.rs` records, as each event is converted,
+  the window's cursor then (`gesture::Arrival`: winit moves the cursor to
+  a press first, a touch carries its place) and, on macOS, the time of the
+  `NSEvent` AppKit is dispatching when it is the one winit made a mouse
+  button's event of (its type and `buttonNumber`, read before a
+  control-click becomes the right button's; `gesture::button_time`);
+  `gesture::update_each` hands each button's press or release and each
+  finger's press, lift or loss to the interface in an update of its own,
+  and the events between them a run at a time, each with the arrival of
+  its last event set (`gesture::arrival`), and `gesture::cursor` gives it
+  the arrival's cursor. The app times a pointer event by its arrival's
+  time where there is one (`pan_zoom::event_time`); off macOS winit drops
+  the times.
   `src/conversion.rs` hands a precise (pixel) delta over in logical
   pixels, as every other position: winit's are physical, so iced scrolled
   twice a trackpad's travel on a Retina screen. `Cargo.toml` adds the
@@ -292,7 +294,7 @@ loops as upstream's with the effects' branches added.
 
 Moving iced_winit to a new release: carry `src/gesture.rs` and the marked
 lines over; drop the logical pixel delta if upstream scales it, the
-arrivals if iced comes to hand each event its own cursor and time,
+arrivals if iced comes to hand each event its own cursor and time, the
 `occlusion` if it passes `Occluded` on, and the whole patch if winit and
 iced come to pass the momentum phase, the pinch and the trackpad's touches
 on, and `drop_pointer` if winit comes to report the

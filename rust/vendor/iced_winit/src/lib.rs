@@ -546,10 +546,9 @@ async fn run_instance<P>(
     // vocara: each wheel event's gesture, in order (`gesture`), and the
     // embedder state each window's scrolls run through.
     let mut wheels: Vec<(window::Id, Option<gesture::Wheel>)> = Vec::new();
-    // vocara: where the pointer was, and when, as each button and touch
-    // event came in, in order (`gesture::Arrival`).
-    let mut arrivals: Vec<(window::Id, Option<gesture::Arrival>)> =
-        Vec::new();
+    // vocara: where the pointer was, and when, as each of `events` came in,
+    // none for one it was not recorded for (`arrived`).
+    let mut arrivals: Vec<Option<gesture::Arrival>> = Vec::new();
     let mut embedders: FxHashMap<window::Id, gesture::Embedder> =
         FxHashMap::default();
     // vocara: each window's drag in from another app (`drop_pointer`).
@@ -831,6 +830,7 @@ async fn run_instance<P>(
                                     window,
                                     drop_pointer::cursor_moved(position),
                                     &mut events,
+                                    &mut arrivals,
                                 );
                             }
                         }
@@ -1285,6 +1285,7 @@ async fn run_instance<P>(
                                     window,
                                     drop_pointer::cursor_moved(position),
                                     &mut events,
+                                    &mut arrivals,
                                 );
                             }
                             window.state.update(
@@ -1311,6 +1312,12 @@ async fn run_instance<P>(
                             {
                                 wheels.push((id, Some(end)));
                                 events.push((id, gesture::end_event()));
+                                arrived(
+                                    &events,
+                                    &mut arrivals,
+                                    window.state.cursor(),
+                                    None,
+                                );
                             }
 
                             // vocara: a pinch, which iced drops, goes to
@@ -1324,6 +1331,12 @@ async fn run_instance<P>(
                             {
                                 wheels.push((id, Some(pinch)));
                                 events.push((id, gesture::pinch_event()));
+                                arrived(
+                                    &events,
+                                    &mut arrivals,
+                                    window.state.cursor(),
+                                    None,
+                                );
                             }
 
                             if let Some(event) = conversion::window_event(
@@ -1340,19 +1353,16 @@ async fn run_instance<P>(
                                 ) {
                                     wheels.push((id, wheel));
                                 }
-                                // vocara: one arrival per button and touch
-                                // event: the cursor once it is in (winit
-                                // moved it there first; a touch moves it).
-                                if gesture::is_arrival(&event) {
-                                    arrivals.push((
-                                        id,
-                                        Some(gesture::Arrival {
-                                            cursor: window.state.cursor(),
-                                            time: button_time,
-                                        }),
-                                    ));
-                                }
                                 events.push((id, event));
+                                // vocara: its arrival, the cursor once it
+                                // is in (winit moves it there before a
+                                // press or release; a touch moves it).
+                                arrived(
+                                    &events,
+                                    &mut arrivals,
+                                    window.state.cursor(),
+                                    button_time,
+                                );
                             }
 
                             if around == drop_pointer::Around::LeaveAfter {
@@ -1362,6 +1372,7 @@ async fn run_instance<P>(
                                     window,
                                     drop_pointer::cursor_left(),
                                     &mut events,
+                                    &mut arrivals,
                                 );
                             }
                         }
@@ -1380,19 +1391,30 @@ async fn run_instance<P>(
                         }
 
                         let mut uis_stale = false;
+                        // vocara: one arrival for each event.
+                        arrivals.resize(events.len(), None);
 
                         for (id, window) in window_manager.iter_mut() {
                             let interact_span = debug::interact(id);
                             let mut window_events = vec![];
+                            // vocara: the window's events' arrivals.
+                            let mut window_arrivals = vec![];
+                            let mut others = vec![];
+                            let mut others_arrivals = vec![];
 
-                            events.retain(|(window_id, event)| {
-                                if *window_id == id {
-                                    window_events.push(event.clone());
-                                    false
+                            for ((window_id, event), arrival) in
+                                events.drain(..).zip(arrivals.drain(..))
+                            {
+                                if window_id == id {
+                                    window_events.push(event);
+                                    window_arrivals.push(arrival);
                                 } else {
-                                    true
+                                    others.push((window_id, event));
+                                    others_arrivals.push(arrival);
                                 }
-                            });
+                            }
+                            events = others;
+                            arrivals = others_arrivals;
 
                             // vocara: the window's wheel events'
                             // gestures, in order.
@@ -1401,19 +1423,6 @@ async fn run_instance<P>(
                             wheels.retain(|(window_id, wheel)| {
                                 if *window_id == id {
                                     window_wheels.push(*wheel);
-                                    false
-                                } else {
-                                    true
-                                }
-                            });
-
-                            // vocara: the window's button and touch
-                            // events' arrivals, in order.
-                            let mut window_arrivals = vec![];
-
-                            arrivals.retain(|(window_id, arrival)| {
-                                if *window_id == id {
-                                    window_arrivals.push(*arrival);
                                     false
                                 } else {
                                     true
@@ -1450,8 +1459,9 @@ async fn run_instance<P>(
                             }
 
                             // vocara: each wheel event on its own, its
-                            // gesture `gesture::current`, and each button
-                            // and touch event, its arrival
+                            // gesture `gesture::current`, each button and
+                            // touch event too, and the events between them
+                            // a run at a time, their arrival
                             // `gesture::arrival`.
                             let (ui_state, statuses) = gesture::update_each(
                                 &window_events,
@@ -1461,9 +1471,9 @@ async fn run_instance<P>(
                                     interface.update(
                                         events,
                                         // vocara: an inertia cancel where
-                                        // its touch was, a button or touch
-                                        // event where the pointer was as
-                                        // it came in.
+                                        // its touch was, any other event
+                                        // where the pointer was as it came
+                                        // in.
                                         gesture::cursor(window.state.cursor()),
                                         &mut window.renderer,
                                         &mut clipboard,
@@ -1621,6 +1631,7 @@ fn synthesize<P, C>(
     window: &mut window::Window<P, C>,
     event: winit::event::WindowEvent,
     events: &mut Vec<(window::Id, core::Event)>,
+    arrivals: &mut Vec<Option<gesture::Arrival>>,
 ) where
     P: Program,
     C: Compositor<Renderer = P::Renderer>,
@@ -1633,7 +1644,22 @@ fn synthesize<P, C>(
         window.state.modifiers(),
     ) {
         events.push((id, event));
+        arrived(events, arrivals, window.state.cursor(), None);
     }
+}
+
+/// vocara: records where the pointer was, `cursor`, and when (`time`), as
+/// the last of `events` came in, in `arrivals`, which has one for each of
+/// them: none for those pushed since its last that it was not recorded for
+/// (what a window action reports, text macOS inserted).
+fn arrived(
+    events: &[(window::Id, core::Event)],
+    arrivals: &mut Vec<Option<gesture::Arrival>>,
+    cursor: core::mouse::Cursor,
+    time: Option<Instant>,
+) {
+    arrivals.resize(events.len().saturating_sub(1), None);
+    arrivals.push(Some(gesture::Arrival { cursor, time }));
 }
 
 /// Builds a window's [`UserInterface`] for the [`Program`].
