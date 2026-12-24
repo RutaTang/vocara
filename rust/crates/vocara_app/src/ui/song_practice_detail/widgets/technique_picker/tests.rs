@@ -190,8 +190,9 @@ fn the_search_matches_names_aliases_and_tags_in_any_case() {
 
 // The list came in the library's order, the technique changed last
 // first: it read as no order at all where one looks for a name, and moved
-// a technique each time it was edited. It reads by name, A to Z whatever
-// the case.
+// a technique each time it was edited. It reads by name, whatever its case
+// and accents, its numbers by their value (`NameOrder`): by lower case
+// alone, "Émission" came after "Vocal fry", and "Drill 10" before "Drill 2".
 #[test]
 fn the_list_reads_by_name() {
     let picker = loaded(Some(vec![
@@ -199,8 +200,27 @@ fn the_list_reads_by_name() {
         technique("t2", "Belt", &[], &[]),
         technique("t3", "Vocal fry", &[], &[]),
         technique("t4", "cry", &[], &[]),
+        technique("t5", "Drill 10", &[], &[]),
+        technique("t6", "Émission", &[], &[]),
+        technique("t7", "Drill 2", &[], &[]),
+        // One name twice: by their ids.
+        technique("t8", "cry", &[], &[]),
     ]));
-    assert_eq!(names(&picker), ["Belt", "cry", "twang", "Vocal fry"]);
+    assert_eq!(
+        names(&picker),
+        [
+            "Belt",
+            "cry",
+            "cry",
+            "Drill 2",
+            "Drill 10",
+            "Émission",
+            "twang",
+            "Vocal fry"
+        ]
+    );
+    let ids: Vec<&str> = picker.filtered().iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids[1..3], ["t4", "t8"]);
     // The first row is the one Return picks.
     assert_eq!(picker.highlighted().map(|t| t.id.as_str()), Some("t2"));
 }

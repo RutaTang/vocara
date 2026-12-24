@@ -789,6 +789,26 @@ fn the_new_technique_dialog_refuses_a_name_the_library_has() {
     );
 }
 
+// The names' one rule (`util::name::same_name`), not lower case alone: a
+// decomposed "é", as a file's name gives it, is the composed one typed.
+#[test]
+fn a_new_technique_refuses_a_name_that_only_is_typed_another_way() {
+    use crate::ui::core::widgets::confirm_dialog::Message as DialogMessage;
+    let mut h = Harness::library(vec![stored("Caf\u{E9} chantant", &[])]);
+    h.settle();
+    h.send(Message::NewTechnique);
+    let Some(DialogRequest {
+        dialog: Dialog::NewTechnique(mut d),
+        ..
+    }) = h.dialog.take()
+    else {
+        panic!("the new-technique dialog");
+    };
+    d.update(DialogMessage::Input("Cafe\u{301}  Chantant".into()));
+    assert_eq!(d.update(DialogMessage::Confirm), None, "refused");
+    assert!(d.error().is_some());
+}
+
 // The dialog checks the list as loaded: before the first read lands (or
 // after it failed) it is empty, and any name passed, so a second "Twang"
 // was made. The create checks the store, and the dialog comes back over the

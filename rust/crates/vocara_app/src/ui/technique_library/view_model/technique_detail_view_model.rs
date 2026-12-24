@@ -123,6 +123,7 @@ use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::dart_num::clamp_i64;
 use vocara_model::util::id::new_id;
 use vocara_model::util::lru_bytes_cache::{analysis_cache_budget, LruBytesCache};
+use vocara_model::util::name::same_name;
 use vocara_model::util::{dart_path, dart_string};
 use vocara_services::app_settings_service::AppSettingsService;
 use vocara_services::audio_exporter::{AudioExporter, PickError};
@@ -149,7 +150,6 @@ use vocara_store::sync::sync_row::FieldClocks as BaseHashes;
 
 use crate::services::Services;
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
-use crate::ui::technique_library::view_model::technique_library_view_model::same_name;
 use crate::util::command::{Command, Command0};
 use crate::util::ActionError;
 

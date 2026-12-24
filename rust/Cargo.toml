@@ -60,6 +60,9 @@ bytes = "1.9"
 # Word boundaries (UAX #29) for the text fields' right-click word selection;
 # iced's own fields segment with it.
 unicode-segmentation = "1"
+# Canonical composition, for comparing names (vocara_model::util::name): a
+# decomposed "é", as a file's name gives it, is the composed one typed.
+unicode-normalization = "0.1"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

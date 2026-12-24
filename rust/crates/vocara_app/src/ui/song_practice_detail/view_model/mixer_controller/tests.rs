@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use vocara_model::models::audio_fx::{FxKind, ReverbSettings, TrackFx, TrackSend, SEND_OFF_DB};
-use vocara_model::models::audio_track::{AudioClip, AudioTrack, AudioTrackKind};
+use vocara_model::models::audio_track::{AudioClip, AudioTrack, AudioTrackKind, TAKE_COLORS};
 use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::practice_note::PracticeNote;
 use vocara_model::models::song_practice::SongPractice;
@@ -1017,6 +1017,24 @@ fn create_bus_appends_a_default_named_bus_and_selects_it_through_the_host_hook()
     assert_eq!(h.s.selected_buses, [id]);
 }
 
+// Every new bus showed the one colour of a bus with none: lanes, strips and
+// the inspector told them apart by name alone.
+#[test]
+fn a_new_bus_gets_the_next_colour_of_the_palette() {
+    let [coral, ochre, _, periwinkle, lilac] = TAKE_COLORS;
+    let mut h = host(vec![], vec![]);
+    for _ in 0..4 {
+        h.create_bus("");
+    }
+    let colors: Vec<_> = h
+        .practice()
+        .fx_buses
+        .iter()
+        .map(|b| b.color_value)
+        .collect();
+    assert_eq!(colors, [periwinkle, lilac, coral, ochre].map(Some));
+}
+
 #[test]
 fn create_bus_without_a_practice_creates_nothing() {
     let mut h = Host::new(None);
@@ -1048,6 +1066,17 @@ fn a_second_copy_of_a_bus_gets_a_name_of_its_own() {
 }
 
 #[test]
+fn a_buss_copy_is_never_named_what_a_rename_would_refuse() {
+    // Compared exactly, the copy of "Verb" beside a "verb copy" was
+    // "Verb copy".
+    let mut h = host(vec![], vec![bus("busA"), bus("busB")]);
+    h.edit(|m, s| m.rename_bus(s, "busA", "Verb"));
+    h.edit(|m, s| m.rename_bus(s, "busB", "verb copy"));
+    h.edit(|m, s| m.duplicate_bus(s, "busA"));
+    assert_eq!(h.bus_names(), ["Verb", "Verb copy 2", "verb copy"]);
+}
+
+#[test]
 fn a_bus_is_renamed_to_its_trimmed_name_and_never_to_nothing() {
     let mut h = host(vec![], vec![bus("busA")]);
     h.edit(|m, s| m.rename_bus(s, "busA", "  Verb \u{FEFF}"));
@@ -1072,6 +1101,10 @@ fn a_bus_is_never_renamed_to_another_buss_name() {
     // Its own name in another case is a plain rename.
     h.edit(|m, s| m.rename_bus(s, "busA", "VERB"));
     assert_eq!(h.bus("busA").name, "VERB");
+    // The names' one rule (`util::name::same_name`), not lower case alone.
+    h.edit(|m, s| m.rename_bus(s, "busA", "Straße  hall"));
+    h.edit(|m, s| m.rename_bus(s, "busB", "STRASSE HALL"));
+    assert_eq!(h.bus("busB").name, "busB");
 }
 
 // --- bus solo --------------------------------------------------------------------

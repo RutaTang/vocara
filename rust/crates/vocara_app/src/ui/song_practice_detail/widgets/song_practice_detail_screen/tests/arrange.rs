@@ -502,6 +502,12 @@ fn a_name_dialog_refuses_another_interpretations_or_buss_name() {
         panic!("a prompt");
     };
     assert!(rename.refusal(" soft ").is_some());
+    assert!(rename.refusal("Ｓoft").is_none(), "another name to the eye");
+    assert!(rename
+        .clone()
+        .taken([("Straße".into(), "taken".into())])
+        .refusal("STRASSE")
+        .is_some());
     assert_eq!(rename.refusal("BELTED"), None, "its own name");
     h.click("Belted");
     h.send(Message::InterpretationMenu(InterpretationAction::Create));
@@ -539,6 +545,81 @@ fn a_name_dialog_refuses_another_interpretations_or_buss_name() {
         panic!("a prompt");
     };
     assert_eq!(rename.refusal("Take 1"), None, "takes may share a name");
+}
+
+// A name dialog holds the names taken as it opens. One another device brings
+// meanwhile was refused only once the dialog had closed, in a toast, and
+// the name typed was gone: the dialog opens again over it, saying why.
+#[test]
+fn a_name_taken_while_its_dialog_was_open_is_asked_again_over_what_was_typed() {
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.versions = vec![Arc::new(TakeVersion::new("v1", "Belted", at()))];
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    // The bus, the interpretation come in under the open dialog.
+    let new_bus = |h: &mut Harness| {
+        h.send(Message::NewBus);
+        h.settle();
+    };
+    new_bus(&mut h);
+    let bus = h.practice().fx_buses[0].id.clone();
+    let again = |h: &Harness, title: &str, typed: &str| {
+        let Dialog::Prompt(prompt) = h.dialog() else {
+            panic!("a prompt");
+        };
+        assert_eq!(prompt.title, title);
+        assert_eq!(prompt.initial.as_deref(), Some(typed));
+        assert!(prompt.refusal(typed).is_some(), "says why");
+    };
+    h.send(Message::RenameBus(bus));
+    let asked = h.dialog.take();
+    new_bus(&mut h);
+    h.dialog = asked;
+    h.answer(DialogResult::Text(Some("BUS 2".into())));
+    h.settle();
+    again(&h, "Rename bus", "BUS 2");
+    let names = |h: &Harness| -> Vec<String> {
+        let buses = &h.practice().fx_buses;
+        buses.iter().map(|b| b.name.clone()).collect()
+    };
+    assert_eq!(names(&h), ["Bus 1", "Bus 2"]);
+    // Another name from there renames it.
+    h.answer(DialogResult::Text(Some("Verb".into())));
+    h.settle();
+    assert!(h.dialog.is_none());
+    assert_eq!(names(&h), ["Verb", "Bus 2"]);
+
+    let open = |h: &mut Harness, action| {
+        h.click(&h.practice().active_version().expect("one").name.clone());
+        h.send(Message::InterpretationMenu(action));
+        h.dialog.take()
+    };
+    let create = open(&mut h, InterpretationAction::Create);
+    h.dialog = open(&mut h, InterpretationAction::Create);
+    h.answer(DialogResult::Text(Some("Soft".into())));
+    h.settle();
+    h.dialog = create;
+    h.answer(DialogResult::Text(Some(" soft".into())));
+    h.settle();
+    again(&h, "New interpretation", " soft");
+    h.answer(DialogResult::Text(None));
+    let rename = open(&mut h, InterpretationAction::Rename);
+    h.dialog = open(&mut h, InterpretationAction::Create);
+    h.answer(DialogResult::Text(Some("Bright".into())));
+    h.settle();
+    h.dialog = rename;
+    h.answer(DialogResult::Text(Some("bright".into())));
+    h.settle();
+    again(&h, "Rename interpretation", "bright");
+    let versions: Vec<String> = h
+        .practice()
+        .versions
+        .iter()
+        .map(|v| v.name.clone())
+        .collect();
+    assert_eq!(versions, ["Belted", "Soft", "Bright"]);
 }
 
 // A double click on a take's name in its header asks for its new name.

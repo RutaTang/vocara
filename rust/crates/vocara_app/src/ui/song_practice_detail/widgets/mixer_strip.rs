@@ -62,6 +62,7 @@
 mod tests;
 
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -85,7 +86,7 @@ use vocara_services::app_settings_service::AppSettingsService;
 use super::left_panel::MASTER;
 use super::mixer_shared::{keyed_row, menu_width, tap, MenuItem, Opens, PopupMenu};
 use super::track_context_menu::{
-    bus_context_menu, strip_track_menu, BusAction, BusMenu, TrackAction, TrackMenu,
+    bus_context_menu, strip_track_menu, BusAction, BusMenu, BusSubtitles, TrackAction, TrackMenu,
 };
 use super::track_row::{bus_auto_color, bus_color, colour_menu, take_color};
 use crate::ui::core::theme::{self, alpha, font, radius, type_scale, Studio};
@@ -116,6 +117,10 @@ pub struct MixerStrip<'a> {
     pub tracks: &'a [Arc<AudioTrack>],
     /// `vm.mixer.fxBuses`.
     pub buses: &'a [Arc<FxBus>],
+    /// Every take of the practice, of the interpretations not shown too, for
+    /// what tells two buses of one name apart in the output menus
+    /// ([`BusSubtitles`]).
+    pub takes: &'a [Arc<AudioTrack>],
     /// `vm.mixer.supportsEffects`: the mic-input strip, the bus section and
     /// the add-bus tile are only meaningful on the native engine (device I/O,
     /// monitoring, effects).
@@ -309,6 +314,7 @@ impl<'a> MixerStrip<'a> {
         Self {
             tracks,
             buses,
+            takes: tracks,
             supports_effects: false,
             selected_track_id: None,
             selected_bus_id: None,
@@ -334,6 +340,7 @@ impl<'a> MixerStrip<'a> {
             .style(theme::fill(DESK))
             .into();
         }
+        let told_apart = Rc::new(BusSubtitles::of(buses, self.takes));
         let mut desk = keyed_row().height(Length::Fill).padding(DESK_PADDING);
         // The input strip: the live input's meter, record gain and monitor
         // (hear-yourself) gain, record and input monitoring. Only
@@ -350,7 +357,13 @@ impl<'a> MixerStrip<'a> {
             let routes: &[Arc<FxBus>] = if t.is_backing() { &[] } else { buses };
             desk = desk.push(
                 StripKey::Track(id_key(&t.id)),
-                gap_after(track_channel(t, track_accent(t), selected, routes)),
+                gap_after(track_channel(
+                    t,
+                    track_accent(t),
+                    selected,
+                    routes,
+                    Rc::clone(&told_apart),
+                )),
             );
         }
         // FX buses (DAW groups). Only meaningful on the native effects
@@ -361,7 +374,7 @@ impl<'a> MixerStrip<'a> {
                 let selected = self.selected_bus_id == Some(b.id.as_str());
                 desk = desk.push(
                     StripKey::Bus(id_key(&b.id)),
-                    gap_after(bus_channel(b, selected, buses)),
+                    gap_after(bus_channel(b, selected, buses, Rc::clone(&told_apart))),
                 );
             }
         }
@@ -801,6 +814,7 @@ fn track_channel<'a>(
     accent: Color,
     selected: bool,
     buses: &'a [Arc<FxBus>],
+    told_apart: Rc<BusSubtitles>,
 ) -> Element<'a, Message> {
     let id = t.id.as_str();
     let body = strip_body(move |squeezed| {
@@ -823,6 +837,7 @@ fn track_channel<'a>(
                             bus_id: Some(b.id.clone()),
                         }],
                     )
+                    .subtitle(told_apart.get(b))
                     .selected(routed == Some(b.id.as_str())),
                 );
             }
@@ -907,7 +922,12 @@ fn track_channel<'a>(
 /// inspector), mute/solo, pan, fader, output routing; rename and delete on
 /// a right click, at the click (anchored below this full-height strip, the
 /// menu opened at the bottom of the mixer).
-fn bus_channel<'a>(b: &'a FxBus, selected: bool, buses: &'a [Arc<FxBus>]) -> Element<'a, Message> {
+fn bus_channel<'a>(
+    b: &'a FxBus,
+    selected: bool,
+    buses: &'a [Arc<FxBus>],
+    told_apart: Rc<BusSubtitles>,
+) -> Element<'a, Message> {
     let id = b.id.as_str();
     let body = strip_body(move |squeezed| {
         let mut options = vec![MenuItem::new(
@@ -932,6 +952,7 @@ fn bus_channel<'a>(b: &'a FxBus, selected: bool, buses: &'a [Arc<FxBus>]) -> Ele
                         output_bus_id: Some(other.id.clone()),
                     }],
                 )
+                .subtitle(told_apart.get(other))
                 .selected(b.output_bus_id.as_deref() == Some(other.id.as_str())),
             );
         }

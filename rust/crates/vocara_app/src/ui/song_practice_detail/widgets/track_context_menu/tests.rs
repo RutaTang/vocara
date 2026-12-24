@@ -8,8 +8,8 @@ use iced::widget::{column, container};
 use iced::{keyboard, Settings};
 use iced_test::simulator;
 use std::sync::Arc;
-use vocara_model::models::audio_fx::TrackFx;
-use vocara_model::models::audio_track::AudioTrack;
+use vocara_model::models::audio_fx::{TrackFx, TrackSend};
+use vocara_model::models::audio_track::{AudioTrack, AudioTrackKind};
 use vocara_model::util::dart_date_time::DateTime;
 
 use super::*;
@@ -1156,4 +1156,40 @@ fn a_cluster_list_grows_to_its_rows_keeps_each_time_and_cuts_its_text_at_the_end
     assert!(scrolls);
     let cap = scrolling_list_cap(MENU_MAX_HEIGHT - 2.0 * MENU_PADDING);
     assert_eq!((cap / MENU_ROW_HEIGHT).fract(), 0.5, "{cap}");
+}
+
+// Two devices each made a "Bus 1" offline, and the output and send menus
+// listed both by that name alone.
+#[test]
+fn buses_of_one_name_are_told_apart_by_what_feeds_them_then_by_their_place() {
+    let bus = |id: &str, name: &str| FxBus::new(id, name, TrackFx::flat());
+    let take = |id: &str, to: Option<&str>, sends: &[&str]| {
+        let mut t = AudioTrack::new(id, AudioTrackKind::Vocal, id, at());
+        t.bus_id = to.map(str::to_string);
+        t.sends = sends.iter().map(|b| TrackSend::new(*b, 0.0)).collect();
+        Arc::new(t)
+    };
+    let mut verb = bus("verb", "Verb");
+    verb.output_bus_id = Some("a".into());
+    let buses: Vec<Arc<FxBus>> = [bus("a", "Bus 1"), bus("b", "bus  1"), verb]
+        .into_iter()
+        .map(Arc::new)
+        .collect();
+    let says = |takes: &[Arc<AudioTrack>], i: usize| BusSubtitles::of(&buses, takes).get(&buses[i]);
+    let takes = [take("t1", Some("a"), &[]), take("t2", None, &["a", "b"])];
+    assert_eq!(says(&takes, 0).as_deref(), Some("1 take, 1 bus and 1 send"));
+    assert_eq!(says(&takes, 1).as_deref(), Some("1 send"));
+    // No other bus has its name.
+    assert_eq!(says(&takes, 2), None);
+    // Fed alike, they go by their place, as the mixer stands them.
+    let buses = [bus("a", "Bus 1"), bus("b", "Bus 1")].map(Arc::new);
+    let told = BusSubtitles::of(&buses, &[]);
+    assert_eq!(
+        told.get(&buses[0]).as_deref(),
+        Some("Nothing routed to it \u{b7} 1 of 2")
+    );
+    assert_eq!(
+        told.get(&buses[1]).as_deref(),
+        Some("Nothing routed to it \u{b7} 2 of 2")
+    );
 }
