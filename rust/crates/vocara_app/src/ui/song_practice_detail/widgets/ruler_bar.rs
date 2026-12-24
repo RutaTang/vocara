@@ -112,8 +112,9 @@ pub struct RulerBar {
     pub loop_end_ms: i64,
     /// `playback.loopEnabled`: the band shows while it loops.
     pub loop_enabled: bool,
-    /// Where the song ends (the practice's timeline), drawn as a line where
-    /// it is inside the view; 0 for none.
+    /// Where the song ends (its last take or backing clip, short of the
+    /// timeline's tail), drawn as a line where it is inside the view; 0 for
+    /// none.
     pub song_end_ms: i64,
 }
 

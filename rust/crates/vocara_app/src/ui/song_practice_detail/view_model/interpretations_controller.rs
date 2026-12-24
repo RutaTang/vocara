@@ -571,8 +571,8 @@ impl InterpretationsController {
             paths,
         });
         // Its takes went with it: left as it was, the timeline ran on over
-        // nothing past what is left, where Home's card and the next opening
-        // fitted it to that.
+        // nothing past what is left, where the next opening fitted it to
+        // that.
         vec![
             InterpretationsEffect::FitTimeline,
             InterpretationsEffect::Resync(op),

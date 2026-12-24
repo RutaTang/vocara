@@ -17,6 +17,26 @@ fn stripe(h: &Harness, name: &str) -> [u8; 4] {
         .pixel(x as usize, label.center_y() as usize)
 }
 
+// The ruler's line at the song's end stood at the end of the timeline, its
+// tail and all (so off the view): it stands where the last clip ends, the end
+// the time display reads.
+#[test]
+fn the_rulers_song_end_is_where_the_last_clip_ends() {
+    let h = Harness::open(Setup {
+        practice: practice(vec![take("t1", "Take 1")]),
+        ..Setup::default()
+    });
+    let p = h.practice();
+    let end = p.vocal_tracks[0].clips[0].duration_ms;
+    let timeline = p.timeline_duration_ms;
+    assert!(end > 0 && timeline > end, "{end} ms on {timeline}");
+    let ruler = h.screen.ruler(p, timeline, 0);
+    assert_eq!(
+        (ruler.song_end_ms, ruler.timeline_duration_ms),
+        (end, timeline)
+    );
+}
+
 // Duplicating Take 1 turned Take 2 from ochre to sage, and a reorder
 // recoloured the takes the same way: a take's colour was its place.
 #[test]

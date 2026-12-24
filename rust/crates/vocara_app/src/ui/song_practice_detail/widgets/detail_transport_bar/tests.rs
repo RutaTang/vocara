@@ -420,14 +420,14 @@ fn busy_shows_the_spinner_and_the_transport_stays_put() {
 // ------------------------------------------------------- the time display
 
 #[test]
-fn the_time_display_reads_the_playhead_over_the_timeline() {
+fn the_time_display_reads_the_playhead_over_the_songs_length() {
     let p = practice(&["t1"], "Hai Kuo");
     let mut ui = pump(TransportBar {
         position: Duration::from_millis(61_560),
         ..bar(&p)
     });
     assert!(ui.find("01:01.5").is_ok());
-    assert!(ui.find("00:30.0").is_ok());
+    assert!(ui.find("00:04.0").is_ok());
     assert_eq!(time_text(0), "00:00.0");
     // The tenth is truncated, never rounded up.
     assert_eq!(time_text(59_999), "00:59.9");
@@ -439,6 +439,39 @@ fn the_time_display_reads_the_playhead_over_the_timeline() {
         time_display(Duration::from_millis(12_400), 48_000),
         ("00:12.4".to_string(), "00:48.0".to_string())
     );
+}
+
+// The total was the timeline's length, which runs on past the audio: a 60 s
+// song read 01:09.0, 01:43.5 with a lyric line timed 1:30, and an empty one
+// 00:20.0.
+#[test]
+fn the_time_displays_total_is_where_the_audio_ends() {
+    use vocara_model::models::lyric_line::LyricLine;
+    let mut p = practice(&["t1"], "Hai Kuo");
+    let mut take = (*p.vocal_tracks[0])
+        .clone()
+        .with_audio("/t1.wav", 0, 60_000, vec![]);
+    take.version_id = p.vocal_tracks[0].version_id.clone();
+    p.vocal_tracks = vec![Arc::new(take)];
+    p.lyrics = vec![LyricLine::new("late", Some(90_000))];
+    p.timeline_duration_ms = p.opening_timeline_ms();
+    assert_eq!(p.timeline_duration_ms, 103_500);
+    assert_eq!(song_length_ms(&bar(&p)), 60_000);
+    assert!(pump(bar(&p)).find("01:00.0").is_ok());
+
+    // Recording past that end, the song is as long as it has got.
+    let recording = |ms, is_recording| TransportBar {
+        position: Duration::from_millis(ms),
+        is_recording,
+        ..bar(&p)
+    };
+    assert_eq!(song_length_ms(&recording(70_000, true)), 70_000);
+    assert_eq!(song_length_ms(&recording(30_000, true)), 60_000);
+    assert_eq!(song_length_ms(&recording(70_000, false)), 60_000);
+
+    let mut empty = practice(&[], "Hai Kuo");
+    empty.timeline_duration_ms = empty.opening_timeline_ms();
+    assert_eq!(song_length_ms(&bar(&empty)), 0);
 }
 
 /// The time display's playhead reading's width for `content`.

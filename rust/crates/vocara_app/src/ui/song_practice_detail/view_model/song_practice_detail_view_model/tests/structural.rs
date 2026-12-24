@@ -1060,11 +1060,10 @@ fn after_a_delete_a_reopen_fits_the_timeline_and_the_ruler_and_the_loop_agree() 
 }
 
 // The timeline only ever grows under a move, so that a move cannot rescale
-// it under the drag. A reopen lays it out on what the practice holds, as
-// Home's card shows it (kept as the page was left, the page disagreed with
-// the card): the room a move left past the content is gone, but every drop
-// into the tail grows the timeline by a tail again, so a clip dragged left
-// is dragged back a tail at a time.
+// it under the drag. A reopen lays it out on what the practice holds: the
+// room a move left past the content is gone, but every drop into the tail
+// grows the timeline by a tail again, so a clip dragged left is dragged back
+// a tail at a time.
 #[test]
 fn a_move_never_shrinks_the_timeline_and_a_reopen_lays_it_out_afresh() {
     let (f, mut s) = Fixture::open(Setup {
@@ -1091,8 +1090,7 @@ fn a_move_never_shrinks_the_timeline_and_a_reopen_lays_it_out_afresh() {
 
 // What the practice holds reached into the tail without passing the end
 // (notes added at the very end), and the timeline grew only once it did:
-// the page gave the content no tail, where Home's card and the next
-// opening did.
+// the page gave the content no tail, where the next opening did.
 #[test]
 fn content_reaching_into_the_tail_grows_the_timeline_by_a_tail() {
     let (_f, mut s) = Fixture::open(Setup {
@@ -1360,9 +1358,9 @@ fn edit_take(p: &mut SongPractice, edit: impl FnOnce(&mut AudioTrack)) {
 
 // Over a 24 s backing, a note at 27 s, a technique marker at 26 s and a lyric
 // line timed at 25 s grew the page. Deleted on another device, they left it
-// there over nothing (Home's card and a reopen fitted it to what was left),
-// though the same deletes here fit it. A line tapped earlier there is a
-// move, which never shrinks the timeline.
+// there over nothing (a reopen fitted it to what was left), though the same
+// deletes here fit it. A line tapped earlier there is a move, which never
+// shrinks the timeline.
 #[test]
 fn marks_deleted_on_another_device_past_the_audio_fit_the_timeline() {
     use vocara_model::models::lyric_line::LyricLine;

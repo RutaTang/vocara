@@ -268,8 +268,21 @@ pub fn time_text(ms: i64) -> String {
     format!("{minutes:02}:{seconds:02}.{tenth}")
 }
 
-/// The time display's two readings: the playhead and the timeline's
-/// length.
+/// The song's length as the time display reads it: where the last take or
+/// backing clip ends ([`SongPractice::content_end_ms`]), as Home's card has
+/// it, and 0 with no audio. Not the timeline's, which runs on past the audio
+/// (a 60 s song read 01:09, an empty one 00:20). A take being recorded past
+/// that end is the song's end as it goes: the playhead is its record head.
+pub fn song_length_ms(bar: &TransportBar<'_>) -> i64 {
+    let end = bar.practice.content_end_ms();
+    if bar.is_recording {
+        end.max(i64::try_from(bar.position.as_millis()).unwrap_or(i64::MAX))
+    } else {
+        end
+    }
+}
+
+/// The time display's two readings: the playhead and the song's length.
 pub fn time_display(position: Duration, total_duration_ms: i64) -> (String, String) {
     (
         time_text(i64::try_from(position.as_millis()).unwrap_or(i64::MAX)),
@@ -397,7 +410,7 @@ pub fn detail_transport_bar<'a>(bar: TransportBar<'a>) -> Element<'a, Message> {
             Some(Message::ToggleFollowCursor),
             bar.follow_cursor,
         ));
-    let (now, total) = time_display(bar.position, practice.timeline_duration_ms);
+    let (now, total) = time_display(bar.position, song_length_ms(&bar));
     // Input monitoring arms the mic (its meter and levels live in the
     // mixer's input strip).
     let recording = ToolbarGroup::new()
