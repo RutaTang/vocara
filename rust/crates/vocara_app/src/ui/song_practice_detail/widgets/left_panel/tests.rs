@@ -190,12 +190,17 @@ fn ui() -> LiveUi {
     LiveUi::new(WINDOW)
 }
 
-/// Whether the strip is the scrolling column.
+/// Whether the strip's scroll view has more than it shows.
 fn scrolls(ui: &mut LiveUi, vm: &Vm) -> bool {
     let mut found = false;
     let _ = ui.find(vm.view(), |candidate: Candidate<'_>| {
-        if let Candidate::Scrollable { .. } = candidate {
-            found = true;
+        if let Candidate::Scrollable {
+            bounds,
+            content_bounds,
+            ..
+        } = candidate
+        {
+            found |= content_bounds.height > bounds.height + 0.01;
         }
         None::<()>
     });
@@ -221,10 +226,7 @@ fn scroll_to_m_and_tap(vm: &Vm) -> Vec<Message> {
     let mut ui = ui();
     assert!(scrolls(&mut ui, vm), "a short strip scrolls");
     ui.point_at(Point::new(100.0, 100.0));
-    let scroll = Event::Mouse(mouse::Event::WheelScrolled {
-        delta: mouse::ScrollDelta::Lines { x: 0.0, y: -100.0 },
-    });
-    assert!(ui.run(vm.view(), [scroll]).is_empty());
+    assert!(ui.run(vm.view(), [wheel(-100.0)]).is_empty());
     let (_, _, visible) = texts(&mut ui, vm.view())
         .into_iter()
         .find(|(c, _, _)| c == "M")
@@ -306,6 +308,111 @@ fn a_tall_strip_pins_its_footer() {
     // The footer sits at the bottom of the window-tall panel.
     let m = bounds(&mut ui, &vm, "M");
     assert!(m.y > WINDOW.height - 120.0, "{m:?}");
+}
+
+// Pinned in a short strip, Output stood 21 px under the sends it follows, 8
+// in a tall one; where the short strip had room to spare, further still.
+#[test]
+fn output_stands_as_far_under_the_sends_in_a_short_strip_as_in_a_tall_one() {
+    let buses = || vec![bus("a", "Reverb"), bus("b", "Delay")];
+    for (vm, last_send) in [
+        // An empty slot, a send and an empty slot, two sends.
+        (Vm::new().track(vocal("t1")), "None"),
+        (Vm::new().track(with_sends(vocal("t1"), &["a"])), "None"),
+        (
+            Vm::new().track(with_sends(vocal("t1"), &["a", "b"])),
+            "Delay",
+        ),
+        (Vm::new().bus(bus("c", "Room")), "None"),
+    ] {
+        let mut vm = vm.buses(buses());
+        let mut gap = |height: f32| {
+            vm.height = Some(HEADER_HEIGHT + height);
+            let mut ui = ui();
+            // To the end of what scrolls above it.
+            ui.point_at(Point::new(100.0, HEADER_HEIGHT + 20.0));
+            ui.run(vm.view(), [wheel(-100.0)]);
+            let texts = texts(&mut ui, vm.view());
+            let seen = |label: &str| {
+                let last = texts.iter().rfind(|(c, _, _)| c == label);
+                let (_, _, seen) = last.unwrap_or_else(|| panic!("{label} on the strip"));
+                seen.unwrap_or_else(|| panic!("{label} in sight at {height}"))
+            };
+            seen("Output").y - (seen(last_send).y + seen(last_send).height)
+        };
+        let tall = gap(MIN_PINNED_HEIGHT);
+        for height in [
+            MIN_PINNED_HEIGHT - 1.0,
+            MIN_PINNED_HEIGHT - 16.0,
+            300.0,
+            MIN_FOOTER_PINNED_HEIGHT,
+        ] {
+            assert_eq!(gap(height), tall, "{last_send} at {height}");
+        }
+    }
+}
+
+// Each layout had a scroll view of its own, or none: a window dragged
+// across the height where the strip starts to scroll, or where its footer
+// does, and back, threw its scroll position away, and the FX list's.
+#[test]
+fn the_strip_keeps_its_scroll_position_as_its_layout_changes() {
+    let take = |body: f32| {
+        Vm::new()
+            .track(vocal("t1"))
+            .buses(vec![bus("a", "Reverb")])
+            .height(HEADER_HEIGHT + body)
+    };
+    // An FX list longer than its room, which scrolls in it.
+    fn fx<'a>() -> Element<'a, Message> {
+        let list = iced::widget::column![studio_text("First effect"), Space::new().height(2000)];
+        scrollable(list)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+    let turn = |ui: &mut LiveUi, body: f32, lines: f32| {
+        let vm = take(body);
+        ui.run(vm.view_with(fx), [wheel(lines)]);
+    };
+    let y = |ui: &mut LiveUi, body: f32, label: &str| {
+        let vm = take(body);
+        let (_, whole, seen) = texts(ui, vm.view_with(fx))
+            .into_iter()
+            .find(|(c, _, _)| c == label)
+            .expect("on the strip");
+        // As drawn: a text's bounds are where it would be, unscrolled.
+        seen.map(|seen| (whole.y, seen.y, seen.height))
+    };
+    let short = MIN_PINNED_HEIGHT - 60.0;
+    let mut ui = LiveUi::new(WINDOW);
+    let at_first = y(&mut ui, short, "Take 1").expect("at the top");
+    // Over the identity block: the strip, not the list.
+    ui.point_at(Point::new(100.0, HEADER_HEIGHT + 20.0));
+    turn(&mut ui, short, -1.0);
+    let scrolled = y(&mut ui, short, "First effect");
+    assert_ne!(y(&mut ui, short, "Take 1"), Some(at_first), "scrolled");
+    // Tall, with nothing to scroll, and back; then too short for its footer,
+    // and back.
+    for other in [MIN_PINNED_HEIGHT + 100.0, MIN_FOOTER_PINNED_HEIGHT - 10.0] {
+        let _ = y(&mut ui, other, "Take 1");
+        assert_eq!(y(&mut ui, short, "First effect"), scrolled, "from {other}");
+    }
+    // The FX list's own, from a tall strip to a short one.
+    let tall = MIN_PINNED_HEIGHT + 100.0;
+    let mut ui = LiveUi::new(WINDOW);
+    assert!(y(&mut ui, tall, "First effect").is_some());
+    ui.point_at(Point::new(100.0, HEADER_HEIGHT + 150.0));
+    turn(&mut ui, tall, -5.0);
+    assert_eq!(y(&mut ui, tall, "First effect"), None, "scrolled out");
+    assert_eq!(y(&mut ui, short, "First effect"), None, "still");
+}
+
+/// A wheel turned `lines` (down, below zero).
+fn wheel(lines: f32) -> Event {
+    Event::Mouse(mouse::Event::WheelScrolled {
+        delta: mouse::ScrollDelta::Lines { x: 0.0, y: lines },
+    })
 }
 
 #[test]
