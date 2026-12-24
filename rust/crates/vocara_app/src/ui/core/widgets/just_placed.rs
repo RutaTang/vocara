@@ -82,11 +82,28 @@ pub fn just_placed<'a, M: 'a>(
         key: key_of(key),
         content: content.into(),
         settle: settle(),
+        menu: false,
+    })
+}
+
+/// [`just_placed`], for a menu a click opened, `key` which it is of those
+/// that open in its place: where it hangs from the pointer, a click on its
+/// first row is taken as soon as it comes
+/// ([`Settle::holds_in_menu`]).
+pub fn menu_just_placed<'a, M: 'a>(
+    key: impl Hash,
+    content: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
+    Element::new(JustPlaced {
+        key: key_of(key),
+        content: content.into(),
+        settle: settle(),
+        menu: true,
     })
 }
 
 /// `key`, hashed.
-fn key_of(key: impl Hash) -> u64 {
+pub fn key_of(key: impl Hash) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     key.hash(&mut hasher);
     hasher.finish()
@@ -97,6 +114,8 @@ struct JustPlaced<'a, M> {
     content: Element<'a, M>,
     /// How long it settles from the click that put it in place.
     settle: Duration,
+    /// Whether it is a menu ([`menu_just_placed`]).
+    menu: bool,
 }
 
 /// A [`just_placed`] widget's state.
@@ -132,10 +151,14 @@ impl State {
     /// press may still be a double click's second. A pointer over
     /// something above it (an overlay's, a dialog's) is not its, nor is one
     /// beside it (a control that was there all along).
-    fn holds(&self, cursor: mouse::Cursor, bounds: Rectangle) -> bool {
-        cursor
-            .position_over(bounds)
-            .is_some_and(|at| self.settle.holds(Some(at)))
+    fn holds(&self, cursor: mouse::Cursor, bounds: Rectangle, menu: bool) -> bool {
+        cursor.position_over(bounds).is_some_and(|at| {
+            if menu {
+                self.settle.holds_in_menu(at, bounds)
+            } else {
+                self.settle.holds(Some(at))
+            }
+        })
     }
 }
 
@@ -192,7 +215,7 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
         let cursor = if tree
             .state
             .downcast_ref::<State>()
-            .holds(cursor, layout.bounds())
+            .holds(cursor, layout.bounds(), self.menu)
         {
             mouse::Cursor::Unavailable
         } else {
@@ -261,7 +284,7 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
                 given = mouse::Cursor::Unavailable;
             }
             // Perhaps a double click's second.
-            Some((pointer, true)) if state.holds(cursor, layout.bounds()) => {
+            Some((pointer, true)) if state.holds(cursor, layout.bounds(), self.menu) => {
                 state.kept.push(pointer);
                 shell.capture_event();
                 return;
@@ -271,7 +294,9 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
             // pointer scrolls.
             None if matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. })) => {}
             // Nothing is hovered where nothing takes a press.
-            None if state.holds(cursor, layout.bounds()) => given = mouse::Cursor::Unavailable,
+            None if state.holds(cursor, layout.bounds(), self.menu) => {
+                given = mouse::Cursor::Unavailable
+            }
             None => {}
         }
         self.content.as_widget_mut().update(
@@ -297,7 +322,7 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
         if tree
             .state
             .downcast_ref::<State>()
-            .holds(cursor, layout.bounds())
+            .holds(cursor, layout.bounds(), self.menu)
         {
             return mouse::Interaction::Idle;
         }

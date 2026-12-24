@@ -24,9 +24,9 @@ use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use iced::window::RedrawRequest;
-use iced::{keyboard, mouse, touch, window, Event, Point};
+use iced::{keyboard, mouse, touch, window, Event, Point, Rectangle};
 
-use super::gesture::{tap_time, DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT, DRIFT_SLOP};
+use super::gesture::{tap_time, CLICK_SLOP, DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT, DRIFT_SLOP};
 
 /// A button or a finger.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -455,6 +455,22 @@ impl Settle {
         let placed = self.settles.is_some() || click.position.is_some();
         let settling = self.settling() && self.kept < KEPT_AT_MOST;
         click.near(at) && (settling || !self.seen() && placed)
+    }
+
+    /// [`Settle::holds`] of a menu over `bounds`, which mostly hangs from
+    /// the pointer that opened it, its first row a few pixels under it: a
+    /// click on that row on purpose lands as near as a double click's second
+    /// that drifts, and was kept for as long as one might come. So there
+    /// only one within [`CLICK_SLOP`] is, by which a double click is
+    /// counted; and near a click the menu lies over (pulled back into the
+    /// window, it came up over what was clicked) as ever.
+    pub fn holds_in_menu(&self, at: Point, bounds: Rectangle) -> bool {
+        let hangs = self.click.and_then(|click| {
+            let press = click.position.filter(|_| !click.finger)?;
+            let across = press.x > bounds.x - 1.0 && press.x < bounds.x + bounds.width + 1.0;
+            (across && (press.y - bounds.y).abs() < 1.0).then_some(press)
+        });
+        self.holds(Some(at)) && hangs.is_none_or(|press| at.distance(press) < CLICK_SLOP)
     }
 }
 

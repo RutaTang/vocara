@@ -751,7 +751,9 @@ impl SongPracticeDetailScreen {
             }
             _ => None,
         };
-        menu_host(row, menu, Message::DismissMenu).into()
+        menu_host(row, menu, Message::DismissMenu)
+            .showing(&self.menu)
+            .into()
     }
 
     /// The open marker lane menu of `track`, if its marks are still there:
