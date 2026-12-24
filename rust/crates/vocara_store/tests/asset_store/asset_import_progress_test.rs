@@ -107,17 +107,17 @@ fn an_import_stays_listed_and_its_progress_keeps_moving_while_the_file_lands() {
 #[test]
 fn a_quit_waits_for_a_save_still_landing_a_large_file_past_its_budget() {
     let _g = alone();
-    // Instead of cutting it off. Each flush is short, but together they
-    // outlast one budget window. Two or more land in every window, so only a
-    // step stalled for a whole window (not scheduling jitter on a loaded
-    // machine) could read as a wedge.
+    // Instead of cutting it off. Each flush is short (1 s), but together the
+    // four outlast one budget window (2.5 s). Two or more land in every
+    // window, so only a step a second and a half late or more (not scheduling
+    // jitter on a loaded machine) could read as a wedge.
     //
     // The quit's progress rule is played here as RecordingFinalizer runs it —
     // wait one budget window; past it, keep waiting only while the reading
     // moved since the last look, up to the ceiling. The same case against the
     // real finalizer is vocara_services' tests/recording_finalizer_progress.rs.
     let f = fixture();
-    let (fs, first_flush) = SlowFs::new(Duration::from_millis(300));
+    let (fs, first_flush) = SlowFs::new(Duration::from_secs(1));
     let store = Arc::new(f.store_with(fs));
     let src = source(&f);
     let landed = Arc::new(AtomicBool::new(false));
@@ -136,7 +136,7 @@ fn a_quit_waits_for_a_save_still_landing_a_large_file_past_its_budget() {
         .recv_timeout(Duration::from_secs(20))
         .expect("the import reached its first flush");
     assert!(!landed.load(Ordering::SeqCst));
-    let budget = Duration::from_millis(800);
+    let budget = Duration::from_millis(2500);
     let ceiling = Duration::from_secs(20);
     let quit = Instant::now();
     let mut mark = AssetStore::bytes_being_copied();

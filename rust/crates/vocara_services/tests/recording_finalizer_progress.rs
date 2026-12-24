@@ -49,11 +49,11 @@ impl DurableFs for SlowFs {
 
 #[test]
 fn a_quit_waits_for_a_save_still_landing_a_large_file_past_its_budget_instead_of_cutting_it_off() {
-    // Each flush is short, but together they outlast one budget window. Two
-    // or more land in every window, so only a step stalled for a whole window
-    // (not scheduling jitter on a loaded machine) could read as a wedge.
-    // Timed on purpose: the reading is the asset store's real one, which
-    // moves only as the real flushes end (300 ms each, in 800 ms windows).
+    // Each flush is short, but together the four outlast one budget window.
+    // Two or more land in every window, so only a step a second and a half
+    // late or more (not scheduling jitter on a loaded machine) could read as
+    // a wedge. Timed on purpose: the reading is the asset store's real one,
+    // which moves only as the real flushes end (1 s each, in 2.5 s windows).
     let tmp = tempfile::tempdir().unwrap();
     // Pre-made, so every flush the slow store sees comes AFTER the copy: the
     // landing tail this file is about.
@@ -65,14 +65,14 @@ fn a_quit_waits_for_a_save_still_landing_a_large_file_past_its_budget_instead_of
     ));
     let (first_tx, first_flush) = mpsc::channel();
     let fs = Arc::new(SlowFs {
-        delay: Duration::from_millis(300),
+        delay: Duration::from_secs(1),
         first_flush: Mutex::new(Some(first_tx)),
     });
     let store = Arc::new(AssetStore::new(db, tmp.path(), writer).with_fs(fs));
     let finalizer = Arc::new(
         RecordingFinalizer::for_testing()
-            .with_per_finalizer_budget(Duration::from_millis(800))
-            .with_total_budget(Duration::from_millis(800))
+            .with_per_finalizer_budget(Duration::from_millis(2500))
+            .with_total_budget(Duration::from_millis(2500))
             .with_progress_ceiling(Duration::from_secs(20))
             .with_progress(AssetStore::bytes_being_copied),
     );
