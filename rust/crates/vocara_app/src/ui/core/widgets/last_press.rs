@@ -257,9 +257,9 @@ pub fn saw(event: &Event, cursor: mouse::Cursor) {
 /// last click as its first frame began, unless that click cannot have.
 ///
 /// It takes in its frames ([`Settle::frame`]): it is on screen ([`seen`])
-/// from the third that shows it, and once it has shown for as long as it
-/// asks to (a dialog, for a user to read it). The window hands in a frame
-/// before the presses it took while busy: those that came before a frame
+/// from the third that shows it clearly, and once it has shown for as long
+/// as it asks to (a dialog, for a user to take it in). The window hands in a
+/// frame before the presses it took while busy: those that came before a frame
 /// began come in once that frame is drawn, and those that came while it was
 /// drawn after the next. So a press it gets after a frame came after the
 /// frame before began, and one it gets after the third that showed it came
@@ -289,12 +289,12 @@ pub fn saw(event: &Event, cursor: mouse::Cursor) {
 /// [`holds`]: Settle::holds
 #[derive(Debug, Default)]
 pub struct Settle {
-    /// How many frames have shown it, up to [`SEEN_AT`].
+    /// How many frames have shown it clearly, up to [`SEEN_AT`].
     frames: u8,
-    /// When the last frame that showed it began.
+    /// When the last of those began.
     shown: Option<Instant>,
     /// When it has shown for as long as it asks to, from the first frame
-    /// that showed it.
+    /// that showed any of it.
     read: Option<Instant>,
     /// When the last frame that drew it began, and the one before.
     last: Option<Instant>,
@@ -308,6 +308,19 @@ pub struct Settle {
     lasts: Duration,
 }
 
+/// How much of it a frame draws ([`Settle::frame`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    /// None of it: a dialog's first frames, its card not yet begun to come
+    /// in.
+    Nothing,
+    /// Some, too faint for a user to make out, but enough to catch the eye:
+    /// the time it must show for runs from the first such frame.
+    Barely,
+    /// All, or near enough.
+    Clearly,
+}
+
 /// How long after one press of a run of quick clicks the next may come down,
 /// at most: what the run came down on settles for that long after each
 /// ([`Settle::kept`]). From press to press, as the pace of clicking is,
@@ -316,9 +329,9 @@ pub struct Settle {
 /// which a press counts as settled to come before a click that much later.
 pub const RUN_APART: Duration = Duration::from_millis(360);
 
-/// The frame that shows it from which a press it gets came after it was on
-/// screen ([`Settle`]): it came after the frame before began, after the
-/// first that showed it had been drawn.
+/// The frame that shows it clearly from which a press it gets came after it
+/// was on screen ([`Settle`]): it came after the frame before began, after
+/// the first that showed it had been drawn.
 pub const SEEN_AT: u8 = 3;
 
 impl Settle {
@@ -334,24 +347,25 @@ impl Settle {
         }
     }
 
-    /// A frame at `at`, which shows it or not (`shown`: a dialog's card
-    /// drawn short of half in does not), the window's last click `last`,
-    /// for what settles over `settle` and must show for `read` before it is
-    /// on screen: the frame it asks for next.
+    /// A frame at `at`, which shows `shown` of it, the window's last click
+    /// `last`, for what settles over `settle` and must show for `read`
+    /// before it is on screen: the frame it asks for next.
     pub fn frame(
         &mut self,
         at: Instant,
         settle: Duration,
         read: Duration,
         last: Option<Click>,
-        shown: bool,
+        shown: Shown,
     ) -> RedrawRequest {
+        if shown != Shown::Nothing {
+            self.read.get_or_insert(at + read);
+        }
         // The window hands a frame in again when an update it set off
         // changed what it draws.
-        if shown && self.shown.is_none_or(|shown| shown < at) {
+        if shown == Shown::Clearly && self.shown.is_none_or(|shown| shown < at) {
             self.shown = Some(at);
             self.frames = (self.frames + 1).min(SEEN_AT);
-            self.read.get_or_insert(at + read);
         }
         if self.last.is_none_or(|last| last < at) {
             if self.last.is_none() {

@@ -72,7 +72,7 @@ use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
 use iced::{mouse, window, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
 
 use super::confirm_dialog::settle;
-use super::last_press::{self, pressed, Pointer, Settle};
+use super::last_press::{self, pressed, Pointer, Settle, Shown};
 
 /// `content`, newly in place: it takes no press that would be the second
 /// click of the double click that put it there (see the module docs).
@@ -264,7 +264,7 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
         if let Event::Window(window::Event::RedrawRequested(at)) = event {
             let next = state
                 .settle
-                .frame(*at, self.settle, Duration::ZERO, last, true);
+                .frame(*at, self.settle, Duration::ZERO, last, Shown::Clearly);
             shell.request_redraw_at(next);
         } else if let Some(settles) = state.settle.took_in(last) {
             // The click it settles around let go since it came.

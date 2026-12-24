@@ -2911,12 +2911,11 @@ fn the_note_editor_and_the_picker_come_in_and_go_over_150_ms() {
 /// last, as the app draws its dialogs (its clock is the frames it has
 /// handled, and it handles one once the next is drawn): the editor's first
 /// two frames drew it at nothing and its third barely. It takes a press
-/// once frames have shown it, its card at least half in, for long enough to
-/// be read.
+/// once it has shown, from that one, for long enough to be taken in.
 #[test]
 fn the_note_editor_takes_no_press_until_frames_have_shown_it_long_enough_to_read() {
     use crate::ui::core::widgets::animated::testing::{Frames, MS};
-    use crate::ui::core::widgets::confirm_dialog::{testing, DialogMotion, READ_TIME, SHOWN_FROM};
+    use crate::ui::core::widgets::confirm_dialog::{testing, DialogMotion, READ_TIME};
     use iced::mouse;
     let mut h = Harness::open(Setup::default());
     h.click(track_row::ADD_NOTE);
@@ -2952,12 +2951,12 @@ fn the_note_editor_takes_no_press_until_frames_have_shown_it_long_enough_to_read
         let read = shown.is_some_and(|first| frame(k) - 32 * MS >= first + READ_TIME);
         assert_eq!(cancelled, read, "a click after frame {}", k - 1);
         if cancelled {
-            // The fifth frame drew it short of half in, the sixth past, and
-            // `READ_TIME` is 19 frames on from it.
-            assert_eq!(k, 27);
+            // The third frame drew it barely, and `READ_TIME` is 13 frames
+            // on from it.
+            assert_eq!(k, 18);
             return;
         }
-        if card >= SHOWN_FROM {
+        if card > 0.0 {
             shown.get_or_insert(frame(k));
         }
     }

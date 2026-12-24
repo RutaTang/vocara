@@ -63,7 +63,7 @@ use vocara_model::util::name::{is_blank, same_name};
 use super::controls::{dialog_button, secondary_button, DialogButton};
 use super::focus_traversal::focus_scope;
 use super::gesture::{any_tap_event, tap_time, AnyTap, DOUBLE_TAP_TIMEOUT};
-use super::last_press::{self, pressed, Pointer, Settle};
+use super::last_press::{self, pressed, Pointer, Settle, Shown};
 use super::material_tooltip::name_tooltip;
 use super::studio_text::studio_text;
 use super::toolbar::{is_band_press, let_band_press_through, window_backdrop};
@@ -817,17 +817,21 @@ pub fn settle_for(system: Option<Duration>) -> Duration {
 /// interval.
 pub const SETTLE_DEFAULT: Duration = Duration::from_millis(500);
 
-/// What the system's interval is held to: never shorter than the app's own
+/// What the system's interval is held to: never shorter than Flutter's
 /// double tap, nor longer than 1.5 s, past which a dialog deaf to the
 /// pointer where it was clicked reads as hung (System Settings goes up to
 /// 5 s). Its keys work all the same.
 pub const SETTLE_RANGE: (Duration, Duration) = (DOUBLE_TAP_TIMEOUT, Duration::from_millis(1500));
 
 /// How long a modal must have shown before it takes a press, or a Return
-/// ([`settling`]): in less nobody has read it. A click 50 to 250 ms after
-/// its first frame, on its way to what the window showed before, answered
-/// it, wherever it came down.
-pub const READ_TIME: Duration = Duration::from_millis(300);
+/// ([`settling`]): in less nobody has taken it in, a person needing 200 to
+/// 250 ms to do anything about something new. A click 50 to 200 ms after its
+/// first frame, on its way to what the window showed before, answered it,
+/// wherever it came down. From the first frame to show any of it, so with
+/// 60 frames a second a click 0.35 s after the one that opened it answers
+/// it: 300 ms, from when its card was half in, lost every answer sooner than
+/// half a second after that click.
+pub const READ_TIME: Duration = Duration::from_millis(200);
 
 /// `modal` (a barrier over the whole window and the card over it), which
 /// takes no press near the one that opened it while that one may still be
@@ -911,17 +915,18 @@ pub const READ_TIME: Duration = Duration::from_millis(300);
 /// clip row, which lies under the dialog's red Delete, came in after the
 /// dialog's first frame and deleted the clip unasked, and one on the
 /// barrier closed the dialog as it came. So it takes no press until the
-/// third frame that shows it (by the second the first was on screen), and
-/// asks for those frames at once; until then the pointer is the arrow over
-/// it (its look shows at once, over what the window still shows), and
-/// nothing in it is given the pointer (a button showed its hover under the
-/// arrow). Nor until it has shown for [`READ_TIME`], from the first of those
-/// frames: a click that soon was on its way before anyone could have read
-/// it. The root takes in each press all the same. A press in the
-/// title-bar band is the window's then too, and its release may never come
-/// (the window's drag takes it): a button or finger pressed again was let
-/// go, and the dialog waits on no release of its earlier press (the next
-/// click's was taken for it, and the button it pressed stayed down).
+/// third frame that shows it clearly (by the second the first was on
+/// screen), and asks for those frames at once; until then the pointer is the
+/// arrow over it (its look shows at once, over what the window still shows),
+/// and nothing in it is given the pointer (a button showed its hover under
+/// the arrow). Nor until it has shown for [`READ_TIME`], from the first
+/// frame that drew anything of it: a click that soon was on its way before
+/// anyone could have taken it in. The root takes in each press all the same.
+/// A press in the title-bar band is the window's then too, and its release
+/// may never come (the window's drag takes it): a button or finger pressed
+/// again was let go, and the dialog waits on no release of its earlier press
+/// (the next click's was taken for it, and the button it pressed stayed
+/// down).
 ///
 /// A window minimized or behind another may draw a dialog nobody sees, and
 /// the click that brings the window back is taken in with its focus: a
@@ -939,11 +944,11 @@ pub const READ_TIME: Duration = Duration::from_millis(300);
 /// Return after ⌘-Tab. On macOS that is so of the first press in a window
 /// without the focus too, should it come in before the focus does.
 ///
-/// A frame shows it when it draws its card at least half in (`fade`, as its
-/// host draws it, [`SHOWN_FROM`]). Its host's clock is the frames the app
-/// has handled, and the app handles a frame's time after the next frame is
-/// drawn: its first two frames drew it at nothing, its third barely, and on
-/// a slow machine a click a second after the menu went, where nothing new
+/// A frame shows it clearly when it draws its card at least half in (`fade`,
+/// as its host draws it, [`SHOWN_FROM`]). Its host's clock is the frames the
+/// app has handled, and the app handles a frame's time after the next frame
+/// is drawn: its first two frames drew it at nothing, its third barely, and
+/// on a slow machine a click a second after the menu went, where nothing new
 /// had been drawn yet, was taken by a dialog drawn at nothing (at Delete's
 /// spot it deleted the clip).
 ///
@@ -961,11 +966,17 @@ pub fn settling<'a, M: 'a>(modal: impl Into<Element<'a, M>>, fade: Fade) -> Elem
     Element::new(Settling {
         content: modal.into(),
         settle: settle(),
-        shown: fade.card >= SHOWN_FROM,
+        shown: if fade.card >= SHOWN_FROM {
+            Shown::Clearly
+        } else if fade.card > 0.0 {
+            Shown::Barely
+        } else {
+            Shown::Nothing
+        },
     })
 }
 
-/// How far in a modal's card must be drawn for a frame to show it
+/// How far in a modal's card must be drawn for a frame to show it clearly
 /// ([`settling`]): drawn fainter, as at its fade's start, nothing in it
 /// could be made out.
 pub const SHOWN_FROM: f32 = 0.5;
@@ -974,8 +985,8 @@ struct Settling<'a, M> {
     content: Element<'a, M>,
     /// How long it settles, from the click that opened it ([`settle`]).
     settle: Duration,
-    /// Whether a frame of it shows it ([`SHOWN_FROM`]).
-    shown: bool,
+    /// How much of it a frame shows.
+    shown: Shown,
 }
 
 /// A [`settling`] modal's state.
@@ -2577,7 +2588,7 @@ mod tests {
                     for (opened, first) in [
                         (true, apart.saturating_sub(ms(90))),
                         (false, ms(10)),
-                        (false, ms(200)),
+                        (false, READ_TIME - ms(1)),
                     ] {
                         let case = format!(
                             "{apart:?} apart from {first:?}, held {held:?}, {speed:?}, {draw:?} \
@@ -2855,7 +2866,7 @@ mod tests {
     }
 
     /// A finger's second tap lands further off than a double click's
-    /// second press (up to `DOUBLE_TAP_SLOP`, the app's own double tap's),
+    /// second press (up to `DOUBLE_TAP_SLOP`, as Flutter's double tap's),
     /// and one 30 px from the first was taken.
     #[test]
     fn a_dialog_a_tap_opened_takes_no_tap_where_a_double_taps_second_lands() {
@@ -3002,9 +3013,9 @@ mod tests {
         assert!(hovered(&window), "settled");
     }
 
-    /// A dialog that came up as a click was on its way (50 to 250 ms after
+    /// A dialog that came up as a click was on its way (50 to 200 ms after
     /// it first showed) took it, wherever it came down, before anyone could
-    /// have read it. It takes one from [`READ_TIME`] after the first frame
+    /// have taken it in. It takes one from [`READ_TIME`] after the first frame
     /// that showed it.
     #[test]
     fn a_dialog_takes_no_click_before_it_could_have_been_read() {
@@ -3022,7 +3033,7 @@ mod tests {
         ] {
             last_press::forget();
             let mut window = testing::Steps::new(state.view(), Some(at));
-            for after in [0, 16, 32, 50, 100, 150, 200, 250, 299] {
+            for after in [0, 16, 32, 50, 100, 150, 199] {
                 let _ = window.step(&[frame(t0 + ms(after))]);
                 let _ = window.step(&click);
                 assert_eq!(window.messages, [], "{name}, {after} ms after it showed");

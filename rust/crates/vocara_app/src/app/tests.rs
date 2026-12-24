@@ -403,14 +403,14 @@ fn running_mut(app: &mut App) -> &mut Running {
 /// it went, with nothing of the dialog yet drawn where it landed, was taken
 /// by it (on Delete, it deleted). It takes a press once three frames have
 /// shown it, its card at least half in, and, where they come quickly, once
-/// it has shown long enough to be read.
+/// it has shown, however faintly, for long enough to be taken in.
 #[test]
 fn a_dialog_takes_no_press_until_frames_have_shown_it_long_enough_to_read() {
     // On a slow machine its first two frames drew nothing of it, and three
-    // that do suffice; a 60th of a second apart, the fifth drew it short of
-    // half in, the sixth past, and `READ_TIME` is 19 frames on from it.
+    // that do suffice; a 60th of a second apart, the third drew it barely,
+    // and `READ_TIME` is 13 frames on from it.
     assert_eq!(first_click_taken_after(400), 5);
-    assert_eq!(first_click_taken_after(16), 26);
+    assert_eq!(first_click_taken_after(16), 17);
 }
 
 /// After which of a dialog's frames, `apart` milliseconds one from the
@@ -438,8 +438,9 @@ fn first_click_taken_after(apart: u32) -> u32 {
         Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
         Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
     ];
-    // The frames that have shown it.
+    // The frames that have shown it, and the first to show any of it.
     let mut shown = Vec::new();
+    let mut barely = None;
     for k in 1..=40 {
         // Frame `k` drawn at the time of frame `k - 2`.
         if k > 2 {
@@ -455,9 +456,8 @@ fn first_click_taken_after(apart: u32) -> u32 {
         let (_, messages) = window.frame_messages(app.view(), events, frame(k));
         let answered = messages.iter().any(|m| matches!(m, Message::Dialog(_)));
         // It came after the frame before the last began.
-        let read = shown
-            .first()
-            .is_some_and(|first| frame(k) - apart * 2 * MS >= *first + confirm_dialog::READ_TIME);
+        let read = barely
+            .is_some_and(|first| frame(k) - apart * 2 * MS >= first + confirm_dialog::READ_TIME);
         assert_eq!(
             answered,
             shown.len() >= 3 && read,
@@ -471,8 +471,75 @@ fn first_click_taken_after(apart: u32) -> u32 {
         if card >= confirm_dialog::SHOWN_FROM {
             shown.push(frame(k));
         }
+        if card > 0.0 {
+            barely.get_or_insert(frame(k));
+        }
     }
     panic!("no click taken");
+}
+
+/// Somebody who knows what a dialog will ask answers it as soon as they see
+/// it: a click on a card's trash, then one on Cancel, elsewhere, less than
+/// half a second on, was lost, and the next went astray. A third of a
+/// second on, it answers, at 60 frames a second; as long after it came up
+/// as nobody could have reacted to it within, it still does not.
+#[test]
+fn a_dialog_takes_a_quick_answer_away_from_the_click_that_opened_it() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+    use iced::{mouse, Event, Point};
+    // Whether a click on Cancel answers, `after` milliseconds from the press
+    // (held 60 ms) of the one that opened the dialog, away from there, where
+    // each frame takes `draw` milliseconds to draw.
+    let answers = |after: u32, draw: u32| {
+        let mut app = boot(None);
+        let t0 = Instant::now();
+        let opened = t0 + 60 * MS;
+        confirm_dialog::testing::pressed(Point::new(5.0, 100.0), t0);
+        confirm_dialog::testing::released(opened);
+        open_dialog(&mut app);
+        running_mut(&mut app).dialogs[0].motion = DialogMotion::opening(opened);
+        let cancel = {
+            let mut ui = iced_test::simulator(app.view());
+            ui.find("Cancel").expect("Cancel").bounds().center()
+        };
+        let mut window = Frames::new(Size::new(1024.0, 768.0));
+        window.point_at(cancel);
+        let click = [
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ];
+        let frame = |k: u32| opened + k * draw.max(16) * MS;
+        let clicked = t0 + after * MS;
+        for k in 1.. {
+            // Frame `k` drawn at the time of frame `k - 2`.
+            if k > 2 {
+                let _ = app.update(Message::Frame(frame(k - 2)));
+            }
+            // What comes while a frame is drawn is handed in after the next.
+            let since = if draw == 0 { frame(k) } else { frame(k - 1) };
+            let events: &[Event] = if clicked < since + draw.max(16) * MS {
+                &click
+            } else {
+                &[]
+            };
+            let at = clicked.max(frame(k) + draw * MS);
+            let (messages, _) = handled_at(at, || window.pass(app.view(), events, frame(k)));
+            if !events.is_empty() {
+                return messages.iter().any(|m| matches!(m, Message::Dialog(_)));
+            }
+        }
+        unreachable!()
+    };
+    // At 60 frames a second, and at ten.
+    for (draw, from) in [(0, 340), (100, 560)] {
+        for after in (from..from + 300).step_by(5) {
+            assert!(answers(after, draw), "{after} ms on, {draw} ms a frame");
+        }
+        for after in (60..60 + 200).step_by(5) {
+            assert!(!answers(after, draw), "{after} ms on, {draw} ms a frame");
+        }
+    }
 }
 
 /// A slow frame's batch held a double click on a dialog's Delete whole:
