@@ -432,6 +432,9 @@ pub enum Message {
     /// Escape with no menu open: let go of the selected clip (its take
     /// stays selected: the inspector always shows a lane).
     DeselectClip,
+    /// Escape in the lyrics' Sync: leave it, as its Done does, and let go of
+    /// the selected clip.
+    LeaveSync,
     /// The inspector (left panel).
     Inspector(left_panel::Message),
     /// The inspector's FX panel.

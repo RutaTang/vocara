@@ -13,3 +13,4 @@ pub mod id;
 pub mod lru_bytes_cache;
 pub mod lyrics_format;
 pub mod name;
+pub mod spare_cores;

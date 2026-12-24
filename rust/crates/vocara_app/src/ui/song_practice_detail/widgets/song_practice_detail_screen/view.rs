@@ -328,25 +328,30 @@ impl SongPracticeDetailScreen {
         ];
         // The keys nothing on the page took (`shortcuts`): Space is the
         // play button's (nothing while it is dead), Delete and Escape act on
-        // the selected clip. With none selected, Escape is the open lyrics
-        // editor's Cancel, as it is in its field (`lyrics_panel`), its
-        // discard prompt included, and Sync's Done: it did nothing in
-        // either, and Sync had no key out of it.
+        // the selected clip. In Sync, Escape is its Done, and lets go of the
+        // clip as well: a click on a take to go back in it selects the clip,
+        // and Escape then took two presses to leave. With no clip selected
+        // it is the open lyrics editor's Cancel, as it is in its field
+        // (`lyrics_panel`), its discard prompt included.
         let play = controls(&self.transport_bar(practice))
             .play
             .map(Message::Transport);
         let clip_selected = vm.selected_clip_id().is_some();
-        let lyrics_editing = vm.lyrics_open()
-            && vm.right_tab() == RightTab::Lyrics
-            && vm.lyrics_mode() != LyricsMode::Read
-            && !vm.lyrics_focus();
+        // The lyrics as the open panel shows them.
+        let lyrics_mode =
+            (vm.lyrics_open() && vm.right_tab() == RightTab::Lyrics && !vm.lyrics_focus())
+                .then(|| vm.lyrics_mode());
         let layers = page_shortcuts(layers, move |key| match key {
             Shortcut::PlayPause => play.clone(),
             Shortcut::DeleteClip => clip_selected.then_some(Message::DeleteSelectedClip),
-            Shortcut::Deselect if clip_selected => Some(Message::DeselectClip),
-            Shortcut::Deselect => lyrics_editing.then_some(Message::Lyrics(
-                lyrics_panel::Message::SetLyricsMode(lyrics_panel::LyricsMode::Read),
-            )),
+            Shortcut::Deselect => match lyrics_mode {
+                Some(LyricsMode::Sync) => Some(Message::LeaveSync),
+                _ if clip_selected => Some(Message::DeselectClip),
+                Some(LyricsMode::Edit) => Some(Message::Lyrics(
+                    lyrics_panel::Message::SetLyricsMode(lyrics_panel::LyricsMode::Read),
+                )),
+                Some(LyricsMode::Read) | None => None,
+            },
         });
         // A drop beside every zone (the transport, the inspector, the
         // dock): said where audio goes, not let go without a word.

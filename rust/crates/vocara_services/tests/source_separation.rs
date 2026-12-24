@@ -524,10 +524,18 @@ fn pid_alive(pid: i32) -> bool {
 fn the_quit_sweep_reaches_a_superseded_runs_still_alive_sidecar() {
     // begin() hands the registration to run B BEFORE waiting run A out, so at
     // quit the registered run has no process yet while A's SIGTERM-ignoring
-    // sidecar is still alive — protected only by a 3 s escalation timer that
+    // sidecar is still alive — protected only by an escalation timer that
     // dies with the exiting app. The kill sweep must reach EVERY live sidecar.
     let rig = Rig::new();
-    let svc = rig.service(&rig.write_stub(STUBBORN_BODY));
+    // The escalation is put off past the test's own deadline (the real quit
+    // never lives to run it): a sidecar that dies in time was swept.
+    let svc = Arc::new(ProcessSourceSeparationService::with_escalation_after(
+        Arc::new(LocalStorageService::with_root(rig.root())),
+        &rig.write_stub(STUBBORN_BODY),
+        Some("test-model"),
+        rig.guard.clone(),
+        Duration::from_secs(60),
+    ));
     let src = rig.write_source();
     let pids = rig.root().join("pids");
     let sep_a = spawn_separate(&svc, &src);
@@ -553,9 +561,8 @@ fn the_quit_sweep_reaches_a_superseded_runs_still_alive_sidecar() {
     let sep_b = spawn_separate(&svc, &src);
     rig.guard.kill_all();
 
-    // A must die from the sweep's own SIGKILL, well before the 3 s
-    // escalation timer (which the real quit never lives to run) fires.
-    let deadline = Instant::now() + Duration::from_secs(2);
+    // A must die from the sweep's own SIGKILL.
+    let deadline = Instant::now() + Duration::from_secs(15);
     while pid_alive(pid_a) {
         if Instant::now() > deadline {
             let _ = std::process::Command::new("kill")
