@@ -509,8 +509,13 @@ pub const VOWELS: [(&str, &str, f32, f32); 7] = [
 /// an empty column.
 pub const MAP_MAX: f32 = 124.0;
 
-/// The room the vowel map's caption keeps below it.
-const CAPTION: f32 = 14.0;
+/// How far the vowel map's caption stands off the card's bottom.
+pub const CAPTION_INSET: f32 = 6.0;
+
+/// The room the vowel map's caption takes: its line ([`type_scale::AXIS`])
+/// and [`CAPTION_INSET`]. At 14, short of both, the “a” at the map's foot
+/// stood in the caption in the default dock.
+pub const CAPTION: f32 = 18.0;
 
 /// The map's own units (the mockup's 150 × 92 box).
 pub const MAP_SIZE: Size = Size::new(150.0, 92.0);
@@ -526,6 +531,25 @@ pub const MAP_CORNERS: [(&str, f32, f32); 4] = [
     ("a", 40.0, 88.0),
     ("ah", 104.0, 88.0),
 ];
+
+/// The map's scale and its top left in a card of `size`: one scale, fitted
+/// and centred above the caption (never past 1.15×).
+pub fn map_fit(size: Size) -> (f32, Point) {
+    let room = Size::new(size.width, (size.height - CAPTION).max(1.0));
+    let s = (room.width / MAP_SIZE.width)
+        .min(room.height / MAP_SIZE.height)
+        .min(1.15);
+    let origin = Point::new(
+        (room.width - MAP_SIZE.width * s) / 2.0,
+        (room.height - MAP_SIZE.height * s) / 2.0 + 2.0,
+    );
+    (s, origin)
+}
+
+/// The size of the corners' names on a map at scale `s`.
+pub fn corner_size(s: f32) -> f32 {
+    9.0 * s.max(0.8)
+}
 
 /// Where (F1, F2) lands on the map, in its units: the quadrilateral's
 /// corners are [i] (top left), [u] (top right), [æ] (bottom left) and [ɑ]
@@ -582,15 +606,8 @@ impl canvas::Program<Message> for VowelMap {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        // The map at one scale, fitted and centred above its caption
-        // (never past 1.15×).
-        let room = Size::new(bounds.width, (bounds.height - CAPTION).max(1.0));
-        let s = (room.width / MAP_SIZE.width)
-            .min(room.height / MAP_SIZE.height)
-            .min(1.15);
-        let ox = (room.width - MAP_SIZE.width * s) / 2.0;
-        let oy = (room.height - MAP_SIZE.height * s) / 2.0 + 2.0;
-        let at = |p: Point| Point::new(ox + p.x * s, oy + p.y * s);
+        let (s, origin) = map_fit(bounds.size());
+        let at = |p: Point| Point::new(origin.x + p.x * s, origin.y + p.y * s);
         frame.stroke(
             &Path::new(|b| {
                 b.move_to(at(Point::new(22.0, 16.0)));
@@ -606,7 +623,7 @@ impl canvas::Program<Message> for VowelMap {
                 content: name.to_string(),
                 position: at(Point::new(x, y)),
                 color: Studio::TEXT_DISABLED,
-                size: Pixels(9.0 * s.max(0.8)),
+                size: Pixels(corner_size(s)),
                 line_height: text::NATURAL,
                 font: font::REGULAR,
                 align_x: Alignment::Left,
@@ -648,7 +665,7 @@ impl canvas::Program<Message> for VowelMap {
         };
         frame.fill_text(canvas::Text {
             content: name,
-            position: Point::new(10.0, bounds.height - 6.0),
+            position: Point::new(10.0, bounds.height - CAPTION_INSET),
             color: Studio::TEXT_FAINT,
             size: Pixels(type_scale::AXIS),
             line_height: text::NATURAL,

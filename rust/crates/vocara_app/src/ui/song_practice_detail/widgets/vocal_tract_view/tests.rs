@@ -917,6 +917,32 @@ fn the_vowel_maps_corners_carry_the_names_its_caption_reads() {
     assert_eq!(names, ["ee", "eh", "a", "ah", "aw", "oh", "oo"]);
 }
 
+// In the default dock the “a” at the map's foot stood in the caption
+// ("Vowel · “oo”"), which was given less room than its line takes.
+#[test]
+fn the_vowel_maps_corners_stand_clear_of_its_caption_at_every_height() {
+    use crate::ui::core::theme::{font, type_scale};
+    use crate::ui::core::widgets::studio_text::testing::{laid, load_fonts, spec};
+    load_fonts();
+    let line = |size: f32| {
+        laid(&spec("a", size, font::REGULAR), f32::INFINITY)
+            .min_bounds
+            .height
+    };
+    let mut height = readouts::BOTTOM_MIN;
+    while height <= readouts::MAP_MAX {
+        let (s, origin) = readouts::map_fit(Size::new(150.0, height));
+        let caption = height - readouts::CAPTION_INSET - line(type_scale::AXIS);
+        for (name, _, y) in readouts::MAP_CORNERS {
+            let bottom = origin.y + y * s;
+            assert!(bottom <= caption, "{name} at {bottom}, {caption}, {height}");
+            let top = bottom - line(readouts::corner_size(s));
+            assert!(top >= 0.0, "{name} from {top}, in the card, {height}");
+        }
+        height += 1.0;
+    }
+}
+
 #[test]
 fn the_bands_cover_the_last_two_seconds() {
     let st = fed(0.5, 2.3);
