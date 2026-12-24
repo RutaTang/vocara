@@ -659,6 +659,23 @@ fn escape_or_a_tap_outside_closes_the_tag_menu_and_nothing_beneath_sees_it() {
     assert!(h.navigations.is_empty());
 }
 
+/// The tag menu stayed open as another app came to the front, where a Mac's
+/// pop-up menu closes.
+#[test]
+fn the_tag_menu_closes_as_the_window_loses_the_focus() {
+    let mut h = Harness::library(vec![stored("Twang", &["EVT"])]);
+    h.settle();
+    let away = |h: &mut Harness| {
+        h.drive(|ui| {
+            let _ = ui.simulate([iced::Event::Window(iced::window::Event::Unfocused)]);
+        })
+    };
+    h.click("All tags");
+    assert_eq!(away(&mut h), [Message::DismissTagMenu]);
+    assert!(!h.screen.tag_menu_open());
+    assert_eq!(away(&mut h), []);
+}
+
 #[test]
 fn typing_in_the_search_box_filters_the_cards() {
     let mut h = Harness::library(vec![stored("Twang", &["EVT"]), stored("Curbing", &["CVT"])]);

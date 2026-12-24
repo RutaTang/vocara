@@ -22,12 +22,12 @@
 //! turn it into a window position.
 //!
 //! Like the popup route, the open menu is modal with no barrier color: a tap
-//! outside it (any button, released within the tap slop) or Escape reports
-//! the host's `on_dismiss`, and while it is open nothing beneath sees the
-//! pointer or the keyboard. Picking a row reports its action; the screen
-//! closes the menu (`close()`), then runs the action. (Dart ran a color pick
-//! before closing and every other row after; both happen in one update
-//! here.)
+//! outside it (any button, released within the tap slop), Escape or the
+//! window losing the focus reports the host's `on_dismiss`, and while it is
+//! open nothing beneath sees the pointer or the keyboard. Picking a row
+//! reports its action; the screen closes the menu (`close()`), then runs the
+//! action. (Dart ran a color pick before closing and every other row after;
+//! both happen in one update here.)
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -1753,6 +1753,10 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for OpenMenu<'_, '_, M> {
                 shell.publish(self.on_dismiss.clone());
                 shell.capture_event();
                 return;
+            }
+            // As a Mac's menu goes with its app's focus.
+            Event::Window(iced::window::Event::Unfocused) => {
+                shell.publish(self.on_dismiss.clone());
             }
             _ => {
                 // The barrier: a tap outside the menu, of any button, on its
