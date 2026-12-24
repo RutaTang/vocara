@@ -373,6 +373,18 @@ impl Settle {
         Some(RedrawRequest::At(*settles))
     }
 
+    /// It kept a press, now the window's last click, `last`: that press may
+    /// be a double click's first, meant for what was there before, or a
+    /// second that goes on to a third. So it settles around that one now,
+    /// until `settle` after it ends.
+    pub fn kept(&mut self, last: Option<Click>, settle: Duration) {
+        if let Some(click) = last {
+            let settles = click.ended() + settle;
+            self.settles = Some(self.settles.map_or(settles, |until| until.max(settles)));
+            self.click = Some(click);
+        }
+    }
+
     /// What it has shown may not have been seen, and does not count: the
     /// window was covered, or got its focus back (it may have been minimized
     /// or behind another, and the click that brings it to the front is taken

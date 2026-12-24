@@ -866,6 +866,13 @@ pub const READ_TIME: Duration = Duration::from_millis(300);
 /// looks as if it takes a click (it is given no pointer: no hover, no hand
 /// cursor).
 ///
+/// A press it took nothing of may itself be a double click's first (on a
+/// word beneath, as the dialog came up on its own), or a second that goes
+/// on to a third: it settles around that press in turn, until [`settle`]
+/// after it is let go. It settled around the click that opened it alone
+/// once, and the fourth of a run of quick clicks on a card's trash, or the
+/// double click's second on the word, answered it.
+///
 /// Keys are no double click's, and reach it at once, but for Return, which
 /// may confirm: it waits for the same [`READ_TIME`], and one held since
 /// before then is not the dialog's however long it repeats (a dialog that
@@ -1123,6 +1130,7 @@ impl<M> Widget<M, Theme, Renderer> for Settling<'_, M> {
                 } else {
                     guard.unseen.push(pointer);
                 }
+                guard.settle.kept(last, self.settle);
                 shell.capture_event();
                 return;
             }
@@ -1134,6 +1142,7 @@ impl<M> Widget<M, Theme, Renderer> for Settling<'_, M> {
             // Perhaps a double click's second.
             Some((_, true)) if guard.holds(cursor) => {
                 let_band_press_through(event, cursor);
+                guard.settle.kept(last, self.settle);
                 shell.capture_event();
                 return;
             }
@@ -2169,6 +2178,59 @@ mod tests {
         // The last click there, then nothing.
         testing::opened_by_a_click(delete, t0 - later);
         assert_eq!(clicked_after(&state, delete, t0, &[]), [Message::Confirm]);
+    }
+
+    /// The clicks of a run on one spot, each within a double click's
+    /// interval of the one before: the first opened it, and once an interval
+    /// had passed from its first frame the next answered it (on Delete, it
+    /// deleted). So did the second of a double click on what lay beneath
+    /// whose first came down as the dialog came up on its own. Each press it
+    /// keeps, it settles around in turn; a click an interval after the last
+    /// is meant.
+    #[test]
+    fn a_run_of_quick_clicks_answers_no_dialog_that_came_up_under_it() {
+        let ms = Duration::from_millis;
+        let t0 = iced::time::Instant::now();
+        let settle = settle();
+        let state = DialogState::new(ConfirmDialog::new("Delete?"));
+        let (_, delete) = buttons(&state);
+        let apart = settle / 2;
+        for opened_by_a_click in [true, false] {
+            last_press::forget();
+            if opened_by_a_click {
+                testing::opened_by_a_click(delete, t0 - ms(30));
+            }
+            let mut window = testing::Steps::new(state.view(), Some(delete));
+            let frames = |window: &mut testing::Steps<'_, Message>, from: Duration| {
+                for n in [0, 16, 32] {
+                    let _ = window.step(&[frame(t0 + from + ms(n))]);
+                }
+            };
+            let click = |window: &mut testing::Steps<'_, Message>, at: Duration| {
+                testing::pressed(delete, t0 + at);
+                let _ = window.step(&[press(mouse::Button::Left)]);
+                testing::released(t0 + at + ms(60));
+                window.step(&[release(mouse::Button::Left)])
+            };
+            frames(&mut window, ms(0));
+            let mut last = ms(50);
+            for n in 0..6 {
+                last = ms(50) + n * apart;
+                let _ = click(&mut window, last);
+                assert_eq!(window.messages, [], "click {n}");
+                frames(&mut window, last + ms(70));
+            }
+            // It asks for the frame at which it settles, and once that and
+            // the next are drawn takes a click.
+            let settled = last + ms(60) + settle;
+            assert_eq!(
+                window.step(&[frame(t0 + settled - ms(1))]),
+                iced::window::RedrawRequest::At(t0 + settled)
+            );
+            frames(&mut window, settled);
+            let _ = click(&mut window, settled + ms(40));
+            assert_eq!(window.messages, [Message::Confirm]);
+        }
     }
 
     /// A window minimized or behind another (its click let through: macOS
