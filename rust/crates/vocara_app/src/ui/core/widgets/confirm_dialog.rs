@@ -2576,7 +2576,7 @@ mod tests {
         let (first, held) = (key(Named::Enter, false), key(Named::Enter, true));
         let none = [vec![], vec![]];
         let early = LONG_ENOUGH - Duration::from_millis(1);
-        assert_eq!(answers(early, &[first.clone()]), none);
+        assert_eq!(answers(early, std::slice::from_ref(&first)), none);
         assert_eq!(answers(early, &[first.clone(), held]), none, "held on");
         let confirmed = [vec![Message::Confirm], vec![Message::Confirm]];
         assert_eq!(answers(LONG_ENOUGH, &[first]), confirmed);
