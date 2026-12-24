@@ -1344,9 +1344,9 @@ fn separation_overlay<'a>(progress: Option<f64>, can_cancel: bool) -> Element<'a
     )
 }
 
-/// The toast: the shared floating snack bar (`snack::floating_bar`, set 16
-/// in from the page's edges at its bottom by the queue). (The app draws it
-/// too, once the page has handed it over.)
+/// The toast: the shared floating snack bar (`snack::floating_bar`, centred
+/// at the page's bottom by the queue, clear of the inspector and the dock's
+/// tabs). (The app draws it too, once the page has handed it over.)
 pub(super) fn snack_bar(message: &str) -> Element<'_, Infallible> {
     crate::ui::snack::floating_bar(message)
 }

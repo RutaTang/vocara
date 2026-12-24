@@ -3714,32 +3714,62 @@ fn deleting_a_clip_asks_first_as_deleting_a_take_does() {
     assert_eq!(clips, ["c1"]);
 }
 
-// A toast spans the page's bottom for seconds, over the dock's tabs (and
-// the lyrics' Save or Tap, the inspector's last row): a press on it goes to
-// what it covers, which it swallowed.
+// A toast covers what is under it for seconds: a press on it goes there,
+// which it swallowed.
 #[test]
 fn a_toast_takes_no_press_meant_for_what_it_covers() {
     let mut h = Harness::open(Setup::default());
-    let covered = h.find("Vocal tract").expect("the dock's tab").bounds();
+    // A window low enough for the toast to lie over the empty backing's row.
+    let row = h
+        .find("Drag a backing track here, or click to browse")
+        .expect("the row")
+        .bounds();
+    h.size.height = row.center_y() + 70.0;
+    let pressed = |h: &Harness, at: Point| -> Vec<String> {
+        let mut ui = h.ui();
+        ui.point_at(at);
+        ui.simulate(iced_test::simulator::click());
+        ui.into_messages().map(|m| format!("{m:?}")).collect()
+    };
     h.screen
         .toast("Wait for the current edit to finish.".into());
     // In, all the way.
     h.send(Message::SnackFrame(Instant::now() + Duration::from_secs(1)));
-    let toast = h
+    let at = h
         .find("Wait for the current edit to finish.")
         .expect("the toast")
-        .bounds();
-    assert!(toast.y < covered.y, "over the tab");
-    // Where both are: the tab's top, under the card's foot.
-    let at = Point::new(covered.center_x(), covered.y + 3.0);
-    let messages: Vec<Message> = {
-        let mut ui = h.ui();
-        ui.point_at(at);
-        ui.simulate(iced_test::simulator::click());
-        ui.into_messages().collect()
-    };
-    h.feed(messages);
-    assert_eq!(h.vm().analysis().dock_tab(), DockTab::VocalTract);
+        .bounds()
+        .center();
+    let over = pressed(&h, at);
+    let seq = h.screen.snack_seq().expect("up");
+    h.send(Message::SnackExpired(seq));
+    h.send(Message::SnackFrame(Instant::now() + Duration::from_secs(9)));
+    assert!(h.find("Wait for the current edit to finish.").is_none());
+    let without = pressed(&h, at);
+    assert!(!without.is_empty(), "something is under it");
+    assert_eq!(over, without);
+}
+
+// A toast ran the window's width along its bottom: it covered the fader at
+// the inspector's foot and the dock's tabs for as long as it was up. In the
+// smallest window, with a text of more than a line, it is clear of both.
+#[test]
+fn a_toast_covers_neither_the_inspectors_foot_nor_the_docks_tabs() {
+    use crate::ui::song_practice_detail::widgets::{bottom_dock, left_panel};
+    let mut h = Harness::open(Setup::default());
+    h.size = crate::app::MIN_WINDOW_SIZE;
+    let said = "No audio device is available. Connect one, then reopen this practice, or go on \
+                without sound.";
+    h.screen.toast(said.into());
+    h.send(Message::SnackFrame(Instant::now() + Duration::from_secs(1)));
+    let text = h.find(said).expect("the toast").bounds();
+    // Its card, round the text.
+    let card = text.expand(iced::Padding::from([14, 16]));
+    assert!(card.x >= left_panel::PANEL_WIDTH, "{card:?}");
+    let tabs = h.size.height - bottom_dock::TAB_BAR_HEIGHT;
+    assert!(card.y + card.height <= tabs, "{card:?}");
+    let tab = h.find("Summary").expect("the dock's first tab").bounds();
+    assert!(tab.y >= tabs, "the tabs at the window's foot: {tab:?}");
 }
 
 // Escape leaves the lyrics Focus view on the page too, through the window
