@@ -15,6 +15,7 @@ use super::spectrogram::{merge_frame_of, merged_span_is_legal, AnalysisFraming, 
 use crate::util::dart_num::{
     ceil_to_i64, clamp_f64, clamp_i64, compare_f64, floor_to_i64, min_f64, pow_f64, round_to_i64,
 };
+use crate::util::spare_cores::{spare_cores, SpareCores};
 
 /// Per-frame voice-timbre metrics derived from a take's STFT, aligned to the
 /// same framing as its [`Spectrogram`] ([hop] / [fft_size] / [sample_rate]; see
@@ -519,13 +520,7 @@ impl NoteFit {
             };
         }
         let Some(mut best) = best else {
-            return Reading {
-                change: 0.0,
-                miss: f64::INFINITY,
-                ramp: 2,
-                one_note: f64::INFINITY,
-                vibrato: 0.0,
-            };
+            return Reading::NONE;
         };
         // One note's fit is read only where it may matter: a change.
         if best.change.abs() >= NOTE_CHANGE_SEMITONES {
@@ -817,8 +812,8 @@ impl NoteFit {
     }
 }
 
-/// The buffers a reading works in, kept from frame to frame: a take's
-/// analysis and Live's frames allocate nothing for their fits.
+/// The buffers a reading works in, kept from frame to frame (a take's
+/// analysis for a run of frames, Live for all): no fit allocates its own.
 #[derive(Debug, Clone, Default)]
 struct Scratch {
     /// The frames read ([`NoteFit::frames_read`]): which are voiced, and
@@ -1055,7 +1050,7 @@ impl Elimination {
 }
 
 /// The fit of the notes around a ramp ([`NoteFit::reading`]).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Reading {
     /// How far the second note's level moves from the first's, beyond what
     /// their drift carries across the ramp, in semitones.
@@ -1073,6 +1068,17 @@ struct Reading {
     /// The fit's vibrato, its swing either way, in semitones
     /// ([`NOTE_CHANGE_VIBRATO_SHARE`]).
     vibrato: f64,
+}
+
+impl Reading {
+    /// Where there is no fit: no change.
+    const NONE: Reading = Reading {
+        change: 0.0,
+        miss: f64::INFINITY,
+        ramp: 2,
+        one_note: f64::INFINITY,
+        vibrato: 0.0,
+    };
 }
 
 /// Semitones above A4 per frame, NaN where unvoiced (or the Hz is not a
@@ -1194,7 +1200,7 @@ pub fn note_changes(pitch: &[Option<f64>], hop: i64, sample_rate: i64) -> Vec<bo
     let fit = NoteFit::new(hop, sample_rate);
     let semitones = semitones_of(pitch);
     let n = semitones.len();
-    let readings = readings_of(&fit, &semitones);
+    let readings = readings_of(&fit, &semitones, spare_cores());
     let mut steps = vec![false; n];
     for at in 0..n {
         if let Some(ramp) = change_at(&readings, at, fit.best_within) {
@@ -1206,52 +1212,37 @@ pub fn note_changes(pitch: &[Option<f64>], hop: i64, sample_rate: i64) -> Vec<bo
     steps
 }
 
-/// The fewest frames whose fits [`readings_of`] makes on a thread of their
-/// own: some 300 ms of work, against a thread's start of a few dozen µs.
+/// The fewest frames whose fits [`readings_of`] shares out to each further
+/// thread: some 300 ms of work, against a thread's start of a few dozen µs.
 const READINGS_PER_THREAD_LEAST: usize = 2048;
 
-/// Each frame's fit ([`NoteFit::reading`]) of `semitones`, shared out over
-/// the machine's cores in runs of frames: a take's analysis makes some
-/// 150 fits a frame, a few seconds' work for ten minutes on one core. Each
-/// fit reads `semitones` alone, so it is the same whichever thread makes
-/// it, and the frames come back in order.
-fn readings_of(fit: &NoteFit, semitones: &[f64]) -> Vec<Reading> {
+/// How many frames' fits a thread makes before it takes on more: some 40 ms
+/// of work, the longest the analysis waits at the end for a helper the
+/// system gives little time.
+const READINGS_PER_RUN: usize = 256;
+
+/// Each frame's fit ([`NoteFit::reading`]) of `semitones`, shared out in
+/// runs of frames over this thread and the `cores` it can borrow: a take's
+/// analysis makes some 150 fits a frame, a few seconds' work for ten
+/// minutes on one core. Each fit reads `semitones` alone, so it is the same
+/// whichever thread makes it.
+fn readings_of(fit: &NoteFit, semitones: &[f64], cores: &SpareCores) -> Vec<Reading> {
     let n = semitones.len();
-    let read = |from: usize, to: usize| -> Vec<Reading> {
-        let mut scratch = Scratch::default();
-        (from..to)
-            .map(|k| fit.reading(semitones, k, &mut scratch))
-            .collect()
-    };
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let per_thread = n.div_ceil(cores).max(READINGS_PER_THREAD_LEAST);
-    if per_thread >= n {
-        return read(0, n);
-    }
-    let read = &read;
-    std::thread::scope(|scope| {
-        // The first run on this thread, the rest each on its own; a run
-        // whose thread cannot start is read here.
-        let rest: Vec<_> = (per_thread..n)
-            .step_by(per_thread)
-            .map(|from| {
-                let to = (from + per_thread).min(n);
-                let thread = std::thread::Builder::new()
-                    .name("vocara-note-fits".to_string())
-                    .spawn_scoped(scope, move || read(from, to));
-                (from, to, thread.ok())
-            })
-            .collect();
-        let mut readings = read(0, per_thread);
-        for (from, to, thread) in rest {
-            match thread.map(|t| t.join()) {
-                Some(Ok(run)) => readings.extend(run),
-                Some(Err(panic)) => std::panic::resume_unwind(panic),
-                None => readings.extend(read(from, to)),
+    let mut readings = vec![Reading::NONE; n];
+    let helpers = n.div_ceil(READINGS_PER_THREAD_LEAST).saturating_sub(1);
+    cores.fill_in_runs(
+        "vocara-note-fits",
+        &mut readings,
+        READINGS_PER_RUN,
+        helpers,
+        |from, run| {
+            let mut scratch = Scratch::default();
+            for (i, reading) in run.iter_mut().enumerate() {
+                *reading = fit.reading(semitones, from + i, &mut scratch);
             }
-        }
-        readings
-    })
+        },
+    );
+    readings
 }
 
 /// [`steady_frames_of`], as frames come (the live monitor's): each frame
