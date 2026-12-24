@@ -1748,7 +1748,7 @@ impl SongPracticeDetailScreen {
         via: lyrics_panel::LyricsFileVia,
         step: &mut Step,
     ) {
-        if lyrics_file_extension(&path.to_string_lossy()).is_none() {
+        if lyrics_file_extension(&path).is_none() {
             let refusal = match via {
                 lyrics_panel::LyricsFileVia::Chosen => CHOOSE_A_LYRICS_FILE,
                 lyrics_panel::LyricsFileVia::Dropped => DROP_A_LYRICS_FILE,

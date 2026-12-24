@@ -62,6 +62,9 @@ mod tests;
 /// The hint in the empty field.
 pub const HINT: &str = "What happened here? (e.g. breath runs out, pitch flat)";
 
+/// The question over the text of a note that was not added yet.
+pub const DISCARD_NEW_TITLE: &str = "Discard this note?";
+
 /// The barrier's color: the studio dialogs' (black at 50 %).
 pub const BARRIER: Color = theme::DIALOG_BARRIER;
 
@@ -246,15 +249,20 @@ impl NoteEditor {
     }
 
     /// What the host asks over changed text ([`Step::AskDiscard`]): the
-    /// lyrics and technique editors' question, its Escape keeping the editor
-    /// as it was.
+    /// lyrics and technique editors' question, or, for a note not added yet
+    /// (which has no changes to lose, but itself), whether to discard it.
+    /// Its Escape keeps the editor as it was.
     pub fn discard_dialog(&self) -> ConfirmDialog {
-        ConfirmDialog::new(DISCARD_TITLE)
-            .body(if self.editing {
-                "Your edits to this note have not been saved yet. This cannot be undone."
-            } else {
-                "The note you typed has not been added yet. This cannot be undone."
-            })
+        let (title, body) = if self.editing {
+            (
+                DISCARD_TITLE,
+                "Your edits to this note have not been saved yet. This cannot be undone.",
+            )
+        } else {
+            (DISCARD_NEW_TITLE, "It hasn\u{2019}t been added yet.")
+        };
+        ConfirmDialog::new(title)
+            .body(body)
             .confirm_label("Discard")
             .cancel_label("Keep editing")
             .destructive(true)

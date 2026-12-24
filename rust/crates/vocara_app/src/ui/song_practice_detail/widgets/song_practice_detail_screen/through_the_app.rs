@@ -336,7 +336,6 @@ fn escape(app: &mut App) {
 // Discard closes both.
 #[test]
 fn escape_over_a_typed_note_asks_and_the_questions_escape_keeps_editing() {
-    use crate::ui::technique_library::widgets::technique_detail_screen::DISCARD_TITLE;
     let (library, id, _dir) = seeded(1);
     let mut app = boot(library.clone(), Some(&crate::router::song_practice(&id)));
     click(&mut app, track_row::ADD_NOTE);
@@ -350,7 +349,7 @@ fn escape_over_a_typed_note_asks_and_the_questions_escape_keeps_editing() {
     );
     escape(&mut app);
     assert_eq!(app.dialogs(), 1, "asked");
-    assert!(shows(&app, DISCARD_TITLE));
+    assert!(shows(&app, note_editor::DISCARD_NEW_TITLE));
     escape(&mut app);
     assert_eq!(app.dialogs(), 0, "the question closed");
     let editor = song(&app).1.note_editor().expect("the editor kept");

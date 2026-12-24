@@ -103,7 +103,8 @@ pub fn download_to(
             asset.size
         ));
     }
-    let mut file = create_new(dest).map_err(|e| format!("could not save the download: {e}"))?;
+    let mut file =
+        create_new(dest).map_err(|e| format!("couldn\u{2019}t save the download: {e}"))?;
     if cancel.load(Ordering::SeqCst) {
         return Err(CANCELLED.to_string());
     }
@@ -117,7 +118,7 @@ pub fn download_to(
         progress,
     )?;
     file.sync_all()
-        .map_err(|e| format!("could not save the download: {e}"))
+        .map_err(|e| format!("couldn\u{2019}t save the download: {e}"))
 }
 
 /// What a cancelled download fails with.
@@ -167,7 +168,7 @@ pub fn stream_verified(
         }
         hasher.update(&buf[..n]);
         out.write_all(&buf[..n])
-            .map_err(|e| format!("could not save the download: {e}"))?;
+            .map_err(|e| format!("couldn\u{2019}t save the download: {e}"))?;
         done += n as u64;
         progress(done);
     }
@@ -386,7 +387,7 @@ mod tests {
 
         // Never over an existing entry, nor through a planted link.
         let err = download_to(&served, &a.url, &dest, &a, &never(), |_| {}).unwrap_err();
-        assert!(err.contains("could not save"), "{err}");
+        assert!(err.contains("couldn\u{2019}t save"), "{err}");
         let link = dir.path().join("link.dmg");
         std::os::unix::fs::symlink(dir.path().join("elsewhere"), &link).unwrap();
         assert!(download_to(&served, &a.url, &link, &a, &never(), |_| {}).is_err());

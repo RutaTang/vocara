@@ -326,24 +326,28 @@ fn click_cancel(ui: &mut Simulator<'_, Message>) {
     ui.click("Cancel").expect("the cancel button");
 }
 
-// The question is the lyrics and technique editors' own; its Escape keeps
-// editing, and Return does not discard.
+// The question over a changed note is the lyrics and technique editors' own;
+// over a new one, which asked about "unsaved changes" to a note that was
+// never added, it is about the note. Its Escape keeps editing, and Return
+// does not discard.
 #[test]
-fn the_discard_question_is_the_other_editors_own() {
+fn the_discard_question_says_what_goes() {
     use crate::ui::technique_library::widgets::technique_detail_screen::DISCARD_TITLE;
     let existing = note(0, None, "breath");
-    for (editor, body) in [
+    for (editor, title, body) in [
         (
             NoteEditor::new(Some(&existing), Duration::ZERO, None, normalize),
+            DISCARD_TITLE,
             "Your edits to this note have not been saved yet. This cannot be undone.",
         ),
         (
             NoteEditor::new(None, Duration::ZERO, None, normalize),
-            "The note you typed has not been added yet. This cannot be undone.",
+            "Discard this note?",
+            "It hasn\u{2019}t been added yet.",
         ),
     ] {
         let dialog = editor.discard_dialog();
-        assert_eq!(dialog.title, DISCARD_TITLE);
+        assert_eq!(dialog.title, title);
         assert_eq!(dialog.body.as_deref(), Some(body));
         assert_eq!(
             (dialog.confirm_label.as_str(), dialog.cancel_label.as_str()),

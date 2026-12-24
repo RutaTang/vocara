@@ -71,7 +71,8 @@ pub fn create_private_dir(parent: &Path, prefix: &str) -> Result<PathBuf, String
     use std::os::unix::fs::DirBuilderExt;
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    std::fs::create_dir_all(parent).map_err(|e| format!("could not prepare the update: {e}"))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("couldn\u{2019}t prepare the update: {e}"))?;
     let pid = std::process::id();
     for _ in 0..64 {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -79,10 +80,10 @@ pub fn create_private_dir(parent: &Path, prefix: &str) -> Result<PathBuf, String
         match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("could not prepare the update: {e}")),
+            Err(e) => return Err(format!("couldn\u{2019}t prepare the update: {e}")),
         }
     }
-    Err("could not create a private directory for the update".to_string())
+    Err("couldn\u{2019}t create a private directory for the update".to_string())
 }
 
 /// Creates the directory of ONE download attempt under `updates` and returns
@@ -393,12 +394,12 @@ mod tests {
         assert_eq!(take_install_failure(updates.path()), None);
         std::fs::write(
             updates.path().join(INSTALL_FAILED_MARKER),
-            "could not copy the new version into place\n",
+            "couldn\u{2019}t copy the new version into place\n",
         )
         .unwrap();
         assert_eq!(
             take_install_failure(updates.path()).as_deref(),
-            Some("could not copy the new version into place")
+            Some("couldn\u{2019}t copy the new version into place")
         );
         assert_eq!(take_install_failure(updates.path()), None);
         // A marker that is a link is not followed.

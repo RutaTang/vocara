@@ -559,14 +559,15 @@ fn startup_reports_a_failed_swap_once() {
     std::fs::create_dir_all(&updates).unwrap();
     std::fs::write(
         updates.join(files::INSTALL_FAILED_MARKER),
-        "could not copy the new version into place; the previous version was restored\n",
+        "couldn\u{2019}t copy the new version into place; the previous version was restored\n",
     )
     .unwrap();
     fx.service.startup();
     assert_eq!(
         fx.service.phase(),
         Phase::Failed(
-            "could not copy the new version into place; the previous version was restored".into()
+            "couldn\u{2019}t copy the new version into place; the previous version was restored"
+                .into()
         )
     );
     assert_eq!(fx.service.version(), None);

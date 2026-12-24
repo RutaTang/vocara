@@ -232,7 +232,7 @@ pub(super) fn stage_from_image(
         )?;
         let staged_app = staging.join(super::APP_ON_IMAGE);
         run(Command::new(COPIER).arg(&src_app).arg(&staged_app))
-            .map_err(|e| format!("could not stage the update: {e}"))?;
+            .map_err(|e| format!("couldn\u{2019}t stage the update: {e}"))?;
         // What gets installed is the copy, so the copy is what is checked:
         // it sits in this user's private folder, where nothing changes it
         // between this check and the swap.
@@ -267,8 +267,8 @@ pub(super) fn attach_image_reading(
     dmg: &Path,
     read: impl FnOnce(&str) -> Option<PathBuf>,
 ) -> Result<Attached, String> {
-    let image =
-        std::fs::canonicalize(dmg).map_err(|e| format!("could not open the update image: {e}"))?;
+    let image = std::fs::canonicalize(dmg)
+        .map_err(|e| format!("couldn\u{2019}t open the update image: {e}"))?;
     let attached = run(Command::new("/usr/bin/hdiutil")
         .args([
             "attach",
@@ -279,8 +279,10 @@ pub(super) fn attach_image_reading(
             "-noautoopen",
         ])
         .arg(&image))
-    .map_err(|e| format!("could not open the update image: {e}"))
-    .and_then(|plist| read(&plist).ok_or_else(|| "could not find the update volume".to_string()));
+    .map_err(|e| format!("couldn\u{2019}t open the update image: {e}"))
+    .and_then(|plist| {
+        read(&plist).ok_or_else(|| "couldn\u{2019}t find the update volume".to_string())
+    });
     match attached {
         Ok(mount_point) => Ok(Attached { image, mount_point }),
         Err(e) => {
@@ -334,7 +336,8 @@ pub(super) fn detach_image(image: &Path) {
 /// `hdiutil info` lists it; `None` when it is not attached.
 pub(super) fn attached_disk(image: &Path) -> Result<Option<PathBuf>, String> {
     let plist = run(Command::new("/usr/bin/hdiutil").args(["info", "-plist"]))?;
-    parse_info_plist(&plist, image).ok_or_else(|| "could not read what hdiutil info said".into())
+    parse_info_plist(&plist, image)
+        .ok_or_else(|| "couldn\u{2019}t read what hdiutil info said".into())
 }
 
 /// Starts the detached helper that performs the swap once Vocara exits
@@ -348,7 +351,7 @@ fn spawn_swap_helper(plan: &SwapPlan<'_>) -> Result<(), String> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map_err(|e| format!("could not start the updater helper: {e}"))?;
+        .map_err(|e| format!("couldn\u{2019}t start the updater helper: {e}"))?;
     Ok(())
 }
 
