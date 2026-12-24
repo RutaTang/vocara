@@ -50,7 +50,9 @@
 //! leaving on its [`Effect::Leave`]), then pops — or goes Home when the page
 //! is the root of the stack (a deep link). While loading, or when the
 //! practice could not be loaded, a bar with the same back chevron is all
-//! there is. When the page leaves the stack the view model is disposed, and
+//! there is. Text typed in the note editor or the lyrics editor and not
+//! saved ([`Screen::unsaved`]) is asked about first, by the app, whatever
+//! drops the page (`app::leaving`). When the page leaves the stack the view model is disposed, and
 //! the page lingers ([`SongPracticeDetailScreen::lingers`]) until
 //! `has_work_in_flight` reads false: what was in flight then (a stopped take
 //! landing, a queued save, a guarded edit) outlives the page, as Dart's
@@ -142,7 +144,7 @@ use crate::ui::song_practice_detail::view_model::recording_controller::{
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
     Call, Deps, Effect, JobDone, Options, SongPracticeDetailViewModel, TechniqueNames,
 };
-use crate::ui::{Screen, SnackBar, Update};
+use crate::ui::{Screen, SnackBar, Unsaved, Update};
 use crate::util::busy_gate::BusyOutcome;
 use vocara_services::self_update::SelfUpdate;
 
@@ -1090,6 +1092,28 @@ impl Screen for SongPracticeDetailScreen {
     /// technique may have been renamed or deleted, as the markers then read.
     fn returned(&mut self, _services: &Services) -> Update<Message> {
         self.on_returned().into_update()
+    }
+
+    /// The lyrics editor's text (kept while another tab shows), and the note
+    /// editor's.
+    fn unsaved(&self) -> Vec<Unsaved> {
+        let lyrics = self.unsaved_lyrics().then(|| Unsaved {
+            what: "the lyrics",
+            question: update::discard_lyrics_dialog(),
+        });
+        let note = self
+            .note_editor
+            .as_ref()
+            .filter(|(editor, _)| editor.changed())
+            .map(|(editor, _)| Unsaved {
+                what: "this note",
+                question: editor.discard_dialog(),
+            });
+        lyrics.into_iter().chain(note).collect()
+    }
+
+    fn keep_editing(&mut self, _services: &Services) -> Update<Message> {
+        self.show_unsaved().into_update()
     }
 
     /// The page left the stack: a drag whose release will never come is

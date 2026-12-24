@@ -1423,7 +1423,9 @@ impl TechniqueDetailViewModel {
     /// Dart's `await _recorder.abort()`: the take stops at once (the
     /// controller's abort stops before it awaits anything), its file — the
     /// take's temp folder, the view model's destination — is discarded on a
-    /// worker, and [then] runs after.
+    /// worker, and [then] runs after. A quit waits for the file to go, as
+    /// for a stop's to be kept: left behind, a take thrown away with
+    /// "Discard" read as one the quit had cut short.
     fn abort_recorder(&mut self, next: &mut Next, then: Then<()>) {
         let stopped = self.recorder.stop();
         match stopped {
@@ -1431,7 +1433,7 @@ impl TechniqueDetailViewModel {
             Some(stopped) => self.spawn(
                 next,
                 JobKind::DeleteTake,
-                &Keep::default(),
+                &Keep::default().with(self.recorder.begin_stop_finalize()),
                 move || delete_temp_recording_dir(Some(&stopped.path)),
                 move |vm, _, next| then(vm, (), next),
             ),
@@ -2285,8 +2287,10 @@ impl TechniqueDetailViewModel {
     /// mid-import).
     ///
     /// Not quit-guarded past the stop, deliberately: the clip only lands in
-    /// the in-memory draft, which a quit discards like any unsaved edit, so
-    /// holding the exit for the import would persist nothing. A Save while
+    /// the in-memory draft, so holding the exit for the import would persist
+    /// nothing. The app asks before it quits over the draft, as over any
+    /// unsaved edit, the import still running included (`saving_example`,
+    /// see `ui::Screen::unsaved`). A Save while
     /// the take records runs this same tail and its commit under the quit
     /// gate instead (see `save`).
     pub fn stop_example_recording(&mut self) -> Next {

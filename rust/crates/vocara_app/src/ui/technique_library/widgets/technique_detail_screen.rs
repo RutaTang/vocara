@@ -135,7 +135,7 @@ use crate::ui::technique_library::view_model::technique_detail_view_model::{
 use crate::ui::technique_library::view_model::technique_library_view_model::{
     delete_body, name_taken_message,
 };
-use crate::ui::{Screen, SnackBar, Update};
+use crate::ui::{Screen, SnackBar, Unsaved, Update};
 
 /// The header's title while editing.
 pub const EDIT_TITLE: &str = "Edit technique";
@@ -245,8 +245,6 @@ impl ProseField {
 pub enum Message {
     /// The header's back chevron.
     Back,
-    /// The unsaved-changes dialog Back asked closed.
-    BackConfirmed(bool),
     /// The header's Edit.
     Edit,
     /// The header's Cancel (editing), or Escape outside a field.
@@ -302,7 +300,7 @@ pub struct EditForm {
     dirty: bool,
     /// The field last typed or clicked in (the Name field, which takes the
     /// keyboard as the form opens, until then): the one "Keep editing"
-    /// gives the keyboard back to, which the press on Cancel or Back took.
+    /// gives the keyboard back to, which the press on Cancel took.
     last_field: widget::Id,
     /// Why Save refused the name (none, another technique's), until it is
     /// edited: the Name field is marked with it.
@@ -631,9 +629,30 @@ impl TechniqueDetailScreen {
         self.editing && self.form.is_some()
     }
 
-    /// `_isDirtyEditing`.
-    fn dirty_editing(&self) -> bool {
-        self.editing && self.form.as_deref().is_some_and(EditForm::dirty)
+    /// Whether the edit holds changes that go with it, which Cancel, a Back,
+    /// a close and a quit all ask about first: typed text, a staged change to
+    /// the examples (one added, removed or renamed), an example recording or
+    /// about to, or a clip on its way into them, whose import has not landed
+    /// yet. Not while its Save commits them.
+    ///
+    /// `saving_example` matters because `stop_example_recording` clears
+    /// `is_recording_example` and only adds the clip to the media draft AFTER
+    /// its import — so during that window all the other flags read false and
+    /// Cancel would skip the discard confirm, tear down the session, then
+    /// strand the imported file + lose the recording. Prompting keeps the
+    /// session alive until the import lands (so `discard_media_draft` can
+    /// clean it up) or the user keeps editing. A drag-drop/browse import in
+    /// flight is the same: `add_media` only folds the copied files into the
+    /// draft AFTER its copies.
+    fn unsaved_edit(&self) -> bool {
+        let vm = &self.vm;
+        self.edit_view()
+            && !vm.saving()
+            && (self.form.as_deref().is_some_and(EditForm::dirty)
+                || vm.has_media_draft()
+                || vm.is_recording_example()
+                || vm.saving_example()
+                || vm.importing_media())
     }
 
     /// While true Save is disabled: a media import is mid-flight (a just-
@@ -681,13 +700,10 @@ impl TechniqueDetailScreen {
             return step;
         }
         match message {
-            Message::Back => self.back(&mut step),
-            Message::BackConfirmed(confirmed) => {
-                if confirmed {
-                    step.update.navigation = Some(Navigation::PopOrGo(Route::Techniques));
-                } else {
-                    self.keep_editing(&mut step);
-                }
+            // `_handleBack`. Over an unsaved edit the app asks first, as over
+            // whatever else drops the page ([`Screen::unsaved`]).
+            Message::Back => {
+                step.update.navigation = Some(Navigation::PopOrGo(Route::Techniques));
             }
             Message::Edit => self.enter_edit(&mut step),
             Message::Cancel => self.cancel_edit(&mut step),
@@ -695,7 +711,7 @@ impl TechniqueDetailScreen {
                 if confirmed {
                     self.discard(&mut step);
                 } else {
-                    self.keep_editing(&mut step);
+                    self.focus_last_field(&mut step);
                 }
             }
             Message::Save => self.save(&mut step),
@@ -904,15 +920,6 @@ impl TechniqueDetailScreen {
         self.set_editing(false);
     }
 
-    /// `_handleBack`.
-    fn back(&mut self, step: &mut Step) {
-        if self.dirty_editing() {
-            step.update.dialog = discard_dialog(Message::BackConfirmed).dialog;
-            return;
-        }
-        step.update.navigation = Some(Navigation::PopOrGo(Route::Techniques));
-    }
-
     /// `_enterEdit`.
     fn enter_edit(&mut self, step: &mut Step) {
         // A practice take recording (or still starting) would be stranded in
@@ -946,28 +953,11 @@ impl TechniqueDetailScreen {
         if !self.edit_view() || self.cancel_blocked() {
             return;
         }
-        let vm = &self.vm;
-        // Dirty if text fields OR the staged example edits changed OR a
-        // recording is in flight OR a just-stopped example is still being
-        // imported. saving_example matters because stop_example_recording
-        // clears is_recording_example and only adds the clip to the media
-        // draft AFTER its import — so during that window all the other flags
-        // read false and Cancel would skip the discard confirm, tear down the
-        // session, then strand the imported file + lose the recording.
-        // Prompting keeps the session alive until the import lands (so
-        // discard_media_draft can clean it up) or the user keeps editing.
-        let dirty = self.form.as_deref().is_some_and(EditForm::dirty)
-            || vm.has_media_draft()
-            || vm.is_recording_example()
-            || vm.saving_example()
-            || vm.starting()
-            // A drag-drop/browse import in flight: add_media only folds the
-            // copied files into the draft AFTER its copies, so like
-            // saving_example the other flags read false meanwhile and Cancel
-            // would skip the confirm + tear the session down mid-copy.
-            || vm.importing_media();
-        if dirty {
-            step.update.dialog = discard_dialog(Message::CancelConfirmed).dialog;
+        if self.unsaved_edit() {
+            step.update.dialog = Update::dialog(discard_dialog(), |r| {
+                Message::CancelConfirmed(r.confirmed())
+            })
+            .dialog;
             return;
         }
         self.discard(step);
@@ -975,7 +965,7 @@ impl TechniqueDetailScreen {
 
     /// "Keep editing" in the unsaved-changes dialog: the field the user was
     /// in takes the keyboard back. Typing after it went nowhere.
-    fn keep_editing(&mut self, step: &mut Step) {
+    fn focus_last_field(&self, step: &mut Step) {
         if let Some(form) = self.form.as_deref().filter(|_| self.edit_view()) {
             step.task(widget::operation::focus(form.last_field.clone()));
         }
@@ -1418,6 +1408,30 @@ impl Screen for TechniqueDetailScreen {
         Subscription::batch(subscriptions)
     }
 
+    /// The edit form's text and its staged examples.
+    fn unsaved(&self) -> Vec<Unsaved> {
+        let edit = self.unsaved_edit().then(|| Unsaved {
+            what: "this technique",
+            question: discard_dialog(),
+        });
+        edit.into_iter().collect()
+    }
+
+    fn keep_editing(&mut self, _services: &Services) -> Update<Message> {
+        let mut step = Step::new();
+        self.focus_last_field(&mut step);
+        step.into_update()
+    }
+
+    /// As the editor's own Cancel discards: an example still recording is
+    /// what a quit saves by itself (`TechniqueDetailViewModel::quit_finalize`),
+    /// discarded or not.
+    fn discard_unsaved(&mut self, _services: &Services) -> Update<Message> {
+        let mut step = Step::new();
+        self.discard(&mut step);
+        step.into_update()
+    }
+
     /// The page left the stack: the form's teardown (closing the view
     /// model's edit session), then the view model's; the clean-up they hand
     /// over runs on threads of its own (nothing waits for it). The players
@@ -1440,16 +1454,13 @@ impl Screen for TechniqueDetailScreen {
     }
 }
 
-/// The unsaved-changes dialog (`_confirmDiscard`); `then` takes whether the
-/// user chose to discard.
-fn discard_dialog(then: fn(bool) -> Message) -> Update<Message> {
-    Update::dialog(
-        ConfirmDialog::new(DISCARD_TITLE)
-            .body("Your edits to this technique have not been saved yet. This cannot be undone.")
-            .confirm_label("Discard")
-            .cancel_label("Keep editing"),
-        move |r| then(r.confirmed()),
-    )
+/// The unsaved-changes dialog (`_confirmDiscard`): Cancel's, and the app's
+/// before anything drops the page.
+fn discard_dialog() -> ConfirmDialog {
+    ConfirmDialog::new(DISCARD_TITLE)
+        .body("Your edits to this technique have not been saved yet. This cannot be undone.")
+        .confirm_label("Discard")
+        .cancel_label("Keep editing")
 }
 
 /// The page's content in its readable column: at most [`CONTENT_WIDTH`]
