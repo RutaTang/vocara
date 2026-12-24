@@ -1127,4 +1127,17 @@ fn buses_of_one_name_are_told_apart_by_what_feeds_them_then_by_their_place() {
         told.get(&buses[1]).as_deref(),
         Some("Nothing routed to it \u{b7} 2 of 2")
     );
+    assert_eq!(told.master(), None, "no bus has its name");
+}
+
+// A bus named "Master" read as the master itself in the output menus, which
+// list it first.
+#[test]
+fn a_bus_named_master_and_the_master_are_told_apart() {
+    let bus = |id: &str, name: &str| Arc::new(FxBus::new(id, name, TrackFx::flat()));
+    let buses = [bus("a", "master "), bus("b", "Room")];
+    let told = BusSubtitles::of(&buses, &[]);
+    assert_eq!(told.master().as_deref(), Some(MAIN_OUTPUT));
+    assert_eq!(told.get(&buses[0]).as_deref(), Some(UNFED_BUS));
+    assert_eq!(told.get(&buses[1]), None);
 }

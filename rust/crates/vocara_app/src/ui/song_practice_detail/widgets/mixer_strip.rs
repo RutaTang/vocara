@@ -758,6 +758,7 @@ fn track_channel<'a>(
                     bus_id: None,
                 }],
             )
+            .subtitle(told_apart.master())
             .selected(routed.is_none())];
             for b in buses {
                 options.push(
@@ -868,6 +869,7 @@ fn bus_channel<'a>(
                 output_bus_id: None,
             }],
         )
+        .subtitle(told_apart.master())
         .selected(b.output_bus_id.is_none())];
         // Not itself, nor a bus that reaches it: a feedback loop the
         // output would refuse.

@@ -44,8 +44,9 @@ use iced::{
 use vocara_model::models::audio_track::AudioTrack;
 use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::song_practice::SongPractice;
-use vocara_model::util::name::name_key;
+use vocara_model::util::name::{name_key, same_name};
 
+use super::left_panel::MASTER;
 use super::mixer_shared::{current_row, reveal_current};
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{self, font, type_scale, Studio};
@@ -511,15 +512,22 @@ pub fn told_apart(names: &[&str], about: impl Fn(usize) -> String) -> Vec<Option
 /// with ([`told_apart`]), by its id: what feeds it ("2 takes and 1 send"),
 /// and its place among them, as the mixer stands them, where that is the
 /// same. Those menus list buses by name alone, and a take went to the wrong
-/// one of two "Bus 1".
+/// one of two "Bus 1". The master is in the output menus by its name as
+/// they are, so a bus named "Master" is told apart from it too, and it from
+/// the bus.
 #[derive(Debug, Clone, Default)]
-pub struct BusSubtitles(HashMap<String, String>);
+pub struct BusSubtitles {
+    /// By the bus's id.
+    buses: HashMap<String, String>,
+    /// Whether a bus has the master's name.
+    as_master: bool,
+}
 
 impl BusSubtitles {
     /// Of `buses`, all of the practice's, fed by its `takes`.
     pub fn of(buses: &[Arc<FxBus>], takes: &[Arc<AudioTrack>]) -> BusSubtitles {
         let names: Vec<&str> = buses.iter().map(|b| b.name.as_str()).collect();
-        let subtitles = told_apart(&names, |i| {
+        let about = |i: usize| {
             let fed = Feeds::of(&buses[i].id, buses, takes);
             let mut by = fed.routed();
             if fed.sends > 0 {
@@ -530,21 +538,34 @@ impl BusSubtitles {
             } else {
                 and_list(&by)
             }
-        });
-        BusSubtitles(
-            buses
-                .iter()
-                .zip(subtitles)
-                .filter_map(|(b, subtitle)| Some((b.id.clone(), subtitle?)))
+        };
+        let as_master = |i: usize| same_name(names[i], MASTER);
+        BusSubtitles {
+            buses: told_apart(&names, about)
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, subtitle)| {
+                    let subtitle = subtitle.or_else(|| as_master(i).then(|| about(i)))?;
+                    Some((buses[i].id.clone(), subtitle))
+                })
                 .collect(),
-        )
+            as_master: (0..names.len()).any(as_master),
+        }
     }
 
     /// What `bus`'s row says under its name, if another shares it.
     pub fn get(&self, bus: &FxBus) -> Option<String> {
-        self.0.get(&bus.id).cloned()
+        self.buses.get(&bus.id).cloned()
+    }
+
+    /// What the master's row says under its name, if a bus shares it.
+    pub fn master(&self) -> Option<String> {
+        self.as_master.then(|| MAIN_OUTPUT.to_string())
     }
 }
+
+/// What [`BusSubtitles`] says of the master.
+pub const MAIN_OUTPUT: &str = "The main output";
 
 /// What [`BusSubtitles`] says of a bus nothing is routed or sent to.
 pub const UNFED_BUS: &str = "Nothing routed to it";

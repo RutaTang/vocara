@@ -13,7 +13,7 @@ use vocara_model::models::audio_track::{AudioTrack, AudioTrackKind};
 use vocara_model::models::fx_bus::FxBus;
 
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
-    argb, DELETE_BUS, DELETE_TAKE, RENAME, UNFED_BUS,
+    argb, DELETE_BUS, DELETE_TAKE, MAIN_OUTPUT, RENAME, UNFED_BUS,
 };
 use crate::ui::song_practice_detail::widgets::track_row::take_color;
 use vocara_model::util::dart_date_time::DateTime;
@@ -845,6 +845,18 @@ fn the_output_menus_tell_two_buses_of_one_name_apart() {
         assert_eq!(count(&mut ui, UNFED_BUS), 1, "output {output}");
         ui.click(nth("1 take", 0)).expect("the bus t1 feeds");
         assert_eq!(ui.into_messages().collect::<Vec<_>>(), [picks]);
+    }
+    // A bus named as the master is, in a take's menu and in a bus's.
+    let tracks = takes(0..1);
+    let buses = [fx_bus("a", "Master"), fx_bus("b", "Room")];
+    // The desk's: the take's output, the bus's title and output, Room's
+    // output, the master's title.
+    for output in [0, 3] {
+        let mut ui = simulator(size, desk(&tracks, &buses, true).view());
+        ui.click(nth("Master", output)).expect("the output");
+        for subtitle in [MAIN_OUTPUT, UNFED_BUS] {
+            assert_eq!(count(&mut ui, subtitle), 1, "{subtitle}, output {output}");
+        }
     }
 }
 

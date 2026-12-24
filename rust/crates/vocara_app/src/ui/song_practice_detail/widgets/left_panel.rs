@@ -1520,9 +1520,9 @@ fn routing_rows<'a, M: Clone + 'a>(
         &menu,
         || {
             let told = told_apart();
-            let mut items =
-                vec![StudioMenuItem::new(MASTER, on(strip.channel.route(None)))
-                    .selected(dest.is_none())];
+            let mut items = vec![StudioMenuItem::new(MASTER, on(strip.channel.route(None)))
+                .subtitle_maybe(told.master())
+                .selected(dest.is_none())];
             items.extend(strip.outputs.iter().map(|b| {
                 StudioMenuItem::new(b.name.clone(), on(strip.channel.route(Some(&b.id))))
                     .subtitle_maybe(told.get(b))

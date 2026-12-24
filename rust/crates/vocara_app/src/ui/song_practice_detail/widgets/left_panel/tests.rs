@@ -29,7 +29,7 @@ use super::*;
 use crate::ui::core::theme;
 use crate::ui::core::widgets::studio_controls::studio_fader;
 use crate::ui::song_practice_detail::widgets::live_ui::{move_to, press, release, LiveUi};
-use crate::ui::song_practice_detail::widgets::track_context_menu::UNFED_BUS;
+use crate::ui::song_practice_detail::widgets::track_context_menu::{MAIN_OUTPUT, UNFED_BUS};
 
 /// The inspector pins its footer only above a minimum height: a real
 /// window, so these tests exercise the pinned layout the app ships.
@@ -775,8 +775,23 @@ fn the_bus_menus_tell_two_buses_of_one_name_apart() {
     // Names of their own say nothing under them.
     vm.buses[1] = bus("b", "Bus 2");
     let mut ui = ui();
-    assert_eq!(count(&mut ui, &vm, unfed), 0);
-    assert_eq!(count(&mut ui, &vm, fed), 0);
+    for menu in [InspectorMenu::Output(t1()), InspectorMenu::AddSend(t1())] {
+        vm.open_menu = Some(menu);
+        for subtitle in [unfed, fed, MAIN_OUTPUT] {
+            assert_eq!(count(&mut ui, &vm, subtitle), 0, "{subtitle}");
+        }
+    }
+    // The master's is a name in the output's menu too.
+    vm.buses[1] = bus("b", MASTER);
+    vm.open_menu = Some(InspectorMenu::Output(t1()));
+    assert_eq!(
+        tap(&mut ui, &vm, MAIN_OUTPUT),
+        vec![Message::SetTrackBus {
+            track_id: "t1".into(),
+            bus_id: None,
+        }]
+    );
+    assert_eq!(count(&mut ui, &vm, fed), 1);
 }
 
 #[test]
