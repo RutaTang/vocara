@@ -201,7 +201,8 @@ pub mod panel_glyphs {
 }
 
 /// The tools row's buttons' tooltips (and labels).
-pub const IMPORT_TIP: &str = "Import lyrics file";
+/// It opens the file panel, so it ends in "…", as the empty tab's button does.
+pub const IMPORT_TIP: &str = "Import lyrics file\u{2026}";
 pub const EDIT_TIP: &str = "Edit lyrics";
 pub const SYNC_TIP: &str = "Sync lyrics to the song";
 /// Sync's tooltip while it is greyed: nothing saved has lines to sync yet
@@ -1389,7 +1390,7 @@ fn empty_state<'a>() -> Element<'a, Message> {
             .font(font::SEMIBOLD)
             .color(Studio::TEXT_PRIMARY);
         let buttons = row![
-            secondary_button("Import lyrics file", Some(Message::BrowseImport)),
+            secondary_button(IMPORT_TIP, Some(Message::BrowseImport)),
             primary_button("Paste lyrics", Some(Message::PasteLyrics)),
         ]
         .spacing(8);

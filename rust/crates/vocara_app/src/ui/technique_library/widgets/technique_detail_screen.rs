@@ -1091,7 +1091,8 @@ impl TechniqueDetailScreen {
                 // `_removeMedia`. One added in this edit goes at once: Cancel
                 // would not bring it back (and discards it anyway).
                 let body = if self.vm.is_unsaved_media(&id) {
-                    "This example hasn\u{2019}t been saved yet. Removing it deletes it."
+                    "This removes the example, which hasn\u{2019}t been saved yet. This cannot be \
+                     undone."
                 } else {
                     "It\u{2019}s removed from this technique when you save. Cancel the edit to keep it."
                 };

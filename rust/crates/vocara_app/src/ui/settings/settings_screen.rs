@@ -1419,7 +1419,7 @@ impl SettingsScreen {
             .push(group(vec![
                 action_row(
                     Icon::Wrench,
-                    "Repair library",
+                    "Repair library…",
                     if self.repairing {
                         "Repairing…"
                     } else {

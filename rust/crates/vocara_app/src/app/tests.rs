@@ -1066,7 +1066,7 @@ fn a_popped_page_slides_back_out_and_the_one_beneath_back_in() {
     let _ = app.update(Message::Navigate(Navigation::Pop));
     assert_eq!(app.routes(), vec![Some(Route::Home)], "at once");
     assert!(
-        !shows(&app, "Repair library"),
+        !shows(&app, "Repair library…"),
         "the page going takes no part"
     );
     assert!(shows(&app, "New practice"), "Home is on top again");

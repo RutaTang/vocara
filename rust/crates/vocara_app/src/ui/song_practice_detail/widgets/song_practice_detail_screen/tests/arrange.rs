@@ -172,7 +172,7 @@ fn a_takes_rename_and_delete_say_take_and_the_backings_say_track() {
     };
     assert_eq!(
         delete.body.as_deref(),
-        Some("This removes the take and its audio.")
+        Some("This removes the take and its audio. This cannot be undone.")
     );
     let Dialog::Prompt(rename) = asked(&mut h, "acc", TrackAction::Rename) else {
         panic!("a prompt");
@@ -187,8 +187,33 @@ fn a_takes_rename_and_delete_say_take_and_the_backings_say_track() {
     // A backing has no notes to lose.
     assert_eq!(
         delete.body.as_deref(),
-        Some("This removes the track and its audio file.")
+        Some("This removes the track and its audio file. This cannot be undone.")
     );
+}
+
+// Extracting over an imported backing deletes it: its question says that
+// this cannot be undone, as a delete's does; a first extraction, which
+// replaces nothing, says no such thing.
+#[test]
+fn extracting_over_an_imported_backing_says_it_cannot_be_undone() {
+    for imported in [false, true] {
+        let mut p = practice(vec![]);
+        p.reference = Some(Arc::new(AudioTrack {
+            id: "ref".into(),
+            kind: AudioTrackKind::Reference,
+            ..backing()
+        }));
+        p.accompaniment = imported.then(|| Arc::new(backing()));
+        let mut h = Harness::open(Setup {
+            practice: p,
+            ..Setup::default()
+        });
+        let Dialog::Confirm(extract) = asked(&mut h, "ref", TrackAction::Separate) else {
+            panic!("a confirmation");
+        };
+        assert_eq!(extract.title, "Extract the backing?");
+        assert_eq!(super::says_no_undo(&extract), imported);
+    }
 }
 
 // The interpretation pop-up opened at the press: clicked at the button's
@@ -1165,11 +1190,14 @@ fn the_delete_clip_question_counts_the_notes_and_markers_the_clip_owns() {
     };
     let a = asked("a");
     assert!(
-        a.ends_with(", its audio file, its 1 note and 1 technique marker."),
+        a.ends_with(", its audio file, its 1 note and 1 technique marker. This cannot be undone."),
         "{a}"
     );
     let b = asked("b");
-    assert!(b.ends_with(", its audio file and its 2 notes."), "{b}");
+    assert!(
+        b.ends_with(", its audio file and its 2 notes. This cannot be undone."),
+        "{b}"
+    );
 }
 
 // A delete's question listed what goes with two "and"s: "…, its audio file
@@ -1234,7 +1262,7 @@ fn a_delete_question_lists_what_goes_with_one_and() {
     for (audio, notes, markers, listed) in cases {
         assert_eq!(
             removes(clip, audio, notes, markers),
-            format!("This removes {listed}."),
+            format!("This removes {listed}. This cannot be undone."),
             "{audio:?} {notes} {markers}"
         );
     }
@@ -1279,7 +1307,10 @@ fn the_delete_take_question_counts_the_notes_and_markers_that_go() {
     };
     assert_eq!(
         delete.body.as_deref(),
-        Some("This removes the take, its audio, its 33 notes and 5 technique markers.")
+        Some(
+            "This removes the take, its audio, its 33 notes and 5 technique markers. This \
+             cannot be undone."
+        )
     );
     // A take with no clip has no audio to lose.
     let Dialog::Confirm(delete) = asked(&mut h, "t2", TrackAction::Delete) else {
@@ -1287,7 +1318,7 @@ fn the_delete_take_question_counts_the_notes_and_markers_that_go() {
     };
     assert_eq!(
         delete.body.as_deref(),
-        Some("This removes the take and its 1 technique marker.")
+        Some("This removes the take and its 1 technique marker. This cannot be undone.")
     );
 }
 

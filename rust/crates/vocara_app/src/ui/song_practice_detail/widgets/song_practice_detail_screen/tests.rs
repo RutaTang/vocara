@@ -98,7 +98,7 @@ use crate::app::library::Library;
 use crate::router::{Navigation, Route};
 use crate::ui::core::icons;
 use crate::ui::core::theme::font;
-use crate::ui::core::widgets::confirm_dialog::{Dialog, DialogResult};
+use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, Dialog, DialogResult};
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
 use crate::ui::song_practice_detail::view_model::mixer_controller::EngineHandle;
 use crate::ui::song_practice_detail::view_model::recording_controller::TakeAnalyzer;
@@ -111,6 +111,16 @@ use crate::ui::DialogRequest;
 
 mod arrange;
 mod keys;
+
+/// Whether a question whose loss is final says so, as every delete's does
+/// (`removes_counted`).
+fn says_no_undo(confirm: &ConfirmDialog) -> bool {
+    confirm.destructive
+        && confirm
+            .body
+            .as_deref()
+            .is_some_and(|body| body.contains("This cannot be undone."))
+}
 
 fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -3798,6 +3808,7 @@ fn clearing_the_lyric_times_asks_first() {
         panic!("a confirmation");
     };
     assert_eq!(confirm.title, "Clear all line times?");
+    assert!(says_no_undo(&confirm));
     h.answer(DialogResult::Confirmed(false));
     h.settle();
     assert_eq!(times(&h), [Some(1200), Some(4800)], "cancelled");
@@ -3844,6 +3855,7 @@ fn importing_a_lyrics_file_over_lyrics_asks_first() {
         panic!("a confirmation");
     };
     assert_eq!(confirm.title, "Replace the current lyrics?");
+    assert!(says_no_undo(&confirm));
     // Destructive: Return does not confirm it, so a stray one loses nothing.
     assert!(confirm.destructive);
     h.answer(DialogResult::Confirmed(false));
@@ -3929,6 +3941,7 @@ fn saving_the_lyrics_editor_empty_asks_before_deleting_the_lyrics() {
         panic!("a confirmation");
     };
     assert_eq!(confirm.title, "Delete the lyrics?");
+    assert!(says_no_undo(&confirm));
     // Destructive: Return does not confirm it, so a stray one loses nothing.
     assert!(confirm.destructive);
     h.answer(DialogResult::Confirmed(false));

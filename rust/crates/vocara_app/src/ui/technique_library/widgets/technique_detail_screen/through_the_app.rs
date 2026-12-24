@@ -441,6 +441,15 @@ fn a_dropped_wav_example_is_saved_with_the_technique() {
     // Once imported, the add zone goes dense — the clip is staged.
     assert!(shows(&app, ADD_ANOTHER), "the dropped clip is staged");
     assert!(shows(&app, "example"), "named after its file");
+    // Removing it now is final: Cancel would not bring it back.
+    click(&mut app, &char::from(Icon::Trash2).to_string());
+    assert!(shows(
+        &app,
+        "This removes the example, which hasn\u{2019}t been saved yet. This cannot be undone."
+    ));
+    // The dialog's, after the edit form's own.
+    click_nth(&mut app, "Cancel", 1);
+    assert!(shows(&app, "example"), "kept");
 
     click(&mut app, "Save");
     assert!(shows(&app, "Edit"), "save returns to view mode");
