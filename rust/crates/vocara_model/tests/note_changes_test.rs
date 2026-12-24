@@ -480,10 +480,12 @@ fn random_take(rng: &mut Rng, frames: usize) -> Vec<Option<f64>> {
     out
 }
 
-// A take's fits are shared out over the cores in runs of 2048 frames or
-// more; the live stream makes them a frame at a time on one thread. Each
-// fit reads the pitch alone, so a long take's changes are the same either
-// way, at the runs' joins too. (A flat Ring: the steady frames are the
+// A take's fits are made in runs of 256 frames, those of a take over 2048
+// frames shared out over the cores to spare; the live stream makes them a
+// frame at a time on one thread. Each fit reads the pitch alone, so a long
+// take's changes are the same either way, at the runs' joins too. (On a
+// machine with no core to spare this thread makes every run: the rule's own
+// test lends it helpers on any. A flat Ring: the steady frames are the
 // changes' alone.)
 #[test]
 fn a_long_takes_fits_over_the_cores_are_the_streams() {
