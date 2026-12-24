@@ -21,11 +21,12 @@
 //! `autofocus` is the owner's `iced::widget::operation::focus` task on the
 //! field's [`id`](StudioField::id) when it appears.
 
-use iced::widget::{column, Space};
+use iced::widget::{column, container, Space};
 use iced::{widget, Background, Border, Element, Length, Padding, Pixels, Theme};
 use vocara_model::util::dart_string;
 
 use crate::ui::core::theme::{self, font, radius, type_scale, Studio};
+use crate::ui::core::widgets::material_tooltip::name_tooltip;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::text_field::editor::{self as text_editor, text_editor};
 use crate::ui::core::widgets::text_field::text_input;
@@ -82,7 +83,8 @@ pub struct StudioField<'a, M> {
     input: Input<'a, M>,
     id: Option<widget::Id>,
     enabled: bool,
-    error: Option<String>,
+    /// What is wrong with the value, for a field that can be refused.
+    error: Option<Option<String>>,
 }
 
 /// A single-line field showing `value` (Flutter's default `minLines: 1,
@@ -178,11 +180,14 @@ impl<'a, M> StudioField<'a, M> {
         self
     }
 
-    /// What is wrong with the field's value, if anything: its outline in
-    /// `RECORD` (focused or not) and the reason under it in `RECORD_TEXT`,
-    /// the app's warning colours (the take's quality banner's).
+    /// What is wrong with the value of a field that can be refused, if
+    /// anything: its outline in `RECORD` (focused or not) and the reason
+    /// under it in `RECORD_TEXT`, the app's warning colours (the take's
+    /// quality banner's). The reason has one line, its room kept while
+    /// nothing is wrong, as in the app's prompts: coming and going, it moved
+    /// what lies below the field, and a dialog's field under the typing.
     pub fn error(mut self, error: Option<String>) -> Self {
-        self.error = error;
+        self.error = Some(error);
         self
     }
 }
@@ -227,7 +232,7 @@ fn studio_editor(_: &Theme, status: text_editor::Status) -> text_editor::Style {
 impl<'a, M: Clone + 'a> From<StudioField<'a, M>> for Element<'a, M> {
     fn from(f: StudioField<'a, M>) -> Self {
         let enabled = f.enabled;
-        let marked = f.error.is_some();
+        let marked = matches!(f.error, Some(Some(_)));
         let field: Element<'a, M> = match f.input {
             Input::Line {
                 value,
@@ -307,12 +312,20 @@ impl<'a, M: Clone + 'a> From<StudioField<'a, M>> for Element<'a, M> {
         ]
         .width(Length::Fill);
         if let Some(error) = f.error {
-            col = col.push(Space::new().height(CAPTION_GAP)).push(
-                studio_text(error)
-                    .size(type_scale::LABEL)
-                    .line_height(Pixels(type_scale::LINE))
-                    .color(Studio::RECORD_TEXT),
-            );
+            let why: Element<'a, M> = match error {
+                Some(why) => name_tooltip(
+                    studio_text(why.clone())
+                        .size(type_scale::LABEL)
+                        .line_height(Pixels(type_scale::LINE))
+                        .color(Studio::RECORD_TEXT)
+                        .ellipsis_middle(),
+                    why,
+                ),
+                None => Space::new().into(),
+            };
+            col = col
+                .push(Space::new().height(CAPTION_GAP))
+                .push(container(why).height(type_scale::LINE));
         }
         col.into()
     }

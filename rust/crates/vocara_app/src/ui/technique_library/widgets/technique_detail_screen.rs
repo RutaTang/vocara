@@ -184,6 +184,9 @@ pub const SECTION_GAP: f32 = 28.0;
 pub const PROSE_GAP: f32 = 24.0;
 /// The space between two fields of the edit form.
 pub const FIELD_GAP: f32 = 16.0;
+/// The space under the Name field's line for why its name is refused, which
+/// is part of the space between the two fields: less, as in a prompt.
+const NAME_GAP: f32 = FIELD_GAP - 8.0;
 /// The aliases' and tags' label column.
 pub const PROPERTY_LABEL_WIDTH: f32 = 88.0;
 /// A tag's height (an alias or a tag).
@@ -1258,18 +1261,15 @@ impl TechniqueDetailScreen {
     fn edit_form<'a>(&'a self, form: &'a EditForm) -> Element<'a, Message> {
         let enabled = !self.vm.saving();
         let line = |label: &str, value: &'a str, hint: &str, field: LineField| {
-            let error = match field {
-                LineField::Name => form.name_error.clone(),
-                LineField::Aliases | LineField::Tags => None,
-            };
-            Element::from(
-                studio_field(label, value)
-                    .hint(hint)
-                    .on_input(move |v| Message::Field(field, v))
-                    .id(field.id())
-                    .enabled(enabled)
-                    .error(error),
-            )
+            let input = studio_field(label, value)
+                .hint(hint)
+                .on_input(move |v| Message::Field(field, v))
+                .id(field.id())
+                .enabled(enabled);
+            Element::from(match field {
+                LineField::Name => input.error(form.name_error.clone()),
+                LineField::Aliases | LineField::Tags => input,
+            })
         };
         let prose = |label: &str,
                      content: &'a text_editor::Content,
@@ -1286,7 +1286,7 @@ impl TechniqueDetailScreen {
         };
         let page: Column<'a, Message> = column![
             line("Name", &form.name, "e.g. Twang", LineField::Name),
-            Space::new().height(FIELD_GAP),
+            Space::new().height(NAME_GAP),
             line(
                 ALIASES_LABEL,
                 &form.aliases,

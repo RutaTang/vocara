@@ -879,7 +879,7 @@ fn the_new_technique_dialog_refuses_a_name_the_library_has() {
     d.update(DialogMessage::Input("twang".into()));
     assert_eq!(d.update(DialogMessage::Confirm), None, "refused");
     assert_eq!(
-        d.error(),
+        d.error().as_deref(),
         Some("A technique named \u{201c}Twang\u{201d} already exists.")
     );
 }
@@ -924,7 +924,7 @@ fn a_create_refuses_a_name_the_store_has_that_the_list_did_not_yet() {
     };
     assert_eq!(d.name(), "twang");
     assert_eq!(
-        d.error(),
+        d.error().as_deref(),
         Some("A technique named \u{201c}Twang\u{201d} already exists.")
     );
     assert!(h.navigations.is_empty());

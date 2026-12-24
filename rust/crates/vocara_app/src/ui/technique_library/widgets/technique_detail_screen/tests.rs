@@ -877,6 +877,23 @@ fn an_edit_that_keeps_a_name_but_its_spaces_is_no_rename_and_saves() {
     assert_eq!(h.setup.repo.st().base_saves, 1);
 }
 
+// Why Save refused the name came in under the field and moved every row
+// below it 22 px down.
+#[test]
+fn a_refused_name_moves_no_row_of_the_edit_form() {
+    let mut h = Harness::loaded(Setup::new(twang(ID, vec![])));
+    h.edit();
+    let rows = |h: &Harness| {
+        ["Name", ALIASES_LABEL, TAGS_LABEL, "Summary"]
+            .map(|label| h.ui().find(label).expect(label).bounds().y)
+    };
+    let before = rows(&h);
+    h.send(Message::Field(LineField::Name, " ".into()));
+    let _ = refused_save(&mut h);
+    assert!(name_marked(&h, NAME_REQUIRED));
+    assert_eq!(rows(&h), before);
+}
+
 /// Whether the edit form takes typing (its Name and Summary fields).
 fn fields_enabled(h: &Harness) -> bool {
     let name = !h.typing(LineField::Name.id(), "x").is_empty();
