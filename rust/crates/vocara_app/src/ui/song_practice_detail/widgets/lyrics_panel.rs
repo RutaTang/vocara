@@ -110,6 +110,7 @@ use crate::ui::core::widgets::waveform_painter::mark_time_label;
 use crate::ui::core::widgets::wrap::Wrap;
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
     lines_after_edit, lyric_index_at, MarkerName, TechniqueNames, DELETED_TECHNIQUE,
+    LYRICS_FILE_EXTENSIONS,
 };
 
 #[cfg(test)]
@@ -251,10 +252,6 @@ pub const NO_TECHNIQUES_HINT: &str = "No techniques on this take yet.\nUse + to 
 /// The sync view's how-to hint.
 pub const SYNC_HINT: &str = "Play, then press Space (or Tap) on each line as you reach it. \
                              Click a line to re-time it.";
-
-/// The extensions the lyrics file picker offers — those the view model's
-/// import validation accepts.
-pub const LYRICS_FILE_EXTENSIONS: [&str; 3] = ["lrc", "txt", "text"];
 
 /// The Focus view's answer to a drop while the panel's editor is open.
 pub const EXIT_FOCUS_TO_IMPORT: &str = "Exit focus view to import into the lyrics you are editing.";

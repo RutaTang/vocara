@@ -1,6 +1,7 @@
 //! Lyrics: the panel's modes and draft, the text edits and imports, and
 //! tap-to-time sync with its cursor.
 
+use std::path::Path;
 use std::time::Duration;
 
 use vocara_model::models::lyric_line::LyricLine;
@@ -30,13 +31,19 @@ const LYRICS_FILE_CAP: u64 = 512 * 1024;
 /// What a dropped file that is no lyrics file is told.
 pub const DROP_A_LYRICS_FILE: &str = "Drop a .lrc or .txt lyrics file.";
 
-/// The extension of `path`, lower-cased with its dot, when it names a file
-/// the lyrics import reads (`.lrc`, `.txt`, `.text`).
-pub fn lyrics_file_extension(path: &str) -> Option<String> {
-    let ext = path
-        .rfind('.')
-        .map_or(String::new(), |dot| path[dot..].to_lowercase());
-    matches!(ext.as_str(), ".lrc" | ".txt" | ".text").then_some(ext)
+/// The extensions of the files the lyrics import reads, which its open panel
+/// offers.
+pub const LYRICS_FILE_EXTENSIONS: [&str; 3] = [LRC, "txt", "text"];
+
+/// The extension of a file whose lines may have times.
+const LRC: &str = "lrc";
+
+/// Which of [`LYRICS_FILE_EXTENSIONS`] `path` has, in any case.
+pub fn lyrics_file_extension(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?;
+    LYRICS_FILE_EXTENSIONS
+        .into_iter()
+        .find(|known| ext.eq_ignore_ascii_case(known))
 }
 
 fn any_timed(lines: &[LyricLine]) -> bool {
@@ -425,7 +432,7 @@ impl SongPracticeDetailViewModel {
         // live model and its write queues behind any other. Refused, the same
         // lines dropped mid-take were turned away while pasted ones were
         // taken.
-        let Some(ext) = lyrics_file_extension(path) else {
+        let Some(ext) = lyrics_file_extension(Path::new(path)) else {
             self.c.toast(DROP_A_LYRICS_FILE);
             self.c.reply(Reply::Done(call));
             return self.started(call);
@@ -435,7 +442,7 @@ impl SongPracticeDetailViewModel {
             JobKind::ReadLyrics,
             Pending::LyricsFile {
                 call,
-                lrc: ext == ".lrc",
+                lrc: ext == LRC,
             },
             move || Output::Lyrics(jobs::read_lyrics_file(&path, LYRICS_FILE_CAP)),
         );

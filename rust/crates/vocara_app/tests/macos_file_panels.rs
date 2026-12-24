@@ -116,9 +116,8 @@ mod macos {
     use vocara_app::app::AppEnvironment;
     use vocara_app::services::Services;
     use vocara_app::ui::settings::settings_screen::{PickSavePath, SettingsHooks};
-    use vocara_app::ui::song_practice_detail::widgets::lyrics_panel::{
-        self, LYRICS_FILE_EXTENSIONS,
-    };
+    use vocara_app::ui::song_practice_detail::view_model::song_practice_detail_view_model::LYRICS_FILE_EXTENSIONS;
+    use vocara_app::ui::song_practice_detail::widgets::lyrics_panel;
     use vocara_app::ui::technique_library::widgets::media::technique_media_section as media_section;
     use vocara_model::models::technique_media::TechniqueMedia;
 
