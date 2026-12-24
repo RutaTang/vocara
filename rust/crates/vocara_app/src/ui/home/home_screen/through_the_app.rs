@@ -530,9 +530,8 @@ fn a_double_click_on_a_cards_trash_that_drifts_leaves_its_delete_dialog_up() {
         let second = t0 + interval * 4 / 5;
         let _ = window.drawn(|| app.view(), t0 + 16 * MS, second - MS);
         window.point_at(trash + drift);
-        let (_, messages) = handled_at(second, || {
-            window.frame_messages(app.view(), &click, second)
-        });
+        let (_, messages) =
+            handled_at(second, || window.frame_messages(app.view(), &click, second));
         feed(&mut app, messages);
         let up = app.dialogs() == 1;
         if up {
