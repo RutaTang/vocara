@@ -585,7 +585,8 @@ struct QuickRun {
 /// smeared and the one before them), as a step reads.
 fn quick_run(note_ms: f64, step: f64, notes: usize) -> QuickRun {
     let note = frames_of(note_ms, SR);
-    let (mut semitones, mut own) = (vec![0.0; 40], vec![0..39]);
+    let held = 0..39;
+    let (mut semitones, mut own) = (vec![0.0; 40], vec![held]);
     let mut from = 0.0;
     for i in 0..=notes {
         let level = if i % 2 == 0 { step } else { 0.0 };
