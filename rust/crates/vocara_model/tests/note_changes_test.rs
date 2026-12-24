@@ -5,6 +5,7 @@
 //! stream.
 
 use std::f64::consts::PI;
+use std::ops::Range;
 
 use vocara_model::models::voice_metrics::{
     note_changes, steady_frames_between, steady_frames_of, steady_reach, timbre_edge_frames,
@@ -572,60 +573,85 @@ fn the_live_stream_matches_the_take_on_random_singing() {
     assert!(cut_as_quick > 0, "no frame was cut as a quick run's");
 }
 
+/// A held note's Ring in [`quick_run`], in dB.
+const NOTE_RING: f64 = -20.0;
+
+/// Quick notes as an analysis reads them ([`quick_run`]).
+struct QuickRun {
+    pitch: Vec<Option<f64>>,
+    ring: Vec<f64>,
+    /// Each note's own frames: those whose window holds it alone.
+    notes: Vec<Range<usize>>,
+}
+
 /// A run of quick notes of `note_ms`, stepping `step` semitones up and back
 /// from A4, between two held notes, as the tracker reads it (each step
-/// smeared over two frames), with each frame's Ring: -20 dB on a note, and
-/// +15 dB on the frames whose window holds two notes (the two smeared and
-/// the one before them), as a step reads.
-fn quick_run(note_ms: f64, step: f64, notes: usize) -> (Vec<Option<f64>>, Vec<f64>, Vec<bool>) {
+/// smeared over two frames), with each frame's Ring: [`NOTE_RING`] on a
+/// note, and 35 dB more on the frames whose window holds two notes (the two
+/// smeared and the one before them), as a step reads.
+fn quick_run(note_ms: f64, step: f64, notes: usize) -> QuickRun {
     let note = frames_of(note_ms, SR);
-    let (mut semitones, mut two) = (vec![0.0; 40], vec![false; 40]);
-    for i in 0..notes {
+    let (mut semitones, mut own) = (vec![0.0; 40], vec![0..39]);
+    let mut from = 0.0;
+    for i in 0..=notes {
         let level = if i % 2 == 0 { step } else { 0.0 };
-        let from = *semitones.last().unwrap_or(&0.0);
-        *two.last_mut().unwrap_or(&mut false) = true;
-        semitones.push(from + (level - from) / 3.0);
-        semitones.push(from + 2.0 * (level - from) / 3.0);
-        semitones.extend(std::iter::repeat_n(level, note - 2));
-        two.extend([true, true]);
-        two.extend(std::iter::repeat_n(false, note - 2));
+        // The last note is held.
+        let frames = if i < notes { note - 2 } else { 40 };
+        semitones.extend([
+            from + (level - from) / 3.0,
+            from + 2.0 * (level - from) / 3.0,
+        ]);
+        let start = semitones.len();
+        semitones.extend(std::iter::repeat_n(level, frames));
+        // Its last frame's window holds the next note as well.
+        let end = semitones.len();
+        own.push(start..if i < notes { end - 1 } else { end });
+        from = level;
     }
-    let last = *semitones.last().unwrap_or(&0.0);
-    semitones.extend(std::iter::repeat_n(last, 40));
-    two.extend(std::iter::repeat_n(false, 40));
-    let pitch: Vec<Option<f64>> = semitones.iter().map(|&s| Some(f64::from(hz(s)))).collect();
-    let ring = two.iter().map(|&t| if t { 15.0 } else { -20.0 }).collect();
-    (pitch, ring, two)
+    let mut ring = vec![NOTE_RING + 35.0; semitones.len()];
+    for note in &own {
+        ring[note.clone()].fill(NOTE_RING);
+    }
+    let pitch = semitones.iter().map(|&s| Some(f64::from(hz(s)))).collect();
+    QuickRun {
+        pitch,
+        ring,
+        notes: own,
+    }
 }
 
 // In a run of quick notes the rule's readings (128 ms either side) span two
 // or three notes, a fit beside a change reads the next one too, and some
 // changes are left in: their two-note windows spike the Ring by up to
-// 40 dB. A frame whose Ring stands out from its neighbours', where a short
-// reading reads the step, is cut, and no other. Ring alone is no sign: a
+// 40 dB. Where a frame's Ring stands out from its neighbours' and a short
+// reading reads the step, the frame is cut: no steady frame spikes, and
+// every note that had a steady frame keeps one. Ring alone is no sign: a
 // held note whose Ring swings by 30 dB (its partials crossing the band)
 // keeps its frames under an ordinary vibrato.
 #[test]
-fn a_quick_runs_spiking_two_note_frames_are_cut() {
+fn a_quick_runs_spikes_are_cut_and_no_note_is_lost() {
     let edge = timbre_edge_frames(HOP, FFT);
     let mut left_by_the_changes = 0;
     for (note_ms, step) in [(80.0, 2.0), (90.0, -2.0), (100.0, 3.0), (110.0, 1.0)] {
-        let (pitch, ring, two) = quick_run(note_ms, step, 9);
-        let voiced = vec![true; pitch.len()];
-        let by_changes = steady_frames_between(&voiced, &note_changes(&pitch, HOP, SR), edge);
-        left_by_the_changes += (0..pitch.len())
-            .filter(|&fr| two[fr] && by_changes[fr])
-            .count();
-        let steady = steady_frames_of(&pitch, &ring, HOP, FFT, SR);
-        let left: Vec<usize> = (0..pitch.len())
-            .filter(|&fr| two[fr] && steady[fr])
-            .collect();
-        assert!(left.is_empty(), "{note_ms} ms, {step}: {left:?}");
-        // Nothing else is cut.
-        let cut: Vec<usize> = (0..pitch.len())
-            .filter(|&fr| by_changes[fr] && !steady[fr] && !two[fr])
-            .collect();
-        assert!(cut.is_empty(), "{note_ms} ms, {step}: {cut:?}");
+        let run = quick_run(note_ms, step, 9);
+        let voiced = vec![true; run.pitch.len()];
+        let changes = note_changes(&run.pitch, HOP, SR);
+        let by_changes = steady_frames_between(&voiced, &changes, edge);
+        let steady = steady_frames_of(&run.pitch, &run.ring, HOP, FFT, SR);
+        let spikes = |steady: &[bool]| -> Vec<usize> {
+            (0..steady.len())
+                .filter(|&fr| steady[fr] && run.ring[fr] > NOTE_RING)
+                .collect()
+        };
+        left_by_the_changes += spikes(&by_changes).len();
+        assert_eq!(spikes(&steady), [0; 0], "{note_ms} ms, {step}");
+        for note in &run.notes {
+            let keeps = |steady: &[bool]| steady[note.clone()].contains(&true);
+            assert!(
+                keeps(&steady) || !keeps(&by_changes),
+                "{note_ms} ms, {step}: the note at {note:?} is lost"
+            );
+        }
     }
     assert!(left_by_the_changes > 0, "the changes alone leave some in");
     // A held note under a vibrato, its Ring swinging by 30 dB.

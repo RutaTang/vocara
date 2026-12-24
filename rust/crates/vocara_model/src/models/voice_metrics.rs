@@ -324,15 +324,18 @@ const ONE_NOTE_GAIN: f64 = 1.5;
 /// more, however small their misses.
 const ONE_NOTE_NOISE: f64 = 0.004;
 
-/// How far a change's level must move against the vibrato its fit reads:
-/// by this share of the vibrato's swing either way, or more (0.68 semitone
-/// under a vibrato of ±1.5). Under so wide a vibrato a fit on the
-/// vibrato's flank can still trade a ramp against the swing, read a move
-/// of most of a semitone mid-note and miss the pitch clearly less than one
-/// note does, and the frames around it were cut: up to 21 of a held note
-/// at 220 Hz, and over 1080 phrases of steps under vibratos up to ±1.5,
-/// 1175 frames of held notes in the take (762 with this). A step moves
-/// the level further against a vibrato as wide.
+/// How far a change's level must move for the size of the vibrato its fit
+/// reads: by this share of the vibrato's swing either way, or more (0.68
+/// semitone under a vibrato of ±1.5). It sets one size against the other:
+/// which way the vibrato swings as the level moves is not looked at. Under so
+/// wide a vibrato a fit on the vibrato's flank can still trade a ramp against
+/// the swing, read a move of most of a semitone mid-note and miss the pitch
+/// clearly less than one note does, and the frames around it were cut: up to
+/// 21 of a held note at 220 Hz, and over 1080 phrases of steps under vibratos
+/// up to ±1.5, 1175 frames of held notes in the take (762 with this). A step
+/// of a semitone or more moves the level further, but for a few that the
+/// swing hides: three more of those phrases' 6480 changes are left in, in the
+/// take and in Live, and none of their frames spikes.
 const NOTE_CHANGE_VIBRATO_SHARE: f64 = 0.45;
 
 /// How long a frame of `hop` samples at `sample_rate` lasts, in seconds;
@@ -1179,7 +1182,8 @@ fn change_at(readings: &[Reading], at: usize, best_within: usize) -> Option<usiz
 /// tracker's octave slip. What it misses or gets wrong:
 /// - under a vibrato of ±1 or ±1.5 a step that falls on the vibrato's
 ///   swing the other way can leave a few two-note frames in (7 and 28
-///   changes of 2160 in the take, 5 and 27 in Live), none of them spiking;
+///   changes of 2160 in the take, 5 and 27 in Live). None of them spikes the
+///   Ring; one frame of Live's reads its H1−H2 3.3 dB off its note's;
 /// - a glide is left in more often the longer it takes: of the changes by
 ///   glides of 40, 75, 110 and 150 ms, 198 of 216, 125 of 144, 75 of 144
 ///   and 67 of 72 are cleared, and the frames left in spike up to 12 dB;
@@ -1200,7 +1204,7 @@ fn change_at(readings: &[Reading], at: usize, best_within: usize) -> Option<usiz
 ///   hardly fires;
 /// - it cuts some frames of a held note: up to eight at a phrase's start
 ///   or end, where the tracker's first or last frame reads off the note;
-///   up to 42 of a phrase under a vibrato of ±1.5 at 660 Hz (38 in Live),
+///   up to 46 of a phrase under a vibrato of ±1.5 at 660 Hz (38 in Live),
 ///   and up to ten under ±1; up to 32 of a two-second note under ±30
 ///   cents of jitter (none under ±20); some ten mid-note in a few phases
 ///   of a scale of 250 ms notes under a vibrato, where a fit reaches the
@@ -1459,8 +1463,14 @@ const QUICK_NOISE: f64 = 0.002;
 /// one in a thousand is taken for a vibrato.
 const QUICK_VIBRATO_GAIN: f64 = 1.5;
 
-/// The ramps the short reading tries: the tracker's two and three frames.
-const QUICK_RAMPS: [usize; 2] = [2, 3];
+/// The ramps the short reading tries, for windows `edge` frames long: the
+/// tracker reads each frame's pitch over the frame's own window, and smears
+/// a step over half a window's frames to three quarters of them. Two and
+/// three frames at the app's framing (a window of 2048 samples, frames 512
+/// apart: four frames).
+fn quick_ramps(edge: usize) -> [usize; 2] {
+    [edge / 2, edge * 3 / 4].map(|ramp| ramp.max(1))
+}
 
 /// A short reading at one frame ([`quick_reading`]).
 #[derive(Clone, Copy, Debug)]
@@ -1533,11 +1543,12 @@ fn quick_fit(semitones: &[f64], k: isize, side: usize, ramp: usize) -> Option<Qu
     })
 }
 
-/// The short reading at frame `k` ([`quick_fit`]) over the ramp that fits
-/// best, a longer one only where it fits clearly better ([`RAMP_GAIN`]).
+/// The short reading at frame `k` ([`quick_fit`]), a window's frames
+/// (`side`) either side, over the ramp of [`quick_ramps`] that fits best, a
+/// longer one only where it fits clearly better ([`RAMP_GAIN`]).
 fn quick_reading(semitones: &[f64], k: isize, side: usize) -> Option<QuickReading> {
     let mut best: Option<QuickReading> = None;
-    for ramp in QUICK_RAMPS {
+    for ramp in quick_ramps(side) {
         let Some(r) = quick_fit(semitones, k, side, ramp) else {
             continue;
         };
@@ -1629,7 +1640,7 @@ fn quick_step_at(
 /// for runs' edges of `edge` frames: the short readings of the steps
 /// whose ramps reach the frame, and of those they are measured against.
 fn quick_reach(edge: usize) -> (usize, usize) {
-    let longest = QUICK_RAMPS[QUICK_RAMPS.len() - 1];
+    let [_, longest] = quick_ramps(edge);
     let (side, best_within) = (edge, edge / 2);
     (
         longest - 1 + best_within + side,
@@ -1682,9 +1693,9 @@ fn quick_two_notes(semitones: &[f64], ring: &[f64], fr: usize, edge: usize, rate
     if here - hi <= QUICK_RING_DB && lo - here <= QUICK_RING_DB {
         return false;
     }
-    let (longest, best_within) = (QUICK_RAMPS[QUICK_RAMPS.len() - 1] as isize, edge / 2);
+    let ([_, longest], best_within) = (quick_ramps(edge), edge / 2);
     let fr = fr as isize;
-    (fr - (longest - 1)..=fr + 1).any(|k| {
+    (fr - (longest as isize - 1)..=fr + 1).any(|k| {
         quick_step_at(semitones, k, edge, best_within, rates)
             .is_some_and(|ramp| k - 1 <= fr && fr < k + ramp as isize)
     })
@@ -2781,6 +2792,17 @@ pub fn analyze_register(m: &VoiceMetrics, opts: RegisterOptions) -> RegisterMap 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The two and three frames the quick runs' cut was measured with, at the
+    // framing the app analyses at, and a ramp at any other.
+    #[test]
+    fn the_short_readings_ramps_are_the_trackers_smear_at_the_apps_framing() {
+        assert_eq!(quick_ramps(timbre_edge_frames(512, 2048)), [2, 3]);
+        for edge in 1..=16 {
+            let [short, long] = quick_ramps(edge);
+            assert!(1 <= short && short <= long && long <= edge, "{edge}");
+        }
+    }
 
     // A take's fits are shared out over the cores to spare in runs of
     // frames, and on a machine with none all are made on one thread: the

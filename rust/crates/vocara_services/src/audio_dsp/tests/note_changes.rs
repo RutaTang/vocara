@@ -66,9 +66,10 @@ const AT_AN_END: usize = 12;
 /// 660 Hz, at five rates and eight phases, measured through both analyses):
 /// under a vibrato of a semitone or wider, a step that falls on the
 /// vibrato's swing the other way can leave up to six steady frames (nine
-/// at ±1.5) whose windows hold two notes, none spiking, and the fit can
-/// read a change mid-note, losing up to ten frames of a held note (42 at
-/// ±1.5, at 660 Hz; 38 in Live).
+/// at ±1.5) whose windows hold two notes, none spiking (of 1080 more such
+/// phrases, one spikes: a frame of Live's, its H1−H2 3.3 dB off), and the
+/// fit can read a change mid-note, losing up to ten frames of a held note
+/// (42 at ±1.5, at 660 Hz; 38 in Live).
 fn under_a_vibrato(extent: f64) -> Bounds {
     if extent > 1.0 {
         Bounds {
