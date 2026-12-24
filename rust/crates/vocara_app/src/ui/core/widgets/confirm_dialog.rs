@@ -3131,6 +3131,33 @@ mod tests {
         }
     }
 
+    /// Nor does a run of quick clicks keep them from it, however long: it
+    /// settles around each click, and takes both keys all the while.
+    #[test]
+    fn a_run_of_quick_clicks_leaves_a_dialog_escape_and_return() {
+        let ms = Duration::from_millis;
+        let t0 = iced::time::Instant::now();
+        for (speed, draw, timed) in windows() {
+            testing::with_system_interval(speed, || {
+                for (name, answer) in [
+                    (Named::Escape, Message::Cancel),
+                    (Named::Enter, Message::Confirm),
+                ] {
+                    let state = DialogState::new(ConfirmDialog::new("Repair?").destructive(false));
+                    let (_, confirm) = buttons(&state);
+                    let mut window = live(&state, confirm, t0, true);
+                    (window.draw, window.timed) = (draw, timed);
+                    let case = format!("{name:?}, {speed:?}, {draw:?} a frame, timed: {timed}");
+                    for n in 1..=15 {
+                        assert_eq!(window.click(t0 + n * ms(200)), [], "click {n}, {case}");
+                    }
+                    let answered = window.send(&[key(name, false)], t0 + ms(3100));
+                    assert_eq!(answered, [answer], "{case}");
+                }
+            });
+        }
+    }
+
     /// While it settles a press reaches nothing beneath it either, but a
     /// release goes on to whatever a press before the dialog came is held
     /// by (a slider's drag); in the title-bar band a press is still the
