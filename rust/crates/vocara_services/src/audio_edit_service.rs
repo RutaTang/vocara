@@ -556,6 +556,8 @@ pub trait AudioEdits: Send + Sync {
         source_path: &str,
         split_file_ms: i64,
     ) -> Result<SplitPaths>;
+    /// See [`AudioEditService::splices`].
+    fn splices(&self, first_path: &str, second_path: &str) -> bool;
     /// See [`AudioEditService::concat_wav`].
     fn concat_wav(&self, practice_id: &str, first_path: &str, second_path: &str) -> Result<String>;
     /// See [`AudioEditService::ensure_streamable_wav`].
@@ -714,6 +716,17 @@ impl AudioEditService {
             first_path,
             second_path,
         })
+    }
+
+    /// Whether [`AudioEditService::concat_wav`] joins the two byte for byte:
+    /// both are WAVs of one sample format, and here. Any other pair it
+    /// re-encodes, or refuses.
+    pub fn splices(first_path: &str, second_path: &str) -> bool {
+        let layout = |path| parse_wav_at_path(path).ok().flatten();
+        match (layout(first_path), layout(second_path)) {
+            (Some(a), Some(b)) => compatible_for_merge(&a, &b),
+            _ => false,
+        }
     }
 
     /// Concatenates two WAVs end-to-end ([first_path] then [second_path])
@@ -959,6 +972,9 @@ impl AudioEdits for AudioEditService {
         split_file_ms: i64,
     ) -> Result<SplitPaths> {
         AudioEditService::split_wav(self, practice_id, source_path, split_file_ms)
+    }
+    fn splices(&self, first_path: &str, second_path: &str) -> bool {
+        AudioEditService::splices(first_path, second_path)
     }
     fn concat_wav(&self, practice_id: &str, first_path: &str, second_path: &str) -> Result<String> {
         AudioEditService::concat_wav(self, practice_id, first_path, second_path)

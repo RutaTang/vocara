@@ -140,7 +140,8 @@ use crate::ui::song_practice_detail::view_model::recording_controller::{
     self, RecordingController, RecordingOp, StartDone, StartJob, StartOutcome, TakeSetupRequest,
 };
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
-    Call, Deps, Effect, JobDone, Options, SongPracticeDetailViewModel, TechniqueNames,
+    Call, Deps, Effect, JobDone, MergeQuestion, Options, SongPracticeDetailViewModel,
+    TechniqueNames,
 };
 use crate::ui::{Screen, SnackBar, Update};
 use crate::util::busy_gate::BusyOutcome;
@@ -281,6 +282,8 @@ pub enum Asked {
         clip_id: String,
     },
     RenameTrack(String),
+    /// "Merge with take below", where the two takes' mixer settings differ.
+    Merge(MergeQuestion),
     RenamePractice,
     Separate(String),
     RemoveTechnique {

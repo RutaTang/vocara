@@ -147,12 +147,9 @@ pub(super) enum Output {
     Analyzed(Result<WaveformResult, Failure>),
     Halves(Result<(WaveformResult, WaveformResult), Failure>),
     Split(Result<(String, String), Failure>),
-    /// A merge's joined file, and (when it was made) its analysis and the
-    /// top clip's exact length.
-    Merged(
-        Result<String, Failure>,
-        Option<Result<(WaveformResult, i64), Failure>>,
-    ),
+    /// The file a merge made of two clips that touch, if it did not leave
+    /// them two.
+    Merged(Result<Option<JoinedFile>, Failure>),
     Duplicated(Duplicated),
     Separated(Result<SeparationResult, SeparationError>),
     Exported(Option<String>),
@@ -170,6 +167,13 @@ pub(super) enum Output {
 pub(super) struct Imported {
     pub imported: String,
     pub dest: String,
+    pub analysis: Result<WaveformResult, Failure>,
+}
+
+/// The one file a merge made of two clips that touch, and its waveform (or
+/// why it failed).
+pub(super) struct JoinedFile {
+    pub path: String,
     pub analysis: Result<WaveformResult, Failure>,
 }
 

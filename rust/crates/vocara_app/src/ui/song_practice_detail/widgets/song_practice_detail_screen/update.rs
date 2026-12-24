@@ -1698,6 +1698,30 @@ impl SongPracticeDetailScreen {
         self.ask(prompt, Asked::RenameTrack(track.id.clone()), step);
     }
 
+    /// "Merge with take below": asked first only where the lower take's mixer
+    /// settings are not the upper one's, which the merged lane keeps.
+    fn merge_down(&mut self, track_id: &str, step: &mut Step) {
+        // Not asked, then refused.
+        if self.refused(step) {
+            return;
+        }
+        let Some(takes) = self.vm.merge_question(track_id) else {
+            let fx = self.vm.merge_track_down(track_id);
+            return self.absorb(fx, step);
+        };
+        let dialog = ConfirmDialog::new(format!(
+            "Merge \u{201c}{}\u{201d} into \u{201c}{}\u{201d}?",
+            takes.bottom_name, takes.top_name
+        ))
+        .body(format!(
+            "Its clips keep their place and take on the mixer settings and effects of \
+             \u{201c}{}\u{201d}. This cannot be undone.",
+            takes.top_name
+        ))
+        .confirm_label("Merge");
+        self.ask(dialog, Asked::Merge(takes), step);
+    }
+
     /// `_separateBacking`.
     fn separate(&mut self, track_id: &str, step: &mut Step) {
         if self.refused(step) {
@@ -1926,6 +1950,7 @@ impl SongPracticeDetailScreen {
                 Some(name) => self.vm.rename_track(&id, &name),
                 None => return,
             },
+            Asked::Merge(takes) if confirmed => self.vm.merge_asked(&takes),
             Asked::RenamePractice => match result.text() {
                 Some(title) => self.vm.rename_practice(&title),
                 None => return,
@@ -2032,7 +2057,7 @@ impl SongPracticeDetailScreen {
             }
             TrackAction::Duplicate => self.vm.duplicate_track(&id),
             TrackAction::Split => self.vm.split_track_at_playhead(&id),
-            TrackAction::MergeDown => self.vm.merge_track_down(&id),
+            TrackAction::MergeDown => return self.merge_down(&id, step),
             TrackAction::Reanalyze => self.vm.reanalyze_track(&id),
             TrackAction::Delete => return self.delete_track(&id, step),
         };

@@ -490,6 +490,8 @@ pub(super) struct FakeEdits {
     pub transcode_to: Mutex<Option<String>>,
     /// The transcode fails.
     pub fail_transcode: Mutex<bool>,
+    /// The files of a merge are of different formats.
+    pub formats_differ: Mutex<bool>,
     dups: AtomicUsize,
     /// When set, the duplicate call at this 0-based index fails.
     pub fail_duplicate_at: Mutex<Option<usize>>,
@@ -508,6 +510,10 @@ impl AudioEdits for FakeEdits {
             first_path: "/edit/first.wav".into(),
             second_path: "/edit/second.wav".into(),
         })
+    }
+
+    fn splices(&self, _first: &str, _second: &str) -> bool {
+        !*guard(&self.formats_differ)
     }
 
     fn concat_wav(
@@ -746,12 +752,13 @@ pub(super) fn seed_practice(vocal_tracks: Option<Vec<AudioTrack>>) -> SongPracti
     p
 }
 
-/// Two adjacent single-clip takes, so merging 'top' down is legal.
+/// Two adjacent single-clip takes, the lower one's clip starting where the
+/// upper one's ends, as a split leaves its halves: merging 'top' down joins
+/// their files.
 pub(super) fn mergeable_takes() -> Vec<AudioTrack> {
-    vec![
-        take("top", "Top", "/pool/top.wav"),
-        take("bottom", "Bottom", "/pool/bottom.wav"),
-    ]
+    let mut bottom = take("bottom", "Bottom", "/pool/bottom.wav");
+    bottom.clips[0].start_ms = 1000;
+    vec![take("top", "Top", "/pool/top.wav"), bottom]
 }
 
 pub(super) fn version(id: &str, name: &str) -> Arc<TakeVersion> {

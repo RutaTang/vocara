@@ -81,7 +81,8 @@
 //! `export_track_audio`, `export_clip_audio`, `new_take`, `delete_track`,
 //! `delete_clip`, `commit_track_move`, `move_vocal_track_to_lane_of`,
 //! `rename_track`, `set_track_color`, `duplicate_track`,
-//! `split_track_at_playhead`, `merge_track_down`, `reanalyze_track`,
+//! `split_track_at_playhead`, `merge_track_down`, `merge_asked` (after what
+//! `merge_question` had to ask), `reanalyze_track`,
 //! `add_note`, `add_note_at_playhead`, `update_note_content`, `delete_note`,
 //! `add_technique`, `delete_technique_marker`, `stop_recording`,
 //! `stop_before_leaving`, `commit_fx`, `on_remote_applied`,
@@ -136,6 +137,7 @@
 //! dispose are dropped.
 
 mod edits;
+pub use edits::MergeQuestion;
 mod hosts;
 mod jobs;
 mod lyrics;
@@ -321,6 +323,17 @@ pub fn clip_heard_at(clips: &[AudioClip], ms: i64) -> Option<usize> {
         .into_iter()
         .find(|v| ms >= v.start_ms && ms < v.end_ms)
         .map(|v| v.clip)
+}
+
+/// Where a clip of `a` and one of `b` first lie at the same time, `None`
+/// where none do (one that starts as another ends only touches it).
+pub fn clips_overlap_at(a: &[AudioClip], b: &[AudioClip]) -> Option<i64> {
+    a.iter()
+        .flat_map(|x| b.iter().map(move |y| (x, y)))
+        .map(|(x, y)| (x.start_ms.max(y.start_ms), x.end_ms().min(y.end_ms())))
+        .filter(|(start, end)| start < end)
+        .map(|(start, _)| start)
+        .min()
 }
 
 /// A note's or technique marker's take and id.
@@ -515,15 +528,26 @@ impl ClipOwners {
     /// clip it was made from, its id). Nothing new is heard over a mark,
     /// so a mark in silence stays in silence: decided again, a clip dragged
     /// over it and then split adopted it, as the part made from the clip
-    /// was new to the lane. A mark on a clip is decided again by where it
-    /// lies, on the part made from its clip. The old entries stay until
+    /// was new to the lane. A mark that moved with its clip is the part's
+    /// made from it there; any other on a clip that is gone is decided again
+    /// by where it lies. The old entries stay until
     /// the marks are gone, so a failed save's revert finds them again.
     fn carry(&mut self, moved: &[(MarkKey, MarkKey)], made: &[(String, String, String)]) {
         for map in [&mut self.notes, &mut self.markers] {
             for (old, new) in moved {
-                if let Some(owner) = map.get(old).cloned() {
-                    map.insert(new.clone(), owner);
-                }
+                let owner = match map.get(old) {
+                    // The part made from its clip on the mark's new take. A
+                    // merge moves clips as they are, one laid over another
+                    // included, and by where it lies the mark would go to
+                    // the one on top.
+                    Some(Owner::Clip(id)) => {
+                        let part = made.iter().find(|(on, from, _)| *on == new.0 && from == id);
+                        Owner::Clip(part.map_or(id, |(_, _, to)| to).clone())
+                    }
+                    Some(silence) => silence.clone(),
+                    None => continue,
+                };
+                map.insert(new.clone(), owner);
             }
             for ((take, _), owner) in map.iter_mut() {
                 let Owner::Silence(ids) = owner else {

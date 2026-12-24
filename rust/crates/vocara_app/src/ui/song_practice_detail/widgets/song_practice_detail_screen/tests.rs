@@ -348,6 +348,10 @@ impl AudioEdits for FakeEdits {
         })
     }
 
+    fn splices(&self, _: &str, _: &str) -> bool {
+        true
+    }
+
     fn concat_wav(&self, _: &str, _: &str, _: &str) -> Result<String, AudioEditError> {
         Ok("/edit/merged.wav".into())
     }
@@ -2722,6 +2726,66 @@ fn deleting_a_note_asks_first() {
     h.settle();
     assert_eq!(notes(&h), 0);
     assert!(h.screen.note_editor().is_none(), "it goes with the note");
+}
+
+// "Merge with take below" dropped the lower take's volume, pan, effects,
+// output and sends without a word. Where they are the upper take's, there is
+// nothing to say, and it merges at once.
+#[test]
+fn merging_takes_of_two_mixes_asks_first() {
+    let takes = |volume: f64| {
+        let mut below = take("t2", "Take 2");
+        below.clips[0].start_ms = 5_000;
+        below.volume = volume;
+        practice(vec![take("t1", "Take 1"), below])
+    };
+    let merge = |h: &mut Harness| {
+        h.screen.menu = Some(OpenMenu::Track("t1".into()));
+        h.send(Message::TrackMenu(TrackAction::MergeDown));
+        h.settle();
+    };
+    let mut h = Harness::open(Setup {
+        practice: takes(0.4),
+        ..Setup::default()
+    });
+    merge(&mut h);
+    let Dialog::Confirm(confirm) = h.dialog() else {
+        panic!("a confirmation");
+    };
+    assert_eq!(
+        confirm.title,
+        "Merge \u{201c}Take 2\u{201d} into \u{201c}Take 1\u{201d}?"
+    );
+    assert_eq!(
+        confirm.body.as_deref(),
+        Some(
+            "Its clips keep their place and take on the mixer settings and effects of \
+             \u{201c}Take 1\u{201d}. This cannot be undone."
+        )
+    );
+    assert_eq!(confirm.confirm_label, "Merge");
+    h.answer(DialogResult::Confirmed(false));
+    h.settle();
+    assert_eq!(h.practice().vocal_tracks.len(), 2, "cancelled");
+    merge(&mut h);
+    h.answer(DialogResult::Confirmed(true));
+    h.settle();
+    let stored = h.repo.stored();
+    assert_eq!(stored.vocal_tracks.len(), 1);
+    let starts: Vec<i64> = stored.vocal_tracks[0]
+        .clips
+        .iter()
+        .map(|c| c.start_ms)
+        .collect();
+    assert_eq!(starts, [0, 5_000]);
+
+    let mut h = Harness::open(Setup {
+        practice: takes(1.0),
+        ..Setup::default()
+    });
+    merge(&mut h);
+    assert!(h.dialog.is_none(), "nothing to ask");
+    assert_eq!(h.repo.stored().vocal_tracks.len(), 1);
 }
 
 // Cancelling "Delete this note?" (its button or Escape) closed the note
