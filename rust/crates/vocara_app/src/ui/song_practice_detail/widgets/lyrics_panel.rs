@@ -1119,19 +1119,9 @@ fn bare<'a>(
         .on_press(on_press)
 }
 
-/// A 24 px panel icon button: `glyph` at 14 px, its tooltip, on when
-/// `active`.
-fn panel_button<'a>(
-    glyph: Glyph,
-    tip: &'static str,
-    on_press: Message,
-    active: bool,
-) -> Element<'a, Message> {
-    icon_button(glyph, on_press)
-        .panel()
-        .tooltip(tip)
-        .active(active)
-        .into()
+/// A 24 px panel icon button: `glyph` at 14 px and its tooltip.
+fn panel_button<'a>(glyph: Glyph, tip: &'static str, on_press: Message) -> Element<'a, Message> {
+    icon_button(glyph, on_press).panel().tooltip(tip).into()
 }
 
 /// `_TabBar`: the 36 px header — the Lyrics / Notes / Techniques tab strip
@@ -1155,12 +1145,7 @@ fn tab_bar<'a>(active: RightTab, notes: usize, techniques: usize) -> Element<'a,
                 Message::SetRightTab,
             ),
             Space::new().width(Length::Fill),
-            panel_button(
-                glyphs::PANEL_RIGHT,
-                HIDE_TIP,
-                Message::ToggleLyricsPanel,
-                false
-            ),
+            panel_button(glyphs::PANEL_RIGHT, HIDE_TIP, Message::ToggleLyricsPanel),
         ]
         .align_y(Vertical::Center)
         .height(Length::Fill),
@@ -1340,18 +1325,13 @@ fn lyrics_toolbar<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
                 .width(Length::Fill)
                 .ellipsis(1),
             row![
-                panel_button(
-                    panel_glyphs::IMPORT,
-                    IMPORT_TIP,
-                    Message::BrowseImport,
-                    false
-                ),
-                // Edit and Sync are toggles: a double click leaves the
-                // editor or the sync list open (`switched`).
+                panel_button(panel_glyphs::IMPORT, IMPORT_TIP, Message::BrowseImport),
+                // A double click on Edit or Sync leaves the editor or the
+                // sync list open (`view_toggle`).
                 icon_button(panel_glyphs::EDIT, toggle(LyricsMode::Edit))
                     .panel()
                     .tooltip(EDIT_TIP)
-                    .toggle(mode == LyricsMode::Edit),
+                    .view_toggle(mode == LyricsMode::Edit),
                 // Nothing saved yet has no lines to sync.
                 icon_button(panel_glyphs::SYNC, toggle(LyricsMode::Sync))
                     .panel()
@@ -1360,13 +1340,12 @@ fn lyrics_toolbar<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
                     } else {
                         SYNC_SAVE_FIRST_TIP
                     })
-                    .toggle(mode == LyricsMode::Sync)
+                    .view_toggle(mode == LyricsMode::Sync)
                     .enabled(data.has_lyrics),
                 panel_button(
                     panel_glyphs::FOCUS,
                     FOCUS_TIP,
-                    Message::SetLyricsFocus(true),
-                    false
+                    Message::SetLyricsFocus(true)
                 ),
             ]
             .spacing(2),

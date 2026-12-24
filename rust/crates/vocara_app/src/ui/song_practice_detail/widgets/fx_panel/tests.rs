@@ -1298,13 +1298,7 @@ fn the_meter_bar_polls_at_20_hz_until_still_then_waits() {
     let fx = with(|fx| fx.comp_on = true);
     let mut frames = Frames::new(SIZE);
     let t0 = Instant::now();
-    let mut first = frames.run(view(track(Some(&fx))), Point::ORIGIN, &[redraw(t0)]);
-    // The power toggles ask for the frames that put them on screen
-    // (`switched`); past those the panel asks for the meter's polls alone.
-    for k in 1..3 {
-        let at = t0 + k * Duration::from_millis(16);
-        first = frames.run(view(track(Some(&fx))), Point::ORIGIN, &[redraw(at)]);
-    }
+    let first = frames.run(view(track(Some(&fx))), Point::ORIGIN, &[redraw(t0)]);
     assert_eq!(
         first.redraw,
         window::RedrawRequest::At(t0 + GrMeter::POLL),
@@ -1440,6 +1434,35 @@ fn a_power_button_changes_its_fill_linearly_over_130_ms() {
     assert!(at(&window, off.lerp(on, 0.5)), "the fill is linear");
     assert!(!window.frame(view(true), &[], t0 + 130 * anim::MS));
     assert!(at(&window, on), "end");
+}
+
+// A quick A/B of an effect by its power button left it off: the second
+// click was held as a double click's.
+#[test]
+fn an_effects_power_button_takes_both_clicks_of_a_double_click() {
+    use crate::ui::core::widgets::animated::testing as anim;
+    use crate::ui::core::widgets::confirm_dialog::settle;
+    use crate::ui::core::widgets::held_modifiers;
+    use crate::ui::core::widgets::last_press;
+    use iced::Event;
+    let click = [
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ];
+    let view = |on: bool| held_modifiers::track(power_toggle(on, vec![Message::CommitFx]));
+    last_press::forget();
+    let mut window = anim::Frames::new(Size::new(40.0, 20.0));
+    window.point_at(Point::new(9.0, 9.0));
+    let t0 = Instant::now() + settle() * 2;
+    let _ = window.drawn(|| view(true), t0 - settle(), t0 - anim::MS);
+    let (_, first) = pan_zoom::handled_at(t0, || window.frame_messages(view(true), &click, t0));
+    assert_eq!(first, [Message::CommitFx]);
+    let second = t0 + 100 * anim::MS;
+    let _ = window.drawn(|| view(false), t0 + 16 * anim::MS, second - anim::MS);
+    let (_, sent) = pan_zoom::handled_at(second, || {
+        window.frame_messages(view(false), &click, second)
+    });
+    assert_eq!(sent, [Message::CommitFx], "switched back");
 }
 
 // A double click put an FX parameter back at its module's default, and
