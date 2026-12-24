@@ -186,7 +186,7 @@ impl FxPresets {
         vec![
             FxPreset {
                 name: "Flat",
-                description: "Clean reference / reset. Every plugin bypassed, true dry signal for A/B.",
+                description: "Every effect off: the dry sound.",
                 fx: TrackFx::flat(),
             },
             FxPreset {

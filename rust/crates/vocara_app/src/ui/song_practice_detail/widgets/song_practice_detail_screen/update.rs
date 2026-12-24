@@ -829,6 +829,12 @@ impl SongPracticeDetailScreen {
             fx_panel::Message::ReorderBusInserts { id, order } => self
                 .vm
                 .mixer_do(|m, h| m.reorder_bus_inserts(h, &id, order)),
+            fx_panel::Message::KeepChain { id, fx } => {
+                self.vm.mixer_do(|m, _| m.keep_chain(&id, fx))
+            }
+            fx_panel::Message::KeepSpace { id, reverb } => {
+                self.vm.mixer_do(|m, _| m.keep_space(&id, reverb))
+            }
         };
         self.absorb(fx, step);
     }

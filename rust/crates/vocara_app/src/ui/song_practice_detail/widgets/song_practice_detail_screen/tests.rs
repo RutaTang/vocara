@@ -5034,6 +5034,35 @@ fn a_wheel_q_edit_still_commits_when_the_page_goes_inside_the_debounce() {
     assert_eq!(h.repo.stored().vocal_tracks[0].fx.as_ref(), Some(&edited));
 }
 
+// A preset took a take's own effects for good: chosen to hear it, it was
+// saved over them, and there is no undo. For as long as the song is open the
+// menu goes back to them, for each take and bus its own.
+#[test]
+fn a_preset_can_be_taken_back_while_the_song_is_open() {
+    let own = TrackFx {
+        comp_on: true,
+        send_db: -12.0,
+        ..TrackFx::flat()
+    };
+    let mut h = inspecting(own.clone());
+    let pick = |h: &mut Harness, popup: &str, item: &str| {
+        let messages: Vec<Message> = {
+            let mut ui = h.ui();
+            ui.click(nth(popup, 0)).expect("the preset pop-up");
+            ui.click(nth(item, 0)).expect("its item");
+            ui.into_messages().collect()
+        };
+        h.feed(messages);
+        h.settle();
+    };
+    let stored = |h: &Harness| h.repo.stored().vocal_tracks[0].fx.clone();
+    pick(&mut h, "Custom", "Flat");
+    assert_eq!(stored(&h), Some(TrackFx::flat()));
+    pick(&mut h, "Flat", "Custom");
+    assert_eq!(stored(&h), Some(own));
+    assert!(h.vm().mixer().kept_chains("acc").is_empty(), "its own only");
+}
+
 // mixer_strip_test: 'a strip fader scrolled away mid-drag still saves its
 // level' — iced's desk is not lazy, so a strip leaves only with the dock or
 // its tab: its level is saved then.

@@ -249,13 +249,21 @@ fn the_space_pop_up_reads_the_space_chosen_else_custom() {
         .find(|p| p.name == "Hall")
         .expect("Hall")
         .reverb;
-    assert_eq!(space_label(&hall), ("Hall", false));
-    assert_eq!(space_label(&ReverbSettings::DEFAULT), (NO_SPACE, true));
+    let label = |reverb, kept: &[ReverbSettings]| space_label(reverb, kept);
+    assert_eq!(label(&hall, &[]), ("Hall".to_string(), false));
+    assert_eq!(
+        label(&ReverbSettings::DEFAULT, &[]),
+        (NO_SPACE.to_string(), true)
+    );
     let edited = ReverbSettings {
         room_size: 0.7,
         ..hall
     };
-    assert_eq!(space_label(&edited), (CUSTOM, true));
+    assert_eq!(label(&edited, &[]), (CUSTOM.to_string(), true));
+    // Kept by the menu, it is one of its items; edited on, a second one.
+    assert_eq!(label(&edited, &[edited]), (CUSTOM.to_string(), false));
+    let further = ReverbSettings { wet: 0.9, ..edited };
+    assert_eq!(label(&further, &[edited]), ("Custom 2".to_string(), true));
     // On the panel: the pop-up reads the space, and its menu checks it.
     let fx = with(|fx| {
         fx.reverb_on = true;
@@ -464,6 +472,150 @@ fn choosing_a_preset_replaces_the_chain_but_keeps_the_order() {
         preset.fx
     );
     assert_eq!(commits(&messages), 1);
+}
+
+/// The one message in `messages` that keeps a chain.
+fn kept_chain(messages: &[Message]) -> Option<(String, TrackFx)> {
+    let mut kept = messages.iter().filter_map(|m| match m {
+        Message::KeepChain { id, fx } => Some((id.clone(), fx.clone())),
+        _ => None,
+    });
+    let first = kept.next();
+    assert!(kept.next().is_none(), "kept once");
+    first
+}
+
+#[test]
+fn a_preset_picked_over_a_chain_of_ones_own_keeps_it() {
+    // It took its place for good: there is no undo, and it was saved.
+    let own = with(|fx| fx.comp_on = true);
+    for on_bus in [false, true] {
+        let panel = if on_bus { bus(&own) } else { track(Some(&own)) };
+        let mut ui = simulator(SIZE, view(panel));
+        ui.click(nth(CUSTOM, 0)).expect("the preset pop-up");
+        ui.click(nth("Flat", 0)).expect("Flat");
+        let messages: Vec<_> = ui.into_messages().collect();
+        let id = if on_bus { "busA" } else { "t1" };
+        assert_eq!(
+            messages.first(),
+            Some(&Message::KeepChain {
+                id: id.into(),
+                fx: own.clone()
+            }),
+            "kept before it goes"
+        );
+        assert_eq!(commits(&messages), 1);
+    }
+    // A preset picked over a preset leaves nothing to go back to.
+    let mut ui = simulator(SIZE, view(track(None)));
+    ui.click(nth("Flat", 0)).expect("the preset pop-up");
+    ui.click(nth("Warm Lead", 0)).expect("Warm Lead");
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert_eq!(kept_chain(&messages), None);
+    assert_eq!(track_edits(&messages).len(), 1);
+}
+
+#[test]
+fn the_preset_menu_goes_back_to_the_chains_of_ones_own() {
+    let own = with(|fx| fx.comp_on = true);
+    let kept = [own.clone()];
+    // On a preset: the kept chain is the menu's first item.
+    let flat = TrackFx::flat();
+    let mut ui = simulator(
+        SIZE,
+        view(FxPanel {
+            kept_chains: &kept,
+            ..track(Some(&flat))
+        }),
+    );
+    ui.click(nth("Flat", 0)).expect("the preset pop-up");
+    let custom = text_at(&mut ui, CUSTOM, 0).expect("the way back");
+    let first = text_at(&mut ui, "Flat", 1).expect("the first preset");
+    assert!(custom.y < first.y);
+    ui.click(nth(CUSTOM, 0)).expect("Custom");
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert_eq!(track_edits(&messages), kept);
+    assert_eq!(kept_chain(&messages), None, "a preset is no loss");
+    assert_eq!(commits(&messages), 1);
+
+    // On it: the pop-up reads it, and it is checked.
+    let mut ui = simulator(
+        SIZE,
+        view(FxPanel {
+            kept_chains: &kept,
+            ..track(Some(&own))
+        }),
+    );
+    ui.click(nth(CUSTOM, 0)).expect("the preset pop-up");
+    let row = text_at(&mut ui, CUSTOM, 1).expect("Custom's row");
+    let mark = text_at(&mut ui, &check(), 0).expect("the check");
+    assert!((mark.center_y() - row.center_y()).abs() < 2.0);
+    ui.click(nth("Flat", 0)).expect("Flat");
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert_eq!(kept_chain(&messages), None, "kept already");
+
+    // A preset edited on is another chain of one's own: the first is still
+    // there, and it is kept too as it is replaced.
+    let edited = with(|fx| fx.eq_on = true);
+    let mut ui = simulator(
+        SIZE,
+        view(FxPanel {
+            kept_chains: &kept,
+            ..track(Some(&edited))
+        }),
+    );
+    ui.click(nth("Custom 2", 0)).expect("the preset pop-up");
+    ui.click(nth(CUSTOM, 0)).expect("Custom");
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert_eq!(kept_chain(&messages), Some(("t1".into(), edited)));
+    assert_eq!(track_edits(&messages), [own]);
+}
+
+#[test]
+fn a_space_picked_over_a_reverb_of_ones_own_can_be_taken_back() {
+    let own = ReverbSettings {
+        room_size: 0.7,
+        ..ReverbSettings::DEFAULT
+    };
+    let reverbed = |reverb| {
+        with(|fx| {
+            fx.reverb_on = true;
+            fx.reverb = reverb;
+        })
+    };
+    let fx = reverbed(own);
+    let mut ui = simulator(SIZE, view(track(Some(&fx))));
+    // The preset pop-up reads "Custom" too, and is first.
+    ui.click(nth(CUSTOM, 1)).expect("the Space pop-up");
+    ui.click(nth("Hall", 0)).expect("Hall");
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert_eq!(
+        messages.first(),
+        Some(&Message::KeepSpace {
+            id: "t1".into(),
+            reverb: own
+        })
+    );
+    let hall = track_edits(&messages).remove(0);
+    let kept = [own];
+    let mut ui = simulator(
+        SIZE,
+        view(FxPanel {
+            kept_spaces: &kept,
+            ..track(Some(&hall))
+        }),
+    );
+    ui.click(nth("Hall", 0)).expect("the Space pop-up");
+    ui.click(nth(CUSTOM, 1)).expect("Custom");
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert_eq!(track_edits(&messages), [fx]);
+    assert_eq!(messages.len(), 2, "Hall is no loss: {messages:?}");
+    // The untouched defaults are nobody's work.
+    let fx = reverbed(ReverbSettings::DEFAULT);
+    let mut ui = simulator(SIZE, view(track(Some(&fx))));
+    ui.click(nth(NO_SPACE, 0)).expect("the Space pop-up");
+    ui.click(nth("Hall", 0)).expect("Hall");
+    assert_eq!(ui.into_messages().count(), 2, "the edit and its commit");
 }
 
 #[test]

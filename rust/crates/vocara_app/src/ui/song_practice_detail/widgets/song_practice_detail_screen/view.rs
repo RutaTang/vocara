@@ -417,6 +417,8 @@ impl SongPracticeDetailScreen {
                     bin_hz: c.bin_hz(),
                 }),
                 gain_reduction_db: shown.gain_reduction_db,
+                kept_chains: vm.mixer().kept_chains(target.id()),
+                kept_spaces: vm.mixer().kept_spaces(target.id()),
             }
             .view()
             .map(Message::Fx)
