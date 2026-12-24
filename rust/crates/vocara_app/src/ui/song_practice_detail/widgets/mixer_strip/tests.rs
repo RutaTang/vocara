@@ -13,7 +13,7 @@ use vocara_model::models::audio_track::{AudioTrack, AudioTrackKind};
 use vocara_model::models::fx_bus::FxBus;
 
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
-    argb, DELETE_BUS, DELETE_TAKE, RENAME,
+    argb, DELETE_BUS, DELETE_TAKE, RENAME, UNFED_BUS,
 };
 use crate::ui::song_practice_detail::widgets::track_row::take_color;
 use vocara_model::util::dart_date_time::DateTime;
@@ -799,6 +799,53 @@ fn a_take_can_be_routed_through_its_chip_to_the_current_bus() {
             bus_id: Some("bus1".into())
         }]
     );
+}
+
+// Two devices each made a "Bus 1" offline: a take's and a bus's output menu
+// say under each what tells it from the other, as the inspector's do.
+#[test]
+fn the_output_menus_tell_two_buses_of_one_name_apart() {
+    let mut routed = (*take(1)).clone();
+    routed.bus_id = Some("b".into());
+    // In an interpretation not shown: the desk has no strip of it.
+    let all = vec![take(0), Arc::new(routed)];
+    let buses = vec![
+        fx_bus("a", "Bus 1"),
+        fx_bus("b", "Bus 1"),
+        fx_bus("c", "Room"),
+    ];
+    let view = || {
+        MixerStrip {
+            takes: &all,
+            ..desk(&all[..1], &buses, true)
+        }
+        .view()
+    };
+    let size = Size::new(1200.0, 400.0);
+    // The desk's "Master"s, left to right: the outputs of the take and of
+    // the three buses, then the master's title.
+    for (output, picks) in [
+        (
+            0,
+            Message::SetTrackBus {
+                id: "t0".into(),
+                bus_id: Some("b".into()),
+            },
+        ),
+        (
+            3,
+            Message::SetBusOutput {
+                id: "c".into(),
+                output_bus_id: Some("b".into()),
+            },
+        ),
+    ] {
+        let mut ui = simulator(size, view());
+        ui.click(nth("Master", output)).expect("the output");
+        assert_eq!(count(&mut ui, UNFED_BUS), 1, "output {output}");
+        ui.click(nth("1 take", 0)).expect("the bus t1 feeds");
+        assert_eq!(ui.into_messages().collect::<Vec<_>>(), [picks]);
+    }
 }
 
 // The strip's output menu wrapped a long bus name and cut its second

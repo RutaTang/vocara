@@ -265,6 +265,23 @@ fn tag_facets_fold_case_count_each_technique_once_and_sort() {
     assert_eq!(vm.untagged_count(), 1);
 }
 
+/// The tags read by name as the techniques do in the picker: by lower case
+/// alone, "Émission" came after "Vocal fry" and "Level 10" before "Level 2".
+#[test]
+fn tag_facets_stand_by_name_whatever_the_accents_and_numbers() {
+    let repo = FakeRepo::with(vec![
+        technique("1", "Twang", &["Vocal fry", "Level 10", "Émission"]),
+        technique("2", "Curbing", &["Level 2", "belt"]),
+    ]);
+    let (mut vm, load) = vm_over(&repo);
+    settle(&mut vm, load);
+    let tags: Vec<String> = vm.tag_facets().into_iter().map(|f| f.tag).collect();
+    assert_eq!(
+        tags,
+        ["belt", "Émission", "Level 2", "Level 10", "Vocal fry"]
+    );
+}
+
 /// A tag spelled two ways reads as its most common spelling, not the first
 /// technique's; on a tie, the first of them alphabetically.
 #[test]

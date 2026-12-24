@@ -60,7 +60,7 @@ use super::vocal_tract_view::{self, vocal_tract_view, VocalTract};
 use super::voice_profile_view::{dynamics_view, range_view};
 use super::voiceprint_view::{self as voiceprint, VoiceprintState};
 use crate::ui::core::theme::{boxed, fill, Studio};
-use crate::ui::core::widgets::controls::{icon_button, switched, tab, tab_strip, Tab, TabSize};
+use crate::ui::core::widgets::controls::{icon_button, tab, tab_strip, view_toggle, Tab, TabSize};
 use crate::ui::core::widgets::line_icon::glyphs;
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::wrap::Wrap;
@@ -387,10 +387,10 @@ fn tab_bar<'a>(open: bool, tab: DockTab, shows_live: bool, live: bool) -> Elemen
         },
     );
     // A toggle while the dock is open: a double click leaves the mixer
-    // shown (`switched`).
+    // shown (`view_toggle`).
     bar = bar
         .push(material_tooltip(
-            switched(mixer_open, mixer),
+            view_toggle(mixer_open, mixer),
             mixer_tip(open, tab),
             6.0,
         ))

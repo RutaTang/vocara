@@ -29,6 +29,9 @@
 //! before closing and every other row after; both happen in one update
 //! here.)
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
@@ -38,8 +41,10 @@ use iced::{
     keyboard, mouse, touch, Border, Color, Element, Event, Length, Padding, Pixels, Point,
     Rectangle, Renderer, Size, Theme, Vector,
 };
+use vocara_model::models::audio_track::AudioTrack;
 use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::song_practice::SongPractice;
+use vocara_model::util::name::name_key;
 
 use super::mixer_shared::{current_row, reveal_current};
 use crate::ui::core::icons::{self, Icon};
@@ -372,8 +377,8 @@ pub fn strip_track_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
 pub struct BusMenu {
     pub current_color_value: Option<i64>,
     /// The colour the bus shows with no tint of its own
-    /// (`track_row::bus_color`), for the automatic swatch: a new bus stores
-    /// no colour, so "Auto" is the one it shows until one is picked.
+    /// (`track_row::bus_color`), for the automatic swatch: what a bus from
+    /// before new ones were given a colour shows, and one set back to it.
     pub default_color: Color,
 }
 
@@ -417,30 +422,10 @@ pub fn bus_context_menu<'a>(menu: &BusMenu) -> Element<'a, BusAction> {
 /// It read "re-routes anything feeding it to Master", while a send to it
 /// was removed, not re-routed.
 pub fn confirm_delete_bus(practice: &SongPractice, bus: &FxBus) -> ConfirmDialog {
-    let id = bus.id.as_str();
-    let takes = practice.vocal_tracks.iter();
-    let buses = practice.fx_buses.iter().filter(|b| b.id != id);
-    let routed_takes = takes
-        .clone()
-        .filter(|t| t.bus_id.as_deref() == Some(id))
-        .count();
-    let routed_buses = buses
-        .clone()
-        .filter(|b| b.output_bus_id.as_deref() == Some(id))
-        .count();
-    let sends = takes
-        .flat_map(|t| t.sends.iter())
-        .chain(buses.flat_map(|b| b.sends.iter()));
-    let sends = sends.filter(|s| s.bus_id == id).count();
+    let fed = Feeds::of(&bus.id, &practice.fx_buses, &practice.vocal_tracks);
+    let sends = fed.sends;
     let mut body = "This removes the FX bus and its effects.".to_string();
-    let routed: Vec<String> = [
-        (routed_takes, "take", "takes"),
-        (routed_buses, "bus", "buses"),
-    ]
-    .into_iter()
-    .filter(|(n, ..)| *n > 0)
-    .map(|(n, one, many)| count_of(n, one, many))
-    .collect();
+    let routed = fed.routed();
     if !routed.is_empty() {
         body.push_str(&format!(
             " {} routed to it will go to Master.",
@@ -455,6 +440,113 @@ pub fn confirm_delete_bus(practice: &SongPractice, bus: &FxBus) -> ConfirmDialog
     }
     ConfirmDialog::new(format!("Delete \u{201c}{}\u{201d}?", bus.name)).body(body)
 }
+
+/// What feeds a bus: the takes and the buses whose output it is, and the
+/// sends into it.
+struct Feeds {
+    takes: usize,
+    buses: usize,
+    sends: usize,
+}
+
+impl Feeds {
+    fn of(id: &str, buses: &[Arc<FxBus>], takes: &[Arc<AudioTrack>]) -> Feeds {
+        let buses = buses.iter().filter(|b| b.id != id);
+        let sends = takes
+            .iter()
+            .flat_map(|t| t.sends.iter())
+            .chain(buses.clone().flat_map(|b| b.sends.iter()));
+        Feeds {
+            takes: takes
+                .iter()
+                .filter(|t| t.bus_id.as_deref() == Some(id))
+                .count(),
+            sends: sends.filter(|s| s.bus_id == id).count(),
+            buses: buses
+                .filter(|b| b.output_bus_id.as_deref() == Some(id))
+                .count(),
+        }
+    }
+
+    /// What is routed to it, counted: "2 takes", "1 bus".
+    fn routed(&self) -> Vec<String> {
+        [(self.takes, "take", "takes"), (self.buses, "bus", "buses")]
+            .into_iter()
+            .filter(|(n, ..)| *n > 0)
+            .map(|(n, one, many)| count_of(n, one, many))
+            .collect()
+    }
+}
+
+/// What tells each of `names` apart in a menu from another of its name
+/// ([`same_name`]), for the rows' subtitles, in their order: what `about`
+/// says of it (its place in `names`) and, where another of its name reads
+/// the same, its place among them too ("1 of 2"); `None` while no other has
+/// its name. A create and a rename refuse a name another has, but two
+/// devices can each make one, and the menu then listed two rows alike.
+/// Nothing renames them: each device would undo the other's through the
+/// sync.
+pub fn told_apart(names: &[&str], about: impl Fn(usize) -> String) -> Vec<Option<String>> {
+    let keys: Vec<String> = names.iter().map(|n| name_key(n)).collect();
+    let alike =
+        |i: usize| -> Vec<usize> { (0..keys.len()).filter(|&j| keys[j] == keys[i]).collect() };
+    (0..names.len())
+        .map(|i| {
+            let alike = alike(i);
+            if alike.len() < 2 {
+                return None;
+            }
+            let says = about(i);
+            if !alike.iter().any(|&j| j != i && about(j) == says) {
+                return Some(says);
+            }
+            let place = alike.iter().position(|&j| j == i).map_or(0, |at| at + 1);
+            Some(format!("{says} \u{b7} {place} of {}", alike.len()))
+        })
+        .collect()
+}
+
+/// What the output and send menus say under a bus another shares its name
+/// with ([`told_apart`]), by its id: what feeds it ("2 takes and 1 send"),
+/// and its place among them, as the mixer stands them, where that is the
+/// same. Those menus list buses by name alone, and a take went to the wrong
+/// one of two "Bus 1".
+#[derive(Debug, Clone, Default)]
+pub struct BusSubtitles(HashMap<String, String>);
+
+impl BusSubtitles {
+    /// Of `buses`, all of the practice's, fed by its `takes`.
+    pub fn of(buses: &[Arc<FxBus>], takes: &[Arc<AudioTrack>]) -> BusSubtitles {
+        let names: Vec<&str> = buses.iter().map(|b| b.name.as_str()).collect();
+        let subtitles = told_apart(&names, |i| {
+            let fed = Feeds::of(&buses[i].id, buses, takes);
+            let mut by = fed.routed();
+            if fed.sends > 0 {
+                by.push(count_of(fed.sends, "send", "sends"));
+            }
+            if by.is_empty() {
+                UNFED_BUS.to_string()
+            } else {
+                and_list(&by)
+            }
+        });
+        BusSubtitles(
+            buses
+                .iter()
+                .zip(subtitles)
+                .filter_map(|(b, subtitle)| Some((b.id.clone(), subtitle?)))
+                .collect(),
+        )
+    }
+
+    /// What `bus`'s row says under its name, if another shares it.
+    pub fn get(&self, bus: &FxBus) -> Option<String> {
+        self.0.get(&bus.id).cloned()
+    }
+}
+
+/// What [`BusSubtitles`] says of a bus nothing is routed or sent to.
+pub const UNFED_BUS: &str = "Nothing routed to it";
 
 /// What the clip menu's rows report.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -710,6 +802,12 @@ impl<M> StudioMenuItem<M> {
         self
     }
 
+    /// Its subtitle, if it has one ([`told_apart`]).
+    pub fn subtitle_maybe(mut self, subtitle: Option<String>) -> Self {
+        self.subtitle = subtitle;
+        self
+    }
+
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
         self
@@ -739,8 +837,8 @@ pub fn studio_menu<'a, M: Clone + 'a>(items: Vec<StudioMenuItem<M>>, width: f32)
 pub const STUDIO_MENU_MAX_WIDTH: f32 = 360.0;
 
 /// The width a studio menu of `items` takes: `width`, or wider, up to
-/// [`STUDIO_MENU_MAX_WIDTH`], where its longest row needs it (its label,
-/// icon and check, its insets and the card's). At a fixed 180 px the
+/// [`STUDIO_MENU_MAX_WIDTH`], where its longest row needs it (its label or
+/// its subtitle, icon and check, its insets and the card's). At a fixed 180 px the
 /// inspector's Output menu read "Long Reverb Hall Bus Na…" for a bus and
 /// its copy alike.
 pub fn studio_menu_width<M>(items: &[StudioMenuItem<M>], width: f32) -> f32 {
@@ -753,6 +851,13 @@ pub fn studio_menu_width<M>(items: &[StudioMenuItem<M>], width: f32) -> f32 {
                 type_scale::BODY,
                 row.font(),
             );
+            let subtitle = it.subtitle.as_deref().map_or(0.0, |subtitle| {
+                crate::ui::core::widgets::studio_text::line_width(
+                    subtitle,
+                    type_scale::LABEL,
+                    font::REGULAR,
+                )
+            });
             let icon = if it.icon.is_some() {
                 MENU_ICON + ICON_GAP
             } else {
@@ -763,7 +868,7 @@ pub fn studio_menu_width<M>(items: &[StudioMenuItem<M>], width: f32) -> f32 {
             } else {
                 0.0
             };
-            label + icon + check
+            label.max(subtitle) + icon + check
         })
         .fold(0.0f32, f32::max);
     let chrome = 2.0 * (ROW_PADDING_X + MENU_PADDING) + 2.0;

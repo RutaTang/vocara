@@ -65,8 +65,8 @@ use vocara_store::sync::oplog_drain::OplogDrain;
 use vocara_store::sync::quarantine_store::QuarantineStore;
 use vocara_store::sync::sync_applier::SyncApplier;
 use vocara_store::sync::sync_engine::{
-    OplogInserts, PageCommitHook, RemoteApplied, SyncEngine, SyncEngineOptions, SyncEngineParts,
-    SyncTimerFactory,
+    ExclusiveQueueHook, OplogInserts, PageCommitHook, RemoteApplied, SyncEngine, SyncEngineOptions,
+    SyncEngineParts, SyncTimerFactory,
 };
 use vocara_store::sync::sync_row::SyncRowBuilder;
 use vocara_store::sync::sync_state_store::SyncStateStore;
@@ -341,6 +341,10 @@ pub struct AttachSyncOptions {
     pub timers: Option<SyncTimerFactory>,
     /// Test-only: runs inside each pulled page's transaction.
     pub debug_before_page_commit: Option<PageCommitHook>,
+    /// Test-only: runs just before an exclusive pass (the repair) queues for
+    /// the engine.
+    #[doc(hidden)]
+    pub debug_before_exclusive_queue: Option<ExclusiveQueueHook>,
 }
 
 /// The "remote changes were applied by sync" broadcast: every subscriber
@@ -571,6 +575,7 @@ impl Persistence {
                 })),
                 timers: options.timers,
                 debug_before_page_commit: options.debug_before_page_commit,
+                debug_before_exclusive_queue: options.debug_before_exclusive_queue,
                 ..SyncEngineOptions::default()
             },
         ));

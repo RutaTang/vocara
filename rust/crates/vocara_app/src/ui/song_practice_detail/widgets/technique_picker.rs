@@ -51,6 +51,7 @@ use iced::{
 };
 use vocara_model::models::technique::Technique;
 use vocara_model::util::dart_string;
+use vocara_model::util::name::NameOrder;
 
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{self, font, Studio};
@@ -210,14 +211,14 @@ impl TechniquePicker {
     }
 
     /// The library read completed: `None` when it could not be read. The
-    /// list reads by name, A to Z whatever the case: in the library's order,
-    /// the one changed last first, it read as no order at all in a list
-    /// one picks a name from, and a technique moved each time it was
-    /// edited. The search finds one just made.
+    /// list reads by name ([`NameOrder`]): in the library's order, the one
+    /// changed last first, it read as no order at all in a list one picks a
+    /// name from, and a technique moved each time it was edited. The search
+    /// finds one just made.
     pub fn loaded(&mut self, list: Option<Vec<Technique>>) {
         self.failed = list.is_none();
         let mut all = list.unwrap_or_default();
-        all.sort_by_cached_key(|t| (t.name.to_lowercase(), t.name.clone(), t.id.clone()));
+        all.sort_by_cached_key(|t| (NameOrder::of(&t.name), t.id.clone()));
         self.all = Some(all);
         self.highlight = self.first_highlight();
     }

@@ -96,12 +96,13 @@ use iced::{
     Renderer, Shadow, Size, Theme, Vector,
 };
 use vocara_model::models::audio_track::{AudioClip, AudioTrack};
+use vocara_model::models::fx_bus::{FxBus, BUS_COLOR};
 use vocara_model::util::dart_num::round_to_i64;
 
 use super::track_context_menu::argb;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, clip, fill, font, type_scale, Studio};
-use crate::ui::core::widgets::controls::{icon_button, labelled, msr_button, switched, MsrKind};
+use crate::ui::core::widgets::controls::{icon_button, labelled, msr_button, view_toggle, MsrKind};
 use crate::ui::core::widgets::gesture::{tap_time, DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
@@ -369,17 +370,19 @@ pub fn colour_menu(track: &AudioTrack) -> (Option<i64>, Option<Color>) {
 
 /// The colour a bus shows with no tint of its own: its colour menu's
 /// automatic swatch.
-pub fn bus_auto_color(bus: &vocara_model::models::fx_bus::FxBus) -> Color {
-    bus_color(&vocara_model::models::fx_bus::FxBus {
+pub fn bus_auto_color(bus: &FxBus) -> Color {
+    bus_color(&FxBus {
         color_value: None,
         ..bus.clone()
     })
 }
 
 /// A bus's colour wherever it is drawn (its lane, its strip, the
-/// inspector): its tint, else periwinkle (`DESIGN.md`, track colours).
-pub fn bus_color(bus: &vocara_model::models::fx_bus::FxBus) -> Color {
-    bus.color_value.map_or(Studio::TRACK_PERIWINKLE, argb)
+/// inspector): its tint, which a new bus is given from the palette in turn
+/// (`SongPractice::next_bus_color`), else periwinkle (`DESIGN.md`, track
+/// colours).
+pub fn bus_color(bus: &FxBus) -> Color {
+    argb(bus.color_value.unwrap_or(BUS_COLOR))
 }
 
 /// The side of a note's diamond on a clip.
@@ -957,9 +960,9 @@ fn disclose_button<'a>(expanded: bool, expandable: bool) -> Element<'a, Message>
         })
         .on_press_maybe(expandable.then_some(Message::ToggleExpand));
     let label = if expanded { HIDE_LANES } else { SHOW_LANES };
-    // A double click leaves the lanes as its first click did (`switched`).
+    // A double click leaves the lanes as its first click did (`view_toggle`).
     labelled(
-        material_tooltip(switched(expanded, target), label, 6.0),
+        material_tooltip(view_toggle(expanded, target), label, 6.0),
         label,
     )
 }

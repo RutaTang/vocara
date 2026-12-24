@@ -92,7 +92,7 @@ use crate::ui::core::widgets::confirm_dialog::{
     self, buttons, card as dialog_card, field_label, modal, title, DialogResult, Fade,
 };
 use crate::ui::core::widgets::controls::{
-    dialog_button_colors, icon_button, labelled, switched, DialogButton,
+    dialog_button_colors, icon_button, labelled, view_toggle, DialogButton,
 };
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
@@ -660,9 +660,9 @@ impl<'a> TechniqueMediaSection<'a> {
         };
 
         // The name and the chevron toggle the analysis: a double click
-        // leaves it as its first click did (`switched`).
+        // leaves it as its first click did (`view_toggle`).
         let mut body: Column<'a, M> = column![
-            switched(expanded, header).map(on_message.clone()),
+            view_toggle(expanded, header).map(on_message.clone()),
             Space::new().height(8),
             player.map(on_message.clone()),
         ];

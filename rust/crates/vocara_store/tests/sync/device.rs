@@ -54,15 +54,18 @@ impl Device {
     /// starts at [start], syncing through [cloud].
     pub fn new(cloud: &Arc<FakeCloud>, name: &str, start: i64) -> Device {
         let transport = Arc::new(FakeSyncTransport::new(cloud.clone(), name));
-        Self::with_transport(transport.clone(), transport, name, start)
+        let options = SyncEngineOptions::default();
+        Self::with_transport(transport.clone(), transport, name, start, options)
     }
 
-    /// A device whose engine talks to [wire] (a wrapper around [transport]).
+    /// A device whose engine talks to [wire] (a wrapper around [transport])
+    /// and runs with [options].
     pub fn with_transport(
         transport: Arc<FakeSyncTransport>,
         wire: Arc<dyn SyncTransport>,
         name: &str,
         start: i64,
+        options: SyncEngineOptions,
     ) -> Device {
         let db = memory_db();
         let now = Now::new(start);
@@ -87,7 +90,7 @@ impl Device {
                 integrity: Arc::new(IntegrityChecker::new(db.clone(), writer.clone())),
                 transport: wire,
             },
-            SyncEngineOptions::default(),
+            options,
         );
         let pool = tempfile::Builder::new()
             .prefix("vocara_sync_pool")

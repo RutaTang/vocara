@@ -29,6 +29,7 @@ use super::*;
 use crate::ui::core::theme;
 use crate::ui::core::widgets::studio_controls::studio_fader;
 use crate::ui::song_practice_detail::widgets::live_ui::{move_to, press, release, LiveUi};
+use crate::ui::song_practice_detail::widgets::track_context_menu::UNFED_BUS;
 
 /// The inspector pins its footer only above a minimum height: a real
 /// window, so these tests exercise the pinned layout the app ships.
@@ -68,6 +69,7 @@ struct Vm {
     track: Option<AudioTrack>,
     bus: Option<Arc<FxBus>>,
     buses: Vec<Arc<FxBus>>,
+    takes: Vec<Arc<AudioTrack>>,
     open_menu: Option<InspectorMenu>,
     /// The panel's height: the window's when `None`.
     height: Option<f32>,
@@ -79,6 +81,7 @@ impl Vm {
             track: None,
             bus: None,
             buses: Vec::new(),
+            takes: Vec::new(),
             open_menu: None,
             height: None,
         }
@@ -110,6 +113,7 @@ impl Vm {
             selected_track: self.track.as_ref(),
             selected_bus: self.bus.as_deref(),
             fx_buses: &self.buses,
+            takes: &self.takes,
             supports_effects: true,
             active_interpretation: Some("Interpretation 1"),
             open_menu: self.open_menu.as_ref(),
@@ -581,6 +585,56 @@ fn the_retarget_menu_offers_this_slots_own_target_plus_the_unused_ones() {
             bus_id: "c".into(),
         }]
     );
+}
+
+// Two devices each made a "Bus 1" offline: every menu that lists buses by
+// name says under each what tells it from the other, the same in each menu.
+#[test]
+fn the_bus_menus_tell_two_buses_of_one_name_apart() {
+    let mut routed = vocal("t2");
+    routed.bus_id = Some("b".into());
+    let mut vm = Vm::new().track(with_sends(vocal("t1"), &["c"])).buses(vec![
+        bus("a", "Bus 1"),
+        bus("b", "Bus 1"),
+        bus("c", "Room"),
+    ]);
+    vm.takes = vec![Arc::new(routed)];
+    let t1 = || Channel::Track("t1".into());
+    let (unfed, fed) = (UNFED_BUS, "1 take");
+    for (menu, picks) in [
+        (
+            InspectorMenu::Output(t1()),
+            Message::SetTrackBus {
+                track_id: "t1".into(),
+                bus_id: Some("b".into()),
+            },
+        ),
+        (
+            InspectorMenu::AddSend(t1()),
+            Message::AddTrackSend {
+                track_id: "t1".into(),
+                bus_id: "b".into(),
+            },
+        ),
+        (
+            InspectorMenu::RetargetSend(t1(), 0),
+            Message::SetTrackSendTarget {
+                track_id: "t1".into(),
+                slot: 0,
+                bus_id: "b".into(),
+            },
+        ),
+    ] {
+        let mut ui = ui();
+        vm.open_menu = Some(menu.clone());
+        assert_eq!(count(&mut ui, &vm, unfed), 1, "{menu:?}");
+        assert_eq!(tap(&mut ui, &vm, fed), vec![picks], "{menu:?}");
+    }
+    // Names of their own say nothing under them.
+    vm.buses[1] = bus("b", "Bus 2");
+    let mut ui = ui();
+    assert_eq!(count(&mut ui, &vm, unfed), 0);
+    assert_eq!(count(&mut ui, &vm, fed), 0);
 }
 
 #[test]

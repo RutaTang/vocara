@@ -28,7 +28,7 @@ use vocara_model::models::technique::Technique;
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::dart_string;
 use vocara_model::util::id::new_id;
-use vocara_model::util::name::one_line;
+use vocara_model::util::name::{one_line, same_name, NameOrder};
 use vocara_services::audio_file_service::AudioFileError;
 use vocara_services::technique_media_service::TechniqueMediaFiles;
 use vocara_store::repositories::TechniqueRepository;
@@ -50,14 +50,6 @@ pub const UNTAGGED_FILTER: &str = "\u{0}untagged";
 
 /// The name a technique created with a blank name gets.
 pub const DEFAULT_NAME: &str = "New technique";
-
-/// Whether two technique names are the same name as a user reads them:
-/// case, surrounding whitespace and line breaks aside (a name is saved on
-/// one line: [`one_line`]). Two techniques of one name could be told
-/// apart only by their tag line.
-pub fn same_name(a: &str, b: &str) -> bool {
-    one_line(a).to_lowercase() == one_line(b).to_lowercase()
-}
 
 /// What a create or a rename to another technique's name says, `name`
 /// that technique's as the library has it: quoting what was typed ("twang
@@ -435,10 +427,11 @@ impl TechniqueLibraryViewModel {
         self.query = q;
     }
 
-    /// All tags in the library with their counts, alphabetically. Used for
-    /// the tag filter. Tags are folded case-insensitively (so "EVT" and
-    /// "evt" are one entry), each technique counted once per tag (as
-    /// `parseCommaList` dedupes tags within a single technique). An entry
+    /// All tags in the library with their counts, by name ([`NameOrder`], as
+    /// the technique picker lists its techniques). Used for the tag filter.
+    /// Tags are folded case-insensitively (so "EVT" and "evt" are one
+    /// entry), each technique counted once per tag (as `parseCommaList`
+    /// dedupes tags within a single technique). An entry
     /// reads as its most common spelling, the first of those alphabetically
     /// on a tie, so it matches most cards whatever order they came in (the
     /// first-seen spelling made it depend on which technique came first).
@@ -478,7 +471,7 @@ impl TechniqueLibraryViewModel {
                 })
             })
             .collect();
-        facets.sort_by(|a, b| compare_utf16(&fold(&a.tag), &fold(&b.tag)));
+        facets.sort_by_cached_key(|f| NameOrder::of(&f.tag));
         facets
     }
 
