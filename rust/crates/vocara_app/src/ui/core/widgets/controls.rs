@@ -541,6 +541,24 @@ pub fn view_toggle<'a, M: 'a>(on: bool, target: impl Into<Element<'a, M>>) -> El
     just_placed(on, target)
 }
 
+/// `target`, the button that starts a take and, while one is in flight
+/// (`taking`), ends it: the second click of the double click that ended a
+/// take does not start another. Double clicked, Stop recording ended the
+/// take and, where it had landed by the second click, armed a new one.
+///
+/// What holds that click ([`just_placed`]) is there only while no take is in
+/// flight, and so comes in as one ends. While one is, every press counts at
+/// once: a Record clicked by mistake is taken back by the click after it.
+/// As it comes in the button's state starts afresh, so a press that came
+/// down on Stop is not let go on Record.
+pub fn take_toggle<'a, M: 'a>(taking: bool, target: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    if taking {
+        target.into()
+    } else {
+        just_placed("no take", target)
+    }
+}
+
 /// `target`, a button, taking every press over it while `disabled`, as a
 /// disabled AppKit control keeps its clicks: iced's lets the press through,
 /// and in a toolbar the window's gestures took it for the toolbar's empty
@@ -1697,7 +1715,8 @@ pub fn msr_colors(kind: MsrKind, on: bool, hovered: bool) -> (Color, Color) {
 /// An M / S / R button (`DESIGN.md`): 22 × 18, radius 4, a 10 px semibold
 /// letter; off `CONTROL` / `TEXT_SECONDARY`, on per [`MsrKind`]. A press
 /// sends `on_press` (`None`: disabled, drawn off and dimmed), a double
-/// click's second too: it is no [`view_toggle`]. M and S say
+/// click's second too (it is no [`view_toggle`]), but for the one after the
+/// click on record arm that ended a take ([`take_toggle`]). M and S say
 /// what they are in a tooltip below, as the icon buttons beside them do;
 /// a button given another letter, or record arm, says what it is given
 /// ([`MsrButton::tip`]). Build with [`msr_button`].
@@ -1767,9 +1786,13 @@ impl<'a, M: Clone + 'a> From<MsrButton<'a, M>> for Element<'a, M> {
             };
             styled(Some(fill), text, radius::SMALL, None)
         });
+        let target = match kind {
+            MsrKind::Record => take_toggle(on, target),
+            MsrKind::Mute | MsrKind::Solo => target.into(),
+        };
         match tip {
             Some(tip) => material_tooltip(target, tip, 6.0).into(),
-            None => target.into(),
+            None => target,
         }
     }
 }
@@ -2137,6 +2160,62 @@ mod tests {
             }
         }
         assert_eq!(dropped, [], "a click went nowhere");
+    }
+
+    /// A double click on Stop recording ended the take and, where it had
+    /// landed by the second click, started another. The second goes nowhere,
+    /// also one whose press the window hands in with the first (a slow
+    /// frame's); a click once that double click is over starts a take, and a
+    /// Record clicked by mistake is stopped by the click after it.
+    #[test]
+    fn a_double_click_on_stop_recording_starts_no_new_take() {
+        use crate::ui::core::widgets::animated::testing::MS;
+        let interval = settle();
+        let record: Toggle = |taking| msr_button(MsrKind::Record, taking, Some(Msg::Go)).into();
+        let toggles: [(&str, Toggle); 2] = [
+            ("the strip's R", record),
+            ("a button of its own", |taking| {
+                take_toggle(
+                    taking,
+                    button(Space::new().width(30).height(20)).on_press(Msg::Go),
+                )
+            }),
+        ];
+        for (name, toggle) in toggles {
+            for after in [40 * MS, 100 * MS, interval * 4 / 5] {
+                assert_eq!(
+                    double_click(toggle, true, false, after),
+                    [vec![Msg::Go], vec![]],
+                    "{name}, {after:?}"
+                );
+                assert_eq!(
+                    double_click(toggle, false, true, after),
+                    [vec![Msg::Go], vec![Msg::Go]],
+                    "{name}: stopped {after:?} after it started"
+                );
+            }
+            assert_eq!(
+                double_click(toggle, true, false, interval + 100 * MS),
+                [vec![Msg::Go], vec![Msg::Go]],
+                "{name}: late"
+            );
+            // The second press in with the first click, its release after
+            // the take ended.
+            last_press::forget();
+            let view = |on: bool| track(container(toggle(on)).padding(10));
+            let t0 = Instant::now() + interval * 2;
+            let mut window = Frames::new(Size::new(120.0, 80.0));
+            window.point_at(Point::new(16.0, 16.0));
+            let _ = window.drawn(|| view(true), t0 - interval, t0 - MS);
+            let (_, sent) = handled_at(t0, || {
+                window.frame_messages(view(true), &[press(), release(), press()], t0)
+            });
+            assert_eq!(sent, [Msg::Go]);
+            let (_, sent) = handled_at(t0 + 50 * MS, || {
+                window.frame_messages(view(false), &[release()], t0 + 50 * MS)
+            });
+            assert_eq!(sent, [], "{name}: in one batch");
+        }
     }
 
     #[test]
