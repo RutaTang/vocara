@@ -934,14 +934,14 @@ fn a_note_marker_opens_its_note() {
     );
     ui.point_at(at);
     let _ = ui.simulate(iced_test::simulator::click());
-    // A right-click (a Control-click comes as one) opens it too, as one on
-    // its pill in the notes lane does: it did nothing.
+    // A right-click (a Control-click comes as one) opens its menu, as one
+    // on its pill in the notes lane does.
     let _ = ui.simulate(right_click());
     assert_eq!(
         ui.into_messages().collect::<Vec<_>>(),
         vec![
             Message::EditNote("n1".into()),
-            Message::EditNote("n1".into())
+            Message::NoteContextMenu("n1".into())
         ]
     );
 }
@@ -1338,7 +1338,7 @@ fn a_long_header_name_keeps_its_end_and_shows_whole_in_a_tooltip() {
 
     let header = |name: &'static str| {
         move || -> Element<'static, ()> {
-            container(container(header_name(name)).width(TRACK_HEADER_W - 40.0))
+            container(container(header_name(name, None)).width(TRACK_HEADER_W - 40.0))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()

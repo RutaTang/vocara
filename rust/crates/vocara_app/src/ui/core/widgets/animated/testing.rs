@@ -12,6 +12,7 @@ use iced::time::Instant;
 use iced::{mouse, window, Color, Element, Event, Point, Renderer, Size};
 use iced_test::runtime::user_interface::{self, UserInterface};
 use iced_winit::gesture::{self, Wheel};
+use iced_winit::pass;
 
 use crate::ui::core::icons;
 use crate::ui::core::theme::{app_theme, font, DEFAULT_TEXT_SIZE};
@@ -130,10 +131,10 @@ impl Frames {
 
     /// [`Frames::frame_messages`] for `events` as the run loop hands in a
     /// slow frame's batch: the pointer follows each move among them as it
-    /// comes and stays where they leave it; each event sees it there (the
-    /// window's cursor once the batch is in) but a button's or a finger's,
-    /// which sees it where it was as that event came in
-    /// (`iced_winit::gesture::Arrival`).
+    /// comes and stays where they leave it; a button's, a finger's or a
+    /// wheel's event sees it where it was as that event came in, and the
+    /// events between them, a run at a time, where the run left it
+    /// (`iced_winit::gesture::update_each`).
     pub fn frame_batch<'a, M>(
         &mut self,
         view: impl Into<Element<'a, M>>,
@@ -141,6 +142,50 @@ impl Frames {
         at: Instant,
     ) -> (bool, Vec<M>) {
         self.run(view, events, &[], at, true, true)
+    }
+
+    /// A frame of `view` at `at`, then one pass of the run loop over
+    /// `events`, the pointer still: the messages it published, and the
+    /// events that wait for the view they make (`iced_winit::pass`).
+    pub fn pass<'a, M>(
+        &mut self,
+        view: impl Into<Element<'a, M>>,
+        events: &[Event],
+        at: Instant,
+    ) -> (Vec<M>, Vec<Event>) {
+        let cursor = mouse::Cursor::Available(self.cursor);
+        let mut ui = UserInterface::build(
+            view,
+            self.size,
+            std::mem::take(&mut self.cache),
+            &mut self.renderer,
+        );
+        let (renderer, clipboard) = (&mut self.renderer, &mut clipboard::Null);
+        let mut messages = Vec::new();
+        let _ = pass::draw(
+            &mut ui,
+            at,
+            false,
+            cursor,
+            renderer,
+            clipboard,
+            &mut messages,
+        );
+        let mut batch = pass::Batch {
+            events: events.to_vec(),
+            wheels: Vec::new(),
+            arrivals: gesture::arrivals(cursor, events),
+        };
+        let (_, _, rest) = pass::hand_in(
+            &mut ui,
+            &mut batch,
+            cursor,
+            renderer,
+            clipboard,
+            &mut messages,
+        );
+        self.cache = ui.into_cache();
+        (messages, rest.events)
     }
 
     fn run<'a, M>(
@@ -174,7 +219,7 @@ impl Frames {
             events.insert(0, move_to(start));
         }
         let renderer = &mut self.renderer;
-        // Each press and release where the pointer was as it came in.
+        // Where the pointer was as each came in.
         let arrivals = gesture::arrivals(mouse::Cursor::Available(start), &events);
         let _ = gesture::update_each(&events, wheels, &arrivals, |events| {
             ui.update(

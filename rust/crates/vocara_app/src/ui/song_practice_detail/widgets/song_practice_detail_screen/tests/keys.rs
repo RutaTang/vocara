@@ -319,9 +319,10 @@ fn escape_is_the_lyrics_editors_cancel() {
 }
 
 // Escape left the lyrics editor but not Sync: there was no key out of it
-// but a click on Done or on Sync again. It is Sync's Done once nothing else
-// on the page takes it (a selected clip is let go of first); Space there
-// still stamps the next line.
+// but a click on Done or on Sync again. It is Sync's Done, a clip selected
+// or not: a take clicked to go back in it is selected, and Escape then only
+// let go of its clip, so that leaving took two presses. It lets go of the
+// clip as it leaves; Space there still stamps the next line.
 #[test]
 fn escape_leaves_sync() {
     use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::LyricsMode;
@@ -336,21 +337,44 @@ fn escape_leaves_sync() {
         ..Setup::default()
     });
     let clip = h.track("t1").clips[0].id.clone();
+    let mut ui = LiveUi::new(h.size);
+    for selected in [false, true] {
+        h.send(Message::Lyrics(lyrics_panel::Message::SetLyricsMode(
+            lyrics_panel::LyricsMode::Sync,
+        )));
+        assert_eq!(h.vm().lyrics_mode(), LyricsMode::Sync);
+        if selected {
+            h.send(Message::Row {
+                track_id: "t1".into(),
+                message: track_row::Message::SelectClip(clip.clone()),
+            });
+        }
+        assert_eq!(h.vm().selected_clip_id().is_some(), selected);
+        tap(&mut h, &mut ui, Named::Escape);
+        assert!(h.dialog.is_none());
+        assert_eq!(
+            h.vm().lyrics_mode(),
+            LyricsMode::Read,
+            "out of Sync, a clip selected: {selected}"
+        );
+        assert_eq!(h.vm().selected_clip_id(), None, "let go of the clip");
+        // The reader has nothing to leave.
+        assert!(tap(&mut h, &mut ui, Named::Escape).is_empty());
+    }
+
+    // Sync behind the panel's other tab is not what Escape leaves: it lets
+    // go of the clip alone.
+    h.send(Message::Lyrics(lyrics_panel::Message::SetLyricsMode(
+        lyrics_panel::LyricsMode::Sync,
+    )));
+    h.send(Message::Lyrics(lyrics_panel::Message::SetRightTab(
+        lyrics_panel::RightTab::Notes,
+    )));
     h.send(Message::Row {
         track_id: "t1".into(),
         message: track_row::Message::SelectClip(clip),
     });
-    h.send(Message::Lyrics(lyrics_panel::Message::SetLyricsMode(
-        lyrics_panel::LyricsMode::Sync,
-    )));
-    assert_eq!(h.vm().lyrics_mode(), LyricsMode::Sync);
-    let mut ui = LiveUi::new(h.size);
     tap(&mut h, &mut ui, Named::Escape);
-    assert_eq!(h.vm().selected_clip_id(), None, "let go of the clip");
-    assert_eq!(h.vm().lyrics_mode(), LyricsMode::Sync);
-    tap(&mut h, &mut ui, Named::Escape);
-    assert!(h.dialog.is_none());
-    assert_eq!(h.vm().lyrics_mode(), LyricsMode::Read, "out of Sync");
-    // The reader has nothing to leave.
-    assert!(tap(&mut h, &mut ui, Named::Escape).is_empty());
+    assert_eq!(h.vm().selected_clip_id(), None);
+    assert_eq!(h.vm().lyrics_mode(), LyricsMode::Sync, "kept");
 }

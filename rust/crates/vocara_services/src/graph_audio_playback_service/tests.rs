@@ -731,9 +731,7 @@ fn a_refused_decode_skips_just_that_track_and_it_restages_on_the_next_topology_c
         &fake,
         decode_with(move |path| {
             if path == "gone.wav" && !readable.load(Ordering::SeqCst) {
-                return Err(MediaError::Unsupported(
-                    "The file could not be read.".into(),
-                ));
+                return Err(MediaError::Read);
             }
             if path == "long.wav" {
                 return Err(MediaError::TooLong {

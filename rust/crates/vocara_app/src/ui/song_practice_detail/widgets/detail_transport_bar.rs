@@ -53,7 +53,7 @@ use vocara_model::models::song_practice::SongPractice;
 
 use crate::ui::core::theme::{alpha, boxed, font, height, radius, type_scale, Studio};
 use crate::ui::core::widgets::controls::{
-    group_button, group_toggle, icon_button, labelled, thin_slider, ToolbarGroup,
+    group_button, group_toggle, icon_button, labelled, take_toggle, thin_slider, ToolbarGroup,
 };
 use crate::ui::core::widgets::line_icon::glyphs;
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
@@ -467,7 +467,8 @@ fn time_readout<'a>(now: String, total: String) -> Element<'a, Message> {
 /// a soft 3 px halo) and "Record". While a take is in flight the dot turns
 /// into a rounded stop square, the half fills with `RECORD` (12 % while
 /// the take arms, 20 % once it records) and the text turns `RECORD_TEXT`:
-/// a press then ends the take.
+/// a press then ends the take, and its double click's second starts no other
+/// ([`take_toggle`]).
 fn record_button<'a>(taking: bool, recording: bool, on_press: Message) -> Element<'a, Message> {
     let dot = container(Space::new().width(10).height(10))
         .style(move |_| boxed(Some(Studio::RECORD), if taking { 2.0 } else { 5.0 }, None));
@@ -535,7 +536,7 @@ fn record_button<'a>(taking: bool, recording: bool, on_press: Message) -> Elemen
             }
         });
     let tip = if taking { "Stop recording" } else { "Record" };
-    container(material_tooltip(target, tip, 6.0))
+    container(material_tooltip(take_toggle(taking, target), tip, 6.0))
         .padding(Padding {
             top: 1.0,
             right: 1.0,

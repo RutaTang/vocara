@@ -3,6 +3,7 @@
 //! colours, and what a lane's menu calls the take.
 
 use super::*;
+use crate::ui::song_practice_detail::widgets::track_context_menu::{DELETE_NOTE, EDIT_NOTE};
 
 /// The colour of `name`'s header stripe, as drawn.
 fn stripe(h: &Harness, name: &str) -> [u8; 4] {
@@ -502,6 +503,12 @@ fn a_name_dialog_refuses_another_interpretations_or_buss_name() {
         panic!("a prompt");
     };
     assert!(rename.refusal(" soft ").is_some());
+    assert!(rename.refusal("Ｓoft").is_none(), "another name to the eye");
+    assert!(rename
+        .clone()
+        .taken([("Straße".into(), "taken".into())])
+        .refusal("STRASSE")
+        .is_some());
     assert_eq!(rename.refusal("BELTED"), None, "its own name");
     h.click("Belted");
     h.send(Message::InterpretationMenu(InterpretationAction::Create));
@@ -539,6 +546,81 @@ fn a_name_dialog_refuses_another_interpretations_or_buss_name() {
         panic!("a prompt");
     };
     assert_eq!(rename.refusal("Take 1"), None, "takes may share a name");
+}
+
+// A name dialog holds the names taken as it opens. One another device brings
+// meanwhile was refused only once the dialog had closed, in a toast, and
+// the name typed was gone: the dialog opens again over it, saying why.
+#[test]
+fn a_name_taken_while_its_dialog_was_open_is_asked_again_over_what_was_typed() {
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.versions = vec![Arc::new(TakeVersion::new("v1", "Belted", at()))];
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    // The bus, the interpretation come in under the open dialog.
+    let new_bus = |h: &mut Harness| {
+        h.send(Message::NewBus);
+        h.settle();
+    };
+    new_bus(&mut h);
+    let bus = h.practice().fx_buses[0].id.clone();
+    let again = |h: &Harness, title: &str, typed: &str| {
+        let Dialog::Prompt(prompt) = h.dialog() else {
+            panic!("a prompt");
+        };
+        assert_eq!(prompt.title, title);
+        assert_eq!(prompt.initial.as_deref(), Some(typed));
+        assert!(prompt.refusal(typed).is_some(), "says why");
+    };
+    h.send(Message::RenameBus(bus));
+    let asked = h.dialog.take();
+    new_bus(&mut h);
+    h.dialog = asked;
+    h.answer(DialogResult::Text(Some("BUS 2".into())));
+    h.settle();
+    again(&h, "Rename bus", "BUS 2");
+    let names = |h: &Harness| -> Vec<String> {
+        let buses = &h.practice().fx_buses;
+        buses.iter().map(|b| b.name.clone()).collect()
+    };
+    assert_eq!(names(&h), ["Bus 1", "Bus 2"]);
+    // Another name from there renames it.
+    h.answer(DialogResult::Text(Some("Verb".into())));
+    h.settle();
+    assert!(h.dialog.is_none());
+    assert_eq!(names(&h), ["Verb", "Bus 2"]);
+
+    let open = |h: &mut Harness, action| {
+        h.click(&h.practice().active_version().expect("one").name.clone());
+        h.send(Message::InterpretationMenu(action));
+        h.dialog.take()
+    };
+    let create = open(&mut h, InterpretationAction::Create);
+    h.dialog = open(&mut h, InterpretationAction::Create);
+    h.answer(DialogResult::Text(Some("Soft".into())));
+    h.settle();
+    h.dialog = create;
+    h.answer(DialogResult::Text(Some(" soft".into())));
+    h.settle();
+    again(&h, "New interpretation", " soft");
+    h.answer(DialogResult::Text(None));
+    let rename = open(&mut h, InterpretationAction::Rename);
+    h.dialog = open(&mut h, InterpretationAction::Create);
+    h.answer(DialogResult::Text(Some("Bright".into())));
+    h.settle();
+    h.dialog = rename;
+    h.answer(DialogResult::Text(Some("bright".into())));
+    h.settle();
+    again(&h, "Rename interpretation", "bright");
+    let versions: Vec<String> = h
+        .practice()
+        .versions
+        .iter()
+        .map(|v| v.name.clone())
+        .collect();
+    assert_eq!(versions, ["Belted", "Soft", "Bright"]);
 }
 
 // A double click on a take's name in its header asks for its new name.
@@ -814,6 +896,159 @@ fn a_marker_or_cluster_menu_closes_when_its_marks_are_deleted_remotely() {
     assert!(h.shows("0:08.8") && h.shows("Jaw"));
     remote_edit(&mut h, &|t| t.notes.retain(|n| n.id != "second"));
     assert_eq!(h.screen.open_menu(), None, "the cluster's list");
+    h.send(Message::Lanes {
+        track_id: "t1".into(),
+        message: analysis_lanes::Message::NoteMenu("early".into()),
+    });
+    assert!(h.shows(EDIT_NOTE));
+    remote_edit(&mut h, &|t| t.notes.clear());
+    assert_eq!(h.screen.open_menu(), None, "the note's menu");
+}
+
+// A right-click on a note opened its editor at once, where one on a
+// technique marker opens its menu.
+#[test]
+fn a_right_click_on_a_note_opens_its_menu_which_opens_or_deletes_it() {
+    let note = |t: &AudioTrack| t.notes.iter().any(|n| n.id == "first");
+    let mut h = crowded_take();
+    let open = |h: &mut Harness| {
+        h.send(Message::Row {
+            track_id: "t1".into(),
+            message: track_row::Message::NoteContextMenu("first".into()),
+        });
+        assert!(h.screen.note_editor().is_none(), "a menu, not the editor");
+    };
+    open(&mut h);
+    h.click(EDIT_NOTE);
+    assert!(h.screen.note_editor().is_some() && h.screen.open_menu().is_none());
+    h.send(Message::NoteEditor(note_editor::Message::Cancel));
+    open(&mut h);
+    h.click(DELETE_NOTE);
+    let Dialog::Confirm(confirm) = h.dialog() else {
+        panic!("a confirmation");
+    };
+    assert_eq!(confirm.title, "Delete this note?");
+    h.answer(DialogResult::Confirmed(false));
+    assert!(note(&h.track("t1")), "kept");
+    open(&mut h);
+    h.click(DELETE_NOTE);
+    h.answer(DialogResult::Confirmed(true));
+    h.settle();
+    assert!(!note(&h.track("t1")), "deleted");
+}
+
+// A menu row ends in "…" exactly when a dialog follows it (a name, a
+// confirmation, a file, a note's text, a technique), as a macOS menu item
+// that asks for more does. Each row of each menu, picked: the test before
+// compared the labels with a list of them.
+#[test]
+fn a_menu_row_ends_in_an_ellipsis_exactly_when_a_dialog_follows() {
+    // An export asks where to save only what is there to be saved: a file,
+    // which none of the picks reads.
+    let on_disk = |track: AudioTrack| {
+        track.with_audio(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"),
+            0,
+            1000,
+            Vec::new(),
+        )
+    };
+    let page = || {
+        let t1 = on_disk((*crowded_take().track("t1")).clone());
+        let mut p = practice(vec![t1, take("t2", "Take 2")]);
+        p.reference = Some(Arc::new(AudioTrack {
+            kind: AudioTrackKind::Reference,
+            ..on_disk(backing())
+        }));
+        p.fx_buses = vec![Arc::new(FxBus::new("b1", "Verb", TrackFx::flat()))];
+        p.versions
+            .push(Arc::new(TakeVersion::new("v2", "Soft", at())));
+        let mut h = Harness::open(Setup {
+            practice: p,
+            separation: true,
+            techniques: vec![Technique::new("T1", "Twang", at(), at())],
+            ..Setup::default()
+        });
+        // The original's lane, not the (missing) accompaniment's.
+        h.send(Message::SetPlayReference(true));
+        h.settle();
+        h
+    };
+    let row = |track_id: &str, message: track_row::Message| Message::Row {
+        track_id: track_id.into(),
+        message,
+    };
+    let lanes = |message: analysis_lanes::Message| Message::Lanes {
+        track_id: "t1".into(),
+        message,
+    };
+    let clip = page().track("t1").clips[0].id.clone();
+    let menus = [
+        (row("t1", track_row::Message::ContextMenu), 10),
+        // A backing's and a bus's "Auto" colour among theirs.
+        (row("acc", track_row::Message::ContextMenu), 6),
+        (row("t1", track_row::Message::ClipContextMenu(clip)), 2),
+        (Message::OpenBusMenu("b1".into()), 4),
+        (lanes(analysis_lanes::Message::NoteMenu("first".into())), 2),
+        (
+            lanes(analysis_lanes::Message::EditTechnique("m1".into())),
+            2,
+        ),
+        (Message::OpenInterpretations, 5),
+    ];
+    for (open, expected) in menus {
+        let texts = |h: &Harness| {
+            let mut texts: Vec<String> = Vec::new();
+            let _ = h.ui().find(|c: Candidate<'_>| {
+                if let Candidate::Text { content, .. } = &c {
+                    texts.push(content.to_string());
+                }
+                None::<Target>
+            });
+            texts
+        };
+        let opened = |h: &mut Harness| {
+            h.send(open.clone());
+            assert!(h.screen.open_menu().is_some(), "{open:?}");
+        };
+        let mut h = page();
+        opened(&mut h);
+        let with_menu = texts(&h);
+        // The menu's texts, its icons aside: those the page does not have,
+        // or has fewer of, once it is closed.
+        h.send(Message::DismissMenu);
+        let mut on_page = texts(&h);
+        let labels: Vec<String> = with_menu
+            .into_iter()
+            .filter(|text| text.contains(char::is_alphanumeric))
+            .filter(|text| match on_page.iter().position(|t| t == text) {
+                Some(i) => {
+                    on_page.swap_remove(i);
+                    false
+                }
+                None => true,
+            })
+            .collect();
+        let mut rows = 0;
+        for label in labels {
+            let mut h = page();
+            opened(&mut h);
+            let last = h.count(&label) - 1;
+            h.click_nth(&label, last);
+            if h.screen.open_menu().is_some() {
+                continue; // a caption, not a row
+            }
+            h.settle();
+            rows += 1;
+            let asks = h.dialog.is_some()
+                || h.screen.note_editor().is_some()
+                || h.screen.technique_picker().is_some()
+                || !h.picks.is_empty()
+                || h.save_panels.load(Ordering::SeqCst) > 0;
+            assert_eq!(label.ends_with('\u{2026}'), asks, "{label:?} in {open:?}");
+        }
+        assert_eq!(rows, expected, "every row of {open:?}");
+    }
 }
 
 // A practice could not be renamed anywhere; its toolbar title's double click
@@ -1295,4 +1530,83 @@ fn notes_and_markers_past_the_audio_stay_on_their_lanes_as_deletes_fit_the_timel
     );
     assert!(h.vm().analysis().is_track_expanded("t1"), "kept folded out");
     check(&mut h, "after a reopen");
+}
+
+// Two devices each added a first bus offline: two lanes read "Bus 1", in
+// one colour. Each says in a tooltip on its name which it is, as the output
+// menus do.
+#[test]
+fn a_bus_lane_of_a_name_two_buses_have_says_which_it_is_in_its_tooltip() {
+    use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
+    let mut routed = take("t1", "Take 1");
+    routed.bus_id = Some("b2".into());
+    let mut p = practice(vec![routed]);
+    p.fx_buses = ["b1", "b2"]
+        .map(|id| Arc::new(FxBus::new(id, "Bus 1", TrackFx::flat())))
+        .to_vec();
+    let h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    // The output of the take, in the inspector, then the two lanes.
+    let said = ["1 take", "Nothing routed to it", "1 take"];
+    for (n, about) in said.into_iter().enumerate() {
+        let name = h.ui().find(nth("Bus 1", n)).expect("the bus's name");
+        let at = name.visible_bounds().expect("in sight").center();
+        let tip = format!("Bus 1 \u{b7} {about}");
+        assert!(tip_reads(h.size, at, h.screen.view(), &tip), "{n}: {tip}");
+    }
+}
+
+/// A technique marker picked from its cluster's list has its own menu come
+/// up in the list's place, under the pointer: a double click on the second
+/// of three opened the library, and one on the third asked to remove it.
+#[test]
+fn a_double_click_on_a_clusters_marker_picks_nothing_in_its_menu() {
+    let names = ["Belt", "Growl", "Twang"];
+    let mut t1 = take("t1", "Take 1");
+    t1.technique_markers = names
+        .iter()
+        .zip(1i64..)
+        .map(|(name, n)| TechniqueMarker {
+            id: format!("m{n}"),
+            position_ms: 1000 + n,
+            end_ms: None,
+            technique_id: format!("T{n}"),
+            technique_name: name.to_string(),
+            created_at: at(),
+            updated_at: at(),
+        })
+        .collect();
+    let techniques = names
+        .iter()
+        .zip(1..)
+        .map(|(name, n)| Technique::new(format!("T{n}"), *name, at(), at()))
+        .collect();
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![t1]),
+        techniques,
+        ..Setup::default()
+    });
+    for (name, n) in names.iter().zip(1..) {
+        h.send(Message::Lanes {
+            track_id: "t1".into(),
+            message: analysis_lanes::Message::TechniqueCluster(
+                (1..=3).map(|n| format!("m{n}")).collect(),
+            ),
+        });
+        let entry = h.find(name).expect("listed").bounds().center();
+        let (first, second) = double_click_at(&mut h, entry, Duration::from_millis(200));
+        assert!(
+            matches!(&first[..], [Message::MarkerMenu(MarkerAction::ShowMarker(id))]
+                if *id == format!("m{n}")),
+            "{first:?}"
+        );
+        assert!(second.is_empty(), "{name}: {second:?}");
+        assert!(
+            matches!(h.screen.open_menu(), Some(OpenMenu::Marker { .. })),
+            "its menu is still up"
+        );
+        h.send(Message::DismissMenu);
+    }
 }

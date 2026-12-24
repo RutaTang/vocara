@@ -500,7 +500,7 @@ impl SelfUpdate {
             self.inner.worker_ended();
             self.inner.finish(
                 generation,
-                Phase::Failed(format!("could not start the update: {e}")),
+                Phase::Failed(format!("couldn\u{2019}t start the update: {e}")),
             );
             return false;
         }

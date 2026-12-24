@@ -715,6 +715,13 @@ fn a_name_another_interpretation_has_is_refused_whatever_its_case_and_spaces() {
     let e = c.rename("v2", "TWO", &mut host);
     drive(&mut c, &mut host, e);
     assert_eq!(host.live().versions[1].name, "TWO");
+
+    // The names' one rule (`util::name::same_name`), not lower case alone.
+    let e = c.rename("v1", "Caf\u{E9}", &mut host);
+    drive(&mut c, &mut host, e);
+    let e = c.rename("v2", "Cafe\u{301}", &mut host);
+    drive(&mut c, &mut host, e);
+    assert_eq!(host.live().versions[1].name, "TWO");
 }
 
 #[test]

@@ -3,11 +3,16 @@
 use serde_json::{json, Value};
 
 use super::audio_fx::{TrackFx, TrackSend};
+use super::audio_track::TAKE_COLORS;
 use super::json::{
     as_map, double, field, list_of, nullable, opt_bool, opt_int, opt_num, opt_str, req_str,
 };
 use crate::util::dart_num::clamp_f64;
 use crate::Result;
+
+/// The colour a bus shows (ARGB) while it has none of its own: the track
+/// palette's periwinkle.
+pub const BUS_COLOR: i64 = TAKE_COLORS[3];
 
 /// A DAW-style FX bus (group / aux track): a named mixer strip with its own
 /// EQ → Comp insert chain, fader, mute, solo, and reverb send. Vocal takes route

@@ -35,7 +35,7 @@ use vocara_model::models::song_practice::SongPractice;
 use vocara_model::models::take_version::TakeVersion;
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::id::new_id;
-use vocara_model::util::name::one_line;
+use vocara_model::util::name::{one_line, same_name};
 use vocara_services::audio_file_service::AudioFiles;
 use vocara_services::playback_engine::PlaybackEngine;
 
@@ -45,13 +45,6 @@ use crate::util::ActionError;
 
 #[cfg(test)]
 mod tests;
-
-/// Whether two interpretation names are the same name as a reader takes
-/// them: on one line, as a name is saved ([`one_line`]), trimmed, case
-/// aside.
-pub fn same_name(a: &str, b: &str) -> bool {
-    one_line(a).to_lowercase() == one_line(b).to_lowercase()
-}
 
 /// Why a create or a rename refuses `name`, another interpretation's as
 /// that one has it.

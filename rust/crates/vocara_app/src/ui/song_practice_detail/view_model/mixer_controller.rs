@@ -52,7 +52,7 @@ use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::song_practice::SongPractice;
 use vocara_model::util::dart_num::{clamp_f64, clamp_i64, floor_to_i64, pow_f64};
 use vocara_model::util::id::new_id;
-use vocara_model::util::name::{copy_name, one_line};
+use vocara_model::util::name::{copy_name, name_key, one_line, same_name};
 use vocara_services::graph_audio_playback_service::{
     GraphAudioPlaybackService, SyncError, SyncHandle,
 };
@@ -162,13 +162,6 @@ fn reachable_buses<'a>(
         }
     }
     result
-}
-
-/// A bus name as two names are the same name to a reader: on one line, as
-/// it is saved, trimmed, case aside. Two buses of one name could not be
-/// told apart in the output and send menus, which list them by name alone.
-fn bus_name_key(name: &str) -> String {
-    one_line(name).to_lowercase()
 }
 
 /// Why a rename refuses another bus's name, `name` as that bus has it.
@@ -1301,11 +1294,10 @@ impl MixerController {
         name_for: impl Fn(i64) -> String,
         first: i64,
     ) -> String {
-        // Taken as a rename takes them (`bus_name_key`): "bus 2" is
-        // "Bus 2".
-        let taken: HashSet<String> = buses.iter().map(|b| bus_name_key(&b.name)).collect();
+        // Taken as a rename takes them (`same_name`): "bus 2" is "Bus 2".
+        let taken: HashSet<String> = buses.iter().map(|b| name_key(&b.name)).collect();
         let mut n = first;
-        while taken.contains(&bus_name_key(&name_for(n))) {
+        while taken.contains(&name_key(&name_for(n))) {
             n += 1;
         }
         name_for(n)
@@ -1321,19 +1313,19 @@ impl MixerController {
     ) -> Option<(String, SaveRequest)> {
         let practice = host.practice()?;
         let trimmed = one_line(name);
-        let bus = FxBus::new(
-            new_id(),
-            if trimmed.is_empty() {
-                Self::unused_bus_name(
-                    &practice.fx_buses,
-                    |n| format!("Bus {n}"),
-                    practice.fx_buses.len() as i64 + 1,
-                )
-            } else {
-                trimmed
-            },
-            TrackFx::flat(),
-        );
+        let name = if trimmed.is_empty() {
+            Self::unused_bus_name(
+                &practice.fx_buses,
+                |n| format!("Bus {n}"),
+                practice.fx_buses.len() as i64 + 1,
+            )
+        } else {
+            trimmed
+        };
+        let bus = FxBus {
+            color_value: Some(practice.next_bus_color_at(practice.fx_buses.len())),
+            ..FxBus::new(new_id(), name, TrackFx::flat())
+        };
         let id = bus.id.clone();
         let mut fx_buses = practice.fx_buses.clone();
         fx_buses.push(Arc::new(bus));
@@ -1365,7 +1357,7 @@ impl MixerController {
         if let Some(other) = practice
             .fx_buses
             .iter()
-            .find(|b| b.id != bus_id && bus_name_key(&b.name) == bus_name_key(&trimmed))
+            .find(|b| b.id != bus_id && same_name(&b.name, &trimmed))
         {
             let message = bus_name_taken(&other.name);
             host.toast(&message);
@@ -1669,28 +1661,29 @@ impl MixerController {
         Some(SaveRequest)
     }
 
-    /// Duplicates a bus (its chain, color, level, routing and solo/mute
-    /// state) and inserts the copy right after it, then selects it.
+    /// Duplicates a bus (its chain, level, routing and solo/mute state) and
+    /// inserts the copy right after it, then selects it. Its colour is the
+    /// next new bus's, as a take's copy has the next take's: the pair, side
+    /// by side, looked one bus.
     #[must_use = "the view model saves the edited model when it is Some"]
     pub fn duplicate_bus(&mut self, host: &mut dyn MixerHost, bus_id: &str) -> Option<SaveRequest> {
         let practice = host.practice()?;
         let src = practice.bus_by_id(Some(bus_id))?;
-        // Every field but the id and the name: a duplicate the user cannot
-        // hear is not a duplicate. `soloed` was the one left out, so
+        // Every field but those that tell it from its source (the id, the
+        // name and the colour): a duplicate the user cannot hear is not a
+        // duplicate. `soloed` was the one left out, so
         // duplicating a bus WHILE it was soloed produced a copy muted by the
         // solo it did not join — and duplicating a track (a struct copy) has
         // always carried it.
+        let at = practice.fx_buses.iter().position(|b| b.id == bus_id)? + 1;
         let copy = FxBus {
             id: new_id(),
             name: copy_name(&src.name, practice.fx_buses.iter().map(|b| b.name.as_str())),
+            color_value: Some(practice.next_bus_color_at(at)),
             ..(**src).clone()
         };
         let copy_id = copy.id.clone();
         let mut list = practice.fx_buses.clone();
-        let at = list
-            .iter()
-            .position(|b| b.id == bus_id)
-            .map_or(list.len(), |idx| idx + 1);
         list.insert(at, Arc::new(copy));
         let next = SongPractice {
             fx_buses: list,

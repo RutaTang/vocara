@@ -7,12 +7,12 @@
 //! a save on a completer to look at the screen before it landed, the port
 //! looks before running it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use vocara_model::models::audio_fx::{FxKind, ReverbSettings, TrackFx, TrackSend, SEND_OFF_DB};
-use vocara_model::models::audio_track::{AudioClip, AudioTrack, AudioTrackKind};
+use vocara_model::models::audio_track::{AudioClip, AudioTrack, AudioTrackKind, TAKE_COLORS};
 use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::practice_note::PracticeNote;
 use vocara_model::models::song_practice::SongPractice;
@@ -791,7 +791,7 @@ fn a_bus_never_routes_into_itself() {
 // --- duplicate_bus ---------------------------------------------------------------
 
 #[test]
-fn the_copy_carries_every_mix_setting_solo_included() {
+fn the_copy_carries_every_mix_setting_solo_included_and_has_a_colour_of_its_own() {
     // A copy that is not in the solo group is inaudible the moment you make
     // it — which is exactly when a solo is active. Duplicating a track carries
     // solo (a struct copy); this path spells the fields out.
@@ -828,7 +828,8 @@ fn the_copy_carries_every_mix_setting_solo_included() {
     assert_close(copy.pan, -0.25, 1e-9);
     assert!(copy.muted);
     assert!(copy.soloed);
-    assert_eq!(copy.color_value, Some(0xFF01_0203));
+    // Not its source's, beside which it stands.
+    assert_eq!(copy.color_value, Some(TAKE_COLORS[0]));
     assert!(copy.fx.eq_on);
     // Inserted right after its source, and selected.
     assert_eq!(h.practice().fx_buses[1].id, copy.id);
@@ -1017,6 +1018,24 @@ fn create_bus_appends_a_default_named_bus_and_selects_it_through_the_host_hook()
     assert_eq!(h.s.selected_buses, [id]);
 }
 
+// Every new bus showed the one colour of a bus with none: lanes, strips and
+// the inspector told them apart by name alone.
+#[test]
+fn a_new_bus_gets_the_next_colour_of_the_palette() {
+    let [coral, ochre, _, periwinkle, lilac] = TAKE_COLORS;
+    let mut h = host(vec![], vec![]);
+    for _ in 0..4 {
+        h.create_bus("");
+    }
+    let colors: Vec<_> = h
+        .practice()
+        .fx_buses
+        .iter()
+        .map(|b| b.color_value)
+        .collect();
+    assert_eq!(colors, [periwinkle, lilac, coral, ochre].map(Some));
+}
+
 #[test]
 fn create_bus_without_a_practice_creates_nothing() {
     let mut h = Host::new(None);
@@ -1045,6 +1064,24 @@ fn a_second_copy_of_a_bus_gets_a_name_of_its_own() {
     let mut names = h.bus_names();
     names.sort();
     assert_eq!(names, ["Bus 1", "Bus 1 copy", "Bus 1 copy 2"]);
+    let colors: HashSet<_> = h
+        .practice()
+        .fx_buses
+        .iter()
+        .map(|b| b.color_value)
+        .collect();
+    assert_eq!(colors.len(), 3, "each its own colour");
+}
+
+#[test]
+fn a_buss_copy_is_never_named_what_a_rename_would_refuse() {
+    // Compared exactly, the copy of "Verb" beside a "verb copy" was
+    // "Verb copy".
+    let mut h = host(vec![], vec![bus("busA"), bus("busB")]);
+    h.edit(|m, s| m.rename_bus(s, "busA", "Verb"));
+    h.edit(|m, s| m.rename_bus(s, "busB", "verb copy"));
+    h.edit(|m, s| m.duplicate_bus(s, "busA"));
+    assert_eq!(h.bus_names(), ["Verb", "Verb copy 2", "verb copy"]);
 }
 
 #[test]
@@ -1072,6 +1109,10 @@ fn a_bus_is_never_renamed_to_another_buss_name() {
     // Its own name in another case is a plain rename.
     h.edit(|m, s| m.rename_bus(s, "busA", "VERB"));
     assert_eq!(h.bus("busA").name, "VERB");
+    // The names' one rule (`util::name::same_name`), not lower case alone.
+    h.edit(|m, s| m.rename_bus(s, "busA", "Straße  hall"));
+    h.edit(|m, s| m.rename_bus(s, "busB", "STRASSE HALL"));
+    assert_eq!(h.bus("busB").name, "busB");
 }
 
 // --- bus solo --------------------------------------------------------------------

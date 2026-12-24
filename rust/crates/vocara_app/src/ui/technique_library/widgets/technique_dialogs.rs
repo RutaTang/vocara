@@ -20,13 +20,12 @@
 use iced::widget::{column, Space};
 use iced::{widget, Element, Task};
 use vocara_model::util::dart_string;
+use vocara_model::util::name::{is_blank, same_name};
 
 use super::studio_field::studio_field;
 use crate::ui::core::widgets::confirm_dialog::{buttons, card, modal, title, DialogResult, Fade};
 use crate::ui::core::widgets::controls::DialogButton;
-use crate::ui::technique_library::view_model::technique_library_view_model::{
-    name_taken_message, same_name,
-};
+use crate::ui::technique_library::view_model::technique_library_view_model::name_taken_message;
 
 pub use crate::ui::core::widgets::confirm_dialog::Message;
 
@@ -107,8 +106,7 @@ impl NewTechniqueDialog {
 
     /// The trimmed name, when there is one to create.
     fn trimmed(&self) -> Option<&str> {
-        let t = dart_string::trim(&self.name);
-        (!t.is_empty()).then_some(t)
+        (!is_blank(&self.name)).then(|| dart_string::trim(&self.name))
     }
 
     /// Handles `message`; `Some` when the dialog closes:
@@ -247,6 +245,10 @@ mod tests {
         let mut ui = iced_test::simulator(dialog.view());
         assert!(ui.find("New technique").is_ok());
         assert!(ui.find("Name").is_ok());
+        drop(ui);
+        // One of characters that show nothing is blank too.
+        dialog.update(Message::Input(" \u{200B} ".into()));
+        assert_eq!(dialog.update(Message::Confirm), None);
     }
 
     #[test]

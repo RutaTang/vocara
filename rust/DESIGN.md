@@ -137,6 +137,10 @@ Line height 16 px for 11–12 px text unless noted.
   `SEGMENT_SELECTED` fill (the button's radius; inside a toolbar group 3 px
   in, radius 4), kept under the pointer as a selected tab or segment keeps
   its fill, so a click shows at once; off, a plain icon button.
+  A toggle that opens or changes a view (Edit, Sync, the Mixer tab, a lane
+  tab, a fold-out) is not switched back by a double click's second click;
+  one that switches in place (Loop, Follow playhead, Input monitoring,
+  M / S, a power button, a switch) answers every click.
 - **Ghost button** ("New take", "New bus"): 22 px, radius 5, transparent,
   inset outline, 11 px text with a 10 px plus.
 - **Pop-up button** (presets, interpretation, output, send): 22 px, radius

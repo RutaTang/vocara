@@ -32,8 +32,9 @@
 //!   first line then), so `ellipsis(1)` ports it.
 //! - **Middle ellipsis** ([`StudioText::ellipsis_middle`]): one line,
 //!   which, when too long, keeps its start and its end and puts the "…"
-//!   between them, as Finder cuts a long file name ("Long Reverb…Ellipsis
-//!   copy"): a name and its copy cut at the end read alike.
+//!   between them, as Finder cuts a long file name ("Long Reverb … Ellipsis
+//!   copy"): a name and its copy cut at the end read alike. It leaves out
+//!   whole words where they fit so, their numbers last ([`middle_cut`]).
 //! - **Lines**: SkParagraph's, as every text's (the vendored cosmic-text
 //!   lays the buffer out so: [`crate::ui::core::text`]): each a whole
 //!   pixel tall, its baseline a whole pixel below its top, at the style's
@@ -460,12 +461,108 @@ pub(crate) fn lay_out(font_system: &mut FontSystem, spec: &Spec<'_>, bounds: Siz
     }
 }
 
-/// Where a line of `clusters` (each its byte range and advance) too long
-/// for `room` is cut for a middle ellipsis: the byte its head ends at and
-/// the byte its tail starts at, the head taking half the room and the tail
-/// what the head leaves. Whole clusters only, so a glyph is never split.
-pub(crate) fn middle_cut(clusters: &[(usize, usize, f32)], room: f32) -> (usize, usize) {
-    let head = fitting_prefix(clusters, room / 2.0);
+/// Where `text`, one line of `clusters` (each its byte range and advance)
+/// too long for `room`, is cut for a middle ellipsis: the byte its head
+/// ends at and the byte its tail starts at. Between whole words where that
+/// fits ([`word_cut`]), else at a letter ([`letter_cut`]). Every middle cut
+/// in the app is one of these.
+pub(crate) fn middle_cut(
+    text: &str,
+    clusters: &[(usize, usize, f32)],
+    room: f32,
+) -> (usize, usize) {
+    word_cut(text, clusters, room).unwrap_or_else(|| letter_cut(text, clusters, room))
+}
+
+/// The cut that leaves out whole words, the spaces it falls at kept beside
+/// the "…" ("Take … 2 copy"): without them it read as another's whole name
+/// ("Take 2 copy"). Of the cuts that fit, the one with the most numbers,
+/// which tell names alike apart ("Take 1 … copy", not "Take … copy"), then
+/// the most text, more of its end where two tie. `None` where the first and
+/// the last word do not fit, or would leave over half the room empty (a
+/// long word between them).
+fn word_cut(text: &str, clusters: &[(usize, usize, f32)], room: f32) -> Option<(usize, usize)> {
+    /// A word: its byte range, where it starts and ends along the line, and
+    /// how many of the words up to it have a number.
+    struct Word {
+        start: usize,
+        end: usize,
+        from: f32,
+        to: f32,
+        numbers: usize,
+    }
+    let mut words: Vec<Word> = Vec::new();
+    let mut x = 0.0;
+    let mut in_word = false;
+    for &(start, end, advance) in clusters {
+        let part = text.get(start..end).unwrap_or_default();
+        let space = part.chars().all(char::is_whitespace);
+        if !space {
+            match words.last_mut() {
+                Some(word) if in_word => (word.end, word.to) = (end, x + advance),
+                _ => words.push(Word {
+                    start,
+                    end,
+                    from: x,
+                    to: x + advance,
+                    numbers: 0,
+                }),
+            }
+        }
+        in_word = !space;
+        x += advance;
+    }
+    let mut numbers = 0;
+    for word in &mut words {
+        let has_number = text
+            .get(word.start..word.end)
+            .is_some_and(|w| w.contains(char::is_numeric));
+        numbers += usize::from(has_number);
+        word.numbers = numbers;
+    }
+    let mut best: Option<((usize, f32), (usize, usize))> = None;
+    // The head is the words before `next`, the tail those after `last`, the
+    // first word left out and the last one.
+    for (next, before) in words.iter().skip(1).zip(&words) {
+        let head = next.from;
+        let Some(last) = words
+            .iter()
+            .take(words.len() - 1)
+            .find(|w| w.start >= next.start && head + (x - w.to) <= room + EPSILON)
+        else {
+            break;
+        };
+        let kept = (
+            before.numbers + numbers - last.numbers,
+            head + (x - last.to),
+        );
+        if best.is_none_or(|(most, _)| kept > most) {
+            best = Some((kept, (next.start, last.end)));
+        }
+    }
+    best.filter(|((_, width), _)| *width >= room / 2.0)
+        .map(|(_, cut)| cut)
+}
+
+/// The cut at a letter: the head takes half the room and the tail what the
+/// head leaves, the spaces either side of the "…" dropped. Whole clusters
+/// only, so a glyph is never split; no number is cut, which would read as
+/// another ("Take 1…" of "Take 12"), unless it is all there is on its side.
+/// Between two whole words the head gives up a letter, so the cut does not
+/// read as a whole name (see [`word_cut`]).
+fn letter_cut(text: &str, clusters: &[(usize, usize, f32)], room: f32) -> (usize, usize) {
+    let is = |of: fn(char) -> bool, c: Option<char>| c.is_some_and(of);
+    let before = |at: usize| text.get(..at).and_then(|t| t.chars().next_back());
+    let after = |at: usize| text.get(at..).and_then(|t| t.chars().next());
+    let in_number = |at: usize| is(char::is_numeric, before(at)) && is(char::is_numeric, after(at));
+
+    let mut head = fitting_prefix(clusters, room / 2.0);
+    if in_number(head) {
+        let start = text[..head].trim_end_matches(char::is_numeric).len();
+        if start > 0 {
+            head = start;
+        }
+    }
     let used: f32 = clusters
         .iter()
         .take_while(|c| c.1 <= head)
@@ -480,13 +577,28 @@ pub(crate) fn middle_cut(clusters: &[(usize, usize, f32)], room: f32) -> (usize,
         left -= advance;
         tail = start;
     }
+    if tail > head && in_number(tail) {
+        let number = text[tail..].len() - text[tail..].trim_start_matches(char::is_numeric).len();
+        if tail + number < text.len() {
+            tail += number;
+        }
+    }
+    head = text.get(..head).map_or(head, |t| t.trim_end().len());
+    tail = text
+        .get(tail..)
+        .map_or(tail, |t| text.len() - t.trim_start().len());
+    let whole_words = is(char::is_whitespace, after(head)) && is(char::is_whitespace, before(tail));
+    if whole_words {
+        // The head's last cluster, unless it is all the head has.
+        let last = clusters.iter().rev().find(|c| c.1 <= head);
+        head = last.map(|c| c.0).filter(|&at| at > 0).unwrap_or(head);
+    }
     (head, tail.max(head))
 }
 
 /// [`lay_out`] for a middle ellipsis: one line, whole when it fits, else
-/// its start and its end around "…" ([`middle_cut`]), the spaces either
-/// side of the "…" dropped. Text in more than one paragraph is cut at the
-/// end, as [`lay_out`] cuts it.
+/// its start and its end around "…" ([`middle_cut`]). Text in more than
+/// one paragraph is cut at the end, as [`lay_out`] cuts it.
 pub(crate) fn lay_out_middle(font_system: &mut FontSystem, spec: &Spec<'_>, bounds: Size) -> Laid {
     let one_line = Spec {
         max_lines: Some(1),
@@ -527,7 +639,7 @@ pub(crate) fn lay_out_middle(font_system: &mut FontSystem, spec: &Spec<'_>, boun
     let all = clusters(&unwrapped);
     let mut room = bounds.width - ellipsis_width;
     loop {
-        let (head, tail) = middle_cut(&all, room.max(0.0));
+        let (head, tail) = middle_cut(spec.content, &all, room.max(0.0));
         // Whole clusters of one paragraph fall between characters; a cut
         // that did not would slice inside one, so the text is cut at its
         // end instead, a cut that holds.
@@ -536,7 +648,6 @@ pub(crate) fn lay_out_middle(font_system: &mut FontSystem, spec: &Spec<'_>, boun
         else {
             return lay_out(font_system, &one_line, bounds);
         };
-        let (head_text, tail_text) = (head_text.trim_end(), tail_text.trim_start());
         let shown = buffer(
             font_system,
             spec,
@@ -874,6 +985,8 @@ impl<M> Widget<M, Theme, Renderer> for StudioText<'_> {
                 version: font_system.version(),
             };
             if state.key.as_ref() != Some(&key) {
+                #[cfg(test)]
+                testing::LAID_OUT.with(|n| n.set(n.get() + 1));
                 let laid = if self.middle {
                     lay_out_middle(font_system.raw(), &spec, bounds)
                 } else {
@@ -979,6 +1092,12 @@ pub(crate) mod testing {
 
     use super::*;
     use crate::ui::core::theme::font;
+
+    thread_local! {
+        /// How many times a [`StudioText`] was laid out on this thread,
+        /// rather than kept as it was.
+        pub(crate) static LAID_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     /// Loads Inter (every weight the app bundles); loading twice is a no-op.
     pub(crate) fn load_fonts() {

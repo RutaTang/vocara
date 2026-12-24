@@ -2,6 +2,8 @@
 //! Save that did not land, the failure groups, the sync cursor, and editing
 //! timed lyrics.
 
+use std::path::Path;
+
 use super::*;
 
 fn words(s: &Screen) -> Vec<String> {
@@ -224,6 +226,23 @@ fn a_dropped_file_of_another_kind_is_refused_with_a_word() {
     let call = s.call(|vm| vm.import_lyrics_from_file("/somewhere/song.pdf"));
     assert_eq!(s.reply(call), Some(&Reply::Done(call)));
     assert_eq!(s.toasts, ["Drop a .lrc or .txt lyrics file."]);
+}
+
+// The open panel offers what the import takes, by the file's own extension:
+// a folder's is not it.
+#[test]
+fn a_lyrics_file_is_told_by_its_extension_in_any_case() {
+    for (path, ext) in [
+        ("/songs/song.lrc", Some("lrc")),
+        ("/songs/Song.LRC", Some("lrc")),
+        ("song.live.Txt", Some("txt")),
+        ("/songs/song.text", Some("text")),
+        ("/songs/song.pdf", None),
+        ("/songs/song", None),
+        ("/songs/words.txt/song", None),
+    ] {
+        assert_eq!(lyrics_file_extension(Path::new(path)), ext, "{path}");
+    }
 }
 
 fn times(s: &Screen) -> Vec<Option<i64>> {

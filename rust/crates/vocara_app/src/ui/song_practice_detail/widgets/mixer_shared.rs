@@ -37,14 +37,15 @@ use iced::{
 
 use super::track_context_menu::{MenuRow as StudioRow, SELECTED_CHECK};
 use crate::ui::core::icons::{self, Icon};
-use crate::ui::core::theme::{self, height, radius, type_scale, Studio};
+use crate::ui::core::theme::{self, font, height, radius, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable};
 use crate::ui::core::widgets::gesture::{any_tap_event, barrier_holds, AnyTap};
 use crate::ui::core::widgets::handed_on;
+use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon_stroked};
 use crate::ui::core::widgets::material_tooltip::name_tooltip;
-use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::core::widgets::studio_text::{line_width, studio_text};
 use crate::ui::core::widgets::wrap::Wrap;
 
 // ------------------------------------------------------------- pop-up face
@@ -530,7 +531,7 @@ impl<'a, M: Clone + 'a> PopupMenu<'a, M> {
         let picked = Rc::new(Cell::new(false));
         Self {
             trigger: trigger.into(),
-            menu: menu_card(items, width, &picked),
+            menu: just_placed("menu", menu_card(items, width, &picked)),
             picked,
             opens,
             on_open: Vec::new(),
@@ -550,10 +551,13 @@ impl<'a, M: Clone + 'a> PopupMenu<'a, M> {
         let close = Rc::clone(&picked);
         Self {
             trigger: trigger.into(),
-            menu: menu.map(move |a| {
-                close.set(true);
-                on_pick(a)
-            }),
+            menu: just_placed(
+                "menu",
+                menu.map(move |a| {
+                    close.set(true);
+                    on_pick(a)
+                }),
+            ),
             picked,
             opens,
             on_open: Vec::new(),
@@ -573,9 +577,9 @@ impl<'a, M: Clone + 'a> PopupMenu<'a, M> {
 pub const MENU_MAX_WIDTH: f32 = 360.0;
 
 /// The width a menu of `items` takes: `width`, or wider, up to
-/// [`MENU_MAX_WIDTH`], where its longest row needs it (a row's label, its
-/// 14 px inset either side, the check column on a menu with a current item,
-/// and the card's outline). At a fixed 160 px, a bus named "Long Reverb
+/// [`MENU_MAX_WIDTH`], where its longest row needs it (a row's label or its
+/// subtitle, its 14 px inset either side, the check column on a menu with a
+/// current item, and the card's outline). At a fixed 160 px, a bus named "Long Reverb
 /// Hall Bus Name" and its copy both read "Long Reverb H…".
 pub fn menu_width<M>(items: &[MenuItem<M>], width: f32) -> f32 {
     let checks = items.iter().any(|i| i.selected);
@@ -590,7 +594,10 @@ pub fn menu_width<M>(items: &[MenuItem<M>], width: f32) -> f32 {
         .iter()
         .map(|item| {
             let (_, font) = label_style(item);
-            crate::ui::core::widgets::studio_text::line_width(&item.label, 13.0, font)
+            let subtitle = item.subtitle.as_deref().map_or(0.0, |subtitle| {
+                line_width(subtitle, SUBTITLE_SIZE, font::REGULAR)
+            });
+            line_width(&item.label, 13.0, font).max(subtitle)
         })
         .fold(0.0f32, f32::max);
     (longest.ceil() + chrome).clamp(width, MENU_MAX_WIDTH.max(width))
@@ -1274,6 +1281,9 @@ pub(crate) fn reveal_current<M>(
 const CHECK_COLUMN: f32 = 14.0;
 const CHECK_GAP: f32 = 10.0;
 
+/// A row's subtitle's text size.
+const SUBTITLE_SIZE: f32 = 10.5;
+
 /// A row label's line (13 px text, line height 1.3), which the check is
 /// centred on.
 const LABEL_LINE: f32 = 13.0 * 1.3;
@@ -1328,7 +1338,7 @@ impl<'a, M: Clone + 'a> MenuRow<'a, M> {
         if let Some(subtitle) = item.subtitle {
             labels = labels.push(Space::new().height(2)).push(
                 text(subtitle)
-                    .size(10.5)
+                    .size(SUBTITLE_SIZE)
                     .line_height(1.3)
                     .color(Studio::TEXT_FAINT),
             );
@@ -1598,5 +1608,115 @@ mod tests {
             menu_position(Point::new(2.0, 1.0), menu, window),
             Point::new(8.0, 8.0)
         );
+    }
+
+    /// A menu asked for near the window's foot is pulled up over its
+    /// trigger (a mixer strip's "Add effect"), and a double click on the
+    /// trigger picked whichever row had come up under it. What the first
+    /// click opened takes no second near it for a double click's interval;
+    /// a click on a row away from it is meant at once.
+    #[test]
+    fn a_double_click_on_a_trigger_its_menu_covers_picks_nothing() {
+        use crate::ui::core::widgets::animated::testing::{Frames, MS};
+        use crate::ui::core::widgets::confirm_dialog::settle;
+        use crate::ui::core::widgets::held_modifiers::track;
+        use crate::ui::core::widgets::last_press;
+        use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+        use iced::time::{Duration, Instant};
+        #[derive(Debug, Clone, PartialEq)]
+        struct Add(usize);
+        let click = [
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ];
+        let view = || {
+            let items = (0..5)
+                .map(|n| MenuItem::new(format!("Effect {n}"), vec![Add(n)]))
+                .collect();
+            let trigger = container(Space::new()).width(80).height(24);
+            let menu = PopupMenu::new(trigger, items, 160.0, Opens::BelowOnTap);
+            track(
+                container(menu)
+                    .height(Length::Fill)
+                    .align_y(Vertical::Bottom),
+            )
+        };
+        let on_trigger = Point::new(40.0, 190.0);
+        let row_above = Point::new(40.0, 120.0);
+        // What a click on the trigger, then one at `at`, `after` it, picked.
+        let picked = |at: Point, after: Duration| {
+            last_press::forget();
+            let mut window = Frames::new(Size::new(300.0, 200.0));
+            window.point_at(on_trigger);
+            let t0 = Instant::now();
+            let _ = window.frame(view(), &[], t0 - 100 * MS);
+            let (_, first) = handled_at(t0, || window.frame_messages(view(), &click, t0));
+            assert_eq!(first, [], "it opens");
+            let second = t0 + after;
+            let _ = window.drawn(view, t0 + 16 * MS, second - MS);
+            window.point_at(at);
+            handled_at(second, || window.frame_messages(view(), &click, second)).1
+        };
+        assert_eq!(picked(on_trigger, 200 * MS), []);
+        assert_eq!(picked(on_trigger, settle() * 4 / 5), []);
+        assert_eq!(picked(row_above, 200 * MS).len(), 1);
+        // It covers the trigger: a click there once it has settled picks.
+        assert_eq!(picked(on_trigger, settle() + 100 * MS).len(), 1);
+    }
+
+    /// Escape closed a menu, and a click on what it covered came in the
+    /// same slow frame's batch: iced left off where the menu closed, the run
+    /// loop took the click's events for the ones left, and handed them in
+    /// again. A mute was muted and unmuted.
+    #[test]
+    fn a_click_batched_behind_the_escape_that_closed_a_menu_counts_once() {
+        use crate::ui::core::widgets::animated::testing::{move_to, Frames, MS};
+        use iced::time::Instant;
+        #[derive(Debug, Clone, PartialEq)]
+        enum Did {
+            Picked,
+            Muted,
+        }
+        let [press, release] = [mouse::Event::ButtonPressed, mouse::Event::ButtonReleased]
+            .map(|event| Event::Mouse(event(mouse::Button::Left)));
+        let view = || {
+            let items = vec![MenuItem::new("Effect", vec![Did::Picked])];
+            let trigger = container(Space::new()).width(80).height(24);
+            let mute = iced::widget::button(Space::new()).width(80).height(24);
+            row![
+                PopupMenu::new(trigger, items, 160.0, Opens::BelowOnTap),
+                Space::new().width(100),
+                mute.on_press(Did::Muted),
+            ]
+        };
+        let mut window = Frames::new(Size::new(300.0, 200.0));
+        window.point_at(Point::new(40.0, 12.0));
+        let t0 = Instant::now();
+        let open = [press.clone(), release.clone()];
+        let _ = window.frame(view(), &open, t0);
+        let mute = Point::new(220.0, 12.0);
+        window.point_at(mute);
+        let _ = window.frame(view(), &[], t0 + 16 * MS);
+        let open = window.interaction() != mouse::Interaction::Pointer;
+        assert!(open, "the menu covers it");
+        let escape = iced_test::simulator::press_key(
+            iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+            None,
+        );
+        // The hand on its way there: as many events after the Escape, in the
+        // same call, as the click has.
+        let moves = [Point::new(130.0, 60.0), mute].map(move_to);
+        let mut events = [&[escape][..], &moves, &[press, release]].concat();
+        let mut did = Vec::new();
+        for n in 2.. {
+            if events.is_empty() {
+                break;
+            }
+            let (messages, rest) = window.pass(view(), &events, t0 + n * 16 * MS);
+            assert!(rest.len() < events.len(), "each pass handles some");
+            did.extend(messages);
+            events = rest;
+        }
+        assert_eq!(did, [Did::Muted]);
     }
 }

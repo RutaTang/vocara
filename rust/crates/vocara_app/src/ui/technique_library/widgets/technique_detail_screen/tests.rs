@@ -15,7 +15,7 @@ use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use iced::{mouse, window, Event as IcedEvent, Point, Rectangle, Size};
+use iced::{mouse, window, Event as IcedEvent, Point, Rectangle, Size, Vector};
 use iced_test::selector::{Candidate, Target};
 use iced_test::Simulator;
 use vocara_model::config::environment::AppEnvironment;
@@ -480,6 +480,49 @@ fn a_double_click_on_save_does_not_reach_the_trash_that_takes_its_place() {
     assert!(
         matches!(h.dialog(), Dialog::Confirm(d) if d.title == "Delete \u{201c}Twang\u{201d}?"),
         "a click once it has settled is meant"
+    );
+}
+
+// The hand drifts on a trackpad: a double click on Save whose second click
+// came down 13 to 18 px from the first, still on the trash, asked to delete
+// what it had just saved every time. A click on the button beside, however
+// soon, is meant.
+#[test]
+fn a_double_click_on_save_that_drifts_does_not_reach_the_trash_either() {
+    let ms = Duration::from_millis;
+    let trash = Harness::loaded(Setup::new(twang(ID, vec![])))
+        .find(DELETE_TIP)
+        .expect("the trash");
+    // Saves by a click on Save over the trash's left edge, then clicks
+    // `drift` to the right 250 ms later.
+    let first = Point::new(trash.x + 4.0, trash.center_y());
+    let double_click = |drift: f32| {
+        let mut h = Harness::loaded(Setup::new(twang(ID, vec![])));
+        h.edit();
+        let mut clicks = PressedAt::new(&h, first);
+        let saved = clicks.click(&h, Duration::ZERO);
+        assert!(matches!(saved[..], [Message::Save]), "{saved:?}");
+        h.feed(saved);
+        h.settle();
+        clicks.drawn(&h, ms(40), ms(250));
+        clicks.window.point_at(first + Vector::new(drift, 0.0));
+        let second = clicks.click(&h, ms(250));
+        h.feed(second);
+        h.settle();
+        h
+    };
+    for drift in [13.0, 15.0, 18.0] {
+        assert!(trash.contains(first + Vector::new(drift, 0.0)));
+        let h = double_click(drift);
+        assert!(h.dialog.is_none(), "no Delete dialog, {drift} px on");
+        assert!(!h.screen.editing(), "{drift} px on");
+    }
+    let edit = Harness::loaded(Setup::new(twang(ID, vec![])))
+        .find("Edit")
+        .expect("Edit");
+    assert!(
+        double_click(edit.center_x() - first.x).screen.editing(),
+        "Edit is meant"
     );
 }
 

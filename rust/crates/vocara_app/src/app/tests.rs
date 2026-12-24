@@ -9,7 +9,7 @@ use iced::keyboard;
 use super::*;
 use crate::app::library::Library;
 use crate::ui::core::motion::Curve;
-use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
+use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, DialogState};
 
 fn boot(start: Option<&str>) -> App {
     let mut b = Boot::new(AppEnvironment::Dev);
@@ -260,6 +260,11 @@ fn the_app_hears_the_self_update_change() {
 /// Opens a confirm dialog for the page on top, as a screen's `Update::dialog`
 /// does; a confirmed result navigates to Settings.
 fn open_dialog(app: &mut App) {
+    open_confirm(app, "Delete “Take 3”?");
+}
+
+/// Opens a confirm dialog asking `title` for the page on top.
+fn open_confirm(app: &mut App, title: &str) {
     let State::Running(running) = &mut app.state else {
         panic!("running")
     };
@@ -271,7 +276,7 @@ fn open_dialog(app: &mut App) {
             navigation: None,
             dialog: Some(PendingDialog {
                 page,
-                dialog: ConfirmDialog::new("Delete “Take 3”?").into(),
+                dialog: ConfirmDialog::new(title).into(),
                 on_result: Box::new(move |r| {
                     if r.confirmed() {
                         Message::Navigate(Navigation::Push(Route::Settings))
@@ -397,33 +402,45 @@ fn running_mut(app: &mut App) -> &mut Running {
 /// barely. On a slow machine a click a second after the menu that asked for
 /// it went, with nothing of the dialog yet drawn where it landed, was taken
 /// by it (on Delete, it deleted). It takes a press once three frames have
-/// shown it, its card at least half in.
+/// shown it, its card at least half in, and, where they come quickly, once
+/// it has shown long enough to be read.
 #[test]
-fn a_dialog_takes_no_press_until_three_frames_have_shown_it() {
+fn a_dialog_takes_no_press_until_frames_have_shown_it_long_enough_to_read() {
+    // On a slow machine its first two frames drew nothing of it, and three
+    // that do suffice; a 60th of a second apart, the fifth drew it short of
+    // half in, the sixth past, and `READ_TIME` is 19 frames on from it.
+    assert_eq!(first_click_taken_after(400), 5);
+    assert_eq!(first_click_taken_after(16), 26);
+}
+
+/// After which of a dialog's frames, `apart` milliseconds one from the
+/// next, the first click it takes is handed in: no sooner than it has shown
+/// for as long as it must.
+fn first_click_taken_after(apart: u32) -> u32 {
     use crate::ui::core::widgets::animated::testing::{Frames, MS};
     use iced::{mouse, Event, Point};
     let mut app = boot(None);
     open_dialog(&mut app);
-    // Its fade from `t0`, its frames a 60th of a second apart.
+    // Its fade from `t0`.
     let t0 = Instant::now();
     running_mut(&mut app).dialogs[0].motion = DialogMotion::opening(t0);
-    let frame = |k: u32| t0 + 16 * k * MS;
+    let frame = |k: u32| t0 + apart * k * MS;
     // No click opened it near where it is clicked.
     confirm_dialog::testing::opened_by_a_click(Point::new(5.0, 5.0), t0 - Duration::from_secs(10));
-    let delete = iced_test::simulator(app.view())
-        .find("Delete")
-        .expect("Delete")
-        .bounds()
-        .center();
+    // Each click on the other button than the one before: none is a double
+    // click's second.
+    let buttons = ["Cancel", "Delete"].map(|label| {
+        let mut ui = iced_test::simulator(app.view());
+        ui.find(label).expect(label).bounds().center()
+    });
     let mut window = Frames::new(Size::new(1024.0, 768.0));
-    window.point_at(delete);
     let click = [
         Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
         Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
     ];
     // The frames that have shown it.
-    let mut shown = 0;
-    for k in 1..=20 {
+    let mut shown = Vec::new();
+    for k in 1..=40 {
         // Frame `k` drawn at the time of frame `k - 2`.
         if k > 2 {
             let _ = app.update(Message::Frame(frame(k - 2)));
@@ -434,26 +451,118 @@ fn a_dialog_takes_no_press_until_three_frames_have_shown_it() {
         };
         // A click handed in after the frame before.
         let events: &[Event] = if k > 1 { &click } else { &[] };
+        window.point_at(buttons[k as usize % 2]);
         let (_, messages) = window.frame_messages(app.view(), events, frame(k));
-        let confirmed = messages
-            .iter()
-            .any(|m| matches!(m, Message::Dialog(confirm_dialog::Message::Confirm)));
+        let answered = messages.iter().any(|m| matches!(m, Message::Dialog(_)));
+        // It came after the frame before the last began.
+        let read = shown
+            .first()
+            .is_some_and(|first| frame(k) - apart * 2 * MS >= *first + confirm_dialog::READ_TIME);
         assert_eq!(
-            confirmed,
-            shown >= 3,
-            "a click after frame {}, {shown} of them showing it",
-            k - 1
+            answered,
+            shown.len() >= 3 && read,
+            "a click after frame {}, {} of them showing it",
+            k - 1,
+            shown.len()
         );
-        if confirmed {
-            // The fifth frame drew it short of half in, the sixth past.
-            assert_eq!(k, 9);
-            return;
+        if answered {
+            return k - 1;
         }
         if card >= confirm_dialog::SHOWN_FROM {
-            shown += 1;
+            shown.push(frame(k));
         }
     }
     panic!("no click taken");
+}
+
+/// A slow frame's batch held a double click on a dialog's Delete whole:
+/// both clicks went to that Delete, the dialog still there until the app
+/// had its answer, and the second answered the dialog under it. The run
+/// loop holds the second back until the first has been answered, and it
+/// comes down on what is there then, which keeps it.
+#[test]
+fn a_double_click_in_one_batch_answers_one_dialog() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+    use iced::{mouse, Event};
+    let mut app = boot(None);
+    open_confirm(&mut app, "Delete “Take 2”?");
+    open_confirm(&mut app, "Delete “Take 3”?");
+    app.on_screen();
+    let delete = iced_test::simulator(app.view())
+        .find("Delete")
+        .expect("Delete")
+        .bounds()
+        .center();
+    let mut window = Frames::new(Size::new(1024.0, 768.0));
+    window.point_at(delete);
+    let mut at = Instant::now();
+    for shown in confirm_dialog::testing::first_frames(at) {
+        window.pass(app.view(), &[], shown);
+        at = shown + 16 * MS;
+    }
+    let click = [
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ];
+    let mut events = [click.clone(), click].concat();
+    while !events.is_empty() {
+        let (messages, held) = handled_at(at, || window.pass(app.view(), &events, at));
+        for message in messages {
+            let _ = app.update(message);
+        }
+        events = held;
+        at += 16 * MS;
+    }
+    assert_eq!(running_mut(&mut app).dialogs.len(), 1);
+}
+
+/// Escape, then a click, in one slow frame's batch: the click went to the
+/// dialog Escape had just closed, its Delete still under the pointer, and
+/// that answer to the dialog beneath. It waits for the view Escape makes,
+/// and comes down on what is there: the dialog beneath, off its buttons.
+#[test]
+fn a_click_batched_behind_escape_answers_no_dialog_beneath() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+    use iced::{keyboard, mouse, Event};
+    // Two lines, so its buttons lie below the other's.
+    let tall = "Delete “A take with a name long enough for its title to run on to a second line”?";
+    let short = "Delete “Take 3”?";
+    let [beneath, delete] = [tall, short].map(|title| {
+        let state = DialogState::new(ConfirmDialog::new(title));
+        let mut ui = iced_test::simulator(state.view());
+        let label = ui.find("Delete").expect("Delete").bounds();
+        label.center()
+    });
+    assert!(beneath.y - delete.y > 4.0, "{beneath:?}, {delete:?}");
+    let mut app = boot(None);
+    open_confirm(&mut app, tall);
+    open_confirm(&mut app, short);
+    app.on_screen();
+    let mut window = Frames::new(Size::new(1024.0, 768.0));
+    // On the button's top edge, clear of the one beneath.
+    let at_top = theme::height::TOOLBAR_BUTTON / 2.0 - 3.0;
+    window.point_at(Point::new(delete.x, delete.y - at_top));
+    let mut at = Instant::now();
+    for shown in confirm_dialog::testing::first_frames(at) {
+        window.pass(app.view(), &[], shown);
+        at = shown + 16 * MS;
+    }
+    let mut events = vec![
+        iced_test::simulator::press_key(keyboard::Key::Named(keyboard::key::Named::Escape), None),
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ];
+    while !events.is_empty() {
+        let (messages, held) = handled_at(at, || window.pass(app.view(), &events, at));
+        for message in messages {
+            let _ = app.update(message);
+        }
+        events = held;
+        at += 16 * MS;
+    }
+    assert_eq!(running_mut(&mut app).dialogs.len(), 1);
 }
 
 /// Opens a rename prompt for the page on top, as `open_dialog` opens its
@@ -1121,9 +1230,11 @@ fn the_page_a_push_covers_keeps_its_scroll_as_the_new_page_slides_in() {
     let scrolled = shown(&window);
     assert_ne!(scrolled, at_the_top, "scrolled");
 
-    // A page pushed over Home, at its first frame: Home where it was.
+    // A page pushed over Home, at its first frame: Home where it was. Read as
+    // of before the push: a machine that stalls after it moves nothing on.
+    let pushed = Instant::now();
     let _ = app.update(Message::Navigate(Navigation::Push(Route::Settings)));
-    let (primary, secondary, _) = route_at(&app, Instant::now()).expect("a transition");
+    let (primary, secondary, _) = route_at(&app, pushed).expect("a transition");
     assert!(primary > 0.99 && secondary.abs() < 0.01, "not moved yet");
     window.frame(app.view(), &[], t0 + Duration::from_secs(3));
     assert_eq!(shown(&window), scrolled, "Home's list kept its scroll");

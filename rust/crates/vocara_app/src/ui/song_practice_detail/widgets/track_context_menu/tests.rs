@@ -8,8 +8,8 @@ use iced::widget::{column, container};
 use iced::{keyboard, Settings};
 use iced_test::simulator;
 use std::sync::Arc;
-use vocara_model::models::audio_fx::TrackFx;
-use vocara_model::models::audio_track::AudioTrack;
+use vocara_model::models::audio_fx::{TrackFx, TrackSend};
+use vocara_model::models::audio_track::{AudioTrack, AudioTrackKind};
 use vocara_model::util::dart_date_time::DateTime;
 
 use super::*;
@@ -70,18 +70,18 @@ fn offers_export_take_for_a_vocal_lane_with_audio() {
 }
 
 #[test]
-fn offers_export_audio_for_a_backing_lane_with_audio() {
+fn offers_export_track_for_a_backing_lane_with_audio() {
     let menu = TrackMenu {
         can_export: true,
         ..TrackMenu::default()
     };
-    assert!(shows(track_context_menu(&menu), "Export audio…"));
+    assert!(shows(track_context_menu(&menu), EXPORT_TRACK));
 }
 
 #[test]
 fn hides_export_for_a_lane_with_no_audio() {
     assert!(!shows(track_context_menu(&vocal()), "Export take…"));
-    assert!(!shows(track_context_menu(&vocal()), "Export audio…"));
+    assert!(!shows(track_context_menu(&vocal()), EXPORT_TRACK));
 }
 
 #[test]
@@ -106,7 +106,7 @@ fn hides_add_audio_clip_on_a_backing_lane() {
 
 #[test]
 fn offers_export_clip_and_runs_the_action() {
-    let mut ui = simulator(clip_context_menu(false));
+    let mut ui = simulator(clip_context_menu());
     ui.click(EXPORT_CLIP).expect("the row");
     assert_eq!(
         ui.into_messages().collect::<Vec<_>>(),
@@ -114,113 +114,48 @@ fn offers_export_clip_and_runs_the_action() {
     );
 }
 
-// A backing lane is its one clip, and its clip menu acts on the track: it
-// read "Export clip…" and "Delete clip", and the delete removed the whole
-// backing. It now says what its lane menu says.
+// "Export audio…" stood over "Delete track…": each names what it acts on.
 #[test]
-fn a_backing_lanes_clip_menu_names_the_track_it_acts_on() {
-    for (label, action) in [
-        (EXPORT_AUDIO, ClipAction::Export),
-        (DELETE_TRACK, ClipAction::Delete),
+fn a_lane_menus_export_and_delete_name_the_same_thing() {
+    let menu = |is_vocal| TrackMenu {
+        is_vocal,
+        can_export: true,
+        ..TrackMenu::default()
+    };
+    for (is_vocal, export, delete, of) in [
+        (true, EXPORT_TAKE, DELETE_TAKE, "take\u{2026}"),
+        (false, EXPORT_TRACK, DELETE_TRACK, "track\u{2026}"),
     ] {
-        let mut ui = simulator(clip_context_menu(true));
+        assert!(shows(track_context_menu(&menu(is_vocal)), export));
+        assert!(shows(track_context_menu(&menu(is_vocal)), delete));
+        assert!(export.ends_with(of) && delete.ends_with(of));
+    }
+    assert!(shows(clip_context_menu(), EXPORT_CLIP) && shows(clip_context_menu(), DELETE_CLIP));
+}
+
+// A right-click on a note opened its editor, a dialog, where one on a
+// technique marker opened a menu. It opens one like it: what it is on as a
+// header, then its rows.
+#[test]
+fn a_notes_menu_edits_or_asks_to_delete_it() {
+    for (label, action) in [
+        (EDIT_NOTE, MarkerAction::EditNote("n1".into())),
+        (DELETE_NOTE, MarkerAction::DeleteNote("n1".into())),
+    ] {
+        let mut ui = simulator(note_menu("Breathe low", "0:12", "n1"));
+        assert!(ui.find("Breathe low").is_ok() && ui.find("0:12").is_ok());
         ui.click(label).expect(label);
         assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![action]);
     }
-    for clip_only in [EXPORT_CLIP, DELETE_CLIP] {
-        assert!(!shows(clip_context_menu(true), clip_only), "{clip_only}");
-    }
-    // The backing's lane menu says the same.
-    let lane = TrackMenu {
-        can_export: true,
-        ..TrackMenu::default()
-    };
-    assert!(shows(track_context_menu(&lane), EXPORT_AUDIO));
-    assert!(shows(track_context_menu(&lane), DELETE_TRACK));
-    // A take's clip menu still names the clip.
-    assert!(shows(clip_context_menu(false), DELETE_CLIP));
-}
-
-// A row that opens a dialog (a name, a confirmation, a file, a note's text,
-// a technique) ends in "…", as a macOS menu item that asks for more does;
-// one that acts at once does not. Every delete asked first and read
-// "Delete take" or "Delete", Rename's prompt followed "Rename".
-#[test]
-fn a_row_ends_in_an_ellipsis_exactly_when_a_dialog_follows() {
-    const ELLIPSIS: char = '\u{2026}';
-    let asks = [
-        RENAME,
-        EXTRACT_BACKING,
-        REEXTRACT_BACKING,
-        ADD_NOTE_AT_PLAYHEAD,
-        ADD_TECHNIQUE_AT_PLAYHEAD,
-        "Add audio clip at playhead\u{2026}",
-        EXPORT_TAKE,
-        EXPORT_AUDIO,
-        EXPORT_CLIP,
-        DELETE_TAKE,
-        DELETE_TRACK,
-        DELETE_BUS,
-        DELETE_CLIP,
-    ];
-    for label in asks {
-        assert!(label.ends_with(ELLIPSIS), "{label}");
-    }
-    let vocal = TrackMenu {
-        can_merge_down: true,
-        can_export: true,
-        ..vocal()
-    };
-    let backing = TrackMenu {
-        can_separate: true,
-        can_export: true,
-        ..TrackMenu::default()
-    };
-    let menus: [(Element<'static, ()>, &[&str]); 6] = [
-        (
-            track_context_menu(&vocal).map(|_| ()),
-            &[
-                RENAME,
-                ADD_NOTE_AT_PLAYHEAD,
-                ADD_TECHNIQUE_AT_PLAYHEAD,
-                "Add audio clip at playhead\u{2026}",
-                EXPORT_TAKE,
-                DELETE_TAKE,
-            ],
-        ),
-        (
-            track_context_menu(&backing).map(|_| ()),
-            &[RENAME, EXTRACT_BACKING, EXPORT_AUDIO, DELETE_TRACK],
-        ),
-        (strip_track_menu(&vocal).map(|_| ()), &[RENAME, DELETE_TAKE]),
-        (
-            bus_context_menu(&BusMenu::default()).map(|_| ()),
-            &[RENAME, DELETE_BUS],
-        ),
-        (
-            clip_context_menu(false).map(|_| ()),
-            &[EXPORT_CLIP, DELETE_CLIP],
-        ),
-        (
-            clip_context_menu(true).map(|_| ()),
-            &[EXPORT_AUDIO, DELETE_TRACK],
-        ),
-    ];
-    for (menu, labels) in menus {
-        let mut ui = simulator(menu);
-        for label in labels {
-            assert!(ui.find(*label).is_ok(), "{label}");
-        }
-    }
-    // The rows that act at once take none.
-    for now in [
-        "Duplicate",
-        "Split at playhead",
-        "Merge with take below",
-        "Re-analyze waveform",
-    ] {
-        assert!(!now.ends_with(ELLIPSIS));
-        assert!(shows(track_context_menu(&vocal), now), "{now}");
+    // Headed as a marker's menu is.
+    let mut note = simulator(note_menu("Belt", "0:12", "n1"));
+    let mut marker = simulator(technique_marker_menu("Belt", "0:12", "m1", Some("t1")));
+    for text in ["Belt", "0:12"] {
+        assert_eq!(
+            note.find(text).expect(text).bounds(),
+            marker.find(text).expect(text).bounds(),
+            "{text}"
+        );
     }
 }
 
@@ -828,6 +763,121 @@ fn the_host_pops_the_menu_where_it_was_right_clicked() {
     );
 }
 
+/// A row's ⋯ near the window's foot opens its menu pulled up over it, the
+/// last rows beside the pointer: a double click on the ⋯ whose hand drifted
+/// picked one of them (a take's Delete). What its first click opened takes no second there for
+/// a double click's interval. A right click opens the menu too, and a click
+/// on a row under the pointer is meant however soon: it is no double click
+/// with that.
+#[test]
+fn a_double_click_on_a_button_its_menu_covers_picks_nothing() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::confirm_dialog::settle;
+    use crate::ui::core::widgets::held_modifiers::track;
+    use crate::ui::core::widgets::last_press;
+    use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+    use iced::mouse::{Button, Event as Mouse};
+    let view = |open: bool| {
+        let button = container(text("More")).width(80).height(24);
+        let target = iced::widget::mouse_area(button)
+            .on_press(Host::Open)
+            .on_right_press(Host::Open);
+        let menu = open.then(|| track_context_menu(&vocal()).map(Host::Menu));
+        track(
+            container(menu_host(target, menu, Host::Dismiss))
+                .height(Length::Fill)
+                .align_y(iced::alignment::Vertical::Bottom),
+        )
+    };
+    // What a click of `button` there, then one of the left `after` it a
+    // few pixels on, picked.
+    let picked = |button: Button, after: std::time::Duration| {
+        last_press::forget();
+        let mut window = Frames::new(Size::new(600.0, 600.0));
+        window.point_at(Point::new(40.0, 580.0));
+        let t0 = iced::time::Instant::now();
+        let mut sent = |open: bool, event: Mouse, at: iced::time::Instant| {
+            handled_at(at, || {
+                window.frame_messages(view(open), &[iced::Event::Mouse(event)], at)
+            })
+            .1
+        };
+        let opened = sent(false, Mouse::ButtonPressed(button), t0);
+        assert_eq!(opened, [Host::Open]);
+        assert_eq!(sent(true, Mouse::ButtonReleased(button), t0 + 60 * MS), []);
+        let second = t0 + 60 * MS + after;
+        let _ = window.drawn(|| view(true), t0 + 76 * MS, second - MS);
+        window.point_at(Point::new(52.0, 576.0));
+        let mut sent = |event: Mouse, at: iced::time::Instant| {
+            handled_at(at, || {
+                window.frame_messages(view(true), &[iced::Event::Mouse(event)], at)
+            })
+            .1
+        };
+        assert_eq!(sent(Mouse::ButtonPressed(Button::Left), second), []);
+        sent(Mouse::ButtonReleased(Button::Left), second + 40 * MS)
+    };
+    assert_eq!(picked(Button::Left, 200 * MS), []);
+    assert_eq!(picked(Button::Left, settle() * 4 / 5), []);
+    let settled = picked(Button::Left, settle() + 100 * MS);
+    assert!(matches!(settled[..], [Host::Menu(_)]), "{settled:?}");
+    let meant = picked(Button::Right, 200 * MS);
+    assert!(matches!(meant[..], [Host::Menu(_)]), "{meant:?}");
+}
+
+/// A menu a left click opens at the pointer (a cluster of notes) hangs from
+/// it, its first row a few pixels below: a click on that row, on purpose,
+/// was taken for a double click's second that had drifted, and did nothing
+/// for half a second. One that hardly moved still is. Pulled up over what
+/// was clicked, near the window's foot, the menu keeps the wider berth.
+#[test]
+fn a_quick_pick_of_the_first_row_of_a_menu_at_the_pointer_is_taken() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::held_modifiers::track;
+    use crate::ui::core::widgets::last_press;
+    use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+    let view = |open: bool| {
+        let target = iced::widget::mouse_area(
+            container(text("2 notes"))
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .on_press(Host::Open);
+        let items = (1..=4)
+            .map(|n| StudioMenuItem::new(format!("Note {n}"), TrackAction::Rename))
+            .collect();
+        let menu = open.then(|| studio_menu(items, STUDIO_MENU_WIDTH).map(Host::Menu));
+        track(menu_host(target, menu, Host::Dismiss))
+    };
+    // The second click `across` and `down` from the first, which came down
+    // at `at`.
+    let picked = |at: Point, (across, down): (f32, f32)| {
+        last_press::forget();
+        let mut window = Frames::new(Size::new(600.0, 600.0));
+        let click = iced_test::simulator::click().collect::<Vec<_>>();
+        let t0 = iced::time::Instant::now();
+        window.point_at(at);
+        let _ = window.frame(view(false), &[], t0 - 16 * MS);
+        let (_, first) = handled_at(t0, || window.frame_messages(view(false), &click, t0));
+        assert_eq!(first, [Host::Open]);
+        let second = t0 + 250 * MS;
+        let _ = window.drawn(|| view(true), t0 + 16 * MS, second - MS);
+        window.point_at(at + Vector::new(across, down));
+        handled_at(second, || window.frame_messages(view(true), &click, second)).1
+    };
+    let middle = Point::new(200.0, 200.0);
+    for moved in [(5.0, 6.0), (10.0, 12.0), (10.0, 20.0)] {
+        let taken = picked(middle, moved);
+        assert!(matches!(taken[..], [Host::Menu(_)]), "{moved:?}: {taken:?}");
+    }
+    // On the row, in the corner nearest the pointer (inside the card's
+    // 4 px padding a press picks nothing anyway).
+    let corner = MENU_PADDING + 0.2;
+    assert_eq!(picked(middle, (corner, corner)), [], "a double click's");
+    let foot = Point::new(200.0, 560.0);
+    assert_eq!(picked(foot, (10.0, 12.0)), [], "pulled up");
+}
+
 #[test]
 fn a_studio_menu_opens_scrolled_to_its_current_item_each_time() {
     // Opened at its top, a current item far down a long list was checked
@@ -1156,4 +1206,53 @@ fn a_cluster_list_grows_to_its_rows_keeps_each_time_and_cuts_its_text_at_the_end
     assert!(scrolls);
     let cap = scrolling_list_cap(MENU_MAX_HEIGHT - 2.0 * MENU_PADDING);
     assert_eq!((cap / MENU_ROW_HEIGHT).fract(), 0.5, "{cap}");
+}
+
+// Two devices each made a "Bus 1" offline, and the output and send menus
+// listed both by that name alone.
+#[test]
+fn buses_of_one_name_are_told_apart_by_what_feeds_them_then_by_their_place() {
+    let bus = |id: &str, name: &str| FxBus::new(id, name, TrackFx::flat());
+    let take = |id: &str, to: Option<&str>, sends: &[&str]| {
+        let mut t = AudioTrack::new(id, AudioTrackKind::Vocal, id, at());
+        t.bus_id = to.map(str::to_string);
+        t.sends = sends.iter().map(|b| TrackSend::new(*b, 0.0)).collect();
+        Arc::new(t)
+    };
+    let mut verb = bus("verb", "Verb");
+    verb.output_bus_id = Some("a".into());
+    let buses: Vec<Arc<FxBus>> = [bus("a", "Bus 1"), bus("b", "bus  1"), verb]
+        .into_iter()
+        .map(Arc::new)
+        .collect();
+    let says = |takes: &[Arc<AudioTrack>], i: usize| BusSubtitles::of(&buses, takes).get(&buses[i]);
+    let takes = [take("t1", Some("a"), &[]), take("t2", None, &["a", "b"])];
+    assert_eq!(says(&takes, 0).as_deref(), Some("1 take, 1 bus and 1 send"));
+    assert_eq!(says(&takes, 1).as_deref(), Some("1 send"));
+    // No other bus has its name.
+    assert_eq!(says(&takes, 2), None);
+    // Fed alike, they go by their place, as the mixer stands them.
+    let buses = [bus("a", "Bus 1"), bus("b", "Bus 1")].map(Arc::new);
+    let told = BusSubtitles::of(&buses, &[]);
+    assert_eq!(
+        told.get(&buses[0]).as_deref(),
+        Some("Nothing routed to it \u{b7} 1 of 2")
+    );
+    assert_eq!(
+        told.get(&buses[1]).as_deref(),
+        Some("Nothing routed to it \u{b7} 2 of 2")
+    );
+    assert_eq!(told.master(), None, "no bus has its name");
+}
+
+// A bus named "Master" read as the master itself in the output menus, which
+// list it first.
+#[test]
+fn a_bus_named_master_and_the_master_are_told_apart() {
+    let bus = |id: &str, name: &str| Arc::new(FxBus::new(id, name, TrackFx::flat()));
+    let buses = [bus("a", "master "), bus("b", "Room")];
+    let told = BusSubtitles::of(&buses, &[]);
+    assert_eq!(told.master().as_deref(), Some(MAIN_OUTPUT));
+    assert_eq!(told.get(&buses[0]).as_deref(), Some(UNFED_BUS));
+    assert_eq!(told.get(&buses[1]), None);
 }

@@ -29,6 +29,9 @@
 //! before closing and every other row after; both happen in one update
 //! here.)
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
@@ -38,9 +41,12 @@ use iced::{
     keyboard, mouse, touch, Border, Color, Element, Event, Length, Padding, Pixels, Point,
     Rectangle, Renderer, Size, Theme, Vector,
 };
+use vocara_model::models::audio_track::AudioTrack;
 use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::song_practice::SongPractice;
+use vocara_model::util::name::{name_key, same_name};
 
+use super::left_panel::MASTER;
 use super::mixer_shared::{current_row, reveal_current};
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{self, font, type_scale, Studio};
@@ -49,8 +55,9 @@ use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, StudioPrompt};
 use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, no_scrollbar, scrollable};
 use crate::ui::core::widgets::gesture::{any_tap_event, barrier_holds, AnyTap};
 use crate::ui::core::widgets::handed_on;
+use crate::ui::core::widgets::just_placed::{key_of, menu_just_placed};
 use crate::ui::core::widgets::material_tooltip::name_tooltip;
-use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::core::widgets::studio_text::{studio_text, StudioText};
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::DELETED_TECHNIQUE;
 use crate::util::english::{and_list, count_of};
 
@@ -185,7 +192,7 @@ pub struct TrackMenu {
     /// Whether to offer "Separate into backing + vocal" (only for a
     /// full-song backing/reference track).
     pub can_separate: bool,
-    /// Whether to offer "Export take… / Export audio…" (the lane has audio).
+    /// Whether to offer "Export take…" / "Export track…" (the lane has audio).
     pub can_export: bool,
     /// When true the backing was already separated, so the action
     /// re-separates the kept original (different label).
@@ -226,20 +233,22 @@ pub enum TrackAction {
 /// The lane menus' rows that open a dialog end in "…", as a macOS menu
 /// item does that asks for more before it acts (a name, a confirmation, a
 /// file, a note's text, a technique); the others act at once. Each delete
-/// names what goes: the clip menu's "Delete clip" on a backing lane deleted
-/// the whole backing, and the lanes' "Delete" did not say which.
+/// names what goes, and each export what it writes out: the clip menu's
+/// "Delete clip" on a backing lane deleted the whole backing, the lanes'
+/// "Delete" did not say which, and a backing's "Export audio…" stood over
+/// its "Delete track…".
 pub const RENAME: &str = "Rename\u{2026}";
 pub const ADD_NOTE_AT_PLAYHEAD: &str = "Add note at playhead\u{2026}";
 pub const ADD_TECHNIQUE_AT_PLAYHEAD: &str = "Add technique at playhead\u{2026}";
 pub const EXTRACT_BACKING: &str = "Extract backing\u{2026}";
 pub const REEXTRACT_BACKING: &str = "Re-extract backing\u{2026}";
 pub const EXPORT_TAKE: &str = "Export take\u{2026}";
-pub const EXPORT_AUDIO: &str = "Export audio\u{2026}";
+/// A backing lane's export and delete: the dialogs that follow call it "the
+/// track", as its rename prompt does.
+pub const EXPORT_TRACK: &str = "Export track\u{2026}";
+pub const DELETE_TRACK: &str = "Delete track\u{2026}";
 pub const EXPORT_CLIP: &str = "Export clip\u{2026}";
 pub const DELETE_TAKE: &str = "Delete take\u{2026}";
-/// A backing lane's delete: the dialog that follows says it removes "the
-/// track", as its rename prompt calls it one.
-pub const DELETE_TRACK: &str = "Delete track\u{2026}";
 pub const DELETE_BUS: &str = "Delete bus\u{2026}";
 pub const DELETE_CLIP: &str = "Delete clip\u{2026}";
 
@@ -311,7 +320,7 @@ pub fn track_context_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
             if menu.is_vocal {
                 EXPORT_TAKE
             } else {
-                EXPORT_AUDIO
+                EXPORT_TRACK
             },
             TrackAction::Export,
         ));
@@ -371,8 +380,8 @@ pub fn strip_track_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
 pub struct BusMenu {
     pub current_color_value: Option<i64>,
     /// The colour the bus shows with no tint of its own
-    /// (`track_row::bus_color`), for the automatic swatch: a new bus stores
-    /// no colour, so "Auto" is the one it shows until one is picked.
+    /// (`track_row::bus_color`), for the automatic swatch: what a bus from
+    /// before new ones were given a colour shows, and one set back to it.
     pub default_color: Color,
 }
 
@@ -416,30 +425,10 @@ pub fn bus_context_menu<'a>(menu: &BusMenu) -> Element<'a, BusAction> {
 /// It read "re-routes anything feeding it to Master", while a send to it
 /// was removed, not re-routed.
 pub fn confirm_delete_bus(practice: &SongPractice, bus: &FxBus) -> ConfirmDialog {
-    let id = bus.id.as_str();
-    let takes = practice.vocal_tracks.iter();
-    let buses = practice.fx_buses.iter().filter(|b| b.id != id);
-    let routed_takes = takes
-        .clone()
-        .filter(|t| t.bus_id.as_deref() == Some(id))
-        .count();
-    let routed_buses = buses
-        .clone()
-        .filter(|b| b.output_bus_id.as_deref() == Some(id))
-        .count();
-    let sends = takes
-        .flat_map(|t| t.sends.iter())
-        .chain(buses.flat_map(|b| b.sends.iter()));
-    let sends = sends.filter(|s| s.bus_id == id).count();
+    let fed = Feeds::of(&bus.id, &practice.fx_buses, &practice.vocal_tracks);
+    let sends = fed.sends;
     let mut body = "This removes the FX bus and its effects.".to_string();
-    let routed: Vec<String> = [
-        (routed_takes, "take", "takes"),
-        (routed_buses, "bus", "buses"),
-    ]
-    .into_iter()
-    .filter(|(n, ..)| *n > 0)
-    .map(|(n, one, many)| count_of(n, one, many))
-    .collect();
+    let routed = fed.routed();
     if !routed.is_empty() {
         body.push_str(&format!(
             " {} routed to it will go to Master.",
@@ -455,6 +444,143 @@ pub fn confirm_delete_bus(practice: &SongPractice, bus: &FxBus) -> ConfirmDialog
     ConfirmDialog::new(format!("Delete \u{201c}{}\u{201d}?", bus.name)).body(body)
 }
 
+/// What feeds a bus: the takes and the buses whose output it is, and the
+/// sends into it.
+struct Feeds {
+    takes: usize,
+    buses: usize,
+    sends: usize,
+}
+
+impl Feeds {
+    fn of(id: &str, buses: &[Arc<FxBus>], takes: &[Arc<AudioTrack>]) -> Feeds {
+        let buses = buses.iter().filter(|b| b.id != id);
+        let sends = takes
+            .iter()
+            .flat_map(|t| t.sends.iter())
+            .chain(buses.clone().flat_map(|b| b.sends.iter()));
+        Feeds {
+            takes: takes
+                .iter()
+                .filter(|t| t.bus_id.as_deref() == Some(id))
+                .count(),
+            sends: sends.filter(|s| s.bus_id == id).count(),
+            buses: buses
+                .filter(|b| b.output_bus_id.as_deref() == Some(id))
+                .count(),
+        }
+    }
+
+    /// What is routed to it, counted: "2 takes", "1 bus".
+    fn routed(&self) -> Vec<String> {
+        [(self.takes, "take", "takes"), (self.buses, "bus", "buses")]
+            .into_iter()
+            .filter(|(n, ..)| *n > 0)
+            .map(|(n, one, many)| count_of(n, one, many))
+            .collect()
+    }
+}
+
+/// What tells each of `names` apart in a menu from another of its name
+/// ([`same_name`]), for the rows' subtitles, in their order: what `about`
+/// says of it (its place in `names`) and, where another of its name reads
+/// the same, its place among them too ("1 of 2"); `None` while no other has
+/// its name. A create and a rename refuse a name another has, but two
+/// devices can each make one, and the menu then listed two rows alike.
+/// Nothing renames them: each device would undo the other's through the
+/// sync.
+pub fn told_apart(names: &[&str], about: impl Fn(usize) -> String) -> Vec<Option<String>> {
+    let keys: Vec<String> = names.iter().map(|n| name_key(n)).collect();
+    let alike =
+        |i: usize| -> Vec<usize> { (0..keys.len()).filter(|&j| keys[j] == keys[i]).collect() };
+    (0..names.len())
+        .map(|i| {
+            let alike = alike(i);
+            if alike.len() < 2 {
+                return None;
+            }
+            let says = about(i);
+            if !alike.iter().any(|&j| j != i && about(j) == says) {
+                return Some(says);
+            }
+            let place = alike.iter().position(|&j| j == i).map_or(0, |at| at + 1);
+            Some(format!("{says} \u{b7} {place} of {}", alike.len()))
+        })
+        .collect()
+}
+
+/// What the output and send menus say under a bus another shares its name
+/// with ([`told_apart`]), and the tooltip of its name in its lane, its
+/// strips and those menus' faces, by its id: what feeds it ("2 takes and 1 send"),
+/// and its place among them, as the mixer stands them, where that is the
+/// same. Those menus list buses by name alone, and a take went to the wrong
+/// one of two "Bus 1". The master is in the output menus by its name as
+/// they are, so a bus named "Master" is told apart from it too, and it from
+/// the bus.
+#[derive(Debug, Clone, Default)]
+pub struct BusSubtitles {
+    /// By the bus's id.
+    buses: HashMap<String, String>,
+    /// Whether a bus has the master's name.
+    as_master: bool,
+}
+
+impl BusSubtitles {
+    /// Of `buses`, all of the practice's, fed by its `takes`.
+    pub fn of(buses: &[Arc<FxBus>], takes: &[Arc<AudioTrack>]) -> BusSubtitles {
+        let names: Vec<&str> = buses.iter().map(|b| b.name.as_str()).collect();
+        let about = |i: usize| {
+            let fed = Feeds::of(&buses[i].id, buses, takes);
+            let mut by = fed.routed();
+            if fed.sends > 0 {
+                by.push(count_of(fed.sends, "send", "sends"));
+            }
+            if by.is_empty() {
+                UNFED_BUS.to_string()
+            } else {
+                and_list(&by)
+            }
+        };
+        let as_master = |i: usize| same_name(names[i], MASTER);
+        BusSubtitles {
+            buses: told_apart(&names, about)
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, subtitle)| {
+                    let subtitle = subtitle.or_else(|| as_master(i).then(|| about(i)))?;
+                    Some((buses[i].id.clone(), subtitle))
+                })
+                .collect(),
+            as_master: (0..names.len()).any(as_master),
+        }
+    }
+
+    /// What `bus`'s row says under its name, if another shares it.
+    pub fn get(&self, bus: &FxBus) -> Option<String> {
+        self.buses.get(&bus.id).cloned()
+    }
+
+    /// What the master's row says under its name, if a bus shares it.
+    pub fn master(&self) -> Option<String> {
+        self.as_master.then(|| MAIN_OUTPUT.to_string())
+    }
+
+    /// What tells the output `dest` goes to, one of `buses` or else the
+    /// master, from another of its name.
+    pub fn output(&self, dest: Option<&str>, buses: &[Arc<FxBus>]) -> Option<String> {
+        match buses.iter().find(|b| Some(b.id.as_str()) == dest) {
+            Some(bus) => self.get(bus),
+            None => self.master(),
+        }
+    }
+}
+
+/// What [`BusSubtitles`] says of the master.
+pub const MAIN_OUTPUT: &str = "The main output";
+
+/// What [`BusSubtitles`] says of a bus nothing is routed or sent to.
+pub const UNFED_BUS: &str = "Nothing routed to it";
+
 /// What the clip menu's rows report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClipAction {
@@ -462,32 +588,27 @@ pub enum ClipAction {
     Delete,
 }
 
-/// `showClipContextMenu`'s menu for a single clip: export (the per-clip
-/// escape hatch for multi-clip lanes) and delete. On a `backing` lane,
-/// which is its one clip, they act on the track, and say so as its lane
-/// menu does: "Export audio…" and "Delete track…". It read "Export clip…"
-/// and "Delete clip", and the delete removed the whole backing.
-pub fn clip_context_menu<'a>(backing: bool) -> Element<'a, ClipAction> {
-    let (export, delete) = if backing {
-        (EXPORT_AUDIO, DELETE_TRACK)
-    } else {
-        (EXPORT_CLIP, DELETE_CLIP)
-    };
+/// `showClipContextMenu`'s menu for a take's clip: export (the per-clip
+/// escape hatch for multi-clip lanes) and delete. A backing lane is its one
+/// clip, and that opens the lane's own menu.
+pub fn clip_context_menu<'a>() -> Element<'a, ClipAction> {
     let rows = column![
-        menu_row(Some(Icon::Download), export, ClipAction::Export),
-        MenuRow::new(delete, ClipAction::Delete)
+        menu_row(Some(Icon::Download), EXPORT_CLIP, ClipAction::Export),
+        MenuRow::new(DELETE_CLIP, ClipAction::Delete)
             .icon(Icon::Trash2)
             .danger(true),
     ];
     menu_card(rows, MENU_WIDTH)
 }
 
-/// What the marker lanes' menus report: a cluster's list and a technique
-/// marker's menu.
+/// What the marker lanes' menus report: a cluster's list, a note's menu
+/// and a technique marker's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarkerAction {
     /// Open the note with this id.
     EditNote(String),
+    /// Ask to delete the note with this id.
+    DeleteNote(String),
     /// Open the menu of the technique marker with this id.
     ShowMarker(String),
     /// Open the technique with this id in the library.
@@ -495,6 +616,10 @@ pub enum MarkerAction {
     /// Ask to remove the technique marker with this id.
     RemoveMarker(String),
 }
+
+/// The note menu's actions.
+pub const EDIT_NOTE: &str = "Edit note\u{2026}";
+pub const DELETE_NOTE: &str = "Delete note\u{2026}";
 
 /// The marker menu's actions.
 pub const OPEN_IN_LIBRARY: &str = "Open in library";
@@ -608,31 +733,8 @@ pub fn technique_marker_menu<'a>(
     marker_id: &str,
     technique_id: Option<&str>,
 ) -> Element<'a, MarkerAction> {
-    let header = container(
-        row![
-            name_tooltip(
-                studio_text(name.to_string())
-                    .size(type_scale::BODY)
-                    .line_height(Pixels(type_scale::LINE))
-                    .font(font::MEDIUM)
-                    .color(Studio::TEXT_PRIMARY)
-                    .width(Length::Fill)
-                    .ellipsis_middle(),
-                name,
-            ),
-            studio_text(time.to_string())
-                .size(type_scale::LABEL)
-                .line_height(Pixels(type_scale::LINE))
-                .tabular()
-                .color(Studio::TEXT_FAINT),
-        ]
-        .spacing(ICON_GAP)
-        .align_y(Vertical::Center),
-    )
-    .height(MENU_ROW_HEIGHT)
-    .padding([0.0, ROW_PADDING_X])
-    .center_y(MENU_ROW_HEIGHT);
-    let mut rows = column![header];
+    let label = name_tooltip(header_label(name).ellipsis_middle(), name);
+    let mut rows = column![marker_header(label, time)];
     // Its technique deleted from the library, it has nothing to open
     // there: the header says why, as the lane's tooltip and the Techniques
     // tab do (the menu left Open in library out and said nothing).
@@ -672,6 +774,59 @@ pub fn technique_marker_menu<'a>(
     menu_card(rows, STUDIO_MENU_WIDTH)
 }
 
+/// A note's menu, at the note, as a technique marker's is at its marker
+/// ([`technique_marker_menu`]): the start of its text (`words`, cut at its
+/// end as a note's is) and its time as a header, then Edit note… and Delete
+/// note…. A right-click on a note went straight into its editor, a dialog,
+/// where one on a marker opened a menu.
+pub fn note_menu<'a>(words: &str, time: &str, note_id: &str) -> Element<'a, MarkerAction> {
+    let rows = column![
+        marker_header(header_label(words).ellipsis(1), time),
+        menu_divider(),
+        menu_row(
+            Some(Icon::Pencil),
+            EDIT_NOTE,
+            MarkerAction::EditNote(note_id.to_string()),
+        ),
+        MenuRow::new(DELETE_NOTE, MarkerAction::DeleteNote(note_id.to_string()))
+            .icon(Icon::Trash2)
+            .danger(true),
+    ];
+    menu_card(rows, STUDIO_MENU_WIDTH)
+}
+
+/// What a note's or a marker's menu is headed with: its `label`, then its
+/// `time`.
+fn marker_header<'a>(
+    label: impl Into<Element<'a, MarkerAction>>,
+    time: &str,
+) -> Element<'a, MarkerAction> {
+    let time = studio_text(time.to_string())
+        .size(type_scale::LABEL)
+        .line_height(Pixels(type_scale::LINE))
+        .tabular()
+        .color(Studio::TEXT_FAINT);
+    container(
+        row![label.into(), time]
+            .spacing(ICON_GAP)
+            .align_y(Vertical::Center),
+    )
+    .height(MENU_ROW_HEIGHT)
+    .padding([0.0, ROW_PADDING_X])
+    .center_y(MENU_ROW_HEIGHT)
+    .into()
+}
+
+/// A [`marker_header`]'s label, which takes the room its time leaves.
+fn header_label<'a>(text: &str) -> StudioText<'a> {
+    studio_text(text.to_string())
+        .size(type_scale::BODY)
+        .line_height(Pixels(type_scale::LINE))
+        .font(font::MEDIUM)
+        .color(Studio::TEXT_PRIMARY)
+        .width(Length::Fill)
+}
+
 /// One entry in a [`studio_menu`] popup.
 #[derive(Debug, Clone)]
 pub struct StudioMenuItem<M> {
@@ -709,6 +864,12 @@ impl<M> StudioMenuItem<M> {
         self
     }
 
+    /// Its subtitle, if it has one ([`told_apart`]).
+    pub fn subtitle_maybe(mut self, subtitle: Option<String>) -> Self {
+        self.subtitle = subtitle;
+        self
+    }
+
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
         self
@@ -738,8 +899,8 @@ pub fn studio_menu<'a, M: Clone + 'a>(items: Vec<StudioMenuItem<M>>, width: f32)
 pub const STUDIO_MENU_MAX_WIDTH: f32 = 360.0;
 
 /// The width a studio menu of `items` takes: `width`, or wider, up to
-/// [`STUDIO_MENU_MAX_WIDTH`], where its longest row needs it (its label,
-/// icon and check, its insets and the card's). At a fixed 180 px the
+/// [`STUDIO_MENU_MAX_WIDTH`], where its longest row needs it (its label or
+/// its subtitle, icon and check, its insets and the card's). At a fixed 180 px the
 /// inspector's Output menu read "Long Reverb Hall Bus Na…" for a bus and
 /// its copy alike.
 pub fn studio_menu_width<M>(items: &[StudioMenuItem<M>], width: f32) -> f32 {
@@ -752,6 +913,13 @@ pub fn studio_menu_width<M>(items: &[StudioMenuItem<M>], width: f32) -> f32 {
                 type_scale::BODY,
                 row.font(),
             );
+            let subtitle = it.subtitle.as_deref().map_or(0.0, |subtitle| {
+                crate::ui::core::widgets::studio_text::line_width(
+                    subtitle,
+                    type_scale::LABEL,
+                    font::REGULAR,
+                )
+            });
             let icon = if it.icon.is_some() {
                 MENU_ICON + ICON_GAP
             } else {
@@ -762,7 +930,7 @@ pub fn studio_menu_width<M>(items: &[StudioMenuItem<M>], width: f32) -> f32 {
             } else {
                 0.0
             };
-            label + icon + check
+            label.max(subtitle) + icon + check
         })
         .fold(0.0f32, f32::max);
     let chrome = 2.0 * (ROW_PADDING_X + MENU_PADDING) + 2.0;
@@ -1190,11 +1358,12 @@ pub struct MenuHost<'a, M> {
     menu: Option<Element<'a, M>>,
     on_dismiss: M,
     anchor: MenuAnchor,
+    which: Option<u64>,
 }
 
 /// Wraps `content`; while `menu` is `Some` it is open at the last press
 /// inside `content`, and a tap outside it or Escape reports `on_dismiss`.
-pub fn menu_host<'a, M>(
+pub fn menu_host<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,
     menu: Option<Element<'a, M>>,
     on_dismiss: M,
@@ -1204,12 +1373,22 @@ pub fn menu_host<'a, M>(
         menu,
         on_dismiss,
         anchor: MenuAnchor::Press,
+        which: None,
     }
 }
 
 impl<M> MenuHost<'_, M> {
     pub fn anchor(mut self, anchor: MenuAnchor) -> Self {
         self.anchor = anchor;
+        self
+    }
+
+    /// `which` its menu is, where a pick in one has another take its place:
+    /// the pick's double click then picks nothing in the next. The menu of a
+    /// technique marker picked from its cluster's list came up under the
+    /// pointer, and the second click opened the library.
+    pub fn showing(mut self, which: impl std::hash::Hash) -> Self {
+        self.which = Some(key_of(which));
         self
     }
 }
@@ -1446,7 +1625,9 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for MenuHost<'a, M> {
 }
 
 impl<'a, M: Clone + 'a> From<MenuHost<'a, M>> for Element<'a, M> {
-    fn from(host: MenuHost<'a, M>) -> Self {
+    fn from(mut host: MenuHost<'a, M>) -> Self {
+        let which = host.which;
+        host.menu = host.menu.map(|menu| menu_just_placed(which, menu));
         Element::new(host)
     }
 }

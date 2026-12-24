@@ -979,6 +979,8 @@ struct Setup {
     graph: bool,
     /// Analyses with something in them (else nothing analyses).
     analyses: bool,
+    /// Whether the backing can be extracted from the original.
+    separation: bool,
     /// Whether the first load runs before the page is handed over.
     settle: bool,
 }
@@ -994,6 +996,7 @@ impl Default for Setup {
             techniques: Vec::new(),
             graph: false,
             analyses: false,
+            separation: false,
             settle: true,
         }
     }
@@ -1007,6 +1010,7 @@ struct Fakes {
     files: Arc<FakeFiles>,
     engine: Arc<FakeEngine>,
     finalizer: Arc<RecordingFinalizer>,
+    save_panels: Arc<AtomicUsize>,
     deps: Deps,
     options: Options,
 }
@@ -1033,9 +1037,12 @@ impl Fakes {
             } else {
                 Arc::new(NoSpectrograms)
             },
-            separation: Arc::new(FakeSourceSeparationService { available: false }),
+            separation: Arc::new(FakeSourceSeparationService {
+                available: setup.separation,
+            }),
             app_settings: Arc::clone(&services.app_settings),
         };
+        let save_panels = Arc::new(AtomicUsize::new(0));
         let options = Options {
             engine: Some(if setup.graph {
                 EngineHandle::Graph(GraphBindings::service())
@@ -1045,7 +1052,13 @@ impl Fakes {
             edits: Some(Arc::new(FakeEdits)),
             finalizer: Some(Arc::clone(&finalizer)),
             probe_duration: Some(Arc::new(|_: &str| Ok(None))),
-            save_location_picker: Some(Arc::new(|_: &str| Ok(None))),
+            save_location_picker: Some(Arc::new({
+                let save_panels = Arc::clone(&save_panels);
+                move |_: &str| {
+                    save_panels.fetch_add(1, Ordering::SeqCst);
+                    Ok(None)
+                }
+            })),
             analyze: Some(setup.analyze),
             mic: setup.mic,
             ..Options::default()
@@ -1055,6 +1068,7 @@ impl Fakes {
             files,
             engine,
             finalizer,
+            save_panels,
             deps,
             options,
         }
@@ -1076,6 +1090,8 @@ struct Harness {
     files: Arc<FakeFiles>,
     engine: Arc<FakeEngine>,
     finalizer: Arc<RecordingFinalizer>,
+    /// How many save panels an export opened (each cancelled).
+    save_panels: Arc<AtomicUsize>,
     tx: mpsc::Sender<Landing>,
     rx: mpsc::Receiver<Landing>,
     in_flight: usize,
@@ -1131,6 +1147,7 @@ impl Harness {
             files,
             engine,
             finalizer,
+            save_panels,
             deps,
             options,
         } = Fakes::new(setup, &services);
@@ -1144,6 +1161,7 @@ impl Harness {
             files,
             engine,
             finalizer,
+            save_panels,
             tx,
             rx,
             in_flight: 0,
@@ -2893,11 +2911,12 @@ fn the_note_editor_and_the_picker_come_in_and_go_over_150_ms() {
 /// last, as the app draws its dialogs (its clock is the frames it has
 /// handled, and it handles one once the next is drawn): the editor's first
 /// two frames drew it at nothing and its third barely. It takes a press
-/// once three frames have shown it, its card at least half in.
+/// once frames have shown it, its card at least half in, for long enough to
+/// be read.
 #[test]
-fn the_note_editor_takes_no_press_until_three_frames_have_shown_it() {
+fn the_note_editor_takes_no_press_until_frames_have_shown_it_long_enough_to_read() {
     use crate::ui::core::widgets::animated::testing::{Frames, MS};
-    use crate::ui::core::widgets::confirm_dialog::{testing, DialogMotion, SHOWN_FROM};
+    use crate::ui::core::widgets::confirm_dialog::{testing, DialogMotion, READ_TIME, SHOWN_FROM};
     use iced::mouse;
     let mut h = Harness::open(Setup::default());
     h.click(track_row::ADD_NOTE);
@@ -2915,9 +2934,9 @@ fn the_note_editor_takes_no_press_until_three_frames_have_shown_it() {
         IcedEvent::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
         IcedEvent::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
     ];
-    // The frames that have shown it.
-    let mut shown = 0;
-    for k in 1..=20 {
+    // The first frame that showed it.
+    let mut shown = None;
+    for k in 1..=40 {
         // Frame `k` drawn at the time of frame `k - 2`.
         if k > 2 {
             h.send(Message::DialogFrame(frame(k - 2)));
@@ -2929,19 +2948,17 @@ fn the_note_editor_takes_no_press_until_three_frames_have_shown_it() {
         let cancelled = messages
             .iter()
             .any(|m| matches!(m, Message::NoteEditor(note_editor::Message::Cancel)));
-        assert_eq!(
-            cancelled,
-            shown >= 3,
-            "a click after frame {}, {shown} of them showing it",
-            k - 1
-        );
+        // It came after the frame before the last began.
+        let read = shown.is_some_and(|first| frame(k) - 32 * MS >= first + READ_TIME);
+        assert_eq!(cancelled, read, "a click after frame {}", k - 1);
         if cancelled {
-            // The fifth frame drew it short of half in, the sixth past.
-            assert_eq!(k, 9);
+            // The fifth frame drew it short of half in, the sixth past, and
+            // `READ_TIME` is 19 frames on from it.
+            assert_eq!(k, 27);
             return;
         }
         if card >= SHOWN_FROM {
-            shown += 1;
+            shown.get_or_insert(frame(k));
         }
     }
     panic!("no click taken");
@@ -4143,14 +4160,12 @@ fn paste_lyrics_opens_the_editor_on_the_clipboards_text() {
 }
 
 // playhead_repaint_test: 'deleting the backing's clip asks to delete the
-// backing' — a backing lane is its one clip. Its menu says so: it read
-// "Export clip…" and "Delete clip", as a take's clip menu does, and the
-// delete removed the whole backing.
+// backing' — a backing lane is its one clip, which covers most of it. Its
+// menu had a clip's two rows, so a right-click nearly anywhere on the lane
+// offered neither its colour nor its name; it is the lane's own.
 #[test]
-fn deleting_the_backings_clip_asks_to_delete_the_backing() {
-    use crate::ui::song_practice_detail::widgets::track_context_menu::{
-        DELETE_TRACK, EXPORT_AUDIO, EXPORT_CLIP,
-    };
+fn a_right_click_on_the_backings_clip_opens_the_lanes_menu() {
+    use crate::ui::song_practice_detail::widgets::track_context_menu::DELETE_TRACK;
     let mut p = practice(vec![take("t1", "Take 1")]);
     p.accompaniment = Some(Arc::new(backing()));
     let mut h = Harness::open(Setup {
@@ -4158,12 +4173,17 @@ fn deleting_the_backings_clip_asks_to_delete_the_backing() {
         ..Setup::default()
     });
     let clip = h.track("acc").clips[0].id.clone();
-    h.send(Message::Row {
-        track_id: "acc".into(),
-        message: track_row::Message::ClipContextMenu(clip),
-    });
-    assert!(h.shows(EXPORT_AUDIO), "as the backing's lane menu reads");
-    assert!(!h.shows(EXPORT_CLIP) && !h.shows(DELETE_CLIP));
+    let mut ui = LiveUi::new(h.size);
+    let on_clip = ui
+        .find(h.screen.view(), track_row::clip_widget_id(&clip))
+        .expect("the backing's clip")
+        .bounds();
+    ui.point_at(on_clip.center());
+    let messages = ui.run(h.screen.view(), live_ui::right_click());
+    h.feed(messages);
+    assert_eq!(h.screen.open_menu(), Some(&OpenMenu::Track("acc".into())));
+    assert_eq!(h.vm().selected_clip_id(), Some(clip.as_str()), "selected");
+    assert!(!h.shows(DELETE_CLIP));
     h.click(DELETE_TRACK);
     let Dialog::Confirm(confirm) = h.dialog() else {
         panic!("a confirmation");
@@ -4227,7 +4247,12 @@ fn the_interpretation_switcher_opens_its_menu_and_creates_one() {
     let mut h = Harness::open(Setup::default());
     h.click("Interpretation 1");
     assert_eq!(h.screen.open_menu(), Some(&OpenMenu::Interpretations));
-    assert!(h.shows(NEW_INTERPRETATION));
+    // Each names what it acts on ("Rename…" alone did not), and the only
+    // interpretation cannot be deleted.
+    let rows = |h: &Harness| {
+        ["New", "Rename", "Delete"].map(|row| h.shows(&format!("{row} interpretation\u{2026}")))
+    };
+    assert_eq!(rows(&h), [true, true, false]);
     assert_eq!(h.count("Interpretation 1"), 2, "the chip, and its menu row");
     h.click(NEW_INTERPRETATION);
     assert!(h.screen.open_menu().is_none(), "the menu closes first");
@@ -4246,12 +4271,15 @@ fn the_interpretation_switcher_opens_its_menu_and_creates_one() {
         .collect();
     assert_eq!(names, ["Interpretation 1", "Tender"]);
     assert!(h.shows("Tender"), "the chip shows the new interpretation");
+    h.click("Tender");
+    assert_eq!(rows(&h), [true, true, true]);
 }
 
 // A create and a rename refuse another interpretation's name, but another
 // device can still bring two alike: the menu then read two rows the same.
 // Each of the two says under its name how many takes it has and when it
-// was made; a name of its own says nothing more.
+// was made, as the system writes a time; a name of its own says nothing
+// more.
 #[test]
 fn two_interpretations_of_one_name_are_told_apart_in_their_menu() {
     let made = DateTime::local(2026, 6, 18, 21, 5, 0, 0, 0).expect("a date");
@@ -4262,38 +4290,94 @@ fn two_interpretations_of_one_name_are_told_apart_in_their_menu() {
         Arc::new(TakeVersion::new("v3", "Soft", at())),
     ];
     let now = DateTime::local_ymd(2026, 6, 20);
-    let subtitle = |id: &str| {
-        let v = p.versions.iter().find(|v| v.id == id).expect("a version");
-        view::interpretation_subtitle(&p, v, &now)
+    let subtitles = |hours24| {
+        view::interpretation_subtitles(&p, &now, hours24)
+            .into_iter()
+            .map(Option::unwrap_or_default)
+            .collect::<Vec<_>>()
     };
     assert_eq!(
-        subtitle("v1").as_deref(),
-        Some("2 takes \u{b7} Today, 12:00 AM")
+        subtitles(false),
+        [
+            "2 takes \u{b7} Today, 12:00 AM",
+            "No takes \u{b7} Jun 18, 9:05 PM",
+            ""
+        ]
     );
     assert_eq!(
-        subtitle("v2").as_deref(),
-        Some("No takes \u{b7} Jun 18, 9:05 PM")
+        subtitles(true),
+        [
+            "2 takes \u{b7} Today, 0:00",
+            "No takes \u{b7} Jun 18, 21:05",
+            ""
+        ]
     );
-    assert_eq!(subtitle("v3"), None);
 
-    // The menu shows them.
-    let today = DateTime::now();
-    let shown: Vec<String> = ["v1", "v2"]
-        .iter()
-        .map(|id| {
-            let v = p.versions.iter().find(|v| v.id == *id).expect("a version");
-            view::interpretation_subtitle(&p, v, &today).expect("a subtitle")
-        })
-        .collect();
+    // The menu shows them, the time as the system says it writes it.
     let mut h = Harness::open(Setup {
         practice: p,
         ..Setup::default()
     });
     h.click("Belted");
     assert_eq!(h.screen.open_menu(), Some(&OpenMenu::Interpretations));
-    for subtitle in &shown {
-        assert!(h.shows(subtitle), "{subtitle} under its row");
-    }
+    let date = |of: DateTime| {
+        crate::ui::home::widgets::practice_project_card::relative_date(&of, &DateTime::now())
+    };
+    let twelve = ["12:00 AM", "9:05 PM"];
+    let mut menu_reads = |uses_24_hours: fn() -> Option<bool>, [first, second]: [&str; 2]| {
+        h.screen.uses_24_hours = uses_24_hours;
+        for subtitle in [
+            format!("2 takes \u{b7} {}, {first}", date(at())),
+            format!("No takes \u{b7} {}, {second}", date(made)),
+        ] {
+            assert!(h.shows(&subtitle), "{subtitle} under its row");
+        }
+    };
+    menu_reads(|| Some(true), ["0:00", "21:05"]);
+    menu_reads(|| Some(false), twelve);
+    // A system that does not say.
+    menu_reads(|| None, twelve);
+}
+
+// Two empty interpretations of one name made within a minute read the same
+// under their names too, and a take whose interpretation is gone, which
+// shows under the one on screen, was counted under none.
+#[test]
+fn interpretations_alike_in_every_way_are_told_apart_by_their_place() {
+    let made = |s| DateTime::local(2026, 6, 18, 21, 5, s, 0, 0).expect("a date");
+    let mut p = practice(Vec::new());
+    p.versions = vec![
+        Arc::new(TakeVersion::new("v1", "Belted", made(3))),
+        Arc::new(TakeVersion::new("v2", "Soft", made(3))),
+        Arc::new(TakeVersion::new("v3", "Belted", made(40))),
+    ];
+    p.active_version_id = Some("v3".into());
+    let now = DateTime::local_ymd(2026, 6, 20);
+    let subtitles = |p: &SongPractice| {
+        view::interpretation_subtitles(p, &now, false)
+            .into_iter()
+            .map(Option::unwrap_or_default)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        subtitles(&p),
+        [
+            "No takes \u{b7} Jun 18, 9:05 PM \u{b7} 1 of 2",
+            "",
+            "No takes \u{b7} Jun 18, 9:05 PM \u{b7} 2 of 2"
+        ]
+    );
+    let mut orphan = take("t1", "Take 1");
+    orphan.version_id = Some("gone".into());
+    p.vocal_tracks = vec![Arc::new(orphan)];
+    assert_eq!(
+        subtitles(&p),
+        [
+            "No takes \u{b7} Jun 18, 9:05 PM",
+            "",
+            "1 take \u{b7} Jun 18, 9:05 PM"
+        ]
+    );
 }
 
 // With twenty interpretations at the smallest window the menu opened at
@@ -4330,7 +4414,11 @@ fn a_long_interpretation_menu_opens_on_the_current_one_with_its_actions_in_sight
         shown(&h, "Interpretation 1", 0).is_none(),
         "the list opened scrolled to it"
     );
-    for action in [NEW_INTERPRETATION, RENAME, DELETE_INTERPRETATION] {
+    for action in [
+        NEW_INTERPRETATION,
+        RENAME_INTERPRETATION,
+        DELETE_INTERPRETATION,
+    ] {
         let (seen, whole) = shown(&h, action, 0).unwrap_or_else(|| panic!("{action} in sight"));
         assert_eq!(seen.height, whole.height, "{action} whole");
         assert!(seen.y > row.y, "{action} under the list");

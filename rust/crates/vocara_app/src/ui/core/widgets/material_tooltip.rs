@@ -83,6 +83,24 @@ pub fn name_tooltip<'a, M: 'a>(
         .into()
 }
 
+/// `face`, which shows `name`, with what tells it from another of its name
+/// in a tooltip after it ("Bus 1 · 2 takes"; `about`, as the menus that
+/// list both say under each), cut or not: the two faces read the same.
+/// [`name_tooltip`] where no other has the name.
+pub fn told_apart_tooltip<'a, M: 'a>(
+    face: impl Into<Element<'a, M>>,
+    name: impl Into<String>,
+    about: Option<&str>,
+) -> Element<'a, M> {
+    let name = name.into();
+    match about {
+        Some(about) => material_tooltip(face, format!("{name} \u{b7} {about}"), 6.0)
+            .max_width(NAME_TIP_WIDTH)
+            .into(),
+        None => name_tooltip(face, name),
+    }
+}
+
 /// `face`, a long text cut to fit its room (a lyric line, a note), with
 /// `text` whole in a tooltip below it while it is cut, as a name's is
 /// ([`name_tooltip`]); but the tip waits for the pointer to rest on it

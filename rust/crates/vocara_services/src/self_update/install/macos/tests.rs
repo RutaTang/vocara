@@ -294,7 +294,10 @@ fn an_image_is_staged_only_past_the_signature_check_and_always_detached() {
     let junk = dir.path().join("junk.dmg");
     std::fs::write(&junk, b"not a disk image").unwrap();
     let err = stage_from_image(&request(&junk), &signer, &staging).unwrap_err();
-    assert!(err.contains("could not open the update image"), "{err}");
+    assert!(
+        err.contains("couldn\u{2019}t open the update image"),
+        "{err}"
+    );
     assert!(staged_nothing());
 }
 
@@ -317,7 +320,10 @@ fn an_image_whose_attach_answer_cannot_be_read_is_detached_again() {
         );
         let _cleanup = Detached(dmg.clone());
         let err = past_busy(|| attach_image_reading(&dmg, |_| None)).unwrap_err();
-        assert!(err.contains("could not find the update volume"), "{err}");
+        assert!(
+            err.contains("couldn\u{2019}t find the update volume"),
+            "{err}"
+        );
         assert!(!left_attached(&dmg), "{fs:?}: the image stayed attached");
     }
 }

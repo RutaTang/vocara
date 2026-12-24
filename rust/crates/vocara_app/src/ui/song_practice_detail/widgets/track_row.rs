@@ -96,15 +96,16 @@ use iced::{
     Renderer, Shadow, Size, Theme, Vector,
 };
 use vocara_model::models::audio_track::{AudioClip, AudioTrack};
+use vocara_model::models::fx_bus::{FxBus, BUS_COLOR};
 use vocara_model::util::dart_num::round_to_i64;
 
 use super::track_context_menu::argb;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, clip, fill, font, type_scale, Studio};
-use crate::ui::core::widgets::controls::{icon_button, labelled, msr_button, switched, MsrKind};
+use crate::ui::core::widgets::controls::{icon_button, labelled, msr_button, view_toggle, MsrKind};
 use crate::ui::core::widgets::gesture::{tap_time, DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, line_icon_inherit};
-use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
+use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
 use crate::ui::core::widgets::opacity_layer::{opacity_layer, Effects as _};
 use crate::ui::core::widgets::studio_controls::studio_fader;
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -369,17 +370,19 @@ pub fn colour_menu(track: &AudioTrack) -> (Option<i64>, Option<Color>) {
 
 /// The colour a bus shows with no tint of its own: its colour menu's
 /// automatic swatch.
-pub fn bus_auto_color(bus: &vocara_model::models::fx_bus::FxBus) -> Color {
-    bus_color(&vocara_model::models::fx_bus::FxBus {
+pub fn bus_auto_color(bus: &FxBus) -> Color {
+    bus_color(&FxBus {
         color_value: None,
         ..bus.clone()
     })
 }
 
 /// A bus's colour wherever it is drawn (its lane, its strip, the
-/// inspector): its tint, else periwinkle (`DESIGN.md`, track colours).
-pub fn bus_color(bus: &vocara_model::models::fx_bus::FxBus) -> Color {
-    bus.color_value.map_or(Studio::TRACK_PERIWINKLE, argb)
+/// inspector): its tint, which a new bus is given from the palette in turn
+/// (`SongPractice::next_bus_color_at`), else periwinkle (`DESIGN.md`, track
+/// colours).
+pub fn bus_color(bus: &FxBus) -> Color {
+    argb(bus.color_value.unwrap_or(BUS_COLOR))
 }
 
 /// The side of a note's diamond on a clip.
@@ -487,6 +490,8 @@ pub enum Message {
     Rename,
     /// A note marker (the note's id) was tapped, to edit it.
     EditNote(String),
+    /// A right-click on a note marker (the note's id): its menu.
+    NoteContextMenu(String),
     AddNote,
     AddTechnique,
     ToggleMute,
@@ -745,10 +750,12 @@ pub fn header_frame<'a, M: 'a>(
 
 /// A header's name: 12 px medium `TEXT_PRIMARY`, as the user typed it,
 /// cut in the middle where it is too long and then whole in a tooltip (a
-/// take's or a bus's: cut at its end, a bus and its copy read alike).
-pub fn header_name<'a, M: 'a>(name: impl Into<String>) -> Element<'a, M> {
+/// take's or a bus's: cut at its end, a bus and its copy read alike). A
+/// bus's that another has too says there what tells it from the other
+/// (`about`).
+pub fn header_name<'a, M: 'a>(name: impl Into<String>, about: Option<&str>) -> Element<'a, M> {
     let name = name.into();
-    name_tooltip(
+    told_apart_tooltip(
         studio_text(name.clone())
             .size(type_scale::BODY)
             .line_height(iced::Pixels(type_scale::LINE))
@@ -757,6 +764,7 @@ pub fn header_name<'a, M: 'a>(name: impl Into<String>) -> Element<'a, M> {
             .width(Length::Fill)
             .ellipsis_middle(),
         name,
+        about,
     )
 }
 
@@ -778,7 +786,7 @@ fn header<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
         top = top.push(labelled(material_tooltip(dot, ARMED, 6.0), ARMED));
     }
     top = top
-        .push(header_name(r.label.clone()))
+        .push(header_name(r.label.clone(), None))
         .push(track_menu_button(Message::ContextMenu));
     let mut controls = row![
         msr_button(MsrKind::Mute, track.muted, Some(Message::ToggleMute)).size(20.0, 18.0),
@@ -957,9 +965,9 @@ fn disclose_button<'a>(expanded: bool, expandable: bool) -> Element<'a, Message>
         })
         .on_press_maybe(expandable.then_some(Message::ToggleExpand));
     let label = if expanded { HIDE_LANES } else { SHOW_LANES };
-    // A double click leaves the lanes as its first click did (`switched`).
+    // A double click leaves the lanes as its first click did (`view_toggle`).
     labelled(
-        material_tooltip(switched(expanded, target), label, 6.0),
+        material_tooltip(view_toggle(expanded, target), label, 6.0),
         label,
     )
 }
@@ -1137,10 +1145,8 @@ impl LaneState {
                 match g.hit(local(p), bounds.size()) {
                     Hit::Clip(id) => shell.publish(Message::ClipContextMenu(id)),
                     Hit::Lane => shell.publish(Message::ContextMenu),
-                    // A note's diamond opens its note, as a click does and
-                    // as a right-click on its pill in the notes lane does.
-                    // It did nothing.
-                    Hit::Note(id) => shell.publish(Message::EditNote(id)),
+                    // As a right-click on its pill in the notes lane does.
+                    Hit::Note(id) => shell.publish(Message::NoteContextMenu(id)),
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {

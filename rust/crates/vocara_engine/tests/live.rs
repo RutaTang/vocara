@@ -15,6 +15,19 @@ use vocara_engine::{Edge, GraphDesc, NodeEntry, CHANNELS};
 const SR: f64 = 48_000.0;
 const BLOCK: usize = 128;
 
+/// Spins until `done`, for at most 20 s: a render thread that died would otherwise leave the
+/// test waiting on it for ever, hanging the suite instead of failing.
+fn spin_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !done() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        std::hint::spin_loop();
+    }
+}
+
 fn frames_dc(value: f32, n: usize) -> Vec<[f32; CHANNELS]> {
     vec![[value, value]; n]
 }
@@ -393,16 +406,16 @@ fn a_parameter_sent_after_a_publish_reaches_the_new_graph() {
         // The commit publishes just as the next callback starts draining that backlog, and
         // its follow-up silences the NEW graph's master.
         let s0 = starting.load(Ordering::Acquire);
-        while starting.load(Ordering::Acquire) == s0 {
-            std::hint::spin_loop();
-        }
+        spin_until("the next callback", || {
+            starting.load(Ordering::Acquire) != s0
+        });
         h.publish_graph(next);
         h.set_param(2, mparam::GAIN, 0.0);
         h.flush();
         let b0 = blocks.load(Ordering::Acquire);
-        while blocks.load(Ordering::Acquire) < b0 + 60 {
-            std::hint::spin_loop();
-        }
+        spin_until("60 more blocks", || {
+            blocks.load(Ordering::Acquire) >= b0 + 60
+        });
         if f32::from_bits(level.load(Ordering::Acquire)) > 0.1 {
             lost += 1;
         }
@@ -650,9 +663,9 @@ fn a_pause_right_after_a_seek_keeps_the_seek_under_a_concurrent_render() {
     let t = cell.transport();
     let heard_on = |frames: u64| {
         let from = t.consumed_frames();
-        while t.consumed_frames() < from + frames {
-            std::hint::spin_loop();
-        }
+        spin_until("the render to play on", || {
+            t.consumed_frames() >= from + frames
+        });
     };
     let mut lost = Vec::new();
     for round in 0..5_000 {

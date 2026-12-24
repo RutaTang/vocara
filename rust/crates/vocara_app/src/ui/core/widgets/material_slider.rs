@@ -684,4 +684,30 @@ mod tests {
             "{shaded:?}"
         );
     }
+
+    /// A slow frame's batch: the last of a drag, its release, and the hand
+    /// moving on. Each move of it was handed in with the pointer where the
+    /// batch left it, so the drag went on to where the hand went after it
+    /// had let go.
+    #[test]
+    fn a_drag_let_go_in_a_slow_frame_stays_where_it_was_let_go() {
+        let at = |x: f32| Point::new(x, 12.0);
+        let moved = |x: f32| Event::Mouse(mouse::Event::CursorMoved { position: at(x) });
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        let view = || {
+            let s = slider(0.0..=200.0, 100.0, |v| v).step(1.0_f32).height(24);
+            container(material_slider(s, 0.5, LOOK))
+                .width(200)
+                .height(24)
+        };
+        let mut window = Frames::new(Size::new(220.0, 40.0));
+        let t0 = Instant::now();
+        window.point_at(at(100.0));
+        let _ = window.frame(view(), &[press], t0);
+        let batch = [moved(60.0), moved(50.0), release, moved(180.0)];
+        let (_, values) = window.frame_batch(view(), &batch, t0 + 400 * MS);
+        let last = *values.last().expect("it was dragged");
+        assert!((45.0..55.0).contains(&last), "{values:?}");
+    }
 }

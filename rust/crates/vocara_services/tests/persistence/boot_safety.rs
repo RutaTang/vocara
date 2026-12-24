@@ -44,6 +44,12 @@ use vocara_store::sync::sync_transport::{
 
 use crate::support::*;
 
+/// How long a step that must come may take: generous for a loaded machine.
+const PATIENCE: Duration = Duration::from_secs(20);
+/// How long a step that must not come is watched for. Correct code never
+/// takes it, so a slow machine can only miss a regression, never fail.
+const WATCH: Duration = Duration::from_millis(250);
+
 fn db_path(root: &Path) -> PathBuf {
     root.join("vocara.db")
 }
@@ -334,22 +340,26 @@ fn repair_library_started_during_an_in_flight_save_waits_for_it() {
         });
         let asset_id = imported.recv().unwrap();
 
-        let repair = scope.spawn(|| {
+        let (repaired_tx, repaired) = mpsc::channel();
+        let repair = scope.spawn(move || {
             let report = m.repair_library();
             events.lock().unwrap().push("repair-done");
+            let _ = repaired_tx.send(());
             report
         });
-        std::thread::sleep(Duration::from_millis(25));
-        // The exclusive pass must still be queued behind the in-flight
-        // save...
-        assert_eq!(*events.lock().unwrap(), vec!["imported"]);
-        // ...so the imported, not-yet-referenced (and aged) asset is
-        // untouched.
-        assert!(asset_live(&asset_id));
+        // Asserted once the save is released: a failing assertion with the
+        // save still held left the scope joining it forever.
+        let repair_waited = repaired.recv_timeout(WATCH).is_err();
+        let live_meanwhile = asset_live(&asset_id);
 
         release.send(()).unwrap();
         save.join().unwrap();
         repair.join().unwrap().unwrap();
+        // The exclusive pass was still queued behind the in-flight save...
+        assert!(repair_waited, "the repair must wait for the save");
+        // ...so the imported, not-yet-referenced (and aged) asset was
+        // untouched.
+        assert!(live_meanwhile);
         assert_eq!(
             *events.lock().unwrap(),
             vec!["imported", "save-committed", "repair-done"]
@@ -413,6 +423,19 @@ struct Paused {
     resume: mpsc::Sender<()>,
 }
 
+/// Sync options whose receiver is told when a repair is about to queue
+/// behind the engine's run, whatever it took on its way there already held.
+fn announcing_the_repair() -> (AttachSyncOptions, mpsc::Receiver<()>) {
+    let (tx, queueing) = mpsc::channel();
+    let options = AttachSyncOptions {
+        debug_before_exclusive_queue: Some(Arc::new(move || {
+            let _ = tx.send(());
+        })),
+        ..AttachSyncOptions::default()
+    };
+    (options, queueing)
+}
+
 fn pausing_transport() -> Paused {
     let inner = Arc::new(FakeSyncTransport::new(FakeCloud::new(), "device"));
     let (paused_tx, paused) = mpsc::channel();
@@ -452,9 +475,8 @@ fn repair_library_started_between_two_pages_of_a_pull_run_waits_for_the_run() {
         resume,
     } = pausing_transport();
     inner.set_page_size(1);
-    let engine = m
-        .attach_sync(wire.clone(), AttachSyncOptions::default())
-        .unwrap();
+    let (options, queueing) = announcing_the_repair();
+    let engine = m.attach_sync(wire.clone(), options).unwrap();
     let peer = format!("{:0<26}", "PEER");
     let t = now_ms() - 100000;
     let cols = |wall: i64, live: bool| -> Vec<(&str, FieldValue)> {
@@ -528,7 +550,8 @@ fn repair_library_started_between_two_pages_of_a_pull_run_waits_for_the_run() {
     // it: an assertion failing while the pull thread waits to be resumed
     // left the scope joining that thread forever — a regression here hung
     // the suite instead of failing it.
-    let (between_pages, repair_waited, pull_failed, report) = std::thread::scope(|scope| {
+    let (repaired_tx, repaired) = mpsc::channel();
+    let (between_pages, queued, repair_waited, pull_failed, report) = std::thread::scope(|scope| {
         let pull = scope.spawn(|| {
             let run = engine.pump_pull();
             events.lock().unwrap().push("pull-done");
@@ -540,21 +563,24 @@ fn repair_library_started_between_two_pages_of_a_pull_run_waits_for_the_run() {
         let repair = scope.spawn(|| {
             let report = m.repair_library();
             events.lock().unwrap().push("repair-done");
+            let _ = repaired_tx.send(());
             report
         });
-        std::thread::sleep(Duration::from_millis(25));
-        let repair_waited = events.lock().unwrap().is_empty();
+        let queued = queueing.recv_timeout(PATIENCE);
+        let repair_waited = repaired.recv_timeout(WATCH).is_err();
 
         resume.send(()).unwrap();
         let pull_failed = pull.join().unwrap().failed();
         (
             between_pages,
+            queued,
             repair_waited,
             pull_failed,
             repair.join().unwrap(),
         )
     });
     assert_eq!(between_pages, None, "page 1 landed");
+    assert_eq!(queued, Ok(()), "the repair never reached the engine");
     assert!(repair_waited, "the repair must wait for the run");
     assert!(!pull_failed);
     report.unwrap();
@@ -587,31 +613,33 @@ fn a_repair_waiting_for_a_pull_run_does_not_hold_up_saves_meanwhile() {
         paused,
         resume,
     } = pausing_transport();
-    let engine = m
-        .attach_sync(wire.clone(), AttachSyncOptions::default())
-        .unwrap();
+    let (options, queueing) = announcing_the_repair();
+    let engine = m.attach_sync(wire.clone(), options).unwrap();
     *wire.pause_after.lock().unwrap() = Some(inner.fetch_calls());
     // Observed inside the scope, asserted after it (see the test above: a
     // failing assertion with the pull thread still paused hung the suite).
-    let (saved_meanwhile, pull_failed, report) = std::thread::scope(|scope| {
+    let (queued, saved_meanwhile, pull_failed, report) = std::thread::scope(|scope| {
         let pull = scope.spawn(|| engine.pump_pull());
         paused.recv().unwrap();
         let repair = scope.spawn(|| m.repair_library());
-        std::thread::sleep(Duration::from_millis(10));
+        // The save starts only once the repair is in line: started earlier,
+        // it could land before the repair held anything, and prove nothing.
+        let queued = queueing.recv_timeout(PATIENCE);
 
         let (saved_tx, saved) = mpsc::channel();
         let gate = m.write_gate().clone();
         scope.spawn(move || {
             let _ = saved_tx.send(gate.shared(|| true));
         });
-        // Generous for a loaded machine: a save that waited for the pull
-        // run would wait until the resume below, which never comes first.
-        let saved_meanwhile = saved.recv_timeout(Duration::from_secs(20));
+        // A save that waited for the pull run would wait until the resume
+        // below, which never comes first.
+        let saved_meanwhile = saved.recv_timeout(PATIENCE);
 
         resume.send(()).unwrap();
         let pull_failed = pull.join().unwrap().failed();
-        (saved_meanwhile, pull_failed, repair.join().unwrap())
+        (queued, saved_meanwhile, pull_failed, repair.join().unwrap())
     });
+    assert_eq!(queued, Ok(()), "the repair never reached the engine");
     assert_eq!(
         saved_meanwhile,
         Ok(true),

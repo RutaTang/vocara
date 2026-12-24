@@ -21,6 +21,7 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use vocara_model::util::id::new_id;
 use vocara_store::sync::hlc::Hlc;
+use vocara_store::sync::sync_engine::SyncEngineOptions;
 use vocara_store::sync::sync_row::SyncRow;
 use vocara_store::sync::sync_transport::{
     FakeCloud, FakeSyncTransport, FetchPage, PushAck, SyncTransport, TransportError,
@@ -81,12 +82,22 @@ struct Paused {
     wire: Arc<PausingTransport>,
     paused: mpsc::Receiver<()>,
     resume: mpsc::Sender<()>,
+    /// Told when a repair is about to queue behind the engine's run,
+    /// whatever it took on its way there already held.
+    queueing: mpsc::Receiver<()>,
 }
+
+/// How long a step that must come may take: generous for a loaded machine.
+const PATIENCE: Duration = Duration::from_secs(20);
+/// How long a step that must not come is watched for. A correct engine never
+/// takes it, so a slow machine can only miss a regression, never fail.
+const WATCH: Duration = Duration::from_millis(250);
 
 fn pausing_device() -> Paused {
     let inner = Arc::new(FakeSyncTransport::new(FakeCloud::new(), "device"));
     let (paused_tx, paused) = mpsc::channel();
     let (resume, resume_rx) = mpsc::channel();
+    let (queueing_tx, queueing) = mpsc::channel();
     let wire = Arc::new(PausingTransport {
         inner: inner.clone(),
         pause_after: Mutex::new(None),
@@ -94,10 +105,22 @@ fn pausing_device() -> Paused {
         resume: Mutex::new(Some(resume_rx)),
     });
     Paused {
-        device: Device::with_transport(inner, wire.clone(), "DEVICE", T0),
+        device: Device::with_transport(
+            inner,
+            wire.clone(),
+            "DEVICE",
+            T0,
+            SyncEngineOptions {
+                debug_before_exclusive_queue: Some(Arc::new(move || {
+                    let _ = queueing_tx.send(());
+                })),
+                ..SyncEngineOptions::default()
+            },
+        ),
         wire,
         paused,
         resume,
+        queueing,
     }
 }
 
@@ -120,6 +143,7 @@ fn a_repair_started_between_two_pages_of_a_pull_run_waits_for_the_run() {
         wire,
         paused,
         resume,
+        queueing,
     } = pausing_device();
     device.transport.set_page_size(1);
     let peer = id("PEER");
@@ -203,6 +227,7 @@ fn a_repair_started_between_two_pages_of_a_pull_run_waits_for_the_run() {
     paused.recv().unwrap();
     assert_eq!(interp_deleted_at(), None, "page 1 landed");
 
+    let (repaired_tx, repaired) = mpsc::channel();
     let repair = {
         let (device, events, practice_id) = (device.clone(), events.clone(), practice_id.clone());
         std::thread::spawn(move || {
@@ -222,17 +247,25 @@ fn a_repair_started_between_two_pages_of_a_pull_run_waits_for_the_run() {
                 })
                 .unwrap();
             events.lock().push("repair-done");
+            let _ = repaired_tx.send(());
             saw_whole_run
         })
     };
-    std::thread::sleep(Duration::from_millis(25));
-    assert!(events.lock().is_empty(), "the repair must wait for the run");
+    queueing
+        .recv_timeout(PATIENCE)
+        .expect("the repair never reached the engine");
+    assert!(
+        repaired.recv_timeout(WATCH).is_err(),
+        "the repair must wait for the run"
+    );
 
     resume.send(()).unwrap();
+    wait_until("the pull run to end", || pull.is_finished());
     assert!(!pull.join().unwrap().failed());
     // The repair ran only once the run was over. (Not which thread logs
     // first: the pull thread logs after `pump_pull` returns, by which time
     // the repair may already hold the engine and finish.)
+    wait_until("the repair to end", || repair.is_finished());
     assert!(
         repair.join().unwrap(),
         "the repair ran between the run's pages"
@@ -260,6 +293,7 @@ fn a_repair_waiting_for_a_pull_run_does_not_hold_up_saves_meanwhile() {
         wire,
         paused,
         resume,
+        queueing,
     } = pausing_device();
     *wire.pause_after.lock() = Some(device.transport.fetch_calls());
     let device = Arc::new(device);
@@ -272,7 +306,11 @@ fn a_repair_waiting_for_a_pull_run_does_not_hold_up_saves_meanwhile() {
         let device = device.clone();
         std::thread::spawn(move || repair_library(&device))
     };
-    std::thread::sleep(Duration::from_millis(10));
+    // The save starts only once the repair is in line: started earlier, it
+    // could land before the repair held anything, and prove nothing.
+    queueing
+        .recv_timeout(PATIENCE)
+        .expect("the repair never reached the engine");
 
     let (saved_tx, saved) = mpsc::channel();
     {
@@ -282,14 +320,16 @@ fn a_repair_waiting_for_a_pull_run_does_not_hold_up_saves_meanwhile() {
             let _ = saved_tx.send(());
         });
     }
-    // Generous for a loaded machine: a save that waited for the pull run
-    // would wait until the resume below, which never comes first.
+    // A save that waited for the pull run would wait until the resume below,
+    // which never comes first.
     assert!(
-        saved.recv_timeout(Duration::from_secs(20)).is_ok(),
+        saved.recv_timeout(PATIENCE).is_ok(),
         "a save must not wait for the pull run"
     );
 
     resume.send(()).unwrap();
+    wait_until("the pull run to end", || pull.is_finished());
     assert!(!pull.join().unwrap().failed());
+    wait_until("the repair to end", || repair.is_finished());
     repair.join().unwrap();
 }

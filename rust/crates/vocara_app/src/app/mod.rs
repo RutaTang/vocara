@@ -998,8 +998,8 @@ impl App {
                 // the second click came down on what lay beneath (a Home
                 // card's trash, which asked to delete another practice).
                 // What it uncovers takes no second click of the click that
-                // closed it, near that click (`just_placed`; none after a
-                // key, unless a click came just before).
+                // closed it, near that click (`just_placed`; any after a
+                // key closed it).
                 let layers = just_placed(("dialogs gone", running.dialogs_gone), layers);
                 // Around the dialogs too: a press on the band that a
                 // dialog's barrier or a full-window view covers is the

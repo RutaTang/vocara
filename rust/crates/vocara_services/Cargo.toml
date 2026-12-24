@@ -170,6 +170,10 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
     "NSArray",
     "NSBundle",
+    # How the locale writes the hour (clock.rs).
+    "NSDateFormatter",
+    "NSFormatter",
+    "NSLocale",
     "NSProcessInfo",
     "NSDictionary",
     "NSError",

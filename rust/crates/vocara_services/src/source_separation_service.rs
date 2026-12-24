@@ -403,6 +403,9 @@ struct Inner {
     resolved: Mutex<Option<Option<String>>>,
     sweep_done: Mutex<bool>,
     sweep_cv: Condvar,
+    /// How long a cancelled sidecar gets to act on its SIGTERM before the
+    /// SIGKILL.
+    escalation_after: Duration,
     /// The quit guard the service is registered with, where its runs are
     /// listed as running.
     guard: Arc<SeparationQuitGuard>,
@@ -485,6 +488,10 @@ fn signal_live(inner: &Inner, pid: i32, signal: i32) {
 /// live sidecar's output.
 const STALE_TMP_AGE: Duration = Duration::from_secs(60 * 60);
 
+/// How long a cancelled sidecar gets to act on its SIGTERM before the
+/// SIGKILL.
+const ESCALATION_AFTER: Duration = Duration::from_secs(3);
+
 /// Upper bound on the persistent stems cache; oldest pairs are evicted first.
 const STEMS_CACHE_MAX_BYTES: u64 = 3 * 1024 * 1024 * 1024;
 
@@ -510,6 +517,26 @@ impl ProcessSourceSeparationService {
         model_name: Option<&str>,
         guard: Arc<SeparationQuitGuard>,
     ) -> Self {
+        Self::with_escalation_after(
+            storage,
+            python_executable,
+            model_name,
+            guard,
+            ESCALATION_AFTER,
+        )
+    }
+
+    /// Test hook: [`ProcessSourceSeparationService::with_guard`], escalating
+    /// a cancel to SIGKILL after [escalation_after]. Put off long enough, a
+    /// sidecar that dies in a test was not killed by the escalation.
+    #[doc(hidden)]
+    pub fn with_escalation_after(
+        storage: Arc<LocalStorageService>,
+        python_executable: &str,
+        model_name: Option<&str>,
+        guard: Arc<SeparationQuitGuard>,
+        escalation_after: Duration,
+    ) -> Self {
         let inner = Arc::new(Inner {
             storage,
             python_executable: python_executable.to_string(),
@@ -521,6 +548,7 @@ impl ProcessSourceSeparationService {
             resolved: Mutex::new(None),
             sweep_done: Mutex::new(false),
             sweep_cv: Condvar::new(),
+            escalation_after,
             guard: Arc::clone(&guard),
         });
         // Reclaim .tmp orphans left by runs that never got to clean up (hard
@@ -1008,7 +1036,7 @@ fn cancel_run(inner: &Arc<Inner>, run: &Arc<Run>) {
     let inner = inner.clone();
     let run = run.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(3));
+        std::thread::sleep(inner.escalation_after);
         if !run.is_done() {
             signal_live(&inner, pid, libc::SIGKILL);
         }

@@ -585,7 +585,7 @@ pub fn swap_script(plan: &SwapPlan<'_>) -> OsString {
         format!(
             "log() {{ printf '%s %s\\n' \"$(/bin/date '+%Y-%m-%dT%H:%M:%S')\" \"$1\" >> \"$LOG\" 2>/dev/null; }}\n\
              fail() {{ log \"update failed: $1\"; printf '%s\\n' \"$1\" > \"$FAILED\" 2>/dev/null; }}\n\
-             relaunch() {{ \"$OPENER\" \"$TARGET\" 2>>\"$LOG\" || log \"could not open $TARGET\"; }}\n\
+             relaunch() {{ \"$OPENER\" \"$TARGET\" 2>>\"$LOG\" || log \"couldn\u{2019}t open $TARGET\"; }}\n\
              i=0\n\
              while kill -0 {pid} 2>/dev/null; do\n\
              \ti=$((i + 1))\n\
@@ -599,7 +599,7 @@ pub fn swap_script(plan: &SwapPlan<'_>) -> OsString {
              BACKUP=\"$TARGET.bak-$$\"\n\
              /bin/rm -rf \"$BACKUP\"\n\
              if [ -e \"$TARGET\" ] && ! /bin/mv \"$TARGET\" \"$BACKUP\" 2>>\"$LOG\"; then\n\
-             \tfail \"could not move the installed app aside; nothing was changed\"\n\
+             \tfail \"couldn\u{2019}t move the installed app aside; nothing was changed\"\n\
              \t/bin/rm -rf \"$STAGING\"\n\
              \trelaunch\n\
              \texit 1\n\
@@ -613,18 +613,18 @@ pub fn swap_script(plan: &SwapPlan<'_>) -> OsString {
              \t\tHALF=\"$TARGET.incomplete-$$\"\n\
              \t\t/bin/rm -rf \"$HALF\"\n\
              \t\tif ! /bin/mv \"$TARGET\" \"$HALF\" 2>>\"$LOG\"; then\n\
-             \t\t\tfail \"could not install the update, nor restore the previous version (it is at $BACKUP)\"\n\
+             \t\t\tfail \"couldn\u{2019}t install the update, nor restore the previous version (it is at $BACKUP)\"\n\
              \t\t\t/bin/rm -rf \"$STAGING\"\n\
              \t\t\texit 1\n\
              \t\tfi\n\
              \t\tlog \"left the incomplete copy at $HALF\"\n\
              \tfi\n\
              \tif [ -e \"$BACKUP\" ] && ! /bin/mv \"$BACKUP\" \"$TARGET\" 2>>\"$LOG\"; then\n\
-             \t\tfail \"could not install the update, nor restore the previous version (it is at $BACKUP)\"\n\
+             \t\tfail \"couldn\u{2019}t install the update, nor restore the previous version (it is at $BACKUP)\"\n\
              \t\t/bin/rm -rf \"$STAGING\"\n\
              \t\texit 1\n\
              \tfi\n\
-             \tfail \"could not copy the new version into place; the previous version was restored\"\n\
+             \tfail \"couldn\u{2019}t copy the new version into place; the previous version was restored\"\n\
              \t/bin/rm -rf \"$STAGING\"\n\
              \trelaunch\n\
              \texit 1\n\

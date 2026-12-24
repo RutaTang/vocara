@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 use super::audio_fx::ReverbSettings;
 use super::audio_track::{default_take_color_index, AudioTrack, TAKE_COLORS};
-use super::fx_bus::FxBus;
+use super::fx_bus::{FxBus, BUS_COLOR};
 use super::json::{as_map, double, field, list_of, nullable, opt_int, opt_num, opt_str, req_str};
 use super::lyric_line::LyricLine;
 use super::take_version::TakeVersion;
@@ -263,6 +263,35 @@ impl SongPractice {
         (0..TAKE_COLORS.len())
             .map(|k| TAKE_COLORS[(next + k) % TAKE_COLORS.len()])
             .find(|c| !avoid.iter().any(|t| same(*c, shown_color(t))))
+            .unwrap_or(TAKE_COLORS[next])
+    }
+
+    /// The colour a new bus is given (ARGB, for its `color_value`) when it
+    /// goes into [`SongPractice::fx_buses`] at `at` (their length for one
+    /// added at the end; a copy goes right after its source), as a new take
+    /// is given the next: the palette's after the last bus's, passed on
+    /// while another bus shows it, so the first five buses all look their
+    /// own; past those, while a bus right beside it does. The first is the
+    /// colour a bus with none shows ([`BUS_COLOR`]). Every new bus had none,
+    /// and all of them that one colour: their lanes, strips and inspector
+    /// told them apart by their names alone.
+    pub fn next_bus_color_at(&self, at: usize) -> i64 {
+        let shown = |b: &FxBus| b.color_value.unwrap_or(BUS_COLOR) & 0xFFFF_FFFF;
+        let shows = |buses: &[Arc<FxBus>], c: i64| buses.iter().any(|b| shown(b) == c);
+        let Some(last) = self.fx_buses.last() else {
+            return BUS_COLOR;
+        };
+        let next = TAKE_COLORS
+            .iter()
+            .position(|p| *p == shown(last))
+            .map_or(0, |i| (i + 1) % TAKE_COLORS.len());
+        let count = self.fx_buses.len();
+        let beside = &self.fx_buses[at.min(count).saturating_sub(1)..(at + 1).min(count)];
+        let from_next =
+            || (0..TAKE_COLORS.len()).map(|k| TAKE_COLORS[(next + k) % TAKE_COLORS.len()]);
+        from_next()
+            .find(|c| !shows(&self.fx_buses, *c))
+            .or_else(|| from_next().find(|c| !shows(beside, *c)))
             .unwrap_or(TAKE_COLORS[next])
     }
 
