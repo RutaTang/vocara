@@ -241,6 +241,20 @@ fn the_search_matches_names_aliases_and_tags_in_any_case() {
         picker.update(Message::Query(query.into()));
         assert_eq!(names(&picker), expected, "{query:?}");
     }
+    // Whatever the accents and the width, as in the technique library.
+    let mut picker = loaded(Some(vec![
+        technique("1", "\u{c9}mission claire", &["Voix \u{e9}tir\u{e9}e"], &[]),
+        technique("2", "Belt", &[], &["D\u{e9}tente"]),
+    ]));
+    for (query, expected) in [
+        ("emis", "\u{c9}mission claire"),
+        ("etiree", "\u{c9}mission claire"),
+        ("detente", "Belt"),
+        ("\u{ff22}\u{ff25}\u{ff2c}\u{ff34}", "Belt"),
+    ] {
+        picker.update(Message::Query(query.into()));
+        assert_eq!(names(&picker), [expected], "{query:?}");
+    }
     // Nothing through: said so.
     picker.update(Message::Query("zzz".into()));
     assert!(shows(&picker, "No techniques match."));

@@ -338,16 +338,26 @@ fn the_search_reads_names_summaries_aliases_and_tags_trimmed_and_folded() {
     twang.aliases = vec!["Edge".into()];
     let mut curbing = technique("2", "Curbing", &["CVT"]);
     curbing.summary = "A held-back, rounded sound.".into();
-    let repo = FakeRepo::with(vec![twang, curbing]);
+    // "emis" found nothing for "Émission claire".
+    let mut clear = technique("3", "\u{c9}mission claire", &["D\u{e9}tente"]);
+    clear.aliases = vec!["\u{60c5}\u{6b4c}\u{6c14}\u{58f0}".into()];
+    clear.summary = "Une voix l\u{e9}g\u{e8}re.".into();
+    let repo = FakeRepo::with(vec![twang, curbing, clear]);
     let (mut vm, load) = vm_over(&repo);
     settle(&mut vm, load);
     for (q, want) in [
+        ("emis", vec!["3"]),
+        ("E\u{301}MISSION  claire", vec!["3"]),
+        ("detente", vec!["3"]),
+        ("legere", vec!["3"]),
+        ("\u{6b4c}\u{6c14}", vec!["3"]),
+        ("\u{e9}dge", vec!["1"]),
         ("  twa ", vec!["1"]),
         ("EDGE", vec!["1"]),
         ("qual", vec!["1"]),
         ("rounded", vec!["2"]),
         ("cvt", vec!["2"]),
-        ("   ", vec!["1", "2"]),
+        ("   ", vec!["1", "2", "3"]),
         ("nothing", vec![]),
     ] {
         vm.set_query(q);

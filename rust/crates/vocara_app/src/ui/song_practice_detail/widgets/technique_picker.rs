@@ -50,8 +50,7 @@ use iced::{
     Task, Theme, Vector,
 };
 use vocara_model::models::technique::Technique;
-use vocara_model::util::dart_string;
-use vocara_model::util::name::NameOrder;
+use vocara_model::util::name::{NameOrder, Search};
 
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{self, font, Studio};
@@ -235,18 +234,14 @@ impl TechniquePicker {
     }
 
     /// The techniques the search lets through: those whose name, an alias or
-    /// a tag contains the trimmed, lower-cased query; all of them for an
-    /// empty query.
+    /// a tag it finds ([`Search`]); all of them for an empty query.
     pub fn filtered(&self) -> Vec<&Technique> {
         let all = self.all.as_deref().unwrap_or_default();
-        let q = dart_string::trim(&self.query).to_lowercase();
-        if q.is_empty() {
-            return all.iter().collect();
-        }
+        let search = Search::of(&self.query);
         let matches = |t: &Technique| {
-            t.name.to_lowercase().contains(&q)
-                || t.aliases.iter().any(|a| a.to_lowercase().contains(&q))
-                || t.tags.iter().any(|tag| tag.to_lowercase().contains(&q))
+            search.finds(&t.name)
+                || t.aliases.iter().any(|a| search.finds(a))
+                || t.tags.iter().any(|tag| search.finds(tag))
         };
         all.iter().filter(|t| matches(t)).collect()
     }
