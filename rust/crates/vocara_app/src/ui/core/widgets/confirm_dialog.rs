@@ -2693,8 +2693,11 @@ mod tests {
             let gained = [focus(window::Event::Focused)];
             // The click that brings it back, in with the focus.
             let mut window = away();
-            let press = press(Button::Left);
-            assert_eq!(window.send(&[gained[0].clone(), press.clone()], back), []);
+            let press = [press(Button::Left)];
+            assert_eq!(
+                window.send(&[gained[0].clone(), press[0].clone()], back),
+                []
+            );
             assert_eq!(window.send(&[release(Button::Left)], back + ms(60)), []);
             let next = window.click(back + ms(250));
             assert_eq!(next, [Message::Confirm], "covered: {covered}");
@@ -2703,12 +2706,15 @@ mod tests {
             let mut window = away();
             assert_eq!(window.send(&gained, back), []);
             window.until(back + ms(40));
-            assert_eq!(window.arrived(&[press.clone()], back - ms(3)), []);
+            assert_eq!(window.arrived(&press, back - ms(3)), []);
             assert_eq!(window.send(&[release(Button::Left)], back + ms(80)), []);
             assert_eq!(window.click(back + ms(250)), [Message::Confirm]);
             // Its press before the focus.
             let mut window = away();
-            assert_eq!(window.send(&[press.clone(), gained[0].clone()], back), []);
+            assert_eq!(
+                window.send(&[press[0].clone(), gained[0].clone()], back),
+                []
+            );
             assert_eq!(window.send(&[release(Button::Left)], back + ms(60)), []);
             assert_eq!(window.click(back + ms(250)), [Message::Confirm]);
             // The focus never comes: only the first press waits on it.
