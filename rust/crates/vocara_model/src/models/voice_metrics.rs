@@ -2680,3 +2680,41 @@ pub fn analyze_register(m: &VoiceMetrics, opts: RegisterOptions) -> RegisterMap 
         voiced_frames: v,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A take's fits are shared out over the cores to spare in runs of
+    // frames, and on a machine with none all are made on one thread: the
+    // same fits either way, at the runs' joins too. Two helpers are lent
+    // here on any machine (`spare_cores`' own tests hold that each lent one
+    // takes its runs).
+    #[test]
+    fn a_long_takes_fits_shared_out_are_the_fits_made_one_by_one() {
+        let fit = NoteFit::new(512, 48000);
+        // Notes of 37 frames, a step up or down apart, under a vibrato, with
+        // a silence every eighth.
+        let semitones: Vec<f64> = (0..2 * READINGS_PER_THREAD_LEAST + 100)
+            .map(|fr| {
+                let note = fr / 37;
+                if note % 8 == 7 {
+                    return f64::NAN;
+                }
+                let level = [0.0, 2.0, -1.0, 4.0, 3.0][note % 5];
+                level + 0.4 * (0.37 * fr as f64).sin()
+            })
+            .collect();
+        let shared = readings_of(&fit, &semitones, &SpareCores::new(2));
+        let mut scratch = Scratch::default();
+        let one_by_one: Vec<Reading> = (0..semitones.len())
+            .map(|k| fit.reading(&semitones, k, &mut scratch))
+            .collect();
+        assert!(one_by_one.iter().any(|r| r.miss.is_finite()));
+        assert_eq!(shared, one_by_one);
+        assert_eq!(
+            readings_of(&fit, &semitones, &SpareCores::new(0)),
+            one_by_one
+        );
+    }
+}
