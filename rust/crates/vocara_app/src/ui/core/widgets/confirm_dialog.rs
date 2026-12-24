@@ -883,12 +883,13 @@ pub const READ_TIME: Duration = Duration::from_millis(300);
 /// word beneath, as the dialog came up on its own), or a second with a
 /// quick third behind it: it settles around that press in turn
 /// ([`Settle::kept`]). It settled around the click that opened it alone
-/// once, and the double click's second on the word answered it. But it is
-/// never deaf for long, however often it is clicked: from when it has been
-/// read it takes any click but one near the last, and there it keeps two of
-/// a run at most ([`last_press::KEPT_AT_MOST`]). It settled around each it
-/// kept once, for the system's double-click interval: clicked steadily, it
-/// never answered.
+/// once, and the double click's second on the word answered it. So a run of
+/// quick clicks never answers it where it came down, however long it goes on
+/// (on a card's trash, it deleted the practice). A short pause does, and
+/// clicks 400 ms apart or more ([`last_press::RUN_APART`]): it settled
+/// around each for the system's double-click interval once, and clicked once
+/// a second never answered. Anywhere else it takes a click as soon as it has
+/// been read, run or no run.
 ///
 /// Keys are no double click's, and reach it at once, but for Return, which
 /// may confirm: it waits for the same [`READ_TIME`], and one held since
@@ -935,7 +936,8 @@ pub const READ_TIME: Duration = Duration::from_millis(300);
 /// brings the window to the front only does that, the next counts wherever
 /// it comes down, and Return at once. It started afresh too once: a click a
 /// moment after the one that brought the window back did nothing, nor did a
-/// Return after ⌘-Tab.
+/// Return after ⌘-Tab. On macOS that is so of the first press in a window
+/// without the focus too, should it come in before the focus does.
 ///
 /// A frame shows it when it draws its card at least half in (`fade`, as its
 /// host draws it, [`SHOWN_FROM`]). Its host's clock is the frames the app
@@ -950,8 +952,11 @@ pub const READ_TIME: Duration = Duration::from_millis(300);
 /// so a test sets both. A press it gets after a frame came after the frame
 /// before that began (it would have come in with that frame otherwise), so
 /// a press is settled at that time: it settles until the frame after the
-/// one at which it settles, and asks for both. A test feeds it its first
-/// three frames (`testing::shown`) before it can be clicked.
+/// one at which it settles, and asks for both. Where the platform tells
+/// when a press came down, it is settled by that time, on frames so slow
+/// that clicks more than half a second apart were each taken for one of a
+/// run. A test feeds it its first three frames (`testing::shown`) before it
+/// can be clicked.
 pub fn settling<'a, M: 'a>(modal: impl Into<Element<'a, M>>, fade: Fade) -> Element<'a, M> {
     Element::new(Settling {
         content: modal.into(),
@@ -992,7 +997,15 @@ struct Guard {
     /// When the window got its focus back, that read, while the click that
     /// brought it to the front may be yet to come.
     fronted: Option<Fronted>,
+    /// Whether it has been pressed since the window lost its focus.
+    away: bool,
 }
+
+/// Whether a press in a window without the focus is the click that brings it
+/// to the front, come in before the focus. On macOS a click gives a window
+/// the focus; elsewhere one may be clicked without (the focus following the
+/// pointer), and that click is meant. A test's window is a Mac's.
+const PRESS_FRONTS: bool = cfg!(any(target_os = "macos", test));
 
 /// The window got its focus back ([`Guard::fronted`]).
 #[derive(Debug, Clone, Copy)]
@@ -1138,7 +1151,10 @@ impl<M> Widget<M, Theme, Renderer> for Settling<'_, M> {
                     .frame(*at, self.settle, READ_TIME, last, self.shown);
                 shell.request_redraw_at(next);
             }
-            Event::Window(window::Event::Unfocused) => guard.read = guard.settle.seen(),
+            Event::Window(window::Event::Unfocused) => {
+                guard.read = guard.settle.seen();
+                guard.away = false;
+            }
             Event::Window(window::Event::Focused) => {
                 if std::mem::take(&mut guard.read) {
                     guard.fronted = Some(Fronted {
@@ -1186,6 +1202,11 @@ impl<M> Widget<M, Theme, Renderer> for Settling<'_, M> {
                 .fronted
                 .take()
                 .is_some_and(|fronted| fronted.brought_by(last));
+            if PRESS_FRONTS && last_press::unfocused() {
+                // The first only: were the focus never to come, it would
+                // take none for good.
+                fronts |= !std::mem::replace(&mut guard.away, true);
+            }
         }
         match pressed(event) {
             // Not on screen when it came: the press was meant for what the
@@ -1210,7 +1231,7 @@ impl<M> Widget<M, Theme, Renderer> for Settling<'_, M> {
             }
             Some(_) if !guard.settling() => {}
             // Perhaps a double click's second.
-            Some((_, true)) if guard.holds(cursor) => {
+            Some((_, true)) if guard.holds(cursor) && !guard.settle.settled_at_press() => {
                 let_band_press_through(event, cursor);
                 guard.settle.kept(last, self.settle);
                 shell.capture_event();
@@ -1607,13 +1628,22 @@ pub(crate) mod testing {
     /// does not see that the window would never have drawn one.
     pub struct Live<'a, M> {
         window: Steps<'a, M>,
+        /// How far it has got.
         now: Instant,
+        /// Whether that is the end of a frame, what came while it was drawn
+        /// yet to be handed in.
+        drew: bool,
         /// The next frame, if asked for at once.
         next: Option<Instant>,
         /// When one is, if asked for later.
         redraw_at: Option<Instant>,
         /// Whether nobody can see it.
         pub covered: bool,
+        /// How long it takes to draw a frame.
+        pub draw: Duration,
+        /// Whether the platform tells when a button went down (macOS), or an
+        /// event is timed as it is handled.
+        pub timed: bool,
     }
 
     impl<'a, M: 'a> Live<'a, M> {
@@ -1623,9 +1653,12 @@ pub(crate) mod testing {
             Self {
                 window: Steps::new(root, Some(pointer)),
                 now: at,
+                drew: false,
                 next: Some(at),
                 redraw_at: None,
                 covered: false,
+                draw: Duration::ZERO,
+                timed: false,
             }
         }
 
@@ -1634,45 +1667,62 @@ pub(crate) mod testing {
             self.window.cursor = iced::mouse::Cursor::Available(at);
         }
 
+        /// Draws the next frame asked for, if it is to begin by `until`.
+        fn frame(&mut self, until: Instant) -> bool {
+            let due = [self.next, self.redraw_at].into_iter().flatten().min();
+            let Some(at) = due.map(|at| at.max(self.now)).filter(|at| *at <= until) else {
+                return false;
+            };
+            self.now = at;
+            self.next = None;
+            self.redraw_at = iced_winit::left(self.redraw_at, at);
+            let frame = Event::Window(iced::window::Event::RedrawRequested(at));
+            let covered = self.covered;
+            iced_winit::occlusion::with(covered, || self.hand_in(&[frame], at, false));
+            self.now = at + self.draw;
+            self.drew = true;
+            true
+        }
+
         /// Draws every frame asked for up to `until`.
         pub fn until(&mut self, until: Instant) {
-            loop {
-                let due = [self.next, self.redraw_at].into_iter().flatten().min();
-                let Some(at) = due.filter(|at| *at <= until) else {
-                    break;
-                };
-                let at = at.max(self.now);
-                self.next = None;
-                self.redraw_at = iced_winit::left(self.redraw_at, at);
-                let frame = Event::Window(iced::window::Event::RedrawRequested(at));
-                let covered = self.covered;
-                iced_winit::occlusion::with(covered, || self.hand_in(&[frame], at));
-            }
+            while self.frame(until) {}
             self.now = self.now.max(until);
         }
 
-        /// Hands in `events`, a batch, at `at`: what they had it publish.
+        /// Hands in `events`, a batch that came at `at`: what they had it
+        /// publish. Those that came while it drew a frame, after that and
+        /// the next, if one is asked for by then: winit draws a frame
+        /// before the run loop has what came meanwhile.
         pub fn send(&mut self, events: &[Event], at: Instant) -> Vec<M> {
             self.until(at);
-            self.hand_in(events, at);
+            if self.now > at && self.drew {
+                let _ = self.frame(self.now);
+            }
+            self.drew = false;
+            let when = if self.timed { at } else { self.now };
+            self.hand_in(events, when, self.timed);
             std::mem::take(&mut self.window.messages)
         }
 
         /// Hands in `events` now, their pointer's events timed `when` by
         /// the platform.
         pub fn arrived(&mut self, events: &[Event], when: Instant) -> Vec<M> {
-            let now = self.now;
-            self.hand_in(events, when);
-            self.now = now;
+            self.hand_in(events, when, true);
             std::mem::take(&mut self.window.messages)
         }
 
         /// The left button pressed at `at` and let go 60 ms on.
         pub fn click(&mut self, at: Instant) -> Vec<M> {
+            self.click_held(at, Duration::from_millis(60))
+        }
+
+        /// The left button pressed at `at` and let go `held` on.
+        pub fn click_held(&mut self, at: Instant, held: Duration) -> Vec<M> {
             use iced::mouse::{Button, Event as Mouse};
             let mut did = self.send(&[Event::Mouse(Mouse::ButtonPressed(Button::Left))], at);
             let released = Event::Mouse(Mouse::ButtonReleased(Button::Left));
-            did.extend(self.send(&[released], at + Duration::from_millis(60)));
+            did.extend(self.send(&[released], at + held));
             did
         }
 
@@ -1688,13 +1738,19 @@ pub(crate) mod testing {
             self.next = Some(at);
         }
 
-        fn hand_in(&mut self, events: &[Event], at: Instant) {
+        /// Hands in `events`, timed `when`, by the platform if it `told`.
+        fn hand_in(&mut self, events: &[Event], when: Instant, told: bool) {
             use crate::ui::core::widgets::pan_zoom::testing::handled_at;
             use iced::window::RedrawRequest;
-            self.now = at;
-            let asked = handled_at(at, || self.window.step(events));
+            use iced_winit::gesture::{arriving, Arrival};
+            let arrival = told.then_some(Arrival {
+                cursor: self.window.cursor,
+                time: Some(when),
+            });
+            let asked = handled_at(when, || arriving(arrival, || self.window.step(events)));
             if asked == RedrawRequest::NextFrame {
-                self.next.get_or_insert(at + Duration::from_millis(16));
+                let next = self.now + Duration::from_millis(16);
+                self.next.get_or_insert(next);
             }
             self.redraw_at = iced_winit::asked(self.redraw_at, asked);
         }
@@ -2436,43 +2492,146 @@ mod tests {
         }
     }
 
+    /// The windows a dialog is clicked in: at each of the system's
+    /// double-click speeds, how long a frame takes to draw, and whether the
+    /// platform tells when a button went down.
+    fn windows() -> impl Iterator<Item = (Duration, Duration, bool)> {
+        SPEEDS.into_iter().flat_map(|speed| {
+            [0, 100].into_iter().flat_map(move |draw| {
+                [false, true].map(|timed| (speed, Duration::from_millis(draw), timed))
+            })
+        })
+    }
+
     /// Somebody who clicks a button in a dialog steadily gets an answer in
-    /// by the third click, at any pace from five a second and at any
-    /// double-click speed: whether a click opened the dialog there, or it
-    /// came up on its own a moment before the first. Each click it kept put
-    /// it off by a whole interval once, and one a second never answered at
-    /// the slowest; and in a window with nothing else to draw it was deaf
-    /// everywhere, to Return as well: the frame it takes them from gave way
-    /// to the one a kept click asked for.
+    /// by the third click, at any pace of 400 ms or more, however long each
+    /// is held, and at any double-click speed: whether a click opened the
+    /// dialog there, or it came up on its own a moment before the first.
+    /// Each click it kept put it off by a whole interval once, and one a
+    /// second never answered at the slowest; and in a window with nothing
+    /// else to draw it was deaf everywhere, to Return as well: the frame it
+    /// takes them from gave way to the one a kept click asked for.
     #[test]
     fn a_dialog_answers_somebody_who_clicks_it_steadily() {
         let ms = Duration::from_millis;
         let state = DialogState::new(ConfirmDialog::new("Delete?"));
         let (_, delete) = buttons(&state);
-        let paces = [200, 250, 300, 350, 420, 500, 600, 800, 1000, 1250, 1500];
-        for speed in SPEEDS {
+        let t0 = iced::time::Instant::now();
+        for (speed, draw, timed) in windows() {
             testing::with_system_interval(speed, || {
-                let t0 = iced::time::Instant::now();
-                for apart in paces.map(ms) {
+                for apart in [400, 450, 500, 600, 800, 1000, 1250, 1500].map(ms) {
                     // The first click on it: the opening click's pace, or
                     // that long after it came up.
                     let firsts = [(true, apart - ms(90))]
                         .into_iter()
-                        .chain([10, 100, 200, 290, 320, 400].map(|at| (false, ms(at))));
-                    for (opened, first) in firsts {
+                        .chain([10, 200, 320].map(|at| (false, ms(at))));
+                    for ((opened, first), held) in
+                        firsts.flat_map(|first| [60, 150].map(|held| (first, ms(held))))
+                    {
                         let mut window = live(&state, delete, t0, opened);
+                        (window.draw, window.timed) = (draw, timed);
                         let clicks = (0..10u32)
-                            .find(|n| !window.click(t0 + first + *n * apart).is_empty())
+                            .find(|n| {
+                                let at = t0 + first + *n * apart;
+                                !window.click_held(at, held).is_empty()
+                            })
                             .map(|n| n + 1);
+                        // Timed as they are handled, on slow frames, they
+                        // may come together by two of those.
+                        let most = if timed || draw.is_zero() { 3 } else { 4 };
                         assert!(
-                            clicks.is_some_and(|clicks| clicks <= 3),
-                            "answered click {clicks:?}, {apart:?} apart from {first:?}, \
-                             {speed:?}, opened by a click: {opened}"
+                            clicks.is_some_and(|clicks| clicks <= most),
+                            "answered click {clicks:?}, {apart:?} apart from {first:?}, held \
+                             {held:?}, {speed:?}, {draw:?} a frame, timed: {timed}, opened by a \
+                             click: {opened}"
                         );
                     }
                 }
             });
         }
+    }
+
+    /// Clicks in quick succession on one spot never confirm a delete,
+    /// however many: nothing seeming to happen on a slow machine, the user
+    /// clicks a card's trash again and again, and the fourth or fifth
+    /// deleted the practice for good. A click on another button meanwhile is
+    /// answered at once, and one on that spot after a short pause.
+    #[test]
+    fn a_run_of_quick_clicks_never_confirms_a_delete() {
+        let ms = Duration::from_millis;
+        let state = DialogState::new(ConfirmDialog::new("Delete?"));
+        let (cancel, delete) = buttons(&state);
+        let t0 = iced::time::Instant::now();
+        for (speed, draw, timed) in windows() {
+            testing::with_system_interval(speed, || {
+                for (apart, held) in [
+                    (100, 10),
+                    (150, 60),
+                    (200, 60),
+                    (250, 10),
+                    (300, 60),
+                    (350, 10),
+                    (350, 60),
+                ] {
+                    let (apart, held) = (ms(apart), ms(held));
+                    for (opened, first) in [
+                        (true, apart.saturating_sub(ms(90))),
+                        (false, ms(10)),
+                        (false, ms(200)),
+                    ] {
+                        let case = format!(
+                            "{apart:?} apart from {first:?}, held {held:?}, {speed:?}, {draw:?} \
+                             a frame, timed: {timed}, opened by a click: {opened}"
+                        );
+                        let run = || {
+                            let mut window = live(&state, delete, t0, opened);
+                            (window.draw, window.timed) = (draw, timed);
+                            let mut at = t0 + first;
+                            for n in 0..15 {
+                                at = t0 + first + n * apart;
+                                let answered = window.click_held(at, held);
+                                assert_eq!(answered, [], "click {}, {case}", n + 1);
+                            }
+                            (window, at)
+                        };
+                        let (mut window, last) = run();
+                        window.point_at(cancel);
+                        let elsewhere = window.click(last + ms(100));
+                        assert_eq!(elsewhere, [Message::Cancel], "elsewhere, {case}");
+                        let (mut window, last) = run();
+                        // Handled up to two frames late, where that is all
+                        // the time there is.
+                        let late = if timed { ms(0) } else { draw * 2 };
+                        let paused = window.click(last + ms(400) + late);
+                        assert_eq!(paused, [Message::Confirm], "a pause, {case}");
+                    }
+                }
+            });
+        }
+    }
+
+    /// Frames so slow that the one from which a press counts as settled is
+    /// drawn long after: clicks well over a double click apart were each
+    /// taken for one of a run. The platform's word for when they came tells
+    /// them from one.
+    #[test]
+    fn slow_frames_make_no_run_of_clicks_far_apart() {
+        let ms = Duration::from_millis;
+        let state = DialogState::new(ConfirmDialog::new("Delete?"));
+        let (_, delete) = buttons(&state);
+        let t0 = iced::time::Instant::now();
+        let mut most = 0;
+        for apart in (600..=800).step_by(25).map(ms) {
+            for first in (0..800).step_by(25).map(ms) {
+                let mut window = live(&state, delete, t0, false);
+                (window.draw, window.timed) = (ms(400), true);
+                let answered = (0..20u32)
+                    .find(|n| !window.click(t0 + first + *n * apart).is_empty())
+                    .expect("answered");
+                most = most.max(answered + 1);
+            }
+        }
+        assert!(most <= 3, "{most} clicks");
     }
 
     /// A click that came too soon asked for the frame at which the dialog
@@ -2544,9 +2703,18 @@ mod tests {
             let mut window = away();
             assert_eq!(window.send(&gained, back), []);
             window.until(back + ms(40));
-            assert_eq!(window.arrived(&[press], back - ms(3)), []);
+            assert_eq!(window.arrived(&[press.clone()], back - ms(3)), []);
             assert_eq!(window.send(&[release(Button::Left)], back + ms(80)), []);
             assert_eq!(window.click(back + ms(250)), [Message::Confirm]);
+            // Its press before the focus.
+            let mut window = away();
+            assert_eq!(window.send(&[press.clone(), gained[0].clone()], back), []);
+            assert_eq!(window.send(&[release(Button::Left)], back + ms(60)), []);
+            assert_eq!(window.click(back + ms(250)), [Message::Confirm]);
+            // The focus never comes: only the first press waits on it.
+            let mut window = away();
+            assert_eq!(window.click(back), []);
+            assert_eq!(window.click(back + ms(600)), [Message::Confirm]);
             // Back by ⌘-Tab: any click counts, and Return.
             let mut window = away();
             assert_eq!(window.send(&gained, back), []);
