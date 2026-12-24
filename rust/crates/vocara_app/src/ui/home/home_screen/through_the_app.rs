@@ -461,8 +461,7 @@ fn a_double_click_on_a_cards_trash_neither_answers_nor_closes_its_delete_dialog(
         // before it is on screen (handed in after its first frame), at
         // once, and as late as a double click's may, or at the frame at
         // which it settles, which it may have come before. Each in a window
-        // of its own: a double click has one second, and somebody who goes
-        // on clicking there is answered (`confirm_dialog::settling`).
+        // of its own: a double click has one second.
         app.on_screen();
         let shown = confirm_dialog::testing::shown(t0);
         let [_, _, on_screen] = confirm_dialog::testing::first_frames(t0);
@@ -487,6 +486,21 @@ fn a_double_click_on_a_cards_trash_neither_answers_nor_closes_its_delete_dialog(
                 second - t0
             );
         }
+        // Nor is any of a run of quick clicks, nothing seeming to happen:
+        // the fourth deleted the practice.
+        last_press::forget();
+        confirm_dialog::testing::opened_by_a_click(at, t0);
+        let mut ui = over(&app, size, at);
+        let ms = std::time::Duration::from_millis;
+        for k in 0..125u32 {
+            let now = t0 + k * ms(16);
+            let _ = ui.simulate([frame(now)]);
+            if k % 12 == 11 {
+                let _ = handled_at(now, || ui.simulate(click_at.clone()));
+            }
+        }
+        let messages: Vec<app::Message> = ui.into_messages().collect();
+        assert!(messages.is_empty(), "{label}, a run: {messages:?}");
         // At the frame after, it has settled, and a click is its answer,
         // the only one.
         last_press::forget();

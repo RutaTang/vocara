@@ -97,8 +97,14 @@ thread_local! {
 pub fn event_time() -> Instant {
     EVENT_TIME
         .with(Cell::get)
-        .or_else(|| gesture::arrival().and_then(|arrival| arrival.time))
+        .or_else(platform_time)
         .unwrap_or_else(Instant::now)
+}
+
+/// When a mouse button's event happened, where the platform tells it: not
+/// when it is handled, however long a slow frame held it back.
+pub fn platform_time() -> Option<Instant> {
+    gesture::arrival().and_then(|arrival| arrival.time)
 }
 
 /// A pan-zoom gesture's arena (`GestureArenaManager`'s for its pointer):
