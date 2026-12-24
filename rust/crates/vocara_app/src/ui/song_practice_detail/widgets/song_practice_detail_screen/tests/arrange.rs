@@ -1557,3 +1557,56 @@ fn a_bus_lane_of_a_name_two_buses_have_says_which_it_is_in_its_tooltip() {
         assert!(tip_reads(h.size, at, h.screen.view(), &tip), "{n}: {tip}");
     }
 }
+
+/// A technique marker picked from its cluster's list has its own menu come
+/// up in the list's place, under the pointer: a double click on the second
+/// of three opened the library, and one on the third asked to remove it.
+#[test]
+fn a_double_click_on_a_clusters_marker_picks_nothing_in_its_menu() {
+    let names = ["Belt", "Growl", "Twang"];
+    let mut t1 = take("t1", "Take 1");
+    t1.technique_markers = names
+        .iter()
+        .zip(1i64..)
+        .map(|(name, n)| TechniqueMarker {
+            id: format!("m{n}"),
+            position_ms: 1000 + n,
+            end_ms: None,
+            technique_id: format!("T{n}"),
+            technique_name: name.to_string(),
+            created_at: at(),
+            updated_at: at(),
+        })
+        .collect();
+    let techniques = names
+        .iter()
+        .zip(1..)
+        .map(|(name, n)| Technique::new(format!("T{n}"), *name, at(), at()))
+        .collect();
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![t1]),
+        techniques,
+        ..Setup::default()
+    });
+    for (name, n) in names.iter().zip(1..) {
+        h.send(Message::Lanes {
+            track_id: "t1".into(),
+            message: analysis_lanes::Message::TechniqueCluster(
+                (1..=3).map(|n| format!("m{n}")).collect(),
+            ),
+        });
+        let entry = h.find(name).expect("listed").bounds().center();
+        let (first, second) = double_click_at(&mut h, entry, Duration::from_millis(200));
+        assert!(
+            matches!(&first[..], [Message::MarkerMenu(MarkerAction::ShowMarker(id))]
+                if *id == format!("m{n}")),
+            "{first:?}"
+        );
+        assert!(second.is_empty(), "{name}: {second:?}");
+        assert!(
+            matches!(h.screen.open_menu(), Some(OpenMenu::Marker { .. })),
+            "its menu is still up"
+        );
+        h.send(Message::DismissMenu);
+    }
+}

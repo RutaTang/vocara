@@ -55,6 +55,7 @@ use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, StudioPrompt};
 use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, no_scrollbar, scrollable};
 use crate::ui::core::widgets::gesture::{any_tap_event, barrier_holds, AnyTap};
 use crate::ui::core::widgets::handed_on;
+use crate::ui::core::widgets::just_placed::{key_of, menu_just_placed};
 use crate::ui::core::widgets::material_tooltip::name_tooltip;
 use crate::ui::core::widgets::studio_text::{studio_text, StudioText};
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::DELETED_TECHNIQUE;
@@ -1357,11 +1358,12 @@ pub struct MenuHost<'a, M> {
     menu: Option<Element<'a, M>>,
     on_dismiss: M,
     anchor: MenuAnchor,
+    which: Option<u64>,
 }
 
 /// Wraps `content`; while `menu` is `Some` it is open at the last press
 /// inside `content`, and a tap outside it or Escape reports `on_dismiss`.
-pub fn menu_host<'a, M>(
+pub fn menu_host<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,
     menu: Option<Element<'a, M>>,
     on_dismiss: M,
@@ -1371,12 +1373,22 @@ pub fn menu_host<'a, M>(
         menu,
         on_dismiss,
         anchor: MenuAnchor::Press,
+        which: None,
     }
 }
 
 impl<M> MenuHost<'_, M> {
     pub fn anchor(mut self, anchor: MenuAnchor) -> Self {
         self.anchor = anchor;
+        self
+    }
+
+    /// `which` its menu is, where a pick in one has another take its place:
+    /// the pick's double click then picks nothing in the next. The menu of a
+    /// technique marker picked from its cluster's list came up under the
+    /// pointer, and the second click opened the library.
+    pub fn showing(mut self, which: impl std::hash::Hash) -> Self {
+        self.which = Some(key_of(which));
         self
     }
 }
@@ -1613,7 +1625,9 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for MenuHost<'a, M> {
 }
 
 impl<'a, M: Clone + 'a> From<MenuHost<'a, M>> for Element<'a, M> {
-    fn from(host: MenuHost<'a, M>) -> Self {
+    fn from(mut host: MenuHost<'a, M>) -> Self {
+        let which = host.which;
+        host.menu = host.menu.map(|menu| menu_just_placed(which, menu));
         Element::new(host)
     }
 }

@@ -228,7 +228,7 @@ pub enum DropZone {
 }
 
 /// The menu the screen holds open (Dart pushed a popup route).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Hash)]
 pub enum OpenMenu {
     /// A lane's menu (its track id).
     Track(String),

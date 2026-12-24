@@ -2911,11 +2911,12 @@ fn the_note_editor_and_the_picker_come_in_and_go_over_150_ms() {
 /// last, as the app draws its dialogs (its clock is the frames it has
 /// handled, and it handles one once the next is drawn): the editor's first
 /// two frames drew it at nothing and its third barely. It takes a press
-/// once three frames have shown it, its card at least half in.
+/// once frames have shown it, its card at least half in, for long enough to
+/// be read.
 #[test]
-fn the_note_editor_takes_no_press_until_three_frames_have_shown_it() {
+fn the_note_editor_takes_no_press_until_frames_have_shown_it_long_enough_to_read() {
     use crate::ui::core::widgets::animated::testing::{Frames, MS};
-    use crate::ui::core::widgets::confirm_dialog::{testing, DialogMotion, SHOWN_FROM};
+    use crate::ui::core::widgets::confirm_dialog::{testing, DialogMotion, READ_TIME, SHOWN_FROM};
     use iced::mouse;
     let mut h = Harness::open(Setup::default());
     h.click(track_row::ADD_NOTE);
@@ -2933,9 +2934,9 @@ fn the_note_editor_takes_no_press_until_three_frames_have_shown_it() {
         IcedEvent::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
         IcedEvent::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
     ];
-    // The frames that have shown it.
-    let mut shown = 0;
-    for k in 1..=20 {
+    // The first frame that showed it.
+    let mut shown = None;
+    for k in 1..=40 {
         // Frame `k` drawn at the time of frame `k - 2`.
         if k > 2 {
             h.send(Message::DialogFrame(frame(k - 2)));
@@ -2947,19 +2948,17 @@ fn the_note_editor_takes_no_press_until_three_frames_have_shown_it() {
         let cancelled = messages
             .iter()
             .any(|m| matches!(m, Message::NoteEditor(note_editor::Message::Cancel)));
-        assert_eq!(
-            cancelled,
-            shown >= 3,
-            "a click after frame {}, {shown} of them showing it",
-            k - 1
-        );
+        // It came after the frame before the last began.
+        let read = shown.is_some_and(|first| frame(k) - 32 * MS >= first + READ_TIME);
+        assert_eq!(cancelled, read, "a click after frame {}", k - 1);
         if cancelled {
-            // The fifth frame drew it short of half in, the sixth past.
-            assert_eq!(k, 9);
+            // The fifth frame drew it short of half in, the sixth past, and
+            // `READ_TIME` is 19 frames on from it.
+            assert_eq!(k, 27);
             return;
         }
         if card >= SHOWN_FROM {
-            shown += 1;
+            shown.get_or_insert(frame(k));
         }
     }
     panic!("no click taken");

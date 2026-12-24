@@ -28,8 +28,16 @@
 //! either. A click on a panel over the window (an open panel's "Open")
 //! came down nowhere the window knows, and a press anywhere on it is kept.
 //! A press anywhere else is meant and goes through at once, as does any
-//! once it has settled, or on a control no click put in place (a key's, or
-//! one there from the start that a test never drew).
+//! once it has settled, or on a control no click put in place (a key's,
+//! however soon after a click, or one there from the start that a test never
+//! drew).
+//!
+//! A slow update may hold the double click's second press with the first's
+//! release: both came to the window before it was built again. That press
+//! went to what was there, and a toggle, the same button under another
+//! `key`, was still pressed as it came into place: let go, it switched back.
+//! So a press it came into place under, if a double click's second, lets go
+//! of what it holds away from everything.
 //!
 //! It times a press by its frames, as the dialog does, not by the press's
 //! time, which is when it was handled where the platform does not tell
@@ -74,11 +82,28 @@ pub fn just_placed<'a, M: 'a>(
         key: key_of(key),
         content: content.into(),
         settle: settle(),
+        menu: false,
+    })
+}
+
+/// [`just_placed`], for a menu a click opened, `key` which it is of those
+/// that open in its place: where it hangs from the pointer, a click on its
+/// first row is taken as soon as it comes
+/// ([`Settle::holds_in_menu`]).
+pub fn menu_just_placed<'a, M: 'a>(
+    key: impl Hash,
+    content: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
+    Element::new(JustPlaced {
+        key: key_of(key),
+        content: content.into(),
+        settle: settle(),
+        menu: true,
     })
 }
 
 /// `key`, hashed.
-fn key_of(key: impl Hash) -> u64 {
+pub fn key_of(key: impl Hash) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     key.hash(&mut hasher);
     hasher.finish()
@@ -89,6 +114,8 @@ struct JustPlaced<'a, M> {
     content: Element<'a, M>,
     /// How long it settles from the click that put it in place.
     settle: Duration,
+    /// Whether it is a menu ([`menu_just_placed`]).
+    menu: bool,
 }
 
 /// A [`just_placed`] widget's state.
@@ -101,16 +128,22 @@ struct State {
     /// The buttons and fingers whose press it kept: their release is kept
     /// too.
     kept: Vec<Pointer>,
+    /// The button or finger held as it came into place whose press was a
+    /// double click's second, and went to what was there before: it lets go
+    /// over nothing.
+    before: Option<Pointer>,
 }
 
 impl State {
     /// Made anew (built after the update a click set off: the window's
     /// last click is the one that put it there).
-    fn new(key: u64) -> Self {
+    fn new(key: u64, settle: Duration) -> Self {
+        let last = last_press::last_click();
         Self {
             key,
-            settle: Settle::after(last_press::last_click()),
+            settle: Settle::after(last),
             kept: Vec::new(),
+            before: last.and_then(|click| click.held_second(settle)),
         }
     }
 
@@ -118,10 +151,14 @@ impl State {
     /// press may still be a double click's second. A pointer over
     /// something above it (an overlay's, a dialog's) is not its, nor is one
     /// beside it (a control that was there all along).
-    fn holds(&self, cursor: mouse::Cursor, bounds: Rectangle) -> bool {
-        cursor
-            .position_over(bounds)
-            .is_some_and(|at| self.settle.holds(Some(at)))
+    fn holds(&self, cursor: mouse::Cursor, bounds: Rectangle, menu: bool) -> bool {
+        cursor.position_over(bounds).is_some_and(|at| {
+            if menu {
+                self.settle.holds_in_menu(at, bounds)
+            } else {
+                self.settle.holds(Some(at))
+            }
+        })
     }
 }
 
@@ -139,7 +176,7 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(State::new(self.key))
+        tree::State::new(State::new(self.key, self.settle))
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -149,7 +186,7 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
     fn diff(&self, tree: &mut Tree) {
         let state = tree.state.downcast_mut::<State>();
         if state.key != self.key {
-            *state = State::new(self.key);
+            *state = State::new(self.key, self.settle);
         }
         tree.diff_children(std::slice::from_ref(&self.content));
     }
@@ -178,7 +215,7 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
         let cursor = if tree
             .state
             .downcast_ref::<State>()
-            .holds(cursor, layout.bounds())
+            .holds(cursor, layout.bounds(), self.menu)
         {
             mouse::Cursor::Unavailable
         } else {
@@ -222,14 +259,18 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
         let mut given = cursor;
         let last = last_press::last_click();
         if let Event::Window(window::Event::RedrawRequested(at)) = event {
-            shell.request_redraw_at(state.settle.frame(*at, self.settle, last, true));
-        } else if let Some(settles) = state.settle.took_in(last, self.settle) {
+            let next = state
+                .settle
+                .frame(*at, self.settle, Duration::ZERO, last, true);
+            shell.request_redraw_at(next);
+        } else if let Some(settles) = state.settle.took_in(last) {
             // The click it settles around let go since it came.
             shell.request_redraw_at(settles);
         }
         if let Some((pointer, true)) = pressed(event) {
             // Pressed again: its last press was let go where this never saw.
             state.kept.retain(|kept| *kept != pointer);
+            state.before = state.before.filter(|before| *before != pointer);
         }
         match pressed(event) {
             // The release of a press it kept, however late.
@@ -237,8 +278,13 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
                 state.kept.retain(|kept| *kept != pointer);
                 return;
             }
+            // Let go, so what it pressed is no longer, but over nothing.
+            Some((pointer, false)) if state.before == Some(pointer) => {
+                state.before = None;
+                given = mouse::Cursor::Unavailable;
+            }
             // Perhaps a double click's second.
-            Some((pointer, true)) if state.holds(cursor, layout.bounds()) => {
+            Some((pointer, true)) if state.holds(cursor, layout.bounds(), self.menu) => {
                 state.kept.push(pointer);
                 shell.capture_event();
                 return;
@@ -248,7 +294,9 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
             // pointer scrolls.
             None if matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. })) => {}
             // Nothing is hovered where nothing takes a press.
-            None if state.holds(cursor, layout.bounds()) => given = mouse::Cursor::Unavailable,
+            None if state.holds(cursor, layout.bounds(), self.menu) => {
+                given = mouse::Cursor::Unavailable
+            }
             None => {}
         }
         self.content.as_widget_mut().update(
@@ -274,7 +322,7 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
         if tree
             .state
             .downcast_ref::<State>()
-            .holds(cursor, layout.bounds())
+            .holds(cursor, layout.bounds(), self.menu)
         {
             return mouse::Interaction::Idle;
         }
@@ -613,5 +661,114 @@ mod tests {
             window.frame_messages(view("b"), &[press(), release()], t0 + 200 * MS)
         });
         assert_eq!(third, [], "another control in its place");
+    }
+
+    /// A toggle, one button that stays the same widget on or off, in a
+    /// window it settled in long ago; the pointer on it.
+    fn toggle<'a>(on: bool) -> Element<'a, Msg> {
+        let target = button(text("Edit")).width(80).height(30);
+        track(container(just_placed(on, target.on_press(Msg::Edit))).padding(10))
+    }
+
+    fn toggle_window(t0: Instant) -> Frames {
+        last_press::forget();
+        let mut window = Frames::new(SIZE);
+        window.point_at(Point::new(50.0, 25.0));
+        let _ = window.drawn(|| toggle(false), t0 - 10 * settle(), t0 - settle());
+        window
+    }
+
+    /// The main thread busy, a double click's second press came with its
+    /// first's release: both went to the button before the page was built
+    /// again, switched. The button was still pressed as it came into place
+    /// under its new key, and let go it switched the toggle back.
+    #[test]
+    fn a_second_press_batched_with_the_firsts_release_does_not_switch_it_back() {
+        let t0 = Instant::now();
+        let mut window = toggle_window(t0);
+        let mut sent = |on: bool, events: &[Event], at: Instant| {
+            handled_at(at, || window.frame_messages(toggle(on), events, at)).1
+        };
+        assert_eq!(sent(false, &[press()], t0), []);
+        let first = sent(false, &[release(), press()], t0 + 200 * MS);
+        assert_eq!(first, [Msg::Edit], "the first click switches it");
+        assert_eq!(sent(true, &[], t0 + 220 * MS), []);
+        assert_eq!(sent(true, &[release()], t0 + 300 * MS), [], "the second");
+        // Nothing of it is left: a click once it has settled is taken, once.
+        let later = t0 + 300 * MS + 2 * settle();
+        for n in 0..3 {
+            assert_eq!(sent(true, &[], later + n * 16 * MS), []);
+        }
+        let later = later + 60 * MS;
+        assert_eq!(sent(true, &[release()], later), []);
+        assert_eq!(sent(true, &[press(), release()], later), [Msg::Edit]);
+    }
+
+    /// The main thread busy for longer still, both clicks of the double
+    /// click came at once: the button took both, and what it switched it
+    /// switched back. The run loop holds the second back until the page is
+    /// built again, and it settles there as ever.
+    #[test]
+    fn a_double_click_in_one_batch_switches_a_toggle_once() {
+        let t0 = Instant::now();
+        let mut window = toggle_window(t0);
+        let mut events = vec![press(), release(), press(), release()];
+        let (mut on, mut switched, mut at) = (false, 0, t0);
+        while !events.is_empty() {
+            let (messages, held) = handled_at(at, || window.pass(toggle(on), &events, at));
+            assert!(held.len() < events.len(), "each pass handles some");
+            for _ in messages {
+                on = !on;
+                switched += 1;
+            }
+            events = held;
+            at += 16 * MS;
+        }
+        assert_eq!((on, switched), (true, 1));
+    }
+
+    /// A click whose press came down before the toggle was switched by
+    /// something else is still a click: it was no double click's second.
+    #[test]
+    fn a_click_held_as_it_is_switched_by_something_else_is_taken() {
+        let t0 = Instant::now();
+        let mut window = toggle_window(t0);
+        let mut sent = |on: bool, events: &[Event], at: Instant| {
+            handled_at(at, || window.frame_messages(toggle(on), events, at)).1
+        };
+        // The last click long over, then one near it.
+        let last = t0 - 2 * settle();
+        assert_eq!(sent(false, &[press(), release()], last), [Msg::Edit]);
+        assert_eq!(sent(false, &[press()], t0), []);
+        assert_eq!(sent(true, &[], t0 + 50 * MS), []);
+        assert_eq!(sent(true, &[release()], t0 + 100 * MS), [Msg::Edit]);
+    }
+
+    /// Edit clicked, closed again by Escape, then clicked again within a
+    /// double click's interval: what is there the key put there, and the
+    /// click is meant. It was held as the second of a double click the key
+    /// had come between.
+    #[test]
+    fn a_click_on_what_a_key_put_there_is_taken_however_soon() {
+        use iced::keyboard::{key::Named, Key};
+        let t0 = Instant::now();
+        let mut window = toggle_window(t0);
+        let mut sent = |on: bool, events: &[Event], at: Instant| {
+            handled_at(at, || window.frame_messages(toggle(on), events, at)).1
+        };
+        assert_eq!(sent(false, &[press(), release()], t0), [Msg::Edit]);
+        let _ = sent(true, &[], t0 + 16 * MS);
+        let escape = iced_test::simulator::press_key(Key::Named(Named::Escape), None);
+        let _ = sent(true, &[escape], t0 + 150 * MS);
+        for at in [170, 186, 202] {
+            let _ = sent(false, &[], t0 + at * MS);
+        }
+        let again = sent(false, &[press(), release()], t0 + 250 * MS);
+        assert_eq!(again, [Msg::Edit]);
+        // Before it is on screen too.
+        let escape = iced_test::simulator::press_key(Key::Named(Named::Escape), None);
+        let _ = sent(true, &[escape], t0 + 270 * MS);
+        let again = sent(false, &[press(), release()], t0 + 290 * MS);
+        assert_eq!(again, [Msg::Edit], "at once");
     }
 }

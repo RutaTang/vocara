@@ -172,14 +172,14 @@ pub fn fmt_date(d: &DateTime) -> String {
 // ---------------------------------------------------------------- messages
 
 /// A mixer channel the inspector shows: a take or an FX bus.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Channel {
     Track(String),
     Bus(String),
 }
 
 /// Which of the strip's menus is open.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum InspectorMenu {
     /// The Output pop-up's destinations.
     Output(Channel),
