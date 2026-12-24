@@ -73,7 +73,7 @@ use vocara_model::util::dart_num::round_to_i64;
 
 use super::pitch_lane::{note_vibrato_of, pitch_in_tune_percent, pitch_notes_of, PitchNote};
 use super::track_context_menu::{
-    menu_host, studio_menu, MenuAnchor, StudioMenuItem, MENU_ANCHOR_BELOW_DY,
+    menu_host, studio_menu, BusSubtitles, MenuAnchor, StudioMenuItem, MENU_ANCHOR_BELOW_DY,
 };
 use super::track_row::{bus_color, take_color};
 use super::voiceprint_view;
@@ -408,6 +408,9 @@ pub struct Inspector<'a> {
     pub selected_bus: Option<&'a FxBus>,
     /// `vm.mixer.fxBuses`.
     pub fx_buses: &'a [Arc<FxBus>],
+    /// Every take of the practice, for what tells two buses of one name
+    /// apart in the menus ([`BusSubtitles`]).
+    pub takes: &'a [Arc<AudioTrack>],
     /// `vm.mixer.supportsEffects`: whether the engine runs the inserts.
     pub supports_effects: bool,
     /// `vm.versions.active?.name`.
@@ -1364,6 +1367,9 @@ fn routing_rows<'a, M: Clone + 'a>(
 ) -> RoutingRows<'a, M> {
     let sends = strip.sends;
     let channel = &strip.channel;
+    // Of every bus, not of those a menu offers: "1 of 2" is the same bus in
+    // each of them.
+    let told_apart = || BusSubtitles::of(insp.fx_buses, insp.takes);
     let mut rows: Vec<Element<'a, M>> = Vec::new();
     for (i, send) in sends.iter().enumerate() {
         let menu = InspectorMenu::RetargetSend(channel.clone(), i);
@@ -1371,10 +1377,12 @@ fn routing_rows<'a, M: Clone + 'a>(
             insp,
             &menu,
             || {
+                let told = told_apart();
                 retarget_options(sends, i, strip.dest, &strip.targets)
                     .iter()
                     .map(|b| {
                         StudioMenuItem::new(b.name.clone(), on(channel.retarget_send(i, &b.id)))
+                            .subtitle_maybe(told.get(b))
                             .selected(b.id == send.bus_id)
                     })
                     .collect()
@@ -1437,9 +1445,13 @@ fn routing_rows<'a, M: Clone + 'a>(
             insp,
             &menu,
             || {
+                let told = told_apart();
                 addable
                     .iter()
-                    .map(|b| StudioMenuItem::new(b.name.clone(), on(channel.add_send(&b.id))))
+                    .map(|b| {
+                        StudioMenuItem::new(b.name.clone(), on(channel.add_send(&b.id)))
+                            .subtitle_maybe(told.get(b))
+                    })
                     .collect()
             },
             SEND_MENU_WIDTH,
@@ -1456,11 +1468,13 @@ fn routing_rows<'a, M: Clone + 'a>(
         insp,
         &menu,
         || {
+            let told = told_apart();
             let mut items =
                 vec![StudioMenuItem::new(MASTER, on(strip.channel.route(None)))
                     .selected(dest.is_none())];
             items.extend(strip.outputs.iter().map(|b| {
                 StudioMenuItem::new(b.name.clone(), on(strip.channel.route(Some(&b.id))))
+                    .subtitle_maybe(told.get(b))
                     .selected(dest == Some(b.id.as_str()))
             }));
             items

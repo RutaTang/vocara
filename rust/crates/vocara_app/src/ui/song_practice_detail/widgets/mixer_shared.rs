@@ -37,14 +37,14 @@ use iced::{
 
 use super::track_context_menu::{MenuRow as StudioRow, SELECTED_CHECK};
 use crate::ui::core::icons::{self, Icon};
-use crate::ui::core::theme::{self, height, radius, type_scale, Studio};
+use crate::ui::core::theme::{self, font, height, radius, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable};
 use crate::ui::core::widgets::gesture::{any_tap_event, barrier_holds, AnyTap};
 use crate::ui::core::widgets::handed_on;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon_stroked};
 use crate::ui::core::widgets::material_tooltip::name_tooltip;
-use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::core::widgets::studio_text::{line_width, studio_text};
 use crate::ui::core::widgets::wrap::Wrap;
 
 // ------------------------------------------------------------- pop-up face
@@ -573,9 +573,9 @@ impl<'a, M: Clone + 'a> PopupMenu<'a, M> {
 pub const MENU_MAX_WIDTH: f32 = 360.0;
 
 /// The width a menu of `items` takes: `width`, or wider, up to
-/// [`MENU_MAX_WIDTH`], where its longest row needs it (a row's label, its
-/// 14 px inset either side, the check column on a menu with a current item,
-/// and the card's outline). At a fixed 160 px, a bus named "Long Reverb
+/// [`MENU_MAX_WIDTH`], where its longest row needs it (a row's label or its
+/// subtitle, its 14 px inset either side, the check column on a menu with a
+/// current item, and the card's outline). At a fixed 160 px, a bus named "Long Reverb
 /// Hall Bus Name" and its copy both read "Long Reverb H…".
 pub fn menu_width<M>(items: &[MenuItem<M>], width: f32) -> f32 {
     let checks = items.iter().any(|i| i.selected);
@@ -590,7 +590,10 @@ pub fn menu_width<M>(items: &[MenuItem<M>], width: f32) -> f32 {
         .iter()
         .map(|item| {
             let (_, font) = label_style(item);
-            crate::ui::core::widgets::studio_text::line_width(&item.label, 13.0, font)
+            let subtitle = item.subtitle.as_deref().map_or(0.0, |subtitle| {
+                line_width(subtitle, SUBTITLE_SIZE, font::REGULAR)
+            });
+            line_width(&item.label, 13.0, font).max(subtitle)
         })
         .fold(0.0f32, f32::max);
     (longest.ceil() + chrome).clamp(width, MENU_MAX_WIDTH.max(width))
@@ -1274,6 +1277,9 @@ pub(crate) fn reveal_current<M>(
 const CHECK_COLUMN: f32 = 14.0;
 const CHECK_GAP: f32 = 10.0;
 
+/// A row's subtitle's text size.
+const SUBTITLE_SIZE: f32 = 10.5;
+
 /// A row label's line (13 px text, line height 1.3), which the check is
 /// centred on.
 const LABEL_LINE: f32 = 13.0 * 1.3;
@@ -1328,7 +1334,7 @@ impl<'a, M: Clone + 'a> MenuRow<'a, M> {
         if let Some(subtitle) = item.subtitle {
             labels = labels.push(Space::new().height(2)).push(
                 text(subtitle)
-                    .size(10.5)
+                    .size(SUBTITLE_SIZE)
                     .line_height(1.3)
                     .color(Studio::TEXT_FAINT),
             );

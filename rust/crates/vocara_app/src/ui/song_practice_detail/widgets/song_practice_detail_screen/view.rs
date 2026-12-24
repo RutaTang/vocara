@@ -384,6 +384,7 @@ impl SongPracticeDetailScreen {
             selected_track,
             selected_bus,
             fx_buses: &practice.fx_buses,
+            takes: &practice.vocal_tracks,
             supports_effects: vm.mixer().supports_effects(),
             active_interpretation: practice.active_version().map(|v| v.name.as_str()),
             open_menu: match &self.menu {
@@ -437,6 +438,7 @@ impl SongPracticeDetailScreen {
             let mixer = MixerStrip {
                 tracks: &self.shown.mixer_tracks,
                 buses: &practice.fx_buses,
+                takes: &practice.vocal_tracks,
                 supports_effects: vm.mixer().supports_effects(),
                 selected_track_id: vm.selected_track_id(),
                 selected_bus_id: vm.selected_bus_id(),

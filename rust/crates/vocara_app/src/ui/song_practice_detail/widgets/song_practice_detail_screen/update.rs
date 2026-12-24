@@ -2211,6 +2211,7 @@ impl SongPracticeDetailScreen {
             selected_track: selected.as_deref(),
             selected_bus: None,
             fx_buses: &[],
+            takes: &[],
             supports_effects: false,
             active_interpretation: None,
             open_menu: None,

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use vocara_model::models::audio_fx::{FxKind, ReverbSettings, TrackFx, TrackSend, SEND_OFF_DB};
-use vocara_model::models::audio_track::{AudioClip, AudioTrack, AudioTrackKind};
+use vocara_model::models::audio_track::{AudioClip, AudioTrack, AudioTrackKind, TAKE_COLORS};
 use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::practice_note::PracticeNote;
 use vocara_model::models::song_practice::SongPractice;
@@ -1015,6 +1015,24 @@ fn create_bus_appends_a_default_named_bus_and_selects_it_through_the_host_hook()
     assert_eq!(h.practice().fx_buses.len(), 3);
     assert_eq!(h.practice().fx_buses[2].name, "Bus 3");
     assert_eq!(h.s.selected_buses, [id]);
+}
+
+// Every new bus showed the one colour of a bus with none: lanes, strips and
+// the inspector told them apart by name alone.
+#[test]
+fn a_new_bus_gets_the_next_colour_of_the_palette() {
+    let [coral, ochre, _, periwinkle, lilac] = TAKE_COLORS;
+    let mut h = host(vec![], vec![]);
+    for _ in 0..4 {
+        h.create_bus("");
+    }
+    let colors: Vec<_> = h
+        .practice()
+        .fx_buses
+        .iter()
+        .map(|b| b.color_value)
+        .collect();
+    assert_eq!(colors, [periwinkle, lilac, coral, ochre].map(Some));
 }
 
 #[test]

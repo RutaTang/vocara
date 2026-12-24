@@ -1313,19 +1313,19 @@ impl MixerController {
     ) -> Option<(String, SaveRequest)> {
         let practice = host.practice()?;
         let trimmed = one_line(name);
-        let bus = FxBus::new(
-            new_id(),
-            if trimmed.is_empty() {
-                Self::unused_bus_name(
-                    &practice.fx_buses,
-                    |n| format!("Bus {n}"),
-                    practice.fx_buses.len() as i64 + 1,
-                )
-            } else {
-                trimmed
-            },
-            TrackFx::flat(),
-        );
+        let name = if trimmed.is_empty() {
+            Self::unused_bus_name(
+                &practice.fx_buses,
+                |n| format!("Bus {n}"),
+                practice.fx_buses.len() as i64 + 1,
+            )
+        } else {
+            trimmed
+        };
+        let bus = FxBus {
+            color_value: Some(practice.next_bus_color()),
+            ..FxBus::new(new_id(), name, TrackFx::flat())
+        };
         let id = bus.id.clone();
         let mut fx_buses = practice.fx_buses.clone();
         fx_buses.push(Arc::new(bus));

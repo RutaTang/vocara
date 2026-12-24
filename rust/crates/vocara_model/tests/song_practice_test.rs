@@ -399,6 +399,36 @@ fn a_new_take_gets_the_colour_after_the_newest_takes() {
     assert_eq!(p.next_take_color(), periwinkle);
 }
 
+#[test]
+fn a_new_bus_gets_the_colour_after_the_last_buss_no_bus_wears() {
+    let [coral, ochre, sage, periwinkle, lilac] = TAKE_COLORS;
+    let next = |colors: &[Option<i64>]| {
+        let mut p = practice_of(Vec::new());
+        p.fx_buses = colors
+            .iter()
+            .enumerate()
+            .map(|(i, color)| {
+                Arc::new(FxBus {
+                    color_value: *color,
+                    ..FxBus::new(format!("b{i}"), format!("Bus {i}"), TrackFx::flat())
+                })
+            })
+            .collect();
+        p.next_bus_color()
+    };
+    assert_eq!(next(&[]), periwinkle, "what a bus with none shows");
+    // One from before new ones were given a colour counts as periwinkle.
+    assert_eq!(next(&[None]), lilac);
+    assert_eq!(next(&[Some(periwinkle), Some(lilac)]), coral);
+    // Past the ones worn: after sage, periwinkle and lilac are the others'.
+    assert_eq!(next(&[None, Some(lilac), Some(sage)]), coral);
+    // One off the palette starts it over.
+    assert_eq!(next(&[Some(0xFF00_FF00)]), coral);
+    // All worn: the one after the last bus's.
+    let worn = [coral, ochre, sage, periwinkle, lilac].map(Some);
+    assert_eq!(next(&worn), coral);
+}
+
 // A second copy of Take 1 got the colour after the first copy's, which came
 // round to Take 1's own: a take placed among others passes over the colours
 // it is to avoid (its source's, its neighbours').
