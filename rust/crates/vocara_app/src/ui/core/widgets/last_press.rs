@@ -81,6 +81,10 @@ pub struct Click {
     pub released: Option<Instant>,
     /// Whether a key went down since it ended.
     pub keyed: bool,
+    /// How long after the click before it ended this one came down, near
+    /// where that one did, if that one may have gone on: a double click's
+    /// second, if within its interval.
+    pub follows: Option<Duration>,
     /// What pressed it, whose release lets it go.
     by: Option<Pointer>,
 }
@@ -89,6 +93,33 @@ impl Click {
     /// When it ended: its release, or its press while it is held.
     pub fn ended(&self) -> Instant {
         self.released.unwrap_or(self.at)
+    }
+
+    /// The button or finger that still holds it, if it is a double click's
+    /// second, `interval` long: what that double click's first set off may
+    /// have taken the place of what it came down on.
+    pub fn held_second(&self, interval: Duration) -> Option<Pointer> {
+        let held = self.by.filter(|_| self.released.is_none());
+        held.filter(|_| self.follows.is_some_and(|gap| gap < interval))
+    }
+
+    /// Whether what came up after it may be its doing, and a press near it
+    /// its double click's second: no key went down since (what came up is
+    /// the key's).
+    fn may_go_on(&self) -> bool {
+        !self.keyed
+    }
+
+    /// Whether the pointer, at `at`, is where its double click's second
+    /// would come down: within [`DRIFT_SLOP`] of it, or
+    /// [`DOUBLE_TAP_SLOP`] of a finger's, whose second tap lands further
+    /// off. One the window never saw came down anywhere.
+    fn near(&self, at: Option<Point>) -> bool {
+        match (self.position, at) {
+            (Some(press), Some(at)) if self.finger => at.distance(press) <= DOUBLE_TAP_SLOP,
+            (Some(press), Some(at)) => at.distance(press) < DRIFT_SLOP,
+            _ => true,
+        }
     }
 }
 
@@ -108,6 +139,14 @@ struct Seen {
 impl Seen {
     fn click(&mut self, by: Option<Pointer>, position: Option<Point>, released: Option<Instant>) {
         let at = tap_time();
+        let follows = self.click.and_then(|last| match last.released {
+            // Taken in twice: an overlay it came to did not take it.
+            None if last.by == by => last.follows,
+            Some(ended) if last.position.is_some() && last.may_go_on() && last.near(position) => {
+                Some(at.saturating_duration_since(ended))
+            }
+            _ => None,
+        });
         self.clicks += 1;
         self.click = Some(Click {
             serial: self.clicks,
@@ -116,6 +155,7 @@ impl Seen {
             finger: matches!(by, Some(Pointer::Finger(_))),
             released,
             keyed: false,
+            follows,
             by,
         });
     }
@@ -220,8 +260,9 @@ pub fn saw(event: &Event, cursor: mouse::Cursor) {
 ///
 /// A click may have put it there if it ended within `settle` (a double
 /// click's interval) before the first frame began ([`opened`]), or is still
-/// held: the second press of its double click comes within `settle` of its
-/// end, and any press it takes once it is on screen came after that frame.
+/// held, and no key went down since (what came up is the key's): the second
+/// press of its double click comes within `settle` of its end, and any press
+/// it takes once it is on screen came after that frame.
 /// It settles until `settle` after that frame, or after the click's release
 /// where that comes later (a click held as it came up), and a press it gets
 /// is settled if the frame before began by then ([`settling`]). Before it
@@ -363,22 +404,11 @@ impl Settle {
     /// there (one that came down somewhere, near which only a double click's
     /// second lands, or any that may have opened it).
     pub fn holds(&self, at: Option<Point>) -> bool {
-        let placed = self.settles.is_some() || self.click.is_some_and(|c| c.position.is_some());
-        self.near(at) && (self.settling() || !self.seen() && placed)
-    }
-
-    /// Whether the pointer, at `at`, is where the click's double click's
-    /// second would come down: within [`DRIFT_SLOP`] of it, or
-    /// [`DOUBLE_TAP_SLOP`] of a finger's, whose second tap lands further
-    /// off. A click the window never saw came down anywhere, unless a key
-    /// went down since: then what came up is the key's.
-    fn near(&self, at: Option<Point>) -> bool {
-        self.click.is_some_and(|click| match (click.position, at) {
-            (Some(press), Some(at)) if click.finger => at.distance(press) <= DOUBLE_TAP_SLOP,
-            (Some(press), Some(at)) => at.distance(press) < DRIFT_SLOP,
-            (Some(_), None) => true,
-            (None, _) => !click.keyed,
-        })
+        let Some(click) = self.click.filter(Click::may_go_on) else {
+            return false;
+        };
+        let placed = self.settles.is_some() || click.position.is_some();
+        click.near(at) && (self.settling() || !self.seen() && placed)
     }
 }
 
@@ -391,10 +421,10 @@ impl Settle {
 /// dialog that came up on its own much later): it settled for up to 1.5 s
 /// all the same, deaf to clicks on what the user could read.
 pub fn opened(click: &Click, at: Instant, settle: Duration) -> bool {
-    // After a key what came up may well be the key's: what settles around a
-    // click settles only near it, but around a click the window never saw
-    // nothing in it would take a click.
-    if click.keyed && click.position.is_none() {
+    // After a key a click near the last one is no double click's second:
+    // Edit clicked, closed again by Escape, then clicked again was held as
+    // if the first click had put it there.
+    if !click.may_go_on() {
         return false;
     }
     click.released.is_none() || at.saturating_duration_since(click.ended()) < settle

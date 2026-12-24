@@ -851,10 +851,10 @@ pub const READ_TIME: Duration = Duration::from_millis(300);
 /// whose second tap lands further off. A click on a panel over the window
 /// (an open panel's "Open") came down nowhere the window knows: the whole
 /// dialog settles.
-/// A press anywhere else is meant, as is any on a dialog a key opened or
-/// one that came up on its own (a sync conflict, a finished job) an
-/// interval or more after the last click ended, or after a key that
-/// followed a panel's: those settled too, for up to 1.5 s, and a user who
+/// A press anywhere else is meant, as is any on a dialog a key opened (or
+/// that came up after one, however soon after a click) or one that came up
+/// on its own (a sync conflict, a finished job) an interval or more after
+/// the last click ended: those settled too, for up to 1.5 s, and a user who
 /// had read one lost the click that answered it.
 ///
 /// While it settles, a press near that one reaches nothing in it, and
