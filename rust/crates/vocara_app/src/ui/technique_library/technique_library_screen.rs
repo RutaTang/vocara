@@ -82,7 +82,7 @@ use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip}
 use crate::ui::core::widgets::on_escape::on_escape_back;
 use crate::ui::core::widgets::studio_button::studio_button;
 use crate::ui::core::widgets::studio_hint::spinner;
-use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::core::widgets::studio_text::{line_width, studio_text};
 use crate::ui::core::widgets::text_field::text_input;
 use crate::ui::core::widgets::toolbar;
 use crate::ui::home::widgets::practice_project_card::{card_look, FILL_HOVERED};
@@ -124,8 +124,12 @@ pub const CARD_HEIGHT: f32 = 104.0;
 pub const CARD_SPACING: f32 = 16.0;
 /// At most this many tags show on a card, then a "+N" marker.
 pub const MAX_CHIPS: usize = 3;
-/// The widest a tag on a card gets before it is ellipsized.
-pub const TAG_MAX_WIDTH: f32 = 112.0;
+/// The space between a card's tags, and before their "+N".
+const TAG_SPACING: f32 = 4.0;
+/// A tag's padding, at each side of its text.
+const TAG_PADDING: f32 = 6.0;
+/// The padding at each side of a card's "+N".
+const TAG_COUNT_PADDING: f32 = 2.0;
 
 /// How far a card's name stops short of its padding, for the trash its
 /// hover shows at the top right: 6 px in, a panel button wide, 4 px clear
@@ -1058,7 +1062,7 @@ fn grid(screen: &TechniqueLibraryScreen) -> Element<'_, Message> {
 /// A technique's card (`DESIGN.md`, Cards, as the library's): its name,
 /// its summary and its tags, lifting under the pointer over 120 ms, its
 /// trash at the top right while hovered.
-fn card<'a>(t: &'a Technique, vm: &TechniqueLibraryViewModel) -> Element<'a, Message> {
+fn card<'a>(t: &'a Technique, vm: &'a TechniqueLibraryViewModel) -> Element<'a, Message> {
     let tap = button(card_face(t, vm))
         .padding(0)
         .width(Length::Fill)
@@ -1094,7 +1098,7 @@ fn card<'a>(t: &'a Technique, vm: &TechniqueLibraryViewModel) -> Element<'a, Mes
 /// The card's content: the name (13 px semibold), the summary (12 px
 /// `TEXT_SECONDARY`, two lines at most), then the tags and, at the right,
 /// the examples it has (an audio or video glyph and their count).
-fn card_face<'a>(t: &'a Technique, vm: &TechniqueLibraryViewModel) -> Element<'a, Message> {
+fn card_face<'a>(t: &'a Technique, vm: &'a TechniqueLibraryViewModel) -> Element<'a, Message> {
     // Short of the trash the hovered card shows at its top right (6 in,
     // a panel button wide, 4 clear of the name), so a long name keeps its
     // "…": it ran on under the trash, cut through a letter.
@@ -1126,10 +1130,9 @@ fn card_face<'a>(t: &'a Technique, vm: &TechniqueLibraryViewModel) -> Element<'a
     };
     let mut meta = Row::new()
         .push(
-            container(tag_row(&t.tags, vm))
+            responsive(move |room| tag_row(&t.tags, vm, room.width))
                 .width(Length::Fill)
-                .height(TAG_HEIGHT)
-                .clip(true),
+                .height(TAG_HEIGHT),
         )
         .height(TAG_HEIGHT)
         .align_y(Vertical::Center);
@@ -1176,23 +1179,59 @@ fn card_face<'a>(t: &'a Technique, vm: &TechniqueLibraryViewModel) -> Element<'a
     .into()
 }
 
-/// The tags on a card: up to three, then a "+N" overflow marker, on one
-/// line (a tag past the row's end is ellipsized). Tapping one filters the
-/// library to it; tapping the one it is filtered by shows every technique,
-/// which that chip's tooltip says. The tag it is filtered by comes first:
-/// fourth or later, it was hidden in "+N", and the card showed neither why
-/// it matched nor the chip that clears the filter.
-fn tag_row<'a>(tags: &'a [String], vm: &TechniqueLibraryViewModel) -> Element<'a, Message> {
-    let mut row = Row::new().spacing(4).align_y(Vertical::Center);
+/// How many of `tags` a card shows whole in a row `room` wide, at most
+/// [`MAX_CHIPS`]: the first ones, as many as leave a "+N" for the rest its
+/// place.
+fn whole_tags(tags: &[&String], room: f32) -> usize {
+    let mut chips = 0.0;
+    let mut fit = 0;
+    for (i, tag) in tags.iter().take(MAX_CHIPS).enumerate() {
+        let text = line_width(tag, type_scale::LABEL, font::REGULAR);
+        chips += text + 2.0 * TAG_PADDING;
+        let count = count_width(tags.len() - (i + 1));
+        // The row sums its widths in `f32`.
+        if chips + i as f32 * TAG_SPACING + count <= room + 0.01 {
+            fit = i + 1;
+        }
+    }
+    fit
+}
+
+/// The room a card's "+N" for `hidden` tags takes, the space before it
+/// included; none with nothing hidden.
+fn count_width(hidden: usize) -> f32 {
+    if hidden == 0 {
+        return 0.0;
+    }
+    let text = line_width(&format!("+{hidden}"), type_scale::LABEL, font::REGULAR);
+    TAG_SPACING + 2.0 * TAG_COUNT_PADDING + text.ceil()
+}
+
+/// The tags on a card, in a row `room` wide: the first ones that fit whole
+/// ([`whole_tags`]), then a "+N" counting the rest. The first shows even
+/// where it does not fit, cut to the row ([`tag_chip`]). Laid out one after
+/// the other, long tags left the last chip a sliver and the "+N" no room.
+/// Tapping one filters the library to it; tapping the one it is filtered by
+/// shows every technique, which that chip's tooltip says. The tag it is
+/// filtered by comes first: fourth or later, it was hidden in "+N", and the
+/// card showed neither why it matched nor the chip that clears the filter.
+fn tag_row<'a>(
+    tags: &'a [String],
+    vm: &TechniqueLibraryViewModel,
+    room: f32,
+) -> Element<'a, Message> {
+    let mut row = Row::new().spacing(TAG_SPACING).align_y(Vertical::Center);
     let mut tags: Vec<&String> = tags.iter().collect();
     if let Some(at) = tags.iter().position(|tag| vm.is_tag_active(tag)) {
         let active = tags.remove(at);
         tags.insert(0, active);
     }
-    let count = tags.len();
-    for tag in tags.into_iter().take(MAX_CHIPS) {
+    let shown = whole_tags(&tags, room).max(1).min(tags.len());
+    let hidden = tags.len() - shown;
+    let widest = (room - count_width(hidden)).max(0.0);
+    for tag in tags.into_iter().take(shown) {
         let active = vm.is_tag_active(tag);
-        let chip = container(tag_chip(tag, active)).max_width(TAG_MAX_WIDTH);
+        let chip = container(tag_chip(tag, active)).max_width(widest);
         row = row.push(if active {
             // While it cuts its tag, the tip reads the tag whole as well,
             // as every other chip's does: "Show all techniques" alone
@@ -1205,17 +1244,16 @@ fn tag_row<'a>(tags: &'a [String], vm: &TechniqueLibraryViewModel) -> Element<'a
             with_whole_tag(chip, tag)
         });
     }
-    let overflow = count.saturating_sub(MAX_CHIPS);
-    if overflow > 0 {
+    if hidden > 0 {
         row = row.push(
             container(
-                studio_text(format!("+{overflow}"))
+                studio_text(format!("+{hidden}"))
                     .size(type_scale::LABEL)
                     .line_height(iced::Pixels(type_scale::LINE))
-                    .tabular()
+                    .font(font::REGULAR)
                     .color(Studio::TEXT_FAINT),
             )
-            .padding([0, 2]),
+            .padding([0.0, TAG_COUNT_PADDING]),
         );
     }
     row.into()
@@ -1253,12 +1291,13 @@ fn tag_chip(label: &str, active: bool) -> Element<'_, Message> {
             studio_text(label)
                 .size(type_scale::LABEL)
                 .line_height(iced::Pixels(type_scale::LINE))
+                .font(font::REGULAR)
                 .ellipsis_middle(),
         )
         .center_y(Length::Fill),
     )
     .height(TAG_HEIGHT)
-    .padding([0, 6])
+    .padding([0.0, TAG_PADDING])
     .clip(true)
     .style(move |_, status| {
         let hovered = matches!(
