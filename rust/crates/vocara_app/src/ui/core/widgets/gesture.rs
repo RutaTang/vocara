@@ -43,6 +43,17 @@ pub const DOUBLE_TAP_SLOP: f32 = 100.0;
 /// click's second, as iced's `mouse::Click` counts ([`Click`]).
 pub const CLICK_SLOP: f32 = 6.0;
 
+/// How near a click a press counts as its double click's second to what
+/// that click has just put there, which then takes none of it
+/// (`last_press::Settle`: a dialog, a control that took another's place).
+/// Wider than [`CLICK_SLOP`], by which a double click is counted: a hand on
+/// a trackpad drifts 10 to 18 px between the two, and at 6 px a drifted
+/// double click on the technique editor's Save asked to delete what it had
+/// just saved, and one on a card's trash closed the dialog it had opened.
+/// Narrower than the step from a toolbar's button to the next one's (28 px
+/// and their gap), where a click is meant.
+pub const DRIFT_SLOP: f32 = 24.0;
+
 /// `kTouchSlop`: how far a tap may travel from where it went down and still
 /// be a tap (the pre-accept slop of `PrimaryPointerGestureRecognizer`, which
 /// a barrier's tap recognizer is). Flutter's desktop gesture settings set no
