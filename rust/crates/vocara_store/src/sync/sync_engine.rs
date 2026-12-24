@@ -346,6 +346,12 @@ pub type RemoteAppliedSink = Arc<dyn Fn(&RemoteApplied) + Send + Sync>;
 /// write. A failing hook kills the transaction, proving atomicity.
 pub type PageCommitHook = Arc<dyn Fn(&FetchPage) -> Result<()> + Send + Sync>;
 
+/// Test-only seam: runs in [`SyncEngine::run_exclusive`] just before it
+/// queues for the serial section, on the calling thread. Whatever the caller
+/// took on its way there (a lock, the write gate) is held by then, so a test
+/// that waits for this hook knows the caller is in line without sleeping.
+pub type ExclusiveQueueHook = Arc<dyn Fn() + Send + Sync>;
+
 /// The collaborators of a [`SyncEngine`] (Dart's required constructor
 /// arguments).
 pub struct SyncEngineParts {
@@ -388,6 +394,10 @@ pub struct SyncEngineOptions {
     /// Test-only seam: runs INSIDE each page's transaction, after the token
     /// write.
     pub debug_before_page_commit: Option<PageCommitHook>,
+    /// Test-only seam: runs just before [`SyncEngine::run_exclusive`] queues
+    /// for the serial section (see [`ExclusiveQueueHook`]).
+    #[doc(hidden)]
+    pub debug_before_exclusive_queue: Option<ExclusiveQueueHook>,
 }
 
 impl Default for SyncEngineOptions {
@@ -400,6 +410,7 @@ impl Default for SyncEngineOptions {
             drain_limit: 500,
             timers: None,
             debug_before_page_commit: None,
+            debug_before_exclusive_queue: None,
         }
     }
 }
@@ -450,6 +461,7 @@ struct Inner {
     transport: Arc<dyn SyncTransport>,
     timers: SyncTimerFactory,
     debug_before_page_commit: Option<PageCommitHook>,
+    debug_before_exclusive_queue: Option<ExclusiveQueueHook>,
     on_remote_applied: Option<RemoteAppliedSink>,
     quiet_window: Duration,
     max_wait: Duration,
@@ -616,6 +628,7 @@ impl SyncEngine {
                 transport: parts.transport,
                 timers: options.timers.unwrap_or_else(|| Arc::new(real_timer)),
                 debug_before_page_commit: options.debug_before_page_commit,
+                debug_before_exclusive_queue: options.debug_before_exclusive_queue,
                 on_remote_applied: options.on_remote_applied,
                 quiet_window: options.quiet_window,
                 max_wait: options.max_wait,
@@ -643,6 +656,9 @@ impl SyncEngine {
     /// run's half-delivered aggregate (see [`SyncEngine::pump_pull`] for why
     /// repairing one manufactures intent). [op] must not pump this engine.
     pub fn run_exclusive<T>(&self, op: impl FnOnce() -> T) -> T {
+        if let Some(hook) = &self.inner.debug_before_exclusive_queue {
+            hook();
+        }
         let _serial = self.inner.serial.lock();
         op()
     }
