@@ -121,7 +121,7 @@
 use crate::core::event;
 use crate::core::mouse;
 use crate::core::time::{Duration, Instant};
-use crate::core::{Event, Point, Vector, keyboard, touch};
+use crate::core::{Event, Point, Vector, input_method, keyboard, touch};
 use crate::runtime::user_interface;
 
 use std::cell::Cell;
@@ -316,13 +316,23 @@ fn is_wheel(event: &Event) -> bool {
     matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. }))
 }
 
-/// Whether `event` is a key's press, or a repeat of it.
-fn is_key_press(event: &Event) -> bool {
-    matches!(event, Event::Keyboard(keyboard::Event::KeyPressed { .. }))
+/// Whether `event` is typing: a key's press, or a repeat of it, or the text
+/// an input method makes of keys, or of none (dictation, the emoji picker).
+fn is_typing(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Keyboard(keyboard::Event::KeyPressed { .. })
+            | Event::InputMethod(
+                input_method::Event::Preedit(..)
+                    | input_method::Event::Commit(_)
+            )
+    )
 }
 
 /// Whether `event` is a press of a key that answers what is up, and has the
-/// next thing take its place: Return, or Escape.
+/// next thing take its place: Return, or Escape. Not a repeat of it, which
+/// is typing: held in a text editor on a slow machine, Return made a line a
+/// frame, and went on for seconds after it was let go.
 fn answers(event: &Event) -> bool {
     matches!(
         event,
@@ -330,6 +340,7 @@ fn answers(event: &Event) -> bool {
             key: keyboard::Key::Named(
                 keyboard::key::Named::Enter | keyboard::key::Named::Escape
             ),
+            repeat: false,
             ..
         })
     )
@@ -1127,8 +1138,9 @@ pub fn update_each(
 /// one toggle, which switched and switched back, or to the one dialog, the
 /// second answering the dialog under it, as a click did after the Escape
 /// that closed the one over it. So the next press waits, and the next key
-/// press (typed after a click on Rename…, it went to the page and not to
-/// the prompt). After any other key that was answered only a press does:
+/// press or input method's text (typed after a click on Rename…, it went to
+/// the page and not to the prompt). After any other key that was answered,
+/// or a repeat of Return, only a press does:
 /// what is typed goes on in one update, its field keeping up by itself,
 /// where a slow machine would have fallen a frame behind with each letter.
 ///
@@ -1171,7 +1183,7 @@ fn hand_over(
     while statuses.len() < events.len() {
         let start = statuses.len();
         let waits = |event: &Event| {
-            presses_wait && is_press(event) || keys_wait && is_key_press(event)
+            presses_wait && is_press(event) || keys_wait && is_typing(event)
         };
         if waits(&events[start]) {
             break;
@@ -1198,7 +1210,7 @@ fn hand_over(
         if answered {
             let clicked = is_arrival(&run[0]) || answers(&run[0]);
             keys_wait |= clicked;
-            presses_wait |= clicked || run.iter().any(is_key_press);
+            presses_wait |= clicked || run.iter().any(is_typing);
         }
         // One at least, or a call that took none would be made for good.
         handled
@@ -1275,7 +1287,7 @@ mod tests {
         Pointer, Vector, Wheel, arrival, arrivals, current, cursor, end_event,
         hold_back, pinch_event, same_button, update_each, update_pass,
     };
-    use crate::core::{Event, Point, keyboard, mouse, touch};
+    use crate::core::{Event, Point, input_method, keyboard, mouse, touch};
     use crate::runtime::user_interface;
 
     const MS: Duration = Duration::from_millis(1);
@@ -1879,10 +1891,39 @@ mod tests {
                 assert_eq!(passes(&events, |_| false, all).len(), 1);
             }
         }
+        // An input method's text is typed too.
+        let text = [
+            input_method::Event::Preedit("か".into(), None),
+            input_method::Event::Commit("か".into()),
+        ];
+        for text in text.map(Event::InputMethod) {
+            let events = [RELEASE, moved(4.0), text.clone(), moved(5.0)];
+            let answered = passes(&events, |e| *e == RELEASE, all);
+            assert_eq!(answered[1..], [vec![vec![text, moved(5.0)]]]);
+        }
         let typed = [letter("a"), letter("b"), letter("c"), PRESS];
         assert_eq!(
             passes(&typed, |_| true, all),
             [vec![typed[..3].to_vec()], vec![vec![PRESS]]]
+        );
+    }
+
+    // Held in a text editor, Return makes a line with each repeat: each
+    // held the next back until a frame was drawn, and on a slow machine
+    // they went on for seconds after it was let go.
+    #[test]
+    fn a_held_return_is_handed_in_in_one_update() {
+        use keyboard::key::Named::Enter;
+        let mut held = named(Enter);
+        if let Event::Keyboard(keyboard::Event::KeyPressed { repeat, .. }) =
+            &mut held
+        {
+            *repeat = true;
+        }
+        let events = [named(Enter), held.clone(), held.clone(), held.clone()];
+        assert_eq!(
+            passes(&events, |_| true, |run| run.len()),
+            [vec![vec![named(Enter)]], vec![vec![held; 3]]]
         );
     }
 
