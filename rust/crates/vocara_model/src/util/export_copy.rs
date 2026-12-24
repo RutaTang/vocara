@@ -384,6 +384,10 @@ mod tests {
         assert!(fs::symlink_metadata(tmp.path().join("link2.wav")).is_ok());
     }
 
+    /// The wait for a length that does answer: a loaded machine could take
+    /// longer than [`PER_FILE`] to get to one, and read as stuck.
+    const ANSWERED: Duration = Duration::from_secs(20);
+
     // The quit reads this to tell an export still copying from a wedged one.
     #[test]
     fn an_export_in_flight_reports_what_it_has_written_and_nothing_once_done() {
@@ -393,7 +397,7 @@ mod tests {
         let mut during = None;
         reg.copy_with(&s(&dest), |d| {
             fs::write(d, "audio")?;
-            during = Some(ExportRegistry::bytes_written(&reg, PER_FILE, None));
+            during = Some(ExportRegistry::bytes_written(&reg, ANSWERED, None));
             Ok(())
         })
         .unwrap();
@@ -436,6 +440,24 @@ mod tests {
         (f, never)
     }
 
+    /// A reading of [reg] against [length_of], and how long it took. It runs
+    /// on a thread waited on for at most 20 s: a reading held up by a stuck
+    /// file fails the test instead of hanging the suite.
+    fn read_within(
+        reg: &Arc<ExportRegistry>,
+        per_file: Duration,
+        length_of: LengthOf,
+    ) -> Result<(u64, Duration), mpsc::RecvTimeoutError> {
+        let reg = Arc::clone(reg);
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let clock = Instant::now();
+            let n = ExportRegistry::bytes_written(&reg, per_file, Some(length_of));
+            let _ = tx.send((n, clock.elapsed()));
+        });
+        rx.recv_timeout(Duration::from_secs(20))
+    }
+
     #[test]
     fn an_export_ending_while_the_reading_waits_on_a_length_leaves_the_reading_whole() {
         let tmp = tempfile::tempdir().unwrap();
@@ -452,7 +474,7 @@ mod tests {
                     asked_tx.lock().unwrap().send(()).unwrap();
                     Ok(answer_rx.lock().unwrap().recv().unwrap())
                 });
-                ExportRegistry::bytes_written(&reg, Duration::from_secs(5), Some(f))
+                ExportRegistry::bytes_written(&reg, ANSWERED, Some(f))
             })
         };
         asked_rx.recv().unwrap(); // waits on the file's length
@@ -469,15 +491,15 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let reg = ExportRegistry::new();
         let (release, export) = hold_export(&reg, tmp.path(), "take.wav");
-        assert_eq!(ExportRegistry::bytes_written(&reg, PER_FILE, None), 5);
+        assert_eq!(ExportRegistry::bytes_written(&reg, ANSWERED, None), 5);
 
-        let clock = Instant::now();
+        // Its 50 ms and what a loaded machine adds, never a wait of its own.
         let (f, _never) = stuck();
-        let stuck_reading = ExportRegistry::bytes_written(&reg, Duration::from_millis(50), Some(f));
-        assert_eq!(stuck_reading, 5);
-        // Generous for a loaded machine: held up by the stuck file, the
-        // reading would never return.
-        assert!(clock.elapsed() < Duration::from_secs(10));
+        let reading = read_within(&reg, Duration::from_millis(50), f);
+        assert!(
+            matches!(reading, Ok((5, took)) if took < Duration::from_secs(3)),
+            "{reading:?}"
+        );
 
         release.send(()).unwrap();
         export.join().unwrap().unwrap();
@@ -507,16 +529,17 @@ mod tests {
             }) as LengthOf
         };
         let wait = Duration::from_millis(10);
-        let first = ExportRegistry::bytes_written(&reg, wait, Some(Arc::clone(&slow)));
+        let read = |f| read_within(&reg, wait, f).map(|(n, _)| n);
+        let first = read(Arc::clone(&slow));
         go_tx.send(()).unwrap(); // the late answer (100) lands
         let deadline = Instant::now() + Duration::from_secs(10);
         while reg.last_written(&dest) != Some(100) && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(1));
         }
-        let second = ExportRegistry::bytes_written(&reg, wait, Some(slow));
+        let second = read(slow);
         go_tx.send(()).unwrap();
         assert_ne!(second, first);
-        assert_eq!((first, second), (0, 100));
+        assert_eq!((first, second), (Ok(0), Ok(100)));
         release.send(()).unwrap();
         export.join().unwrap().unwrap();
     }
@@ -539,7 +562,7 @@ mod tests {
                     asked_tx.lock().unwrap().send(()).unwrap();
                     Ok(answer_rx.lock().unwrap().recv().unwrap())
                 });
-                let n = ExportRegistry::bytes_written(&reg, Duration::from_secs(5), Some(f));
+                let n = ExportRegistry::bytes_written(&reg, ANSWERED, Some(f));
                 landed_tx.send(()).unwrap();
                 n
             })
@@ -554,8 +577,8 @@ mod tests {
         let (next, again) = hold_export(&reg, tmp.path(), "take.wav");
         let (f, _never) = stuck();
         assert_eq!(
-            ExportRegistry::bytes_written(&reg, Duration::from_millis(20), Some(f)),
-            0,
+            read_within(&reg, Duration::from_millis(20), f).map(|(n, _)| n),
+            Ok(0),
             "nothing on record for this export yet"
         );
         next.send(()).unwrap();
@@ -570,13 +593,15 @@ mod tests {
             .iter()
             .map(|name| hold_export(&reg, tmp.path(), name))
             .collect();
-        let clock = Instant::now();
         let (f, _never) = stuck();
-        ExportRegistry::bytes_written(&reg, Duration::from_secs(1), Some(f));
+        let reading = read_within(&reg, Duration::from_secs(1), f);
         // One shared wait (~1 s), never four in a row (≥ 4 s): the bound
         // leaves a loaded machine two seconds of lateness, which a 200 ms
         // wait against 600 ms did not.
-        assert!(clock.elapsed() < Duration::from_secs(3));
+        assert!(
+            matches!(reading, Ok((_, took)) if took < Duration::from_secs(3)),
+            "{reading:?}"
+        );
         for (release, export) in held {
             release.send(()).unwrap();
             export.join().unwrap().unwrap();
