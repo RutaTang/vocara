@@ -1230,9 +1230,11 @@ fn the_page_a_push_covers_keeps_its_scroll_as_the_new_page_slides_in() {
     let scrolled = shown(&window);
     assert_ne!(scrolled, at_the_top, "scrolled");
 
-    // A page pushed over Home, at its first frame: Home where it was.
+    // A page pushed over Home, at its first frame: Home where it was. Read as
+    // of before the push: a machine that stalls after it moves nothing on.
+    let pushed = Instant::now();
     let _ = app.update(Message::Navigate(Navigation::Push(Route::Settings)));
-    let (primary, secondary, _) = route_at(&app, Instant::now()).expect("a transition");
+    let (primary, secondary, _) = route_at(&app, pushed).expect("a transition");
     assert!(primary > 0.99 && secondary.abs() < 0.01, "not moved yet");
     window.frame(app.view(), &[], t0 + Duration::from_secs(3));
     assert_eq!(shown(&window), scrolled, "Home's list kept its scroll");
