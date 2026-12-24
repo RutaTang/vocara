@@ -379,7 +379,7 @@ pub fn bus_auto_color(bus: &FxBus) -> Color {
 
 /// A bus's colour wherever it is drawn (its lane, its strip, the
 /// inspector): its tint, which a new bus is given from the palette in turn
-/// (`SongPractice::next_bus_color`), else periwinkle (`DESIGN.md`, track
+/// (`SongPractice::next_bus_color_at`), else periwinkle (`DESIGN.md`, track
 /// colours).
 pub fn bus_color(bus: &FxBus) -> Color {
     argb(bus.color_value.unwrap_or(BUS_COLOR))

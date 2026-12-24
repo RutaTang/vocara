@@ -266,14 +266,18 @@ impl SongPractice {
             .unwrap_or(TAKE_COLORS[next])
     }
 
-    /// The colour a new bus is given (ARGB, for its `color_value`), as a new
-    /// take is given the next: the palette's after the last bus's, passed on
+    /// The colour a new bus is given (ARGB, for its `color_value`) when it
+    /// goes into [`SongPractice::fx_buses`] at `at` (their length for one
+    /// added at the end; a copy goes right after its source), as a new take
+    /// is given the next: the palette's after the last bus's, passed on
     /// while another bus shows it, so the first five buses all look their
-    /// own. The first is the colour a bus with none shows ([`BUS_COLOR`]).
-    /// Every new bus had none, and all of them that one colour: their lanes,
-    /// strips and inspector told them apart by their names alone.
-    pub fn next_bus_color(&self) -> i64 {
+    /// own; past those, while a bus right beside it does. The first is the
+    /// colour a bus with none shows ([`BUS_COLOR`]). Every new bus had none,
+    /// and all of them that one colour: their lanes, strips and inspector
+    /// told them apart by their names alone.
+    pub fn next_bus_color_at(&self, at: usize) -> i64 {
         let shown = |b: &FxBus| b.color_value.unwrap_or(BUS_COLOR) & 0xFFFF_FFFF;
+        let shows = |buses: &[Arc<FxBus>], c: i64| buses.iter().any(|b| shown(b) == c);
         let Some(last) = self.fx_buses.last() else {
             return BUS_COLOR;
         };
@@ -281,9 +285,13 @@ impl SongPractice {
             .iter()
             .position(|p| *p == shown(last))
             .map_or(0, |i| (i + 1) % TAKE_COLORS.len());
-        (0..TAKE_COLORS.len())
-            .map(|k| TAKE_COLORS[(next + k) % TAKE_COLORS.len()])
-            .find(|c| !self.fx_buses.iter().any(|b| shown(b) == *c))
+        let count = self.fx_buses.len();
+        let beside = &self.fx_buses[at.min(count).saturating_sub(1)..(at + 1).min(count)];
+        let from_next =
+            || (0..TAKE_COLORS.len()).map(|k| TAKE_COLORS[(next + k) % TAKE_COLORS.len()]);
+        from_next()
+            .find(|c| !shows(&self.fx_buses, *c))
+            .or_else(|| from_next().find(|c| !shows(beside, *c)))
             .unwrap_or(TAKE_COLORS[next])
     }
 

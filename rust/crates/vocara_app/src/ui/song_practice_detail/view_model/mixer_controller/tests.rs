@@ -7,7 +7,7 @@
 //! a save on a completer to look at the screen before it landed, the port
 //! looks before running it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -791,7 +791,7 @@ fn a_bus_never_routes_into_itself() {
 // --- duplicate_bus ---------------------------------------------------------------
 
 #[test]
-fn the_copy_carries_every_mix_setting_solo_included() {
+fn the_copy_carries_every_mix_setting_solo_included_and_has_a_colour_of_its_own() {
     // A copy that is not in the solo group is inaudible the moment you make
     // it — which is exactly when a solo is active. Duplicating a track carries
     // solo (a struct copy); this path spells the fields out.
@@ -828,7 +828,8 @@ fn the_copy_carries_every_mix_setting_solo_included() {
     assert_close(copy.pan, -0.25, 1e-9);
     assert!(copy.muted);
     assert!(copy.soloed);
-    assert_eq!(copy.color_value, Some(0xFF01_0203));
+    // Not its source's, beside which it stands.
+    assert_eq!(copy.color_value, Some(TAKE_COLORS[0]));
     assert!(copy.fx.eq_on);
     // Inserted right after its source, and selected.
     assert_eq!(h.practice().fx_buses[1].id, copy.id);
@@ -1063,6 +1064,13 @@ fn a_second_copy_of_a_bus_gets_a_name_of_its_own() {
     let mut names = h.bus_names();
     names.sort();
     assert_eq!(names, ["Bus 1", "Bus 1 copy", "Bus 1 copy 2"]);
+    let colors: HashSet<_> = h
+        .practice()
+        .fx_buses
+        .iter()
+        .map(|b| b.color_value)
+        .collect();
+    assert_eq!(colors.len(), 3, "each its own colour");
 }
 
 #[test]

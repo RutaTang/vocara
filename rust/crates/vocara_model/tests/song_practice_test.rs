@@ -402,7 +402,7 @@ fn a_new_take_gets_the_colour_after_the_newest_takes() {
 #[test]
 fn a_new_bus_gets_the_colour_after_the_last_buss_no_bus_wears() {
     let [coral, ochre, sage, periwinkle, lilac] = TAKE_COLORS;
-    let next = |colors: &[Option<i64>]| {
+    let next_at = |at: usize, colors: &[Option<i64>]| {
         let mut p = practice_of(Vec::new());
         p.fx_buses = colors
             .iter()
@@ -414,8 +414,9 @@ fn a_new_bus_gets_the_colour_after_the_last_buss_no_bus_wears() {
                 })
             })
             .collect();
-        p.next_bus_color()
+        p.next_bus_color_at(at)
     };
+    let next = |colors: &[Option<i64>]| next_at(colors.len(), colors);
     assert_eq!(next(&[]), periwinkle, "what a bus with none shows");
     // One from before new ones were given a colour counts as periwinkle.
     assert_eq!(next(&[None]), lilac);
@@ -427,6 +428,8 @@ fn a_new_bus_gets_the_colour_after_the_last_buss_no_bus_wears() {
     // All worn: the one after the last bus's.
     let worn = [coral, ochre, sage, periwinkle, lilac].map(Some);
     assert_eq!(next(&worn), coral);
+    // A copy of the first goes between it and the second: neither's.
+    assert_eq!(next_at(1, &worn), sage);
 }
 
 // A second copy of Take 1 got the colour after the first copy's, which came
