@@ -17,6 +17,18 @@ hex.workspace = true
 libc.workspace = true
 unicode-normalization.workspace = true
 
+# An export over a file already there (util/export_copy/replacement.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSError",
+    "NSFileManager",
+    "NSPathUtilities",
+    "NSString",
+    "NSURL",
+] }
+
 [dev-dependencies]
 tempfile.workspace = true
 

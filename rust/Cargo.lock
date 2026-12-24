@@ -4572,6 +4572,8 @@ version = "0.4.1"
 dependencies = [
  "hex",
  "libc",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "rand",
  "serde",
  "serde_json",

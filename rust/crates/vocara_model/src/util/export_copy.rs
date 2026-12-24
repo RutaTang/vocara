@@ -6,6 +6,11 @@
 //! stopped answering costs the reading one wait, not one each. The registry
 //! of exports in flight is process-wide, as Dart's top-level maps were;
 //! [`ExportRegistry::new`] makes a private one (tests).
+//!
+//! An export over a file already there is written elsewhere on its disk and
+//! put in its place once it is whole ([`replacement`]).
+
+mod replacement;
 
 use std::collections::HashMap;
 use std::fs;
@@ -14,8 +19,9 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
+use self::replacement::Replacement;
 use crate::util::dart_path as p;
 
 /// How a file's length is read (a test seam; the default stats the file).
@@ -62,15 +68,6 @@ pub fn export_copy(source: &Path, dest_path: &str) -> io::Result<()> {
 /// Dart's `File.exists`: anything but a directory, links followed.
 fn file_exists(path: &str) -> bool {
     fs::metadata(path).is_ok_and(|m| !m.is_dir())
-}
-
-/// `File.lastModified` as Dart reads it: whole milliseconds.
-fn modified_ms(meta: &fs::Metadata) -> io::Result<i128> {
-    let t = meta.modified()?;
-    Ok(match t.duration_since(UNIX_EPOCH) {
-        Ok(d) => (d.as_millis()) as i128,
-        Err(e) => -(e.duration().as_millis() as i128),
-    })
 }
 
 impl ExportRegistry {
@@ -151,10 +148,9 @@ impl ExportRegistry {
 
     /// Copies onto [dest_path] with [copy] (given the file the copy must
     /// write), as an export does: should the copy fail part-way (a stick
-    /// filling up), the half-written destination is removed rather than left,
-    /// truncated, where the user will find it. A destination the copy never
-    /// touched (it failed before writing) stays, even one picked to be
-    /// replaced. Returns the copy's error.
+    /// filling up), what it wrote is removed rather than left, truncated,
+    /// where the user will find it, and a file picked to be replaced stays as
+    /// it was: only a whole copy takes its place. Returns the copy's error.
     pub fn copy_with(
         &self,
         dest_path: &str,
@@ -163,43 +159,39 @@ impl ExportRegistry {
         // Onto the file a link names, not the link: the copy writes through it, and
         // a failed copy's cleanup removed the link and left that file half-written.
         let dest = export_target(dest_path);
+        if fs::metadata(&dest).is_ok_and(|m| m.is_file()) {
+            let replacement = Replacement::of(Path::new(&dest))?;
+            self.writing(replacement.partial(), copy)?;
+            return replacement.put_in_place();
+        }
         // Unreadable: judged as absent, so only a file the copy then made goes.
-        let before = if file_exists(&dest) {
-            fs::metadata(&dest)
-                .and_then(|m| Ok((modified_ms(&m)?, m.len())))
-                .ok()
-        } else {
-            None
-        };
+        let there = file_exists(&dest);
+        let result = self.writing(Path::new(&dest), copy);
+        if result.is_err() && !there && file_exists(&dest) {
+            // Best effort: the copy's own error is what the caller reports.
+            let _ = fs::remove_file(&dest);
+        }
+        result
+    }
+
+    /// Runs [copy], which writes [file], with that counted among the exports
+    /// in flight.
+    fn writing(&self, file: &Path, copy: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+        let path = file.to_string_lossy().into_owned();
         let export = {
             let mut s = self.lock();
             s.next_export += 1;
             let export = s.next_export;
-            s.writing.insert(dest.clone(), export);
-            s.last_written.remove(&dest);
+            s.writing.insert(path.clone(), export);
+            s.last_written.remove(&path);
             export
         };
-        let result = copy(Path::new(&dest));
-        if result.is_err() && file_exists(&dest) {
-            // Judged on the size too: a rewrite within the clock's tick (a second
-            // on some disks) reads the old time. Best effort: the copy's own
-            // error is what the caller reports.
-            let changed = match (before, fs::metadata(&dest)) {
-                (None, _) => true,
-                (Some((modified, size)), Ok(now)) => {
-                    modified_ms(&now).ok() != Some(modified) || now.len() != size
-                }
-                (Some(_), Err(_)) => false,
-            };
-            if changed {
-                let _ = fs::remove_file(&dest);
-            }
-        }
+        let result = copy(file);
         // Only its own entry: a later export to the same file may own it now.
         let mut s = self.lock();
-        if s.writing.get(&dest) == Some(&export) {
-            s.writing.remove(&dest);
-            s.last_written.remove(&dest);
+        if s.writing.get(&path) == Some(&export) {
+            s.writing.remove(&path);
+            s.last_written.remove(&path);
         }
         result
     }
@@ -306,16 +298,52 @@ mod tests {
         assert!(!dest.exists());
     }
 
+    /// What is in [dir], by name.
+    fn names(dir: &Path) -> Vec<String> {
+        let entries = fs::read_dir(dir).unwrap();
+        let mut names: Vec<String> = entries
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    // The copy wrote over the old file, and one that failed (a stick filling
+    // up) took it along: neither the old take nor the new was left.
     #[test]
-    fn a_file_picked_to_be_replaced_goes_too_once_the_copy_rewrote_it() {
+    fn a_file_picked_to_be_replaced_stays_as_it_was_when_the_copy_fails() {
         let tmp = tempfile::tempdir().unwrap();
         let dest = tmp.path().join("take.wav");
         fs::write(&dest, "old").unwrap();
-        // Let the old file's time differ from the rewrite's.
         set_mtime(&dest, hour_ago());
+        let before = fs::metadata(&dest).unwrap().modified().unwrap();
         let reg = ExportRegistry::new();
         assert!(reg.copy_with(&s(&dest), failing(Some("half"))).is_err());
-        assert!(!dest.exists());
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "old");
+        assert_eq!(fs::metadata(&dest).unwrap().modified().unwrap(), before);
+        assert_eq!(names(tmp.path()), ["take.wav"], "and no partial one");
+    }
+
+    #[test]
+    fn a_file_is_replaced_only_once_the_copy_is_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("take.wav");
+        fs::write(&dest, "old").unwrap();
+        fs::set_permissions(&dest, fs::Permissions::from_mode(0o640)).unwrap();
+        let reg = ExportRegistry::new();
+        reg.copy_with(&s(&dest), |d| {
+            fs::write(d, "newer")?;
+            assert_eq!(fs::read_to_string(&dest)?, "old", "until it is whole");
+            // What a quit reads, to see that it moves.
+            assert_eq!(ExportRegistry::bytes_written(&reg, ANSWERED, None), 5);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "newer");
+        let mode = fs::metadata(&dest).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640, "the old file's own");
+        assert_eq!(names(tmp.path()), ["take.wav"]);
     }
 
     #[test]
@@ -329,35 +357,19 @@ mod tests {
     }
 
     #[test]
-    fn a_file_rewritten_within_the_clock_tick_still_goes() {
-        // Judged on its time alone, a file written and then rewritten by the
-        // failing copy inside one tick read as untouched, and stayed half-written.
-        let tmp = tempfile::tempdir().unwrap();
-        let dest = tmp.path().join("take.wav");
-        fs::write(&dest, "old").unwrap();
-        let stamp = fs::metadata(&dest).unwrap().modified().unwrap();
-        let reg = ExportRegistry::new();
-        let result = reg.copy_with(&s(&dest), |d| {
-            fs::write(d, "half")?;
-            set_mtime(d, stamp);
-            Err(no_space())
-        });
-        assert!(result.is_err());
-        assert!(!dest.exists());
-    }
-
-    #[test]
-    fn through_a_link_the_half_written_file_goes_not_the_link() {
+    fn through_a_link_the_file_it_names_is_replaced_not_the_link() {
         let tmp = tempfile::tempdir().unwrap();
         let target = tmp.path().join("real.wav");
-        fs::write(&target, "o").unwrap();
-        set_mtime(&target, hour_ago());
+        fs::write(&target, "old").unwrap();
         let link = tmp.path().join("link.wav");
         symlink(&target, &link).unwrap();
         let reg = ExportRegistry::new();
         assert!(reg.copy_with(&s(&link), failing(Some("half"))).is_err());
-        assert!(!target.exists());
-        assert!(fs::symlink_metadata(&link).is_ok());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+        reg.copy_with(&s(&link), |d| fs::write(d, "new")).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(names(tmp.path()), ["link.wav", "real.wav"]);
     }
 
     #[test]

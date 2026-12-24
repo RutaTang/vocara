@@ -213,7 +213,7 @@ impl AudioExporter {
         }
         // Overwrite is intentional: the save panel already confirmed replacing.
         // Held: a quit mid-copy exited under it and left the destination cut
-        // short (an old file there already replaced).
+        // short, or the old file there not replaced.
         if self
             .finalizer
             .hold(|| (self.copy)(Path::new(source), &dest))
