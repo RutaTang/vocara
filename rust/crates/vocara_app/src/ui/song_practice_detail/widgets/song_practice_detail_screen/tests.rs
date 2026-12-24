@@ -4324,13 +4324,8 @@ fn two_interpretations_of_one_name_are_told_apart_in_their_menu() {
     let date = |of: DateTime| {
         crate::ui::home::widgets::practice_project_card::relative_date(&of, &DateTime::now())
     };
-    let system: [(fn() -> Option<bool>, _, _); 3] = [
-        (|| Some(true), "0:00", "21:05"),
-        (|| Some(false), "12:00 AM", "9:05 PM"),
-        // One that does not say.
-        (|| None, "12:00 AM", "9:05 PM"),
-    ];
-    for (uses_24_hours, first, second) in system {
+    let twelve = ["12:00 AM", "9:05 PM"];
+    let mut menu_reads = |uses_24_hours: fn() -> Option<bool>, [first, second]: [&str; 2]| {
         h.screen.uses_24_hours = uses_24_hours;
         for subtitle in [
             format!("2 takes \u{b7} {}, {first}", date(at())),
@@ -4338,7 +4333,11 @@ fn two_interpretations_of_one_name_are_told_apart_in_their_menu() {
         ] {
             assert!(h.shows(&subtitle), "{subtitle} under its row");
         }
-    }
+    };
+    menu_reads(|| Some(true), ["0:00", "21:05"]);
+    menu_reads(|| Some(false), twelve);
+    // A system that does not say.
+    menu_reads(|| None, twelve);
 }
 
 // Two empty interpretations of one name made within a minute read the same
