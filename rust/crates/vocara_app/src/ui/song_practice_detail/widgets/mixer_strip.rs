@@ -545,17 +545,13 @@ fn fader_slot<'a>(squeezed: bool, child: Element<'a, Message>) -> Element<'a, Me
 
 /// A strip's name: 26 px, 11 px medium, centred, cut in the middle where
 /// it is too long, so its end still tells a bus from its copy (white when
-/// the strip is selected), at whole words where they fit ([`strip_title`]);
-/// cut, it shows whole in a tooltip. Cut at the end, "Long Reverb Hall Bus
-/// Name" and its copy both read "Long Rever…".
+/// the strip is selected); cut, it shows whole in a tooltip. Cut at the
+/// end, "Long Reverb Hall Bus Name" and its copy both read "Long Rever…".
+/// 4 px either side: "Take … 2 copy" has no room in less of the strip, and
+/// "Take … copy" is what other copies of a take's copies read.
 fn title<'a>(label: &str, selected: bool) -> Element<'a, Message> {
-    let cut = title_is_cut(label);
-    let shown = cut
-        .then(|| strip_title(label))
-        .flatten()
-        .unwrap_or_else(|| label.to_string());
     let face = container(
-        studio_text(shown)
+        studio_text(label.to_string())
             .size(type_scale::LABEL)
             .font(font::MEDIUM)
             .line_height(iced::Pixels(type_scale::LINE))
@@ -570,74 +566,9 @@ fn title<'a>(label: &str, selected: bool) -> Element<'a, Message> {
     )
     .width(Length::Fill)
     .height(26)
-    .padding(Padding::from([0, 6]))
+    .padding(Padding::from([0, 4]))
     .center_y(26);
-    if cut {
-        material_tooltip(face, label, 6.0).max_width(280.0).into()
-    } else {
-        face.into()
-    }
-}
-
-/// Whether a take's or a bus's strip cuts its name `label` short (its
-/// room the strip's, less the title's 6 px either side).
-pub fn title_is_cut(label: &str) -> bool {
-    title_width(label) > TITLE_ROOM
-}
-
-/// A strip title's room: the strip, less the title's 6 px either side.
-const TITLE_ROOM: f32 = STRIP_WIDTH - 12.0;
-
-/// `text`'s width as a strip's title sets it.
-fn title_width(text: &str) -> f32 {
-    crate::ui::core::widgets::studio_text::line_width(text, type_scale::LABEL, font::MEDIUM)
-}
-
-/// What a strip's title shows of `label`, too long for it
-/// ([`title_is_cut`]): whole words from its start and its end around "…",
-/// as many of its numbers as fit first, then as much of it as fits, its
-/// end before its start where they tie ("Take…2 copy" for "Take 1 copy 2
-/// copy", "Take 1…copy" for "Take 1 copy copy"). Cut at any letter, half
-/// its room to each side, it read "Take…copy", as other copies of a take's
-/// copies did. `None` where not even its first and last words fit so (one
-/// long word): the title is then cut in the middle at a letter.
-pub fn strip_title(label: &str) -> Option<String> {
-    use crate::ui::core::widgets::studio_text::ELLIPSIS;
-    let words: Vec<&str> = label.split_whitespace().collect();
-    let numbers = |words: &[&str]| {
-        words
-            .iter()
-            .filter(|w| w.chars().any(char::is_numeric))
-            .count()
-    };
-    let n = words.len();
-    let mut best: Option<((usize, usize, usize), String)> = None;
-    // Some words of the start, then some of the end, at least one dropped
-    // between them: a longer start or end only widens it.
-    for k in 1..n.saturating_sub(1) {
-        let head = words[..k].join(" ");
-        let mut fitted = false;
-        for m in 1..n - k {
-            let tail = words[n - m..].join(" ");
-            let shown = format!("{head}{ELLIPSIS}{tail}");
-            if title_width(&shown) > TITLE_ROOM {
-                break;
-            }
-            fitted = true;
-            let kept = (
-                numbers(&words[..k]) + numbers(&words[n - m..]),
-                head.chars().count() + tail.chars().count(),
-                tail.chars().count(),
-            );
-            if best.as_ref().is_none_or(|(most, _)| kept > *most) {
-                best = Some((kept, shown));
-            }
-        }
-        if !fitted {
-            break;
-        }
-    }
-    best.map(|(_, shown)| shown)
+    name_tooltip(face, label)
 }
 
 /// A strip's buttons row (M / S, R / I): 22 × 18, 3 px apart, 8 px above

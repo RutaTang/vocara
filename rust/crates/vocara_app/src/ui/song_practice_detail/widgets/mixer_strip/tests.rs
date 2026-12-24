@@ -920,8 +920,6 @@ fn a_long_bus_and_its_copy_read_apart_in_their_menus_and_on_their_strips() {
         width > ROUTE_MENU_WIDTH && width <= MENU_MAX_WIDTH,
         "{width}"
     );
-    assert!(title_is_cut(name) && title_is_cut(&copy));
-    assert!(!title_is_cut("Bus 1"));
     let mut ui = simulator(Size::new(1200.0, 400.0), desk(&tracks, &buses, true).view());
     // Each strip's name, cut in the middle: its start, "…", its end.
     let cut_ending = |ui: &mut Simulator<'_, Message>, end: &'static str| {
@@ -944,33 +942,18 @@ fn a_long_bus_and_its_copy_read_apart_in_their_menus_and_on_their_strips() {
 // A take named "Take 1 copy 2 copy" read "Take…copy" on its strip, as
 // did other copies of a take's copies: cut at whole words, its numbers
 // kept first, each tells which it is, a lone "…" between its start and its
-// end, and still shows whole in its tooltip.
+// end. The spaces stay beside the "…": "Take…2 copy" beside "Take 2 copy"
+// read as that one's name.
 #[test]
 fn copies_of_copies_read_apart_on_their_strips() {
     crate::ui::core::theme::font::install();
-    let names = ["Take 1 copy 2 copy", "Take 1 copy copy", "Take 1 copy 2"];
-    let tracks: Vec<Arc<AudioTrack>> = names
-        .iter()
-        .enumerate()
-        .map(|(i, name)| {
-            Arc::new(AudioTrack {
-                display_name: (*name).to_string(),
-                ..(*take(i)).clone()
-            })
-        })
-        .collect();
-    assert_eq!(
-        strip_title(names[0]).as_deref(),
-        Some("Take\u{2026}2 copy"),
-        "its end, where its copies differ, with its number"
-    );
-    assert_eq!(strip_title(names[1]).as_deref(), Some("Take 1\u{2026}copy"));
-    assert!(!title_is_cut(names[2]), "whole where it fits");
-    // One word, or no first and last word that fit around "…": cut at a
-    // letter, as before.
-    assert_eq!(strip_title("Supercalifragilisticexpialidocious"), None);
-    assert_eq!(strip_title("Reverberation big Chamberlain"), None);
-
+    let names = [
+        "Take 1 copy 2 copy",
+        "Take 1 copy copy",
+        "Take 1 copy 2",
+        "Take 2 copy",
+    ];
+    let tracks = named(&names);
     let mut ui = simulator(Size::new(1200.0, 400.0), desk(&tracks, &[], true).view());
     let mut shown = Vec::new();
     let _ = ui.find(|candidate: Candidate<'_>| {
@@ -981,18 +964,70 @@ fn copies_of_copies_read_apart_on_their_strips() {
         }
         None::<Target>
     });
-    for expected in ["Take\u{2026}2 copy", "Take 1\u{2026}copy", "Take 1 copy 2"] {
-        assert!(
-            shown.iter().any(|s| s == expected),
-            "{expected} on a strip: {shown:?}"
-        );
-    }
-    assert!(
-        shown
-            .iter()
-            .all(|s| s.matches('\u{2026}').count() <= 1 && !s.contains("...")),
-        "{shown:?}"
+    // Each name whole, as finders read it, then what shows of it where cut.
+    assert_eq!(
+        shown,
+        [
+            names[0],
+            "Take \u{2026} 2 copy",
+            names[1],
+            "Take 1 \u{2026} copy",
+            names[2],
+            names[3],
+        ]
     );
+}
+
+/// Takes named `names`.
+fn named(names: &[&str]) -> Vec<Arc<AudioTrack>> {
+    let track = |(i, name): (usize, &&str)| {
+        Arc::new(AudioTrack {
+            display_name: (*name).to_string(),
+            ..(*take(i)).clone()
+        })
+    };
+    names.iter().enumerate().map(track).collect()
+}
+
+// A long name was measured some six ways on every redraw to find its cut:
+// 48 such strips filled the measured widths' 256 places each time, so
+// playback laid them all out again for every frame. The title is laid out
+// once, and again only when its name or its room changes.
+#[test]
+fn a_mixer_of_long_names_lays_no_title_out_again_as_it_redraws() {
+    use crate::ui::core::widgets::studio_text::testing::LAID_OUT;
+    use crate::ui::song_practice_detail::widgets::live_ui::LiveUi;
+    use iced::advanced::graphics::text::font_system;
+    crate::ui::core::theme::font::install();
+    let names: Vec<String> = (0..48)
+        .map(|i| format!("Take {i} copy 2 copy of the chorus"))
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut renamed = names.clone();
+    renamed[7] = "Another name too long for its strip";
+    // How many texts each of three draws lays out: the first, one as it
+    // was, one with a strip renamed. A font another test loads meanwhile
+    // has every text laid out again: such a run does not count.
+    let version = || font_system().read().expect("the fonts").version();
+    let draws = || {
+        let mut ui = LiveUi::new(Size::new(48.0 * 90.0, 400.0));
+        let fonts = version();
+        let laid_out = [&names, &names, &renamed].map(|names| {
+            let tracks = named(names);
+            let before = LAID_OUT.get();
+            ui.run(desk(&tracks, &[], true).view(), []);
+            LAID_OUT.get() - before
+        });
+        (version() == fonts).then_some(laid_out)
+    };
+    let [first, again, renamed] = loop {
+        if let Some(laid_out) = draws() {
+            break laid_out;
+        }
+    };
+    assert!(first >= 48, "{first}");
+    assert_eq!(again, 0, "as it was");
+    assert_eq!(renamed, 1, "the one renamed");
 }
 
 // A take routed to a long-named bus read "Long…lipsis" on its strip's

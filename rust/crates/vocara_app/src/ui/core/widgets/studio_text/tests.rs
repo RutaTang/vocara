@@ -422,11 +422,14 @@ fn a_middle_ellipsis_keeps_the_start_and_the_end() {
     let (head, tail) = shown.split_once(ELLIPSIS).expect("one ellipsis");
     assert!(name.starts_with(head) && !head.is_empty(), "{shown}");
     assert!(name.ends_with(tail) && tail.ends_with("copy"), "{shown}");
-    assert!(!head.ends_with(' ') && !tail.starts_with(' '), "{shown}");
-    assert!(cut.min_bounds.width <= 160.0 + 0.01, "{:?}", cut.min_bounds);
     assert!(
-        head.len().abs_diff(tail.len()) <= 6,
-        "about half each: {shown}"
+        head.ends_with(' ') && tail.starts_with(' '),
+        "whole words left out: {shown}"
+    );
+    assert!(cut.min_bounds.width <= 160.0 + 0.01, "{:?}", cut.min_bounds);
+    assert_eq!(
+        shown, "Long Reverb Hall \u{2026} copy",
+        "as much of it as fits in whole words"
     );
 }
 
@@ -483,8 +486,45 @@ fn a_middle_ellipsis_over_a_name_with_a_paragraph_break_cuts_it_at_the_end() {
 fn a_middle_cut_splits_the_room_and_never_a_cluster() {
     // Ten clusters of 10 px, a byte each: the start takes whole clusters
     // within half the room, the end what is left.
-    let clusters: Vec<(usize, usize, f32)> = (0..10).map(|i| (i, i + 1, 10.0)).collect();
-    assert_eq!(middle_cut(&clusters, 45.0), (2, 8));
-    assert_eq!(middle_cut(&clusters, 80.0), (4, 6));
-    assert_eq!(middle_cut(&clusters, 0.0), (0, 10));
+    let cut = |text: &str, room: f32| {
+        let clusters: Vec<_> = (0..text.len()).map(|i| (i, i + 1, 10.0)).collect();
+        middle_cut(text, &clusters, room)
+    };
+    assert_eq!(cut("abcdefghij", 45.0), (2, 8));
+    assert_eq!(cut("abcdefghij", 80.0), (4, 6));
+    assert_eq!(cut("abcdefghij", 0.0), (0, 10));
+}
+
+// The words that fit either side of the "…", their numbers first, its
+// spaces kept; where a cut at words would leave most of the room empty, or
+// none fits, at a letter, and never in a number.
+#[test]
+fn a_middle_cut_keeps_whole_words_and_numbers_where_it_can() {
+    let cut = |text: &str, letters: usize| {
+        let clusters: Vec<_> = (0..text.len()).map(|i| (i, i + 1, 10.0)).collect();
+        let (head, tail) = middle_cut(text, &clusters, letters as f32 * 10.0);
+        format!("{}{ELLIPSIS}{}", &text[..head], &text[tail..])
+    };
+    assert_eq!(
+        cut("Long Reverb Hall Bus Name copy", 20),
+        "Long \u{2026} Bus Name copy"
+    );
+    assert_eq!(cut("Take 1 copy 2 copy", 12), "Take \u{2026} 2 copy");
+    // Less of it, for a number.
+    assert_eq!(cut("Take 1 copy copy", 12), "Take 1 \u{2026} copy");
+    // One word; the first and the last too long; a long word between two
+    // short ones.
+    assert_eq!(cut("Supercalifragilistic", 10), "Super\u{2026}istic");
+    assert_eq!(
+        cut("Reverberation big Chamberlain", 12),
+        "Reverb\u{2026}erlain"
+    );
+    assert_eq!(cut("A supercalifragilistic B", 12), "A supe\u{2026}stic B");
+    // "Take 1…" would be another take.
+    assert_eq!(cut("Take 12copies", 12), "Take\u{2026}copies");
+    assert_eq!(cut("copies of take12", 10), "copie\u{2026}ake12");
+    assert_eq!(cut("copies of ta 123", 6), "cop\u{2026}123");
+    assert_eq!(cut("1234567890", 6), "123\u{2026}890", "all it has");
+    // At two words' ends, but with no room for their spaces.
+    assert_eq!(cut("Bus one two", 7), "Bu\u{2026}two");
 }
