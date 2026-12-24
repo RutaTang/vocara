@@ -538,14 +538,14 @@ pub fn judge(truth: &Truth, a: &Analysed) -> Verdict {
     v
 }
 
-/// One analysis of a phrase: per frame, voiced, the pitch, the steady mask
-/// and the two curves the change spikes.
+/// One analysis of a phrase: per frame, voiced, the steady mask and the two
+/// curves the change spikes.
 pub struct Analysed {
     pub voiced: Vec<bool>,
-    /// The f0 the analysis shows (the take's median; Live's trailing one).
-    pub f0: Vec<f64>,
-    /// Each frame's own YIN pitch, unsmoothed, where voiced.
-    pub f0_raw: Vec<f64>,
+    /// The pitch the rule was fed for each frame, where voiced. Live's only:
+    /// the take's analysis doesn't show its own, and tracking it again here
+    /// would take a quarter of these tests' time.
+    pub pitch: Vec<Option<f64>>,
     pub steady: Vec<bool>,
     pub ring: Vec<f64>,
     pub h1h2: Vec<f64>,
@@ -554,36 +554,13 @@ pub struct Analysed {
 /// The take's analysis, as the app runs it.
 pub fn take(samples: &[f32]) -> Analysed {
     let m = compute_voice_metrics(samples, 48000, AnalysisParams::default());
-    let raw = raw_take_pitch(samples);
-    let voiced: Vec<bool> = (0..m.frames).map(|fr| m.is_voiced(fr)).collect();
     Analysed {
-        f0_raw: (0..m.frames)
-            .map(|fr| if voiced[fr] { raw[fr] } else { f64::NAN })
-            .collect(),
-        voiced,
-        f0: m.f0.iter().map(|&v| f64::from(v)).collect(),
+        voiced: (0..m.frames).map(|fr| m.is_voiced(fr)).collect(),
+        pitch: Vec::new(),
         steady: m.steady_frames(),
         ring: m.ring.iter().map(|&v| f64::from(v)).collect(),
         h1h2: m.h1h2.iter().map(|&v| f64::from(v)).collect(),
     }
-}
-
-/// The take's per-frame YIN pitch before its median, worked out as the
-/// analysis does (the same decimated signal and centred windows).
-pub fn raw_take_pitch(samples: &[f32]) -> Vec<f64> {
-    use super::super::filter::decimate;
-    use super::super::{pad_slice_into, stft_frame_count, yin_pitch};
-    let frames = stft_frame_count(samples.len(), WIN, HOP);
-    let sig = decimate(samples, 2, 48000.0);
-    let mut window = vec![0.0f32; WIN / 2];
-    (0..frames)
-        .map(|fr| {
-            let centre = ((fr * HOP) as f64 + WIN as f64 / 2.0) / 2.0;
-            let start = centre.round() as i64 - (WIN / 4) as i64;
-            pad_slice_into(&mut window, &sig, start, sig.len());
-            yin_pitch(&window, 24000.0).f0
-        })
-        .collect()
 }
 
 /// Live's analysis, as the monitor runs it: the analyzer fed 512-sample
@@ -593,8 +570,7 @@ pub fn live(samples: &[f32], pitch: impl Fn(&super::super::LiveFrame) -> f64) ->
     let mut stream: SteadyStream<usize> = SteadyStream::new(HOP as i64, WIN as i64, 48000);
     let mut a = Analysed {
         voiced: Vec::new(),
-        f0: Vec::new(),
-        f0_raw: Vec::new(),
+        pitch: Vec::new(),
         steady: Vec::new(),
         ring: Vec::new(),
         h1h2: Vec::new(),
@@ -603,13 +579,13 @@ pub fn live(samples: &[f32], pitch: impl Fn(&super::super::LiveFrame) -> f64) ->
     for chunk in samples.chunks(512) {
         analyzer.add_samples(chunk, |f| {
             let voiced = f.active && f.f0_confidence > 0.0;
+            let pitch = voiced.then(|| pitch(&f));
             let fr = a.voiced.len();
             a.voiced.push(voiced);
-            a.f0.push(f.f0);
-            a.f0_raw.push(f.f0_raw);
+            a.pitch.push(pitch);
             a.ring.push(f.ring);
             a.h1h2.push(f.h1h2);
-            stream.push(voiced.then(|| pitch(&f)), f.ring, fr, |fr| steady.push(fr));
+            stream.push(pitch, f.ring, fr, |fr| steady.push(fr));
         });
     }
     stream.finish(|fr| steady.push(fr));

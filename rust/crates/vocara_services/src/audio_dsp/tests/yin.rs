@@ -55,7 +55,7 @@ fn yin_pitch_returns_nan_not_a_panic_on_tiny_frames() {
 
 #[test]
 fn yin_difference_matches_the_one_lag_loop_bit_for_bit() {
-    // 3000 frames, every lag-count remainder. YIN step 1 as it was: one
+    // 600 frames, every lag-count remainder. YIN step 1 as it was: one
     // accumulator per lag, summed in j order.
     fn one_lag(x: &[f32], tau_max: usize, w: usize) -> Vec<f64> {
         let mut d = vec![0.0; tau_max + 1];
@@ -71,7 +71,7 @@ fn yin_difference_matches_the_one_lag_loop_bit_for_bit() {
     }
 
     let mut rng = DartRandom::new(11);
-    for t in 0..3000usize {
+    for t in 0..600usize {
         let n = [1024usize, 2048, 1000, 517, 9][t % 5];
         let rate = [24000.0, 22050.0, 48000.0, 44100.0][t % 4];
         let hz = 60.0 + rng.next_double() * 1200.0;

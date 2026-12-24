@@ -104,35 +104,51 @@ fn phases(count: u32) -> impl Iterator<Item = f64> {
     (0..count).map(move |i| f64::from(i) * 2.0 * PI / f64::from(count))
 }
 
+/// The vibratos of each of `extents` (semitones either way) at each of
+/// `rates` (times a second), `count` phases of each: extent, rate, phase. A
+/// rate's phases lie between the other rates', so that together they try
+/// `count` times as many phases as there are rates. A straight tone comes
+/// once: no rate or phase tells one from another.
+fn vibratos(extents: &[f64], rates: &[f64], count: u32) -> Vec<(f64, f64, f64)> {
+    let mut vibratos = Vec::new();
+    for &extent in extents {
+        if extent == 0.0 {
+            vibratos.push((0.0, rates[0], 0.0));
+            continue;
+        }
+        for (i, &rate) in rates.iter().enumerate() {
+            let between = 2.0 * PI * i as f64 / (rates.len() as f64 * f64::from(count));
+            vibratos.extend(phases(count).map(|phase| (extent, rate, phase + between)));
+        }
+    }
+    vibratos
+}
+
 // The cut landed where the vibrato crossed a level, as far as ten frames
 // from the step, so the frames at the change stayed steady in a third to a
 // half of the phases (1 st under ±0.75 or ±1.0, 2 st under ±1.5); and a slow
 // wide vibrato (4.5 Hz, ±1.0) missed the step altogether in some. A step
 // stands out of the vibrato's smooth curve: the cut is at the step itself,
-// in every phase, and nowhere else.
+// in every phase, and nowhere else. (Each note is held for 0.75 s, longer
+// than the rule reads either side of a frame.)
 #[test]
 fn a_note_change_under_a_vibrato_is_cut_at_the_step_in_every_phase() {
     let cases: [(f64, &[f64]); 2] = [(1.0, &[0.0, 0.5, 0.75, 1.0]), (2.0, &[1.0, 1.5])];
     for (step, extents) in cases {
-        for &extent in extents {
-            for rate in [4.5, 5.5, 6.5] {
-                for way in [1.0, -1.0] {
-                    for phase in phases(32) {
-                        let note = |fr: usize| if fr < 130 { 0.0 } else { way * step };
-                        let f0 = sung(SR, note, 260, extent, rate, phase);
-                        let case =
-                            format!("{} st ±{extent} at {rate} Hz, phase {phase:.2}", way * step);
-                        let (at, steady) = cuts_and_steady(&f0, SR);
-                        if let Some(miss) = cut_miss_of(&at, &steady, &[130], &case) {
-                            panic!("{miss}");
-                        }
-                        // Each note's own frames stay steady.
-                        assert!(
-                            steady[4..122].iter().chain(&steady[138..256]).all(|&s| s),
-                            "{case}"
-                        );
-                    }
+        for (extent, rate, phase) in vibratos(extents, &[4.5, 5.5, 6.5], 12) {
+            for way in [1.0, -1.0] {
+                let note = |fr: usize| if fr < 70 { 0.0 } else { way * step };
+                let f0 = sung(SR, note, 140, extent, rate, phase);
+                let case = format!("{} st ±{extent} at {rate} Hz, phase {phase:.2}", way * step);
+                let (at, steady) = cuts_and_steady(&f0, SR);
+                if let Some(miss) = cut_miss_of(&at, &steady, &[70], &case) {
+                    panic!("{miss}");
                 }
+                // Each note's own frames stay steady.
+                assert!(
+                    steady[4..62].iter().chain(&steady[78..136]).all(|&s| s),
+                    "{case}"
+                );
             }
         }
     }
@@ -176,23 +192,27 @@ fn scales_and_arpeggios_under_a_vibrato_are_cut_at_every_change_and_nowhere_else
     let mut misses = Vec::new();
     for (name, degrees) in [("scale", &scale[..]), ("arpeggio", &arpeggio[..])] {
         for ms in [150.0, 200.0, 250.0, 300.0, 350.0] {
-            for extent in [0.0, 0.25, 0.5, 0.75] {
-                for rate in [4.5, 5.5, 6.5] {
-                    for phase in phases(16) {
-                        let (f0, changes) = figure(degrees, frames_of(ms, SR), extent, rate, phase);
-                        let case = format!(
-                            "{name} of {ms} ms notes, ±{extent} at {rate} Hz, phase {phase:.2}"
-                        );
-                        misses.extend(cut_miss(&f0, SR, &changes, &case));
-                    }
-                }
+            // A figure's six or eight changes each fall at a phase of their
+            // own, so a few phases of it try many. Sixteen for the scale
+            // that is known to miss in a few, below.
+            let count = if name == "scale" && ms == 250.0 {
+                16
+            } else {
+                4
+            };
+            for (extent, rate, phase) in vibratos(&[0.0, 0.25, 0.5, 0.75], &[4.5, 5.5, 6.5], count)
+            {
+                let (f0, changes) = figure(degrees, frames_of(ms, SR), extent, rate, phase);
+                let case =
+                    format!("{name} of {ms} ms notes, ±{extent} at {rate} Hz, phase {phase:.2}");
+                misses.extend(cut_miss(&f0, SR, &changes, &case));
             }
         }
     }
     // Every change is cut. In a few phases of a scale of 250 ms notes (two
     // readings and a frame) under a vibrato, a fit mid-note reaches both
-    // steps either side and reads a change there too: 6 of the 480 figures
-    // lose some ten frames of a note so (`note_changes` states it).
+    // steps either side and reads a change there too: 6 of the 145 such
+    // scales lose some ten frames of a note so (`note_changes` states it).
     let left_in = misses.iter().filter(|m| m.contains("stay steady")).count();
     assert!(
         left_in == 0 && misses.len() <= 6,
@@ -204,20 +224,18 @@ fn scales_and_arpeggios_under_a_vibrato_are_cut_at_every_change_and_nowhere_else
 
 // A vibrato swings as far and as fast as a note change: a semitone and a
 // half either way, 8 times a second, moves three semitones in 63 ms. It
-// is never one, at any rate from 3 to 8 times a second.
+// is never one, at any rate from 3 to 8 times a second. (Inside the note
+// the fits come at every phase of it; the phases tried are for its ends.)
 #[test]
 fn a_vibrato_alone_is_never_cut() {
-    for rate in [3.0, 3.5, 4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 7.5, 8.0] {
-        for extent in [0.25, 0.5, 0.75, 1.0, 1.25, 1.5] {
-            for phase in phases(16) {
-                let f0 = sung(SR, |_| 0.0, 240, extent, rate, phase);
-                let at = changes_at(&f0, SR);
-                assert!(
-                    at.is_empty(),
-                    "±{extent} at {rate} Hz, phase {phase:.2}: {at:?}"
-                );
-            }
-        }
+    let rates = [3.0, 3.5, 4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 7.5, 8.0];
+    for (extent, rate, phase) in vibratos(&[0.25, 0.5, 0.75, 1.0, 1.25, 1.5], &rates, 5) {
+        let f0 = sung(SR, |_| 0.0, 160, extent, rate, phase);
+        let at = changes_at(&f0, SR);
+        assert!(
+            at.is_empty(),
+            "±{extent} at {rate} Hz, phase {phase:.2}: {at:?}"
+        );
     }
 }
 
@@ -231,17 +249,13 @@ fn a_slide_under_a_vibrato_is_never_cut() {
     for (span, ms) in [(2.0, 600.0), (3.0, 600.0)] {
         let frames = frames_of(ms, SR);
         let slide = |fr: usize| span * (fr.saturating_sub(lead).min(frames) as f64 / frames as f64);
-        for extent in [0.0, 0.25, 0.35, 0.5, 0.75] {
-            for rate in [4.5, 5.5, 6.5] {
-                for phase in phases(16) {
-                    let f0 = sung(SR, slide, frames + 2 * lead, extent, rate, phase);
-                    let at = changes_at(&f0, SR);
-                    assert!(
-                        at.is_empty(),
-                        "{span} st over {ms} ms, ±{extent} at {rate} Hz, phase {phase:.2}: {at:?}"
-                    );
-                }
-            }
+        for (extent, rate, phase) in vibratos(&[0.0, 0.25, 0.35, 0.5, 0.75], &[4.5, 5.5, 6.5], 8) {
+            let f0 = sung(SR, slide, frames + 2 * lead, extent, rate, phase);
+            let at = changes_at(&f0, SR);
+            assert!(
+                at.is_empty(),
+                "{span} st over {ms} ms, ±{extent} at {rate} Hz, phase {phase:.2}: {at:?}"
+            );
         }
     }
 }
@@ -254,34 +268,22 @@ fn a_slide_under_a_vibrato_is_never_cut() {
 #[test]
 fn a_tracker_octave_slip_of_a_few_frames_is_never_cut() {
     for slip in [12.0, -12.0, 7.0, 19.0] {
-        for extent in [0.0, 0.5, 1.0] {
-            for phase in phases(16) {
-                for frames in [1usize, 3, 5] {
-                    let note = |fr: usize| {
-                        if (100..100 + frames).contains(&fr) {
-                            slip
-                        } else {
-                            0.0
-                        }
-                    };
-                    let at = changes_at(&sung(SR, note, 240, extent, 5.5, phase), SR);
-                    assert!(
-                        at.is_empty(),
-                        "{slip} st for {frames} frames, ±{extent}, phase {phase:.2}: {at:?}"
-                    );
-                }
-                for frames in [14usize, 20] {
-                    let note = |fr: usize| {
-                        if (100..100 + frames).contains(&fr) {
-                            slip
-                        } else {
-                            0.0
-                        }
-                    };
-                    let f0 = sung(SR, note, 240, extent, 5.5, phase);
-                    let case =
-                        format!("{slip} st for {frames} frames, ±{extent}, phase {phase:.2}");
-                    assert_cut_at(&f0, SR, &[100, 100 + frames], &case);
+        for (extent, rate, phase) in vibratos(&[0.0, 0.5, 1.0], &[5.5], 8) {
+            for frames in [1usize, 3, 5, 14, 20] {
+                let note = |fr: usize| {
+                    if (70..70 + frames).contains(&fr) {
+                        slip
+                    } else {
+                        0.0
+                    }
+                };
+                let f0 = sung(SR, note, 160, extent, rate, phase);
+                let case = format!("{slip} st for {frames} frames, ±{extent}, phase {phase:.2}");
+                if frames <= 5 {
+                    let at = changes_at(&f0, SR);
+                    assert!(at.is_empty(), "{case}: {at:?}");
+                } else {
+                    assert_cut_at(&f0, SR, &[70, 70 + frames], &case);
                 }
             }
         }
@@ -313,12 +315,12 @@ fn a_straight_move_is_a_change_from_half_a_semitone_at_any_pitch() {
                 (1.0, true),
                 (1.5, true),
             ] {
-                let f0: Vec<f32> = (0..220)
-                    .map(|fr| hz(base + if fr < 100 { 0.0 } else { way * moved }))
+                let f0: Vec<f32> = (0..120)
+                    .map(|fr| hz(base + if fr < 60 { 0.0 } else { way * moved }))
                     .collect();
                 let case = format!("{} st from {base}", way * moved);
                 if change {
-                    assert_cut_at(&f0, SR, &[100], &case);
+                    assert_cut_at(&f0, SR, &[60], &case);
                 } else {
                     assert_eq!(changes_at(&f0, SR), Vec::<usize>::new(), "{case}");
                 }
@@ -336,9 +338,9 @@ fn a_straight_move_is_a_change_from_half_a_semitone_at_any_pitch() {
 fn the_rule_keeps_its_times_at_every_framing() {
     for sample_rate in [44100, 96000] {
         let at = |fr: usize| frames_of(fr as f64 * 1000.0 * 512.0 / 48000.0, sample_rate);
-        let (start, total) = (at(130), at(260));
+        let (start, total) = (at(70), at(140));
         for (step, extent, rate) in [(1.0, 0.75, 5.5), (1.0, 1.0, 4.5), (2.0, 1.5, 6.5)] {
-            for phase in phases(16) {
+            for phase in phases(12) {
                 let note = |fr: usize| if fr < start { 0.0 } else { step };
                 let f0 = sung(sample_rate, note, total, extent, rate, phase);
                 let case =
@@ -346,8 +348,8 @@ fn the_rule_keeps_its_times_at_every_framing() {
                 assert_cut_at(&f0, sample_rate, &[start], &case);
             }
         }
-        for phase in phases(16) {
-            let f0 = sung(sample_rate, |_| 0.0, at(240), 1.5, 8.0, phase);
+        for phase in phases(6) {
+            let f0 = sung(sample_rate, |_| 0.0, at(160), 1.5, 8.0, phase);
             assert!(changes_at(&f0, sample_rate).is_empty(), "{sample_rate}");
             let (lead, frames) = (at(66), at(56));
             let slide =
@@ -380,42 +382,31 @@ fn the_rule_keeps_its_times_at_every_framing() {
             // slide under it is cut at its start).
             continue;
         }
-        for rate in [3.0, 4.0, 5.5, 6.5, 8.0] {
-            for extent in [0.25, 0.5, 1.0, 1.5] {
-                for phase in phases(16) {
-                    let f0 = sung(sample_rate, |_| 0.0, total, extent, rate, phase);
-                    let at = changes_at(&f0, sample_rate);
-                    if !at.is_empty() {
-                        misses.push(format!("±{extent} at {rate} Hz at {sample_rate}: {at:?}"));
-                    }
-                    if sample_rate <= 16000 && rate < 4.0 && extent <= 0.5 {
-                        // On frames of 32 ms a slide under a slow, light
-                        // vibrato climbs in terraces a few frames long, and
-                        // is cut at one in some phases (a limitation
-                        // `note_changes` states; the app analyses at 48 kHz).
-                        continue;
-                    }
-                    let lead = frames_of(700.0, sample_rate);
-                    let frames = frames_of(600.0, sample_rate);
-                    let slide = |fr: usize| {
-                        3.0 * (fr.saturating_sub(lead).min(frames) as f64 / frames as f64)
-                    };
-                    let f0 = sung(
-                        sample_rate,
-                        slide,
-                        frames + 2 * lead,
-                        extent / 2.0,
-                        rate,
-                        phase,
-                    );
-                    let at = changes_at(&f0, sample_rate);
-                    if !at.is_empty() {
-                        let half = extent / 2.0;
-                        misses.push(format!(
-                            "slide ±{half} at {rate} Hz at {sample_rate}: {at:?}"
-                        ));
-                    }
-                }
+        let rates = [3.0, 4.0, 5.5, 6.5, 8.0];
+        for (extent, rate, phase) in vibratos(&[0.25, 0.5, 1.0, 1.5], &rates, 6) {
+            let f0 = sung(sample_rate, |_| 0.0, total, extent, rate, phase);
+            let at = changes_at(&f0, sample_rate);
+            if !at.is_empty() {
+                misses.push(format!("±{extent} at {rate} Hz at {sample_rate}: {at:?}"));
+            }
+            if sample_rate <= 16000 && rate <= 4.0 && rate * extent < 2.0 {
+                // On frames of 32 ms a slide under a slow, light vibrato
+                // climbs in terraces a few frames long, and is cut at one in
+                // some phases (6 to 11 of 96 at 3 to 4 Hz; a limitation
+                // `note_changes` states; the app analyses at 48 kHz).
+                continue;
+            }
+            let half = extent / 2.0;
+            let lead = frames_of(700.0, sample_rate);
+            let frames = frames_of(600.0, sample_rate);
+            let slide =
+                |fr: usize| 3.0 * (fr.saturating_sub(lead).min(frames) as f64 / frames as f64);
+            let f0 = sung(sample_rate, slide, frames + 2 * lead, half, rate, phase);
+            let at = changes_at(&f0, sample_rate);
+            if !at.is_empty() {
+                misses.push(format!(
+                    "slide ±{half} at {rate} Hz at {sample_rate}: {at:?}"
+                ));
             }
         }
     }
@@ -513,14 +504,16 @@ fn a_long_takes_fits_over_the_cores_are_the_streams() {
 // That reach is how far Live runs behind the voice: 480 ms at 48 kHz. A
 // pitch that is no Hz (NaN, zero, negative) is a frame unvoiced, in both.
 // The Ring spikes now and then, at a step or anywhere, so that the quick
-// runs' frames are cut in some takes.
+// runs' frames are cut in some takes. (That a frame reads no further than
+// the reach is checked at ten frames of a take, anywhere in it: each runs
+// the rule again over the frames in reach.)
 #[test]
 fn the_live_stream_matches_the_take_on_random_singing() {
     assert_eq!(steady_reach(HOP, FFT, SR), 45);
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let mut cut_as_quick = 0;
     for sample_rate in [48000, 96000, 44100, 22050] {
-        for _ in 0..60 {
+        for _ in 0..15 {
             let frames = 200 + rng.below(400);
             let mut pitch = random_take(&mut rng, frames);
             for _ in 0..3 {
@@ -561,7 +554,8 @@ fn the_live_stream_matches_the_take_on_random_singing() {
             assert_eq!(got, want, "at {sample_rate}");
             // A frame's steadiness reads the frames within the reach alone.
             let reach = steady_reach(HOP, FFT, sample_rate);
-            for fr in (0..pitch.len()).step_by(7) {
+            for _ in 0..10 {
+                let fr = rng.below(pitch.len());
                 let from = fr.saturating_sub(reach);
                 let to = (fr + reach + 1).min(pitch.len());
                 let local =

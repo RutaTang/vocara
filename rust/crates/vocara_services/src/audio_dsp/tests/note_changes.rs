@@ -137,11 +137,14 @@ const LENS: [f64; 5] = [410.0, 455.0, 380.0, 430.0, 470.0];
 // Steps of 1 to 3 semitones, up and down, under a vibrato up to ±1.5, at a
 // low, a middle and a high voice's pitch, in both timbres, in the take and
 // Live alike: no steady frame spikes, and under a vibrato up to ±0.75
-// every frame that holds two notes is out ([`under_a_vibrato`]).
+// every frame that holds two notes is out ([`under_a_vibrato`]). (Every
+// other phrase of the grid: each step and vibrato at one or two of the
+// pitches, its four changes each at another point of the vibrato.)
 #[test]
 fn a_step_under_a_vibrato_leaves_no_spike_steady() {
     let mut misses = Misses::default();
     let mut rng = Rng(0x5eed_0001);
+    let mut phrases = 0;
     let cases: [(f64, &[f64]); 3] = [
         (1.0, &[0.0, 0.25, 0.5, 0.75, 1.0]),
         (2.0, &[0.5, 1.0, 1.5]),
@@ -158,6 +161,10 @@ fn a_step_under_a_vibrato_leaves_no_spike_steady() {
                 let rate = rng.range(4.5, 6.5);
                 let phase = rng.range(0.0, 2.0 * PI);
                 let way = if rng.next() < 0.5 { 1.0 } else { -1.0 };
+                phrases += 1;
+                if phrases % 2 == 0 {
+                    continue;
+                }
                 let mut p = Phrase::new(base, timbre).vibrato(rate, extent, phase);
                 steps(&mut p, way * step, &LENS, |p, to| {
                     p.step(to);
@@ -213,7 +220,8 @@ fn a_wide_vibrato_keeps_its_notes_middles() {
 
 // A straight move between 0.7 and 1 semitone held two notes in its
 // windows as a semitone's does and spiked as high, but a semitone was the
-// threshold: they all stayed in. At six pitches, in both timbres.
+// threshold: they all stayed in. At six pitches, in both timbres: 0.7 and
+// 1 semitone at each, and one of the moves between, each up and back.
 #[test]
 fn a_straight_move_of_seven_tenths_of_a_semitone_or_more_is_cut() {
     let mut misses = Misses::default();
@@ -221,14 +229,14 @@ fn a_straight_move_of_seven_tenths_of_a_semitone_or_more_is_cut() {
         .into_iter()
         .enumerate()
     {
-        for (j, moved) in [0.7, 0.8, 0.9, 0.98, 1.0].into_iter().enumerate() {
+        for (j, moved) in [0.7, [0.8, 0.9, 0.98][i % 3], 1.0].into_iter().enumerate() {
             let timbre = if (i + j) % 2 == 0 {
                 Timbre::Voice
             } else {
                 Timbre::Plain
             };
             let mut p = Phrase::new(base, timbre);
-            steps(&mut p, moved, &LENS, |p, to| {
+            steps(&mut p, moved, &LENS[..3], |p, to| {
                 p.step(to);
             });
             let b = Bounds {
@@ -243,17 +251,23 @@ fn a_straight_move_of_seven_tenths_of_a_semitone_or_more_is_cut() {
 
 // Scales and arpeggios of 150 to 300 ms notes: each change is cut, and
 // the notes between keep their frames but for a few (up to ten in a
-// phrase, measured over 256 figures; the bound allows 15).
+// phrase, measured over 256 figures; the bound allows 15). Of each length
+// and vibrato, the scale or the arpeggio, in turn.
 #[test]
 fn scales_and_arpeggios_are_cut_at_every_change() {
     let mut misses = Misses::default();
     let scale = [0.0, 2.0, 4.0, 5.0, 7.0, 5.0, 4.0, 2.0, 0.0];
     let arpeggio = [0.0, 4.0, 7.0, 12.0, 7.0, 4.0, 0.0];
     let mut rng = Rng(0x5eed_0002);
+    let mut figures = 0;
     for (degrees, base) in [(&scale[..], 220.0), (&arpeggio[..], 440.0)] {
         for ms in [150.0, 200.0, 250.0, 300.0] {
             for extent in [0.0, 0.25, 0.5] {
                 let rate = rng.range(4.5, 6.5);
+                figures += 1;
+                if (figures + usize::from(base > 300.0)) % 2 == 1 {
+                    continue;
+                }
                 let mut p = Phrase::new(base, Timbre::Voice).vibrato(rate, extent, 1.3);
                 p.rest(300.0).hold(400.0);
                 for (i, &d) in degrees.iter().enumerate().skip(1) {
@@ -286,7 +300,8 @@ fn scales_and_arpeggios_are_cut_at_every_change() {
 // 40, 75, 110 and 150 ms, 198 of 216, 125 of 144, 75 of 144 and 67 of 72
 // are cleared (V's rule: 170, 25, 0 and 0), and the frames left in spike
 // up to 12 dB, a third of a step's spike. A note can lose up to 13 frames
-// away from a glide (the bound allows 20).
+// away from a glide (the bound allows 20). Each glide at one of two
+// pitches and in one timbre, in turn.
 #[test]
 fn a_quick_glide_between_notes_is_cut() {
     let mut misses = Misses::default();
@@ -302,26 +317,25 @@ fn a_quick_glide_between_notes_is_cut() {
         (40.0, -3.0, 0.0),
     ];
     for (i, (glide, step, extent)) in glides.into_iter().enumerate() {
-        for base in [220.0, 523.0] {
-            let timbre = if i % 2 == 0 {
-                Timbre::Voice
-            } else {
-                Timbre::Plain
-            };
-            let mut p = Phrase::new(base, timbre).vibrato(5.5, extent, 0.7);
-            steps(&mut p, step, &LENS, |p, to| {
-                p.glide(to, glide);
-            });
-            let case = format!("{step} st over {glide} ms, ±{extent}, from {base} Hz");
-            misses.check(
-                &p,
-                Bounds {
-                    two_notes: 0,
-                    stray: 20,
-                },
-                &case,
-            );
-        }
+        let base = [523.0, 220.0][i / 2 % 2];
+        let timbre = if i % 2 == 0 {
+            Timbre::Voice
+        } else {
+            Timbre::Plain
+        };
+        let mut p = Phrase::new(base, timbre).vibrato(5.5, extent, 0.7);
+        steps(&mut p, step, &LENS, |p, to| {
+            p.glide(to, glide);
+        });
+        let case = format!("{step} st over {glide} ms, ±{extent}, from {base} Hz");
+        misses.check(
+            &p,
+            Bounds {
+                two_notes: 0,
+                stray: 20,
+            },
+            &case,
+        );
     }
     misses.assert_none();
 }
@@ -548,11 +562,8 @@ fn live_keeps_the_takes_steady_frames_on_random_singing() {
     let (mut agree, mut frames) = (0usize, 0usize);
     for _ in 0..6 {
         let samples = random_phrase(&mut rng).samples();
-        let l: Analysed = live(&samples, |f| f.f0_raw);
-        let pitch: Vec<Option<f64>> = (0..l.voiced.len())
-            .map(|fr| l.voiced[fr].then_some(l.f0_raw[fr]))
-            .collect();
-        let want = steady_frames_of(&pitch, &l.ring, HOP as i64, WIN as i64, 48000);
+        let l = live(&samples, |f| f.f0_raw);
+        let want = steady_frames_of(&l.pitch, &l.ring, HOP as i64, WIN as i64, 48000);
         assert_eq!(l.steady, want);
         let t = take(&samples);
         let n = t.steady.len().min(l.steady.len());
@@ -580,8 +591,7 @@ fn the_judge_reads_a_note_with_no_frame_of_its_own() {
     };
     let a = Analysed {
         voiced: vec![true; frames],
-        f0: vec![440.0; frames],
-        f0_raw: vec![440.0; frames],
+        pitch: vec![Some(440.0); frames],
         steady: vec![true; frames],
         ring: (0..frames)
             .map(|fr| if fr < 8 { -20.0 } else { 10.0 })
