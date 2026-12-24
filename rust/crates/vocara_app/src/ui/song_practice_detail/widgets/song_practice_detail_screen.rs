@@ -107,6 +107,7 @@ use vocara_model::models::audio_track::AudioTrack;
 use vocara_model::models::practice_note::PracticeNote;
 use vocara_model::models::song_practice::SongPractice;
 use vocara_model::models::technique_marker::TechniqueMarker;
+use vocara_services::clock;
 use vocara_services::mic_permission;
 use vocara_services::playback_engine::PlaybackEngine;
 use vocara_store::sync::sync_engine::RemoteApplied;
@@ -799,6 +800,10 @@ pub struct SongPracticeDetailScreen {
     /// The image a lane is handed before its own is made.
     no_image: LaneImage,
     menu: Option<OpenMenu>,
+    /// Whether the system writes the time with twenty-four hours, asked as
+    /// the interpretations' menu is drawn ([`clock::uses_24_hours`]; a
+    /// test's own answer).
+    uses_24_hours: fn() -> Option<bool>,
     note_editor: Option<(NoteEditor, NoteTarget)>,
     picker: Option<OpenPicker>,
     /// The open note editor's and picker's route animations.
@@ -912,6 +917,7 @@ impl SongPracticeDetailScreen {
             lane_images: HashMap::new(),
             no_image: LaneImage::new(),
             menu: None,
+            uses_24_hours: clock::uses_24_hours,
             note_editor: None,
             picker: None,
             editor_motion: DialogMotion::shown(),

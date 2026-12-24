@@ -950,7 +950,7 @@ impl SongPracticeDetailScreen {
         let subtitles = interpretation_subtitles(
             practice,
             &DateTime::now(),
-            vocara_services::clock::uses_24_hours().unwrap_or(false),
+            (self.uses_24_hours)().unwrap_or(false),
         );
         let items: Vec<StudioMenuItem<InterpretationAction>> = practice
             .versions

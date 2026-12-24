@@ -4314,21 +4314,30 @@ fn two_interpretations_of_one_name_are_told_apart_in_their_menu() {
         ]
     );
 
-    // The menu shows them.
-    let hours24 = vocara_services::clock::uses_24_hours().unwrap_or(false);
-    let shown: Vec<String> = view::interpretation_subtitles(&p, &DateTime::now(), hours24)
-        .into_iter()
-        .flatten()
-        .collect();
-    assert_eq!(shown.len(), 2);
+    // The menu shows them, the time as the system says it writes it.
     let mut h = Harness::open(Setup {
         practice: p,
         ..Setup::default()
     });
     h.click("Belted");
     assert_eq!(h.screen.open_menu(), Some(&OpenMenu::Interpretations));
-    for subtitle in &shown {
-        assert!(h.shows(subtitle), "{subtitle} under its row");
+    let date = |of: DateTime| {
+        crate::ui::home::widgets::practice_project_card::relative_date(&of, &DateTime::now())
+    };
+    let system: [(fn() -> Option<bool>, _, _); 3] = [
+        (|| Some(true), "0:00", "21:05"),
+        (|| Some(false), "12:00 AM", "9:05 PM"),
+        // One that does not say.
+        (|| None, "12:00 AM", "9:05 PM"),
+    ];
+    for (uses_24_hours, first, second) in system {
+        h.screen.uses_24_hours = uses_24_hours;
+        for subtitle in [
+            format!("2 takes \u{b7} {}, {first}", date(at())),
+            format!("No takes \u{b7} {}, {second}", date(made)),
+        ] {
+            assert!(h.shows(&subtitle), "{subtitle} under its row");
+        }
     }
 }
 
