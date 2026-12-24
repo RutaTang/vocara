@@ -17,7 +17,10 @@
 //! second Cmd+Q, which cut off the save the guard waited on) is ignored, for
 //! at most [`REPEAT_WINDOW`], a little longer than the guard's own longest
 //! wait: a guard that never answers cannot keep the app from quitting, so a
-//! quit after that window goes through to AppKit at once.
+//! quit after that window goes through to AppKit at once. A guard that asks
+//! the user first (over text not saved yet) has answered
+//! ([`QuitRequests::answered`]): however long the question stays up, and
+//! after a “Keep editing”, the next quit asks the app again.
 //!
 //! Force-quit / `kill -9` is not interceptable; see `recording_finalizer`.
 
@@ -82,6 +85,15 @@ impl QuitRequests {
             s.pending = true;
         }
         Verdict::Asked
+    }
+
+    /// The app answered the quit it was asked: it asks the user first, and
+    /// quits only on their word. Nothing is under way any more, so the next
+    /// `terminate:` asks the app again: ignored as a repeat, a quit pressed
+    /// soon after a “Keep editing” did nothing, and one pressed
+    /// [`REPEAT_WINDOW`] after it ended the process over the unsaved text.
+    pub fn answered(&self) {
+        self.lock().asked_at = None;
     }
 
     /// A listener for the quit requests: the one asked before anybody
@@ -185,6 +197,24 @@ mod tests {
             requests.terminate(start + REPEAT_WINDOW),
             Verdict::TerminateNow
         );
+    }
+
+    // The app asks the user before it quits over unsaved text. Kept as "under
+    // way", that quit swallowed the next ones for a minute, and then had
+    // AppKit end the process with the text still unsaved.
+    #[test]
+    fn a_quit_the_app_answered_with_a_question_is_over() {
+        let requests = QuitRequests::default();
+        let mut app = requests.subscribe();
+        let start = Instant::now();
+        assert_eq!(requests.terminate(start), Verdict::Asked);
+        assert_eq!(app.try_recv(), Ok(()));
+        requests.answered();
+        assert_eq!(requests.terminate(start), Verdict::Asked, "asked again");
+        assert_eq!(app.try_recv(), Ok(()));
+        requests.answered();
+        assert_eq!(requests.terminate(start + REPEAT_WINDOW), Verdict::Asked);
+        assert_eq!(app.try_recv(), Ok(()), "the app's, not AppKit's");
     }
 
     #[test]

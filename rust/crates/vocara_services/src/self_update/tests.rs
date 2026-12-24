@@ -304,6 +304,66 @@ fn an_update_waiting_for_the_take_can_be_cancelled() {
     );
 }
 
+/// Waits until the update waits for unsaved text alone, up to ten seconds.
+fn until_it_waits_for_edits(fx: &Fixture) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !fx.service.waits_for_edits() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "never: {:?}",
+            fx.service.phase()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Text typed and not saved holds the install as a take does (the relaunch's
+/// quit lost it without a word), the app told once it is all that holds it:
+/// not while a take is still being saved. Discarded, or saved, the update
+/// goes ahead.
+#[test]
+fn unsaved_text_holds_an_update_which_says_so_once_nothing_else_does() {
+    let image = vec![5u8; 2048];
+    let take = Arc::new(AtomicBool::new(true));
+    let fx = fixture_with_takes(FakeTransport::serving(&image), Arc::clone(&take));
+    fx.service.set_unsaved_edits(true);
+    assert!(!fx.service.waits_for_edits(), "no update yet");
+    assert!(fx.service.start(&release(&image)));
+    until_phase(&fx, Phase::WaitingForWork);
+    fx.until_work_checked(2);
+    assert!(!fx.service.waits_for_edits(), "the take first");
+    let told = fx.changes.load(Ordering::SeqCst);
+    take.store(false, Ordering::SeqCst);
+    until_it_waits_for_edits(&fx);
+    fx.until_work_checked(2);
+    assert_eq!(fx.changes.load(Ordering::SeqCst), told + 1, "told once");
+    assert!(fx.installer.installed.lock().unwrap().is_empty());
+    fx.service.set_unsaved_edits(false);
+    fx.settle();
+    assert_eq!(fx.service.phase(), Phase::Relaunching);
+    assert!(!fx.service.waits_for_edits());
+}
+
+/// Text typed while the update installs is waited for right before the swap
+/// helper starts, and keeping it can still call the update off: no helper
+/// is left waiting for a quit that does not come.
+#[test]
+fn text_typed_while_installing_holds_the_swap_and_can_call_it_off() {
+    let image = vec![5u8; 2048];
+    let fx = fixture(FakeTransport::serving(&image));
+    let verified = fx.installer.hold();
+    assert!(fx.service.start(&release(&image)));
+    until_phase(&fx, Phase::Installing);
+    fx.service.set_unsaved_edits(true);
+    verified.send(()).unwrap();
+    until_it_waits_for_edits(&fx);
+    assert!(!fx.service.wants_quit());
+    assert!(fx.service.cancel());
+    fx.settle();
+    assert_eq!(fx.service.phase(), Phase::Idle);
+    assert_eq!(fx.installer.swaps(), 0);
+}
+
 /// A take started while the update installs (verifying and staging take
 /// seconds) would be cut short by the relaunch's quit all the same: right
 /// before the swap helper starts, the update goes back to waiting, and

@@ -17,6 +17,9 @@
 //!   events a widget captured), [`Screen::returned`] (a page this one pushed
 //!   was popped: Dart's `await context.push(...)` completing) and
 //!   [`Screen::dispose`] (the page left the stack);
+//! - [`Screen::unsaved`] and [`Screen::keep_editing`], for a page with an
+//!   editor: the text the app asks about before anything drops the page (a
+//!   Back, a quit: `app::leaving`), so no page guards its own way out;
 //! - [`Screen::take_snack_bars`], for a page that shows snack bars: it draws
 //!   them itself while it is on top, and hands them to the app when it stops
 //!   being on top, as Dart's app-wide `ScaffoldMessenger` kept them up over
@@ -44,7 +47,7 @@ use iced::{Element, Subscription, Task};
 
 use crate::router::{Navigation, Route};
 use crate::services::Services;
-use crate::ui::core::widgets::confirm_dialog::{Dialog, DialogResult};
+use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, Dialog, DialogResult};
 pub use crate::ui::snack::{SnackBar, SnackLook};
 
 /// A screen the app can host (see the module docs).
@@ -77,6 +80,26 @@ pub trait Screen {
         Update::none()
     }
 
+    /// The text typed on the page and neither saved nor being saved, which
+    /// goes with the page: asked about before anything drops it (a Back, a
+    /// quit). Empty when there is nothing to lose.
+    fn unsaved(&self) -> Vec<Unsaved> {
+        Vec::new()
+    }
+
+    /// "Keep editing" answered the question over [`Self::unsaved`]: the page
+    /// shows the editor holding the text, which takes the keyboard (the
+    /// dialog, and the press that asked, took it).
+    fn keep_editing(&mut self, _services: &Services) -> Update<Self::Message> {
+        Update::none()
+    }
+
+    /// "Discard" answered it for a quit: the page drops whatever of it the
+    /// quit would save by itself. The rest goes with the app.
+    fn discard_unsaved(&mut self, _services: &Services) -> Update<Self::Message> {
+        Update::none()
+    }
+
     /// The page left the stack (popped, or dropped by a go).
     fn dispose(&mut self, _services: &Services) {}
 
@@ -89,6 +112,17 @@ pub trait Screen {
     fn take_snack_bars(&mut self) -> Vec<SnackBar> {
         Vec::new()
     }
+}
+
+/// Text typed in one of a page's editors and not saved yet
+/// ([`Screen::unsaved`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unsaved {
+    /// What it edits, as "Your edits to … have not been saved yet" names it.
+    pub what: &'static str,
+    /// The question over it alone, as the editor's own Cancel asks it:
+    /// "Discard" or "Keep editing".
+    pub question: ConfirmDialog,
 }
 
 /// A one-shot timer as a subscription's stream: `message` once `delay` is

@@ -1804,7 +1804,8 @@ impl SongPracticeDetailScreen {
             };
             return self.toast(refusal.to_string());
         }
-        if self.vm.lyrics().iter().any(|l| !l.is_blank()) {
+        // Lyrics typed into the editor and not saved yet are lost too.
+        if self.vm.lyrics().iter().any(|l| !l.is_blank()) || self.unsaved_lyrics() {
             let dialog = ConfirmDialog::new("Replace the current lyrics?")
                 .body("The file\u{2019}s lyrics replace every line here, and their times.")
                 .confirm_label("Replace");
@@ -1828,18 +1829,8 @@ impl SongPracticeDetailScreen {
     /// asks first, as the technique editor's Cancel does. It threw the edits
     /// away without a word.
     fn set_lyrics_mode(&mut self, mode: lyrics_panel::LyricsMode, step: &mut Step) {
-        let leaves_unsaved = self.vm.lyrics_mode() == LyricsMode::Edit
-            && mode != lyrics_panel::LyricsMode::Edit
-            && self
-                .vm
-                .lyrics_draft()
-                .is_some_and(|draft| draft != self.vm.lyrics_as_text());
-        if leaves_unsaved {
-            let dialog = ConfirmDialog::new(DISCARD_TITLE)
-                .body("Your edits to the lyrics have not been saved yet. This cannot be undone.")
-                .confirm_label("Discard")
-                .cancel_label("Keep editing")
-                .destructive(true);
+        if mode != lyrics_panel::LyricsMode::Edit && self.unsaved_lyrics() {
+            let dialog = discard_lyrics_dialog();
             return self.ask(dialog, Asked::DiscardLyricsDraft(mode), step);
         }
         self.vm.set_lyrics_mode(match mode {
@@ -1847,6 +1838,43 @@ impl SongPracticeDetailScreen {
             lyrics_panel::LyricsMode::Edit => LyricsMode::Edit,
             lyrics_panel::LyricsMode::Sync => LyricsMode::Sync,
         });
+    }
+
+    /// Whether the lyrics editor holds text the lyrics do not, typed or
+    /// pasted: on another tab too, where it waits as a draft. Not while its
+    /// Save is landing (the page, or the quit, waits for that).
+    pub(super) fn unsaved_lyrics(&self) -> bool {
+        let saving = |draft: &str| {
+            self.awaiting
+                .values()
+                .any(|a| matches!(a, Awaited::LyricsSave(ticket) if ticket.text() == draft))
+        };
+        self.vm.lyrics_mode() == LyricsMode::Edit
+            && self
+                .vm
+                .lyrics_draft()
+                .is_some_and(|draft| draft != self.vm.lyrics_as_text() && !saving(draft))
+    }
+
+    /// "Keep editing" over the text a Back or a quit would have lost: the
+    /// note editor, over the page already, takes the keyboard back; the
+    /// lyrics editor is brought out from behind another tab, the closed
+    /// panel or the Focus view, and takes it.
+    pub(super) fn show_unsaved(&mut self) -> Step {
+        let mut step = Step::new();
+        if let Some((editor, _)) = self.note_editor.as_ref().filter(|(e, _)| e.changed()) {
+            step.task(editor.focus());
+        } else if self.unsaved_lyrics() {
+            self.vm.set_lyrics_focus(false);
+            if !self.vm.lyrics_open() {
+                self.vm.toggle_lyrics_panel();
+            }
+            self.vm.set_right_tab(RightTab::Lyrics);
+            self.lyrics.give_focus_back();
+        }
+        self.refresh(&mut step);
+        self.vm.keep_view_state();
+        step
     }
 
     /// The editor's Save: its text applied, the editor told when it lands.
@@ -2515,6 +2543,16 @@ impl SongPracticeDetailScreen {
             }
         }
     }
+}
+
+/// Asked before the lyrics editor's unsaved text goes: by its Cancel and
+/// the toolbar's toggles, and by whatever drops the page.
+pub(super) fn discard_lyrics_dialog() -> ConfirmDialog {
+    ConfirmDialog::new(DISCARD_TITLE)
+        .body("Your edits to the lyrics have not been saved yet. This cannot be undone.")
+        .confirm_label("Discard")
+        .cancel_label("Keep editing")
+        .destructive(true)
 }
 
 /// `Duration(milliseconds: ms)`, never before 0.
