@@ -522,7 +522,7 @@ fn the_swap_script_pins_its_tools_and_quotes_every_path() {
         "fail \"Vocara did not quit, so the update was not applied\"\n",
         "BACKUP=\"$TARGET.bak-$$\"\n",
         "if \"$COPIER\" \"$STAGED\" \"$TARGET\" 2>>\"$LOG\"; then\n",
-        "fail \"could not copy the new version into place; the previous version was restored\"\n",
+        "fail \"couldn\u{2019}t copy the new version into place; the previous version was restored\"\n",
     ] {
         assert!(script.contains(line), "missing {line:?} in\n{script}");
     }
@@ -727,11 +727,12 @@ fn a_failed_copy_restores_and_relaunches_the_previous_version() {
     assert_eq!(fx.backups(), 0);
     assert!(!fx.staging.exists());
     assert_eq!(fx.opened(), format!("{}\n", fx.target.display()));
-    assert!(
-        fx.failure()
-            .is_some_and(|f| f.contains("previous version was restored")),
-        "{:?}",
-        fx.failure()
+    // As Home's banner shows it, the curly apostrophe through the shell.
+    assert_eq!(
+        fx.failure().as_deref(),
+        Some(
+            "couldn\u{2019}t copy the new version into place; the previous version was restored\n"
+        )
     );
     // The log says why: the copier's own complaint about the missing source.
     let log = fx.log();

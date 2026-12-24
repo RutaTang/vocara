@@ -202,7 +202,7 @@ fn a_failed_swap_is_reported_after_the_relaunch() {
     std::fs::write(
         dir.path()
             .join(vocara_services::self_update::files::INSTALL_FAILED_MARKER),
-        "could not copy the new version into place; the previous version was restored",
+        "couldn\u{2019}t copy the new version into place; the previous version was restored",
     )
     .unwrap();
     let relaunched = Arc::new(SelfUpdate::new(
@@ -215,7 +215,8 @@ fn a_failed_swap_is_reported_after_the_relaunch() {
         "1.0.0",
     ));
     relaunched.startup();
-    let line = "Update failed: could not copy the new version into place; the previous version \
+    let line =
+        "Update failed: couldn\u{2019}t copy the new version into place; the previous version \
                 was restored";
     assert!(shows(&updates, &relaunched, line));
     assert!(
