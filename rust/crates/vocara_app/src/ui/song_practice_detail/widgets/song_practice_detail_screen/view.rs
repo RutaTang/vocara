@@ -23,10 +23,8 @@ use iced::{
 use vocara_model::models::audio_track::AudioTrack;
 use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::song_practice::SongPractice;
-use vocara_model::models::take_version::TakeVersion;
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::dart_num::round_to_i64;
-use vocara_model::util::name::same_name;
 
 use super::shortcuts::{page_shortcuts, Shortcut};
 use super::{
@@ -82,8 +80,8 @@ use crate::ui::song_practice_detail::widgets::timeline::{
 };
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
     bus_context_menu, clip_context_menu, cluster_menu, menu_host, studio_menu_with_actions,
-    technique_marker_menu, track_context_menu, BusMenu, ClusterEntry, MarkerAction, MenuAnchor,
-    StudioMenuItem, TrackMenu, MENU_ANCHOR_BELOW_DY, RENAME,
+    technique_marker_menu, told_apart, track_context_menu, BusMenu, ClusterEntry, MarkerAction,
+    MenuAnchor, StudioMenuItem, TrackMenu, MENU_ANCHOR_BELOW_DY, RENAME,
 };
 use crate::ui::song_practice_detail::widgets::track_row::bus_color;
 use crate::ui::song_practice_detail::widgets::track_row::{
@@ -931,23 +929,25 @@ impl SongPracticeDetailScreen {
     /// new / rename / delete (delete only while there is more than one).
     /// Two of one name (another device can bring one: a create and a rename
     /// refuse another's name here) are told apart under their names
-    /// ([`interpretation_subtitle`]).
+    /// ([`interpretation_subtitles`]).
     fn interpretations_menu<'a>(&'a self, practice: &'a SongPractice) -> Element<'a, Message> {
         let active = practice.active_version().map(|v| v.id.as_str());
-        let now = DateTime::now();
+        let subtitles = interpretation_subtitles(
+            practice,
+            &DateTime::now(),
+            vocara_services::clock::uses_24_hours().unwrap_or(false),
+        );
         let items: Vec<StudioMenuItem<InterpretationAction>> = practice
             .versions
             .iter()
-            .map(|v| {
-                let item = StudioMenuItem::new(
+            .zip(subtitles)
+            .map(|(v, subtitle)| {
+                StudioMenuItem::new(
                     v.name.clone(),
                     InterpretationAction::SetActive(v.id.clone()),
                 )
-                .selected(Some(v.id.as_str()) == active);
-                match interpretation_subtitle(practice, v, &now) {
-                    Some(subtitle) => item.subtitle(subtitle),
-                    None => item,
-                }
+                .selected(Some(v.id.as_str()) == active)
+                .subtitle_maybe(subtitle)
             })
             .collect();
         // Each of them asks first (a name, a confirmation): "…", as the
@@ -2738,41 +2738,55 @@ impl<M> canvas::Program<M> for ProgressBar {
     }
 }
 
-/// What tells an interpretation apart in the menu from another of its
-/// name: its takes, counted, and when it was made ("2 takes · Today,
-/// 2:03 PM"); `None` while no other has its name ([`same_name`]). A create
-/// and a rename refuse another's name, but two devices can each make one:
-/// the menu then listed two rows alike.
-pub(super) fn interpretation_subtitle(
+/// What tells each interpretation of `practice` apart in the menu from
+/// another of its name ([`told_apart`]), in their order: its takes, counted,
+/// and when it was made ("2 takes · Today, 2:03 PM", or "14:03" where the
+/// system has `hours24`), then its place among them where those are the
+/// same (two empty ones made within a minute). The one on screen counts
+/// the takes shown under it, those whose own interpretation is gone too
+/// ([`SongPractice::lists_take`]): they were counted under none.
+pub(super) fn interpretation_subtitles(
     practice: &SongPractice,
-    version: &TakeVersion,
     now: &DateTime,
-) -> Option<String> {
-    let alike = practice
-        .versions
-        .iter()
-        .filter(|v| same_name(&v.name, &version.name))
-        .count();
-    if alike < 2 {
-        return None;
+    hours24: bool,
+) -> Vec<Option<String>> {
+    let versions = &practice.versions;
+    let active = practice.active_version().map(|v| v.id.as_str());
+    let names: Vec<&str> = versions.iter().map(|v| v.name.as_str()).collect();
+    told_apart(&names, |i| {
+        let version = &versions[i];
+        let on_screen = active == Some(version.id.as_str());
+        let takes = practice
+            .vocal_tracks
+            .iter()
+            .filter(|t| {
+                if on_screen {
+                    practice.lists_take(t)
+                } else {
+                    t.version_id.as_deref() == Some(version.id.as_str())
+                }
+            })
+            .count();
+        let takes = match takes {
+            0 => "No takes".to_string(),
+            n => count_of(n, "take", "takes"),
+        };
+        let date = relative_date(&version.created_at, now);
+        let time = time_of_day(&version.created_at, hours24);
+        format!("{takes} \u{b7} {date}, {time}")
+    })
+}
+
+/// `at`'s time of day, local: "2:03 PM", or "14:03" with `hours24`.
+fn time_of_day(at: &DateTime, hours24: bool) -> String {
+    let at = at.to_local();
+    let (hour, minute) = (at.hour(), at.minute());
+    if hours24 {
+        return format!("{hour}:{minute:02}");
     }
-    let takes = practice
-        .vocal_tracks
-        .iter()
-        .filter(|t| t.version_id.as_deref() == Some(version.id.as_str()))
-        .count();
-    let takes = match takes {
-        0 => "No takes".to_string(),
-        n => count_of(n, "take", "takes"),
-    };
-    let made = version.created_at.to_local();
-    let (hour, minute) = (made.hour(), made.minute());
     let meridiem = if hour < 12 { "AM" } else { "PM" };
     let hour = (hour + 11) % 12 + 1;
-    let date = relative_date(&version.created_at, now);
-    Some(format!(
-        "{takes} \u{b7} {date}, {hour}:{minute:02} {meridiem}"
-    ))
+    format!("{hour}:{minute:02} {meridiem}")
 }
 
 /// The start of a note's text for a menu row: its first words, up to six
