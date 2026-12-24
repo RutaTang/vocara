@@ -81,6 +81,20 @@ pub fn encode(value: u128) -> String {
     String::from_utf8(chars.to_vec()).unwrap_or_default()
 }
 
+/// When the ULID [id] was minted, in milliseconds since the epoch; `None` for
+/// anything that is not one.
+pub fn minted_at_ms(id: &str) -> Option<i64> {
+    if id.len() != 26 || id.as_bytes()[0] > b'7' {
+        return None;
+    }
+    let mut value = 0u128;
+    for b in id.bytes() {
+        let digit = CROCKFORD.binary_search(&b).ok()?;
+        value = (value << 5) | digit as u128;
+    }
+    i64::try_from(value >> 80).ok()
+}
+
 /// The shape an id must have to be usable as a FILESYSTEM PATH COMPONENT:
 /// exactly 26 uppercase alphanumerics, which every [`new_id`] ULID satisfies.
 ///
@@ -137,6 +151,17 @@ mod tests {
         }
         assert_eq!(encode(0), "00000000000000000000000000");
         assert_eq!(encode(31), "0000000000000000000000000Z");
+    }
+
+    #[test]
+    fn an_id_says_when_it_was_minted() {
+        assert_eq!(
+            minted_at_ms(&encode(1_766_570_400_123 << 80 | 7)),
+            Some(1_766_570_400_123)
+        );
+        assert_eq!(minted_at_ms("01HZZZZZZZZZZZZZZZZZZZZZZ"), None);
+        assert_eq!(minted_at_ms("01HZZZZZZZZZZZZZZZZZZZZZZU"), None);
+        assert_eq!(minted_at_ms("81HZZZZZZZZZZZZZZZZZZZZZZZ"), None);
     }
 
     #[test]

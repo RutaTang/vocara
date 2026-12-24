@@ -33,6 +33,7 @@ use crate::router::PageId;
 use crate::services::ServicesFactory;
 use crate::ui::core::widgets::confirm_dialog;
 use crate::ui::home::testing::run_task;
+use crate::ui::home::widgets::update_notice::testing::{image, release, updates_waiting_on};
 use crate::ui::technique_library::technique_library_screen::CREATE_FAILED as LIBRARY_CREATE_FAILED;
 use crate::ui::technique_library::view_model::technique_detail_view_model::tests::support::{
     twang, Setup, ID,
@@ -495,16 +496,47 @@ fn a_recorded_example_not_saved_is_asked_about_by_all_that_drops_it() {
     assert!(technique(&app).1.view_model().has_media_draft(), "staged");
     asks(&mut app, "staged");
 
+    // Thrown away with a quit, recording or stopped, its file goes too: left
+    // in the library's folder, the next launch brought it back.
+    for stopped in [false, true] {
+        let setup = Setup::new(twang(ID, vec![]));
+        let mut app = recording(&setup);
+        let take = setup.recorder.st().path.clone().expect("its file");
+        if stopped {
+            click(&mut app, STOP);
+        }
+        let task = app.update(app::Message::QuitRequested);
+        settle(&mut app, task);
+        click(&mut app, "Discard");
+        assert!(app.quitting());
+        assert!(!setup.recorder.st().recording, "stopped before the quit");
+        assert!(!std::path::Path::new(&take).exists(), "{stopped}");
+        assert_eq!(setup.repo.st().base_saves, 0, "nothing saved");
+    }
+
+    // And with an update's relaunch, whose quit asks nothing more: kept
+    // until then, for the update may still fail.
     let setup = Setup::new(twang(ID, vec![]));
     let mut app = recording(&setup);
     let take = setup.recorder.st().path.clone().expect("its file");
-    let task = app.update(app::Message::QuitRequested);
+    let fake = updates_waiting_on(false, Default::default());
+    app.set_self_update(fake.updater.clone());
+    click(&mut app, STOP);
+    assert!(fake.updater.start(&release(Some(&image()))));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !fake.updater.waits_for_edits() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let task = app.update(app::Message::UpdaterChanged);
     settle(&mut app, task);
     click(&mut app, "Discard");
+    assert!(std::path::Path::new(&take).exists(), "not yet");
+    fake.settle();
+    let task = app.update(app::Message::UpdaterChanged);
+    settle(&mut app, task);
     assert!(app.quitting());
-    assert!(!setup.recorder.st().recording, "stopped before the quit");
-    assert!(!std::path::Path::new(&take).exists(), "and thrown away");
-    assert_eq!(setup.repo.st().base_saves, 0, "nothing saved");
+    assert!(!std::path::Path::new(&take).exists(), "gone");
 }
 
 // technique_detail_journey_test: 'Edit → drop a WAV example → Save persists

@@ -895,7 +895,14 @@ impl App {
         let asks = matches!(&self.state, State::Running(running)
             if !running.relaunch_agreed && !running.unsaved(|_| true).is_empty());
         if !asks {
-            return self.quit_now();
+            // Text discarded for the relaunch this quit ends in goes now, as
+            // on a quit's own Discard: an example recorded in the edit would
+            // come back at the next launch.
+            let discarded = match &mut self.state {
+                State::Running(running) if running.relaunch_agreed => discard_unsaved(running),
+                _ => Task::none(),
+            };
+            return Task::batch([discarded, self.quit_now()]);
         }
         QuitRequests::global().answered();
         if matches!(&self.state, State::Running(r) if r.leaving() == Some(&Leaving::Quit)) {

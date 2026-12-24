@@ -229,6 +229,12 @@ impl AssetStore {
     /// [`AssetStore::in_chunks`].
     pub const IN_QUERY_CHUNK: usize = 500;
 
+    /// The folder of a technique's staging folder (`technique_media/<id>/`)
+    /// that its examples record into, apart from the imports beside it: a
+    /// recording here is the only copy of it, which boot recovery looks for,
+    /// while an import's original is still the user's.
+    pub const TECHNIQUE_RECORDINGS: &'static str = "recordings";
+
     /// The default age grace window of [`AssetStore::sweep_unreferenced`]
     /// (Dart's `minAge` default).
     pub const DEFAULT_SWEEP_MIN_AGE: Duration = Duration::from_secs(24 * 60 * 60);
@@ -786,9 +792,10 @@ impl AssetStore {
     }
 
     /// Leaves [staged]'s hash beside [source_path] when it is a staged
-    /// recording (directly in a practice's folder under `audio/`, where boot
-    /// recovery looks; imports and edits stage a level further down) that
-    /// did not change while it was read. Best-effort: a missing sidecar only
+    /// recording (directly in a practice's folder under `audio/`, or in a
+    /// technique's [`AssetStore::TECHNIQUE_RECORDINGS`], where boot recovery
+    /// looks; imports and edits stage elsewhere) that did not change while it
+    /// was read. Best-effort: a missing sidecar only
     /// means boot hashes the file itself.
     ///
     /// Flushed to the drive before the import goes on, so it is on disk
@@ -800,11 +807,18 @@ impl AssetStore {
         before: Option<(i64, i64)>,
         staged: &StagedImport,
     ) {
-        let audio = p::join(&self.root_str, "audio");
         let Some(before) = before else {
             return;
         };
-        if !paths_equal(&p::dirname(&p::dirname(source_path)), &audio) {
+        let folder = p::dirname(source_path);
+        let owner = p::dirname(&folder);
+        let a_take = paths_equal(&owner, &p::join(&self.root_str, "audio"));
+        let an_example = p::basename(&folder) == Self::TECHNIQUE_RECORDINGS
+            && paths_equal(
+                &p::dirname(&owner),
+                &p::join(&self.root_str, "technique_media"),
+            );
+        if !a_take && !an_example {
             return;
         }
         let after = size_and_mtime(Path::new(source_path));

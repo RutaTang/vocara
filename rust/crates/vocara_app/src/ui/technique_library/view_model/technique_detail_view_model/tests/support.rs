@@ -419,6 +419,17 @@ impl TechniqueMediaFiles for FakeMedia {
         }
     }
 
+    fn new_recording_path(&self, technique_id: &str) -> Result<String, AudioFileError> {
+        match &self.import_to {
+            ImportTo::Real(service) => service.new_recording_path(technique_id),
+            // On disk all the same: a recorder writes there.
+            _ => {
+                let dir = tempfile::tempdir().unwrap().keep();
+                Ok(dir.join("take.wav").to_string_lossy().into_owned())
+            }
+        }
+    }
+
     fn delete_media(&self, path: &str) -> Result<(), AudioFileError> {
         self.deletes.fetch_add(1, Ordering::SeqCst);
         if self.fail_deletes {
@@ -544,14 +555,12 @@ impl MediaAnalyses for FakeAnalysis {
 /// How the next start resolves.
 #[derive(Clone, Default)]
 pub enum StartMode {
-    /// Arms in a fresh temp dir of its own, with a WAV stub in it (the view
-    /// model deletes a take's whole parent dir on cleanup).
+    /// Arms where the view model has the take recorded, with a WAV stub
+    /// there.
     #[default]
-    TempDir,
+    ItsOwn,
     /// Arms in `<dir>/practice_take/take.wav`.
     In(PathBuf),
-    /// Arms at a path in a folder that does not exist (no disk).
-    At(String),
     /// Resolves to this outcome.
     Resolve(MicRecordingStart),
     /// Throws as a file system failure (the temp folder could not be made).
@@ -590,7 +599,7 @@ impl FakeRecorder {
                 path: None,
                 clean: true,
                 dropped_frames: 0,
-                mode: StartMode::TempDir,
+                mode: StartMode::ItsOwn,
                 takes: 0,
                 stops: 0,
                 disposed: false,
@@ -606,7 +615,10 @@ impl FakeRecorder {
     }
 }
 
-fn resolve_start(st: &Mutex<RecState>) -> Result<MicRecordingStart, DestinationError> {
+fn resolve_start(
+    st: &Mutex<RecState>,
+    destination: &RecordingPathStrategy,
+) -> Result<MicRecordingStart, DestinationError> {
     let mut st = st.lock().unwrap();
     st.starting = false;
     let mode = st.mode.clone();
@@ -616,16 +628,11 @@ fn resolve_start(st: &Mutex<RecState>) -> Result<MicRecordingStart, DestinationE
         Ok(MicRecordingStart::Started(path))
     };
     match mode {
-        StartMode::TempDir => {
+        StartMode::ItsOwn => {
             st.takes += 1;
-            let dir = tempfile::Builder::new()
-                .prefix("vocara_fake_take")
-                .tempdir()
-                .unwrap()
-                .keep();
-            let path = dir.join("take.wav");
+            let path = destination.create()?;
             std::fs::write(&path, [1, 2, 3, st.takes]).unwrap();
-            armed(&mut st, path.to_string_lossy().into_owned())
+            armed(&mut st, path)
         }
         StartMode::In(dir) => {
             let d = dir.join("practice_take");
@@ -634,7 +641,6 @@ fn resolve_start(st: &Mutex<RecState>) -> Result<MicRecordingStart, DestinationE
             std::fs::write(&path, [1, 2, 3]).unwrap();
             armed(&mut st, path.to_string_lossy().into_owned())
         }
-        StartMode::At(path) => armed(&mut st, path),
         StartMode::Resolve(outcome) => {
             st.recording = outcome.started();
             st.path = outcome.path().map(str::to_string);
@@ -669,10 +675,10 @@ impl MicRecorder for FakeRecorder {
         self.st().starting = false;
     }
 
-    fn begin_start(&self, _destination: RecordingPathStrategy) -> PendingStart {
+    fn begin_start(&self, destination: RecordingPathStrategy) -> PendingStart {
         self.st().starting = true;
         let st = Arc::clone(&self.st);
-        PendingStart::from_fn(move || resolve_start(&st))
+        PendingStart::from_fn(move || resolve_start(&st, &destination))
     }
 
     fn tick(&self, on_event: &mut dyn FnMut(MicEvent)) {
@@ -734,7 +740,7 @@ pub struct Setup {
 
 impl Setup {
     /// Fakes over [technique]: the real media service in a temp root, no
-    /// analysis, a temp-dir recorder, a private finalizer.
+    /// analysis, a recorder, a private finalizer.
     pub fn new(technique: Technique) -> Setup {
         let tmp = tempfile::tempdir().unwrap();
         let finalizer = Arc::new(RecordingFinalizer::for_testing());
@@ -932,6 +938,25 @@ impl Drop for Rig {
             self.settle();
         }
     }
+}
+
+/// Writes a tenth of a second at [path], as the recorder does: mono, 48 kHz
+/// float.
+pub fn write_take(path: &Path) {
+    let samples = [0.25_f32; 4800].map(f32::to_le_bytes).concat();
+    let bytes = samples.len() as u32;
+    let mut wav = Vec::with_capacity(44 + samples.len());
+    wav.extend(b"RIFF");
+    wav.extend((36 + bytes).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16_u32.to_le_bytes());
+    wav.extend([3_u16, 1].map(u16::to_le_bytes).concat());
+    wav.extend([48_000_u32, 48_000 * 4].map(u32::to_le_bytes).concat());
+    wav.extend([4_u16, 32].map(u16::to_le_bytes).concat());
+    wav.extend(b"data");
+    wav.extend(bytes.to_le_bytes());
+    wav.extend(samples);
+    std::fs::write(path, wav).unwrap();
 }
 
 /// A file with [bytes] at [dir]/[name].

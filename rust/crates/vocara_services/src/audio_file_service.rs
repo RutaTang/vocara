@@ -476,6 +476,13 @@ impl ProbeSource for Path {
     }
 }
 
+/// Whether [path] provably holds no recording: it is gone, or not the shape
+/// the recorder writes. Not so for one that could not be read now, which may
+/// be the only copy of a take: boot recovery tries it again.
+pub fn holds_no_recording(path: &Path) -> bool {
+    matches!(probe_wav(path), Ok(probe) if !probe.is_some_and(|p| p.is_recorder_shaped()))
+}
+
 /// Parses the header of [path] as a canonical uncompressed-PCM WAV (`RIFF` /
 /// `WAVE` / 16-byte `fmt ` / `data`, the exact layout the recording engine
 /// writes). Reads only the header, never the payload, so it is cheap even on

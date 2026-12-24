@@ -89,7 +89,7 @@ use vocara_model::util::dart_num::{clamp_f64, round_to_i64};
 use vocara_model::util::id::new_id;
 use vocara_services::app_settings_service::AppSettingsService;
 use vocara_services::audio_edit_service::trim_wav_head_in_place;
-use vocara_services::audio_file_service::{probe_wav, AudioFiles};
+use vocara_services::audio_file_service::{holds_no_recording, AudioFiles};
 use vocara_services::engine::media::MAX_PLAYBACK_DURATION;
 use vocara_services::graph_audio_playback_service::{GraphAudioPlaybackService, SyncError};
 use vocara_services::mic_permission;
@@ -2862,9 +2862,7 @@ fn read_take(
     // read the disk failed for now), and boot recovery holds such a file back
     // to try again; deleting it here threw away the only copy of a take that
     // a later launch could have recovered.
-    let not_a_recording = matches!(probe_wav(Path::new(path)), Ok(probe)
-        if !probe.is_some_and(|p| p.is_recorder_shaped()));
-    if not_a_recording {
+    if holds_no_recording(Path::new(path)) {
         // Best-effort cleanup of the unusable partial file.
         let _ = catch_unwind(AssertUnwindSafe(|| files.delete_audio(path)));
         Ok(TakeRead::Unreadable)

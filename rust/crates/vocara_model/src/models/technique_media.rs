@@ -131,6 +131,32 @@ impl TechniqueMedia {
     }
 }
 
+/// The number the next example recorded for a technique takes ("Recording
+/// N"): one past the highest among its captions [labels], "Recording N" and
+/// "Recording N (recovered)" both, so none is given out twice. THE one
+/// numbering implementation, as `SongPractice::next_take_number` is for takes:
+/// the technique's page and boot recovery both name recordings.
+pub fn next_recording_number<S: AsRef<str>>(labels: impl IntoIterator<Item = S>) -> u64 {
+    labels
+        .into_iter()
+        .filter_map(|label| recording_number(dart_string::trim(label.as_ref())))
+        .max()
+        .unwrap_or(0)
+        + 1
+}
+
+/// The number of a `^Recording (\d{1,9})(?: \(recovered\))?$` caption. Bounded,
+/// so an absurd one typed by hand can't overflow the numbering (the same
+/// guard "Take N" numbering carries).
+fn recording_number(label: &str) -> Option<u64> {
+    let rest = label.strip_prefix("Recording ")?;
+    let digits = rest.strip_suffix(" (recovered)").unwrap_or(rest);
+    if digits.is_empty() || digits.len() > 9 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
 fn lower_extension(path: &str) -> String {
     dart_path::extension(path).to_lowercase()
 }
@@ -145,4 +171,25 @@ fn is_generated_name(name: &str) -> bool {
             matches!(c, b'0'..=b'9' | b'A'..=b'H' | b'J' | b'K' | b'M' | b'N' | b'P'..=b'T' | b'V'..=b'Z')
         });
     hex || ulid
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_recording_never_takes_a_number_one_has() {
+        assert_eq!(next_recording_number([""; 0]), 1);
+        assert_eq!(next_recording_number(["Recording 2", "warm-up"]), 3);
+        // The recovered ones count too.
+        assert_eq!(
+            next_recording_number(["Recording 1", " Recording 4 (recovered) "]),
+            5
+        );
+        // Not a number the app gave out.
+        assert_eq!(
+            next_recording_number(["Recording 1234567890", "Recording x", "Recording 7b"]),
+            1
+        );
+    }
 }

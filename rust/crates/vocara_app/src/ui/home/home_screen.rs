@@ -66,6 +66,7 @@ use vocara_model::models::practice_summary::{PracticePreview, PracticeSummary};
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_services::recording_finalizer::RecordingFinalizer;
 use vocara_services::self_update::SelfUpdate;
+use vocara_services::set_aside::SetAside;
 use vocara_services::update_check_service::{AutoCheck, UpdateCheckService};
 use vocara_store::repositories::SongPracticeRepository;
 use vocara_store::sync::sync_engine::RemoteApplied;
@@ -73,6 +74,7 @@ use vocara_store::sync::sync_engine::RemoteApplied;
 use super::view_model::{Effect, HomeViewModel, Landing};
 use super::widgets::new_practice_dialog::{new_practice_dialog, rename_practice_dialog};
 use super::widgets::practice_project_card::practice_project_card;
+use super::widgets::recovered_notice::recovered_notice;
 use super::widgets::update_notice::{self, shows_banner, update_notice_banner};
 use crate::app::library::RemoteAppliedBroadcast;
 use crate::router::Route;
@@ -95,6 +97,7 @@ use crate::ui::core::widgets::toolbar;
 use crate::ui::snack::{SnackEvent, SnackQueue, SnackStyle, SnackTimer};
 use crate::ui::song_practice_detail::view_model::note_owners::NoteOwnerStore;
 use crate::ui::{Screen, SnackBar, Update};
+use crate::util::finder::show_in_finder;
 
 /// How long after home mounts the once-per-run update auto-check fires: a
 /// beat later, so it never competes with first paint.
@@ -242,6 +245,10 @@ pub enum Message {
     /// folder, or not).
     LeftBehindDue,
     LeftBehindAnswered(bool),
+    /// Recordings the launch could not put back are due to be told of.
+    SetAsideDue,
+    /// Their notice closed: whether to show the files.
+    SetAsideAnswered(bool),
     /// The folder was handed to Finder.
     LeftBehindShown,
     /// The practice list scrolled to this offset (kept, to put the list
@@ -334,6 +341,10 @@ pub struct HomeScreen {
     /// about once a run.
     left_behind: Option<Arc<crate::services::LeftBehind>>,
 
+    /// The recordings this launch could not put back, until their notice
+    /// closes (this mount's to tell: `Persistence::take_set_aside`).
+    set_aside: Vec<SetAside>,
+
     /// The failure toasts (one at a time: each replaces the one up).
     snacks: SnackQueue,
 
@@ -403,6 +414,7 @@ impl HomeScreen {
             list_id: iced::widget::Id::unique(),
             list_scroll: 0.0,
             left_behind: services.left_behind.clone(),
+            set_aside: services.library.persistence().take_set_aside(),
             snacks: SnackQueue::new(),
             loading: None,
             now: Instant::now(),
@@ -416,7 +428,15 @@ impl HomeScreen {
             Some(left) if left.claim_notice() => Task::done(Message::LeftBehindDue),
             _ => Task::none(),
         };
-        (screen, Task::batch([run(first), startup, notice]))
+        let recovered = if screen.set_aside.is_empty() {
+            Task::none()
+        } else {
+            Task::done(Message::SetAsideDue)
+        };
+        (
+            screen,
+            Task::batch([run(first), startup, notice, recovered]),
+        )
     }
 
     /// The view model.
@@ -772,6 +792,24 @@ impl Screen for HomeScreen {
                 ))
             }
             Message::LeftBehindShown => Update::none(),
+            Message::SetAsideDue => Update::dialog(
+                recovered_notice(&self.set_aside, &DateTime::now()),
+                |result| Message::SetAsideAnswered(result.confirmed()),
+            ),
+            Message::SetAsideAnswered(show) => {
+                let told = std::mem::take(&mut self.set_aside);
+                let files = told.iter().map(|kept| kept.path.clone()).collect();
+                let heard = Task::future(crate::util::blocking(move || {
+                    vocara_services::set_aside::acknowledge(&told)
+                }))
+                .discard();
+                let shown = if show {
+                    show_in_finder(files)
+                } else {
+                    Task::none()
+                };
+                Update::task(Task::batch([heard, shown]))
+            }
             Message::ListScrolled(y) => {
                 self.list_scroll = y;
                 Update::none()

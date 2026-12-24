@@ -25,6 +25,7 @@ pub mod recording_finalizer;
 pub mod restorable_state;
 pub mod sandbox_migration;
 pub mod self_update;
+pub mod set_aside;
 pub mod source_separation_service;
 pub mod spectrogram_service;
 pub mod technique_media_service;

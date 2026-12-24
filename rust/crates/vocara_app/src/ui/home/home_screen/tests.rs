@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use vocara_model::config::environment::AppEnvironment;
+use vocara_model::util::id::new_id;
+use vocara_services::persistence::{OpenOptions, Persistence};
 use vocara_services::self_update::Phase;
 use vocara_services::update_check_service::{FetchError, UpdateCheckService, UpdateStatus};
 use vocara_store::repositories::SongPracticeRepository;
@@ -20,7 +22,9 @@ use crate::router::Navigation;
 use crate::ui::core::widgets::confirm_dialog::{Dialog, DialogResult};
 use crate::ui::home::testing::{remote_applied, run_task, spawn_task, summary, FakePractices};
 use crate::ui::home::widgets::update_notice::testing as update_testing;
+use crate::ui::technique_library::view_model::technique_detail_view_model::tests::support::write_take;
 use crate::ui::DialogRequest;
+use crate::util::finder::SHOW_IN_FINDER;
 
 fn services_over(repo: Arc<dyn SongPracticeRepository>) -> Services {
     let mut services = Services::detached(Arc::new(Library::in_memory()), AppEnvironment::Dev);
@@ -1411,4 +1415,53 @@ fn a_library_left_behind_is_told_once_a_run() {
     // Mounted again this run: not told again.
     let again = Home::mount(services);
     assert!(again.dialog.is_none());
+}
+
+fn reopened(dir: &std::path::Path) -> Persistence {
+    Persistence::open(OpenOptions::new(dir)).expect("the library opens")
+}
+
+/// A library on disk whose launch found a recorded example with no technique
+/// to go to.
+fn library_with_a_stray_example(dir: &std::path::Path) -> Persistence {
+    let folder = dir.join("technique_media").join("gone").join("recordings");
+    std::fs::create_dir_all(&folder).expect("the folder");
+    write_take(&folder.join(format!("{}.wav", new_id())));
+    reopened(dir)
+}
+
+/// A recording the launch had nowhere to put was only logged. It is told of
+/// once, with its file to show, and again at the next launch if this one
+/// ended with the notice still up.
+#[test]
+fn a_recording_the_launch_could_not_put_back_is_told_of_until_it_is_heard() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mount = |persistence: Persistence| {
+        let library = Arc::new(Library::new(persistence));
+        let services = Services::detached(library, AppEnvironment::Dev);
+        (Home::mount(services.clone()), services)
+    };
+    let (unheard, _) = mount(library_with_a_stray_example(dir.path()));
+    assert!(unheard.dialog.is_some());
+    drop(unheard);
+
+    let (mut home, services) = mount(reopened(dir.path()));
+    let Some(DialogRequest {
+        dialog: Dialog::Confirm(notice),
+        ..
+    }) = &home.dialog
+    else {
+        panic!("the notice, through the app's dialog stack")
+    };
+    assert_eq!(notice.title, "A recording couldn’t be put back");
+    assert_eq!(notice.confirm_label, SHOW_IN_FINDER);
+    assert!(!notice.destructive);
+    home.answer(DialogResult::Confirmed(false));
+    assert!(Home::mount(services).dialog.is_none(), "told once a run");
+
+    let (next, _) = mount(reopened(dir.path()));
+    assert!(next.dialog.is_none(), "heard");
+    let kept = std::fs::read_dir(dir.path().join("recovered")).expect("the folder");
+    let kept: Vec<_> = kept.map(|e| e.expect("an entry").path()).collect();
+    assert_eq!(kept.len(), 1, "the recording stays: {kept:?}");
 }
