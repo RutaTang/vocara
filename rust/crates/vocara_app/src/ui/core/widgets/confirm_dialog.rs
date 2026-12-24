@@ -63,6 +63,7 @@ use super::controls::{dialog_button, secondary_button, DialogButton};
 use super::focus_traversal::focus_scope;
 use super::gesture::{any_tap_event, AnyTap, DOUBLE_TAP_TIMEOUT};
 use super::last_press::{self, pressed, Pointer, Settle};
+use super::material_tooltip::name_tooltip;
 use super::studio_text::studio_text;
 use super::toolbar::{is_band_press, let_band_press_through, window_backdrop};
 use super::wrap::Wrap;
@@ -634,15 +635,29 @@ fn prompt_card<'a>(p: &'a StudioPrompt, value: &str, input: widget::Id) -> Eleme
             }
         });
     content = content.push(field);
-    if let Some(why) = refusal {
-        content = content.push(Space::new().height(6)).push(
-            studio_text(why.to_string())
-                .size(type_scale::LABEL)
-                .line_height(Pixels(type_scale::LINE))
-                .color(Studio::RECORD_TEXT),
-        );
+    if p.taken.is_empty() {
+        content = content.push(Space::new().height(20));
+    } else {
+        // One line, its room kept while there is nothing to say: the card
+        // is centred, and the line coming and going as a name was typed
+        // moved the field under the typing.
+        let why: Element<'_, Message> = match refusal {
+            Some(why) => name_tooltip(
+                studio_text(why.to_string())
+                    .size(type_scale::LABEL)
+                    .line_height(Pixels(type_scale::LINE))
+                    .color(Studio::RECORD_TEXT)
+                    .ellipsis_middle(),
+                why,
+            ),
+            None => Space::new().into(),
+        };
+        content = content
+            .push(Space::new().height(6))
+            .push(container(why).height(type_scale::LINE))
+            .push(Space::new().height(12));
     }
-    content = content.push(Space::new().height(20)).push(buttons(
+    content = content.push(buttons(
         &p.cancel_label,
         Message::Cancel,
         &p.confirm_label,
@@ -2868,6 +2883,35 @@ mod tests {
             state.update(Message::Confirm),
             Some(DialogResult::Text(Some("Belted 2".into())))
         );
+    }
+
+    /// The refusal's line came and went under the field, and the card,
+    /// centred, moved the field some 11 px each time as a name was typed.
+    #[test]
+    fn a_refused_name_moves_nothing_in_the_prompt() {
+        let long = "A name far too long to stand on the one line under the field";
+        let mut state = DialogState::new(
+            StudioPrompt::new("Rename bus")
+                .label("Bus name")
+                .confirm_label("Rename")
+                .taken(["Verb", long].map(|name| {
+                    let why = format!("A bus named \u{201c}{name}\u{201d} already exists.");
+                    (name.to_string(), why)
+                })),
+        );
+        let mut places = |typed: &str| {
+            state.update(Message::Input(typed.into()));
+            let mut at = Vec::new();
+            run(&mut state, |ui| {
+                at = ["Rename bus", "Bus name", typed, "Rename"]
+                    .map(|text| ui.find(text).expect(text).bounds().y)
+                    .to_vec();
+            });
+            at
+        };
+        let free = places("Verb 2");
+        assert_eq!(places("Verb"), free, "refused");
+        assert_eq!(places(long), free, "refused, its reason cut to one line");
     }
 
     /// A prompt opened with a name in its field selects it, as a macOS

@@ -17,7 +17,9 @@ use super::{
     RECORD_AFTER_THE_UPDATE,
 };
 use crate::router::{Navigation, Route};
-use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, Dialog, DialogMotion, DialogResult};
+use crate::ui::core::widgets::confirm_dialog::{
+    ConfirmDialog, Dialog, DialogMotion, DialogResult, StudioPrompt,
+};
 use crate::ui::core::widgets::waveform_painter::{mark_time_phrase, time_label_among};
 use crate::ui::home::widgets::new_practice_dialog::rename_practice_dialog;
 use crate::ui::snack::{SnackBar, SnackStyle};
@@ -1819,9 +1821,9 @@ impl SongPracticeDetailScreen {
         self.ask(prompt, Asked::RenamePractice, step);
     }
 
-    /// Asks for a bus's new name: not another bus's, which the output and
-    /// send menus list buses by alone.
-    fn rename_bus(&mut self, bus_id: String, current: &str, step: &mut Step) {
+    /// Asks for a bus's new name, over `current`: not another bus's, which
+    /// the output and send menus list buses by alone.
+    fn rename_bus_prompt(&self, bus_id: &str, current: &str) -> StudioPrompt {
         let others = self.vm.practice().map(|p| p.fx_buses.iter());
         let taken = others
             .into_iter()
@@ -1831,7 +1833,46 @@ impl SongPracticeDetailScreen {
         let mut prompt = rename_dialog(current).taken(taken.collect::<Vec<_>>());
         prompt.title = "Rename bus".to_string();
         prompt.hint = "Bus name".to_string();
-        self.ask(prompt, Asked::RenameBus(bus_id), step);
+        prompt
+    }
+
+    /// Asks for a new interpretation's name, over `name`.
+    fn new_interpretation_prompt(&self, name: &str) -> StudioPrompt {
+        let mut prompt = rename_dialog(name).taken(self.interpretation_names(None));
+        prompt.title = "New interpretation".to_string();
+        prompt.hint = "e.g. Tender, Powerful".to_string();
+        prompt.confirm_label = "Create".to_string();
+        prompt
+    }
+
+    /// Asks for the interpretation `id`'s new name, over `current`.
+    fn rename_interpretation_prompt(&self, id: &str, current: &str) -> StudioPrompt {
+        let mut prompt = rename_dialog(current).taken(self.interpretation_names(Some(id)));
+        prompt.title = "Rename interpretation".to_string();
+        prompt.hint = "Interpretation name".to_string();
+        prompt
+    }
+
+    /// The prompt a typed `name` goes back to when it may not be taken after
+    /// all: it held the names that were taken as it opened, and another
+    /// device may have brought `name` since. It opens again over the name,
+    /// saying why. The model refuses the name too, but only in a toast,
+    /// the dialog closed and the name typed into it gone.
+    fn asked_again(&self, asked: &Asked, name: &str) -> Option<StudioPrompt> {
+        let practice = self.vm.practice()?;
+        let prompt = match asked {
+            Asked::RenameBus(id) => {
+                practice.bus_by_id(Some(id))?;
+                self.rename_bus_prompt(id, name)
+            }
+            Asked::NewInterpretation => self.new_interpretation_prompt(name),
+            Asked::RenameInterpretation(id) => {
+                practice.versions.iter().find(|v| v.id == *id)?;
+                self.rename_interpretation_prompt(id, name)
+            }
+            _ => return None,
+        };
+        prompt.refusal(name).is_some().then_some(prompt)
     }
 
     fn answered(&mut self, asked: Asked, result: DialogResult, step: &mut Step) {
@@ -1846,6 +1887,11 @@ impl SongPracticeDetailScreen {
             )
         {
             self.lyrics.give_focus_back();
+        }
+        if let DialogResult::Text(Some(name)) = &result {
+            if let Some(prompt) = self.asked_again(&asked, name) {
+                return self.ask(prompt, asked, step);
+            }
         }
         let fx = match asked {
             Asked::DeleteTrack(id) if confirmed => self.vm.delete_track(&id),
@@ -2058,7 +2104,10 @@ impl SongPracticeDetailScreen {
         };
         let fx = match action {
             BusAction::PickColor(value) => self.vm.mixer_do(|m, h| m.set_bus_color(h, &id, value)),
-            BusAction::Rename => return self.rename_bus(id, &bus.name, step),
+            BusAction::Rename => {
+                let prompt = self.rename_bus_prompt(&id, &bus.name);
+                return self.ask(prompt, Asked::RenameBus(id), step);
+            }
             BusAction::Duplicate => self.vm.mixer_do(|m, h| m.duplicate_bus(h, &id)),
             BusAction::Delete => {
                 let Some(practice) = self.vm.practice() else {
@@ -2108,20 +2157,14 @@ impl SongPracticeDetailScreen {
                     return;
                 }
                 let next = InterpretationsController::next_default_name(self.vm.practice());
-                let mut prompt = rename_dialog(&next).taken(self.interpretation_names(None));
-                prompt.title = "New interpretation".to_string();
-                prompt.hint = "e.g. Tender, Powerful".to_string();
-                prompt.confirm_label = "Create".to_string();
+                let prompt = self.new_interpretation_prompt(&next);
                 self.ask(prompt, Asked::NewInterpretation, step);
             }
             InterpretationAction::Rename => {
                 let Some(a) = active else {
                     return;
                 };
-                let mut prompt =
-                    rename_dialog(&a.name).taken(self.interpretation_names(Some(&a.id)));
-                prompt.title = "Rename interpretation".to_string();
-                prompt.hint = "Interpretation name".to_string();
+                let prompt = self.rename_interpretation_prompt(&a.id, &a.name);
                 self.ask(prompt, Asked::RenameInterpretation(a.id.clone()), step);
             }
             InterpretationAction::Delete => {
