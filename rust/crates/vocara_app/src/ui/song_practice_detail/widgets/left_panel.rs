@@ -135,6 +135,10 @@ const FOOTER_HEIGHT: f32 = HAIRLINE_HEIGHT + 10.0 + height::PANEL_BUTTON + 12.0;
 /// 12 px, the name's 18 px line, 2 px and the meta's.
 const IDENTITY_HEIGHT: f32 = 12.0 + 18.0 + 2.0 + type_scale::LINE;
 
+/// What a closed identity block has below that: its own padding and its
+/// hairline.
+const IDENTITY_END: f32 = 12.0 + HAIRLINE_HEIGHT;
+
 /// The send-target and output menus' widths.
 const SEND_MENU_WIDTH: f32 = 160.0;
 const OUTPUT_MENU_WIDTH: f32 = 180.0;
@@ -1066,7 +1070,8 @@ fn bus_body<'a, M: Clone + 'a>(
 
 /// What a strip has between its identity and its routing: the FX panel, or
 /// a backing's line that it has none. It fills a tall strip; it needs a
-/// bounded height, so it is `scrolled_height` tall in one that scrolls.
+/// bounded height, so in one that scrolls it is `scrolled_height` tall, or
+/// as tall as the room there is.
 struct Middle<'a, M> {
     content: Element<'a, M>,
     scrolled_height: f32,
@@ -1092,11 +1097,8 @@ fn strip_body<'a, M: 'a>(
 ) -> Element<'a, M> {
     let tall = size.height >= MIN_PINNED_HEIGHT;
     let footer_pinned = size.height >= MIN_FOOTER_PINNED_HEIGHT;
-    let mut middle_height = if tall {
-        Length::Fill
-    } else {
-        Length::Fixed(middle.scrolled_height)
-    };
+    // The height of all but the middle, in a strip whose footer is pinned.
+    let mut around = IDENTITY_HEIGHT + FOOTER_HEIGHT;
     let mut above_footer = None;
     let mut pinned = Column::new().width(Length::Fill);
     match routing {
@@ -1106,20 +1108,16 @@ fn strip_body<'a, M: 'a>(
             output,
         }) if footer_pinned && !tall && !sends.is_empty() => {
             // The hairline between them is in the rows' own gap, so Output
-            // stands as far under the sends as in the tall strip; with room
-            // to spare above them, the middle takes it.
+            // stands as far under the sends as in the tall strip.
             let gap = ROUTING_SPACING - HAIRLINE_HEIGHT - OUTPUT_GAP;
-            let routing_height = 2.0 * (HAIRLINE_HEIGHT + ROUTING_PADDING)
-                + sends_height
-                + OUTPUT_GAP
-                + gap
-                + height::CONTROL;
-            let room = size.height - IDENTITY_HEIGHT - routing_height - FOOTER_HEIGHT;
-            middle_height = Length::Fixed(room.max(middle.scrolled_height));
+            around += routing_height(sends_height, ROUTING_PADDING, OUTPUT_GAP)
+                + routing_height(height::CONTROL, gap, ROUTING_PADDING);
             above_footer = Some(routing_block(sends, ROUTING_PADDING, OUTPUT_GAP));
             pinned = pinned.push(routing_block([output], gap, ROUTING_PADDING));
         }
         Some(RoutingRows { sends, output, .. }) => {
+            // Pinned, it is Output alone: there is no bus to send to.
+            around += routing_height(height::CONTROL, ROUTING_PADDING, ROUTING_PADDING);
             let rows = sends.into_iter().chain([output]);
             let block = routing_block(rows, ROUTING_PADDING, ROUTING_PADDING);
             if footer_pinned && !tall {
@@ -1128,11 +1126,17 @@ fn strip_body<'a, M: 'a>(
                 above_footer = Some(block);
             }
         }
-        None => {}
+        None => around += IDENTITY_END,
     }
     let middle = container(middle.content)
         .width(Length::Fill)
-        .height(middle_height);
+        .height(if tall {
+            Length::Fill
+        } else {
+            // Room to spare over what is pinned goes to it, not to a blank
+            // band under it.
+            Length::Fixed((size.height - around).max(middle.scrolled_height))
+        });
     let mut scrolled = column![identity, middle]
         .push(above_footer)
         .width(Length::Fill);
@@ -1368,6 +1372,12 @@ struct RoutingRows<'a, M> {
     /// The height of `sends` and the gaps between them.
     sends_height: f32,
     output: Element<'a, M>,
+}
+
+/// The height of a [`routing_block`] whose rows, with the gaps between
+/// them, are `rows` tall.
+fn routing_height(rows: f32, above: f32, below: f32) -> f32 {
+    HAIRLINE_HEIGHT + above + rows + below
 }
 
 /// `rows` of the routing under a hairline, inset, `above` and `below` them

@@ -311,34 +311,51 @@ fn a_tall_strip_pins_its_footer() {
 }
 
 // Pinned in a short strip, Output stood 21 px under the sends it follows, 8
-// in a tall one; where the short strip had room to spare, further still.
+// in a tall one; where the short strip had room to spare, further still: up
+// to 61 px under the FX list, in a song with no bus to send to.
 #[test]
-fn output_stands_as_far_under_the_sends_in_a_short_strip_as_in_a_tall_one() {
+fn output_stands_as_far_under_what_it_follows_in_a_short_strip_as_in_a_tall_one() {
     let buses = || vec![bus("a", "Reverb"), bus("b", "Delay")];
-    for (vm, last_send) in [
+    let sending = |sends: &[&str]| {
+        Vm::new()
+            .track(with_sends(vocal("t1"), sends))
+            .buses(buses())
+    };
+    let lone = bus("a", "Reverb");
+    // The FX panel, a line at its bottom.
+    fn fx<'a>() -> Element<'a, Message> {
+        container(studio_text("Last effect"))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(Vertical::Bottom)
+            .into()
+    }
+    for (mut vm, last) in [
         // An empty slot, a send and an empty slot, two sends.
-        (Vm::new().track(vocal("t1")), "None"),
-        (Vm::new().track(with_sends(vocal("t1"), &["a"])), "None"),
+        (sending(&[]), "None"),
+        (sending(&["a"]), "None"),
+        (sending(&["a", "b"]), "Delay"),
+        (Vm::new().bus(bus("c", "Room")).buses(buses()), "None"),
+        // Output alone: in a song with no bus, and on its only bus.
+        (Vm::new().track(vocal("t1")), "Last effect"),
         (
-            Vm::new().track(with_sends(vocal("t1"), &["a", "b"])),
-            "Delay",
+            Vm::new().bus(Arc::clone(&lone)).buses(vec![lone]),
+            "Last effect",
         ),
-        (Vm::new().bus(bus("c", "Room")), "None"),
     ] {
-        let mut vm = vm.buses(buses());
         let mut gap = |height: f32| {
             vm.height = Some(HEADER_HEIGHT + height);
             let mut ui = ui();
             // To the end of what scrolls above it.
             ui.point_at(Point::new(100.0, HEADER_HEIGHT + 20.0));
-            ui.run(vm.view(), [wheel(-100.0)]);
-            let texts = texts(&mut ui, vm.view());
+            ui.run(vm.view_with(fx), [wheel(-100.0)]);
+            let texts = texts(&mut ui, vm.view_with(fx));
             let seen = |label: &str| {
                 let last = texts.iter().rfind(|(c, _, _)| c == label);
                 let (_, _, seen) = last.unwrap_or_else(|| panic!("{label} on the strip"));
                 seen.unwrap_or_else(|| panic!("{label} in sight at {height}"))
             };
-            seen("Output").y - (seen(last_send).y + seen(last_send).height)
+            seen("Output").y - (seen(last).y + seen(last).height)
         };
         let tall = gap(MIN_PINNED_HEIGHT);
         for height in [
@@ -347,8 +364,26 @@ fn output_stands_as_far_under_the_sends_in_a_short_strip_as_in_a_tall_one() {
             300.0,
             MIN_FOOTER_PINNED_HEIGHT,
         ] {
-            assert_eq!(gap(height), tall, "{last_send} at {height}");
+            assert_eq!(gap(height), tall, "{last} at {height}");
         }
+    }
+}
+
+// A short strip kept a backing's note in a box 120 px tall over a blank
+// band, and the note jumped as the strip grew past 420 px.
+#[test]
+fn a_backings_note_stands_in_the_middle_of_its_room_in_a_short_strip_too() {
+    let mut backing = vocal("acc");
+    backing.kind = AudioTrackKind::Accompaniment;
+    let mut vm = Vm::new().track(backing);
+    let mut note = |height: f32| {
+        vm.height = Some(HEADER_HEIGHT + height);
+        bounds(&mut ui(), &vm, "Backing track plays dry, with no effects.").y
+    };
+    let tall = note(MIN_PINNED_HEIGHT);
+    for height in [MIN_PINNED_HEIGHT - 1.0, 360.0, 300.0] {
+        let shorter = MIN_PINNED_HEIGHT - height;
+        assert_eq!(note(height), tall - shorter / 2.0, "at {height}");
     }
 }
 
