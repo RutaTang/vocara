@@ -240,7 +240,7 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
                 .settle
                 .frame(*at, self.settle, Duration::ZERO, last, true);
             shell.request_redraw_at(next);
-        } else if let Some(settles) = state.settle.took_in(last, self.settle) {
+        } else if let Some(settles) = state.settle.took_in(last) {
             // The click it settles around let go since it came.
             shell.request_redraw_at(settles);
         }

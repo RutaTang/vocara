@@ -420,6 +420,7 @@ fn over(app: &App, size: iced::Size, at: iced::Point) -> iced_test::Simulator<'_
 // at once, or its Delete, which deleted the practice unasked.
 #[test]
 fn a_double_click_on_a_cards_trash_neither_answers_nor_closes_its_delete_dialog() {
+    use crate::ui::core::widgets::last_press;
     use crate::ui::core::widgets::pan_zoom::testing::handled_at;
     use iced::mouse::{Button, Event as Mouse};
     use iced::{window, Event};
@@ -459,19 +460,40 @@ fn a_double_click_on_a_cards_trash_neither_answers_nor_closes_its_delete_dialog(
         // The window draws it, and the second click comes down on it:
         // before it is on screen (handed in after its first frame), at
         // once, and as late as a double click's may, or at the frame at
-        // which it settles, which it may have come before. At the frame
-        // after, it has settled, and a click is its answer, the only one.
+        // which it settles, which it may have come before. Each in a window
+        // of its own: a double click has one second, and somebody who goes
+        // on clicking there is answered (`confirm_dialog::settling`).
         app.on_screen();
-        let mut ui = over(&app, size, at);
+        let shown = confirm_dialog::testing::shown(t0);
         let [_, _, on_screen] = confirm_dialog::testing::first_frames(t0);
-        let _ = ui.simulate([frame(t0)]);
-        let _ = handled_at(t0, || ui.simulate(click_at.clone()));
-        let _ = ui.simulate(confirm_dialog::testing::shown(t0));
-        let _ = handled_at(on_screen, || ui.simulate(click_at.clone()));
-        let _ = ui.simulate([frame(t0 + just_before)]);
-        let _ = handled_at(t0 + just_before, || ui.simulate(click_at.clone()));
+        for (frames, second) in [
+            (vec![frame(t0)], t0),
+            (shown.to_vec(), on_screen),
+            (vec![frame(t0 + just_before)], t0 + just_before),
+            (vec![frame(t0 + interval)], t0 + interval),
+        ] {
+            last_press::forget();
+            confirm_dialog::testing::opened_by_a_click(at, t0);
+            let mut ui = over(&app, size, at);
+            if second > on_screen {
+                let _ = ui.simulate(shown.clone());
+            }
+            let _ = ui.simulate(frames);
+            let _ = handled_at(second, || ui.simulate(click_at.clone()));
+            let messages: Vec<app::Message> = ui.into_messages().collect();
+            assert!(
+                messages.is_empty(),
+                "{label}, {:?} after: {messages:?}",
+                second - t0
+            );
+        }
+        // At the frame after, it has settled, and a click is its answer,
+        // the only one.
+        last_press::forget();
+        confirm_dialog::testing::opened_by_a_click(at, t0);
+        let mut ui = over(&app, size, at);
+        let _ = ui.simulate(shown);
         let _ = ui.simulate([frame(t0 + interval)]);
-        let _ = handled_at(t0 + interval, || ui.simulate(click_at.clone()));
         let next = t0 + interval + std::time::Duration::from_millis(16);
         let _ = ui.simulate([frame(next)]);
         let _ = handled_at(next, || ui.simulate(click_at.clone()));

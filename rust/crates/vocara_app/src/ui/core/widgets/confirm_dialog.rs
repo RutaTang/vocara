@@ -62,7 +62,7 @@ use vocara_model::util::name::same_name;
 
 use super::controls::{dialog_button, secondary_button, DialogButton};
 use super::focus_traversal::focus_scope;
-use super::gesture::{any_tap_event, AnyTap, DOUBLE_TAP_TIMEOUT};
+use super::gesture::{any_tap_event, tap_time, AnyTap, DOUBLE_TAP_TIMEOUT};
 use super::last_press::{self, pressed, Pointer, Settle};
 use super::material_tooltip::name_tooltip;
 use super::studio_text::studio_text;
@@ -797,6 +797,10 @@ pub fn barrier<'a, M: Clone + 'a>(
 /// it has not. (macOS has no tap on a sheet's backdrop to lose: a double
 /// click there leaves the sheet up.)
 pub fn settle() -> Duration {
+    #[cfg(test)]
+    if let Some(interval) = testing::system_interval() {
+        return settle_for(Some(interval));
+    }
     settle_for(vocara_services::double_click::interval())
 }
 
@@ -876,11 +880,15 @@ pub const READ_TIME: Duration = Duration::from_millis(300);
 /// cursor).
 ///
 /// A press it took nothing of may itself be a double click's first (on a
-/// word beneath, as the dialog came up on its own), or a second that goes
-/// on to a third: it settles around that press in turn, until [`settle`]
-/// after it is let go. It settled around the click that opened it alone
-/// once, and the fourth of a run of quick clicks on a card's trash, or the
-/// double click's second on the word, answered it.
+/// word beneath, as the dialog came up on its own), or a second with a
+/// quick third behind it: it settles around that press in turn
+/// ([`Settle::kept`]). It settled around the click that opened it alone
+/// once, and the double click's second on the word answered it. But it is
+/// never deaf for long, however often it is clicked: from when it has been
+/// read it takes any click but one near the last, and there it keeps two of
+/// a run at most ([`last_press::KEPT_AT_MOST`]). It settled around each it
+/// kept once, for the system's double-click interval: clicked steadily, it
+/// never answered.
 ///
 /// Keys are no double click's, and reach it at once, but for Return, which
 /// may confirm: it waits for the same [`READ_TIME`], and one held since
@@ -915,13 +923,19 @@ pub const READ_TIME: Duration = Duration::from_millis(300);
 /// click's was taken for it, and the button it pressed stayed down).
 ///
 /// A window minimized or behind another may draw a dialog nobody sees, and
-/// the click that brings the window back is taken in with its focus: when
-/// the window gets its focus the dialog, whether it came up before the
-/// window lost it or since, takes no press until three more frames have
-/// shown it for as long again. A window that nobody can see while it keeps
-/// its focus (on a Space swiped away from) draws frames that show nothing
-/// to anyone (`iced_winit::occlusion`): they do not count, and as it is
-/// uncovered the dialog starts afresh.
+/// the click that brings the window back is taken in with its focus: a
+/// dialog that had not been read when the window lost its focus, or came up
+/// since, starts afresh as the window gets it back, and takes no press
+/// until three more frames have shown it for as long again. A window that
+/// nobody can see while it keeps its focus (on a Space swiped away from)
+/// draws frames that show nothing to anyone (`iced_winit::occlusion`): they
+/// do not count, and as it is uncovered an unread dialog starts afresh.
+///
+/// One that had been read is as an AppKit sheet is then: the click that
+/// brings the window to the front only does that, the next counts wherever
+/// it comes down, and Return at once. It started afresh too once: a click a
+/// moment after the one that brought the window back did nothing, nor did a
+/// Return after ⌘-Tab.
 ///
 /// A frame shows it when it draws its card at least half in (`fade`, as its
 /// host draws it, [`SHOWN_FROM`]). Its host's clock is the frames the app
@@ -973,6 +987,29 @@ struct Guard {
     /// Whether Return went down since it was on screen: its repeats are
     /// passed on with it.
     returned: bool,
+    /// Whether it had been read as the window lost its focus.
+    read: bool,
+    /// When the window got its focus back, that read, while the click that
+    /// brought it to the front may be yet to come.
+    fronted: Option<Fronted>,
+}
+
+/// The window got its focus back ([`Guard::fronted`]).
+#[derive(Debug, Clone, Copy)]
+struct Fronted {
+    /// When it was handled, on the pointer events' clock.
+    at: std::time::Instant,
+    /// Whether a frame has been drawn since.
+    drawn: bool,
+}
+
+impl Fronted {
+    /// Whether `press`, the first since, is the click that brought the
+    /// window to the front: it went down before the window got its focus
+    /// (where the platform says when), or came in with it.
+    fn brought_by(self, press: Option<last_press::Click>) -> bool {
+        !self.drawn || press.is_some_and(|press| press.at <= self.at)
+    }
 }
 
 impl Guard {
@@ -1082,11 +1119,18 @@ impl<M> Widget<M, Theme, Renderer> for Settling<'_, M> {
         let guard = tree.state.downcast_mut::<Guard>();
         let mut given = cursor;
         let last = last_press::last_click();
+        if let (Event::Window(window::Event::RedrawRequested(_)), Some(fronted)) =
+            (event, &mut guard.fronted)
+        {
+            fronted.drawn = true;
+        }
         match event {
             // Nobody can see it: the window is drawn again as it is
             // uncovered.
             Event::Window(window::Event::RedrawRequested(_)) if occlusion::covered() => {
-                guard.settle.unseen();
+                if !guard.settle.seen() {
+                    guard.settle.unseen();
+                }
             }
             Event::Window(window::Event::RedrawRequested(at)) => {
                 let next = guard
@@ -1094,15 +1138,24 @@ impl<M> Widget<M, Theme, Renderer> for Settling<'_, M> {
                     .frame(*at, self.settle, READ_TIME, last, self.shown);
                 shell.request_redraw_at(next);
             }
-            // Back: what it drew meanwhile may not have been seen, whether
-            // it lost the focus since it came up or came up without it.
+            Event::Window(window::Event::Unfocused) => guard.read = guard.settle.seen(),
             Event::Window(window::Event::Focused) => {
-                guard.settle.unseen();
+                if std::mem::take(&mut guard.read) {
+                    guard.fronted = Some(Fronted {
+                        at: tap_time(),
+                        drawn: false,
+                    });
+                } else {
+                    // What it drew meanwhile may not have been seen,
+                    // whether it lost the focus since it came up or came up
+                    // without it.
+                    guard.settle.unseen();
+                }
                 shell.request_redraw();
             }
             // The click it settles around let go since it came up.
             _ => {
-                if let Some(settles) = guard.settle.took_in(last, self.settle) {
+                if let Some(settles) = guard.settle.took_in(last) {
                     shell.request_redraw_at(settles);
                 }
             }
@@ -1122,24 +1175,32 @@ impl<M> Widget<M, Theme, Renderer> for Settling<'_, M> {
                 return;
             }
         }
+        let mut fronts = false;
         if let Some((pointer, true)) = pressed(event) {
             // Pressed again: its last press was let go where this never saw
             // (the window's drag took its release), and its next release is
             // this press's.
             guard.unseen.retain(|p| *p != pointer);
             guard.passed_on.retain(|p| *p != pointer);
+            fronts = guard
+                .fronted
+                .take()
+                .is_some_and(|fronted| fronted.brought_by(last));
         }
         match pressed(event) {
             // Not on screen when it came: the press was meant for what the
-            // window showed. One in the title-bar band is still the
-            // window's, whose drag may take its release.
-            Some((pointer, true)) if !guard.settle.seen() => {
+            // window showed, or to bring the window to the front. One in the
+            // title-bar band is still the window's, whose drag may take its
+            // release.
+            Some((pointer, true)) if fronts || !guard.settle.seen() => {
                 if is_band_press(event, cursor) {
                     let_band_press_through(event, cursor);
                 } else {
                     guard.unseen.push(pointer);
                 }
-                guard.settle.kept(last, self.settle);
+                if !fronts {
+                    guard.settle.kept(last, self.settle);
+                }
                 shell.capture_event();
                 return;
             }
@@ -1309,7 +1370,7 @@ fn modal_with_return<'a>(
 /// or closes its dialog).
 #[cfg(test)]
 pub(crate) mod testing {
-    use iced::time::Instant;
+    use iced::time::{Duration, Instant};
 
     use iced::{Element, Event};
 
@@ -1441,6 +1502,26 @@ pub(crate) mod testing {
         let _ = ui.simulate(shown(Instant::now()));
     }
 
+    thread_local! {
+        static SYSTEM_INTERVAL: std::cell::Cell<Option<Duration>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// The system's double-click interval a test has set
+    /// ([`with_system_interval`]).
+    pub fn system_interval() -> Option<Duration> {
+        SYSTEM_INTERVAL.with(std::cell::Cell::get)
+    }
+
+    /// Runs `f` with the system's double-click speed set to `interval` on
+    /// this thread.
+    pub fn with_system_interval<R>(interval: Duration, f: impl FnOnce() -> R) -> R {
+        SYSTEM_INTERVAL.with(|cell| cell.set(Some(interval)));
+        let ran = f();
+        SYSTEM_INTERVAL.with(|cell| cell.set(None));
+        ran
+    }
+
     /// The window got its focus back at `when`, from a panel over it.
     pub fn refocused(when: Instant) {
         use iced::window;
@@ -1517,6 +1598,105 @@ pub(crate) mod testing {
                 State::Updated { redraw_request, .. } => redraw_request,
                 State::Outdated => panic!("{events:?} left it outdated"),
             }
+        }
+    }
+
+    /// A window under the app's root that draws no frame but those asked for,
+    /// when the run loop would (`iced_winit::asked`), and hands in what comes
+    /// between them, each on its own time. A test that hands frames in itself
+    /// does not see that the window would never have drawn one.
+    pub struct Live<'a, M> {
+        window: Steps<'a, M>,
+        now: Instant,
+        /// The next frame, if asked for at once.
+        next: Option<Instant>,
+        /// When one is, if asked for later.
+        redraw_at: Option<Instant>,
+        /// Whether nobody can see it.
+        pub covered: bool,
+    }
+
+    impl<'a, M: 'a> Live<'a, M> {
+        /// `view`, first drawn at `at`, the pointer at `pointer`.
+        pub fn new(view: Element<'a, M>, pointer: iced::Point, at: Instant) -> Self {
+            let root = crate::ui::core::widgets::held_modifiers::track(view);
+            Self {
+                window: Steps::new(root, Some(pointer)),
+                now: at,
+                next: Some(at),
+                redraw_at: None,
+                covered: false,
+            }
+        }
+
+        /// Puts the pointer at `at`.
+        pub fn point_at(&mut self, at: iced::Point) {
+            self.window.cursor = iced::mouse::Cursor::Available(at);
+        }
+
+        /// Draws every frame asked for up to `until`.
+        pub fn until(&mut self, until: Instant) {
+            loop {
+                let due = [self.next, self.redraw_at].into_iter().flatten().min();
+                let Some(at) = due.filter(|at| *at <= until) else {
+                    break;
+                };
+                let at = at.max(self.now);
+                self.next = None;
+                self.redraw_at = iced_winit::left(self.redraw_at, at);
+                let frame = Event::Window(iced::window::Event::RedrawRequested(at));
+                let covered = self.covered;
+                iced_winit::occlusion::with(covered, || self.hand_in(&[frame], at));
+            }
+            self.now = self.now.max(until);
+        }
+
+        /// Hands in `events`, a batch, at `at`: what they had it publish.
+        pub fn send(&mut self, events: &[Event], at: Instant) -> Vec<M> {
+            self.until(at);
+            self.hand_in(events, at);
+            std::mem::take(&mut self.window.messages)
+        }
+
+        /// Hands in `events` now, their pointer's events timed `when` by
+        /// the platform.
+        pub fn arrived(&mut self, events: &[Event], when: Instant) -> Vec<M> {
+            let now = self.now;
+            self.hand_in(events, when);
+            self.now = now;
+            std::mem::take(&mut self.window.messages)
+        }
+
+        /// The left button pressed at `at` and let go 60 ms on.
+        pub fn click(&mut self, at: Instant) -> Vec<M> {
+            use iced::mouse::{Button, Event as Mouse};
+            let mut did = self.send(&[Event::Mouse(Mouse::ButtonPressed(Button::Left))], at);
+            let released = Event::Mouse(Mouse::ButtonReleased(Button::Left));
+            did.extend(self.send(&[released], at + Duration::from_millis(60)));
+            did
+        }
+
+        /// Whether it is to draw anything more of itself.
+        pub fn is_idle(&self) -> bool {
+            self.next.is_none() && self.redraw_at.is_none()
+        }
+
+        /// The run loop draws the window as it is uncovered.
+        pub fn uncover(&mut self, at: Instant) {
+            self.until(at);
+            self.covered = false;
+            self.next = Some(at);
+        }
+
+        fn hand_in(&mut self, events: &[Event], at: Instant) {
+            use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+            use iced::window::RedrawRequest;
+            self.now = at;
+            let asked = handled_at(at, || self.window.step(events));
+            if asked == RedrawRequest::NextFrame {
+                self.next.get_or_insert(at + Duration::from_millis(16));
+            }
+            self.redraw_at = iced_winit::asked(self.redraw_at, asked);
         }
     }
 
@@ -2189,56 +2369,192 @@ mod tests {
         assert_eq!(clicked_after(&state, delete, t0, &[]), [Message::Confirm]);
     }
 
-    /// The clicks of a run on one spot, each within a double click's
-    /// interval of the one before: the first opened it, and once an interval
-    /// had passed from its first frame the next answered it (on Delete, it
-    /// deleted). So did the second of a double click on what lay beneath
-    /// whose first came down as the dialog came up on its own. Each press it
-    /// keeps, it settles around in turn; a click an interval after the last
-    /// is meant.
-    #[test]
-    fn a_run_of_quick_clicks_answers_no_dialog_that_came_up_under_it() {
+    /// A window of its own with `state`'s dialog in it, first drawn at `at`,
+    /// the pointer on `button`; the click before it, if one opened it, let
+    /// go 30 ms before.
+    fn live<'a>(
+        state: &'a DialogState,
+        button: Point,
+        at: iced::time::Instant,
+        clicked: bool,
+    ) -> testing::Live<'a, Message> {
         let ms = Duration::from_millis;
-        let t0 = iced::time::Instant::now();
-        let settle = settle();
+        last_press::forget();
+        if clicked {
+            testing::pressed(button, at - ms(90));
+            testing::released(at - ms(30));
+        }
+        testing::Live::new(state.view(), button, at)
+    }
+
+    /// The system's double-click speeds a dialog settles by: its fastest, a
+    /// Mac's default, and the slowest, which it takes for less.
+    const SPEEDS: [Duration; 3] = [
+        Duration::from_millis(150),
+        Duration::from_millis(500),
+        Duration::from_millis(5000),
+    ];
+
+    /// A double click whose first opened a dialog, or came down as it came
+    /// up on its own, on a word beneath: its second is not the dialog's,
+    /// however far apart the system lets the two be, nor is a third that
+    /// slips in behind. The second on the word deleted.
+    #[test]
+    fn a_double_click_answers_no_dialog_that_came_up_under_it() {
+        let ms = Duration::from_millis;
         let state = DialogState::new(ConfirmDialog::new("Delete?"));
         let (_, delete) = buttons(&state);
-        let apart = settle / 2;
-        for opened_by_a_click in [true, false] {
-            last_press::forget();
-            if opened_by_a_click {
-                testing::opened_by_a_click(delete, t0 - ms(30));
-            }
-            let mut window = testing::Steps::new(state.view(), Some(delete));
-            let frames = |window: &mut testing::Steps<'_, Message>, from: Duration| {
-                for n in [0, 16, 32] {
-                    let _ = window.step(&[frame(t0 + from + ms(n))]);
+        for speed in SPEEDS {
+            testing::with_system_interval(speed, || {
+                let settle = settle();
+                let t0 = iced::time::Instant::now();
+                for opened in [true, false] {
+                    for apart in [100, 200, 300, 450, 700, 1200, 1500].map(ms) {
+                        // The second goes down within the interval of the
+                        // first's release.
+                        if apart - ms(60).min(apart) >= settle {
+                            continue;
+                        }
+                        let mut window = live(&state, delete, t0, opened);
+                        let mut clicked = Vec::new();
+                        let first = if opened {
+                            t0 - ms(90)
+                        } else {
+                            clicked.extend(window.click(t0 + ms(40)));
+                            t0 + ms(40)
+                        };
+                        let second = first + apart;
+                        clicked.extend(window.click(second));
+                        assert_eq!(clicked, [], "{opened}, {apart:?} apart");
+                        if opened {
+                            clicked.extend(window.click(second + ms(150)));
+                            assert_eq!(clicked, [], "a third, {apart:?}");
+                        }
+                    }
                 }
+            });
+        }
+    }
+
+    /// Somebody who clicks a button in a dialog steadily gets an answer in
+    /// by the third click, at any pace from five a second and at any
+    /// double-click speed: whether a click opened the dialog there, or it
+    /// came up on its own a moment before the first. Each click it kept put
+    /// it off by a whole interval once, and one a second never answered at
+    /// the slowest; and in a window with nothing else to draw it was deaf
+    /// everywhere, to Return as well: the frame it takes them from gave way
+    /// to the one a kept click asked for.
+    #[test]
+    fn a_dialog_answers_somebody_who_clicks_it_steadily() {
+        let ms = Duration::from_millis;
+        let state = DialogState::new(ConfirmDialog::new("Delete?"));
+        let (_, delete) = buttons(&state);
+        let paces = [200, 250, 300, 350, 420, 500, 600, 800, 1000, 1250, 1500];
+        for speed in SPEEDS {
+            testing::with_system_interval(speed, || {
+                let t0 = iced::time::Instant::now();
+                for apart in paces.map(ms) {
+                    // The first click on it: the opening click's pace, or
+                    // that long after it came up.
+                    let firsts = [(true, apart - ms(90))]
+                        .into_iter()
+                        .chain([10, 100, 200, 290, 320, 400].map(|at| (false, ms(at))));
+                    for (opened, first) in firsts {
+                        let mut window = live(&state, delete, t0, opened);
+                        let clicks = (0..10u32)
+                            .find(|n| !window.click(t0 + first + *n * apart).is_empty())
+                            .map(|n| n + 1);
+                        assert!(
+                            clicks.is_some_and(|clicks| clicks <= 3),
+                            "answered click {clicks:?}, {apart:?} apart from {first:?}, \
+                             {speed:?}, opened by a click: {opened}"
+                        );
+                    }
+                }
+            });
+        }
+    }
+
+    /// A click that came too soon asked for the frame at which the dialog
+    /// would have settled around it, in place of the sooner one from which
+    /// it takes an answer: with nothing else to draw, that one never came,
+    /// and it took none, nor Return.
+    #[test]
+    fn a_click_too_soon_puts_off_no_answer_elsewhere() {
+        let ms = Duration::from_millis;
+        let t0 = iced::time::Instant::now();
+        let state = DialogState::new(ConfirmDialog::new("Keep it?").destructive(false));
+        let mut ui = iced_test::simulator(state.view());
+        let cancel = ui.find("Cancel").expect("Cancel").bounds().center();
+        let read = t0 + READ_TIME + ms(40);
+        let too_soon = || {
+            let mut window = live(&state, Point::new(5.0, BELOW_BAND), t0, false);
+            assert_eq!(window.click(t0 + ms(80)), []);
+            window
+        };
+        let mut window = too_soon();
+        window.point_at(cancel);
+        assert_eq!(window.click(read), [Message::Cancel]);
+        // It asks for no more once it has settled.
+        window.until(t0 + ms(5000));
+        assert!(window.is_idle());
+        let enter = [key(Named::Enter, false)];
+        assert_eq!(too_soon().send(&enter, read), [Message::Confirm]);
+    }
+
+    /// A dialog up and read, the user goes to another app (whose window
+    /// covers this one, or not) and comes back. As with an AppKit sheet the
+    /// click that brings the window to the front only does that, the next
+    /// answers, and so does Return at once. It took to be read again: a
+    /// click or a Return a moment after did nothing.
+    #[test]
+    fn a_dialog_that_was_read_answers_at_once_as_the_window_comes_back() {
+        use iced::mouse::Button;
+        let ms = Duration::from_millis;
+        let t0 = iced::time::Instant::now();
+        let focus = |event| Event::Window(event);
+        let (left, back) = (t0 + ms(2000), t0 + ms(6000));
+        let state = DialogState::new(ConfirmDialog::new("Keep it?").destructive(false));
+        let mut ui = iced_test::simulator(state.view());
+        let button = ui.find("Delete").expect("its button").bounds();
+        for covered in [false, true] {
+            let away = || {
+                let mut window = live(&state, button.center(), t0, false);
+                assert_eq!(window.send(&[focus(window::Event::Unfocused)], left), []);
+                window.covered = covered;
+                if covered {
+                    // Drawn there all the same, for something else.
+                    window.uncover(left + ms(500));
+                    window.covered = true;
+                    window.until(left + ms(1000));
+                }
+                window.uncover(back);
+                window
             };
-            let click = |window: &mut testing::Steps<'_, Message>, at: Duration| {
-                testing::pressed(delete, t0 + at);
-                let _ = window.step(&[press(mouse::Button::Left)]);
-                testing::released(t0 + at + ms(60));
-                window.step(&[release(mouse::Button::Left)])
-            };
-            frames(&mut window, ms(0));
-            let mut last = ms(50);
-            for n in 0..6 {
-                last = ms(50) + n * apart;
-                let _ = click(&mut window, last);
-                assert_eq!(window.messages, [], "click {n}");
-                frames(&mut window, last + ms(70));
-            }
-            // It asks for the frame at which it settles, and once that and
-            // the next are drawn takes a click.
-            let settled = last + ms(60) + settle;
-            assert_eq!(
-                window.step(&[frame(t0 + settled - ms(1))]),
-                iced::window::RedrawRequest::At(t0 + settled)
-            );
-            frames(&mut window, settled);
-            let _ = click(&mut window, settled + ms(40));
-            assert_eq!(window.messages, [Message::Confirm]);
+            let gained = focus(window::Event::Focused);
+            // The click that brings it back, in with the focus.
+            let mut window = away();
+            let press = press(Button::Left);
+            assert_eq!(window.send(&[gained.clone(), press.clone()], back), []);
+            assert_eq!(window.send(&[release(Button::Left)], back + ms(60)), []);
+            let next = window.click(back + ms(250));
+            assert_eq!(next, [Message::Confirm], "covered: {covered}");
+            // Its press handed in after a frame, but down before the focus
+            // came, as macOS times it.
+            let mut window = away();
+            assert_eq!(window.send(&[gained.clone()], back), []);
+            window.until(back + ms(40));
+            assert_eq!(window.arrived(&[press], back - ms(3)), []);
+            assert_eq!(window.send(&[release(Button::Left)], back + ms(80)), []);
+            assert_eq!(window.click(back + ms(250)), [Message::Confirm]);
+            // Back by ⌘-Tab: any click counts, and Return.
+            let mut window = away();
+            assert_eq!(window.send(&[gained.clone()], back), []);
+            assert_eq!(window.click(back + ms(100)), [Message::Confirm]);
+            let mut window = away();
+            assert_eq!(window.send(&[gained], back), []);
+            let enter = [key(Named::Enter, false)];
+            assert_eq!(window.send(&enter, back + ms(1)), [Message::Confirm]);
         }
     }
 
@@ -2288,7 +2604,7 @@ mod tests {
     /// nobody, and the first click after the window came back answered it.
     /// They do not count, nor does it ask for more of them (it would have
     /// kept the window drawing); it takes a click once those after have
-    /// shown it, however long that one before was covered.
+    /// shown it. One read before then has been read.
     #[test]
     fn frames_nobody_can_see_do_not_show_a_dialog() {
         use iced::mouse::Button;
@@ -2310,6 +2626,11 @@ mod tests {
             for frame in testing::shown(t0) {
                 let asked = occlusion::with(true, || window.step(&[frame]));
                 assert_eq!(asked, RedrawRequest::Wait);
+            }
+            if seen_before {
+                let _ = window.step(&click);
+                assert_eq!(window.messages, [Message::Confirm]);
+                continue;
             }
             // Back: the run loop has it drawn again.
             let back = t0 + ms(1000);
