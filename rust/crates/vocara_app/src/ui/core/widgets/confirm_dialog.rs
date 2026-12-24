@@ -2531,28 +2531,28 @@ mod tests {
                 window.uncover(back);
                 window
             };
-            let gained = focus(window::Event::Focused);
+            let gained = [focus(window::Event::Focused)];
             // The click that brings it back, in with the focus.
             let mut window = away();
             let press = press(Button::Left);
-            assert_eq!(window.send(&[gained.clone(), press.clone()], back), []);
+            assert_eq!(window.send(&[gained[0].clone(), press.clone()], back), []);
             assert_eq!(window.send(&[release(Button::Left)], back + ms(60)), []);
             let next = window.click(back + ms(250));
             assert_eq!(next, [Message::Confirm], "covered: {covered}");
             // Its press handed in after a frame, but down before the focus
             // came, as macOS times it.
             let mut window = away();
-            assert_eq!(window.send(&[gained.clone()], back), []);
+            assert_eq!(window.send(&gained, back), []);
             window.until(back + ms(40));
             assert_eq!(window.arrived(&[press], back - ms(3)), []);
             assert_eq!(window.send(&[release(Button::Left)], back + ms(80)), []);
             assert_eq!(window.click(back + ms(250)), [Message::Confirm]);
             // Back by ⌘-Tab: any click counts, and Return.
             let mut window = away();
-            assert_eq!(window.send(&[gained.clone()], back), []);
+            assert_eq!(window.send(&gained, back), []);
             assert_eq!(window.click(back + ms(100)), [Message::Confirm]);
             let mut window = away();
-            assert_eq!(window.send(&[gained], back), []);
+            assert_eq!(window.send(&gained, back), []);
             let enter = [key(Named::Enter, false)];
             assert_eq!(window.send(&enter, back + ms(1)), [Message::Confirm]);
         }

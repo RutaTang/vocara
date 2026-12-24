@@ -1694,15 +1694,19 @@ mod tests {
         let t0 = Instant::now();
         let open = [press.clone(), release.clone()];
         let _ = window.frame(view(), &open, t0);
-        let _ = window.frame(view(), &[], t0 + 16 * MS);
-        assert!(window.interaction() != mouse::Interaction::None, "open");
         let mute = Point::new(220.0, 12.0);
         window.point_at(mute);
+        let _ = window.frame(view(), &[], t0 + 16 * MS);
+        let open = window.interaction() != mouse::Interaction::Pointer;
+        assert!(open, "the menu covers it");
         let escape = iced_test::simulator::press_key(
             iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
             None,
         );
-        let mut events = vec![escape, move_to(mute), press, release];
+        // The hand on its way there: as many events after the Escape, in the
+        // same call, as the click has.
+        let moves = [Point::new(130.0, 60.0), mute].map(move_to);
+        let mut events = [&[escape][..], &moves, &[press, release]].concat();
         let mut did = Vec::new();
         for n in 2.. {
             if events.is_empty() {
