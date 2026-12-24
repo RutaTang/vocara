@@ -3838,7 +3838,7 @@ fn clearing_the_lyric_times_asks_first() {
         panic!("a confirmation");
     };
     assert_eq!(confirm.title, "Clear all line times?");
-    assert!(says_no_undo(&confirm));
+    assert!(says_no_undo(confirm));
     h.answer(DialogResult::Confirmed(false));
     h.settle();
     assert_eq!(times(&h), [Some(1200), Some(4800)], "cancelled");
@@ -3885,7 +3885,7 @@ fn importing_a_lyrics_file_over_lyrics_asks_first() {
         panic!("a confirmation");
     };
     assert_eq!(confirm.title, "Replace the current lyrics?");
-    assert!(says_no_undo(&confirm));
+    assert!(says_no_undo(confirm));
     // Destructive: Return does not confirm it, so a stray one loses nothing.
     assert!(confirm.destructive);
     h.answer(DialogResult::Confirmed(false));
@@ -3971,7 +3971,7 @@ fn saving_the_lyrics_editor_empty_asks_before_deleting_the_lyrics() {
         panic!("a confirmation");
     };
     assert_eq!(confirm.title, "Delete the lyrics?");
-    assert!(says_no_undo(&confirm));
+    assert!(says_no_undo(confirm));
     // Destructive: Return does not confirm it, so a stray one loses nothing.
     assert!(confirm.destructive);
     h.answer(DialogResult::Confirmed(false));

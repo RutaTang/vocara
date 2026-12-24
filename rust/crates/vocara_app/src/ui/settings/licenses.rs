@@ -1006,7 +1006,6 @@ fn app_bar<'a>() -> Element<'a, Message> {
         ]
         .align_y(iced::alignment::Vertical::Center),
     )
-    .into()
 }
 
 /// `_AboutProgram`: the name (15 px semibold), the version (12 px

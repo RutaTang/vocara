@@ -1055,7 +1055,7 @@ fn a_right_click_on_a_card_opens_its_own_menu() {
     for at in [name, chip, empty] {
         assert_eq!(pick(&h, at, OPEN).0, [Message::Open(id.clone())]);
         assert_eq!(pick(&h, at, EDIT).0, [Message::Edit(id.clone())]);
-        assert_eq!(pick(&h, at, DELETE).0, [delete.clone()]);
+        assert_eq!(pick(&h, at, DELETE).0, std::slice::from_ref(&delete));
     }
 
     // Edit… opens the technique on its form, once.
