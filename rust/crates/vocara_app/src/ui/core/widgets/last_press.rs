@@ -373,10 +373,11 @@ impl Settle {
         Some(RedrawRequest::At(*settles))
     }
 
-    /// The window got its focus back: what it showed while it had not (a
-    /// window minimized or behind another) may not have been seen, and the
-    /// click that brings it to the front is taken in with the focus.
-    pub fn refocused(&mut self) {
+    /// What it has shown may not have been seen, and does not count: the
+    /// window was covered, or got its focus back (it may have been minimized
+    /// or behind another, and the click that brings it to the front is taken
+    /// in with the focus).
+    pub fn unseen(&mut self) {
         self.frames = 0;
         self.read = None;
     }

@@ -36,6 +36,8 @@ pub mod insert_text;
 mod drop_pointer;
 // vocara: what such a drag may do where the pointer is (see the module).
 pub mod drag_operation;
+// vocara: whether anyone can see a frame (see the module).
+pub mod occlusion;
 // vocara: a control-click is a secondary click on macOS (see the module).
 mod secondary_click;
 
@@ -553,6 +555,9 @@ async fn run_instance<P>(
     // vocara: each window's drag in from another app (`drop_pointer`).
     let mut drags: FxHashMap<window::Id, drop_pointer::Drag> =
         FxHashMap::default();
+    // vocara: which windows nobody can see (`occlusion`).
+    let mut covered: FxHashMap<window::Id, occlusion::Covered> =
+        FxHashMap::default();
     // vocara: each window's control-clicks (`secondary_click`).
     let mut clicks: FxHashMap<window::Id, secondary_click::ControlClick> =
         FxHashMap::default();
@@ -912,6 +917,11 @@ async fn run_instance<P>(
                                 window.state.surface_version();
                         }
 
+                        // vocara: whether anyone can see this frame.
+                        let unseen = covered
+                            .get(&id)
+                            .is_some_and(occlusion::Covered::is);
+
                         let redraw_event = core::Event::Window(
                             window::Event::RedrawRequested(Instant::now()),
                         );
@@ -927,13 +937,15 @@ async fn run_instance<P>(
 
                         let state = loop {
                             let message_count = messages.len();
-                            let (state, _) = interface.update(
-                                slice::from_ref(&redraw_event),
-                                cursor,
-                                &mut window.renderer,
-                                &mut clipboard,
-                                &mut messages,
-                            );
+                            let (state, _) = occlusion::with(unseen, || {
+                                interface.update(
+                                    slice::from_ref(&redraw_event),
+                                    cursor,
+                                    &mut window.renderer,
+                                    &mut clipboard,
+                                    &mut messages,
+                                )
+                            });
 
                             if message_count == messages.len()
                                 && !state.has_layout_changed()
@@ -1161,6 +1173,11 @@ async fn run_instance<P>(
                         else {
                             continue;
                         };
+
+                        // vocara: drawn as it is uncovered (`occlusion`).
+                        if covered.entry(id).or_default().event(&window_event) {
+                            window.raw.request_redraw();
+                        }
 
                         match window_event {
                             winit::event::WindowEvent::Resized(_) => {

@@ -206,6 +206,12 @@ SkParagraph does), and keep the version iced's renderers use.
   times a second while a file hovers (`drop_pointer::Drag`, the loop woken
   for each read), and lets it leave (`CursorLeft`) after
   `HoveredFileCancelled`. `src/window/state.rs` adds `cursor_position`.
+  winit says when nobody can see a window (`Occluded`: covered, minimized,
+  on another Space), which iced drops, and the run loop goes on drawing it:
+  `src/occlusion.rs` (new) keeps it, and `src/lib.rs` hands each frame in
+  with `occlusion::covered` saying so and draws the window as it is
+  uncovered, so a dialog does not take frames nobody saw for having been
+  read.
   On macOS a control-click is a secondary click, as AppKit takes it:
   `src/secondary_click.rs` (new) and `src/lib.rs` report a left press with
   Control held, and its release, as the right button's.
@@ -286,9 +292,10 @@ loops as upstream's with the effects' branches added.
 
 Moving iced_winit to a new release: carry `src/gesture.rs` and the marked
 lines over; drop the logical pixel delta if upstream scales it, the
-arrivals if iced comes to hand each event its own cursor and time, and the
-whole patch if winit and iced come to pass the momentum phase, the pinch
-and the trackpad's touches on, and `drop_pointer` if winit comes to report the
+arrivals if iced comes to hand each event its own cursor and time,
+`occlusion` if it passes `Occluded` on, and the whole patch if winit and
+iced come to pass the momentum phase, the pinch and the trackpad's touches
+on, and `drop_pointer` if winit comes to report the
 pointer during a drag in (`draggingUpdated:`), and `drag_operation` if
 its delegate comes to answer `draggingUpdated:` itself (the method is then
 not added, and the badge is winit's again). Moving winit to a new

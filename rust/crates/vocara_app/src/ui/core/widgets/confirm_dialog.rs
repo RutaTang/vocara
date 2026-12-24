@@ -57,6 +57,7 @@ use iced::{
     keyboard, mouse, widget, window, Background, Color, Element, Event, Length, Pixels, Rectangle,
     Renderer, Size, Theme, Vector,
 };
+use iced_winit::occlusion;
 
 use super::controls::{dialog_button, secondary_button, DialogButton};
 use super::focus_traversal::focus_scope;
@@ -899,8 +900,12 @@ pub const READ_TIME: Duration = Duration::from_millis(300);
 ///
 /// A window minimized or behind another may draw a dialog nobody sees, and
 /// the click that brings the window back is taken in with its focus: when
-/// the window gets its focus back the dialog takes no press until three
-/// more frames have shown it for as long again.
+/// the window gets its focus the dialog, whether it came up before the
+/// window lost it or since, takes no press until three more frames have
+/// shown it for as long again. A window that nobody can see while it keeps
+/// its focus (on a Space swiped away from) draws frames that show nothing
+/// to anyone (`iced_winit::occlusion`): they do not count, and as it is
+/// uncovered the dialog starts afresh.
 ///
 /// A frame shows it when it draws its card at least half in (`fade`, as its
 /// host draws it, [`SHOWN_FROM`]). Its host's clock is the frames the app
@@ -949,8 +954,6 @@ struct Guard {
     /// The buttons and fingers pressed before it was on screen, whose press
     /// it took no notice of: nor does it of their release, whenever it comes.
     unseen: Vec<Pointer>,
-    /// Whether the window has lost its focus, and not had it back.
-    away: bool,
     /// Whether Return went down since it was on screen: its repeats are
     /// passed on with it.
     returned: bool,
@@ -1064,16 +1067,21 @@ impl<M> Widget<M, Theme, Renderer> for Settling<'_, M> {
         let mut given = cursor;
         let last = last_press::last_click();
         match event {
+            // Nobody can see it: the window is drawn again as it is
+            // uncovered.
+            Event::Window(window::Event::RedrawRequested(_)) if occlusion::covered() => {
+                guard.settle.unseen();
+            }
             Event::Window(window::Event::RedrawRequested(at)) => {
                 let next = guard
                     .settle
                     .frame(*at, self.settle, READ_TIME, last, self.shown);
                 shell.request_redraw_at(next);
             }
-            Event::Window(window::Event::Unfocused) => guard.away = true,
-            // Back: what it drew meanwhile may not have been seen.
-            Event::Window(window::Event::Focused) if std::mem::take(&mut guard.away) => {
-                guard.settle.refocused();
+            // Back: what it drew meanwhile may not have been seen, whether
+            // it lost the focus since it came up or came up without it.
+            Event::Window(window::Event::Focused) => {
+                guard.settle.unseen();
                 shell.request_redraw();
             }
             // The click it settles around let go since it came up.
@@ -2167,7 +2175,8 @@ mod tests {
     /// gives a window the click that brings it to the front) drew a dialog
     /// that came up meanwhile, and the click that brought the window back
     /// answered a dialog nobody had seen. Back, it takes no press until
-    /// three more frames have shown it, and asks for them.
+    /// three more frames have shown it, and asks for them. One that came up
+    /// once the focus had gone never saw it go, and took that click.
     #[test]
     fn a_dialog_drawn_while_the_window_was_away_takes_no_press_until_it_is_shown_again() {
         use iced::mouse::Button;
@@ -2179,24 +2188,71 @@ mod tests {
         let click = [press(Button::Left), release(Button::Left)];
         // No click opened it.
         testing::opened_by_a_click(Point::ORIGIN, t0 - 10 * settle());
-        let mut window = testing::Steps::new(state.view(), Some(delete));
-        let _ = window.step(&[Event::Window(window::Event::Unfocused)]);
-        for frame in testing::shown(t0) {
-            let _ = window.step(&[frame]);
+        for gone_since in [true, false] {
+            let mut window = testing::Steps::new(state.view(), Some(delete));
+            if gone_since {
+                let _ = window.step(&[Event::Window(window::Event::Unfocused)]);
+            }
+            for frame in testing::shown(t0) {
+                let _ = window.step(&[frame]);
+            }
+            // The click that brings it back comes in with its focus.
+            let back = Event::Window(window::Event::Focused);
+            let asked = window.step(&[back, click[0].clone(), click[1].clone()]);
+            assert_eq!(asked, RedrawRequest::NextFrame);
+            assert!(window.messages.is_empty(), "the click that brought it back");
+            let [first, second, third] = testing::shown(t0 + ms(1000));
+            let _ = window.step(&[first]);
+            let _ = window.step(&[second]);
+            let _ = window.step(&click);
+            assert!(window.messages.is_empty(), "two frames since");
+            let _ = window.step(&[third]);
+            let _ = window.step(&click);
+            assert_eq!(window.messages, [Message::Confirm], "three");
         }
-        // The click that brings it back comes in with its focus.
-        let back = Event::Window(window::Event::Focused);
-        let asked = window.step(&[back, click[0].clone(), click[1].clone()]);
-        assert_eq!(asked, RedrawRequest::NextFrame);
-        assert!(window.messages.is_empty(), "the click that brought it back");
-        let [first, second, third] = testing::shown(t0 + ms(1000));
-        let _ = window.step(&[first]);
-        let _ = window.step(&[second]);
-        let _ = window.step(&click);
-        assert!(window.messages.is_empty(), "two frames since");
-        let _ = window.step(&[third]);
-        let _ = window.step(&click);
-        assert_eq!(window.messages, [Message::Confirm], "three");
+    }
+
+    /// A window on a Space swiped away from may keep its focus, and draws a
+    /// dialog that comes up there all the same. Those frames showed it to
+    /// nobody, and the first click after the window came back answered it.
+    /// They do not count, nor does it ask for more of them (it would have
+    /// kept the window drawing); it takes a click once those after have
+    /// shown it, however long that one before was covered.
+    #[test]
+    fn frames_nobody_can_see_do_not_show_a_dialog() {
+        use iced::mouse::Button;
+        use iced::window::RedrawRequest;
+        let ms = Duration::from_millis;
+        let t0 = iced::time::Instant::now();
+        let state = DialogState::new(ConfirmDialog::new("Delete?"));
+        let (_, delete) = buttons(&state);
+        let click = [press(Button::Left), release(Button::Left)];
+        // No click opened it.
+        testing::opened_by_a_click(Point::ORIGIN, t0 - 10 * settle());
+        for seen_before in [false, true] {
+            let mut window = testing::Steps::new(state.view(), Some(delete));
+            if seen_before {
+                for frame in testing::shown(t0 - ms(1000)) {
+                    let _ = window.step(&[frame]);
+                }
+            }
+            for frame in testing::shown(t0) {
+                let asked = occlusion::with(true, || window.step(&[frame]));
+                assert_eq!(asked, RedrawRequest::Wait);
+            }
+            // Back: the run loop has it drawn again.
+            let back = t0 + ms(1000);
+            for at in [back, back + ms(16), back + ms(32)] {
+                let _ = window.step(&[frame(at)]);
+                let _ = window.step(&click);
+                assert!(window.messages.is_empty(), "{:?}", window.messages);
+            }
+            for at in [back + READ_TIME, back + READ_TIME + ms(16)] {
+                let _ = window.step(&[frame(at)]);
+            }
+            let _ = window.step(&click);
+            assert_eq!(window.messages, [Message::Confirm]);
+        }
     }
 
     /// The click that opened it was held as it came up: a double click's
