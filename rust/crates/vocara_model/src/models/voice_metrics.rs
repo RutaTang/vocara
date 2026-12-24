@@ -238,8 +238,9 @@ pub fn timbre_edge_frames(hop: i64, fft_size: i64) -> usize {
 /// a step over two or three frames, the fit reads a straight move of 0.7
 /// semitone as 0.6 to 0.7: from 0.6, every move of 0.7 or more is a change.
 /// (A clean track's step, in one frame, reads a third over its size: there
-/// half a semitone is one, and 0.4 is not.) A vibrato never moves the
-/// level, however wide: the fit takes it out.
+/// half a semitone is one, and 0.4 is not.) The fit takes a vibrato out as a
+/// sine, however wide. A wide one that swings unevenly it can read as a move
+/// of the level mid-note ([`note_changes`] says what that costs).
 pub const NOTE_CHANGE_SEMITONES: f64 = 0.6;
 
 /// How far each note's pitch is read on either side of a note change, to
@@ -324,16 +325,40 @@ const ONE_NOTE_GAIN: f64 = 1.5;
 /// more, however small their misses.
 const ONE_NOTE_NOISE: f64 = 0.004;
 
-/// How far a change's level must move against the vibrato its fit reads:
-/// by this share of the vibrato's swing either way, or more (0.68 semitone
-/// under a vibrato of ±1.5). Under so wide a vibrato a fit on the
-/// vibrato's flank can still trade a ramp against the swing, read a move
-/// of most of a semitone mid-note and miss the pitch clearly less than one
-/// note does, and the frames around it were cut: up to 21 of a held note
-/// at 220 Hz, and over 1080 phrases of steps under vibratos up to ±1.5,
-/// 1175 frames of held notes in the take (762 with this). A step moves
-/// the level further against a vibrato as wide.
+/// How far a change's level must move for the size of the vibrato its fit
+/// reads: by this share of the vibrato's swing either way, or more (0.68
+/// semitone under a vibrato of ±1.5). It sets one size against the other:
+/// which way the vibrato swings as the level moves is not looked at. Under so
+/// wide a vibrato a fit on the vibrato's flank can still trade a ramp against
+/// the swing, read a move of most of a semitone mid-note and miss the pitch
+/// clearly less than one note does, and the frames around it were cut: up to
+/// 21 of a held note at 220 Hz, and over 1080 phrases of steps under vibratos
+/// up to ±1.5, 1175 frames of held notes in the take (762 with this). A step
+/// of a semitone or more moves the level further, but for a few that the
+/// swing hides: three more of those phrases' 6480 changes are left in, in the
+/// take and in Live, and none of their frames spikes.
 const NOTE_CHANGE_VIBRATO_SHARE: f64 = 0.45;
+
+/// How long a frame of `hop` samples at `sample_rate` lasts, in seconds;
+/// the defaults' where either is no length.
+fn frame_seconds(hop: i64, sample_rate: i64) -> f64 {
+    if hop > 0 && sample_rate > 0 {
+        hop as f64 / sample_rate as f64
+    } else {
+        512.0 / 48000.0
+    }
+}
+
+/// The vibrato rates the fits try ([`VIBRATO_RATE_LOW`] to
+/// [`VIBRATO_RATE_HIGH`]), in radians a frame.
+fn vibrato_rates(hop: i64, sample_rate: i64) -> Vec<f64> {
+    let secs = frame_seconds(hop, sample_rate);
+    (0..)
+        .map(|i| VIBRATO_RATE_LOW + f64::from(i) * VIBRATO_RATE_STEP)
+        .take_while(|rate| *rate <= VIBRATO_RATE_HIGH + 1e-9)
+        .map(|rate| 2.0 * std::f64::consts::PI * rate * secs)
+        .collect()
+}
 
 /// `ms` in frames of `hop` samples at `sample_rate`, at least one.
 fn frames_in(ms: f64, hop: i64, sample_rate: i64) -> usize {
@@ -417,16 +442,7 @@ fn change_reach(side: usize, longest: usize) -> usize {
 impl NoteFit {
     fn new(hop: i64, sample_rate: i64) -> Self {
         let (side, ramps) = reading_spans(hop, sample_rate);
-        let secs = if hop > 0 && sample_rate > 0 {
-            hop as f64 / sample_rate as f64
-        } else {
-            512.0 / 48000.0
-        };
-        let rates: Vec<f64> = (0..)
-            .map(|i| VIBRATO_RATE_LOW + f64::from(i) * VIBRATO_RATE_STEP)
-            .take_while(|rate| *rate <= VIBRATO_RATE_HIGH + 1e-9)
-            .map(|rate| 2.0 * std::f64::consts::PI * rate * secs)
-            .collect();
+        let rates = vibrato_rates(hop, sample_rate);
         let terms_of = |terms_at: fn(f64, usize, f64) -> Terms| -> Vec<Vec<RateTerms>> {
             ramps
                 .iter()
@@ -459,7 +475,7 @@ impl NoteFit {
         Self {
             side,
             ramps,
-            drift: NOTE_DRIFT_SEMITONES_PER_SECOND * secs,
+            drift: NOTE_DRIFT_SEMITONES_PER_SECOND * frame_seconds(hop, sample_rate),
             bridge: frames_in(NOTE_BRIDGE_MS, hop, sample_rate),
             best_within: side / 2,
             terms,
@@ -1158,16 +1174,31 @@ fn change_at(readings: &[Reading], at: usize, best_within: usize) -> Option<usiz
 ///
 /// Measured through the app's own analyses, the take's and Live's, on
 /// phrases sung at 48 kHz (`vocara_services`' end-to-end tests, and some
-/// 2800 phrases more): every frame whose window holds two notes is out at
+/// 4700 phrases more): every frame whose window holds two notes is out at
 /// steps of 1 to 3 semitones and wide intervals under a vibrato up to
-/// ±0.75 semitone in every phase tried, at straight moves of 0.7 semitone
-/// and more, at the changes of scales and arpeggios of 150 ms notes and
-/// longer, at glides of 20 ms (and of 40 ms over two semitones or more),
-/// at changes 60 ms from an onset, a release or a dropout, and beside a
-/// tracker's octave slip. What it misses or gets wrong:
-/// - under a vibrato of ±1 or ±1.5 a step that falls on the vibrato's
-///   swing the other way can leave a few two-note frames in (7 and 28
-///   changes of 2160 in the take, 5 and 27 in Live), none of them spiking;
+/// ±0.75 semitone, but for a few that spike nothing, at straight moves of
+/// 0.7 semitone and more, at the changes of scales and arpeggios of 150 ms
+/// notes and longer, at glides of 20 ms (and of 40 ms over two semitones or
+/// more), at changes 60 ms from an onset, a release or a dropout, and
+/// beside a tracker's octave slip. What it misses or gets wrong:
+/// - a step that falls on the vibrato's swing the other way can leave a few
+///   two-note frames in: under ±1 and ±1.5, at 7 and 28 changes of 2160 in
+///   the take (5 and 27 in Live); under ±0.5 and ±0.75, up to three frames
+///   at 1 and 9 changes of 3840 (2 and 8 in Live), all of two or three
+///   semitones. None of them spikes the Ring; one frame of Live's reads its
+///   H1−H2 3.3 dB off its note's;
+/// - it takes a vibrato for a sine. What is left of one that swings unevenly
+///   it can read as a move of the level, and a held note loses many of its
+///   frames, in the take and in Live alike (those kept are still the note's
+///   own). Of two-second notes at 220 to 523 Hz under a vibrato of 5 to
+///   6.5 Hz with a second harmonic of 10%, 57% of the frames are kept at
+///   ±0.75 semitone and 36% at ±1, and all at ±0.5; with one of 5%, 92% at
+///   ±1 and 38% at ±1.5; with one of 15%, 66% at ±0.5. Under a sine 99% or
+///   more are kept up to ±1.5. Those phrases are synthesized. Trained
+///   singers' vibratos have a second harmonic of 8.3% in the middle case and
+///   under 15.4% in nine of ten (25 readings on held notes of the VocalSet
+///   recordings), and of 71 such notes a copy of this rule in Python keeps
+///   87.6% of the frames, 83.8% under ±0.75 and wider;
 /// - a glide is left in more often the longer it takes: of the changes by
 ///   glides of 40, 75, 110 and 150 ms, 198 of 216, 125 of 144, 75 of 144
 ///   and 67 of 72 are cleared, and the frames left in spike up to 12 dB;
@@ -1176,10 +1207,20 @@ fn change_at(readings: &[Reading], at: usize, best_within: usize) -> Option<usiz
 ///   four beside one of 80 to 100 ms, one in five beside one of 120 to
 ///   140 ms. [`steady_frames_of`] then cuts most of their frames that spike
 ///   ([`quick_two_notes`]): of 256 such changes, 90 are still left in and
-///   17 of those spike by more than 10 dB (19 of 92 in Live);
+///   17 of those spike by more than 10 dB, up to 21.6 dB (19 of 92 in Live,
+///   up to 27.2 dB);
+/// - that cut looks for a frame whose Ring stands out from the frames three
+///   and four either side, and where those hold two notes as well it stays:
+///   in dense runs, in fast trills and at a lone grace note, sung in a voice
+///   with little over 2 kHz. A trill of sixteen notes, up and back 8 times a
+///   second, there keeps 19 to 41 frames that spike by more than 10 dB: by
+///   up to 25 dB at 220 Hz, and by up to 54 dB at 523 Hz. A grace note of
+///   60 ms keeps one of 41 dB. A voice with partials over 2 kHz spikes 12 dB
+///   at most in any of these (15 dB in a whole-tone trill that moves
+///   smoothly from note to note), and the cut hardly fires;
 /// - it cuts some frames of a held note: up to eight at a phrase's start
 ///   or end, where the tracker's first or last frame reads off the note;
-///   up to 42 of a phrase under a vibrato of ±1.5 at 660 Hz (38 in Live),
+///   up to 46 of a phrase under a vibrato of ±1.5 at 660 Hz (38 in Live),
 ///   and up to ten under ±1; up to 32 of a two-second note under ±30
 ///   cents of jitter (none under ±20); some ten mid-note in a few phases
 ///   of a scale of 250 ms notes under a vibrato, where a fit reaches the
@@ -1193,6 +1234,23 @@ fn change_at(readings: &[Reading], at: usize, best_within: usize) -> Option<usiz
 ///   is cut;
 /// - at 16 kHz and under (64 ms frames at 8 kHz) a vibrato swings within
 ///   a few frames and a light slow one under a slide can be cut.
+///
+/// Tried against the uneven vibratos, and not in: a second, longer reading
+/// wherever a change is read. It fitted one note, with a vibrato and its
+/// second and third harmonics, to the pitch 256 ms either side of the ramp,
+/// and dropped the change where the fit was good, the harmonics small, and
+/// the pitch's mean over the whole cycle before the ramp within 0.2 semitone
+/// of the one after it. A held note under ±0.9 to ±1.2 with a second
+/// harmonic of 10% kept 90% of its frames for 56%, and the cost was 0.2% of
+/// the fits'. But some of the cuts it drops hid a spike. Over 6900
+/// synthesized phrases a neighbour note of 68 ms, a semitone down under a
+/// vibrato of ±0.49, lost its cut: 6610 steady frames spiked by more than
+/// 10 dB for 6609 (in Live 6803 for 6802). With the means held to 0.15
+/// semitone, over 6900 others, no neighbour did; but where Live's tracker
+/// hears a note through a rest of under 80 ms and on, at one pitch, the cut
+/// at the rest went, and two more frames spiked, by up to 20 dB (6994 for
+/// 6992; the take's 6822 stayed). At most one more had been set as the
+/// limit before that run.
 ///
 /// Pure and local: whether a frame is one reads only the frames within
 /// [`steady_reach`] less the run's edges, 480 ms at 48 kHz.
@@ -1217,8 +1275,9 @@ pub fn note_changes(pitch: &[Option<f64>], hop: i64, sample_rate: i64) -> Vec<bo
 const READINGS_PER_THREAD_LEAST: usize = 2048;
 
 /// How many frames' fits a thread makes before it takes on more: some 40 ms
-/// of work, the longest the analysis waits at the end for a helper the
-/// system gives little time.
+/// of work on a core of its own. At the end the analysis waits for the runs
+/// its helpers are still at, one each at most: longer than that where the
+/// system gives a helper a slow core or little time.
 const READINGS_PER_RUN: usize = 256;
 
 /// Each frame's fit ([`NoteFit::reading`]) of `semitones`, shared out in
@@ -1254,6 +1313,8 @@ fn readings_of(fit: &NoteFit, semitones: &[f64], cores: &SpareCores) -> Vec<Read
 #[derive(Debug, Clone)]
 pub struct SteadyStream<T> {
     fit: NoteFit,
+    /// [`vibrato_rates`], for the short readings ([`quick_two_notes`]).
+    rates: Vec<f64>,
     scratch: Scratch,
     edge: usize,
     /// The frames kept, the first of them frame `first` of the stream:
@@ -1278,6 +1339,7 @@ impl<T: Clone> SteadyStream<T> {
     pub fn new(hop: i64, fft_size: i64, sample_rate: i64) -> Self {
         Self {
             fit: NoteFit::new(hop, sample_rate),
+            rates: vibrato_rates(hop, sample_rate),
             scratch: Scratch::default(),
             edge: timbre_edge_frames(hop, fft_size),
             semitones: VecDeque::new(),
@@ -1382,7 +1444,7 @@ impl<T: Clone> SteadyStream<T> {
             let is = self.decided >= edge
                 && (fr - edge..=fr + edge).all(voiced)
                 && !(fr + 1 - edge..=fr + edge).any(|j| self.steps.get(j) == Some(&true))
-                && !quick_two_notes(semitones, rings, fr, edge);
+                && !quick_two_notes(semitones, rings, fr, edge, &self.rates);
             if is {
                 steady(self.values[fr].clone());
             }
@@ -1423,8 +1485,36 @@ const QUICK_GAIN: f64 = 2.0;
 /// squared).
 const QUICK_NOISE: f64 = 0.002;
 
-/// The ramps the short reading tries: the tracker's two and three frames.
-const QUICK_RAMPS: [usize; 2] = [2, 3];
+/// How much better than the short reading's two notes one note under a
+/// vibrato must fit the same frames for the step read there to be the
+/// vibrato's swing, with [`QUICK_NOISE`] added to both: half again as well.
+/// Half a cycle of a vibrato of 5 Hz and up is as long as the reading, and
+/// steps as two notes do: on held notes under vibratos of ±0.5 to ±1.5 at 5
+/// to 7.5 Hz a step was read at 43% of the frames, and only the Ring kept
+/// them (one swinging twice a cycle by 20 dB either way lost a quarter of a
+/// held note's frames, a third at 6.5 Hz). With this one is read at 1 frame
+/// in 10,000 under a vibrato that swings as a sine; at 3 in 100 with 20
+/// cents of jitter or a second harmonic of 15%, and at 11 in 100 with one of
+/// 25%.
+///
+/// What it costs: of the steps in quick runs, whose notes hold their level,
+/// one in a thousand is taken for a vibrato, and over 714 other phrases
+/// (steps, scales, glides, trills, random singing) 12 more frames that spike
+/// by more than 10 dB stay in (399, and 402 in Live). A whole-tone trill
+/// sung with smooth moves of 60 ms between its notes swings as a wide
+/// vibrato does: over sixty of them, at 65 to 110 ms a note, 69 frames stay
+/// that would be cut, 14 of them spiking by more than 10 dB (85 against 71),
+/// by up to 15 dB either way.
+const QUICK_VIBRATO_GAIN: f64 = 1.5;
+
+/// The ramps the short reading tries, for windows `edge` frames long: the
+/// tracker reads each frame's pitch over the frame's own window, and smears
+/// a step over half a window's frames to three quarters of them. Two and
+/// three frames at the app's framing (a window of 2048 samples, frames 512
+/// apart: four frames).
+fn quick_ramps(edge: usize) -> [usize; 2] {
+    [edge / 2, edge * 3 / 4].map(|ramp| ramp.max(1))
+}
 
 /// A short reading at one frame ([`quick_reading`]).
 #[derive(Clone, Copy, Debug)]
@@ -1497,11 +1587,12 @@ fn quick_fit(semitones: &[f64], k: isize, side: usize, ramp: usize) -> Option<Qu
     })
 }
 
-/// The short reading at frame `k` ([`quick_fit`]) over the ramp that fits
-/// best, a longer one only where it fits clearly better ([`RAMP_GAIN`]).
+/// The short reading at frame `k` ([`quick_fit`]), a window's frames
+/// (`side`) either side, over the ramp of [`quick_ramps`] that fits best, a
+/// longer one only where it fits clearly better ([`RAMP_GAIN`]).
 fn quick_reading(semitones: &[f64], k: isize, side: usize) -> Option<QuickReading> {
     let mut best: Option<QuickReading> = None;
-    for ramp in QUICK_RAMPS {
+    for ramp in quick_ramps(side) {
         let Some(r) = quick_fit(semitones, k, side, ramp) else {
             continue;
         };
@@ -1521,10 +1612,58 @@ fn quick_step(r: &QuickReading) -> bool {
         && (r.miss + QUICK_NOISE) * QUICK_GAIN < r.one_note + QUICK_NOISE
 }
 
+/// One note's least miss under a vibrato, at any of `rates` (radians a
+/// frame), of the frames `r`, the short reading at frame `k`, reads, its
+/// ramp's included: in semitones² (mean squared). The note is one level, the
+/// vibrato a sine and a cosine from the frames' middle: about it the sine
+/// is odd and the other two even, and each term's share of the pitch's
+/// swing about its mean comes off alone.
+fn quick_vibrato_miss(
+    semitones: &[f64],
+    k: isize,
+    side: usize,
+    r: &QuickReading,
+    rates: &[f64],
+) -> f64 {
+    let from = usize::try_from(k - side as isize).unwrap_or(0);
+    let pitch = &semitones[from..from + 2 * side + r.ramp];
+    let n = pitch.len() as f64;
+    let mean = pitch.iter().sum::<f64>() / n;
+    let swing: f64 = pitch.iter().map(|y| (y - mean) * (y - mean)).sum();
+    let angle = |i: usize, w: f64| w * (i as f64 - (n - 1.0) / 2.0);
+    // How much of the swing `term` takes off, less its mean.
+    let share = |term: &dyn Fn(usize) -> f64| {
+        let level = (0..pitch.len()).map(term).sum::<f64>() / n;
+        let (mut with_pitch, mut own) = (0.0, 0.0);
+        for (i, y) in pitch.iter().enumerate() {
+            let t = term(i) - level;
+            with_pitch += t * (y - mean);
+            own += t * t;
+        }
+        if own > 1e-9 {
+            with_pitch * with_pitch / own
+        } else {
+            0.0
+        }
+    };
+    let taken = rates
+        .iter()
+        .map(|&w| share(&|i| angle(i, w).sin()) + share(&|i| angle(i, w).cos()))
+        .fold(0.0, f64::max);
+    (swing - taken).max(0.0) / n
+}
+
 /// The ramp of the step the short reading reads at frame `k`, if it does
 /// and misses the pitch least of the steps read within `best_within`
-/// frames either side (the earliest, on a tie).
-fn quick_step_at(semitones: &[f64], k: isize, side: usize, best_within: usize) -> Option<usize> {
+/// frames either side (the earliest, on a tie), and one note's vibrato
+/// does not fit clearly better ([`QUICK_VIBRATO_GAIN`]).
+fn quick_step_at(
+    semitones: &[f64],
+    k: isize,
+    side: usize,
+    best_within: usize,
+    rates: &[f64],
+) -> Option<usize> {
     let r = quick_reading(semitones, k, side).filter(quick_step)?;
     let best_within = best_within as isize;
     let closest = (k - best_within..=k + best_within).all(|j| {
@@ -1533,14 +1672,19 @@ fn quick_step_at(semitones: &[f64], k: isize, side: usize, best_within: usize) -
                 .filter(quick_step)
                 .is_none_or(|q| q.miss > r.miss || (q.miss == r.miss && j > k))
     });
-    closest.then_some(r.ramp)
+    if !closest {
+        return None;
+    }
+    let vibrato = quick_vibrato_miss(semitones, k, side, &r, rates);
+    let swings = (vibrato + QUICK_NOISE) * QUICK_VIBRATO_GAIN < r.miss + QUICK_NOISE;
+    (!swings).then_some(r.ramp)
 }
 
 /// How many frames [`quick_two_notes`] reads before a frame and after it,
 /// for runs' edges of `edge` frames: the short readings of the steps
 /// whose ramps reach the frame, and of those they are measured against.
 fn quick_reach(edge: usize) -> (usize, usize) {
-    let longest = QUICK_RAMPS[QUICK_RAMPS.len() - 1];
+    let [_, longest] = quick_ramps(edge);
     let (side, best_within) = (edge, edge / 2);
     (
         longest - 1 + best_within + side,
@@ -1557,9 +1701,16 @@ fn quick_reach(edge: usize) -> (usize, usize) {
 /// spans two or three notes: a fit beside the change reads the next one
 /// too and misses less, and the change is left in, spiking as a step does.
 /// The short reading reads a window's frames (`edge`) either side, inside
-/// one note each. Ring alone is no sign (a vibrato swings it), nor the
-/// short reading alone (it reads a step at many a vibrato's swing).
-fn quick_two_notes(semitones: &[f64], ring: &[f64], fr: usize, edge: usize) -> bool {
+/// one note each, and its step is none where one note's vibrato fits those
+/// frames better (`rates`, [`vibrato_rates`]). Ring alone is no sign: a
+/// vibrato swings it.
+///
+/// What it costs: of the frames whose window holds one note, 27 of 14,600
+/// in 128 quick runs, whose steady frames spiking by more than 10 dB fall
+/// from 1518 to 274; and 5 of 240,000 in 1080 phrases of steps under
+/// vibratos of ±0.75 to ±1.5, where it finds no spike to cut (the same in
+/// Live). What it misses, [`note_changes`] lists.
+fn quick_two_notes(semitones: &[f64], ring: &[f64], fr: usize, edge: usize, rates: &[f64]) -> bool {
     let voiced_ring = |j: usize| -> Option<f64> {
         let (s, r) = (*semitones.get(j)?, *ring.get(j)?);
         (s.is_finite() && r.is_finite()).then_some(r)
@@ -1586,10 +1737,10 @@ fn quick_two_notes(semitones: &[f64], ring: &[f64], fr: usize, edge: usize) -> b
     if here - hi <= QUICK_RING_DB && lo - here <= QUICK_RING_DB {
         return false;
     }
-    let (longest, best_within) = (QUICK_RAMPS[QUICK_RAMPS.len() - 1] as isize, edge / 2);
+    let ([_, longest], best_within) = (quick_ramps(edge), edge / 2);
     let fr = fr as isize;
-    (fr - (longest - 1)..=fr + 1).any(|k| {
-        quick_step_at(semitones, k, edge, best_within)
+    (fr - (longest as isize - 1)..=fr + 1).any(|k| {
+        quick_step_at(semitones, k, edge, best_within, rates)
             .is_some_and(|ramp| k - 1 <= fr && fr < k + ramp as isize)
     })
 }
@@ -1611,9 +1762,10 @@ pub fn steady_frames_of(
     let voiced: Vec<bool> = semitones.iter().map(|s| s.is_finite()).collect();
     let steps = note_changes(pitch, hop, sample_rate);
     let edge = timbre_edge_frames(hop, fft_size);
+    let rates = vibrato_rates(hop, sample_rate);
     let mut steady = steady_frames_between(&voiced, &steps, edge);
     for (fr, steady) in steady.iter_mut().enumerate() {
-        if *steady && quick_two_notes(&semitones, ring, fr, edge) {
+        if *steady && quick_two_notes(&semitones, ring, fr, edge, &rates) {
             *steady = false;
         }
     }
@@ -2684,6 +2836,17 @@ pub fn analyze_register(m: &VoiceMetrics, opts: RegisterOptions) -> RegisterMap 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The two and three frames the quick runs' cut was measured with, at the
+    // framing the app analyses at, and a ramp at any other.
+    #[test]
+    fn the_short_readings_ramps_are_the_trackers_smear_at_the_apps_framing() {
+        assert_eq!(quick_ramps(timbre_edge_frames(512, 2048)), [2, 3]);
+        for edge in 1..=16 {
+            let [short, long] = quick_ramps(edge);
+            assert!(1 <= short && short <= long && long <= edge, "{edge}");
+        }
+    }
 
     // A take's fits are shared out over the cores to spare in runs of
     // frames, and on a machine with none all are made on one thread: the

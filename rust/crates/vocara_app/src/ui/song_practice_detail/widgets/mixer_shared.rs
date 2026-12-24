@@ -1699,10 +1699,15 @@ mod tests {
         let _ = window.frame(view(), &[], t0 + 16 * MS);
         let open = window.interaction() != mouse::Interaction::Pointer;
         assert!(open, "the menu covers it");
-        let escape = iced_test::simulator::press_key(
+        // Held since it closed what lay over the menu: a first press the run
+        // loop hands in alone, and none of its call is left off.
+        let mut escape = iced_test::simulator::press_key(
             iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
             None,
         );
+        if let Event::Keyboard(iced::keyboard::Event::KeyPressed { repeat, .. }) = &mut escape {
+            *repeat = true;
+        }
         // The hand on its way there: as many events after the Escape, in the
         // same call, as the click has.
         let moves = [Point::new(130.0, 60.0), mute].map(move_to);

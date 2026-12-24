@@ -517,6 +517,48 @@ fn a_double_click_in_one_batch_answers_one_dialog() {
     assert_eq!(running_mut(&mut app).dialogs.len(), 1);
 }
 
+/// Clicks in quick succession on a dialog's Delete answer that dialog and
+/// not the one beneath it, whose Delete lies in the same place, however many
+/// there are: the fourth, half a second after the first, deleted what the
+/// other asked about.
+#[test]
+fn a_run_of_quick_clicks_answers_one_dialog() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+    use iced::{mouse, Event};
+    let mut app = boot(None);
+    open_confirm(&mut app, "Delete “Take 2”?");
+    open_confirm(&mut app, "Delete “Take 3”?");
+    app.on_screen();
+    let delete = iced_test::simulator(app.view())
+        .find("Delete")
+        .expect("Delete")
+        .bounds()
+        .center();
+    let mut window = Frames::new(Size::new(1024.0, 768.0));
+    window.point_at(delete);
+    let click = [
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ];
+    let t0 = Instant::now();
+    // A frame each 16 ms, a click with every twelfth from when it was read.
+    let mut left = Vec::new();
+    for k in 0..170 {
+        let at = t0 + k * 16 * MS;
+        let clicks = k >= 24 && k % 12 == 0;
+        let events: &[Event] = if clicks { &click } else { &[] };
+        let (messages, _) = handled_at(at, || window.pass(app.view(), events, at));
+        for message in messages {
+            let _ = app.update(message);
+        }
+        if clicks {
+            left.push(running_mut(&mut app).dialogs.len());
+        }
+    }
+    assert_eq!(left, [1; 13]);
+}
+
 /// Escape, then a click, in one slow frame's batch: the click went to the
 /// dialog Escape had just closed, its Delete still under the pointer, and
 /// that answer to the dialog beneath. It waits for the view Escape makes,

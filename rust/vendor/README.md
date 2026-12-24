@@ -197,12 +197,13 @@ SkParagraph does), and keep the version iced's renderers use.
   the arrival's cursor. The interface is built again only once the batch
   is handed in, so a double click whole in one batch had both its clicks
   answered by the same button (a toggle switched back, two dialogs
-  answered). So once a click, or a Return or an Escape (each handed in
-  alone too), has been answered (it published a message, or left the
-  interface outdated), the next press or key press and all that follows
-  it wait for the next pass, after the redraw (`gesture::hold_back`,
-  `pass::Held`); after another key that was answered only a press does, so
-  typing stays in one update. And as iced's interface leaves off where an
+  answered). So once a click, or a first press of Return or Escape (each
+  handed in alone too), has been answered (it published a message, or left
+  the interface outdated), the next press, key press or input method's text
+  and all that follows it wait for the next pass, after the redraw
+  (`gesture::hold_back`, `pass::Held`); after another key, or a repeat, that
+  was answered only a press does, so typing stays in one update. And as
+  iced's interface leaves off where an
   overlay closes part way through an update (fewer statuses than events),
   with no word of the rest, a pass stops at the first event without a
   status and holds from there: counted by the statuses alone, a click after
