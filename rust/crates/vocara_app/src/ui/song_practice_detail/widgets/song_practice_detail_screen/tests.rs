@@ -4248,10 +4248,12 @@ fn the_interpretation_switcher_opens_its_menu_and_creates_one() {
     let mut h = Harness::open(Setup::default());
     h.click("Interpretation 1");
     assert_eq!(h.screen.open_menu(), Some(&OpenMenu::Interpretations));
-    // Each names what it acts on: "Rename…" alone did not.
-    for row in ["New", "Rename", "Delete"] {
-        assert!(h.shows(&format!("{row} interpretation\u{2026}")), "{row}");
-    }
+    // Each names what it acts on ("Rename…" alone did not), and the only
+    // interpretation cannot be deleted.
+    let rows = |h: &Harness| {
+        ["New", "Rename", "Delete"].map(|row| h.shows(&format!("{row} interpretation\u{2026}")))
+    };
+    assert_eq!(rows(&h), [true, true, false]);
     assert_eq!(h.count("Interpretation 1"), 2, "the chip, and its menu row");
     h.click(NEW_INTERPRETATION);
     assert!(h.screen.open_menu().is_none(), "the menu closes first");
@@ -4270,6 +4272,8 @@ fn the_interpretation_switcher_opens_its_menu_and_creates_one() {
         .collect();
     assert_eq!(names, ["Interpretation 1", "Tender"]);
     assert!(h.shows("Tender"), "the chip shows the new interpretation");
+    h.click("Tender");
+    assert_eq!(rows(&h), [true, true, true]);
 }
 
 // A create and a rename refuse another interpretation's name, but another
