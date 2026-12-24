@@ -1194,8 +1194,11 @@ fn change_at(readings: &[Reading], at: usize, best_within: usize) -> Option<usiz
 ///   6.5 Hz with a second harmonic of 10%, 57% of the frames are kept at
 ///   ±0.75 semitone and 36% at ±1, and all at ±0.5; with one of 5%, 92% at
 ///   ±1 and 38% at ±1.5; with one of 15%, 66% at ±0.5. Under a sine 99% or
-///   more are kept up to ±1.5. Every phrase measured is synthesized: how
-///   unevenly singers swing is not known here;
+///   more are kept up to ±1.5. Those phrases are synthesized. Trained
+///   singers' vibratos have a second harmonic of 8.3% in the middle case and
+///   under 15.4% in nine of ten (25 readings on held notes of the VocalSet
+///   recordings), and of 71 such notes a copy of this rule in Python keeps
+///   87.6% of the frames, 83.8% under ±0.75 and wider;
 /// - a glide is left in more often the longer it takes: of the changes by
 ///   glides of 40, 75, 110 and 150 ms, 198 of 216, 125 of 144, 75 of 144
 ///   and 67 of 72 are cleared, and the frames left in spike up to 12 dB;
@@ -1231,6 +1234,23 @@ fn change_at(readings: &[Reading], at: usize, best_within: usize) -> Option<usiz
 ///   is cut;
 /// - at 16 kHz and under (64 ms frames at 8 kHz) a vibrato swings within
 ///   a few frames and a light slow one under a slide can be cut.
+///
+/// Tried against the uneven vibratos, and not in: a second, longer reading
+/// wherever a change is read. It fitted one note, with a vibrato and its
+/// second and third harmonics, to the pitch 256 ms either side of the ramp,
+/// and dropped the change where the fit was good, the harmonics small, and
+/// the pitch's mean over the whole cycle before the ramp within 0.2 semitone
+/// of the one after it. A held note under ±0.9 to ±1.2 with a second
+/// harmonic of 10% kept 90% of its frames for 56%, and the cost was 0.2% of
+/// the fits'. But some of the cuts it drops hid a spike. Over 6900
+/// synthesized phrases a neighbour note of 68 ms, a semitone down under a
+/// vibrato of ±0.49, lost its cut: 6610 steady frames spiked by more than
+/// 10 dB for 6609 (in Live 6803 for 6802). With the means held to 0.15
+/// semitone, over 6900 others, no neighbour did; but where Live's tracker
+/// hears a note through a rest of under 80 ms and on, at one pitch, the cut
+/// at the rest went, and two more frames spiked, by up to 20 dB (6994 for
+/// 6992; the take's 6822 stayed). At most one more had been set as the
+/// limit before that run.
 ///
 /// Pure and local: whether a frame is one reads only the frames within
 /// [`steady_reach`] less the run's edges, 480 ms at 48 kHz.
