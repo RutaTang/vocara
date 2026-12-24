@@ -839,7 +839,7 @@ pub const SETTLE_RANGE: (Duration, Duration) = (DOUBLE_TAP_TIMEOUT, Duration::fr
 /// dialog that came up on its own long after a window left idle (back from
 /// another app, a panel's click) took no click for up to 1.5 s.
 ///
-/// A press within [`CLICK_SLOP`](super::gesture::CLICK_SLOP) of the click
+/// A press within [`DRIFT_SLOP`](super::gesture::DRIFT_SLOP) of the click
 /// would be a double click's second, or within
 /// [`DOUBLE_TAP_SLOP`](super::gesture::DOUBLE_TAP_SLOP) of a finger's,
 /// whose second tap lands further off. A click on a panel over the window
@@ -1502,7 +1502,7 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::core::widgets::gesture::CLICK_SLOP;
+    use crate::ui::core::widgets::gesture::DRIFT_SLOP;
     use iced::keyboard::key::Named;
     use iced::Point;
 
@@ -2000,8 +2000,8 @@ mod tests {
             let _ = ui.simulate(click.clone());
             ui.into_messages().collect::<Vec<_>>()
         };
-        let near = Vector::new(CLICK_SLOP - 1.0, 0.0);
-        let away = Vector::new(CLICK_SLOP, 0.0);
+        let near = Vector::new(DRIFT_SLOP - 1.0, 0.0);
+        let away = Vector::new(DRIFT_SLOP, 0.0);
         assert_eq!(clicked(delete, delete + near), [], "near it");
         assert_eq!(clicked(delete, delete + away), [Message::Confirm], "away");
         assert_eq!(clicked(delete, cancel), [Message::Cancel], "on Cancel");
@@ -2416,7 +2416,7 @@ mod tests {
     /// G1 on a slow machine: a double click on "Delete clip" opened the
     /// dialog with its red Delete under the pointer, and a slow frame held
     /// back the second press with its release and the hand's move after
-    /// them, 20 px on and still over Delete. The batch went in with the
+    /// them, well on and still over Delete. The batch went in with the
     /// pointer where it ended up, away from the opening click, so the press
     /// was no double click's and Delete took it: the clip went, unasked. A
     /// press is judged where it came down.
@@ -2430,11 +2430,11 @@ mod tests {
             .find("Delete")
             .expect("Delete")
             .bounds();
-        // The opening click on Delete's label, the hand then 20 px on,
-        // still over it.
-        let at = Point::new(delete.x + 2.0, delete.center_y());
-        let on = Point::new(at.x + 20.0, at.y);
-        assert!(on.x - at.x >= CLICK_SLOP && on.x < delete.x + delete.width);
+        // The opening click on Delete by its label, the hand then further
+        // on than a double click drifts, still over it.
+        let at = Point::new(delete.x - 6.0, delete.center_y());
+        let on = Point::new(at.x + DRIFT_SLOP + 2.0, at.y);
+        assert!(on.x < delete.x + delete.width);
         let click_and_move = [press(Button::Left), release(Button::Left), move_to(on)];
         let size = iced::Size::new(1024.0, 768.0);
         let t0 = iced::time::Instant::now();
@@ -2451,7 +2451,7 @@ mod tests {
             });
             messages
         };
-        let settling = second_click(100 * MS);
+        let settling = second_click(settle() * 4 / 5);
         assert!(settling.is_empty(), "settling: {settling:?}");
         // Settled, the same batch is a click on Delete.
         assert_eq!(second_click(settle() + 100 * MS), [Message::Confirm]);
