@@ -60,7 +60,7 @@ use std::sync::{mpsc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::Instant;
 
-use iced::{window, Event as IcedEvent, Point, Size};
+use iced::{window, Event as IcedEvent, Point, Size, Vector};
 use iced_test::selector::{Candidate, Target};
 use iced_test::Simulator;
 use indexmap::IndexMap;
@@ -3046,6 +3046,16 @@ fn a_double_click_on_the_note_editors_add_leaves_what_it_uncovers_alone() {
 /// one `after` it at the same place, the page drawn between as the app
 /// draws it: what the first sent, and what the second did.
 fn double_click_at(h: &mut Harness, at: Point, after: Duration) -> (Vec<Message>, Vec<Message>) {
+    two_clicks(h, at, Vector::ZERO, after)
+}
+
+/// [`double_click_at`], the second click `on` from the first.
+fn two_clicks(
+    h: &mut Harness,
+    at: Point,
+    on: Vector,
+    after: Duration,
+) -> (Vec<Message>, Vec<Message>) {
     use crate::ui::core::widgets::animated::testing::{Frames, MS};
     use crate::ui::core::widgets::confirm_dialog::settle;
     use crate::ui::core::widgets::held_modifiers::track;
@@ -3069,6 +3079,7 @@ fn double_click_at(h: &mut Harness, at: Point, after: Duration) -> (Vec<Message>
     h.feed(first.clone());
     let second = t0 + after;
     let _ = window.drawn(|| track(h.screen.view()), t0 + 16 * MS, second - MS);
+    window.point_at(at + on);
     let (_, sent) = handled_at(second, || {
         window.frame_messages(track(h.screen.view()), &click, second)
     });

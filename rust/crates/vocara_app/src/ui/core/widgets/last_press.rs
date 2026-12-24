@@ -491,15 +491,21 @@ impl Settle {
     /// menu is on screen, for somebody to aim at, only one within
     /// [`CLICK_SLOP`] is, by which a double click is counted; and near a
     /// click the menu lies over (pulled back into the window, it came up
-    /// over what was clicked) as ever.
-    pub fn holds_in_menu(&self, at: Point, bounds: Rectangle) -> bool {
-        let hangs = self.click.and_then(|click| {
-            let press = click.position.filter(|_| !click.finger)?;
+    /// over what was clicked) as ever. Unless it took the place of the menu
+    /// (`replaced`) that click picked a row of, whose rows were as close
+    /// together: there too, once it has shown for as long as it asks to (it
+    /// has a row right there, for a drifting second to pick).
+    pub fn holds_in_menu(&self, at: Point, bounds: Rectangle, replaced: bool) -> bool {
+        let press = self
+            .click
+            .filter(|click| !click.finger)
+            .and_then(|click| click.position);
+        let aimed = press.is_some_and(|press| {
             let across = press.x > bounds.x - 1.0 && press.x < bounds.x + bounds.width + 1.0;
-            (across && (press.y - bounds.y).abs() < 1.0).then_some(press)
+            let hangs = across && (press.y - bounds.y).abs() < 1.0;
+            (hangs || replaced) && self.seen() && at.distance(press) >= CLICK_SLOP
         });
-        let aimed = |press: Point| self.seen() && at.distance(press) >= CLICK_SLOP;
-        self.holds(Some(at)) && !hangs.is_some_and(aimed)
+        self.holds(Some(at)) && !aimed
     }
 }
 
