@@ -422,13 +422,23 @@ mod avplayer {
     /// Polls `player` (state, and frames if it is a video player) for
     /// `time`, as the UI's tick does.
     fn watch(player: &mut dyn MediaPlayer, time: Duration) -> Seen {
+        watch_until(player, time, |_| false)
+    }
+
+    /// [`watch`] until a poll finds `done` true of the state, for `most` at
+    /// most.
+    fn watch_until(
+        player: &mut dyn MediaPlayer,
+        most: Duration,
+        done: impl Fn(&PlayerState) -> bool,
+    ) -> Seen {
         let mut seen = Seen {
             sizes_ok: true,
             ..Seen::default()
         };
         let mut revision = player.frame().map_or(0, |frame| frame.revision);
-        let deadline = Instant::now() + time;
-        while Instant::now() < deadline {
+        let deadline = Instant::now() + most;
+        while Instant::now() < deadline && !seen.last.as_ref().is_some_and(&done) {
             spin(0.02);
             let frame = player.frame();
             let state = player.state();
@@ -496,7 +506,11 @@ mod avplayer {
             player.state().playing,
             format!("the {what} plays from play on (media_kit's playing)"),
         );
-        let seen = watch(player, Duration::from_millis(1600));
+        // By the clip's clock, not the wall's: a loaded machine's play can
+        // take a while to get going.
+        let seen = watch_until(player, SETTLE, |state| {
+            state.position >= Duration::from_millis(1600)
+        });
         let last = seen.last.clone().unwrap_or_default();
         checks.check(
             last.position >= Duration::from_millis(600) && last.playing,
@@ -563,7 +577,9 @@ mod avplayer {
             format!("the paused {what}'s position holds ({held:?}, then {still:?})"),
         );
 
-        let target = Duration::from_millis(2400);
+        // The third second, from the first moment its frames' colour is told
+        // (see `second_at`).
+        let target = Duration::from_millis(2200);
         player.seek(target);
         let landed = pump_until(SETTLE, || near(player.state().position, target, SEEK_SLACK));
         let at = player.state().position;
@@ -572,7 +588,11 @@ mod avplayer {
             format!("an exact seek of the {what} lands at {target:?} ({at:?})"),
         );
         player.play();
-        let seen = watch(player, Duration::from_millis(400));
+        // Watched to the last such moment, however long the play takes to get
+        // going again: in a fixed 400 ms a loaded machine could show no frame.
+        let seen = watch_until(player, SETTLE, |state| {
+            state.completed || state.position > Duration::from_millis(2800)
+        });
         if frames {
             checks.check(
                 seen.right_colors > 0 && seen.wrong_colors.is_empty(),
@@ -590,10 +610,16 @@ mod avplayer {
             format!("the {what} plays to its end and completes there, stopped ({end:?})"),
         );
         player.play();
-        pump(Duration::from_millis(300));
+        let restarted = pump_until(SETTLE, || {
+            let state = player.state();
+            state.playing
+                && !state.completed
+                && !state.position.is_zero()
+                && state.position < Duration::from_secs(1)
+        });
         let again = player.state();
         checks.check(
-            again.playing && again.position < Duration::from_secs(1) && !again.completed,
+            restarted,
             format!("play after the end starts the {what} over ({again:?})"),
         );
         player.pause();

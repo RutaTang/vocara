@@ -515,9 +515,11 @@ fn a_copy_in_flight_is_counted_while_its_bytes_land() {
         .recv_timeout(Duration::from_secs(20))
         .expect("the copy opened its source")
         .unwrap();
-    // Back once the copy has read all but a pipe's buffer of it (64 KiB at
-    // most), every byte it read already written to staging but the chunk in
-    // hand: at least half of it is on file. (A landing step adds only one.)
+    // Back once the copy has taken all but what the pipe itself holds. What
+    // it took may still be in its hand rather than on file (one read can take
+    // everything there is), so its bytes are waited for: they land whatever
+    // it does next, as its source stays open. Half of them is far past what
+    // landing steps could add, one each.
     feed.write_all(&vec![7u8; 256 * 1024]).unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
     while AssetStore::bytes_being_copied() - baseline < 128 * 1024 {

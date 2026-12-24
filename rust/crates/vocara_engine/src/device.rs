@@ -6082,9 +6082,10 @@ mod record_writer_tests {
         // after the pushes below drained them there, correctly, and failed the test. A command
         // round-trip first (a Stop with no take only acks): once it is answered the thread is
         // running, with just that drain left before it parks. A thread that ran late on a loaded
-        // machine can still make that drain during the pushes (some of them, or all), so one
-        // batch drained is allowed: the drain that let it park. A second an idle writer never
-        // touches.
+        // machine can still make that drain during the pushes, and one put off the CPU part-way
+        // through it takes from a second batch too, so two batches drained are allowed: the
+        // drain that let it park. A third an idle writer never touches, and a polling one
+        // drains them all.
         assert!(w.stop());
         let mut drained = 0;
         loop {
@@ -6097,7 +6098,7 @@ mod record_writer_tests {
                 break;
             }
             drained += 1;
-            assert!(drained < 2, "an idle writer woke up and drained the ring");
+            assert!(drained < 3, "an idle writer woke up and drained the ring");
         }
         // A command still wakes it at once; the take's Start sweeps the stale frames.
         let path = temp_wav("idle_parks");
