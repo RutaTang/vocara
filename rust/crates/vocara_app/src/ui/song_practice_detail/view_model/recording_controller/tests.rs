@@ -1173,6 +1173,17 @@ impl Screen {
         }
     }
 
+    /// Spins the event loop until a level tick has run, however late a loaded
+    /// machine gets to it: the clock and the head step only there, so a
+    /// fixed wait could read them before the tick it was for.
+    fn pump_a_tick(&mut self) {
+        let ticked = self.c.recording_peaks().len();
+        assert!(
+            self.pump_until(|s| s.c.recording_peaks().len() > ticked),
+            "no level tick ran"
+        );
+    }
+
     /// REC; the start it made, if one got past the guard.
     fn start(&mut self) -> Option<RecordingOp> {
         let before = self.c.latest_start;
@@ -1664,21 +1675,23 @@ fn the_record_clock_keeps_real_time_through_a_stalled_tick() {
     let stall = Instant::now();
     while stall.elapsed() < ms(1200) {} // the UI thread stalls
     s.pump_for(ms(300));
+    s.pump_a_tick();
 
     let elapsed = wall.elapsed().as_millis() as i64;
     let clock = s.c.recording_duration_ms() - clock0;
     let head = head_ms(&s);
     s.stop_and_wait();
-    // Behind by up to ~100 ms with nothing wrong (the clock counts 50 ms
-    // level ticks and the head can be a tick stale), and a loaded runner can
-    // leave a tick later still: 500 ms leaves it room. The skipped ticks put
-    // the bug the whole 1.2 s stall behind.
+    // Behind or ahead by up to ~100 ms with nothing wrong (the clock counts
+    // 50 ms level ticks, and the reading it is taken from can be a tick stale
+    // at either end), and a loaded runner can leave a tick later still:
+    // 500 ms leaves it room both ways. The skipped ticks put the bug the
+    // whole 1.2 s stall behind.
     assert!(
-        (elapsed - 500..=elapsed + 150).contains(&clock),
+        (elapsed - 500..=elapsed + 500).contains(&clock),
         "clock {clock} vs {elapsed}"
     );
     assert!(
-        (elapsed - 500..=elapsed + 150).contains(&(head - 10_000)),
+        (elapsed - 500..=elapsed + 500).contains(&(head - 10_000)),
         "head {head} vs {elapsed}"
     );
     assert!(
@@ -1698,8 +1711,10 @@ fn the_playhead_waits_at_rec_until_the_backing_starts() {
     let start = s.start();
     assert!(s.pump_until(|s| s.parked_resyncs() == 1));
     // The backing is still being set up while the take records.
-    s.pump_for(ms(300));
-    assert!(s.c.recording_duration_ms() > 0, "the take ticks");
+    assert!(
+        s.pump_until(|s| s.c.recording_duration_ms() >= 300),
+        "the take ticks"
+    );
     assert_eq!(head_ms(&s), 10_000);
     assert_eq!(s.c.live_take_start_ms(), 10_000);
 
@@ -1727,26 +1742,27 @@ fn the_playhead_follows_the_frames_the_take_holds() {
     let pre_roll = pre_roll_of(&mut s);
 
     graph.set_lead(48_000); // a second the clock never saw
-    s.pump_for(ms(200));
+    let held = |graph: &Graph| graph.written_now() * 1000 / 48_000 - pre_roll;
+    let before = held(&graph);
+    s.pump_a_tick();
     let head = head_ms(&s) - 10_000;
-    let held = graph.written_now() * 1000 / 48_000 - pre_roll;
+    let after = held(&graph);
     s.stop_and_wait();
-    // + 1: the head is rounded to the nearest ms, while `held` truncates the
-    // frames and the pre-roll comes from a start rounded on its own, so the
-    // two can differ by 1 ms with no timing error. Behind by up to a tick
-    // with nothing wrong, more on a loaded runner: 500 ms leaves it room,
-    // and a head run by the clock is the whole second behind.
+    // What the take held at the tick lies between the two readings, however
+    // late a loaded runner's tick. ± 1: the head is rounded to the nearest
+    // ms, while `held` truncates the frames and the pre-roll comes from a
+    // start rounded on its own. A head run by the clock is the whole second
+    // behind.
     assert!(
-        (held - 500..=held + 1).contains(&head),
-        "head {head} vs held {held}"
+        (before - 1..=after + 1).contains(&head),
+        "head {head} vs held {before} to {after}"
     );
 }
 
 #[test]
-fn the_playhead_keeps_with_the_backing_through_dropped_frames_and_a_stalled_input() {
+fn the_playhead_keeps_with_the_backing_through_dropped_frames() {
     // The ring counts only the frames it kept: frames dropped from a full
-    // ring, or an input delivering nothing for a moment, left the head behind
-    // the backing for the rest of the take.
+    // ring left the head behind the backing for the rest of the take.
     let f = finalizer();
     let graph = Graph::rolling();
     let mut s = rolling_screen(&f, &graph);
@@ -1754,27 +1770,48 @@ fn the_playhead_keeps_with_the_backing_through_dropped_frames_and_a_stalled_inpu
     let pre_roll = pre_roll_of(&mut s);
     s.pump_for(ms(300));
 
-    // A second the ring had no room for, pumped past so the ring is taking
-    // input again. A head that counts only the kept frames is that second
-    // behind, past the 500 ms a loaded runner's late tick is allowed.
+    // A second that came in ahead of the clock and found no room in the
+    // ring. Dropped from what the clock had seen too, it was made up for by
+    // the clock, which the head never falls behind: a head counting only the
+    // kept frames kept up all the same, and the test passed with the bug.
+    graph.set_lead(48_000);
     graph.set_dropped(48_000);
-    s.pump_for(ms(1200));
+    let taken = |graph: &Graph| (graph.written_now() + graph.dropped()) * 1000 / 48_000 - pre_roll;
+    let before = taken(&graph);
+    s.pump_a_tick();
     let head = head_ms(&s) - 10_000;
-    let taken = (graph.written_now() + graph.dropped()) * 1000 / 48_000 - pre_roll;
-    // + 1: rounding, as in the test above.
+    let after = taken(&graph);
+    s.stop_and_wait();
+    // Between the two readings, ± 1 for the rounding, as in the test above.
+    // The kept frames alone are the whole second behind.
     assert!(
-        (taken - 500..=taken + 1).contains(&head),
-        "dropped: head {head} vs taken {taken}"
+        (before - 1..=after + 1).contains(&head),
+        "head {head} vs taken {before} to {after}"
     );
+}
+
+#[test]
+fn the_playhead_keeps_with_the_backing_through_a_stalled_input() {
+    // An input delivering nothing for a moment left the head behind the
+    // backing for the rest of the take. (Apart from the dropped frames: a
+    // head that second ahead of the clock rightly stands still until the
+    // clock has caught up with it.)
+    let f = finalizer();
+    let graph = Graph::rolling();
+    let mut s = rolling_screen(&f, &graph);
+    s.record();
+    s.pump_for(ms(300));
 
     graph.set_stalled(true);
     s.pump_for(ms(100));
     let stalled_at = head_ms(&s);
     s.pump_for(ms(1500));
+    s.pump_a_tick();
     let moved = head_ms(&s) - stalled_at;
     s.stop_and_wait();
-    // A head that stands still moves not at all; a late tick on a loaded
-    // runner costs a few hundred ms at most.
+    // A head that stands still moves not at all; one that goes on moves the
+    // 1.5 s, less what its frames were ahead of the clock when they stopped
+    // (the arm's own time, a few hundred ms at most on a loaded runner).
     assert!(moved >= 1000, "the head stood still: moved {moved}");
 }
 
@@ -1790,20 +1827,24 @@ fn an_input_stall_before_the_backing_starts_leaves_the_head_with_it() {
     graph.set_stalled(true);
     s.pump_for(ms(1200));
     graph.set_stalled(false);
+    let before_play = Instant::now();
     s.complete_resync(0, Ok(()));
     s.await_start(start);
-    let since_play = Instant::now();
+    let after_play = Instant::now();
 
     s.pump_for(ms(500));
+    let least = after_play.elapsed().as_millis() as i64;
+    s.pump_a_tick();
     let head = head_ms(&s) - 10_000;
-    let played = since_play.elapsed().as_millis() as i64;
+    let most = before_play.elapsed().as_millis() as i64;
     s.stop_and_wait();
-    // Ahead only by the hops between play() and since_play's start, behind
-    // by a stale tick; a loaded runner can stretch either by a few hundred
-    // ms. The bug put it ahead by the whole 1.2 s stall.
+    // play() came between the first two instants and the head's tick between
+    // the last two, so what had played by then lies between the readings,
+    // however late a loaded runner's hops and ticks; ± 1 for the rounding.
+    // The bug put the head ahead by the whole 1.2 s stall.
     assert!(
-        (played - 500..=played + 500).contains(&head),
-        "head {head} vs played {played}"
+        (least - 1..=most + 1).contains(&head),
+        "head {head} vs played {least} to {most}"
     );
 }
 
