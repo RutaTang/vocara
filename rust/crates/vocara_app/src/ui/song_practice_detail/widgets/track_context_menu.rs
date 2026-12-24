@@ -49,6 +49,7 @@ use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, StudioPrompt};
 use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, no_scrollbar, scrollable};
 use crate::ui::core::widgets::gesture::{any_tap_event, barrier_holds, AnyTap};
 use crate::ui::core::widgets::handed_on;
+use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::material_tooltip::name_tooltip;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::DELETED_TECHNIQUE;
@@ -1194,14 +1195,14 @@ pub struct MenuHost<'a, M> {
 
 /// Wraps `content`; while `menu` is `Some` it is open at the last press
 /// inside `content`, and a tap outside it or Escape reports `on_dismiss`.
-pub fn menu_host<'a, M>(
+pub fn menu_host<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,
     menu: Option<Element<'a, M>>,
     on_dismiss: M,
 ) -> MenuHost<'a, M> {
     MenuHost {
         content: content.into(),
-        menu,
+        menu: menu.map(|menu| just_placed("menu", menu)),
         on_dismiss,
         anchor: MenuAnchor::Press,
     }

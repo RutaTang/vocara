@@ -828,6 +828,68 @@ fn the_host_pops_the_menu_where_it_was_right_clicked() {
     );
 }
 
+/// A row's ⋯ near the window's foot opens its menu pulled up over it, the
+/// last rows beside the pointer: a double click on the ⋯ whose hand drifted
+/// picked one of them (a take's Delete). What its first click opened takes no second there for
+/// a double click's interval. A right click opens the menu too, and a click
+/// on a row under the pointer is meant however soon: it is no double click
+/// with that.
+#[test]
+fn a_double_click_on_a_button_its_menu_covers_picks_nothing() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::confirm_dialog::settle;
+    use crate::ui::core::widgets::held_modifiers::track;
+    use crate::ui::core::widgets::last_press;
+    use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+    use iced::mouse::{Button, Event as Mouse};
+    let view = |open: bool| {
+        let button = container(text("More")).width(80).height(24);
+        let target = iced::widget::mouse_area(button)
+            .on_press(Host::Open)
+            .on_right_press(Host::Open);
+        let menu = open.then(|| track_context_menu(&vocal()).map(Host::Menu));
+        track(
+            container(menu_host(target, menu, Host::Dismiss))
+                .height(Length::Fill)
+                .align_y(iced::alignment::Vertical::Bottom),
+        )
+    };
+    // What a click of `button` there, then one of the left `after` it a
+    // few pixels on, picked.
+    let picked = |button: Button, after: std::time::Duration| {
+        last_press::forget();
+        let mut window = Frames::new(Size::new(600.0, 600.0));
+        window.point_at(Point::new(40.0, 580.0));
+        let t0 = iced::time::Instant::now();
+        let mut sent = |open: bool, event: Mouse, at: iced::time::Instant| {
+            handled_at(at, || {
+                window.frame_messages(view(open), &[iced::Event::Mouse(event)], at)
+            })
+            .1
+        };
+        let opened = sent(false, Mouse::ButtonPressed(button), t0);
+        assert_eq!(opened, [Host::Open]);
+        assert_eq!(sent(true, Mouse::ButtonReleased(button), t0 + 60 * MS), []);
+        let second = t0 + 60 * MS + after;
+        let _ = window.drawn(|| view(true), t0 + 76 * MS, second - MS);
+        window.point_at(Point::new(52.0, 576.0));
+        let mut sent = |event: Mouse, at: iced::time::Instant| {
+            handled_at(at, || {
+                window.frame_messages(view(true), &[iced::Event::Mouse(event)], at)
+            })
+            .1
+        };
+        assert_eq!(sent(Mouse::ButtonPressed(Button::Left), second), []);
+        sent(Mouse::ButtonReleased(Button::Left), second + 40 * MS)
+    };
+    assert_eq!(picked(Button::Left, 200 * MS), []);
+    assert_eq!(picked(Button::Left, settle() * 4 / 5), []);
+    let settled = picked(Button::Left, settle() + 100 * MS);
+    assert!(matches!(settled[..], [Host::Menu(_)]), "{settled:?}");
+    let meant = picked(Button::Right, 200 * MS);
+    assert!(matches!(meant[..], [Host::Menu(_)]), "{meant:?}");
+}
+
 #[test]
 fn a_studio_menu_opens_scrolled_to_its_current_item_each_time() {
     // Opened at its top, a current item far down a long list was checked

@@ -105,9 +105,12 @@ impl Click {
 
     /// Whether what came up after it may be its doing, and a press near it
     /// its double click's second: no key went down since (what came up is
-    /// the key's).
+    /// the key's), and it was no secondary click (which opens a menu at the
+    /// pointer, and a press on a row of it there is meant).
     fn may_go_on(&self) -> bool {
-        !self.keyed
+        let secondary =
+            matches!(self.by, Some(Pointer::Button(button)) if button != mouse::Button::Left);
+        !self.keyed && !secondary
     }
 
     /// Whether the pointer, at `at`, is where its double click's second
@@ -260,9 +263,10 @@ pub fn saw(event: &Event, cursor: mouse::Cursor) {
 ///
 /// A click may have put it there if it ended within `settle` (a double
 /// click's interval) before the first frame began ([`opened`]), or is still
-/// held, and no key went down since (what came up is the key's): the second
-/// press of its double click comes within `settle` of its end, and any press
-/// it takes once it is on screen came after that frame.
+/// held, and no key went down since (what came up is the key's), unless it
+/// was a secondary click: the second press of its double click comes within
+/// `settle` of its end, and any press it takes once it is on screen came
+/// after that frame.
 /// It settles until `settle` after that frame, or after the click's release
 /// where that comes later (a click held as it came up), and a press it gets
 /// is settled if the frame before began by then ([`settling`]). Before it
