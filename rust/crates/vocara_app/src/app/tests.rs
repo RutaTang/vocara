@@ -260,6 +260,11 @@ fn the_app_hears_the_self_update_change() {
 /// Opens a confirm dialog for the page on top, as a screen's `Update::dialog`
 /// does; a confirmed result navigates to Settings.
 fn open_dialog(app: &mut App) {
+    open_confirm(app, "Delete “Take 3”?");
+}
+
+/// Opens a confirm dialog asking `title` for the page on top.
+fn open_confirm(app: &mut App, title: &str) {
     let State::Running(running) = &mut app.state else {
         panic!("running")
     };
@@ -271,7 +276,7 @@ fn open_dialog(app: &mut App) {
             navigation: None,
             dialog: Some(PendingDialog {
                 page,
-                dialog: ConfirmDialog::new("Delete “Take 3”?").into(),
+                dialog: ConfirmDialog::new(title).into(),
                 on_result: Box::new(move |r| {
                     if r.confirmed() {
                         Message::Navigate(Navigation::Push(Route::Settings))
@@ -468,6 +473,48 @@ fn first_click_taken_after(apart: u32) -> u32 {
         }
     }
     panic!("no click taken");
+}
+
+/// A slow frame's batch held a double click on a dialog's Delete whole:
+/// both clicks went to that Delete, the dialog still there until the app
+/// had its answer, and the second answered the dialog under it. The run
+/// loop holds the second back until the first has been answered, and it
+/// comes down on what is there then, which keeps it.
+#[test]
+fn a_double_click_in_one_batch_answers_one_dialog() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+    use iced::{mouse, Event};
+    let mut app = boot(None);
+    open_confirm(&mut app, "Delete “Take 2”?");
+    open_confirm(&mut app, "Delete “Take 3”?");
+    app.on_screen();
+    let delete = iced_test::simulator(app.view())
+        .find("Delete")
+        .expect("Delete")
+        .bounds()
+        .center();
+    let mut window = Frames::new(Size::new(1024.0, 768.0));
+    window.point_at(delete);
+    let mut at = Instant::now();
+    for shown in confirm_dialog::testing::first_frames(at) {
+        window.pass(app.view(), &[], shown);
+        at = shown + 16 * MS;
+    }
+    let click = [
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ];
+    let mut events = [click.clone(), click].concat();
+    while !events.is_empty() {
+        let (messages, held) = handled_at(at, || window.pass(app.view(), &events, at));
+        for message in messages {
+            let _ = app.update(message);
+        }
+        events = held;
+        at += 16 * MS;
+    }
+    assert_eq!(running_mut(&mut app).dialogs.len(), 1);
 }
 
 /// Opens a rename prompt for the page on top, as `open_dialog` opens its

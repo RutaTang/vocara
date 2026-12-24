@@ -113,6 +113,10 @@
 //! widgets time a press by when it happened ([`arrival`]), not by when a
 //! slow frame let it be handled. Off macOS (winit drops X11's times) and
 //! for a finger there is no time.
+//!
+//! The interface is built again, with what a click set off, only once the
+//! batch is handed in, so a press that came after that click waits for the
+//! next, after the frame that draws the change ([`update_pass`]).
 
 use crate::core::event;
 use crate::core::mouse;
@@ -295,6 +299,15 @@ pub fn is_arrival(event: &Event) -> bool {
                 | touch::Event::FingerLifted { .. }
                 | touch::Event::FingerLost { .. }
         )
+    )
+}
+
+/// Whether `event` is a press of a button or a finger.
+fn is_press(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Mouse(mouse::Event::ButtonPressed(_))
+            | Event::Touch(touch::Event::FingerPressed { .. })
     )
 }
 
@@ -1070,18 +1083,47 @@ pub fn update_each(
     arrivals: &[Option<Arrival>],
     mut update: impl FnMut(&[Event]) -> (user_interface::State, Vec<event::Status>),
 ) -> (user_interface::State, Vec<event::Status>) {
+    update_pass(events, wheels, arrivals, |events| {
+        let (state, statuses) = update(events);
+        (state, statuses, false)
+    })
+}
+
+/// [`update_each`] up to the first press of a button or a finger that comes
+/// after a click the interface answered: one that `update` says (the last
+/// it returns) published a message, or left the interface outdated. What
+/// that click sets off changes what the press comes down on, and the
+/// interface is built again only once the pass is over: a slow frame's
+/// batch held a double click whole, and both its clicks went to the one
+/// toggle, which switched and switched back, or to the one dialog, the
+/// second answering the dialog under it. The run loop holds the rest back
+/// for its next pass ([`hold_back`]), after the frame that draws the
+/// change. As many statuses as it handled events.
+pub fn update_pass(
+    events: &[Event],
+    wheels: &[Option<Wheel>],
+    arrivals: &[Option<Arrival>],
+    mut update: impl FnMut(
+        &[Event],
+    ) -> (user_interface::State, Vec<event::Status>, bool),
+) -> (user_interface::State, Vec<event::Status>) {
     let is_wheel = |event: &Event| {
         matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. }))
     };
     let alone = |event: &Event| is_wheel(event) || is_arrival(event);
     if !events.iter().any(alone) {
-        return update(events);
+        let (state, statuses, _) = update(events);
+        return (state, statuses);
     }
     let mut wheels = wheels.iter().copied();
     let mut merged: Option<user_interface::State> = None;
     let mut statuses = Vec::with_capacity(events.len());
     let mut start = 0;
+    let mut answered = false;
     while start < events.len() {
+        if answered && is_press(&events[start]) {
+            break;
+        }
         let end = if alone(&events[start]) {
             start + 1
         } else {
@@ -1099,15 +1141,40 @@ pub fn update_each(
         let arrival = arrivals
             .get(start..end.min(arrivals.len()))
             .and_then(|run| run.iter().rev().find_map(|arrival| *arrival));
-        let (state, run) = with(wheel, || arriving(arrival, || update(run)));
+        let (state, handled, answers) =
+            with(wheel, || arriving(arrival, || update(run)));
+        answered |= answers && is_arrival(&run[0]);
         start = end;
-        statuses.extend(run);
+        statuses.extend(handled);
         merged = Some(match merged {
             None => state,
             Some(before) => merge(before, state),
         });
     }
     (merged.unwrap_or(user_interface::State::Outdated), statuses)
+}
+
+/// Takes from a window's `events`, their `wheels` (one per wheel event) and
+/// `arrivals` (one per event) those past the first `handled`
+/// ([`update_pass`]), for the next pass.
+pub fn hold_back(
+    events: &mut Vec<Event>,
+    wheels: &mut Vec<Option<Wheel>>,
+    arrivals: &mut Vec<Option<Arrival>>,
+    handled: usize,
+) -> (Vec<Event>, Vec<Option<Wheel>>, Vec<Option<Arrival>>) {
+    let held = events.split_off(handled.min(events.len()));
+    let scrolled = events
+        .iter()
+        .filter(|event| {
+            matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. }))
+        })
+        .count();
+    (
+        held,
+        wheels.split_off(scrolled.min(wheels.len())),
+        arrivals.split_off(handled.min(arrivals.len())),
+    )
 }
 
 /// Two updates' states as one: see [`update_each`].
@@ -1149,7 +1216,7 @@ mod tests {
     use super::{
         Arrival, Duration, Embedder, Instant, Magnify, Phase, Platform,
         Pointer, Vector, Wheel, arrival, arrivals, current, cursor, end_event,
-        pinch_event, same_button, update_each,
+        hold_back, pinch_event, same_button, update_each, update_pass,
     };
     use crate::core::{Event, Point, keyboard, mouse, touch};
     use crate::runtime::user_interface;
@@ -1558,6 +1625,44 @@ mod tests {
                 (1, at(90.0)),
             ]
         );
+    }
+
+    // A double click whole in one batch: its second press waits until what
+    // the first set off is built, with all that came after it. A click that
+    // set nothing off holds nothing back, nor does what is no click, nor
+    // the release of the press that did.
+    #[test]
+    fn a_press_after_a_click_that_set_something_off_waits_for_the_next_pass() {
+        let events =
+            [PRESS, RELEASE, moved(4.0), PRESS, scroll_event(), RELEASE];
+        let handled = |events: &[Event], answers: &dyn Fn(&Event) -> bool| {
+            let recorded = arrivals(at(0.0), events);
+            let (_, statuses) =
+                update_pass(events, &[None], &recorded, |run| {
+                    (
+                        user_interface::State::Outdated,
+                        vec![crate::core::event::Status::Ignored; run.len()],
+                        run.iter().any(answers),
+                    )
+                });
+            statuses.len()
+        };
+        assert_eq!(handled(&events, &|event| *event == RELEASE), 3);
+        assert_eq!(handled(&events, &|event| *event == PRESS), 3);
+        assert_eq!(handled(&events, &|_| false), 6);
+        assert_eq!(handled(&events, &|event| *event == moved(4.0)), 6);
+        // Each pass handles one press at least.
+        assert_eq!(handled(&events[3..], &|_| true), 3);
+
+        let mut queued = events.to_vec();
+        let mut wheels = vec![None];
+        let mut recorded = arrivals(at(0.0), &events);
+        let last = recorded[3..].to_vec();
+        let held = hold_back(&mut queued, &mut wheels, &mut recorded, 3);
+        assert_eq!(queued, events[..3]);
+        assert_eq!((wheels.len(), recorded.len()), (0, 3));
+        assert_eq!(held.0, events[3..]);
+        assert_eq!((held.1.len(), held.2), (1, last));
     }
 
     fn scroll_event() -> Event {

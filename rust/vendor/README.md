@@ -191,9 +191,14 @@ SkParagraph does), and keep the version iced's renderers use.
   finger's press, lift or loss to the interface in an update of its own,
   and the events between them a run at a time, each with the arrival of
   its last event set (`gesture::arrival`), and `gesture::cursor` gives it
-  the arrival's cursor. The app times a pointer event by its arrival's
-  time where there is one (`pan_zoom::event_time`); off macOS winit drops
-  the times.
+  the arrival's cursor. The interface is built again only once the batch
+  is handed in, so a double click whole in one batch had both its clicks
+  answered by the same button (a toggle switched back, two dialogs
+  answered): a press after a click that published a message, and the
+  events after it, wait for the next pass, after the redraw
+  (`gesture::update_pass`, `gesture::hold_back`). The app times a pointer
+  event by its arrival's time where there is one (`pan_zoom::event_time`);
+  off macOS winit drops the times.
   `src/conversion.rs` hands a precise (pixel) delta over in logical
   pixels, as every other position: winit's are physical, so iced scrolled
   twice a trackpad's travel on a Retina screen. `Cargo.toml` adds the
@@ -295,6 +300,7 @@ loops as upstream's with the effects' branches added.
 Moving iced_winit to a new release: carry `src/gesture.rs` and the marked
 lines over; drop the logical pixel delta if upstream scales it, the
 arrivals if iced comes to hand each event its own cursor and time, the
+passes if it comes to build the interface again between a batch's events,
 `occlusion` if it passes `Occluded` on, and the whole patch if winit and
 iced come to pass the momentum phase, the pinch and the trackpad's touches
 on, and `drop_pointer` if winit comes to report the

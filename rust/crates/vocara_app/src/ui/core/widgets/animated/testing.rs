@@ -143,6 +143,44 @@ impl Frames {
         self.run(view, events, &[], at, true, true)
     }
 
+    /// A frame of `view` at `at`, then one pass of the run loop over
+    /// `events`, the pointer still: the messages it published, and the
+    /// events that wait for the view they make
+    /// (`iced_winit::gesture::update_pass`).
+    pub fn pass<'a, M>(
+        &mut self,
+        view: impl Into<Element<'a, M>>,
+        events: &[Event],
+        at: Instant,
+    ) -> (Vec<M>, Vec<Event>) {
+        let cursor = mouse::Cursor::Available(self.cursor);
+        let mut ui = UserInterface::build(
+            view,
+            self.size,
+            std::mem::take(&mut self.cache),
+            &mut self.renderer,
+        );
+        let mut messages = Vec::new();
+        let renderer = &mut self.renderer;
+        let mut update = |events: &[Event]| {
+            let before = messages.len();
+            let (state, statuses) = ui.update(
+                events,
+                gesture::cursor(cursor),
+                renderer,
+                &mut clipboard::Null,
+                &mut messages,
+            );
+            let outdated = matches!(state, user_interface::State::Outdated);
+            (state, statuses, outdated || messages.len() > before)
+        };
+        let _ = update(&[redraw(at)]);
+        let arrivals = gesture::arrivals(cursor, events);
+        let (_, handled) = gesture::update_pass(events, &[], &arrivals, update);
+        self.cache = ui.into_cache();
+        (messages, events[handled.len()..].to_vec())
+    }
+
     fn run<'a, M>(
         &mut self,
         view: impl Into<Element<'a, M>>,

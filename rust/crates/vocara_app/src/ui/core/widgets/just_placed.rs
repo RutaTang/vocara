@@ -679,6 +679,29 @@ mod tests {
         assert_eq!(sent(true, &[press(), release()], later), [Msg::Edit]);
     }
 
+    /// The main thread busy for longer still, both clicks of the double
+    /// click came at once: the button took both, and what it switched it
+    /// switched back. The run loop holds the second back until the page is
+    /// built again, and it settles there as ever.
+    #[test]
+    fn a_double_click_in_one_batch_switches_a_toggle_once() {
+        let t0 = Instant::now();
+        let mut window = toggle_window(t0);
+        let mut events = vec![press(), release(), press(), release()];
+        let (mut on, mut switched, mut at) = (false, 0, t0);
+        while !events.is_empty() {
+            let (messages, held) = handled_at(at, || window.pass(toggle(on), &events, at));
+            assert!(held.len() < events.len(), "each pass handles some");
+            for _ in messages {
+                on = !on;
+                switched += 1;
+            }
+            events = held;
+            at += 16 * MS;
+        }
+        assert_eq!((on, switched), (true, 1));
+    }
+
     /// A click whose press came down before the toggle was switched by
     /// something else is still a click: it was no double click's second.
     #[test]

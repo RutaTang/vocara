@@ -1391,6 +1391,12 @@ async fn run_instance<P>(
                         }
 
                         let mut uis_stale = false;
+                        // vocara: the events that wait for what a click
+                        // before them set off (`gesture::update_pass`),
+                        // their gestures and arrivals.
+                        let mut held = vec![];
+                        let mut held_wheels = vec![];
+                        let mut held_arrivals = vec![];
                         // vocara: one arrival for each event.
                         arrivals.resize(events.len(), None);
 
@@ -1463,12 +1469,13 @@ async fn run_instance<P>(
                             // touch event too, and the events between them
                             // a run at a time, their arrival
                             // `gesture::arrival`.
-                            let (ui_state, statuses) = gesture::update_each(
+                            let (ui_state, statuses) = gesture::update_pass(
                                 &window_events,
                                 &window_wheels,
                                 &window_arrivals,
                                 |events| {
-                                    interface.update(
+                                    let published = messages.len();
+                                    let (state, statuses) = interface.update(
                                         events,
                                         // vocara: an inertia cancel where
                                         // its touch was, any other event
@@ -1478,9 +1485,35 @@ async fn run_instance<P>(
                                         &mut window.renderer,
                                         &mut clipboard,
                                         &mut messages,
-                                    )
+                                    );
+                                    let answered = messages.len() > published
+                                        || matches!(
+                                            state,
+                                            user_interface::State::Outdated
+                                        );
+                                    (state, statuses, answered)
                                 },
                             );
+
+                            // vocara: a press after a click that was
+                            // answered, and what came after it, wait for
+                            // the interface built anew.
+                            let (rest, rest_wheels, rest_arrivals) =
+                                gesture::hold_back(
+                                    &mut window_events,
+                                    &mut window_wheels,
+                                    &mut window_arrivals,
+                                    statuses.len(),
+                                );
+                            held.extend(
+                                rest.into_iter().map(|event| (id, event)),
+                            );
+                            held_wheels.extend(
+                                rest_wheels
+                                    .into_iter()
+                                    .map(|wheel| (id, wheel)),
+                            );
+                            held_arrivals.extend(rest_arrivals);
 
                             if judged {
                                 drag_operation::close(
@@ -1528,11 +1561,6 @@ async fn run_instance<P>(
                             interact_span.finish();
                         }
 
-                        // vocara: the gestures and arrivals of the events
-                        // below.
-                        wheels.clear();
-                        arrivals.clear();
-
                         for (id, event) in events.drain(..) {
                             runtime.broadcast(
                                 subscription::Event::Interaction {
@@ -1542,6 +1570,13 @@ async fn run_instance<P>(
                                 },
                             );
                         }
+
+                        // vocara: those held back come first in the next
+                        // pass, after the redraw asked for below; the
+                        // gestures and arrivals of the events above go.
+                        events = held;
+                        wheels = held_wheels;
+                        arrivals = held_arrivals;
 
                         if !messages.is_empty() || uis_stale {
                             let cached_interfaces: FxHashMap<_, _> =
