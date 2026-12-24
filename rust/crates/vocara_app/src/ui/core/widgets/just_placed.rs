@@ -19,7 +19,7 @@
 //! later. Before it is on screen (its third frame) it keeps a press near a
 //! click that came down there however late its first frame came: an
 //! update slow enough held the double click's second as well. Meanwhile a
-//! press on it within [`CLICK_SLOP`](super::gesture::CLICK_SLOP) of that
+//! press on it within [`DRIFT_SLOP`](super::gesture::DRIFT_SLOP) of that
 //! click (a finger's within
 //! [`DOUBLE_TAP_SLOP`](super::gesture::DOUBLE_TAP_SLOP)), which would be a
 //! double click's second, reaches nothing in it and nothing beneath (it is
@@ -314,7 +314,7 @@ mod tests {
     use super::*;
     use crate::ui::core::widgets::animated::testing::{Frames, MS};
     use crate::ui::core::widgets::confirm_dialog::testing as dialog;
-    use crate::ui::core::widgets::gesture::CLICK_SLOP;
+    use crate::ui::core::widgets::gesture::DRIFT_SLOP;
     use crate::ui::core::widgets::held_modifiers::track;
     use crate::ui::core::widgets::pan_zoom::testing::handled_at;
 
@@ -498,11 +498,13 @@ mod tests {
     /// button, or on this one past the slop.
     #[test]
     fn a_click_away_from_the_first_is_taken_at_once() {
-        let away = Vector::new(CLICK_SLOP, 0.0);
+        let away = Vector::new(DRIFT_SLOP, 0.0);
         assert_eq!(second_click(SAVE + away, 100 * MS), [Msg::Delete]);
         assert_eq!(second_click(SAVE - away, 100 * MS), [Msg::Delete]);
-        let near = Vector::new(CLICK_SLOP - 1.0, 0.0);
-        assert_eq!(second_click(SAVE - near, 100 * MS), []);
+        for drift in [1.0, 6.0, 15.0, 18.0, DRIFT_SLOP - 1.0] {
+            let near = Vector::new(drift, 0.0);
+            assert_eq!(second_click(SAVE - near, 100 * MS), [], "{drift} px");
+        }
         // Edit, which took Delete's neighbour's place.
         assert_eq!(second_click(Point::new(280.0, 15.0), 100 * MS), [Msg::Edit]);
     }

@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use iced::window::RedrawRequest;
 use iced::{keyboard, mouse, touch, window, Event, Point};
 
-use super::gesture::{tap_time, CLICK_SLOP, DOUBLE_TAP_SLOP};
+use super::gesture::{tap_time, DOUBLE_TAP_SLOP, DRIFT_SLOP};
 
 /// A button or a finger.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -352,14 +352,14 @@ impl Settle {
     }
 
     /// Whether the pointer, at `at`, is where the click's double click's
-    /// second would come down: within [`CLICK_SLOP`] of it, or
+    /// second would come down: within [`DRIFT_SLOP`] of it, or
     /// [`DOUBLE_TAP_SLOP`] of a finger's, whose second tap lands further
     /// off. A click the window never saw came down anywhere, unless a key
     /// went down since: then what came up is the key's.
     fn near(&self, at: Option<Point>) -> bool {
         self.click.is_some_and(|click| match (click.position, at) {
             (Some(press), Some(at)) if click.finger => at.distance(press) <= DOUBLE_TAP_SLOP,
-            (Some(press), Some(at)) => at.distance(press) < CLICK_SLOP,
+            (Some(press), Some(at)) => at.distance(press) < DRIFT_SLOP,
             (Some(_), None) => true,
             (None, _) => !click.keyed,
         })
