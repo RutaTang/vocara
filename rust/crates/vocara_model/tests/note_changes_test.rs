@@ -646,3 +646,41 @@ fn a_quick_runs_spiking_two_note_frames_are_cut() {
         }
     }
 }
+
+// Half a cycle of a wide or fast vibrato steps as far as a quick run's note
+// change, in as many frames, and the short reading read a step at some two
+// frames in five of a held note: only its Ring kept them. A Ring that swings
+// with the vibrato, twice a cycle (a partial crossing the band's edge each
+// way), lost a quarter to a third of the note's frames. One note under a
+// vibrato fits those frames better than two notes do, and none is lost.
+#[test]
+fn a_held_note_keeps_its_frames_however_its_vibrato_swings_its_ring() {
+    let edge = timbre_edge_frames(HOP, FFT);
+    for rate in [6.0, 6.5, 7.0] {
+        for extent in [0.5, 1.0, 1.5] {
+            for phase in phases(2) {
+                let pitch = pitch_of(&sung(SR, |_| 0.0, 120, extent, rate, phase));
+                let voiced = vec![true; pitch.len()];
+                let by_changes =
+                    steady_frames_between(&voiced, &note_changes(&pitch, HOP, SR), edge);
+                for (db, ring_phase) in [(10.0, 0.3), (20.0, 1.9)] {
+                    let ring: Vec<f64> = (0..pitch.len())
+                        .map(|fr| {
+                            let secs = fr as f64 * HOP as f64 / SR as f64;
+                            let swing = 2.0 * (2.0 * PI * rate * secs + phase) + ring_phase;
+                            -20.0 + db * swing.sin()
+                        })
+                        .collect();
+                    let steady = steady_frames_of(&pitch, &ring, HOP, FFT, SR);
+                    let lost = (0..pitch.len())
+                        .filter(|&fr| by_changes[fr] && !steady[fr])
+                        .count();
+                    assert_eq!(
+                        lost, 0,
+                        "±{extent} at {rate} Hz, phase {phase:.2}, Ring ±{db} dB"
+                    );
+                }
+            }
+        }
+    }
+}

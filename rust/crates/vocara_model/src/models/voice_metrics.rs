@@ -335,6 +335,27 @@ const ONE_NOTE_NOISE: f64 = 0.004;
 /// the level further against a vibrato as wide.
 const NOTE_CHANGE_VIBRATO_SHARE: f64 = 0.45;
 
+/// How long a frame of `hop` samples at `sample_rate` lasts, in seconds;
+/// the defaults' where either is no length.
+fn frame_seconds(hop: i64, sample_rate: i64) -> f64 {
+    if hop > 0 && sample_rate > 0 {
+        hop as f64 / sample_rate as f64
+    } else {
+        512.0 / 48000.0
+    }
+}
+
+/// The vibrato rates the fits try ([`VIBRATO_RATE_LOW`] to
+/// [`VIBRATO_RATE_HIGH`]), in radians a frame.
+fn vibrato_rates(hop: i64, sample_rate: i64) -> Vec<f64> {
+    let secs = frame_seconds(hop, sample_rate);
+    (0..)
+        .map(|i| VIBRATO_RATE_LOW + f64::from(i) * VIBRATO_RATE_STEP)
+        .take_while(|rate| *rate <= VIBRATO_RATE_HIGH + 1e-9)
+        .map(|rate| 2.0 * std::f64::consts::PI * rate * secs)
+        .collect()
+}
+
 /// `ms` in frames of `hop` samples at `sample_rate`, at least one.
 fn frames_in(ms: f64, hop: i64, sample_rate: i64) -> usize {
     if hop <= 0 || sample_rate <= 0 {
@@ -417,16 +438,7 @@ fn change_reach(side: usize, longest: usize) -> usize {
 impl NoteFit {
     fn new(hop: i64, sample_rate: i64) -> Self {
         let (side, ramps) = reading_spans(hop, sample_rate);
-        let secs = if hop > 0 && sample_rate > 0 {
-            hop as f64 / sample_rate as f64
-        } else {
-            512.0 / 48000.0
-        };
-        let rates: Vec<f64> = (0..)
-            .map(|i| VIBRATO_RATE_LOW + f64::from(i) * VIBRATO_RATE_STEP)
-            .take_while(|rate| *rate <= VIBRATO_RATE_HIGH + 1e-9)
-            .map(|rate| 2.0 * std::f64::consts::PI * rate * secs)
-            .collect();
+        let rates = vibrato_rates(hop, sample_rate);
         let terms_of = |terms_at: fn(f64, usize, f64) -> Terms| -> Vec<Vec<RateTerms>> {
             ramps
                 .iter()
@@ -459,7 +471,7 @@ impl NoteFit {
         Self {
             side,
             ramps,
-            drift: NOTE_DRIFT_SEMITONES_PER_SECOND * secs,
+            drift: NOTE_DRIFT_SEMITONES_PER_SECOND * frame_seconds(hop, sample_rate),
             bridge: frames_in(NOTE_BRIDGE_MS, hop, sample_rate),
             best_within: side / 2,
             terms,
@@ -1254,6 +1266,8 @@ fn readings_of(fit: &NoteFit, semitones: &[f64], cores: &SpareCores) -> Vec<Read
 #[derive(Debug, Clone)]
 pub struct SteadyStream<T> {
     fit: NoteFit,
+    /// [`vibrato_rates`], for the short readings ([`quick_two_notes`]).
+    rates: Vec<f64>,
     scratch: Scratch,
     edge: usize,
     /// The frames kept, the first of them frame `first` of the stream:
@@ -1278,6 +1292,7 @@ impl<T: Clone> SteadyStream<T> {
     pub fn new(hop: i64, fft_size: i64, sample_rate: i64) -> Self {
         Self {
             fit: NoteFit::new(hop, sample_rate),
+            rates: vibrato_rates(hop, sample_rate),
             scratch: Scratch::default(),
             edge: timbre_edge_frames(hop, fft_size),
             semitones: VecDeque::new(),
@@ -1382,7 +1397,7 @@ impl<T: Clone> SteadyStream<T> {
             let is = self.decided >= edge
                 && (fr - edge..=fr + edge).all(voiced)
                 && !(fr + 1 - edge..=fr + edge).any(|j| self.steps.get(j) == Some(&true))
-                && !quick_two_notes(semitones, rings, fr, edge);
+                && !quick_two_notes(semitones, rings, fr, edge, &self.rates);
             if is {
                 steady(self.values[fr].clone());
             }
@@ -1422,6 +1437,18 @@ const QUICK_GAIN: f64 = 2.0;
 /// The tracker's noise for the short reading, in semitones² (mean
 /// squared).
 const QUICK_NOISE: f64 = 0.002;
+
+/// How much better than the short reading's two notes one note under a
+/// vibrato must fit the same frames for the step read there to be the
+/// vibrato's swing, with [`QUICK_NOISE`] added to both: half again as well.
+/// Half a cycle of a vibrato of 5 Hz and up is as long as the reading, and
+/// steps as two notes do: on held notes under vibratos of ±0.5 to ±1.5 at 5
+/// to 7.5 Hz a step was read at 43% of the frames, and only the Ring kept
+/// them (one swinging twice a cycle by 20 dB either way lost a quarter of a
+/// held note's frames, a third at 6.5 Hz). With this one is read at 1 frame
+/// in 10,000; and of the steps in quick runs, whose notes hold their level,
+/// one in a thousand is taken for a vibrato.
+const QUICK_VIBRATO_GAIN: f64 = 1.5;
 
 /// The ramps the short reading tries: the tracker's two and three frames.
 const QUICK_RAMPS: [usize; 2] = [2, 3];
@@ -1521,10 +1548,58 @@ fn quick_step(r: &QuickReading) -> bool {
         && (r.miss + QUICK_NOISE) * QUICK_GAIN < r.one_note + QUICK_NOISE
 }
 
+/// One note's least miss under a vibrato, at any of `rates` (radians a
+/// frame), of the frames `r`, the short reading at frame `k`, reads, its
+/// ramp's included: in semitones² (mean squared). The note is one level, the
+/// vibrato a sine and a cosine from the frames' middle: about it the sine
+/// is odd and the other two even, and each term's share of the pitch's
+/// swing about its mean comes off alone.
+fn quick_vibrato_miss(
+    semitones: &[f64],
+    k: isize,
+    side: usize,
+    r: &QuickReading,
+    rates: &[f64],
+) -> f64 {
+    let from = usize::try_from(k - side as isize).unwrap_or(0);
+    let pitch = &semitones[from..from + 2 * side + r.ramp];
+    let n = pitch.len() as f64;
+    let mean = pitch.iter().sum::<f64>() / n;
+    let swing: f64 = pitch.iter().map(|y| (y - mean) * (y - mean)).sum();
+    let angle = |i: usize, w: f64| w * (i as f64 - (n - 1.0) / 2.0);
+    // How much of the swing `term` takes off, less its mean.
+    let share = |term: &dyn Fn(usize) -> f64| {
+        let level = (0..pitch.len()).map(term).sum::<f64>() / n;
+        let (mut with_pitch, mut own) = (0.0, 0.0);
+        for (i, y) in pitch.iter().enumerate() {
+            let t = term(i) - level;
+            with_pitch += t * (y - mean);
+            own += t * t;
+        }
+        if own > 1e-9 {
+            with_pitch * with_pitch / own
+        } else {
+            0.0
+        }
+    };
+    let taken = rates
+        .iter()
+        .map(|&w| share(&|i| angle(i, w).sin()) + share(&|i| angle(i, w).cos()))
+        .fold(0.0, f64::max);
+    (swing - taken).max(0.0) / n
+}
+
 /// The ramp of the step the short reading reads at frame `k`, if it does
 /// and misses the pitch least of the steps read within `best_within`
-/// frames either side (the earliest, on a tie).
-fn quick_step_at(semitones: &[f64], k: isize, side: usize, best_within: usize) -> Option<usize> {
+/// frames either side (the earliest, on a tie), and one note's vibrato
+/// does not fit clearly better ([`QUICK_VIBRATO_GAIN`]).
+fn quick_step_at(
+    semitones: &[f64],
+    k: isize,
+    side: usize,
+    best_within: usize,
+    rates: &[f64],
+) -> Option<usize> {
     let r = quick_reading(semitones, k, side).filter(quick_step)?;
     let best_within = best_within as isize;
     let closest = (k - best_within..=k + best_within).all(|j| {
@@ -1533,7 +1608,12 @@ fn quick_step_at(semitones: &[f64], k: isize, side: usize, best_within: usize) -
                 .filter(quick_step)
                 .is_none_or(|q| q.miss > r.miss || (q.miss == r.miss && j > k))
     });
-    closest.then_some(r.ramp)
+    if !closest {
+        return None;
+    }
+    let vibrato = quick_vibrato_miss(semitones, k, side, &r, rates);
+    let swings = (vibrato + QUICK_NOISE) * QUICK_VIBRATO_GAIN < r.miss + QUICK_NOISE;
+    (!swings).then_some(r.ramp)
 }
 
 /// How many frames [`quick_two_notes`] reads before a frame and after it,
@@ -1557,9 +1637,10 @@ fn quick_reach(edge: usize) -> (usize, usize) {
 /// spans two or three notes: a fit beside the change reads the next one
 /// too and misses less, and the change is left in, spiking as a step does.
 /// The short reading reads a window's frames (`edge`) either side, inside
-/// one note each. Ring alone is no sign (a vibrato swings it), nor the
-/// short reading alone (it reads a step at many a vibrato's swing).
-fn quick_two_notes(semitones: &[f64], ring: &[f64], fr: usize, edge: usize) -> bool {
+/// one note each, and its step is none where one note's vibrato fits those
+/// frames better (`rates`, [`vibrato_rates`]). Ring alone is no sign: a
+/// vibrato swings it.
+fn quick_two_notes(semitones: &[f64], ring: &[f64], fr: usize, edge: usize, rates: &[f64]) -> bool {
     let voiced_ring = |j: usize| -> Option<f64> {
         let (s, r) = (*semitones.get(j)?, *ring.get(j)?);
         (s.is_finite() && r.is_finite()).then_some(r)
@@ -1589,7 +1670,7 @@ fn quick_two_notes(semitones: &[f64], ring: &[f64], fr: usize, edge: usize) -> b
     let (longest, best_within) = (QUICK_RAMPS[QUICK_RAMPS.len() - 1] as isize, edge / 2);
     let fr = fr as isize;
     (fr - (longest - 1)..=fr + 1).any(|k| {
-        quick_step_at(semitones, k, edge, best_within)
+        quick_step_at(semitones, k, edge, best_within, rates)
             .is_some_and(|ramp| k - 1 <= fr && fr < k + ramp as isize)
     })
 }
@@ -1611,9 +1692,10 @@ pub fn steady_frames_of(
     let voiced: Vec<bool> = semitones.iter().map(|s| s.is_finite()).collect();
     let steps = note_changes(pitch, hop, sample_rate);
     let edge = timbre_edge_frames(hop, fft_size);
+    let rates = vibrato_rates(hop, sample_rate);
     let mut steady = steady_frames_between(&voiced, &steps, edge);
     for (fr, steady) in steady.iter_mut().enumerate() {
-        if *steady && quick_two_notes(&semitones, ring, fr, edge) {
+        if *steady && quick_two_notes(&semitones, ring, fr, edge, &rates) {
             *steady = false;
         }
     }
