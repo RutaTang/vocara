@@ -397,33 +397,45 @@ fn running_mut(app: &mut App) -> &mut Running {
 /// barely. On a slow machine a click a second after the menu that asked for
 /// it went, with nothing of the dialog yet drawn where it landed, was taken
 /// by it (on Delete, it deleted). It takes a press once three frames have
-/// shown it, its card at least half in.
+/// shown it, its card at least half in, and, where they come quickly, once
+/// it has shown long enough to be read.
 #[test]
-fn a_dialog_takes_no_press_until_three_frames_have_shown_it() {
+fn a_dialog_takes_no_press_until_frames_have_shown_it_long_enough_to_read() {
+    // On a slow machine its first two frames drew nothing of it, and three
+    // that do suffice; a 60th of a second apart, the fifth drew it short of
+    // half in, the sixth past, and `READ_TIME` is 19 frames on from it.
+    assert_eq!(first_click_taken_after(400), 5);
+    assert_eq!(first_click_taken_after(16), 26);
+}
+
+/// After which of a dialog's frames, `apart` milliseconds one from the
+/// next, the first click it takes is handed in: no sooner than it has shown
+/// for as long as it must.
+fn first_click_taken_after(apart: u32) -> u32 {
     use crate::ui::core::widgets::animated::testing::{Frames, MS};
     use iced::{mouse, Event, Point};
     let mut app = boot(None);
     open_dialog(&mut app);
-    // Its fade from `t0`, its frames a 60th of a second apart.
+    // Its fade from `t0`.
     let t0 = Instant::now();
     running_mut(&mut app).dialogs[0].motion = DialogMotion::opening(t0);
-    let frame = |k: u32| t0 + 16 * k * MS;
+    let frame = |k: u32| t0 + apart * k * MS;
     // No click opened it near where it is clicked.
     confirm_dialog::testing::opened_by_a_click(Point::new(5.0, 5.0), t0 - Duration::from_secs(10));
-    let delete = iced_test::simulator(app.view())
-        .find("Delete")
-        .expect("Delete")
-        .bounds()
-        .center();
+    // Each click on the other button than the one before: none is a double
+    // click's second.
+    let buttons = ["Cancel", "Delete"].map(|label| {
+        let mut ui = iced_test::simulator(app.view());
+        ui.find(label).expect(label).bounds().center()
+    });
     let mut window = Frames::new(Size::new(1024.0, 768.0));
-    window.point_at(delete);
     let click = [
         Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
         Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
     ];
     // The frames that have shown it.
-    let mut shown = 0;
-    for k in 1..=20 {
+    let mut shown = Vec::new();
+    for k in 1..=40 {
         // Frame `k` drawn at the time of frame `k - 2`.
         if k > 2 {
             let _ = app.update(Message::Frame(frame(k - 2)));
@@ -434,23 +446,25 @@ fn a_dialog_takes_no_press_until_three_frames_have_shown_it() {
         };
         // A click handed in after the frame before.
         let events: &[Event] = if k > 1 { &click } else { &[] };
+        window.point_at(buttons[k as usize % 2]);
         let (_, messages) = window.frame_messages(app.view(), events, frame(k));
-        let confirmed = messages
-            .iter()
-            .any(|m| matches!(m, Message::Dialog(confirm_dialog::Message::Confirm)));
+        let answered = messages.iter().any(|m| matches!(m, Message::Dialog(_)));
+        // It came after the frame before the last began.
+        let read = shown
+            .first()
+            .is_some_and(|first| frame(k) - apart * 2 * MS >= *first + confirm_dialog::READ_TIME);
         assert_eq!(
-            confirmed,
-            shown >= 3,
-            "a click after frame {}, {shown} of them showing it",
-            k - 1
+            answered,
+            shown.len() >= 3 && read,
+            "a click after frame {}, {} of them showing it",
+            k - 1,
+            shown.len()
         );
-        if confirmed {
-            // The fifth frame drew it short of half in, the sixth past.
-            assert_eq!(k, 9);
-            return;
+        if answered {
+            return k - 1;
         }
         if card >= confirm_dialog::SHOWN_FROM {
-            shown += 1;
+            shown.push(frame(k));
         }
     }
     panic!("no click taken");

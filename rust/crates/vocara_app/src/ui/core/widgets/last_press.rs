@@ -208,12 +208,13 @@ pub fn saw(event: &Event, cursor: mouse::Cursor) {
 /// last click as its first frame began, unless that click cannot have.
 ///
 /// It takes in its frames ([`Settle::frame`]): it is on screen ([`seen`])
-/// from the third that shows it. The window hands in a frame before the
-/// presses it took while busy: those that came before a frame began come
-/// in once that frame is drawn, and those that came while it was drawn
-/// after the next. So a press it gets after a frame came after the frame
-/// before began, and one it gets after the third that showed it came after
-/// it was on screen. A press's time (`tap_time`) is when it happened only
+/// from the third that shows it, and once it has shown for as long as it
+/// asks to (a dialog, for a user to read it). The window hands in a frame
+/// before the presses it took while busy: those that came before a frame
+/// began come in once that frame is drawn, and those that came while it was
+/// drawn after the next. So a press it gets after a frame came after the
+/// frame before began, and one it gets after the third that showed it came
+/// after it was on screen. A press's time (`tap_time`) is when it happened only
 /// where the platform tells it (a mouse button's, on macOS); elsewhere it
 /// is when it was handled, as late as the frames were slow.
 ///
@@ -237,6 +238,9 @@ pub struct Settle {
     frames: u8,
     /// When the last frame that showed it began.
     shown: Option<Instant>,
+    /// When it has shown for as long as it asks to, from the first frame
+    /// that showed it.
+    read: Option<Instant>,
     /// When the last frame that drew it began, and the one before.
     last: Option<Instant>,
     before: Option<Instant>,
@@ -267,11 +271,13 @@ impl Settle {
 
     /// A frame at `at`, which shows it or not (`shown`: a dialog's card
     /// drawn short of half in does not), the window's last click `last`,
-    /// for what settles over `settle`: the frame it asks for next.
+    /// for what settles over `settle` and must show for `read` before it is
+    /// on screen: the frame it asks for next.
     pub fn frame(
         &mut self,
         at: Instant,
         settle: Duration,
+        read: Duration,
         last: Option<Click>,
         shown: bool,
     ) -> RedrawRequest {
@@ -280,6 +286,7 @@ impl Settle {
         if shown && self.shown.is_none_or(|shown| shown < at) {
             self.shown = Some(at);
             self.frames = (self.frames + 1).min(SEEN_AT);
+            self.read.get_or_insert(at + read);
         }
         if self.last.is_none_or(|last| last < at) {
             if self.last.is_none() {
@@ -296,7 +303,10 @@ impl Settle {
         }
         let _ = self.took_in(last, settle);
         if !self.seen() {
-            return RedrawRequest::NextFrame;
+            return match self.read {
+                Some(read) if self.frames >= SEEN_AT && at < read => RedrawRequest::At(read),
+                _ => RedrawRequest::NextFrame,
+            };
         }
         match self.settles {
             Some(settles) if at < settles => RedrawRequest::At(settles),
@@ -327,11 +337,17 @@ impl Settle {
     /// click that brings it to the front is taken in with the focus.
     pub fn refocused(&mut self) {
         self.frames = 0;
+        self.read = None;
     }
 
-    /// Whether a press it gets now came after it was on screen.
+    /// Whether a press it gets now came after it was on screen, and had
+    /// shown for as long as it asks to.
     pub fn seen(&self) -> bool {
         self.frames >= SEEN_AT
+            && self
+                .read
+                .zip(self.before)
+                .is_some_and(|(read, before)| before >= read)
     }
 
     /// Whether a press it gets now may have come before it settles.

@@ -222,7 +222,10 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
         let mut given = cursor;
         let last = last_press::last_click();
         if let Event::Window(window::Event::RedrawRequested(at)) = event {
-            shell.request_redraw_at(state.settle.frame(*at, self.settle, last, true));
+            let next = state
+                .settle
+                .frame(*at, self.settle, Duration::ZERO, last, true);
+            shell.request_redraw_at(next);
         } else if let Some(settles) = state.settle.took_in(last, self.settle) {
             // The click it settles around let go since it came.
             shell.request_redraw_at(settles);
