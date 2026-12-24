@@ -526,6 +526,9 @@ pub struct TechniqueDetailScreen {
     remote_applied: Arc<RemoteAppliedBroadcast>,
     /// Whether the page shows the edit form (`_editing`).
     editing: bool,
+    /// Opened to edit ([`Self::edit_once_loaded`]), its technique still
+    /// loading.
+    edit_awaits_load: bool,
     /// A Delete's marker count is in flight, or a confirmed delete runs.
     /// The question waits for the count, so it no longer covered the trash
     /// button at once: a second press stacked a second question, and both
@@ -590,6 +593,7 @@ impl TechniqueDetailScreen {
             voiceprint: VoiceprintState::new(),
             remote_applied: services.library.remote_applied.clone(),
             editing: false,
+            edit_awaits_load: false,
             counting: false,
             deleting: false,
             form: None,
@@ -601,6 +605,13 @@ impl TechniqueDetailScreen {
         screen.absorb(next, &mut step);
         screen.refresh(&mut step);
         (screen, step)
+    }
+
+    /// The page opened on its edit form (a card's Edit…), as soon as its
+    /// technique has loaded, as its Edit button opens it.
+    pub fn edit_once_loaded(mut self) -> Self {
+        self.edit_awaits_load = true;
+        self
     }
 
     /// The view model.
@@ -768,6 +779,11 @@ impl TechniqueDetailScreen {
             Message::Landed(done) => {
                 let next = self.vm.land(done);
                 self.absorb(next, &mut step);
+                // One that could not be read has nothing to edit.
+                if self.edit_awaits_load && !self.vm.load().running() {
+                    self.edit_awaits_load = false;
+                    self.enter_edit(&mut step);
+                }
             }
             Message::Tick => {
                 let next = self.vm.tick();

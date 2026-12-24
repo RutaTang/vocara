@@ -12,8 +12,9 @@
 //! the tag filter (a pop-up button) over the grid of cards, or a line
 //! saying nothing matches the search or the filter ([`no_match`]). A card
 //! opens its technique; hovered, it
-//! lifts and shows its trash (delete, after a confirmation); its tags
-//! filter the library.
+//! lifts and shows its trash (delete, after a confirmation); a right click
+//! on it opens its menu (Open, Edit…, Delete…); its tags filter the
+//! library.
 //!
 //! The view model's work runs off the UI thread ([`task`]); what it reports
 //! comes back as [`Message::Landed`]. The Dart screen's own `await`s keep
@@ -77,6 +78,7 @@ use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
 use crate::ui::core::widgets::controls::{icon_button, popup_button};
 use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, scrollable, Fading};
 use crate::ui::core::widgets::just_placed::just_placed;
+use crate::ui::core::widgets::keyed::keyed;
 use crate::ui::core::widgets::line_icon::glyphs;
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
 use crate::ui::core::widgets::on_escape::on_escape_back;
@@ -85,9 +87,12 @@ use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::{line_width, studio_text};
 use crate::ui::core::widgets::text_field::text_input;
 use crate::ui::core::widgets::toolbar;
-use crate::ui::home::widgets::practice_project_card::{card_look, FILL_HOVERED};
+use crate::ui::home::widgets::practice_project_card::{
+    card_look, with_card_menu, DELETE, FILL_HOVERED,
+};
 use crate::ui::snack::{fixed_bar, SnackEvent, SnackQueue, SnackStyle};
 use crate::ui::song_practice_detail::widgets::mixer_shared::current_row;
+use crate::ui::song_practice_detail::widgets::track_context_menu::StudioMenuItem;
 use crate::ui::{Screen, SnackBar, Update};
 use crate::util::ActionError;
 
@@ -139,6 +144,9 @@ pub const TRASH_ROOM: f32 = 6.0 + height::PANEL_BUTTON + 4.0 - 12.0;
 /// The trash button's tooltip, on a card and on the technique's page: the
 /// page's said "Delete", the card's "Delete technique".
 pub const DELETE_TIP: &str = "Delete technique";
+/// The card menu's first two rows (then [`DELETE`], as a practice's).
+pub const OPEN: &str = "Open";
+pub const EDIT: &str = "Edit\u{2026}";
 /// The tag row's height.
 pub const TAG_HEIGHT: f32 = 18.0;
 
@@ -219,8 +227,10 @@ pub enum Message {
     NewTechnique,
     /// The new-technique dialog closed: the name to create, or `None`.
     NewTechniqueNamed(Option<String>),
-    /// A card was tapped: open its technique.
+    /// A card was tapped, or its menu's Open: open its technique.
     Open(String),
+    /// A card menu's Edit…: open its technique on the edit form.
+    Edit(String),
     /// A card's trash: confirm, then delete.
     Delete {
         id: String,
@@ -394,10 +404,8 @@ impl TechniqueLibraryScreen {
             }
             Message::NewTechnique => self.show_new_technique_dialog().into(),
             Message::NewTechniqueNamed(name) => self.create(name),
-            Message::Open(id) => match self.open_detail(id) {
-                Some(navigation) => Update::navigate(navigation).into(),
-                None => Step::none(),
-            },
+            Message::Open(id) => self.open_page(Route::Technique { id }),
+            Message::Edit(id) => self.open_page(Route::TechniqueEdit { id }),
             // The markers on takes that use it counted first, which the
             // question gives.
             Message::Delete { id, name } => {
@@ -494,14 +502,22 @@ impl TechniqueLibraryScreen {
         }
     }
 
-    /// `_openDetail`: pushes the technique's page, unless an open is
-    /// already in flight (a rapid second tap is ignored).
-    fn open_detail(&mut self, id: String) -> Option<Navigation> {
+    /// `_openDetail`: pushes the technique's page, `route`, unless an open
+    /// is already in flight (a rapid second tap is ignored).
+    fn open_detail(&mut self, route: Route) -> Option<Navigation> {
         if self.opening {
             return None;
         }
         self.opening = true;
-        Some(Navigation::Push(Route::Technique { id }))
+        Some(Navigation::Push(route))
+    }
+
+    /// [`Self::open_detail`], as all a message asked for.
+    fn open_page(&mut self, route: Route) -> Step {
+        match self.open_detail(route) {
+            Some(navigation) => Update::navigate(navigation).into(),
+            None => Step::none(),
+        }
     }
 
     /// A view model effect reported: land it, then carry on where the Dart
@@ -520,7 +536,7 @@ impl TechniqueLibraryScreen {
             match self.vm.create_technique().result() {
                 Some(Ok(technique)) => {
                     let id = technique.id.clone();
-                    if let Some(navigation) = self.open_detail(id) {
+                    if let Some(navigation) = self.open_detail(Route::Technique { id }) {
                         step.update = step.update.and_navigate(navigation);
                     }
                 }
@@ -1035,11 +1051,11 @@ fn grid(screen: &TechniqueLibraryScreen) -> Element<'_, Message> {
         for chunk in filtered.chunks(columns) {
             let mut cells = Row::new().spacing(CARD_SPACING);
             for technique in chunk {
-                cells = cells.push(
-                    container(card(technique, vm))
-                        .width(width)
-                        .height(CARD_HEIGHT),
-                );
+                // Its own widgets (its open menu, say) for as long as it is
+                // there: with another card in its place, after a sync, the
+                // menu would have acted on that one.
+                let card = keyed(technique.id.as_str(), card(technique, vm));
+                cells = cells.push(container(card).width(width).height(CARD_HEIGHT));
             }
             rows = rows.push(cells);
         }
@@ -1061,7 +1077,7 @@ fn grid(screen: &TechniqueLibraryScreen) -> Element<'_, Message> {
 
 /// A technique's card (`DESIGN.md`, Cards, as the library's): its name,
 /// its summary and its tags, lifting under the pointer over 120 ms, its
-/// trash at the top right while hovered.
+/// trash at the top right while hovered, its menu on a right click.
 fn card<'a>(t: &'a Technique, vm: &'a TechniqueLibraryViewModel) -> Element<'a, Message> {
     let tap = button(card_face(t, vm))
         .padding(0)
@@ -1092,7 +1108,22 @@ fn card<'a>(t: &'a Technique, vm: &'a TechniqueLibraryViewModel) -> Element<'a, 
     .padding(6)
     .width(Length::Fill)
     .align_x(Horizontal::Right);
-    hover(card, trash)
+    with_card_menu(
+        hover(card, trash),
+        vec![
+            StudioMenuItem::new(OPEN, Message::Open(t.id.clone())).icon(Icon::Waypoints),
+            StudioMenuItem::new(EDIT, Message::Edit(t.id.clone())).icon(Icon::Pencil),
+            StudioMenuItem::new(
+                DELETE,
+                Message::Delete {
+                    id: t.id.clone(),
+                    name: t.name.clone(),
+                },
+            )
+            .icon(Icon::Trash2)
+            .danger(true),
+        ],
+    )
 }
 
 /// The card's content: the name (13 px semibold), the summary (12 px

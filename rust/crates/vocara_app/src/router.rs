@@ -45,10 +45,20 @@ pub fn technique_detail(id: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Route {
     Home,
-    Song { id: String },
+    Song {
+        id: String,
+    },
     Settings,
     Techniques,
-    Technique { id: String },
+    Technique {
+        id: String,
+    },
+    /// A technique's page opened on its edit form (`/techniques/:id/edit`,
+    /// a card's Edit…). It is that technique's page: once open, its route is
+    /// [`Route::Technique`].
+    TechniqueEdit {
+        id: String,
+    },
 }
 
 /// Why a location matched no route (`GoException`).
@@ -72,6 +82,7 @@ impl Route {
             Route::Settings => SETTINGS.to_string(),
             Route::Techniques => TECHNIQUE_LIBRARY.to_string(),
             Route::Technique { id } => technique_detail(id),
+            Route::TechniqueEdit { id } => format!("{}/edit", technique_detail(id)),
         }
     }
 
@@ -108,6 +119,9 @@ impl Route {
                 [s] if literal(s, "techniques") => Some(Route::Techniques),
                 [s, id] if literal(s, "song") => param(id).map(|id| Route::Song { id }),
                 [s, id] if literal(s, "techniques") => param(id).map(|id| Route::Technique { id }),
+                [s, id, e] if literal(s, "techniques") && literal(e, "edit") => {
+                    param(id).map(|id| Route::TechniqueEdit { id })
+                }
                 _ => None,
             }
         };
@@ -118,7 +132,7 @@ impl Route {
     /// lies beneath it (each screen's back affordance in Dart).
     pub fn parent(&self) -> Route {
         match self {
-            Route::Technique { .. } => Route::Techniques,
+            Route::Technique { .. } | Route::TechniqueEdit { .. } => Route::Techniques,
             _ => Route::Home,
         }
     }
@@ -317,6 +331,9 @@ mod tests {
             Route::Settings,
             Route::Techniques,
             Route::Technique {
+                id: "T1000000000000000000000000".into(),
+            },
+            Route::TechniqueEdit {
                 id: "T1000000000000000000000000".into(),
             },
         ] {

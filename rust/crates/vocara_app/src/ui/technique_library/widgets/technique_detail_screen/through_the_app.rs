@@ -194,6 +194,27 @@ fn the_library_opens_a_technique_and_back_returns_to_it() {
     assert_eq!(technique(&app).1.technique_id, id);
 }
 
+// A card menu's Edit… opens the technique on its edit form, as its page's
+// Edit would, its Cancel leaving the page read; one that is gone has
+// nothing to edit.
+#[test]
+fn a_technique_opened_to_edit_shows_its_form_once_loaded() {
+    let (library, id) = seeded();
+    let edit = Route::TechniqueEdit { id: id.clone() };
+    let mut app = boot(library.clone(), &edit.location());
+    assert_eq!(app.routes(), [Some(Route::Technique { id: id.clone() })]);
+    assert!(technique(&app).1.editing());
+    assert!(shows(&app, EDIT_TITLE) && shows(&app, "Save"));
+    click(&mut app, "Cancel");
+    assert!(!technique(&app).1.editing());
+    assert!(shows(&app, "Edit") && shows(&app, "Twang"));
+
+    let gone = Route::TechniqueEdit { id: "gone".into() };
+    let app = boot(library, &gone.location());
+    assert!(!technique(&app).1.editing());
+    assert!(shows(&app, NOT_LOADED));
+}
+
 // A deep link (`VOCARA_START=/techniques/<id>`) opens the technique as the
 // root of the stack; its back chevron lands on the library
 // (deep_link_back_test: 'a deep-linked technique: the back chevron lands on

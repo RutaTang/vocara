@@ -101,6 +101,11 @@ impl Page {
                 let (s, t) = TechniqueDetailScreen::new(id, services);
                 (Page::Technique(s), tagged(t, Message::Technique))
             }
+            Ok(Route::TechniqueEdit { id }) => {
+                let (s, t) = TechniqueDetailScreen::new(id, services);
+                let page = Page::Technique(s.edit_once_loaded());
+                (page, tagged(t, Message::Technique))
+            }
             Err(e) => (Page::NotFound(e.to_string()), Box::new(|_| Task::none())),
         }
     }

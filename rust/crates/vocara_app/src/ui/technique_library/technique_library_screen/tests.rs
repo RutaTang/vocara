@@ -1020,6 +1020,105 @@ fn an_open_is_guarded_until_the_technique_page_comes_back() {
     assert_eq!(h.navigations.len(), 2);
 }
 
+const RIGHT_CLICK: [iced::Event; 2] = [
+    iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+    iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Right)),
+];
+
+// A practice's card had a menu on its right click, a technique's none.
+#[test]
+fn a_right_click_on_a_card_opens_its_own_menu() {
+    let mut h = Harness::library(vec![
+        stored("Belt", &[]),
+        stored("Twang", &["EVT"]),
+        stored("Zest", &[]),
+    ]);
+    h.settle();
+    let id = h.id_of("Twang");
+    let name = h.find("Twang").expect("the card's name").center();
+    let chip = h.find("EVT").expect("its tag").center();
+    let empty = Point::new(name.x, name.y + 40.0);
+    // What a row of the menu opened there reports, and where the row is.
+    let pick = |h: &Harness, at: Point, row: &str| {
+        let mut ui = h.ui();
+        ui.point_at(at);
+        let _ = ui.simulate(RIGHT_CLICK);
+        assert!(ui.find(OPEN).is_ok(), "open at {at:?}");
+        let row = ui.click(row).expect("the row").bounds().center();
+        (ui.into_messages().collect::<Vec<_>>(), row)
+    };
+    assert!(!h.shows(OPEN), "closed");
+    let delete = Message::Delete {
+        id: id.clone(),
+        name: "Twang".into(),
+    };
+    for at in [name, chip, empty] {
+        assert_eq!(pick(&h, at, OPEN).0, [Message::Open(id.clone())]);
+        assert_eq!(pick(&h, at, EDIT).0, [Message::Edit(id.clone())]);
+        assert_eq!(pick(&h, at, DELETE).0, [delete.clone()]);
+    }
+
+    // Edit… opens the technique on its form, once.
+    h.send(Message::Edit(id.clone()));
+    h.send(Message::Open(id.clone()));
+    assert_eq!(
+        h.navigations,
+        [Navigation::Push(Route::TechniqueEdit { id })]
+    );
+}
+
+// A sync that lists another technique where an open menu's card was left
+// the menu open over that one, and its Delete… asked to delete it.
+#[test]
+fn a_cards_menu_never_acts_on_the_card_that_took_its_place() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    let click = [
+        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ];
+    let (belt, twang) = (technique("b", "Belt", &[]), technique("t", "Twang", &[]));
+    for swapped in [false, true] {
+        let repo = FakeRepo::with(vec![belt.clone(), twang.clone()]);
+        let mut h = Harness::fake(&repo);
+        h.settle();
+        let at = h.find("Belt").expect("the first card").center();
+        let row = {
+            let mut ui = h.ui();
+            ui.point_at(at);
+            let _ = ui.simulate(RIGHT_CLICK);
+            ui.find(DELETE).expect("the row").bounds().center()
+        };
+        let t0 = iced::time::Instant::now();
+        let mut window = Frames::new(WIDE);
+        window.point_at(at);
+        window.frame(h.screen.view(), &[], t0);
+        window.frame(h.screen.view(), &RIGHT_CLICK, t0 + 100 * MS);
+        if swapped {
+            repo.set(vec![twang.clone(), belt.clone()]);
+            h.send(Message::RemoteApplied(remote(&[], &[], &["b", "t"])));
+            h.settle();
+            assert_eq!(h.names()[0], "Twang");
+        }
+        window.frame(h.screen.view(), &[], t0 + 1000 * MS);
+        window.point_at(row);
+        window.frame(h.screen.view(), &[], t0 + 2000 * MS);
+        let (_, messages) = window.frame_messages(h.screen.view(), &click, t0 + 3000 * MS);
+        let deletes: Vec<&Message> = messages
+            .iter()
+            .filter(|m| matches!(m, Message::Delete { .. }))
+            .collect();
+        if swapped {
+            assert!(deletes.is_empty(), "the menu went: {deletes:?}");
+        } else {
+            let belt = Message::Delete {
+                id: "b".into(),
+                name: "Belt".into(),
+            };
+            assert_eq!(deletes, [&belt]);
+        }
+    }
+}
+
 #[test]
 fn the_return_reloads_what_the_technique_page_changed() {
     let repo = FakeRepo::with(vec![technique("a", "A", &[]), technique("b", "B", &[])]);
