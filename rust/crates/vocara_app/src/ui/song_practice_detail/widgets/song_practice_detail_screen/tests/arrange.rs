@@ -573,6 +573,46 @@ fn a_name_dialog_refuses_another_interpretations_or_buss_name() {
     assert_eq!(rename.refusal("Take 1"), None, "takes may share a name");
 }
 
+// Another device can bring an interpretation, or a bus, of a name one here
+// has. Renaming either opened its dialog refusing the name it had, in red,
+// before anything was typed. It opens with nothing to say, its name may
+// stay, and any other's is still refused.
+#[test]
+fn renaming_one_of_two_named_alike_opens_with_nothing_to_say() {
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.versions = vec![
+        Arc::new(TakeVersion::new("v1", "Soft", at())),
+        Arc::new(TakeVersion::new("v2", "Belted", at())),
+        Arc::new(TakeVersion::new("v3", "Soft", at())),
+    ];
+    let bus = |id: &str, name: &str| Arc::new(FxBus::new(id, name, TrackFx::flat()));
+    p.fx_buses = vec![bus("a", "Verb"), bus("b", "Hall"), bus("c", "verb")];
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    let prompt = |h: &Harness| {
+        let Dialog::Prompt(prompt) = h.dialog() else {
+            panic!("a prompt");
+        };
+        prompt.clone()
+    };
+    h.click("Soft");
+    h.send(Message::InterpretationMenu(InterpretationAction::Rename));
+    assert_eq!(prompt(&h).initial.as_deref(), Some("Soft"));
+    assert_eq!(prompt(&h).refusal("Soft"), None, "the name it has");
+    assert!(prompt(&h).refusal("Belted").is_some());
+    // Renamed to the name it has: nothing to say then either.
+    h.answer(DialogResult::Text(Some("Soft".into())));
+    h.settle();
+    assert!(h.dialog.is_none(), "not asked again");
+    assert_eq!(h.screen.snack(), None);
+
+    h.send(Message::RenameBus("c".into()));
+    assert_eq!(prompt(&h).refusal("verb"), None, "the name it has");
+    assert!(prompt(&h).refusal("Hall").is_some());
+}
+
 // A name dialog holds the names taken as it opens. One another device brings
 // meanwhile was refused only once the dialog had closed, in a toast, and
 // the name typed was gone: the dialog opens again over it, saying why.

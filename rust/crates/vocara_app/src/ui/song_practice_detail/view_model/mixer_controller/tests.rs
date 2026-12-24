@@ -1115,6 +1115,26 @@ fn a_bus_is_never_renamed_to_another_buss_name() {
     assert_eq!(h.bus("busB").name, "busB");
 }
 
+#[test]
+fn one_of_two_buses_named_alike_may_keep_its_name_but_take_no_others() {
+    // Two devices can each make one of a name. Kept, it was refused as
+    // another's.
+    let twin = |id: &str| FxBus {
+        name: "Verb".into(),
+        ..bus(id)
+    };
+    let mut h = host(vec![], vec![twin("busA"), twin("busB"), bus("busC")]);
+    h.edit(|m, s| m.rename_bus(s, "busB", "VERB"));
+    assert_eq!(h.bus("busB").name, "VERB");
+    assert!(h.s.toasts.is_empty());
+    h.edit(|m, s| m.rename_bus(s, "busB", "busC"));
+    assert_eq!(h.bus("busB").name, "VERB");
+    assert_eq!(
+        h.s.toasts,
+        ["A bus named \u{201c}busC\u{201d} already exists."]
+    );
+}
+
 // --- bus solo --------------------------------------------------------------------
 
 #[test]

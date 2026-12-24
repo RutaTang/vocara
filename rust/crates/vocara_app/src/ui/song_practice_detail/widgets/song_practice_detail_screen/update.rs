@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use iced::Task;
 use vocara_model::config::app_config::AppConfig;
+use vocara_model::util::name::same_name;
 
 use super::{
     backing_set_toast, is_audio_path, ms, panel_data, Asked, Awaited, DropRun, DropZone,
@@ -1849,13 +1850,16 @@ impl SongPracticeDetailScreen {
     }
 
     /// Asks for a bus's new name, over `current`: not another bus's, which
-    /// the output and send menus list buses by alone.
+    /// the output and send menus list buses by alone. The name it has may
+    /// stay, though another has it too (another device can bring one): the
+    /// dialog opened refusing it before anything was typed.
     fn rename_bus_prompt(&self, bus_id: &str, current: &str) -> StudioPrompt {
-        let others = self.vm.practice().map(|p| p.fx_buses.iter());
-        let taken = others
+        let practice = self.vm.practice();
+        let own = practice.and_then(|p| p.bus_by_id(Some(bus_id)));
+        let taken = practice
             .into_iter()
-            .flatten()
-            .filter(|b| b.id != bus_id)
+            .flat_map(|p| p.fx_buses.iter())
+            .filter(|b| own.is_none_or(|own| !same_name(&b.name, &own.name)))
             .map(|b| (b.name.clone(), bus_name_taken(&b.name)));
         let mut prompt = rename_dialog(current).taken(taken.collect::<Vec<_>>());
         prompt.title = "Rename bus".to_string();
@@ -2142,14 +2146,14 @@ impl SongPracticeDetailScreen {
     }
 
     /// The names a create or a rename of an interpretation may not take:
-    /// every other interpretation's (all of them but `except`), each with
-    /// why. The menu lists them by name alone.
-    fn interpretation_names(&self, except: Option<&str>) -> Vec<(String, String)> {
-        let versions = self.vm.practice().map(|p| p.versions.iter());
-        versions
-            .into_iter()
-            .flatten()
-            .filter(|v| Some(v.id.as_str()) != except)
+    /// every other interpretation's, each with why. The menu lists them by
+    /// name alone. The name of the one `renamed` may stay, though another
+    /// has it too ([`Self::rename_bus_prompt`]).
+    fn interpretation_names(&self, renamed: Option<&str>) -> Vec<(String, String)> {
+        let versions = || self.vm.practice().into_iter().flat_map(|p| &p.versions);
+        let own = versions().find(|v| Some(v.id.as_str()) == renamed);
+        versions()
+            .filter(|v| own.is_none_or(|own| !same_name(&v.name, &own.name)))
             .map(|v| (v.name.clone(), interpretation_name_taken(&v.name)))
             .collect()
     }
