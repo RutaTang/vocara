@@ -1423,7 +1423,9 @@ impl TechniqueDetailViewModel {
     /// Dart's `await _recorder.abort()`: the take stops at once (the
     /// controller's abort stops before it awaits anything), its file — the
     /// take's temp folder, the view model's destination — is discarded on a
-    /// worker, and [then] runs after.
+    /// worker, and [then] runs after. A quit waits for the file to go, as
+    /// for a stop's to be kept: left behind, a take thrown away with
+    /// "Discard" read as one the quit had cut short.
     fn abort_recorder(&mut self, next: &mut Next, then: Then<()>) {
         let stopped = self.recorder.stop();
         match stopped {
@@ -1431,7 +1433,7 @@ impl TechniqueDetailViewModel {
             Some(stopped) => self.spawn(
                 next,
                 JobKind::DeleteTake,
-                &Keep::default(),
+                &Keep::default().with(self.recorder.begin_stop_finalize()),
                 move || delete_temp_recording_dir(Some(&stopped.path)),
                 move |vm, _, next| then(vm, (), next),
             ),

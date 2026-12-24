@@ -923,6 +923,15 @@ fn save_and_cancel_are_disabled_while_the_save_is_in_flight() {
     assert!(h.shows("Edit"));
 }
 
+/// The page over `setup`'s fakes, for the app to host (`through_the_app`),
+/// and its first task.
+pub(super) fn faked_page(
+    services: &Services,
+    setup: &Setup,
+) -> (TechniqueDetailScreen, Task<Message>) {
+    TechniqueDetailScreen::with_deps(setup.deps(), services, Arc::new(FakeMediaPlayers::new()))
+}
+
 // technique_detail_layout_test: 'Save while an example take records keeps
 // Cancel and the form frozen until the take and the edits are committed'.
 // Regression: Save stopped the take and awaited its import with Cancel

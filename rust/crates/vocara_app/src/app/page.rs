@@ -193,6 +193,17 @@ impl Page {
         )
     }
 
+    /// Has the page drop that text for a quit (see
+    /// [`Screen::discard_unsaved`]).
+    pub fn discard_unsaved(&mut self, id: PageId, services: &Services) -> Option<PageUpdate> {
+        with_screen!(
+            self,
+            screen,
+            wrap => Some(erase(screen.discard_unsaved(services), id, wrap)),
+            None
+        )
+    }
+
     /// Tells the page it left the stack; the work its teardown started
     /// (its messages tagged with its id, for the page lingering on).
     pub fn dispose(&mut self, id: PageId, services: &Services) -> Task<Message> {

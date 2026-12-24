@@ -629,17 +629,28 @@ impl TechniqueDetailScreen {
         self.editing && self.form.is_some()
     }
 
-    /// Whether the edit holds changes that go with the page: typed text, a
-    /// staged change to the examples, or a clip on its way into them, whose
-    /// import has not landed yet. Not while its Save commits them, and not
-    /// for an example still recording, which a quit commits by itself
-    /// (`TechniqueDetailViewModel::quit_finalize`).
+    /// Whether the edit holds changes that go with it, which Cancel, a Back,
+    /// a close and a quit all ask about first: typed text, a staged change to
+    /// the examples (one added, removed or renamed), an example recording or
+    /// about to, or a clip on its way into them, whose import has not landed
+    /// yet. Not while its Save commits them.
+    ///
+    /// `saving_example` matters because `stop_example_recording` clears
+    /// `is_recording_example` and only adds the clip to the media draft AFTER
+    /// its import — so during that window all the other flags read false and
+    /// Cancel would skip the discard confirm, tear down the session, then
+    /// strand the imported file + lose the recording. Prompting keeps the
+    /// session alive until the import lands (so `discard_media_draft` can
+    /// clean it up) or the user keeps editing. A drag-drop/browse import in
+    /// flight is the same: `add_media` only folds the copied files into the
+    /// draft AFTER its copies.
     fn unsaved_edit(&self) -> bool {
         let vm = &self.vm;
         self.edit_view()
             && !vm.saving()
             && (self.form.as_deref().is_some_and(EditForm::dirty)
                 || vm.has_media_draft()
+                || vm.is_recording_example()
                 || vm.saving_example()
                 || vm.importing_media())
     }
@@ -942,19 +953,7 @@ impl TechniqueDetailScreen {
         if !self.edit_view() || self.cancel_blocked() {
             return;
         }
-        // Dirty if text fields OR the staged example edits changed OR a
-        // recording is in flight OR a just-stopped example is still being
-        // imported. saving_example matters because stop_example_recording
-        // clears is_recording_example and only adds the clip to the media
-        // draft AFTER its import — so during that window all the other flags
-        // read false and Cancel would skip the discard confirm, tear down the
-        // session, then strand the imported file + lose the recording.
-        // Prompting keeps the session alive until the import lands (so
-        // discard_media_draft can clean it up) or the user keeps editing. A
-        // drag-drop/browse import in flight is the same: add_media only folds
-        // the copied files into the draft AFTER its copies.
-        let dirty = self.unsaved_edit() || self.vm.is_recording_example() || self.vm.starting();
-        if dirty {
+        if self.unsaved_edit() {
             step.update.dialog = Update::dialog(discard_dialog(), |r| {
                 Message::CancelConfirmed(r.confirmed())
             })
@@ -1421,6 +1420,15 @@ impl Screen for TechniqueDetailScreen {
     fn keep_editing(&mut self, _services: &Services) -> Update<Message> {
         let mut step = Step::new();
         self.focus_last_field(&mut step);
+        step.into_update()
+    }
+
+    /// As the editor's own Cancel discards: an example still recording is
+    /// what a quit saves by itself (`TechniqueDetailViewModel::quit_finalize`),
+    /// discarded or not.
+    fn discard_unsaved(&mut self, _services: &Services) -> Update<Message> {
+        let mut step = Step::new();
+        self.discard(&mut step);
         step.into_update()
     }
 

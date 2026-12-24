@@ -965,7 +965,10 @@ impl App {
         }
         match leaving {
             Leaving::Page(navigation) => carry_out(running, navigation),
-            Leaving::Quit => self.quit_now(),
+            Leaving::Quit => {
+                let discarded = discard_unsaved(running);
+                Task::batch([discarded, self.quit_now()])
+            }
             // The install goes on by itself, then quits.
             Leaving::Relaunch => {
                 running.relaunch_agreed = true;
@@ -1359,6 +1362,22 @@ fn show_unsaved(running: &mut Running) -> Task<Message> {
         .get_mut(page)
         .and_then(|p| p.keep_editing(page, services));
     tasks.extend(shown.map(|update| apply(running, update)));
+    Task::batch(tasks)
+}
+
+/// "Discard" for a quit: every page holding unsaved text hears so before the
+/// quit saves what is still recording.
+fn discard_unsaved(running: &mut Running) -> Task<Message> {
+    let mut tasks = Vec::new();
+    for (page, _) in running.unsaved(|_| true) {
+        let Running {
+            services, router, ..
+        } = running;
+        let dropped = router
+            .get_mut(page)
+            .and_then(|p| p.discard_unsaved(page, services));
+        tasks.extend(dropped.map(|update| apply(running, update)));
+    }
     Task::batch(tasks)
 }
 

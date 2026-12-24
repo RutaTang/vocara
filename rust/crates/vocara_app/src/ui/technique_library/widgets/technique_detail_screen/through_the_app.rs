@@ -34,8 +34,11 @@ use crate::services::ServicesFactory;
 use crate::ui::core::widgets::confirm_dialog;
 use crate::ui::home::testing::run_task;
 use crate::ui::technique_library::technique_library_screen::CREATE_FAILED as LIBRARY_CREATE_FAILED;
+use crate::ui::technique_library::view_model::technique_detail_view_model::tests::support::{
+    twang, Setup, ID,
+};
 use crate::ui::technique_library::widgets::media::technique_media_section::{
-    ADD_ANOTHER, ADD_FIRST,
+    ADD_ANOTHER, ADD_FIRST, RECORD, STOP,
 };
 
 const SIZE: Size = Size::new(1440.0, 2400.0);
@@ -430,6 +433,78 @@ fn whatever_drops_the_editor_and_a_quit_ask_first() {
     settle(&mut app, task);
     assert_eq!(app.dialogs(), 0);
     assert!(app.quitting());
+}
+
+// An example recorded in the editor and not saved is an edit as typed text
+// is: whatever drops it asks, as the editor's own Cancel does, while it
+// records as once it is staged. Discarded with a quit, it is dropped, and not
+// saved by the quit as one still recording.
+#[test]
+fn a_recorded_example_not_saved_is_asked_about_by_all_that_drops_it() {
+    use crate::router::{Navigation, Route};
+    let leaves = || {
+        [
+            app::Message::Navigate(Navigation::Go(Route::Home)),
+            app::Message::CloseRequested(window::Id::unique()),
+            app::Message::QuitRequested,
+        ]
+    };
+    let recording = |setup: &Setup| {
+        let (library, _) = seeded();
+        let mut app = boot(library, "/techniques");
+        let (screen, opening) = super::tests::faked_page(app.services(), setup);
+        let task = app.push_page(Page::Technique(screen), move |id| {
+            opening.map(move |m| app::Message::Technique(id, m))
+        });
+        settle(&mut app, task);
+        click(&mut app, "Edit");
+        click(&mut app, RECORD);
+        assert!(technique(&app).1.view_model().is_recording_example());
+        app
+    };
+    let asks = |app: &mut App, state: &str| {
+        // Not by a click: a second quick one there is a double click's, and
+        // passed over.
+        let keep = |app: &mut App| {
+            let task = app.update(app::Message::Dialog(confirm_dialog::Message::Cancel));
+            settle(app, task);
+        };
+        send(app, Message::Cancel);
+        assert_eq!(app.dialogs(), 1, "Cancel, {state}");
+        keep(app);
+        for leave in leaves() {
+            let what = format!("{leave:?}, {state}");
+            let task = app.update(leave);
+            settle(app, task);
+            assert_eq!(app.dialogs(), 1, "{what}");
+            assert!(shows(app, DISCARD_TITLE), "{what}");
+            keep(app);
+            assert_eq!(app.dialogs(), 0, "{what}");
+            assert!(technique(app).1.editing() && !app.quitting(), "{what}");
+        }
+    };
+
+    let setup = Setup::new(twang(ID, vec![]));
+    let mut app = recording(&setup);
+    asks(&mut app, "recording");
+    assert!(
+        technique(&app).1.view_model().is_recording_example(),
+        "kept, it records on"
+    );
+    click(&mut app, STOP);
+    assert!(technique(&app).1.view_model().has_media_draft(), "staged");
+    asks(&mut app, "staged");
+
+    let setup = Setup::new(twang(ID, vec![]));
+    let mut app = recording(&setup);
+    let take = setup.recorder.st().path.clone().expect("its file");
+    let task = app.update(app::Message::QuitRequested);
+    settle(&mut app, task);
+    click(&mut app, "Discard");
+    assert!(app.quitting());
+    assert!(!setup.recorder.st().recording, "stopped before the quit");
+    assert!(!std::path::Path::new(&take).exists(), "and thrown away");
+    assert_eq!(setup.repo.st().base_saves, 0, "nothing saved");
 }
 
 // technique_detail_journey_test: 'Edit → drop a WAV example → Save persists

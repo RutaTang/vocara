@@ -102,6 +102,30 @@ fn the_quits_own_commit_of_an_example_holds_the_quit_until_it_lands() {
 }
 
 #[test]
+fn a_discarded_recording_holds_the_quit_until_its_file_is_gone() {
+    // "Discard" over a quit drops the example being recorded and quits: cut
+    // off before its file went, the exit left it behind, as if the quit had
+    // cut the take short.
+    let s = setup();
+    let mut rig = s.loaded();
+    rig.vm.begin_media_draft();
+    rig.call_settled(|vm| vm.start_example_recording());
+    let path = s.recorder.st().path.clone().unwrap();
+    rig.hold(JobKind::DeleteTake);
+    rig.call_settled(|vm| vm.discard_media_draft());
+    assert!(s.finalizer.has_active(), "the delete holds the quit");
+
+    let heard = exit_request(&s.finalizer);
+    assert!(still_waiting(&heard), "the exit request's run waits for it");
+
+    rig.release(JobKind::DeleteTake);
+    heard.recv_timeout(Duration::from_secs(20)).expect("quit");
+    assert!(!Path::new(&path).exists(), "gone");
+    assert_eq!(s.repo.st().base_saves, 0, "and not saved");
+    assert!(!s.finalizer.has_active());
+}
+
+#[test]
 fn quit_finalize_of_a_practice_take_persists_nothing() {
     // Ephemeral by design.
     let s = setup();

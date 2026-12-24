@@ -94,6 +94,12 @@ pub trait Screen {
         Update::none()
     }
 
+    /// "Discard" answered it for a quit: the page drops whatever of it the
+    /// quit would save by itself. The rest goes with the app.
+    fn discard_unsaved(&mut self, _services: &Services) -> Update<Self::Message> {
+        Update::none()
+    }
+
     /// The page left the stack (popped, or dropped by a go).
     fn dispose(&mut self, _services: &Services) {}
 
