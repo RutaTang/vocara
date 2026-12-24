@@ -1188,7 +1188,16 @@ fn change_at(readings: &[Reading], at: usize, best_within: usize) -> Option<usiz
 ///   four beside one of 80 to 100 ms, one in five beside one of 120 to
 ///   140 ms. [`steady_frames_of`] then cuts most of their frames that spike
 ///   ([`quick_two_notes`]): of 256 such changes, 90 are still left in and
-///   17 of those spike by more than 10 dB (19 of 92 in Live);
+///   17 of those spike by more than 10 dB, up to 21.6 dB (19 of 92 in Live,
+///   up to 27.2 dB);
+/// - that cut looks for a frame whose Ring stands out from the frames three
+///   and four either side, and where those hold two notes as well it stays:
+///   in dense runs, in fast trills and at a lone grace note, sung in a voice
+///   with little over 2 kHz. A trill up and back 8 times a second there
+///   keeps some 30 frames that spike by more than 10 dB, up to 36 dB (43 in
+///   one at 440 Hz), and a grace note of 60 ms one of 41 dB. A voice with
+///   partials over 2 kHz spikes 12 dB at most in any of these, and the cut
+///   hardly fires;
 /// - it cuts some frames of a held note: up to eight at a phrase's start
 ///   or end, where the tracker's first or last frame reads off the note;
 ///   up to 42 of a phrase under a vibrato of ±1.5 at 660 Hz (38 in Live),
@@ -1640,6 +1649,12 @@ fn quick_reach(edge: usize) -> (usize, usize) {
 /// one note each, and its step is none where one note's vibrato fits those
 /// frames better (`rates`, [`vibrato_rates`]). Ring alone is no sign: a
 /// vibrato swings it.
+///
+/// What it costs: of the frames whose window holds one note, 27 of 14,600
+/// in 128 quick runs, whose steady frames spiking by more than 10 dB fall
+/// from 1518 to 274; and 5 of 240,000 in 1080 phrases of steps under
+/// vibratos of ±0.75 to ±1.5, where it finds no spike to cut (the same in
+/// Live). What it misses, [`note_changes`] lists.
 fn quick_two_notes(semitones: &[f64], ring: &[f64], fr: usize, edge: usize, rates: &[f64]) -> bool {
     let voiced_ring = |j: usize| -> Option<f64> {
         let (s, r) = (*semitones.get(j)?, *ring.get(j)?);
