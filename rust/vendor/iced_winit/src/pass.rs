@@ -154,5 +154,9 @@ mod tests {
             assert_eq!(run_loop.matches(once).count(), 1, "{what}: {once}");
         }
         assert!(!run_loop.contains("interface.update("), "all else");
+        let window: String =
+            include_str!("window.rs").split_whitespace().collect();
+        let kept = "self.redraw_at=asked(self.redraw_at,redraw_request);";
+        assert!(window.contains(kept), "the sooner frame");
     }
 }
