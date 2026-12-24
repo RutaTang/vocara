@@ -144,9 +144,12 @@ SkParagraph does), and keep the version iced's renderers use.
   its phase and momentum phase, which winit merges, checks it is the
   event winit made the delta of, and runs Flutter's macOS embedder over it
   (`dispatchGestureEvent:`: pan-zoom start, update and end; momentum
-  dropped; a scroll without phases a signal); `src/lib.rs` then hands each
-  wheel event to the interface in an update of its own with its gesture
-  set (`gesture::update_each`, `gesture::current`). A trackpad's pinch,
+  dropped; a scroll without phases a signal); each wheel event then goes
+  to the interface in an update of its own with its gesture set
+  (`gesture::update_pass`, `gesture::current`), as every event does
+  through `src/pass.rs` (new: `pass::hand_in`, a window's events;
+  `pass::draw`, its frames), which a test's window goes through too. A
+  trackpad's pinch,
   which winit reports itself (`PinchGesture`, from the view's
   `magnifyWithEvent:`) and iced drops, runs through the same embedder
   (`Embedder::pinch`: Flutter's made it part of the pan-zoom gesture, one
@@ -187,18 +190,29 @@ SkParagraph does), and keep the version iced's renderers use.
   `NSEvent` AppKit is dispatching when it is the one winit made a mouse
   button's event of (its type and `buttonNumber`, read before a
   control-click becomes the right button's; `gesture::button_time`);
-  `gesture::update_each` hands each button's press or release and each
+  `gesture::update_pass` hands each button's press or release and each
   finger's press, lift or loss to the interface in an update of its own,
   and the events between them a run at a time, each with the arrival of
   its last event set (`gesture::arrival`), and `gesture::cursor` gives it
   the arrival's cursor. The interface is built again only once the batch
   is handed in, so a double click whole in one batch had both its clicks
   answered by the same button (a toggle switched back, two dialogs
-  answered): a press after a click that published a message, and the
-  events after it, wait for the next pass, after the redraw
-  (`gesture::update_pass`, `gesture::hold_back`). The app times a pointer
-  event by its arrival's time where there is one (`pan_zoom::event_time`);
-  off macOS winit drops the times.
+  answered). So once a click, or a Return or an Escape (each handed in
+  alone too), has been answered (it published a message, or left the
+  interface outdated), the next press or key press and all that follows
+  it wait for the next pass, after the redraw (`gesture::hold_back`,
+  `pass::Held`); after another key that was answered only a press does, so
+  typing stays in one update. And as iced's interface leaves off where an
+  overlay closes part way through an update (fewer statuses than events),
+  with no word of the rest, a pass stops at the first event without a
+  status and holds from there: counted by the statuses alone, a click after
+  the Escape that closed a menu was handed in twice. The app times a
+  pointer event by its arrival's time where there is one
+  (`pan_zoom::event_time`); off macOS winit drops the times.
+  `src/window.rs` keeps the sooner of two times a window is to be drawn at
+  (`window::asked`), dropped once a frame is drawn at or past it
+  (`window::left`): upstream the last widget to ask had its way, and a
+  dialog waited for a frame that never came.
   `src/conversion.rs` hands a precise (pixel) delta over in logical
   pixels, as every other position: winit's are physical, so iced scrolled
   twice a trackpad's travel on a Retina screen. `Cargo.toml` adds the
@@ -218,7 +232,10 @@ SkParagraph does), and keep the version iced's renderers use.
   `src/occlusion.rs` (new) keeps it, and `src/lib.rs` hands each frame in
   with `occlusion::covered` saying so and draws the window as it is
   uncovered, so a dialog does not take frames nobody saw for having been
-  read.
+  read. winit says so only as it changes, so at a window's first frame
+  AppKit is asked (`occlusion::hidden`, `NSWindow.occlusionState`); and a
+  press, a wheel's turn or a touch in a window uncovers it, whatever winit
+  last said.
   On macOS a control-click is a secondary click, as AppKit takes it:
   `src/secondary_click.rs` (new) and `src/lib.rs` report a left press with
   Control held, and its release, as the right button's.
@@ -297,11 +314,13 @@ border over the fill, and drop that patch if it does; carry the effects'
 layers over (upstream has neither), keeping the three renderers' drawing
 loops as upstream's with the effects' branches added.
 
-Moving iced_winit to a new release: carry `src/gesture.rs` and the marked
-lines over; drop the logical pixel delta if upstream scales it, the
+Moving iced_winit to a new release: carry the new modules and the marked
+lines over (`src/pass.rs`'s test reads off `src/lib.rs` that it goes
+through them); drop the logical pixel delta if upstream scales it, the
 arrivals if iced comes to hand each event its own cursor and time, the
 passes if it comes to build the interface again between a batch's events,
-`occlusion` if it passes `Occluded` on, and the whole patch if winit and
+`occlusion` if it passes `Occluded` on, `window::asked` and `left` if it
+comes to keep the sooner frame, and the whole patch if winit and
 iced come to pass the momentum phase, the pinch and the trackpad's touches
 on, and `drop_pointer` if winit comes to report the
 pointer during a drag in (`draggingUpdated:`), and `drag_operation` if

@@ -12,6 +12,7 @@ use iced::time::Instant;
 use iced::{mouse, window, Color, Element, Event, Point, Renderer, Size};
 use iced_test::runtime::user_interface::{self, UserInterface};
 use iced_winit::gesture::{self, Wheel};
+use iced_winit::pass;
 
 use crate::ui::core::icons;
 use crate::ui::core::theme::{app_theme, font, DEFAULT_TEXT_SIZE};
@@ -145,8 +146,7 @@ impl Frames {
 
     /// A frame of `view` at `at`, then one pass of the run loop over
     /// `events`, the pointer still: the messages it published, and the
-    /// events that wait for the view they make
-    /// (`iced_winit::gesture::update_pass`).
+    /// events that wait for the view they make (`iced_winit::pass`).
     pub fn pass<'a, M>(
         &mut self,
         view: impl Into<Element<'a, M>>,
@@ -160,25 +160,32 @@ impl Frames {
             std::mem::take(&mut self.cache),
             &mut self.renderer,
         );
+        let (renderer, clipboard) = (&mut self.renderer, &mut clipboard::Null);
         let mut messages = Vec::new();
-        let renderer = &mut self.renderer;
-        let mut update = |events: &[Event]| {
-            let before = messages.len();
-            let (state, statuses) = ui.update(
-                events,
-                gesture::cursor(cursor),
-                renderer,
-                &mut clipboard::Null,
-                &mut messages,
-            );
-            let outdated = matches!(state, user_interface::State::Outdated);
-            (state, statuses, outdated || messages.len() > before)
+        let _ = pass::draw(
+            &mut ui,
+            at,
+            false,
+            cursor,
+            renderer,
+            clipboard,
+            &mut messages,
+        );
+        let mut batch = pass::Batch {
+            events: events.to_vec(),
+            wheels: Vec::new(),
+            arrivals: gesture::arrivals(cursor, events),
         };
-        let _ = update(&[redraw(at)]);
-        let arrivals = gesture::arrivals(cursor, events);
-        let (_, handled) = gesture::update_pass(events, &[], &arrivals, update);
+        let (_, _, rest) = pass::hand_in(
+            &mut ui,
+            &mut batch,
+            cursor,
+            renderer,
+            clipboard,
+            &mut messages,
+        );
         self.cache = ui.into_cache();
-        (messages, events[handled.len()..].to_vec())
+        (messages, rest.events)
     }
 
     fn run<'a, M>(

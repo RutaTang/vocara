@@ -9,7 +9,7 @@ use iced::keyboard;
 use super::*;
 use crate::app::library::Library;
 use crate::ui::core::motion::Curve;
-use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
+use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, DialogState};
 
 fn boot(start: Option<&str>) -> App {
     let mut b = Boot::new(AppEnvironment::Dev);
@@ -506,6 +506,54 @@ fn a_double_click_in_one_batch_answers_one_dialog() {
         Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
     ];
     let mut events = [click.clone(), click].concat();
+    while !events.is_empty() {
+        let (messages, held) = handled_at(at, || window.pass(app.view(), &events, at));
+        for message in messages {
+            let _ = app.update(message);
+        }
+        events = held;
+        at += 16 * MS;
+    }
+    assert_eq!(running_mut(&mut app).dialogs.len(), 1);
+}
+
+/// Escape, then a click, in one slow frame's batch: the click went to the
+/// dialog Escape had just closed, its Delete still under the pointer, and
+/// that answer to the dialog beneath. It waits for the view Escape makes,
+/// and comes down on what is there: the dialog beneath, off its buttons.
+#[test]
+fn a_click_batched_behind_escape_answers_no_dialog_beneath() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+    use iced::{keyboard, mouse, Event};
+    // Two lines, so its buttons lie below the other's.
+    let tall = "Delete “A take with a name long enough for its title to run on to a second line”?";
+    let short = "Delete “Take 3”?";
+    let [beneath, delete] = [tall, short].map(|title| {
+        let state = DialogState::new(ConfirmDialog::new(title));
+        let mut ui = iced_test::simulator(state.view());
+        let label = ui.find("Delete").expect("Delete").bounds();
+        label.center()
+    });
+    assert!(beneath.y - delete.y > 4.0, "{beneath:?}, {delete:?}");
+    let mut app = boot(None);
+    open_confirm(&mut app, tall);
+    open_confirm(&mut app, short);
+    app.on_screen();
+    let mut window = Frames::new(Size::new(1024.0, 768.0));
+    // On the button's top edge, clear of the one beneath.
+    let at_top = theme::height::TOOLBAR_BUTTON / 2.0 - 3.0;
+    window.point_at(Point::new(delete.x, delete.y - at_top));
+    let mut at = Instant::now();
+    for shown in confirm_dialog::testing::first_frames(at) {
+        window.pass(app.view(), &[], shown);
+        at = shown + 16 * MS;
+    }
+    let mut events = vec![
+        iced_test::simulator::press_key(keyboard::Key::Named(keyboard::key::Named::Escape), None),
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ];
     while !events.is_empty() {
         let (messages, held) = handled_at(at, || window.pass(app.view(), &events, at));
         for message in messages {

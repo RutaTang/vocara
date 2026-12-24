@@ -102,7 +102,7 @@
 //! and hands each mouse button's press or release and each finger's press,
 //! lift or loss to the interface on its own with that cursor, as it does
 //! each wheel event, and the events between them, a run at a time, with
-//! the cursor their last left ([`update_each`], [`cursor`]). With the
+//! the cursor their last left ([`update_pass`], [`cursor`]). With the
 //! batch's last cursor, the moves before a press told a widget the pointer
 //! was where it went after it: a menu that lights the row under a move and
 //! takes the press for that row picked the row the hand had moved on to,
@@ -114,14 +114,14 @@
 //! slow frame let it be handled. Off macOS (winit drops X11's times) and
 //! for a finger there is no time.
 //!
-//! The interface is built again, with what a click set off, only once the
-//! batch is handed in, so a press that came after that click waits for the
-//! next, after the frame that draws the change ([`update_pass`]).
+//! The interface is built again, with what a click or a key set off, only
+//! once the batch is handed in, so a press that came after that waits for
+//! the next, after the frame that draws the change ([`update_pass`]).
 
 use crate::core::event;
 use crate::core::mouse;
 use crate::core::time::{Duration, Instant};
-use crate::core::{Event, Point, Vector, touch};
+use crate::core::{Event, Point, Vector, keyboard, touch};
 use crate::runtime::user_interface;
 
 use std::cell::Cell;
@@ -308,6 +308,30 @@ fn is_press(event: &Event) -> bool {
         event,
         Event::Mouse(mouse::Event::ButtonPressed(_))
             | Event::Touch(touch::Event::FingerPressed { .. })
+    )
+}
+
+/// Whether `event` is a wheel's.
+fn is_wheel(event: &Event) -> bool {
+    matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. }))
+}
+
+/// Whether `event` is a key's press, or a repeat of it.
+fn is_key_press(event: &Event) -> bool {
+    matches!(event, Event::Keyboard(keyboard::Event::KeyPressed { .. }))
+}
+
+/// Whether `event` is a press of a key that answers what is up, and has the
+/// next thing take its place: Return, or Escape.
+fn answers(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(
+                keyboard::key::Named::Enter | keyboard::key::Named::Escape
+            ),
+            ..
+        })
     )
 }
 
@@ -1070,58 +1094,86 @@ mod touches {
 /// Hands `events` to `update` in order, each wheel event in a call of its
 /// own with its gesture (the next of `wheels`, one per wheel event) as
 /// [`current`], each button or touch event ([`is_arrival`]) in a call of
-/// its own, and the events between them a run at a time; each call with
-/// the last arrival recorded of its events (of `arrivals`, one per event,
-/// none for those past their end) as [`arrival`]. Merges what the calls
-/// return as one call over them all would have: any outdated, else the last
-/// cursor, the soonest redraw, the first input method enabled, any layout
-/// change. The run loop's dispatch, public so a test harness dispatches as
-/// it does.
+/// its own, and the events between them a run at a time (a key that
+/// answers, [`answers`], alone too); each call with the last arrival
+/// recorded of its events (of `arrivals`, one per event, none for those
+/// past their end) as [`arrival`]. Merges what the calls return as one call
+/// over them all would have: any outdated, else the last cursor, the
+/// soonest redraw, the first input method enabled, any layout change. What
+/// a call leaves of its events ([`update_pass`]) goes in with the next.
+/// Public so a test harness hands its events in as the run loop does.
 pub fn update_each(
     events: &[Event],
     wheels: &[Option<Wheel>],
     arrivals: &[Option<Arrival>],
     mut update: impl FnMut(&[Event]) -> (user_interface::State, Vec<event::Status>),
 ) -> (user_interface::State, Vec<event::Status>) {
-    update_pass(events, wheels, arrivals, |events| {
+    hand_over(events, wheels, arrivals, false, |events| {
         let (state, statuses) = update(events);
         (state, statuses, false)
     })
 }
 
-/// [`update_each`] up to the first press of a button or a finger that comes
-/// after a click the interface answered: one that `update` says (the last
-/// it returns) published a message, or left the interface outdated. What
-/// that click sets off changes what the press comes down on, and the
-/// interface is built again only once the pass is over: a slow frame's
-/// batch held a double click whole, and both its clicks went to the one
-/// toggle, which switched and switched back, or to the one dialog, the
-/// second answering the dialog under it. The run loop holds the rest back
-/// for its next pass ([`hold_back`]), after the frame that draws the
-/// change. As many statuses as it handled events.
+/// [`update_each`] as far as the interface can take `events` before it is
+/// built again, which it is only once the pass is over. The run loop holds
+/// the rest back for its next pass ([`hold_back`]), after the frame that
+/// draws the change; as many statuses as it handled events, one at least.
+///
+/// It stops at what comes after a click, a Return or an Escape that the
+/// interface answered: one that `update` says (the last it returns)
+/// published a message, or left the interface outdated. What that sets off
+/// changes what a press comes down on and what a key goes to: a slow
+/// frame's batch held a double click whole, and both its clicks went to the
+/// one toggle, which switched and switched back, or to the one dialog, the
+/// second answering the dialog under it, as a click did after the Escape
+/// that closed the one over it. So the next press waits, and the next key
+/// press (typed after a click on Rename…, it went to the page and not to
+/// the prompt). After any other key that was answered only a press does:
+/// what is typed goes on in one update, its field keeping up by itself,
+/// where a slow machine would have fallen a frame behind with each letter.
+///
+/// And it stops at the first event of a call's that has no status. iced's
+/// interface leaves off where an overlay closes part way through a call,
+/// and says nothing of the rest, which nobody got: the presses after them
+/// were handed in, and counted as those (a click after the Escape that
+/// closed a menu was handled twice, a mute muted and unmuted).
 pub fn update_pass(
     events: &[Event],
     wheels: &[Option<Wheel>],
     arrivals: &[Option<Arrival>],
+    update: impl FnMut(
+        &[Event],
+    ) -> (user_interface::State, Vec<event::Status>, bool),
+) -> (user_interface::State, Vec<event::Status>) {
+    hand_over(events, wheels, arrivals, true, update)
+}
+
+/// [`update_pass`], or, not to stop (`stops`), [`update_each`].
+fn hand_over(
+    events: &[Event],
+    wheels: &[Option<Wheel>],
+    arrivals: &[Option<Arrival>],
+    stops: bool,
     mut update: impl FnMut(
         &[Event],
     ) -> (user_interface::State, Vec<event::Status>, bool),
 ) -> (user_interface::State, Vec<event::Status>) {
-    let is_wheel = |event: &Event| {
-        matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. }))
-    };
-    let alone = |event: &Event| is_wheel(event) || is_arrival(event);
-    if !events.iter().any(alone) {
+    if events.is_empty() {
         let (state, statuses, _) = update(events);
         return (state, statuses);
     }
+    let alone =
+        |event: &Event| is_wheel(event) || is_arrival(event) || answers(event);
     let mut wheels = wheels.iter().copied();
     let mut merged: Option<user_interface::State> = None;
     let mut statuses = Vec::with_capacity(events.len());
-    let mut start = 0;
-    let mut answered = false;
-    while start < events.len() {
-        if answered && is_press(&events[start]) {
+    let (mut presses_wait, mut keys_wait) = (false, false);
+    while statuses.len() < events.len() {
+        let start = statuses.len();
+        let waits = |event: &Event| {
+            presses_wait && is_press(event) || keys_wait && is_key_press(event)
+        };
+        if waits(&events[start]) {
             break;
         }
         let end = if alone(&events[start]) {
@@ -1129,7 +1181,7 @@ pub fn update_pass(
         } else {
             events[start..]
                 .iter()
-                .position(alone)
+                .position(|event| alone(event) || waits(event))
                 .map_or(events.len(), |run| start + run)
         };
         let run = &events[start..end];
@@ -1141,15 +1193,25 @@ pub fn update_pass(
         let arrival = arrivals
             .get(start..end.min(arrivals.len()))
             .and_then(|run| run.iter().rev().find_map(|arrival| *arrival));
-        let (state, handled, answers) =
+        let (state, mut handled, answered) =
             with(wheel, || arriving(arrival, || update(run)));
-        answered |= answers && is_arrival(&run[0]);
-        start = end;
+        if answered {
+            let clicked = is_arrival(&run[0]) || answers(&run[0]);
+            keys_wait |= clicked;
+            presses_wait |= clicked || run.iter().any(is_key_press);
+        }
+        // One at least, or a call that took none would be made for good.
+        handled
+            .resize(handled.len().clamp(1, run.len()), event::Status::Ignored);
+        let left = handled.len() < run.len();
         statuses.extend(handled);
         merged = Some(match merged {
             None => state,
             Some(before) => merge(before, state),
         });
+        if left && stops {
+            break;
+        }
     }
     (merged.unwrap_or(user_interface::State::Outdated), statuses)
 }
@@ -1164,12 +1226,7 @@ pub fn hold_back(
     handled: usize,
 ) -> (Vec<Event>, Vec<Option<Wheel>>, Vec<Option<Arrival>>) {
     let held = events.split_off(handled.min(events.len()));
-    let scrolled = events
-        .iter()
-        .filter(|event| {
-            matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. }))
-        })
-        .count();
+    let scrolled = events.iter().filter(|event| is_wheel(event)).count();
     (
         held,
         wheels.split_off(scrolled.min(wheels.len())),
@@ -1521,22 +1578,95 @@ mod tests {
         arrivals: &[Option<Arrival>],
         end: mouse::Cursor,
     ) -> Vec<Call> {
+        calls_taking(events, wheels, arrivals, end, |run| run.len())
+    }
+
+    /// [`calls`] to an interface that takes `takes` of a call's events, as
+    /// iced's does where an overlay closes part way through.
+    fn calls_taking(
+        events: &[Event],
+        wheels: &[Option<Wheel>],
+        arrivals: &[Option<Arrival>],
+        end: mouse::Cursor,
+        takes: impl Fn(&[Event]) -> usize,
+    ) -> Vec<Call> {
         let mut calls = Vec::new();
         let (state, statuses) = update_each(events, wheels, arrivals, |run| {
             calls.push((run.to_vec(), cursor(end), arrival(), current()));
-            (
-                user_interface::State::Updated {
-                    mouse_interaction: mouse::Interaction::None,
-                    redraw_request: crate::core::window::RedrawRequest::Wait,
-                    input_method: crate::core::InputMethod::Disabled,
-                    has_layout_changed: false,
-                },
-                vec![crate::core::event::Status::Ignored; run.len()],
-            )
+            (updated(), ignored(takes(run)))
         });
         assert!(matches!(state, user_interface::State::Updated { .. }));
         assert_eq!(statuses.len(), events.len(), "a status for each");
         calls
+    }
+
+    fn updated() -> user_interface::State {
+        user_interface::State::Updated {
+            mouse_interaction: mouse::Interaction::None,
+            redraw_request: crate::core::window::RedrawRequest::Wait,
+            input_method: crate::core::InputMethod::Disabled,
+            has_layout_changed: false,
+        }
+    }
+
+    fn ignored(n: usize) -> Vec<crate::core::event::Status> {
+        vec![crate::core::event::Status::Ignored; n]
+    }
+
+    /// The events each call of each pass over `events` got, one pass after
+    /// another until none is left ([`update_pass`], [`hold_back`]): an
+    /// interface that answers those `answers` says, and takes `takes` of
+    /// each call's.
+    fn passes(
+        events: &[Event],
+        answers: impl Fn(&Event) -> bool,
+        takes: impl Fn(&[Event]) -> usize,
+    ) -> Vec<Vec<Vec<Event>>> {
+        let mut events = events.to_vec();
+        let mut wheels = vec![];
+        let mut recorded = arrivals(at(0.0), &events);
+        let mut passes = Vec::new();
+        while !events.is_empty() {
+            let mut calls = Vec::new();
+            let (_, statuses) =
+                update_pass(&events, &wheels, &recorded, |run| {
+                    let taken = takes(run);
+                    calls.push(run[..taken].to_vec());
+                    let answered = run[..taken].iter().any(&answers);
+                    (updated(), ignored(taken), answered)
+                });
+            assert!(!statuses.is_empty(), "each pass handles one at least");
+            passes.push(calls);
+            (events, wheels, recorded) = hold_back(
+                &mut events,
+                &mut wheels,
+                &mut recorded,
+                statuses.len(),
+            );
+        }
+        passes
+    }
+
+    fn key(key: keyboard::Key) -> Event {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text: None,
+            repeat: false,
+        })
+    }
+
+    fn named(name: keyboard::key::Named) -> Event {
+        key(keyboard::Key::Named(name))
+    }
+
+    fn letter(c: &str) -> Event {
+        key(keyboard::Key::Character(c.into()))
     }
 
     fn moved(x: f32) -> Event {
@@ -1641,7 +1771,7 @@ mod tests {
                 update_pass(events, &[None], &recorded, |run| {
                     (
                         user_interface::State::Outdated,
-                        vec![crate::core::event::Status::Ignored; run.len()],
+                        ignored(run.len()),
                         run.iter().any(answers),
                     )
                 });
@@ -1663,6 +1793,97 @@ mod tests {
         assert_eq!((wheels.len(), recorded.len()), (0, 3));
         assert_eq!(held.0, events[3..]);
         assert_eq!((held.1.len(), held.2), (1, last));
+    }
+
+    // A menu open, Escape and then a click on what it covered, all in one
+    // batch: the Escape closed the menu, and the interface left off there.
+    // The click was handed in, then counted as the events left, and handed
+    // in again at the next pass: a mute muted and unmuted. The events it
+    // left had reached nobody.
+    #[test]
+    fn a_click_after_a_call_left_off_part_way_is_handed_in_once() {
+        let events = [
+            letter("a"),
+            moved(4.0),
+            moved(5.0),
+            PRESS,
+            RELEASE,
+            moved(6.0),
+        ];
+        // It leaves off at the first of a call's events.
+        let one = |run: &[Event]| run.len().min(1);
+        assert_eq!(
+            passes(&events, |_| false, one),
+            [
+                vec![vec![letter("a")]],
+                vec![vec![moved(4.0)]],
+                vec![
+                    vec![moved(5.0)],
+                    vec![PRESS],
+                    vec![RELEASE],
+                    vec![moved(6.0)]
+                ],
+            ]
+        );
+        // Handed in all at once, what a call left goes in with the next.
+        let calls = calls_taking(
+            &events,
+            &[],
+            &arrivals(at(0.0), &events),
+            at(6.0),
+            one,
+        );
+        let runs: Vec<_> = calls
+            .iter()
+            .map(|(run, cursor, ..)| (run.len(), *cursor))
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                (3, at(5.0)),
+                (2, at(5.0)),
+                (1, at(5.0)),
+                (1, at(5.0)),
+                (1, at(5.0)),
+                (1, at(6.0)),
+            ]
+        );
+    }
+
+    // An interface that took none of a call's events would have been handed
+    // them for good.
+    #[test]
+    fn a_call_that_takes_no_event_ends_all_the_same() {
+        let events = [moved(4.0), moved(5.0), PRESS];
+        assert_eq!(passes(&events, |_| false, |_| 0).len(), 2);
+        let calls = calls_taking(&events, &[], &[], at(5.0), |_| 0);
+        assert_eq!(calls.len(), 3);
+    }
+
+    // Escape closed one dialog and a click behind it, in one batch, went to
+    // that dialog all the same, and answered the one under it; a letter
+    // after a click on Rename… went to the page and not to the prompt. What
+    // is typed on goes in in one call: held back a letter at a time, a slow
+    // machine fell a frame behind with each.
+    #[test]
+    fn what_comes_after_an_answer_waits_for_what_it_brings() {
+        use keyboard::key::Named::{Enter, Escape};
+        let all = |run: &[Event]| run.len();
+        for answer in [named(Escape), named(Enter), RELEASE] {
+            for next in [PRESS, letter("a"), named(Enter)] {
+                let events =
+                    [answer.clone(), moved(4.0), next.clone(), moved(5.0)];
+                let answered = passes(&events, |e| *e == answer, all);
+                assert_eq!(answered.len(), 2, "{answer:?} {next:?}");
+                assert_eq!(answered[1][0][0], next);
+                assert_eq!(passes(&events, |_| false, all).len(), 1);
+            }
+        }
+        let typed = [letter("a"), letter("b"), letter("c"), PRESS];
+        assert_eq!(
+            passes(&typed, |_| true, all),
+            [vec![typed[..3].to_vec()], vec![vec![PRESS]]]
+        );
     }
 
     fn scroll_event() -> Event {

@@ -38,6 +38,8 @@ mod drop_pointer;
 pub mod drag_operation;
 // vocara: whether anyone can see a frame (see the module).
 pub mod occlusion;
+// vocara: how a window's events and frames are handed in (see the module).
+pub mod pass;
 // vocara: a control-click is a secondary click on macOS (see the module).
 mod secondary_click;
 
@@ -48,6 +50,8 @@ mod window;
 pub use clipboard::Clipboard;
 pub use error::Error;
 pub use proxy::Proxy;
+// vocara: when a window is drawn next, for a test's.
+pub use window::{asked, left};
 
 use crate::core::mouse;
 use crate::core::renderer;
@@ -73,7 +77,6 @@ use window::WindowManager;
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 use std::mem::ManuallyDrop;
-use std::slice;
 use std::sync::Arc;
 
 /// Runs a [`Program`] with the provided settings.
@@ -555,8 +558,7 @@ async fn run_instance<P>(
     let mut drags: FxHashMap<window::Id, drop_pointer::Drag> =
         FxHashMap::default();
     // vocara: which windows nobody can see (`occlusion`).
-    let mut covered: FxHashMap<window::Id, occlusion::Covered> =
-        FxHashMap::default();
+    let mut covered = occlusion::Windows::default();
     // vocara: each window's control-clicks (`secondary_click`).
     let mut clicks: FxHashMap<window::Id, secondary_click::ControlClick> =
         FxHashMap::default();
@@ -918,12 +920,15 @@ async fn run_instance<P>(
                         }
 
                         // vocara: whether anyone can see this frame.
-                        let unseen = covered
-                            .get(&id)
-                            .is_some_and(occlusion::Covered::is);
+                        let unseen =
+                            covered.is(id, || occlusion::hidden(&window.raw));
+
+                        let now = Instant::now();
+                        // vocara: the frame asked for by now is this one.
+                        window.redraw_at = window::left(window.redraw_at, now);
 
                         let redraw_event = core::Event::Window(
-                            window::Event::RedrawRequested(Instant::now()),
+                            window::Event::RedrawRequested(now),
                         );
 
                         let cursor = window.state.cursor();
@@ -937,15 +942,16 @@ async fn run_instance<P>(
 
                         let state = loop {
                             let message_count = messages.len();
-                            let (state, _) = occlusion::with(unseen, || {
-                                interface.update(
-                                    slice::from_ref(&redraw_event),
-                                    cursor,
-                                    &mut window.renderer,
-                                    &mut clipboard,
-                                    &mut messages,
-                                )
-                            });
+                            // vocara: with whether anyone can see it.
+                            let state = pass::draw(
+                                interface,
+                                now,
+                                unseen,
+                                cursor,
+                                &mut window.renderer,
+                                &mut clipboard,
+                                &mut messages,
+                            );
 
                             if message_count == messages.len()
                                 && !state.has_layout_changed()
@@ -1175,7 +1181,7 @@ async fn run_instance<P>(
                         };
 
                         // vocara: drawn as it is uncovered (`occlusion`).
-                        if covered.entry(id).or_default().event(&window_event) {
+                        if covered.event(id, &window_event) {
                             window.raw.request_redraw();
                         }
 
@@ -1391,12 +1397,9 @@ async fn run_instance<P>(
                         }
 
                         let mut uis_stale = false;
-                        // vocara: the events that wait for what a click
-                        // before them set off (`gesture::update_pass`),
-                        // their gestures and arrivals.
-                        let mut held = vec![];
-                        let mut held_wheels = vec![];
-                        let mut held_arrivals = vec![];
+                        // vocara: what waits for what came before it to
+                        // be answered (`pass`).
+                        let mut held = pass::Held::default();
                         // vocara: one arrival for each event.
                         arrivals.resize(events.len(), None);
 
@@ -1464,56 +1467,21 @@ async fn run_instance<P>(
                                 drag_operation::open();
                             }
 
-                            // vocara: each wheel event on its own, its
-                            // gesture `gesture::current`, each button and
-                            // touch event too, and the events between them
-                            // a run at a time, their arrival
-                            // `gesture::arrival`.
-                            let (ui_state, statuses) = gesture::update_pass(
-                                &window_events,
-                                &window_wheels,
-                                &window_arrivals,
-                                |events| {
-                                    let published = messages.len();
-                                    let (state, statuses) = interface.update(
-                                        events,
-                                        // vocara: an inertia cancel where
-                                        // its touch was, any other event
-                                        // where the pointer was as it came
-                                        // in.
-                                        gesture::cursor(window.state.cursor()),
-                                        &mut window.renderer,
-                                        &mut clipboard,
-                                        &mut messages,
-                                    );
-                                    let answered = messages.len() > published
-                                        || matches!(
-                                            state,
-                                            user_interface::State::Outdated
-                                        );
-                                    (state, statuses, answered)
-                                },
+                            // vocara: a pass at a time (`pass`).
+                            let mut batch = pass::Batch {
+                                events: window_events,
+                                wheels: window_wheels,
+                                arrivals: window_arrivals,
+                            };
+                            let (ui_state, statuses, rest) = pass::hand_in(
+                                interface,
+                                &mut batch,
+                                window.state.cursor(),
+                                &mut window.renderer,
+                                &mut clipboard,
+                                &mut messages,
                             );
-
-                            // vocara: a press after a click that was
-                            // answered, and what came after it, wait for
-                            // the interface built anew.
-                            let (rest, rest_wheels, rest_arrivals) =
-                                gesture::hold_back(
-                                    &mut window_events,
-                                    &mut window_wheels,
-                                    &mut window_arrivals,
-                                    statuses.len(),
-                                );
-                            held.extend(
-                                rest.into_iter().map(|event| (id, event)),
-                            );
-                            held_wheels.extend(
-                                rest_wheels
-                                    .into_iter()
-                                    .map(|wheel| (id, wheel)),
-                            );
-                            held_arrivals.extend(rest_arrivals);
+                            held.push(id, rest);
 
                             if judged {
                                 drag_operation::close(
@@ -1545,7 +1513,8 @@ async fn run_instance<P>(
                                 }
                             }
 
-                            for (event, status) in window_events
+                            for (event, status) in batch
+                                .events
                                 .into_iter()
                                 .zip(statuses.into_iter())
                             {
@@ -1571,12 +1540,10 @@ async fn run_instance<P>(
                             );
                         }
 
-                        // vocara: those held back come first in the next
-                        // pass, after the redraw asked for below; the
-                        // gestures and arrivals of the events above go.
-                        events = held;
-                        wheels = held_wheels;
-                        arrivals = held_arrivals;
+                        // vocara: what waits comes first in the next pass,
+                        // after the redraw; the gestures and arrivals of
+                        // the events above go.
+                        (events, wheels, arrivals) = held.into_parts();
 
                         if !messages.is_empty() || uis_stale {
                             let cached_interfaces: FxHashMap<_, _> =

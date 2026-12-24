@@ -198,15 +198,11 @@ where
 
     pub fn request_redraw(&mut self, redraw_request: RedrawRequest) {
         match redraw_request {
-            RedrawRequest::NextFrame => {
-                self.raw.request_redraw();
-                self.redraw_at = None;
-            }
-            RedrawRequest::At(at) => {
-                self.redraw_at = Some(at);
-            }
-            RedrawRequest::Wait => {}
+            RedrawRequest::NextFrame => self.raw.request_redraw(),
+            RedrawRequest::At(_) | RedrawRequest::Wait => {}
         }
+        // vocara: see `asked`.
+        self.redraw_at = asked(self.redraw_at, redraw_request);
     }
 
     pub fn request_input_method(&mut self, input_method: InputMethod) {
@@ -302,6 +298,34 @@ where
 
         self.preedit = None;
     }
+}
+
+/// vocara: when a window is to be drawn, `pending` until now, once a frame
+/// is asked for by `request`: at the sooner of two times. Upstream the last
+/// one asked for took the place of a sooner one, whose frame never came: a
+/// dialog waited for the frame that lets it take a click, a click let go
+/// asked for a later one, and it took none in a window with nothing else to
+/// draw. A frame at once takes the place of any: every widget gets it, and
+/// asks again for what it still waits for.
+pub fn asked(
+    pending: Option<Instant>,
+    request: RedrawRequest,
+) -> Option<Instant> {
+    match request {
+        RedrawRequest::NextFrame => None,
+        RedrawRequest::At(at) => {
+            Some(pending.map_or(at, |pending| pending.min(at)))
+        }
+        RedrawRequest::Wait => pending,
+    }
+}
+
+/// vocara: what is left of `pending` ([`asked`]) once a frame is drawn at
+/// `now`: nothing if it was for then or before, as that frame is the one it
+/// waited for. Left there it would be sooner than any asked for since, and
+/// bring one more frame at once.
+pub fn left(pending: Option<Instant>, now: Instant) -> Option<Instant> {
+    pending.filter(|at| *at > now)
 }
 
 impl<P, C> raw_window_handle::HasWindowHandle for Window<P, C>
@@ -481,5 +505,41 @@ where
                 );
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::time::Duration;
+
+    // A dialog's frame at 300 ms, then a click let go that asked for one
+    // at 580: the first never came.
+    #[test]
+    fn a_later_frame_never_takes_the_place_of_a_sooner_one() {
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        let mut pending = asked(None, RedrawRequest::At(at(300)));
+        pending = asked(pending, RedrawRequest::At(at(580)));
+        assert_eq!(pending, Some(at(300)));
+        assert_eq!(asked(pending, RedrawRequest::Wait), Some(at(300)));
+        pending = asked(pending, RedrawRequest::At(at(200)));
+        assert_eq!(pending, Some(at(200)), "a sooner one does");
+        assert_eq!(asked(pending, RedrawRequest::NextFrame), None);
+    }
+
+    // One the window was busy past, or drew a frame for something else at,
+    // is over with that frame: it is not in the way of the next asked for,
+    // nor is it asked for again and again.
+    #[test]
+    fn a_frame_asked_for_is_over_once_it_is_drawn() {
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        let pending = Some(at(300));
+        assert_eq!(left(pending, at(299)), pending);
+        assert_eq!(left(pending, at(300)), None);
+        let pending = left(pending, at(900));
+        let pending = asked(pending, RedrawRequest::At(at(1000)));
+        assert_eq!(pending, Some(at(1000)));
     }
 }

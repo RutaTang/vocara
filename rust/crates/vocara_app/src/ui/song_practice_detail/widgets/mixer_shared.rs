@@ -1663,4 +1663,56 @@ mod tests {
         // It covers the trigger: a click there once it has settled picks.
         assert_eq!(picked(on_trigger, settle() + 100 * MS).len(), 1);
     }
+
+    /// Escape closed a menu, and a click on what it covered came in the
+    /// same slow frame's batch: iced left off where the menu closed, the run
+    /// loop took the click's events for the ones left, and handed them in
+    /// again. A mute was muted and unmuted.
+    #[test]
+    fn a_click_batched_behind_the_escape_that_closed_a_menu_counts_once() {
+        use crate::ui::core::widgets::animated::testing::{move_to, Frames, MS};
+        use iced::time::Instant;
+        #[derive(Debug, Clone, PartialEq)]
+        enum Did {
+            Picked,
+            Muted,
+        }
+        let [press, release] = [mouse::Event::ButtonPressed, mouse::Event::ButtonReleased]
+            .map(|event| Event::Mouse(event(mouse::Button::Left)));
+        let view = || {
+            let items = vec![MenuItem::new("Effect", vec![Did::Picked])];
+            let trigger = container(Space::new()).width(80).height(24);
+            let mute = iced::widget::button(Space::new()).width(80).height(24);
+            row![
+                PopupMenu::new(trigger, items, 160.0, Opens::BelowOnTap),
+                Space::new().width(100),
+                mute.on_press(Did::Muted),
+            ]
+        };
+        let mut window = Frames::new(Size::new(300.0, 200.0));
+        window.point_at(Point::new(40.0, 12.0));
+        let t0 = Instant::now();
+        let open = [press.clone(), release.clone()];
+        let _ = window.frame(view(), &open, t0);
+        let _ = window.frame(view(), &[], t0 + 16 * MS);
+        assert!(window.interaction() != mouse::Interaction::None, "open");
+        let mute = Point::new(220.0, 12.0);
+        window.point_at(mute);
+        let escape = iced_test::simulator::press_key(
+            iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+            None,
+        );
+        let mut events = vec![escape, move_to(mute), press, release];
+        let mut did = Vec::new();
+        for n in 2.. {
+            if events.is_empty() {
+                break;
+            }
+            let (messages, rest) = window.pass(view(), &events, t0 + n * 16 * MS);
+            assert!(rest.len() < events.len(), "each pass handles some");
+            did.extend(messages);
+            events = rest;
+        }
+        assert_eq!(did, [Did::Muted]);
+    }
 }
