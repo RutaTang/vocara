@@ -44,8 +44,9 @@ use iced::{
 use vocara_model::models::audio_track::AudioTrack;
 use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::song_practice::SongPractice;
-use vocara_model::util::name::name_key;
+use vocara_model::util::name::{name_key, same_name};
 
+use super::left_panel::MASTER;
 use super::mixer_shared::{current_row, reveal_current};
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{self, font, type_scale, Studio};
@@ -55,7 +56,7 @@ use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, no_scrollbar,
 use crate::ui::core::widgets::gesture::{any_tap_event, barrier_holds, AnyTap};
 use crate::ui::core::widgets::handed_on;
 use crate::ui::core::widgets::material_tooltip::name_tooltip;
-use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::core::widgets::studio_text::{studio_text, StudioText};
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::DELETED_TECHNIQUE;
 use crate::util::english::{and_list, count_of};
 
@@ -190,7 +191,7 @@ pub struct TrackMenu {
     /// Whether to offer "Separate into backing + vocal" (only for a
     /// full-song backing/reference track).
     pub can_separate: bool,
-    /// Whether to offer "Export take… / Export audio…" (the lane has audio).
+    /// Whether to offer "Export take…" / "Export track…" (the lane has audio).
     pub can_export: bool,
     /// When true the backing was already separated, so the action
     /// re-separates the kept original (different label).
@@ -231,20 +232,22 @@ pub enum TrackAction {
 /// The lane menus' rows that open a dialog end in "…", as a macOS menu
 /// item does that asks for more before it acts (a name, a confirmation, a
 /// file, a note's text, a technique); the others act at once. Each delete
-/// names what goes: the clip menu's "Delete clip" on a backing lane deleted
-/// the whole backing, and the lanes' "Delete" did not say which.
+/// names what goes, and each export what it writes out: the clip menu's
+/// "Delete clip" on a backing lane deleted the whole backing, the lanes'
+/// "Delete" did not say which, and a backing's "Export audio…" stood over
+/// its "Delete track…".
 pub const RENAME: &str = "Rename\u{2026}";
 pub const ADD_NOTE_AT_PLAYHEAD: &str = "Add note at playhead\u{2026}";
 pub const ADD_TECHNIQUE_AT_PLAYHEAD: &str = "Add technique at playhead\u{2026}";
 pub const EXTRACT_BACKING: &str = "Extract backing\u{2026}";
 pub const REEXTRACT_BACKING: &str = "Re-extract backing\u{2026}";
 pub const EXPORT_TAKE: &str = "Export take\u{2026}";
-pub const EXPORT_AUDIO: &str = "Export audio\u{2026}";
+/// A backing lane's export and delete: the dialogs that follow call it "the
+/// track", as its rename prompt does.
+pub const EXPORT_TRACK: &str = "Export track\u{2026}";
+pub const DELETE_TRACK: &str = "Delete track\u{2026}";
 pub const EXPORT_CLIP: &str = "Export clip\u{2026}";
 pub const DELETE_TAKE: &str = "Delete take\u{2026}";
-/// A backing lane's delete: the dialog that follows says it removes "the
-/// track", as its rename prompt calls it one.
-pub const DELETE_TRACK: &str = "Delete track\u{2026}";
 pub const DELETE_BUS: &str = "Delete bus\u{2026}";
 pub const DELETE_CLIP: &str = "Delete clip\u{2026}";
 
@@ -316,7 +319,7 @@ pub fn track_context_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
             if menu.is_vocal {
                 EXPORT_TAKE
             } else {
-                EXPORT_AUDIO
+                EXPORT_TRACK
             },
             TrackAction::Export,
         ));
@@ -506,18 +509,26 @@ pub fn told_apart(names: &[&str], about: impl Fn(usize) -> String) -> Vec<Option
 }
 
 /// What the output and send menus say under a bus another shares its name
-/// with ([`told_apart`]), by its id: what feeds it ("2 takes and 1 send"),
+/// with ([`told_apart`]), and the tooltip of its name in its lane, its
+/// strips and those menus' faces, by its id: what feeds it ("2 takes and 1 send"),
 /// and its place among them, as the mixer stands them, where that is the
 /// same. Those menus list buses by name alone, and a take went to the wrong
-/// one of two "Bus 1".
+/// one of two "Bus 1". The master is in the output menus by its name as
+/// they are, so a bus named "Master" is told apart from it too, and it from
+/// the bus.
 #[derive(Debug, Clone, Default)]
-pub struct BusSubtitles(HashMap<String, String>);
+pub struct BusSubtitles {
+    /// By the bus's id.
+    buses: HashMap<String, String>,
+    /// Whether a bus has the master's name.
+    as_master: bool,
+}
 
 impl BusSubtitles {
     /// Of `buses`, all of the practice's, fed by its `takes`.
     pub fn of(buses: &[Arc<FxBus>], takes: &[Arc<AudioTrack>]) -> BusSubtitles {
         let names: Vec<&str> = buses.iter().map(|b| b.name.as_str()).collect();
-        let subtitles = told_apart(&names, |i| {
+        let about = |i: usize| {
             let fed = Feeds::of(&buses[i].id, buses, takes);
             let mut by = fed.routed();
             if fed.sends > 0 {
@@ -528,21 +539,43 @@ impl BusSubtitles {
             } else {
                 and_list(&by)
             }
-        });
-        BusSubtitles(
-            buses
-                .iter()
-                .zip(subtitles)
-                .filter_map(|(b, subtitle)| Some((b.id.clone(), subtitle?)))
+        };
+        let as_master = |i: usize| same_name(names[i], MASTER);
+        BusSubtitles {
+            buses: told_apart(&names, about)
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, subtitle)| {
+                    let subtitle = subtitle.or_else(|| as_master(i).then(|| about(i)))?;
+                    Some((buses[i].id.clone(), subtitle))
+                })
                 .collect(),
-        )
+            as_master: (0..names.len()).any(as_master),
+        }
     }
 
     /// What `bus`'s row says under its name, if another shares it.
     pub fn get(&self, bus: &FxBus) -> Option<String> {
-        self.0.get(&bus.id).cloned()
+        self.buses.get(&bus.id).cloned()
+    }
+
+    /// What the master's row says under its name, if a bus shares it.
+    pub fn master(&self) -> Option<String> {
+        self.as_master.then(|| MAIN_OUTPUT.to_string())
+    }
+
+    /// What tells the output `dest` goes to, one of `buses` or else the
+    /// master, from another of its name.
+    pub fn output(&self, dest: Option<&str>, buses: &[Arc<FxBus>]) -> Option<String> {
+        match buses.iter().find(|b| Some(b.id.as_str()) == dest) {
+            Some(bus) => self.get(bus),
+            None => self.master(),
+        }
     }
 }
+
+/// What [`BusSubtitles`] says of the master.
+pub const MAIN_OUTPUT: &str = "The main output";
 
 /// What [`BusSubtitles`] says of a bus nothing is routed or sent to.
 pub const UNFED_BUS: &str = "Nothing routed to it";
@@ -554,32 +587,27 @@ pub enum ClipAction {
     Delete,
 }
 
-/// `showClipContextMenu`'s menu for a single clip: export (the per-clip
-/// escape hatch for multi-clip lanes) and delete. On a `backing` lane,
-/// which is its one clip, they act on the track, and say so as its lane
-/// menu does: "Export audio…" and "Delete track…". It read "Export clip…"
-/// and "Delete clip", and the delete removed the whole backing.
-pub fn clip_context_menu<'a>(backing: bool) -> Element<'a, ClipAction> {
-    let (export, delete) = if backing {
-        (EXPORT_AUDIO, DELETE_TRACK)
-    } else {
-        (EXPORT_CLIP, DELETE_CLIP)
-    };
+/// `showClipContextMenu`'s menu for a take's clip: export (the per-clip
+/// escape hatch for multi-clip lanes) and delete. A backing lane is its one
+/// clip, and that opens the lane's own menu.
+pub fn clip_context_menu<'a>() -> Element<'a, ClipAction> {
     let rows = column![
-        menu_row(Some(Icon::Download), export, ClipAction::Export),
-        MenuRow::new(delete, ClipAction::Delete)
+        menu_row(Some(Icon::Download), EXPORT_CLIP, ClipAction::Export),
+        MenuRow::new(DELETE_CLIP, ClipAction::Delete)
             .icon(Icon::Trash2)
             .danger(true),
     ];
     menu_card(rows, MENU_WIDTH)
 }
 
-/// What the marker lanes' menus report: a cluster's list and a technique
-/// marker's menu.
+/// What the marker lanes' menus report: a cluster's list, a note's menu
+/// and a technique marker's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarkerAction {
     /// Open the note with this id.
     EditNote(String),
+    /// Ask to delete the note with this id.
+    DeleteNote(String),
     /// Open the menu of the technique marker with this id.
     ShowMarker(String),
     /// Open the technique with this id in the library.
@@ -587,6 +615,10 @@ pub enum MarkerAction {
     /// Ask to remove the technique marker with this id.
     RemoveMarker(String),
 }
+
+/// The note menu's actions.
+pub const EDIT_NOTE: &str = "Edit note\u{2026}";
+pub const DELETE_NOTE: &str = "Delete note\u{2026}";
 
 /// The marker menu's actions.
 pub const OPEN_IN_LIBRARY: &str = "Open in library";
@@ -700,31 +732,8 @@ pub fn technique_marker_menu<'a>(
     marker_id: &str,
     technique_id: Option<&str>,
 ) -> Element<'a, MarkerAction> {
-    let header = container(
-        row![
-            name_tooltip(
-                studio_text(name.to_string())
-                    .size(type_scale::BODY)
-                    .line_height(Pixels(type_scale::LINE))
-                    .font(font::MEDIUM)
-                    .color(Studio::TEXT_PRIMARY)
-                    .width(Length::Fill)
-                    .ellipsis_middle(),
-                name,
-            ),
-            studio_text(time.to_string())
-                .size(type_scale::LABEL)
-                .line_height(Pixels(type_scale::LINE))
-                .tabular()
-                .color(Studio::TEXT_FAINT),
-        ]
-        .spacing(ICON_GAP)
-        .align_y(Vertical::Center),
-    )
-    .height(MENU_ROW_HEIGHT)
-    .padding([0.0, ROW_PADDING_X])
-    .center_y(MENU_ROW_HEIGHT);
-    let mut rows = column![header];
+    let label = name_tooltip(header_label(name).ellipsis_middle(), name);
+    let mut rows = column![marker_header(label, time)];
     // Its technique deleted from the library, it has nothing to open
     // there: the header says why, as the lane's tooltip and the Techniques
     // tab do (the menu left Open in library out and said nothing).
@@ -762,6 +771,59 @@ pub fn technique_marker_menu<'a>(
         .danger(true),
     );
     menu_card(rows, STUDIO_MENU_WIDTH)
+}
+
+/// A note's menu, at the note, as a technique marker's is at its marker
+/// ([`technique_marker_menu`]): the start of its text (`words`, cut at its
+/// end as a note's is) and its time as a header, then Edit note… and Delete
+/// note…. A right-click on a note went straight into its editor, a dialog,
+/// where one on a marker opened a menu.
+pub fn note_menu<'a>(words: &str, time: &str, note_id: &str) -> Element<'a, MarkerAction> {
+    let rows = column![
+        marker_header(header_label(words).ellipsis(1), time),
+        menu_divider(),
+        menu_row(
+            Some(Icon::Pencil),
+            EDIT_NOTE,
+            MarkerAction::EditNote(note_id.to_string()),
+        ),
+        MenuRow::new(DELETE_NOTE, MarkerAction::DeleteNote(note_id.to_string()))
+            .icon(Icon::Trash2)
+            .danger(true),
+    ];
+    menu_card(rows, STUDIO_MENU_WIDTH)
+}
+
+/// What a note's or a marker's menu is headed with: its `label`, then its
+/// `time`.
+fn marker_header<'a>(
+    label: impl Into<Element<'a, MarkerAction>>,
+    time: &str,
+) -> Element<'a, MarkerAction> {
+    let time = studio_text(time.to_string())
+        .size(type_scale::LABEL)
+        .line_height(Pixels(type_scale::LINE))
+        .tabular()
+        .color(Studio::TEXT_FAINT);
+    container(
+        row![label.into(), time]
+            .spacing(ICON_GAP)
+            .align_y(Vertical::Center),
+    )
+    .height(MENU_ROW_HEIGHT)
+    .padding([0.0, ROW_PADDING_X])
+    .center_y(MENU_ROW_HEIGHT)
+    .into()
+}
+
+/// A [`marker_header`]'s label, which takes the room its time leaves.
+fn header_label<'a>(text: &str) -> StudioText<'a> {
+    studio_text(text.to_string())
+        .size(type_scale::BODY)
+        .line_height(Pixels(type_scale::LINE))
+        .font(font::MEDIUM)
+        .color(Studio::TEXT_PRIMARY)
+        .width(Length::Fill)
 }
 
 /// One entry in a [`studio_menu`] popup.

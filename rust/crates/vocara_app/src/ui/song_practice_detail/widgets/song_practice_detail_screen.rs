@@ -107,6 +107,7 @@ use vocara_model::models::audio_track::AudioTrack;
 use vocara_model::models::practice_note::PracticeNote;
 use vocara_model::models::song_practice::SongPractice;
 use vocara_model::models::technique_marker::TechniqueMarker;
+use vocara_services::clock;
 use vocara_services::mic_permission;
 use vocara_services::playback_engine::PlaybackEngine;
 use vocara_store::sync::sync_engine::RemoteApplied;
@@ -245,6 +246,8 @@ pub enum OpenMenu {
     MarkerCluster { track_id: String, ids: Vec<String> },
     /// A technique marker's menu.
     Marker { track_id: String, marker_id: String },
+    /// A note's menu.
+    Note { track_id: String, note_id: String },
 }
 
 /// A row of the interpretation dropdown.
@@ -254,17 +257,19 @@ pub enum InterpretationAction {
     SetActive(String),
     /// [`NEW_INTERPRETATION`]: ask for a name, then create it.
     Create,
-    /// "Rename…" (`track_context_menu::RENAME`): ask for a new name for
-    /// the active one.
+    /// [`RENAME_INTERPRETATION`]: ask for a new name for the active one.
     Rename,
     /// [`DELETE_INTERPRETATION`]: ask, then delete the active one.
     Delete,
 }
 
-/// The interpretation dropdown's create and delete rows. Each asks first
-/// (a name, a confirmation), so each ends in "…", as the lane menus' rows
-/// that ask do; the delete names what goes, as theirs do.
+/// The interpretation dropdown's create, rename and delete rows. Each asks
+/// first (a name, a confirmation), so each ends in "…", as the lane menus'
+/// rows that ask do, and each names what it acts on: a "Rename…" between
+/// the two others did not, under a list of interpretations of which it
+/// renames the one checked.
 pub const NEW_INTERPRETATION: &str = "New interpretation\u{2026}";
+pub const RENAME_INTERPRETATION: &str = "Rename interpretation\u{2026}";
 pub const DELETE_INTERPRETATION: &str = "Delete interpretation\u{2026}";
 
 /// What a studio dialog the screen asked was for.
@@ -795,6 +800,10 @@ pub struct SongPracticeDetailScreen {
     /// The image a lane is handed before its own is made.
     no_image: LaneImage,
     menu: Option<OpenMenu>,
+    /// Whether the system writes the time with twenty-four hours, asked as
+    /// the interpretations' menu is drawn ([`clock::uses_24_hours`]; a
+    /// test's own answer).
+    uses_24_hours: fn() -> Option<bool>,
     note_editor: Option<(NoteEditor, NoteTarget)>,
     picker: Option<OpenPicker>,
     /// The open note editor's and picker's route animations.
@@ -908,6 +917,7 @@ impl SongPracticeDetailScreen {
             lane_images: HashMap::new(),
             no_image: LaneImage::new(),
             menu: None,
+            uses_24_hours: clock::uses_24_hours,
             note_editor: None,
             picker: None,
             editor_motion: DialogMotion::shown(),

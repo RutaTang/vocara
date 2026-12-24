@@ -29,7 +29,7 @@ use super::*;
 use crate::ui::core::theme;
 use crate::ui::core::widgets::studio_controls::studio_fader;
 use crate::ui::song_practice_detail::widgets::live_ui::{move_to, press, release, LiveUi};
-use crate::ui::song_practice_detail::widgets::track_context_menu::UNFED_BUS;
+use crate::ui::song_practice_detail::widgets::track_context_menu::{MAIN_OUTPUT, UNFED_BUS};
 
 /// The inspector pins its footer only above a minimum height: a real
 /// window, so these tests exercise the pinned layout the app ships.
@@ -190,12 +190,17 @@ fn ui() -> LiveUi {
     LiveUi::new(WINDOW)
 }
 
-/// Whether the strip is the scrolling column.
+/// Whether the strip's scroll view has more than it shows.
 fn scrolls(ui: &mut LiveUi, vm: &Vm) -> bool {
     let mut found = false;
     let _ = ui.find(vm.view(), |candidate: Candidate<'_>| {
-        if let Candidate::Scrollable { .. } = candidate {
-            found = true;
+        if let Candidate::Scrollable {
+            bounds,
+            content_bounds,
+            ..
+        } = candidate
+        {
+            found |= content_bounds.height > bounds.height + 0.01;
         }
         None::<()>
     });
@@ -221,10 +226,7 @@ fn scroll_to_m_and_tap(vm: &Vm) -> Vec<Message> {
     let mut ui = ui();
     assert!(scrolls(&mut ui, vm), "a short strip scrolls");
     ui.point_at(Point::new(100.0, 100.0));
-    let scroll = Event::Mouse(mouse::Event::WheelScrolled {
-        delta: mouse::ScrollDelta::Lines { x: 0.0, y: -100.0 },
-    });
-    assert!(ui.run(vm.view(), [scroll]).is_empty());
+    assert!(ui.run(vm.view(), [wheel(-100.0)]).is_empty());
     let (_, _, visible) = texts(&mut ui, vm.view())
         .into_iter()
         .find(|(c, _, _)| c == "M")
@@ -306,6 +308,146 @@ fn a_tall_strip_pins_its_footer() {
     // The footer sits at the bottom of the window-tall panel.
     let m = bounds(&mut ui, &vm, "M");
     assert!(m.y > WINDOW.height - 120.0, "{m:?}");
+}
+
+// Pinned in a short strip, Output stood 21 px under the sends it follows, 8
+// in a tall one; where the short strip had room to spare, further still: up
+// to 61 px under the FX list, in a song with no bus to send to.
+#[test]
+fn output_stands_as_far_under_what_it_follows_in_a_short_strip_as_in_a_tall_one() {
+    let buses = || vec![bus("a", "Reverb"), bus("b", "Delay")];
+    let sending = |sends: &[&str]| {
+        Vm::new()
+            .track(with_sends(vocal("t1"), sends))
+            .buses(buses())
+    };
+    let lone = bus("a", "Reverb");
+    // The FX panel, a line at its bottom.
+    fn fx<'a>() -> Element<'a, Message> {
+        container(studio_text("Last effect"))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(Vertical::Bottom)
+            .into()
+    }
+    for (mut vm, last) in [
+        // An empty slot, a send and an empty slot, two sends.
+        (sending(&[]), "None"),
+        (sending(&["a"]), "None"),
+        (sending(&["a", "b"]), "Delay"),
+        (Vm::new().bus(bus("c", "Room")).buses(buses()), "None"),
+        // Output alone: in a song with no bus, and on its only bus.
+        (Vm::new().track(vocal("t1")), "Last effect"),
+        (
+            Vm::new().bus(Arc::clone(&lone)).buses(vec![lone]),
+            "Last effect",
+        ),
+    ] {
+        let mut gap = |height: f32| {
+            vm.height = Some(HEADER_HEIGHT + height);
+            let mut ui = ui();
+            // To the end of what scrolls above it.
+            ui.point_at(Point::new(100.0, HEADER_HEIGHT + 20.0));
+            ui.run(vm.view_with(fx), [wheel(-100.0)]);
+            let texts = texts(&mut ui, vm.view_with(fx));
+            let seen = |label: &str| {
+                let last = texts.iter().rfind(|(c, _, _)| c == label);
+                let (_, _, seen) = last.unwrap_or_else(|| panic!("{label} on the strip"));
+                seen.unwrap_or_else(|| panic!("{label} in sight at {height}"))
+            };
+            seen("Output").y - (seen(last).y + seen(last).height)
+        };
+        let tall = gap(MIN_PINNED_HEIGHT);
+        for height in [
+            MIN_PINNED_HEIGHT - 1.0,
+            MIN_PINNED_HEIGHT - 16.0,
+            300.0,
+            MIN_FOOTER_PINNED_HEIGHT,
+        ] {
+            assert_eq!(gap(height), tall, "{last} at {height}");
+        }
+    }
+}
+
+// A short strip kept a backing's note in a box 120 px tall over a blank
+// band, and the note jumped as the strip grew past 420 px.
+#[test]
+fn a_backings_note_stands_in_the_middle_of_its_room_in_a_short_strip_too() {
+    let mut backing = vocal("acc");
+    backing.kind = AudioTrackKind::Accompaniment;
+    let mut vm = Vm::new().track(backing);
+    let mut note = |height: f32| {
+        vm.height = Some(HEADER_HEIGHT + height);
+        bounds(&mut ui(), &vm, "Backing track plays dry, with no effects.").y
+    };
+    let tall = note(MIN_PINNED_HEIGHT);
+    for height in [MIN_PINNED_HEIGHT - 1.0, 360.0, 300.0] {
+        let shorter = MIN_PINNED_HEIGHT - height;
+        assert_eq!(note(height), tall - shorter / 2.0, "at {height}");
+    }
+}
+
+// Each layout had a scroll view of its own, or none: a window dragged
+// across the height where the strip starts to scroll, or where its footer
+// does, and back, threw its scroll position away, and the FX list's.
+#[test]
+fn the_strip_keeps_its_scroll_position_as_its_layout_changes() {
+    let take = |body: f32| {
+        Vm::new()
+            .track(vocal("t1"))
+            .buses(vec![bus("a", "Reverb")])
+            .height(HEADER_HEIGHT + body)
+    };
+    // An FX list longer than its room, which scrolls in it.
+    fn fx<'a>() -> Element<'a, Message> {
+        let list = iced::widget::column![studio_text("First effect"), Space::new().height(2000)];
+        scrollable(list)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+    let turn = |ui: &mut LiveUi, body: f32, lines: f32| {
+        let vm = take(body);
+        ui.run(vm.view_with(fx), [wheel(lines)]);
+    };
+    let y = |ui: &mut LiveUi, body: f32, label: &str| {
+        let vm = take(body);
+        let (_, whole, seen) = texts(ui, vm.view_with(fx))
+            .into_iter()
+            .find(|(c, _, _)| c == label)
+            .expect("on the strip");
+        // As drawn: a text's bounds are where it would be, unscrolled.
+        seen.map(|seen| (whole.y, seen.y, seen.height))
+    };
+    let short = MIN_PINNED_HEIGHT - 60.0;
+    let mut ui = LiveUi::new(WINDOW);
+    let at_first = y(&mut ui, short, "Take 1").expect("at the top");
+    // Over the identity block: the strip, not the list.
+    ui.point_at(Point::new(100.0, HEADER_HEIGHT + 20.0));
+    turn(&mut ui, short, -1.0);
+    let scrolled = y(&mut ui, short, "First effect");
+    assert_ne!(y(&mut ui, short, "Take 1"), Some(at_first), "scrolled");
+    // Tall, with nothing to scroll, and back; then too short for its footer,
+    // and back.
+    for other in [MIN_PINNED_HEIGHT + 100.0, MIN_FOOTER_PINNED_HEIGHT - 10.0] {
+        let _ = y(&mut ui, other, "Take 1");
+        assert_eq!(y(&mut ui, short, "First effect"), scrolled, "from {other}");
+    }
+    // The FX list's own, from a tall strip to a short one.
+    let tall = MIN_PINNED_HEIGHT + 100.0;
+    let mut ui = LiveUi::new(WINDOW);
+    assert!(y(&mut ui, tall, "First effect").is_some());
+    ui.point_at(Point::new(100.0, HEADER_HEIGHT + 150.0));
+    turn(&mut ui, tall, -5.0);
+    assert_eq!(y(&mut ui, tall, "First effect"), None, "scrolled out");
+    assert_eq!(y(&mut ui, short, "First effect"), None, "still");
+}
+
+/// A wheel turned `lines` (down, below zero).
+fn wheel(lines: f32) -> Event {
+    Event::Mouse(mouse::Event::WheelScrolled {
+        delta: mouse::ScrollDelta::Lines { x: 0.0, y: lines },
+    })
 }
 
 #[test]
@@ -633,8 +775,56 @@ fn the_bus_menus_tell_two_buses_of_one_name_apart() {
     // Names of their own say nothing under them.
     vm.buses[1] = bus("b", "Bus 2");
     let mut ui = ui();
-    assert_eq!(count(&mut ui, &vm, unfed), 0);
-    assert_eq!(count(&mut ui, &vm, fed), 0);
+    for menu in [InspectorMenu::Output(t1()), InspectorMenu::AddSend(t1())] {
+        vm.open_menu = Some(menu);
+        for subtitle in [unfed, fed, MAIN_OUTPUT] {
+            assert_eq!(count(&mut ui, &vm, subtitle), 0, "{subtitle}");
+        }
+    }
+    // The master's is a name in the output's menu too.
+    vm.buses[1] = bus("b", MASTER);
+    vm.open_menu = Some(InspectorMenu::Output(t1()));
+    assert_eq!(
+        tap(&mut ui, &vm, MAIN_OUTPUT),
+        vec![Message::SetTrackBus {
+            track_id: "t1".into(),
+            bus_id: None,
+        }]
+    );
+    assert_eq!(count(&mut ui, &vm, fed), 1);
+}
+
+// Closed, a pop-up read "Bus 1" whichever of the two it was, and so did the
+// title of either: a tooltip says which, as the menus do.
+#[test]
+fn a_name_two_buses_have_says_which_it_is_in_its_tooltip() {
+    use crate::ui::core::widgets::material_tooltip::testing::{shows_tip, tip_reads};
+
+    let mut t = with_sends(vocal("t1"), &["b"]);
+    t.bus_id = Some("a".into());
+    let buses = vec![bus("a", "Bus 1"), bus("b", "Bus 1"), bus("c", "Room")];
+    let mut vm = Vm::new().track(t.clone()).buses(buses.clone());
+    vm.takes = vec![Arc::new(t.clone())];
+    let tip = |vm: &Vm, label: &str, n: usize, tip: &str| {
+        let at = nth(&mut ui(), vm, label, n).center();
+        tip_reads(WINDOW, at, vm.view(), tip)
+    };
+    // The send's target, then the output.
+    assert!(tip(&vm, "Bus 1", 0, "Bus 1 \u{b7} 1 send"));
+    assert!(tip(&vm, "Bus 1", 1, "Bus 1 \u{b7} 1 take"));
+    // The master while a bus has its name.
+    vm.track.as_mut().expect("the take").bus_id = None;
+    vm.buses[0] = bus("a", MASTER);
+    assert!(tip(&vm, MASTER, 0, "Master \u{b7} The main output"));
+    // A bus's title; one with a name of its own, shown whole, has no tip.
+    let takes = vec![Arc::new(t)];
+    let mut selected = Vm::new().bus(Arc::clone(&buses[1])).buses(buses.clone());
+    selected.takes = takes.clone();
+    assert!(tip(&selected, "Bus 1", 0, "Bus 1 \u{b7} 1 send"));
+    let mut selected = Vm::new().bus(Arc::clone(&buses[2])).buses(buses);
+    selected.takes = takes;
+    let title = nth(&mut ui(), &selected, "Room", 0).center();
+    assert!(!shows_tip(WINDOW, title, || selected.view()));
 }
 
 #[test]

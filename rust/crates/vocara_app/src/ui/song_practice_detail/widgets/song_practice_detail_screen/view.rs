@@ -30,7 +30,8 @@ use super::shortcuts::{page_shortcuts, Shortcut};
 use super::{
     ms, selected_track_ref, DropZone, InterpretationAction, Message, OpenMenu, Shown,
     SongPracticeDetailScreen, DELETE_INTERPRETATION, DROP_ON_A_LANE, FINISHING_SAVE,
-    MIN_TIMELINE_HEIGHT, NEW_INTERPRETATION, NOT_LOADED, WAIT_FOR_SAVE, WAIT_FOR_SEPARATION,
+    MIN_TIMELINE_HEIGHT, NEW_INTERPRETATION, NOT_LOADED, RENAME_INTERPRETATION, WAIT_FOR_SAVE,
+    WAIT_FOR_SEPARATION,
 };
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::motion::Curve;
@@ -79,9 +80,10 @@ use crate::ui::song_practice_detail::widgets::timeline::{
     timeline_envelope_painter, timeline_scroll_thumb,
 };
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
-    bus_context_menu, clip_context_menu, cluster_menu, menu_host, studio_menu_with_actions,
-    technique_marker_menu, told_apart, track_context_menu, BusMenu, ClusterEntry, MarkerAction,
-    MenuAnchor, StudioMenuItem, TrackMenu, MENU_ANCHOR_BELOW_DY, RENAME,
+    bus_context_menu, clip_context_menu, cluster_menu, menu_host, note_menu,
+    studio_menu_with_actions, technique_marker_menu, told_apart, track_context_menu, BusMenu,
+    BusSubtitles, ClusterEntry, MarkerAction, MenuAnchor, StudioMenuItem, TrackMenu,
+    MENU_ANCHOR_BELOW_DY,
 };
 use crate::ui::song_practice_detail::widgets::track_row::bus_color;
 use crate::ui::song_practice_detail::widgets::track_row::{
@@ -626,10 +628,11 @@ impl SongPracticeDetailScreen {
             // Keyed by bus, as the take rows are: unkeyed, a bus deleted
             // above one whose fader was being dragged handed the rest of the
             // drag to the next.
+            let told_apart = BusSubtitles::of(&practice.fx_buses, &practice.vocal_tracks);
             for b in &practice.fx_buses {
                 list = list.push(
                     LaneKey::Bus(id_key(&b.id)),
-                    banded(self.bus_row(b, practice, dur, view_start)),
+                    banded(self.bus_row(b, told_apart.get(b), practice, dur, view_start)),
                 );
             }
         }
@@ -740,12 +743,13 @@ impl SongPracticeDetailScreen {
                 Some(track_context_menu(&self.track_menu(track, practice)).map(Message::TrackMenu))
             }
             Some(OpenMenu::Clip { track_id, .. }) if *track_id == track.id => {
-                Some(clip_context_menu(track.is_backing()).map(Message::ClipMenu))
+                Some(clip_context_menu().map(Message::ClipMenu))
             }
             Some(
                 OpenMenu::NoteCluster { track_id, .. }
                 | OpenMenu::MarkerCluster { track_id, .. }
-                | OpenMenu::Marker { track_id, .. },
+                | OpenMenu::Marker { track_id, .. }
+                | OpenMenu::Note { track_id, .. },
             ) if *track_id == track.id => {
                 self.marker_menu(track).map(|m| m.map(Message::MarkerMenu))
             }
@@ -755,8 +759,8 @@ impl SongPracticeDetailScreen {
     }
 
     /// The open marker lane menu of `track`, if its marks are still there:
-    /// a cluster's list (each entry its time and the start of its text), or
-    /// a technique marker's menu.
+    /// a cluster's list (each entry its time and the start of its text), a
+    /// note's menu or a technique marker's.
     fn marker_menu<'a>(&self, track: &AudioTrack) -> Option<Element<'a, MarkerAction>> {
         // A note by its first words; a marker by its technique's name,
         // whole, which its row cuts in the middle as names are cut: two
@@ -810,6 +814,14 @@ impl SongPracticeDetailScreen {
                     })
                     .collect::<Vec<_>>();
                 (!entries.is_empty()).then(|| cluster_menu(entries))
+            }
+            OpenMenu::Note { note_id, .. } => {
+                let n = track.notes.iter().find(|n| n.id == *note_id)?;
+                Some(note_menu(
+                    &first_words(&n.content),
+                    &mark_time_label(n.position_ms, n.end_ms),
+                    &n.id,
+                ))
             }
             OpenMenu::Marker { marker_id, .. } => {
                 let m = track
@@ -940,7 +952,7 @@ impl SongPracticeDetailScreen {
         let subtitles = interpretation_subtitles(
             practice,
             &DateTime::now(),
-            vocara_services::clock::uses_24_hours().unwrap_or(false),
+            (self.uses_24_hours)().unwrap_or(false),
         );
         let items: Vec<StudioMenuItem<InterpretationAction>> = practice
             .versions
@@ -959,7 +971,8 @@ impl SongPracticeDetailScreen {
         // lane menus' rows that do.
         let mut actions = vec![
             StudioMenuItem::new(NEW_INTERPRETATION, InterpretationAction::Create).icon(Icon::Plus),
-            StudioMenuItem::new(RENAME, InterpretationAction::Rename).icon(Icon::Pencil),
+            StudioMenuItem::new(RENAME_INTERPRETATION, InterpretationAction::Rename)
+                .icon(Icon::Pencil),
         ];
         if practice.versions.len() > 1 {
             actions.push(
@@ -976,10 +989,12 @@ impl SongPracticeDetailScreen {
     /// solo, the level and its dB; a tap selects the bus for the inspector,
     /// a right-click or ⋯ opens its menu), and its timeline area: the
     /// composite of every take routed into it, which a click selects the
-    /// bus from and a right-click opens its menu on.
+    /// bus from and a right-click opens its menu on. `about` tells it from
+    /// another of its name ([`BusSubtitles`]).
     fn bus_row<'a>(
         &'a self,
         bus: &'a FxBus,
+        about: Option<String>,
         practice: &'a SongPractice,
         dur: i64,
         view_start: i64,
@@ -991,7 +1006,7 @@ impl SongPracticeDetailScreen {
         let fader_id = bus.id.clone();
         let content = column![
             row![
-                header_name(bus.name.as_str()),
+                header_name(bus.name.as_str(), about.as_deref()),
                 track_menu_button(Message::OpenBusMenu(id.clone())),
             ]
             .align_y(Vertical::Center),
@@ -1087,7 +1102,7 @@ impl SongPracticeDetailScreen {
         let vm = &*self.vm;
         let volume = practice.master_volume;
         let content = column![
-            header_name("Master"),
+            header_name("Master", None),
             Space::new().height(Length::Fill),
             row![
                 container(studio_fader(

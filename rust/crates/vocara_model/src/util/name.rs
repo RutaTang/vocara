@@ -37,9 +37,29 @@ pub fn without_breaks(s: &str) -> Cow<'_, str> {
 }
 
 /// A typed name as it is saved: [`without_breaks`], then trimmed as Dart
-/// trims (`dart_string::trim`).
+/// trims (`dart_string::trim`); none ("") where nothing in it shows
+/// ([`is_blank`]).
 pub fn one_line(s: &str) -> String {
+    if is_blank(s) {
+        return String::new();
+    }
     dart_string::trim(&without_breaks(s)).to_string()
+}
+
+/// Whether `name` has nothing to read in it: spaces, breaks and characters
+/// that show nothing ([`is_unseen`]) at most.
+pub fn is_blank(name: &str) -> bool {
+    spaced(name).is_empty()
+}
+
+/// Whether `c` shows nothing of its own and changes no word: the text and
+/// emoji presentation selectors, the zero-width space and the word joiner,
+/// which come with pasted text. "Take ❤" with a selector after its heart
+/// was a second name that looked like the first. Not U+200C and U+200D,
+/// the zero-width non-joiner and joiner: one changes how a Persian word is
+/// spelled, the other makes one emoji of several.
+fn is_unseen(c: char) -> bool {
+    matches!(c, '\u{FE0E}' | '\u{FE0F}' | '\u{200B}' | '\u{2060}')
 }
 
 /// `text` with its case folded, by Unicode's full case folding: "Straße"
@@ -65,8 +85,9 @@ fn fold_case(text: impl Iterator<Item = char>) -> String {
 
 /// What `name` is compared by: two names of one key are the same name to a
 /// reader ([`same_name`]). On one line as it is saved, trimmed, each run of
-/// spaces inside it one space (an ideographic one too), its case folded
-/// ([`fold_case`]) and its characters composed (NFC).
+/// spaces inside it one space (an ideographic one too), what shows nothing
+/// left out ([`is_unseen`]), its case folded ([`fold_case`]) and its
+/// characters composed (NFC).
 ///
 /// NFC, not NFKC: a decomposed "é" and a composed one look the same and
 /// are one character typed two ways, while NFKC also joins what a reader
@@ -76,9 +97,11 @@ pub fn name_key(name: &str) -> String {
     fold_case(spaced(name).nfd()).nfc().collect()
 }
 
-/// `name` on one line, trimmed, its words one space apart.
+/// `name` on one line, trimmed, its words one space apart, without the
+/// characters that show nothing ([`is_unseen`]).
 fn spaced(name: &str) -> String {
-    name.split(|c| dart_string::is_whitespace(c) || is_line_break(c))
+    name.replace(is_unseen, "")
+        .split(|c| dart_string::is_whitespace(c) || is_line_break(c))
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
@@ -270,6 +293,12 @@ mod tests {
             ("Lead  vox", "Lead vox"),
             ("Lead\u{A0}\tvox", "Lead vox"),
             ("\u{3000}情\u{3000}歌\u{3000}", "情 歌"),
+            // What shows nothing: an emoji's presentation, zero widths.
+            ("Take ❤", "Take ❤\u{FE0F}"),
+            ("Take ❤\u{FE0E}", "Take ❤\u{FE0F}"),
+            ("Lead\u{200B} vox\u{2060}", "Lead vox"),
+            ("Lead \u{200B} vox", "Lead vox"),
+            ("Cafe\u{200B}\u{301}", "Caf\u{E9}"),
         ] {
             assert!(same_name(a, b), "{a:?} and {b:?}");
             assert!(same_name(b, a), "{b:?} and {a:?}");
@@ -284,9 +313,29 @@ mod tests {
             ("ＡＢ", "AB"),
             // The Turkish letters.
             ("kır", "kir"),
+            // A non-joiner spells a Persian word, a joiner makes one emoji.
+            ("نامه\u{200C}ای", "نامهای"),
+            ("👩\u{200D}🎤", "👩🎤"),
         ] {
             assert!(!same_name(a, b), "{a:?} and {b:?}");
         }
+    }
+
+    #[test]
+    fn a_name_of_nothing_that_shows_is_blank() {
+        for blank in [
+            "",
+            " \t\u{3000}\n",
+            "\u{200B}",
+            "\u{FE0E}\u{FE0F}\u{2060}",
+            " \u{200B} \u{2060}",
+        ] {
+            assert!(is_blank(blank), "{blank:?}");
+            assert_eq!(one_line(blank), "", "{blank:?}");
+        }
+        assert!(!is_blank("\u{200B}1"));
+        // A name is otherwise saved as typed, its emoji an emoji.
+        assert_eq!(one_line(" Take ❤\u{FE0F}\n"), "Take ❤\u{FE0F}");
     }
 
     #[test]

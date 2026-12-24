@@ -979,6 +979,8 @@ struct Setup {
     graph: bool,
     /// Analyses with something in them (else nothing analyses).
     analyses: bool,
+    /// Whether the backing can be extracted from the original.
+    separation: bool,
     /// Whether the first load runs before the page is handed over.
     settle: bool,
 }
@@ -994,6 +996,7 @@ impl Default for Setup {
             techniques: Vec::new(),
             graph: false,
             analyses: false,
+            separation: false,
             settle: true,
         }
     }
@@ -1007,6 +1010,7 @@ struct Fakes {
     files: Arc<FakeFiles>,
     engine: Arc<FakeEngine>,
     finalizer: Arc<RecordingFinalizer>,
+    save_panels: Arc<AtomicUsize>,
     deps: Deps,
     options: Options,
 }
@@ -1033,9 +1037,12 @@ impl Fakes {
             } else {
                 Arc::new(NoSpectrograms)
             },
-            separation: Arc::new(FakeSourceSeparationService { available: false }),
+            separation: Arc::new(FakeSourceSeparationService {
+                available: setup.separation,
+            }),
             app_settings: Arc::clone(&services.app_settings),
         };
+        let save_panels = Arc::new(AtomicUsize::new(0));
         let options = Options {
             engine: Some(if setup.graph {
                 EngineHandle::Graph(GraphBindings::service())
@@ -1045,7 +1052,13 @@ impl Fakes {
             edits: Some(Arc::new(FakeEdits)),
             finalizer: Some(Arc::clone(&finalizer)),
             probe_duration: Some(Arc::new(|_: &str| Ok(None))),
-            save_location_picker: Some(Arc::new(|_: &str| Ok(None))),
+            save_location_picker: Some(Arc::new({
+                let save_panels = Arc::clone(&save_panels);
+                move |_: &str| {
+                    save_panels.fetch_add(1, Ordering::SeqCst);
+                    Ok(None)
+                }
+            })),
             analyze: Some(setup.analyze),
             mic: setup.mic,
             ..Options::default()
@@ -1055,6 +1068,7 @@ impl Fakes {
             files,
             engine,
             finalizer,
+            save_panels,
             deps,
             options,
         }
@@ -1076,6 +1090,8 @@ struct Harness {
     files: Arc<FakeFiles>,
     engine: Arc<FakeEngine>,
     finalizer: Arc<RecordingFinalizer>,
+    /// How many save panels an export opened (each cancelled).
+    save_panels: Arc<AtomicUsize>,
     tx: mpsc::Sender<Landing>,
     rx: mpsc::Receiver<Landing>,
     in_flight: usize,
@@ -1131,6 +1147,7 @@ impl Harness {
             files,
             engine,
             finalizer,
+            save_panels,
             deps,
             options,
         } = Fakes::new(setup, &services);
@@ -1144,6 +1161,7 @@ impl Harness {
             files,
             engine,
             finalizer,
+            save_panels,
             tx,
             rx,
             in_flight: 0,
@@ -4143,14 +4161,12 @@ fn paste_lyrics_opens_the_editor_on_the_clipboards_text() {
 }
 
 // playhead_repaint_test: 'deleting the backing's clip asks to delete the
-// backing' — a backing lane is its one clip. Its menu says so: it read
-// "Export clip…" and "Delete clip", as a take's clip menu does, and the
-// delete removed the whole backing.
+// backing' — a backing lane is its one clip, which covers most of it. Its
+// menu had a clip's two rows, so a right-click nearly anywhere on the lane
+// offered neither its colour nor its name; it is the lane's own.
 #[test]
-fn deleting_the_backings_clip_asks_to_delete_the_backing() {
-    use crate::ui::song_practice_detail::widgets::track_context_menu::{
-        DELETE_TRACK, EXPORT_AUDIO, EXPORT_CLIP,
-    };
+fn a_right_click_on_the_backings_clip_opens_the_lanes_menu() {
+    use crate::ui::song_practice_detail::widgets::track_context_menu::DELETE_TRACK;
     let mut p = practice(vec![take("t1", "Take 1")]);
     p.accompaniment = Some(Arc::new(backing()));
     let mut h = Harness::open(Setup {
@@ -4158,12 +4174,17 @@ fn deleting_the_backings_clip_asks_to_delete_the_backing() {
         ..Setup::default()
     });
     let clip = h.track("acc").clips[0].id.clone();
-    h.send(Message::Row {
-        track_id: "acc".into(),
-        message: track_row::Message::ClipContextMenu(clip),
-    });
-    assert!(h.shows(EXPORT_AUDIO), "as the backing's lane menu reads");
-    assert!(!h.shows(EXPORT_CLIP) && !h.shows(DELETE_CLIP));
+    let mut ui = LiveUi::new(h.size);
+    let on_clip = ui
+        .find(h.screen.view(), track_row::clip_widget_id(&clip))
+        .expect("the backing's clip")
+        .bounds();
+    ui.point_at(on_clip.center());
+    let messages = ui.run(h.screen.view(), live_ui::right_click());
+    h.feed(messages);
+    assert_eq!(h.screen.open_menu(), Some(&OpenMenu::Track("acc".into())));
+    assert_eq!(h.vm().selected_clip_id(), Some(clip.as_str()), "selected");
+    assert!(!h.shows(DELETE_CLIP));
     h.click(DELETE_TRACK);
     let Dialog::Confirm(confirm) = h.dialog() else {
         panic!("a confirmation");
@@ -4227,7 +4248,12 @@ fn the_interpretation_switcher_opens_its_menu_and_creates_one() {
     let mut h = Harness::open(Setup::default());
     h.click("Interpretation 1");
     assert_eq!(h.screen.open_menu(), Some(&OpenMenu::Interpretations));
-    assert!(h.shows(NEW_INTERPRETATION));
+    // Each names what it acts on ("Rename…" alone did not), and the only
+    // interpretation cannot be deleted.
+    let rows = |h: &Harness| {
+        ["New", "Rename", "Delete"].map(|row| h.shows(&format!("{row} interpretation\u{2026}")))
+    };
+    assert_eq!(rows(&h), [true, true, false]);
     assert_eq!(h.count("Interpretation 1"), 2, "the chip, and its menu row");
     h.click(NEW_INTERPRETATION);
     assert!(h.screen.open_menu().is_none(), "the menu closes first");
@@ -4246,6 +4272,8 @@ fn the_interpretation_switcher_opens_its_menu_and_creates_one() {
         .collect();
     assert_eq!(names, ["Interpretation 1", "Tender"]);
     assert!(h.shows("Tender"), "the chip shows the new interpretation");
+    h.click("Tender");
+    assert_eq!(rows(&h), [true, true, true]);
 }
 
 // A create and a rename refuse another interpretation's name, but another
@@ -4286,22 +4314,30 @@ fn two_interpretations_of_one_name_are_told_apart_in_their_menu() {
         ]
     );
 
-    // The menu shows them.
-    let hours24 = vocara_services::clock::uses_24_hours().unwrap_or(false);
-    let shown: Vec<String> = view::interpretation_subtitles(&p, &DateTime::now(), hours24)
-        .into_iter()
-        .flatten()
-        .collect();
-    assert_eq!(shown.len(), 2);
+    // The menu shows them, the time as the system says it writes it.
     let mut h = Harness::open(Setup {
         practice: p,
         ..Setup::default()
     });
     h.click("Belted");
     assert_eq!(h.screen.open_menu(), Some(&OpenMenu::Interpretations));
-    for subtitle in &shown {
-        assert!(h.shows(subtitle), "{subtitle} under its row");
-    }
+    let date = |of: DateTime| {
+        crate::ui::home::widgets::practice_project_card::relative_date(&of, &DateTime::now())
+    };
+    let twelve = ["12:00 AM", "9:05 PM"];
+    let mut menu_reads = |uses_24_hours: fn() -> Option<bool>, [first, second]: [&str; 2]| {
+        h.screen.uses_24_hours = uses_24_hours;
+        for subtitle in [
+            format!("2 takes \u{b7} {}, {first}", date(at())),
+            format!("No takes \u{b7} {}, {second}", date(made)),
+        ] {
+            assert!(h.shows(&subtitle), "{subtitle} under its row");
+        }
+    };
+    menu_reads(|| Some(true), ["0:00", "21:05"]);
+    menu_reads(|| Some(false), twelve);
+    // A system that does not say.
+    menu_reads(|| None, twelve);
 }
 
 // Two empty interpretations of one name made within a minute read the same
@@ -4379,7 +4415,11 @@ fn a_long_interpretation_menu_opens_on_the_current_one_with_its_actions_in_sight
         shown(&h, "Interpretation 1", 0).is_none(),
         "the list opened scrolled to it"
     );
-    for action in [NEW_INTERPRETATION, RENAME, DELETE_INTERPRETATION] {
+    for action in [
+        NEW_INTERPRETATION,
+        RENAME_INTERPRETATION,
+        DELETE_INTERPRETATION,
+    ] {
         let (seen, whole) = shown(&h, action, 0).unwrap_or_else(|| panic!("{action} in sight"));
         assert_eq!(seen.height, whole.height, "{action} whole");
         assert!(seen.y > row.y, "{action} under the list");

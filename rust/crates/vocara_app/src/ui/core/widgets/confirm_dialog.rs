@@ -57,7 +57,7 @@ use iced::{
     keyboard, mouse, widget, window, Background, Color, Element, Event, Length, Pixels, Rectangle,
     Renderer, Size, Theme, Vector,
 };
-use vocara_model::util::name::same_name;
+use vocara_model::util::name::{is_blank, same_name};
 
 use super::controls::{dialog_button, secondary_button, DialogButton};
 use super::focus_traversal::focus_scope;
@@ -481,10 +481,10 @@ impl DialogState {
     }
 }
 
-/// The prompt's trimmed text, when there is some to confirm.
+/// The prompt's trimmed text, when there is some to confirm: every prompt
+/// asks for a name, and one with nothing to read in it is none.
 fn prompt_text(text: &str) -> Option<&str> {
-    let t = text.trim();
-    (!t.is_empty()).then_some(t)
+    (!is_blank(text)).then(|| text.trim())
 }
 
 /// The task that focuses the field `id` and selects all its text, so typing
@@ -2731,10 +2731,13 @@ mod tests {
             state.update(Message::Confirm),
             Some(DialogResult::Text(Some("My song".into())))
         );
-        // A blank field confirms nothing: the dialog stays open.
-        let mut state = DialogState::new(StudioPrompt::new("New practice"));
-        state.update(Message::Input("   ".into()));
-        assert_eq!(state.step(Message::Confirm), DialogStep::Stay);
+        // A blank field confirms nothing: the dialog stays open. Nor does
+        // one of characters that show nothing.
+        for blank in ["   ", "\u{200B}", " \u{FE0F}\u{2060} "] {
+            let mut state = DialogState::new(StudioPrompt::new("New practice"));
+            state.update(Message::Input(blank.into()));
+            assert_eq!(state.step(Message::Confirm), DialogStep::Stay, "{blank:?}");
+        }
         let mut state = DialogState::new(StudioPrompt::new("New practice").initial("x"));
         assert_eq!(
             state.update(Message::Cancel),

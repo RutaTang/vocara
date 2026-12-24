@@ -146,6 +146,8 @@ pub enum Message {
     AddNote { start_ms: i64, end_ms: Option<i64> },
     /// A note's chip (its id) was tapped: `onEditNote(note)`.
     EditNote(String),
+    /// A right-click on a note's chip (its id): its menu.
+    NoteMenu(String),
     /// A tap or a drag on the technique lane: `onAddTechnique(startMs,
     /// endMs)`.
     AddTechnique { start_ms: i64, end_ms: Option<i64> },
@@ -1932,12 +1934,22 @@ pub struct LaneItem {
     pub end_ms: Option<i64>,
     pub label: String,
     pub on_tap: Message,
+    /// What a right-click on it reports.
+    pub on_menu: Message,
     /// What it marks is gone (a technique deleted from the library): its
     /// chip is faint and says this under the pointer.
     pub gone: Option<&'static str>,
 }
 
 impl LaneItem {
+    /// What a click and a right-click on its chip report.
+    fn reports(&self) -> Reports {
+        Reports {
+            click: self.on_tap.clone(),
+            right_click: self.on_menu.clone(),
+        }
+    }
+
     pub fn is_range(&self) -> bool {
         self.end_ms.is_some_and(|e| e > self.start_ms)
     }
@@ -1945,7 +1957,8 @@ impl LaneItem {
 
 /// `NotesLane`: a dedicated marker track for the take's notes — point
 /// pills / range bars at their timeline positions (tap one to edit,
-/// [`Message::EditNote`]). Tap empty space to add a point at that spot; drag
+/// [`Message::EditNote`]; right-click it for its menu,
+/// [`Message::NoteMenu`]). Tap empty space to add a point at that spot; drag
 /// across the lane to add a note spanning that range
 /// ([`Message::AddNote`]).
 pub fn notes_lane<'a>(
@@ -1978,6 +1991,7 @@ fn notes_part<'a>(
             end_ms: n.end_ms,
             label: n.content.clone(),
             on_tap: Message::EditNote(n.id.clone()),
+            on_menu: Message::NoteMenu(n.id.clone()),
             gone: None,
         })
         .collect();
@@ -2038,6 +2052,7 @@ fn technique_part<'a>(
                 end_ms: m.end_ms,
                 label: name.name.to_string(),
                 on_tap: Message::EditTechnique(m.id.clone()),
+                on_menu: Message::EditTechnique(m.id.clone()),
                 gone: name.deleted.then_some(DELETED_TECHNIQUE),
             }
         })
@@ -2362,7 +2377,7 @@ fn marker_lane<'a>(
             let (label, tip) = if group.len() == 1 {
                 tipped(
                     first,
-                    marker_chip(styled(first), &first.label, first.on_tap.clone()),
+                    marker_chip(styled(first), &first.label, first.reports()),
                 )
             } else {
                 // Listed in time order: a range is taken in after the
@@ -2371,7 +2386,11 @@ fn marker_lane<'a>(
                 members.sort_by_key(|it| it.start_ms);
                 let ids = members.iter().map(|it| it.id.clone()).collect();
                 (
-                    marker_chip(style, &group.len().to_string(), lane.cluster(ids)),
+                    marker_chip(
+                        style,
+                        &group.len().to_string(),
+                        Reports::both(lane.cluster(ids)),
+                    ),
                     ChipTip::None,
                 )
             };
@@ -2391,11 +2410,11 @@ fn marker_lane<'a>(
                 continue;
             }
             let style = styled(it);
-            let (label, tip) = tipped(it, range_label(style, &it.label, it.on_tap.clone()));
+            let (label, tip) = tipped(it, range_label(style, &it.label, it.reports()));
             chips.push(Chip {
                 left,
                 whole: false,
-                bar: Some((width, range_bar(style, it.on_tap.clone()))),
+                bar: Some((width, range_bar(style, it.reports()))),
                 label,
                 tip,
             });
@@ -2425,10 +2444,10 @@ fn marker_lane<'a>(
 }
 
 /// A range's label on its bar: the glyph and the label, on no face of
-/// their own, as the bar draws them (the bar's own label is empty); a tap
-/// reports `on_tap`. A label of its own, so it can stop at the next
+/// their own, as the bar draws them (the bar's own label is empty); it
+/// reports what the bar does. A label of its own, so it can stop at the next
 /// marker's start while the bar runs on beneath it.
-fn range_label<'a>(style: MarkerStyle, label: &str, on_tap: Message) -> Element<'a, Message> {
+fn range_label<'a>(style: MarkerStyle, label: &str, reports: Reports) -> Element<'a, Message> {
     let content = row![
         line_icon(style.glyph, 10.0, style.icon_color),
         Space::new().width(5),
@@ -2441,7 +2460,7 @@ fn range_label<'a>(style: MarkerStyle, label: &str, on_tap: Message) -> Element<
         .height(Length::Fill)
         .align_y(Vertical::Center)
         .clip(true);
-    chip_button(face.into(), on_tap)
+    chip_button(face.into(), reports)
 }
 
 /// A marker's chip on its lane: at `left`; a range's `bar` (its width and
@@ -2958,9 +2977,8 @@ impl<'a> From<MarkerChips<'a>> for Element<'a, Message> {
 }
 
 /// `_MarkerChip`: a content-sized point pill (its label bounded, so a long
-/// one ellipsizes, and cut shorter still where [`chip_places`] says); a tap
-/// reports `on_tap`.
-fn marker_chip<'a>(style: MarkerStyle, label: &str, on_tap: Message) -> Element<'a, Message> {
+/// one ellipsizes, and cut shorter still where [`chip_places`] says).
+fn marker_chip<'a>(style: MarkerStyle, label: &str, reports: Reports) -> Element<'a, Message> {
     let content = row![
         line_icon(style.glyph, 10.0, style.icon_color),
         Space::new().width(5),
@@ -2977,7 +2995,7 @@ fn marker_chip<'a>(style: MarkerStyle, label: &str, on_tap: Message) -> Element<
         .align_y(Vertical::Center)
         .clip(true)
         .style(move |_| boxed(Some(style.fill), 4.0, Some(style.border)));
-    chip_button(face.into(), on_tap)
+    chip_button(face.into(), reports)
 }
 
 /// A chip's label: one line, ellipsized where it is too long, in the
@@ -2997,20 +3015,36 @@ fn chip_label<'a>(style: MarkerStyle, label: &str) -> studio_text::StudioText<'a
 
 /// `_MarkerChip` as a range's bar: the chip's face stretched to its placed
 /// width, the span; its glyph and label are [`range_label`]'s, on top.
-fn range_bar<'a>(style: MarkerStyle, on_tap: Message) -> Element<'a, Message> {
+fn range_bar<'a>(style: MarkerStyle, reports: Reports) -> Element<'a, Message> {
     let face = container(Space::new())
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_| boxed(Some(style.fill), 4.0, Some(style.border)));
-    chip_button(face.into(), on_tap)
+    chip_button(face.into(), reports)
 }
 
-/// A chip's face as a button reporting `on_tap`, drawing nothing of its own.
-/// A right-click (a Control-click comes as one) reports it too: it opens
-/// what a click opens, the note's editor, the marker's menu or a cluster's
-/// list, the menus at the pointer. It did nothing, though a right-click on
-/// the lane's clip or the lane opens their menus.
-fn chip_button<'a>(face: Element<'a, Message>, on_tap: Message) -> Element<'a, Message> {
+/// What a chip reports: a click, and a right-click (a Control-click comes
+/// as one). A right-click opens a menu wherever there is one, at the
+/// pointer: a note's, which a click opens in the editor, a marker's or a
+/// cluster's list, which a click opens too.
+#[derive(Debug, Clone)]
+struct Reports {
+    click: Message,
+    right_click: Message,
+}
+
+impl Reports {
+    /// `message` for either.
+    fn both(message: Message) -> Self {
+        Reports {
+            click: message.clone(),
+            right_click: message,
+        }
+    }
+}
+
+/// A chip's face as a button that [`Reports`], drawing nothing of its own.
+fn chip_button<'a>(face: Element<'a, Message>, reports: Reports) -> Element<'a, Message> {
     let button = button(face)
         .padding(0)
         .height(Length::Fill)
@@ -3021,8 +3055,10 @@ fn chip_button<'a>(face: Element<'a, Message>, on_tap: Message) -> Element<'a, M
             shadow: Shadow::default(),
             snap: false,
         })
-        .on_press(on_tap.clone());
-    mouse_area(button).on_right_press(on_tap).into()
+        .on_press(reports.click);
+    mouse_area(button)
+        .on_right_press(reports.right_click)
+        .into()
 }
 
 /// The background gesture of a marker lane (`GestureDetector(onTapUp,

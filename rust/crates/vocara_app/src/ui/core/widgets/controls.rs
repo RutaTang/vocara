@@ -44,7 +44,7 @@ use iced::{
 use super::gesture::{tap_time, DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT, PRECISE_PAN_SLOP};
 use super::just_placed::just_placed;
 use super::line_icon::{glyphs, line_icon_inherit, line_icon_stroked, Glyph};
-use super::material_tooltip::{material_tooltip, name_tooltip};
+use super::material_tooltip::{material_tooltip, told_apart_tooltip};
 use super::studio_text::studio_text;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, font, height, radius, type_scale, Studio};
@@ -669,13 +669,14 @@ fn label_text<'a, M: 'a>(label: impl Into<Cow<'a, str>>, size: f32) -> Element<'
 ///
 /// Its label is mostly a name the user gave (a bus, an interpretation):
 /// too long, it is cut in the middle, so a bus and its copy still read
-/// apart ("Long Rever…copy"), and shows whole in a tooltip.
+/// apart ("Long … copy"), and shows whole in a tooltip.
 pub struct PopupButton<'a, M> {
     label: Cow<'a, str>,
     on_press: Option<M>,
     width: Length,
     placeholder: bool,
     max_width: Option<f32>,
+    about: Option<String>,
 }
 
 /// A pop-up button reading `label`, pressing `on_press` (`None`:
@@ -690,6 +691,7 @@ pub fn popup_button<'a, M>(
         width: Length::Shrink,
         placeholder: false,
         max_width: None,
+        about: None,
     }
 }
 
@@ -711,6 +713,13 @@ impl<M> PopupButton<'_, M> {
     /// narrow pane).
     pub fn max_width(mut self, width: f32) -> Self {
         self.max_width = Some(width);
+        self
+    }
+
+    /// What tells what it reads from another of its name, if one has it, in
+    /// its tooltip ([`told_apart_tooltip`]).
+    pub fn about(mut self, about: Option<String>) -> Self {
+        self.about = about;
         self
     }
 }
@@ -771,7 +780,7 @@ impl<'a, M: Clone + 'a> From<PopupButton<'a, M>> for Element<'a, M> {
                     Some(Studio::BORDER_STRONG),
                 )
             });
-        name_tooltip(target, name)
+        told_apart_tooltip(target, name, b.about.as_deref())
     }
 }
 

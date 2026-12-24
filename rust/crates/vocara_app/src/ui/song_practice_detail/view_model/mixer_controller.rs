@@ -1323,7 +1323,7 @@ impl MixerController {
             trimmed
         };
         let bus = FxBus {
-            color_value: Some(practice.next_bus_color()),
+            color_value: Some(practice.next_bus_color_at(practice.fx_buses.len())),
             ..FxBus::new(new_id(), name, TrackFx::flat())
         };
         let id = bus.id.clone();
@@ -1661,28 +1661,29 @@ impl MixerController {
         Some(SaveRequest)
     }
 
-    /// Duplicates a bus (its chain, color, level, routing and solo/mute
-    /// state) and inserts the copy right after it, then selects it.
+    /// Duplicates a bus (its chain, level, routing and solo/mute state) and
+    /// inserts the copy right after it, then selects it. Its colour is the
+    /// next new bus's, as a take's copy has the next take's: the pair, side
+    /// by side, looked one bus.
     #[must_use = "the view model saves the edited model when it is Some"]
     pub fn duplicate_bus(&mut self, host: &mut dyn MixerHost, bus_id: &str) -> Option<SaveRequest> {
         let practice = host.practice()?;
         let src = practice.bus_by_id(Some(bus_id))?;
-        // Every field but the id and the name: a duplicate the user cannot
-        // hear is not a duplicate. `soloed` was the one left out, so
+        // Every field but those that tell it from its source (the id, the
+        // name and the colour): a duplicate the user cannot hear is not a
+        // duplicate. `soloed` was the one left out, so
         // duplicating a bus WHILE it was soloed produced a copy muted by the
         // solo it did not join — and duplicating a track (a struct copy) has
         // always carried it.
+        let at = practice.fx_buses.iter().position(|b| b.id == bus_id)? + 1;
         let copy = FxBus {
             id: new_id(),
             name: copy_name(&src.name, practice.fx_buses.iter().map(|b| b.name.as_str())),
+            color_value: Some(practice.next_bus_color_at(at)),
             ..(**src).clone()
         };
         let copy_id = copy.id.clone();
         let mut list = practice.fx_buses.clone();
-        let at = list
-            .iter()
-            .position(|b| b.id == bus_id)
-            .map_or(list.len(), |idx| idx + 1);
         list.insert(at, Arc::new(copy));
         let next = SongPractice {
             fx_buses: list,

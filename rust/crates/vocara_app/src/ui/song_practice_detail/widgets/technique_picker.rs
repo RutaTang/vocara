@@ -61,7 +61,7 @@ use crate::ui::core::widgets::focus_traversal::focus_scope;
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
 use crate::ui::core::widgets::studio_button::studio_button;
 use crate::ui::core::widgets::studio_hint::spinner;
-use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::core::widgets::studio_text::{line_width, studio_text};
 use crate::ui::core::widgets::text_field::text_input;
 use crate::ui::core::widgets::wrap::Wrap;
 use crate::ui::technique_library::technique_library_screen::{
@@ -511,24 +511,7 @@ fn technique_row(t: &Technique, highlighted: bool, added: bool) -> Element<'_, M
     )]
     .width(Length::Fill);
     if !t.tags.is_empty() {
-        // The first tags and how many more ([`tag_line`]), cut as every tag
-        // is (in the middle) where even they do not fit; every tag in a
-        // tooltip, as the name above it is. The whole list on one line was
-        // cut in the middle of a tag, its start and its end read as one
-        // list ("Classical · EVT · Vo…ue · Bright").
-        let whole = t.tags.join(" · ");
-        let line = studio_text(tag_line(&t.tags))
-            .size(theme::type_scale::LABEL)
-            .line_height(Pixels(14.0))
-            .color(Studio::TEXT_FAINT)
-            .ellipsis_middle();
-        labels = labels.push(if t.tags.len() > MAX_CHIPS {
-            material_tooltip(line, whole, 6.0)
-                .max_width(WHOLE_TAG_TIP_WIDTH)
-                .into()
-        } else {
-            with_whole_tag(line, &whole)
-        });
+        labels = labels.push(tag_line(&t.tags));
     }
     let mut content = row![
         icons::icon(Icon::Waypoints, 14.0, Studio::TEXT_SECONDARY),
@@ -557,16 +540,48 @@ fn technique_row(t: &Technique, highlighted: bool, added: bool) -> Element<'_, M
         .into()
 }
 
-/// What a row says of a technique's `tags`: the first [`MAX_CHIPS`] joined
-/// by " · ", then how many more ("Belt · Twang · Cry +19"), as a library
-/// card shows them.
-pub fn tag_line(tags: &[String]) -> String {
-    let first: Vec<&str> = tags.iter().take(MAX_CHIPS).map(String::as_str).collect();
-    match tags.len().saturating_sub(MAX_CHIPS) {
-        0 => first.join(" · "),
-        more => format!("{} +{more}", first.join(" · ")),
+/// A row's line of a technique's `tags`: the first [`MAX_CHIPS`] joined by
+/// " · ", then how many more ("Belt · Twang · Cry +19"), as a library card
+/// shows them; every tag in a tooltip where the line leaves some out. Tags
+/// too long for the row are cut at their end, before the count, which
+/// keeps its room: cut in the middle, the start of one tag and the end of
+/// another read as one ("Estill Voice Training · Contem…ech-level singing
+/// +19"). A tag alone is cut in the middle, as a tag is everywhere
+/// ([`with_whole_tag`]).
+fn tag_line(tags: &[String]) -> Element<'_, Message> {
+    let line = |content: String| {
+        studio_text(content)
+            .size(theme::type_scale::LABEL)
+            .line_height(Pixels(14.0))
+            .font(font::REGULAR)
+            .color(Studio::TEXT_FAINT)
+    };
+    let whole = tags.join(" · ");
+    let first = tags[..tags.len().min(MAX_CHIPS)].join(" · ");
+    let first = if tags.len() == 1 {
+        line(first).ellipsis_middle()
+    } else {
+        line(first).ellipsis(1)
+    };
+    let more = tags.len().saturating_sub(MAX_CHIPS);
+    if more == 0 {
+        return with_whole_tag(first, &whole);
     }
+    // The count stands over the end of the tags' own padding: in a row, laid
+    // out after them, it had what they left it.
+    let more = format!("+{more}");
+    let room = TAG_COUNT_GAP + line_width(&more, theme::type_scale::LABEL, font::REGULAR).ceil();
+    let line = stack![
+        container(first).padding(Padding::ZERO.right(room)),
+        container(line(more)).align_right(Length::Fill),
+    ];
+    material_tooltip(line, whole, 6.0)
+        .max_width(WHOLE_TAG_TIP_WIDTH)
+        .into()
 }
+
+/// The space between a row's tags and how many more there are.
+const TAG_COUNT_GAP: f32 = 4.0;
 
 /// What a row already marked where the picked one lands says.
 pub const ADDED: &str = "Added";
