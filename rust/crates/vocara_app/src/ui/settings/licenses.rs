@@ -133,6 +133,7 @@ use iced::{
     Background, Border, Color, Element, Length, Padding, Pixels, Shadow, Task, Theme, Vector,
 };
 use serde::Deserialize;
+use vocara_model::util::name::NameOrder;
 use vocara_services::update_check_service::UpdateCheckService;
 
 use crate::ui::core::motion::{Controller, Curve};
@@ -555,7 +556,7 @@ impl LicenseData {
             if Some(b) == first_package.as_ref() && a != b {
                 return std::cmp::Ordering::Greater;
             }
-            a.to_lowercase().cmp(&b.to_lowercase())
+            NameOrder::of(a).cmp(&NameOrder::of(b))
         });
         Self {
             licenses,
@@ -1450,9 +1451,13 @@ mod tests {
             entry(&["zeta"]),
             entry(&["Beta", "alpha"]),
             entry(&["alpha"]),
-            entry(&["Gamma"]),
+            entry(&["Gamma 10"]),
+            entry(&["Gamma 2"]),
         ]);
-        assert_eq!(data.packages(), ["zeta", "alpha", "Beta", "Gamma"]);
+        assert_eq!(
+            data.packages(),
+            ["zeta", "alpha", "Beta", "Gamma 2", "Gamma 10"]
+        );
         assert_eq!(data.licenses_of("alpha").len(), 2);
         assert_eq!(data.licenses_of("zeta").len(), 1);
         assert!(data.licenses_of("nope").is_empty());

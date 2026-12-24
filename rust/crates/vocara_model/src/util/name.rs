@@ -7,6 +7,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
+use unicode_normalization::char::canonical_combining_class;
 use unicode_normalization::UnicodeNormalization;
 
 use super::dart_string;
@@ -91,6 +92,76 @@ fn spaced(name: &str) -> String {
 /// "Lead vox".
 pub fn same_name(a: &str, b: &str) -> bool {
     name_key(a) == name_key(b)
+}
+
+/// Where a name stands in a list read by name, as the Finder lists files:
+/// whatever its case and its accents ("Émission" by "Edge", not after
+/// "Vocal fry"), its numbers by their value ("Drill 2" before "Drill 10"),
+/// the spaces before the punctuation, that before the digits and those
+/// before the letters. Names that read alike stand by their very
+/// characters, so a list has one order whatever it was read in.
+///
+/// Ours on every platform rather than the system's own comparison: the
+/// order is the same on each device the library syncs to, and the tests see
+/// the one the app shows. What it does not know is a language's own
+/// alphabet: a Chinese name stands by its characters' code points, after
+/// the Latin ones, not by its reading.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct NameOrder {
+    reads: Vec<Reads>,
+    name: String,
+}
+
+/// A piece of a name as [`NameOrder`] reads it, in the order they stand.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Reads {
+    Space,
+    /// Punctuation or a symbol.
+    Mark(char),
+    /// A run of digits without its leading zeros: the longer is the larger
+    /// number, and of one length the digits decide.
+    Number(usize, String),
+    Letter(char),
+}
+
+impl NameOrder {
+    pub fn of(name: &str) -> NameOrder {
+        let mut reads = Vec::new();
+        let mut digits: Option<String> = None;
+        let number = |digits: String| {
+            let value = digits.trim_start_matches('0');
+            Reads::Number(value.len(), value.to_string())
+        };
+        // Compatibility forms too: a full-width "Ａ" stands by "A".
+        for c in fold_case(spaced(name).nfkd()).chars() {
+            if c.is_ascii_digit() {
+                digits.get_or_insert_default().push(c);
+                continue;
+            }
+            // An accent, which its letter stands without.
+            if canonical_combining_class(c) != 0 {
+                continue;
+            }
+            reads.extend(digits.take().map(number));
+            match c {
+                ' ' => reads.push(Reads::Space),
+                // The letters no decomposition gives their base for.
+                'ı' => reads.push(Reads::Letter('i')),
+                'ø' => reads.push(Reads::Letter('o')),
+                'ł' => reads.push(Reads::Letter('l')),
+                'đ' => reads.push(Reads::Letter('d')),
+                'æ' => reads.extend(['a', 'e'].map(Reads::Letter)),
+                'œ' => reads.extend(['o', 'e'].map(Reads::Letter)),
+                c if c.is_alphanumeric() => reads.push(Reads::Letter(c)),
+                c => reads.push(Reads::Mark(c)),
+            }
+        }
+        reads.extend(digits.map(number));
+        NameOrder {
+            reads,
+            name: name.to_string(),
+        }
+    }
 }
 
 /// The name of a copy of what is named `source`, beside the names `taken`:
@@ -216,6 +287,43 @@ mod tests {
         ] {
             assert!(!same_name(a, b), "{a:?} and {b:?}");
         }
+    }
+
+    #[test]
+    fn names_stand_as_the_finder_lists_them() {
+        let listed = [
+            "(untitled)",
+            "2 octaves",
+            "10 octaves",
+            "Ａria",
+            "Belt",
+            "belt",
+            "Belt 2",
+            "BELT 10",
+            "Belt high",
+            "Drill",
+            // One number, however it is written: by its characters.
+            "Drill 02",
+            "Drill 2",
+            "Drill 10",
+            "Drill 10b",
+            "Drill 100000000000000000000000",
+            "Edge",
+            "Émission",
+            "E\u{301}mission 2",
+            "Falsetto",
+            "\u{152}uvre",
+            "Ofen",
+            "Øre",
+            "Straße",
+            "Strasse 2",
+            "Vocal fry",
+            "情歌",
+        ];
+        let mut sorted = listed;
+        sorted.reverse();
+        sorted.sort_by_key(|n| NameOrder::of(n));
+        assert_eq!(sorted, listed);
     }
 
     #[test]

@@ -28,7 +28,7 @@ use vocara_model::models::technique::Technique;
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::dart_string;
 use vocara_model::util::id::new_id;
-use vocara_model::util::name::{one_line, same_name};
+use vocara_model::util::name::{one_line, same_name, NameOrder};
 use vocara_services::audio_file_service::AudioFileError;
 use vocara_services::technique_media_service::TechniqueMediaFiles;
 use vocara_store::repositories::TechniqueRepository;
@@ -427,10 +427,11 @@ impl TechniqueLibraryViewModel {
         self.query = q;
     }
 
-    /// All tags in the library with their counts, alphabetically. Used for
-    /// the tag filter. Tags are folded case-insensitively (so "EVT" and
-    /// "evt" are one entry), each technique counted once per tag (as
-    /// `parseCommaList` dedupes tags within a single technique). An entry
+    /// All tags in the library with their counts, by name ([`NameOrder`], as
+    /// the technique picker lists its techniques). Used for the tag filter.
+    /// Tags are folded case-insensitively (so "EVT" and "evt" are one
+    /// entry), each technique counted once per tag (as `parseCommaList`
+    /// dedupes tags within a single technique). An entry
     /// reads as its most common spelling, the first of those alphabetically
     /// on a tie, so it matches most cards whatever order they came in (the
     /// first-seen spelling made it depend on which technique came first).
@@ -470,7 +471,7 @@ impl TechniqueLibraryViewModel {
                 })
             })
             .collect();
-        facets.sort_by(|a, b| compare_utf16(&fold(&a.tag), &fold(&b.tag)));
+        facets.sort_by_cached_key(|f| NameOrder::of(&f.tag));
         facets
     }
 
