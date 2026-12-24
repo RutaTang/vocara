@@ -58,6 +58,8 @@ struct Window {
     renderer: Renderer,
     cache: user_interface::Cache,
     size: Size,
+    /// Its scale factor: how many pixels a point is drawn on.
+    scale: f32,
     cursor: Point,
     board: Board,
     pixels: Vec<u8>,
@@ -76,6 +78,7 @@ impl Window {
             renderer,
             cache: user_interface::Cache::default(),
             size,
+            scale: 1.0,
             cursor: Point::new(-100.0, -100.0),
             board: Board::default(),
             pixels: Vec::new(),
@@ -177,8 +180,11 @@ impl Window {
             cursor,
         );
         self.pixels = self.renderer.screenshot(
-            Size::new(self.size.width as u32, self.size.height as u32),
-            1.0,
+            Size::new(
+                (self.size.width * self.scale) as u32,
+                (self.size.height * self.scale) as u32,
+            ),
+            self.scale,
             BACKGROUND,
         );
         self.cache = ui.into_cache();
@@ -188,7 +194,7 @@ impl Window {
 
     /// The color drawn at pixel `(x, y)`.
     fn pixel(&self, x: u32, y: u32) -> Color {
-        let i = ((y * self.size.width as u32 + x) * 4) as usize;
+        let i = ((y * (self.size.width * self.scale) as u32 + x) * 4) as usize;
         let p = &self.pixels[i..i + 4];
         Color::from_rgba8(p[0], p[1], p[2], f32::from(p[3]) / 255.0)
     }
@@ -267,18 +273,111 @@ fn item_point(anchor: Point, count: usize, index: usize, window: Size) -> Point 
 // ------------------------------------------------------------------ caret
 
 #[test]
-fn the_caret_is_two_pixels_wide_a_pixel_taller_each_way_and_never_left_of_the_text() {
+fn the_caret_is_two_pixels_wide_a_pixel_taller_each_way_and_after_the_last_letter() {
+    for scale in [1.0, 2.0] {
+        caret::set_scale_factor(scale);
+        // Centred on the edge between two letters, and before the first.
+        let r = caret::rect(10.0, 40.0, 0.0, 14.0, 100.0);
+        assert_eq!((r.x, r.y, r.width, r.height), (9.0, -1.0, 2.0, 16.0));
+        assert_eq!(caret::rect(0.0, 40.0, 0.0, 14.0, 100.0).x, -1.0);
+        assert_eq!(caret::rect(0.0, 0.0, 0.0, 14.0, 100.0).x, -1.0);
+        // From the last letter's edge on, after it.
+        assert_eq!(caret::rect(40.0, 40.0, 0.0, 14.0, 100.0).x, 40.0);
+        // Never right of the text's box less the caret's room.
+        assert_eq!(caret::rect(120.0, 40.0, 0.0, 14.0, 100.0).x, 100.0);
+    }
     caret::set_scale_factor(1.0);
-    // At the start of the text: 2 device pixels left would be left of it.
-    let r = caret::rect(0.0, 0.0, 14.0, 100.0);
-    assert_eq!((r.x, r.y, r.width, r.height), (0.0, -1.0, 2.0, 16.0));
-    // Elsewhere, 2 device pixels left of the glyph edge...
-    assert_eq!(caret::rect(10.0, 0.0, 14.0, 100.0).x, 8.0);
-    // ...which on a Retina screen is one point.
-    caret::set_scale_factor(2.0);
-    assert_eq!(caret::rect(10.0, 0.0, 14.0, 100.0).x, 9.0);
-    // Never right of the text's box less the caret's room.
-    assert_eq!(caret::rect(120.0, 0.0, 14.0, 100.0).x, 100.0);
+}
+
+/// Two device pixels left of the glyph edge, the caret at the end of
+/// "drill" covered all of its last "l" at 1x, and the text read "dril"; at
+/// the start of "lamp" it covered the "l" at 1x and 2x. A field, and a
+/// multi-line one's two lines, with the caret at every place in them: what
+/// it covers is never much more than half of an "l" (a 2 px caret on whole
+/// pixels is up to half a pixel off the 2 px between two of them), and
+/// after the last letter of a line nothing at all.
+#[test]
+fn the_caret_covers_no_letter_beside_it() {
+    // How much is drawn at a pixel, 0 to 1.
+    let ink = |c: Color| (c.r + c.g + c.b) / 3.0;
+    let at = Point::new(TEXT_X + 60.0, MIDDLE);
+    let home = || {
+        let mut start = vec![Event::Keyboard(keyboard::Event::ModifiersChanged(
+            keyboard::Modifiers::COMMAND,
+        ))];
+        start.extend([key(Named::ArrowUp), key(Named::ArrowLeft)]);
+        start.push(Event::Keyboard(keyboard::Event::ModifiersChanged(
+            keyboard::Modifiers::default(),
+        )));
+        start
+    };
+    for scale in [1.0, 2.0] {
+        caret::set_scale_factor(scale);
+        // The ink under the caret, over an "l"'s, at every place in `text`.
+        let covered = |text: &str, multi_line: bool| -> Vec<f32> {
+            let mut window = window();
+            window.scale = scale;
+            let mut content = Content::with_text(text);
+            let t0 = tick();
+            let mut frame = |window: &mut Window, events: &[Event], now: Instant| {
+                if multi_line {
+                    for message in window.run(prose(&content, false), at, events, now).0 {
+                        if let Msg::Edit(action) = message {
+                            content.perform(action);
+                        }
+                    }
+                } else {
+                    window.run(field(text), at, events, now);
+                }
+            };
+            frame(&mut window, &click(), t0);
+            frame(&mut window, &home(), t0 + 1000 * MS);
+            let (w, h) = ((300.0 * scale) as u32, (LINE_TOP + 3.0 * LINE) * scale);
+            let shot = |window: &Window| -> Vec<Color> {
+                (((LINE_TOP - 2.0) * scale) as u32..h as u32)
+                    .flat_map(|y| (((TEXT_X - 5.0) * scale) as u32..w).map(move |x| (x, y)))
+                    .map(|(x, y)| window.pixel(x, y))
+                    .collect()
+            };
+            (0..=text.chars().count() as u32)
+                .map(|place| {
+                    let now = t0 + (2000 + place * 2000) * MS;
+                    if place > 0 {
+                        frame(&mut window, &[key(Named::ArrowRight)], now);
+                    }
+                    // Shown, then hidden by its blink.
+                    let now = now + 1000 * MS;
+                    frame(&mut window, &[], now);
+                    let shown = shot(&window);
+                    frame(&mut window, &[], now + 500 * MS);
+                    let hidden = shot(&window);
+                    let under: Vec<f32> = shown
+                        .iter()
+                        .zip(&hidden)
+                        .filter(|(shown, hidden)| shown != hidden)
+                        .map(|(_, hidden)| ink(*hidden))
+                        .collect();
+                    assert!(!under.is_empty(), "{text:?} at {place}: no caret");
+                    // Over the field's fill, which the caret's ends, taller
+                    // than any letter, always cover.
+                    let fill = under.iter().copied().fold(f32::INFINITY, f32::min);
+                    // An "l": its stem about 1.1 points wide, 10 tall.
+                    under.iter().map(|ink| ink - fill).sum::<f32>() / (scale * scale * 1.1 * 10.0)
+                })
+                .collect()
+        };
+        for (text, multi_line) in [("drill", false), ("lamp ill", false), ("drill\nlill", true)] {
+            let covered = covered(text, multi_line);
+            for (place, covered) in covered.iter().enumerate() {
+                let last = matches!(text.chars().nth(place), None | Some('\n'));
+                let most = if last { 0.02 } else { 0.6 };
+                assert!(
+                    *covered <= most,
+                    "{covered} of an l in {text:?} at {place}, {scale}x, multi-line {multi_line}"
+                );
+            }
+        }
+    }
     caret::set_scale_factor(1.0);
 }
 
@@ -286,11 +385,11 @@ fn the_caret_is_two_pixels_wide_a_pixel_taller_each_way_and_never_left_of_the_te
 fn a_focused_field_draws_flutters_caret_over_its_text_and_blinks_it() {
     let mut window = window();
     let start = Instant::now();
-    // A click puts the caret at the start of an empty field.
+    // A click puts the caret at the start of an empty field, centred on it.
     window.run(field(""), Point::new(150.0, MIDDLE), &click(), start);
     let t0 = Instant::now();
     window.run(field(""), Point::new(150.0, MIDDLE), &[], t0 + 100 * MS);
-    let (x, top) = (TEXT_X as u32, LINE_TOP as u32);
+    let (x, top) = (TEXT_X as u32 - 1, LINE_TOP as u32);
     // Two pixels of the accent, from a pixel above the line to a pixel
     // below it, round at the ends.
     for y in top + 1..top + LINE as u32 - 1 {
@@ -363,14 +462,14 @@ fn a_carets_blink_restarts_when_its_click_or_key_is_handled() {
 }
 
 #[test]
-fn the_caret_sits_two_pixels_left_of_the_glyph_edge_over_the_glyphs() {
+fn the_caret_sits_on_the_glyph_edge_over_the_glyphs() {
     caret::set_scale_factor(1.0);
     let mut window = window();
     // Between the two W's, whose diagonals reach the edge between them.
     let edge = TEXT_X + width("W");
     window.run(field("WW"), Point::new(edge, MIDDLE), &click(), tick());
     window.run(field("WW"), Point::new(edge, MIDDLE), &[], tick());
-    let left = (edge - 2.0).round() as u32;
+    let left = (edge - 1.0).round() as u32;
     for y in LINE_TOP as u32 + 1..(LINE_TOP + LINE) as u32 - 1 {
         // Painted over the text (`paintCursorAboveText`): the accent,
         // whatever the glyphs drew there.
@@ -1208,7 +1307,7 @@ fn a_multi_line_field_draws_the_caret_on_its_line() {
         }
     }
     window.run(prose(&content, false), at, &[], tick());
-    let x = (TEXT_X + width("two") - 2.0).round() as u32;
+    let x = (TEXT_X + width("two")).round() as u32;
     let top = (LINE_TOP + LINE) as u32;
     for y in top + 1..top + LINE as u32 - 1 {
         assert!(near(window.pixel(x, y), Studio::ACCENT), "({x}, {y})");
@@ -1262,7 +1361,7 @@ fn a_multi_line_fields_caret_and_selection_lie_on_skparagraphs_lines() {
     let after = Point::new(TEXT_X + 150.0, top + line / 2.0);
     edit_at_1_4(&mut window, &mut content, after, &click());
     edit_at_1_4(&mut window, &mut content, after, &[]);
-    let x = (TEXT_X + width("end") - 2.0).round() as u32;
+    let x = (TEXT_X + width("end")).round() as u32;
     for y in top as u32 + 1..(top + line) as u32 - 1 {
         assert!(near(window.pixel(x, y), Studio::ACCENT), "({x}, {y})");
     }
@@ -1367,9 +1466,9 @@ fn filler() -> String {
 }
 
 /// Where the caret at the end of `text` is revealed: its right edge (2 px
-/// wide, 2 device pixels left of the glyph edge, on a pixel) on the box's.
+/// wide, from the glyph edge on, on a pixel) on the box's.
 fn revealed_end(text: &str) -> f32 {
-    let left = (TEXT_X + width(text) - 2.0).round() - TEXT_X;
+    let left = (TEXT_X + width(text)).round() - TEXT_X;
     left + caret::WIDTH - BOX
 }
 
