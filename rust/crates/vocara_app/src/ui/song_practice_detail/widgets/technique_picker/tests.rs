@@ -130,16 +130,6 @@ fn a_long_tag_list_shows_its_first_tags_and_how_many_more() {
         "Supercalifragilistic tag name here",
         "Bright",
     ];
-    let owned = |tags: &[&str]| -> Vec<String> { tags.iter().map(|t| t.to_string()).collect() };
-    assert_eq!(
-        tag_line(&owned(&tags)),
-        "Classical \u{b7} EVT \u{b7} Voice quality +2"
-    );
-    assert_eq!(
-        tag_line(&owned(&tags[..3])),
-        "Classical \u{b7} EVT \u{b7} Voice quality"
-    );
-    assert_eq!(tag_line(&owned(&["EVT"])), "EVT");
     let picker = loaded(Some(vec![
         technique("t1", "Twang", &[], &tags),
         technique("t2", "Belt", &[], &["EVT"]),
@@ -149,14 +139,83 @@ fn a_long_tag_list_shows_its_first_tags_and_how_many_more() {
         confirm_dialog::testing::show(&mut ui);
         ui.find(label).expect(label).bounds()
     };
-    let long = at("Classical \u{b7} EVT \u{b7} Voice quality +2");
+    let long = at("Classical \u{b7} EVT \u{b7} Voice quality");
+    let more = at("+2");
+    assert!(
+        close(more.x, long.x + long.width + TAG_COUNT_GAP) && more.y == long.y,
+        "right after them: {long:?}, {more:?}"
+    );
     let short = at("EVT");
     let size = iced::Size::new(1024.0, 768.0);
     assert!(tip_fades_in(size, long.center(), || picker.view()), "more");
+    assert!(tip_fades_in(size, more.center(), || picker.view()), "more");
     assert!(
         !tip_fades_in(size, short.center(), || picker.view()),
         "whole"
     );
+}
+
+/// Within a pixel (a count's room is a whole number of them).
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() <= 1.0
+}
+
+// Three long tags were cut in the middle, so the start of one and the end
+// of another read as one tag ("Estill Voice Training · Contem…ech-level
+// singing +19"). They are cut at their end, with how many more whole after
+// them, on the narrowest row too: one already added, over a scrollbar.
+#[test]
+fn a_row_with_no_room_for_its_first_tags_cuts_them_at_their_end() {
+    crate::ui::core::theme::font::install();
+    let first = [
+        "Estill Voice Training",
+        "Contemporary commercial music",
+        "Speech-level singing",
+    ];
+    let more: Vec<String> = (0..19).map(|i| format!("Tag {i}")).collect();
+    let tags: Vec<&str> = first
+        .into_iter()
+        .chain(more.iter().map(String::as_str))
+        .collect();
+    let mut techniques = vec![technique("t0", "Belt", &[], &tags)];
+    techniques.extend((1..30).map(|i| technique(&format!("t{i}"), "Twang", &[], &["EVT"])));
+    for added in [false, true] {
+        let mut picker = loaded(Some(techniques.clone()));
+        if added {
+            picker = picker.marked(["t0".to_string()]);
+        }
+        let mut ui = iced_test::simulator(picker.view());
+        confirm_dialog::testing::show(&mut ui);
+        let whole = first.join(" \u{b7} ");
+        let line = ui.find(whole.as_str()).expect("the tags").bounds();
+        let mut shown = String::new();
+        let _ = ui.find(|c: iced_test::selector::Candidate<'_>| {
+            if let iced_test::selector::Candidate::Text { content, .. } = &c {
+                if content.starts_with("Estill") && content.contains('\u{2026}') {
+                    shown = content.to_string();
+                }
+            }
+            None::<iced_test::selector::Target>
+        });
+        let kept = shown.strip_suffix('\u{2026}').expect("cut at the end");
+        assert!(
+            whole.starts_with(kept) && kept.len() > first[0].len(),
+            "{shown}"
+        );
+        let count = ui.find("+19").expect("the count").bounds();
+        let width = line_width("+19", theme::type_scale::LABEL, font::REGULAR);
+        assert!(close(count.width, width), "whole: {count:?}");
+        assert!(count.x >= line.x + line.width, "{line:?}, {count:?}");
+        let end = if added {
+            ui.find(ADDED).expect("the row's end").bounds().x
+        } else {
+            (1024.0 + WIDTH) / 2.0
+        };
+        assert!(
+            count.x + count.width < end,
+            "{count:?} in the row, to {end}"
+        );
+    }
 }
 
 // --------------------------------------------------------- the search
