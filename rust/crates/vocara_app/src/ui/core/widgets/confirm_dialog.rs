@@ -1652,6 +1652,8 @@ pub(crate) mod testing {
         pub covered: bool,
         /// How long it takes to draw a frame.
         pub draw: Duration,
+        /// Whether something else keeps it drawing, one frame after another.
+        pub busy: bool,
         /// Whether the platform tells when a button went down (macOS), or an
         /// event is timed as it is handled.
         pub timed: bool,
@@ -1669,6 +1671,7 @@ pub(crate) mod testing {
                 redraw_at: None,
                 covered: false,
                 draw: Duration::ZERO,
+                busy: false,
                 timed: false,
             }
         }
@@ -1692,6 +1695,9 @@ pub(crate) mod testing {
             iced_winit::occlusion::with(covered, || self.hand_in(&[frame], at, false));
             self.now = at + self.draw;
             self.drew = true;
+            if self.busy {
+                self.next = Some(self.now);
+            }
             true
         }
 
@@ -2643,6 +2649,37 @@ mod tests {
             }
         }
         assert!(most <= 3, "{most} clicks");
+    }
+
+    /// Somebody who clicks a button in a dialog once a second, each frame
+    /// taking 0.4 s, whether or not something else keeps the window drawing,
+    /// gets an answer in: each click that came before the dialog had settled
+    /// around the last put it off by another whole double click, and it was
+    /// deaf for as long as they went on.
+    #[test]
+    fn a_dialog_on_slow_frames_answers_a_click_a_second() {
+        let ms = Duration::from_millis;
+        let state = DialogState::new(ConfirmDialog::new("Delete?"));
+        let (_, delete) = buttons(&state);
+        let t0 = iced::time::Instant::now();
+        // Handled up to two frames late, where the platform does not tell
+        // when a click came.
+        for (timed, most) in [(true, 2), (false, 4)] {
+            for (opened, busy) in [(true, true), (true, false), (false, true), (false, false)] {
+                for first in (0..1000).step_by(25).map(ms) {
+                    let mut window = live(&state, delete, t0, opened);
+                    (window.draw, window.timed, window.busy) = (ms(400), timed, busy);
+                    let clicks = (0..10u32)
+                        .find(|n| !window.click(t0 + first + ms(1000) * *n).is_empty())
+                        .map(|n| n + 1);
+                    assert!(
+                        clicks.is_some_and(|clicks| clicks <= most),
+                        "answered click {clicks:?}, the first {first:?} on, timed: {timed}, \
+                         opened by a click: {opened}, busy: {busy}"
+                    );
+                }
+            }
+        }
     }
 
     /// A click that came too soon asked for the frame at which the dialog
