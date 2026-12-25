@@ -2995,6 +2995,45 @@ fn a_drop_with_no_supported_audio_says_so() {
     assert_eq!(h.files.imports.load(Ordering::SeqCst), 0);
 }
 
+// The takes lit up for a .pdf, a .lrc and, while the song took no import,
+// for audio too, which they then refused.
+#[test]
+fn a_lane_lights_up_only_for_a_drag_it_takes() {
+    let analyze = GatedAnalyze::new();
+    let mut h = Harness::open(Setup {
+        analyze: analyze.analyzer(),
+        ..Setup::default()
+    });
+    let lane = lane_at(&h, "Take 1");
+    let hint = "Drag a backing track here, or click to browse";
+    let backing = h.find(hint).expect("the hint").bounds().center();
+    // The zone lit by a drag of `path` at `at`.
+    let lit = |h: &mut Harness, at: Point, path: &str| {
+        let messages: Vec<Message> = {
+            let mut ui = h.ui();
+            ui.point_at(at);
+            let _ = ui.simulate([IcedEvent::Window(window::Event::FileHovered(path.into()))]);
+            ui.into_messages().collect()
+        };
+        h.feed(messages);
+        h.screen.drop_hover.take()
+    };
+    let take = Some(DropZone::Take("t1".into()));
+    assert_eq!(lit(&mut h, lane, "/src/a.wav"), take);
+    assert_eq!(lit(&mut h, backing, "/src/a.MP3"), Some(DropZone::Backing));
+    for path in ["/src/a.pdf", "/src/a.lrc", "/src/a.opus"] {
+        assert_eq!(lit(&mut h, lane, path), None, "{path}");
+        assert_eq!(lit(&mut h, backing, path), None, "{path}");
+    }
+    // One import at a time.
+    h.drop_at(lane, &["/src/a.wav"]);
+    h.pump_until(|_| analyze.parked() == 1);
+    assert_eq!(lit(&mut h, lane, "/src/b.wav"), None);
+    analyze.release_last();
+    h.settle();
+    assert_eq!(lit(&mut h, lane, "/src/b.wav"), take);
+}
+
 // The lyrics Focus view covers the page's toolbar as one opaque layer: with
 // the content view no longer moving the window by itself, the window could
 // not be moved while it showed.

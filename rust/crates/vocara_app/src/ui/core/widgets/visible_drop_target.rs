@@ -30,22 +30,30 @@
 //! where no target did: the copy badge shows only over a target, and a drop
 //! anywhere else slides back to where it came from.
 //!
+//! A target says which files it takes ([`VisibleDropTarget::takes`]), and
+//! lights up only for a drag that holds one: the takes lit up for a .pdf
+//! they then refused. A drop of others still arrives, for the page to say
+//! why nothing came of it.
+//!
 //! A target that takes a drop claims it (it captures the drop's events), and
 //! so does a disabled one the drop lands on: [`unclaimed_drop`] around a
 //! page then tells a drop that missed every target, which the page says in
 //! words (where its drops go) rather than letting it go without one.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use iced::{mouse, window, Element, Event, Rectangle};
+use iced::widget::{container, Space};
+use iced::{mouse, window, Element, Event, Length, Rectangle};
 
 use super::wrap::Wrap;
+use crate::ui::core::theme::{alpha, boxed, Studio};
 
 /// `VisibleDropTarget(onDrop: ..., child: ...)`; see [`visible_drop_target`].
 pub struct VisibleDropTarget<'a, M> {
     content: Element<'a, M>,
     on_drop: Box<dyn Fn(Vec<PathBuf>) -> M + 'a>,
     on_hover: Option<Box<dyn Fn(bool) -> M + 'a>>,
+    takes: Box<dyn Fn(&Path) -> bool + 'a>,
     enable: bool,
 }
 
@@ -59,14 +67,38 @@ pub fn visible_drop_target<'a, M>(
         content: content.into(),
         on_drop: Box::new(on_drop),
         on_hover: None,
+        takes: Box::new(|_| true),
         enable: true,
     }
+}
+
+/// The highlight over a surface a drag would drop on: an accent wash with an
+/// inset 1 px accent outline.
+pub fn drop_highlight<'a, M: 'a>() -> Element<'a, M> {
+    container(Space::new())
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_| {
+            boxed(
+                Some(alpha(Studio::ACCENT, 0.06)),
+                0.0,
+                Some(alpha(Studio::ACCENT, 0.6)),
+            )
+        })
+        .into()
 }
 
 impl<'a, M> VisibleDropTarget<'a, M> {
     /// Whether a drag over it is one it would take, as that changes.
     pub fn on_hover(mut self, on_hover: impl Fn(bool) -> M + 'a) -> Self {
         self.on_hover = Some(Box::new(on_hover));
+        self
+    }
+
+    /// Which files it takes (any, unless told): a drag that holds none of
+    /// them is no hover.
+    pub fn takes(mut self, takes: impl Fn(&Path) -> bool + 'a) -> Self {
+        self.takes = Box::new(takes);
         self
     }
 
@@ -82,9 +114,9 @@ impl<'a, M> VisibleDropTarget<'a, M> {
 #[derive(Debug, Default)]
 pub struct DropState {
     hover: bool,
-    /// A file is dragged over the window: from its hover until it is
+    /// The files dragged over the window: from their hover until they are
     /// dropped or the drag leaves.
-    dragged: bool,
+    dragged: Vec<PathBuf>,
     /// A drop's files are arriving (one `FileDropped` each).
     dropping: bool,
     /// Whether the drop arriving is one this target takes.
@@ -116,6 +148,7 @@ impl<'a, M: 'a> From<VisibleDropTarget<'a, M>> for Element<'a, M> {
             content,
             on_drop,
             on_hover,
+            takes,
             enable,
         } = target;
         Wrap::<M, DropState>::new(
@@ -133,6 +166,7 @@ impl<'a, M: 'a> From<VisibleDropTarget<'a, M>> for Element<'a, M> {
                             shell.publish(f(hover));
                         }
                     };
+                let wanted = |state: &DropState| state.dragged.iter().any(|path| takes(path));
                 // The files of one drop arrive back to back; the first other
                 // event ends the drop.
                 if state.dropping && ends_drop(event) {
@@ -152,23 +186,27 @@ impl<'a, M: 'a> From<VisibleDropTarget<'a, M>> for Element<'a, M> {
                     return;
                 }
                 match event {
-                    Event::Window(window::Event::FileHovered(_)) => {
-                        state.dragged = true;
-                        set_hover(state, reaches(bounds, cursor), shell);
+                    Event::Window(window::Event::FileHovered(path)) => {
+                        if !state.dragged.contains(path) {
+                            state.dragged.push(path.clone());
+                        }
+                        let hover = reaches(bounds, cursor) && wanted(state);
+                        set_hover(state, hover, shell);
                     }
                     // The pointer moving under the file dragged in: the
                     // highlight follows it.
                     Event::Mouse(mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft)
-                        if state.dragged =>
+                        if !state.dragged.is_empty() =>
                     {
-                        set_hover(state, reaches(bounds, cursor), shell);
+                        let hover = reaches(bounds, cursor) && wanted(state);
+                        set_hover(state, hover, shell);
                     }
                     Event::Window(window::Event::FilesHoveredLeft) => {
-                        state.dragged = false;
+                        state.dragged.clear();
                         set_hover(state, false, shell);
                     }
                     Event::Window(window::Event::FileDropped(path)) => {
-                        state.dragged = false;
+                        state.dragged.clear();
                         if !state.dropping {
                             state.dropping = true;
                             state.reached = reaches(bounds, cursor);
@@ -186,7 +224,7 @@ impl<'a, M: 'a> From<VisibleDropTarget<'a, M>> for Element<'a, M> {
                 // While a file hovers, a drop where the cursor is would be
                 // this target's: the drag is told so, and is told "none"
                 // where no target says it (`iced_winit::drag_operation`).
-                if state.dragged && reaches(bounds, cursor) {
+                if !state.dragged.is_empty() && reaches(bounds, cursor) {
                     iced_winit::drag_operation::reached();
                 }
             }),
@@ -400,6 +438,42 @@ mod tests {
                 Msg::Hover(false),
             ]
         );
+    }
+
+    // The takes lit up for a .pdf or a .lrc, which they then refused.
+    #[test]
+    fn a_target_lights_up_only_for_a_drag_with_a_file_it_takes() {
+        let target = || {
+            visible_drop_target(Space::new().width(300).height(200), Msg::Drop)
+                .takes(|path| path.extension().is_some_and(|e| e == "wav"))
+                .on_hover(Msg::Hover)
+        };
+        let over = Point::new(100.0, 100.0);
+        let mut ui = iced_test::simulator(container(target()));
+        drop_at(&mut ui, over, &["/a.pdf", "/a.lrc"]);
+        // The drop comes all the same, for the page to say why not.
+        assert_eq!(
+            ui.into_messages().collect::<Vec<_>>(),
+            vec![Msg::Drop(vec!["/a.pdf".into(), "/a.lrc".into()])]
+        );
+        let mut ui = iced_test::simulator(container(target()));
+        drop_at(&mut ui, over, &["/a.pdf", "/a.wav"]);
+        assert_eq!(
+            ui.into_messages().collect::<Vec<_>>(),
+            vec![
+                Msg::Hover(true),
+                Msg::Hover(false),
+                Msg::Drop(vec!["/a.pdf".into(), "/a.wav".into()])
+            ]
+        );
+        // The pointer brought over it under the files dragged in.
+        for (file, lit) in [("/a.pdf", vec![]), ("/a.wav", vec![Msg::Hover(true)])] {
+            let mut ui = iced_test::simulator(container(target()));
+            ui.point_at(Point::new(500.0, 100.0));
+            let _ = ui.simulate([Event::Window(window::Event::FileHovered(file.into()))]);
+            move_to(&mut ui, over);
+            assert_eq!(ui.into_messages().collect::<Vec<_>>(), lit, "{file}");
+        }
     }
 
     /// What a drag hovering at `at` is told, after the update for its move

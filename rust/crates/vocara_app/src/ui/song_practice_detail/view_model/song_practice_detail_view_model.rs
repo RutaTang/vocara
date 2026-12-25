@@ -2992,16 +2992,24 @@ impl SongPracticeDetailViewModel {
         (refused, self.finish())
     }
 
-    fn refuses_structural_edit(&mut self) -> bool {
-        let why = if let Some(wait) = take_wait(&self.recording) {
-            wait
+    /// What a structural edit asked for now has to wait for, in the words
+    /// [`Self::refuse_structural_edit`] says.
+    pub fn structural_edit_wait(&self) -> Option<&'static str> {
+        if let Some(wait) = take_wait(&self.recording) {
+            Some(wait)
         } else if self.take_in_flight() {
-            "Stop recording first."
+            Some("Stop recording first.")
         } else if self.is_separating() {
-            "Wait for the separation to finish."
+            Some("Wait for the separation to finish.")
         } else if self.busy() {
-            "Wait for the current edit to finish."
+            Some("Wait for the current edit to finish.")
         } else {
+            None
+        }
+    }
+
+    fn refuses_structural_edit(&mut self) -> bool {
+        let Some(why) = self.structural_edit_wait() else {
             return false;
         };
         self.c.toast(why);
