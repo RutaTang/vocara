@@ -530,6 +530,77 @@ fn sync_asks_for_no_space_where_nothing_can_play() {
     assert_eq!(hints(vec![take("t1", "Take 1")]), (true, true, false));
 }
 
+// It said so, and its Tap stamped the lines all the same, 0:00 over the time
+// each came with in the file they were imported from. So did a click on a
+// line, and in a song not playing yet Tap did it line after line.
+#[test]
+fn neither_tap_nor_a_click_takes_a_lines_time_while_no_song_runs() {
+    use vocara_model::models::lyric_line::LyricLine;
+    let to_sync = || {
+        Message::Lyrics(lyrics_panel::Message::SetLyricsMode(
+            lyrics_panel::LyricsMode::Sync,
+        ))
+    };
+    let lines = vec![
+        LyricLine::new("First line", Some(4000)),
+        LyricLine::new("Second line", None),
+        LyricLine::new("Third line", Some(9000)),
+    ];
+    for takes in [vec![], vec![take("t1", "Take 1")]] {
+        let plays = !takes.is_empty();
+        let mut p = practice(takes);
+        p.accompaniment = None;
+        p.lyrics = lines.clone();
+        let mut h = Harness::open(Setup {
+            practice: p,
+            ..Setup::default()
+        });
+        h.send(to_sync());
+        for label in ["Tap", "First line", "Second line", "Tap"] {
+            h.click(label);
+        }
+        h.settle();
+        assert_eq!(h.practice().lyrics, lines, "plays: {plays}");
+        assert_eq!(h.repo.stored().lyrics, lines, "plays: {plays}");
+    }
+}
+
+// Sync opened on lines all timed (an import's) stood on the first one, and a
+// Space meant to pause the song took its time. It says how to re-time a line
+// instead, and leaves Space to the song.
+#[test]
+fn sync_opened_on_lines_all_timed_leaves_them_so_and_says_how_to_re_time_one() {
+    use vocara_model::models::lyric_line::LyricLine;
+    let lines = vec![
+        LyricLine::new("First line", Some(100)),
+        LyricLine::new("Second line", Some(200)),
+    ];
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.lyrics = lines.clone();
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    h.send(Message::Lyrics(lyrics_panel::Message::SetLyricsMode(
+        lyrics_panel::LyricsMode::Sync,
+    )));
+    assert!(h.shows(lyrics_panel::SYNC_ALL_TIMED_HINT));
+    assert!(!h.shows(lyrics_panel::SYNC_HINT));
+    let mut ui = LiveUi::new(h.size);
+    for playing in [true, false, true] {
+        assert!(plays(&tap(&mut h, &mut ui, Named::Space)));
+        assert_eq!(h.vm().playback().is_playing(), playing);
+    }
+    h.click("Tap");
+    assert_eq!(h.practice().lyrics, lines);
+    // A click on the line re-times it, and it alone.
+    plays_to(&mut h, 300);
+    h.click("Second line");
+    assert!(plays(&tap(&mut h, &mut ui, Named::Space)));
+    let times: Vec<_> = h.practice().lyrics.iter().map(|l| l.time_ms).collect();
+    assert_eq!(times, [Some(100), Some(300)]);
+}
+
 // Escape left the lyrics editor but not Sync: there was no key out of it
 // but a click on Done or on Sync again. It is Sync's Done, a clip selected
 // or not: a take clicked to go back in it is selected, and Escape then only

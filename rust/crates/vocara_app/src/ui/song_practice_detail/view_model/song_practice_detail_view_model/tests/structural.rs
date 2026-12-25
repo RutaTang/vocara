@@ -274,7 +274,7 @@ fn a_failed_lyric_write_takes_the_engine_back_with_the_model() {
     // An import's save failed while a lyric stamp had moved the model on, so
     // it was not reverted; the stamp's failure then reverted the model to the
     // disk's, without the import's lane, but the engine kept playing it.
-    let (f, mut s) = Fixture::open(Setup::default());
+    let (f, mut s) = Fixture::open_in_song();
     let gate = Gate::new();
     f.repo.s().save_gate = Some(Arc::clone(&gate));
     let importing = s.call(|vm| vm.add_vocal_take("/src/new.wav"));
@@ -3812,7 +3812,7 @@ fn a_lyric_stamp_a_failed_save_could_not_revert_is_kept_for_the_next_tap() {
         s.act(|vm| vm.stamp_next_lyric());
         s.settle();
     }
-    let (f, mut s) = Fixture::open(Setup::default());
+    let (f, mut s) = Fixture::open_in_song();
     let call = s.call(|vm| vm.set_lyrics_text("a\nb\nc\nd"));
     s.await_reply(call);
     tap_at(&mut s, 1000);

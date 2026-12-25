@@ -823,8 +823,7 @@ impl SongPracticeDetailViewModel {
     /// Takes the disk's model back after a failed write. When that changes
     /// the lyrics, the sync cursor re-seeds on the disk's: on the first line
     /// still untimed there from `unsaved_from` on (a lost tap, or the first
-    /// line a lost clear or import had made untimed), else back on that line
-    /// itself (a lost re-time of a fully timed song).
+    /// line a lost clear or import had made untimed).
     pub(super) fn revert_to(&mut self, reloaded: Loaded<SongPractice>) {
         let before = self.c.lyrics().to_vec();
         self.c.reverts += 1;
@@ -852,12 +851,7 @@ impl SongPracticeDetailViewModel {
         if before == self.c.lyrics() {
             return;
         }
-        let from = unsaved.unwrap_or(0).min(self.c.lyrics().len());
-        let at = self
-            .c
-            .first_untimed_from(from)
-            .unwrap_or_else(|| self.c.words_from(from));
-        self.c.place_cursor(at);
+        self.c.place_cursor(unsaved.unwrap_or(0));
     }
 
     // --- The save chain ---------------------------------------------------------------

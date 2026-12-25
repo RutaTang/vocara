@@ -159,6 +159,7 @@ pub(super) fn panel_data<'a>(
         playable: vm
             .practice()
             .is_some_and(|p| p.plays_anything(vm.mixer().play_reference())),
+        times_lyrics: vm.times_lyrics(),
         selected_track: vm
             .practice()
             .and_then(|p| selected_track_ref(vm, p))

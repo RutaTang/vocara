@@ -250,6 +250,19 @@ fn search_key(text: &str) -> String {
     spaced(&folded)
 }
 
+/// `text` as it is read aloud: its words, whatever the case, the accents
+/// ([`search_key`]) and the punctuation they are written with. A text with no
+/// word in it ("***") is read as it stands.
+pub fn as_read(text: &str) -> String {
+    let key = search_key(text);
+    let words = spaced(&key.replace(|c: char| !(c.is_alphanumeric() || c == ' '), ""));
+    if words.is_empty() {
+        key
+    } else {
+        words
+    }
+}
+
 /// The name of a copy of what is named `source`, beside the names `taken`:
 /// "`source` copy", then "`source` copy 2", "`source` copy 3" and on, the
 /// first not taken (a duplicated bus's, a duplicated take's). Two
@@ -334,6 +347,21 @@ mod tests {
         assert!(matches!(without_breaks("Take 1"), Cow::Borrowed("Take 1")));
         // Tabs and other spaces stay inside; only the ends are trimmed.
         assert_eq!(one_line("\u{FEFF}Lead\tvox "), "Lead\tvox");
+    }
+
+    #[test]
+    fn a_line_is_read_the_same_whatever_its_case_accents_and_punctuation() {
+        for (a, b) in [
+            ("Oh, I love you!", "oh i  love you"),
+            ("DON\u{2019}T GO", "Don't go"),
+            ("Zivot je lijep", "Život je lijep…"),
+            ("第二行。", "第二行"),
+        ] {
+            assert_eq!(as_read(a), as_read(b), "{a:?} and {b:?}");
+        }
+        for (a, b) in [("love me", "love you"), ("***", "—"), ("***", "")] {
+            assert_ne!(as_read(a), as_read(b), "{a:?} and {b:?}");
+        }
     }
 
     #[test]
