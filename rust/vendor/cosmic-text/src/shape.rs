@@ -1426,7 +1426,10 @@ impl ShapeLine {
                                 number_of_blanks = 0;
                                 word_range_width = 0.;
 
-                                fitting_start = (i, 0);
+                                // vocara: the word's end, which its letters are
+                                // taken from. Its start is where they end: the
+                                // first line of them was left out.
+                                fitting_start = (i + 1, 0);
                             }
 
                             for (glyph_i, glyph) in word.glyphs.iter().enumerate().rev() {

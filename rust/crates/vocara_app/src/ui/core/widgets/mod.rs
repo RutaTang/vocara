@@ -10,6 +10,7 @@ pub mod confirm_dialog;
 pub mod controls;
 pub mod dismissible;
 pub mod each;
+pub mod ends_in_view;
 pub mod fading_scrollbar;
 pub mod fatal_open_screen;
 pub mod focus_traversal;
