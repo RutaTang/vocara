@@ -55,7 +55,7 @@ pub(crate) fn model_error(e: vocara_model::Error) -> Error {
 /// user text).
 pub(crate) fn dart_type_name(e: &Error) -> &'static str {
     match e {
-        Error::Sqlite(_) => "SqliteException",
+        Error::Sqlite(_) | Error::Damaged(_) => "SqliteException",
         Error::Io(_) => "FileSystemException",
         Error::InvalidData(_) => "InvalidDataException",
         Error::InvalidArgument(_) => "ArgumentError",

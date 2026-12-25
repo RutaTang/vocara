@@ -9,7 +9,7 @@ use vocara_model::models::lyric_line::LyricLine;
 use vocara_model::util::dart_string;
 use vocara_model::util::lyrics_file;
 use vocara_model::util::lyrics_format::{
-    align_lines_default, lyrics_to_plain_text, parse_plain_lyrics,
+    align_read_lines, lyrics_to_plain_text, parse_plain_lyrics,
 };
 use vocara_model::util::name::as_read;
 
@@ -147,14 +147,7 @@ fn continued_lines(prev: &[&str], next: &[&str]) -> Vec<Option<usize>> {
     let new_text: Vec<&str> = new.iter().map(|&j| next[j]).collect();
     let old_read: Vec<String> = old_text.iter().map(|l| as_read(l)).collect();
     let new_read: Vec<String> = new_text.iter().map(|l| as_read(l)).collect();
-    let mut kept = align_lines_default(&old_text, &new_text);
-    in_each_stretch(old.len(), &mut kept, |p, n, kept| {
-        let first = p.start;
-        let same = align_lines_default(&old_read[p], &new_read[n.clone()]);
-        for (j, i) in n.zip(same) {
-            kept[j] = i.map(|i| first + i);
-        }
-    });
+    let mut kept = align_read_lines([&old_text, &new_text], [&old_read, &new_read]);
     in_each_stretch(old.len(), &mut kept, |p, n, kept| {
         pair_reworded(&old_read, &new_read, p, n, kept);
     });

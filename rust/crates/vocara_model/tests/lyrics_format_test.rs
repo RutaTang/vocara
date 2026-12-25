@@ -122,6 +122,38 @@ fn past_the_cell_limit_the_changed_middle_is_new_the_edges_kept() {
     assert_eq!(align(&[], &["a"]), [None]);
 }
 
+/// [`align_read_lines`] over lines that read the same in any case.
+fn align_read(prev: &[&str], next: &[&str]) -> Vec<Option<usize>> {
+    let read = |lines: &[&str]| -> Vec<String> { lines.iter().map(|l| l.to_lowercase()).collect() };
+    align_read_lines([prev, next], [&read(prev), &read(next)])
+}
+
+// Lines written the same were matched first, over the whole text: the first
+// one here took the third's place, and the two between had none left.
+#[test]
+fn as_many_lines_as_read_the_same_match_however_they_are_written() {
+    let prev = ["Oh yeah", "Love me", "oh yeah", "Go"];
+    let all = [Some(0), Some(1), Some(2), Some(3)];
+    for next in [
+        ["oh yeah", "love me", "oh yeah", "go"],
+        ["OH YEAH", "LOVE ME", "OH YEAH", "GO"],
+        ["oh yeah", "Love me", "Oh yeah", "Go"],
+        prev,
+    ] {
+        assert_eq!(align_read(&prev, &next), all, "{next:?}");
+    }
+    let two = [Some(0), Some(1)];
+    assert_eq!(align_read(&prev, &["oh yeah", "LOVE ME"]), two);
+    // Only between ways to match as many is equal writing the better one.
+    assert_eq!(align_read(&prev, &["oh yeah", "go"]), [Some(2), Some(3)]);
+    assert_eq!(align_read(&prev, &["OH YEAH", "go"]), [Some(0), Some(3)]);
+    assert_eq!(align_read(&["a", "A", "a"], &["A"]), [Some(1)]);
+    assert_eq!(
+        align_read(&["A", "a"], &["a", "A", "a"])[1..],
+        [Some(0), Some(1)]
+    );
+}
+
 #[test]
 fn a_5000_line_middle_aligns_exactly_in_good_time() {
     // Both ends edited and every seventh line rewritten: all middle, at the

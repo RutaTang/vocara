@@ -8,7 +8,7 @@
 use std::cmp::Ordering;
 
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
-use encoding_rs::{Encoding, UTF_16BE, UTF_16LE};
+use encoding_rs::{Encoding, MACINTOSH, UTF_16BE, UTF_16LE, WINDOWS_1252};
 
 use super::dart_string;
 use super::lyrics_format::{
@@ -26,16 +26,56 @@ use crate::Result;
 /// their bytes. Anything else is in one of the encodings from before Unicode
 /// (many Chinese, Korean and Russian `.lrc` files are), which nothing in the
 /// file names: `chardetng` tells it by the letters it gives, as Firefox does
-/// for a page that names none.
+/// for a page that names none, but for those of Western Europe ([`western`]).
+///
+/// The zeros some programs leave at the end of a file are not part of it.
 pub fn decode(bytes: &[u8]) -> Option<String> {
+    let end = bytes
+        .iter()
+        .rposition(|&b| b != 0)
+        .map_or(0, |last| last + 1);
     let text = if let Some((encoding, mark)) = Encoding::for_bom(bytes) {
         encoding.decode_without_bom_handling(&bytes[mark..]).0
-    } else if mostly_utf8(bytes) {
-        String::from_utf8_lossy(bytes)
+    } else if let Some((encoding, bytes)) = utf16(bytes, end) {
+        encoding.decode_without_bom_handling_and_without_replacement(bytes)?
+    } else if mostly_utf8(&bytes[..end]) {
+        String::from_utf8_lossy(&bytes[..end])
     } else {
-        told_by_its_bytes(bytes).decode_without_bom_handling_and_without_replacement(bytes)?
+        let bytes = &bytes[..end];
+        western(bytes)
+            .unwrap_or_else(|| told_by_its_letters(bytes))
+            .decode_without_bom_handling_and_without_replacement(bytes)?
     };
-    (!text.contains('\0')).then(|| text.into_owned())
+    let text = text.trim_end_matches('\0');
+    (!text.contains('\0')).then(|| text.to_string())
+}
+
+/// `bytes`, which have no mark, up to their `end` without the zeros after it,
+/// and which UTF-16 they are, if they are: the other byte of a plain letter
+/// is 0. At a quarter of the letters that is plain text; and in Chinese, which
+/// has few plain letters, each line's end is one (the last may be a zero that
+/// is no part of the text). Told by any zero, a file of plain text with a
+/// stray one came in as Chinese.
+fn utf16(bytes: &[u8], end: usize) -> Option<(&'static Encoding, &[u8])> {
+    let bytes = &bytes[..end.next_multiple_of(2).min(bytes.len())];
+    let (letters, _) = bytes.as_chunks::<2>();
+    let plain = |other: usize| {
+        let plain = |letter: &&[u8; 2]| letter[other] == 0;
+        let line_end = |letter: &&[u8; 2]| plain(letter) && b"\r\n".contains(&letter[1 - other]);
+        let but_the_last = letters.iter().take(letters.len().saturating_sub(1));
+        (
+            letters.iter().filter(plain).count(),
+            but_the_last.filter(line_end).count(),
+        )
+    };
+    let (little, big) = (plain(1), plain(0));
+    let ((plain, line_ends), encoding) = match little.0.cmp(&big.0) {
+        Ordering::Greater => (little, UTF_16LE),
+        Ordering::Less => (big, UTF_16BE),
+        Ordering::Equal => return None,
+    };
+    let chinese = 64 * line_ends >= letters.len() && !mostly_utf8(bytes);
+    (4 * plain >= letters.len() || chinese).then_some((encoding, bytes))
 }
 
 /// Whether `bytes` are UTF-8, a few of them gone bad at most (a letter cut in
@@ -44,31 +84,106 @@ pub fn decode(bytes: &[u8]) -> Option<String> {
 fn mostly_utf8(bytes: &[u8]) -> bool {
     let (mut letters, mut bad) = (0, 0);
     for chunk in bytes.utf8_chunks() {
-        if chunk.valid().contains('\0') {
-            return false;
-        }
         letters += chunk.valid().chars().filter(|c| !c.is_ascii()).count();
         bad += usize::from(!chunk.invalid().is_empty());
     }
     bad == 0 || letters > 8 * bad
 }
 
-/// The encoding of `bytes`, neither UTF-8 nor marked: UTF-16 where the other
-/// byte of the plain letters is 0, as it is in every time and line end.
-fn told_by_its_bytes(bytes: &[u8]) -> &'static Encoding {
-    let zeros = |from: usize| {
-        bytes
-            .iter()
-            .skip(from)
-            .step_by(2)
-            .filter(|b| **b == 0)
-            .count()
+/// The letters that languages written in Windows-1252 have beside the plain
+/// ones: French, Spanish, German, Italian, Portuguese, Swedish and Finnish,
+/// Danish and Norwegian.
+const WESTERN_LETTERS: [&str; 7] = [
+    "àâæçéèêëîïôœùûüÿ",
+    "áéíñóúü",
+    "äöüß",
+    "àèéìíîïòóù",
+    "àáâãçéêíóôõúü",
+    "åäöé",
+    "æøåé",
+];
+
+/// Which of the two encodings of Western Europe `bytes` are in, if one of
+/// them gives them words of one of its languages: Windows-1252, or the Mac's
+/// own from before OS X, Mac Roman. `chardetng` does not know the latter
+/// ("Bésame" came in as "BŽsame"), and took a French or a Portuguese verse in
+/// the former for Polish ("fęte").
+///
+/// They have the same letters at other places, so in the wrong one of the two
+/// most are symbols, or capitals, inside a word ([`fits`]). Where both fit as
+/// well it is Windows-1252, which nearly every such file is in: a dash or a
+/// quote there is the Mac's ñ, ó, í or ì. Of 32 verses in the first five
+/// languages, 31 are read right as Mac Roman and all as Windows-1252.
+fn western(bytes: &[u8]) -> Option<&'static Encoding> {
+    let misfits = |encoding: &'static Encoding| {
+        let text = encoding.decode_without_bom_handling(bytes).0;
+        let text: Vec<char> = text.chars().collect();
+        let foreign: Vec<usize> = (0..text.len()).filter(|&i| !text[i].is_ascii()).collect();
+        let misfits = |letters: &&str| {
+            foreign
+                .iter()
+                .filter(|&&i| !fits(&text, i, letters))
+                .count()
+        };
+        let misfits = WESTERN_LETTERS.iter().map(misfits).min().unwrap_or(0);
+        (misfits, foreign.len())
     };
-    match zeros(1).cmp(&zeros(0)) {
-        Ordering::Greater => return UTF_16LE,
-        Ordering::Less => return UTF_16BE,
-        Ordering::Equal => {}
+    let (windows, mac) = (misfits(WINDOWS_1252), misfits(MACINTOSH));
+    let ((misfits, foreign), encoding) = if mac.0 < windows.0 {
+        (mac, MACINTOSH)
+    } else {
+        (windows, WINDOWS_1252)
+    };
+    // A word of another language here and there.
+    (foreign >= 9 * misfits).then_some(encoding)
+}
+
+/// Whether the character of `text` at `at`, no plain one, is where a language
+/// with these `letters` has it: a letter of its own, no capital after a small
+/// letter nor a small one among capitals, or a symbol that is not inside a
+/// word.
+fn fits(text: &[char], at: usize, letters: &str) -> bool {
+    let small = |c: char| c.to_lowercase().next().unwrap_or(c);
+    let letter = |c: &char| c.is_ascii_alphabetic() || letters.contains(small(*c));
+    let capital = |c: &char| c.is_uppercase();
+    let (before, c, after) = (&text[..at], text[at], &text[at + 1..]);
+    let (prev, next) = (before.last(), after.first());
+    let (follows, leads) = (prev.is_some_and(letter), next.is_some_and(letter));
+    if !letter(&c) {
+        let dash = "–—".contains(c);
+        return match (follows, leads) {
+            // Between two words ("love—hate"), not in one ("coraz—n").
+            (true, true) if dash => {
+                let consonant = |c: &char| "bcdfghjklmnpqrstvwxz".contains(small(*c));
+                !after.iter().take_while(|c| letter(c)).all(consonant)
+            }
+            (true, true) => c == '’',
+            (true, false) if dash => !next.is_some_and(|c| ".,;:!?".contains(*c)),
+            (true, false) => "’‘”“…»«º°\u{a0}®™".contains(c),
+            (false, true) => "’‘“„‚”«»¿¡…–—\u{a0}".contains(c),
+            (false, false) => "’‘“”„«»¿¡…–—\u{a0}°º€£§•·×©®".contains(c),
+        };
     }
+    let cased = if capital(&c) {
+        !(follows && prev.is_some_and(|c| c.is_lowercase()))
+    } else {
+        let mut before = before.iter().rev().filter(|c| letter(c));
+        let after = after.iter().find(|c| letter(c));
+        let among = before.next().is_some_and(capital) && before.next().is_none_or(capital);
+        !(among && after.is_none_or(capital))
+    };
+    // Two of them stand before few others: cœur, œil; corações, põe.
+    let follower = match small(c) {
+        'œ' => "ui",
+        'õ' => "e",
+        _ => return cased,
+    };
+    cased && next.is_some_and(|c| follower.contains(small(*c)))
+}
+
+/// The encoding of `bytes`, by how often each gives letters that stand
+/// together.
+fn told_by_its_letters(bytes: &[u8]) -> &'static Encoding {
     let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
     detector.feed(bytes, true);
     detector.guess(None, Utf8Detection::Deny)
@@ -333,7 +448,7 @@ mod tests {
     // Every file not in UTF-8 was turned away.
     #[test]
     fn a_file_is_read_in_the_encoding_it_was_written_in() {
-        use encoding_rs::{BIG5, EUC_KR, GBK, SHIFT_JIS, WINDOWS_1250, WINDOWS_1251, WINDOWS_1252};
+        use encoding_rs::{BIG5, EUC_KR, GBK, SHIFT_JIS, WINDOWS_1250, WINDOWS_1251};
         let song = |lines: [&str; 4]| {
             let mut text = "[ti:Song]\r\n".to_string();
             for (i, line) in lines.iter().enumerate() {
@@ -425,6 +540,120 @@ mod tests {
             assert_eq!(cut, Some(format!("{text}\u{FFFD}")));
         }
         assert_eq!(decode(b""), Some(String::new()));
+    }
+
+    // Chardetng knows no Mac Roman ("BŽsame mucho, ÀquŽ ser‡?"), and took the
+    // Portuguese and the second French verse in Windows-1252 for Polish.
+    #[test]
+    fn a_verse_is_told_from_the_same_in_mac_roman_by_its_words() {
+        use encoding_rs::{ISO_8859_2, WINDOWS_1250};
+        let verses = [
+            "Demain, dès l’aube, à l’heure où blanchit la campagne,\nJe partirai.",
+            "Seront tous en fête !\nLes belles auront la folie en tête\n\
+             Et les amoureux du soleil au cœur !",
+            "Volverán las oscuras golondrinas\nen tu balcón sus nidos a colgar…",
+            "¿Qué es poesía?, dices mientras clavas\nen mi pupila tu pupila azul.",
+            "mira que ya amaneció,\nya los pajarillos cantan",
+            "Ein Märchen aus alten Zeiten\nUnd ruhig fließt der Rhein\n„Mein Sohn“",
+            "Tant’ è amara che poco è più morte\nLa donna è mobile",
+            "Nosso céu tem mais estrelas,\nNossos bosques têm mais vida\nNão, corações",
+            "’Twas brillig… “Beware, my son!”\nI’m the café queen—it’s me",
+            "Som en blå himmel\nfjällhöga nord",
+        ];
+        for verse in verses {
+            for text in [
+                verse.to_string(),
+                verse.to_uppercase(),
+                format!("[00:10.00]{}", verse.replace('\n', "\r[00:15.00]")),
+            ] {
+                for encoding in [WINDOWS_1252, MACINTOSH] {
+                    let read = decode(&written(&text, encoding));
+                    assert_eq!(read.as_ref(), Some(&text), "{}", encoding.name());
+                }
+            }
+        }
+        // By one word, where it has a symbol inside or letters that do not go
+        // together in Windows-1252 ("coraz—n", "tœ", "DÕune").
+        for text in ["mi corazón", "te amó, te amó.", "eres tú", "D’une langueur"] {
+            assert_eq!(decode(&written(text, MACINTOSH)).as_deref(), Some(text));
+        }
+        // What may be either is Windows-1252: here ’, œ, — and “ are í, ú, ó
+        // and ì in the other.
+        for text in [
+            "I don’t know, singin’ all night",
+            "Mon cœur, ma sœur",
+            "Love—hate, hate—love",
+            "The words “love” and “hate”",
+        ] {
+            let read = decode(&written(text, WINDOWS_1252));
+            assert_eq!(read.as_deref(), Some(text));
+        }
+        // Of others that share its letters.
+        for text in [
+            "Litwo! Ojczyzno moja! ty jesteś jak zdrowie.\nIle cię trzeba cenić",
+            "Isten, áldd meg a magyart\nHozz rá víg esztendőt\nősz, űr, tűz, jövő",
+            "Kde domov můj, kde domov můj?\nVoda hučí po lučinách",
+        ] {
+            for encoding in [WINDOWS_1250, ISO_8859_2] {
+                let read = decode(&written(text, encoding));
+                assert_eq!(read.as_deref(), Some(text), "{}", encoding.name());
+            }
+        }
+    }
+
+    // One zero at the end of a plain file made it Chinese ("せ㨰…"), or no
+    // text at all.
+    #[test]
+    fn the_zeros_after_a_text_are_left_out() {
+        let text = "[00:01.00]Hello there\n[00:05.00]Worlds\n";
+        let accents = "[00:01.00]Où est passé l’été\n";
+        for zeros in 0..5 {
+            let ended = |mut bytes: Vec<u8>| {
+                bytes.resize(bytes.len() + zeros, 0);
+                bytes
+            };
+            for text in [text, accents] {
+                let mut files = vec![
+                    text.as_bytes().to_vec(),
+                    format!("\u{FEFF}{text}").into_bytes(),
+                    written(text, WINDOWS_1252),
+                ];
+                if zeros % 2 == 0 {
+                    for (little, mark) in
+                        [(true, true), (true, false), (false, true), (false, false)]
+                    {
+                        files.push(utf16(text, little, mark));
+                    }
+                }
+                for file in files {
+                    let read = decode(&ended(file.clone()));
+                    assert_eq!(read.as_deref(), Some(text), "{zeros} after {file:?}");
+                }
+            }
+        }
+    }
+
+    // A stray zero inside the text is none of UTF-16's either; those of the
+    // line ends alone are, in Chinese without times.
+    #[test]
+    fn utf_16_is_told_by_a_share_of_zeros_not_by_one() {
+        let text = "[00:01.00]Hello there\n[00:05.00]Worlds\n";
+        // Each line's end at an even and at an odd place, in as many bytes.
+        for (first, last) in [("", ""), (" ", ""), ("", " "), (" ", " ")] {
+            let text = format!("{first}{text}{last}");
+            for at in 0..text.len() {
+                let mut bytes = text.clone().into_bytes();
+                bytes.insert(at, 0);
+                assert_eq!(decode(&bytes), None, "a zero at {at}");
+            }
+        }
+        let chinese = "月亮代表我的心\r\n你问我爱你有多深我爱你有几分\r\n";
+        for little in [true, false] {
+            assert_eq!(
+                decode(&utf16(chinese, little, false)).as_deref(),
+                Some(chinese)
+            );
+        }
     }
 
     #[test]

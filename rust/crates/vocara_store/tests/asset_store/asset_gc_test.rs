@@ -624,6 +624,98 @@ fn prune_trash_removes_only_entries_older_than_the_retention() {
     assert!(undated.exists());
 }
 
+/// Moves [id]'s pool file to the trash as the entry [name]d by its own name:
+/// where it was, and where it is.
+fn throw_away(f: &Fixture, id: &str, name: impl Fn(&str) -> String) -> (PathBuf, PathBuf) {
+    let pooled = PathBuf::from(f.resolve(id).unwrap());
+    let entry = name(&pooled.file_name().unwrap().to_string_lossy());
+    let entry = f.store.trash_dir().join(entry);
+    fs::create_dir_all(f.store.trash_dir()).unwrap();
+    fs::rename(&pooled, &entry).unwrap();
+    (pooled, entry)
+}
+
+fn prune(f: &Fixture) -> usize {
+    let retention = AssetStore::DEFAULT_TRASH_RETENTION;
+    f.store.prune_trash(retention).unwrap()
+}
+
+const DAY: i64 = 24 * 3600 * 1000;
+
+// A library restored from a backup names takes thrown away since the backup:
+// they were silent, and the trash was emptied of their audio all the same.
+#[test]
+fn a_trashed_file_that_the_library_names_again_goes_back_to_its_place() {
+    let _g = shared();
+    let long_ago = now_ms() - 31 * DAY;
+    for (prefix, expired) in [
+        (format!("{long_ago}-"), true),
+        (format!("{long_ago}-1-"), true),
+        (format!("{}-", now_ms()), false),
+    ] {
+        let f = Fixture::new();
+        let id = f.import(&f.make_src("take.wav", &[1, 2, 3]));
+        let (pooled, entry) = throw_away(&f, &id, |file| format!("{prefix}{file}"));
+        fs::remove_dir(pooled.parent().unwrap()).unwrap();
+        assert_eq!(prune(&f), 0);
+        assert_eq!(fs::read(&pooled).unwrap(), [1, 2, 3], "{prefix}");
+        assert!(!entry.exists());
+        // A copy of what the library has ages out as ever.
+        fs::copy(&pooled, &entry).unwrap();
+        assert_eq!(prune(&f), usize::from(expired));
+        assert_eq!(entry.exists(), !expired);
+        assert!(pooled.exists());
+    }
+}
+
+#[test]
+fn a_trashed_file_is_kept_for_a_live_asset_that_has_no_bytes_here() {
+    let _g = shared();
+    let f = Fixture::new();
+    let id = f.import(&f.make_src("take.wav", &[1, 2, 3]));
+    let (_, entry) = throw_away(&f, &id, |file| format!("1000-{file}"));
+    // As one another device imported.
+    f.db.execute("UPDATE assets SET local_rel_path = NULL", [])
+        .unwrap();
+    assert_eq!(prune(&f), 0);
+    assert!(entry.exists());
+    f.tombstone(&id);
+    assert_eq!(prune(&f), 1);
+    assert!(!entry.exists());
+}
+
+// What a lost library threw away was deleted by the new one, which can't
+// tell whether that library was right.
+#[test]
+fn the_trash_of_a_lost_library_is_kept() {
+    let _g = shared();
+    let f = Fixture::new();
+    let own = f.import(&f.make_src("own.wav", &[1, 2]));
+    let (_, own_entry) = throw_away(&f, &own, |file| format!("{}-{file}", now_ms() - 50 * DAY));
+    f.tombstone(&own);
+    let entry = |days: i64| {
+        f.store
+            .trash_dir()
+            .join(format!("{}-take.wav", now_ms() - days * DAY))
+    };
+    let (before, after) = (entry(41), entry(39));
+    fs::write(&before, [3]).unwrap();
+    fs::write(&after, [4]).unwrap();
+    let lost = hash_file(&f, 'a', "wav");
+    fs::write(&lost, [9]).unwrap();
+    assert_eq!(f.store.sweep_orphan_pool_files().unwrap(), 0); // the fuse trips
+    let tripped = (now_ms() - 40 * DAY).to_string();
+    f.db.execute(
+        "UPDATE sync_state SET value = ? WHERE \"key\" = 'pool_fuse_at'",
+        [tripped],
+    )
+    .unwrap();
+
+    assert_eq!(prune(&f), 2);
+    assert!(before.exists());
+    assert!(!after.exists() && !own_entry.exists());
+}
+
 #[test]
 fn asset_ref_columns_covers_every_schema_column_referencing_assets() {
     let _g = shared();

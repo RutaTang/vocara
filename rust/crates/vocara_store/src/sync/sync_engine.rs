@@ -523,7 +523,7 @@ fn single_or_none<T>(mut rows: Vec<T>) -> Result<Option<T>> {
 /// The Dart runtime type a store error would have had, for diagnostics.
 fn error_kind(e: &Error) -> &'static str {
     match e {
-        Error::Sqlite(_) => "SqliteException",
+        Error::Sqlite(_) | Error::Damaged(_) => "SqliteException",
         Error::Io(_) => "FileSystemException",
         Error::InvalidData(_) => "InvalidDataException",
         Error::InvalidArgument(_) => "ArgumentError",

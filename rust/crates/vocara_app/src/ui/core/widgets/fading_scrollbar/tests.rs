@@ -471,6 +471,7 @@ fn the_shown_track_takes_the_hover_but_not_a_drag_the_content_began() {
 enum Scrolled {
     Outer(f32),
     Inner(f32),
+    Last(f32),
 }
 
 #[test]
@@ -1440,6 +1441,65 @@ fn a_page_at_its_end_keeps_the_wheels_scroll_from_what_is_in_it() {
     }
 }
 
+// Past the end of a list the page went on, and back up it stopped at its top
+// with the scroll still its own: the list did not move until the wheel rested.
+#[test]
+fn a_scroll_handed_on_by_a_list_is_the_lists_again_once_the_page_is_back_at_its_end() {
+    let list = |moved: fn(f32) -> Scrolled| {
+        scrollable(column![Space::new().width(100).height(400)])
+            .width(Length::Fill)
+            .height(60)
+            .on_scroll(move |v| moved(v.absolute_offset().y))
+    };
+    // A list under the pointer with the page at its top, another at its end.
+    let page = || -> Element<'_, Scrolled> {
+        fading_scrollbar(
+            scrollable(column![
+                list(Scrolled::Inner),
+                Space::new().height(200),
+                list(Scrolled::Last)
+            ])
+            .width(100)
+            .height(100)
+            .on_scroll(|v| Scrolled::Outer(v.absolute_offset().y)),
+        )
+    };
+    let mut window = window();
+    let mut at = Instant::now();
+    window.point_at(Point::new(40.0, 50.0));
+    window.frame(page(), &[], at);
+    let mut pad = Trackpad::new();
+    for (after, lines, scrolled) in [
+        (100, -9.0, Some(Scrolled::Inner(340.0))),
+        (100, -1.0, Some(Scrolled::Outer(40.0))),
+        (100, 1.0, Some(Scrolled::Outer(0.0))),
+        (100, 1.0, Some(Scrolled::Inner(300.0))),
+        (100, -1.0, Some(Scrolled::Inner(340.0))),
+        // One that began on the page, the list being at its end, stays there.
+        (1600, -1.0, Some(Scrolled::Outer(40.0))),
+        (100, 1.0, Some(Scrolled::Outer(0.0))),
+        (100, 1.0, None),
+        (1600, 1.0, Some(Scrolled::Inner(300.0))),
+        // Down once more, to the page's end: turned on, that keeps it.
+        (100, -1.0, Some(Scrolled::Inner(340.0))),
+        (100, -9.0, Some(Scrolled::Outer(220.0))),
+        (100, -1.0, None),
+        (100, 1.0, Some(Scrolled::Outer(180.0))),
+        (100, -1.0, Some(Scrolled::Outer(220.0))),
+        // The same the other way up, from the list at the end.
+        (1600, -1.0, Some(Scrolled::Last(40.0))),
+        (100, 1.0, Some(Scrolled::Last(0.0))),
+        (100, 1.0, Some(Scrolled::Outer(180.0))),
+        (100, -1.0, Some(Scrolled::Outer(220.0))),
+        (100, -1.0, Some(Scrolled::Last(40.0))),
+    ] {
+        at += after * MS;
+        let sent = [pad.lines(0.0, lines, at)];
+        let moved = send_scrolled(&mut window, page(), &sent, at);
+        assert_eq!(moved, Vec::from_iter(scrolled), "{lines} lines");
+    }
+}
+
 // The bar fades 0.6 s after the scroll: a slow hand's next notch on its track
 // was the inner view's, which lies under it.
 #[test]
@@ -1485,6 +1545,11 @@ fn a_wheels_scroll_on_the_shown_track_stays_the_views_once_the_bar_has_faded() {
     assert_eq!(turn(1200, false, 1.0), [Scrolled::Outer(40.0)]);
     // After a rest it is another: the inner view's.
     assert_eq!(turn(1600, false, 1.0), [Scrolled::Inner(40.0)]);
+    // Handed on by that one, and turned back on the track, it goes back to it.
+    assert_eq!(turn(200, false, 9.0), [Scrolled::Inner(250.0)]);
+    assert_eq!(turn(200, false, 1.0), [Scrolled::Outer(80.0)]);
+    assert_eq!(turn(400, true, -2.0), [Scrolled::Outer(0.0)]);
+    assert_eq!(turn(1200, false, -1.0), [Scrolled::Inner(210.0)]);
 }
 
 // A swipe on a list or a text field at its end moved nothing: its drag won

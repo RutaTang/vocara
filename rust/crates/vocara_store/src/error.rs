@@ -35,6 +35,10 @@ pub enum Error {
     #[error("bad state: {0}")]
     Deleted(String),
 
+    /// The library's database is damaged, or could not be checked for it.
+    #[error("the library is damaged: {0}")]
+    Damaged(String),
+
     /// Text that does not parse (Dart: `FormatException`).
     #[error("format error: {0}")]
     Format(String),
