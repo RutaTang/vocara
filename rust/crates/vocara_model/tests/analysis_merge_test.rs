@@ -630,33 +630,95 @@ fn clean_clips_merge_with_no_false_quality_warning() {
     assert!(!r.is_low_snr());
 }
 
+/// Metrics of a file `secs` long at `sample_rate`, framed as in production
+/// (a 2048-sample window every 512), each frame's ring reading the time in the
+/// file it describes.
+fn clocked(sample_rate: i64, secs: f64) -> Arc<VoiceMetrics> {
+    let framed = |ring: &[f32]| {
+        let frames = ring.len();
+        M {
+            hop: 512,
+            fft_size: 2048,
+            sample_rate,
+            ..m(ring, &vec![1; frames])
+        }
+        .build()
+    };
+    let frames = ((secs * sample_rate as f64 - 2048.0) / 512.0) as usize + 1;
+    let clock = framed(&vec![0.0; frames]);
+    let times: Vec<f32> = (0..frames as i64)
+        .map(|f| clock.time_of_frame(f) as f32)
+        .collect();
+    framed(&times)
+}
+
+// A lane can hold files of two sample rates (v0.1.0 kept imports as they
+// came). The clip whose rate was not the first one's was dropped: its pitch,
+// loudness and spectrogram read as silence, and the averages left it out.
 #[test]
-fn skips_parts_whose_framing_differs_from_the_first() {
-    let a = m(&[1.0, 2.0], &[1, 1]).build();
-    let b = M {
-        sample_rate: 48000,
-        ..m(&[9.0], &[1])
+fn a_clip_of_another_sample_rate_is_placed_by_time() {
+    for (first, second) in [(48_000, 44_100), (44_100, 48_000), (48_000, 96_000)] {
+        let (a, b) = (clocked(first, 5.0), clocked(second, 60.0));
+        let r = merge_voice_metrics(&[m_at(0, &a), m_at(7000, &b)]).unwrap();
+        assert_eq!(r.sample_rate, first);
+        let half_hop = 256.0 / second as f64 + 1e-4;
+        let mut seen = 0;
+        for f in 0..r.frames {
+            let at = r.time_of_frame(f as i64);
+            let heard = f64::from(r.ring[f]);
+            let own = at - 7.0;
+            if own > b.cell_start(0) && own < b.cell_end(b.frames as i64 - 1) {
+                // To the end of a minute: frame by frame, the last of them
+                // would stand five seconds off.
+                assert!(
+                    (heard - own).abs() <= half_hop,
+                    "{second} on {first}: {heard} at {own}"
+                );
+                assert_eq!(r.active[f], 1);
+                seen += 1;
+            } else if at > a.cell_end(a.frames as i64 - 1) {
+                assert!(heard.is_nan(), "{second} on {first}: a gap at {at}");
+            }
+        }
+        assert!(
+            seen > 5000,
+            "{second} on {first}: {seen} frames of the second"
+        );
+        // The averages count both.
+        assert!(r.ring_avg > 25.0, "{second} on {first}: {}", r.ring_avg);
     }
-    .build();
-    // b is dropped (different sample_rate), so only a survives — unchanged.
-    let r = merge_voice_metrics(&[m_at(0, &a), m_at(200, &b)]).unwrap();
-    assert!(Arc::ptr_eq(&r, &a));
 }
 
 #[test]
-fn a_part_with_a_different_window_is_a_different_framing_too() {
+fn a_part_with_a_different_window_is_placed_by_time_too() {
     // Same hop and rate, but frames are placed at their window centre, so a
-    // 1024-sample window puts every frame of b at another time than the
-    // merged result's frame would claim: b is dropped, not misplaced.
+    // 1024-sample window puts every frame of b 512 ms (five frames) before
+    // the merged result's frame of the same number.
     let a = m(&[1.0, 2.0], &[1, 1]).build();
     let b = M {
         fft_size: 1024,
         ..m(&[9.0], &[1])
     }
     .build();
-    let r = merge_voice_metrics(&[m_at(0, &a), m_at(200, &b)]).unwrap();
-    assert!(Arc::ptr_eq(&r, &a));
+    let r = merge_voice_metrics(&[m_at(0, &a), m_at(1200, &b)]).unwrap();
     assert_eq!(r.fft_size, 2048);
+    let at = r.ring.iter().position(|v| *v == 9.0).expect("placed");
+    let off = r.time_of_frame(at as i64) - (1.2 + b.time_of_frame(0));
+    assert!(off.abs() <= 0.05 + 1e-9, "{off}");
+}
+
+#[test]
+fn a_clip_shorter_than_the_lanes_hop_still_shows() {
+    let a = clocked(44_100, 1.0);
+    let b = M {
+        hop: 64,
+        fft_size: 128,
+        sample_rate: 48_000,
+        ..m(&[9.0], &[1])
+    }
+    .build();
+    let r = merge_voice_metrics(&[m_at(0, &a), m_at(2000, &b)]).unwrap();
+    assert_eq!(r.ring.iter().filter(|v| **v == 9.0).count(), 1);
 }
 
 #[test]
@@ -681,15 +743,11 @@ fn the_merged_result_keeps_the_parts_window_length() {
 
 #[test]
 fn a_dropped_part_leaves_its_gap_instead_of_shifting_the_survivor() {
-    // The clip at the lane origin has a mismatched framing and is dropped;
-    // the surviving later clip must keep its offset, not slide back to 0.
-    let mismatched = M {
-        sample_rate: 48000,
-        ..m(&[9.0], &[1])
-    }
-    .build();
+    // The clip at the lane origin has no frames and is dropped; the surviving
+    // later clip must keep its offset, not slide back to 0.
+    let empty = m(&[], &[]).build();
     let b = m(&[7.0, 8.0], &[1, 1]).build();
-    let r = merge_voice_metrics(&[m_at(300, &b), m_at(0, &mismatched)]).unwrap();
+    let r = merge_voice_metrics(&[m_at(300, &b), m_at(0, &empty)]).unwrap();
     assert_eq!(r.frames, 5);
     assert!(all_nan(&r.ring[..3]));
     assert_eq!(r.ring[3..], [7.0, 8.0]);
@@ -704,6 +762,14 @@ fn frameless_metrics_parts_are_filtered_out() {
     let r = merge_voice_metrics(&[m_at(0, &a), m_at(500, &empty)]).unwrap();
     assert!(Arc::ptr_eq(&r, &a));
     assert!(merge_voice_metrics(&[m_at(0, &empty)]).is_none());
+    // Nor is the lane framed as it, where it comes first.
+    let other_rate = M {
+        sample_rate: 48000,
+        ..m(&[], &[])
+    }
+    .build();
+    let r = merge_voice_metrics(&[m_at(0, &other_rate), m_at(0, &a)]).unwrap();
+    assert!(Arc::ptr_eq(&r, &a));
 }
 
 // --- mergeSpectrograms ---
@@ -762,13 +828,63 @@ fn a_lone_spectrogram_off_the_lane_origin_is_padded_with_a_leading_gap() {
     assert_eq!(s.db, [-2.0, -2.0, -2.0, -2.0, 5.0, 6.0]);
 }
 
+// As the metrics' (`a_clip_of_another_sample_rate_is_placed_by_time`), and by
+// frequency: another rate's bins are not as wide, and there are not as many.
 #[test]
-fn skips_parts_whose_bin_or_framing_differs_from_the_first() {
-    let a = spec(&[1.0, 2.0, 3.0, 4.0], 2, 0.0, 5.0, 2);
-    let b = spec(&[9.0, 9.0, 9.0], 1, 0.0, 9.0, 3);
-    // b has different bins → dropped; only a survives — unchanged.
-    let s = merge_spectrograms(&[s_at(0, &a), s_at(200, &b)]).unwrap();
-    assert!(Arc::ptr_eq(&s, &a));
+fn a_spectrogram_of_another_sample_rate_is_placed_by_time_and_frequency() {
+    // Each cell reads its time (in the file) in even bins, its frequency in
+    // odd ones.
+    let clocked = |sample_rate: i64, secs: f64| {
+        let clock = clocked(sample_rate, secs);
+        let bins = (5000.0 * 2048.0 / sample_rate as f64).ceil() as usize + 1;
+        let bin_hz = sample_rate as f64 / 2048.0;
+        let db = (0..clock.frames)
+            .flat_map(|f| {
+                let at = clock.ring[f];
+                (0..bins).map(move |b| match b % 2 {
+                    0 => at,
+                    _ => (b as f64 * bin_hz) as f32,
+                })
+            })
+            .collect();
+        let own = Spectrogram {
+            frames: clock.frames,
+            bins,
+            max_hz: 5000.0,
+            sample_rate,
+            fft_size: 2048,
+            hop: 512,
+            db,
+            min_db: 0.0,
+            max_db: 5000.0,
+        };
+        (clock, Arc::new(own))
+    };
+    for (first, second) in [(48_000, 44_100), (44_100, 48_000)] {
+        let ((am, a), (bm, b)) = (clocked(first, 5.0), clocked(second, 60.0));
+        let s = merge_spectrograms(&[s_at(0, &a), s_at(7000, &b)]).unwrap();
+        // On the metrics' axis.
+        let r = merge_voice_metrics(&[m_at(0, &am), m_at(7000, &bm)]).unwrap();
+        assert_eq!((s.frames, s.bins), (r.frames, a.bins));
+        let mut seen = 0;
+        for f in 0..s.frames {
+            let own = s.time_of_frame(f as i64) - 7.0;
+            if own <= b.cell_start(0) || own >= b.cell_end(b.frames as i64 - 1) {
+                continue;
+            }
+            seen += 1;
+            for bin in 0..s.bins {
+                let (value, hz) = (s.value_at(f, bin), s.freq_of_bin(bin));
+                let near_time = (value - own).abs() < 0.01;
+                let near_hz = (value - hz).abs() <= b.bin_hz() / 2.0 + 0.1;
+                assert!(near_time || near_hz, "{value} at {own} s, {hz} Hz");
+            }
+        }
+        assert!(
+            seen > 5000,
+            "{second} on {first}: {seen} frames of the second"
+        );
+    }
 }
 
 #[test]

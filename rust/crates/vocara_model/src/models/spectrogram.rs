@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use crate::util::dart_num::{clamp_i64, round_to_i64};
+use crate::util::dart_num::{ceil_to_i64, clamp_i64, round_to_i64};
 
 /// The STFT framing every per-frame analysis is laid out on, and the ONE
 /// frame↔time mapping all of them share. Frame f analyses the [fft_size]-sample
@@ -140,6 +140,74 @@ pub fn merge_frame_of(offset_ms: i64, sample_rate: i64, hop: i64) -> i64 {
     round_to_i64(offset_ms as f64 / 1000.0 * sample_rate as f64 / hop as f64)
 }
 
+/// Where a part's frames lie on a merged lane's grid, which is another
+/// clip's framing: a lane can hold clips of different sample rates (v0.1.0
+/// kept imports as they came), whose frames are as many samples apart but not
+/// as long, and past the first few of them the same frame of each describes
+/// another moment. Both merges place by this, so their outputs stay on one
+/// axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PartFrames {
+    /// The lane frames the part covers: from the first to just past the last.
+    pub from: i64,
+    pub to: i64,
+    /// The part's start on the lane, in seconds, where its frames are matched
+    /// by time; `None` where its framing is the lane's own and they follow
+    /// one another.
+    by_time: Option<f64>,
+}
+
+impl PartFrames {
+    /// Where the frames of `part`, starting `offset_ms` after the lane, lie
+    /// on a grid framed as `lane`; `None` where it has none, or a framing no
+    /// frame can be placed by.
+    pub fn of(
+        offset_ms: i64,
+        part: &impl AnalysisFraming,
+        lane: &impl AnalysisFraming,
+    ) -> Option<Self> {
+        let framing = |f: &dyn AnalysisFraming| (f.sample_rate(), f.hop(), f.fft_size());
+        let frames = part.frames() as i64;
+        if frames == 0 {
+            return None;
+        }
+        if framing(part) == framing(lane) {
+            let from = merge_frame_of(offset_ms, lane.sample_rate(), lane.hop());
+            return Some(PartFrames {
+                from,
+                to: from.saturating_add(frames),
+                by_time: None,
+            });
+        }
+        if part.sample_rate() <= 0 || part.hop() <= 0 || part.fft_size() <= 0 {
+            return None;
+        }
+        // The lane's frames whose centres fall in the part's cells, a very
+        // short part's one at least.
+        let start = offset_ms as f64 / 1000.0;
+        let first_at = |seconds: f64| ceil_to_i64(lane.frame_position(start + seconds)).max(0);
+        let from = first_at(part.cell_start(0));
+        Some(PartFrames {
+            from,
+            to: first_at(part.cell_end(frames - 1)).max(from.saturating_add(1)),
+            by_time: Some(start),
+        })
+    }
+
+    /// The frame of `part` that `frame` of the lane, one of these, shows.
+    pub fn source(
+        &self,
+        frame: i64,
+        part: &impl AnalysisFraming,
+        lane: &impl AnalysisFraming,
+    ) -> usize {
+        match self.by_time {
+            None => (frame - self.from) as usize,
+            Some(start) => part.frame_at_time(lane.time_of_frame(frame) - start),
+        }
+    }
+}
+
 /// The longest lane span a merged analysis may materialize, in frames. A merge
 /// is sized by the lane SPAN, not by the audio in it, so two short clips placed
 /// hours apart — or an offset that arrived corrupt from persistence or a sync
@@ -176,8 +244,10 @@ pub struct SpectrogramPart {
 /// as silence; where clips overlap, the clip stacked
 /// above wins (the lane's later one, see `audio_track::lane_stack_order`).
 ///
-/// Parts must share [bins], [fft_size], [sample_rate] and [hop]; any part whose
-/// framing differs from the first is skipped, as are frameless parts. Returns
+/// The result is framed as the first part that has frames. A part framed
+/// otherwise (a file of another sample rate) is laid on that grid by time
+/// ([`PartFrames`]) and by frequency: skipped, its clip read as silence.
+/// Frameless parts are skipped. Returns
 /// `None` when nothing survives or when two or more parts span past
 /// [`MAX_MERGED_LANE_FRAMES`] (or past the cell budget), and a lone survivor
 /// starting at the lane origin unchanged (the very same [`Arc`]). Pure.
@@ -186,27 +256,21 @@ pub fn merge_spectrograms(parts: &[SpectrogramPart]) -> Option<Arc<Spectrogram>>
         parts.iter().all(|p| p.offset_ms >= 0),
         "offsets are lane-relative and must be >= 0"
     );
-    let first = &parts.first()?.spectrogram;
-    // Skip frameless parts too: they carry nothing to place, and must not
+    // Skip frameless parts: they carry nothing to place, and must not
     // stretch the output span with pure gap.
-    let kept: Vec<&SpectrogramPart> = parts
+    let first = &parts.iter().find(|p| p.spectrogram.frames > 0)?.spectrogram;
+    let kept: Vec<(PartFrames, &Arc<Spectrogram>)> = parts
         .iter()
-        .filter(|p| {
+        .filter_map(|p| {
             let s = &p.spectrogram;
-            s.frames > 0
-                && s.bins == first.bins
-                && s.fft_size == first.fft_size
-                && s.sample_rate == first.sample_rate
-                && s.hop == first.hop
+            Some((PartFrames::of(p.offset_ms, s.as_ref(), first.as_ref())?, s))
         })
         .collect();
-    if kept.is_empty() {
-        return None;
-    }
-    let frame_of = |offset_ms: i64| merge_frame_of(offset_ms, first.sample_rate, first.hop);
     // A lone part at the lane origin IS the whole lane's analysis — unchanged.
-    if kept.len() == 1 && frame_of(kept[0].offset_ms) == 0 {
-        return Some(Arc::clone(&kept[0].spectrogram));
+    if let [(at, lone)] = kept.as_slice() {
+        if at.from == 0 {
+            return Some(Arc::clone(lone));
+        }
     }
 
     // Place parts as the lane stacks its clips, so a clip stacked above another
@@ -217,16 +281,15 @@ pub fn merge_spectrograms(parts: &[SpectrogramPart]) -> Option<Arc<Spectrogram>>
     let mut total: i64 = 0;
     let mut min_db = f64::INFINITY;
     let mut max_db = f64::NEG_INFINITY;
-    for p in &kept {
-        let end = frame_of(p.offset_ms).saturating_add(p.spectrogram.frames as i64);
-        if end > total {
-            total = end;
+    for (at, p) in &kept {
+        if at.to > total {
+            total = at.to;
         }
-        if p.spectrogram.min_db < min_db {
-            min_db = p.spectrogram.min_db;
+        if p.min_db < min_db {
+            min_db = p.min_db;
         }
-        if p.spectrogram.max_db > max_db {
-            max_db = p.spectrogram.max_db;
+        if p.max_db > max_db {
+            max_db = p.max_db;
         }
     }
     // The merged array is sized by the lane SPAN, not the audio in it: two
@@ -249,10 +312,28 @@ pub fn merge_spectrograms(parts: &[SpectrogramPart]) -> Option<Arc<Spectrogram>>
     let cells = total as usize * bins;
     let mut db = vec![floor_db as f32; cells];
     for i in order {
-        let p = &kept[i].spectrogram;
-        let at = frame_of(kept[i].offset_ms) as usize * bins;
-        let n = (p.frames * bins).min(p.db.len());
-        db[at..at + n].copy_from_slice(&p.db[..n]);
+        let (at, p) = &kept[i];
+        // The part's bin at each of the lane's: its own, or the nearest by
+        // frequency.
+        let same_bins = p.bins == bins && p.bin_hz() == first.bin_hz();
+        let bin_at = |b: usize| round_to_i64(first.freq_of_bin(b) / p.bin_hz()) as usize;
+        for frame in at.from..at.to {
+            let source = at.source(frame, p.as_ref(), first.as_ref()) * p.bins;
+            let Some(column) = p.db.get(source..source + p.bins) else {
+                continue;
+            };
+            let to = frame as usize * bins;
+            let to = &mut db[to..to + bins];
+            if same_bins {
+                to.copy_from_slice(column);
+                continue;
+            }
+            for (b, cell) in to.iter_mut().enumerate() {
+                if let Some(&level) = column.get(bin_at(b)) {
+                    *cell = level;
+                }
+            }
+        }
     }
     Some(Arc::new(Spectrogram {
         frames: total as usize,
