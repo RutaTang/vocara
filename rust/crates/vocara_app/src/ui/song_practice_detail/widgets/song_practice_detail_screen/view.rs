@@ -658,16 +658,17 @@ impl SongPracticeDetailScreen {
             // highlights). The live recording draws on the armed lane itself
             // (Logic / Cubase), so there's no separate REC lane.
             for t in &self.shown.vocal_takes {
+                let lane = banded(self.lane(
+                    t,
+                    take_color(t),
+                    DropZone::Take(t.id.clone()),
+                    dur,
+                    view_start,
+                    practice,
+                ));
                 list = list.push(
                     LaneKey::Take(id_key(&t.id)),
-                    banded(self.lane(
-                        t,
-                        take_color(t),
-                        DropZone::Take(t.id.clone()),
-                        dur,
-                        view_start,
-                        practice,
-                    )),
+                    container(lane).id(lane_id(&t.id)),
                 );
             }
         }
@@ -680,9 +681,10 @@ impl SongPracticeDetailScreen {
             // drag to the next.
             let told_apart = BusSubtitles::of(&practice.fx_buses, &practice.vocal_tracks);
             for b in &practice.fx_buses {
+                let lane = banded(self.bus_row(b, told_apart.get(b), practice, dur, view_start));
                 list = list.push(
                     LaneKey::Bus(id_key(&b.id)),
-                    banded(self.bus_row(b, told_apart.get(b), practice, dur, view_start)),
+                    container(lane).id(lane_id(&b.id)),
                 );
             }
         }
@@ -1555,6 +1557,14 @@ fn backing_header<'a>(reference: bool, playhead: SectionPlayhead) -> Element<'a,
         toggle.into(),
         playhead,
     )
+}
+
+/// What a new lane is found by, to scroll the list to it ([`in_view`]): the
+/// take's or the bus's with this `id`.
+///
+/// [`in_view`]: crate::ui::core::widgets::in_view
+pub(super) fn lane_id(id: &str) -> iced::widget::Id {
+    format!("lane {id}").into()
 }
 
 /// `_BusesHeader`: the "FX buses" section row and "New bus".

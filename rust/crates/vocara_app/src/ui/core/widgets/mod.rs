@@ -15,6 +15,7 @@ pub mod fatal_open_screen;
 pub mod focus_traversal;
 pub mod held_modifiers;
 pub mod holds_keyboard;
+pub mod in_view;
 pub mod just_placed;
 pub mod keyboard_back;
 pub mod keyed;
