@@ -147,7 +147,7 @@ mod tests {
     use iced::alignment::Vertical;
     use iced::time::Instant;
     use iced::widget::text_editor::{self, Action, Edit};
-    use iced::widget::{canvas, column, container, row, text, Space};
+    use iced::widget::{canvas, column, container, row, stack, text, Space};
     use iced::{mouse, Color, Element, Event, Length, Padding, Pixels, Shadow, Theme, Vector};
 
     use super::*;
@@ -478,6 +478,47 @@ mod tests {
             column![Space::new().height(down), chart.width(300).height(100)]
         };
         shows_each_as_drawn_whole("moved", [0.0, 60.0, 90.0].map(|down| at(down).into()));
+    }
+
+    /// A waveform as loud as they come, all over its canvas.
+    struct Loud;
+
+    impl canvas::Program<()> for Loud {
+        type State = ();
+
+        fn draw(
+            &self,
+            _: &(),
+            renderer: &Renderer,
+            _: &Theme,
+            bounds: Rectangle,
+            _: mouse::Cursor,
+        ) -> Vec<canvas::Geometry> {
+            let mut frame = canvas::Frame::new(renderer, bounds.size());
+            let all = canvas::Path::rectangle(Point::ORIGIN, bounds.size());
+            frame.fill(&all, Color::WHITE);
+            vec![frame.into_geometry()]
+        }
+    }
+
+    // A take's clip ends inside a pixel. Drawn again in part, its waveform
+    // lost what it shades of that pixel, and drawn whole it did not.
+    #[test]
+    fn what_ends_inside_a_pixel_ends_there_however_much_is_drawn() {
+        for end in [200.1, 200.3, 200.5, 200.7, 200.9] {
+            let view = |shade: f32| -> Element<'_, ()> {
+                let wave = canvas(Loud).width(Length::Fill).height(20);
+                let clip = container(wave).width(end - 10.0).clip(true);
+                let over = container(Space::new().width(60).height(20))
+                    .style(move |_| Color::from_rgba(0.0, 0.0, 0.0, shade).into());
+                stack![
+                    row![Space::new().width(10), opacity_layer(0.6, clip)],
+                    row![Space::new().width(170), over],
+                ]
+                .into()
+            };
+            shows_each_as_drawn_whole(&format!("to {end}"), [0.0, 0.2, 0.0].map(view));
+        }
     }
 
     // Whatever a page was before, drawn over it where the two differ it
