@@ -191,12 +191,15 @@ fn a_takes_rename_and_delete_say_take_and_the_backings_say_track() {
     );
 }
 
-// Extracting over an imported backing deletes it: its question says that
-// this cannot be undone, as a delete's does; a first extraction, which
-// replaces nothing, says no such thing.
+// Extracting over an imported backing deletes it, and extracting again
+// drops what the instrumental's lane was set to: the question names what
+// goes (no notes, which a backing has none of) and says that this cannot be
+// undone, as a delete's does. A first extraction, which replaces nothing,
+// says no such thing.
 #[test]
-fn extracting_over_an_imported_backing_says_it_cannot_be_undone() {
-    for imported in [false, true] {
+fn extracting_over_a_backing_says_what_goes_and_that_it_cannot_be_undone() {
+    const SET: &str = "name, color, level and pan go with it.";
+    for (imported, extracted) in [(false, false), (true, false), (true, true)] {
         let mut p = practice(vec![]);
         p.reference = Some(Arc::new(AudioTrack {
             id: "ref".into(),
@@ -204,6 +207,7 @@ fn extracting_over_an_imported_backing_says_it_cannot_be_undone() {
             ..backing()
         }));
         p.accompaniment = imported.then(|| Arc::new(backing()));
+        p.separation_source = extracted.then(|| "/song.wav".into());
         let mut h = Harness::open(Setup {
             practice: p,
             ..Setup::default()
@@ -211,8 +215,16 @@ fn extracting_over_an_imported_backing_says_it_cannot_be_undone() {
         let Dialog::Confirm(extract) = asked(&mut h, "ref", TrackAction::Separate) else {
             panic!("a confirmation");
         };
-        assert_eq!(extract.title, "Extract the backing?");
-        assert_eq!(super::says_no_undo(&extract), imported);
+        let title = if extracted {
+            "Re-extract the backing?"
+        } else {
+            "Extract the backing?"
+        };
+        assert_eq!(extract.title, title);
+        assert_eq!(super::says_no_undo(&extract), imported, "{title}");
+        let body = extract.body.expect("a body");
+        assert_eq!(body.contains(SET), imported, "{body}");
+        assert!(!body.contains("notes"), "{body}");
     }
 }
 

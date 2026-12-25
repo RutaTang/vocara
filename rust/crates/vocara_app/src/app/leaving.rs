@@ -43,14 +43,17 @@ pub(super) fn question(mut unsaved: Vec<Unsaved>, leaving: &Leaving) -> ConfirmD
     }
     let edited: Vec<&str> = unsaved.iter().map(|u| u.what).collect();
     let edits = format!(
-        "Your edits to {} have not been saved yet. This cannot be undone.",
+        "Your edits to {} have not been saved yet.",
         and_list(&edited)
     );
     ConfirmDialog::new(DISCARD_TITLE)
         .body(if relaunch {
-            format!("Vocara relaunches to install the update. {edits}")
+            // "This" would be the update.
+            format!(
+                "Vocara relaunches to install the update. {edits} Discarding them cannot be undone."
+            )
         } else {
-            edits
+            format!("{edits} This cannot be undone.")
         })
         .confirm_label("Discard")
         .cancel_label("Keep editing")

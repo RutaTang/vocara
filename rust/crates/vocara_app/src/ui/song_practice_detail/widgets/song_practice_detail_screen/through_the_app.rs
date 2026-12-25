@@ -1023,7 +1023,8 @@ fn an_update_ready_to_relaunch_asks_about_unsaved_lyrics_first() {
         assert_eq!(app.dialogs(), 1, "asked, by itself");
         assert!(shows(
             &app,
-            &format!("Vocara relaunches to install the update. {LYRICS_BODY}")
+            "Vocara relaunches to install the update. Your edits to the lyrics have not been \
+             saved yet. Discarding them cannot be undone."
         ));
         let task = app.update(app::Message::UpdaterChanged);
         settle(&mut app, task);

@@ -112,14 +112,14 @@ use crate::ui::DialogRequest;
 mod arrange;
 mod keys;
 
-/// Whether a question whose loss is final says so, as every delete's does
-/// (`removes_counted`).
+/// Whether a question whose loss is final ends by saying so, as every
+/// delete's does (`removes_counted`).
 fn says_no_undo(confirm: &ConfirmDialog) -> bool {
     confirm.destructive
         && confirm
             .body
             .as_deref()
-            .is_some_and(|body| body.contains("This cannot be undone."))
+            .is_some_and(|body| body.ends_with(" This cannot be undone."))
 }
 
 fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
