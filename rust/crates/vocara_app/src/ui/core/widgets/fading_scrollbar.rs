@@ -110,6 +110,9 @@
 //!   (`handleTrackTapDown`). Hidden, the bar takes no press: the content
 //!   under it does.
 //! - A view with nothing to scroll shows none.
+//! - One made [`FadingScrollable::always_shown`] has its thumb up at rest as
+//!   well (`Scrollbar.thumbVisibility`), whenever there is something to
+//!   scroll: the bar neither fades nor is brought in.
 //!
 //! The time comes from the window's frames, so a test injects it. What an
 //! event starts (a fade, the hover's color, a page's scroll, a fling)
@@ -358,6 +361,7 @@ impl<'a, M: 'a> From<ScrollView<'a, M>> for Element<'a, M> {
         Element::new(FadingScrollbar {
             scrollable: view.scrollable.direction(view.axis.direction()).into(),
             style: None,
+            always: false,
             axis: view.axis,
         })
     }
@@ -385,13 +389,15 @@ pub fn fading_scrollbar_with<'a, M: 'a>(
     view: ScrollView<'a, M>,
     style: impl Fn(&Theme, Status) -> Style + 'a,
 ) -> Element<'a, M> {
-    with_bar(view.scrollable, style)
+    with_bar(view.scrollable, style, false)
 }
 
-/// `scrollable`, probed, scrolling vertically under the bar `style` gives.
+/// `scrollable`, probed, scrolling vertically under the bar `style` gives,
+/// up at rest as well if `always`.
 fn with_bar<'a, M: 'a>(
     scrollable: Scrollable<'a, M>,
     style: impl Fn(&Theme, Status) -> Style + 'a,
+    always: bool,
 ) -> Element<'a, M> {
     let style: SharedStyle<'a> = Rc::new(style);
     let looks = Rc::clone(&style);
@@ -402,6 +408,7 @@ fn with_bar<'a, M: 'a>(
     Element::new(FadingScrollbar {
         scrollable: scrollable.into(),
         style: Some(style),
+        always,
         axis: Axis::Vertical,
     })
 }
@@ -411,9 +418,18 @@ fn with_bar<'a, M: 'a>(
 pub struct FadingScrollable<'a, M> {
     scrollable: Scrollable<'a, M>,
     style: scrollable::StyleFn<'a, Theme>,
+    always: bool,
 }
 
 impl<M> FadingScrollable<'_, M> {
+    /// Keeps the thumb up at rest (`Scrollbar.thumbVisibility`): for a view
+    /// that ends at something pinned over the rest of its content, where a
+    /// row cut there looked broken, or as if it were the last.
+    pub fn always_shown(mut self) -> Self {
+        self.always = true;
+        self
+    }
+
     pub fn width(mut self, width: impl Into<Length>) -> Self {
         self.scrollable = self.scrollable.width(width);
         self
@@ -427,7 +443,7 @@ impl<M> FadingScrollable<'_, M> {
 
 impl<'a, M: 'a> From<FadingScrollable<'a, M>> for Element<'a, M> {
     fn from(fading: FadingScrollable<'a, M>) -> Self {
-        with_bar(fading.scrollable, fading.style)
+        with_bar(fading.scrollable, fading.style, fading.always)
     }
 }
 
@@ -452,6 +468,7 @@ impl<'a, M: 'a> Fading<'a, M> for ScrollView<'a, M> {
         FadingScrollable {
             scrollable: self.scrollable,
             style: Box::new(style),
+            always: false,
         }
     }
 }
@@ -646,6 +663,8 @@ struct FadingScrollbar<'a, M> {
     scrollable: Element<'a, M>,
     /// The bar's style; none for a view with no bar.
     style: Option<SharedStyle<'a>>,
+    /// The thumb stays up at rest.
+    always: bool,
     axis: Axis,
 }
 
@@ -862,6 +881,8 @@ struct Pending {
 struct State {
     /// The view has a bar.
     has_bar: bool,
+    /// The bar stays up at rest: its thumb neither fades in nor out.
+    always: bool,
     fade: Controller,
     /// When the thumb is due to fade, while that is pending
     /// (`_fadeoutTimer`).
@@ -921,9 +942,10 @@ fn button_bit(button: mouse::Button) -> u8 {
 }
 
 impl State {
-    fn new(has_bar: bool) -> Self {
+    fn new(has_bar: bool, always: bool) -> Self {
         Self {
             has_bar,
+            always,
             fade: Controller::new(FADE, FADE),
             timer: None,
             hover: Controller::new(HOVER, HOVER),
@@ -946,6 +968,9 @@ impl State {
 
     /// The thumb's opacity as last drawn.
     fn opacity(&self) -> f32 {
+        if self.always {
+            return 1.0;
+        }
         self.now
             .map_or(0.0, |now| self.fade.curved(Curve::FastOutSlowIn, None, now))
     }
@@ -977,7 +1002,8 @@ impl State {
 
     /// Fades the thumb in (`_fadeoutAnimationController.forward()`).
     fn show(&mut self) {
-        if self.has_bar && !heading_in(&self.fade, self.now) && !self.pending.show {
+        let fades = self.has_bar && !self.always;
+        if fades && !heading_in(&self.fade, self.now) && !self.pending.show {
             self.pending.show = true;
             self.dirty = true;
         }
@@ -1427,7 +1453,7 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(State::new(self.style.is_some()))
+        tree::State::new(State::new(self.style.is_some(), self.always))
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -1435,7 +1461,9 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
     }
 
     fn diff(&self, tree: &mut Tree) {
-        tree.state.downcast_mut::<State>().has_bar = self.style.is_some();
+        let state = tree.state.downcast_mut::<State>();
+        state.has_bar = self.style.is_some();
+        state.always = self.always;
         tree.diff_children(std::slice::from_ref(&self.scrollable));
     }
 

@@ -24,6 +24,7 @@ use crate::ui::song_practice_detail::widgets::live_ui::{
 fn vocal() -> TrackMenu {
     TrackMenu {
         is_vocal: true,
+        can_split: true,
         ..TrackMenu::default()
     }
 }
@@ -242,6 +243,23 @@ fn each_row_reports_its_action() {
         ui.into_messages().collect::<Vec<_>>(),
         vec![TrackAction::Separate]
     );
+}
+
+// At a take's edge "Split at playhead" was offered as any other row, then
+// refused in a toast.
+#[test]
+fn a_row_that_cannot_act_is_greyed_and_takes_no_press() {
+    let menu = TrackMenu {
+        can_split: false,
+        ..vocal()
+    };
+    let mut ui = simulator(track_context_menu(&menu));
+    ui.click("Split at playhead").expect("still listed");
+    assert_eq!(ui.into_messages().count(), 0);
+    let row = MenuRow::new("x", ()).enabled(false);
+    assert_eq!(row.color(), Studio::TEXT_DISABLED);
+    assert_eq!(row.icon_color(), Studio::TEXT_DISABLED);
+    assert_eq!(row.danger(true).color(), Studio::TEXT_DISABLED);
 }
 
 #[test]

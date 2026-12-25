@@ -3,6 +3,7 @@
 //! colours, and what a lane's menu calls the take.
 
 use super::*;
+use crate::ui::song_practice_detail::widgets::left_panel;
 use crate::ui::song_practice_detail::widgets::track_context_menu::{DELETE_NOTE, EDIT_NOTE};
 
 /// The colour of `name`'s header stripe, as drawn.
@@ -15,6 +16,26 @@ fn stripe(h: &Harness, name: &str) -> [u8; 4] {
     let mut ui = LiveUi::new(h.size);
     ui.snapshot(h.screen.view())
         .pixel(x as usize, label.center_y() as usize)
+}
+
+// The ruler's line at the song's end stood at the end of the timeline, its
+// tail and all (so off the view): it stands where the last clip ends, the end
+// the time display reads.
+#[test]
+fn the_rulers_song_end_is_where_the_last_clip_ends() {
+    let h = Harness::open(Setup {
+        practice: practice(vec![take("t1", "Take 1")]),
+        ..Setup::default()
+    });
+    let p = h.practice();
+    let end = p.vocal_tracks[0].clips[0].duration_ms;
+    let timeline = p.timeline_duration_ms;
+    assert!(end > 0 && timeline > end, "{end} ms on {timeline}");
+    let ruler = h.screen.ruler(p, timeline, 0);
+    assert_eq!(
+        (ruler.song_end_ms, ruler.timeline_duration_ms),
+        (end, timeline)
+    );
 }
 
 // Duplicating Take 1 turned Take 2 from ochre to sage, and a reorder
@@ -79,6 +100,23 @@ fn a_takes_colour_menu_rings_its_colour_and_offers_no_auto() {
         acc.auto_color,
         Some(crate::ui::core::theme::Studio::TRACK_BACKING)
     );
+}
+
+// The track menu's split follows the playhead, open or not.
+#[test]
+fn a_takes_menu_offers_the_split_while_the_playhead_is_inside_it() {
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![take("t1", "Take 1")]),
+        ..Setup::default()
+    });
+    let offered = |h: &Harness| h.screen.track_menu(&h.track("t1"), h.practice()).can_split;
+    let end = h.track("t1").end_ms().unsigned_abs();
+    h.at_ms(end / 2);
+    assert!(offered(&h));
+    for at in [0, end] {
+        h.at_ms(at);
+        assert!(!offered(&h), "at {at}");
+    }
 }
 
 // The question read the clip's start to the second: a clip dragged to
@@ -1073,6 +1111,8 @@ fn a_menu_row_ends_in_an_ellipsis_exactly_when_a_dialog_follows() {
         // The original's lane, not the (missing) accompaniment's.
         h.send(Message::SetPlayReference(true));
         h.settle();
+        // Where the take can be split, whose row is greyed elsewhere.
+        h.at_ms(h.track("t1").end_ms().unsigned_abs() / 2);
         h
     };
     let row = |track_id: &str, message: track_row::Message| Message::Row {
@@ -1793,4 +1833,52 @@ fn a_quick_pick_beside_the_last_in_the_menu_that_took_its_place_is_taken() {
         let sent = picked(down, after);
         assert!(sent.is_empty(), "{down} px on, {after} ms on: {sent:?}");
     }
+}
+
+// ------------------------------------------ the inspector's scroll bars
+
+// At 1280 x 800 with the dock open, Output, pinned, cut the inspector's Send
+// row in half, and at 900 the list of effects ended at the sixth of eight,
+// with nothing at rest to say that either scrolls. The strip's bar is up while
+// the strip scrolls, the list's while it scrolls alone (they share an edge),
+// and Output and the footer stay whole under both.
+#[test]
+fn the_inspector_shows_a_scroll_bar_at_rest_wherever_it_cuts_its_content() {
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.fx_buses = vec![Arc::new(FxBus::new("b1", "Reverb", TrackFx::flat()))];
+    let mut h = Harness::open(Setup {
+        practice: p,
+        graph: true,
+        ..Setup::default()
+    });
+    h.send(Message::Dock(bottom_dock::Message::ToggleDock));
+    assert!(h.vm().analysis().dock_open());
+    // The bars at the top of the strip and of its list: a thumb is lighter
+    // than the panel beside it.
+    let bars = |h: &mut Harness, height: f32| {
+        h.size = Size::new(1280.0, height);
+        let name = h.find("Preset").expect("the FX panel").bounds();
+        let list = h.find("Equalizer").expect("the first effect").bounds();
+        let x = left_panel::PANEL_WIDTH as usize - 8;
+        let up = |frame: &live_ui::Frame, y: f32| {
+            frame.pixel(x, y as usize)[0] > frame.pixel(x - 7, y as usize)[0] + 40
+        };
+        let mut ui = LiveUi::new(h.size);
+        let frame = ui.snapshot(h.screen.view());
+        for label in ["Output", "M"] {
+            let whole = h.find(label).expect(label);
+            assert!(whole.bounds().x < left_panel::PANEL_WIDTH, "{label}");
+            let seen = whole.visible_bounds().expect(label);
+            assert_eq!(seen.height, whole.bounds().height, "{label} at {height}");
+        }
+        (up(&frame, name.y - 30.0), up(&frame, list.center_y()))
+    };
+    // The strip's thumb ends over the list's first row here: no second one is
+    // under it.
+    assert_eq!(bars(&mut h, 680.0), (true, false), "the strip's alone");
+    for height in [740.0, 790.0, 800.0] {
+        assert!(bars(&mut h, height).0, "the strip's, at {height}");
+    }
+    assert_eq!(bars(&mut h, 900.0), (false, true), "the list's alone");
+    assert_eq!(bars(&mut h, 1200.0), (false, false), "all of it in sight");
 }

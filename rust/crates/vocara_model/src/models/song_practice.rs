@@ -65,9 +65,10 @@ pub struct SongPractice {
     /// practice is opened, and keeps it here while the practice is open: the
     /// view maps time→x with it, so moving clips never rescales the timeline.
     /// As stored, it is the length last saved with a change to the practice's
-    /// own row, and may be stale: Home works a practice's length out from
-    /// what it holds, as an opening does
-    /// ([`SongPractice::opening_timeline_ms`]).
+    /// own row, and may be stale: an opening works it out from what the
+    /// practice holds ([`SongPractice::opening_timeline_ms`]). It is not the
+    /// song's length, which ends with its audio
+    /// ([`SongPractice::content_end_ms`]).
     pub timeline_duration_ms: i64,
     pub created_at: DateTime,
     pub updated_at: DateTime,
@@ -322,7 +323,8 @@ impl SongPractice {
     }
 
     /// The end of the latest-finishing lane (its last clip's end) — the minimum
-    /// length the timeline must span so no audio is clipped off the end.
+    /// length the timeline must span so no audio is clipped off the end, and
+    /// the song's length as Home's card and the time display show it.
     pub fn content_end_ms(&self) -> i64 {
         let mut max = self.accompaniment.as_ref().map_or(0, |a| a.end_ms());
         let reference_end = self.reference.as_ref().map_or(0, |r| r.end_ms());
@@ -560,9 +562,7 @@ impl SongPractice {
 
 /// The timeline an opening lays out what reaches `extent` (its end, in ms;
 /// see [`SongPractice::timeline_extent_ms`]) on: that and a little tail
-/// (15 %, 2 to 30 s), or the 20 s placeholder when there is nothing. The
-/// practice's page and Home's card both take a practice's length from it,
-/// so the two cannot disagree.
+/// (15 %, 2 to 30 s), or the 20 s placeholder when there is nothing.
 pub fn timeline_for(extent: i64) -> i64 {
     if extent <= 0 {
         20000

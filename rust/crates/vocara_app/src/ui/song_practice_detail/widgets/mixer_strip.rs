@@ -344,9 +344,13 @@ impl<'a> MixerStrip<'a> {
         // (hear-yourself) gain, record and input monitoring. Only
         // meaningful on the native engine (device I/O + monitoring).
         if self.supports_effects {
-            desk = desk
-                .push(StripKey::Mic, gap_after(input_channel(self.mic)))
-                .push(StripKey::MicRule, divider());
+            desk = desk.push(StripKey::Mic, gap_after(input_channel(self.mic)));
+            // The buses' or the master's divider follows by itself where
+            // there are no takes to split from: an empty song's two stood
+            // side by side.
+            if !self.tracks.is_empty() {
+                desk = desk.push(StripKey::MicRule, divider());
+            }
         }
         for t in self.tracks {
             let selected =

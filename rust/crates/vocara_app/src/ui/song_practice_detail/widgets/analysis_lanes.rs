@@ -3077,12 +3077,12 @@ struct MarkerGestures {
 /// A press on the lane's background in progress.
 #[derive(Debug, Default)]
 pub(crate) struct MarkerDrag {
-    /// Where the press landed (lane-local).
-    down: Option<Point>,
+    /// Where the press landed (lane-local), and the time under it then.
+    down: Option<(Point, i64)>,
     /// Moved past the tap slop: no tap on release.
     tap_lost: bool,
-    /// The times under the drag's start and its current pointer, once the
-    /// press became a horizontal drag.
+    /// The times under the press and the current pointer, once the press
+    /// became a horizontal drag.
     range: Option<(i64, i64)>,
 }
 
@@ -3118,13 +3118,13 @@ impl canvas::Program<Message> for MarkerGestures {
                 // A press whose release never came is let go (Dart's
                 // onHorizontalDragCancel), never committed.
                 *state = MarkerDrag {
-                    down: Some(at),
+                    down: Some((at, self.ms_at(at.x, bounds.width))),
                     ..MarkerDrag::default()
                 };
                 Some(canvas::Action::capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                let down = state.down?;
+                let (down, pressed) = state.down?;
                 // The pointer is the drag's wherever it goes (over a marker
                 // too, which takes no drag).
                 let at = cursor.land().position_from(bounds.position())?;
@@ -3136,17 +3136,18 @@ impl canvas::Program<Message> for MarkerGestures {
                     state.tap_lost = true;
                 }
                 if (at.x - down.x).abs() > PRECISE_HIT_SLOP {
-                    // DragStartBehavior.start: the drag starts where it was
-                    // recognized.
-                    let ms = self.ms_at(at.x, bounds.width);
-                    state.range = Some((ms, ms));
+                    // From where it was pressed, not from where the first
+                    // move took it (`DragStartBehavior.start`): a quick
+                    // drag's first move is some pixels long, and the range
+                    // began that much late.
+                    state.range = Some((pressed, self.ms_at(at.x, bounds.width)));
                     state.tap_lost = true;
                     return Some(canvas::Action::request_redraw().and_capture());
                 }
                 None
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                let down = state.down.take()?;
+                let (down, _) = state.down.take()?;
                 let range = state.range.take();
                 let tap_lost = std::mem::take(&mut state.tap_lost);
                 if let Some((start, cur)) = range {

@@ -220,6 +220,54 @@ fn a_hidden_bar_comes_in_for_the_pointer_near_it_then_wants_it_on_its_track() {
     assert!(near(window.pixel(on), BACKGROUND), "gone");
 }
 
+// A list cut by what is pinned under it looked whole, or broken, until it was
+// scrolled: made always shown, its thumb is up from the first frame, for as
+// long as there is something to scroll, and asks for no frame to stay so.
+#[test]
+fn an_always_shown_bar_is_up_at_rest_and_takes_the_thumbs_drag() {
+    let view = |content: f32| -> Element<'_, f32> {
+        scrollable(column![Space::new().width(100).height(content)])
+            .on_scroll(|viewport| viewport.absolute_offset().y)
+            .fading()
+            .always_shown()
+            .width(100)
+            .height(100)
+            .into()
+    };
+    let mut window = window();
+    let t0 = Instant::now();
+    let (top, bottom) = (Point::new(94.0, 10.0), Point::new(94.0, 90.0));
+    window.point_at(Point::new(40.0, 50.0));
+    for at in [t0, t0 + 2000 * MS] {
+        assert!(!window.frame(view(300.0), &[], at), "at rest");
+        assert!(near(window.pixel(top), thumb(0.30)), "up, not hovered");
+        assert!(near(window.pixel(bottom), BACKGROUND));
+    }
+    // Scrolled to the end, it does not fade after.
+    window.frame(view(300.0), &[wheel(200.0)], t0 + 2100 * MS);
+    for at in [2100, 5000] {
+        assert!(!window.frame(view(300.0), &[], t0 + at * MS), "at rest");
+        assert!(near(window.pixel(top), BACKGROUND));
+        assert!(near(window.pixel(bottom), thumb(0.30)));
+    }
+    // Pressed where it rests, the thumb is dragged: no pointer had to bring
+    // it in first.
+    let press_at = [
+        Event::Mouse(mouse::Event::CursorMoved { position: bottom }),
+        press(),
+    ];
+    window.point_at(bottom);
+    window.frame(view(300.0), &press_at, t0 + 5100 * MS);
+    window.point_at(top);
+    let moved = Event::Mouse(mouse::Event::CursorMoved { position: top });
+    let (_, messages) = window.frame_messages(view(300.0), &[moved], t0 + 5200 * MS);
+    assert_eq!(offset(&messages), Some(0.0), "back at the top");
+    // Nothing to scroll: none.
+    window.frame(view(50.0), &[release()], t0 + 5300 * MS);
+    window.frame(view(50.0), &[], t0 + 6000 * MS);
+    assert!(near(window.pixel(top), BACKGROUND));
+}
+
 #[test]
 fn a_view_with_nothing_to_scroll_shows_no_bar() {
     let mut window = window();

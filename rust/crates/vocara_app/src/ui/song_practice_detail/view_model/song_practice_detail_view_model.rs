@@ -1267,14 +1267,15 @@ impl Core {
     /// Grown to the content alone, a new practice (opened on the 20 s
     /// placeholder) ended exactly where its first import did, and no clip
     /// could be dragged to end past the backing. Grown only once the content
-    /// passed its end, notes added at its very end got no tail, where Home's
-    /// card and the next opening gave them one.
+    /// passed its end, notes added at its very end got no tail, where the
+    /// next opening gave them one.
     ///
     /// The practice's row keeps a length too, but a save writes it only
     /// along with a change to the rest of that row ([`Core::to_send`]), so
-    /// nothing goes by it: an opening and Home's card both work the length
-    /// out from what the practice holds
-    /// ([`SongPractice::opening_timeline_ms`]).
+    /// nothing goes by it: an opening works the length out from what the
+    /// practice holds ([`SongPractice::opening_timeline_ms`]), and so do
+    /// Home's card and the time display, which show the song's own, without
+    /// the tail ([`SongPractice::content_end_ms`]).
     fn ensure_timeline(&mut self) {
         let Some(practice) = self.practice.as_deref() else {
             return;
@@ -1289,11 +1290,9 @@ impl Core {
     /// An opening's timeline: what it lays the practice out on, whatever
     /// length the practice's row kept (one a move or another device left
     /// longer, a delete's that was never written there), and whatever
-    /// length the page was left with: Home's card shows exactly this
-    /// (`list_practice_previews`), and reopened on a kept length the page
-    /// disagreed with the card it was opened from. The room a move left
-    /// past the content is not kept between openings; a clip dragged on
-    /// into the tail grows the timeline again ([`Core::ensure_timeline`]).
+    /// length the page was left with. The room a move left past the content
+    /// is not kept between openings; a clip dragged on into the tail grows
+    /// the timeline again ([`Core::ensure_timeline`]).
     fn open_timeline(&mut self) {
         if let Some(practice) = self.practice.as_deref() {
             let fitted = practice.opening_timeline_ms();
@@ -1757,7 +1756,7 @@ impl SongPracticeDetailViewModel {
     /// The arrange's view as it is: which takes are folded out (in order)
     /// and the lanes each shows, the loop with its region, the track or bus
     /// selected and the right panel's tab. Not the timeline's length: an
-    /// opening lays the practice out as Home's card does
+    /// opening lays the practice out on what it holds
     /// ([`Core::open_timeline`]). The kept document
     /// (`NoteOwnerStore::keep_view`): `{"expanded": [<take id>], "lanes":
     /// {<take id>: [<lane>]}, "loop": {"on", "start", "end", "follows"},
@@ -2792,8 +2791,7 @@ impl SongPracticeDetailViewModel {
     /// it ([`Self::fit_timeline_after_delete`]) when what the practice holds
     /// now reaches less far than `reach`, what it reached before. Deleted
     /// past the audio, they left the timeline where they had grown it, over
-    /// nothing, where Home's card and the next opening fitted it to what was
-    /// left. A delete short of the end keeps the room a move left past the
+    /// nothing, where the next opening fitted it to what was left. A delete short of the end keeps the room a move left past the
     /// content, and a re-timed lyric line is a move: tapped earlier while
     /// playing, it would rescale the view under the playhead.
     fn fit_timeline_after_mark_delete(&mut self, reach: i64) {

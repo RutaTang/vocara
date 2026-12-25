@@ -151,6 +151,7 @@ pub(super) fn panel_data<'a>(
         sync_index: vm.sync_index() as i64,
         current_lyric_index: vm.current_lyric_index(position_ms).map_or(-1, |i| i as i64),
         position_ms,
+        running: vm.playback().is_playing() || vm.is_recording(),
         selected_track: vm
             .practice()
             .and_then(|p| selected_track_ref(vm, p))
@@ -398,7 +399,7 @@ impl SongPracticeDetailScreen {
             },
         };
         let shown = &self.shown;
-        let fx_panel = move || -> Element<'a, Message> {
+        let fx_panel = move |list_bar: bool| -> Element<'a, Message> {
             let target = match (selected_bus, selected_track) {
                 (Some(bus), _) => FxTarget::Bus {
                     id: &bus.id,
@@ -417,6 +418,7 @@ impl SongPracticeDetailScreen {
                     bin_hz: c.bin_hz(),
                 }),
                 gain_reduction_db: shown.gain_reduction_db,
+                list_bar,
             }
             .view()
             .map(Message::Fx)
@@ -495,26 +497,30 @@ impl SongPracticeDetailScreen {
 
     // ------------------------------------------------------- the arrange
 
+    /// What the ruler shows of the timeline's `dur` from `view_start` on.
+    pub(super) fn ruler(&self, practice: &SongPractice, dur: i64, view_start: i64) -> RulerBar {
+        let playback = self.vm.playback();
+        RulerBar {
+            timeline_duration_ms: dur,
+            view_start_ms: view_start,
+            position: self.vm.position(),
+            loop_start_ms: playback.loop_start_ms(),
+            loop_end_ms: playback.loop_end_ms(),
+            loop_enabled: playback.loop_enabled(),
+            song_end_ms: practice.content_end_ms(),
+        }
+    }
+
     /// `_Center`: the ruler over the lane list and the timeline scrollbar;
     /// the rows draw the loop band across the timeline while looping.
     fn center<'a>(&'a self, practice: &'a SongPractice) -> Element<'a, Message> {
         let vm = &*self.vm;
-        let playback = vm.playback();
         // The visible timeline span (zoomable down to a 1-second window) and
         // the absolute time at the left edge; the ruler, grid, lanes, loop
         // band and master all scale to this viewport.
         let dur = vm.with_playback(|p, h| p.view_span_ms(h));
         let view_start = vm.with_playback(|p, h| p.view_start_ms(h));
-        let ruler = ruler_bar(RulerBar {
-            timeline_duration_ms: dur,
-            view_start_ms: view_start,
-            position: vm.position(),
-            loop_start_ms: playback.loop_start_ms(),
-            loop_end_ms: playback.loop_end_ms(),
-            loop_enabled: playback.loop_enabled(),
-            song_end_ms: practice.timeline_duration_ms,
-        })
-        .map(Message::Ruler);
+        let ruler = ruler_bar(self.ruler(practice, dur, view_start)).map(Message::Ruler);
         let taken = Rc::new(Cell::new(false));
         let list = scrollable(
             container(wheel_taken(
@@ -854,6 +860,7 @@ impl SongPracticeDetailScreen {
         TrackMenu {
             is_vocal: !track.is_backing(),
             can_merge_down: idx.is_some_and(|i| i + 1 < vocals.len()),
+            can_split: vm.offers_split(track),
             // Only the Original (reference) can be separated — the
             // Accompaniment is already the backing. The item is HIDDEN when
             // the engine is unusable (the view model probes availability once

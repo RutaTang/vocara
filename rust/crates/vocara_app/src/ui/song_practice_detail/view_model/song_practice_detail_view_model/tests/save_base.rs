@@ -551,11 +551,11 @@ fn a_delete_that_fits_the_timeline_writes_no_practice_row() {
 }
 
 // Home's card took the practice's length from its row, which a save writes
-// only along with a change to the rest of the row: a new practice's card
-// showed no tail, and after the backing went the card kept its length, the
-// take's waveform squeezed into the first part of the card.
+// only along with a change to the rest of the row: after the backing went the
+// card kept its length, the take's waveform squeezed into the first part of
+// the card. Then it took the timeline's, tail and all: a 24 s song read 0:27.
 #[test]
-fn homes_length_is_the_timeline_the_practice_opens_on() {
+fn homes_length_is_where_the_songs_audio_ends() {
     let lib = Library::new();
     let home = |id: &str| {
         lib.repo
@@ -571,27 +571,23 @@ fn homes_length_is_the_timeline_the_practice_opens_on() {
     assert_eq!(p.timeline_duration_ms, 0);
     let f = finalizer();
     let (_e, mut s) = lib.open(&p.id, None, &f);
-    assert_eq!(home(&p.id), 24_000 + 3600);
-    assert_eq!(home(&p.id), s.practice().timeline_duration_ms);
+    assert_eq!(home(&p.id), 24_000);
+    assert_eq!(home(&p.id), s.practice().content_end_ms());
     let backing = p.accompaniment.as_ref().expect("a backing").id.clone();
     s.act(|vm| vm.delete_track(&backing));
     s.settle();
-    assert_eq!(home(&p.id), 16_000 + 2400, "fitted, as on the page");
-    assert_eq!(home(&p.id), s.practice().timeline_duration_ms);
+    assert_eq!(home(&p.id), 16_000, "as on the page");
+    assert_eq!(home(&p.id), s.practice().content_end_ms());
     drop(s);
     let (_e, s) = lib.open(&p.id, None, &f);
-    assert_eq!(
-        home(&p.id),
-        s.practice().timeline_duration_ms,
-        "and reopened"
-    );
+    assert_eq!(home(&p.id), s.practice().content_end_ms(), "and reopened");
 }
 
 // Notes added at the timeline's very end got no tail: it grew only once
-// what the practice held passed its end, where Home's card gave them one.
-// The page and a reopen showed 27.6 s, the card 0:31.
+// what the practice held passed its end. They give the timeline one, and
+// leave the song as long as it was: Home's card grew with them.
 #[test]
-fn notes_added_at_the_end_give_the_page_homes_tail_and_deleted_take_it_back() {
+fn notes_added_at_the_end_give_the_page_a_tail_and_deleted_take_it_back() {
     let lib = Library::new();
     let p = lib.seed_with_backing(16_000, 24_000);
     let owners = Arc::new(NoteOwnerStore::new(Arc::new(MemoryStorage::default())));
@@ -604,7 +600,7 @@ fn notes_added_at_the_end_give_the_page_homes_tail_and_deleted_take_it_back() {
     s.settle();
     let page = s.practice().timeline_duration_ms;
     assert_eq!(page, 27_600 + 4140, "the tail past the last note");
-    assert_eq!(lib.home_length(&p.id), page);
+    assert_eq!(lib.home_length(&p.id), 24_000, "the song's own");
     s.vm.keep_view_state();
     drop(s);
     let (_e, mut s) = lib.open_on(&p.id, None, &f, Some(&owners));
@@ -617,14 +613,15 @@ fn notes_added_at_the_end_give_the_page_homes_tail_and_deleted_take_it_back() {
     }
     s.settle();
     assert_eq!(s.practice().timeline_duration_ms, 24_000 + 3600, "fitted");
-    assert_eq!(lib.home_length(&p.id), 24_000 + 3600);
+    assert_eq!(lib.home_length(&p.id), 24_000);
 }
 
 // Lyrics timed past the audio grew the page to 29.9 s; deleted, they left
-// it there over nothing, and a reopen put the kept 29.9 s back, where Home's
-// card showed 27.6 s. A delete past the audio fits it, as a clip's does.
+// it there over nothing, and a reopen put the kept 29.9 s back. A delete past
+// the audio fits it, as a clip's does. The song is no longer for such a line:
+// one timed 1:30 over a 60 s song made its card read 1:43.
 #[test]
-fn lyrics_deleted_past_the_audio_fit_the_page_to_homes_length() {
+fn lyrics_deleted_past_the_audio_fit_the_page_to_the_audio() {
     let lib = Library::new();
     let p = lib.seed_with_backing(16_000, 24_000);
     let owners = Arc::new(NoteOwnerStore::new(Arc::new(MemoryStorage::default())));
@@ -634,13 +631,13 @@ fn lyrics_deleted_past_the_audio_fit_the_page_to_homes_length() {
     assert!(s.landed(call));
     s.settle();
     assert_eq!(s.practice().timeline_duration_ms, 26_000 + 3900, "grown");
-    assert_eq!(lib.home_length(&p.id), 26_000 + 3900);
+    assert_eq!(lib.home_length(&p.id), 24_000, "the song's own");
     let call = s.call(|vm| vm.set_lyrics_text(""));
     assert!(s.landed(call));
     s.settle();
     assert!(lib.load(&p.id).aggregate.lyrics.is_empty(), "deleted");
     assert_eq!(s.practice().timeline_duration_ms, 24_000 + 3600, "fitted");
-    assert_eq!(lib.home_length(&p.id), 24_000 + 3600);
+    assert_eq!(lib.home_length(&p.id), 24_000);
     s.vm.keep_view_state();
     drop(s);
     let (_e, s) = lib.open_on(&p.id, None, &f, Some(&owners));
@@ -681,17 +678,17 @@ fn cleared_lyric_times_fit_the_timeline_but_a_line_tapped_earlier_keeps_it() {
 }
 
 // "Main" with a 0–20 s take and "Alt" with a 0–60 s one open on 1:09.
-// Deleting "Alt" left the ruler and time display at 1:09 over 20 s of audio,
-// where Home's card showed 0:23 and a reopen gave 23 s: every other delete
-// fitted the timeline to what was left, this one never did.
+// Deleting "Alt" left the ruler at 1:09 over 20 s of audio, where a reopen
+// gave 23 s: every other delete fitted the timeline to what was left, this
+// one never did.
 #[test]
-fn deleting_an_interpretation_fits_the_page_to_homes_length() {
+fn deleting_an_interpretation_fits_the_page_to_what_is_left() {
     let lib = Library::new();
     let (p, alt) = lib.seed_two_interpretations(20_000, 60_000);
     let f = finalizer();
     let (_e, mut s) = lib.open(&p.id, None, &f);
     assert_eq!(s.practice().timeline_duration_ms, 60_000 + 9000);
-    assert_eq!(lib.home_length(&p.id), 60_000 + 9000);
+    assert_eq!(lib.home_length(&p.id), 60_000);
     let row = lib.practice_row(&p.id);
     s.act(|vm| vm.versions_do(|v, h| v.delete(&alt, h)));
     s.settle();
@@ -699,7 +696,7 @@ fn deleting_an_interpretation_fits_the_page_to_homes_length() {
     assert_eq!(stored.versions.len(), 1, "the delete saved");
     assert_eq!(stored.vocal_tracks.len(), 1);
     assert_eq!(s.practice().timeline_duration_ms, 20_000 + 3000, "fitted");
-    assert_eq!(lib.home_length(&p.id), s.practice().timeline_duration_ms);
+    assert_eq!(lib.home_length(&p.id), 20_000);
     // The fit alone writes nothing of the practice's own row, and leaves
     // the page as saved: another device's lyrics still show.
     assert_eq!(lib.practice_row(&p.id), row, "the practice's row untouched");
@@ -715,8 +712,8 @@ fn deleting_an_interpretation_fits_the_page_to_homes_length() {
 /// A practice with a 16 s take under a 24 s backing, opened, its take
 /// dragged to 10 s (into the timeline's tail, which grows the timeline,
 /// tail included), left and opened again: on what an opening lays the
-/// practice out on, as Home's card shows it, which the practice's row
-/// (written only along with a change to the rest of it) lacks.
+/// practice out on, which the practice's row (written only along with a
+/// change to the rest of it) lacks.
 fn reopened_after_a_move(lib: &Library, f: &Arc<RecordingFinalizer>) -> (SongPractice, Screen) {
     let p = lib.seed_with_backing(16_000, 24_000);
     let owners = Arc::new(NoteOwnerStore::new(Arc::new(MemoryStorage::default())));
@@ -730,7 +727,7 @@ fn reopened_after_a_move(lib: &Library, f: &Arc<RecordingFinalizer>) -> (SongPra
     drop(s);
     let (_e, s) = lib.open_on(&p.id, None, f, Some(&owners));
     assert_eq!(s.practice().timeline_duration_ms, 26_000 + 3900);
-    assert_eq!(lib.home_length(&p.id), 26_000 + 3900, "as Home shows it");
+    assert_eq!(lib.home_length(&p.id), 26_000, "the moved take's end");
     assert_ne!(lib.practice_row(&p.id).1, 26_000 + 3900, "not the row's");
     (p, s)
 }

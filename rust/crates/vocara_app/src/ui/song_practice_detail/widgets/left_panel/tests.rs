@@ -126,7 +126,7 @@ impl Vm {
     }
 
     fn view_with<'a>(&'a self, fx: impl Fn() -> Element<'a, Message> + 'a) -> Element<'a, Message> {
-        let panel = left_panel(self.inspector(), fx, id);
+        let panel = left_panel(self.inspector(), move |_| fx(), id);
         container(panel)
             .height(self.height.map_or(Length::Fill, Length::Fixed))
             .into()
@@ -1194,7 +1194,7 @@ fn the_rail_and_the_header_toggle_the_inspector() {
         open: false,
         ..vm.inspector()
     };
-    let mut sim = iced_test::simulator(left_panel(closed, || Space::new().into(), id));
+    let mut sim = iced_test::simulator(left_panel(closed, |_| Space::new().into(), id));
     sim.point_at(Point::new(17.0, 300.0));
     let _ = sim.simulate(iced_test::simulator::click());
     assert_eq!(
