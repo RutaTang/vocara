@@ -66,6 +66,7 @@
 use iced::advanced::graphics::text::cosmic_text::{self, Buffer, LineBox, Metrics};
 use iced::advanced::graphics::text::{font_system, to_attributes, Version};
 use iced::{Font, Pixels};
+use std::borrow::Cow;
 use std::cell::RefCell;
 
 pub use iced::widget::text::*;
@@ -123,6 +124,95 @@ pub fn line_box(font: Font, size: f32, line_height: LineHeight) -> LineBox {
         lines.push((font, size.to_bits(), height.to_bits(), version, line));
         line
     })
+}
+
+/// Starts a stretch of text whose letters are put in order on their own,
+/// by its first letter's direction (U+2068, the first strong isolate).
+const FIRST_STRONG_ISOLATE: char = '\u{2068}';
+
+/// Ends the last such stretch begun (U+2069, the pop directional isolate).
+const POP_ISOLATE: char = '\u{2069}';
+
+/// Whether `c` is of a script read from the right (Hebrew, Arabic, Syriac,
+/// Thaana and the others of their Unicode blocks).
+fn is_from_the_right(c: char) -> bool {
+    matches!(
+        c,
+        '\u{590}'..='\u{8FF}'
+            | '\u{FB1D}'..='\u{FDFF}'
+            | '\u{FE70}'..='\u{FEFC}'
+            | '\u{10800}'..='\u{10FFF}'
+            | '\u{1E800}'..='\u{1EFFF}'
+    )
+}
+
+/// `name` for a line it is put in with other words ("Lead · 0:39"), so that
+/// it reads there as it does alone. The line's numbers and dots took the
+/// direction of a Hebrew or an Arabic name beside them, and a line that
+/// starts with one read from the right as a whole. The characters that see
+/// to it show nothing; they are for a text to draw, never for one to keep.
+pub fn isolated(name: &str) -> Cow<'_, str> {
+    if name.contains(is_from_the_right) {
+        Cow::Owned(format!("{FIRST_STRONG_ISOLATE}{name}{POP_ISOLATE}"))
+    } else {
+        Cow::Borrowed(name)
+    }
+}
+
+/// `text`, a sentence of the app's, with each name it quotes [`isolated`]
+/// between its quotation marks: "Delete “שיר 12 (גרסה 3) final”?" showed
+/// that name's words in another order than its card. One with letters read
+/// from the right outside of any quotation marks too is a user's own (a
+/// lyric line, a note), and stays as the field it was typed in shows it.
+pub fn with_names_isolated(text: Cow<'_, str>) -> Cow<'_, str> {
+    let mut names = Vec::new();
+    let mut from = 0;
+    // A name with quotation marks of its own is one name.
+    let mut depth = 0_usize;
+    for (at, c) in text.char_indices() {
+        match c {
+            '\u{201c}' => {
+                if depth == 0 {
+                    from = at + c.len_utf8();
+                }
+                depth += 1;
+            }
+            '\u{201d}' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 && text[from..at].contains(is_from_the_right) {
+                    names.push(from..at);
+                }
+            }
+            _ if depth == 0 && is_from_the_right(c) => return text,
+            _ => {}
+        }
+    }
+    if names.is_empty() {
+        return text;
+    }
+    let mut said = String::with_capacity(text.len() + 6 * names.len());
+    let mut done = 0;
+    for name in names {
+        said.push_str(&text[done..name.start]);
+        said.push_str(&isolated(&text[name.clone()]));
+        done = name.end;
+    }
+    said.push_str(&text[done..]);
+    Cow::Owned(said)
+}
+
+/// `text` without the characters [`isolated`] put in it.
+pub fn without_isolates(text: &str) -> String {
+    text.replace([FIRST_STRONG_ISOLATE, POP_ISOLATE], "")
+}
+
+/// Where `name` is without the characters that [`isolated`] put around it.
+pub fn inside_isolates(name: &str) -> std::ops::Range<usize> {
+    if name.starts_with(FIRST_STRONG_ISOLATE) && name.ends_with(POP_ISOLATE) {
+        FIRST_STRONG_ISOLATE.len_utf8()..name.len() - POP_ISOLATE.len_utf8()
+    } else {
+        0..name.len()
+    }
 }
 
 #[cfg(test)]

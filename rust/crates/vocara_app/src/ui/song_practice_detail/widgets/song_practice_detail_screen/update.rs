@@ -118,7 +118,6 @@ impl SongPracticeDetailScreen {
             Message::NewTake => {
                 let fx = self.vm.new_take();
                 self.absorb(fx, &mut step);
-                self.show_selected(&mut step);
             }
             Message::OpenInterpretations => self.menu = Some(OpenMenu::Interpretations),
             Message::NewBus => {
@@ -301,6 +300,7 @@ impl SongPracticeDetailScreen {
     pub(super) fn absorb(&mut self, effects: Vec<Effect>, step: &mut Step) {
         for effect in effects {
             match effect {
+                Effect::TakeAdded(id) => self.take_added(&id, step),
                 Effect::Toast(text) => self.toast(text),
                 Effect::Failed(text) => match self.runs.last_mut() {
                     // One of several files: said with how many there are in
@@ -2360,15 +2360,30 @@ impl SongPracticeDetailScreen {
         }
     }
 
-    /// Scrolls to the take or the bus just added, which is selected: the
-    /// lanes to its lane, and the mixer to its strip. Added out of view, it
-    /// left no trace of the click.
+    /// Scrolls to the bus just added, which is selected.
     fn show_selected(&self, step: &mut Step) {
-        let selected = self.vm.selected_bus_id().or(self.vm.selected_track_id());
-        if let Some(id) = selected {
-            step.task(in_view::show(super::view::lane_id(id)));
-            step.task(in_view::show(mixer_strip::strip_id(id)));
+        if let Some(id) = self.vm.selected_bus_id() {
+            Self::show_added(id, step);
         }
+    }
+
+    /// Scrolls to the take `id` just added: by the button, by REC, which
+    /// recorded where nothing showed it, or the first of the files imported
+    /// at once. Once, as it comes, so a scroll of the user's after it stays;
+    /// and never under a lane they are dragging.
+    fn take_added(&self, id: &str, step: &mut Step) {
+        let one_is_shown = self.runs.last().is_some_and(|run| run.landed > 0);
+        if !self.disposed && !one_is_shown && self.lane_drag.is_none() {
+            Self::show_added(id, step);
+        }
+    }
+
+    /// Scrolls to the take or the bus `id` just added: the lanes to its
+    /// lane, and the mixer to its strip. Added out of view, it left no trace
+    /// of the click.
+    fn show_added(id: &str, step: &mut Step) {
+        step.task(in_view::show(super::view::lane_id(id)));
+        step.task(in_view::show(mixer_strip::strip_id(id)));
     }
 
     /// A row of a bus lane's menu.

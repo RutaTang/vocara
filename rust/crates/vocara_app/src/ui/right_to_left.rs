@@ -7,17 +7,23 @@
 //! showed in the Focus view, nor such a take's name on its strip
 //! (`vendor/iced_graphics`).
 
-use iced::advanced::text::Alignment;
+use iced::advanced::graphics::text::cosmic_text::LayoutRun;
+use iced::advanced::graphics::text::font_system;
+use iced::advanced::text::{Alignment, Wrapping};
 use iced::alignment::Vertical;
 use iced::time::Instant;
 use iced::widget::canvas::Program;
-use iced::widget::{canvas, container, text, Space};
+use iced::widget::{canvas, container, Space};
 use iced::{mouse, Color, Element, Length, Pixels, Point, Rectangle, Renderer, Size, Theme};
 
 use super::random_pages::Random;
+use crate::ui::core::text;
+use crate::ui::core::text::{isolated, with_names_isolated, without_isolates};
 use crate::ui::core::theme::font;
 use crate::ui::core::widgets::animated::testing::Frames;
-use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::core::widgets::studio_text::{
+    lay_out, lay_out_quoted, quoted, studio_text, Laid, Spec,
+};
 
 /// Hebrew, Arabic, each among Latin, first and after it, and Latin.
 const WORDS: [&str; 6] = [
@@ -204,10 +210,6 @@ fn a_line_too_long_is_cut_inside_its_room_whichever_way_it_reads() {
 /// less than it takes, and it would break in two.
 #[test]
 fn a_line_held_to_its_own_width_stays_one_line() {
-    use crate::ui::core::widgets::studio_text::{lay_out, Spec};
-    use iced::advanced::graphics::text::font_system;
-    use iced::advanced::text::Wrapping;
-
     // The app's fonts.
     let _ = Frames::in_software(WINDOW);
     let mut fonts = font_system().write().expect("the font system");
@@ -244,10 +246,6 @@ fn a_line_held_to_its_own_width_stays_one_line() {
 /// the closing quote of the name in it. A quote stays with its word.
 #[test]
 fn a_line_of_both_directions_wraps_between_its_words_inside_its_room() {
-    use crate::ui::core::widgets::studio_text::{lay_out, Spec};
-    use iced::advanced::graphics::text::font_system;
-    use iced::advanced::text::Wrapping;
-
     const TEXTS: [&str; 5] = [
         "Delete “שיר אהבה ארוך מאוד על הלילה והים והעיר הישנה 12”?",
         "Breath runs out in שיר אהבה ארוך and once more in the אהבה after it",
@@ -467,4 +465,292 @@ fn random_lines_of_both_directions_wrap_whole() {
     }
     drop(held);
     assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// What shows nothing: the marks and the isolates that say how to read.
+const UNSEEN: [char; 10] = [
+    '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}', '\u{2067}',
+    '\u{2068}', '\u{2069}',
+];
+
+/// The letters each line of `laid` shows, from left to right: which letter
+/// of the text each is, and what it is, a letter of several characters or
+/// two that are drawn as one by the first. Spaces are left out.
+fn shown_letters(laid: &Laid) -> Vec<Vec<(usize, char)>> {
+    let mut before = 0;
+    let mut letters = Vec::new();
+    for line in &laid.buffer.lines {
+        let is_shown = |(_, c): &(usize, char)| !c.is_whitespace() && !UNSEEN.contains(c);
+        let of_line: Vec<_> = line.text().char_indices().filter(is_shown).collect();
+        letters.push((before, of_line.clone()));
+        before += of_line.len();
+    }
+    let line = |run: LayoutRun<'_>| {
+        let (before, of_line) = &letters[run.line_i];
+        let mut drawn: Vec<(f32, usize)> = run.glyphs.iter().map(|g| (g.x, g.start)).collect();
+        drawn.sort_by(|a, b| a.0.total_cmp(&b.0));
+        drawn.dedup_by_key(|(_, at)| *at);
+        let letter = |(_, at)| {
+            let n = of_line.iter().position(|(start, _)| *start == at)?;
+            Some((before + n, of_line[n].1))
+        };
+        drawn.into_iter().filter_map(letter).collect()
+    };
+    laid.buffer.layout_runs().map(line).collect()
+}
+
+/// `content` as a text of the app is laid out, over `max_lines` lines.
+fn spec(content: &str, max_lines: Option<usize>) -> Spec<'_> {
+    Spec {
+        content,
+        size: SIZE,
+        line_height: SIZE,
+        font: font::REGULAR,
+        align_x: Alignment::Default,
+        wrapping: Wrapping::WordOrGlyph,
+        letter_spacing: 0.0,
+        tabular: false,
+        max_lines,
+    }
+}
+
+/// A text cut to a few lines shows each of them as the whole text does: a
+/// line of a Hebrew note that began with a Latin word read from the left
+/// once the note was cut, that word at the line's other end.
+#[test]
+fn the_lines_of_a_shortened_text_read_as_those_of_the_whole_do() {
+    // The app's fonts.
+    let _ = Frames::in_software(WINDOW);
+    let mut fonts = font_system().write().expect("the font system");
+    let mut wrong = Vec::new();
+    let mut tried = 0;
+    let texts = [
+        "לשיר כאן בלחש ואז vibrato רחב עד סוף השורה, בלי belting, ולנשום לפני הבית השני 12",
+        "غن هنا بهدوء ثم vibrato واسع حتى نهاية السطر بدون belting وتنفس قبل المقطع 12 الثاني",
+        "Sing שיר אהבה softly, then אהבה ישנה louder, and breathe before the שיר again, slowly",
+        "Verse, soft, then loud, then soft again and out, and once more from the start of it",
+        "Sung: שיר אהבה, אהבה ישנה, ושוב שיר (12), וגשם, of ערב, and בעיר, 9, גדולה, more, still",
+        "Kept “שיר 12 (גרסה 3) final, 4 אהבה (ישנה) take 7 וגשם של ערב 9 again” as it was",
+        "“Take 2 של שיר 12 (גרסה 3) final, 4 אהבה (ישנה) take 7 וגשם” is kept, and “אהבה 5” too",
+        // With marks of the user's own, which reach over several lines.
+        "\u{202b}Verse שיר אהבה, 12\u{202c} then \u{2067}Bridge שיר (3) loud, 4 soft\u{2069} and out, 5 שיר",
+        "\u{202b}\u{202a}Verse one, two and three\u{202c} אהבה, 12, ישנה, 4 גשם\u{202c} then, softer, out",
+        "שורה אחת\nSinging שיר 12 and more of it here, over a few lines at least, שוב ושוב ושוב",
+    ];
+    for text in texts {
+        let text = with_names_isolated(text.into());
+        for width in (110..420).step_by(3) {
+            let room = Size::new(width as f32, 900.0);
+            let whole = lay_out(fonts.raw(), &spec(&text, None), room);
+            let widths = |laid: &Laid| -> Vec<f32> {
+                laid.buffer.layout_runs().map(|run| run.line_w).collect()
+            };
+            let (whole, wide) = (shown_letters(&whole), widths(&whole));
+            for most in 1..5 {
+                if whole.len() <= most {
+                    continue;
+                }
+                tried += 1;
+                let laid = lay_out(fonts.raw(), &spec(&text, Some(most)), room);
+                let says = laid.shown.as_deref().unwrap_or_default();
+                let says_marks = says.contains(['\u{200e}', '\u{202d}', '\u{202e}']);
+                // Nor does what tells a line how to read take room on it.
+                let as_wide = widths(&laid)[..most - 1]
+                    .iter()
+                    .zip(&wide)
+                    .all(|(cut, whole)| (cut - whole).abs() < 0.5);
+                let mut cut = shown_letters(&laid);
+                // Its last line ends in "…" where the whole text's goes on:
+                // what both have on it, but for the letters beside the cut,
+                // which a comma or a number at the end may turn.
+                let last = cut.pop().unwrap_or_default();
+                let end = last.iter().map(|(n, _)| *n).max().unwrap_or(0);
+                let alike = |line: &[(usize, char)]| -> Vec<(usize, char)> {
+                    let first = whole[most - 1].iter().map(|(n, _)| *n);
+                    let (from, to) = (first.clone().min(), first.max());
+                    let kept = |n: usize| Some(n) >= from && Some(n) <= to && n + 4 < end;
+                    line.iter().copied().filter(|(n, _)| kept(*n)).collect()
+                };
+                if cut[..] != whole[..most - 1]
+                    || alike(&last) != alike(&whole[most - 1])
+                    || says_marks
+                    || !as_wide
+                {
+                    wrong.push(format!("{most} lines in {width}: {says:?}"));
+                }
+            }
+        }
+    }
+    drop(fonts);
+    assert!(tried > 1000, "{tried} tried");
+    assert!(
+        wrong.is_empty(),
+        "{} of {tried}\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// Names with words, numbers and brackets of both directions.
+const NAMES: [&str; 6] = [
+    "שיר 12 (גרסה 3) final",
+    "Take שיר 2",
+    "12 שיר",
+    "مرحبا 12, 3",
+    "(אהבה) take",
+    "Best “שיר 2” yet",
+];
+
+/// A name in a sentence reads as it does on its card: "12 שיר" in "Delete
+/// “12 שיר”?" took the sentence's direction, and its words changed places.
+#[test]
+fn a_name_in_a_sentence_reads_as_it_does_alone() {
+    let _ = Frames::in_software(WINDOW);
+    let mut fonts = font_system().write().expect("the font system");
+    let wide = Size::new(2_000.0, 900.0);
+    let mut line = |content: &str| {
+        let laid = lay_out(fonts.raw(), &spec(content, None), wide);
+        let lines = shown_letters(&laid);
+        assert_eq!(lines.len(), 1, "{content}");
+        (
+            lines[0].iter().map(|(_, c)| *c).collect::<String>(),
+            laid.min_bounds.width,
+        )
+    };
+    for name in NAMES {
+        let (alone, width) = line(name);
+        let other = "שיר";
+        for (before, after) in [
+            ("Delete “", "”?".to_string()),
+            ("“", "”, Nov 1, 9:05 AM".to_string()),
+            ("“", format!("”, “{other}”, “{name}” and 2 more")),
+            ("Merge “", format!("” into “{other}”?")),
+        ] {
+            let sentence = format!("{before}{name}{after}");
+            let drawn = with_names_isolated(sentence.as_str().into());
+            assert_eq!(without_isolates(&drawn), sentence);
+            let (says, _) = line(&drawn);
+            let start = before.replace(' ', "");
+            // The sentence reads from the left, the name after its quote.
+            assert!(
+                says.starts_with(&format!("{start}{alone}”")),
+                "{sentence}: {says}"
+            );
+        }
+        // And beside other words, without quotation marks.
+        let (says, together) = line(&format!("{} · 3 takes", isolated(name)));
+        assert_eq!(says, format!("{alone}·3takes"));
+        // What sees to it takes no room.
+        let (_, rest) = line(" · 3 takes");
+        assert!(
+            (together - width - rest).abs() < 0.5,
+            "{name}: {together} for {width} + {rest}"
+        );
+    }
+}
+
+/// Only what the app says is seen to: what a user writes in letters read
+/// from the right is shown as the field it is typed in shows it, and the
+/// rest needs nothing.
+#[test]
+fn a_users_own_words_are_drawn_as_they_were_written() {
+    for text in [
+        "Delete “Take 2 (soft)”?",
+        "She sang “la la",
+        "לשיר “Take 2 שיר” בלחש",
+        "“שיר” ואז",
+        "שיר 12",
+        "",
+    ] {
+        let drawn = with_names_isolated(text.into());
+        assert!(matches!(drawn, std::borrow::Cow::Borrowed(_)), "{text}");
+        assert_eq!(drawn, text);
+    }
+}
+
+/// Every text of the app sees to the names in it, the one of a dialog's
+/// title that cuts them too, and says what it was given: nothing that shows
+/// nothing is found in it, or copied from it.
+#[test]
+fn each_way_to_write_a_sentence_shows_its_names_as_they_read_alone() {
+    let sentence = "Delete “12 שיר take”?";
+    let isolated = with_names_isolated(sentence.into()).into_owned();
+    // iced's own text, given what is to be drawn, and the sentence as it is.
+    let plain = |content: String| -> Element<'static, ()> {
+        iced::widget::text(content)
+            .size(SIZE)
+            .line_height(1.0)
+            .color(Color::WHITE)
+            .into()
+    };
+    let studio = || studio_text(sentence).size(SIZE).color(Color::WHITE);
+    let ways: [(&str, &dyn Fn() -> Element<'static, ()>); 4] = [
+        ("text", &|| {
+            text(sentence).size(SIZE).color(Color::WHITE).into()
+        }),
+        ("studio text", &|| studio().into()),
+        ("cut at its end", &|| studio().ellipsis(2).into()),
+        ("cut in its name", &|| studio().ellipsis_quoted(2).into()),
+    ];
+    for (renderer, mut frames) in windows() {
+        let mut drawn = |view: &dyn Fn() -> Element<'static, ()>| {
+            let now = Instant::now();
+            frames.drawn(view, now, now);
+            frames.pixels().to_vec()
+        };
+        let right = drawn(&|| plain(isolated.clone()));
+        let wrong = drawn(&|| plain(sentence.to_string()));
+        assert!(right != wrong, "{renderer}: the name's words change places");
+        for (way, view) in &ways {
+            assert!(drawn(*view) == right, "{renderer}, {way}");
+        }
+    }
+    // What a text says is what it was given.
+    let mut ui = iced_test::simulator::<(), _, _>(studio().ellipsis(1));
+    assert!(ui.find(sentence).is_ok());
+}
+
+/// A name too long for its question is cut in its middle, and what is left
+/// of it reads as before.
+#[test]
+fn a_long_name_cut_in_a_question_still_reads_from_its_own_side() {
+    let _ = Frames::in_software(WINDOW);
+    let mut fonts = font_system().write().expect("the font system");
+    let question = "Delete “שיר אהבה ארוך take 12 על הלילה, הים והעיר (גרסה 3) final”?";
+    let drawn = with_names_isolated(question.into());
+    // What sees to the name is not a letter of it that the cut could keep.
+    assert_eq!(
+        quoted(&drawn).map(|name| &drawn[name]),
+        quoted(question).map(|name| &question[name])
+    );
+    let mut cut = Vec::new();
+    for width in 160..360 {
+        let room = Size::new(width as f32, 900.0);
+        let laid = lay_out_quoted(fonts.raw(), &spec(&drawn, Some(1)), room);
+        let says = without_isolates(laid.shown.as_deref().expect("cut"));
+        let name = says
+            .strip_prefix("Delete “")
+            .and_then(|s| s.strip_suffix("”?"));
+        let name = name.unwrap_or_else(|| panic!("{width}: {says}"));
+        let letters = |content: &str| -> String {
+            let laid = lay_out(fonts.raw(), &spec(content, None), Size::new(2_000.0, 900.0));
+            shown_letters(&laid)[0].iter().map(|(_, c)| *c).collect()
+        };
+        let mut letters = letters;
+        let alone = letters(name);
+        let said: String = shown_letters(&laid)[0].iter().map(|(_, c)| *c).collect();
+        assert_eq!(said, format!("Delete“{alone}”?"), "{width}");
+        cut.push((width, says));
+    }
+    drop(fonts);
+    // The text says so too, without what sees to it.
+    for (width, says) in cut {
+        let question = studio_text(question)
+            .size(SIZE)
+            .font(font::REGULAR)
+            .width(width as f32)
+            .ellipsis_quoted(1);
+        let mut ui = iced_test::simulator::<(), _, _>(question);
+        assert!(ui.find(says.as_str()).is_ok(), "{width}: {says}");
+    }
 }

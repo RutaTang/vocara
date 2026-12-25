@@ -38,6 +38,7 @@
 //! | [`Effect::SaveRetry`] | a timer | [`SongPracticeDetailViewModel::save_retry_due`] |
 //! | [`Effect::MonitorMicPermission`] | `mic_permission::request` on a worker | [`SongPracticeDetailViewModel::monitor_permission_answered`] |
 //! | [`Effect::InterpretationsCleanUp`] | [`BusyRun::into_task`] | [`SongPracticeDetailViewModel::interpretations_cleaned_up`] |
+//! | [`Effect::TakeAdded`] | scroll to it | — |
 //! | [`Effect::Toast`] | show it (Dart's `toasts` stream) | — |
 //! | [`Effect::Failed`] | show it, on whichever page is open by now | — |
 //! | [`Effect::Leave`] | pop the page (the answer to [`SongPracticeDetailViewModel::stop_before_leaving`]) | — |
@@ -833,6 +834,9 @@ pub enum Effect {
     },
     MonitorMicPermission,
     InterpretationsCleanUp(VersionsOp, BusyRun<String>),
+    /// A take, by its id, that was not there before: the user's own, REC's
+    /// or a file's.
+    TakeAdded(String),
     Toast(String),
     /// Work the user asked for was lost, or part of it. Unlike a toast it
     /// also comes once the page is closed, where nothing else would tell
@@ -867,6 +871,7 @@ impl fmt::Debug for Effect {
             Effect::InterpretationsCleanUp(op, _) => {
                 f.debug_tuple("InterpretationsCleanUp").field(op).finish()
             }
+            Effect::TakeAdded(id) => f.debug_tuple("TakeAdded").field(id).finish(),
             Effect::Toast(m) => f.debug_tuple("Toast").field(m).finish(),
             Effect::Failed(m) => f.debug_tuple("Failed").field(m).finish(),
             Effect::Leave => f.write_str("Leave"),
@@ -1336,6 +1341,7 @@ impl Core {
         let mut next = practice.clone();
         next.vocal_tracks.push(Arc::new(track));
         self.set_practice(next);
+        self.out.push(Effect::TakeAdded(id.clone()));
         id
     }
 

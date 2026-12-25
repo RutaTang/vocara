@@ -1714,6 +1714,11 @@ fn a_takes_subtitle_is_its_interpretation_length_and_date_with_no_number() {
         take_subtitle(&take, Some("Tender")),
         "Tender · 0:05 · Jan 1"
     );
+    // After a name read from the right, the line went on from the right.
+    assert_eq!(
+        take_subtitle(&take, Some("שיר 2")),
+        "\u{2068}שיר 2\u{2069} · 0:05 · Jan 1"
+    );
     assert_eq!(take_subtitle(&take, None), "0:05 · Jan 1");
     // As the ruler and the song's card read a length: this was "150:00".
     let mut long = take.clone();
