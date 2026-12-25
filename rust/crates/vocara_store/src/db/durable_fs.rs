@@ -178,14 +178,12 @@ fn fsync_entries(dir: &Path) -> io::Result<()> {
 /// Returns true only if the flush succeeded; any failure returns false so
 /// the caller can fall back — durability is best-effort, never a crash.
 fn native_flush(file: &File, full_fsync: bool) -> bool {
+    // F_FULLFSYNC refused (unsupported by the filesystem for this file or
+    // directory): fall back to fsync (still flushes the file/dir metadata
+    // through the OS).
     #[cfg(target_os = "macos")]
-    if full_fsync {
-        if self::full_fsync(file).is_ok() {
-            return true;
-        }
-        // F_FULLFSYNC refused (unsupported by the filesystem for this file
-        // or directory): fall back to fsync (still flushes the file/dir
-        // metadata through the OS).
+    if full_fsync && self::full_fsync(file).is_ok() {
+        return true;
     }
     #[cfg(not(target_os = "macos"))]
     let _ = full_fsync;
