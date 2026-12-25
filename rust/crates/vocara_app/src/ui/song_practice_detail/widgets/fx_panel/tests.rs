@@ -19,6 +19,7 @@ use vocara_model::models::fx_presets::FxPresets;
 use super::chain::{reorder_target, reordered};
 use super::eq::*;
 use super::*;
+use crate::ui::core::widgets::animated::testing as anim;
 use crate::ui::core::widgets::gesture::testing::{
     assert_goes_on, assert_same_when_scrolled, hand_in,
 };
@@ -1152,7 +1153,8 @@ fn a_band_is_held_where_it_was_taken_and_goes_on_from_there() {
         let dot = band_dot(&fx.eq[2], w, h);
         for (dx, dy) in [(0.0, 0.0), (3.0, 12.0), (-8.0, -20.0)] {
             let at = Point::new(b.x + dot.x as f32 + dx, b.y + dot.y as f32 + dy);
-            assert_goes_on(gain_db, up, 2.0 * EQ_MAX_DB / h, 25, |path| {
+            let per_px = y_to_db(dot.y - 1.0, h) - gain_db;
+            assert_goes_on(gain_db, up, per_px, 25, |path| {
                 let edits = dragged(&fx, at, path);
                 for fx in &edits {
                     assert!((fx.eq[2].freq - 700.0).abs() < 1e-3, "{:?}", fx.eq[2]);
@@ -1167,6 +1169,116 @@ fn a_band_is_held_where_it_was_taken_and_goes_on_from_there() {
                 edits.iter().map(|fx| freq_to_x(fx.eq[2].freq, w)).collect()
             });
         }
+    }
+}
+
+// Every other control goes back to its default on a double click; on a band
+// it did nothing.
+#[test]
+fn a_double_click_on_an_eq_band_puts_its_gain_back() {
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick, unhurried_tick};
+    let fx = with(|fx| {
+        fx.eq_on = true;
+        fx.eq[1].gain_db = 6.0;
+        fx.eq[2] = EqBand {
+            freq: 900.0,
+            gain_db: -4.0,
+            q: 2.5,
+            ..fx.eq[2]
+        };
+    });
+    let mut ui = simulator(SIZE, view(track(Some(&fx))));
+    let b = eq_box(&mut ui);
+    let (w, h) = (f64::from(b.width), plot_height(f64::from(EQ_HEIGHT)));
+    let dot = band_dot(&fx.eq[2], w, h);
+    let at = Point::new(b.x + dot.x as f32 + 2.0, b.y + dot.y as f32 - 3.0);
+    let clicks = |second: Point| {
+        let mut ui = simulator(SIZE, view(track(Some(&fx))));
+        ui.point_at(at);
+        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+        ui.point_at(second);
+        let _ = handled_at(unhurried_tick(), || ui.simulate([press(), release()]));
+        ui.into_messages().collect::<Vec<_>>()
+    };
+    // The nearest band's gain alone, saved.
+    let messages = clicks(at);
+    let mut reset = fx.clone();
+    reset.eq[2].gain_db = 0.0;
+    assert_eq!(track_edits(&messages), [reset]);
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert_eq!(messages.last(), Some(&Message::CommitFx));
+    // Two clicks apart are no double click.
+    assert_eq!(clicks(Point::new(at.x + 10.0, at.y)), []);
+    // Its tooltip says so, as every other's does.
+    use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
+    assert!(EQ_TIP.ends_with("Double-click it to reset its gain"));
+    assert!(tip_reads(SIZE, at, view(track(Some(&fx))), EQ_TIP));
+}
+
+/// The EQ's well at `fx`, where band `i`'s dot is drawn, and the panel at
+/// rest and with a press held on that dot and dragged, the band not moved
+/// for it.
+fn band_held(fx: &TrackFx, i: usize) -> (Rectangle, Point, [anim::Frames; 2]) {
+    let well = eq_box(&mut simulator(SIZE, view(track(Some(fx)))));
+    let plot = plot_height(f64::from(EQ_HEIGHT));
+    let dot = band_dot(&fx.eq[i], f64::from(well.width), plot);
+    let x = (dot.x as f32).clamp(DOT_ROOM, well.width - DOT_ROOM);
+    let at = Point::new(well.x + x, well.y + dot.y as f32);
+    let start = Instant::now();
+    let windows = [false, true].map(|held| {
+        let mut window = anim::Frames::new(SIZE);
+        window.point_at(at);
+        window.frame(view(track(Some(fx))), &[], start);
+        if held {
+            window.frame(view(track(Some(fx))), &[press()], start + anim::MS);
+            window.point_at(at + iced::Vector::new(0.0, 5.0));
+            window.frame(view(track(Some(fx))), &[], start + 2 * anim::MS);
+        }
+        window
+    });
+    (well, at, windows)
+}
+
+// Its reading was drawn over the band being dragged: 20 to 250 Hz, 4 to 14 dB
+// up. And a band all the way up was cut in half by the well's top.
+#[test]
+fn a_bands_reading_keeps_off_the_band_and_its_dot_is_whole() {
+    let node = Studio::TEXT_PRIMARY;
+    for (freq, gain_db) in [
+        (20.0, 9.0),
+        (60.0, 9.0),
+        (250.0, 15.0),
+        (595.0, 12.0),
+        (605.0, 12.0),
+        (18000.0, 15.0),
+    ] {
+        let case = format!("{freq} Hz, {gain_db} dB");
+        let fx = with(|fx| {
+            fx.eq_on = true;
+            fx.eq[3].freq = freq;
+            fx.eq[3].gain_db = gain_db;
+        });
+        let (well, dot, [still, held]) = band_held(&fx, 3);
+        for (dx, dy) in [(0.0, 0.0), (0.0, -1.5), (0.0, 1.0), (-1.5, 0.0), (1.0, 0.0)] {
+            let at = Point::new(dot.x + dx, dot.y + dy);
+            assert!(anim::near(held.pixel(at), node), "{case}: {at:?}");
+        }
+        // Inside the well's outline, its ring too.
+        assert!(dot.y - 4.25 >= well.y + 1.0, "{case}");
+        // What the reading covers.
+        let covered: Vec<Point> = (well.y as usize + 1..(well.y + well.height) as usize)
+            .flat_map(|y| {
+                (well.x as usize..(well.x + well.width) as usize)
+                    .map(move |x| Point::new(x as f32, y as f32))
+            })
+            .filter(|&p| still.pixel(p) != held.pixel(p))
+            .collect();
+        assert!(covered.len() > 500, "{case}: a reading is shown");
+        let nearest = covered
+            .iter()
+            .map(|p| (p.x - dot.x).abs())
+            .fold(f32::MAX, f32::min);
+        assert!(nearest > 4.25, "{case}: {nearest} px off");
     }
 }
 
@@ -1295,9 +1407,12 @@ fn the_graph_maps_log_frequency_and_db() {
     // Past the box, the frequency holds at its ends.
     assert_eq!(x_to_freq(-10.0, 300.0), 20.0);
     assert!((x_to_freq(400.0, 300.0) - 18000.0).abs() < 1e-6);
-    assert_eq!(db_to_y(0.0, 120.0), 60.0);
-    assert_eq!(db_to_y(15.0, 120.0), 0.0);
-    assert_eq!(y_to_db(0.0, 120.0), 15.0);
+    // The gain's scale starts a dot's room under the top.
+    let top = f64::from(DOT_ROOM);
+    assert_eq!(db_to_y(0.0, 120.0), (top + 120.0) / 2.0);
+    assert_eq!(db_to_y(15.0, 120.0), top);
+    assert_eq!(db_to_y(-15.0, 120.0), 120.0);
+    assert_eq!(y_to_db(top, 120.0), 15.0);
     assert_eq!(y_to_db(120.0, 120.0), -15.0);
     assert_eq!(y_to_db(-50.0, 120.0), 15.0);
     // A drag keeps the band inside the engine's range and turns it on.
@@ -1305,7 +1420,8 @@ fn the_graph_maps_log_frequency_and_db() {
         enabled: false,
         ..EqBand::new(vocara_model::models::audio_fx::EqBandKind::Peaking, 500.0)
     };
-    let moved = band_dragged_to(&off, 600.0, plot_height(f64::from(EQ_HEIGHT)) / 4.0, 300.0);
+    let y = db_to_y(7.5, plot_height(f64::from(EQ_HEIGHT)));
+    let moved = band_dragged_to(&off, 600.0, y, 300.0);
     assert!(moved.enabled);
     assert!((moved.freq - 18000.0).abs() < 1e-6);
     assert!((moved.gain_db - 7.5).abs() < 1e-12);
@@ -1359,7 +1475,6 @@ fn the_spectrum_keeps_above_the_axis_labels() {
 // height again would have passed it.)
 #[test]
 fn a_loud_spectrum_drawn_leaves_the_axis_labels_strip_as_it_was() {
-    use crate::ui::core::widgets::animated::testing as anim;
     fn panel<'a>(fx: &'a TrackFx, col: Option<&'a [f32]>) -> FxPanel<'a> {
         FxPanel {
             eq_input: col.map(|col| EqInput {

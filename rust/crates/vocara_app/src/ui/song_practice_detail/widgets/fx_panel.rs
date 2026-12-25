@@ -1416,15 +1416,19 @@ fn eq_graph<'a>(
     input: Option<EqInput<'a>>,
     on_changed: impl Fn(usize, EqBand) -> Message + 'a,
 ) -> Element<'a, Message> {
-    canvas_widget(OwnedEq {
+    let graph = canvas_widget(OwnedEq {
         fx,
         input,
         on_changed: Box::new(on_changed),
     })
     .width(Length::Fill)
-    .height(EQ_HEIGHT)
-    .into()
+    .height(EQ_HEIGHT);
+    material_tooltip(each(graph), EQ_TIP, 6.0).into()
 }
+
+/// The EQ graph's tooltip: what a drag does there and, as on every control
+/// that has one, a double click.
+pub const EQ_TIP: &str = "Drag a band to move it\nDouble-click it to reset its gain";
 
 /// The EQ graph over a chain the panel owns for this view.
 struct OwnedEq<'a> {
@@ -1445,7 +1449,7 @@ impl OwnedEq<'_> {
     }
 }
 
-impl canvas::Program<Message> for OwnedEq<'_> {
+impl canvas::Program<Vec<Message>> for OwnedEq<'_> {
     type State = eq::EqState;
 
     fn update(
@@ -1454,7 +1458,7 @@ impl canvas::Program<Message> for OwnedEq<'_> {
         event: &canvas::Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
-    ) -> Option<canvas::Action<Message>> {
+    ) -> Option<canvas::Action<Vec<Message>>> {
         self.graph().update(state, event, bounds, cursor)
     }
 

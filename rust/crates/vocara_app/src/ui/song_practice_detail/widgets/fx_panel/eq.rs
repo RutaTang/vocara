@@ -1,12 +1,13 @@
 //! The FX panel's interactive EQ (`_EqGraph`): a live input/output spectrum
 //! analyzer behind the combined response curve, plus a draggable dot per
 //! band (x = freq, y = gain; a press takes the nearest across, held by where
-//! it took it), and the scroll wheel widening or narrowing the
-//! nearest band's Q: a scroll signal's (`onPointerSignal`, a mouse wheel's,
-//! or a precise device's without gesture phases), never a trackpad's
-//! two-finger swipe, which reached Flutter as a pan-zoom gesture the
-//! band's drag (`kPointerDragDevices`) left to the panel's scroll, nor the
-//! momentum after it (`pan_zoom`).
+//! it took it; a double click puts its gain back to 0 dB, as every other
+//! control goes back to its default: Dart's did nothing), and the scroll
+//! wheel widening or narrowing the nearest band's Q: a scroll signal's
+//! (`onPointerSignal`, a mouse wheel's, or a precise device's without
+//! gesture phases), never a trackpad's two-finger swipe, which reached
+//! Flutter as a pan-zoom gesture the band's drag (`kPointerDragDevices`)
+//! left to the panel's scroll, nor the momentum after it (`pan_zoom`).
 //!
 //! The math is pure and tested: the RBJ biquads (mirroring the Rust engine,
 //! so the curve matches the sound), the log-frequency and dB mappings, and
@@ -59,8 +60,13 @@ pub const EQ_HEIGHT: f32 = 92.0;
 /// through "20".
 pub const AXIS_ROW: f32 = 17.0;
 
-/// The height the gain scale spans in a graph `h` tall: above
-/// [`AXIS_ROW`].
+/// The strip along the well's top the gain scale keeps clear, and how near
+/// its sides a band's dot is drawn: a band at +15 dB stood on the top edge,
+/// half its dot cut off.
+pub const DOT_ROOM: f32 = 6.0;
+
+/// Where the gain scale ends in a graph `h` tall: above [`AXIS_ROW`]. It
+/// starts at [`DOT_ROOM`].
 pub fn plot_height(h: f64) -> f64 {
     (h - f64::from(AXIS_ROW)).max(1.0)
 }
@@ -152,12 +158,23 @@ pub fn x_to_freq(x: f64, w: f64) -> f64 {
     EQ_MIN_HZ * pow_f64(EQ_MAX_HZ / EQ_MIN_HZ, clamp_f64(x / w, 0.0, 1.0))
 }
 
+/// Where a gain of `db` is drawn on a scale that ends at `h`
+/// ([`plot_height`]).
 pub fn db_to_y(db: f64, h: f64) -> f64 {
-    h / 2.0 - (db / EQ_MAX_DB) * (h / 2.0)
+    let (zero, half) = gain_scale(h);
+    zero - (db / EQ_MAX_DB) * half
 }
 
 pub fn y_to_db(y: f64, h: f64) -> f64 {
-    clamp_f64((h / 2.0 - y) / (h / 2.0) * EQ_MAX_DB, -EQ_MAX_DB, EQ_MAX_DB)
+    let (zero, half) = gain_scale(h);
+    clamp_f64((zero - y) / half * EQ_MAX_DB, -EQ_MAX_DB, EQ_MAX_DB)
+}
+
+/// Where 0 dB is on a gain scale that ends at `h`, and how far from there
+/// its ends are.
+fn gain_scale(h: f64) -> (f64, f64) {
+    let top = f64::from(DOT_ROOM);
+    ((top + h) / 2.0, (h - top) / 2.0)
 }
 
 /// The band whose handle column is nearest `x` (the first of a tie).
@@ -174,8 +191,8 @@ pub fn nearest_band(bands: &[EqBand], x: f64, w: f64) -> usize {
     best
 }
 
-/// Where a band's dot is drawn in a graph `w` wide whose gain scale is `h`
-/// tall ([`plot_height`]).
+/// Where a band is in a graph `w` wide whose gain scale ends at `h`
+/// ([`plot_height`]): its dot's place.
 pub fn band_dot(band: &EqBand, w: f64, h: f64) -> Point<f64> {
     Point::new(
         freq_to_x(clamp_f64(band.freq, EQ_MIN_HZ, EQ_MAX_HZ), w),
@@ -422,6 +439,8 @@ pub struct EqGraph<'a> {
 #[derive(Default)]
 pub struct EqState {
     gesture: PanDoubleTap,
+    /// The band the last press took.
+    pressed: usize,
     /// The band a pan drags (survives the rebuilds each live edit causes),
     /// and how far right of its dot and below it the pan holds it: taken to
     /// the pointer, a band pressed above or below its dot jumped there by
@@ -451,7 +470,7 @@ impl EqState {
     }
 }
 
-impl canvas::Program<Message> for EqGraph<'_> {
+impl canvas::Program<Vec<Message>> for EqGraph<'_> {
     type State = EqState;
 
     fn update(
@@ -460,22 +479,23 @@ impl canvas::Program<Message> for EqGraph<'_> {
         event: &canvas::Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
-    ) -> Option<canvas::Action<Message>> {
+    ) -> Option<canvas::Action<Vec<Message>>> {
         let w = f64::from(bounds.width);
+        let local = |p: Point| Point::new(f64::from(p.x - bounds.x), f64::from(p.y - bounds.y));
+        let set = |i: usize, band: EqBand| (self.on_changed)(i, band);
         match event {
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let p = cursor.position_over(bounds)?;
-                state.gesture.press(p, tap_time());
+                state.gesture.press_on_value(p, tap_time());
+                state.pressed = nearest_band(self.bands, local(p).x, w);
                 Some(canvas::Action::capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let p = pointer(cursor)?;
-                let local =
-                    |p: Point| Point::new(f64::from(p.x - bounds.x), f64::from(p.y - bounds.y));
                 match state.gesture.moved(p)? {
                     // The band pressed, not one the first movement got to.
-                    Gesture::PanStart { from, by } => {
-                        let i = nearest_band(self.bands, local(from).x, w);
+                    Gesture::PanStart { by, .. } => {
+                        let i = state.pressed;
                         let dot = band_dot(self.bands.get(i)?, w, plot_height(EQ_HEIGHT.into()));
                         state.dragging = Some((i, local(p - by) - dot));
                     }
@@ -486,13 +506,23 @@ impl canvas::Program<Message> for EqGraph<'_> {
                 let band = self.bands.get(i)?;
                 let to = local(p) - grab;
                 let moved = band_dragged_to(band, to.x, to.y, w);
-                Some(canvas::Action::publish((self.on_changed)(i, moved)).and_capture())
+                Some(canvas::Action::publish(vec![set(i, moved)]).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 match state.gesture.release(tap_time())? {
                     Gesture::PanEnd => {
                         state.dragging = None;
-                        Some(canvas::Action::publish(self.on_commit.clone()).and_capture())
+                        let commit = vec![self.on_commit.clone()];
+                        Some(canvas::Action::publish(commit).and_capture())
+                    }
+                    Gesture::DoubleTap => {
+                        let i = state.pressed;
+                        let flat = EqBand {
+                            gain_db: 0.0,
+                            ..*self.bands.get(i)?
+                        };
+                        let reset = vec![set(i, flat), self.on_commit.clone()];
+                        Some(canvas::Action::publish(reset).and_capture())
                     }
                     _ => None,
                 }
@@ -524,7 +554,7 @@ impl canvas::Program<Message> for EqGraph<'_> {
                     ..b
                 };
                 state.q_commit_at = Some(Instant::now() + Q_COMMIT_DELAY);
-                Some(canvas::Action::publish((self.on_changed)(i, next)).and_capture())
+                Some(canvas::Action::publish(vec![set(i, next)]).and_capture())
             }
             canvas::Event::Window(window::Event::RedrawRequested(now)) => {
                 let now = *now;
@@ -541,7 +571,7 @@ impl canvas::Program<Message> for EqGraph<'_> {
                 if let Some(at) = state.q_commit_at {
                     if now >= at {
                         state.q_commit_at = None;
-                        return Some(canvas::Action::publish(self.on_commit.clone()));
+                        return Some(canvas::Action::publish(vec![self.on_commit.clone()]));
                     }
                     if !ticking {
                         return Some(canvas::Action::request_redraw_at(at));
@@ -590,7 +620,8 @@ impl canvas::Program<Message> for EqGraph<'_> {
         // Live freq/gain readout for the band being dragged.
         if let Some(band) = state.dragging.and_then(|(i, _)| self.bands.get(i)) {
             let mut pill = Frame::new(renderer, size);
-            draw_readout_pill(&mut pill, &readout_pill_text(band));
+            let left = freq_to_x(band.freq, f64::from(size.width)) < f64::from(size.width / 2.0);
+            draw_readout_pill(&mut pill, &readout_pill_text(band), left);
             layers.push(pill.into_geometry());
         }
         layers
@@ -762,7 +793,8 @@ pub fn curve_points(bands: &[EqBand], on: bool, size: Size) -> Vec<Point> {
 fn draw_curve(frame: &mut Frame, size: Size, bands: &[EqBand], on: bool) {
     // The gain scale's height: above the axis labels.
     let (w, h) = (size.width, plot_height(f64::from(size.height)) as f32);
-    let cy = (h / 2.0).round() + 0.5;
+    let zero = db_to_y(0.0, f64::from(h)) as f32;
+    let cy = zero.round() + 0.5;
     frame.stroke(
         &Path::line(Point::new(1.0, cy), Point::new(w - 1.0, cy)),
         Stroke::default().with_color(ZERO_LINE).with_width(1.0),
@@ -777,8 +809,8 @@ fn draw_curve(frame: &mut Frame, size: Size, bands: &[EqBand], on: bool) {
             for p in &pts[1..] {
                 b.line_to(*p);
             }
-            b.line_to(Point::new(w, h / 2.0));
-            b.line_to(Point::new(0.0, h / 2.0));
+            b.line_to(Point::new(w, zero));
+            b.line_to(Point::new(0.0, zero));
             b.close();
         });
         frame.fill(&fill, CURVE_FILL);
@@ -797,7 +829,8 @@ fn draw_curve(frame: &mut Frame, size: Size, bands: &[EqBand], on: bool) {
     // Band nodes.
     for b in bands {
         let at = band_dot(b, f64::from(w), f64::from(h));
-        let dot = Path::circle(Point::new(at.x as f32, at.y as f32), 3.5);
+        let x = (at.x as f32).min(w - DOT_ROOM).max(DOT_ROOM);
+        let dot = Path::circle(Point::new(x, at.y as f32), 3.5);
         frame.fill(
             &dot,
             if on {
@@ -813,10 +846,12 @@ fn draw_curve(frame: &mut Frame, size: Size, bands: &[EqBand], on: bool) {
     }
 }
 
-/// `_ReadoutPill` at (8, 6): the dragged band's reading on a tooltip's
-/// look (`SURFACE`, radius 5, an inset `BORDER_STRONG` outline), 10 px
-/// medium tabular `TEXT_PRIMARY`.
-fn draw_readout_pill(frame: &mut Frame, label: &str) {
+/// `_ReadoutPill`, 8 px from the well's side and 6 from its top: the dragged
+/// band's reading on a tooltip's look (`SURFACE`, radius 5, an inset
+/// `BORDER_STRONG` outline), 10 px medium tabular `TEXT_PRIMARY`. On the
+/// right for a band in the well's `left` half, else on the left, where it
+/// always was: over a low band turned up, it covered the band it read.
+fn draw_readout_pill(frame: &mut Frame, label: &str, left: bool) {
     let line_height = core_text::LineHeight::Absolute(Pixels(14.0));
     let measured = <Renderer as core_text::Renderer>::Paragraph::with_text(core_text::Text {
         content: label,
@@ -830,8 +865,13 @@ fn draw_readout_pill(frame: &mut Frame, label: &str) {
         wrapping: core_text::Wrapping::None,
     })
     .min_bounds();
-    let origin = Point::new(8.0, 6.0);
     let pill = Size::new(measured.width + 12.0, measured.height + 4.0);
+    let x = if left {
+        frame.width() - 8.0 - pill.width
+    } else {
+        8.0
+    };
+    let origin = Point::new(x, 6.0);
     let shape = Path::rounded_rectangle(origin, pill, Radius::from(5.0));
     frame.fill(&shape, Studio::SURFACE);
     frame.stroke(
