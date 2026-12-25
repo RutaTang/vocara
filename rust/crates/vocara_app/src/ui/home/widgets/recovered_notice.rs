@@ -32,7 +32,7 @@ pub fn recovered_notice(kept: &[SetAside], now: &DateTime, hours24: bool) -> Con
         .body(body)
         .confirm_label(SHOW_IN_FINDER)
         .cancel_label(CLOSE)
-        .destructive(false)
+        .harmless()
 }
 
 fn told_alone(one: &SetAside, now: &DateTime, hours24: bool) -> String {

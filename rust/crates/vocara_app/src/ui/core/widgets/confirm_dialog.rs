@@ -15,11 +15,12 @@
 //! cancels (the barrier is dismissible; its tap is `ModalBarrier`'s — any
 //! button, landing on the release within `kTouchSlop` of the press, see
 //! [`barrier`]); Enter in the prompt's field
-//! submits, as its `onSubmitted` did, once it holds some text. Return in a
-//! confirm dialog presses its confirm button, as a macOS alert's default
-//! button takes Return, unless that button is destructive (Delete,
-//! Discard, Clear, Remove): there Return does nothing, so a stray Return
-//! never deletes. The buttons take no keyboard focus (see
+//! submits, as its `onSubmitted` did, once it holds some text. Return
+//! anywhere in a dialog presses the button drawn as its default, as a macOS
+//! alert takes it, once the dialog could have been read ([`settling`]). A
+//! destructive one (Delete, Discard, Clear, Remove) is not drawn so, and
+//! there Return does nothing: a stray one never deletes. The buttons take no
+//! keyboard focus (see
 //! `focus_traversal`), so Tab moves no focus ring between them. While a
 //! dialog is up it holds the keyboard: nothing beneath sees a key.
 //!
@@ -91,7 +92,12 @@ pub struct ConfirmDialog {
     pub confirm_label: String,
     pub cancel_label: String,
     pub icon: Option<Icon>,
+    /// Whether its confirm button is a red one, which Return leaves alone.
     pub destructive: bool,
+    /// Whether what it confirms is done for good, or destroys something: the
+    /// button then takes no press of the run of clicks that brought it up,
+    /// red or not (`last_press`).
+    pub for_good: bool,
     /// Only its buttons answer it ([`ConfirmDialog::answered_by_buttons`]).
     pub buttons_only: bool,
 }
@@ -106,6 +112,7 @@ impl PartialEq for ConfirmDialog {
             && self.cancel_label == other.cancel_label
             && self.icon.map(Icon::unicode) == other.icon.map(Icon::unicode)
             && self.destructive == other.destructive
+            && self.for_good == other.for_good
             && self.buttons_only == other.buttons_only
     }
 }
@@ -119,6 +126,7 @@ impl ConfirmDialog {
             cancel_label: "Cancel".to_string(),
             icon: None,
             destructive: true,
+            for_good: true,
             buttons_only: false,
         }
     }
@@ -143,8 +151,21 @@ impl ConfirmDialog {
         self
     }
 
+    /// Its confirm button plain, if not `destructive`: what it does cannot be
+    /// undone all the same, unless it is [`harmless`](Self::harmless). The
+    /// question whether to merge two takes lost its guard against a run of
+    /// clicks along with its red, and the third click on the menu's row
+    /// merged them for good.
     pub fn destructive(mut self, destructive: bool) -> Self {
         self.destructive = destructive;
+        self
+    }
+
+    /// Its confirm button plain, and what it does no loss: it can be undone,
+    /// done again, or only shows something.
+    pub fn harmless(mut self) -> Self {
+        self.destructive = false;
+        self.for_good = false;
         self
     }
 
@@ -473,13 +494,17 @@ impl DialogState {
                 confirm_card(d),
                 (!d.destructive).then_some(Message::Confirm),
             ),
-            Dialog::Prompt(p) => (prompt_card(p, &self.text, self.input.clone()), None),
+            // As it does in the field.
+            Dialog::Prompt(p) => (
+                prompt_card(p, &self.text, self.input.clone()),
+                Some(Message::Confirm),
+            ),
             // The custom modals draw their own barrier and card.
             Dialog::UpdateDownload(d) => return d.view_at(fade),
             Dialog::NewTechnique(d) => return d.view_at(fade),
             Dialog::RenameExample(d) => return d.view_at(fade),
         };
-        modal_with_return(card, fade, on_return)
+        modal(card, fade, on_return)
     }
 }
 
@@ -588,10 +613,10 @@ fn confirm_card(d: &ConfirmDialog) -> Element<'_, Message> {
                 .color(Studio::TEXT_SECONDARY),
         );
     }
-    let kind = if d.destructive {
-        DialogButton::Destructive
-    } else {
-        DialogButton::Primary
+    let kind = match (d.destructive, d.for_good) {
+        (true, _) => DialogButton::Destructive,
+        (false, true) => DialogButton::ForGood,
+        (false, false) => DialogButton::Primary,
     };
     let on_cancel = if d.buttons_only {
         Message::Decline
@@ -1369,13 +1394,15 @@ pub fn modal_card<'a, M: 'a>(card: impl Into<Element<'a, M>>) -> Element<'a, M> 
 /// settles, see [`settling`]), Escape cancels (a first press of it: held, it
 /// closed the dialog, then whatever dialog that uncovered or opened) and no
 /// key reaches what lies beneath.
-pub fn modal<'a>(content: Element<'a, Message>, fade: Fade) -> Element<'a, Message> {
-    modal_with_return(content, fade, None)
-}
-
-/// [`modal`] whose Return, when no field in it took the key, sends
-/// `on_return` (a confirm dialog's default button), when given.
-fn modal_with_return<'a>(
+///
+/// Return, when no field in it took the key, sends `on_return`: what its
+/// highlighted button sends, as a macOS alert's default button takes it, and
+/// nothing while that button is disabled or where it is a red one. The update
+/// dialog's "Update now" was drawn as the default and took no Return, nor did
+/// a prompt's button once a click on the card had left the field. A first
+/// press only, as Escape's: a dialog that stays (the release page opened)
+/// would do it over and over.
+pub fn modal<'a>(
     content: Element<'a, Message>,
     fade: Fade,
     on_return: Option<Message>,
@@ -1403,7 +1430,7 @@ fn modal_with_return<'a>(
                         keyboard::key::Named::Escape if !repeat => {
                             shell.publish(Message::Cancel);
                         }
-                        keyboard::key::Named::Enter if !shell.is_event_captured() => {
+                        keyboard::key::Named::Enter if !repeat && !shell.is_event_captured() => {
                             if let Some(on_return) = &on_return {
                                 shell.publish(on_return.clone());
                             }
@@ -1950,7 +1977,7 @@ mod tests {
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .style(theme::fill(Color::WHITE)),
-                modal(card(well.into()), fade),
+                modal(card(well.into()), fade, None),
             ]
             .into()
         };
@@ -2049,7 +2076,7 @@ mod tests {
         let mut state = DialogState::new(
             ConfirmDialog::new("Repair library?")
                 .confirm_label("Repair")
-                .destructive(false),
+                .harmless(),
         );
         let messages = run(&mut state, |ui| {
             let _ = ui.tap_key(keyboard::Key::Named(Named::Enter));
@@ -2061,6 +2088,38 @@ mod tests {
         );
     }
 
+    /// A dialog with a field takes Return as its button does wherever the
+    /// keyboard is: a click on the card leaves the field, and Return did
+    /// nothing then, the button still drawn as the default. Held, it is one.
+    #[test]
+    fn return_presses_a_dialogs_button_with_its_field_left() {
+        let dialogs = [
+            DialogState::new(StudioPrompt::new("Rename track").initial("Vocals")),
+            DialogState::new(NewTechniqueDialog::new()),
+            DialogState::new(RenameExampleDialog::new("Take 1")),
+        ];
+        for mut state in dialogs {
+            let (title, id) = match state.dialog() {
+                Dialog::NewTechnique(d) => ("New technique", d.input_id()),
+                Dialog::RenameExample(d) => ("Rename example", d.input_id()),
+                _ => ("Rename track", state.input.clone()),
+            };
+            for left in [false, true] {
+                let messages = run(&mut state, |ui| {
+                    ui.click(id.clone()).expect("the field");
+                    if left {
+                        ui.click(title).expect("the title");
+                    }
+                    let _ = ui.simulate([key(Named::Enter, false)]);
+                    if left {
+                        let _ = ui.simulate([key(Named::Enter, true)]);
+                    }
+                });
+                assert_eq!(messages, [Message::Confirm], "{title}, left: {left}");
+            }
+        }
+    }
+
     /// A question only its buttons answer: its cancel button is a "no", a
     /// barrier tap or Escape closes it with no answer.
     #[test]
@@ -2069,7 +2128,7 @@ mod tests {
             ConfirmDialog::new("Check for updates automatically?")
                 .confirm_label("Check automatically")
                 .cancel_label("Don\u{2019}t check")
-                .destructive(false)
+                .harmless()
                 .answered_by_buttons()
         };
         let mut state = DialogState::new(question());
@@ -2440,13 +2499,17 @@ mod tests {
         let from_release = clicked_after(&state, delete, t0 + ms(170), &[t0 + ms(150) + settle]);
         assert_eq!(from_release, [], "timed from the release");
         // Opened on its press (still held as it came up), let go two
-        // seconds after: for an interval from the release, until the frame
-        // after the one at its end.
-        let end = t0 + ms(2000) + settle;
-        for (frames, answer) in [
-            ([end - ms(1), end], vec![]),
-            ([end, end + ms(1)], vec![Message::Confirm]),
+        // seconds after: for an interval from the release, or the pause a
+        // red button waits for, until the frame after the one at its end.
+        let harmless = harmless();
+        for (state, wait, late, answer) in [
+            (&harmless, settle, 0, vec![]),
+            (&harmless, settle, 1, vec![Message::Confirm]),
+            (&state, last_press::RUN_PAUSE, 0, vec![]),
+            (&state, last_press::RUN_PAUSE, 1, vec![Message::Confirm]),
         ] {
+            let end = t0 + ms(2000) + wait;
+            let frames = [end + ms(late) - ms(1), end + ms(late)];
             last_press::forget();
             testing::pressed(delete, t0);
             let mut ui = iced_test::simulator(track(state.view()));
@@ -2564,14 +2627,14 @@ mod tests {
     /// slower runs of them (`last_press`), so the rule for a double click can
     /// be told from that one.
     fn harmless() -> DialogState {
-        DialogState::new(ConfirmDialog::new("Delete?").destructive(false))
+        DialogState::new(ConfirmDialog::new("Delete?").harmless())
     }
 
     /// Somebody who clicks a button in a dialog steadily gets an answer in
     /// by the third click, at any pace of 400 ms or more, however long each
     /// is held, and at any double-click speed: whether a click opened the
-    /// dialog there (on a red button, a pace of a second), or it came up on
-    /// its own a moment before the first.
+    /// dialog there (on a red button, a second's pause between them), or it
+    /// came up on its own a moment before the first.
     /// Each click it kept put it off by a whole interval once, and one a
     /// second never answered at the slowest; and in a window with nothing
     /// else to draw it was deaf everywhere, to Return as well: the frame it
@@ -2588,7 +2651,7 @@ mod tests {
                 for apart in [400, 450, 500, 600, 800, 1000, 1250, 1500].map(ms) {
                     // A press handled late may have come two frames before.
                     let late = if timed { ms(0) } else { draw * 2 + ms(32) };
-                    let waited_out = apart < last_press::RUN_PAUSE + late;
+                    let waited_out = |held| apart < held + last_press::RUN_PAUSE + late;
                     // The first click on it: the opening click's pace, or
                     // that long after it came up.
                     let firsts = [(true, apart - ms(90))]
@@ -2597,7 +2660,7 @@ mod tests {
                     for ((opened, first), held) in
                         firsts.flat_map(|first| [60, 150].map(|held| (first, ms(held))))
                     {
-                        let state = if opened && waited_out {
+                        let state = if opened && waited_out(held) {
                             &harmless
                         } else {
                             &red
@@ -2678,7 +2741,7 @@ mod tests {
                         // the time there is.
                         let late = if timed { ms(0) } else { draw * 2 };
                         let pause = if opened {
-                            last_press::RUN_PAUSE + ms(40)
+                            held + last_press::RUN_PAUSE + ms(40)
                         } else {
                             ms(400)
                         };
@@ -2729,8 +2792,8 @@ mod tests {
                     // lets it, however short the run.
                     let settled = t0 + settle() + ms(40) + late;
                     let (mut window, last) = run();
-                    let paused =
-                        window.click(settled.max(last + last_press::RUN_PAUSE + ms(40) + late));
+                    let paused = window
+                        .click(settled.max(last + ms(40) + last_press::RUN_PAUSE + ms(40) + late));
                     assert_eq!(paused, [Message::Confirm], "a pause, {case}");
                     let (mut window, last) = run();
                     window.point_at(other);
@@ -2747,6 +2810,82 @@ mod tests {
                     assert_eq!(back, [Message::Confirm], "away and back, {case}");
                 }
             });
+        }
+    }
+
+    /// A plain button that does what cannot be undone (merging two takes)
+    /// waits a run of clicks out as a red one does, and takes Return as a
+    /// plain one does.
+    #[test]
+    fn a_plain_button_that_cannot_be_undone_waits_out_a_run_and_takes_return() {
+        let ms = Duration::from_millis;
+        let for_good = DialogState::new(ConfirmDialog::new("Delete?").destructive(false));
+        let harmless = harmless();
+        let (_, confirm) = buttons(&for_good);
+        let t0 = iced::time::Instant::now();
+        for (state, timed) in [&for_good, &harmless]
+            .into_iter()
+            .flat_map(|state| [true, false].map(|timed| (state, timed)))
+        {
+            for apart in [400, 700, 950].map(ms) {
+                // The opening click's press, then eight more: which it took.
+                let run = || {
+                    let mut window = live(state, confirm, t0, true);
+                    window.timed = timed;
+                    let first = t0 - ms(90);
+                    let took =
+                        (1..=8).find(|n| !window.click_held(first + *n * apart, ms(40)).is_empty());
+                    (took, window, first + took.unwrap_or(8) * apart + ms(40))
+                };
+                let case = format!("{apart:?} apart, timed: {timed}");
+                let (took, mut window, last) = run();
+                if std::ptr::eq(state, &harmless) {
+                    assert!(took.is_some(), "nothing is lost, {case}");
+                    continue;
+                }
+                assert_eq!(took, None, "{case}");
+                let paused = window.click(last + last_press::RUN_PAUSE + ms(40));
+                assert_eq!(paused, [Message::Confirm], "a pause, {case}");
+                let (_, mut window, last) = run();
+                let answered = window.send(&[key(Named::Enter, false)], last + ms(60));
+                assert_eq!(answered, [Message::Confirm], "Return, {case}");
+            }
+        }
+    }
+
+    /// A click of the run beside the red button, held until long after the
+    /// others would have ended it, is a pause from its end as well: the
+    /// button asks for the frames by which the run is over, drawn for nothing
+    /// else, and takes the click after them.
+    #[test]
+    fn a_red_button_takes_a_click_once_one_held_beside_it_is_long_over() {
+        let ms = Duration::from_millis;
+        let state = DialogState::new(ConfirmDialog::new("Delete?"));
+        let delete = iced_test::simulator(state.view())
+            .find("Delete")
+            .expect("Delete")
+            .bounds();
+        // Off the button, 12 past its label, and on it.
+        let on = Point::new(delete.x + delete.width + 6.0, delete.center_y());
+        let beside = on + Vector::new(12.0, 0.0);
+        let t0 = iced::time::Instant::now();
+        for timed in [true, false] {
+            let mut window = live(&state, beside, t0, true);
+            window.timed = timed;
+            assert_eq!(window.click_held(t0 + ms(850), ms(1400)), []);
+            window.point_at(on);
+            let moved = Event::Mouse(iced::mouse::Event::CursorMoved { position: on });
+            assert_eq!(window.send(&[moved], t0 + ms(2300)), []);
+            assert_eq!(window.click(t0 + ms(2900)), [], "timed: {timed}");
+            let paused = t0 + ms(2960) + last_press::RUN_PAUSE + ms(40);
+            assert_eq!(window.click(paused), [Message::Confirm], "timed: {timed}");
+            // With no click between.
+            let mut window = live(&state, beside, t0, true);
+            window.timed = timed;
+            assert_eq!(window.click_held(t0 + ms(850), ms(1400)), []);
+            window.point_at(on);
+            let paused = t0 + ms(2250) + last_press::RUN_PAUSE + ms(40);
+            assert_eq!(window.click(paused), [Message::Confirm], "timed: {timed}");
         }
     }
 
@@ -2817,14 +2956,20 @@ mod tests {
         // when a click came.
         for (timed, most) in [(true, 2), (false, 4)] {
             for (opened, busy) in [(true, true), (true, false), (false, true), (false, false)] {
-                // Nor does it tell there that they are a second apart, which
+                // Nor does it tell there that they are a pause apart, which
                 // is no run a red button waits out.
                 let state = if opened && !timed { &harmless } else { &red };
+                // Each held for 60 ms.
+                let apart = if opened && timed {
+                    ms(60) + last_press::RUN_PAUSE
+                } else {
+                    ms(1000)
+                };
                 for first in (0..1000).step_by(25).map(ms) {
                     let mut window = live(state, delete, t0, opened);
                     (window.draw, window.timed, window.busy) = (ms(400), timed, busy);
                     let clicks = (0..10u32)
-                        .find(|n| !window.click(t0 + first + ms(1000) * *n).is_empty())
+                        .find(|n| !window.click(t0 + first + apart * *n).is_empty())
                         .map(|n| n + 1);
                     assert!(
                         clicks.is_some_and(|clicks| clicks <= most),
@@ -2844,7 +2989,7 @@ mod tests {
     fn a_click_too_soon_puts_off_no_answer_elsewhere() {
         let ms = Duration::from_millis;
         let t0 = iced::time::Instant::now();
-        let state = DialogState::new(ConfirmDialog::new("Keep it?").destructive(false));
+        let state = DialogState::new(ConfirmDialog::new("Keep it?").harmless());
         let mut ui = iced_test::simulator(state.view());
         let cancel = ui.find("Cancel").expect("Cancel").bounds().center();
         let read = t0 + UNASKED_READ_TIME + ms(40);
@@ -2875,7 +3020,7 @@ mod tests {
         let t0 = iced::time::Instant::now();
         let focus = |event| Event::Window(event);
         let (left, back) = (t0 + ms(2000), t0 + ms(6000));
-        let state = DialogState::new(ConfirmDialog::new("Keep it?").destructive(false));
+        let state = DialogState::new(ConfirmDialog::new("Keep it?").harmless());
         let mut ui = iced_test::simulator(state.view());
         let button = ui.find("Delete").expect("its button").bounds();
         for covered in [false, true] {
@@ -3119,7 +3264,7 @@ mod tests {
         panel_closed();
         let first = t0 + ms(20);
         assert_eq!(
-            testing::frames_ask(state.view(), &testing::first_frames(first)),
+            testing::frames_ask(track(state.view()), &testing::first_frames(first)),
             [
                 RedrawRequest::NextFrame,
                 RedrawRequest::NextFrame,
@@ -3374,14 +3519,30 @@ mod tests {
         event
     }
 
-    /// What a question whose button takes Return, then a prompt, report of
-    /// `events`, the last frame before them drawn `showed` after the first,
-    /// at `t0`.
-    fn answers(t0: iced::time::Instant, showed: Duration, events: &[Event]) -> [Vec<Message>; 2] {
+    /// The update dialog of a release with no download for this Mac.
+    fn update_dialog() -> DialogState {
+        use vocara_services::self_update::SelfUpdate;
+        use vocara_services::update_check_service::UpdateInfo;
+        DialogState::new(UpdateDownloadDialog::new(
+            UpdateInfo {
+                version: "9.9.9".into(),
+                url: "https://example.com/download".into(),
+                notes: "Notes.".into(),
+                dmg: None,
+            },
+            std::sync::Arc::new(SelfUpdate::unavailable("not here")),
+        ))
+    }
+
+    /// What a question whose button takes Return, a prompt, then the update
+    /// dialog report of `events`, the last frame before them drawn `showed`
+    /// after the first, at `t0`.
+    fn answers(t0: iced::time::Instant, showed: Duration, events: &[Event]) -> [Vec<Message>; 3] {
         let ms = Duration::from_millis;
         [
-            DialogState::new(ConfirmDialog::new("Repair library?").destructive(false)),
+            DialogState::new(ConfirmDialog::new("Repair library?").harmless()),
             DialogState::new(StudioPrompt::new("Rename track").initial("Vocals")),
+            update_dialog(),
         ]
         .map(|state| {
             let mut steps = vec![frame(t0), frame(t0 + ms(16))];
@@ -3408,7 +3569,7 @@ mod tests {
     #[test]
     fn a_return_before_a_dialog_could_have_been_read_confirms_nothing() {
         let (first, held) = (key(Named::Enter, false), key(Named::Enter, true));
-        let none = [vec![], vec![]];
+        let none = [vec![], vec![], vec![]];
         let t0 = iced::time::Instant::now();
         for before in [ASKED, NO_CLICK, LONG_BEFORE, A_JOBS_END, BACK] {
             let name = before.name;
@@ -3422,10 +3583,10 @@ mod tests {
             assert_eq!(soon, none, "{name}");
             let soon = answers(early, &[first.clone(), held.clone()]);
             assert_eq!(soon, none, "{name}, held on");
-            let confirmed = [vec![Message::Confirm], vec![Message::Confirm]];
+            let confirmed = [(); 3].map(|()| vec![Message::Confirm]);
             let answered = answers(read, std::slice::from_ref(&first));
             assert_eq!(answered, confirmed, "{name}");
-            let cancelled = [vec![Message::Cancel], vec![Message::Cancel]];
+            let cancelled = [(); 3].map(|()| vec![Message::Cancel]);
             let escaped = answers(early, &[key(Named::Escape, false)]);
             assert_eq!(escaped, cancelled, "{name}");
         }
@@ -3439,10 +3600,10 @@ mod tests {
         let (first, held) = (key(Named::Enter, false), key(Named::Enter, true));
         let (t0, read) = (iced::time::Instant::now(), long_enough(UNASKED_READ_TIME));
         let since = [held.clone(), held.clone()];
-        assert_eq!(answers(t0, read, &since), [vec![], vec![]]);
+        assert_eq!(answers(t0, read, &since), [vec![], vec![], vec![]]);
         assert_eq!(
             answers(t0, read, &[held, first]),
-            [vec![Message::Confirm], vec![Message::Confirm]],
+            [(); 3].map(|()| vec![Message::Confirm]),
             "pressed anew"
         );
     }
@@ -3453,7 +3614,7 @@ mod tests {
     fn a_held_escape_closes_no_dialog() {
         let (t0, read) = (iced::time::Instant::now(), long_enough(UNASKED_READ_TIME));
         let held = [key(Named::Escape, true)];
-        assert_eq!(answers(t0, read, &held), [vec![], vec![]]);
+        assert_eq!(answers(t0, read, &held), [vec![], vec![], vec![]]);
     }
 
     /// Escape and Return are no double click's second press: a dialog
@@ -3488,7 +3649,7 @@ mod tests {
                     (Named::Escape, Message::Cancel),
                     (Named::Enter, Message::Confirm),
                 ] {
-                    let state = DialogState::new(ConfirmDialog::new("Repair?").destructive(false));
+                    let state = DialogState::new(ConfirmDialog::new("Repair?").harmless());
                     let (_, confirm) = buttons(&state);
                     let mut window = live(&state, confirm, t0, true);
                     (window.draw, window.timed) = (draw, timed);
@@ -4104,18 +4265,8 @@ mod tests {
 
     #[test]
     fn the_update_dialog_opens_the_browser_and_stays_and_closes_with_nothing() {
-        use vocara_services::self_update::SelfUpdate;
-        use vocara_services::update_check_service::UpdateInfo;
         // A release from before the self-update (no image): its page.
-        let mut state = DialogState::new(UpdateDownloadDialog::new(
-            UpdateInfo {
-                version: "9.9.9".into(),
-                url: "https://example.com/download".into(),
-                notes: "Notes.".into(),
-                dmg: None,
-            },
-            std::sync::Arc::new(SelfUpdate::unavailable("not here")),
-        ));
+        let mut state = update_dialog();
         let messages = run(&mut state, |ui| {
             assert!(ui.find("Vocara 9.9.9 is available").is_ok());
             ui.click("Open Download Page").expect("the open button");

@@ -153,6 +153,19 @@ impl Frames {
         events: &[Event],
         at: Instant,
     ) -> (Vec<M>, Vec<Event>) {
+        let untold: Vec<_> = events.iter().map(|event| (event.clone(), None)).collect();
+        let (messages, rest) = self.pass_told(view, untold, at);
+        (messages, rest.into_iter().map(|(event, _)| event).collect())
+    }
+
+    /// [`Frames::pass`], each of `events` with when it happened, where the
+    /// platform tells that of a button's.
+    pub fn pass_told<'a, M>(
+        &mut self,
+        view: impl Into<Element<'a, M>>,
+        events: Vec<(Event, Option<Instant>)>,
+        at: Instant,
+    ) -> (Vec<M>, Vec<(Event, Option<Instant>)>) {
         let cursor = mouse::Cursor::Available(self.cursor);
         let mut ui = UserInterface::build(
             view,
@@ -171,10 +184,17 @@ impl Frames {
             clipboard,
             &mut messages,
         );
+        let (events, times): (Vec<Event>, Vec<_>) = events.into_iter().unzip();
+        let mut arrivals = gesture::arrivals(cursor, &events);
+        for (arrival, time) in arrivals.iter_mut().zip(times) {
+            if let Some(arrival) = arrival {
+                arrival.time = time;
+            }
+        }
         let mut batch = pass::Batch {
-            events: events.to_vec(),
+            events,
             wheels: Vec::new(),
-            arrivals: gesture::arrivals(cursor, events),
+            arrivals,
         };
         let (took, _, rest) = pass::hand_in(
             &mut ui,
@@ -193,7 +213,8 @@ impl Frames {
             .min()
             .unwrap_or(window::RedrawRequest::Wait);
         self.cache = ui.into_cache();
-        (messages, rest.events)
+        let times = rest.arrivals.iter().map(|a| a.and_then(|a| a.time));
+        (messages, rest.events.into_iter().zip(times).collect())
     }
 
     fn run<'a, M>(

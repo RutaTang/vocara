@@ -796,7 +796,7 @@ impl Screen for HomeScreen {
                     .body(LEFT_BEHIND_BODY)
                     .confirm_label(LEFT_BEHIND_SHOW)
                     .cancel_label(LEFT_BEHIND_LATER)
-                    .destructive(false)
+                    .harmless()
                     .icon(Icon::Library),
                 |result| Message::LeftBehindAnswered(result.confirmed()),
             ),
@@ -828,7 +828,7 @@ impl Screen for HomeScreen {
                         .body(SETTINGS_RESET_BODY)
                         .confirm_label(SHOW_IN_FINDER)
                         .cancel_label(CLOSE)
-                        .destructive(false),
+                        .harmless(),
                     |result| Message::SettingsResetAnswered {
                         file,
                         show: result.confirmed(),
@@ -906,7 +906,7 @@ impl Screen for HomeScreen {
                         .body(CONSENT_BODY)
                         .confirm_label(CONSENT_YES)
                         .cancel_label(CONSENT_NO)
-                        .destructive(false)
+                        .harmless()
                         .icon(Icon::RefreshCw)
                         .answered_by_buttons(),
                     |result| match result {

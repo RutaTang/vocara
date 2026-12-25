@@ -541,20 +541,18 @@ impl UpdateDownloadDialog {
                 .max_height(200),
             );
         }
-        let later = "Later";
-        let buttons = match self.mode() {
-            Mode::Offer => buttons(later, None, ("Update now", Some(DialogMessage::Confirm))),
+        // The second button, if any, then the highlighted one, and what that
+        // sends while it is on.
+        let on = Some(DialogMessage::Confirm);
+        let (second, primary, on_primary) = match self.mode() {
+            Mode::Offer => (None, "Update now", on),
             Mode::Fallback(reason) => {
                 content = content
                     .push(Space::new().height(12))
                     .push(note(blocked_line(&reason)))
                     .push(Space::new().height(12))
                     .push(self.url_well());
-                buttons(
-                    later,
-                    None,
-                    ("Open Download Page", Some(DialogMessage::Confirm)),
-                )
+                (None, "Open Download Page", on)
             }
             Mode::Downloading { done, total } => {
                 content = content
@@ -564,7 +562,7 @@ impl UpdateDownloadDialog {
                         done,
                         total,
                     ));
-                buttons(later, None, ("Update now", None))
+                (None, "Update now", None)
             }
             Mode::Waiting => {
                 content = content
@@ -573,7 +571,7 @@ impl UpdateDownloadDialog {
                         &self.updater,
                         Some(info),
                     ))));
-                buttons(later, Some("Cancel update"), ("Update now", None))
+                (Some("Cancel update"), "Update now", None)
             }
             Mode::Installing => {
                 content = content.push(Space::new().height(14)).push(
@@ -587,7 +585,7 @@ impl UpdateDownloadDialog {
                     ]
                     .align_y(Vertical::Center),
                 );
-                buttons(later, None, ("Update now", None))
+                (None, "Update now", None)
             }
             Mode::Failed(reason) => {
                 content = content.push(Space::new().height(12)).push(
@@ -601,19 +599,16 @@ impl UpdateDownloadDialog {
                     ]
                     .align_y(Vertical::Top),
                 );
-                buttons(
-                    later,
-                    Some("Open Download Page"),
-                    ("Try again", Some(DialogMessage::Confirm)),
-                )
+                (Some("Open Download Page"), "Try again", on)
             }
         };
+        let buttons = buttons("Later", second, (primary, on_primary.clone()));
         content = content.push(Space::new().height(20)).push(buttons);
         let card = container(content.width(Length::Fill))
             .width(DIALOG_WIDTH)
             .padding(confirm_dialog::CARD_PADDING)
             .style(theme::dialog_card);
-        modal(container(card).padding(24).into(), fade)
+        modal(container(card).padding(24).into(), fade, on_primary)
     }
 
     /// The release page's URL, selectable so the user can copy the address

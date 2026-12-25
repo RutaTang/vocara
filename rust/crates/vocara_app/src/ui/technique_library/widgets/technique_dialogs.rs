@@ -152,7 +152,8 @@ impl NewTechniqueDialog {
                 DialogButton::Primary,
             ),
         ];
-        modal(card(content.into()), fade)
+        // As it does in the field.
+        modal(card(content.into()), fade, Some(Message::Confirm))
     }
 }
 

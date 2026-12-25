@@ -854,7 +854,7 @@ impl SettingsScreen {
                      This can take a moment.",
                 )
                 .confirm_label("Repair")
-                .destructive(false)
+                .harmless()
                 .icon(Icon::Wrench),
             |result| Message::RepairAnswered(result.confirmed()),
         )

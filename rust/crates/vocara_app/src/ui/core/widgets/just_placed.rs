@@ -79,6 +79,7 @@ use iced::{mouse, window, Element, Event, Length, Rectangle, Renderer, Size, The
 use iced_winit::occlusion;
 
 use super::confirm_dialog::{settle, READ};
+use super::gesture::tap_time;
 use super::last_press::{self, pressed, Pointer, Settle, Shown};
 
 /// `content`, newly in place: it takes no press that would be the second
@@ -170,9 +171,8 @@ struct State {
     before: Option<Pointer>,
     /// Whether it is a menu that took the place of another.
     replaced: bool,
-    /// The run of clicks it came up in, if one went on
-    /// (`last_press::run`).
-    run: Option<u64>,
+    /// The click it came up after (`last_press::placed`).
+    placed: Option<u64>,
 }
 
 impl State {
@@ -186,16 +186,21 @@ impl State {
             kept: Vec::new(),
             before: last.and_then(|click| click.held_second(settle)),
             replaced: false,
-            run: last_press::run(),
+            placed: last_press::placed(),
         }
     }
 
-    /// When the run of clicks that put it there is over if no press comes,
-    /// if it goes on and is to be waited out.
-    fn run_ends(&self, kind: Kind) -> Option<Instant> {
+    /// Whether the run of clicks that put it there goes on, and is to be
+    /// waited out.
+    fn in_run(&self, kind: Kind) -> bool {
+        kind == Kind::Destroys && last_press::run_goes_on(self.placed)
+    }
+
+    /// The frame by which that run is over, at `at` (`last_press::run_asks`).
+    fn run_asks(&self, kind: Kind, at: Instant) -> RedrawRequest {
         match kind {
-            Kind::Destroys => last_press::run_ends(self.run),
-            Kind::Control | Kind::Menu => None,
+            Kind::Destroys => last_press::run_asks(self.placed, at),
+            Kind::Control | Kind::Menu => RedrawRequest::Wait,
         }
     }
 
@@ -208,15 +213,14 @@ impl State {
         cursor.position_over(bounds).is_some_and(|at| match kind {
             Kind::Menu => self.settle.holds_in_menu(at, bounds, self.replaced),
             Kind::Control => self.settle.holds(Some(at)),
-            Kind::Destroys => self.run_ends(kind).is_some() || self.settle.holds(Some(at)),
+            Kind::Destroys => self.in_run(kind) || self.settle.holds(Some(at)),
         })
     }
 
     /// Whether it keeps a press it gets now where it [`holds`](Self::holds)
     /// it: not one that, the platform says, came once it had settled.
     fn keeps(&self, cursor: mouse::Cursor, bounds: Rectangle, kind: Kind) -> bool {
-        self.holds(cursor, bounds, kind)
-            && (self.run_ends(kind).is_some() || !self.settle.settled_at_press())
+        self.holds(cursor, bounds, kind) && (self.in_run(kind) || !self.settle.settled_at_press())
     }
 }
 
@@ -328,22 +332,17 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
             let next = state
                 .settle
                 .frame(*at, self.settle, read, last, Shown::Clearly);
-            // The first frame by which a press is none of the run began once
-            // it was over, and is on screen by the next.
-            let run_over = state.run_ends(self.kind).map(|ends| {
-                if *at < ends {
-                    RedrawRequest::At(ends)
-                } else {
-                    RedrawRequest::NextFrame
-                }
-            });
             // A window nobody can see is drawn again as it is uncovered.
             if !occlusion::covered() {
-                shell.request_redraw_at(run_over.map_or(next, |over| next.min(over)));
+                shell.request_redraw_at(next.min(state.run_asks(self.kind, *at)));
             }
         } else if let Some(settles) = state.settle.took_in(last) {
             // The click it settles around let go since it came.
             shell.request_redraw_at(settles);
+        }
+        if let Some((_, false)) = pressed(event) {
+            // The run is over that long after its last is let go.
+            shell.request_redraw_at(state.run_asks(self.kind, tap_time()));
         }
         if let Some((pointer, true)) = pressed(event) {
             // Pressed again: its last press was let go where this never saw.

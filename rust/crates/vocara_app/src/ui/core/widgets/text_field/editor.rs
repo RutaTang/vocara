@@ -2478,7 +2478,11 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                         }
                     }
 
-                    if !matches!(binding, Binding::Unfocus) {
+                    // Return does nothing in a text that cannot be edited: it
+                    // is for what the text is in (a dialog's button).
+                    let left = matches!(binding, Binding::Unfocus)
+                        || self.read_only && matches!(binding, Binding::Enter);
+                    if !left {
                         shell.capture_event();
                     }
 

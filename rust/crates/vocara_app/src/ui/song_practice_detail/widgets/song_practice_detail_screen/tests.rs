@@ -2661,6 +2661,74 @@ fn a_page_reopened_on_a_drop_says_which_file_it_waits_for_and_can_stop_the_rest(
     assert_eq!(second.repo.stored().vocal_tracks[0].clips.len(), 1 + 2);
 }
 
+// The page can come up with Stop importing under the clicks that opened it
+// (on its card): the second or the third stopped the rest of the files, which
+// nothing imports later. One after a pause is meant.
+#[test]
+fn a_run_of_clicks_that_opens_the_page_does_not_stop_its_import() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::held_modifiers::track;
+    use crate::ui::core::widgets::last_press::{self, RUN_PAUSE};
+    use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+    use iced::mouse;
+    let analyze = GatedAnalyze::new();
+    let mut first = Harness::open(Setup {
+        analyze: analyze.analyzer(),
+        ..Setup::default()
+    });
+    let lane = lane_at(&first, "Take 1");
+    first.drop_at(lane, &FIVE);
+    first.pump_until(|_| analyze.parked() == 1);
+    first.screen.dispose(&first.services);
+    let mut page = Harness::open(Setup {
+        repo: Some(Arc::clone(&first.repo)),
+        finalizer: Some(Arc::clone(&first.finalizer)),
+        settle: false,
+        ..Setup::default()
+    });
+    page.pump_until(|h| h.vm().practice().is_some());
+    let stop = page.find(STOP_IMPORTING).expect("Stop importing");
+    let click = [
+        IcedEvent::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        IcedEvent::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ];
+    // Which of three clicks `apart` stopped it, the first on the card.
+    let stopped = |apart: Duration| {
+        last_press::forget();
+        let t0 = Instant::now();
+        let mut window = Frames::new(page.size);
+        window.point_at(stop.bounds().center());
+        let card = || track::<Message>(iced::widget::Space::new());
+        let _ = handled_at(t0, || window.frame(card(), &click, t0));
+        (2..=3).find(|n| {
+            let at = t0 + (n - 1) * apart;
+            // The frames that put it on screen, and the last before the
+            // click: its spinner asks for every one between.
+            let ago = [
+                apart - 16 * MS,
+                apart - 32 * MS,
+                apart - 48 * MS,
+                32 * MS,
+                16 * MS,
+            ];
+            for frame in ago.map(|ago| at - ago) {
+                let _ = window.frame(track(page.screen.view()), &[], frame);
+            }
+            let (_, sent) = handled_at(at, || {
+                window.frame_messages(track(page.screen.view()), &click, at)
+            });
+            sent.iter().any(|m| matches!(m, Message::StopImports))
+        })
+    };
+    for apart in [400, 950] {
+        assert_eq!(stopped(apart * MS), None, "{apart} ms apart");
+    }
+    assert_eq!(stopped(RUN_PAUSE + 40 * MS), Some(2), "a pause");
+    page.send(Message::StopImports);
+    analyze.release_last();
+    first.settle();
+}
+
 // One file, or the last: nothing is left to stop.
 #[test]
 fn a_page_reopened_on_the_last_file_of_a_drop_has_nothing_to_stop() {

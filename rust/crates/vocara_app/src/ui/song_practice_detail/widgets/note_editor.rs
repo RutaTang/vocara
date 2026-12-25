@@ -444,8 +444,8 @@ fn field_style(_: &iced::Theme, status: text_editor::Status) -> text_editor::Sty
 /// both at `fade` (the card as one layer): a tap on the barrier dismisses
 /// ([`Message::Dismiss`]), the card takes its own taps (neither while it
 /// settles, `confirm_dialog::settling`), Escape cancels, Cmd+Return submits
-/// (before the field, which would break the line) and no key reaches what
-/// lies beneath.
+/// (before the field, which would break the line), as Return does once the
+/// field has been left, and no key reaches what lies beneath.
 fn modal(content: Element<'_, Message>, fade: Fade) -> Element<'_, Message> {
     let barrier = barrier(BARRIER, fade.barrier, Some(Message::Dismiss));
     let layers = settling(
@@ -478,11 +478,18 @@ fn modal(content: Element<'_, Message>, fade: Fade) -> Element<'_, Message> {
         Box::new(|_, event, _, _, shell| {
             if let Event::Keyboard(event) = event {
                 if let keyboard::Event::KeyPressed {
-                    key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                    key: keyboard::Key::Named(named),
+                    repeat,
                     ..
                 } = event
                 {
-                    shell.publish(Message::Cancel);
+                    match named {
+                        keyboard::key::Named::Escape => shell.publish(Message::Cancel),
+                        keyboard::key::Named::Enter if !repeat && !shell.is_event_captured() => {
+                            shell.publish(Message::Submit);
+                        }
+                        _ => {}
+                    }
                 }
                 // The editor holds the keyboard (its field has already had
                 // its turn).

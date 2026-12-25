@@ -54,6 +54,7 @@ use super::media::technique_media_section::{rec_button, RecGlyph};
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, font, height, radius, type_scale, Studio};
 use crate::ui::core::widgets::controls::{ghost_button, secondary_button, tab, tab_strip, TabSize};
+use crate::ui::core::widgets::just_placed::just_placed_to_destroy;
 use crate::ui::core::widgets::studio_controls::{minus_sign, signed_fixed};
 use crate::ui::core::widgets::studio_hint::{spinner, studio_hint};
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -332,20 +333,21 @@ fn controls(vm: &TechniqueDetailViewModel) -> Element<'_, Message> {
         // every tap, as it did whenever a take could not start.
         RecorderState::Starting => bar.push(busy(STARTING)),
         RecorderState::Idle => {
+            let record = |label| {
+                let on_press = vm.can_record_practice().then_some(Message::Record);
+                rec_button(label, RecGlyph::Dot, on_press)
+            };
             if has_practice {
-                bar = bar
-                    .push(ghost_button(CLEAR, None, Some(Message::Clear)))
-                    .push(Space::new().width(6));
+                // Either loses the take for good, and Re-record comes up
+                // where Stop was: clicked on, nothing seeming to happen, it
+                // recorded over the take just sung.
+                let clear = ghost_button(CLEAR, None, Some(Message::Clear));
+                bar.push(just_placed_to_destroy(CLEAR, clear))
+                    .push(Space::new().width(6))
+                    .push(just_placed_to_destroy(RE_RECORD, record(RE_RECORD)))
+            } else {
+                bar.push(record(RECORD_PRACTICE))
             }
-            bar.push(rec_button(
-                if has_practice {
-                    RE_RECORD
-                } else {
-                    RECORD_PRACTICE
-                },
-                RecGlyph::Dot,
-                vm.can_record_practice().then_some(Message::Record),
-            ))
         }
     };
     bar.width(Length::Fill).into()
