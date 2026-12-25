@@ -571,16 +571,58 @@ fn a_dragged_range_starts_where_it_was_pressed() {
     }
 }
 
+// The playhead reaching the window's end, follow-cursor pages the view on
+// under a held button. A drag's range keeps the time it was pressed at, and
+// its end goes with the timeline to what lies under the pointer now, where
+// the next move took it before; a click adds its note at the time it was
+// pressed on, not the one a page later that lies there on its release.
 #[test]
-fn a_page_flip_while_the_drag_is_held_commits_the_range_that_was_dragged_over() {
+fn a_page_flip_under_a_held_button_keeps_the_time_that_was_pressed() {
     let t = track(0, 60000);
+    let body_w = f64::from(LANE_W - TRACK_HEADER_W);
     let from = TRACK_HEADER_W + (LANE_W - TRACK_HEADER_W) / 2.0 - 200.0;
+    let ms = |x: f32, view: i64| lane_ms_of(f64::from(x - TRACK_HEADER_W), 10000, view, body_w);
     let mut ui = LiveUi::new(Size::new(LANE_W, 56.0));
     let dragged = added(drag(&mut ui, &t, from, 240.0, 0));
-    assert_eq!(dragged.len(), 1);
-    // The playhead reached the window's end: follow-cursor pages on.
+    assert_eq!(dragged, [(ms(from, 0), Some(ms(from + 240.0, 0)))]);
     let flipped = added(drag(&mut ui, &t, from, 240.0, 7800));
-    assert_eq!(flipped, dragged);
+    assert_eq!(flipped, [(ms(from, 0), Some(ms(from + 240.0, 7800)))]);
+
+    let mut clicked = ui.run(notes_view(&t, 0), [move_to(from, LANE_CY), press()]);
+    clicked.extend(ui.run(notes_view(&t, 7800), [redraw(), release()]));
+    assert_eq!(added(clicked), [(ms(from, 0), None)]);
+}
+
+// Escape did nothing to a range being dragged, and the release opened the
+// editor for it.
+#[test]
+fn escape_lets_go_of_a_range_being_dragged() {
+    use iced::event::Status;
+    use iced::keyboard::{key::Named, Key};
+
+    let t = track(0, 60000);
+    let escape = || iced_test::simulator::press_key(Key::Named(Named::Escape), None);
+    let mut ui = LiveUi::new(Size::new(LANE_W, 56.0));
+    let inside = |ui: &mut LiveUi| ui.snapshot(notes_view(&t, 0)).pixel(850, 5);
+    let bare = inside(&mut ui);
+    ui.run(
+        notes_view(&t, 0),
+        [move_to(800.0, LANE_CY), press(), move_to(900.0, LANE_CY)],
+    );
+    assert_ne!(inside(&mut ui), bare, "the range shows");
+    ui.run(notes_view(&t, 0), [escape()]);
+    assert_eq!(inside(&mut ui), bare, "and is gone");
+    let out = ui.run(notes_view(&t, 0), [move_to(950.0, LANE_CY), release()]);
+    assert!(added(out).is_empty());
+
+    // The key is the drag's then, not the page's (which lets go of the
+    // selected clip on it); with no button held it is the page's.
+    let window = Size::new(LANE_W, 56.0);
+    let mut ui = Simulator::with_size(Settings::default(), window, notes_view(&t, 0));
+    ui.point_at(Point::new(800.0, LANE_CY));
+    assert_eq!(ui.simulate([escape()]), [Status::Ignored]);
+    ui.simulate([press()]);
+    assert_eq!(ui.simulate([escape()]), [Status::Captured]);
 }
 
 #[test]
