@@ -375,7 +375,7 @@ impl AudioEdits for FakeEdits {
         })
     }
 
-    fn splices(&self, _: &str, _: &str) -> bool {
+    fn splices(&self, _: &str, _: &str, _: i64) -> bool {
         true
     }
 
@@ -2608,6 +2608,86 @@ fn a_drop_goes_on_after_back_until_its_last_file() {
     assert_eq!(h.failures, Vec::<String>::new());
     assert!(!h.screen.lingers());
     assert!(!h.finalizer.has_active());
+}
+
+// The song opened again meanwhile: it was dimmed until the last file, said
+// that it was finishing a save, and nothing could stop the import.
+#[test]
+fn a_page_reopened_on_a_drop_says_which_file_it_waits_for_and_can_stop_the_rest() {
+    let analyze = GatedAnalyze::new();
+    let mut first = Harness::open(Setup {
+        analyze: analyze.analyzer(),
+        ..Setup::default()
+    });
+    let lane = lane_at(&first, "Take 1");
+    first.drop_at(lane, &FIVE);
+    first.pump_until(|_| analyze.parked() == 1);
+    first.screen.dispose(&first.services);
+
+    let mut second = Harness::open(Setup {
+        repo: Some(Arc::clone(&first.repo)),
+        finalizer: Some(Arc::clone(&first.finalizer)),
+        settle: false,
+        ..Setup::default()
+    });
+    second.pump_until(|h| h.vm().practice().is_some());
+    assert!(second.shows("Importing file 1 of 5\u{2026}"));
+    assert!(!second.shows(FINISHING_SAVE));
+    second.drop_at(lane, &["/src/f.wav"]);
+    assert_eq!(second.screen.snack(), Some(WAIT_FOR_IMPORT));
+    analyze.release_last();
+    first.pump_until(|_| analyze.parked() == 2);
+    second.pump_until(|h| h.shows("Importing file 2 of 5\u{2026}"));
+
+    second.click(STOP_IMPORTING);
+    assert!(second.shows("Finishing file 2 of 5\u{2026}"));
+    assert!(!second.shows(STOP_IMPORTING));
+    analyze.release_last();
+    first.settle();
+    second.pump_until(|h| !h.vm().catching_up());
+    second.settle();
+    assert_eq!(analyze.parked(), 2, "no third file");
+    assert_eq!(
+        first.failures,
+        ["Imported 2 of 5 files into \u{201C}Song\u{201D}."]
+    );
+    assert!(!first.screen.lingers());
+    assert!(!first.finalizer.has_active());
+    // Both files, and the page takes edits again.
+    assert_eq!(second.track("t1").clips.len(), 1 + 2);
+    second.click("New take");
+    second.settle();
+    assert_eq!(second.repo.stored().vocal_tracks.len(), 2);
+    assert_eq!(second.repo.stored().vocal_tracks[0].clips.len(), 1 + 2);
+}
+
+// One file, or the last: nothing is left to stop.
+#[test]
+fn a_page_reopened_on_the_last_file_of_a_drop_has_nothing_to_stop() {
+    let analyze = GatedAnalyze::new();
+    let mut first = Harness::open(Setup {
+        analyze: analyze.analyzer(),
+        ..Setup::default()
+    });
+    let lane = lane_at(&first, "Take 1");
+    first.drop_at(lane, &["/src/a.wav"]);
+    first.pump_until(|_| analyze.parked() == 1);
+    first.screen.dispose(&first.services);
+    let mut second = Harness::open(Setup {
+        repo: Some(Arc::clone(&first.repo)),
+        finalizer: Some(Arc::clone(&first.finalizer)),
+        settle: false,
+        ..Setup::default()
+    });
+    second.pump_until(|h| h.vm().practice().is_some());
+    assert!(second.shows("Importing a file\u{2026}"));
+    assert!(!second.shows(STOP_IMPORTING));
+    analyze.release_last();
+    first.settle();
+    second.pump_until(|h| !h.vm().catching_up());
+    second.settle();
+    assert_eq!(first.failures, Vec::<String>::new());
+    assert_eq!(second.track("t1").clips.len(), 2);
 }
 
 // Each file's own failure was all there was, and the next import's toast

@@ -933,6 +933,29 @@ fn a_choice_still_waiting_when_the_page_leaves_is_applied_after_the_one_in_fligh
     assert_eq!(page.settings().monitor_reverb_wet(), 0.8);
 }
 
+// Cmd+Q with a slider still held: only a page that closes saved what waited,
+// and the app was gone before the value in flight was written.
+#[test]
+fn a_quit_waits_for_the_choice_in_flight_and_the_ones_behind_it() {
+    let mut page = Setup::new().mount();
+    page.screen.finalizer = Arc::new(RecordingFinalizer::for_testing());
+    let finalizer = Arc::clone(&page.screen.finalizer);
+    let in_flight = page.send_held(Message::Choose(Choice::MonitorReverb(0.3)));
+    assert!(finalizer.has_active(), "the first one is held for");
+    let waiting = page.send_held(Message::Choose(Choice::MonitorReverb(0.8)));
+    assert!(run_task(waiting).is_empty());
+    let _ = page.screen.before_quit(&page.services);
+
+    let quit = std::thread::spawn(move || finalizer.finalize_all());
+    until_parked_in_line(&page.services.app_settings, 1);
+    run_task(in_flight);
+    quit.join().expect("the quit guard ran");
+    assert!(!page.screen.finalizer.cut_off());
+    let stored = page.services.local_storage.read("settings", "audio");
+    let stored = stored.expect("read").expect("written");
+    assert_eq!(stored["monitorReverbWet"], 0.8);
+}
+
 // A page's flush whose thread could not start gives its turn up: the turns
 // after it (every later choice on every Settings page, the line being
 // shared) go on, where they waited for it for the rest of the run.
@@ -1402,6 +1425,34 @@ fn exporting_to(
                 .into_owned())
         }),
     }
+}
+
+// A copy to a slow drive outlives the page, and what it fails of is said on
+// the one open by then.
+#[test]
+fn an_export_that_fails_once_settings_is_closed_is_said() {
+    let dir = TempDir::new().expect("a temporary folder");
+    // Into a folder that is gone by then.
+    let destination = dir.path().join("gone").join("vocara-diagnostics.txt");
+    let hooks = exporting_to(
+        destination,
+        own_log(dir.path()),
+        &Arc::new(Calls::default()),
+    );
+    let mut page = Setup::new().hooks(move |_| hooks).mount();
+    let mut export = Task::none();
+    let pick = page.send_held(Message::ExportDiagnostics);
+    for message in run_task(pick) {
+        export = page.send_held(message);
+    }
+    page.screen.dispose(&page.services);
+    assert!(page.screen.lingers());
+    let mut failed = Vec::new();
+    for message in run_task(export) {
+        failed.extend(page.screen.update(message, &page.services).failed);
+    }
+    assert_eq!(failed, [DIAGNOSTICS_FAILED]);
+    assert!(!page.screen.lingers());
 }
 
 // Dart: "Export diagnostics writes the bundle to the picked path".

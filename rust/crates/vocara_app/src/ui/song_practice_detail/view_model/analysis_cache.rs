@@ -66,6 +66,7 @@ use vocara_tract::anatomy::BodyMix;
 
 use super::analysis_source::AnalysisSource;
 use super::dock_layout::DockLayout;
+use super::song_practice_detail_view_model::clip_heard_at;
 
 mod job;
 
@@ -2295,7 +2296,8 @@ impl AnalysisCache {
     }
 
     /// The pre-EQ input spectrum column at the playhead for `track_id`'s
-    /// currently sounding clip, plus its bin width (Hz) — drives the FX EQ
+    /// currently sounding clip (the one on top there), plus its bin width
+    /// (Hz) — drives the FX EQ
     /// analyzer. `None` when no clip of the take is under the playhead, or
     /// its display spectrogram isn't computed yet (kicking off that compute
     /// on the way: the effects).
@@ -2309,11 +2311,7 @@ impl AnalysisCache {
             return (None, self.finish(host));
         };
         let pos_ms = i64::try_from(host.position().as_millis()).unwrap_or(i64::MAX);
-        let Some(clip) = track
-            .clips
-            .iter()
-            .find(|c| pos_ms >= c.start_ms && pos_ms < c.end_ms())
-        else {
+        let Some(clip) = clip_heard_at(&track.clips, pos_ms).map(|i| &track.clips[i]) else {
             return (None, self.finish(host));
         };
         let Some(spec) = self.eq_spectro_cache.get(&clip.audio_file_path) else {

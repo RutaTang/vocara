@@ -47,7 +47,7 @@ use std::time::Duration;
 use vocara_model::models::audio_fx::{
     FxKind, ReverbSettings, TrackFx, TrackSend, MAX_SENDS, SEND_OFF_DB,
 };
-use vocara_model::models::audio_track::{lane_visible_spans, AudioClip, AudioTrack};
+use vocara_model::models::audio_track::{lane_pieces, AudioClip, AudioTrack, LanePiece};
 use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::song_practice::SongPractice;
 use vocara_model::util::dart_num::{clamp_f64, clamp_i64, floor_to_i64, pow_f64};
@@ -57,16 +57,6 @@ use vocara_services::graph_audio_playback_service::{
     GraphAudioPlaybackService, SyncError, SyncHandle,
 };
 use vocara_services::playback_engine::{BusPlayback, PlaybackEngine, TrackPlayback};
-
-/// One stretch of a clip that a lane plays (see `MixerController::heard_pieces`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Piece {
-    start_ms: i64,
-    duration_ms: i64,
-    src_offset_ms: i64,
-    fade_in: bool,
-    fade_out: bool,
-}
 
 /// Whether a track is heard given its mute/solo and whether any track is
 /// soloed. Mute *always* silences a track; solo only isolates which tracks
@@ -1959,10 +1949,35 @@ impl MixerController {
         peaks
     }
 
+    /// Folds what is heard of every clip of `t` into `out`
+    /// ([`Self::fold_into`]): a peak under a clip on top of its own is left
+    /// out, as it is from playback (`lane_visible_spans`).
+    fn fold_lane(out: &mut [f64], timeline_ms: i64, t: &AudioTrack, gain: f64, on_timeline: bool) {
+        for (i, c) in t.clips.iter().enumerate() {
+            let above = &t.clips[i + 1..];
+            Self::fold_into(
+                out,
+                timeline_ms,
+                &c.waveform_peaks,
+                c.start_ms,
+                c.duration_ms,
+                t.volume * gain,
+                |ms| {
+                    let covers = |a: &AudioClip| {
+                        !a.audio_file_path.is_empty()
+                            && ms >= a.start_ms as f64
+                            && ms < a.end_ms() as f64
+                    };
+                    (!on_timeline || (ms >= 0.0 && ms < timeline_ms as f64))
+                        && !above.iter().any(covers)
+                },
+            );
+        }
+    }
+
     /// Folds `peaks` (spread over `duration_ms` from `start_ms`, scaled by
-    /// `vol`) into `out` by max over a `timeline_ms` timeline. `on_timeline`
-    /// skips what falls off the timeline instead of clamping it into the
-    /// first or last bin.
+    /// `vol`) into `out` by max over a `timeline_ms` timeline, those at a time
+    /// `keep` answers. One off the timeline goes into the first or last bin.
     fn fold_into(
         out: &mut [f64],
         timeline_ms: i64,
@@ -1970,7 +1985,7 @@ impl MixerController {
         start_ms: i64,
         duration_ms: i64,
         vol: f64,
-        on_timeline: bool,
+        keep: impl Fn(f64) -> bool,
     ) {
         if peaks.is_empty() || duration_ms <= 0 || vol <= 0.0 {
             return;
@@ -1979,7 +1994,7 @@ impl MixerController {
         let tl = timeline_ms as f64;
         for (i, peak) in peaks.iter().enumerate() {
             let tms = start_ms as f64 + (i as f64 + 0.5) / peaks.len() as f64 * duration_ms as f64;
-            if on_timeline && (tms < 0.0 || tms >= tl) {
+            if !keep(tms) {
                 continue;
             }
             let b = clamp_i64(floor_to_i64(tms / tl * n as f64), 0, n - 1) as usize;
@@ -2022,17 +2037,7 @@ impl MixerController {
             if !self.audible_track(host, &t, &solo) {
                 continue;
             }
-            for c in &t.clips {
-                Self::fold_into(
-                    &mut out,
-                    tl,
-                    &c.waveform_peaks,
-                    c.start_ms,
-                    c.duration_ms,
-                    t.volume * gain,
-                    false,
-                );
-            }
+            Self::fold_lane(&mut out, tl, &t, gain, false);
         }
         out
     }
@@ -2072,17 +2077,7 @@ impl MixerController {
             // Fold every clip of the take (not just the primary), so trailing
             // punched-in clips of a multi-clip take show in the master
             // envelope — matching the bus lanes.
-            for c in &t.clips {
-                Self::fold_into(
-                    &mut out,
-                    tl,
-                    &c.waveform_peaks,
-                    c.start_ms,
-                    c.duration_ms,
-                    t.volume * gain,
-                    true,
-                );
-            }
+            Self::fold_lane(&mut out, tl, &t, gain, true);
         }
         // The take being laid down isn't a track yet — fold its live envelope
         // in.
@@ -2094,7 +2089,7 @@ impl MixerController {
                 host.recording_start_ms(),
                 host.recording_duration_ms(),
                 1.0,
-                true,
+                |ms| ms >= 0.0 && ms < tl as f64,
             );
         }
 
@@ -2126,58 +2121,20 @@ impl MixerController {
         0.0
     }
 
-    /// What of each of a lane's clips is heard, as the engine stages it: where
-    /// clips overlap only the one stacked on top plays (`lane_visible_spans`,
-    /// the rule the lane's merged analysis follows too), so the one below plays
-    /// as the stretches the one above leaves, each from its offset into the
-    /// file and faded where it is cut. Clips with no file play nothing; a clip
-    /// of unknown length (none recorded) plays whole and covers nothing, as
-    /// every clip did before the rule. Each piece comes with its clip, in the
-    /// lane's order, a clip's pieces in timeline order.
-    fn heard_pieces(t: &AudioTrack) -> Vec<(Piece, &AudioClip)> {
+    /// What of each of a lane's clips is heard, as the engine stages it
+    /// ([`lane_pieces`]). Clips with no file play nothing. Each piece comes
+    /// with its clip, in the lane's order, a clip's pieces in timeline order.
+    fn heard_pieces(t: &AudioTrack) -> Vec<(LanePiece, &AudioClip)> {
         let clips: Vec<&AudioClip> = t
             .clips
             .iter()
             .filter(|c| !c.audio_file_path.is_empty())
             .collect();
-        let spans: Vec<(i64, i64)> = clips
-            .iter()
-            .map(|c| {
-                if c.duration_ms > 0 {
-                    (c.start_ms, c.end_ms())
-                } else {
-                    (0, 0)
-                }
-            })
-            .collect();
-        let mut out: Vec<(Piece, &AudioClip)> = lane_visible_spans(&spans)
+        let lengths: Vec<(i64, i64)> = clips.iter().map(|c| (c.start_ms, c.duration_ms)).collect();
+        lane_pieces(&lengths)
             .into_iter()
-            .map(|v| {
-                let c = clips[v.clip];
-                let piece = Piece {
-                    start_ms: v.start_ms,
-                    duration_ms: v.end_ms - v.start_ms,
-                    src_offset_ms: v.start_ms - c.start_ms,
-                    fade_in: v.start_ms > c.start_ms,
-                    fade_out: v.end_ms < c.end_ms(),
-                };
-                (v.clip, piece)
-            })
-            .map(|(i, p)| (p, clips[i]))
-            .collect();
-        for c in clips.iter().filter(|c| c.duration_ms <= 0) {
-            out.push((
-                Piece {
-                    start_ms: c.start_ms,
-                    duration_ms: c.duration_ms,
-                    src_offset_ms: 0,
-                    fade_in: false,
-                    fade_out: false,
-                },
-                c,
-            ));
-        }
-        out
+            .map(|p| (p, clips[p.clip]))
+            .collect()
     }
 
     // --- Engine graph sync ----------------------------------------------------

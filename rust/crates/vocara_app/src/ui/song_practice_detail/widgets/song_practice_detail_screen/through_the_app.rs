@@ -13,11 +13,13 @@
 //! sat above the pages) until its time is up or Home toasts over it. And
 //! the lyrics and the note typed and not saved yet, which a Back, a quit
 //! and an update's relaunch ask about first (`app::leaving`). And what a
-//! closed page, or a quit, could not save.
+//! closed page, or a quit, could not save. And the question a backing still
+//! being extracted asks before leaving stops it.
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Condvar;
 
 use iced::Size;
 use iced_test::selector::{Candidate, Target};
@@ -27,6 +29,10 @@ use vocara_model::models::audio_track::AudioTrackKind;
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::id::new_id;
 use vocara_services::audio_dsp::write_wav_mono;
+use vocara_services::source_separation_service::{
+    FakeSourceSeparationService, Progress, SeparationError, SeparationResult, SeparationTicket,
+    SourceSeparationService,
+};
 
 use super::*;
 use crate::app::library::{Library, LibraryOpen};
@@ -1121,6 +1127,30 @@ fn a_click_on_its_way_as_the_updates_question_comes_up_discards_nothing() {
     fake.settle();
 }
 
+// Typed in the moment between the install and the quit it asks for: the
+// quit asks, and the text kept, the update is called off with it.
+#[test]
+fn text_kept_as_the_update_relaunches_calls_it_off() {
+    let (library, id, _dir) = seeded(1);
+    let (mut app, quits) = counting_quits(library, &id);
+    let fake = updates_waiting_on(false, Default::default());
+    app.set_self_update(fake.updater.clone());
+    assert!(fake.updater.start(&release(Some(&image()))));
+    fake.settle();
+    assert_eq!(fake.updater.phase(), Phase::Relaunching);
+    type_lyrics(&mut app, "First line");
+    let task = app.update(app::Message::UpdaterChanged);
+    settle(&mut app, task);
+    assert!(shows(&app, LYRICS_BODY));
+    answer(&mut app, confirm_dialog::Message::Cancel);
+    fake.settle();
+    assert_eq!(fake.updater.phase(), Phase::Idle);
+    assert_eq!(fake.installer.called_off.load(Ordering::SeqCst), 1);
+    let task = app.update(app::Message::UpdaterChanged);
+    settle(&mut app, task);
+    assert_eq!((app.dialogs(), quits.0.load(Ordering::SeqCst)), (0, 0));
+}
+
 // A quit asked over the update's question is what the answer is about: the
 // app goes, the update with it.
 #[test]
@@ -1187,10 +1217,21 @@ impl QuitHooks for QuitsOver {
 /// "Song" with its "Take 1" over Home, the store it is saved to, in an app
 /// whose quit waits for its saves as `finalizer` does.
 fn song_over_home(finalizer: RecordingFinalizer) -> (App, Arc<MemRepo>) {
+    song_over_home_updating(finalizer, None)
+}
+
+/// [`song_over_home`], the app's self-update `updater` when given.
+fn song_over_home_updating(
+    finalizer: RecordingFinalizer,
+    updater: Option<&Arc<SelfUpdate>>,
+) -> (App, Arc<MemRepo>) {
     let finalizer = Arc::new(finalizer);
     let hooks = Arc::new(QuitsOver(Arc::clone(&finalizer)));
     let library = Arc::new(Library::in_memory());
     let mut app = boot_hooked(library, None, Services::detached, hooks);
+    if let Some(updater) = updater {
+        app.set_self_update(Arc::clone(updater));
+    }
     let (screen, opening, repo) = hosted_page(app.services(), &finalizer);
     let task = app.push_page(Page::Song(Box::new(screen)), move |id| {
         opening.map(move |m| app::Message::Song(id, m))
@@ -1275,6 +1316,35 @@ fn a_quit_says_what_it_could_not_save_before_the_app_exits() {
         app.on_screen();
         assert!(exits(app.update(answer)));
     }
+}
+
+// The quit was an update's, for its relaunch: staying, the user got a Vocara
+// that took no recording until it was quit, "installing an update".
+#[test]
+fn staying_through_an_updates_relaunch_leaves_rec_on() {
+    let _ours = app::QUIT_REQUESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let fake = updates_waiting_on(false, Default::default());
+    let finalizer = RecordingFinalizer::for_testing();
+    let (mut app, repo) = song_over_home_updating(finalizer, Some(&fake.updater));
+    assert!(fake.updater.start(&release(Some(&image()))));
+    fake.settle();
+    repo.fail_saves(true);
+    let save = mute(&mut app);
+    let quit = app.update(app::Message::UpdaterChanged);
+    pump(&mut app, Task::batch([save, quit]));
+    assert!(app.quitting() && shows(&app, LOST));
+    click(&mut app, "Don\u{2019}t quit");
+    assert!(!app.quitting());
+    repo.fail_saves(false);
+
+    let (id, _) = song(&app);
+    let rec = detail_transport_bar::Message::StartRecording;
+    let task = app.update(app::Message::Song(id, Message::Transport(rec)));
+    pump(&mut app, task);
+    assert!(!shows(&app, RECORD_AFTER_THE_UPDATE));
+    fake.settle();
+    assert_eq!(fake.updater.phase(), Phase::Idle);
+    assert_eq!(fake.installer.called_off.load(Ordering::SeqCst), 1);
 }
 
 // A quit waits a few seconds for a save, then exited under it.
@@ -1426,4 +1496,163 @@ fn text_typed_while_a_quit_waits_is_asked_about() {
     let quit = app.update(app::Message::Dialog(confirm_dialog::Message::Confirm));
     let answer = guard_answers(&mut app, quit);
     assert!(exits(app.update(answer)));
+}
+
+// ------------------------------------------- a backing being extracted
+
+/// An engine whose run lasts until it is cancelled.
+#[derive(Default)]
+struct UntilCancelled {
+    idle: FakeSourceSeparationService,
+    cancelled: (Mutex<bool>, Condvar),
+}
+
+impl SourceSeparationService for UntilCancelled {
+    fn is_available(&self) -> bool {
+        true
+    }
+    fn begin(&self) -> SeparationTicket {
+        self.idle.begin()
+    }
+    fn separate_with(
+        &self,
+        _ticket: SeparationTicket,
+        _source: &std::path::Path,
+        _on_progress: Progress<'_>,
+    ) -> Result<SeparationResult, SeparationError> {
+        let (cancelled, told) = &self.cancelled;
+        let held = cancelled.lock().unwrap_or_else(|e| e.into_inner());
+        let _held = told
+            .wait_while(held, |cancelled| !*cancelled)
+            .unwrap_or_else(|e| e.into_inner());
+        Err(SeparationError::Cancelled)
+    }
+    fn cancel(&self) {
+        let (cancelled, told) = &self.cancelled;
+        *cancelled.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        told.notify_all();
+    }
+}
+
+/// A song in an app that counts its quits, its backing being extracted, and
+/// what that run reports; the files' folder lives as long as the test.
+fn extracting() -> (
+    App,
+    Arc<CountedQuits>,
+    std::sync::mpsc::Receiver<app::Message>,
+    tempfile::TempDir,
+) {
+    let (library, id, dir) = seeded(1);
+    let mut practice = library.song_repo.get_practice(&id).expect("seeded");
+    let original = Arc::unwrap_or_clone(practice.vocal_tracks.remove(0));
+    let original_id = new_id();
+    practice.reference = Some(Arc::new(AudioTrack {
+        id: original_id.clone(),
+        kind: AudioTrackKind::Reference,
+        version_id: None,
+        ..original
+    }));
+    library.song_repo.save_practice(&practice).expect("saved");
+    let hooks = Arc::new(CountedQuits::default());
+    let services = |library, environment| Services {
+        separation: Arc::new(UntilCancelled::default()),
+        ..Services::detached(library, environment)
+    };
+    let start = crate::router::song_practice(&id);
+    let mut app = boot_hooked(library, Some(&start), services, hooks.clone());
+    send(
+        &mut app,
+        Message::Row {
+            track_id: original_id,
+            message: track_row::Message::ContextMenu,
+        },
+    );
+    send(&mut app, Message::TrackMenu(TrackAction::Separate));
+    app.on_screen();
+    let run = spawn_task(app.update(app::Message::Dialog(confirm_dialog::Message::Confirm)));
+    assert!(song(&app).1.view_model().is_separating());
+    (app, hooks, run, dir)
+}
+
+const STOP_TITLE: &str = "Stop extracting the backing?";
+const STOP_BODY: &str = "The backing is still being extracted from the song. If you go on, that \
+                         stops and has to start over.";
+
+// Leaving the page, or the app, stopped a run of minutes without a word.
+#[test]
+fn leaving_while_a_backing_is_extracted_asks_first() {
+    let _ours = app::QUIT_REQUESTS.lock().unwrap_or_else(|e| e.into_inner());
+    for quits in [false, true] {
+        let (mut app, counted, run, _dir) = extracting();
+        let leave = |app: &mut App| match quits {
+            true => cmd_q(app),
+            false => {
+                let home = Navigation::PopOrGo(Route::Home);
+                let task = app.update(app::Message::Navigate(home));
+                settle(app, task);
+            }
+        };
+        leave(&mut app);
+        assert_eq!(app.dialogs(), 1);
+        assert!(shows(&app, STOP_TITLE) && shows(&app, STOP_BODY));
+        click(&mut app, "Keep extracting");
+        assert_eq!(app.dialogs(), 0);
+        assert!(song(&app).1.view_model().is_separating());
+        assert_eq!(counted.0.load(Ordering::SeqCst), 0);
+
+        leave(&mut app);
+        click(&mut app, "Stop extracting");
+        for message in run {
+            let task = app.update(message);
+            settle(&mut app, task);
+        }
+        assert_eq!(app.dialogs(), 0, "nothing more to ask");
+        assert!(app.snack_bar().is_none(), "or to say");
+        if quits {
+            assert_eq!(counted.0.load(Ordering::SeqCst), 1);
+        } else {
+            assert_eq!(app.routes(), [Some(Route::Home)]);
+            assert_eq!(app.lingering(), 0);
+        }
+    }
+}
+
+// Cancelled, there is nothing left to lose; and with text typed too, one
+// question names both.
+#[test]
+fn the_question_names_the_text_and_the_backing() {
+    let _ours = app::QUIT_REQUESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut app, _quits, run, _dir) = extracting();
+    let fake = updates_waiting_on(false, Default::default());
+    app.set_self_update(fake.updater.clone());
+    let heard = app.update(app::Message::UpdaterChanged);
+    settle(&mut app, heard);
+    assert!(fake.updater.start(&release(Some(&image()))));
+    until_the_update_waits(&mut app);
+    let relaunch = "Vocara relaunches to install the update.";
+    assert!(shows(&app, STOP_TITLE), "the update waits, and asks");
+    assert!(shows(&app, &format!("{relaunch} {STOP_BODY}")));
+    click(&mut app, "Keep extracting");
+    fake.settle();
+    assert_eq!(fake.updater.phase(), Phase::Idle, "called off");
+
+    type_lyrics(&mut app, "First line");
+    cmd_q(&mut app);
+    assert!(shows(&app, DISCARD_TITLE));
+    assert!(shows(
+        &app,
+        &format!(
+            "Your edits to the lyrics have not been saved yet. Discarding them cannot be \
+             undone. {STOP_BODY}"
+        )
+    ));
+    click(&mut app, "Keep editing");
+    send(&mut app, Message::CancelSeparation);
+    cmd_q(&mut app);
+    assert!(shows(&app, LYRICS_BODY), "of the text alone");
+    for message in run {
+        let task = app.update(message);
+        settle(&mut app, task);
+    }
+    assert!(!song(&app).1.view_model().is_separating());
 }

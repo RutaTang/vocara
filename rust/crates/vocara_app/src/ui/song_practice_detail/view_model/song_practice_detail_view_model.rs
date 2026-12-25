@@ -183,7 +183,7 @@ use vocara_services::engine::media::{probe_media_duration, MediaError};
 use vocara_services::mic_recording_controller::MicRecorder;
 use vocara_services::monitor_service::MonitorService;
 use vocara_services::playback_engine_factory::create_playback_engine;
-use vocara_services::recording_finalizer::{Hold, Landing, RecordingFinalizer};
+use vocara_services::recording_finalizer::{Hold, Importing, Landing, RecordingFinalizer};
 use vocara_services::source_separation_service::SourceSeparationService;
 use vocara_services::spectrogram_service::SpectrogramAnalyses;
 use vocara_services::vocal_tract::VocalTractTrack;
@@ -798,19 +798,6 @@ pub enum Reply {
         call: Call,
         names: Option<HashMap<String, TechniqueName>>,
     },
-}
-
-/// Keeps a run of imports going ([`SongPracticeDetailViewModel::hold_imports`])
-/// until it is dropped.
-pub struct ImportHold {
-    _landing: Landing,
-    _hold: Hold,
-}
-
-impl fmt::Debug for ImportHold {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ImportHold")
-    }
 }
 
 /// Work the screen does for the view model (see the module doc).
@@ -2130,12 +2117,33 @@ impl SongPracticeDetailViewModel {
         self.is_separating() && !self.c.separation_committing
     }
 
+    /// Whether closing the page would stop a separation, which is asked about
+    /// first: not one the user has cancelled, nor one whose backing is being
+    /// saved, which the close waits for.
+    pub fn separation_to_lose(&self) -> bool {
+        self.can_cancel_separation() && !self.c.separation_cancelled
+    }
+
     /// True while this screen shows the practice but waits for a save of an
     /// earlier screen on it to land. Takes no edits meanwhile: the screen
     /// dims its workspace, and the busy gate refuses recording, imports and
     /// structural edits.
     pub fn catching_up(&self) -> bool {
         self.c.catching_up
+    }
+
+    /// How far the files are that an earlier screen on this practice is still
+    /// importing, while this one waits for them.
+    pub fn imports_ahead(&self) -> Option<Importing> {
+        self.c.catch_up.as_ref().and_then(|cu| cu.imports)
+    }
+
+    /// Stops those imports after the file they are on, which is still saved.
+    pub fn stop_imports_ahead(&mut self) {
+        if let Some(cu) = self.c.catch_up.as_mut() {
+            self.c.finalizer.stop_imports(&self.c.practice_id);
+            cu.imports = self.c.finalizer.importing(&self.c.practice_id);
+        }
     }
 
     /// Whether anything started here is still in flight: a job not answered
@@ -3041,9 +3049,7 @@ impl SongPracticeDetailViewModel {
         self.recording.dispose();
         // Cancel an in-flight separation so its subprocess is killed rather
         // than orphaned when the user leaves mid-separation.
-        if self.is_separating() {
-            self.c.separation.cancel();
-        }
+        self.cancel_separation();
         self.analysis.dispose(); // stops the live-capture pump
         self.versions.dispose();
         self.mixer.dispose();

@@ -162,7 +162,7 @@ impl Frames {
         );
         let (renderer, clipboard) = (&mut self.renderer, &mut clipboard::Null);
         let mut messages = Vec::new();
-        let _ = pass::draw(
+        let drew = pass::draw(
             &mut ui,
             at,
             false,
@@ -176,7 +176,7 @@ impl Frames {
             wheels: Vec::new(),
             arrivals: gesture::arrivals(cursor, events),
         };
-        let (_, _, rest) = pass::hand_in(
+        let (took, _, rest) = pass::hand_in(
             &mut ui,
             &mut batch,
             cursor,
@@ -184,6 +184,14 @@ impl Frames {
             clipboard,
             &mut messages,
         );
+        self.asked = [drew, took]
+            .into_iter()
+            .map(|state| match state {
+                user_interface::State::Updated { redraw_request, .. } => redraw_request,
+                user_interface::State::Outdated => window::RedrawRequest::NextFrame,
+            })
+            .min()
+            .unwrap_or(window::RedrawRequest::Wait);
         self.cache = ui.into_cache();
         (messages, rest.events)
     }
@@ -291,6 +299,16 @@ impl Frames {
         self.interaction
     }
 
+    /// When the last frame, or what was handed in after it, asked for the
+    /// next (a 60th of a second on, if at once), it having begun at `at`.
+    pub fn next(&self, at: Instant) -> Option<Instant> {
+        match self.asked {
+            window::RedrawRequest::NextFrame => Some(at + 16 * MS),
+            window::RedrawRequest::At(next) => Some(next.max(at + MS)),
+            window::RedrawRequest::Wait => None,
+        }
+    }
+
     /// Draws `view` at `at`, then each frame it asks for (the next a 60th
     /// of a second on), as the window would, up to `until`: when the last
     /// was drawn.
@@ -303,15 +321,10 @@ impl Frames {
         let mut at = at;
         loop {
             let _ = self.frame(view(), &[], at);
-            let next = match self.asked {
-                window::RedrawRequest::NextFrame => at + 16 * MS,
-                window::RedrawRequest::At(next) => next.max(at + MS),
-                window::RedrawRequest::Wait => return at,
-            };
-            if next > until {
-                return at;
+            match self.next(at) {
+                Some(next) if next <= until => at = next,
+                _ => return at,
             }
-            at = next;
         }
     }
 

@@ -202,6 +202,29 @@ fn a_missing_source_file_toasts_instead_of_opening_the_panel() {
     assert!(s.toasts[0].contains("missing"));
 }
 
+// Back while a take was still copied to a slow drive, and the copy failed:
+// nothing was said of it on Home, and the user believed the take exported.
+#[test]
+fn an_export_that_fails_once_the_page_is_closed_is_said() {
+    let files = Files {
+        dir: tempfile::tempdir().expect("a temp dir"),
+    };
+    // Into a folder that is gone by then.
+    let dest = files.path("gone/take.wav");
+    for (dest, said) in [
+        (dest, "Couldn\u{2019}t export the audio to that location."),
+        (files.path("there.wav"), ""), // done, it is not news
+    ] {
+        let (_f, mut s, picks) = open(song(&files), Some(dest));
+        s.act(|vm| vm.export_track_audio("single"));
+        s.vm.dispose();
+        s.settle();
+        assert_eq!(guard(&picks).len(), 1);
+        let failures: Vec<&str> = s.failures.iter().map(String::as_str).collect();
+        assert_eq!(failures, Vec::from_iter((!said.is_empty()).then_some(said)));
+    }
+}
+
 #[test]
 fn an_empty_take_has_no_audio_to_export_yet() {
     let files = Files {

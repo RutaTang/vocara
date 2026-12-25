@@ -557,7 +557,7 @@ pub trait AudioEdits: Send + Sync {
         split_file_ms: i64,
     ) -> Result<SplitPaths>;
     /// See [`AudioEditService::splices`].
-    fn splices(&self, first_path: &str, second_path: &str) -> bool;
+    fn splices(&self, first_path: &str, second_path: &str, apart_ms: i64) -> bool;
     /// See [`AudioEditService::concat_wav`].
     fn concat_wav(&self, practice_id: &str, first_path: &str, second_path: &str) -> Result<String>;
     /// See [`AudioEditService::ensure_streamable_wav`].
@@ -718,15 +718,25 @@ impl AudioEditService {
         })
     }
 
-    /// Whether [`AudioEditService::concat_wav`] joins the two byte for byte:
-    /// both are WAVs of one sample format, and here. Any other pair it
-    /// re-encodes, or refuses.
-    pub fn splices(first_path: &str, second_path: &str) -> bool {
+    /// Whether the two, the second starting [apart_ms] after the first, sound
+    /// the same once [`AudioEditService::concat_wav`] has joined them: both
+    /// are WAVs of one sample format, which it joins byte for byte, and the
+    /// first is as long to the frame as [`AudioEditService::split_wav`] cuts
+    /// it at that time. One that ends a part of a millisecond before or after
+    /// it would move the second.
+    ///
+    /// At a rate with no whole number of frames in a millisecond (44.1 kHz),
+    /// it may be a frame off: every cut is rounded to one, so where a take was
+    /// cut more than once, the lengths of its parts add up to a frame beside
+    /// the time they are apart. Joined, they are the take again.
+    pub fn splices(first_path: &str, second_path: &str, apart_ms: i64) -> bool {
         let layout = |path| parse_wav_at_path(path).ok().flatten();
-        match (layout(first_path), layout(second_path)) {
-            (Some(a), Some(b)) => compatible_for_merge(&a, &b),
-            _ => false,
-        }
+        let (Some(a), Some(b)) = (layout(first_path), layout(second_path)) else {
+            return false;
+        };
+        let off = a.data_len / a.block_align - frames_at(apart_ms, a.sample_rate);
+        let rounded = i64::from(a.sample_rate % 1000 != 0);
+        compatible_for_merge(&a, &b) && off.abs() <= rounded
     }
 
     /// Concatenates two WAVs end-to-end ([first_path] then [second_path])
@@ -973,8 +983,8 @@ impl AudioEdits for AudioEditService {
     ) -> Result<SplitPaths> {
         AudioEditService::split_wav(self, practice_id, source_path, split_file_ms)
     }
-    fn splices(&self, first_path: &str, second_path: &str) -> bool {
-        AudioEditService::splices(first_path, second_path)
+    fn splices(&self, first_path: &str, second_path: &str, apart_ms: i64) -> bool {
+        AudioEditService::splices(first_path, second_path, apart_ms)
     }
     fn concat_wav(&self, practice_id: &str, first_path: &str, second_path: &str) -> Result<String> {
         AudioEditService::concat_wav(self, practice_id, first_path, second_path)

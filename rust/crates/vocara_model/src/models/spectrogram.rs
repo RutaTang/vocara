@@ -328,10 +328,10 @@ pub fn merge_spectrograms(parts: &[SpectrogramPart]) -> Option<Arc<Spectrogram>>
                 to.copy_from_slice(column);
                 continue;
             }
+            // Past the top of a file of a low rate nothing was measured: a
+            // clip under this one, unheard, must not show there.
             for (b, cell) in to.iter_mut().enumerate() {
-                if let Some(&level) = column.get(bin_at(b)) {
-                    *cell = level;
-                }
+                *cell = column.get(bin_at(b)).copied().unwrap_or(floor_db as f32);
             }
         }
     }

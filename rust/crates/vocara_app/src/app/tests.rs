@@ -11,6 +11,8 @@ use crate::app::library::Library;
 use crate::ui::core::motion::Curve;
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, DialogState};
 
+mod click_runs;
+
 fn boot(start: Option<&str>) -> App {
     let mut b = Boot::new(AppEnvironment::Dev);
     b.start = start.map(str::to_string);
@@ -165,6 +167,48 @@ fn a_refused_or_failed_open_shows_its_fatal_window() {
         assert!(app.routes().is_empty());
         assert!(shows(&app, &screen.title));
     }
+}
+
+fn refused(by: Option<u32>) -> Message {
+    Message::Library(LibraryEvent::Finished(LibraryOpen::LibraryInUse {
+        log: "in use".into(),
+        by,
+    }))
+}
+
+/// The window said "already open" until it was quit, though the other copy
+/// had been: opening Vocara again only brought that window back.
+#[test]
+fn a_refused_copy_opens_the_library_by_itself_once_it_is_free() {
+    let (mut app, _) = App::new(Boot::new(AppEnvironment::Dev));
+    let _ = app.update(refused(Some(41)));
+    // The copy that had it quit, but another was faster.
+    let asking = app.update(refused(Some(42)));
+    let in_use = FatalOpenScreen::library_in_use(Some(42));
+    assert_eq!(app.fatal(), Some(&in_use));
+    let asked = crate::ui::home::testing::run_task(asking);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    for message in asked {
+        let _ = app.update(message);
+    }
+    assert_eq!(app.fatal(), None);
+    assert_eq!(app.routes(), vec![Some(Route::Home)]);
+}
+
+#[test]
+fn a_refused_copy_that_is_quitting_opens_nothing_any_more() {
+    let (mut app, _) = App::new(Boot::new(AppEnvironment::Dev));
+    let _ = app.update(refused(None));
+    let _ = app.update(Message::QuitRequested);
+    let _ = app.update(Message::Library(LibraryEvent::Finished(
+        LibraryOpen::Opened(Arc::new(Library::stub())),
+    )));
+    assert!(app.closing && app.routes().is_empty());
+    assert_eq!(
+        crate::ui::home::testing::run_task(app.update(refused(None))).len(),
+        0,
+        "nor asks for it again"
+    );
 }
 
 /// Going to the Vocara that has the library open ends this one.
@@ -623,46 +667,54 @@ fn a_double_click_in_one_batch_answers_one_dialog() {
     assert_eq!(running_mut(&mut app).dialogs.len(), 1);
 }
 
-/// Clicks in quick succession on a dialog's Delete answer that dialog and
-/// not the one beneath it, whose Delete lies in the same place, however many
-/// there are: the fourth, half a second after the first, deleted what the
-/// other asked about.
+/// Clicks one after another on a dialog's Delete answer that dialog and not
+/// the one beneath it, whose Delete lies in the same place, however many
+/// there are: the fourth of a quick run, half a second after the first,
+/// deleted what the other asked about, and so did the third of a slower one,
+/// 0.4 s apart. A click after a pause does.
 #[test]
-fn a_run_of_quick_clicks_answers_one_dialog() {
+fn a_run_of_clicks_answers_one_dialog() {
     use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::last_press::RUN_PAUSE;
     use crate::ui::core::widgets::pan_zoom::testing::handled_at;
     use iced::{mouse, Event};
-    let mut app = boot(None);
-    open_confirm(&mut app, "Delete “Take 2”?");
-    open_confirm(&mut app, "Delete “Take 3”?");
-    app.on_screen();
-    let delete = iced_test::simulator(app.view())
-        .find("Delete")
-        .expect("Delete")
-        .bounds()
-        .center();
-    let mut window = Frames::new(Size::new(1024.0, 768.0));
-    window.point_at(delete);
-    let click = [
-        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-    ];
-    let t0 = Instant::now();
-    // A frame each 16 ms, a click with every twelfth from when it was read.
-    let mut left = Vec::new();
-    for k in 0..170 {
-        let at = t0 + k * 16 * MS;
-        let clicks = k >= 24 && k % 12 == 0;
-        let events: &[Event] = if clicks { &click } else { &[] };
-        let (messages, _) = handled_at(at, || window.pass(app.view(), events, at));
-        for message in messages {
-            let _ = app.update(message);
+    // A frame each 16 ms, a click with every so many of them.
+    for every in [12, 27, 40, 59] {
+        let mut app = boot(None);
+        open_confirm(&mut app, "Delete “Take 2”?");
+        open_confirm(&mut app, "Delete “Take 3”?");
+        app.on_screen();
+        let delete = iced_test::simulator(app.view())
+            .find("Delete")
+            .expect("Delete")
+            .bounds()
+            .center();
+        let mut window = Frames::new(Size::new(1024.0, 768.0));
+        window.point_at(delete);
+        let click = [
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ];
+        let t0 = Instant::now();
+        // From when it was read, then one after a pause.
+        let mut clicks: Vec<u32> = (0..8).map(|n| 24 + n * every).collect();
+        let pause = (RUN_PAUSE.as_millis() / 16) as u32 + 3;
+        clicks.push(clicks[7] + pause);
+        let mut left = Vec::new();
+        for k in 0..=clicks[8] {
+            let at = t0 + k * 16 * MS;
+            let clicked = clicks.contains(&k);
+            let events: &[Event] = if clicked { &click } else { &[] };
+            let (messages, _) = handled_at(at, || window.pass(app.view(), events, at));
+            for message in messages {
+                let _ = app.update(message);
+            }
+            if clicked {
+                left.push(running_mut(&mut app).dialogs.len());
+            }
         }
-        if clicks {
-            left.push(running_mut(&mut app).dialogs.len());
-        }
+        assert_eq!(left, [1, 1, 1, 1, 1, 1, 1, 1, 0], "every {every} frames");
     }
-    assert_eq!(left, [1; 13]);
 }
 
 /// Escape, then a click, in one slow frame's batch: the click went to the
@@ -1142,7 +1194,7 @@ fn a_library_open_still_waiting_does_not_hold_the_exit() {
 
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let (waiting, mut events) = iced::futures::channel::mpsc::channel(4);
-    let open = runtime.spawn(open_on_own_thread(waiting_open, waiting));
+    let open = runtime.spawn(open_on_own_thread(Duration::ZERO, waiting_open, waiting));
     let first = runtime.block_on(events.next());
     assert!(matches!(first, Some(LibraryEvent::Waiting)), "{first:?}");
 
@@ -1414,7 +1466,7 @@ fn a_library_open_that_panics_fails_the_boot() {
     }
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let (waiting, _events) = iced::futures::channel::mpsc::channel(4);
-    let outcome = runtime.block_on(open_on_own_thread(panicking_open, waiting));
+    let outcome = runtime.block_on(open_on_own_thread(Duration::ZERO, panicking_open, waiting));
     assert!(
         matches!(&outcome, LibraryOpen::Failed { detail, .. } if detail == "the disk is on fire"),
         "{outcome:?}"

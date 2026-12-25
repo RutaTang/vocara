@@ -27,7 +27,9 @@ use vocara_model::util::export_copy::{export_copy, exports};
 use vocara_store::db::AssetStore;
 
 use crate::audio_file_service::AudioFiles;
-use crate::lane_export::{transcode, write_lane, LaneClip, Transcode};
+use crate::lane_export::{
+    heard_files, transcode, write_lane, LaneClip, NoRoomToConvert, Transcode,
+};
 use crate::recording_finalizer::RecordingFinalizer;
 
 /// Why the save panel could not be shown.
@@ -36,6 +38,11 @@ pub type PickError = Box<dyn Error + Send + Sync>;
 /// Resolves where an export is written, given the suggested file name: the
 /// chosen path, or `None` when the user cancelled.
 type SaveLocationPicker = Box<dyn Fn(&str) -> Result<Option<String>, PickError> + Send + Sync>;
+
+/// What to say of an export: that it is done (`None` when the user cancelled
+/// the save panel), or why it is not, which is said on whichever page is open
+/// by then.
+pub type Exported = Result<Option<String>, String>;
 
 /// Copies a source onto the picked destination (see [`AudioExporter::with_copy`]).
 type CopyFn = Box<dyn Fn(&Path, &str) -> io::Result<()> + Send + Sync>;
@@ -148,15 +155,15 @@ impl AudioExporter {
     /// Copies [source_path] to a location the user picks, suggesting
     /// [suggested_name]. [noun] names what is exported in the messages
     /// ("take", "track", "example") and [medium] what it holds ("audio", or
-    /// "video" for a video example; Dart's default is "audio"). Returns the
-    /// outcome to show, or `None` when the user cancelled the save panel.
+    /// "video" for a video example; Dart's default is "audio"). Returns what
+    /// to say of it.
     pub fn export(
         &self,
         source_path: &str,
         suggested_name: &str,
         noun: &str,
         medium: &str,
-    ) -> Option<String> {
+    ) -> Exported {
         self.export_files(&[source_path], suggested_name, noun, medium, |dest| {
             (self.copy)(Path::new(source_path), dest)
         })
@@ -165,14 +172,8 @@ impl AudioExporter {
     /// [`AudioExporter::export`] of a lane of several clips, as one WAV of
     /// what it plays (see [`crate::lane_export`]): [clips] in the lane's
     /// order.
-    pub fn export_lane(
-        &self,
-        clips: &[LaneClip],
-        suggested_name: &str,
-        noun: &str,
-    ) -> Option<String> {
-        let files: Vec<&str> = clips.iter().map(|c| c.path.as_str()).collect();
-        self.export_files(&files, suggested_name, noun, "audio", |dest| {
+    pub fn export_lane(&self, clips: &[LaneClip], suggested_name: &str, noun: &str) -> Exported {
+        self.export_files(&heard_files(clips), suggested_name, noun, "audio", |dest| {
             exports().copy_with(dest, |file| write_lane(clips, file, &*self.decode))
         })
     }
@@ -185,18 +186,18 @@ impl AudioExporter {
         noun: &str,
         medium: &str,
         write: impl FnOnce(&str) -> io::Result<()>,
-    ) -> Option<String> {
+    ) -> Exported {
         // One at a time: nothing showed a copy running (to a slow drive it runs
         // a while), and a second export to the same chosen name had two copies
         // writing one file, each then saying "Exported".
         const WAIT: &str = "Wait for the current export to finish.";
         if self.exporting() {
-            return Some(WAIT.into());
+            return Err(WAIT.into());
         }
         // Bytes another device holds, not yet here: as edits of it say, not
         // "missing".
         if sources.iter().any(|s| AssetStore::asset_id_of(s).is_some()) {
-            return Some(format!(
+            return Err(format!(
                 "This {noun}\u{2019}s {medium} isn\u{2019}t on this device yet, so it can\u{2019}t be exported."
             ));
         }
@@ -208,12 +209,17 @@ impl AudioExporter {
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_err()
         {
-            return Some(WAIT.into());
+            return Err(WAIT.into());
         }
         let _claim = Claim(&self.exporting);
-        let missing = format!("The {medium} file for this {noun} is missing.");
+        let missing = match sources {
+            [] | [_] => format!("The {medium} file for this {noun} is missing."),
+            _ => format!(
+                "Some of this {noun}\u{2019}s {medium} is missing, so it can\u{2019}t be exported."
+            ),
+        };
         if !all_there(sources) {
-            return Some(missing);
+            return Err(missing);
         }
         self.export_picked(sources, suggested_name, noun, medium, missing, write)
     }
@@ -227,7 +233,7 @@ impl AudioExporter {
         medium: &str,
         missing: String,
         write: impl FnOnce(&str) -> io::Result<()>,
-    ) -> Option<String> {
+    ) -> Exported {
         // Any failure to show the panel, a panic in the GUI call included (Dart
         // caught everything it threw).
         let picked = catch_unwind(AssertUnwindSafe(|| {
@@ -235,26 +241,26 @@ impl AudioExporter {
         }));
         let dest = match picked {
             Ok(Ok(Some(dest))) => dest,
-            Ok(Ok(None)) => return None, // user cancelled
-            Ok(Err(_)) | Err(_) => return Some("Couldn\u{2019}t open the save dialog.".into()),
+            Ok(Ok(None)) => return Ok(None), // user cancelled
+            Ok(Err(_)) | Err(_) => return Err("Couldn\u{2019}t open the save dialog.".into()),
         };
         // Again, after the panel: it can stay open indefinitely, and the file can
         // go meanwhile (a sync removed it, a failed import's revert deleted its
         // copy) — the copy then failed as if the destination had.
         if !all_there(sources) {
-            return Some(missing);
+            return Err(missing);
         }
         // Onto its own file (the save panel can browse into the app's storage
         // and confirm Replace): the copy truncated it to nothing, the audio
         // gone, and said "Exported".
         if sources.iter().any(|s| Self::same_file(s, &dest)) {
-            return Some(format!(
-                "That is the {noun}'s own {medium} file. Export it somewhere else."
+            return Err(format!(
+                "That is the {noun}\u{2019}s own {medium} file. Export it somewhere else."
             ));
         }
         // Into the app's storage: another take's audio, or the library itself.
         if self.audio_files.is_app_storage(&dest) {
-            return Some(
+            return Err(
                 "That folder holds Vocara\u{2019}s own files. Export somewhere else.".into(),
             );
         }
@@ -263,13 +269,13 @@ impl AudioExporter {
         // short, or the old file there not replaced.
         if let Err(e) = self.finalizer.hold(|| write(&dest)) {
             // Blamed on the destination only when the source is still there.
-            return Some(if all_there(sources) {
+            return Err(if all_there(sources) {
                 refusal(&e, noun, medium)
             } else {
                 missing
             });
         }
-        Some(format!("Exported to {dest}"))
+        Ok(Some(format!("Exported to {dest}")))
     }
 
     /// Whether [a] and [b] are one file (a symlink or hard link to it too).
@@ -308,6 +314,12 @@ fn all_there(sources: &[&str]) -> bool {
 /// What is said of an export whose sources are there and which failed with
 /// [e].
 fn refusal(e: &io::Error, noun: &str, medium: &str) -> String {
+    if e.get_ref().is_some_and(|e| e.is::<NoRoomToConvert>()) {
+        return format!(
+            "There isn\u{2019}t enough free space on your startup disk to convert the {medium} for \
+             the export. Free up some space, then try again."
+        );
+    }
     match e.kind() {
         io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => format!(
             "There isn\u{2019}t enough free space to export the {medium}. Free up some space, or \

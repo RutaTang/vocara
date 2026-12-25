@@ -13,6 +13,7 @@ use std::time::Duration;
 use vocara_model::models::song_practice::SongPractice;
 use vocara_model::models::technique::Technique;
 use vocara_services::audio_edit_service::{AudioEditError, AudioEdits};
+use vocara_services::audio_exporter::Exported;
 use vocara_services::audio_file_service::{AudioFileError, AudioFiles};
 use vocara_services::engine::media::{MediaError, MAX_PLAYBACK_DURATION};
 use vocara_services::graph_audio_playback_service::SyncError;
@@ -157,7 +158,7 @@ pub(super) enum Output {
     Merged(Result<Option<JoinedFile>, Failure>),
     Duplicated(Duplicated),
     Separated(Result<SeparationResult, SeparationError>),
-    Exported(Option<String>),
+    Exported(Exported),
     Deleted(Result<(), Failure>),
     Lyrics(LyricsRead),
     Techniques(Option<Vec<Technique>>),

@@ -28,7 +28,8 @@
 //! reverb drag's ticks queued behind a slow persist collapse into the last
 //! one, and the slider shows the value asked for while it waits. Dart applied
 //! each choice the moment it was made, so those still waiting when the page
-//! leaves are applied all the same, after the one in flight.
+//! leaves, or the app quits, are applied all the same, after the one in
+//! flight, and the quit waits for them.
 //!
 //! The device lists refresh once on open, then every 1.5 s so plugging or
 //! unplugging a device updates them live (the refresh only notifies when a
@@ -554,6 +555,8 @@ pub struct SettingsScreen {
     /// The save panel is up (a second tap opens no second one).
     picking: bool,
     exporting: bool,
+    /// The page left the stack.
+    closed: bool,
 
     /// The license page, while it is open over Settings.
     licenses: Option<Box<LicensesPage>>,
@@ -610,6 +613,7 @@ impl SettingsScreen {
             repairing: false,
             picking: false,
             exporting: false,
+            closed: false,
             licenses: None,
             licenses_route: None,
             closed_licenses: None,
@@ -746,10 +750,43 @@ impl SettingsScreen {
         self.applying = Some(choice.clone());
         let turn = self.turns.next_turn();
         let (turns, settings) = (Arc::clone(&self.turns), Arc::clone(&self.settings));
+        // A quit waits until it is written, as for any save.
+        let hold = self.finalizer.begin_hold();
         Task::perform(
-            crate::util::blocking(move || turns.turns.take(turn, || choice.apply(&settings))),
+            crate::util::blocking(move || {
+                let _hold = hold;
+                turns.turns.take(turn, || choice.apply(&settings))
+            }),
             |_| Message::Chosen,
         )
+    }
+
+    /// Applies the choices still waiting on a thread of their own, after the
+    /// one in flight; a quit waits for them.
+    fn flush(&mut self) {
+        let waiting: Vec<Choice> = self.queued.drain(..).collect();
+        if waiting.is_empty() {
+            return;
+        }
+        let turn = self.turns.next_turn();
+        let (turns, settings) = (Arc::clone(&self.turns), Arc::clone(&self.settings));
+        let hold = self.finalizer.begin_hold();
+        let spawned = std::thread::Builder::new()
+            .name("settings-flush".into())
+            .spawn(move || {
+                let _hold = hold;
+                turns.turns.take(turn, || {
+                    for choice in waiting {
+                        choice.apply(&settings);
+                    }
+                })
+            });
+        if let Err(e) = spawned {
+            // Its choices are lost, but not the line: the turns after this
+            // one must not wait for a thread that never ran.
+            self.turns.turns.give_up(turn);
+            DiagnosticsLog::instance().log("settings", &format!("flush failed: {e}"));
+        }
     }
 
     /// Replaces any toast on screen with `text` (`clearSnackBars`, then
@@ -879,13 +916,30 @@ impl SettingsScreen {
         .into()
     }
 
-    fn exported(&mut self, outcome: Exported) {
+    /// Says what became of the diagnostics' export: a failure on whichever
+    /// page is open by then.
+    fn exported(&mut self, outcome: Exported) -> Update<Message> {
         self.exporting = false;
-        self.show_toast(match outcome {
-            Exported::IntoAppStorage => DIAGNOSTICS_INTO_APP_STORAGE,
+        let mut update = Update::none();
+        let said = match outcome {
             Exported::Saved => DIAGNOSTICS_SAVED,
-            Exported::Failed => DIAGNOSTICS_FAILED,
-        });
+            Exported::IntoAppStorage | Exported::Failed => {
+                let why = match outcome {
+                    Exported::IntoAppStorage => DIAGNOSTICS_INTO_APP_STORAGE,
+                    _ => DIAGNOSTICS_FAILED,
+                };
+                update.failed.push(why.to_string());
+                why
+            }
+        };
+        self.show_toast(said);
+        update
+    }
+
+    /// Whether the page, gone from the stack, must be kept: its export has
+    /// yet to end.
+    pub fn lingers(&self) -> bool {
+        self.closed && self.exporting
     }
 }
 
@@ -1052,6 +1106,9 @@ impl Screen for SettingsScreen {
     type Message = Message;
 
     fn update(&mut self, message: Message, _services: &Services) -> Update<Message> {
+        if self.closed && !matches!(message, Message::Exported(_)) {
+            return Update::none();
+        }
         match message {
             Message::Back => Update::pop_or_go(Route::Home),
             Message::Poll => self.refresh().into(),
@@ -1120,10 +1177,7 @@ impl Screen for SettingsScreen {
             }
             Message::ExportDiagnostics => self.export_diagnostics(),
             Message::SavePathPicked(picked) => self.save_path_picked(picked),
-            Message::Exported(outcome) => {
-                self.exported(outcome);
-                Update::none()
-            }
+            Message::Exported(outcome) => self.exported(outcome),
             Message::OpenLicenses => {
                 self.licenses = Some(Box::new(LicensesPage::new()));
                 let mut route = Controller::new(PAGE_TRANSITION, PAGE_TRANSITION);
@@ -1197,29 +1251,17 @@ impl Screen for SettingsScreen {
     /// The page left: the choices still waiting were made all the same (Dart
     /// applied each as it was made), so they are applied on a thread of
     /// their own, after the one in flight. The rest of the page's work runs
-    /// out on its own; what it reports is dropped.
+    /// out on its own; what it reports is dropped, but an export's failure.
     fn dispose(&mut self, _services: &Services) {
-        let waiting: Vec<Choice> = self.queued.drain(..).collect();
-        if waiting.is_empty() {
-            return;
-        }
-        let turn = self.turns.next_turn();
-        let (turns, settings) = (Arc::clone(&self.turns), Arc::clone(&self.settings));
-        let spawned = std::thread::Builder::new()
-            .name("settings-flush".into())
-            .spawn(move || {
-                turns.turns.take(turn, || {
-                    for choice in waiting {
-                        choice.apply(&settings);
-                    }
-                })
-            });
-        if let Err(e) = spawned {
-            // Its choices are lost, but not the line: the turns after this
-            // one must not wait for a thread that never ran.
-            self.turns.turns.give_up(turn);
-            DiagnosticsLog::instance().log("settings", &format!("flush failed: {e}"));
-        }
+        self.closed = true;
+        self.flush();
+    }
+
+    /// The choices still waiting are the user's too: a slider still held, its
+    /// last value behind the one being written.
+    fn before_quit(&mut self, _services: &Services) -> Update<Message> {
+        self.flush();
+        Update::none()
     }
 
     /// The toast, for the time it has left; it replaced the ones before it.

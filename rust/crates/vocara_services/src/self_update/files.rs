@@ -209,7 +209,7 @@ pub fn sweep_stale_downloads(updates: &Path) {
 pub struct SwapPlaces {
     /// The installed app, which the swap replaces.
     pub target: PathBuf,
-    /// Where the new version is copied, before it is renamed to `target`.
+    /// Where the new version is copied, before it takes `target`'s place.
     pub new: PathBuf,
     /// Where the previous version goes.
     pub previous: PathBuf,
@@ -255,13 +255,22 @@ impl SwapPlaces {
             }
         }
         let noted = std::fs::write(&places.note, target.as_os_str().as_bytes())
-            .and_then(|()| fs.fsync_file(&places.note));
+            .and_then(|()| fs.fsync_file(&places.note))
+            .and_then(|()| fs.try_fsync_dir(updates));
         if let Err(e) = noted {
             let _ = std::fs::remove_file(&places.note);
             return Err(format!("couldn\u{2019}t prepare the update: {e}"));
         }
-        fs.fsync_dir(updates);
         Ok(places)
+    }
+
+    /// Whether `path` is where a swap puts the new version of `target`.
+    pub(super) fn is_new_version_of(path: &Path, target: &Path) -> bool {
+        path.as_os_str()
+            .as_bytes()
+            .strip_prefix(target.as_os_str().as_bytes())
+            .and_then(|rest| std::str::from_utf8(rest).ok()?.strip_prefix('.'))
+            .is_some_and(|name| is_private_dir_name(name, "new"))
     }
 
     /// Deletes what the swap left beside the installed app, then the note of
@@ -304,7 +313,8 @@ impl SwapPlaces {
 ///
 /// Whichever app is there got there by a rename that need not have reached the
 /// drive: it is flushed before the other one goes, or a power cut could leave
-/// neither. Blocking: off the UI thread.
+/// neither. When the drive fails that, the other one stays, for a later launch
+/// to try again. Blocking: off the UI thread.
 pub fn clear_finished_swaps(updates: &Path, fs: &dyn DurableFs) {
     let Ok(entries) = std::fs::read_dir(updates) else {
         return;
@@ -329,7 +339,13 @@ pub fn clear_finished_swaps(updates: &Path, fs: &dyn DurableFs) {
         let Some(folder) = target.parent().filter(|_| target.is_dir()) else {
             continue;
         };
-        fs.fsync_dir(folder);
+        if let Err(e) = fs.try_fsync_dir(folder) {
+            DiagnosticsLog::instance().log(
+                "update",
+                &format!("kept what a swap left, its renames not flushed: {e}"),
+            );
+            continue;
+        }
         SwapPlaces::of(updates, id, target.clone()).clear();
     }
 }

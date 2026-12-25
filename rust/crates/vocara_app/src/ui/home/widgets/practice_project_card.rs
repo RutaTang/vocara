@@ -135,6 +135,20 @@ pub fn relative_date(date: &DateTime, now: &DateTime) -> String {
     }
 }
 
+/// When `at` was, to the minute: "Today, 2:03 PM", or "Today, 14:03" with
+/// `hours24` (`vocara_services::clock`), its date as [`relative_date`]'s.
+pub fn relative_time(at: &DateTime, now: &DateTime, hours24: bool) -> String {
+    let date = relative_date(at, now);
+    let at = at.to_local();
+    let (hour, minute) = (at.hour(), at.minute());
+    if hours24 {
+        return format!("{date}, {hour}:{minute:02}");
+    }
+    let meridiem = if hour < 12 { "AM" } else { "PM" };
+    let hour = (hour + 11) % 12 + 1;
+    format!("{date}, {hour}:{minute:02} {meridiem}")
+}
+
 /// A length as the band reads it: "0:48", "4:10", "1:02:03".
 pub fn length_label(ms: i64) -> String {
     let seconds = ms.max(0) / 1000;

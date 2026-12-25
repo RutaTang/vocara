@@ -220,6 +220,7 @@ impl SongPracticeDetailScreen {
             Message::TechniquePicker(m) => self.picker_message(m, &mut step),
             Message::Answered(asked, result) => self.answered(asked, result, &mut step),
             Message::CancelSeparation => self.vm.cancel_separation(),
+            Message::StopImports => self.vm.stop_imports_ahead(),
             Message::Frame | Message::EngineEvent => {}
             Message::PumpCapture => self.vm.pump_capture(),
             Message::MicTick => {
@@ -1379,6 +1380,7 @@ impl SongPracticeDetailScreen {
                 at_ms: at,
             },
         };
+        let imports = self.vm.begin_imports(audio.len());
         let mut run = DropRun {
             id,
             kind,
@@ -1386,7 +1388,7 @@ impl SongPracticeDetailScreen {
             files: paths.len(),
             landed: 0,
             why: not_all.then(|| ONLY_AUDIO.to_string()),
-            _hold: self.vm.hold_imports(),
+            imports,
         };
         if let RunKind::Backing {
             taken: None,
@@ -1396,6 +1398,7 @@ impl SongPracticeDetailScreen {
             let Some(first) = run.queue.pop_front() else {
                 return;
             };
+            run.imports.next_file();
             self.runs.push(run);
             let started = if self.vm.mixer().play_reference() && !beside_original {
                 self.vm.add_reference(&first)
@@ -1420,6 +1423,9 @@ impl SongPracticeDetailScreen {
             return;
         }
         let run = &mut self.runs[i];
+        if !run.queue.is_empty() && !run.imports.next_file() {
+            run.queue.clear(); // Stopped from the page now open on the song.
+        }
         let Some(path) = run.queue.pop_front() else {
             let run = self.runs.remove(i);
             if run.landed < run.files {
@@ -2690,6 +2696,17 @@ pub(super) fn discard_lyrics_dialog() -> ConfirmDialog {
         .confirm_label("Discard")
         .cancel_label("Keep editing")
         .destructive(true)
+}
+
+/// Asked before leaving stops a backing's extraction.
+pub(super) fn stop_extracting_dialog() -> ConfirmDialog {
+    ConfirmDialog::new("Stop extracting the backing?")
+        .body(
+            "The backing is still being extracted from the song. If you go on, that stops and \
+             has to start over.",
+        )
+        .confirm_label("Stop extracting")
+        .cancel_label("Keep extracting")
 }
 
 /// `Duration(milliseconds: ms)`, never before 0.

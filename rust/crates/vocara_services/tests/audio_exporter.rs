@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use vocara_model::util::export_copy::export_copy;
-use vocara_services::audio_exporter::{AudioExporter, PickError};
+use vocara_services::audio_exporter::{AudioExporter, Exported, PickError};
 use vocara_services::audio_file_service::AudioFileService;
 use vocara_services::local_storage_service::LocalStorageService;
 use vocara_services::recording_finalizer::RecordingFinalizer;
@@ -90,7 +90,7 @@ impl Fixture {
     }
 
     /// The song screen's export of the take (noun "take", medium "audio").
-    fn export_take(&self, exporter: &AudioExporter) -> Option<String> {
+    fn export_take(&self, exporter: &AudioExporter) -> Exported {
         exporter.export(&self.take, &self.take_name(), "take", "audio")
     }
 }
@@ -128,7 +128,7 @@ fn an_export_holds_the_quit_while_it_copies() {
         "the copy ran with the quit held"
     );
     assert!(!finalizer.has_active(), "and released after");
-    assert_eq!(said, Some(format!("Exported to {dest}")));
+    assert_eq!(said, Ok(Some(format!("Exported to {dest}"))));
     assert!(Path::new(&dest).exists());
 }
 
@@ -144,7 +144,7 @@ fn exports_a_single_clip_take_byte_for_byte_to_the_picked_path() {
 
     assert_eq!(*picks.lock().unwrap(), ["My Song - Take 1.wav"]);
     assert_eq!(fs::read(&dest).unwrap(), f.take_bytes);
-    assert_eq!(said, Some(format!("Exported to {dest}")));
+    assert_eq!(said, Ok(Some(format!("Exported to {dest}"))));
 }
 
 #[test]
@@ -155,7 +155,7 @@ fn an_export_onto_the_takes_own_file_is_refused_its_audio_kept() {
     let own = f.take.clone();
     let exporter = f.exporter(&picks(), move |_| Ok(Some(own.clone())));
 
-    let said = f.export_take(&exporter).unwrap();
+    let said = f.export_take(&exporter).unwrap_err();
 
     assert_eq!(fs::read(&f.take).unwrap(), f.take_bytes);
     assert!(said.contains("own audio file"), "{said}");
@@ -168,7 +168,7 @@ fn and_so_is_one_onto_a_link_to_it() {
     symlink(&f.take, &link).unwrap();
     let exporter = f.exporter(&picks(), move |_| Ok(Some(link.clone())));
 
-    let said = f.export_take(&exporter).unwrap();
+    let said = f.export_take(&exporter).unwrap_err();
 
     assert_eq!(fs::read(&f.take).unwrap(), f.take_bytes);
     assert!(said.contains("own audio file"), "{said}");
@@ -196,7 +196,7 @@ fn an_export_into_the_apps_own_storage_is_refused() {
     let to = s(&db);
     let exporter = f.exporter_rooted(&library, &picks(), move |_| Ok(Some(to.clone())));
 
-    let said = f.export_take(&exporter).unwrap();
+    let said = f.export_take(&exporter).unwrap_err();
 
     assert_eq!(fs::read(&db).unwrap(), [1, 2, 3]);
     assert!(said.contains("Vocara\u{2019}s own files"), "{said}");
@@ -212,7 +212,7 @@ fn and_so_is_a_link_that_names_a_new_file_there() {
     fs::create_dir_all(target.parent().unwrap()).unwrap();
     let exporter = f.exporter_rooted(&library, &picks(), move |_| Ok(Some(link.clone())));
 
-    let said = f.export_take(&exporter).unwrap();
+    let said = f.export_take(&exporter).unwrap_err();
 
     assert!(!target.exists());
     assert!(said.contains("Vocara\u{2019}s own files"), "{said}");
@@ -227,7 +227,7 @@ fn a_cancelled_save_panel_exports_nothing_and_stays_silent() {
     let said = f.export_take(&exporter);
 
     assert_eq!(picks.lock().unwrap().len(), 1); // the panel opened…
-    assert_eq!(said, None); // …but a cancel is not an outcome to report
+    assert_eq!(said, Ok(None)); // …but a cancel is not an outcome to report
     assert!(!exporter.exporting());
 }
 
@@ -236,13 +236,13 @@ fn a_save_panel_that_fails_to_open_says_so() {
     let f = Fixture::new();
     let failing = f.exporter(&picks(), |_| Err("panel failed".into()));
     assert_eq!(
-        f.export_take(&failing).as_deref(),
-        Some("Couldn\u{2019}t open the save dialog.")
+        f.export_take(&failing).unwrap_err(),
+        "Couldn\u{2019}t open the save dialog."
     );
     let panicking = f.exporter(&picks(), |_| panic!("panel failed"));
     assert_eq!(
-        f.export_take(&panicking).as_deref(),
-        Some("Couldn\u{2019}t open the save dialog.")
+        f.export_take(&panicking).unwrap_err(),
+        "Couldn\u{2019}t open the save dialog."
     );
     assert!(!panicking.exporting(), "a failed panel releases the export");
 }
@@ -258,7 +258,8 @@ fn a_clip_of_a_multi_clip_take_is_suggested_with_its_number() {
     let exporter = f.exporter(&picks, move |_| Ok(Some(to.clone())));
     let name = AudioExporter::file_name("My Song", "Take 2", &clip, " (clip 2)");
 
-    exporter.export(&clip, &name, "clip", "audio");
+    let said = exporter.export(&clip, &name, "clip", "audio");
+    assert_eq!(said, Ok(Some(format!("Exported to {dest}"))));
 
     assert_eq!(*picks.lock().unwrap(), ["My Song - Take 2 (clip 2).wav"]);
     assert_eq!(fs::read(&dest).unwrap(), [2u8; 64]);
@@ -285,12 +286,12 @@ fn a_second_export_while_one_runs_is_refused() {
     assert!(exporter.exporting());
 
     assert_eq!(
-        f.export_take(&exporter).as_deref(),
-        Some("Wait for the current export to finish.")
+        f.export_take(&exporter).unwrap_err(),
+        "Wait for the current export to finish."
     );
 
     answer.send(None).unwrap();
-    assert_eq!(first.join().unwrap(), None);
+    assert_eq!(first.join().unwrap(), Ok(None));
     assert!(!exporter.exporting());
 }
 
@@ -305,7 +306,7 @@ fn a_source_gone_while_the_save_panel_was_open_is_said_so() {
         Ok(Some(to.clone()))
     });
 
-    let said = f.export_take(&exporter).unwrap();
+    let said = f.export_take(&exporter).unwrap_err();
 
     assert!(said.contains("missing"), "{said}");
     assert!(!Path::new(&dest).exists());
@@ -318,8 +319,8 @@ fn a_copy_that_fails_is_blamed_on_the_destination_while_the_source_is_there() {
     let to = dest.clone();
     let exporter = f.exporter(&picks(), move |_| Ok(Some(to.clone())));
     assert_eq!(
-        f.export_take(&exporter).as_deref(),
-        Some("Couldn\u{2019}t export the audio to that location.")
+        f.export_take(&exporter).unwrap_err(),
+        "Couldn\u{2019}t export the audio to that location."
     );
 }
 
@@ -361,7 +362,8 @@ fn keeps_the_source_extension_for_a_backing_export() {
     let exporter = f.exporter(&picks, move |_| Ok(Some(to.clone())));
     let name = AudioExporter::file_name("My Song", "Backing", &backing, "");
 
-    exporter.export(&backing, &name, "track", "audio");
+    let said = exporter.export(&backing, &name, "track", "audio");
+    assert_eq!(said, Ok(Some(format!("Exported to {dest}"))));
 
     assert_eq!(*picks.lock().unwrap(), ["My Song - Backing.mp3"]);
     assert!(Path::new(&dest).exists());
@@ -379,8 +381,8 @@ fn a_missing_source_file_says_so_instead_of_opening_the_panel() {
 
     assert!(picks.lock().unwrap().is_empty());
     assert_eq!(
-        said.as_deref(),
-        Some("The audio file for this take is missing.")
+        said.unwrap_err(),
+        "The audio file for this take is missing."
     );
     assert!(!exporter.exporting());
 }
@@ -398,8 +400,8 @@ fn bytes_not_on_this_device_yet_are_said_so_not_missing() {
                 "example",
                 "video"
             )
-            .as_deref(),
-        Some("This example\u{2019}s video isn\u{2019}t on this device yet, so it can\u{2019}t be exported.")
+            .unwrap_err(),
+        "This example\u{2019}s video isn\u{2019}t on this device yet, so it can\u{2019}t be exported."
     );
     assert!(picks.lock().unwrap().is_empty());
 }
@@ -433,7 +435,7 @@ fn an_example_can_be_exported() {
 
     assert_eq!(*suggested.lock().unwrap(), ["Twang - Recording 1.wav"]);
     assert_eq!(fs::read(&dest).unwrap(), [1, 2, 3, 4]);
-    assert_eq!(said, Some(format!("Exported to {}", s(&dest))));
+    assert_eq!(said, Ok(Some(format!("Exported to {}", s(&dest)))));
 }
 
 #[test]
@@ -453,8 +455,8 @@ fn a_video_examples_export_says_video_not_audio() {
     );
 
     assert_eq!(
-        said.as_deref(),
-        Some("The video file for this example is missing.")
+        said.unwrap_err(),
+        "The video file for this example is missing."
     );
 }
 
@@ -479,5 +481,5 @@ fn the_production_exporter_holds_the_app_wide_quit() {
     };
     let said = f.export_take(&exporter);
     assert!(held.load(Ordering::SeqCst));
-    assert_eq!(said, Some(format!("Exported to {dest}")));
+    assert_eq!(said, Ok(Some(format!("Exported to {dest}"))));
 }

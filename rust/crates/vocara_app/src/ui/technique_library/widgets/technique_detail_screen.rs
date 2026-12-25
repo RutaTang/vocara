@@ -115,7 +115,7 @@ use crate::ui::core::theme::{self, boxed, font, radius, type_scale, Studio};
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, DialogResult};
 use crate::ui::core::widgets::controls::{icon_button, primary_button, secondary_button};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
-use crate::ui::core::widgets::just_placed::just_placed;
+use crate::ui::core::widgets::just_placed::{just_placed, just_placed_to_destroy};
 use crate::ui::core::widgets::on_escape::{on_escape, on_escape_back};
 use crate::ui::core::widgets::spectrogram_painter::{release_spectrogram_images, RenderRequest};
 use crate::ui::core::widgets::studio_hint::spinner;
@@ -130,7 +130,7 @@ use crate::ui::song_practice_detail::widgets::voiceprint_view::{
 };
 use crate::ui::technique_library::technique_library_screen::{with_whole_tag, DELETE_TIP};
 use crate::ui::technique_library::view_model::technique_detail_view_model::{
-    Answer, Done, Effect, Job, Next, TechniqueDetailDeps, TechniqueDetailViewModel,
+    Answer, Done, Effect, Job, JobKind, Next, TechniqueDetailDeps, TechniqueDetailViewModel,
 };
 use crate::ui::technique_library::view_model::technique_library_view_model::{
     delete_body, name_taken_message,
@@ -943,6 +943,7 @@ impl TechniqueDetailScreen {
             self.vm.clear_recording_notice();
             self.snack_into(&notice);
         }
+        step.update.failed.extend(self.vm.take_export_failed());
         if let Some(path) = self.vm.take_kept_recording() {
             let dialog = ConfirmDialog::new(RECORDING_KEPT_TITLE)
                 .body(RECORDING_KEPT_BODY)
@@ -986,6 +987,28 @@ impl TechniqueDetailScreen {
             })
         })
         .dialog;
+    }
+
+    /// Whether the page, gone from the stack, must be kept: an export it
+    /// started has yet to end.
+    pub fn lingers(&self) -> bool {
+        self.vm.lingers()
+    }
+
+    /// What reaches the page once it is closed: only an export's end is
+    /// still of use, for the app to say what it failed of.
+    fn after_closing(&mut self, message: Message) -> Update<Message> {
+        let mut update = Update::none();
+        if let Message::Landed(done) = message {
+            if done.kind() == JobKind::Export {
+                // A job after it has no page to come back to.
+                for job in self.vm.land(done).jobs() {
+                    job.detach();
+                }
+                update.failed.extend(self.vm.take_export_failed());
+            }
+        }
+        update
     }
 
     /// `_setEditing`: switches the mode. The header's buttons, newly in
@@ -1242,7 +1265,8 @@ impl TechniqueDetailScreen {
         // takes no click that would be the second of the double click that
         // switched it: a double click on Save asked to delete what it had
         // just saved, one on Edit cancelled the edit it opened, and one on
-        // Cancel opened the editor again.
+        // Cancel opened the editor again. The trash takes none of a slower
+        // run of clicks on Save either.
         if self.editing {
             // The form's commit: Cancel, then the one primary action.
             bar = bar
@@ -1267,7 +1291,7 @@ impl TechniqueDetailScreen {
                     secondary_button("Edit", vm.can_edit().then_some(Message::Edit)),
                 ))
                 .push(Space::new().width(6))
-                .push(just_placed(
+                .push(just_placed_to_destroy(
                     "delete",
                     icon_button(Icon::Trash2, Message::Delete).tooltip(DELETE_TIP),
                 ));
@@ -1432,6 +1456,9 @@ impl Screen for TechniqueDetailScreen {
     type Message = Message;
 
     fn update(&mut self, message: Message, _services: &Services) -> Update<Message> {
+        if self.vm.is_disposed() {
+            return self.after_closing(message);
+        }
         self.handle(message).into_update()
     }
 
@@ -1501,7 +1528,7 @@ impl Screen for TechniqueDetailScreen {
     /// The edit form's text and its staged examples.
     fn unsaved(&self) -> Vec<Unsaved> {
         let edit = self.unsaved_edit().then(|| Unsaved {
-            what: "this technique",
+            what: Some("this technique"),
             question: discard_dialog(),
         });
         edit.into_iter().collect()

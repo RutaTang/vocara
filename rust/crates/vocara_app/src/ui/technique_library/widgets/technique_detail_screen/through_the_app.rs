@@ -864,3 +864,46 @@ fn a_fullscreen_video_covers_the_whole_window_and_takes_its_keys() {
     assert!(technique(&app).1.overlay().is_none());
     assert!(drags(&drag_the_bar(&app)), "uncovered again");
 }
+
+// Back while an example was still copied to a slow drive, and the copy
+// failed: the page was gone, and with it any word of it.
+#[test]
+fn an_export_that_fails_once_the_page_is_closed_is_said_on_the_one_open() {
+    use crate::ui::technique_library::view_model::technique_detail_view_model::tests::support::{
+        example, write_file,
+    };
+    use vocara_services::audio_exporter::AudioExporter;
+    use vocara_services::audio_file_service::AudioFileService;
+    use vocara_services::local_storage_service::LocalStorageService;
+    use vocara_services::media_player::FakeMediaPlayers;
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let source = write_file(dir.path(), "take.wav", &[1, 2, 3, 4]);
+    // Into a folder that is gone by then.
+    let dest = dir.path().join("gone").join("exported.wav");
+    let setup = Setup::new(twang(ID, vec![example("m1", &source)]));
+    let storage = Arc::new(LocalStorageService::with_root(dir.path().join("app")));
+    let exporter = AudioExporter::new(Arc::new(AudioFileService::new(storage)), move |_| {
+        Ok(Some(dest.to_string_lossy().into_owned()))
+    })
+    .with_finalizer(Arc::clone(&setup.finalizer));
+    let setup = setup.exporter(exporter);
+
+    let mut app = boot(Arc::new(Library::in_memory()), "/techniques");
+    let players = Arc::new(FakeMediaPlayers::new());
+    let (screen, step) = TechniqueDetailScreen::open(setup.deps(), app.services(), players);
+    let opening = step.into_update().task;
+    let task = app.push_page(Page::Technique(screen), move |id| {
+        opening.map(move |m| app::Message::Technique(id, m))
+    });
+    settle(&mut app, task);
+    let (page, _) = technique(&app);
+    let export = Message::Media(media_section::Message::Export("m1".into()));
+    let copy = app.update(app::Message::Technique(page, export));
+    let task = app.update(app::Message::Navigate(Navigation::Pop));
+    settle(&mut app, task);
+    assert_eq!(app.lingering(), 1, "its copy is on its way");
+    settle(&mut app, copy);
+    let said = "Couldn\u{2019}t export the audio to that location.";
+    assert_eq!(app.snack_bar().map(|b| b.text.as_str()), Some(said));
+    assert_eq!(app.lingering(), 0);
+}

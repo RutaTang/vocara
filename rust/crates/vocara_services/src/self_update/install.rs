@@ -39,18 +39,22 @@
 //! assessed by Gatekeeper on relaunch: whatever `-R` does not check, nothing
 //! downstream will.
 //!
-//! Verification proves something about the bundle on the read-only image,
-//! but what gets installed is the copy made of it, so that copy lands
-//! somewhere only this user can reach (`super::files::create_private_dir`),
-//! and is verified again there. From there it is copied in beside the
-//! installed app and flushed to the drive ([`start_swap`]), in a folder whose
-//! other writers could replace that app itself; the script that puts it in
-//! place never touches the filesystem before Vocara is gone
-//! ([`swap_script`]).
+//! Verification proves something about the one copy it read, at the time, so
+//! every copy made on the way is verified: the one on the read-only image,
+//! the one staged from it somewhere only this user can reach
+//! (`super::files::create_private_dir`), and the one made of that beside the
+//! installed app and flushed to the drive ([`start_swap`]), which is what gets
+//! installed. That last one waits there until Vocara has quit, where any
+//! program of this user can write (macOS keeps them from the installed app,
+//! not from what is beside it), so it is verified once more right before it
+//! takes the app's place ([`exchange_if_asked`]). The script that has it done
+//! never touches the filesystem before Vocara is gone ([`swap_script`]).
 //!
 //! The swap itself cannot happen in-process (a running bundle is not
 //! replaced cleanly from inside it), so a small detached shell helper waits
-//! for this process to exit, swaps the bundle, and relaunches. Everything
+//! for this process to exit, swaps the bundle, and relaunches. It has the
+//! installed app's own binary make the swap itself, in one step no shell
+//! command can make ([`exchange_if_asked`]). Everything
 //! that could make that swap fail after Vocara has already quit — a
 //! read-only disk image, App Translocation, a folder this user cannot write
 //! — is checked BEFORE the download ([`replaceable`]), the copying, which a
@@ -63,7 +67,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use vocara_store::db::durable_fs::DurableFs;
+use vocara_store::db::durable_fs::{atomic_exchange, DurableFs};
 
 use super::files::{take_install_failure, SwapPlaces, INSTALL_FAILED_MARKER, INSTALL_LOG};
 
@@ -524,6 +528,103 @@ pub const OPENER: &str = "/usr/bin/open";
 /// files).
 pub const COPIER: &str = "/usr/bin/ditto";
 
+/// The argument the swap helper starts the installed Vocara's binary with,
+/// followed by the path of the new version ([`exchange_if_asked`]).
+pub const EXCHANGE_ARG: &str = "--exchange-with";
+
+/// The exit status that says the new version is the update it should be and
+/// only the exchange failed, so that the script may put it in place itself.
+/// On no other may it: the binary may have refused the new version, or ended
+/// before it had looked.
+pub const RENAME_INSTEAD: i32 = 3;
+
+/// Why the two versions did not change places.
+#[derive(Debug, PartialEq, Eq)]
+enum NotExchanged {
+    /// The new version is not one this app may be replaced by.
+    Refused(String),
+    /// It is, but the file system did not exchange them.
+    Failed(String),
+}
+
+/// For `main`, before anything else: when the swap helper started this binary
+/// ([`swap_script`]), verifies the new version, puts it in the place of the
+/// app the binary is in, and that app in the new version's, and gives the
+/// status to exit with. `None` on every other launch.
+///
+/// Verified as the download was: signed by whoever signed this app, as the
+/// same app, and newer. The copy was verified as it was made, but any program
+/// of this user could change it while the helper waited for Vocara to quit.
+/// And App Management (macOS 13 and later), which keeps such a program from
+/// the installed app itself, lets that app's own team change it: unverified,
+/// the program could have this binary do it. What is left open is the moment
+/// between this look and the exchange.
+///
+/// It is one step of the file system, so a power cut finds the one app or the
+/// other in the installed one's place, never none; and there is no command for
+/// it on a Mac. The installed app's binary makes it, not the new one's: it ran
+/// until a moment ago, so this Mac lets it run (its signature, its quarantine,
+/// the macOS it needs), and it is the version that wrote the script, so the
+/// two agree on the argument. It moves only the app it is in, and only for
+/// what a swap put beside that.
+pub fn exchange_if_asked() -> Option<i32> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next()? != EXCHANGE_ARG {
+        return None;
+    }
+    let new = PathBuf::from(args.next().unwrap_or_default());
+    let exchanged = std::env::current_exe()
+        .map_err(|e| NotExchanged::Refused(e.to_string()))
+        .and_then(|exe| exchange_with(&exe, &new, &verify_new_version));
+    // Each reason goes into the helper's log.
+    Some(match exchanged {
+        Ok(()) => 0,
+        Err(NotExchanged::Refused(e)) => {
+            eprintln!("the new version was refused: {e}");
+            1
+        }
+        Err(NotExchanged::Failed(e)) => {
+            eprintln!("couldn\u{2019}t swap the two versions in one step: {e}");
+            RENAME_INSTEAD
+        }
+    })
+}
+
+fn exchange_with(
+    exe: &Path,
+    new: &Path,
+    verify: &dyn Fn(&Path, &Path) -> Result<(), String>,
+) -> Result<(), NotExchanged> {
+    let refused = |why: String| Err(NotExchanged::Refused(why));
+    let Some(target) = installed_bundle_of(exe) else {
+        return refused("this binary is in no app".to_string());
+    };
+    if !SwapPlaces::is_new_version_of(new, &target) {
+        return refused(format!("{} is no update of this app", new.display()));
+    }
+    // A link would be verified at its target and then moved itself, to point
+    // wherever it does by then.
+    if !std::fs::symlink_metadata(new).is_ok_and(|m| m.is_dir()) {
+        return refused(format!("{} is not an app folder", new.display()));
+    }
+    verify(new, &target).map_err(NotExchanged::Refused)?;
+    atomic_exchange(&target, new).map_err(|e| NotExchanged::Failed(e.to_string()))
+}
+
+/// Whether the app at `new` may replace the one at `target`, which this
+/// binary is in ([`macos::verify_new_version`]).
+#[cfg(target_os = "macos")]
+fn verify_new_version(new: &Path, target: &Path) -> Result<(), String> {
+    macos::verify_new_version(new, target)
+}
+
+/// Nothing is signed off macOS, where Vocara installs no update either: only
+/// the tests get here.
+#[cfg(not(target_os = "macos"))]
+fn verify_new_version(_new: &Path, _target: &Path) -> Result<(), String> {
+    Ok(())
+}
+
 /// A verified update on its way into the installed app's place.
 #[derive(Debug, Clone, Copy)]
 pub struct Swap<'a> {
@@ -535,6 +636,9 @@ pub struct Swap<'a> {
     pub staging: &'a Path,
     /// The installed bundle to replace.
     pub target: &'a Path,
+    /// The binary in it, which makes the swap ([`exchange_if_asked`]): this
+    /// process's own, or a stand-in in tests.
+    pub exe: &'a Path,
     /// The private directory updates live in.
     pub updates: &'a Path,
     /// What relaunches the app: [`OPENER`], or a recorder in tests.
@@ -544,11 +648,11 @@ pub struct Swap<'a> {
     pub copier: &'a Path,
 }
 
-/// Copies the staged app in beside the installed one and, once
-/// `clear_to_swap` lets it, starts the detached helper that puts it in that
-/// one's place when Vocara has exited ([`swap_script`]). On an error nothing
-/// is left beside the app and no helper runs; the staging directory is the
-/// caller's.
+/// Copies the staged app in beside the installed one, has `verify` look at
+/// that copy, which is the one that gets installed, and, once `clear_to_swap`
+/// lets it, starts the detached helper that puts it in the installed one's
+/// place when Vocara has exited ([`swap_script`]). On an error nothing is left
+/// beside the app and no helper runs; the staging directory is the caller's.
 ///
 /// The copy is made, and on the drive, while Vocara still runs. It takes
 /// seconds and can fail or be cut short: made by the helper, it did so with no
@@ -558,10 +662,12 @@ pub struct Swap<'a> {
 pub fn start_swap(
     swap: &Swap<'_>,
     fs: &dyn DurableFs,
+    verify: &dyn Fn(&Path) -> Result<(), String>,
     clear_to_swap: &dyn Fn() -> bool,
 ) -> Result<SwapHelper, String> {
     let places = SwapPlaces::claim(swap.updates, swap.staging, swap.target, fs)?;
-    let started = copy_beside(swap.staged_app, &places.new, swap.copier, fs).and_then(|()| {
+    let copied = copy_beside(swap.staged_app, &places.new, swap.copier, fs);
+    let started = copied.and_then(|()| verify(&places.new)).and_then(|()| {
         // The last moment the update can step back: once the helper runs,
         // its wait for Vocara to quit has begun. A take or an import started
         // while this verified and staged is waited for here, and a cancel
@@ -573,6 +679,7 @@ pub fn start_swap(
             pid: swap.pid,
             staging: swap.staging,
             places: &places,
+            exe: swap.exe,
             log: &swap.updates.join(INSTALL_LOG),
             failed_marker: &swap.updates.join(INSTALL_FAILED_MARKER),
             opener: swap.opener,
@@ -667,6 +774,8 @@ pub struct SwapPlan<'a> {
     /// The installed bundle, the new version beside it, and where the
     /// installed one goes.
     pub places: &'a SwapPlaces,
+    /// The installed app's binary, or a stand-in in tests ([`Swap::exe`]).
+    pub exe: &'a Path,
     /// Appended with one line per outcome, and each failing step's own
     /// error output.
     pub log: &'a Path,
@@ -681,11 +790,29 @@ pub struct SwapPlan<'a> {
 
 /// The helper's body, handed to `bash -c` as one argument: wait for Vocara
 /// to exit (or give up without touching anything), put the new version, which
-/// is beside the installed one already ([`start_swap`]), in that one's place
-/// with two renames, and relaunch — the NEW version on success, the old one
-/// on any failure, so a failed update never leaves the user with no Vocara
-/// and no word of why. Each outcome is logged, and a failure's reason is also
-/// left in the marker for the relaunched Vocara to show.
+/// is beside the installed one already ([`start_swap`]), in that one's place,
+/// and relaunch — the NEW version on success, the old one on any failure, so a
+/// failed update never leaves the user with no Vocara and no word of why. Each
+/// outcome is logged, and a failure's reason is also left in the marker for
+/// the relaunched Vocara to show.
+///
+/// The installed app's binary verifies the new version once more and has the
+/// two change places in one step ([`exchange_if_asked`]). Whether they did is
+/// read from the disk, not from how that binary ended, which may go wrong
+/// after it: they did if the installed app's own folder, told by its inode,
+/// is where the new version was. A new version that was not verified is
+/// deleted and the failure told. So it is with no app left in the installed
+/// one's place: whoever took it away meanwhile did not ask for another, and
+/// nothing is there that could verify one.
+///
+/// Where the new version was verified and only the exchange failed
+/// ([`RENAME_INSTEAD`]), as on a volume that cannot do it (APFS can), two
+/// renames follow: the installed app aside, the new one into its place. That
+/// leaves one thing open: with the power cut between those two, nothing is
+/// under the installed app's name. Both versions are whole beside it, but
+/// under names the Finder opens as no app, so no Vocara starts that could put
+/// one back; the user has to take the end off one's name, or install Vocara
+/// again.
 ///
 /// The previous version stays beside the new one until that has started
 /// (`files::clear_finished_swaps`), which also flushes the renames first.
@@ -709,6 +836,7 @@ pub fn swap_script(plan: &SwapPlan<'_>) -> OsString {
         ("TARGET", plan.places.target.as_path()),
         ("NEW", &plan.places.new),
         ("PREVIOUS", &plan.places.previous),
+        ("EXE", plan.exe),
         ("STAGING", plan.staging),
         ("LOG", plan.log),
         ("FAILED", plan.failed_marker),
@@ -724,6 +852,11 @@ pub fn swap_script(plan: &SwapPlan<'_>) -> OsString {
             "log() {{ printf '%s %s\\n' \"$(/bin/date '+%Y-%m-%dT%H:%M:%S')\" \"$1\" >> \"$LOG\" 2>/dev/null; }}\n\
              fail() {{ log \"update failed: $1\"; printf '%s\\n' \"$1\" > \"$FAILED\" 2>/dev/null; }}\n\
              relaunch() {{ \"$OPENER\" \"$TARGET\" 2>>\"$LOG\" || log \"couldn\u{2019}t open $TARGET\"; }}\n\
+             id_of() {{\n\
+             \tlocal listed; listed=$(/bin/ls -di \"$1\" 2>/dev/null)\n\
+             \tlisted=${{listed#\"${{listed%%[0-9]*}}\"}}; printf '%s' \"${{listed%%[!0-9]*}}\"\n\
+             }}\n\
+             installed() {{ log \"installed $TARGET\"; /bin/rm -rf \"$STAGING\"; relaunch; exit 0; }}\n\
              i=0\n\
              while kill -0 {pid} 2>/dev/null; do\n\
              \ti=$((i + 1))\n\
@@ -735,6 +868,22 @@ pub fn swap_script(plan: &SwapPlan<'_>) -> OsString {
              \tfi\n\
              \t/bin/sleep 0.1\n\
              done\n\
+             OLD=$(id_of \"$TARGET\")\n\
+             \"$EXE\" {EXCHANGE_ARG} \"$NEW\" 2>>\"$LOG\"\n\
+             STATUS=$?\n\
+             [ \"$STATUS\" -eq 0 ] || log \"the swap in one step ended with status $STATUS\"\n\
+             if [ -n \"$OLD\" ] && [ \"$(id_of \"$NEW\")\" = \"$OLD\" ]; then\n\
+             \t/bin/mv \"$NEW\" \"$PREVIOUS\" 2>>\"$LOG\"\n\
+             \tinstalled\n\
+             fi\n\
+             if [ \"$STATUS\" -ne {RENAME_INSTEAD} ]; then\n\
+             \t/bin/rm -rf \"$NEW\" 2>>\"$LOG\"\n\
+             \tfail \"the new version couldn\u{2019}t be verified again right before the swap, so it was not installed\"\n\
+             \t/bin/rm -rf \"$STAGING\"\n\
+             \trelaunch\n\
+             \texit 1\n\
+             fi\n\
+             log \"swapping with two renames instead\"\n\
              if [ -e \"$TARGET\" ] && ! /bin/mv \"$TARGET\" \"$PREVIOUS\" 2>>\"$LOG\"; then\n\
              \t/bin/rm -rf \"$NEW\" 2>>\"$LOG\"\n\
              \tfail \"couldn\u{2019}t move the installed app aside; nothing was changed\"\n\
@@ -754,9 +903,7 @@ pub fn swap_script(plan: &SwapPlan<'_>) -> OsString {
              \trelaunch\n\
              \texit 1\n\
              fi\n\
-             log \"installed $TARGET\"\n\
-             /bin/rm -rf \"$STAGING\"\n\
-             relaunch\n",
+             installed\n",
             pid = plan.pid,
             ticks = plan.wait_ticks,
         )

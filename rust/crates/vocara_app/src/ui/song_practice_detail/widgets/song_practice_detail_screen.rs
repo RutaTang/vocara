@@ -113,6 +113,7 @@ use vocara_model::models::technique_marker::TechniqueMarker;
 use vocara_services::clock;
 use vocara_services::mic_permission;
 use vocara_services::playback_engine::PlaybackEngine;
+use vocara_services::recording_finalizer::Imports;
 use vocara_store::sync::sync_engine::RemoteApplied;
 
 use self::feeds::{EngineFeed, WakeFeed};
@@ -143,7 +144,7 @@ use crate::ui::song_practice_detail::view_model::recording_controller::{
     self, RecordingController, RecordingOp, StartDone, StartJob, StartOutcome, TakeSetupRequest,
 };
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
-    Call, Deps, Effect, ImportHold, JobDone, MergeQuestion, Options, SongPracticeDetailViewModel,
+    Call, Deps, Effect, JobDone, MergeQuestion, Options, SongPracticeDetailViewModel,
     TechniqueNames,
 };
 use crate::ui::{Screen, SnackBar, Unsaved, Update};
@@ -203,6 +204,12 @@ pub const RECORD_AFTER_THE_UPDATE: &str =
 
 /// Over the workspace while it catches up on a save.
 pub const FINISHING_SAVE: &str = "Finishing your last save…";
+
+/// A drop on the workspace while it waits for the files dropped before.
+pub const WAIT_FOR_IMPORT: &str = "Wait for the import to finish.";
+
+/// Ends the files dropped on a page since closed, on the one now open.
+pub const STOP_IMPORTING: &str = "Stop importing";
 
 /// `_isAudioPath`: whether `path` names a file the engine can decode, by its
 /// extension (case-insensitive).
@@ -475,6 +482,7 @@ pub enum Message {
     Answered(Asked, DialogResult),
     /// The separation overlay's Cancel (`vm.cancelSeparation`).
     CancelSeparation,
+    StopImports,
 
     // The view model's work, landed.
     Job(Landed<JobDone>),
@@ -549,8 +557,8 @@ struct DropRun {
     /// What the page said last of one that is not.
     why: Option<String>,
     /// The files were all dropped at once: a quit, and a page reopened on the
-    /// song, wait for the last one.
-    _hold: ImportHold,
+    /// song, wait for the last one. That page can stop the rest.
+    imports: Imports,
 }
 
 #[derive(Debug)]
@@ -1129,11 +1137,11 @@ impl Screen for SongPracticeDetailScreen {
         self.on_returned().into_update()
     }
 
-    /// The lyrics editor's text (kept while another tab shows), and the note
-    /// editor's.
+    /// The lyrics editor's text (kept while another tab shows), the note
+    /// editor's, and a backing still being extracted, minutes of work.
     fn unsaved(&self) -> Vec<Unsaved> {
         let lyrics = self.unsaved_lyrics().then(|| Unsaved {
-            what: "the lyrics",
+            what: Some("the lyrics"),
             question: update::discard_lyrics_dialog(),
         });
         let note = self
@@ -1141,14 +1149,23 @@ impl Screen for SongPracticeDetailScreen {
             .as_ref()
             .filter(|(editor, _)| editor.unsaved())
             .map(|(editor, _)| Unsaved {
-                what: "this note",
+                what: Some("this note"),
                 question: editor.discard_dialog(),
             });
-        lyrics.into_iter().chain(note).collect()
+        let extraction = self.vm.separation_to_lose().then(|| Unsaved {
+            what: None,
+            question: update::stop_extracting_dialog(),
+        });
+        lyrics.into_iter().chain(note).chain(extraction).collect()
     }
 
     fn keep_editing(&mut self, _services: &Services) -> Update<Message> {
         self.show_unsaved().into_update()
+    }
+
+    fn discard_unsaved(&mut self, _services: &Services) -> Update<Message> {
+        self.vm.cancel_separation();
+        Update::none()
     }
 
     fn before_quit(&mut self, _services: &Services) -> Update<Message> {

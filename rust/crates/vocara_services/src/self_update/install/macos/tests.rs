@@ -107,7 +107,8 @@ fn a_test_binary_cannot_update_itself() {
             updates_dir: Path::new("/nonexistent"),
             clear_to_swap: &|| true,
         })
-        .unwrap_err();
+        .err()
+        .expect("refused");
     assert!(err.contains("not running from an installed app"), "{err}");
 }
 

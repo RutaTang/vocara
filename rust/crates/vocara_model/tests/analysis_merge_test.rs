@@ -689,6 +689,27 @@ fn a_clip_of_another_sample_rate_is_placed_by_time() {
     }
 }
 
+// A file of a low rate stacked above another: above its top nothing was
+// measured, and the clip under it, which no one hears, showed there.
+#[test]
+fn a_clip_of_a_low_rate_covers_the_one_under_it_to_the_top() {
+    // Long enough to lie under it: a window of half the rate lasts twice as
+    // long, so its first frame stands ten of the lane's later.
+    let under = spec(&[9.0; 90], 30, 0.0, 9.0, 3);
+    let low = Arc::new(Spectrogram {
+        sample_rate: SR / 2,
+        ..(*spec(&[5.0; 8], 4, 0.0, 5.0, 2)).clone()
+    });
+    let s = merge_spectrograms(&[s_at(0, &under), s_at(0, &low)]).unwrap();
+    assert_eq!(s.frames, 30);
+    let row = |f: usize| (s.value_at(f, 0), s.value_at(f, 1), s.value_at(f, 2));
+    let covered: Vec<usize> = (0..s.frames).filter(|&f| row(f).0 == 5.0).collect();
+    // Two of its bins reach as far as one of the lane's.
+    assert!(covered.iter().all(|&f| row(f) == (5.0, 0.0, 0.0)));
+    assert_eq!(covered.len(), 8, "four frames of twice the length");
+    assert_eq!(row(covered[0] - 1), (9.0, 9.0, 9.0), "the one under it");
+}
+
 #[test]
 fn a_part_with_a_different_window_is_placed_by_time_too() {
     // Same hop and rate, but frames are placed at their window centre, so a

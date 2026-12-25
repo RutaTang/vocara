@@ -254,14 +254,27 @@ without a login now that the repository is public.
    - it is copied with `ditto` into a private staging directory and verified
      again there; the image is detached.
 4. **Swap**: Vocara copies the staged app in beside the installed one
-   (`vocara.app.new-<pid>-<n>`) and flushes it to the drive, so a full disk
-   fails the update while Vocara still runs and a power cut never finds a
-   half-written app in the installed one's place. A detached `bash -c` helper
+   (`vocara.app.new-<pid>-<n>`), flushes it to the drive and verifies it like
+   the one on the image (signature, version), so a full disk fails the update
+   while Vocara still runs and a power cut never finds a half-written app in
+   the installed one's place. A detached `bash -c` helper
    (its script an argument, never a file; tools by absolute path) then waits
    up to three minutes for Vocara to exit, puts the copy in the installed
-   app's place with two renames and relaunches with `open`. The previous
+   app's place and relaunches with `open`. The two versions change places in
+   one step (`renamex_np` with `RENAME_SWAP`), so a power cut always leaves an
+   app under Vocara's name. No Mac command makes that call, so the helper runs
+   the installed app's own binary for it (`vocara --exchange-with <copy>`,
+   which does nothing else and exits). That binary first verifies the copy
+   once more, against its own app's signature and version, because any program
+   could have changed it while the helper waited. A copy that fails is
+   deleted, and the previous version relaunched to say so. Only where the
+   copy is verified and the exchange fails, as on a volume that cannot do it
+   (APFS can), two renames follow, and `update.log` says so;
+   a power cut between those two leaves both versions beside the empty place,
+   and the user has to rename one back or install Vocara again. The previous
    version (`vocara.app.bak-<pid>-<n>`) stays until the new one has started,
-   which flushes the renames and then deletes it; a note,
+   which flushes the swap and then deletes it, or keeps it while the drive
+   reports that it can't; a note,
    `<data root>/updates/swap-<pid>-<n>`, tells it (or any later launch, when
    an update was interrupted) which two folders are Vocara's to delete. On
    any failure it keeps or restores the previous version, relaunches that,
@@ -270,7 +283,9 @@ without a login now that the repository is public.
    there), which the relaunched Vocara shows once ("Update failed: …").
 5. **Quit**: Vocara quits through its normal quit path (the quit guard:
    separation sidecars stopped, recordings finalized), which is what the
-   helper waits for.
+   helper waits for. If that quit has something to ask (a save that failed,
+   text just typed) and the user stays, the helper is ended, its copy is
+   deleted, and "Update now" starts afresh.
 
 ### What must stay true
 

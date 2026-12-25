@@ -1223,6 +1223,34 @@ fn master_waveform_peaks_folds_audible_takes_the_live_recording_and_the_master_g
     assert_eq!(h.master()[500], 0.0);
 }
 
+// A phrase sung again more softly showed in the master and bus lanes as loud
+// as the take beneath it, which does not play there.
+#[test]
+fn the_composite_waveforms_leave_out_what_a_clip_on_top_covers() {
+    // Ten peaks over 10 s, and a phrase over 4-6 s.
+    let take = AudioTrack {
+        clips: vec![
+            AudioClip {
+                waveform_peaks: vec![0.8; 10],
+                ..AudioClip::new("take", "take.wav", 10_000)
+            },
+            AudioClip {
+                start_ms: 4000,
+                waveform_peaks: vec![0.2; 2],
+                ..AudioClip::new("phrase", "phrase.wav", 2000)
+            },
+        ],
+        ..vocal("v1")
+    };
+    let h = host(vec![routed(take, Some("busA"), vec![])], vec![bus("busA")]);
+    for peaks in [h.master(), h.bus_lane("busA")] {
+        assert_close(peaks[350], 0.8, 1e-9);
+        assert_close(peaks[450], 0.2, 1e-9);
+        assert_close(peaks[550], 0.2, 1e-9);
+        assert_close(peaks[650], 0.8, 1e-9);
+    }
+}
+
 #[test]
 fn master_waveform_peaks_leaves_out_a_take_whose_every_route_is_muted() {
     let mut h = host(

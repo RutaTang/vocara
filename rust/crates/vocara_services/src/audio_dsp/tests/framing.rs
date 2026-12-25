@@ -27,11 +27,16 @@ const TAKE_MS: i64 = 1200;
 
 /// Silence, then a steady 220 Hz tone from exactly [ONSET_MS].
 fn burst() -> Vec<f32> {
-    let n = (TAKE_MS * SR / 1000) as usize;
-    let onset = (ONSET_MS * SR / 1000) as usize;
+    burst_at(SR)
+}
+
+/// [`burst`] recorded at [rate].
+fn burst_at(rate: i64) -> Vec<f32> {
+    let n = (TAKE_MS * rate / 1000) as usize;
+    let onset = (ONSET_MS * rate / 1000) as usize;
     let mut s = vec![0.0f32; n];
     for (i, v) in s.iter_mut().enumerate().skip(onset) {
-        *v = (0.3 * (2.0 * PI * 220.0 * (i - onset) as f64 / SR as f64).sin()) as f32;
+        *v = (0.3 * (2.0 * PI * 220.0 * (i - onset) as f64 / rate as f64).sin()) as f32;
     }
     s
 }
@@ -172,6 +177,57 @@ fn a_merged_lane_keeps_every_clip_frame_at_its_own_window_centre() {
             merged.time_of_frame(off + f)
         );
         assert_eq!(merged.loudness[(off + f) as usize], m.loudness[f as usize]);
+    }
+}
+
+// Merged, a take of files at two sample rates showed the later one as silence:
+// no pitch, no spectrogram, and neither in the averages.
+#[test]
+fn a_lane_of_two_sample_rates_reads_every_clips_tone_where_it_sounds() {
+    let parts_at = |rate: i64, offset_ms: i64| {
+        let samples = burst_at(rate);
+        (
+            VoiceMetricsPart {
+                offset_ms,
+                metrics: Arc::new(compute_voice_metrics(
+                    &samples,
+                    rate,
+                    AnalysisParams::default(),
+                )),
+            },
+            SpectrogramPart {
+                offset_ms,
+                spectrogram: Arc::new(compute_spectrogram(
+                    &samples,
+                    rate,
+                    AnalysisParams::default(),
+                )),
+            },
+        )
+    };
+    for (lane_rate, other) in [(SR, 44100), (44100, SR), (SR, 96000), (96000, 22050)] {
+        let (m0, s0) = parts_at(lane_rate, 0);
+        let (m1, s1) = parts_at(other, 1500);
+        let m = merge_voice_metrics(&[m0, m1]).expect("merges");
+        let spec = merge_spectrograms(&[s0, s1]).expect("merges");
+        assert_eq!((m.sample_rate, m.frames), (lane_rate, spec.frames));
+        // The tone sounds from 500 ms to 1.2 s into each clip. Within a
+        // window of either end a frame hears part of it.
+        let edge = FFT as f64 / 22050.0;
+        for clip in [0.0, 1.5] {
+            for step in 0..50 {
+                let t = clip + 0.5 + edge + (0.7 - 2.0 * edge) * f64::from(step) / 49.0;
+                let what = format!("{other} on {lane_rate} at {t} s");
+                assert_close(m.sample_at(&m.f0, t), 220.0, 2.0, &what);
+                let column = spec.column_at_time(t);
+                let loudest = (0..spec.bins)
+                    .max_by(|&a, &b| column[a].total_cmp(&column[b]))
+                    .expect("bins");
+                assert_close(spec.freq_of_bin(loudest), 220.0, 50.0, &what);
+            }
+            // And silence before it.
+            assert!(m.sample_at(&m.f0, clip + 0.5 - edge).is_nan());
+        }
     }
 }
 

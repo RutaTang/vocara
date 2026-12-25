@@ -31,6 +31,7 @@ use crate::app::library::Library;
 use crate::ui::core::widgets::animated::testing::Frames;
 use crate::ui::core::widgets::confirm_dialog::{self, Dialog, DialogResult};
 use crate::ui::core::widgets::held_modifiers::track;
+use crate::ui::core::widgets::last_press;
 use crate::ui::core::widgets::pan_zoom::testing::handled_at;
 use crate::ui::technique_library::view_model::technique_detail_view_model::tests::support::{
     example, remote, twang, write_file, write_take, FakeMedia, Outcome, Setup, StartMode, ID,
@@ -443,8 +444,8 @@ fn edit_opens_the_form_with_cancel_and_save_in_the_header() {
 // trash where Save was), and each takes no click that would be the second
 // of the double click that switched it: a double click on Save, its clicks
 // 400 or 450 ms apart, asked to delete the technique it had just saved.
-// Once it has settled (an interval from its first frame, the frame after
-// the one at which it does drawn), a click there is meant.
+// Once a run of clicks would be over (`last_press::RUN_PAUSE` from the first,
+// the frame after the one at which it is drawn), a click there is meant.
 #[test]
 fn a_double_click_on_save_does_not_reach_the_trash_that_takes_its_place() {
     let settle = confirm_dialog::settle();
@@ -476,17 +477,17 @@ fn a_double_click_on_save_does_not_reach_the_trash_that_takes_its_place() {
         assert!(h.dialog.is_none(), "no Delete dialog {after:?} after");
         assert!(!h.screen.editing());
     }
-    let h = double_click(ms(40) + settle + ms(17));
+    let h = double_click(last_press::RUN_PAUSE + ms(17));
     assert!(
         matches!(h.dialog(), Dialog::Confirm(d) if d.title == "Delete \u{201c}Twang\u{201d}?"),
-        "a click once it has settled is meant"
+        "a click after a pause is meant"
     );
 }
 
-// Clicks on Save in quick succession, however many, only save: the third,
-// 300 ms or more after the second, asked to delete the technique. Slower
-// ones, 0.4 s apart or more, are clicks on what is there: the second may be
-// a double click's yet, the third is the trash's, which asks.
+// Clicks on Save one after another, however many, only save: the third,
+// 300 ms or more after the second, asked to delete the technique, and so did
+// the third of slower ones, 0.4 s apart or more. Those a second apart are
+// clicks on what is there: the second is the trash's, which asks.
 #[test]
 fn a_run_of_clicks_on_save_does_not_reach_the_trash_that_takes_its_place() {
     let ms = Duration::from_millis;
@@ -507,12 +508,11 @@ fn a_run_of_clicks_on_save_does_not_reach_the_trash_that_takes_its_place() {
             h.dialog.is_some()
         })
     };
-    for apart in [300, 330, 360].map(ms) {
+    for apart in [300, 330, 360, 400, 450, 500, 700, 950].map(ms) {
         assert_eq!(asked(apart), None, "{apart:?} apart");
     }
-    for apart in [400, 450, 500].map(ms) {
-        assert_eq!(asked(apart), Some(3), "{apart:?} apart");
-    }
+    let paused = last_press::RUN_PAUSE + ms(40);
+    assert_eq!(asked(paused), Some(2), "{paused:?} apart");
 }
 
 // The hand drifts on a trackpad: a double click on Save whose second click
@@ -610,7 +610,7 @@ struct PressedAt {
 impl PressedAt {
     fn new(h: &Harness, at: Point) -> Self {
         // None of an earlier test's clicks on this thread.
-        crate::ui::core::widgets::last_press::forget();
+        last_press::forget();
         let t0 = iced::time::Instant::now();
         let mut window = Frames::new(Size::new(TALL.width, 900.0));
         window.point_at(at);

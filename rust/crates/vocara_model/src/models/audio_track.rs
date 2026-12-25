@@ -154,6 +154,54 @@ pub fn lane_visible_spans(spans: &[(i64, i64)]) -> Vec<VisibleSpan> {
     out
 }
 
+/// One stretch of a clip as a lane plays it (see [`lane_pieces`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LanePiece {
+    /// The clip: an index into the clips [`lane_pieces`] was given.
+    pub clip: usize,
+    pub start_ms: i64,
+    pub duration_ms: i64,
+    /// Where in the clip's file it begins.
+    pub src_offset_ms: i64,
+    /// Which of its ends are cuts, which fade.
+    pub fade_in: bool,
+    pub fade_out: bool,
+}
+
+/// What of each clip a lane plays, as playback stages it and an export writes it: `clips` holds
+/// each one's `(start_ms, duration_ms)` in the lane's order, and each comes back as the
+/// stretches the ones above it leave ([`lane_visible_spans`]), faded where they are cut. A piece
+/// that ends where its clip does plays to the end of the file, whatever part of a millisecond
+/// that is past the length stored. A clip of unknown length (none recorded) plays whole and
+/// covers nothing, as every clip did before the rule; those come last.
+pub fn lane_pieces(clips: &[(i64, i64)]) -> Vec<LanePiece> {
+    let spans: Vec<(i64, i64)> = clips
+        .iter()
+        .map(|&(start, duration)| (start, start + duration.max(0)))
+        .collect();
+    let heard = lane_visible_spans(&spans).into_iter().map(|v| {
+        let (start, end) = spans[v.clip];
+        LanePiece {
+            clip: v.clip,
+            start_ms: v.start_ms,
+            duration_ms: v.end_ms - v.start_ms,
+            src_offset_ms: v.start_ms - start,
+            fade_in: v.start_ms > start,
+            fade_out: v.end_ms < end,
+        }
+    });
+    let unknown = clips.iter().enumerate().filter(|(_, c)| c.1 <= 0);
+    let whole = unknown.map(|(clip, &(start_ms, duration_ms))| LanePiece {
+        clip,
+        start_ms,
+        duration_ms,
+        src_offset_ms: 0,
+        fade_in: false,
+        fade_out: false,
+    });
+    heard.chain(whole).collect()
+}
+
 impl AudioClip {
     /// `AudioClip(id:, audioFilePath:, durationMs:)` at start 0, no peaks.
     pub fn new(
@@ -315,8 +363,8 @@ impl AudioTrack {
         )
     }
 
-    /// The lane's first clip — for file-centric operations that require a
-    /// single-clip lane (byte-level split/merge) or one representative clip.
+    /// The lane's first clip: a backing track's only one, or a take's once it
+    /// is known to have no other (a merged or punched-in take has several).
     /// `None` when the lane is empty. Time/analysis consumers should use the
     /// lane-span fields ([`AudioTrack::start_ms`]/[`AudioTrack::end_ms`]/
     /// [`AudioTrack::duration_ms`]) or iterate [clips].
@@ -479,6 +527,29 @@ mod lane_tests {
     fn a_clip_covered_whole_plays_nothing_and_gaps_stay_gaps() {
         let got = lane_visible_spans(&[(1_000, 2_000), (0, 5_000), (8_000, 9_000), (7, 7)]);
         assert_eq!(got, [span(1, 0, 5_000), span(2, 8_000, 9_000)]);
+    }
+
+    #[test]
+    fn a_lane_plays_the_stretches_left_faded_where_they_are_cut() {
+        let piece = |clip, start_ms, duration_ms, src_offset_ms, fade_in, fade_out| LanePiece {
+            clip,
+            start_ms,
+            duration_ms,
+            src_offset_ms,
+            fade_in,
+            fade_out,
+        };
+        // A phrase over a take, one hidden whole, and one of unknown length.
+        let got = lane_pieces(&[(100, 1_000), (300, 100), (400, 0), (250, 200)]);
+        assert_eq!(
+            got,
+            [
+                piece(0, 100, 150, 0, false, true),
+                piece(0, 450, 650, 350, true, false),
+                piece(3, 250, 200, 0, false, false),
+                piece(2, 400, 0, 0, false, false),
+            ]
+        );
     }
 
     #[test]

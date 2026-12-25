@@ -510,6 +510,12 @@ pub struct TechniqueDetailViewModel {
     /// ([`take_kept_recording`](Self::take_kept_recording)).
     kept_recording: Option<String>,
 
+    /// The exports under way.
+    exports: usize,
+    /// Why one failed, not said yet
+    /// ([`take_export_failed`](Self::take_export_failed)).
+    export_failed: Option<String>,
+
     // --- AnalysisSource --------------------------------------------------------
     /// The shared playhead (subject-local).
     position: Duration,
@@ -716,6 +722,8 @@ impl TechniqueDetailViewModel {
             practice_starting: false,
             example_path: None,
             kept_recording: None,
+            exports: 0,
+            export_failed: None,
             saving_example: false,
             position: Duration::ZERO,
             analysis_dim: 0,
@@ -3160,8 +3168,9 @@ impl TechniqueDetailViewModel {
     /// Copies example [media_id] out of the app to a place the user picks,
     /// as a take's export does: a recorded example was otherwise reachable
     /// only by digging through the app's container, its file named by a
-    /// hash. The outcome is said through `recording_notice`; a cancelled
-    /// panel is silent.
+    /// hash. The outcome is said through `recording_notice`, a failure
+    /// through [`take_export_failed`](Self::take_export_failed) too; a
+    /// cancelled panel is silent.
     pub fn export_media(&mut self, media_id: &str) -> Next {
         let mut next = Next::default();
         let Some(m) = self
@@ -3182,9 +3191,15 @@ impl TechniqueDetailViewModel {
             JobKind::Export,
             &Keep::default(),
             move || exporter.export(&m.path, &suggested, "example", medium),
-            |vm, said, _| {
-                let Ok(Some(said)) = said else {
-                    return;
+            |vm, exported, _| {
+                vm.exports -= 1;
+                let said = match exported {
+                    Ok(Ok(Some(said))) => said,
+                    Ok(Err(why)) => {
+                        vm.export_failed = Some(why.clone());
+                        why
+                    }
+                    Ok(Ok(None)) | Err(_) => return,
                 };
                 if vm.disposed {
                     return;
@@ -3193,7 +3208,24 @@ impl TechniqueDetailViewModel {
                 vm.notify();
             },
         );
+        self.exports += 1;
         next
+    }
+
+    /// Whether the view model, disposed, must be kept: an export it started
+    /// still runs, and what it failed of is yet to be said.
+    pub fn lingers(&self) -> bool {
+        self.disposed && self.exports > 0
+    }
+
+    pub fn is_disposed(&self) -> bool {
+        self.disposed
+    }
+
+    /// Why an export failed, once: the page may be closed by then, and the
+    /// app says it over the one that is open.
+    pub fn take_export_failed(&mut self) -> Option<String> {
+        self.export_failed.take()
     }
 
     /// Whether example [media_id] was added in this edit and not saved yet:
