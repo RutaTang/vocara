@@ -1917,10 +1917,14 @@ fn the_inspector_shows_a_scroll_bar_at_rest_wherever_it_cuts_its_content() {
     // The strip's thumb ends over the list's first row here: no second one is
     // under it.
     assert_eq!(bars(&mut h, 680.0), (true, false), "the strip's alone");
-    for height in [740.0, 790.0, 800.0] {
-        assert!(bars(&mut h, height).0, "the strip's, at {height}");
+    // From there the list gives way, not the Send row: at 760 and 780 it was
+    // out of sight, at 800 cut in half.
+    for height in [740.0, 760.0, 780.0, 800.0, 900.0] {
+        assert_eq!(bars(&mut h, height), (false, true), "the list's, {height}");
+        let send = h.find("Send").expect("the send slot");
+        let seen = send.visible_bounds().map(|seen| seen.height);
+        assert_eq!(seen, Some(send.bounds().height), "Send at {height}");
     }
-    assert_eq!(bars(&mut h, 900.0), (false, true), "the list's alone");
     assert_eq!(bars(&mut h, 1200.0), (false, false), "all of it in sight");
 }
 

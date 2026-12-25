@@ -103,18 +103,13 @@ pub const PANEL_WIDTH: f32 = 264.0;
 /// The collapsed rail's width.
 pub const RAIL_WIDTH: f32 = 34.0;
 
-/// Below this body height the pinned-footer layout cannot fit its fixed
-/// chrome (take header + channel-strip footer) and would overflow; the strip
-/// falls back to scrolling above its footer instead ([`strip_body`]).
-/// Generous on purpose: near this height the FX list has no usable room
-/// anyway (`_kMinPinnedHeight`). A strip with sends needs more
-/// ([`MIN_FX_HEIGHT`]).
-pub const MIN_PINNED_HEIGHT: f32 = 420.0;
-
 /// The least a strip that does not scroll leaves its FX panel: the preset
-/// row and some three effects. Four sends in a body of 420 px left the list
-/// of effects 24.
-const MIN_FX_HEIGHT: f32 = 180.0;
+/// row and nearly three effects. A strip with less for it scrolls instead
+/// ([`strip_body`]). It counts what is around the panel, so the "Send" and
+/// "Output" rows stay in sight down to a window of 736 px with the dock open;
+/// a limit on the strip's whole height (420 px) scrolled "Send" away below
+/// 848, and left the list of effects 24 px under four sends.
+pub const MIN_FX_HEIGHT: f32 = 140.0;
 
 /// A strip too short for that scrolls, the footer and the "Output" row
 /// pinned under what scrolls (about 96 px), down to this body height; below it, too short to leave the scrolling part any room,
@@ -1090,7 +1085,7 @@ enum Middle<'a, 'f, M> {
 /// all but its middle, which takes the room left: the FX list then scrolls
 /// alone.
 fn is_tall(size: Size, around: f32) -> bool {
-    size.height >= MIN_PINNED_HEIGHT.max(around + MIN_FX_HEIGHT)
+    size.height >= around + MIN_FX_HEIGHT
 }
 
 /// A take's or a bus's strip in a body of `size`: its `identity`, its
@@ -1168,8 +1163,7 @@ fn strip_body<'a, M: 'a>(
         scrolled = scrolled.height(size.height - FOOTER_HEIGHT);
     }
     // At rest as well: what is pinned cuts the strip wherever it ends, a
-    // send's row in half at 1280 × 800 with the dock open, and nothing said
-    // that there was more under it.
+    // send's row in half, and nothing said that there was more under it.
     let scrolled = scrollable(scrolled)
         .fading()
         .always_shown()
