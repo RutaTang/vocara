@@ -17,10 +17,21 @@
 //! ([`discard_download`]), and what a Vocara that stopped existing
 //! mid-download or mid-install left behind is swept at the next launch
 //! ([`sweep_stale_downloads`]).
+//!
+//! The swap also puts two apps beside the installed one, in a folder that is
+//! not Vocara's: the new version until it takes its place, and the previous
+//! one after. A note here says which they are ([`SwapPlaces`]), so that a
+//! later launch can clear them away without guessing from a name
+//! ([`clear_finished_swaps`]).
 
+use std::ffi::OsString;
 use std::io::Read;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
+
+use vocara_model::diagnostics::DiagnosticsLog;
+use vocara_store::db::durable_fs::DurableFs;
 
 /// The directory under the data root the updates live in.
 pub const UPDATES_DIR: &str = "updates";
@@ -32,6 +43,10 @@ pub const DOWNLOAD_PREFIX: &str = "dl";
 /// Names the private per-install directory the verified bundle is staged in
 /// (the installer's half).
 pub const STAGING_PREFIX: &str = "stage";
+
+/// Names the note of what a swap puts beside the installed app, with the
+/// `<pid>-<n>` of its staging directory ([`SwapPlaces`]).
+pub const SWAP_NOTE_PREFIX: &str = "swap";
 
 /// The file a failed swap leaves in the updates directory for the relaunched
 /// Vocara to report (see `install::swap_script`).
@@ -48,10 +63,11 @@ pub const STALE_DOWNLOAD_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// How long a staging directory must have sat untouched before
 /// [`sweep_stale_downloads`] removes it. A live one is in use for minutes at
-/// most: staged in seconds, then the swap helper waits for Vocara to exit
-/// (at most `install::EXIT_WAIT_TICKS`, three minutes), copies it into place
-/// and removes it. An hour is far beyond that, and short enough that a
-/// whole app's copy an interrupted install left does not sit there for long.
+/// most: staged and copied in beside the installed app in seconds, then the
+/// swap helper waits for Vocara to exit (at most `install::EXIT_WAIT_TICKS`,
+/// three minutes) and removes it. An hour is far beyond that, and short
+/// enough that a whole app's copy an interrupted install left does not sit
+/// there for long.
 pub const STALE_STAGING_AGE: Duration = Duration::from_secs(60 * 60);
 
 /// Most entries one sweep looks at, so a directory that somehow filled up
@@ -184,6 +200,137 @@ pub fn sweep_stale_downloads(updates: &Path) {
             continue;
         }
         let _ = std::fs::remove_dir_all(&path);
+    }
+}
+
+/// The two places one swap uses beside the installed app, and the note that
+/// says they are Vocara's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwapPlaces {
+    /// The installed app, which the swap replaces.
+    pub target: PathBuf,
+    /// Where the new version is copied, before it is renamed to `target`.
+    pub new: PathBuf,
+    /// Where the previous version goes.
+    pub previous: PathBuf,
+    note: PathBuf,
+}
+
+impl SwapPlaces {
+    /// `id` is the `<pid>-<n>` of the swap's staging directory.
+    pub(super) fn of(updates: &Path, id: &str, target: PathBuf) -> SwapPlaces {
+        let beside = |what: &str| {
+            let mut path = target.clone().into_os_string();
+            path.push(format!(".{what}-{id}"));
+            PathBuf::from(path)
+        };
+        SwapPlaces {
+            new: beside("new"),
+            previous: beside("bak"),
+            note: updates.join(format!("{SWAP_NOTE_PREFIX}-{id}")),
+            target,
+        }
+    }
+
+    /// The places of the swap staged in `staging`, noted under `updates`,
+    /// and the note on the drive, before anything is in them: whatever a power
+    /// cut leaves there is known by it. The note is the path of `target` and
+    /// nothing else, which the next version reads. Refused when something is
+    /// there already, which is not the swap's to delete.
+    pub fn claim(
+        updates: &Path,
+        staging: &Path,
+        target: &Path,
+        fs: &dyn DurableFs,
+    ) -> Result<SwapPlaces, String> {
+        let id = staging
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix(STAGING_PREFIX)?.strip_prefix('-'))
+            .ok_or("the update was staged in no directory of its own")?;
+        let places = SwapPlaces::of(updates, id, target.to_path_buf());
+        for path in [&places.new, &places.previous, &places.note] {
+            if std::fs::symlink_metadata(path).is_ok() {
+                return Err(format!("{} is in the update\u{2019}s way", path.display()));
+            }
+        }
+        let noted = std::fs::write(&places.note, target.as_os_str().as_bytes())
+            .and_then(|()| fs.fsync_file(&places.note));
+        if let Err(e) = noted {
+            let _ = std::fs::remove_file(&places.note);
+            return Err(format!("couldn\u{2019}t prepare the update: {e}"));
+        }
+        fs.fsync_dir(updates);
+        Ok(places)
+    }
+
+    /// Deletes what the swap left beside the installed app, then the note of
+    /// it. Best effort: what cannot go keeps its note, for a later launch.
+    pub fn clear(&self) {
+        let mut left = false;
+        for path in [&self.new, &self.previous] {
+            // Not through a link: it is none of the swap's.
+            if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+                let gone = std::fs::remove_dir_all(path).is_ok();
+                let done = if gone {
+                    "cleared away"
+                } else {
+                    "couldn\u{2019}t clear away"
+                };
+                DiagnosticsLog::instance().log(
+                    "update",
+                    &format!("{done} an app a swap left: {}", path.display()),
+                );
+                left |= !gone;
+            }
+        }
+        if !left {
+            let _ = std::fs::remove_file(&self.note);
+        }
+    }
+}
+
+/// Deletes what the swaps that are over left beside the installed app: after
+/// a good one the previous version, which stays until the new one has started
+/// and so can open; after one a crash or a power cut ended, also a new version
+/// or half of it. Run once per launch, after [`sweep_stale_downloads`].
+///
+/// Only the two paths a swap noted before it used them ([`SwapPlaces`]):
+/// nothing is told from a name, which could be the user's own copy. Only of a
+/// swap whose staging directory is gone, which the helper removes last (or the
+/// sweep, long after any helper): until then it may be about to rename them.
+/// And only while there is an app in the installed one's place: without one,
+/// they are all that is left of it.
+///
+/// Whichever app is there got there by a rename that need not have reached the
+/// drive: it is flushed before the other one goes, or a power cut could leave
+/// neither. Blocking: off the UI thread.
+pub fn clear_finished_swaps(updates: &Path, fs: &dyn DurableFs) {
+    let Ok(entries) = std::fs::read_dir(updates) else {
+        return;
+    };
+    for entry in entries.take(MAX_SWEPT_ENTRIES).flatten() {
+        let name = entry.file_name();
+        let Some(id) = name
+            .to_str()
+            .filter(|name| is_private_dir_name(name, SWAP_NOTE_PREFIX))
+            .and_then(|name| name.strip_prefix(SWAP_NOTE_PREFIX)?.strip_prefix('-'))
+        else {
+            continue;
+        };
+        let staging = updates.join(format!("{STAGING_PREFIX}-{id}"));
+        if std::fs::symlink_metadata(staging).is_ok() {
+            continue;
+        }
+        let Ok(target) = std::fs::read(entry.path()) else {
+            continue;
+        };
+        let target = PathBuf::from(OsString::from_vec(target));
+        let Some(folder) = target.parent().filter(|_| target.is_dir()) else {
+            continue;
+        };
+        fs.fsync_dir(folder);
+        SwapPlaces::of(updates, id, target.clone()).clear();
     }
 }
 
