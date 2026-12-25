@@ -8,6 +8,7 @@ use vocara_model::models::technique_marker::TechniqueMarker;
 
 use super::*;
 use crate::ui::at_rest::{heard, Rest, Shown, Window};
+use crate::ui::gpu::{Kept, On};
 use crate::ui::song_practice_detail::view_model::analysis_cache::AnalysisLane;
 
 impl Shown for Harness {
@@ -177,6 +178,27 @@ fn a_frame_of_the_same_page_draws_nothing_again() {
     through_everything(|window, what| {
         window.settle(what);
         window.draws_nothing_again(what);
+    });
+}
+
+/// A Mac's renderer keeps what it prepared of each picture: what came into
+/// view as the dock was dragged down or the window made larger was missing
+/// its labels.
+#[test]
+fn a_page_that_has_grown_shows_what_a_fresh_one_does_on_a_mac() {
+    let Some(mut kept) = Kept::new(Size::new(1200.0, 900.0)) else {
+        return;
+    };
+    through_everything(|window, what| {
+        window.settle(what);
+        for (window_height, dock) in [(400.0, 330.0), (560.0, 200.0), (900.0, 330.0)] {
+            let resize = bottom_dock::Message::Resize(dock);
+            window.shown.take_in(Message::Dock(resize));
+            window.settle(what);
+            let what = format!("{what}, the dock {dock} tall");
+            let on = On(Size::new(1200.0, window_height), 1.0);
+            kept.shows_what_a_fresh_window_does(&what, on, || window.shown.view());
+        }
     });
 }
 

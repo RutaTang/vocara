@@ -121,7 +121,7 @@ fn an_example_whose_file_has_not_reached_this_device_says_so_is_never_decoded_an
         .vm
         .reference_analysis_failure_message()
         .unwrap()
-        .contains("isn\u{2019}t on this device"));
+        .contains("file is missing"));
     assert!(!rig.vm.can_retry_reference_analysis());
 }
 

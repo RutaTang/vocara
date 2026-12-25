@@ -1931,3 +1931,72 @@ fn on_the_shown_track_a_finger_stops_the_views_own_fling() {
     let (_, scrolled) = window.frame_messages(barred(), &[], touched + 16 * MS);
     assert!(scrolled.is_empty(), "stopped");
 }
+
+#[test]
+fn a_held_thumb_has_the_pointer_alone() {
+    use crate::ui::core::widgets::gesture::testing::assert_held_alone;
+    let size = Size::new(100.0, 100.0);
+    // Shown from the start, for a press to find it.
+    let always = || -> Element<'_, f32> {
+        scrollable(column![Space::new().width(100).height(400)])
+            .on_scroll(|viewport| viewport.absolute_offset().y)
+            .fading()
+            .always_shown()
+            .width(100)
+            .height(100)
+            .into()
+    };
+    assert_held_alone(size, &[Point::new(94.0, 10.0)], always);
+}
+
+// The menu a right press opens has its barrier over the page by the time the
+// button comes up: the view never saw that, took it for held, and its bar
+// took no press and warmed under no pointer until the next right click.
+#[test]
+fn the_bar_takes_a_press_after_a_right_click_opened_a_menu() {
+    use crate::ui::song_practice_detail::widgets::track_context_menu::{
+        menu_host, studio_menu, StudioMenuItem,
+    };
+    #[derive(Debug, Clone, PartialEq)]
+    enum Msg {
+        To(f32),
+        Menu,
+        Closed,
+    }
+    let view = |open: bool| {
+        let list = scrollable(column![Space::new().width(100).height(400)])
+            .on_scroll(|viewport| Msg::To(viewport.absolute_offset().y))
+            .fading()
+            .always_shown()
+            .width(100)
+            .height(100);
+        let page = iced::widget::mouse_area(list).on_right_press(Msg::Menu);
+        let menu =
+            open.then(|| studio_menu(vec![StudioMenuItem::new("Rename", Msg::Closed)], 90.0));
+        Element::from(menu_host(page, menu, Msg::Closed))
+    };
+    let right = |down: bool| {
+        Event::Mouse(if down {
+            mouse::Event::ButtonPressed(mouse::Button::Right)
+        } else {
+            mouse::Event::ButtonReleased(mouse::Button::Right)
+        })
+    };
+    let mut window = window();
+    let t0 = Instant::now();
+    window.point_at(Point::new(40.0, 40.0));
+    let (_, sent) = window.frame_messages(view(false), &[right(true)], t0);
+    assert!(sent.contains(&Msg::Menu), "{sent:?}");
+    window.frame(view(true), &[right(false)], t0 + 50 * MS);
+    let escape = iced_test::simulator::press_key(
+        iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+        None,
+    );
+    let (_, sent) = window.frame_messages(view(true), &[escape], t0 + 1000 * MS);
+    assert_eq!(sent, [Msg::Closed]);
+    window.point_at(Point::new(94.0, 10.0));
+    window.frame(view(false), &[press()], t0 + 1100 * MS);
+    window.point_at(Point::new(94.0, 40.0));
+    let (_, sent) = window.frame_messages(view(false), &[], t0 + 1150 * MS);
+    assert!(matches!(sent[..], [Msg::To(to)] if to > 0.0), "{sent:?}");
+}

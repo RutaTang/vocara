@@ -50,6 +50,12 @@ pub fn decode(bytes: &[u8]) -> Option<String> {
     (!text.contains('\0')).then(|| text.to_string())
 }
 
+/// Whether `text` is rich text, which TextEdit saves unless it is told not to,
+/// and which a file named `.txt` can hold: its codes are no lyrics.
+pub fn is_rich_text(text: &str) -> bool {
+    text.trim_start().starts_with(r"{\rtf")
+}
+
 /// `bytes`, which have no mark, up to their `end` without the zeros after it,
 /// and which UTF-16 they are, if they are: the other byte of a plain letter
 /// is 0. At a quarter of the letters that is plain text; and in Chinese, which
@@ -367,6 +373,16 @@ mod tests {
         };
         let lines = lyric_lines(text, lrc).expect("lyrics");
         lines.iter().map(line).collect()
+    }
+
+    #[test]
+    fn rich_text_is_told_by_how_it_starts() {
+        let rich = r"{\rtf1\ansi\ansicpg1252\cocoartf2822 \f0\fs24 \cf0 First line\";
+        assert!(is_rich_text(&decode(rich.as_bytes()).expect("text")));
+        assert!(is_rich_text(&format!("\n{rich}")));
+        for words in ["First line", "{Verse}", r"Sing {\rtf1", ""] {
+            assert!(!is_rich_text(words), "{words}");
+        }
     }
 
     const TAGS: &str = "[ti:My Song]\n[ar:Me]\n[al:]\n[by:someone]\n[length: 03:12]\n[offset:+500]";

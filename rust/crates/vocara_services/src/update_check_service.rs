@@ -518,7 +518,7 @@ impl UpdateCheckService {
     ///
     /// `html_url` WINS over `url` when both are present: a real GitHub
     /// release object carries both, and its `url` is the api.github.com
-    /// resource endpoint — opening that from "Open Download Page" lands the
+    /// resource endpoint — opening that from "Open download page" lands the
     /// user on raw JSON with no installer in sight. A hand-hosted manifest
     /// has no `html_url`, so it still falls through to `url`.
     ///

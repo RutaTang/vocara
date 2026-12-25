@@ -2,6 +2,7 @@
 //! of one practice ([`SongPracticeDetailScreen`], the `/song/<id>` route),
 //! its view models and its widgets.
 
+pub mod lane_names;
 pub mod view_model;
 pub mod widgets;
 

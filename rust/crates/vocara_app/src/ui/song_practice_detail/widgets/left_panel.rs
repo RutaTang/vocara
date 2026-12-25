@@ -70,6 +70,7 @@ use vocara_model::models::voice_metrics::{
 };
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::dart_num::round_to_i64;
+use vocara_model::util::format::format_length_ms;
 
 use super::pitch_lane::{note_vibrato_of, pitch_in_tune_percent, pitch_notes_of, PitchNote};
 use super::track_context_menu::{
@@ -91,6 +92,7 @@ use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_controls::{fader_db, minus_sign, studio_pan_knob, FADER_TIP};
 use crate::ui::core::widgets::studio_hint::{spinner, studio_hint};
 use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::song_practice_detail::lane_names;
 use crate::ui::song_practice_detail::view_model::analysis_cache::DockTab;
 use crate::ui::song_practice_detail::view_model::mixer_controller::bus_route_would_cycle;
 use crate::util::to_string_as_fixed;
@@ -459,23 +461,16 @@ pub fn take_dot_color(track: &AudioTrack) -> Color {
 }
 
 /// The line under a take's name ("Interpretation 1 · 0:39 · Nov 21"): what
-/// it is (its interpretation; "Original" / "Accompaniment" for a backing),
+/// it is (its interpretation; what lane it is for a backing, [`lane_names`]),
 /// its length and its date. Not a number: it read "Take N" by the take's
 /// place in the list, which a reorder made "Take 3" under a take named
 /// "Take 2" (the name above it is the take's own).
 pub fn take_subtitle(track: &AudioTrack, interpretation: Option<&str>) -> String {
-    let sub = if track.is_backing() {
-        if track.is_reference() {
-            "Original".to_string()
-        } else {
-            "Accompaniment".to_string()
-        }
-    } else {
-        interpretation.unwrap_or_default().to_string()
-    };
+    let sub = lane_names::backing_label(track).or(interpretation);
+    let sub = sub.unwrap_or_default();
     let rest = format!(
         "{} · {}",
-        short_clock(track.duration_ms()),
+        format_length_ms(track.duration_ms()),
         fmt_date(&track.created_at)
     );
     if sub.is_empty() {
@@ -483,12 +478,6 @@ pub fn take_subtitle(track: &AudioTrack, interpretation: Option<&str>) -> String
     } else {
         format!("{sub} · {rest}")
     }
-}
-
-/// A length as the meta line reads it: "0:39", "12:05" (minutes unpadded).
-pub fn short_clock(ms: i64) -> String {
-    let s = ms.max(0) / 1000;
-    format!("{}:{:02}", s / 60, s % 60)
 }
 
 /// The Output pop-up's label: the destination bus's name, else

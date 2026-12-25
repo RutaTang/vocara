@@ -117,6 +117,7 @@ use crate::ui::core::widgets::controls::{icon_button, primary_button, secondary_
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::just_placed::{just_placed, just_placed_to_destroy};
 use crate::ui::core::widgets::keyboard_back;
+use crate::ui::core::widgets::keyed::keyed_in_place;
 use crate::ui::core::widgets::on_escape::{on_escape, on_escape_back};
 use crate::ui::core::widgets::spectrogram_painter::{release_spectrogram_images, RenderRequest};
 use crate::ui::core::widgets::studio_hint::spinner;
@@ -1325,9 +1326,13 @@ impl TechniqueDetailScreen {
             )
             .into();
         };
+        // Each scrolls for itself: the form opens at its top, where Name has
+        // the keyboard, and Cancel and Save lead back to where the page was
+        // read. They had one scroll position between them, and neither is as
+        // long as the other.
         match self.form.as_deref().filter(|_| self.editing) {
-            Some(form) => self.edit_form(form),
-            None => self.viewer(t),
+            Some(form) => keyed_in_place("edit", false, self.edit_form(form)),
+            None => keyed_in_place("read", true, self.viewer(t)),
         }
     }
 

@@ -6,10 +6,11 @@
 //! `DialogResult::text`.
 
 use crate::ui::core::widgets::confirm_dialog::StudioPrompt;
+use crate::ui::home::home_screen::NEW_PRACTICE;
 
-/// `showNewPracticeDialog(context)`.
+/// `showNewPracticeDialog(context)`, titled as the button that asks for it.
 pub fn new_practice_dialog() -> StudioPrompt {
-    StudioPrompt::new("New song practice")
+    StudioPrompt::new(NEW_PRACTICE)
         .label("Title")
         .hint("e.g. 海阔天空")
         .confirm_label("Create")
@@ -39,7 +40,7 @@ mod tests {
         let messages: Vec<Message> = {
             let mut ui = iced_test::simulator(state.view());
             crate::ui::core::widgets::confirm_dialog::testing::show(&mut ui);
-            assert!(ui.find("New song practice").is_ok());
+            assert!(ui.find(NEW_PRACTICE).is_ok());
             assert!(ui.find("Title").is_ok());
             assert!(ui.find("Cancel").is_ok());
             ui.click("Create").expect("the create button");

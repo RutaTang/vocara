@@ -22,9 +22,11 @@ use crate::router::{Navigation, Route};
 use crate::ui::core::widgets::confirm_dialog::{
     ConfirmDialog, Dialog, DialogMotion, DialogResult, StudioPrompt,
 };
+use crate::ui::core::widgets::in_view;
 use crate::ui::core::widgets::waveform_painter::{mark_time_phrase, time_label_among};
 use crate::ui::home::widgets::new_practice_dialog::rename_practice_dialog;
 use crate::ui::snack::{SnackBar, SnackStyle};
+use crate::ui::song_practice_detail::lane_names::{self, noun, slot_noun};
 use crate::ui::song_practice_detail::view_model::interpretations_controller::{
     name_taken_message as interpretation_name_taken, InterpretationsController,
 };
@@ -116,11 +118,13 @@ impl SongPracticeDetailScreen {
             Message::NewTake => {
                 let fx = self.vm.new_take();
                 self.absorb(fx, &mut step);
+                self.show_selected(&mut step);
             }
             Message::OpenInterpretations => self.menu = Some(OpenMenu::Interpretations),
             Message::NewBus => {
                 let fx = self.vm.mixer_do(|m, h| m.create_bus(h, ""));
                 self.absorb(fx, &mut step);
+                self.show_selected(&mut step);
             }
             Message::SelectBus(id) => self.vm.select_bus(Some(&id)),
             Message::RenameBus(id) => self.bus_action_on(id, BusAction::Rename, &mut step),
@@ -345,7 +349,7 @@ impl SongPracticeDetailScreen {
         let Some(awaited) = self.awaiting.remove(&call) else {
             return;
         };
-        if self.disposed && !matches!(awaited, Awaited::Drop(_) | Awaited::LyricsFile) {
+        if self.disposed && !matches!(awaited, Awaited::Drop(_) | Awaited::LyricsFile(_)) {
             return;
         }
         match (awaited, reply) {
@@ -404,8 +408,8 @@ impl SongPracticeDetailScreen {
                     self.shown.technique_names = TechniqueNames::new(names);
                 }
             }
-            (Awaited::LyricsFile, Reply::LyricsRead { lines, .. }) => match lines {
-                Some(lines) => self.lyrics_file_read(lines, step),
+            (Awaited::LyricsFile(only), Reply::LyricsRead { lines, .. }) => match lines {
+                Some(lines) => self.lyrics_file_read(lines, only, step),
                 // The page has said what is wrong with it, or is closed.
                 None if self.disposed => self.lyrics_file_lost("", step),
                 None => {}
@@ -1003,7 +1007,11 @@ impl SongPracticeDetailScreen {
                 .vm
                 .mixer_do(|m, h| m.set_bus_output(h, &id, output_bus_id.as_deref())),
             X::BusMenu { id, action } => return self.bus_action_on(id, action, step),
-            X::CreateBus => self.vm.mixer_do(|m, h| m.create_bus(h, "")),
+            X::CreateBus => {
+                let fx = self.vm.mixer_do(|m, h| m.create_bus(h, ""));
+                self.show_selected(step);
+                fx
+            }
             X::SetMasterVolumeLive { gain } => {
                 self.owe(Owed::MasterVolume(Source::Mixer(None)));
                 self.vm.mixer_do(|m, h| m.set_master_volume_live(h, gain))
@@ -1264,6 +1272,20 @@ impl SongPracticeDetailScreen {
                 return self.save_lyrics(ticket, step);
             }
             P::StampNextLyric => self.vm.stamp_next_lyric(),
+            P::StampLyricAt(_) if !self.vm.times_lyrics() => {
+                let original = self.vm.mixer().play_reference();
+                let song = self.vm.practice();
+                let why = if song.is_some_and(|p| p.plays_anything(original)) {
+                    lyrics_panel::SYNC_PLAY_FIRST
+                } else {
+                    lyrics_panel::SYNC_NOTHING_TO_PLAY_HINT
+                };
+                // Once: a click on the next line does not say it anew.
+                if self.snack() != Some(why) {
+                    self.toast(why.to_string());
+                }
+                return;
+            }
             P::StampLyricAt(index) => self.vm.stamp_lyric_at(index),
             P::ClearLyricTimes => return self.clear_lyric_times(step),
             P::SeekToLyric(line) => {
@@ -1372,9 +1394,9 @@ impl SongPracticeDetailScreen {
                 let no_original = practice.is_some_and(|p| p.reference.is_none());
                 let no_accompaniment = practice.is_some_and(|p| p.accompaniment.is_none());
                 let (empty, slot) = if reference {
-                    (no_original, "Original")
+                    (no_original, slot_noun(true))
                 } else {
-                    (no_accompaniment, "Accompaniment")
+                    (no_accompaniment, slot_noun(false))
                 };
                 let beside_original = reference && !no_original && no_accompaniment;
                 RunKind::Backing {
@@ -1765,13 +1787,13 @@ impl SongPracticeDetailScreen {
         // and its notes", uncounted, and left out its technique markers,
         // which go too. A backing has no notes to lose (none can be added
         // to it): it said "and its notes" all the same.
-        let (what, audio) = if track.is_backing() {
-            ("the track", "its audio file")
+        let audio = if track.is_backing() {
+            "its audio file"
         } else {
-            ("the take", "its audio")
+            "its audio"
         };
         let body = removes(
-            what,
+            &format!("the {}", noun(&track)),
             (!track.clips.is_empty()).then_some(audio),
             track.notes.len(),
             track.technique_markers.len(),
@@ -1817,10 +1839,11 @@ impl SongPracticeDetailScreen {
             return;
         };
         let mut prompt = rename_dialog(&track.display_name);
-        if !track.is_backing() {
-            prompt.title = "Rename take".to_string();
-            prompt.hint = "Take name".to_string();
-        }
+        prompt.title = format!("Rename {}", noun(&track));
+        prompt.hint = match lane_names::backing_label(&track) {
+            None => "Take name".to_string(),
+            Some(_) => "Name".to_string(),
+        };
         self.ask(prompt, Asked::RenameTrack(track.id.clone()), step);
     }
 
@@ -1868,29 +1891,29 @@ impl SongPracticeDetailScreen {
                 .practice()
                 .is_some_and(|p| p.accompaniment.is_some());
         let dialog = ConfirmDialog::new(if reseparate {
-            "Re-extract the backing?"
+            "Re-extract the backing track?"
         } else {
-            "Extract the backing?"
+            "Extract the backing track?"
         })
         .icon(crate::ui::core::icons::Icon::WandSparkles)
         .body(if reseparate {
-            "Runs separation on the original again. This takes a minute or two. The instrumental \
-             in the Accompaniment slot is replaced by the new one, and its name, color, level and \
-             pan go with it. This cannot be undone."
+            "Extracts it from the original again. This takes a minute or two. The backing track \
+             there now is replaced by the new one, and its name, color, level and pan go with it. \
+             This cannot be undone."
         } else if replaces_import {
-            "Pulls the instrumental out of the song into the Accompaniment slot. The Original \
-             stays put. This takes a minute or two. The backing track there now is replaced, and \
-             its audio file, name, color, level and pan go with it. This cannot be undone."
+            "Pulls the instrumental out of the original to sing over. The original stays as it \
+             is. This takes a minute or two. The backing track there now is replaced, and its \
+             audio file, name, color, level and pan go with it. This cannot be undone."
         } else {
-            "Pulls the instrumental out of the song into the Accompaniment slot to sing over. The \
-             Original stays put. This takes a minute or two."
+            "Pulls the instrumental out of the original to sing over. The original stays as it \
+             is. This takes a minute or two."
         })
         .confirm_label(if reseparate {
             "Re-extract"
         } else if replaces_import {
-            "Replace backing"
+            "Replace backing track"
         } else {
-            "Extract backing"
+            "Extract backing track"
         });
         let dialog = if reseparate || replaces_import {
             dialog
@@ -1930,23 +1953,29 @@ impl SongPracticeDetailScreen {
         via: lyrics_panel::LyricsFileVia,
         step: &mut Step,
     ) {
+        use lyrics_panel::LyricsFileVia as Via;
         if lyrics_file_extension(&path).is_none() {
             let refusal = match via {
-                lyrics_panel::LyricsFileVia::Chosen => CHOOSE_A_LYRICS_FILE,
-                lyrics_panel::LyricsFileVia::Dropped => DROP_A_LYRICS_FILE,
+                Via::Chosen => CHOOSE_A_LYRICS_FILE,
+                Via::Dropped | Via::DroppedWithOthers => DROP_A_LYRICS_FILE,
             };
             return self.toast(refusal.to_string());
         }
-        // One file at a time, the last one given: the question names none.
+        let only = (via == Via::DroppedWithOthers)
+            .then(|| path.file_name().unwrap_or_default().to_string_lossy());
+        let only = only.map(|name| format!("Only \u{201C}{name}\u{201D} was read."));
+        // One file at a time, the last one given.
         self.awaiting
-            .retain(|_, awaited| !matches!(awaited, Awaited::LyricsFile));
+            .retain(|_, awaited| !matches!(awaited, Awaited::LyricsFile(_)));
         let started = self.vm.read_lyrics_file(&path.to_string_lossy());
-        self.await_call(started, Awaited::LyricsFile, step);
+        self.await_call(started, Awaited::LyricsFile(only), step);
     }
 
     /// The `lines` of a lyrics file, read: they replace the lyrics, asked
-    /// first where there are any.
-    fn lyrics_file_read(&mut self, lines: Vec<LyricLine>, step: &mut Step) {
+    /// first where there are any. `only` says that this one was read of
+    /// several dropped together. The question says so itself: a snack bar
+    /// behind it is too dim to read, and gone before the answer.
+    fn lyrics_file_read(&mut self, lines: Vec<LyricLine>, only: Option<String>, step: &mut Step) {
         let lyrics = self.vm.lyrics().iter().any(|l| !l.is_blank());
         // Closed since: nobody is left to answer, and the lyrics stay.
         if self.disposed && lyrics {
@@ -1955,11 +1984,17 @@ impl SongPracticeDetailScreen {
         // Lyrics typed into the editor and not saved yet are lost too (closed,
         // the page has asked about them).
         if lyrics || !self.disposed && self.unsaved_lyrics() {
+            let whose = only.map_or("The file\u{2019}s".into(), |only| format!("{only} Its"));
             let dialog = ConfirmDialog::new("Replace the current lyrics?")
-                .body("The file\u{2019}s lyrics replace every line here, and their times. This cannot be \
-                     undone.")
+                .body(format!(
+                    "{whose} lyrics replace every line here, and their times. This cannot be \
+                     undone."
+                ))
                 .confirm_label("Replace");
             return self.ask(dialog, Asked::ImportLyrics(lines), step);
+        }
+        if let Some(only) = only {
+            self.toast(format!("{only} Lyrics come from one file at a time."));
         }
         self.import_lyrics_now(lines, step);
     }
@@ -2326,6 +2361,17 @@ impl SongPracticeDetailScreen {
         }
     }
 
+    /// Scrolls to the take or the bus just added, which is selected: the
+    /// lanes to its lane, and the mixer to its strip. Added out of view, it
+    /// left no trace of the click.
+    fn show_selected(&self, step: &mut Step) {
+        let selected = self.vm.selected_bus_id().or(self.vm.selected_track_id());
+        if let Some(id) = selected {
+            step.task(in_view::show(super::view::lane_id(id)));
+            step.task(in_view::show(mixer_strip::strip_id(id)));
+        }
+    }
+
     /// A row of a bus lane's menu.
     fn bus_action(&mut self, action: BusAction, step: &mut Step) {
         let Some(OpenMenu::Bus(id)) = self.menu.take() else {
@@ -2350,7 +2396,11 @@ impl SongPracticeDetailScreen {
                 let prompt = self.rename_bus_prompt(&id, &bus.name);
                 return self.ask(prompt, Asked::RenameBus(id), step);
             }
-            BusAction::Duplicate => self.vm.mixer_do(|m, h| m.duplicate_bus(h, &id)),
+            BusAction::Duplicate => {
+                let fx = self.vm.mixer_do(|m, h| m.duplicate_bus(h, &id));
+                self.show_selected(step);
+                fx
+            }
             BusAction::Delete => {
                 let Some(practice) = self.vm.practice() else {
                     return;
@@ -2747,10 +2797,10 @@ pub(super) fn discard_lyrics_dialog() -> ConfirmDialog {
 
 /// Asked before leaving stops a backing's extraction.
 pub(super) fn stop_extracting_dialog() -> ConfirmDialog {
-    ConfirmDialog::new("Stop extracting the backing?")
+    ConfirmDialog::new("Stop extracting the backing track?")
         .body(
-            "The backing is still being extracted from the song. If you go on, that stops and \
-             has to start over.",
+            "The backing track is still being extracted from the original. If you go on, that \
+             stops and has to start over.",
         )
         .confirm_label("Stop extracting")
         .cancel_label("Keep extracting")

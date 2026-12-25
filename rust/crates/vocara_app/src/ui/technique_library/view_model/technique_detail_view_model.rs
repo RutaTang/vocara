@@ -1663,7 +1663,7 @@ impl TechniqueDetailViewModel {
             self.ref_failed_cause.insert(
                 path,
                 FailureCause {
-                    text: "This clip\u{2019}s file isn\u{2019}t on this device yet.".to_string(),
+                    text: "This clip\u{2019}s file is missing.".to_string(),
                     retryable: false,
                 },
             );

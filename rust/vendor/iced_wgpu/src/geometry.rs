@@ -131,6 +131,81 @@ impl Frame {
     }
 }
 
+/// vocara: the centers of the dots a path is made of, each a line of no
+/// length, which round ends make a dot; `None` for any other path.
+pub fn dots(path: &Path) -> Option<Vec<Point>> {
+    use lyon::path::Event;
+
+    let mut events = path.raw().iter();
+    let mut centers = Vec::new();
+
+    while let Some(event) = events.next() {
+        match (event, events.next(), events.next()) {
+            (
+                Event::Begin { at },
+                Some(Event::Line { from, to }),
+                Some(Event::End { close: false, .. }),
+            ) if from == to => centers.push(Point::new(at.x, at.y)),
+            _ => return None,
+        }
+    }
+
+    Some(centers)
+}
+
+impl Frame {
+    /// vocara: draws a dot at each of `centers`: the triangles lyon cuts for
+    /// one, moved to each of them, which are the ones it would cut for each.
+    /// Upstream had it cut every dot anew, sines and cosines included, and a
+    /// long take's pitch and formants are hundreds of thousands of them, cut
+    /// again at every size its chart is dragged to.
+    fn stroke_dots(&mut self, centers: &[Point], width: f32, color: core::Color) {
+        let mut dot = tessellation::VertexBuffers::<_, u32>::new();
+        let mut origin = lyon::path::Path::builder();
+        let _ = origin.begin(lyon::math::Point::zero());
+        let _ = origin.line_to(lyon::math::Point::zero());
+        origin.end(false);
+
+        self.stroke_tessellator
+            .tessellate_path(
+                &origin.build(),
+                &tessellation::StrokeOptions::default()
+                    .with_line_width(width)
+                    .with_line_cap(tessellation::LineCap::Round),
+                &mut tessellation::BuffersBuilder::new(
+                    &mut dot,
+                    TriangleVertex2DBuilder(color::pack(color)),
+                ),
+            )
+            .expect("Stroke a dot");
+
+        let Buffer::Solid(buffer) = self.buffers.get_mut(&Style::Solid(color))
+        else {
+            unreachable!()
+        };
+
+        buffer.vertices.reserve(centers.len() * dot.vertices.len());
+        buffer.indices.reserve(centers.len() * dot.indices.len());
+
+        for center in centers {
+            let first = buffer.vertices.len() as u32;
+
+            buffer.vertices.extend(dot.vertices.iter().map(|vertex| {
+                mesh::SolidVertex2D {
+                    position: [
+                        center.x + vertex.position[0],
+                        center.y + vertex.position[1],
+                    ],
+                    color: vertex.color,
+                }
+            }));
+            buffer
+                .indices
+                .extend(dot.indices.iter().map(|index| first + index));
+        }
+    }
+}
+
 impl geometry::frame::Backend for Frame {
     type Geometry = Geometry;
 
@@ -219,6 +294,17 @@ impl geometry::frame::Backend for Frame {
 
     fn stroke<'a>(&mut self, path: &Path, stroke: impl Into<Stroke<'a>>) {
         let stroke = stroke.into();
+
+        // vocara: see `stroke_dots`.
+        if matches!(stroke.line_cap, LineCap::Round)
+            && stroke.line_dash.segments.is_empty()
+            && self.transforms.current.is_identity()
+            && let Style::Solid(color) = stroke.style
+            && let Some(centers) = dots(path)
+        {
+            self.stroke_dots(&centers, stroke.width, color);
+            return;
+        }
 
         let mut buffer = self
             .buffers
@@ -414,6 +500,11 @@ impl geometry::frame::Backend for Frame {
     }
 
     fn paste(&mut self, frame: Frame) {
+        // vocara: over what this frame drew so far. Upstream left that for
+        // `into_geometry`, and so drew it over what was pasted before.
+        let drawn = std::mem::replace(&mut self.buffers, BufferStack::new());
+        self.meshes.extend(drawn.into_meshes(self.clip_bounds));
+
         self.meshes.extend(frame.meshes);
         self.meshes
             .extend(frame.buffers.into_meshes(frame.clip_bounds));

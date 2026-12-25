@@ -496,8 +496,8 @@ fn a_middle_cut_splits_the_room_and_never_a_cluster() {
 }
 
 // The words that fit either side of the "…", their numbers first, its
-// spaces kept; where a cut at words would leave most of the room empty, or
-// none fits, at a letter, and never in a number.
+// spaces kept; where a cut at words would leave one side of it nearly
+// nothing, or none fits, at a letter, and never in a number.
 #[test]
 fn a_middle_cut_keeps_whole_words_and_numbers_where_it_can() {
     let cut = |text: &str, letters: usize| {
@@ -506,8 +506,14 @@ fn a_middle_cut_keeps_whole_words_and_numbers_where_it_can() {
         format!("{}{ELLIPSIS}{}", &text[..head], &text[tail..])
     };
     assert_eq!(
+        cut("Long Reverb Hall Bus Name copy", 22),
+        "Long Reverb \u{2026} Name copy"
+    );
+    // With less room than two words of each take, more of the name's start
+    // than "Long … Bus Name copy", which this was.
+    assert_eq!(
         cut("Long Reverb Hall Bus Name copy", 20),
-        "Long \u{2026} Bus Name copy"
+        "Long Reverb \u{2026} copy"
     );
     assert_eq!(cut("Take 1 copy 2 copy", 12), "Take \u{2026} 2 copy");
     // Less of it, for a number.
@@ -527,6 +533,38 @@ fn a_middle_cut_keeps_whole_words_and_numbers_where_it_can() {
     assert_eq!(cut("1234567890", 6), "123\u{2026}890", "all it has");
     // At two words' ends, but with no room for their spaces.
     assert_eq!(cut("Bus one two", 7), "Bu\u{2026}two");
+}
+
+// Long names keep about as much of their start as of their end: a song's is
+// known by its first words, and the cut with the most text left it one of them.
+#[test]
+fn a_middle_cut_keeps_both_ends_of_a_long_name() {
+    for name in [
+        "The Phantom of the Opera (duet, Christine\u{2019}s part)",
+        "My heart will go on and it will go on, exam piece, grade 8",
+        "Fly me to the moon and let me play in 3/4, lesson with Anna",
+        "I Will Always Love You (acapella, one semitone down)",
+        "A rather long name of a strip 12 copy copy",
+        "Supercalifragilisticexpialidocious",
+    ] {
+        let clusters: Vec<_> = name
+            .char_indices()
+            .map(|(i, c)| (i, i + c.len_utf8(), 10.0))
+            .collect();
+        for letters in 9..name.chars().count() {
+            let (head, tail) = middle_cut(name, &clusters, letters as f32 * 10.0);
+            let (head, tail) = (name[..head].chars().count(), name[tail..].chars().count());
+            // A letter-cut drops the space beside the "…" and may not split a
+            // number: a letter or three less than a third. Its end may be one
+            // word, where no more of them fits.
+            let least = (letters / 3).saturating_sub(3).max(1);
+            let word = name.len() - name.rfind(' ').unwrap_or_default();
+            assert!(
+                head >= least && tail >= least.min(word) && head + tail <= letters,
+                "{name:?} in {letters}: {head} and {tail}"
+            );
+        }
+    }
 }
 
 // "Émission claire" with room for a letter read "…e", its É wider than half

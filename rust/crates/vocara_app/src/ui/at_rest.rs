@@ -31,6 +31,7 @@ use crate::router;
 use crate::services::Services;
 use crate::ui::core::widgets::animated::testing::Frames;
 use crate::ui::core::widgets::studio_text::testing::LAID_OUT;
+use crate::ui::gpu::{Kept, On};
 use crate::ui::home::testing::run_task;
 use crate::ui::redrawn::{drawn_anew, Surface};
 use crate::ui::settings::settings_screen;
@@ -79,7 +80,7 @@ impl<T: Shown> Window<T> {
     pub fn over(shown: T) -> Self {
         Self {
             shown,
-            frames: Frames::new(SIZE),
+            frames: Frames::in_software(SIZE),
             surface: Surface::new(SIZE),
             at: Instant::now(),
         }
@@ -266,19 +267,42 @@ fn seeded() -> (Arc<Library>, String, String, tempfile::TempDir) {
     (library, song.id, technique.id, files)
 }
 
-#[test]
-fn every_page_rests_as_opened() {
-    let (library, song, technique, _files) = seeded();
-    for start in [
+/// Each page's place, of the song and the technique given.
+fn pages(song: &str, technique: &str) -> [String; 5] {
+    [
         "/".to_string(),
         "/techniques".to_string(),
         "/settings".to_string(),
-        router::song_practice(&song),
-        router::technique_detail(&technique),
-    ] {
+        router::song_practice(song),
+        router::technique_detail(technique),
+    ]
+}
+
+#[test]
+fn every_page_rests_as_opened() {
+    let (library, song, technique, _files) = seeded();
+    for start in pages(&song, &technique) {
         let mut window = open(&library, &start);
         assert_eq!(window.settle(&start), Rest::Still, "{start}");
         window.draws_nothing_again(&start);
+    }
+}
+
+/// The song page with all it can show is held to this in its own tests.
+#[test]
+fn every_page_that_has_grown_shows_what_a_fresh_one_does_on_a_mac() {
+    let large = Size::new(1200.0, 900.0);
+    let Some(mut kept) = Kept::new(large * 2.0) else {
+        return;
+    };
+    let (library, song, technique, _files) = seeded();
+    for start in pages(&song, &technique) {
+        let mut window = open(&library, &start);
+        window.settle(&start);
+        let small = Size::new(900.0, 400.0);
+        for on in [On(small, 1.0), On(large, 1.0), On(large, 2.0)] {
+            kept.shows_what_a_fresh_window_does(&start, on, || window.shown.view());
+        }
     }
 }
 

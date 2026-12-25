@@ -9,10 +9,12 @@
 //!
 //! Every item but seven is nil-targeted, as in the xib: its action goes to
 //! the first responder chain, and AppKit enables the item only while
-//! something there implements it. Preferences… (⌘,), which the xib left
-//! without an action, asks the app to show Settings: it targets an object
-//! of ours, the app target, which hands the ask to the app the way a quit
-//! reaches it ([`PreferencesRequests`]). The Quit item sends `terminate:`, so it
+//! something there implements it. Settings… (⌘,), which the xib called
+//! Preferences… and left without an action, asks the app to show Settings:
+//! it targets an object of ours, the app target, which hands the ask to the
+//! app the way a quit reaches it ([`PreferencesRequests`]). It is Settings…
+//! where the Mac's own apps say so (macOS 13 and later) and Preferences…
+//! before that ([`settings_title`]). The Quit item sends `terminate:`, so it
 //! goes through the quit guard ([`crate::quit_request`]). The app-menu titles
 //! carry the app's name where the xib had `APP_NAME`, which
 //! `FlutterAppDelegate` replaced with `CFBundleDisplayName`, else
@@ -96,14 +98,14 @@ pub enum Target {
     /// The edit target: the responder chain, else the keystroke to the key
     /// window (see the module doc). Only the items of [`EDIT_KEYS`].
     EditTarget,
-    /// The app target, which asks the app (Preferences…).
+    /// The app target, which asks the app (Settings…).
     App,
 }
 
-/// The action of Preferences…, which the app target answers.
+/// The action of Settings…, which the app target answers.
 pub const SHOW_PREFERENCES: &CStr = c"showPreferences:";
 
-/// The app's asks to show Settings (Preferences…, ⌘,), and who listens for
+/// The app's asks to show Settings (Settings…, ⌘,), and who listens for
 /// them; the app listens on [`PreferencesRequests::global`], which the app
 /// target feeds. An ask nobody hears is dropped.
 #[derive(Debug, Default)]
@@ -118,7 +120,7 @@ impl PreferencesRequests {
         GLOBAL.get_or_init(PreferencesRequests::default)
     }
 
-    /// Preferences… was chosen: every listener hears it.
+    /// Settings… was chosen: every listener hears it.
     pub fn ask(&self) {
         self.listeners
             .lock()
@@ -284,8 +286,20 @@ fn submenu(title: &str, menu_title: &str, role: Option<Role>, items: Vec<Item>) 
     }
 }
 
-/// The menu bar for an app named `app_name` (`MainMenu.xib`'s main menu).
-pub fn main_menu(app_name: &str) -> Menu {
+/// What the item that shows Settings is called: as in the Mac's own apps,
+/// which changed the word with macOS 13 (`ventura`: this Mac runs it, or a
+/// later one).
+fn settings_title(ventura: bool) -> &'static str {
+    if ventura {
+        "Settings…"
+    } else {
+        "Preferences…"
+    }
+}
+
+/// The menu bar for an app named `app_name` (`MainMenu.xib`'s main menu), on
+/// macOS 13 or later if `ventura` ([`settings_title`]).
+pub fn main_menu(app_name: &str, ventura: bool) -> Menu {
     use Item::Separator;
     let app = submenu(
         app_name,
@@ -300,7 +314,7 @@ pub fn main_menu(app_name: &str) -> Menu {
             Separator,
             // Settings (the xib's had no action: always disabled).
             Item::Action {
-                title: "Preferences…".into(),
+                title: settings_title(ventura).into(),
                 action: Some(SHOW_PREFERENCES),
                 shortcut: cmd(","),
                 tag: 0,
@@ -460,7 +474,9 @@ mod macos {
 
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, Sel};
-    use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
+    use objc2::{
+        available, define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly,
+    };
     use objc2_app_kit::{
         NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem,
         NSMenuItemValidation, NSWindow,
@@ -534,7 +550,7 @@ mod macos {
     );
 
     define_class!(
-        /// The target of Preferences…: the module doc's app target. Main
+        /// The target of Settings…: the module doc's app target. Main
         /// thread only, as AppKit's menus are.
         // SAFETY: NSObject has no subclassing requirements, and `AppTarget`
         // does not implement `Drop`.
@@ -722,7 +738,7 @@ mod macos {
         let mut roles = Vec::new();
         let bar = build(
             mtm,
-            &super::main_menu(&app_name()),
+            &super::main_menu(&app_name(), available!(macos = 13.0)),
             &Targets {
                 edit: &edit_target,
                 app: &app_target,
@@ -846,12 +862,12 @@ mod tests {
     /// `title | key | action [| tag n] [| edit target]`, `title > menu title
     /// [role]`, `---`. Dumped from the xib, `APP_NAME` read as "Vocara",
     /// with Undo, Redo, Cut, Copy, Paste and Select All sent to the edit
-    /// target.
+    /// target, and its "Preferences…" as macOS 13 and later call it.
     const XIB: &str = "\
 Vocara > Vocara
   About Vocara | - | orderFrontStandardAboutPanel:
   ---
-  Preferences… | ⌘, | showPreferences: | app
+  Settings… | ⌘, | showPreferences: | app
   ---
   Services > Services [Services]
   ---
@@ -958,11 +974,27 @@ Help > Help [Help]
     #[test]
     fn the_menu_bar_is_the_xibs_item_for_item() {
         let mut described = String::new();
-        describe(&main_menu("Vocara"), 0, &mut described);
+        describe(&main_menu("Vocara", true), 0, &mut described);
         assert_eq!(described, XIB);
     }
 
-    /// Preferences… asks every listener, as a quit reaches the app.
+    /// The Mac's own apps say Settings since macOS 13, and Vocara's page and
+    /// its button do; the menu said Preferences on every Mac.
+    #[test]
+    fn settings_is_called_as_the_macs_own_apps_call_it() {
+        for (ventura, title, other) in [
+            (true, "Settings…", "Preferences…"),
+            (false, "Preferences…", "Settings…"),
+        ] {
+            let mut described = String::new();
+            describe(&main_menu("Vocara", ventura), 0, &mut described);
+            let item = format!("  {title} | ⌘, | showPreferences: | app\n");
+            assert!(described.contains(&item), "{ventura}: {described}");
+            assert!(!described.contains(other), "{ventura}: {described}");
+        }
+    }
+
+    /// Settings… asks every listener, as a quit reaches the app.
     #[test]
     fn preferences_reaches_every_listener() {
         let requests = PreferencesRequests::default();
@@ -979,7 +1011,7 @@ Help > Help [Help]
     #[test]
     fn the_app_menu_names_the_app_it_runs_as() {
         let mut described = String::new();
-        describe(&main_menu("Vocara Dev"), 0, &mut described);
+        describe(&main_menu("Vocara Dev", true), 0, &mut described);
         for line in [
             "Vocara Dev > Vocara Dev\n",
             "  About Vocara Dev | - | orderFrontStandardAboutPanel:\n",
@@ -1011,7 +1043,7 @@ Help > Help [Help]
             }
         }
         let mut all = Vec::new();
-        actions(&main_menu("Vocara"), &mut all);
+        actions(&main_menu("Vocara", true), &mut all);
         for key in EDIT_KEYS {
             let plain = cmd(key.key);
             let taking: Vec<_> = all.iter().filter(|(_, s, _)| *s == plain).collect();

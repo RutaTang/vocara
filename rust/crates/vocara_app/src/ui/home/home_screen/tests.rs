@@ -249,7 +249,7 @@ fn an_empty_library_offers_a_new_practice_button_under_its_line() {
     else {
         panic!("the new practice prompt")
     };
-    assert_eq!(prompt.title, "New song practice");
+    assert_eq!(prompt.title, NEW_PRACTICE);
 }
 
 #[test]
@@ -532,7 +532,7 @@ fn a_created_practice_opens_after_the_loading_dialog() {
     else {
         panic!("the new practice prompt")
     };
-    assert_eq!(prompt.title, "New song practice");
+    assert_eq!(prompt.title, NEW_PRACTICE);
     home.answer(DialogResult::Text(Some("Bohemian Rhapsody".into())));
 
     // The card is on the list at once, and the open begins.
@@ -655,6 +655,7 @@ fn a_failed_create_says_so_and_opens_nothing() {
     repo.state().uncreatable = true;
     let mut home = Home::over(repo);
     home.click("New practice");
+    let before = std::time::Instant::now();
     home.answer(DialogResult::Text(Some("New".into())));
     let said = try_again(CREATE_FAILED);
     assert_eq!(home.screen.snack(), Some(&*said));
@@ -666,9 +667,9 @@ fn a_failed_create_says_so_and_opens_nothing() {
     assert!(home.screen.vm().create_project().result().is_none());
     // Up 2.8 s from the end of its entrance.
     let timer = home.snack_timer();
-    let latest = std::time::Instant::now() + crate::ui::snack::TRANSITION;
-    assert!(timer.deadline <= latest + Duration::from_millis(2800));
-    assert!(timer.deadline > latest + Duration::from_millis(2500));
+    let up = crate::ui::snack::TRANSITION + Duration::from_millis(2800);
+    assert!(timer.deadline >= before + up);
+    assert!(timer.deadline <= std::time::Instant::now() + up);
     home.send(Message::SnackExpired(timer.seq));
     assert!(home.screen.snack().is_none());
     assert!(home.shows(&said), "leaving");

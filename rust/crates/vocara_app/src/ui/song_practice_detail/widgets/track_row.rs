@@ -1400,14 +1400,16 @@ fn border_overlay<'a>(color: Color) -> Element<'a, Message> {
 }
 
 /// The region's 13 px header band in `color`, holding `name` (10 px,
-/// `name_color`), rounded where the region is.
+/// `name_color`), rounded where the region is. A name longer than its clip
+/// is cut in its middle, as the lane's header cuts it: it ended in the
+/// middle of a letter.
 fn region_header<'a>(name: &str, color: Color, name_color: Color) -> Element<'a, Message> {
     container(
         studio_text(name.to_string())
             .size(type_scale::AXIS)
             .line_height(iced::Pixels(clip::HEADER_HEIGHT))
             .color(name_color)
-            .wrapping(Wrapping::None),
+            .ellipsis_middle(),
     )
     .padding(Padding::from([0, 6]))
     .width(Length::Fill)

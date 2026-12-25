@@ -203,10 +203,10 @@ Line height 16 px for 11–12 px text unless noted.
 - **Track header**: 212 px; 3 px stripe in the track colour on its left
   edge; name 12 px medium, a "⋯" menu; M/S, an 8 px-knob volume slider, and
   20 px icon buttons. Selected: `PANEL_SELECTED`.
-- **Section rows** in the arrange ("Accompaniment", "Vocal takes", "FX
+- **Section rows** in the arrange ("Backing track", "Vocal takes", "FX
   buses", "Master"): 30 px, 11 px semibold `TEXT_SECONDARY`, controls on the
   right (segmented control, ghost and pop-up buttons).
-- **Drop zone** (an empty Accompaniment or Vocal takes section): a 52 px
+- **Drop zone** (an empty Backing track or Vocal takes section): a 52 px
   box inset 14 / 10, radius 6, a 1 px dashed outline (4 on, 3 off) in
   `BORDER_STRONG`, a 14 px icon and a 12 px line in `TEXT_FAINT`; while a
   file is dragged over it, the outline `ACCENT` at 70 %, the box `ACCENT`
@@ -228,7 +228,8 @@ Line height 16 px for 11–12 px text unless noted.
   library card has a 76 px `#0F0F12` band with the project's waveform in its
   colour (or "No recordings yet") and its length (10 px `TEXT_SECONDARY` on
   a badge of the band's colour at 85 %, which it can be read on over the
-  waveform), then the title (13 px semibold) and a meta row (11 px:
+  waveform; the trash the pointer brings up at the top right is on one
+  too), then the title (13 px semibold) and a meta row (11 px:
   "Backing · 3 takes · 4 notes" in `TEXT_SECONDARY`, a relative date in
   `TEXT_FAINT`: Today, Yesterday, "Nov 24", then "Nov 24, 2025" in another
   year).
@@ -262,10 +263,10 @@ Line height 16 px for 11–12 px text unless noted.
   downloading, the line and count over a full-width progress bar with a
   secondary "Cancel" at its right, "Update now" disabled; installing, the
   spinner and "Installing… Vocara will relaunch."; failed, the `WARN_TEXT`
-  triangle and "Update failed: <why>", then "Later", "Open Download Page"
+  triangle and "Update failed: <why>", then "Later", "Open download page"
   (secondary) and "Try again" (primary); where Vocara cannot update itself,
   "Vocara can't update itself here: <why>." over the release page's URL in a
-  field well (selectable), then "Later" and "Open Download Page" (primary).
+  field well (selectable), then "Later" and "Open download page" (primary).
   Later, Escape and the barrier close it and leave a download running.
 - **First-launch question** (a confirm dialog, the refresh icon in its
   accent badge): "Check for Vocara updates automatically?", its 12 px

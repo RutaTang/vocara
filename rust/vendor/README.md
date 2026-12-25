@@ -11,6 +11,29 @@ comments) and the files named below; `LICENSE` is the upstream project's
     Upstream draws the border in place of the fill, so a translucent border
     on an opaque fill (a hovered card's coral at 60 %) showed the page
     behind the card through it instead of the card's own fill.
+  - `src/geometry.rs` cuts a path of nothing but dots (lines of no length
+    with round ends) once, and draws every dot with those triangles
+    (`dots`, `stroke_dots`). Upstream has each dot cut anew: a ten minute
+    take's four curves of the Spectrogram tab took some 90 ms at every size
+    of the chart, where the same triangles copied take some 30.
+    And what a clipped part of a frame draws lies over what the frame drew
+    before it (`Frame::paste`): upstream put it under all the frame draws
+    itself, so a level meter's track covered its level.
+  - `src/text.rs` prepares a kept text again when the bounds it is shown in
+    change (`Upload::bounds`), too. Its glyphs outside them are left out as
+    it is prepared, and upstream did not ask whether they still are: the
+    labels of a kept picture that lay past the edge of a pane were missing
+    once the pane had grown (the equalizer's axis, coming up from under the
+    dock). What else is kept (a canvas's triangles, an image's pixels) is
+    prepared whole, and drawn for the bounds, the scale and the window's
+    size of each frame.
+  - `src/triangle.rs` steps over the indices of a mesh that is out of view,
+    as it does over its vertices: upstream drew the meshes after it in the
+    same canvas with its indices.
+  - The app's tests of these (`ui/gpu.rs`) run it on the machine's GPU, or
+    where there is none on a Vulkan driver in its place:
+    `VK_DRIVER_FILES=<lavapipe's lvp_icd.json> cargo test -p vocara_app
+    gpu::`. With neither they are skipped, and say so.
   - The effects' layers (see below): `src/effect.rs` and
     `src/shader/effect.wgsl` (new), `src/layer.rs` (`Layer::effect`, an
     effect's layer merging with nothing), `src/lib.rs` (the renderer's
@@ -27,8 +50,8 @@ comments) and the files named below; `LICENSE` is the upstream project's
     anyway, no new crate).
 - `iced_tiny_skia` 0.14.1 (MIT, <https://github.com/iced-rs/iced>): the
   effects' layers: `src/effect.rs` (new; with `HardClip` and `PixelBox`,
-  public for `iced_wgpu`), `src/layer.rs` (`Layer::effect`, redrawn whole
-  in the damage), `src/lib.rs` (the same five methods; the drawing loop
+  public for `iced_wgpu`), `src/layer.rs` (`Layer::effect`), `src/lib.rs`
+  (the same five methods; the drawing loop
   moved into `draw_layers`, which draws a group's layers into an offscreen
   pixmap and composites it, or in place and puts back what lies outside
   its clip, and filters backdrops), `src/engine.rs` and `src/geometry.rs`
@@ -38,33 +61,70 @@ comments) and the files named below; `LICENSE` is the upstream project's
   before it in the layer had left, so a label after a text editor taller
   than its box (a prose field in a scroll view) was not drawn. It also
   draws an editor's text through the mask set to its clip wherever its
-  lines lie past the clip (`src/text.rs`' `editor_extent`: each line in
-  view, across its glyphs), as wgpu clips every text: upstream drew it
+  letters reach past the clip, as wgpu clips every text: upstream drew it
   unmasked when the editor's bounds lay within the clip, but an editor
   draws past them (the part of a line scrolled out above that is still in
   view), which drew across a scrolled prose field's border and caption.
-  An editor whose lines lie inside its clip (most: the clip is its own
-  box) draws unmasked, as upstream's did, sparing a window-sized fill of
-  the mask for each editor on each draw. And a frame draws only what
-  changed (`src/layer.rs`): upstream takes every raw text, every canvas
-  drawn without a cache and every effect's layer for changed, and a raw
-  text's place for its whole clip, so that any frame of the app drew nearly
-  the whole window. Raw texts are compared by their buffer, uncached
-  canvases by what they draw, a group by its layers (`same_text`,
-  `Layer::damage_all`), and a raw text takes up its glyphs' box
-  (`src/text.rs`' `ink_bounds`), inside its own clip, which upstream did
-  not hold it to: a label longer than its box ran on past it. With so
-  little drawn again, what upstream's damage leaves out would show: a
-  quad's shadow (`src/engine.rs`' `shadowed`; it was drawn past the clip
-  too), a stroke's outer half (`src/primitive.rs`) and the pixels the
-  damage's edge cuts (`src/lib.rs`, out to whole ones). `Item` and the
-  `tiny_skia` crate are exported for the app's tests of it
-  (`ui/redrawn.rs`).
+  And a frame draws only what changed (`src/layer.rs`): upstream takes
+  every raw text, every canvas drawn without a cache and every effect's
+  layer for changed, and a raw text's place for its whole clip, so that
+  any frame of the app drew nearly the whole window. Raw texts are
+  compared by their buffer, uncached canvases by what they draw, a group
+  or a clip layer by its layers (`same_text`, `Layer::damage`), a list
+  that grew or shrank from both its ends (`differing`), a layer that came
+  or went by what it draws (`Layer::drawn`: a caret's), and a raw text
+  takes up its glyphs' box (`src/text.rs`' `ink_bounds`), inside its own
+  clip, which upstream did not hold it to: a label longer than its box ran
+  on past it. A paragraph's and an editor's text take up theirs too, where
+  upstream took their lines' box: a letter shades beside it (a "g" under a
+  line as tall as its letters), and that was painted over itself, darker
+  at every change.
+
+  With so little drawn again, what upstream's damage gets wrong shows.
+  Each of these left something behind, left something out, or drew over
+  itself, and a test turns random pages into one another to hold what is
+  drawn in parts against the whole (`ui/redrawn.rs`, `ui/random_pages.rs`):
+  - `src/layer.rs`, `Layer::damage`: a text that takes another's place in
+    the list is where its own canvas has it, not where the other's did; two
+    canvases' texts are not the same where one has moved; two paragraphs or
+    editors as large as each other are not for that the same; a canvas's
+    text that ends or is centered at its point is on that side of it too,
+    and one in lines goes on below its bounds (`text_bounds`).
+    `Layer::damaged`: what is less than a point across is drawn too, a
+    backdrop filter in one go with all it reads, and no more than a window's
+    worth however many parts have moved (`add`).
+  - `src/engine.rs`: a quad's shadow is drawn inside the clip and counts as
+    its place (`shadowed`); a clip holds whole pixels, those whose centers
+    it holds, as wgpu's scissor takes them (`within`); what is drawn beside
+    a part is told by all it may shade: a stroke's sharp corners and square
+    ends, a turned picture's corners, a canvas's text; and the mask is set
+    for what a clip cuts alone (`ClipMask`).
+  - `src/geometry.rs`: a canvas's text is cut to its canvas, as wgpu's.
+  - `src/raster.rs`: a picture lies on its bounds, not on a whole pixel of
+    its own, which drawn large takes up many.
+  - `src/effect.rs`, `HardClip::mask`: the pixels a clip holds are read off
+    the whole shape, whichever of them are asked for.
+  - `src/primitive.rs`: a stroke's outer half; `src/lib.rs`: the pixels the
+    damage's edge cuts, out to whole ones.
+
+  `Item` and the `tiny_skia` crate are exported for the app's tests of it.
+  Upstream cuts nothing `Frame::with_clip` draws to its region, and this
+  only its texts.
 - `iced_renderer` 0.14.0 (MIT, <https://github.com/iced-rs/iced>):
   `src/lib.rs` exports `iced_tiny_skia` as it does `iced_wgpu`, and
   `src/effects.rs` (new) is the `Effects` trait the app's widgets call,
   implemented by both renderers and by the fallback renderer that is
   `iced::Renderer`, and `BackdropFilter`.
+- `iced_graphics` 0.14.0 (MIT, <https://github.com/iced-rs/iced>):
+  `src/text.rs`' `align` lays a single line that reads from the right
+  (Arabic, Hebrew) out again in a room of its own width, as it does several
+  lines and a line without an alignment. Upstream finds that it must, and
+  forgets it as it clears the line's alignment: the line stayed where it was
+  laid out, at the right end of the room it was measured in, and was drawn
+  there, past the edge of what it was in. A centered lyric line was not
+  shown, a take's name stood on the next one's strip, and on a canvas, whose
+  room has no end, a debug build panicked. The app's tests of it are in
+  `ui/right_to_left.rs`.
 - `cosmic-text` 0.15.0 (MIT OR Apache-2.0,
   <https://github.com/pop-os/cosmic-text>; `LICENSE-MIT` and
   `LICENSE-APACHE` its own; only `src`, the manifests, the licenses and
@@ -333,9 +393,11 @@ bounding box, inside a clip layer) through a mask, which rounds within one
 8-bit step of drawing it unmasked.
 
 Moving to a new iced release: re-check whether upstream composites the
-border over the fill, and drop that patch if it does; carry the effects'
-layers over (upstream has neither), keeping the three renderers' drawing
-loops as upstream's with the effects' branches added.
+border over the fill, and drop that patch if it does; and whether its
+`align` keeps `needs_relayout` for a line that reads from the right, and
+drop `iced_graphics` if it does; carry the effects' layers over (upstream
+has neither), keeping the three renderers' drawing loops as upstream's with
+the effects' branches added.
 
 Moving iced_winit to a new release: carry the new modules and the marked
 lines over (`src/pass.rs`'s test reads off `src/lib.rs` that it goes

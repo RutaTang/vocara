@@ -151,7 +151,8 @@ fn a_new_practice_opens_and_its_card_waits_at_home() {
 
     click(&mut app, "New practice");
     assert_eq!(app.dialogs(), 1, "the prompt covers the window");
-    assert!(shows(&app, "New song practice"));
+    // Titled as the button on Home beneath it, so told by its field's label.
+    assert!(shows(&app, "Title"));
     assert!(shows(&app, "Create"));
     let task = app.update(app::Message::Dialog(confirm_dialog::Message::Input(
         "Bohemian Rhapsody".into(),
@@ -259,7 +260,7 @@ fn escape_on_the_question_answers_nothing() {
 }
 
 // The update dialog goes through the app's dialog stack: it covers the drag
-// bar, holds the keyboard, and Open Download Page keeps it up.
+// bar, holds the keyboard, and Open download page keeps it up.
 #[test]
 fn the_update_dialog_covers_the_window() {
     let mut app = boot(Arc::new(Library::in_memory()), newer_release);
@@ -275,7 +276,7 @@ fn the_update_dialog_covers_the_window() {
 
     click(&mut app, "Download");
     // Its task would open the browser: not run here.
-    for message in clicked(&mut app, "Open Download Page") {
+    for message in clicked(&mut app, "Open download page") {
         let _ = app.update(message);
     }
     assert_eq!(app.dialogs(), 1, "it stays open: its URL is the fallback");

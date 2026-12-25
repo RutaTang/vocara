@@ -2407,9 +2407,9 @@ mod tests {
 
     #[test]
     fn a_segmented_control_selects_the_others_only() {
-        let options = [(1u8, "Accompaniment"), (2u8, "Original")];
+        let options = [(1u8, "Backing track"), (2u8, "Original")];
         let mut ui = iced_test::simulator(Element::from(segmented(&options, 1, Msg::Pick)));
-        ui.click("Accompaniment").expect("the selected segment");
+        ui.click("Backing track").expect("the selected segment");
         ui.click("Original").expect("the other segment");
         assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![Msg::Pick(2)]);
         // The selected segment's fill, 2 px in.

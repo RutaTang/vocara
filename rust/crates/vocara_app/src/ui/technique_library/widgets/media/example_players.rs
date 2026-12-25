@@ -239,7 +239,8 @@ impl ExamplePlayers {
                 request.map(Report::Window)
             }
             Message::Tick => {
-                let mut report = None;
+                // The window's comes first: a position is back with the next.
+                let (mut position, mut window) = (None, None);
                 for (key, player) in &mut self.entries {
                     if !player.needs_tick() {
                         continue;
@@ -248,15 +249,22 @@ impl ExamplePlayers {
                         ExamplePlayer::Audio(p) => {
                             let at = p.update(audio::Message::Tick, play_blocked);
                             if analyzed == Some(key.id.as_str()) {
-                                report = at.or(report);
+                                position = at.or(position);
                             }
                         }
                         ExamplePlayer::Video(p) => {
-                            let _ = p.update(video::Message::Tick, players, play_blocked);
+                            let request = p.update(video::Message::Tick, players, play_blocked);
+                            window = request.or(window);
+                            // One that failed leaves the keyboard to the next.
+                            if !p.has_player() && self.keyboard.as_ref() == Some(key) {
+                                self.keyboard = None;
+                            }
                         }
                     }
                 }
-                report.map(Report::Position)
+                window
+                    .map(Report::Window)
+                    .or(position.map(Report::Position))
             }
         }
     }

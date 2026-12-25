@@ -705,6 +705,51 @@ fn focus_on_screen(ui: &mut PanelUi, state: &LyricsPanelState, vm: &Vm, label: &
     with_data!(vm, data, { ui.on_screen(focus_view(state, data), label) })
 }
 
+// A line that reads from the right was not drawn in Focus unless it wrapped:
+// it lay past the right edge of its row (`ui/right_to_left.rs`).
+#[test]
+fn focus_shows_the_lines_that_read_from_the_right() {
+    use crate::ui::core::widgets::animated::testing::Frames;
+
+    let size = Size::new(900.0, 600.0);
+    let words = ["שיר ראשון", "مرحبا بالعالم", "מרחק two", "line four"];
+    for timed in [true, false] {
+        let line = |i: usize| LyricLine::new(words[i], timed.then_some(i as i64 * 1000));
+        let mut vm = Vm::reading((0..words.len()).map(line).collect());
+        vm.focus = true;
+        vm.position_ms = 1500;
+        let mut state = LyricsPanelState::new();
+        with_data!(vm, data, {
+            let _ = state.sync_requests(&data);
+        });
+        let state = state;
+        let windows = [Some(Frames::in_software(size)), Frames::on_a_gpu(size)];
+        for mut frames in windows.into_iter().flatten() {
+            with_data!(vm, data, {
+                frames.frame(focus_view(&state, data), &[], std::time::Instant::now());
+            });
+            for words in words {
+                let mut op = Selector::find(words);
+                with_data!(vm, data, {
+                    let view = focus_view(&state, data);
+                    frames.operate(view, &mut operation::black_box(&mut op));
+                });
+                let Outcome::Some(Some(found)) = op.finish() else {
+                    panic!("{words} is there");
+                };
+                let row = found.bounds();
+                // Across its middle, as wide as the shortest of them.
+                let middle = Point::new(row.center_x() - 30.0, row.y);
+                let end = Point::new(row.center_x() + 30.0, row.y + row.height);
+                assert!(frames.ink(middle, end) > 0x40, "{words} is shown");
+                let edge = Point::new(row.x + row.width - 100.0, row.y);
+                let end = Point::new(size.width, row.y + row.height);
+                assert!(frames.ink(edge, end) < 0x40, "{words} is centered");
+            }
+        }
+    }
+}
+
 // The panel dimmed the lines sung; Focus lit the lines with a time and
 // dimmed those without, so in a synced song its past and future read the
 // same. Both now show where the song is (`DESIGN.md`, Lyrics): the
@@ -962,19 +1007,15 @@ fn a_drop_of_a_song_and_its_lyrics_imports_the_lyrics() {
         let at = Point::new(150.0, 400.0);
         drop_on(&mut ui, right_panel(&state, data), at, &paths)
     });
-    let import = |path: &str| {
-        vec![Message::ImportLyricsFromFile(
-            path.into(),
-            LyricsFileVia::Dropped,
-        )]
-    };
-    assert_eq!(dropped, import("/tmp/song.lrc"));
+    let import = |path: &str, via| vec![Message::ImportLyricsFromFile(path.into(), via)];
+    let first = import("/tmp/song.lrc", LyricsFileVia::DroppedWithOthers);
+    assert_eq!(dropped, first);
     // With none in it, its first file, to be told what to drop instead.
     let dropped = with_data!(vm, data, {
         let at = Point::new(150.0, 400.0);
         drop_on(&mut ui, right_panel(&state, data), at, &paths[..1])
     });
-    assert_eq!(dropped, import("/tmp/song.wav"));
+    assert_eq!(dropped, import("/tmp/song.wav", LyricsFileVia::Dropped));
 }
 
 // Focus opened from the editor showed the saved lyrics, not the edits: a
@@ -1482,7 +1523,9 @@ fn sync_times_read_minutes_seconds_and_hundredths() {
     assert_eq!(sync_time(0), "0:00.00");
     assert_eq!(sync_time(61_234), "1:01.23");
     assert_eq!(sync_time(3_599_999), "59:59.99");
-    assert_eq!(sync_time(6_000_000), "100:00.00");
+    // As the ruler above them counts: this read "100:00.00".
+    assert_eq!(sync_time(6_000_000), "1:40:00.00");
+    assert_eq!(sync_time(-5), "0:00.00");
 }
 
 #[test]
@@ -1954,6 +1997,69 @@ fn the_notes_tab_counts_the_notes_it_lists() {
     );
 }
 
+/// The notes and the techniques had one scroll position between them: one
+/// scrolled to its end, the other opened at its end. Each is where it was
+/// left, over a look at the lyrics too, and another take's start at the top.
+#[test]
+fn the_notes_and_the_techniques_are_each_found_where_they_were_left() {
+    let many = |id: &str| {
+        let mut take = annotated_take(AudioTrackKind::Vocal);
+        take.id = id.into();
+        take.notes = (0..30)
+            .map(|i| PracticeNote {
+                id: format!("n{i}"),
+                content: format!("note {i}"),
+                ..take.notes[0].clone()
+            })
+            .collect();
+        take.technique_markers = (0..30)
+            .map(|i| TechniqueMarker {
+                id: format!("m{i}"),
+                technique_name: format!("technique {i}"),
+                ..take.technique_markers[0].clone()
+            })
+            .collect();
+        take
+    };
+    let mut vm = Vm::reading(twelve_lines());
+    vm.tab = RightTab::Notes;
+    vm.track = Some(many("t1"));
+    let state = LyricsPanelState::new();
+    let mut ui = PanelUi::new(Size::new(300.0, 600.0));
+    let shows = |ui: &mut PanelUi, vm: &Vm, label: &str| {
+        with_data!(vm, data, { ui.on_screen(right_panel(&state, data), label) })
+    };
+    assert!(shows(&mut ui, &vm, "note 0"));
+    let to_the_end = [
+        Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::new(150.0, 300.0),
+        }),
+        Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Pixels {
+                x: 0.0,
+                y: -100_000.0,
+            },
+        }),
+    ];
+    with_data!(vm, data, {
+        let _ = ui.run(right_panel(&state, data), to_the_end);
+    });
+    assert!(shows(&mut ui, &vm, "note 29") && !shows(&mut ui, &vm, "note 0"));
+
+    vm.tab = RightTab::Techniques;
+    assert!(shows(&mut ui, &vm, "technique 0"), "opened scrolled");
+    vm.tab = RightTab::Lyrics;
+    assert!(shows(&mut ui, &vm, "line 0"));
+    vm.tab = RightTab::Notes;
+    assert!(shows(&mut ui, &vm, "note 29"), "lost its place");
+    vm.tab = RightTab::Techniques;
+    assert!(shows(&mut ui, &vm, "technique 0"), "took the notes\u{2019}");
+
+    vm.tab = RightTab::Notes;
+    vm.track = Some(many("t2"));
+    assert!(shows(&mut ui, &vm, "note 0"), "another take\u{2019}s");
+}
+
 #[test]
 fn the_techniques_tab_counts_the_takes_markers_as_notes_counts_notes() {
     // Notes had a count after its tab; Techniques had none. (No notes, so a
@@ -2146,10 +2252,9 @@ fn the_sync_list_stamps_the_line_tapped_and_shows_its_times() {
     sync(&mut ui, &mut state, &vm);
     assert!(bounds_of(&mut ui, &state, &vm, "1:01.23").is_some());
     assert!(bounds_of(&mut ui, &state, &vm, "—").is_some());
-    // Stopped at the start: no line is sung there.
-    for label in ["line 3", "Tap"] {
-        assert!(tap_label(&mut ui, &state, &vm, label).is_empty(), "{label}");
-    }
+    // Stopped at the start: no line is sung there (the page tells a click on
+    // a line).
+    assert!(tap_label(&mut ui, &state, &vm, "Tap").is_empty());
     vm.running = true;
     assert_eq!(
         tap_label(&mut ui, &state, &vm, "line 3"),
@@ -2349,4 +2454,20 @@ fn the_readers_ease_out_over_320_ms_and_the_sync_list_eases_over_200() {
         reader,
         Some(PanelRequest::Reveal { motion, .. }) if motion == ScrollMotion::READER
     ));
+}
+
+// Pressed with the other button down too, a card opened its menu under the
+// click it was taking.
+#[test]
+fn a_held_card_has_the_pointer_alone() {
+    use crate::ui::core::widgets::gesture::testing::assert_held_alone;
+    assert_held_alone(Size::new(300.0, 40.0), &[Point::new(150.0, 12.0)], || {
+        let menu = Message::SetLyricsFocus(true);
+        tap_tile(
+            text("A note").into(),
+            ltrb(10.0, 5.0, 5.0, 5.0),
+            vec![Message::TogglePlay],
+            menu,
+        )
+    });
 }

@@ -2295,7 +2295,9 @@ fn label_text(
 
 /// `_FreqAxisPainter`: the frequency axis — `1 kHz`, `2 kHz`, … in
 /// `TEXT_FAINT` ([`khz_label`]), right-aligned 6 px from its edge at each
-/// kHz's height.
+/// kHz's height; one at the very top hangs from it, as the first and the
+/// last under a spectrum keep inside its sides ([`freq_axis_labels`]). The
+/// Mac's renderer cuts a canvas's text at its edge, and "5 kHz" in half.
 struct FreqAxisPainter {
     max_hz: f64,
 }
@@ -2320,12 +2322,16 @@ impl<M> canvas::Program<M> for FreqAxisPainter {
             let mut hz = 1000.0;
             while hz <= self.max_hz {
                 let y = f64::from(size.height) * (1.0 - hz / self.max_hz);
+                let (y, align_y) = match y as f32 {
+                    y if y < type_scale::AXIS / 2.0 => (0.0, Vertical::Top),
+                    y => (y, Vertical::Center),
+                };
                 frame.fill_text(label_text(
                     khz_label(round_to_i64(hz / 1000.0)),
-                    Point::new(size.width - 6.0, y as f32),
+                    Point::new(size.width - 6.0, y),
                     Studio::TEXT_FAINT,
                     Alignment::Right,
-                    Vertical::Center,
+                    align_y,
                 ));
                 hz += 1000.0;
             }

@@ -586,7 +586,7 @@ impl SelfUpdate {
             s.generation += 1;
             s.phase = Phase::Idle;
         }
-        DiagnosticsLog::instance().log("update", "download cancelled");
+        DiagnosticsLog::instance().log("update", "download canceled");
         self.inner.notify();
         true
     }

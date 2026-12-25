@@ -723,6 +723,7 @@ fn a_library_snack_bar_waits_behind_it() {
     assert!(shows(&app, DELETE_FAILED), "the technique's stays up");
     assert!(!shows(&app, LIBRARY_CREATE_FAILED), "the library's waits");
 
+    let freed = std::time::Instant::now();
     time_up(&mut app);
     assert!(
         shows(&app, LIBRARY_CREATE_FAILED),
@@ -730,10 +731,10 @@ fn a_library_snack_bar_waits_behind_it() {
     );
     assert!(!shows(&app, DELETE_FAILED));
     let timer = app.snack_timer().expect("its timer runs");
-    // It was handed over the moment it was shown: all of its time is
-    // ahead, from the end of its entrance.
+    // It was handed over the moment it was shown: all of its time was
+    // ahead then, from the end of its entrance.
     assert!(
-        timer.deadline >= std::time::Instant::now() + SNACK_DURATION,
+        timer.deadline >= freed + crate::ui::snack::TRANSITION + SNACK_DURATION,
         "for all of its time"
     );
 

@@ -1043,6 +1043,10 @@ pub(super) struct Core {
     /// The selected clip within the selected lane (for per-clip actions
     /// like delete). `None` when the lane is selected via its header.
     selected_clip_id: Option<String>,
+    /// The lanes that lay beside the selected one as it went, nearest first
+    /// ([`lanes_nearest`]): what is selected in its place
+    /// ([`Self::ensure_selection`]).
+    beside_the_gone: Vec<String>,
     /// The bus whose strip is selected for FX editing in the inspector.
     selected_bus_id: Option<String>,
     /// Bumped by every selection the user makes (even one re-picking what is
@@ -1161,6 +1165,13 @@ impl Core {
 
     /// `_practice = next`: a new identity, as every Dart assignment was.
     fn set_practice(&mut self, practice: SongPractice) {
+        if let (Some(selected), Some(old)) = (&self.selected_track_id, &self.practice) {
+            if !lanes(&practice).any(|id| id == selected) {
+                if let Some(near) = lanes_nearest(old, selected) {
+                    self.beside_the_gone = near;
+                }
+            }
+        }
         self.practice = Some(Arc::new(practice));
     }
 
@@ -1458,8 +1469,10 @@ impl Core {
         }
     }
 
-    /// Keeps the selection on a lane that exists and is on screen. Returns
-    /// whether it moved the selected take, so a caller can fetch the
+    /// Keeps the selection on a lane that exists and is on screen: of one
+    /// that went, on the lane below, or above where it was the last. (It went
+    /// to the first lane, the backing, wherever the deleted take had been.)
+    /// Returns whether it moved the selected take, so a caller can fetch the
     /// analysis the dock and inspector show for it (they only compute when
     /// asked).
     fn ensure_selection(&mut self, play_reference: bool) -> bool {
@@ -1495,6 +1508,7 @@ impl Core {
             ids.push(b.id.clone());
         }
         ids.extend(practice.active_vocal_tracks().iter().map(|t| t.id.clone()));
+        let beside = std::mem::take(&mut self.beside_the_gone);
         if let Some(sel) = self.selected_track_id.clone() {
             if ids.contains(&sel) {
                 if let Some(clip) = self.selected_clip_id.clone() {
@@ -1509,7 +1523,8 @@ impl Core {
                 return false;
             }
         }
-        let next = ids.first().cloned();
+        let beside = beside.iter().find(|id| ids.contains(id));
+        let next = beside.or(ids.first()).cloned();
         let moved = next != self.selected_track_id;
         self.selected_track_id = next;
         self.selected_clip_id = None;
@@ -1573,6 +1588,32 @@ impl Core {
         self.notify();
         error.and(outcome.err())
     }
+}
+
+/// The ids of `p`'s lanes as the page lists them: the backing's (both, of
+/// which it shows one), then the takes of the interpretation on screen.
+fn lanes(p: &SongPractice) -> impl Iterator<Item = &str> {
+    let takes = p.vocal_tracks.iter().filter(|t| p.lists_take(t));
+    p.accompaniment
+        .iter()
+        .chain(&p.reference)
+        .chain(takes)
+        .map(|t| t.id.as_str())
+}
+
+/// The other lanes of `p`, from lane `id` on: those below it, then those
+/// above it from the nearest up. `None` where it is no lane of `p`.
+fn lanes_nearest(p: &SongPractice, id: &str) -> Option<Vec<String>> {
+    let all: Vec<&str> = lanes(p).collect();
+    let at = all.iter().position(|lane| *lane == id)?;
+    let above = all[..at].iter().rev();
+    Some(
+        all[at + 1..]
+            .iter()
+            .chain(above)
+            .map(|lane| lane.to_string())
+            .collect(),
+    )
 }
 
 /// Whether `a` and `b` agree on every field of the practice's own row but
@@ -1807,6 +1848,7 @@ impl SongPracticeDetailViewModel {
             separation_cancelled: false,
             selected_track_id: None,
             selected_clip_id: None,
+            beside_the_gone: Vec::new(),
             selected_bus_id: None,
             user_selections: 0,
             backing_detour: None,

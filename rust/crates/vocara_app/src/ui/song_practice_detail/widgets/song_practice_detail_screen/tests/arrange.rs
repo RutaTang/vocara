@@ -224,44 +224,47 @@ fn asked(h: &mut Harness, track: &str, action: TrackAction) -> Dialog {
 }
 
 // A take's lane menu spoke of a "track" where the rest of the page says
-// take: "Rename track", "This removes the track…".
+// take ("Rename track", "This removes the track…"), and the backing track's
+// and the original's of a "track", which did not say which.
 #[test]
-fn a_takes_rename_and_delete_say_take_and_the_backings_say_track() {
+fn a_lanes_rename_and_delete_call_it_what_it_is() {
     let mut p = practice(vec![take("t1", "Take 1")]);
     p.accompaniment = Some(Arc::new(backing()));
+    p.reference = Some(Arc::new(AudioTrack {
+        id: "ref".into(),
+        kind: AudioTrackKind::Reference,
+        ..backing()
+    }));
     let mut h = Harness::open(Setup {
         practice: p,
         ..Setup::default()
     });
-    let Dialog::Prompt(rename) = asked(&mut h, "t1", TrackAction::Rename) else {
-        panic!("a prompt");
-    };
-    assert_eq!(
-        (rename.title.as_str(), rename.hint.as_str()),
-        ("Rename take", "Take name")
-    );
-    let Dialog::Confirm(delete) = asked(&mut h, "t1", TrackAction::Delete) else {
-        panic!("a confirmation");
-    };
-    assert_eq!(
-        delete.body.as_deref(),
-        Some("This removes the take and its audio. This cannot be undone.")
-    );
-    let Dialog::Prompt(rename) = asked(&mut h, "acc", TrackAction::Rename) else {
-        panic!("a prompt");
-    };
-    assert_eq!(
-        (rename.title.as_str(), rename.hint.as_str()),
-        ("Rename track", "Track name")
-    );
-    let Dialog::Confirm(delete) = asked(&mut h, "acc", TrackAction::Delete) else {
-        panic!("a confirmation");
-    };
     // A backing has no notes to lose.
-    assert_eq!(
-        delete.body.as_deref(),
-        Some("This removes the track and its audio file. This cannot be undone.")
-    );
+    for (id, title, hint, goes) in [
+        ("t1", "Rename take", "Take name", "the take and its audio"),
+        (
+            "acc",
+            "Rename backing track",
+            "Name",
+            "the backing track and its audio file",
+        ),
+        (
+            "ref",
+            "Rename original",
+            "Name",
+            "the original and its audio file",
+        ),
+    ] {
+        let Dialog::Prompt(rename) = asked(&mut h, id, TrackAction::Rename) else {
+            panic!("a prompt");
+        };
+        assert_eq!((rename.title.as_str(), rename.hint.as_str()), (title, hint));
+        let Dialog::Confirm(delete) = asked(&mut h, id, TrackAction::Delete) else {
+            panic!("a confirmation");
+        };
+        let body = format!("This removes {goes}. This cannot be undone.");
+        assert_eq!(delete.body, Some(body));
+    }
 }
 
 // Extracting over an imported backing deletes it, and extracting again
@@ -289,9 +292,9 @@ fn extracting_over_a_backing_says_what_goes_and_that_it_cannot_be_undone() {
             panic!("a confirmation");
         };
         let title = if extracted {
-            "Re-extract the backing?"
+            "Re-extract the backing track?"
         } else {
-            "Extract the backing?"
+            "Extract the backing track?"
         };
         assert_eq!(extract.title, title);
         assert_eq!(super::says_no_undo(&extract), imported, "{title}");
@@ -2327,4 +2330,58 @@ fn a_clip_held_still_stays_where_it_is_while_the_song_plays_on() {
     plays_to(&mut h, 33_000);
     assert_eq!(view(&h), 33_000 - 1_150);
     run(&mut h, &mut ui, vec![release()]);
+}
+
+// "+ New bus" under twenty takes added its lane where the list had not
+// scrolled to, and its strip where the mixer had not: nothing showed that
+// there was one. So did "New take", and a bus's Duplicate.
+#[test]
+fn what_is_added_to_the_arrange_scrolls_into_view() {
+    use iced_test::selector;
+    let takes = (1..=20).map(|n| take(&format!("t{n}"), &format!("Take {n}")));
+    let mut h = Harness::open(Setup {
+        practice: practice(takes.collect()),
+        ..Setup::default()
+    });
+    let desk = |m| Message::Dock(bottom_dock::Message::Mixer(m));
+    h.send(Message::Dock(bottom_dock::Message::ShowDockTab(
+        DockTab::Mixer,
+    )));
+    // The lists `name` is all in view in: the lanes over the dock, and the
+    // mixer in it.
+    let shown = |ui: &mut LiveUi, h: &Harness, name: &str| -> (bool, bool) {
+        let dock = h.find("Mixer").expect("the dock's tab").bounds().y;
+        let inspector = h.find("Inspector").expect("the inspector").bounds();
+        let named = ui.find_all(h.screen.view(), name.to_string());
+        // Where each is, scrolled, unless its list cuts it.
+        let whole = |t: &selector::Text| {
+            let seen = t.visible_bounds()?;
+            (seen.size() == t.bounds().size()).then_some(seen)
+        };
+        let at: Vec<iced::Rectangle> = named.iter().filter_map(whole).collect();
+        (
+            at.iter().any(|b| b.y < dock && b.x > inspector.x + 250.0),
+            at.iter().any(|b| b.y > dock),
+        )
+    };
+    for (name, message) in [
+        ("Bus 1", Message::NewBus),
+        ("Take 21", Message::NewTake),
+        ("Bus 2", desk(mixer_strip::Message::CreateBus)),
+        ("Bus 1 copy", Message::BusMenu(BusAction::Duplicate)),
+    ] {
+        if matches!(message, Message::BusMenu(_)) {
+            let first = h.practice().fx_buses[0].id.clone();
+            h.send(Message::OpenBusMenu(first));
+        }
+        let mut step = h.screen.handle(message);
+        let task = std::mem::replace(&mut step.update.task, Task::none());
+        h.absorb(step);
+        // Both lists at their start.
+        let mut ui = LiveUi::new(h.size);
+        assert_eq!(shown(&mut ui, &h, name), (false, false), "{name}, as added");
+        ui.perform(h.screen.view(), task);
+        assert_eq!(shown(&mut ui, &h, name), (true, true), "{name}");
+        h.settle();
+    }
 }

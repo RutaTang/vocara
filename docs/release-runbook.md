@@ -218,7 +218,7 @@ reads (0.2 and 0.3 ignore `dmg` and keep offering the release page). The
 `dmg` entry is the published asset's address, exact size and SHA-256,
 measured on the very file the release job attaches and cross-checked against
 what the build job measured. A release whose manifest has no usable `dmg`
-is still offered, with "Open Download Page". v0.1.0 reads this repository's
+is still offered, with "Open download page". v0.1.0 reads this repository's
 releases API instead (the release's tag, page and body), which answers
 without a login now that the repository is public.
 

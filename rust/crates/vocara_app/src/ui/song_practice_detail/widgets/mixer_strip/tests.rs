@@ -2110,3 +2110,31 @@ fn a_mixer_fader_says_a_double_click_resets_it() {
         &format!("{FADER_TIP}\n{RESET_HINT}")
     ));
 }
+
+// Such a name lay past its strip's right edge, on the next one's
+// (`ui/right_to_left.rs`).
+#[test]
+fn a_name_that_reads_from_the_right_lies_on_its_strip() {
+    use crate::ui::core::widgets::animated::testing::Frames as Window;
+    let words = ["مرحبا", "שיר", "Take 3"];
+    let named = |(n, name): (usize, &&str)| {
+        let mut take = (*take(n)).clone();
+        take.display_name = name.to_string();
+        Arc::new(take)
+    };
+    let tracks: Vec<_> = words.iter().enumerate().map(named).collect();
+    let windows = [Some(Window::in_software(STRIP)), Window::on_a_gpu(STRIP)];
+    for mut window in windows.into_iter().flatten() {
+        window.frame(desk(&tracks, &[], true).view(), &[], Instant::now());
+        let mut ui = simulator(STRIP, desk(&tracks, &[], true).view());
+        for name in words {
+            let at = text_at(&mut ui, name, 0).expect("its name");
+            let row = |from: f32, to: f32| {
+                window.ink(Point::new(from, at.y), Point::new(to, at.y + at.height))
+            };
+            assert!(row(at.x, at.x + at.width) > 0x80, "{name} at {at:?}");
+            let beside = at.x + at.width + 2.0;
+            assert!(row(beside, beside + 12.0) < 0x80, "nothing beside {name}");
+        }
+    }
+}

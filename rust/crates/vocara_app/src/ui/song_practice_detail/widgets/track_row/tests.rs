@@ -966,6 +966,35 @@ fn a_clips_name_ends_at_its_clips_edge() {
     assert_eq!(differs(end..WINDOW.width as usize), None);
 }
 
+// On a clip narrower than its name, the name ended in the middle of a letter
+// with nothing to say that there was more of it.
+#[test]
+fn a_name_longer_than_its_clip_is_cut_in_its_middle() {
+    use iced_test::selector::Candidate;
+    let track = clips_take(&[("c1".to_string(), 0), ("c2".to_string(), 5000)]);
+    let name = "Second verse copy";
+    let drawn = |viewport_ms| {
+        let row = track_row(&track, name, viewport_ms, 0, |m: Message| m);
+        LiveUi::new(WINDOW).find_all(row, |candidate: Candidate<'_>| match candidate {
+            Candidate::Text {
+                content, bounds, ..
+            } if bounds.x > TRACK_HEADER_W && content.starts_with("Se") => {
+                Some(content.to_string())
+            }
+            _ => None,
+        })
+    };
+    // 178 px wide, one of them in view, then 59. A text says what it holds,
+    // then what it shows of it.
+    assert_eq!(drawn(3300), [name]);
+    let both = drawn(10_000);
+    let [whole, cut, ..] = &both[..] else {
+        panic!("{both:?}");
+    };
+    assert!(cut.contains('\u{2026}') && cut.ends_with('y'), "{cut}");
+    assert_eq!((both.len(), whole.as_str()), (4, name));
+}
+
 #[test]
 fn a_fader_tick_leaves_the_clips_waveforms_cached() {
     // A fader tick copies the take and its clips; the clip's waveform cache
@@ -1514,4 +1543,30 @@ fn a_long_header_name_keeps_its_end_and_shows_whole_in_a_tooltip() {
     let window = Size::new(400.0, 120.0);
     assert!(shows_tip(window, Point::new(20.0, 7.0), header(name)));
     assert!(!shows_tip(window, Point::new(10.0, 7.0), header("Bus 1")));
+}
+
+// The take's menu opened under the lane being dragged, and its barrier took
+// the release: the lane followed the pointer with no button held.
+#[test]
+fn another_button_leaves_a_dragged_lane_be() {
+    use crate::ui::core::widgets::held_modifiers::track as root;
+    use crate::ui::core::widgets::one_button;
+    one_button::let_go();
+    let track = leaked(clips_take(&[("a".into(), 4000)]));
+    let view = || root(row_of(track).reorderable(true));
+    let mut ui = LiveUi::new(WINDOW);
+    ui.point_at(Point::new(100.0, 20.0));
+    assert!(ui.run(view(), [press()]).is_empty());
+    assert_eq!(hold(&mut ui, view), vec![Message::LaneDragStart]);
+    let right = |down: bool| {
+        Event::Mouse(if down {
+            mouse::Event::ButtonPressed(mouse::Button::Right)
+        } else {
+            mouse::Event::ButtonReleased(mouse::Button::Right)
+        })
+    };
+    let meanwhile = [move_to(110.0, 60.0), right(true), right(false)];
+    assert!(ui.run(view(), meanwhile).is_empty());
+    assert_eq!(ui.run(view(), [release()]), vec![Message::LaneDragEnd]);
+    assert!(ui.run(view(), [move_to(110.0, 20.0)]).is_empty());
 }

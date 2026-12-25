@@ -86,9 +86,9 @@ use crate::ui::core::widgets::held_modifiers;
 use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::keyboard_back::{self, Asked};
 use crate::ui::core::widgets::keyed::keyed;
-use crate::ui::core::widgets::last_press;
 use crate::ui::core::widgets::slide::{cupertino, inert, slide};
 use crate::ui::core::widgets::toolbar;
+use crate::ui::core::widgets::{last_press, one_button};
 use crate::ui::home::widgets::update_notice::open_url_task;
 use crate::ui::snack::SnackEvent;
 use crate::ui::{home, settings, song_practice_detail, technique_library};
@@ -241,7 +241,7 @@ pub enum Message {
     /// logout: `NSApplication.terminate:`, see
     /// [`vocara_services::quit_request`]).
     QuitRequested,
-    /// The app menu's Preferences… (⌘,): show Settings
+    /// The app menu's Settings… (⌘,): show Settings
     /// ([`vocara_services::app_menu::PreferencesRequests`]).
     PreferencesRequested,
     /// The quit guard finished its work: exit, once what it could not save
@@ -468,7 +468,7 @@ impl Running {
                     .find(|(_, (id, _))| id == below)
                 {
                     slots[place + 1] = slide(focus_scope(covered.view(id)), secondary)
-                        .inert()
+                        .covered()
                         .into();
                 }
                 slots[depth] = slide(focus_scope(page.view(top)), primary)
@@ -602,6 +602,7 @@ impl App {
         // own settles around, which kept the first click on a deep-linked
         // page's Back where the last app's Back had been clicked.
         last_press::forget();
+        one_button::let_go();
         let app = App {
             boot,
             window: None,
@@ -761,7 +762,11 @@ impl App {
                 }
                 _ => Task::none(),
             },
-            Message::DragWindow => self.window.map_or_else(Task::none, window::drag),
+            Message::DragWindow => {
+                // The drag takes the button's release (`one_button`).
+                one_button::let_go();
+                self.window.map_or_else(Task::none, window::drag)
+            }
             Message::ToggleMaximize => self.window.map_or_else(Task::none, window::toggle_maximize),
             Message::ScreenshotDue => match self.window {
                 Some(id) => window::screenshot(id).map(Message::Screenshot),
@@ -1503,7 +1508,7 @@ fn quit_requests() -> impl iced::futures::Stream<Item = ()> {
     })
 }
 
-/// The app menu's Preferences… (⌘,), which the menu's app target hands to
+/// The app menu's Settings… (⌘,), which the menu's app target hands to
 /// [`PreferencesRequests::global`], as a quit comes.
 fn preferences_requests() -> impl iced::futures::Stream<Item = ()> {
     iced::futures::stream::unfold(
@@ -1512,7 +1517,7 @@ fn preferences_requests() -> impl iced::futures::Stream<Item = ()> {
     )
 }
 
-/// Whether Preferences… opens Settings now, as Home's gear does: not while
+/// Whether Settings… opens Settings now, as Home's gear does: not while
 /// a dialog is up (nothing beneath one takes a click), nor over a page that
 /// holds the window (a video's fullscreen, the song page while a take is
 /// recorded or saved), nor a second time over Settings.

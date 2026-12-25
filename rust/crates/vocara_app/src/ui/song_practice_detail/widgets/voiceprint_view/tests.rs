@@ -1291,6 +1291,28 @@ fn the_pitch_tab_hands_its_lane_the_subject_span() {
     assert_eq!(subject.id, lane.id);
 }
 
+// A Mac's renderer cuts a canvas's text at its edge: of "5 kHz", centered on
+// the top of the spectrogram, only the lower half showed.
+#[test]
+fn the_top_frequency_is_written_inside_the_axis() {
+    use crate::ui::core::widgets::animated::testing::Frames;
+
+    let mut window = Frames::new(Size::new(AXIS_WIDTH, 140.0));
+    let axis = canvas_widget(FreqAxisPainter { max_hz: 5000.0 })
+        .width(AXIS_WIDTH)
+        .height(100);
+    let view: Element<'_, ()> = iced::widget::column![Space::new().height(20), axis].into();
+    window.frame(view, &[], iced::time::Instant::now());
+    let ink =
+        |top: f32, bottom: f32| window.ink(Point::new(0.0, top), Point::new(AXIS_WIDTH, bottom));
+    assert_eq!(ink(0.0, 20.0), 0, "nothing above the axis");
+    assert!(ink(20.0, 24.0) > 0x40, "the top label's upper half");
+    assert!(
+        ink(36.0, 40.0) > 0x40,
+        "the next one's, centered on its line"
+    );
+}
+
 #[test]
 fn the_khz_labels_sit_on_their_frequencies() {
     let labels = freq_axis_labels(5000.0, 500.0);
