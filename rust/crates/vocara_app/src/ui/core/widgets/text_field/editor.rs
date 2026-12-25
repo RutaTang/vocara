@@ -2327,6 +2327,23 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                     }
                     shell.capture_event();
                 }
+                Update::Paragraph(edge, mark) => {
+                    // A key's selection grows by characters, and the view
+                    // around shows where the caret went.
+                    state.granularity = Granularity::Character;
+                    state.schedule(false);
+                    let lay_out = |copy: &Content| self.lay_out_to_caret(copy, renderer);
+                    let from = state.current(self.content, &lay_out);
+                    let mut copy = Content::with_text(&from.text);
+                    copy.move_to(from.cursor);
+                    for action in to_paragraph_edge(copy, edge, mark, &lay_out) {
+                        state.select(self.content, &lay_out, action, sink, shell);
+                    }
+                    if let Some(focus) = &mut state.focus {
+                        focus.updated_at = caret::blink_from();
+                    }
+                    shell.capture_event();
+                }
                 Update::InputMethod(update) => match update {
                     Ime::Toggle(is_open) => {
                         state.preedit = is_open.then(input_method::Preedit::new);
@@ -2744,12 +2761,13 @@ pub(super) fn command_motion(
     }
 }
 
-/// What a letter with ⌃ alone held (macOS's Emacs keys) does in a macOS
-/// text view: ⌃A and ⌃E go to the ends of the caret's row, ⌃B and ⌃F back
-/// and on by the text, `from_the_right` or not, ⌃P and ⌃N up and down, and
-/// ⌃H and ⌃D delete the letter before and after. iced's editor makes them
-/// the keys they are in a one-line field, but goes by the text of the press
-/// first, a control character, which it drops: all but ⌃H did nothing.
+/// What a letter with ⌃ held (macOS's Emacs keys, but for [`paragraph_key`])
+/// does in a macOS text view: ⌃B and ⌃F go back and on by the text,
+/// `from_the_right` or not, and ⌃P and ⌃N up and down, with ⇧ marking what
+/// they pass, and ⌃H and ⌃D delete the letter before and after. iced's
+/// editor makes them the keys they are in a one-line field, but goes by the
+/// text of the press first, a control character, which it drops: all but
+/// ⌃H did nothing.
 pub(super) fn emacs_binding<Message>(
     key: &keyboard::Key,
     modifiers: keyboard::Modifiers,
@@ -2758,25 +2776,115 @@ pub(super) fn emacs_binding<Message>(
     let keyboard::Key::Character(letter) = key.as_ref() else {
         return None;
     };
-    if modifiers != keyboard::Modifiers::CTRL {
-        return None;
-    }
-    let (back, on) = if from_the_right {
-        (Motion::Right, Motion::Left)
-    } else {
-        (Motion::Left, Motion::Right)
-    };
-    Some(match letter {
-        "a" => Binding::Move(Motion::Home),
-        "e" => Binding::Move(Motion::End),
-        "b" => Binding::Move(back),
-        "f" => Binding::Move(on),
-        "p" => Binding::Move(Motion::Up),
-        "n" => Binding::Move(Motion::Down),
-        "h" => Binding::Backspace,
-        "d" => Binding::Delete,
+    let mark = control_held(modifiers)?;
+    let motion = match letter {
+        "b" => across(Edge::Start, from_the_right),
+        "f" => across(Edge::End, from_the_right),
+        "p" => Motion::Up,
+        "n" => Motion::Down,
+        "h" if !mark => return Some(Binding::Backspace),
+        "d" if !mark => return Some(Binding::Delete),
         _ => return None,
+    };
+    Some(if mark {
+        Binding::Select(motion)
+    } else {
+        Binding::Move(motion)
     })
+}
+
+/// Whether ⇧ is held with ⌃, if ⌃ is held and nothing else.
+fn control_held(modifiers: keyboard::Modifiers) -> Option<bool> {
+    let shift = modifiers & keyboard::Modifiers::SHIFT;
+    (modifiers - shift == keyboard::Modifiers::CTRL).then_some(!shift.is_empty())
+}
+
+/// An end of a paragraph, the text between two line breaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Edge {
+    Start,
+    End,
+}
+
+/// The end of the caret's paragraph that ⌃A or ⌃E goes to in a macOS text
+/// view, however many rows it takes (⌘← and ⌘→ go to a row's), and whether
+/// ⇧ has it mark the text on the way.
+pub(super) fn paragraph_key(
+    key: &keyboard::Key,
+    modifiers: keyboard::Modifiers,
+) -> Option<(Edge, bool)> {
+    let edge = match key.as_ref() {
+        keyboard::Key::Character("a") => Edge::Start,
+        keyboard::Key::Character("e") => Edge::End,
+        _ => return None,
+    };
+    Some((edge, control_held(modifiers)?))
+}
+
+/// The arrow that goes a letter toward `edge` on a line read
+/// `from_the_right` or not.
+fn across(edge: Edge, from_the_right: bool) -> Motion {
+    if (edge == Edge::Start) != from_the_right {
+        Motion::Left
+    } else {
+        Motion::Right
+    }
+}
+
+/// The moves that take the caret of `from`, a copy of a field's text, to
+/// `edge` of its paragraph, marking the text on the way if `mark`; `lay_out`
+/// lays it out as the field lays out its own. iced has none that goes past
+/// the end of a row: these go a letter into the next row and to that one's
+/// end, row by row. At `edge` already the caret stays there. Without `mark`
+/// they leave marked text from its own start or end, as ↑ and ↓ do.
+pub(super) fn to_paragraph_edge(
+    mut from: Content,
+    edge: Edge,
+    mark: bool,
+    lay_out: &dyn Fn(&Content),
+) -> Vec<Action> {
+    // Laid out anew at each: the line that marked text ends on may read the
+    // other way than the caret's, and be out of view, not laid out yet.
+    let letter = |from: &Content| {
+        lay_out(from);
+        across(edge, from.reads_from_the_right())
+    };
+    let row = match edge {
+        Edge::Start => Motion::Home,
+        Edge::End => Motion::End,
+    };
+    let there = |from: &Content| {
+        let Position { line, column } = from.cursor().position;
+        match edge {
+            Edge::Start => column == 0,
+            Edge::End => from.line(line).is_none_or(|line| column >= line.text.len()),
+        }
+    };
+    let mut moves = Vec::new();
+    let mut go = |from: &mut Content, motion| {
+        let action = if mark {
+            Action::Select(motion)
+        } else {
+            Action::Move(motion)
+        };
+        from.perform(action.clone());
+        moves.push(action);
+    };
+    if !mark && from.cursor().selection.is_some() {
+        let arrow = letter(&from);
+        go(&mut from, arrow);
+    }
+    loop {
+        let before = from.cursor().position;
+        if !there(&from) {
+            let arrow = letter(&from);
+            go(&mut from, arrow);
+        }
+        go(&mut from, row);
+        if there(&from) || from.cursor().position == before {
+            return moves;
+        }
+    }
 }
 
 enum Update<Message> {
@@ -2787,6 +2895,8 @@ enum Update<Message> {
     Scroll(f32),
     InputMethod(Ime),
     Binding(Binding<Message>),
+    /// ⌃A or ⌃E on macOS ([`paragraph_key`]).
+    Paragraph(Edge, bool),
     /// ⌘Z (`false`) or ⇧⌘Z (`true`), while it is focused.
     History(bool),
 }
@@ -2895,6 +3005,9 @@ impl<Message> Update<Message> {
                         });
                     }
                     if cfg!(target_os = "macos") {
+                        if let Some((edge, mark)) = paragraph_key(key, *modifiers) {
+                            return Some(Self::Paragraph(edge, mark));
+                        }
                         if let Some(emacs) = emacs_binding(key, *modifiers, from_the_right) {
                             return binding(emacs);
                         }
