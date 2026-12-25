@@ -202,6 +202,10 @@ impl EngineBindings for NativeEngine {
         self.read(0, |e| ffi::ve_poll_device_event(e, mask))
     }
 
+    fn pending_device_events(&self) -> u32 {
+        self.read(0, |e| ffi::ve_pending_device_events(e))
+    }
+
     fn stream_xruns(&self) -> u64 {
         self.read(0, |e| ffi::ve_stream_xruns(e))
     }

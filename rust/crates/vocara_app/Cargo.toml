@@ -39,6 +39,8 @@ unicode-segmentation.workspace = true
 [dev-dependencies]
 iced_test.workspace = true
 tempfile.workspace = true
+# A clock that skips to the next timer due (`ui::at_rest`).
+tokio = { workspace = true, features = ["test-util"] }
 
 # The app's AppKit paths on a real Mac (the open and save panels, Cmd+Q
 # while a take is armed, the scroll phases and the trackpad touches the run

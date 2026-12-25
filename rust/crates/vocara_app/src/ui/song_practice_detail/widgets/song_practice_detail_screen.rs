@@ -1115,11 +1115,13 @@ impl Screen for SongPracticeDetailScreen {
                     .map(|_| Message::MonitorMeterTick),
             );
         }
-        if recording.device_watch_active() {
+        if recording.device_watch_ticks(vm.analysis().live_monitor()) {
             subscriptions.push(
                 iced::time::every(RecordingController::DEVICE_WATCH_PERIOD)
                     .map(|_| Message::DeviceWatchTick),
             );
+        } else if let Some(watch) = recording.device_watch() {
+            subscriptions.push(feeds::device_looks(watch).map(|()| Message::DeviceWatchTick));
         }
         if vm.is_separating() {
             subscriptions.push(

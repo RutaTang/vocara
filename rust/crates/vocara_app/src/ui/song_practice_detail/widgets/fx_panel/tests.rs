@@ -1517,70 +1517,63 @@ fn the_gain_reduction_meter_shows_the_reading_it_is_given() {
 }
 
 #[test]
-fn the_gain_reduction_meter_stops_polling_once_still() {
+fn the_gain_reduction_meter_rests_once_its_peak_is_down_on_the_reading() {
     let mut meter = GrMeter::default();
-    meter.start();
-    for i in 1..GrMeter::IDLE_POLLS {
-        assert!(!meter.poll(0.0));
-        assert!(meter.polling(), "poll {i}");
-    }
-    assert!(!meter.poll(0.0));
-    assert!(!meter.polling(), "idle with nothing playing");
+    assert!(meter.at_rest(0.0), "nothing playing");
+    assert!(!meter.at_rest(6.0));
 
-    // Woken: it polls again and shows the reduction, its peak falling
-    // 0.8 dB a poll.
-    meter.start();
-    assert!(meter.poll(6.0));
+    // It shows the reduction, its peak falling 0.8 dB a poll after it.
+    meter.poll(6.0);
     assert_eq!((meter.gr, meter.peak), (6.0, 6.0));
-    assert!(meter.poll(0.0));
+    assert!(meter.at_rest(6.0), "a reading held");
+    meter.poll(0.0);
     assert_eq!(meter.gr, 0.0);
     assert!((meter.peak - 5.2).abs() < 1e-12);
-    // Held still again (the peak settles first), it goes idle again.
     let mut polls = 0;
-    while meter.polling() && polls < 100 {
+    while !meter.at_rest(0.0) && polls < 100 {
         meter.poll(0.0);
         polls += 1;
     }
-    assert!(!meter.polling());
-    assert_eq!(meter.peak, 0.0);
-    assert!(polls > GrMeter::IDLE_POLLS as usize);
+    assert_eq!((meter.peak, polls), (0.0, 7));
 }
 
+/// The bar asked for ten frames after each one the window drew, still or
+/// not: a page drawn once a second, by the device watch, was drawn eleven
+/// times a second for as long as a compressor was shown.
 #[test]
-fn the_meter_bar_polls_at_20_hz_until_still_then_waits() {
-    // The GR meter rebuilt at 20 Hz for as long as it was shown, even with
-    // nothing playing.
+fn the_meter_bar_asks_for_frames_only_while_it_moves() {
     let fx = with(|fx| fx.comp_on = true);
+    let reading = |gain_reduction_db| {
+        view(FxPanel {
+            gain_reduction_db,
+            ..track(Some(&fx))
+        })
+    };
     let mut frames = Frames::new(SIZE);
-    let t0 = Instant::now();
-    let first = frames.run(view(track(Some(&fx))), Point::ORIGIN, &[redraw(t0)]);
-    assert_eq!(
-        first.redraw,
-        window::RedrawRequest::At(t0 + GrMeter::POLL),
-        "woken: the first poll is due in 50 ms"
-    );
+    let mut t = Instant::now();
+    for _ in 0..3 {
+        let still = frames.run(reading(0.0), Point::ORIGIN, &[redraw(t)]);
+        assert_eq!(still.redraw, window::RedrawRequest::Wait, "at rest");
+        t += Duration::from_secs(1);
+    }
+
+    // A reading that moves is followed at 20 Hz, and so is its peak.
+    let moved = frames.run(reading(4.0), Point::ORIGIN, &[redraw(t)]);
+    assert_eq!(moved.redraw, window::RedrawRequest::At(t + GrMeter::POLL));
     let mut polls = 0;
-    let mut t = t0;
     loop {
         t += GrMeter::POLL;
-        let frame = frames.run(view(track(Some(&fx))), Point::ORIGIN, &[redraw(t)]);
+        let reading = reading(if polls == 0 { 4.0 } else { 0.0 });
+        let frame = frames.run(reading, Point::ORIGIN, &[redraw(t)]);
         polls += 1;
-        if frame.redraw == window::RedrawRequest::Wait || polls > 50 {
+        if frame.redraw == window::RedrawRequest::Wait && polls > 1 {
             break;
         }
+        assert!(polls < 50, "it comes to rest");
     }
-    assert_eq!(
-        polls,
-        GrMeter::IDLE_POLLS as usize,
-        "idle after ten still polls"
-    );
-    // Any later frame (the playhead moving rebuilds) wakes it.
-    let woken = frames.run(
-        view(track(Some(&fx))),
-        Point::ORIGIN,
-        &[redraw(t + Duration::from_secs(2))],
-    );
-    assert!(matches!(woken.redraw, window::RedrawRequest::At(_)));
+    // A meter that gives no reading (NaN) has nothing to follow either.
+    let none = frames.run(reading(f64::NAN), Point::ORIGIN, &[redraw(t)]);
+    assert_eq!(none.redraw, window::RedrawRequest::Wait);
 }
 
 #[test]

@@ -110,6 +110,7 @@ use crate::ui::song_practice_detail::widgets::track_row::TRACK_ROW_HEIGHT;
 use crate::ui::DialogRequest;
 
 mod arrange;
+mod at_rest;
 mod keys;
 
 /// Whether a question whose loss is final ends by saying so, as every
@@ -609,18 +610,32 @@ struct GraphBindings {
 struct GraphState {
     buses: i32,
     staging: usize,
+    /// The device events waiting to be claimed.
+    events: u32,
+    /// What the takes' compressors are said to take off (dB).
+    reduction: f32,
 }
 
 impl GraphBindings {
     /// A page's engine over these bindings.
-    fn service() -> Arc<GraphAudioPlaybackService> {
+    fn service(self: &Arc<Self>) -> Arc<GraphAudioPlaybackService> {
         let decode: StagingDecode =
             Arc::new(|path: &str, _: u32| panic!("{path} is staged from the cache, never decoded"));
         Arc::new(GraphAudioPlaybackService::with_bindings(
-            Arc::new(GraphBindings::default()) as Arc<dyn EngineBindings>,
+            Arc::clone(self) as Arc<dyn EngineBindings>,
             Some(decode),
         ))
     }
+}
+
+/// Engine calls that take what they are given and do nothing with it.
+macro_rules! takes {
+    ($(fn $call:ident($($arg:ident: $ty:ty),*);)*) => {
+        $(fn $call(&self, $($arg: $ty),*) -> Result<(), EngineError> {
+            let _ = ($($arg,)*);
+            Ok(())
+        })*
+    };
 }
 
 impl EngineBindings for GraphBindings {
@@ -768,8 +783,60 @@ impl EngineBindings for GraphBindings {
         Ok(())
     }
 
+    fn current_output_device(&self) -> String {
+        String::new()
+    }
+
+    // The effects: taken, and lost.
+    takes! {
+        fn set_output_device(uid: &str);
+        fn track_chain(track: i32, tags: &[u8]);
+        fn set_param(node: u32, param: u16, value: f32);
+        fn set_eq_band(track: i32, band: i32, freq: f32, q: f32, gain: f32, on: bool);
+        fn set_comp(track: i32, a: f32, b: f32, c: f32, d: f32, e: f32, f: f32, off: bool);
+        fn set_deesser(track: i32, freq: f32, threshold: f32, range: f32, off: bool);
+        fn set_gate(track: i32, a: f32, b: f32, c: f32, d: f32, off: bool);
+        fn set_delay(track: i32, time: f32, feedback: f32, mix: f32, off: bool);
+        fn set_saturation(track: i32, drive: f32, mix: f32, off: bool);
+        fn set_doubler(track: i32, delay: f32, depth: f32, rate: f32, mix: f32, off: bool);
+        fn set_limiter(track: i32, ceiling: f32, release: f32, off: bool);
+        fn set_reverb_insert(track: i32, room: f32, damping: f32, wet: f32, width: f32);
+        fn set_send(track: i32, db: f32);
+        fn set_send_level(track: i32, slot: i32, db: f32);
+        fn set_bus_eq_band(bus: i32, band: i32, freq: f32, q: f32, gain: f32, on: bool);
+        fn set_bus_comp(bus: i32, a: f32, b: f32, c: f32, d: f32, e: f32, f: f32, off: bool);
+        fn set_bus_deesser(bus: i32, freq: f32, threshold: f32, range: f32, off: bool);
+        fn set_bus_gate(bus: i32, a: f32, b: f32, c: f32, d: f32, off: bool);
+        fn set_bus_delay(bus: i32, time: f32, feedback: f32, mix: f32, off: bool);
+        fn set_bus_saturation(bus: i32, drive: f32, mix: f32, off: bool);
+        fn set_bus_doubler(bus: i32, delay: f32, depth: f32, rate: f32, mix: f32, off: bool);
+        fn set_bus_limiter(bus: i32, ceiling: f32, release: f32, off: bool);
+        fn set_bus_reverb_insert(bus: i32, room: f32, damping: f32, wet: f32, width: f32);
+        fn set_bus_send(bus: i32, db: f32);
+        fn set_bus_send_level(bus: i32, slot: i32, db: f32);
+    }
+
+    fn poll_device_event(&self, mask: u32) -> u32 {
+        let mut s = guard(&self.s);
+        let claimed = s.events & mask;
+        s.events &= !mask;
+        claimed
+    }
+
+    fn pending_device_events(&self) -> u32 {
+        guard(&self.s).events
+    }
+
+    fn stream_xruns(&self) -> u64 {
+        0
+    }
+
+    fn input_frames_received(&self) -> u64 {
+        0
+    }
+
     fn track_gr(&self, _track: i32) -> f32 {
-        0.0
+        guard(&self.s).reduction
     }
 
     fn bus_gr(&self, _bus: i32) -> f32 {
@@ -1051,6 +1118,7 @@ struct Fakes {
     repo: Arc<MemRepo>,
     files: Arc<FakeFiles>,
     engine: Arc<FakeEngine>,
+    graph: Arc<GraphBindings>,
     finalizer: Arc<RecordingFinalizer>,
     save_panels: Arc<AtomicUsize>,
     deps: Deps,
@@ -1065,6 +1133,7 @@ impl Fakes {
             .unwrap_or_else(|| MemRepo::with(setup.practice.clone()));
         let files = Arc::new(FakeFiles::default());
         let engine = Arc::new(FakeEngine::default());
+        let graph = Arc::new(GraphBindings::default());
         let finalizer = setup
             .finalizer
             .unwrap_or_else(|| Arc::new(RecordingFinalizer::for_testing()));
@@ -1087,7 +1156,7 @@ impl Fakes {
         let save_panels = Arc::new(AtomicUsize::new(0));
         let options = Options {
             engine: Some(if setup.graph {
-                EngineHandle::Graph(GraphBindings::service())
+                EngineHandle::Graph(graph.service())
             } else {
                 EngineHandle::Other(Arc::clone(&engine) as Arc<dyn PlaybackEngine>)
             }),
@@ -1109,6 +1178,7 @@ impl Fakes {
             repo,
             files,
             engine,
+            graph,
             finalizer,
             save_panels,
             deps,
@@ -1131,6 +1201,7 @@ struct Harness {
     repo: Arc<MemRepo>,
     files: Arc<FakeFiles>,
     engine: Arc<FakeEngine>,
+    graph: Arc<GraphBindings>,
     finalizer: Arc<RecordingFinalizer>,
     /// How many save panels an export opened (each cancelled).
     save_panels: Arc<AtomicUsize>,
@@ -1190,6 +1261,7 @@ impl Harness {
             repo,
             files,
             engine,
+            graph,
             finalizer,
             save_panels,
             deps,
@@ -1204,6 +1276,7 @@ impl Harness {
             repo,
             files,
             engine,
+            graph,
             finalizer,
             save_panels,
             tx,

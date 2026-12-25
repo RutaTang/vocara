@@ -70,15 +70,18 @@
 //! [`RecordingController::monitor_meter_active`]) and the device watch
 //! ([`RecordingController::device_watch_tick`] every
 //! [`RecordingController::DEVICE_WATCH_PERIOD`] while
-//! [`RecordingController::device_watch_active`]).
+//! [`RecordingController::device_watch_ticks`], else at the looks of
+//! [`DeviceWatch`], one each period, that found something).
 
 #[cfg(test)]
 mod tests;
 
 use std::error::Error as StdError;
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -169,6 +172,8 @@ pub trait RecordingSettings: Send + Sync {
     fn refresh_output_devices(&self) -> bool;
     /// See [`AppSettingsService::reconcile_monitor_safety`].
     fn reconcile_monitor_safety(&self);
+    /// See [`AppSettingsService::outputs_moved`].
+    fn outputs_moved(&self) -> bool;
 }
 
 impl RecordingSettings for AppSettingsService {
@@ -186,6 +191,81 @@ impl RecordingSettings for AppSettingsService {
 
     fn reconcile_monitor_safety(&self) {
         AppSettingsService::reconcile_monitor_safety(self);
+    }
+
+    fn outputs_moved(&self) -> bool {
+        AppSettingsService::outputs_moved(self)
+    }
+}
+
+/// The events the device watch answers.
+const WATCHED_EVENTS: u32 = GraphAudioPlaybackService::EVENT_OUTPUT_LOST
+    | GraphAudioPlaybackService::EVENT_INPUT_LOST
+    | GraphAudioPlaybackService::EVENT_AEC_BYPASSED
+    | GraphAudioPlaybackService::EVENT_INPUT_FELL_BACK
+    | GraphAudioPlaybackService::EVENT_RECORD_LIMIT
+    | GraphAudioPlaybackService::EVENT_RECORD_FAILED
+    | GraphAudioPlaybackService::EVENT_OUTPUT_REROUTED;
+
+/// The counts the device watch compares from one look to the next, whoever
+/// takes it: the controller's tick, or [`DeviceWatch`] at rest.
+#[derive(Default)]
+struct Watched {
+    input_frames: AtomicU64,
+    stream_xruns: AtomicU64,
+}
+
+impl Watched {
+    /// Streaming health: logs underrun growth (never a toast — brief silence
+    /// already told the user; the log is for diagnosing feeder timing on
+    /// real hardware, where offline bit-exactness can't reach).
+    fn log_xruns(&self, engine: &GraphAudioPlaybackService) {
+        let xruns = engine.stream_xruns();
+        let before = self.stream_xruns.fetch_max(xruns, Ordering::SeqCst);
+        if xruns > before {
+            DiagnosticsLog::instance().log(
+                "engine",
+                &format!("stream underruns grew to {xruns} (+{})", xruns - before),
+            );
+        }
+    }
+
+    /// Counts the input's frames so far as seen: how many came since.
+    fn frames_since(&self, engine: &GraphAudioPlaybackService) -> u64 {
+        let frames = engine.input_frames_received();
+        frames.abs_diff(self.input_frames.swap(frames, Ordering::SeqCst))
+    }
+}
+
+/// The device watch while the microphone is not watched for a stall (see
+/// [`RecordingController::device_watch_ticks`]): what a tick would look at,
+/// looked at off the UI thread, so that only a look that found something has
+/// the page tick, and be drawn. With a tick each second an idle page was
+/// drawn again each second, and read the Mac's device list on the UI thread
+/// for it. One subscription per engine.
+#[derive(Clone)]
+pub struct DeviceWatch {
+    engine: Arc<GraphAudioPlaybackService>,
+    settings: Arc<dyn RecordingSettings>,
+    watched: Arc<Watched>,
+}
+
+impl DeviceWatch {
+    /// Whether there is anything for [`RecordingController::device_watch_tick`]
+    /// to answer. Blocking.
+    pub fn look(&self) -> bool {
+        self.watched.log_xruns(&self.engine);
+        // The baseline an arming take starts from.
+        self.watched.frames_since(&self.engine);
+        // Both, whatever the first finds: the peek is the engine's upkeep too.
+        let events = self.engine.peek_device_events(WATCHED_EVENTS) != 0;
+        self.settings.outputs_moved() || events
+    }
+}
+
+impl Hash for DeviceWatch {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.engine).hash(state);
     }
 }
 
@@ -876,8 +956,7 @@ pub struct RecordingController {
     // Input-stall watchdog: macOS VPIO raises no device-loss event, so the
     // device watch also treats a non-advancing input frame counter (while
     // capturing) as a lost input.
-    last_input_frames: u64,
-    last_stream_xruns: u64,
+    watched: Arc<Watched>,
     input_stall_ticks: u32,
     /// Whether the input has delivered since capture last went live. Until
     /// it has, a silent mic is still warming up — a Bluetooth headset
@@ -1039,8 +1118,7 @@ impl RecordingController {
             toggling_monitor: false,
             input_level_timer: false,
             held_input_level: 0.0,
-            last_input_frames: 0,
-            last_stream_xruns: 0,
+            watched: Arc::default(),
             input_stall_ticks: 0,
             input_delivered: false,
             effects: Vec::new(),
@@ -1387,6 +1465,29 @@ impl RecordingController {
     /// engine, until dispose.
     pub fn device_watch_active(&self) -> bool {
         self.graph_engine.is_some() && !self.disposed
+    }
+
+    /// Whether the device watch ticks every second: while capture is live
+    /// (`live_monitor`: the live view's), as each tick tells whether the
+    /// microphone still delivers, and until a tick after that has forgotten
+    /// this microphone. Else [`RecordingController::device_watch`] looks for
+    /// it.
+    pub fn device_watch_ticks(&self, live_monitor: bool) -> bool {
+        self.device_watch_active()
+            && (self.is_recording()
+                || self.input_monitor_on
+                || live_monitor
+                || self.input_delivered)
+    }
+
+    /// The watch that looks for the ticks not due every second.
+    pub fn device_watch(&self) -> Option<DeviceWatch> {
+        let engine = self.graph_engine.as_ref().filter(|_| !self.disposed)?;
+        Some(DeviceWatch {
+            engine: Arc::clone(engine),
+            settings: Arc::clone(&self.settings),
+            watched: Arc::clone(&self.watched),
+        })
     }
 
     // --- Recording --------------------------------------------------------------------
@@ -2623,15 +2724,7 @@ impl RecordingController {
         // Per-bit claims: the poll clears only the masked bits, so this watch
         // and the technique page's level tick each consume their own events
         // instead of the fragile whole-process single-poller convention.
-        let events = engine.poll_device_events(
-            GraphAudioPlaybackService::EVENT_OUTPUT_LOST
-                | GraphAudioPlaybackService::EVENT_INPUT_LOST
-                | GraphAudioPlaybackService::EVENT_AEC_BYPASSED
-                | GraphAudioPlaybackService::EVENT_INPUT_FELL_BACK
-                | GraphAudioPlaybackService::EVENT_RECORD_LIMIT
-                | GraphAudioPlaybackService::EVENT_RECORD_FAILED
-                | GraphAudioPlaybackService::EVENT_OUTPUT_REROUTED,
-        );
+        let events = engine.poll_device_events(WATCHED_EVENTS);
         // A chosen output plugged back in is switched back to (the Settings
         // panel, which watches for that, can't be open over a song).
         let rebound = self.settings.refresh_output_devices();
@@ -2669,20 +2762,7 @@ impl RecordingController {
             // notice.
             host.toast(INPUT_FELL_BACK_NOTICE);
         }
-        // Streaming health: log underrun growth (never toast — brief silence
-        // already told the user; the log is for diagnosing feeder timing on
-        // real hardware, where offline bit-exactness can't reach).
-        let xruns = engine.stream_xruns();
-        if xruns > self.last_stream_xruns {
-            DiagnosticsLog::instance().log(
-                "engine",
-                &format!(
-                    "stream underruns grew to {xruns} (+{})",
-                    xruns - self.last_stream_xruns
-                ),
-            );
-            self.last_stream_xruns = xruns;
-        }
+        self.watched.log_xruns(&engine);
         if events & GraphAudioPlaybackService::EVENT_AEC_BYPASSED != 0 {
             // The mic opened WITHOUT echo cancellation (VPIO negotiated
             // mismatched element rates): capture works, but speaker playback
@@ -2726,9 +2806,7 @@ impl RecordingController {
             // event, so a mic unplugged mid-capture freezes silently; detect
             // it by the engine's input frame counter not advancing for ~2 s
             // and recover through the same graceful path.
-            let frames = engine.input_frames_received();
-            if frames != self.last_input_frames {
-                self.last_input_frames = frames;
+            if self.watched.frames_since(&engine) > 0 {
                 self.input_stall_ticks = 0;
                 self.input_delivered = true;
             } else if self.input_delivered && {
@@ -2741,7 +2819,7 @@ impl RecordingController {
         } else {
             // Keep the baseline synced while idle so arming starts from the
             // right count.
-            self.last_input_frames = engine.input_frames_received();
+            self.watched.frames_since(&engine);
             self.input_stall_ticks = 0;
             self.input_delivered = false;
         }

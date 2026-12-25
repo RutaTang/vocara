@@ -494,6 +494,39 @@ fn the_device_cards_list_the_devices_and_pick_one() {
     assert_eq!(page.settings().input_device_uid(), None);
 }
 
+/// The poll had the page drawn twice for every read of the lists, one every
+/// 1.5 s, whether anything had changed or not.
+#[test]
+fn a_device_plugged_in_reaches_the_page_and_an_unchanged_list_says_nothing() {
+    let speakers = AudioDevice {
+        is_default: true,
+        ..output("spk", "MacBook Pro Speakers", AudioTransport::BuiltIn)
+    };
+    let devices = Devices::new();
+    devices.set_outputs(vec![speakers.clone()]);
+    let mut page = Setup::new().devices(&devices).mount();
+    let a_minute = |page: &Page| {
+        crate::ui::at_rest::heard(
+            page.screen.subscription(true),
+            Instant::now(),
+            Duration::from_secs(60),
+        )
+    };
+    let before = devices.reads.load(Ordering::SeqCst);
+    assert_eq!(a_minute(&page), []);
+    let looks = devices.reads.load(Ordering::SeqCst) - before;
+    assert!(looks >= 30, "it goes on looking: {looks}");
+
+    devices.set_outputs(vec![
+        speakers,
+        output("usb", "USB Audio CODEC", AudioTransport::Usb),
+    ]);
+    let told = a_minute(&page);
+    assert_eq!(told, [Message::SettingsChanged]);
+    page.send(Message::SettingsChanged);
+    assert!(page.shows("USB Audio CODEC"));
+}
+
 #[test]
 fn an_unplugged_choice_stays_checked_on_a_disabled_row() {
     let devices = Devices::new();
@@ -514,7 +547,7 @@ fn an_unplugged_choice_stays_checked_on_a_disabled_row() {
         is_default: true,
         ..output("spk", "MacBook Pro Speakers", AudioTransport::BuiltIn)
     }]);
-    page.send(Message::Poll);
+    page.settings().refresh_devices();
     assert!(page.shows("USB Audio CODEC"));
     assert!(page.shows("Unavailable · using system default"));
     assert!(page.shows("Follow the macOS output device · currently active"));
@@ -549,8 +582,8 @@ fn refresh_devices_rereads_the_lists_and_one_asked_for_meanwhile_follows() {
     page.send(Message::ToastExpired(page.screen.toast_seq().expect("up")));
     assert_eq!(page.screen.toast(), None);
 
-    // A poll while that refresh runs is owed, not dropped or doubled.
-    let running = page.send_held(Message::Poll);
+    // One while that refresh runs is owed, not dropped or doubled.
+    let running = page.send_held(Message::RefreshDevices);
     let owed = page.send_held(Message::RefreshDevices);
     assert!(run_task(owed).is_empty());
     page.drive(running);

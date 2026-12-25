@@ -302,7 +302,7 @@ impl EngineBindings for Graph {
         let mut s = self.s();
         s.polls += 1;
         if s.losing {
-            if s.lost_reported {
+            if s.lost_reported || mask == 0 {
                 return 0;
             }
             s.lost_reported = true;
@@ -311,6 +311,15 @@ impl EngineBindings for Graph {
         let events = s.pending_events & mask;
         s.pending_events &= !mask;
         events
+    }
+
+    fn pending_device_events(&self) -> u32 {
+        let s = self.s();
+        if s.losing && !s.lost_reported {
+            GraphAudioPlaybackService::EVENT_OUTPUT_LOST
+        } else {
+            s.pending_events
+        }
     }
 
     fn stream_xruns(&self) -> u64 {
@@ -404,6 +413,8 @@ struct Settings {
     output_refreshes: AtomicUsize,
     /// What `refresh_output_devices` answers: whether it switched the output.
     rebinds: AtomicBool,
+    /// What `outputs_moved` answers.
+    moved: AtomicBool,
     syncs: AtomicUsize,
 }
 
@@ -422,6 +433,10 @@ impl RecordingSettings for Settings {
     }
 
     fn reconcile_monitor_safety(&self) {}
+
+    fn outputs_moved(&self) -> bool {
+        self.moved.load(Ordering::SeqCst)
+    }
 }
 
 /// The audio files: where each recording was asked for, and the aligned
@@ -1903,6 +1918,53 @@ fn the_device_watch_looks_for_a_returning_output_on_every_tick() {
     s.watch_tick();
     s.watch_tick();
     assert!(s.settings.output_refreshes.load(Ordering::SeqCst) >= 2);
+}
+
+/// A tick each second had the whole page drawn again each second, for as long
+/// as a song was open. At rest the watch looks by itself, and the page ticks
+/// for what it found.
+#[test]
+fn at_rest_the_device_watch_ticks_only_for_what_a_look_finds() {
+    let f = finalizer();
+    let graph = Graph::new();
+    let mic = FakeMic::new(&f);
+    let mut s = Screen::new(Opts::new(&f).mic(&mic).graph(&graph));
+    assert!(!s.c.device_watch_ticks(false));
+    let watch = s.c.device_watch().expect("an engine to watch");
+    assert!(!watch.look());
+    assert!(!watch.look());
+
+    // An event is left for the tick to claim.
+    graph.s().pending_events = GraphAudioPlaybackService::EVENT_OUTPUT_LOST;
+    assert!(watch.look());
+    assert!(watch.look(), "still waiting for the tick");
+    s.watch_tick();
+    assert_eq!(graph.s().pending_events, 0);
+    assert!(!watch.look());
+
+    s.settings.moved.store(true, Ordering::SeqCst);
+    assert!(watch.look());
+}
+
+/// Whether a microphone still delivers is told from one second to the next.
+#[test]
+fn the_device_watch_ticks_each_second_while_the_microphone_is_live() {
+    let f = finalizer();
+    let graph = Graph::new();
+    let mic = FakeMic::new(&f);
+    let mut s = Screen::new(Opts::new(&f).mic(&mic).graph(&graph));
+    assert!(s.c.device_watch_ticks(true), "the live view's");
+    s.toggle_monitor();
+    assert!(s.c.device_watch_ticks(false));
+    graph.s().frames = 4800;
+    s.watch_tick();
+    s.toggle_monitor();
+    assert!(
+        s.c.device_watch_ticks(false),
+        "one more, to forget this microphone"
+    );
+    s.watch_tick();
+    assert!(!s.c.device_watch_ticks(false));
 }
 
 #[test]

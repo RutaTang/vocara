@@ -666,6 +666,13 @@ impl State {
         }
     }
 
+    /// Whether output `uid` is one the lists (or a read since) know, or none.
+    fn knows_output(&self, uid: &str) -> bool {
+        uid.is_empty()
+            || by_uid(&self.output_devices, Some(uid)).is_some()
+            || self.unlisted_output.as_ref().is_some_and(|u| u.uid == uid)
+    }
+
     /// Tracks device renames: while a persisted device is connected, keeps
     /// its stored display name current (the name labels the offline
     /// pseudo-row in the panel).
@@ -1215,9 +1222,7 @@ impl AppSettingsService {
             .engine
             .as_ref()
             .map_or_else(String::new, |e| e.actual_output_device());
-        let known = actual.is_empty()
-            || by_uid(&st.output_devices, Some(&actual)).is_some()
-            || st.unlisted_output.as_ref().is_some_and(|u| u.uid == actual);
+        let known = st.knows_output(&actual);
         let unlisted_before = st.unlisted_output.clone();
         let mut unreadable = false;
         if !known {
@@ -1461,6 +1466,29 @@ impl AppSettingsService {
         // reconcile on the same watch tick, the meter's gain) waits too.
         drop(st);
         switch.is_some_and(|(engine, uid)| engine.set_output_device(&uid))
+    }
+
+    /// Whether [`AppSettingsService::refresh_output_devices`] or
+    /// [`AppSettingsService::reconcile_monitor_safety`] has anything to take
+    /// in: the outputs changed since the last watch, or what the engine
+    /// renders to did, or what a fresh read of the list says of it. Changes
+    /// nothing itself. It reads the device list, so not on the UI thread.
+    pub fn outputs_moved(&self) -> bool {
+        let outs = (self.queries.enumerate_outputs)();
+        let st = self.state();
+        if device_sig(&outs) != device_sig(&st.watched_outputs) {
+            return true;
+        }
+        let actual = st
+            .engine
+            .as_ref()
+            .map_or_else(String::new, |e| e.actual_output_device());
+        if actual != st.actual_output_uid {
+            return true;
+        }
+        !st.knows_output(&actual)
+            && (by_uid(&outs, Some(&actual)) != st.unlisted_output.as_ref()
+                || outs.is_empty() != st.unlisted_unreadable)
     }
 
     /// Attaches the active engine. Applies the persisted devices immediately
