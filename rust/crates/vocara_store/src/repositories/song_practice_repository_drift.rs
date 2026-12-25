@@ -377,6 +377,9 @@ fn json_list(json: &str, what: &str) -> Result<Vec<Value>> {
     }
 }
 
+/// The lyrics a stored column holds: an error when it can't be read (one bit
+/// of the library's file is enough). The practice is read without them then,
+/// or its takes could not be reached either.
 fn lyrics_from(json: Option<&str>) -> Result<Vec<LyricLine>> {
     let Some(json) = json else {
         return Ok(Vec::new());
@@ -586,6 +589,7 @@ impl SongPracticeRepositoryDrift {
                 base_hashes: reloaded.base_hashes,
                 sent_hashes: Some(sent),
                 reread: true,
+                lyrics_unread: reloaded.lyrics_unread,
             }),
             Err(e) => {
                 // Committed all the same. Reported as a failed write, the
@@ -606,6 +610,7 @@ impl SongPracticeRepositoryDrift {
                     base_hashes: sent.clone(),
                     sent_hashes: Some(sent),
                     reread: false,
+                    lyrics_unread: false,
                 })
             }
         }
@@ -667,8 +672,18 @@ impl SongPracticeRepositoryDrift {
                 .journal("practices", &p.id, op::INSERT, &s.hlc, &hash, None)?;
             return Ok(true);
         };
+        // Lyrics that can't be read were read as none (see [`lyrics_from`]).
+        // None sent back is no change of them: they stay as they are stored.
+        let unread = existing
+            .lyrics_json
+            .as_deref()
+            .filter(|stored| p.lyrics.is_empty() && lyrics_from(Some(*stored)).is_err());
+        let written_hash = match unread {
+            None => hash.clone(),
+            Some(stored) => practice_hash(p, json.separation_asset_id, json.reverb_json, stored)?,
+        };
         let existing_hash = practice_row_hash(&existing)?;
-        if existing_hash == hash {
+        if existing_hash == written_hash {
             return Ok(false);
         }
         // Three-way merge on the parent row itself (same rules as
@@ -696,26 +711,21 @@ impl SongPracticeRepositoryDrift {
         // written with a fresh HLC, so it also wins entity-level LWW
         // downstream.
         let s = self.writer.stamp_for("practices", &p.id)?;
-        update(
-            &self.db,
-            "practices",
-            &p.id,
-            stamped(
-                vec![
-                    col("title", p.title.as_str()),
-                    col("timeline_duration_ms", p.timeline_duration_ms),
-                    col("master_volume", p.master_volume),
-                    col("active_interpretation_id", p.active_version_id.as_deref()),
-                    col("separation_asset_id", json.separation_asset_id),
-                    col("reverb_json", json.reverb_json),
-                    col("lyrics_json", json.lyrics_json),
-                    col("updated_at", now),
-                ],
-                &s,
-            ),
-        )?;
+        let mut columns = vec![
+            col("title", p.title.as_str()),
+            col("timeline_duration_ms", p.timeline_duration_ms),
+            col("master_volume", p.master_volume),
+            col("active_interpretation_id", p.active_version_id.as_deref()),
+            col("separation_asset_id", json.separation_asset_id),
+            col("reverb_json", json.reverb_json),
+            col("updated_at", now),
+        ];
+        if unread.is_none() {
+            columns.push(col("lyrics_json", json.lyrics_json));
+        }
+        update(&self.db, "practices", &p.id, stamped(columns, &s))?;
         self.writer
-            .journal("practices", &p.id, op::UPDATE, &s.hlc, &hash, None)?;
+            .journal("practices", &p.id, op::UPDATE, &s.hlc, &written_hash, None)?;
         Ok(true)
     }
 
@@ -1522,7 +1532,7 @@ impl SongPracticeRepositoryDrift {
             vocal_tracks: vocals,
             versions,
             active_version_id: row.active_interpretation_id.clone(),
-            lyrics: lyrics_from(row.lyrics_json.as_deref())?,
+            lyrics: lyrics_from(row.lyrics_json.as_deref()).unwrap_or_default(),
             timeline_duration_ms: row.timeline_duration_ms,
             separation_source,
             reverb,
@@ -1984,7 +1994,10 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
         // shown.
         let mut hashes = Hashes::new();
         let practice = self.hydrate(&row, Some(&mut hashes))?;
-        Ok(Loaded::new(practice, hashes))
+        Ok(Loaded {
+            lyrics_unread: lyrics_from(row.lyrics_json.as_deref()).is_err(),
+            ..Loaded::new(practice, hashes)
+        })
     }
 
     fn create_practice(&self, title: &str) -> Result<SongPractice> {

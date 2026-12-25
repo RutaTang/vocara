@@ -603,6 +603,72 @@ fn homes_length_is_where_what_the_page_plays_ends() {
     assert_eq!(home(&p.id), on_the_page(&s), "the Original's");
 }
 
+// One damaged bit in a song's lyrics kept it from opening, its takes with
+// it. It opens without them, and says so at one opening, not at each.
+#[test]
+fn a_song_whose_lyrics_cant_be_read_opens_without_them_and_says_so_once() {
+    let lib = Library::new();
+    let p = lib.seed_with_backing(16_000, 24_000);
+    lib.lyrics_elsewhere(&p.id, "Breathe");
+    let storage = Arc::new(MemoryStorage::default());
+    let f = finalizer();
+    // Each opening is of an app started anew.
+    let open = || {
+        let owners = Arc::new(NoteOwnerStore::new(storage.clone()));
+        let (_e, s) = lib.open_on(&p.id, None, &f, Some(&owners));
+        assert_eq!(s.practice().vocal_tracks.len(), 1);
+        assert!(s.vm.load_error().is_none());
+        (s, owners)
+    };
+    let stored = || {
+        let row = lib.db.find::<vocara_store::db::rows::PracticeRow>(&p.id);
+        row.unwrap().unwrap().lyrics_json.unwrap()
+    };
+    let damage = || {
+        let damaged = stored().replace("\"text\":", "\"text\"2");
+        lib.db
+            .execute(
+                "UPDATE practices SET lyrics_json = ? WHERE id = ?",
+                [&damaged, &p.id],
+            )
+            .unwrap();
+        assert_eq!(stored(), damaged);
+        damaged
+    };
+    let quit = |s: Screen, owners: Arc<NoteOwnerStore>| {
+        drop(s);
+        owners.flush().unwrap();
+    };
+    let (s, owners) = open();
+    assert!(s.toasts.is_empty(), "{:?}", s.toasts);
+    quit(s, owners);
+
+    let damaged = damage();
+    let (mut s, owners) = open();
+    assert_eq!(s.toasts, [LYRICS_UNREAD]);
+    assert!(!s.vm.has_lyrics());
+    s.act(|vm| vm.rename_practice("Another name"));
+    s.settle();
+    quit(s, owners);
+    let (mut s, owners) = open();
+    assert!(s.toasts.is_empty(), "said again: {:?}", s.toasts);
+    assert_eq!(s.practice().title, "Another name");
+    assert_eq!(stored(), damaged, "kept until there are others");
+
+    s.call(|vm| vm.set_lyrics_text("Again"));
+    s.settle();
+    quit(s, owners);
+    let (s, owners) = open();
+    assert!(s.toasts.is_empty(), "{:?}", s.toasts);
+    assert_eq!(s.vm.lyrics()[0].text, "Again");
+    quit(s, owners);
+
+    // Damaged again, it is a new thing to say.
+    damage();
+    let (s, _) = open();
+    assert_eq!(s.toasts, [LYRICS_UNREAD]);
+}
+
 // Notes added at the timeline's very end got no tail: it grew only once
 // what the practice held passed its end. They give the timeline one, and
 // leave the song as long as it was: Home's card grew with them.

@@ -431,6 +431,7 @@ impl TechniqueRepositoryDrift {
                 base_hashes: reloaded.base_hashes,
                 sent_hashes: Some(sent),
                 reread: true,
+                lyrics_unread: false,
             }),
             Err(e) => {
                 // Committed all the same. Reported as a failed write, the
@@ -451,6 +452,7 @@ impl TechniqueRepositoryDrift {
                     base_hashes: sent.clone(),
                     sent_hashes: Some(sent),
                     reread: false,
+                    lyrics_unread: false,
                 })
             }
         }

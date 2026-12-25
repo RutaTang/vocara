@@ -324,6 +324,7 @@ impl TechniqueRepository for FakeRepo {
                     base_hashes: BaseHashes::default(),
                     sent_hashes: Some(BaseHashes::default()),
                     reread: false,
+                    lyrics_unread: false,
                 })
             }
             SaveMode::CommitWithoutReread(merge) => {
@@ -334,6 +335,7 @@ impl TechniqueRepository for FakeRepo {
                     base_hashes: hashes(&[("t1", "SENT-HASH")]),
                     sent_hashes: Some(hashes(&[("t1", "SENT-HASH")])),
                     reread: false,
+                    lyrics_unread: false,
                 })
             }
         }
