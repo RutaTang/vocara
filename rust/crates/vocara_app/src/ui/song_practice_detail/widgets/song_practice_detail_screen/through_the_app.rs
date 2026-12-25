@@ -29,6 +29,7 @@ use vocara_model::models::audio_track::AudioTrackKind;
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::id::new_id;
 use vocara_services::audio_dsp::write_wav_mono;
+use vocara_services::persistence::RepairOutcome;
 use vocara_services::source_separation_service::{
     FakeSourceSeparationService, Progress, SeparationError, SeparationResult, SeparationTicket,
     SourceSeparationService,
@@ -46,6 +47,7 @@ use crate::ui::core::widgets::confirm_dialog;
 use crate::ui::home::testing::{run_task, spawn_task, FakePractices};
 use crate::ui::redrawn::Picture;
 use crate::ui::song_practice_detail::view_model::analysis_cache::DockTab;
+use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::SETTINGS_UNREAD;
 
 const SIZE: Size = Size::new(1440.0, 1000.0);
 
@@ -245,6 +247,34 @@ fn a_practice_that_cannot_be_loaded_still_has_a_way_back() {
         Some(home),
         "the push completed"
     );
+}
+
+// It said "Couldn't load this practice.", and Repair "Everything looks
+// consistent."
+#[test]
+fn a_song_with_a_setting_that_cant_be_read_opens_again_after_a_repair() {
+    for damage in ["fx_json = '{\"a\"2}'", "volume = ''"] {
+        let (library, id, _dir) = seeded(1);
+        let damage = format!("UPDATE tracks SET {damage}");
+        let db = library.persistence().db();
+        db.execute(&damage, []).expect("damaged");
+        let mut app = boot(Arc::clone(&library), None);
+        let open = |app: &mut App| {
+            let song = Route::Song { id: id.clone() };
+            let task = app.update(app::Message::Navigate(Navigation::Push(song)));
+            settle(app, task);
+        };
+        open(&mut app);
+        assert!(shows(&app, SETTINGS_UNREAD) && !shows(&app, NOT_LOADED));
+
+        let repair = |agreed| library.persistence().repair_library(agreed).expect("run");
+        if let RepairOutcome::Asks { repairs, .. } = repair(None) {
+            repair(Some(&repairs));
+        }
+        click(&mut app, "Back");
+        open(&mut app);
+        assert!(shows(&app, "Take 1") && !shows(&app, SETTINGS_UNREAD));
+    }
 }
 
 // detail_arrange_journey: 'deep-link boots into the seeded practice with

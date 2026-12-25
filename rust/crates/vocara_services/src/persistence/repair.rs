@@ -9,7 +9,9 @@ use vocara_store::db::hold::Mended;
 use vocara_store::db::library_check::LibraryCheck;
 use vocara_store::db::rows::{AssetRow, ClipRow, PracticeRow, TechniqueMediaRow, TrackRow};
 use vocara_store::db::{AssetStore, LooseFiles};
-use vocara_store::sync::integrity_checker::{IntegrityChecker, IntegrityViolation, Repaired};
+use vocara_store::sync::integrity_checker::{
+    IntegrityChecker, IntegrityViolation, Repaired, MISREAD, UNREAD,
+};
 use vocara_store::sync::sync_engine::RemoteApplied;
 use vocara_store::Error;
 
@@ -52,6 +54,14 @@ pub struct Repairs {
     /// What some of the rows are that it takes out, or takes the
     /// interpretation of, for the user.
     pub named: Vec<String>,
+    /// How many settings it clears that can't be read, whose songs and
+    /// techniques don't open. Never unasked.
+    pub unread: usize,
+    /// What the first few of those are, for the user.
+    pub unread_named: Vec<String>,
+    /// How many numbers it puts back that damage made something else, whose
+    /// songs and techniques don't open either.
+    pub put_back: usize,
     /// The rows that damage changed, for it to put back what their indexes
     /// still have. It asks about these alone first.
     pub changed: Vec<Changed>,
@@ -68,7 +78,7 @@ impl Repairs {
     /// clears.
     const HANDFUL: usize = 5;
 
-    /// How many rows it names.
+    /// How many rows it names, and how many settings that can't be read.
     const NAMED: usize = 3;
 
     /// How many rows it takes out.
@@ -81,6 +91,7 @@ impl Repairs {
         self.removals() + self.cleared > Self::HANDFUL
             || self.with_audio > 0
             || self.bereft > 0
+            || self.unread > 0
             || self.ask_anyway
             || !self.loose.files.is_empty()
     }
@@ -94,6 +105,9 @@ pub struct RepairReport {
     pub repairs: Repairs,
     /// What it found and could not repair.
     pub unrepaired: usize,
+    /// The songs whose lyrics can't be read, for the user, who alone can
+    /// replace them.
+    pub lyrics_unread: Vec<String>,
     /// How many unused audio files it moved to the trash.
     pub assets_swept: usize,
     /// Whether unused audio files are left that could not be reclaimed.
@@ -129,13 +143,15 @@ pub enum RepairOutcome {
 /// [repairs] for the log, in numbers.
 fn in_short(repairs: &Repairs) -> String {
     format!(
-        "{:?} (with audio: {}, bereft: {}), cleared: {} (unfiled: {}), loose files: {}, \
-         changed: {}",
+        "{:?} (with audio: {}, bereft: {}), cleared: {} (unfiled: {}), unread: {}, \
+         put back: {}, loose files: {}, changed: {}",
         repairs.removed,
         repairs.with_audio,
         repairs.bereft,
         repairs.cleared,
         repairs.unfiled,
+        repairs.unread,
+        repairs.put_back,
         repairs.loose.files.len(),
         repairs.changed.len()
     )
@@ -167,9 +183,10 @@ impl Persistence {
     ///
     /// It changes nothing in a library with a damaged table, or before there
     /// is a copy of it. And it asks before it removes more than a handful of
-    /// rows, any that still has its audio, or any whose parent is lost, and
-    /// before it reclaims an audio file that the library can't tell to be of
-    /// no use, unless [agreed] is what it would do: what is wrong may be the
+    /// rows, any that still has its audio, or any whose parent is lost, before
+    /// it clears a setting that can't be read, and before it reclaims an audio
+    /// file that the library can't tell to be of no use, unless [agreed] is
+    /// what it would do: what is wrong may be the
     /// library, not the rows. Once it is done, with whatever it had to ask
     /// about agreed to, it ends the hold on a library that was damaged (see
     /// [`vocara_store::db::hold`]).
@@ -193,11 +210,12 @@ impl Persistence {
         let outcome = self.repair_and_verify(agreed);
         match &outcome {
             Ok(RepairOutcome::Finished(r)) => log(&format!(
-                "repairLibrary: mended: {}, {}, unrepaired: {}, assetsSwept: {}, \
-                 corruptPoolFiles: {}",
+                "repairLibrary: mended: {}, {}, unrepaired: {}, lyrics unread: {}, \
+                 assetsSwept: {}, corruptPoolFiles: {}",
                 r.mended.is_some(),
                 in_short(&r.repairs),
                 r.unrepaired,
+                r.lyrics_unread.len(),
                 r.assets_swept,
                 r.corrupt_pool_files
             )),
@@ -308,10 +326,11 @@ impl Persistence {
             .db
             .transaction(|| Err::<(), _>(Undone::Tried(checker.repair_telling()?)));
         let would = match tried {
-            Err(Undone::Tried(would)) => would.done,
+            Err(Undone::Tried(would)) => would,
             Err(Undone::Failed(e)) => return Err(e),
-            Ok(()) => Vec::new(),
+            Ok(()) => Repaired::default(),
         };
+        let (would, mut unrepaired) = (would.done, would.left);
         let repairs = Repairs {
             loose,
             ..self.repairs(&would)?
@@ -327,7 +346,9 @@ impl Persistence {
             }
             return Ok(RepairOutcome::Asks { repairs, mended });
         }
-        let mut unrepaired = Vec::new();
+        let lyrics_unread = checker.unread_lyrics()?;
+        let lyrics_unread = lyrics_unread.iter().map(|id| self.said("practices", id));
+        let lyrics_unread = lyrics_unread.collect::<Result<_, _>>()?;
         if !would.is_empty() {
             check.before_a_change()?;
             // One transaction around the whole repair fixpoint, exactly like
@@ -337,7 +358,7 @@ impl Persistence {
             // must hold here too — two autocommit statements would let a
             // crash between them tombstone/heal a synced row with no journal
             // entry, so the change would never propagate.
-            unrepaired = self.db.transaction(|| checker.repair())?;
+            unrepaired = self.db.transaction(|| checker.repair_telling())?.left;
         }
         // The rows are repaired: what fails from here on is said, and is no
         // failure of the repair.
@@ -367,6 +388,7 @@ impl Persistence {
             mended: check.mended(),
             repairs,
             unrepaired: unrepaired.len(),
+            lyrics_unread,
             assets_swept,
             unreclaimed,
             still_held,
@@ -402,6 +424,25 @@ impl Persistence {
         let mut repairs = Repairs::default();
         for v in violations {
             repairs.rows.push(format!("{} {}", v.invariant, v.id));
+            if let Some(column) = v.invariant.strip_prefix(UNREAD) {
+                repairs.unread += 1;
+                if repairs.unread_named.len() < Repairs::NAMED {
+                    let setting = match column {
+                        "reverb_json" => "reverb",
+                        "fx_json" => "effects",
+                        "sends_json" => "sends",
+                        "aliases_json" => "aliases",
+                        _ => "tags",
+                    };
+                    let of = self.said(&v.table, &v.id)?;
+                    repairs.unread_named.push(format!("the {setting} of {of}"));
+                }
+                continue;
+            }
+            if v.invariant.starts_with(MISREAD) {
+                repairs.put_back += 1;
+                continue;
+            }
             if !v.deletes {
                 let unfiled = v.invariant == "vocal-interp";
                 repairs.cleared += 1;
@@ -455,12 +496,17 @@ impl Persistence {
         // Many clips of one take are named alike, and each is looked for.
         const LOOKED_AT: usize = 20;
         if repairs.named.len() < Repairs::NAMED && repairs.rows.len() <= LOOKED_AT {
-            let named = self.db.with_conn(|c| describe(c, &v.table, &v.id))?;
+            let named = self.said(&v.table, &v.id)?;
             if !repairs.named.contains(&named) {
                 repairs.named.push(named);
             }
         }
         Ok(())
+    }
+
+    /// What the row [id] of [table] is, for the user.
+    fn said(&self, table: &str, id: &str) -> Result<String, Error> {
+        self.db.with_conn(|c| describe(c, table, id))
     }
 
     /// Whether there is an audio file for [asset].
