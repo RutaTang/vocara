@@ -1671,8 +1671,12 @@ fn a_lane_merge_still_queued_when_the_screen_goes_away_gives_its_slot_to_the_nex
         handle.join().unwrap();
     }
     next.join().unwrap();
+    // Nor has it anything for what the screen shows while it slides out.
+    let shown = cache.budget_bytes();
     let e = cache.job_done(done, &host);
     assert!(e.is_empty());
+    assert_eq!(cache.budget_bytes(), shown);
+    cache.let_go();
     assert_eq!(cache.budget_bytes(), 0);
 }
 
