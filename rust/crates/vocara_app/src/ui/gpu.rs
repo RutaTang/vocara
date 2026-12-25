@@ -219,6 +219,36 @@ fn draws_the_same(ways: [&dyn Fn(&mut canvas::Frame); 2]) {
     assert_eq!(apart(one, other, SIZE, |a, b| a != b), None);
 }
 
+// Meshes after one that is out of view were cut into that one's triangles.
+#[test]
+fn what_follows_a_part_out_of_view_is_drawn_as_it_is_without_it() {
+    let part = |frame: &mut canvas::Frame, top: f32, color: Color| {
+        let within = Rectangle::new(Point::new(0.0, top), Size::new(200.0, 40.0));
+        frame.with_clip(within, |frame| {
+            let circle = Path::circle(Point::new(20.0, 20.0), 15.0);
+            frame.fill(&circle, color);
+            frame.fill_rectangle(Point::new(50.0, 5.0), Size::new(30.0, 30.5), color);
+        });
+    };
+    draws_the_same([
+        &|frame| {
+            frame.with_clip(
+                Rectangle::new(Point::new(0.0, 200.0), Size::new(200.0, 40.0)),
+                |frame| {
+                    let circle = Path::circle(Point::new(20.0, 20.0), 18.0);
+                    frame.fill(&circle, Color::WHITE);
+                },
+            );
+            part(frame, 0.0, Color::WHITE);
+            part(frame, 40.0, Color::WHITE);
+        },
+        &|frame| {
+            part(frame, 0.0, Color::WHITE);
+            part(frame, 40.0, Color::WHITE);
+        },
+    ]);
+}
+
 // A part cut to a region was drawn under all that is not, whichever came
 // first: a level meter's track covered its level.
 #[test]

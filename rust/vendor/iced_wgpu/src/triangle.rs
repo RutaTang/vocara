@@ -503,6 +503,10 @@ impl Layer {
                         num_gradients += 1;
                     }
                 }
+
+                // vocara: past its indices too. Upstream stayed at them, and
+                // drew the meshes after one out of view with that one's.
+                index_offset += mesh.indices().len();
                 continue;
             };
 

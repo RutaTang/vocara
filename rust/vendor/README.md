@@ -27,6 +27,9 @@ comments) and the files named below; `LICENSE` is the upstream project's
     dock). What else is kept (a canvas's triangles, an image's pixels) is
     prepared whole, and drawn for the bounds, the scale and the window's
     size of each frame.
+  - `src/triangle.rs` steps over the indices of a mesh that is out of view,
+    as it does over its vertices: upstream drew the meshes after it in the
+    same canvas with its indices.
   - The app's tests of these (`ui/gpu.rs`) run it on the machine's GPU, or
     where there is none on a Vulkan driver in its place:
     `VK_DRIVER_FILES=<lavapipe's lvp_icd.json> cargo test -p vocara_app
