@@ -382,6 +382,18 @@ fn a_deleted_line_takes_its_time_along_from_beside_one_of_the_same_words() {
     assert_eq!(times(&s), [Some(2000), Some(3000)]);
 }
 
+// The words of a line that comes twice, written two ways: put in one, the
+// first line got the second's time, and the lines from it to there none.
+#[test]
+fn a_song_put_in_small_letters_keeps_the_times_of_a_line_written_two_ways() {
+    let (_f, mut s) = Fixture::open(Setup::default());
+    let text = "[00:01.00]Oh yeah\n[00:02.00]Love Me\n[00:03.00]oh yeah\n[00:04.00]Go";
+    let call = s.call(|vm| vm.import_lyrics(text));
+    assert!(s.landed(call));
+    assert!(set_text(&mut s, "oh yeah\nlove me\noh yeah\ngo"));
+    assert_eq!(times(&s), [Some(1000), Some(2000), Some(3000), Some(4000)]);
+}
+
 // Another song pasted over this one is new: its lines take no time by a
 // chance likeness to one of dozens.
 #[test]

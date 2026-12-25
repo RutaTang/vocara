@@ -100,18 +100,64 @@ fn has_time_tag(s: &str) -> bool {
 ///
 /// The lines both texts share at the start and the end match as they stand
 /// (an edit usually changes a few lines in the middle), so the full
-/// alignment runs on the changed middle only, at one bit a pair. A middle
+/// alignment runs on the changed middle only, at one byte a pair. A middle
 /// past [cell_limit] pairs (thousands of lines rewritten at once) is all new:
 /// a guess over it handed lines the times of far-off repeats.
 pub fn align_lines<S: AsRef<str>>(prev: &[S], next: &[S], cell_limit: usize) -> Vec<Option<usize>> {
+    let (prev, next) = numbered(prev, next);
+    align([&prev, &prev], [&next, &next], cell_limit)
+}
+
+/// [`align_lines_default`] for lines that match where they read the same
+/// ([`as_read`](super::name::as_read): [prev_read] and [next_read]), however
+/// they are written ([prev] and [next]). As many as can match do, and of two
+/// ways to match as many, the one with more lines written the same: matched on
+/// equal writing first, a line put in other capitals took a later line's time
+/// where the song has the words both ways.
+pub fn align_read_lines<S: AsRef<str>, R: AsRef<str>>(
+    [prev, next]: [&[S]; 2],
+    [prev_read, next_read]: [&[R]; 2],
+) -> Vec<Option<usize>> {
+    let (prev, next) = numbered(prev, next);
+    let (prev_read, next_read) = numbered(prev_read, next_read);
+    align([&prev_read, &prev], [&next_read, &next], ALIGN_CELL_LIMIT)
+}
+
+/// The lines as numbers, the same for the same text, so the table compares
+/// those, not strings.
+fn numbered<S: AsRef<str>>(prev: &[S], next: &[S]) -> (Vec<usize>, Vec<usize>) {
+    let mut ids: HashMap<&str, usize> = HashMap::new();
+    let mut lines = prev.iter().chain(next).map(|line| {
+        let new = ids.len();
+        *ids.entry(line.as_ref()).or_insert(new)
+    });
+    (lines.by_ref().take(prev.len()).collect(), lines.collect())
+}
+
+/// What a longest alignment does with a pair of lines, from it on.
+#[derive(Clone, Copy, PartialEq)]
+enum Step {
+    Match,
+    SkipPrev,
+    SkipNext,
+}
+
+/// The alignment of [`align_lines`] and [`align_read_lines`]: each line as it
+/// reads, which tells whether it matches, and as it is written.
+fn align(
+    [prev, prev_written]: [&[usize]; 2],
+    [next, next_written]: [&[usize]; 2],
+    cell_limit: usize,
+) -> Vec<Option<usize>> {
     let mut out = vec![None; next.len()];
+    let written_the_same = |i: usize, j: usize| prev_written[i] == next_written[j];
     let mut lo = 0;
-    while lo < prev.len() && lo < next.len() && prev[lo].as_ref() == next[lo].as_ref() {
+    while lo < prev.len() && lo < next.len() && written_the_same(lo, lo) {
         out[lo] = Some(lo);
         lo += 1;
     }
     let (mut hi_prev, mut hi_next) = (prev.len(), next.len());
-    while hi_prev > lo && hi_next > lo && prev[hi_prev - 1].as_ref() == next[hi_next - 1].as_ref() {
+    while hi_prev > lo && hi_next > lo && written_the_same(hi_prev - 1, hi_next - 1) {
         hi_prev -= 1;
         hi_next -= 1;
         out[hi_next] = Some(hi_prev);
@@ -120,49 +166,43 @@ pub fn align_lines<S: AsRef<str>>(prev: &[S], next: &[S], cell_limit: usize) -> 
     if n == 0 || m == 0 || n.saturating_mul(m) > cell_limit {
         return out;
     }
-    // The middles as ints, so the table compares numbers, not strings.
-    let mut ids: HashMap<&str, i32> = HashMap::new();
-    let mut a = Vec::with_capacity(n);
-    for line in &prev[lo..lo + n] {
-        let next_id = ids.len() as i32;
-        a.push(*ids.entry(line.as_ref()).or_insert(next_id));
-    }
-    let mut b = Vec::with_capacity(m);
-    for line in &next[lo..lo + m] {
-        let next_id = ids.len() as i32;
-        b.push(*ids.entry(line.as_ref()).or_insert(next_id));
-    }
-    // The lengths of the longest common subsequence of the middles from i and
-    // j on, a row at a time; [down] keeps, per unequal pair, whether skipping
-    // prev's line keeps it longest (what the walk below needs of the table).
-    let mut down = vec![0u8; (n * m + 7) >> 3];
-    let mut below = vec![0i32; m + 1];
-    let mut row = vec![0i32; m + 1];
+    // One pair counts for more than all of them being written the same.
+    let pair = n.min(m) + 1;
+    // The worth of the best common subsequence of the middles from i and j
+    // on, a row at a time; [steps] keeps how it starts, which the walk below
+    // needs of the table.
+    let mut steps = vec![Step::SkipNext; n * m];
+    let mut below = vec![0usize; m + 1];
+    let mut row = vec![0usize; m + 1];
     for i in (0..n).rev() {
-        let ai = a[i];
         for j in (0..m).rev() {
-            if ai == b[j] {
-                row[j] = below[j + 1] + 1;
-            } else if below[j] >= row[j + 1] {
-                row[j] = below[j];
-                let k = i * m + j;
-                down[k >> 3] |= 1 << (k & 7);
+            let (mut best, mut step) = if below[j] >= row[j + 1] {
+                (below[j], Step::SkipPrev)
             } else {
-                row[j] = row[j + 1];
+                (row[j + 1], Step::SkipNext)
+            };
+            if prev[lo + i] == next[lo + j] {
+                let as_written = usize::from(written_the_same(lo + i, lo + j));
+                let matched = below[j + 1] + pair + as_written;
+                if matched >= best {
+                    (best, step) = (matched, Step::Match);
+                }
             }
+            row[j] = best;
+            steps[i * m + j] = step;
         }
         std::mem::swap(&mut below, &mut row);
     }
     let (mut i, mut j) = (0, 0);
     while i < n && j < m {
-        if a[i] == b[j] {
-            out[lo + j] = Some(lo + i);
-            i += 1;
-            j += 1;
-        } else if down[(i * m + j) >> 3] & (1 << ((i * m + j) & 7)) != 0 {
-            i += 1;
-        } else {
-            j += 1;
+        match steps[i * m + j] {
+            Step::Match => {
+                out[lo + j] = Some(lo + i);
+                i += 1;
+                j += 1;
+            }
+            Step::SkipPrev => i += 1,
+            Step::SkipNext => j += 1,
         }
     }
     out
