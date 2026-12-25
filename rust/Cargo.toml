@@ -63,6 +63,10 @@ unicode-segmentation = "1"
 # Canonical composition, for comparing names (vocara_model::util::name): a
 # decomposed "é", as a file's name gives it, is the composed one typed.
 unicode-normalization = "0.1"
+# Lyrics files not in Unicode (vocara_model::util::lyrics_file): which
+# encoding one is in, and its text.
+chardetng = "1"
+encoding_rs = "0.8"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

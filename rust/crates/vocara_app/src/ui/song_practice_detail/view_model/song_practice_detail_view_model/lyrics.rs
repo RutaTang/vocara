@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use vocara_model::models::lyric_line::LyricLine;
 use vocara_model::util::dart_string;
+use vocara_model::util::lyrics_file;
 use vocara_model::util::lyrics_format::{
-    align_lines_default, is_lrc_document, looks_like_lrc, lyrics_to_plain_text, parse_lrc,
-    parse_plain_lyrics,
+    align_lines_default, lyrics_to_plain_text, parse_plain_lyrics,
 };
 use vocara_model::util::name::as_read;
 
@@ -27,6 +27,14 @@ pub(super) enum LyricsThen {
 
 /// A dropped lyrics file is read no further than this.
 const LYRICS_FILE_CAP: u64 = 512 * 1024;
+
+/// The most lines a lyrics file may hold, more than a whole opera sings: the
+/// panel lays out every one of them, and with tens of thousands (a book's, a
+/// word list's) each of its frames came late.
+const LYRICS_LINES_CAP: usize = 5000;
+
+/// What a file past either is told.
+const TOO_LARGE_FOR_LYRICS: &str = "That file is too large to be lyrics.";
 
 /// What a dropped file that is no lyrics file is told.
 pub const DROP_A_LYRICS_FILE: &str = "Drop a .lrc or .txt lyrics file.";
@@ -419,37 +427,33 @@ impl SongPracticeDetailViewModel {
     }
 
     fn import_lyrics_inner(&mut self, content: &str, then: LyricsThen) {
-        match self.lyric_lines(content) {
+        match self.lyric_lines(content, true) {
             Some(lines) => self.replace_lyrics(lines, then),
             None => self.lyrics_saved(then, Ok(false)),
         }
     }
 
-    /// The lines of `content`: `.lrc` if it has time tags, else plain. `None`
-    /// where it holds no lyrics, which is said.
-    fn lyric_lines(&mut self, content: &str) -> Option<Vec<LyricLine>> {
-        let lines = if looks_like_lrc(content) {
-            match parse_lrc(content) {
-                Ok(lines) => lines,
-                Err(e) => {
-                    let message = match e {
-                        vocara_model::Error::Format { message, .. } => message,
-                        other => other.to_string(),
-                    };
-                    self.c.toast(&message);
-                    return None;
-                }
+    /// The lines of `content`, an `.lrc` file's (`lrc`) or a text file's
+    /// ([`lyrics_file::lyric_lines`]). `None` where it holds no lyrics, which
+    /// is said.
+    fn lyric_lines(&mut self, content: &str, lrc: bool) -> Option<Vec<LyricLine>> {
+        let lines = match lyrics_file::lyric_lines(content, lrc) {
+            Ok(lines) => lines,
+            Err(e) => {
+                let message = match e {
+                    vocara_model::Error::Format { message, .. } => message,
+                    other => other.to_string(),
+                };
+                self.c.toast(&message);
+                return None;
             }
-        } else {
-            parse_plain_lyrics(content)
         };
-        self.with_words(lines)
-    }
-
-    /// `lines`, or `None`, said, where none of them has a word.
-    fn with_words(&mut self, lines: Vec<LyricLine>) -> Option<Vec<LyricLine>> {
         if lines.iter().all(LyricLine::is_blank) {
             self.c.toast("That file didn\u{2019}t contain any lyrics.");
+            return None;
+        }
+        if lines.len() > LYRICS_LINES_CAP {
+            self.c.toast(TOO_LARGE_FOR_LYRICS);
             return None;
         }
         Some(lines)
@@ -504,19 +508,9 @@ impl SongPracticeDetailViewModel {
 
     pub(super) fn lyrics_file_read(&mut self, call: Call, lrc: bool, output: Output) {
         let lines = match output {
-            Output::Lyrics(LyricsRead::Text(text)) => {
-                // A .lrc file is LRC wherever its time tags are; a text file
-                // only when every line is timed (see is_lrc_document):
-                // parse_lrc drops untimed lines, so one "Guitar solo [2:30]"
-                // kept that line of a .txt alone.
-                if lrc || is_lrc_document(&text) {
-                    self.lyric_lines(&text)
-                } else {
-                    self.with_words(parse_plain_lyrics(&text))
-                }
-            }
+            Output::Lyrics(LyricsRead::Text(text)) => self.lyric_lines(&text, lrc),
             Output::Lyrics(LyricsRead::TooLarge) => {
-                self.c.toast("That file is too large to be lyrics.");
+                self.c.toast(TOO_LARGE_FOR_LYRICS);
                 None
             }
             _ => {
@@ -549,7 +543,7 @@ impl SongPracticeDetailViewModel {
     /// open on false or the draft is lost.
     pub fn apply_edited_lyrics(&mut self, text: &str) -> Started {
         let call = self.next_call();
-        if is_lrc_document(text) {
+        if lyrics_file::is_lrc(text) {
             self.import_lyrics_inner(text, LyricsThen::Reply(call));
         } else {
             self.set_lyrics_text_inner(text, LyricsThen::Reply(call));
@@ -726,8 +720,8 @@ pub fn lines_after_edit(prev: &[LyricLine], text: &str) -> Vec<LyricLine> {
     if text == lyrics_to_plain_text(prev) {
         return prev.to_vec();
     }
-    if is_lrc_document(text) && looks_like_lrc(text) {
-        if let Ok(lines) = parse_lrc(text) {
+    if lyrics_file::is_lrc(text) {
+        if let Ok(lines) = lyrics_file::lrc_lines(text) {
             return lines;
         }
     }

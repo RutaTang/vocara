@@ -4360,9 +4360,26 @@ fn a_lyrics_file_without_lyrics_is_turned_away_before_the_question() {
             Some(b"[00:01.00]\n[00:02.50]\n".to_vec()),
             "That file didn\u{2019}t contain any lyrics.",
         ),
+        // It was read as plain lyrics, the tags its lines.
+        (
+            "tags.lrc",
+            Some(b"[ti:My Song]\r\n[ar:Me]\r\n[offset:+500]\r\n".to_vec()),
+            "That file didn\u{2019}t contain any lyrics.",
+        ),
+        (
+            "picture.txt",
+            Some(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x01\0\0\0\x01\0\x08\x06".to_vec()),
+            "Couldn\u{2019}t read that file as lyrics.",
+        ),
         (
             "book.txt",
             Some(vec![b'a'; 3 << 20]),
+            "That file is too large to be lyrics.",
+        ),
+        // Lines past any song's, each laid out in the panel.
+        (
+            "list.txt",
+            Some(b"word\n".repeat(5001)),
             "That file is too large to be lyrics.",
         ),
         (
