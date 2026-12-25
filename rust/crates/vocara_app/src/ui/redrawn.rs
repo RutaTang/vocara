@@ -148,7 +148,7 @@ mod tests {
     use iced::time::Instant;
     use iced::widget::text_editor::{self, Action, Edit};
     use iced::widget::{canvas, column, container, row, text, Space};
-    use iced::{mouse, Color, Element, Length, Padding, Pixels, Shadow, Theme, Vector};
+    use iced::{mouse, Color, Element, Event, Length, Padding, Pixels, Shadow, Theme, Vector};
 
     use super::*;
     use crate::ui::core::theme::{type_scale, Studio};
@@ -156,6 +156,7 @@ mod tests {
     use crate::ui::core::widgets::opacity_layer::opacity_layer;
     use crate::ui::core::widgets::studio_hint::spinner;
     use crate::ui::core::widgets::studio_text::studio_text;
+    use crate::ui::core::widgets::text_field::{self, text_input, Content};
     use crate::ui::random_pages::{self, Page, Random};
 
     const SIZE: Size = Size::new(400.0, 300.0);
@@ -219,6 +220,55 @@ mod tests {
             for drawn in drew.into_iter().chain(drawn_anew(&mut frames)) {
                 assert!(drawn.is_within(&SPINNER), "{drawn:?}");
             }
+        }
+    }
+
+    // The caret has a layer of its own, which its blink took from the list or
+    // put back: all the layers after it, and all of its field, were painted
+    // again, twice a second for as long as a field had the keyboard.
+    #[test]
+    fn a_carets_blink_draws_the_caret_again_and_no_more() {
+        let content = Content::with_text("one\ntwo");
+        let field = |multi_line: bool| -> Element<'_, ()> {
+            if multi_line {
+                let field = text_field::text_editor(&content).on_action(|_| ());
+                return field.height(60).into();
+            }
+            text_input("Search", "one two").on_input(|_| ()).into()
+        };
+        for multi_line in [false, true] {
+            let view = || {
+                let under = opacity_layer(0.5, studio_text("Half shown"));
+                column![field(multi_line), studio_text("A label"), under]
+            };
+            let mut frames = Frames::in_software(SIZE);
+            let mut surface = Surface::new(SIZE);
+            let button = mouse::Button::Left;
+            let click = [
+                mouse::Event::ButtonPressed(button),
+                mouse::Event::ButtonReleased(button),
+            ];
+            frames.point_at(Point::new(30.0, 14.0));
+            frames.frame(view(), &click.map(Event::Mouse), Instant::now());
+            // Its blink starts at the click.
+            let start = Instant::now();
+            let mut shown = 0;
+            let blinks = (0..5).map(|blink| start + (100 + 500 * blink) * MS);
+            frames.record_each(view(), blinks, |frames| {
+                let drew = surface.draw(frames);
+                shown += 1;
+                if shown == 1 {
+                    return;
+                }
+                let [caret] = drew[..] else {
+                    panic!("one caret, not {drew:?}, multi-line {multi_line}");
+                };
+                // 2 by 19 points, and what is shaded beside it.
+                assert!(caret.width <= 6.0 && caret.height <= 24.0, "{caret:?}");
+                frames.shoot();
+                assert_eq!(surface.unlike(frames.pixels()), None);
+            });
+            assert_eq!(shown, 5);
         }
     }
 

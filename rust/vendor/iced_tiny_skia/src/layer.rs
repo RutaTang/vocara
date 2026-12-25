@@ -304,7 +304,7 @@ impl Layer {
     /// had moved.
     pub fn damage(previous: &Self, current: &Self) -> Vec<Rectangle> {
         if previous.bounds != current.bounds {
-            return vec![previous.bounds, current.bounds];
+            return [previous.drawn(), current.drawn()].concat();
         }
 
         // vocara: a subtree composited as before is drawn again where what
@@ -327,7 +327,7 @@ impl Layer {
             {
                 Vec::new()
             }
-            _ => return vec![current.bounds],
+            _ => return [previous.drawn(), current.drawn()].concat(),
         };
 
         damage.extend(changed(
@@ -422,19 +422,38 @@ impl Layer {
     }
 
     /// vocara: what differs between the frames that drew `previous` and
-    /// `current`.
+    /// `current`. A layer more or less is what it draws, and not all of its
+    /// bounds: a field's caret, blinking, has one as wide as the field.
     fn damage_all(previous: &[Self], current: &[Self]) -> Vec<Rectangle> {
         let (previous, current) =
             differing(previous, current, |previous, current| {
                 Self::damage(previous, current).is_empty()
             });
 
-        damage::diff(
-            previous,
-            current,
-            |layer| vec![layer.bounds],
-            Self::damage,
-        )
+        damage::diff(previous, current, Self::drawn, Self::damage)
+    }
+
+    /// vocara: where it draws.
+    fn drawn(&self) -> Vec<Rectangle> {
+        let layers = match &self.effect {
+            Some(Effect::Group(group)) => group.layers.as_slice(),
+            Some(Effect::Clip(clip)) => clip.layers.as_slice(),
+            Some(Effect::Backdrop(_)) => return vec![self.bounds],
+            None => {
+                let empty = Self {
+                    bounds: self.bounds,
+                    ..Self::default()
+                };
+
+                return Self::damage(&empty, self);
+            }
+        };
+
+        layers
+            .iter()
+            .flat_map(Self::drawn)
+            .filter_map(|drawn| drawn.intersection(&self.bounds))
+            .collect()
     }
 
     /// vocara: where a window, `bounds`, that shows `previous` is drawn

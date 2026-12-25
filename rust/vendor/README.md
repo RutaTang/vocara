@@ -71,7 +71,8 @@ comments) and the files named below; `LICENSE` is the upstream project's
   any frame of the app drew nearly the whole window. Raw texts are
   compared by their buffer, uncached canvases by what they draw, a group
   or a clip layer by its layers (`same_text`, `Layer::damage`), a list
-  that grew or shrank from both its ends (`differing`), and a raw text
+  that grew or shrank from both its ends (`differing`), a layer that came
+  or went by what it draws (`Layer::drawn`: a caret's), and a raw text
   takes up its glyphs' box (`src/text.rs`' `ink_bounds`), inside its own
   clip, which upstream did not hold it to: a label longer than its box ran
   on past it. A paragraph's and an editor's text take up theirs too, where
