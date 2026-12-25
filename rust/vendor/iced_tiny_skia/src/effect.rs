@@ -16,7 +16,7 @@ use crate::layer::Backdrop;
 /// with, that holds a pixel when it holds the pixel's center (nonzero
 /// winding). Both renderers find the pixels it holds with
 /// [`HardClip::mask`], so they clip the same ones.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HardClip {
     path: tiny_skia::Path,
     transformation: Transformation,
@@ -138,24 +138,46 @@ impl HardClip {
 
     /// Which pixels of `region` it holds at `scale_factor`, row by row: 255
     /// for each whose center it holds, 0 for the rest.
+    ///
+    /// They are read off the whole shape, whatever part of it `region` is:
+    /// filled for that part alone, its outline is cut at the part's edges,
+    /// and a pixel on the outline here and there falls the other way.
     pub fn mask(&self, scale_factor: f32, region: PixelBox) -> Option<Vec<u8>> {
         let path = self.physical(scale_factor)?;
-        let mut mask = tiny_skia::Mask::new(
-            region.width() as u32,
-            region.height() as u32,
+        let shape = path.bounds();
+        let (left, top) = (shape.left().floor(), shape.top().floor());
+        let mut whole = tiny_skia::Mask::new(
+            (shape.right().ceil() - left).max(1.0) as u32,
+            (shape.bottom().ceil() - top).max(1.0) as u32,
         )?;
 
-        mask.fill_path(
+        whole.fill_path(
             &path,
             tiny_skia::FillRule::Winding,
             false,
-            tiny_skia::Transform::from_translate(
-                -(region.x0 as f32),
-                -(region.y0 as f32),
-            ),
+            tiny_skia::Transform::from_translate(-left, -top),
         );
 
-        Some(mask.data().to_vec())
+        let (width, height) = (whole.width() as i64, whole.height() as i64);
+        let mut mask = vec![0; region.width() * region.height()];
+
+        for (row, y) in mask
+            .chunks_exact_mut(region.width())
+            .zip(region.y0 as i64 - top as i64..)
+        {
+            if !(0..height).contains(&y) {
+                continue;
+            }
+
+            for (pixel, x) in row.iter_mut().zip(region.x0 as i64 - left as i64..)
+            {
+                if (0..width).contains(&x) {
+                    *pixel = whole.data()[(y * width + x) as usize];
+                }
+            }
+        }
+
+        Some(mask)
     }
 }
 

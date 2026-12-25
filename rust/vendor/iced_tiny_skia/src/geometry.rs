@@ -231,7 +231,11 @@ impl geometry::frame::Backend for Frame {
                 align_x: text.align_x,
                 align_y: text.align_y,
                 shaping: text.shaping,
-                clip_bounds: Rectangle::with_size(Size::INFINITE),
+                // vocara: the frame's, as wgpu's. Upstream gave it none, so
+                // that a text at a canvas's edge ran on over what is beside
+                // it, and one that is centered at its point, whose place is
+                // known only once it is laid out, was drawn again anywhere.
+                clip_bounds: self.clip_bounds,
             });
         } else {
             text.draw_with(|path, color| self.fill(&path, color));

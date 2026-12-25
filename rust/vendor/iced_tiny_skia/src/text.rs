@@ -1,6 +1,7 @@
 use crate::core::alignment;
 use crate::core::text::{Alignment, Shaping};
 use crate::core::{Color, Font, Pixels, Point, Rectangle, Transformation};
+use crate::engine::ClipMask; // vocara
 use crate::graphics::text::cache::{self, Cache};
 use crate::graphics::text::editor;
 use crate::graphics::text::font_system;
@@ -102,7 +103,8 @@ impl Pipeline {
         align_y: alignment::Vertical,
         shaping: Shaping,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: Option<&tiny_skia::Mask>,
+        clip_mask: &mut ClipMask<'_>, // vocara
+        clip_bounds: Rectangle,       // vocara
         transformation: Transformation,
     ) {
         let line_height = f32::from(line_height);
@@ -138,6 +140,18 @@ impl Pipeline {
             alignment::Vertical::Center => bounds.y - height / 2.0,
             alignment::Vertical::Bottom => bounds.y - height,
         };
+
+        // vocara: where its letters are, as for a raw text.
+        let Some(ink) = ink_bounds(&entry.buffer, Point::new(x, y)) else {
+            return;
+        };
+        let physical_bounds = ink * transformation;
+
+        if !clip_bounds.intersects(&physical_bounds) {
+            return;
+        }
+
+        let clip_mask = clip_mask.cutting(physical_bounds, clip_bounds);
 
         draw(
             font_system,

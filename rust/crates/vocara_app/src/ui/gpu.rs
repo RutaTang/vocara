@@ -19,6 +19,7 @@ use iced::widget::canvas::{LineCap, Path, Program, Stroke};
 use iced::widget::{canvas, column, scrollable, Space};
 use iced::{mouse, Color, Element, Length, Pixels, Point, Rectangle, Renderer, Size, Theme};
 
+use super::random_pages::{self, Page, Random};
 use super::redrawn::apart;
 use crate::ui::core::theme::app_theme;
 use crate::ui::core::widgets::animated::testing::Frames;
@@ -303,4 +304,25 @@ fn dots_cut_once_for_all_look_as_those_cut_one_by_one() {
             frame.stroke(&path, stroke);
         },
     ]);
+}
+
+// What the software renderer is held to (`ui::redrawn`): whatever a window
+// showed before, it shows a page as a fresh one does. But for pictures: where
+// one lies among all those the renderer holds shows in it, by a step of a
+// color, or by its edge where that cuts a pixel at its very middle.
+#[test]
+fn random_pages_shown_after_one_another_are_those_of_a_fresh_window() {
+    let Some(mut window) = Kept::new(random_pages::SIZE) else {
+        return;
+    };
+    for seed in 0..12 {
+        let mut random = Random::without_pictures(seed);
+        let mut page = Page::new(&mut random);
+        for turned in 0..6 {
+            let what = format!("page {seed}, turned {turned} times: {page:#?}");
+            let on = On(random_pages::SIZE, 1.0);
+            window.shows_what_a_fresh_window_does(&what, on, || page.view());
+            page.turn(&mut random);
+        }
+    }
 }
