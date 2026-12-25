@@ -1681,33 +1681,34 @@ fn the_record_clock_keeps_real_time_through_a_stalled_tick() {
     let f = finalizer();
     let graph = Graph::rolling();
     let mut s = rolling_screen(&f, &graph);
+    let before_rec = Instant::now();
     s.record();
     assert!(s.c.is_recording());
-    let wall = Instant::now();
-    let clock0 = s.c.recording_duration_ms();
+    let recording = Instant::now();
 
     s.pump_for(ms(300));
     let stall = Instant::now();
     while stall.elapsed() < ms(1200) {} // the UI thread stalls
     s.pump_for(ms(300));
+    let least = recording.elapsed().as_millis() as i64;
     s.pump_a_tick();
+    let most = before_rec.elapsed().as_millis() as i64;
 
-    let elapsed = wall.elapsed().as_millis() as i64;
-    let clock = s.c.recording_duration_ms() - clock0;
-    let head = head_ms(&s);
+    let clock = s.c.recording_duration_ms();
+    let head = head_ms(&s) - 10_000;
     s.stop_and_wait();
-    // Behind or ahead by up to ~100 ms with nothing wrong (the clock counts
-    // 50 ms level ticks, and the reading it is taken from can be a tick stale
-    // at either end), and a loaded runner can leave a tick later still:
-    // 500 ms leaves it room both ways. The skipped ticks put the bug the
-    // whole 1.2 s stall behind.
+    // The take and its backing started between the first two instants and
+    // the tick came between the last two, so what had been recorded and
+    // played by then lies between the readings, however slow the machine.
+    // The clock counts whole 50 ms level ticks, one more at most; the head
+    // is rounded. The skipped ticks put the bug the whole 1.2 s stall behind.
     assert!(
-        (elapsed - 500..=elapsed + 500).contains(&clock),
-        "clock {clock} vs {elapsed}"
+        (least - 50..=most + 50).contains(&clock),
+        "clock {clock} vs {least} to {most}"
     );
     assert!(
-        (elapsed - 500..=elapsed + 500).contains(&(head - 10_000)),
-        "head {head} vs {elapsed}"
+        (least - 1..=most + 1).contains(&head),
+        "head {head} vs {least} to {most}"
     );
     assert!(
         s.c.recording_peaks().is_empty(),
@@ -1820,14 +1821,13 @@ fn the_playhead_keeps_with_the_backing_through_a_stalled_input() {
     graph.set_stalled(true);
     s.pump_for(ms(100));
     let stalled_at = head_ms(&s);
-    s.pump_for(ms(1500));
-    s.pump_a_tick();
-    let moved = head_ms(&s) - stalled_at;
+    // A head that stands still never moves again. One that goes on does once
+    // the clock has caught up with its frames, which were ahead of it by the
+    // arm's own time: however long a slow machine took over that, no time is
+    // too short for it.
+    let moved = s.pump_until(|s| head_ms(s) - stalled_at >= 1000);
     s.stop_and_wait();
-    // A head that stands still moves not at all; one that goes on moves the
-    // 1.5 s, less what its frames were ahead of the clock when they stopped
-    // (the arm's own time, a few hundred ms at most on a loaded runner).
-    assert!(moved >= 1000, "the head stood still: moved {moved}");
+    assert!(moved, "the head stood still");
 }
 
 #[test]

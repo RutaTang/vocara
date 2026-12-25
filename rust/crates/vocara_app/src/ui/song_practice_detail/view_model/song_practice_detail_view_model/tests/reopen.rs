@@ -48,9 +48,9 @@ fn a_practice_reopened_while_an_edit_is_still_saving_shows_the_edit() {
 fn a_reopen_behind_a_stuck_save_opens_at_once_and_shows_the_edit_once_it_lands() {
     // Waiting out every landing save held each reopen behind a wedged one for
     // the finalizer's whole budget, only to load the old state anyway. The
-    // budget here is a minute, so a reopen that waits it out cannot pass the
-    // bound below however slow the machine is, and the bound can leave a
-    // loaded machine room to load the practice.
+    // budget here is a minute, longer than the screen is waited for below: a
+    // reopen that waits it out cannot pass, and one that does not can take
+    // however long a slow machine needs to load the practice.
     let budget = Duration::from_secs(60);
     let (f, mut first) = Fixture::open(Setup {
         finalizer: Some(Arc::new(
@@ -64,10 +64,7 @@ fn a_reopen_behind_a_stuck_save_opens_at_once_and_shows_the_edit_once_it_lands()
     let started = Instant::now();
     let mut reopened = f.screen(Parts::default());
     reopened.pump_until(|s| s.vm.practice().is_some());
-    assert!(
-        started.elapsed() < Duration::from_secs(10),
-        "opened at once"
-    );
+    assert!(started.elapsed() < budget, "waited the budget out");
     assert_eq!(
         reopened.track("single").display_name,
         "Take 1",

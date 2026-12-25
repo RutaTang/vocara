@@ -2191,7 +2191,7 @@ fn a_keyboard_selection_reveals_the_line_its_moving_end_is_on() {
     let mut window = window();
     let at = Point::new(TEXT_X + 1.0, MIDDLE);
     let run = |window: &mut Window, content: &mut Content, events: &[Event]| {
-        let (messages, _) = window.run(prose(content, false), at, events, Instant::now());
+        let (messages, _) = window.run(prose(content, false), at, events, tick());
         for message in messages {
             if let Msg::Edit(action) = message {
                 content.perform(action);
@@ -2199,7 +2199,7 @@ fn a_keyboard_selection_reveals_the_line_its_moving_end_is_on() {
         }
         // The frame that lays out what the owner did, after which the
         // field asks.
-        window.run(prose(content, false), at, &[], Instant::now());
+        window.run(prose(content, false), at, &[], tick());
     };
     // The top of what the field asks to show at once.
     let jumped = |window: &mut Window, content: &Content| -> f32 {
@@ -2710,7 +2710,7 @@ fn command_z_undoes_and_shift_command_z_redoes_in_a_multi_line_field() {
     let mut content = Content::new();
     let at = Point::new(TEXT_X + 1.0, MIDDLE);
     let run = |window: &mut Window, content: &mut Content, events: &[Event]| {
-        let (messages, _) = window.run(prose(content, false), at, events, Instant::now());
+        let (messages, _) = window.run(prose(content, false), at, events, tick());
         for message in messages {
             if let Msg::Edit(action) = message {
                 content.perform(action);
@@ -3188,7 +3188,7 @@ fn up_and_down_past_a_multi_line_fields_first_and_last_lines_go_to_its_ends() {
     // At the start of the second line.
     let at = Point::new(TEXT_X + 1.0, LINE_TOP + LINE + 7.0);
     let run = |window: &mut Window, content: &mut Content, events: &[Event]| {
-        let (messages, _) = window.run(prose(content, false), at, events, Instant::now());
+        let (messages, _) = window.run(prose(content, false), at, events, tick());
         for message in messages {
             if let Msg::Edit(action) = message {
                 content.perform(action);
@@ -3909,13 +3909,13 @@ fn a_click_in_a_scrolled_fields_padding_goes_to_the_nearest_line_in_view() {
     let mut window = window();
     let x = TEXT_X + 60.0;
     let run = |window: &mut Window, content: &mut Content, at: Point, events: &[Event]| {
-        let (messages, _) = window.run(prose_lines(content, 6.0), at, events, Instant::now());
+        let (messages, _) = window.run(prose_lines(content, 6.0), at, events, tick());
         for message in messages {
             if let Msg::Edit(action) = message {
                 content.perform(action);
             }
         }
-        window.run(prose_lines(content, 6.0), at, &[], Instant::now());
+        window.run(prose_lines(content, 6.0), at, &[], tick());
     };
     // Focused, then each click from one view: nine lines down from the
     // top, lines hidden above and below.
@@ -5171,7 +5171,7 @@ fn a_key_in_every_frame_still_reveals_the_caret() {
     // One frame: its events, its redraw, then the owner performs what the
     // field published.
     let frame = |window: &mut Window, content: &mut Content, events: &[Event]| {
-        let (messages, _) = window.run(prose(content, false), at, events, Instant::now());
+        let (messages, _) = window.run(prose(content, false), at, events, tick());
         for message in messages {
             if let Msg::Edit(action) = message {
                 content.perform(action);
