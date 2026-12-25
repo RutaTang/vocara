@@ -72,6 +72,8 @@ use iced::{
     Theme,
 };
 
+use vocara_services::spectrogram_service::NoAnalysis;
+
 use self::camera::{Camera, Preset};
 use self::pose::{Components, Fit};
 use self::readouts::{Readouts, Row, Status};
@@ -299,10 +301,10 @@ impl VocalTractState {
     }
 
     /// Takes in that the take has nothing to read (its voice could not be
-    /// analyzed). The figure rests.
-    pub fn feed_unavailable(&mut self, clock: f64, now: Instant) {
+    /// analyzed), and `why` where that is known. The figure rests.
+    pub fn feed_unavailable(&mut self, why: Option<NoAnalysis>, clock: f64, now: Instant) {
         self.feed(None, clock, now);
-        self.why_none = Some(Status::Unavailable);
+        self.why_none = Some(Status::Unavailable(why));
     }
 
     /// Takes in that the backing track is selected, which has no voice to

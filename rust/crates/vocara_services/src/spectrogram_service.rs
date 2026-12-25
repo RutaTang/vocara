@@ -12,10 +12,11 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::Arc;
 
-use vocara_model::models::spectrogram::Spectrogram;
+use vocara_model::models::spectrogram::{Spectrogram, LONGEST_ANALYZED};
 use vocara_model::models::voice_metrics::{
     analyze_voice_profile, compute_ltas, Ltas, VoiceMetrics, VoiceProfile, VoiceProfileOptions,
 };
@@ -26,7 +27,6 @@ use crate::audio_dsp::{
     StreamingTakeAnalyzer, MAX_ANALYSIS_SAMPLE_RATE,
 };
 use crate::engine::media::cap_frames;
-use crate::media_analysis_service::MAX_ANALYSIS_DURATION;
 
 /// The spectrogram and the voice metrics computed from ONE decode of the same
 /// file (see [`SpectrogramService::compute_both_from_file`]), plus the views
@@ -59,19 +59,16 @@ pub struct WavAdmission {
     pub format: u16,
 }
 
-/// Absolute ceiling on admitted frames, INDEPENDENT of the header's
-/// arithmetic — a forged header must not be able to talk its way past it.
-/// Derivation: the legal upper bound the analysis is designed for is a
-/// 10-minute 48 kHz stereo float32 WAV ([`MAX_ANALYSIS_DURATION`]), i.e.
-/// 10*60*48000 = 28.8 M frames and ~230 MB of PCM. Frames matter separately
-/// from bytes because the decoder expands to f32 MONO (frames * 4 bytes): a
-/// large 8-bit mono file is small on disk but 4x bigger decoded, so a byte
-/// ceiling alone is not a memory bound.
-pub const MAX_ANALYSIS_FRAMES: u64 = 30 * 1000 * 1000;
-
-/// Absolute ceiling on the admitted file's bytes up to the data chunk's end
-/// (see [`MAX_ANALYSIS_FRAMES`]).
-pub const MAX_ANALYSIS_BYTES: u64 = 240 * 1000 * 1000;
+/// Why a file has no analysis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoAnalysis {
+    /// There is no file at the path.
+    Missing,
+    /// The audio is longer than [`LONGEST_ANALYZED`].
+    TooLong,
+    /// Not an uncompressed WAV the analysis reads, or one with nothing in it.
+    Unsupported,
+}
 
 /// File bytes per decode chunk of [`read_wav_mono_chunked`] (4 MiB).
 const CHUNK_BUDGET: usize = 4 << 20;
@@ -103,6 +100,12 @@ pub trait SpectrogramAnalyses: Send + Sync {
         params: AnalysisParams,
         wanted: Option<&dyn Fn() -> bool>,
     ) -> io::Result<Option<TakeAnalysisBundle>>;
+
+    /// Why the file at [path] has no analysis, once a compute gave none.
+    fn why_none(&self, path: &str) -> NoAnalysis {
+        let _ = path;
+        NoAnalysis::Unsupported
+    }
 }
 
 /// Computes spectrograms and voice metrics from audio files off the UI
@@ -111,7 +114,7 @@ pub trait SpectrogramAnalyses: Send + Sync {
 ///
 /// Memory discipline: the file is streamed in bounded chunks straight into
 /// the analysis, so neither the raw bytes nor the whole-track samples ever
-/// exist at once. Files longer than [`MAX_ANALYSIS_DURATION`] — and files
+/// exist at once. Files longer than [`LONGEST_ANALYZED`] — and files
 /// that are not WAV at all — are refused by a header-only probe BEFORE
 /// anything allocates: the old behavior loaded the entire file just to have
 /// the decoder say no.
@@ -154,17 +157,30 @@ fn u32_at(b: &[u8], o: usize) -> u32 {
 /// file most likely to carry them.
 pub fn admit_for_analysis(path: &Path) -> Option<WavAdmission> {
     // Unreadable now → unreadable in the compute too; don't load it there.
-    admit(path).ok().flatten()
+    admit(path).ok()?.ok()
 }
 
-fn admit(path: &Path) -> io::Result<Option<WavAdmission>> {
+/// Why the file at [path] is not analyzed: what [`admit_for_analysis`] refused
+/// it for. One it admits has no frame that could be read.
+pub fn why_not_admitted(path: &Path) -> NoAnalysis {
+    if !is_file(path) {
+        return NoAnalysis::Missing;
+    }
+    match admit(path) {
+        Ok(Err(why)) => why,
+        _ => NoAnalysis::Unsupported,
+    }
+}
+
+fn admit(path: &Path) -> io::Result<Result<WavAdmission, NoAnalysis>> {
+    const UNSUPPORTED: Result<WavAdmission, NoAnalysis> = Err(NoAnalysis::Unsupported);
     let mut raf = File::open(path)?;
     let head = read_up_to(&mut raf, 12)?;
     if head.len() < 12 {
-        return Ok(None);
+        return Ok(UNSUPPORTED);
     }
     if &head[0..4] != b"RIFF" || &head[8..12] != b"WAVE" {
-        return Ok(None);
+        return Ok(UNSUPPORTED);
     }
     let mut offset: u64 = 12;
     let (mut sample_rate, mut block_align, mut channels, mut bits, mut format) =
@@ -176,14 +192,14 @@ fn admit(path: &Path) -> io::Result<Option<WavAdmission>> {
         raf.seek(SeekFrom::Start(offset))?;
         let ch = read_up_to(&mut raf, 8)?;
         if ch.len() < 8 {
-            return Ok(None); // ran out before a data chunk
+            return Ok(UNSUPPORTED); // ran out before a data chunk
         }
         let id = &ch[0..4];
         let size = u32_at(&ch, 4);
         if id == b"fmt " {
             let body = read_up_to(&mut raf, size.min(40) as usize)?;
             if body.len() < 16 {
-                return Ok(None);
+                return Ok(UNSUPPORTED);
             }
             sample_rate = u32_at(&body, 4);
             block_align = u16_at(&body, 12);
@@ -225,38 +241,32 @@ fn admit(path: &Path) -> io::Result<Option<WavAdmission>> {
                 || i64::from(sample_rate) > MAX_ANALYSIS_SAMPLE_RATE
                 || u32::from(block_align) != u32::from(channels) * u32::from(bits.div_ceil(8))
             {
-                return Ok(None);
+                return Ok(UNSUPPORTED);
             }
         } else if id == b"data" {
             if sample_rate == 0 || block_align == 0 || format == 0 {
-                return Ok(None);
+                return Ok(UNSUPPORTED);
             }
             // 0xFFFFFFFF declares no size: a WAV written as a stream (to a
             // pipe, or by a recorder that never came back to patch its
             // header) says "to the end of the file" with it. Judged as
             // declared, every such file read as hours long and was refused
             // however short it was, so it is the file's own length the
-            // ceilings below judge for it.
+            // limit below judges for it.
             let size = if size == u32::MAX {
                 raf.metadata()?.len().saturating_sub(offset + 8)
             } else {
                 u64::from(size)
             };
-            // Ceilings judge the DECLARED size first — the whole point of the
-            // gate is refusing a big file from its header, before any
-            // physical size is consulted.
+            // The DECLARED size is judged first — the whole point of the
+            // gate is refusing a long file from its header, before any
+            // physical size is consulted. The duration bounds the work and
+            // its result however the header was forged, as the rate and the
+            // frame's bytes are bounded above; the size in bytes alone costs
+            // no memory, since the file is read a chunk at a time.
             let declared_frames = size / u64::from(block_align);
-            if declared_frames > cap_frames(MAX_ANALYSIS_DURATION, sample_rate) {
-                return Ok(None);
-            }
-            // Header-independent ceilings (see their doc): bytes bound what
-            // the reader streams through, frames bound the f32 analysis
-            // buffer.
-            if declared_frames > MAX_ANALYSIS_FRAMES {
-                return Ok(None);
-            }
-            if offset + 8 + size > MAX_ANALYSIS_BYTES {
-                return Ok(None);
+            if declared_frames > cap_frames(LONGEST_ANALYZED, sample_rate) {
+                return Ok(Err(NoAnalysis::TooLong));
             }
             // Only THEN clamp to what the file physically holds (a
             // hard-killed or lying header must not make the reader wait on
@@ -264,14 +274,14 @@ fn admit(path: &Path) -> io::Result<Option<WavAdmission>> {
             let file_len = raf.metadata()?.len();
             let data_start = offset + 8;
             if file_len <= data_start {
-                return Ok(None);
+                return Ok(UNSUPPORTED);
             }
             let data_len = size.min(file_len - data_start);
             let frames = data_len / u64::from(block_align);
             if frames == 0 {
-                return Ok(None);
+                return Ok(UNSUPPORTED);
             }
-            return Ok(Some(WavAdmission {
+            return Ok(Ok(WavAdmission {
                 data_start,
                 frames: frames as usize,
                 sample_rate: i64::from(sample_rate),
@@ -283,7 +293,7 @@ fn admit(path: &Path) -> io::Result<Option<WavAdmission>> {
         let size = u64::from(size);
         offset += 8 + size + (size & 1); // chunks are word-aligned
     }
-    Ok(None)
+    Ok(UNSUPPORTED)
 }
 
 /// `v`, or 0 when it is NaN or infinite.
@@ -307,6 +317,7 @@ pub fn read_wav_mono_streaming(path: &Path, a: &WavAdmission) -> io::Result<Opti
     read_wav_mono_chunked(path, a, |chunk, _| {
         out[frame..frame + chunk.len()].copy_from_slice(chunk);
         frame += chunk.len();
+        ControlFlow::Continue(())
     })?;
     if frame == 0 {
         return Ok(None);
@@ -327,12 +338,13 @@ pub fn read_wav_mono_streaming(path: &Path, a: &WavAdmission) -> io::Result<Opti
 /// averaged into the mono signal, a take recorded on one input of a stereo
 /// interface read 6 dB under its peak and never as clipped.
 ///
-/// A file that ends early (truncated on disk) yields what it holds. Fails
-/// only when the file cannot be opened or read.
+/// A file that ends early (truncated on disk) yields what it holds, and
+/// [on_chunk] can end the read by breaking off. Fails only when the file
+/// cannot be opened or read.
 pub fn read_wav_mono_chunked(
     path: &Path,
     a: &WavAdmission,
-    mut on_chunk: impl FnMut(&[f32], &[f32]),
+    mut on_chunk: impl FnMut(&[f32], &[f32]) -> ControlFlow<()>,
 ) -> io::Result<()> {
     let sample_bytes = a.bits.div_ceil(8);
     let frame_bytes = a.channels * sample_bytes;
@@ -425,10 +437,9 @@ pub fn read_wav_mono_chunked(
                 }
             }
         }
-        if a.channels == 1 {
-            on_chunk(&out, &out);
-        } else {
-            on_chunk(&out, &loudest);
+        let loudest = if a.channels == 1 { &out } else { &loudest };
+        if on_chunk(&out, loudest).is_break() {
+            break;
         }
         frame += got;
     }
@@ -438,7 +449,9 @@ pub fn read_wav_mono_chunked(
 /// Whether a caller that waited its turn at the gate no longer wants the
 /// result (its screen closed, or its file changed): the queued analyses of a
 /// song left with several lanes open each still ran a full-take compute,
-/// holding up the next screen's behind them.
+/// holding up the next screen's behind them. Asked again at every chunk of the
+/// file: an hour's take works for the best part of a minute, and one left
+/// meanwhile kept its slot from the next screen all that time.
 fn unwanted(wanted: Option<&dyn Fn() -> bool>) -> bool {
     wanted.is_some_and(|w| !w())
 }
@@ -465,7 +478,8 @@ impl SpectrogramService {
 
     /// The spectrogram of the WAV at [path] (bins up to [`AnalysisParams::max_hz`]),
     /// or `None` when the file is missing, not an admitted WAV, holds no
-    /// frame, or is no longer [wanted] once the gate admits the call. `Err`
+    /// frame, or is no longer [wanted] once the gate admits the call or while
+    /// the file is read. `Err`
     /// when the file cannot be read after its header was admitted.
     ///
     /// FULLY windowed: decode chunks feed the incremental STFT directly, so
@@ -486,7 +500,7 @@ impl SpectrogramService {
             if unwanted(wanted) {
                 return Ok(None);
             }
-            Ok(spectrogram_of(path, &admission, params)?.map(Arc::new))
+            Ok(spectrogram_of(path, &admission, params, wanted)?.map(Arc::new))
         })
     }
 
@@ -507,7 +521,8 @@ impl SpectrogramService {
                 return Ok(None);
             }
             // Windowed like compute_both_from_file, minus the spectrogram.
-            Ok(take_analysis_of(path, &admission, params, false)?.map(|a| Arc::new(a.metrics)))
+            Ok(take_analysis_of(path, &admission, params, false, wanted)?
+                .map(|a| Arc::new(a.metrics)))
         })
     }
 
@@ -534,7 +549,7 @@ impl SpectrogramService {
             let Some(StreamedTakeAnalysis {
                 spectrogram,
                 metrics,
-            }) = take_analysis_of(path, &admission, params, true)?
+            }) = take_analysis_of(path, &admission, params, true, wanted)?
             else {
                 return Ok(None);
             };
@@ -557,6 +572,7 @@ fn spectrogram_of(
     path: &Path,
     admission: &WavAdmission,
     params: AnalysisParams,
+    wanted: Option<&dyn Fn() -> bool>,
 ) -> io::Result<Option<Spectrogram>> {
     let mut builder = StreamingSpectrogramBuilder::new(
         admission.sample_rate,
@@ -567,8 +583,12 @@ fn spectrogram_of(
     );
     let mut any = false;
     read_wav_mono_chunked(path, admission, |chunk, _| {
-        any = true;
+        any = !unwanted(wanted);
+        if !any {
+            return ControlFlow::Break(());
+        }
         builder.add(chunk);
+        ControlFlow::Continue(())
     })?;
     Ok(any.then(|| builder.finish()))
 }
@@ -583,14 +603,19 @@ fn take_analysis_of(
     admission: &WavAdmission,
     params: AnalysisParams,
     spectrogram: bool,
+    wanted: Option<&dyn Fn() -> bool>,
 ) -> io::Result<Option<StreamedTakeAnalysis>> {
     let expected_frames = stft_frame_count(admission.frames, params.fft_size, params.hop);
     let mut analyzer =
         StreamingTakeAnalyzer::new(admission.sample_rate, params, expected_frames, spectrogram);
     let mut any = false;
     read_wav_mono_chunked(path, admission, |chunk, loudest| {
-        any = true;
+        any = !unwanted(wanted);
+        if !any {
+            return ControlFlow::Break(());
+        }
         analyzer.add(chunk, Some(loudest));
+        ControlFlow::Continue(())
     })?;
     Ok(any.then(|| analyzer.finish()))
 }
@@ -621,6 +646,10 @@ impl SpectrogramAnalyses for SpectrogramService {
         wanted: Option<&dyn Fn() -> bool>,
     ) -> io::Result<Option<TakeAnalysisBundle>> {
         SpectrogramService::compute_both_from_file(self, path, params, wanted)
+    }
+
+    fn why_none(&self, path: &str) -> NoAnalysis {
+        why_not_admitted(Path::new(path))
     }
 }
 
@@ -770,9 +799,9 @@ mod tests {
         [a, b].concat()
     }
 
-    // 10 min cap @ 44.1 kHz mono 16-bit = 44100 * 2 bytes * 600 s.
+    // 60 min cap @ 44.1 kHz mono 16-bit = 44100 * 2 bytes * 3600 s.
     const UNDER_CAP: u32 = 44100 * 2 * 60; // 1 minute
-    const OVER_CAP: u32 = 44100 * 2 * 660; // 11 minutes
+    const OVER_CAP: u32 = 44100 * 2 * 61 * 60; // 61 minutes
 
     #[test]
     fn a_canonical_wav_under_the_cap_is_admitted() {
@@ -884,32 +913,73 @@ mod tests {
         assert!(admit_for_analysis(&f).is_some());
     }
 
-    #[test]
-    fn the_header_independent_byte_ceiling_holds_even_when_the_per_rate_duration_math_would_admit()
-    {
-        // 8 channels of 32-bit at 44.1 kHz: blockAlign 32 is CONSISTENT, the
-        // declared duration (4 min) is comfortably under the 10-minute cap
-        // AND the frame count is under the frame ceiling — but the byte total
-        // (~339 MB) crosses MAX_ANALYSIS_BYTES. Only the absolute byte
-        // ceiling can refuse this header.
-        let declared: u32 = 4 * 60 * 44100 * 32; // 338,688,000 bytes
-        assert!(u64::from(declared) > MAX_ANALYSIS_BYTES);
-        let header = wav_header_8ch(44100, declared);
-        // The payload must PHYSICALLY exist: a header-only file is refused by
-        // the physical-availability clamp regardless, which would leave the
-        // byte ceiling untested. A sparse file gives the declared length
-        // without 339 MB of disk I/O.
-        let (_dir, f) = write(&header);
+    /// A file of [header] and then [len] bytes that take no room on the disk
+    /// (a sparse one).
+    fn sparse(header: &[u8], len: u32) -> (TempDir, PathBuf) {
+        let (dir, f) = write(header);
         let file = fs::OpenOptions::new().write(true).open(&f).unwrap();
-        file.set_len(header.len() as u64 + u64::from(declared))
-            .unwrap();
-        drop(file);
+        file.set_len(header.len() as u64 + u64::from(len)).unwrap();
+        (dir, f)
+    }
+
+    /// The gate also refused what was over 30 million frames or 240 MB, and
+    /// so a take of 5 minutes at 96 kHz or one of 4 minutes of 8 channels,
+    /// as if it weren't a WAV. Both guarded a buffer of the whole file, which
+    /// is read a piece at a time now: only the time it takes and the result
+    /// grow with a file, and its length bounds those.
+    #[test]
+    fn a_take_is_judged_by_its_length_alone() {
+        let minutes = |minutes: u32, rate: u32, frame: u32| minutes * 60 * rate * frame;
+        for (what, header, len, admitted) in [
+            (
+                "11 minutes at 44.1 kHz",
+                wav_header(44100, 2, minutes(11, 44100, 2), false, false),
+                minutes(11, 44100, 2),
+                true,
+            ),
+            (
+                "an hour at 96 kHz",
+                wav_header(96000, 2, minutes(60, 96000, 2), false, false),
+                minutes(60, 96000, 2),
+                true,
+            ),
+            (
+                "4 minutes of 8 channels of 32 bits",
+                wav_header_8ch(44100, minutes(4, 44100, 32)),
+                minutes(4, 44100, 32),
+                true,
+            ),
+            (
+                "61 minutes at 8 kHz",
+                wav_header(8000, 2, minutes(61, 8000, 2), false, false),
+                minutes(61, 8000, 2),
+                false,
+            ),
+        ] {
+            let (_dir, f) = sparse(&header, len);
+            assert_eq!(admit_for_analysis(&f).is_some(), admitted, "{what}");
+        }
+    }
+
+    /// An empty panel says why there is no analysis, so what was refused is
+    /// told apart.
+    #[test]
+    fn a_file_that_is_not_analyzed_says_why() {
+        let dir = tempfile::tempdir().unwrap();
         assert_eq!(
-            fs::metadata(&f).unwrap().len(),
-            header.len() as u64 + u64::from(declared),
-            "the fixture must be physically as long as it declares"
+            why_not_admitted(&dir.path().join("gone.wav")),
+            NoAnalysis::Missing
         );
-        assert_eq!(admit_for_analysis(&f), None);
+        let (_dir, long) = write(&wav_header(44100, 2, OVER_CAP, false, false));
+        assert_eq!(why_not_admitted(&long), NoAnalysis::TooLong);
+        let (_dir, other) = write(&[7; 4096]);
+        assert_eq!(why_not_admitted(&other), NoAnalysis::Unsupported);
+        let (_dir, empty) = write(&wav_header(44100, 2, 0, false, false));
+        assert_eq!(why_not_admitted(&empty), NoAnalysis::Unsupported);
+        assert_eq!(
+            SpectrogramAnalyses::why_none(&SpectrogramService, &long.to_string_lossy()),
+            NoAnalysis::TooLong
+        );
     }
 
     #[test]
@@ -1116,6 +1186,7 @@ mod tests {
             let mut chunks = Vec::new();
             read_wav_mono_chunked(&f, &a, |chunk, loudest| {
                 chunks.push((chunk.to_vec(), loudest.to_vec()));
+                ControlFlow::Continue(())
             })
             .unwrap();
             assert_eq!(chunks.len(), 1, "{bits}-bit");
@@ -1139,6 +1210,7 @@ mod tests {
         let a = admit_for_analysis(&f).unwrap();
         read_wav_mono_chunked(&f, &a, |chunk, loudest| {
             assert!(std::ptr::eq(chunk, loudest));
+            ControlFlow::Continue(())
         })
         .unwrap();
     }
@@ -1372,6 +1444,42 @@ mod tests {
             .is_none());
     }
 
+    /// A long take works for a good while: left meanwhile, it stops at the
+    /// next piece of its file.
+    #[test]
+    fn one_left_while_it_is_read_stops_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("take.wav");
+        // Two pieces of 4 MiB and some.
+        fs::write(&path, wav(1, 2, 48000, 16, &zeros(9 << 20))).unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let (s, params) = (SpectrogramService, AnalysisParams::default());
+        // The gate's question and the first piece's: wanted.
+        for compute in 0..3 {
+            let asked = Cell::new(0);
+            let wanted = || {
+                asked.set(asked.get() + 1);
+                asked.get() <= 2
+            };
+            let none = match compute {
+                0 => s
+                    .compute_from_file(&path, params, Some(&wanted))
+                    .unwrap()
+                    .is_none(),
+                1 => s
+                    .compute_metrics_from_file(&path, params, Some(&wanted))
+                    .unwrap()
+                    .is_none(),
+                _ => s
+                    .compute_both_from_file(&path, params, Some(&wanted))
+                    .unwrap()
+                    .is_none(),
+            };
+            assert!(none, "compute {compute}");
+            assert_eq!(asked.get(), 3, "compute {compute}: read on");
+        }
+    }
+
     #[test]
     fn the_service_is_shared_with_worker_threads() {
         fn send_sync<T: Send + Sync + ?Sized>() {}
@@ -1594,9 +1702,10 @@ mod tests {
     }
 
     /// measure_analysis_peak_test.dart: MANUAL measurement, not a check. It
-    /// generates the largest legal analysis WAV (10 min, 48 kHz, mono f32),
-    /// runs compute_both_from_file, and prints the process RSS delta. Run it
-    /// alone, like the test above.
+    /// generates takes of 10, 30 and 60 minutes (48 kHz, mono f32), runs
+    /// compute_both_from_file and the EQ's spectrogram, and prints how much the
+    /// process grew, what the results hold and the processor time taken. Run it
+    /// alone and in a release build, like the test above.
     ///
     /// SCOPE: this measures the WAV path only — the windowed
     /// StreamingTakeAnalyzer, which never materializes the track. It is NOT
@@ -1607,34 +1716,66 @@ mod tests {
     /// whole track.
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "manual RSS measurement over a 115 MB fixture; prints, run alone"]
-    fn measure_compute_both_from_file_peak_rss() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("max.wav");
+    #[ignore = "manual measurement over fixtures of up to 690 MB; prints, run alone"]
+    fn measure_long_takes() {
+        /// The processor time this process has used, in seconds.
+        fn cpu() -> f64 {
+            let stat = fs::read_to_string("/proc/self/stat").unwrap();
+            let fields: Vec<&str> = stat[stat.rfind(')').unwrap()..].split(' ').collect();
+            // utime and stime, in the kernel's fixed 100 ticks a second.
+            (fields[12].parse::<f64>().unwrap() + fields[13].parse::<f64>().unwrap()) / 100.0
+        }
         let sr = 48000;
-        // A 220 Hz tone chunked out in 1 s blocks (silence would let clever
-        // paths shortcut; a tone exercises the full DSP). Dart's fixture
-        // wrapped the phase at a literal 6.28, not at 2π.
-        #[allow(clippy::approx_constant)]
-        let wrap = 6.28;
-        float_wav(&path, sr, 600, |_, i| {
-            (0.5 * ((f64::from(i * 220 * 2) * PI / f64::from(sr)) % wrap)) as f32
-        });
-        let (both, baseline, peak) = peak_rss_of(std::time::Duration::from_millis(50), || {
-            SpectrogramService.compute_both_from_file(
-                &path.to_string_lossy(),
-                AnalysisParams::default(),
-                None,
-            )
-        });
-        let both = both.unwrap().expect("an analysis");
-        assert!(both.spectrogram.is_some());
-        assert!(both.metrics.is_some());
-        println!(
-            "compute_both_from_file 10min@48k f32: RSS delta ≈ {} MB (baseline {} MB, peak {} MB)",
-            (peak - baseline) / 1_000_000,
-            baseline / 1_000_000,
-            peak / 1_000_000
-        );
+        for minutes in [10, 30, 60] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("take.wav");
+            // A sung note that glides and breaks off once a second: a tone
+            // exercises the full DSP where silence would let paths shortcut.
+            float_wav(&path, sr, minutes * 60, |s, i| {
+                let t = f64::from(i) / f64::from(sr);
+                let hz = 180.0 + f64::from(s % 24) * 10.0;
+                if t < 0.8 {
+                    (1..6)
+                        .map(|k| (2.0 * PI * hz * f64::from(k) * t).sin() / f64::from(k))
+                        .sum::<f64>() as f32
+                        * 0.2
+                } else {
+                    0.0
+                }
+            });
+            let path = path.to_string_lossy().into_owned();
+            let period = std::time::Duration::from_millis(20);
+            let started = (std::time::Instant::now(), cpu());
+            let (both, baseline, peak) = peak_rss_of(period, || {
+                SpectrogramService.compute_both_from_file(&path, AnalysisParams::default(), None)
+            });
+            let both = both.unwrap().expect("an analysis");
+            let (spec, metrics) = (both.spectrogram.unwrap(), both.metrics.unwrap());
+            println!(
+                "{minutes} min: {:.1} s of processor time ({:.1} s), grew {} MB for {} MB of \
+                 spectrogram ({} columns) and {} MB of curves",
+                cpu() - started.1,
+                started.0.elapsed().as_secs_f64(),
+                (peak - baseline) / 1_000_000,
+                spec.db.len() * 4 / 1_000_000,
+                spec.frames,
+                metrics.frames * VoiceMetrics::BYTES_PER_FRAME / 1_000_000,
+            );
+            drop((spec, metrics));
+            let params = AnalysisParams {
+                max_hz: 18000.0,
+                ..AnalysisParams::default()
+            };
+            let started = cpu();
+            let (spec, baseline, peak) = peak_rss_of(period, || {
+                SpectrogramService.compute_from_file(&path, params, None)
+            });
+            println!(
+                "{minutes} min, the EQ\u{2019}s: {:.1} s of processor time, grew {} MB for {} MB",
+                cpu() - started,
+                (peak - baseline) / 1_000_000,
+                spec.unwrap().unwrap().db.len() * 4 / 1_000_000,
+            );
+        }
     }
 }

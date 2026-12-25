@@ -148,7 +148,7 @@ fn a_video_examples_export_says_video_not_audio() {
     rig.call_settled(|vm| vm.export_media("v1"));
     assert_eq!(
         rig.vm.recording_notice(),
-        Some("The video file for this example is missing.")
+        Some("This example\u{2019}s video file is missing, so it can\u{2019}t be exported.")
     );
 }
 

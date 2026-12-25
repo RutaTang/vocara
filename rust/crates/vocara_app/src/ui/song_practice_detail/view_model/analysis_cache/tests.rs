@@ -1719,16 +1719,20 @@ fn the_aggregate_is_evicted_as_a_pair_never_leaving_a_half_that_answers_the_read
 
 #[test]
 fn a_refused_spectrogram_merge_still_serves_the_metrics_and_is_a_settled_answer() {
-    // The spectrogram merge refuses lane spans past its cell budget where the
-    // metrics merge succeeds. Half a pair is the honest result there; what
-    // must not happen is the compute running again on every read. A lane
-    // exactly at the span budget (300000 frames) at the production
-    // spectrogram width (214 bins): 300000 x 214 cells is past the cell
-    // budget while 300000 frames of metrics curves is not.
-    let track = lane(vec![clip("c1", 0), clip("c2", 29_999_000)]);
+    // Both merges allow the same span, so a lane is no longer refused by the
+    // spectrogram's alone for its length; what it cannot place (here a
+    // spectrogram of 0 Hz) it still refuses for itself. Half a pair is the
+    // honest result there; what must not happen is the compute running again
+    // on every read.
+    let track = lane(vec![clip("c1", 0), clip("c2", 1000)]);
     let stub = Stub::new(&["c1.wav", "c2.wav"], 10);
+    let mut unplaced = Spectrogram::clone(&spec(10, 214));
+    unplaced.sample_rate = 0;
+    let unplaced = Arc::new(unplaced);
     for p in ["c1.wav", "c2.wav"] {
-        stub.s().specs_by_path.insert(p.into(), spec(10, 214));
+        stub.s()
+            .specs_by_path
+            .insert(p.into(), Arc::clone(&unplaced));
     }
     let host = Host::selecting(&track);
     let mut cache = cache(&stub);

@@ -13,6 +13,7 @@ use iced::{
     mouse, Color, Element, Length, Padding, Pixels, Point, Rectangle, Renderer, Size, Theme,
 };
 use vocara_model::models::voice_metrics::note_of;
+use vocara_services::spectrogram_service::NoAnalysis;
 
 use super::pose::{Components, Fit};
 use super::Message;
@@ -149,8 +150,9 @@ pub enum Status {
     /// No estimate yet, being worked out: on Live (`live`) the engine
     /// getting ready for the voice, on Take the take's shapes computing.
     Preparing { live: bool },
-    /// A take with nothing to read: its voice could not be analyzed.
-    Unavailable,
+    /// A take with nothing to read: its voice could not be analyzed, and why
+    /// where that is known.
+    Unavailable(Option<NoAnalysis>),
 }
 
 /// Everything the panel shows.
@@ -783,12 +785,15 @@ fn status_column<'a>(status: &Status, gap: f32, top: f32) -> Element<'a, Message
             false,
             "Working out the shapes from the take\u{2019}s voice.".to_string(),
         ),
-        Status::Unavailable => (
+        Status::Unavailable(why) => (
             "No analysis",
             Studio::TEXT_FAINT,
             Studio::TEXT_SECONDARY,
             false,
-            "No analysis for this take, so no shape to show.".to_string(),
+            super::super::voiceprint_view::no_analysis_hint(
+                *why,
+                "No analysis for this take, so no shape to show.",
+            ),
         ),
     };
     let dot_widget = stack![

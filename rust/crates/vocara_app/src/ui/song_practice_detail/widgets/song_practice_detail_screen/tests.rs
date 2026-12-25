@@ -88,7 +88,7 @@ use vocara_services::playback_engine::{
 };
 use vocara_services::recording_finalizer::{Finalizer, RecordingFinalizer};
 use vocara_services::source_separation_service::FakeSourceSeparationService;
-use vocara_services::spectrogram_service::{SpectrogramAnalyses, TakeAnalysisBundle};
+use vocara_services::spectrogram_service::{NoAnalysis, SpectrogramAnalyses, TakeAnalysisBundle};
 use vocara_services::waveform_service::WaveformResult;
 use vocara_store::repositories::{SongPracticeRepository, TechniqueName, TechniqueRepository};
 use vocara_store::sync::sync_hashes::Loaded;
@@ -100,6 +100,7 @@ use crate::ui::core::icons;
 use crate::ui::core::theme::font;
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, Dialog, DialogResult};
 use crate::ui::song_practice_detail::lane_names::{slot_noun, BACKING_TRACK};
+use crate::ui::song_practice_detail::view_model::analysis_cache::AnalysisLane;
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
 use crate::ui::song_practice_detail::view_model::mixer_controller::EngineHandle;
 use crate::ui::song_practice_detail::view_model::recording_controller::TakeAnalyzer;
@@ -108,6 +109,7 @@ use crate::ui::song_practice_detail::widgets::live_ui::{self, LiveUi};
 use crate::ui::song_practice_detail::widgets::mixer_strip;
 use crate::ui::song_practice_detail::widgets::track_context_menu::{DELETE_CLIP, RENAME};
 use crate::ui::song_practice_detail::widgets::track_row::TRACK_ROW_HEIGHT;
+use crate::ui::song_practice_detail::widgets::voiceprint_view;
 use crate::ui::DialogRequest;
 
 mod arrange;
@@ -405,8 +407,8 @@ impl AudioEdits for FakeEdits {
     }
 }
 
-/// Analyses nothing.
-struct NoSpectrograms;
+/// Analyses nothing, for the reason given.
+struct NoSpectrograms(NoAnalysis);
 
 impl SpectrogramAnalyses for NoSpectrograms {
     fn compute_from_file(
@@ -434,6 +436,10 @@ impl SpectrogramAnalyses for NoSpectrograms {
         _: Option<&dyn Fn() -> bool>,
     ) -> std::io::Result<Option<TakeAnalysisBundle>> {
         Ok(None)
+    }
+
+    fn why_none(&self, _: &str) -> NoAnalysis {
+        self.0
     }
 }
 
@@ -1090,6 +1096,8 @@ struct Setup {
     graph: bool,
     /// Analyses with something in them (else nothing analyses).
     analyses: bool,
+    /// Why nothing analyses, where nothing does.
+    no_analysis: NoAnalysis,
     /// Whether the backing can be extracted from the original.
     separation: bool,
     /// Whether the first load runs before the page is handed over.
@@ -1107,6 +1115,7 @@ impl Default for Setup {
             techniques: Vec::new(),
             graph: false,
             analyses: false,
+            no_analysis: NoAnalysis::Unsupported,
             separation: false,
             settle: true,
         }
@@ -1148,7 +1157,7 @@ impl Fakes {
             spectrograms: if setup.analyses {
                 Arc::new(SmallAnalyses) as Arc<dyn SpectrogramAnalyses>
             } else {
-                Arc::new(NoSpectrograms)
+                Arc::new(NoSpectrograms(setup.no_analysis))
             },
             separation: Arc::new(FakeSourceSeparationService {
                 available: setup.separation,
@@ -2089,7 +2098,7 @@ fn the_vocal_tract_tab_shows_the_selected_take_and_its_shape() {
     )));
     assert_eq!(
         h.screen.vocal_tract.readouts().status,
-        vocal_tract_view::readouts::Status::Unavailable
+        vocal_tract_view::readouts::Status::Unavailable(Some(NoAnalysis::Unsupported))
     );
     assert!(h.shows("No analysis for this take, so no shape to show."));
     assert!(!h.screen.vocal_tract.shown().voiced);
@@ -2161,6 +2170,62 @@ fn the_vocal_tract_header_names_the_selected_backing() {
     assert_eq!(with_the_tab, h.count("Band mix") + 1, "the header's");
 }
 
+/// A take whose audio file is gone, or one too long to analyze, read
+/// "Analysis is available for recorded takes (WAV)." in every tab and "Pitch
+/// is available for recorded WAV takes." in its lane, though it is a recorded
+/// WAV take. Each says why there is none.
+#[test]
+fn a_take_with_no_analysis_says_why_in_every_tab_and_lane() {
+    for (why, said) in [
+        (
+            NoAnalysis::Missing,
+            "This take\u{2019}s audio file is missing.",
+        ),
+        (
+            NoAnalysis::TooLong,
+            "Takes longer than 1 hour are not analyzed.",
+        ),
+    ] {
+        let mut h = Harness::open(Setup {
+            no_analysis: why,
+            ..Setup::default()
+        });
+        let row = |message| Message::Row {
+            track_id: "t1".into(),
+            message,
+        };
+        h.send(row(track_row::Message::Select));
+        for tab in DockTab::ALL {
+            if tab == DockTab::Mixer {
+                continue;
+            }
+            h.send(Message::Dock(bottom_dock::Message::ShowDockTab(tab)));
+            h.settle();
+            let live = format!("{said}\n{}", voiceprint_view::LIVE_HINT);
+            assert!(h.shows(said) || h.shows(&live), "{why:?} in {tab:?}");
+        }
+        // The lanes, with the dock shut.
+        h.send(Message::Dock(bottom_dock::Message::ToggleDock));
+        assert_eq!(h.count(said), 0, "{why:?}, before the lanes");
+        h.send(row(track_row::Message::ToggleExpand));
+        for lane in [
+            AnalysisLane::Loudness,
+            AnalysisLane::Spectrogram,
+            AnalysisLane::Power,
+        ] {
+            h.send(Message::Lanes {
+                track_id: "t1".into(),
+                message: analysis_lanes::Message::ToggleLane {
+                    track_id: "t1".into(),
+                    lane,
+                },
+            });
+        }
+        h.settle();
+        assert_eq!(h.count(said), 4, "{why:?} in the lanes");
+    }
+}
+
 /// An empty take selected: the Vocal tract tab said "No take selected" of
 /// it. It names the take and says it has no audio yet, as every tab does.
 #[test]
@@ -2186,12 +2251,11 @@ fn the_vocal_tract_tab_says_an_empty_take_has_no_audio_yet() {
     );
     // As every Live tab says it, in the middle of the tab, under its header
     // (it sat low in the readouts' column, out of view on a short dock).
-    assert!(h.shows(
-        &crate::ui::song_practice_detail::widgets::voiceprint_view::nothing_to_show(
-            &h.track("t2"),
-            true
-        )
-    ));
+    assert!(h.shows(&voiceprint_view::nothing_to_show(
+        &h.track("t2"),
+        None,
+        true
+    )));
     assert!(!h.shows("No take selected"));
     assert!(!h.shows("No audio"), "nothing in the readouts' column");
 }
@@ -2455,7 +2519,7 @@ fn a_clip_dragged_on_a_folded_out_take_is_analyzed_where_it_lands() {
     assert!(vm.with_analysis(|a, host| a.spectrogram_loading_for("t0", host)));
     assert!(vm.spectrogram_loading() && vm.metrics_loading());
     assert!(!h.shows(analysis_lanes::NO_LOUDNESS_HINT));
-    assert!(!h.shows(crate::ui::song_practice_detail::widgets::voiceprint_view::NO_ANALYSIS_HINT));
+    assert!(!h.shows(voiceprint_view::NO_ANALYSIS_HINT));
 
     h.send(row(track_row::Message::MoveCommit));
     h.settle();

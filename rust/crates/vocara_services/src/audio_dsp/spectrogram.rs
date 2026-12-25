@@ -1,7 +1,7 @@
 //! The STFT spectrogram: its column transform, its assembly, and the batch
 //! and streaming builders.
 
-use vocara_model::models::spectrogram::Spectrogram;
+use vocara_model::models::spectrogram::{column_stride, Spectrogram};
 
 use super::fft::{hanning, RealFft};
 use super::rolling::RollingF32;
@@ -17,21 +17,30 @@ use super::{
 /// held its whole result twice (the 18 kHz EQ display of a 10-minute take:
 /// ~173 MB of columns beside ~173 MB of image). The one assembly every
 /// builder shares, so they agree on the dB range and the empty-input
-/// defaults.
+/// defaults, and on which frames of a long take they keep a column of
+/// ([`column_stride`] of the frame count they were given).
 #[derive(Debug)]
 pub(crate) struct SpectrogramImage {
     bins: usize,
+    stride: usize,
     db: Vec<f32>,
     frames: usize,
 }
 
 impl SpectrogramImage {
     pub(crate) fn new(bins: usize, expected_frames: usize) -> Self {
+        let stride = column_stride(expected_frames);
         SpectrogramImage {
             bins,
-            db: Vec::with_capacity(expected_frames * bins),
+            stride,
+            db: Vec::with_capacity(expected_frames.div_ceil(stride) * bins),
             frames: 0,
         }
+    }
+
+    /// Whether a column is kept of the analysis's frame [frame].
+    pub(crate) fn keeps(&self, frame: usize) -> bool {
+        frame.is_multiple_of(self.stride)
     }
 
     /// Claims the next column; the caller writes its [bins] values there. An
@@ -47,7 +56,8 @@ impl SpectrogramImage {
     /// The finished [`Spectrogram`]: the buffer itself when the frame count
     /// was right, an exact-size copy only when fewer frames came (a file cut
     /// short on disk) or more (the buffer regrew), so the image never carries
-    /// dead capacity into the caches that budget it by size.
+    /// dead capacity into the caches that budget it by size. [hop] is the
+    /// analysis's; the spectrogram's own is that of the columns kept.
     pub(crate) fn finish(
         self,
         max_hz: f64,
@@ -80,7 +90,7 @@ impl SpectrogramImage {
             max_hz: covered_max_hz(max_hz, self.bins, sample_rate, fft_size),
             sample_rate,
             fft_size: fft_size as i64,
-            hop: hop as i64,
+            hop: (hop * self.stride) as i64,
             db,
             min_db,
             max_db,
@@ -193,10 +203,12 @@ impl StreamingSpectrogramBuilder {
             if !flush && start + self.fft_size > len {
                 return;
             }
-            self.raw
-                .slice_into(&mut self.window, start as i64, len as i64);
-            self.stft
-                .column_into(&self.window, self.image.next_column());
+            if self.image.keeps(self.next_frame) {
+                self.raw
+                    .slice_into(&mut self.window, start as i64, len as i64);
+                self.stft
+                    .column_into(&self.window, self.image.next_column());
+            }
             self.next_frame += 1;
             self.raw.drop_below((self.next_frame * self.hop) as i64);
         }
@@ -214,7 +226,8 @@ impl StreamingSpectrogramBuilder {
 
 /// Computes a [`Spectrogram`] from mono [samples]: a dB column per STFT
 /// frame ([`stft_frame_count`] framing, the last frame zero-padded), bins
-/// from DC up to [`AnalysisParams::max_hz`]. Pure.
+/// from DC up to [`AnalysisParams::max_hz`]; of a take of many frames, every
+/// [`column_stride`]-th. Pure.
 pub fn compute_spectrogram(
     samples: &[f32],
     sample_rate: i64,
@@ -233,7 +246,7 @@ pub fn compute_spectrogram(
     let mut image = SpectrogramImage::new(max_bin, n_frames);
     let mut stft = ColumnStft::new(fft_size, max_bin);
     let mut window = vec![0.0f32; fft_size];
-    for fr in 0..n_frames {
+    for fr in (0..n_frames).filter(|&fr| fr.is_multiple_of(column_stride(n_frames))) {
         pad_slice_into(&mut window, samples, (fr * hop) as i64, len);
         stft.column_into(&window, image.next_column());
     }

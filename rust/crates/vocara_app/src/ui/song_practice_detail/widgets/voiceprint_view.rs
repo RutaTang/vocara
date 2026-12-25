@@ -70,13 +70,14 @@ use iced::{
     Shadow, Size, Task, Theme, Vector,
 };
 use vocara_model::models::audio_track::{AudioClip, AudioTrack};
-use vocara_model::models::spectrogram::{AnalysisFraming, Spectrogram};
+use vocara_model::models::spectrogram::{AnalysisFraming, Spectrogram, LONGEST_ANALYZED};
 use vocara_model::models::voice_metrics::{
     analyze_vibrato_live, note_label, note_of, register_score, Ltas, Register, RegisterMap,
     RegisterOptions, Vibrato, VibratoOptions, VoiceMetrics, LIVE_VIBRATO_WINDOW_SEC,
 };
 use vocara_model::util::dart_num::{clamp_f64, floor_to_i64, round_to_i64};
 use vocara_services::monitor_service::{MonitorService, MonitorState};
+use vocara_services::spectrogram_service::NoAnalysis;
 
 use super::left_panel::{draw_register_bar, register_color, split_unit};
 use super::live_spectrogram::live_spectrogram;
@@ -210,22 +211,41 @@ pub fn backing_selected(live: bool) -> String {
 /// accompaniment or the Original.
 pub const BACKING_HINT: &str = "This track has no voice analysis.";
 
+/// What stands in for the analysis of a take that has none: its file is
+/// missing or it is too long, or, where it is neither, that only recorded
+/// takes have one, `recorded_only` in the words of the view.
+pub fn no_analysis_hint(why: Option<NoAnalysis>, recorded_only: &str) -> String {
+    match why {
+        Some(NoAnalysis::Missing) => MISSING_AUDIO_HINT.to_string(),
+        // One line in the Vocal tract's column too.
+        Some(NoAnalysis::TooLong) => {
+            let hours = LONGEST_ANALYZED.as_secs() / 3600;
+            format!("Takes longer than {hours} hour are not analyzed.")
+        }
+        Some(NoAnalysis::Unsupported) | None => recorded_only.to_string(),
+    }
+}
+
+/// What every view says of a take whose audio file is gone.
+pub const MISSING_AUDIO_HINT: &str = "This take\u{2019}s audio file is missing.";
+
 /// What a take-based tab says of a take it has nothing to show for: no
-/// audio in it yet (as its analysis lanes say), or none it could analyze;
+/// audio in it yet (as its analysis lanes say), or none it could analyze, and
+/// `why`;
 /// under it, on a tab that shows the mic too (`live`), that it does. Every
 /// tab said its own of an empty take: an analysis "available for recorded
 /// takes", with the Live hint or without, "Sing a passage…", the Vocal
 /// tract "No take selected".
-pub fn nothing_to_show(track: &AudioTrack, live: bool) -> String {
+pub fn nothing_to_show(track: &AudioTrack, why: Option<NoAnalysis>, live: bool) -> String {
     let why = if track.has_clip() {
-        NO_ANALYSIS_HINT
+        no_analysis_hint(why, NO_ANALYSIS_HINT)
     } else {
-        super::analysis_lanes::NO_AUDIO_HINT
+        super::analysis_lanes::NO_AUDIO_HINT.to_string()
     };
     if live {
         format!("{why}\n{LIVE_HINT}")
     } else {
-        why.to_string()
+        why
     }
 }
 
@@ -455,7 +475,7 @@ fn with_spectrogram<'a>(
         return studio_hint(ANALYZING_HINT).spinner(true).into();
     }
     let Some(spec) = src.selected_spectrogram() else {
-        return studio_hint(nothing_to_show(&track, true)).into();
+        return studio_hint(nothing_to_show(&track, src.no_analysis(), true)).into();
     };
     build(spec, src.selected_metrics())
 }
@@ -475,7 +495,7 @@ fn with_metrics<'a>(
     }
     match src.selected_metrics() {
         Some(m) if m.frames > 0 => build(m, track),
-        _ => studio_hint(nothing_to_show(&track, true)).into(),
+        _ => studio_hint(nothing_to_show(&track, src.no_analysis(), true)).into(),
     }
 }
 

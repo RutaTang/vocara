@@ -136,6 +136,37 @@ fn averages_in_power_a_loud_bin_dominates_the_mean() {
     assert!(f64::from(ltas.db[peak]) > -6.0);
 }
 
+/// A long take's spectrogram keeps every second, third… of the frames the
+/// metrics have, and each column is gated by the frame it was kept of: read by
+/// its own number, the average took in columns no one sings in and left out
+/// some that were sung.
+#[test]
+fn a_long_takes_columns_are_gated_by_the_frames_they_were_kept_of() {
+    let (sung, unsung) = (
+        round_to_i64(300.0 / BIN_HZ) as usize,
+        round_to_i64(3000.0 / BIN_HZ) as usize,
+    );
+    // 30 columns of 90 frames: sung for the first 15 columns' time.
+    let columns = 30;
+    let mut db = vec![-90.0f32; columns * LTAS_BINS];
+    for column in 0..columns {
+        let bin = if column < 15 { sung } else { unsung };
+        db[column * LTAS_BINS + bin] = 0.0;
+    }
+    let s = Spectrogram {
+        frames: columns,
+        hop: HOP * 3,
+        db,
+        ..spec(0, LTAS_BINS, |_| 0.0)
+    };
+    let mut m = vm(None, None, columns * 3);
+    m.active[15 * 3..].fill(0);
+    let ltas = compute_ltas(&s, Some(&m));
+    assert_eq!(ltas.frame_count, 15);
+    assert!(f64::from(ltas.db[sung]) > -0.1);
+    assert!(f64::from(ltas.db[unsung]) < -80.0);
+}
+
 // --- Vibrato ---
 
 const FRAME_RATE: f64 = SR as f64 / HOP as f64; // ≈ 86.13

@@ -26,7 +26,7 @@ use vocara_model::models::voice_metrics::{
 };
 use vocara_model::util::analysis_gate::AnalysisGate;
 use vocara_services::audio_dsp::AnalysisParams;
-use vocara_services::spectrogram_service::{SpectrogramAnalyses, TakeAnalysisBundle};
+use vocara_services::spectrogram_service::{NoAnalysis, SpectrogramAnalyses, TakeAnalysisBundle};
 use vocara_services::vocal_tract::VocalTractTrack;
 use vocara_tract::anatomy::BodyMix;
 
@@ -184,6 +184,7 @@ impl AnalysisJob {
     /// comes back as the [`JobDone`]'s error, Dart's thrown compute.
     pub fn run(self) -> JobDone {
         let id = self.id;
+        let mut why_none = None;
         let outcome = match self.work {
             Work::Compute {
                 kind,
@@ -194,7 +195,7 @@ impl AnalysisJob {
             } => {
                 let predicate = move || wanted.is_wanted();
                 let wanted: Option<&dyn Fn() -> bool> = Some(&predicate);
-                match kind {
+                let outcome = match kind {
                     JobKind::Metrics => Outcome::Metrics(caught(|| {
                         service.compute_metrics_from_file(&path, params, wanted)
                     })),
@@ -204,7 +205,11 @@ impl AnalysisJob {
                     _ => Outcome::Spectrogram(caught(|| {
                         service.compute_from_file(&path, params, wanted)
                     })),
+                };
+                if outcome.is_none() {
+                    why_none = Some(service.why_none(&path));
                 }
+                outcome
             }
             Work::VocalTract {
                 gate,
@@ -242,7 +247,11 @@ impl AnalysisJob {
                 }))
             })),
         };
-        JobDone { id, outcome }
+        JobDone {
+            id,
+            outcome,
+            why_none,
+        }
     }
 }
 
@@ -267,11 +276,28 @@ pub(super) enum Outcome {
     VocalTract(Result<Option<Arc<VocalTractTrack>>, String>),
 }
 
+impl Outcome {
+    /// Whether a clip's compute gave nothing.
+    fn is_none(&self) -> bool {
+        match self {
+            Outcome::Spectrogram(r) => !matches!(r, Ok(Some(_))),
+            Outcome::Metrics(r) => !matches!(r, Ok(Some(_))),
+            Outcome::Both(r) => !matches!(
+                r,
+                Ok(Some(b)) if b.spectrogram.is_some() || b.metrics.is_some()
+            ),
+            Outcome::Merge(_) | Outcome::VocalTract(_) => false,
+        }
+    }
+}
+
 /// A finished [`AnalysisJob`], for `AnalysisCache::job_done`.
 #[derive(Clone, Debug)]
 pub struct JobDone {
     pub(super) id: u64,
     pub(super) outcome: Outcome,
+    /// Why a clip's compute gave nothing.
+    pub(super) why_none: Option<NoAnalysis>,
 }
 
 /// Runs `f`, turning an error or a panic into its message.

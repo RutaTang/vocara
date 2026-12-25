@@ -71,6 +71,7 @@ use vocara_model::models::voice_metrics::{
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::dart_num::round_to_i64;
 use vocara_model::util::format::format_length_ms;
+use vocara_services::spectrogram_service::NoAnalysis;
 
 use super::pitch_lane::{note_vibrato_of, pitch_in_tune_percent, pitch_notes_of, PitchNote};
 use super::track_context_menu::{
@@ -1644,6 +1645,8 @@ pub struct VoiceSummary<'a> {
     /// lane selected, the lane's own loading flag is its aggregate's.
     pub spectrogram_loading: bool,
     pub metrics_loading: bool,
+    /// Why it has none.
+    pub no_analysis: Option<NoAnalysis>,
     pub metrics: Option<&'a Arc<VoiceMetrics>>,
     pub profile: Option<&'a VoiceProfile>,
     pub register: Option<&'a RegisterMap>,
@@ -1683,7 +1686,10 @@ pub fn voice_summary_view<'a>(summary: VoiceSummary<'a>) -> Element<'a, Message>
         (Some(_), Some(_)) => {}
         (Some(_), None) => return studio_hint(SUMMARY_EMPTY_HINT).into(),
         // The summary does not show the mic.
-        (None, _) => return studio_hint(voiceprint_view::nothing_to_show(track, false)).into(),
+        (None, _) => {
+            let why = summary.no_analysis;
+            return studio_hint(voiceprint_view::nothing_to_show(track, why, false)).into();
+        }
     }
     responsive(move |size| {
         let columns = summary_columns(size.width - 2.0 * SUMMARY_INSET);

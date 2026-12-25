@@ -49,7 +49,9 @@ use vocara_model::models::audio_track::AudioTrack;
 use vocara_model::models::spectrogram::AnalysisFraming;
 use vocara_model::models::voice_metrics::{analyze_vibrato, Vibrato, VibratoOptions, VoiceMetrics};
 use vocara_model::util::dart_num::{ceil_to_i64, compare_f64, floor_to_i64, round_to_i64};
+use vocara_services::spectrogram_service::NoAnalysis;
 
+use super::voiceprint_view::no_analysis_hint;
 use crate::ui::core::theme::{alpha, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::painter::{KeyedCache, Same};
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -940,6 +942,7 @@ pub struct PitchLane {
     take_local: bool,
     /// Whether the take has audio (a clip) at all.
     has_audio: bool,
+    no_analysis: Option<NoAnalysis>,
 }
 
 /// The lane for `track` on a `timeline_duration_ms` timeline, its header
@@ -965,6 +968,7 @@ pub fn pitch_lane(
         height: PITCH_LANE_HEIGHT,
         take_local: false,
         has_audio: track.has_clip(),
+        no_analysis: None,
     }
 }
 
@@ -973,6 +977,12 @@ impl PitchLane {
     /// mode).
     pub fn view_start_ms(mut self, ms: i64) -> Self {
         self.view_start_ms = ms;
+        self
+    }
+
+    /// Why the take has no analysis, which the lane left without says.
+    pub fn no_analysis(mut self, why: Option<NoAnalysis>) -> Self {
+        self.no_analysis = why;
         self
     }
 
@@ -1143,7 +1153,7 @@ fn body<'a, M: 'a>(
     } else {
         lane.view_start_ms
     };
-    let hint = |label| {
+    let hint = |label: &str| {
         super::analysis_lanes::hint_with_playhead(
             label,
             lane.position_ms,
@@ -1158,7 +1168,10 @@ fn body<'a, M: 'a>(
         return hint("Analyzing pitch…");
     }
     let Some(m) = &lane.metrics else {
-        return hint("Pitch is available for recorded WAV takes.");
+        return hint(&no_analysis_hint(
+            lane.no_analysis,
+            "Pitch is available for recorded WAV takes.",
+        ));
     };
     // The notes are their own layers, under the playhead: a playhead tick
     // redraws only the playhead.

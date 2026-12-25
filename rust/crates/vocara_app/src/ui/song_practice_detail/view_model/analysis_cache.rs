@@ -60,7 +60,7 @@ use vocara_services::audio_dsp::AnalysisParams;
 use vocara_services::graph_audio_playback_service::GraphAudioPlaybackService;
 use vocara_services::mic_permission;
 use vocara_services::monitor_service::{downmix_interleaved_stereo, LiveMonitor, MonitorService};
-use vocara_services::spectrogram_service::SpectrogramAnalyses;
+use vocara_services::spectrogram_service::{NoAnalysis, SpectrogramAnalyses};
 use vocara_services::vocal_tract::{suggested_body, VocalTractState, VocalTractTrack};
 use vocara_tract::anatomy::BodyMix;
 
@@ -590,6 +590,8 @@ pub struct AnalysisCache {
     // every rebuild.
     spectrogram_unavailable: HashSet<String>,
     metrics_unavailable: HashSet<String>,
+    /// Why, by path, for the views to say.
+    no_analysis: HashMap<String, NoAnalysis>,
     // Whole-lane aggregate analysis for multi-clip takes: each clip's
     // per-path result merged in timeline order, keyed by
     // [`AnalysisCache::aggregate_key_for`] (which embeds the ordered clip
@@ -731,6 +733,10 @@ impl AnalysisSource for CacheSource<'_> {
         self.cache.metrics_loading(self.host)
     }
 
+    fn no_analysis(&self) -> Option<NoAnalysis> {
+        self.cache.no_analysis(self.host)
+    }
+
     fn live_monitor(&self) -> bool {
         self.cache.live_monitor()
     }
@@ -838,6 +844,7 @@ impl AnalysisCache {
             recompute_on_stale: HashSet::new(),
             spectrogram_unavailable: HashSet::new(),
             metrics_unavailable: HashSet::new(),
+            no_analysis: HashMap::new(),
             agg_analysis_cache,
             agg_loading: HashSet::new(),
             agg_unavailable: HashSet::new(),
@@ -1424,6 +1431,40 @@ impl AnalysisCache {
         } else {
             self.metrics_unavailable.contains(&s.key)
         }
+    }
+
+    /// Why the subject has no analysis, once a compute was refused one.
+    pub fn no_analysis(&self, host: &dyn AnalysisHost) -> Option<NoAnalysis> {
+        let s = self.analysis_subject(host)?;
+        if s.aggregate {
+            self.why_lane_has_none(&*host.selected_track()?, &s.key)
+        } else {
+            self.no_analysis.get(&s.key).copied()
+        }
+    }
+
+    /// [`AnalysisCache::no_analysis`] of an arbitrary lane.
+    pub fn no_analysis_for(&self, track_id: &str, host: &dyn AnalysisHost) -> Option<NoAnalysis> {
+        let t = host.track_by_id(track_id)?;
+        if t.clips.len() > 1 {
+            return self.why_lane_has_none(&t, &Self::aggregate_key_for(&t));
+        }
+        self.no_analysis
+            .get(&t.primary_clip()?.audio_file_path)
+            .copied()
+    }
+
+    /// Why the take of several clips `t` has no merged analysis `key`: why
+    /// its first clip has none, or, where they all do, that they lie too far
+    /// apart for one.
+    fn why_lane_has_none(&self, t: &AudioTrack, key: &str) -> Option<NoAnalysis> {
+        if !self.agg_unavailable.contains(key) {
+            return None;
+        }
+        t.clips
+            .iter()
+            .find_map(|c| self.no_analysis.get(&c.audio_file_path).copied())
+            .or(Some(NoAnalysis::TooLong))
     }
 
     /// The voice profile (range / passaggio / dynamics) for the analysis
@@ -2583,10 +2624,9 @@ impl AnalysisCache {
                     // pair, and the guard above takes a cached entry to be
                     // the whole answer. A missing spectrogram beside live
                     // metrics is a SETTLED answer, not a miss —
-                    // merge_spectrograms refuses lane spans past its cell
-                    // budget where the metrics merge still succeeds, and the
-                    // pitch and timbre views remain worth showing on their
-                    // own.
+                    // each merge refuses for itself what it cannot place, and
+                    // the pitch and timbre views remain worth showing on
+                    // their own.
                     if lane.metrics.is_some() || lane.spectrogram.is_some() {
                         self.agg_analysis_cache.insert(
                             key.clone(),
@@ -2684,6 +2724,7 @@ impl AnalysisCache {
         // re-analyze.
         self.spectrogram_unavailable.remove(path);
         self.metrics_unavailable.remove(path);
+        self.no_analysis.remove(path);
         self.eq_spectro_cache.remove(path);
         self.eq_spectro_unavailable.remove(path);
         self.evict_aggregates_folding(path);
@@ -2879,7 +2920,15 @@ impl AnalysisCache {
     #[must_use]
     pub fn job_done(&mut self, done: JobDone, host: &dyn AnalysisHost) -> Vec<AnalysisEffect> {
         match self.pending.remove(&done.id) {
-            Some(Pending::Compute(c)) => self.compute_landed(c, done.outcome),
+            Some(Pending::Compute(c)) => {
+                if c.generation == self.generation_of(&c.path) {
+                    match done.why_none {
+                        Some(why) => self.no_analysis.insert(c.path.clone(), why),
+                        None => self.no_analysis.remove(&c.path),
+                    };
+                }
+                self.compute_landed(c, done.outcome);
+            }
             Some(Pending::Merge { run }) => {
                 let result = match done.outcome {
                     Outcome::Merge(result) => result,

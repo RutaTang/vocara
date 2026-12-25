@@ -52,6 +52,7 @@ use iced::alignment::Vertical;
 use iced::widget::{column, container, row, stack, Space};
 use iced::{mouse, Color, Element, Event, Length, Padding};
 use vocara_model::models::voice_metrics::{Ltas, RegisterMap, VoiceMetrics, VoiceProfile};
+use vocara_services::spectrogram_service::NoAnalysis;
 
 use super::left_panel::{self, voice_summary_view, VoiceSummary};
 use super::mixer_strip::{self, MixerStrip};
@@ -294,6 +295,7 @@ pub fn dock_content<'a>(
 pub struct SummaryData {
     pub spectrogram_loading: bool,
     pub metrics_loading: bool,
+    pub no_analysis: Option<NoAnalysis>,
     pub metrics: Option<std::sync::Arc<VoiceMetrics>>,
     pub profile: Option<std::sync::Arc<VoiceProfile>>,
     pub register: Option<std::sync::Arc<RegisterMap>>,
@@ -310,6 +312,7 @@ impl SummaryData {
             selected_track,
             spectrogram_loading: self.spectrogram_loading,
             metrics_loading: self.metrics_loading,
+            no_analysis: self.no_analysis,
             metrics: self.metrics.as_ref(),
             profile: self.profile.as_deref(),
             register: self.register.as_deref(),
