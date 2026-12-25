@@ -23,6 +23,7 @@ use vocara_model::util::id::new_id;
 use vocara_model::util::name;
 use vocara_services::audio_exporter::AudioExporter;
 use vocara_services::engine::media::MAX_PLAYBACK_DURATION;
+use vocara_services::lane_export::LaneClip;
 use vocara_services::source_separation_service::SeparationError;
 use vocara_services::waveform_service::{exact_duration_ms, WaveformResult};
 
@@ -155,31 +156,48 @@ pub(super) struct Separation {
 
 /// A split in flight.
 pub(super) struct Split {
-    track_id: String,
-    clip: AudioClip,
+    /// The take as it was when the split was asked for, and the playhead.
+    src: Arc<AudioTrack>,
     at_ms: i64,
+    /// The clips under the playhead.
+    cuts: Vec<CutClip>,
+    /// The take the split made.
+    second_id: String,
+    /// The lane and clip selected before, with the user's choices so far.
+    selected: (Option<String>, Option<String>, u64),
+    moved_keys: Vec<(String, String)>,
+}
+
+/// A clip a split cuts in two, and the files of its two parts, once written.
+struct CutClip {
+    clip: AudioClip,
     first: String,
     second: String,
-    first_clip_id: String,
-    follow_selection: bool,
-    moved_keys: Vec<(String, String)>,
 }
 
 /// A merge in flight.
 pub(super) struct Merge {
     top_id: String,
     bottom_id: String,
-    /// The two clips one file is made of, the earlier first; `None` where
-    /// every clip stays a clip of its own.
-    join: Option<(AudioClip, AudioClip)>,
-    /// That file, once written.
-    joined: Option<String>,
+    /// The pairs of clips still to be joined, the earlier of each first.
+    halves: VecDeque<(AudioClip, AudioClip)>,
+    joins: Vec<Join>,
     /// The lower take was selected.
     moved_track: bool,
     /// The clip selected before, and the one selected in its place where the
     /// merge gave it a new id.
     moved_clip: Option<(String, String)>,
     moved_keys: Vec<(String, String)>,
+}
+
+/// Two clips a merge joined into one file.
+struct Join {
+    first: AudioClip,
+    second: AudioClip,
+    /// The clip of that file.
+    clip: AudioClip,
+    /// It is on the merged lane, in place of the two.
+    used: bool,
 }
 
 /// What merging a take with the one below it asks first, the two takes'
@@ -366,6 +384,53 @@ fn merge_refusal(top: &AudioTrack, bottom: &AudioTrack) -> Option<String> {
          clip so that they no longer overlap, then merge them.",
         format_clock_ms(at)
     ))
+}
+
+/// The clips of `top` that touch one of `bottom`, each with it, the earlier
+/// first: a split's halves. Where several end at one time and as many start
+/// there (one stacked over the other when both were cut), the pairs are in
+/// the lanes' order, and no two pairs cross: joined, the clips stay stacked
+/// as they were. Clips it can't pair that way stay two.
+fn split_halves(top: &[AudioClip], bottom: &[AudioClip]) -> VecDeque<(AudioClip, AudioClip)> {
+    // Up to how much shorter an earlier build stored the first one.
+    let touch =
+        |a: &AudioClip, b: &AudioClip| (0..=LENGTH_SLACK_MS).contains(&(b.start_ms - a.end_ms()));
+    // As long as the player takes.
+    let limit = i64::try_from(MAX_PLAYBACK_DURATION.as_millis()).unwrap_or(i64::MAX);
+    let mut pairs = VecDeque::new();
+    let mut next = 0;
+    for (i, t) in top.iter().enumerate() {
+        for top_first in [true, false] {
+            let meets = |t: &AudioClip, b: &AudioClip| match top_first {
+                true => touch(t, b),
+                false => touch(b, t),
+            };
+            let lower: Vec<usize> = (0..bottom.len())
+                .filter(|n| meets(t, &bottom[*n]))
+                .collect();
+            let Some(&met) = lower.first() else {
+                continue;
+            };
+            let upper: Vec<usize> = (0..top.len())
+                .filter(|n| meets(&top[*n], &bottom[met]))
+                .collect();
+            let nth = upper.iter().position(|n| *n == i).unwrap_or(0);
+            if upper.len() != lower.len() || lower[nth] < next {
+                continue;
+            }
+            let b = &bottom[lower[nth]];
+            if t.duration_ms + b.duration_ms > limit {
+                continue;
+            }
+            next = lower[nth] + 1;
+            pairs.push_back(match top_first {
+                true => (t.clone(), b.clone()),
+                false => (b.clone(), t.clone()),
+            });
+            break;
+        }
+    }
+    pairs
 }
 
 fn failure_of(output: &Output) -> Option<Failure> {
@@ -590,13 +655,11 @@ impl SongPracticeDetailViewModel {
             EditStep::SplitOriginalDeleted(split) => match result {
                 Ok(()) => {
                     self.c.toast("Take split.");
-                    self.split_finished(&split.track_id, Ok(()));
+                    self.split_finished(&split.src.id, Ok(()));
                 }
-                Err(f) => self.split_finished(&split.track_id, Err(f)),
+                Err(f) => self.split_finished(&split.src.id, Err(f)),
             },
-            EditStep::SplitDiscarded(split, outcome) => {
-                self.split_finished(&split.track_id, outcome)
-            }
+            EditStep::SplitDiscarded(split, outcome) => self.split_finished(&split.src.id, outcome),
             EditStep::MergeSourcesDeleted(merge) => match result {
                 Ok(()) => {
                     self.c.toast("Takes merged.");
@@ -1316,12 +1379,11 @@ impl SongPracticeDetailViewModel {
     // --- Exporting audio ---------------------------------------------------------------
     // The escape hatch that guarantees audio is never trapped in the app's
     // private container: any track's audio can be copied out to a
-    // user-chosen location, byte-for-byte.
+    // user-chosen location, sample for sample.
 
-    /// Exports a track's audio to a user-chosen location. Single-clip lanes
-    /// only (the file IS the lane); a multi-clip lane is refused with a
-    /// pointer to the per-clip export — v1 does not render a lane's clips +
-    /// gaps into one file.
+    /// Exports a track's audio to a user-chosen location: a single clip's
+    /// file, which IS the lane, byte for byte; several clips as one WAV of
+    /// what they play (see `vocara_services::lane_export`).
     #[must_use]
     pub fn export_track_audio(&mut self, track_id: &str) -> Vec<Effect> {
         let practice = self.c.practice.clone();
@@ -1333,21 +1395,26 @@ impl SongPracticeDetailViewModel {
             self.c.toast("This take has no audio to export yet.");
             return self.finish();
         }
-        if track.clips.len() > 1 {
-            self.c.toast(
-                "This take has multiple clips. Export each clip from its own right-click menu.",
-            );
+        let noun = if track.is_backing() { "track" } else { "take" };
+        let name = |source: &str| {
+            AudioExporter::file_name(&practice.title, &track.display_name, source, "")
+        };
+        if let [clip] = &track.clips[..] {
+            let source = &clip.audio_file_path;
+            self.export_file(source, &name(source), noun);
             return self.finish();
         }
-        let clip = &track.clips[0];
-        let name = AudioExporter::file_name(
-            &practice.title,
-            &track.display_name,
-            &clip.audio_file_path,
-            "",
-        );
-        let noun = if track.is_backing() { "track" } else { "take" };
-        self.export_file(&clip.audio_file_path, &name, noun);
+        let clips: Vec<LaneClip> = track
+            .clips
+            .iter()
+            .map(|c| LaneClip {
+                path: c.audio_file_path.clone(),
+                start_ms: c.start_ms,
+            })
+            .collect();
+        // Made of them all, whatever each is.
+        let name = name("lane.wav");
+        self.export_job(move |exporter| exporter.export_lane(&clips, &name, noun));
         self.finish()
     }
 
@@ -1385,15 +1452,22 @@ impl SongPracticeDetailViewModel {
         self.finish()
     }
 
-    /// Exports `source` (see [`AudioExporter`]); a cancelled save panel is
-    /// silent, every other outcome is said.
-    fn export_file(&mut self, source: &str, suggested_name: &str, noun: &str) {
-        let exporter = Arc::clone(&self.c.exporter);
+    /// Exports `source` (see [`AudioExporter`]).
+    fn export_file(&mut self, source: &str, suggested_name: &str, noun: &'static str) {
         let source = source.to_string();
         let suggested_name = suggested_name.to_string();
-        let noun = noun.to_string();
+        self.export_job(move |e| e.export(&source, &suggested_name, noun, "audio"));
+    }
+
+    /// Runs `export`; a cancelled save panel is silent, every other outcome
+    /// is said.
+    fn export_job(
+        &mut self,
+        export: impl FnOnce(&AudioExporter) -> Option<String> + Send + 'static,
+    ) {
+        let exporter = Arc::clone(&self.c.exporter);
         self.c.job(JobKind::Export, Pending::Export, move || {
-            Output::Exported(exporter.export(&source, &suggested_name, &noun, "audio"))
+            Output::Exported(export(&exporter))
         });
     }
 
@@ -2108,29 +2182,37 @@ impl SongPracticeDetailViewModel {
         })));
     }
 
-    /// The playhead's time, where it stands far enough inside `clip` to cut
-    /// it in two.
-    fn split_point(&self, clip: &AudioClip) -> Option<i64> {
+    /// The playhead's time and the clips of `track` it stands on, where the
+    /// take can be split there: with audio on both sides, and no clip cut
+    /// nearer to an end of it than the shortest stretch that is any use.
+    fn split_point(&self, track: &AudioTrack) -> Option<(i64, Vec<AudioClip>)> {
         let at_ms = i64::try_from(self.position().as_millis()).unwrap_or(i64::MAX);
-        (at_ms > clip.start_ms + PlaybackController::MIN_LOOP_MS
-            && at_ms < clip.end_ms() - PlaybackController::MIN_LOOP_MS)
-            .then_some(at_ms)
+        let before = |c: &&AudioClip| c.start_ms < at_ms;
+        let after = |c: &&AudioClip| c.end_ms() > at_ms;
+        let clips = track.clips.iter();
+        let cuts: Vec<AudioClip> = clips
+            .clone()
+            .filter(before)
+            .filter(after)
+            .cloned()
+            .collect();
+        let edge = PlaybackController::MIN_LOOP_MS;
+        let whole = |c: &AudioClip| at_ms > c.start_ms + edge && at_ms < c.end_ms() - edge;
+        let sides = clips.clone().any(|c| before(&c)) && clips.clone().any(|c| after(&c));
+        (sides && cuts.iter().all(whole)).then_some((at_ms, cuts))
     }
 
     /// Whether [`Self::split_track_at_playhead`] is worth offering for
-    /// `track` now: not with the playhead off its audio or at an edge of it,
-    /// nor for an empty take. A take of several clips keeps the offer, whose
-    /// refusal says what to do instead.
+    /// `track` now: not with the playhead before or after its audio, or at
+    /// an edge of a clip of it, nor for an empty take.
     pub fn offers_split(&self, track: &AudioTrack) -> bool {
-        match track.clips.as_slice() {
-            [] => false,
-            [clip] => self.split_point(clip).is_some(),
-            _ => true,
-        }
+        self.split_point(track).is_some()
     }
 
-    /// Splits a vocal take at the playhead into two takes; the second is
-    /// offset to the cut. Notes follow whichever side they fall on.
+    /// Splits a vocal take at the playhead into two takes: the clips before
+    /// it stay, the ones after it go to the second, and one under it is cut
+    /// in two. Each clip stays at its time; notes follow whichever side they
+    /// fall on.
     #[must_use]
     pub fn split_track_at_playhead(&mut self, track_id: &str) -> Vec<Effect> {
         let src = self.c.track_by_id(track_id);
@@ -2142,112 +2224,130 @@ impl SongPracticeDetailViewModel {
         if self.refuses_structural_edit() {
             return self.finish();
         }
-        // Byte-splitting is a ONE-FILE operation: a multi-clip lane has
-        // several independent files, and its lane span covers gaps no file
-        // byte maps to — refuse rather than silently drop the other clips
-        // (delete/move a clip from its menu instead).
-        if src.clips.len() > 1 {
-            self.c.toast(
-                "This take has multiple clips. Delete or move a clip from its menu instead of \
-                 splitting the lane.",
-            );
-            return self.finish();
-        }
-        // Single-clip lane: the clip IS the lane (same span), so the cut
-        // position maps 1:1 into the clip's file.
-        let Some(clip) = src.primary_clip().cloned() else {
+        if src.clips.is_empty() {
             // Told to move the playhead onto a region the empty take does not
             // have.
             self.c.toast("An empty take has no audio to split.");
             return self.finish();
-        };
-        let Some(at_ms) = self.split_point(&clip) else {
-            self.c
-                .toast("Move the playhead inside the take, away from its ends, to split it.");
+        }
+        let Some((at_ms, cuts)) = self.split_point(&src) else {
+            self.c.toast(if src.clips.len() > 1 {
+                "Move the playhead between two clips of the take, or inside one of them, away \
+                 from its ends, to split it."
+            } else {
+                "Move the playhead inside the take, away from its ends, to split it."
+            });
             return self.finish();
         };
         if !self.c.take_gate() {
             return self.finish();
         }
-        let edits = Arc::clone(&self.c.edits);
-        let practice_id = self.c.practice_id.clone();
-        let source = clip.audio_file_path.clone();
-        let split_file_ms = at_ms - clip.start_ms;
+        let sources: Vec<(String, i64)> = cuts
+            .iter()
+            .map(|c| (c.audio_file_path.clone(), at_ms - c.start_ms))
+            .collect();
         let split = Split {
-            track_id: track_id.to_string(),
-            clip,
+            src,
             at_ms,
-            first: String::new(),
-            second: String::new(),
-            first_clip_id: String::new(),
-            follow_selection: false,
+            cuts: cuts
+                .into_iter()
+                .map(|clip| CutClip {
+                    clip,
+                    first: String::new(),
+                    second: String::new(),
+                })
+                .collect(),
+            second_id: new_id(),
+            selected: (None, None, 0),
             moved_keys: Vec::new(),
         };
+        if sources.is_empty() {
+            // In a gap: no audio is cut.
+            self.split_placed(split, Vec::new());
+            return self.finish();
+        }
+        let edits = Arc::clone(&self.c.edits);
+        let practice_id = self.c.practice_id.clone();
         self.c.job(
             JobKind::Split,
             Pending::Edit(Box::new(EditStep::SplitCut(Box::new(split)))),
             move || {
-                Output::Split(
-                    edits
-                        .split_wav(&practice_id, &source, split_file_ms)
-                        .map(|p| (p.first_path, p.second_path))
-                        .map_err(|e| Failure::from_edit(&e)),
-                )
+                let mut parts = Vec::new();
+                for (source, split_file_ms) in &sources {
+                    match edits.split_wav(&practice_id, source, *split_file_ms) {
+                        Ok(p) => parts.push((p.first_path, p.second_path)),
+                        Err(e) => return Output::Split(parts, Some(Failure::from_edit(&e))),
+                    }
+                }
+                Output::Split(parts, None)
             },
         );
         self.finish()
     }
 
     fn split_cut(&mut self, mut split: Split, output: Output) {
-        let (first, second) = match output {
-            Output::Split(Ok(parts)) => parts,
-            Output::Split(Err(f)) => return self.split_finished(&split.track_id, Err(f)),
+        let (parts, failed) = match output {
+            Output::Split(parts, failed) => (parts, failed),
             other => {
                 let f = failure_of(&other)
                     .unwrap_or_else(|| Failure::Other("unexpected job output".into()));
-                return self.split_finished(&split.track_id, Err(f));
+                return self.split_finished(&split.src.id, Err(f));
             }
         };
-        split.first = first.clone();
-        split.second = second.clone();
         // Until the model takes the new files, every way out (an analysis
         // that throws, the practice or take gone meanwhile) discards them
         // rather than leave them in edits/ until the next boot's sweep.
+        for (cut, (first, second)) in split.cuts.iter_mut().zip(&parts) {
+            cut.first.clone_from(first);
+            cut.second.clone_from(second);
+        }
+        if let Some(f) = failed {
+            return self.split_discard(split, Err(f));
+        }
         let analyze = Arc::clone(&self.c.analyze);
         self.c.job(
             JobKind::Analyze,
             Pending::Edit(Box::new(EditStep::SplitAnalyzed(Box::new(split)))),
             move || {
-                let halves = jobs::analyze_said(&*analyze, &first)
-                    .and_then(|a| jobs::analyze_said(&*analyze, &second).map(|b| (a, b)));
-                Output::Halves(halves)
+                let halves = parts.iter().map(|(first, second)| {
+                    let first = jobs::analyze_said(&*analyze, first)?;
+                    Ok((first, jobs::analyze_said(&*analyze, second)?))
+                });
+                Output::Halves(halves.collect())
             },
         );
     }
 
     fn split_discard(&mut self, split: Split, outcome: Result<(), Failure>) {
-        let paths = vec![split.first.clone(), split.second.clone()];
+        let made = split.cuts.iter().flat_map(|c| [&c.first, &c.second]);
+        let paths = made.filter(|p| !p.is_empty()).cloned().collect();
         self.discard_quietly(paths, EditStep::SplitDiscarded(Box::new(split), outcome));
     }
 
-    fn split_analyzed(&mut self, mut split: Split, output: Output) {
-        let (first_analysis, second_analysis) = match output {
-            Output::Halves(Ok(halves)) => halves,
-            Output::Halves(Err(f)) => return self.split_discard(split, Err(f)),
+    fn split_analyzed(&mut self, split: Split, output: Output) {
+        match output {
+            Output::Halves(Ok(halves)) => self.split_placed(split, halves),
+            Output::Halves(Err(f)) => self.split_discard(split, Err(f)),
             other => {
                 let f = failure_of(&other)
                     .unwrap_or_else(|| Failure::Other("unexpected job output".into()));
-                return self.split_discard(split, Err(f));
+                self.split_discard(split, Err(f));
             }
-        };
+        }
+    }
+
+    /// Puts what lies after the cut on a lane of its own, in the LIVE model:
+    /// `halves` has the waveforms of each cut clip's two parts.
+    fn split_placed(&mut self, mut split: Split, halves: Vec<(WaveformResult, WaveformResult)>) {
         // Re-read the LIVE practice after the split/analyze awaits so a take
         // recorded/imported meanwhile isn't dropped by a stale-snapshot
         // rebuild.
         let Some(cur) = self.c.practice.clone() else {
             return self.split_discard(split, Ok(()));
         };
+        let track_id = split.src.id.clone();
         let mut list = cur.vocal_tracks.clone();
-        let Some(idx) = list.iter().position(|t| t.id == split.track_id) else {
+        let Some(idx) = list.iter().position(|t| t.id == track_id) else {
             return self.split_discard(split, Ok(())); // source removed during the split
         };
         // Rebuild both halves from the LIVE take, not the pre-await snapshot:
@@ -2256,37 +2356,75 @@ impl SongPracticeDetailViewModel {
         // meanwhile would be missing from the desired list, which the save
         // tombstones.
         let live = Arc::clone(&list[idx]);
-        if live.clips.len() != 1
-            || live.primary_clip().map(|c| c.id.as_str()) != Some(split.clip.id.as_str())
-        {
-            // The lane's audio changed underneath (no gated path does this
-            // today): abandon the split rather than write halves cut from a
-            // stale file.
-            return self.split_discard(split, Ok(()));
-        }
-        // The surviving take keeps its lane, but its clip is a NEW row. Never
-        // re-point a clip id at a different file: the reconcile would
-        // overwrite the row's asset in place, leaving nothing that references
-        // the original recording, and the next boot's recovery would adopt
-        // its staging WAV as a whole "(recovered)" take beside the two
-        // halves. A fresh id tombstones the old row, which keeps its asset
-        // referenced.
-        let first_clip_id = new_id();
-        // The CLIP is re-read live too: a drag is not busy-gated either, and
-        // it moves the clip without touching its file. The file was cut at
-        // an offset INTO the clip, so both halves (and the cut) follow the
+        // The CLIPS are re-read live too: a drag is not busy-gated either,
+        // and it moves a clip without touching its file. A file was cut at
+        // an offset INTO its clip, so both parts (and the cut) follow the
         // clip to where it sits now — rebuilding from the snapshot snapped it
         // back.
-        let live_clip = live.clips[0].clone();
-        let cut_ms = split.at_ms + live_clip.start_ms - split.clip.start_ms;
+        let mut cut_ms = split.at_ms;
+        for cut in &split.cuts {
+            match live.clip_by_id(&cut.clip.id) {
+                Some(c) if c.audio_file_path == cut.clip.audio_file_path => {
+                    cut_ms = split.at_ms + c.start_ms - cut.clip.start_ms;
+                }
+                // The lane's audio changed underneath (no gated path does
+                // this today): abandon the split rather than write halves cut
+                // from a stale file.
+                _ => return self.split_discard(split, Ok(())),
+            }
+        }
+        let second_id = split.second_id.clone();
+        let (mut first_clips, mut second_clips) = (Vec::new(), Vec::new());
+        // The new clips: (their take, the clip each was made from, its id).
+        let mut made: Vec<(String, String, String)> = Vec::new();
+        for c in &live.clips {
+            let cut = split.cuts.iter().zip(&halves);
+            let cut = cut.into_iter().find(|(cut, _)| cut.clip.id == c.id);
+            if let Some((cut, (first, second))) = cut {
+                // The surviving take keeps its lane, but its clip is a NEW
+                // row. Never re-point a clip id at a different file: the
+                // reconcile would overwrite the row's asset in place, leaving
+                // nothing that references the original recording, and the next
+                // boot's recovery would adopt its staging WAV as a whole
+                // "(recovered)" take beside the two halves. A fresh id
+                // tombstones the old row, which keeps its asset referenced.
+                let id = new_id();
+                made.push((track_id.clone(), c.id.clone(), id.clone()));
+                first_clips.push(AudioClip {
+                    id,
+                    audio_file_path: cut.first.clone(),
+                    duration_ms: first.duration_ms,
+                    start_ms: c.start_ms,
+                    waveform_peaks: first.peaks.clone(),
+                });
+                let id = new_id();
+                made.push((second_id.clone(), c.id.clone(), id.clone()));
+                second_clips.push(AudioClip {
+                    id,
+                    audio_file_path: cut.second.clone(),
+                    duration_ms: second.duration_ms,
+                    start_ms: c.start_ms + split.at_ms - cut.clip.start_ms,
+                    waveform_peaks: second.peaks.clone(),
+                });
+                continue;
+            }
+            // By where it lay when the split was asked for, dragged over the
+            // cut since or not.
+            let asked = split.src.clip_by_id(&c.id).unwrap_or(c);
+            if asked.start_ms < split.at_ms {
+                first_clips.push(c.clone());
+            } else {
+                // A FRESH clip id, as every row that changes takes gets:
+                // the first take's rows keep theirs, and a clip id of both
+                // would roll the save transaction back on the duplicate
+                // INSERT, silently losing the split.
+                let id = new_id();
+                made.push((second_id.clone(), c.id.clone(), id.clone()));
+                second_clips.push(AudioClip { id, ..c.clone() });
+            }
+        }
         let first = AudioTrack {
-            clips: vec![AudioClip {
-                id: first_clip_id.clone(),
-                audio_file_path: split.first.clone(),
-                duration_ms: first_analysis.duration_ms,
-                waveform_peaks: first_analysis.peaks.clone(),
-                ..live_clip.clone()
-            }],
+            clips: first_clips,
             // Markers stay with the half their start falls in; a range
             // straddling the cut is clamped so it doesn't dangle past the
             // shortened take.
@@ -2304,8 +2442,6 @@ impl SongPracticeDetailViewModel {
                 .collect(),
             ..(*live).clone()
         };
-        let second_id = new_id();
-        let track_id = split.track_id.clone();
         let mut moved_keys = Vec::new();
         let mut move_to = |vm: &mut Self, old_id: &str| -> String {
             let fresh = new_id();
@@ -2334,21 +2470,9 @@ impl SongPracticeDetailViewModel {
             let id = move_to(self, &m.id);
             second_markers.push(TechniqueMarker { id, ..m.clone() });
         }
-        // A FRESH clip id — otherwise the new take and the surviving
-        // `first` take would share one clip primary key and the save
-        // transaction would roll back on the duplicate INSERT, silently
-        // losing the split (and the original file is already deleted by
-        // then).
-        let second_clip_id = new_id();
         let second = AudioTrack {
             id: second_id.clone(),
-            clips: vec![AudioClip {
-                id: second_clip_id.clone(),
-                audio_file_path: split.second.clone(),
-                duration_ms: second_analysis.duration_ms,
-                start_ms: cut_ms,
-                waveform_peaks: second_analysis.peaks.clone(),
-            }],
+            clips: second_clips,
             notes: second_notes,
             technique_markers: second_markers,
             display_name: format!("{} (2)", live.display_name),
@@ -2369,24 +2493,24 @@ impl SongPracticeDetailViewModel {
             vocal_tracks: list,
             ..(*cur).clone()
         });
-        split.follow_selection = self.c.selected_clip_id.as_deref() == Some(split.clip.id.as_str());
-        if split.follow_selection {
-            self.c.selected_clip_id = Some(first_clip_id.clone());
-        }
-        // Both halves are the clip's audio, where it was.
-        let moved = self.c.moved_pairs(&moved_keys);
-        self.c.carry_clip_owners(
-            &moved,
-            &[
-                (
-                    track_id.clone(),
-                    split.clip.id.clone(),
-                    first_clip_id.clone(),
-                ),
-                (second_id.clone(), split.clip.id.clone(), second_clip_id),
-            ],
+        // A selected clip stays selected: a cut one as its first part, one
+        // that went to the new take there.
+        split.selected = (
+            self.c.selected_track_id.clone(),
+            self.c.selected_clip_id.clone(),
+            self.c.user_selections,
         );
-        split.first_clip_id = first_clip_id;
+        let selected = split.selected.1.as_deref();
+        let now = made
+            .iter()
+            .find(|(_, from, _)| Some(from.as_str()) == selected);
+        if let Some((on, _, to)) = now {
+            self.c.selected_track_id = Some(on.clone());
+            self.c.selected_clip_id = Some(to.clone());
+        }
+        // Every part is the clip's audio, where it was.
+        let moved = self.c.moved_pairs(&moved_keys);
+        self.c.carry_clip_owners(&moved, &made);
         split.moved_keys = moved_keys;
         // Persist BEFORE deleting any old audio, so a failed save can't leave
         // the model pointing at a file that's already gone.
@@ -2397,23 +2521,27 @@ impl SongPracticeDetailViewModel {
 
     fn split_saved(&mut self, split: Split, result: Result<bool, Failure>) {
         match result {
-            Err(f) => self.split_finished(&split.track_id, Err(f)),
+            Err(f) => self.split_finished(&split.src.id, Err(f)),
             Ok(true) => {
-                let path = split.clip.audio_file_path.clone();
+                let cut = split.cuts.iter().map(|c| c.clip.audio_file_path.clone());
+                let queue = cut.map(Doomed::evicting).collect();
                 self.run_deletes(
-                    VecDeque::from([Doomed::evicting(path)]),
+                    queue,
                     DeleteMode::Propagate,
                     EditStep::SplitOriginalDeleted(Box::new(split)),
                 );
             }
             Ok(false) => {
-                // The failed save reverted the model to the original one-clip
-                // take, so the split halves are orphans — clean them up
-                // instead.
-                if split.follow_selection
-                    && self.c.selected_clip_id.as_deref() == Some(split.first_clip_id.as_str())
-                {
-                    self.c.selected_clip_id = Some(split.clip.id.clone());
+                // The failed save reverted the model to the original take, so
+                // the parts are orphans — clean them up instead. The
+                // selection goes back with it, unless the user moved it
+                // meanwhile: the revert has let go of a clip or a lane only
+                // the split made.
+                let (track, clip, picks) = split.selected.clone();
+                if self.c.user_selections == picks {
+                    self.c.selected_track_id = track;
+                    self.c.selected_clip_id = clip;
+                    self.ensure_selection_analyzed();
                 }
                 for key in &split.moved_keys {
                     self.c.moved_marks.remove(key);
@@ -2482,8 +2610,8 @@ impl SongPracticeDetailViewModel {
     /// only the top one (`lane_visible_spans`), so one performance would
     /// fall silent under the other.
     ///
-    /// Two clips that touch, a split's halves, become one clip again: the
-    /// inverse of split.
+    /// Clips that touch across the two, a split's halves, become one clip
+    /// again: the inverse of split.
     ///
     /// The merged lane has the upper take's mixer settings; where the lower
     /// take's differ, the screen asks first
@@ -2510,36 +2638,24 @@ impl SongPracticeDetailViewModel {
         let merge = Merge {
             top_id: top.id.clone(),
             bottom_id: bottom.id.clone(),
-            join: None,
-            joined: None,
+            halves: split_halves(&top.clips, &bottom.clips),
+            joins: Vec::new(),
             moved_track: false,
             moved_clip: None,
             moved_keys: Vec::new(),
         };
-        match (&top.clips[..], &bottom.clips[..]) {
-            ([a], [b]) => {
-                let (first, second) = if a.start_ms <= b.start_ms {
-                    (a.clone(), b.clone())
-                } else {
-                    (b.clone(), a.clone())
-                };
-                self.join_halves(merge, first, second);
-            }
-            _ => self.merge_placed(merge, None),
-        }
+        self.join_halves(merge);
         self.finish()
     }
 
-    /// Joins `first` and `second` into one file where they touch, as a
-    /// split's halves do; else each stays a clip of its own. Only files whose
-    /// bytes join as they are: nothing is re-encoded, and none longer than
-    /// the player takes is made.
-    fn join_halves(&mut self, merge: Merge, first: AudioClip, second: AudioClip) {
+    /// Joins the next two clips that touch into one file, then the ones after
+    /// them, then places what there is. Only files whose bytes join as they
+    /// are: nothing is re-encoded. The others stay clips of their own.
+    fn join_halves(&mut self, merge: Merge) {
+        let Some((first, second)) = merge.halves.front() else {
+            return self.merge_placed(merge);
+        };
         let gap = second.start_ms - first.end_ms();
-        let limit = i64::try_from(MAX_PLAYBACK_DURATION.as_millis()).unwrap_or(i64::MAX);
-        if gap > LENGTH_SLACK_MS || first.duration_ms + second.duration_ms > limit {
-            return self.merge_placed(merge, None);
-        }
         let edits = Arc::clone(&self.c.edits);
         let analyze = Arc::clone(&self.c.analyze);
         let practice_id = self.c.practice_id.clone();
@@ -2548,10 +2664,6 @@ impl SongPracticeDetailViewModel {
             second.audio_file_path.clone(),
         );
         let first_ms = first.duration_ms;
-        let merge = Merge {
-            join: Some((first, second)),
-            ..merge
-        };
         self.c.job(
             JobKind::Merge,
             Pending::Edit(Box::new(EditStep::MergeJoined(Box::new(merge)))),
@@ -2576,47 +2688,56 @@ impl SongPracticeDetailViewModel {
         );
     }
 
-    /// Ends a merge, first discarding the file it made of the two clips (if
-    /// it made one the model does not play).
+    /// Ends a merge, first discarding the files it made (those the model does
+    /// not play).
     fn merge_discard(&mut self, merge: Merge, outcome: Result<(), Failure>) {
-        let paths = merge.joined.iter().cloned().collect();
-        self.discard_quietly(paths, EditStep::MergeDiscarded(Box::new(merge), outcome));
+        let made = merge.joins.iter().map(|j| j.clip.audio_file_path.clone());
+        self.discard_quietly(
+            made.collect(),
+            EditStep::MergeDiscarded(Box::new(merge), outcome),
+        );
     }
 
     fn merge_joined(&mut self, mut merge: Merge, output: Output) {
         let made = match output {
             Output::Merged(Ok(made)) => made,
-            Output::Merged(Err(f)) => return self.merge_finished(&merge.top_id, Err(f)),
+            Output::Merged(Err(f)) => return self.merge_discard(merge, Err(f)),
             other => {
                 let f = failure_of(&other)
                     .unwrap_or_else(|| Failure::Other("unexpected job output".into()));
-                return self.merge_finished(&merge.top_id, Err(f));
+                return self.merge_discard(merge, Err(f));
             }
         };
-        let Some(JoinedFile { path, analysis }) = made else {
-            merge.join = None;
-            return self.merge_placed(merge, None);
-        };
-        // Until the model takes the new file, every way out discards it.
-        merge.joined = Some(path.clone());
-        let analysis = match analysis {
-            Ok(analysis) => analysis,
-            Err(f) => return self.merge_discard(merge, Err(f)),
-        };
-        let clip = AudioClip {
-            id: new_id(),
-            audio_file_path: path,
-            duration_ms: analysis.duration_ms,
-            start_ms: 0,
-            waveform_peaks: analysis.peaks,
-        };
-        self.merge_placed(merge, Some(clip));
+        let halves = merge.halves.pop_front();
+        if let (Some(JoinedFile { path, analysis }), Some((first, second))) = (made, halves) {
+            // Until the model takes the new file, every way out discards it.
+            let (duration_ms, waveform_peaks, failed) = match analysis {
+                Ok(w) => (w.duration_ms, w.peaks, None),
+                Err(f) => (0, Vec::new(), Some(f)),
+            };
+            merge.joins.push(Join {
+                clip: AudioClip {
+                    id: new_id(),
+                    audio_file_path: path,
+                    duration_ms,
+                    start_ms: first.start_ms,
+                    waveform_peaks,
+                },
+                first,
+                second,
+                used: false,
+            });
+            if let Some(f) = failed {
+                return self.merge_discard(merge, Err(f));
+            }
+        }
+        self.join_halves(merge);
     }
 
     /// Puts both takes' audio on the upper one's lane, as they are in the
-    /// LIVE model: `joined` in place of the two clips it was made of, or each
-    /// clip as it is.
-    fn merge_placed(&mut self, mut merge: Merge, joined: Option<AudioClip>) {
+    /// LIVE model: each clip as it is, or the one two of them were joined
+    /// into.
+    fn merge_placed(&mut self, mut merge: Merge) {
         // Re-read the LIVE practice after the join's wait, so the merge never
         // rebuilds from a stale snapshot and drops a take recorded or
         // imported meanwhile. Renames, note and marker edits and clip drags
@@ -2639,48 +2760,61 @@ impl SongPracticeDetailViewModel {
             self.c.toast(&why);
             return self.merge_discard(merge, Ok(()));
         }
-        // One dragged off the other leaves them two clips, where they are
-        // now; both files must still be the ones joined (no gated path
-        // changes a lane's audio today).
-        let joined = joined.and_then(|clip| {
-            let (first, second) = merge.join.as_ref()?;
-            let live = |c: &AudioClip| top.clip_by_id(&c.id).or_else(|| bottom.clip_by_id(&c.id));
-            let (a, b) = (live(first)?, live(second)?);
-            let as_joined = (top.clips.len(), bottom.clips.len()) == (1, 1)
-                && a.audio_file_path == first.audio_file_path
-                && b.audio_file_path == second.audio_file_path
-                && b.start_ms - a.start_ms == second.start_ms - first.start_ms;
-            as_joined.then_some(AudioClip {
-                start_ms: a.start_ms,
-                ..clip
-            })
-        });
         // The new clips, each with the clip its audio is from. A clip that
         // changes lanes gets a fresh id, as its notes do below: the lower
         // take is tombstoned, but its rows keep their ids, so reusing them
-        // would collide on insert and roll the save back. The joined clip is
+        // would collide on insert and roll the save back. A joined clip is
         // a NEW row too, never the top clip's id re-pointed at another file
         // (see split: the original recording would lose its last reference
         // and come back at the next boot as a "(recovered)" take).
         let mut made: Vec<(String, String, String)> = Vec::new();
-        let clips = match joined {
-            Some(clip) => {
-                for c in top.clips.iter().chain(&bottom.clips) {
-                    made.push((merge.top_id.clone(), c.id.clone(), clip.id.clone()));
-                }
-                vec![clip]
-            }
-            None => {
-                merge.join = None;
-                let mut clips = top.clips.clone();
-                for c in &bottom.clips {
-                    let id = new_id();
-                    made.push((merge.top_id.clone(), c.id.clone(), id.clone()));
-                    clips.push(AudioClip { id, ..c.clone() });
-                }
-                clips
+        let mut clips = Vec::with_capacity(top.clips.len() + bottom.clips.len());
+        // The lower take's clips, each with a new id.
+        let mut place = |clips: &mut Vec<AudioClip>, lower: &[AudioClip]| {
+            for c in lower {
+                let id = new_id();
+                made.push((merge.top_id.clone(), c.id.clone(), id.clone()));
+                clips.push(AudioClip { id, ..c.clone() });
             }
         };
+        let mut placed = 0;
+        let mut joined = Vec::new();
+        for t in &top.clips {
+            // One dragged off the other leaves them two clips, where they are
+            // now; both files must still be the ones joined (no gated path
+            // changes a lane's audio today).
+            let joins = merge.joins.iter_mut();
+            let join = joins.into_iter().find_map(|j| {
+                let half = |c: &AudioClip| {
+                    let live = top.clip_by_id(&c.id).or_else(|| bottom.clip_by_id(&c.id))?;
+                    (live.audio_file_path == c.audio_file_path).then_some(live.start_ms)
+                };
+                let start_ms = half(&j.first)?;
+                let as_joined = half(&j.second)? - start_ms == j.second.start_ms - j.first.start_ms;
+                let other = match t.id == j.first.id {
+                    true => &j.second.id,
+                    false if t.id == j.second.id => &j.first.id,
+                    false => return None,
+                };
+                let at = bottom.clips.iter().position(|b| b.id == *other)?;
+                (as_joined && at >= placed).then_some((j, start_ms, at))
+            });
+            let Some((join, start_ms, at)) = join else {
+                clips.push(t.clone());
+                continue;
+            };
+            // Over the clips its lower half lay over.
+            place(&mut clips, &bottom.clips[placed..at]);
+            placed = at + 1;
+            join.used = true;
+            join.clip.start_ms = start_ms;
+            for half in [&join.first, &join.second] {
+                joined.push((merge.top_id.clone(), half.id.clone(), join.clip.id.clone()));
+            }
+            clips.push(join.clip.clone());
+        }
+        place(&mut clips, &bottom.clips[placed..]);
+        made.extend(joined);
         let mut moved_keys = Vec::new();
         let (bottom_id, top_id) = (merge.bottom_id.clone(), merge.top_id.clone());
         let mut move_to = |vm: &mut Self, old_id: &str| -> String {
@@ -2748,14 +2882,16 @@ impl SongPracticeDetailViewModel {
             Ok(true) => {
                 self.analysis.drop_lane_state(&merge.bottom_id); // the absorbed take is gone
                 let mut queue = VecDeque::new();
-                if let Some((first, second)) = merge.join.take() {
-                    // Joined into one file, which the lane plays now.
-                    for path in [first.audio_file_path, second.audio_file_path] {
-                        self.evict_unused(&path);
-                        queue.push_back(Doomed::plain(path));
+                for join in std::mem::take(&mut merge.joins) {
+                    if !join.used {
+                        queue.push_back(Doomed::unless_held(join.clip.audio_file_path));
+                        continue;
                     }
-                } else if let Some(path) = merge.joined.take() {
-                    queue.push_back(Doomed::unless_held(path)); // joined, then not used
+                    // Joined into one file, which the lane plays now.
+                    for half in [join.first, join.second] {
+                        self.evict_unused(&half.audio_file_path);
+                        queue.push_back(Doomed::plain(half.audio_file_path));
+                    }
                 }
                 self.run_deletes(
                     queue,
@@ -2765,7 +2901,7 @@ impl SongPracticeDetailViewModel {
             }
             Ok(false) => {
                 // The failed save reverted the model to the two original
-                // takes, so a joined file is an orphan: clean it up instead.
+                // takes, so the joined files are orphans: clean them up instead.
                 // The selection goes back with the takes, unless the user
                 // moved it meanwhile. The revert's repair has already let go
                 // of a clip only the merge made, which it no longer finds.

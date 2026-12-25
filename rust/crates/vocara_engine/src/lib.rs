@@ -40,6 +40,8 @@ pub mod dsp;
 pub mod device;
 #[cfg(feature = "device")]
 pub mod ffi;
+#[cfg(feature = "resample")]
+pub mod resample;
 // macOS VoiceProcessingIO mic capture + AEC (replaces the cpal input path on Apple).
 #[cfg(all(feature = "device", target_vendor = "apple"))]
 mod vpio;

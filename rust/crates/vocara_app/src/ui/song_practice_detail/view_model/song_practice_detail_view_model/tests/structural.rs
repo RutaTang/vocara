@@ -2076,17 +2076,279 @@ fn a_split_is_offered_just_where_it_is_done() {
         set_position(&mut s, at.unsigned_abs());
         assert!(s.vm.offers_split(&single), "at {at}");
     }
-    // An empty take has nothing to split; one of several clips is told so.
+    // An empty take has nothing to split.
     let empty = AudioTrack {
         clips: Vec::new(),
         ..(*single).clone()
     };
     assert!(!s.vm.offers_split(&empty));
-    let multi = s.vm.track_by_id("multi").expect("the take of two clips");
-    assert!(s.vm.offers_split(&multi));
     s.act(|vm| vm.split_track_at_playhead("single"));
     s.settle();
     assert_eq!(s.toasts.last().map(String::as_str), Some("Take split."));
+}
+
+// A take of several clips was refused, wherever the playhead stood.
+#[test]
+fn a_split_of_a_take_of_several_clips_is_offered_between_and_inside_them() {
+    // Clips at 0-400 and 500-900.
+    let (_f, mut s) = Fixture::open(Setup::default());
+    let multi = s.vm.track_by_id("multi").expect("the take of two clips");
+    let edge = PlaybackController::MIN_LOOP_MS;
+    for (at, offered) in [
+        (0, false), // nothing before it
+        (edge, false),
+        (edge + 1, true),
+        (400 - edge, false), // too little left of the first clip
+        (399, false),
+        (400, true), // between the two
+        (450, true),
+        (500, true),
+        (501, false),
+        (500 + edge + 1, true),
+        (900 - edge, false),
+        (900, false), // nothing after it
+        (2000, false),
+    ] {
+        set_position(&mut s, at.unsigned_abs());
+        assert_eq!(s.vm.offers_split(&multi), offered, "at {at}");
+    }
+    s.act(|vm| vm.split_track_at_playhead("multi"));
+    assert_eq!(
+        s.toasts,
+        [
+            "Move the playhead between two clips of the take, or inside one of them, away from \
+          its ends, to split it."
+        ]
+    );
+}
+
+/// Each clip's file, start and length.
+fn placed(t: &AudioTrack) -> Vec<(&str, i64, i64)> {
+    let clips = t.clips.iter();
+    clips
+        .map(|c| (c.audio_file_path.as_str(), c.start_ms, c.duration_ms))
+        .collect()
+}
+
+#[test]
+fn a_split_in_a_gap_cuts_no_audio_and_a_merge_undoes_it() {
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![AudioTrack {
+            clips: vec![
+                clip("c", "/pool/c.wav", 8000, 1000), // stacked below, though last
+                clip("a", "/pool/a.wav", 0, 3000),
+                clip("b", "/pool/b.wav", 4000, 3000),
+            ],
+            notes: vec![
+                note("a-note", 1000, None),
+                note("silence", 3200, Some(4500)),
+                note("b-note", 5000, Some(5500)),
+            ],
+            technique_markers: vec![marker("a-mark", 1500), marker("b-mark", 4500)],
+            ..AudioTrack::new("lane", AudioTrackKind::Vocal, "Take 2", at())
+        }])),
+        ..Setup::default()
+    });
+    s.act(|vm| vm.select_clip("lane", "b"));
+    set_position(&mut s, 3500);
+    s.act(|vm| vm.split_track_at_playhead("lane"));
+    s.settle();
+    assert_eq!(f.events(), ["save"], "no file made, none deleted");
+    assert_eq!(s.toasts, ["Take split."]);
+    assert!(!s.vm.busy());
+    let stored = f.repo.stored();
+    let [first, second] = &stored.vocal_tracks[..] else {
+        panic!("two takes");
+    };
+    assert_eq!(
+        (first.id.as_str(), first.clips[0].id.as_str()),
+        ("lane", "a")
+    );
+    assert_eq!(placed(first), [("/pool/a.wav", 0, 3000)]);
+    assert_eq!(note_times(first), [("a-note", 1000), ("silence", 3200)]);
+    assert_eq!(first.notes[1].end_ms, Some(3500), "clamped at the cut");
+    assert_eq!(marker_times(first), [("a-mark", 1500)]);
+    assert_eq!(second.display_name, "Take 2 (2)");
+    assert_eq!(
+        placed(second),
+        [("/pool/c.wav", 8000, 1000), ("/pool/b.wav", 4000, 3000)],
+        "stacked as they were"
+    );
+    assert_eq!(second.notes.len(), 1);
+    assert_eq!(
+        (second.notes[0].position_ms, second.notes[0].end_ms),
+        (5000, Some(5500))
+    );
+    assert_eq!(second.technique_markers[0].position_ms, 4500);
+    // The selected clip went to the new take, and is selected there.
+    assert_eq!(s.vm.selected_track_id(), Some(second.id.as_str()));
+    assert_eq!(s.vm.selected_clip_id(), Some(second.clips[1].id.as_str()));
+    // Its note rides it there.
+    let (take, clip) = (second.id.clone(), second.clips[1].id.clone());
+    drag(&mut s, &take, &clip, 4100);
+    assert_eq!(s.track(&take).notes[0].position_ms, 5100);
+    drag(&mut s, &take, &clip, 4000);
+
+    s.act(|vm| vm.merge_track_down("lane"));
+    s.settle();
+    let stored = f.repo.stored();
+    assert_eq!(stored.vocal_tracks.len(), 1);
+    let mut whole = placed(&stored.vocal_tracks[0]);
+    whole.sort_by_key(|c| c.1);
+    assert_eq!(
+        whole,
+        [
+            ("/pool/a.wav", 0, 3000),
+            ("/pool/b.wav", 4000, 3000),
+            ("/pool/c.wav", 8000, 1000)
+        ]
+    );
+    assert!(!f.events().iter().any(|e| e.starts_with("delete")));
+}
+
+/// A take sung over between 2 and 5 s, with a clip on either side: "a" from
+/// 0 to 6 s below "punch".
+fn punched_lane() -> AudioTrack {
+    AudioTrack {
+        clips: vec![
+            clip("a", "/pool/a.wav", 1000, 5000),
+            clip("early", "/pool/early.wav", 0, 900),
+            clip("punch", "/pool/punch.wav", 2000, 3000),
+            clip("late", "/pool/late.wav", 7000, 900),
+        ],
+        notes: vec![note("n1", 1500, None), note("n2", 4500, None)],
+        ..AudioTrack::new("lane", AudioTrackKind::Vocal, "Take 2", at())
+    }
+}
+
+#[test]
+fn a_split_cuts_every_clip_under_the_playhead_and_a_merge_joins_them_again() {
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![punched_lane()])),
+        ..Setup::default()
+    });
+    s.act(|vm| vm.select_clip("lane", "punch"));
+    set_position(&mut s, 3000);
+    s.act(|vm| vm.split_track_at_playhead("lane"));
+    s.settle();
+    assert_eq!(
+        f.events(),
+        ["save", "delete:/pool/a.wav", "delete:/pool/punch.wav"]
+    );
+    let stored = f.repo.stored();
+    let (first, second) = (&stored.vocal_tracks[0], &stored.vocal_tracks[1]);
+    let starts = |t: &AudioTrack| -> Vec<(String, i64)> {
+        let clips = t.clips.iter();
+        clips
+            .map(|c| (c.audio_file_path.clone(), c.start_ms))
+            .collect()
+    };
+    let at = |path: &str, ms: i64| (path.to_string(), ms);
+    assert_eq!(
+        starts(first),
+        [
+            at("/edit/first.wav", 1000),
+            at("/pool/early.wav", 0),
+            at("/edit/first1.wav", 2000)
+        ]
+    );
+    assert_eq!(
+        starts(second),
+        [
+            at("/edit/second.wav", 3000),
+            at("/edit/second1.wav", 3000),
+            at("/pool/late.wav", 7000)
+        ]
+    );
+    assert_eq!(note_times(first), [("n1", 1500)]);
+    assert_eq!(second.notes[0].position_ms, 4500);
+    // The selected clip's first part.
+    assert_eq!(s.vm.selected_track_id(), Some("lane"));
+    assert_eq!(s.vm.selected_clip_id(), Some(first.clips[2].id.as_str()));
+
+    // As long as they are cut (the fake analysis gives every file 1 s).
+    let mut practice = (*s.practice()).clone();
+    let resize = |t: &AudioTrack, lengths: &[i64]| {
+        let clips = t.clips.iter().zip(lengths);
+        AudioTrack {
+            clips: clips
+                .map(|(c, ms)| AudioClip {
+                    duration_ms: *ms,
+                    ..c.clone()
+                })
+                .collect(),
+            ..t.clone()
+        }
+    };
+    practice.vocal_tracks = vec![
+        Arc::new(resize(first, &[2000, 900, 1000])),
+        Arc::new(resize(second, &[3000, 2000, 900])),
+    ];
+    let (f, mut s) = Fixture::open(Setup {
+        practice,
+        ..Setup::default()
+    });
+    s.act(|vm| vm.merge_track_down("lane"));
+    s.settle();
+    let stored = f.repo.stored();
+    assert_eq!(stored.vocal_tracks.len(), 1);
+    assert_eq!(
+        starts(&stored.vocal_tracks[0]),
+        [
+            at("/edit/merged.wav", 1000),
+            at("/pool/early.wav", 0),
+            at("/edit/merged1.wav", 2000),
+            at("/pool/late.wav", 7000)
+        ],
+        "stacked as they were"
+    );
+    assert_eq!(
+        f.events(),
+        [
+            "save",
+            "delete:/edit/first.wav",
+            "delete:/edit/second.wav",
+            "delete:/edit/first1.wav",
+            "delete:/edit/second1.wav"
+        ]
+    );
+}
+
+#[test]
+fn a_split_that_fails_halfway_leaves_no_file_and_the_take_whole() {
+    let practice = seed_practice(Some(vec![punched_lane()]));
+    let whole = practice.vocal_tracks.clone();
+    let (f, mut s) = Fixture::open(Setup {
+        practice,
+        ..Setup::default()
+    });
+    *guard(&f.edits.fail_split_at) = Some(1);
+    set_position(&mut s, 3000);
+    s.act(|vm| vm.split_track_at_playhead("lane"));
+    s.settle();
+    assert_eq!(
+        f.events(),
+        ["delete:/edit/first.wav", "delete:/edit/second.wav"]
+    );
+    assert!(!s.vm.busy());
+    assert_eq!(s.toasts.len(), 1);
+    assert_eq!(placed(&s.practice().vocal_tracks[0]), placed(&whole[0]));
+
+    // Nor does one whose save fails, and the selection is as it was.
+    *guard(&f.edits.fail_split_at) = None;
+    for (clip, at) in [("punch", 3000), ("late", 6500)] {
+        s.act(|vm| vm.select_clip("lane", clip));
+        f.repo.s().fail_saves = true;
+        set_position(&mut s, at);
+        s.act(|vm| vm.split_track_at_playhead("lane"));
+        s.settle();
+        f.repo.s().fail_saves = false;
+        assert_eq!(s.practice().vocal_tracks.len(), 1);
+        assert_eq!(placed(&s.practice().vocal_tracks[0]), placed(&whole[0]));
+        assert_eq!(s.vm.selected_track_id(), Some("lane"), "{clip}");
+        assert_eq!(s.vm.selected_clip_id(), Some(clip));
+        assert!(!f.events().iter().any(|e| e.starts_with("delete:/pool")));
+    }
 }
 
 #[test]

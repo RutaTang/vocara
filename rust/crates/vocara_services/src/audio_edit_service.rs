@@ -66,17 +66,17 @@ pub struct SplitPaths {
 /// Parsed layout of a WAV file: the original `fmt ` chunk body (preserved so
 /// the exact sample format is kept on re-emit) plus where the PCM data lives.
 #[derive(Debug, Clone)]
-struct WavLayout {
-    fmt: Vec<u8>,
-    sample_rate: i64,
+pub(crate) struct WavLayout {
+    pub(crate) fmt: Vec<u8>,
+    pub(crate) sample_rate: i64,
     /// Bytes per frame (channels * bits/8).
-    block_align: i64,
-    data_start: i64,
-    data_len: i64,
+    pub(crate) block_align: i64,
+    pub(crate) data_start: i64,
+    pub(crate) data_len: i64,
 }
 
 /// Little-endian u16 at [off] within a `fmt ` chunk body (-1 if out of range).
-fn fmt_u16(f: &[u8], off: usize) -> i64 {
+pub(crate) fn fmt_u16(f: &[u8], off: usize) -> i64 {
     if off + 1 < f.len() {
         i64::from(f[off]) | (i64::from(f[off + 1]) << 8)
     } else {
@@ -87,7 +87,7 @@ fn fmt_u16(f: &[u8], off: usize) -> i64 {
 /// The effective sample TYPE: for WAVE_FORMAT_EXTENSIBLE (0xFFFE) it's the
 /// SubFormat GUID's leading format code at fmt offset 24; otherwise the format
 /// tag at offset 0 (1 = integer PCM, 3 = IEEE float).
-fn eff_fmt(f: &[u8]) -> i64 {
+pub(crate) fn eff_fmt(f: &[u8]) -> i64 {
     let tag = fmt_u16(f, 0);
     if tag == 0xFFFE {
         fmt_u16(f, 24)
@@ -190,7 +190,7 @@ pub fn wav_compatible_for_merge(a: &[u8], b: &[u8]) -> Option<bool> {
 /// same sample rate, channel count, bit depth, effective sample type, and
 /// (for EXTENSIBLE) valid bits + channel mask. The format TAG may differ
 /// (plain PCM vs EXTENSIBLE of the same actual format).
-fn compatible_for_merge(a: &WavLayout, b: &WavLayout) -> bool {
+pub(crate) fn compatible_for_merge(a: &WavLayout, b: &WavLayout) -> bool {
     // Comparing the effective format — not just rate/channels/bits — stops a
     // 32-bit int WAV and a 32-bit float WAV (same rate/channels/depth) from
     // merging into reinterpreted noise, while still allowing plain PCM vs
@@ -246,7 +246,7 @@ fn read_up_to(file: &mut File, n: u64) -> io::Result<Vec<u8>> {
 
 /// Opens [path] for reading the way Dart's `File.openSync` does: a
 /// directory is refused at the open, not at the first read.
-fn open_for_read(path: &str) -> io::Result<File> {
+pub(crate) fn open_for_read(path: &str) -> io::Result<File> {
     let file = File::open(path)?;
     if file.metadata()?.is_dir() {
         return Err(io::Error::from_raw_os_error(libc::EISDIR));
@@ -327,7 +327,7 @@ fn cannot_edit(path: &str, not_wav: &str) -> AudioEditError {
 /// [`parse_wav_from_file`] on a path: opens, parses the header, closes.
 /// Cheap (a handful of small reads), so callers may run it on any thread. A
 /// path that cannot be opened is `None`; a read that fails is an `Err`.
-fn parse_wav_at_path(path: &str) -> io::Result<Option<WavLayout>> {
+pub(crate) fn parse_wav_at_path(path: &str) -> io::Result<Option<WavLayout>> {
     let Ok(mut file) = open_for_read(path) else {
         return Ok(None);
     };
@@ -366,7 +366,7 @@ fn patch_wav_sizes(out: &mut File, fmt: &[u8], actual_len: i64) -> io::Result<()
 /// any size in [16, 1024]) must be followed by a pad byte, or every chunk
 /// after it sits at an odd offset and the aligned walkers — this file's own
 /// parsers and symphonia's — read garbage where the next chunk id should be.
-fn wav_header(fmt: &[u8], data_len: i64) -> Vec<u8> {
+pub(crate) fn wav_header(fmt: &[u8], data_len: i64) -> Vec<u8> {
     let fmt_len = fmt.len() as i64;
     let fmt_pad = fmt_len & 1;
     let pad = data_len & 1;
@@ -437,7 +437,7 @@ fn micros_now() -> u128 {
 }
 
 /// The frame count [ms] lasts at [rate] (Dart's `(ms / 1000 * rate).round()`).
-fn frames_at(ms: i64, rate: i64) -> i64 {
+pub(crate) fn frames_at(ms: i64, rate: i64) -> i64 {
     round_to_i64(ms as f64 / 1000.0 * rate as f64)
 }
 
