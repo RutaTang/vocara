@@ -122,6 +122,7 @@ pub fn canned_analysis() -> TechniqueAnalysis {
             fft_size: 2048,
             hop: 512,
             db: vec![0.0; 4],
+            loudest: Vec::new(),
             min_db: -80.0,
             max_db: 0.0,
         }),

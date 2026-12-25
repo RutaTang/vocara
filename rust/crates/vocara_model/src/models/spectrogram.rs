@@ -5,6 +5,7 @@
 //! they compare by identity): they travel behind [`Arc`]s, and identity is
 //! [`Arc::ptr_eq`].
 
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -86,8 +87,30 @@ pub struct Spectrogram {
     pub hop: i64,
     /// Magnitudes in dB, row-major (`frame * bins + bin`).
     pub db: Vec<f32>,
+    /// Of a long take, whose columns are every second, third… frame of the
+    /// analysis ([`column_stride`]): the loudest each bin gets over all the
+    /// frames of a column's cell, laid out as [`Self::db`] and coded
+    /// ([`level_code`]). It is what a picture shows: from every fifth frame on
+    /// the windows of the columns leave gaps between them, and a consonant or
+    /// a click that falls into one is in none. Averages are of the columns,
+    /// which are single frames. Empty where every frame has its column, and
+    /// where no picture is drawn.
+    pub loudest: Vec<u8>,
     pub min_db: f64,
     pub max_db: f64,
+}
+
+/// A level of [`Spectrogram::loudest`] in a byte: two thirds of a dB to a
+/// step, from -40 dB. A picture's darkest colour is -24 dB at the least, its
+/// brightest some 54 dB for a full-scale tone; so an hour's levels take a
+/// quarter of its columns' memory. Not a number is the lowest.
+pub fn level_code(db: f32) -> u8 {
+    ((db + 40.0) * 1.5 + 0.5) as u8
+}
+
+/// The dB [`level_code`] stands for.
+pub fn code_level(code: u8) -> f64 {
+    f64::from(code) / 1.5 - 40.0
 }
 
 impl AnalysisFraming for Spectrogram {
@@ -112,6 +135,11 @@ impl Spectrogram {
 
     pub fn bin_hz(&self) -> f64 {
         self.sample_rate as f64 / self.fft_size as f64
+    }
+
+    /// What it takes in memory, all but its own few fields.
+    pub fn bytes(&self) -> usize {
+        self.db.len() * size_of::<f32>() + self.loudest.len()
     }
 
     /// dB value at a frame/bin.
@@ -207,13 +235,39 @@ impl PartFrames {
             Some(start) => part.frame_at_time(lane.time_of_frame(frame) - start),
         }
     }
+
+    /// The frames of `part` that lie in the cell of `frame` of the lane, one
+    /// of these: the one it shows ([`Self::source`]) where the part's are as
+    /// long or longer. The first and the last of the lane's frames take what
+    /// is left of the part beside their cells.
+    fn sources(
+        &self,
+        frame: i64,
+        part: &impl AnalysisFraming,
+        lane: &impl AnalysisFraming,
+    ) -> Range<usize> {
+        let shown = self.source(frame, part, lane);
+        let Some(start) = self.by_time else {
+            return shown..shown + 1;
+        };
+        let first_at = |seconds: f64| ceil_to_i64(part.frame_position(seconds - start)).max(0);
+        let from = match frame == self.from {
+            true => 0,
+            false => first_at(lane.cell_start(frame)) as usize,
+        };
+        let to = match frame + 1 == self.to {
+            true => part.frames(),
+            false => part.frames().min(first_at(lane.cell_end(frame)) as usize),
+        };
+        from.min(shown)..to.max(shown + 1)
+    }
 }
 
 /// The longest take that is analyzed: a file of it, and the lane of one made
 /// of several clips. As long as the longest take that can be recorded or
 /// played. A file is read a piece at a time, so its length costs time and the
 /// result, not the file's own size in memory: an hour at 48 kHz is ~13 MB of
-/// voice-metrics curves and, kept to [`MAX_SPECTROGRAM_COLUMNS`], ~48 MB of
+/// voice-metrics curves and, kept to [`MAX_SPECTROGRAM_COLUMNS`], ~60 MB of
 /// spectrogram. A lane is sized by its SPAN, not by the audio in it, so two
 /// short clips placed hours apart, or an offset that arrived corrupt, would
 /// allocate the whole gap.
@@ -221,10 +275,10 @@ pub const LONGEST_ANALYZED: Duration = Duration::from_secs(60 * 60);
 
 /// The most columns a spectrogram keeps: a little over the 56,250 of ten
 /// minutes at 48 kHz with one every 512 samples. A longer take keeps every
-/// second, third… one ([`column_stride`]), so an hour of it holds no more
-/// than ten minutes did (~48 MB at 215 bins, ~170 MB at the 769 of the EQ's
-/// range) in the caches the whole app shares. Nothing on screen is as wide:
-/// the picture of a take is 16,384 columns at the most.
+/// second, third… one ([`column_stride`]), so an hour of it holds little more
+/// than ten minutes did (~48 MB at 215 bins, a quarter more with
+/// [`Spectrogram::loudest`], and ~170 MB at the 769 of the EQ's range) in the
+/// caches the whole app shares.
 pub const MAX_SPECTROGRAM_COLUMNS: usize = 60 * 1000;
 
 /// Of an analysis of `frames` frames, every how many-th the spectrogram keeps
@@ -302,8 +356,8 @@ pub struct SpectrogramPart {
 /// `None` when nothing survives or when two or more parts span past
 /// [`LONGEST_ANALYZED`], and a lone survivor starting at the lane origin
 /// unchanged (the very same [`Arc`]). A lane of more frames than
-/// [`MAX_SPECTROGRAM_COLUMNS`] keeps every [`column_stride`]-th, as one long
-/// clip does. Pure.
+/// [`MAX_SPECTROGRAM_COLUMNS`] keeps every [`column_stride`]-th, and the
+/// loudest of them all, as one long clip does. Pure.
 pub fn merge_spectrograms(parts: &[SpectrogramPart]) -> Option<Arc<Spectrogram>> {
     debug_assert!(
         parts.iter().all(|p| p.offset_ms >= 0),
@@ -376,12 +430,32 @@ pub fn merge_spectrograms(parts: &[SpectrogramPart]) -> Option<Arc<Spectrogram>>
     // auto-scaled heat map would render as bright noise.
     let cells = total as usize * bins;
     let mut db = vec![floor_db as f32; cells];
+    let thinned = stride > 1 || kept.iter().any(|(_, p)| !p.loudest.is_empty());
+    let mut loudest = vec![level_code(floor_db as f32); if thinned { cells } else { 0 }];
     for i in order {
         let (at, p) = &kept[i];
         // The part's bin at each of the lane's: its own, or the nearest by
         // frequency.
         let same_bins = p.bins == bins && p.bin_hz() == first.bin_hz();
         let bin_at = |b: usize| round_to_i64(first.freq_of_bin(b) / p.bin_hz()) as usize;
+        // Of the lane's column, the loudest of the part's that lie in it.
+        let level = |cell: usize| match p.loudest.get(cell) {
+            Some(&code) => code,
+            None => p.db.get(cell).map_or(0, |&db| level_code(db)),
+        };
+        for frame in at.from..if thinned { at.to } else { at.from } {
+            let to = frame as usize * bins;
+            let sources = at.sources(frame, p.as_ref(), &grid);
+            for (b, cell) in loudest[to..to + bins].iter_mut().enumerate() {
+                let from = if same_bins { b } else { bin_at(b) };
+                if from >= p.bins {
+                    *cell = level_code(floor_db as f32);
+                    continue;
+                }
+                let levels = sources.clone().map(|source| level(source * p.bins + from));
+                *cell = levels.max().unwrap_or(0);
+            }
+        }
         for frame in at.from..at.to {
             let source = at.source(frame, p.as_ref(), &grid) * p.bins;
             let Some(column) = p.db.get(source..source + p.bins) else {
@@ -408,6 +482,7 @@ pub fn merge_spectrograms(parts: &[SpectrogramPart]) -> Option<Arc<Spectrogram>>
         fft_size: first.fft_size,
         hop: grid.hop,
         db,
+        loudest,
         min_db: floor_db,
         max_db: if max_db.is_finite() { max_db } else { 0.0 },
     }))

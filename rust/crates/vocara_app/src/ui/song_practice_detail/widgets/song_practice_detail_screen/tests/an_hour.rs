@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use vocara_model::models::lyric_line::LyricLine;
 use vocara_model::models::practice_note::PracticeNote;
-use vocara_model::models::spectrogram::column_stride;
+use vocara_model::models::spectrogram::{column_stride, level_code};
 use vocara_model::models::technique_marker::TechniqueMarker;
 use vocara_model::models::voice_metrics::{
     analyze_voice_profile, compute_ltas, steady_frames, VoiceProfileOptions,
@@ -104,6 +104,9 @@ fn spectrogram(max_hz: f64) -> Spectrogram {
     let frames = ((HOUR_MS / 1000 * RATE - 2048) / hop + 1) as usize;
     let bins = (max_hz * 2048.0 / RATE as f64) as usize;
     let mut jitter = Jitter(0x2545_F491_4F6C_DD1D);
+    let db: Vec<f32> = (0..frames * bins)
+        .map(|_| -60.0 + 30.0 * jitter.next() as f32)
+        .collect();
     Spectrogram {
         frames,
         bins,
@@ -111,9 +114,8 @@ fn spectrogram(max_hz: f64) -> Spectrogram {
         sample_rate: RATE,
         fft_size: 2048,
         hop,
-        db: (0..frames * bins)
-            .map(|_| -60.0 + 30.0 * jitter.next() as f32)
-            .collect(),
+        loudest: db.iter().map(|&db| level_code(db)).collect(),
+        db,
         min_db: -90.0,
         max_db: 0.0,
     }

@@ -699,6 +699,7 @@ fn technique_analysis_field_wise_with_heavy_members_compared_by_identity() {
         fft_size: 2048,
         hop: 512,
         db: vec![0.0; 4],
+        loudest: Vec::new(),
         min_db: -80.0,
         max_db: 0.0,
     });

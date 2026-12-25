@@ -215,6 +215,7 @@ fn the_spectrogram_has_the_expected_frame_and_bin_shape_and_aligns() {
         fft_size: 2048,
         hop: 512,
         max_hz: 5000.0,
+        pictured: true,
     };
     let spec = compute_spectrogram(&samples, SR, params);
     let m = compute_voice_metrics(&samples, SR, params);

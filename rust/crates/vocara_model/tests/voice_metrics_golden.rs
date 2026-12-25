@@ -161,6 +161,7 @@ fn rust_analysis_summaries_match_dart_bit_for_bit() {
                     fft_size: 2048,
                     hop: 512,
                     db: f32s(&j["db"]),
+                    loudest: Vec::new(),
                     min_db: -90.0,
                     max_db: 0.0,
                 };

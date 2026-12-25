@@ -1,7 +1,7 @@
 //! The STFT spectrogram: its column transform, its assembly, and the batch
 //! and streaming builders.
 
-use vocara_model::models::spectrogram::{column_stride, Spectrogram};
+use vocara_model::models::spectrogram::{column_stride, level_code, Spectrogram};
 
 use super::fft::{hanning, RealFft};
 use super::rolling::RollingF32;
@@ -25,32 +25,70 @@ pub(crate) struct SpectrogramImage {
     stride: usize,
     db: Vec<f32>,
     frames: usize,
+    loudest: Option<LoudestColumns>,
+}
+
+/// `Spectrogram::loudest` as it is built: of each column kept, the loudest of
+/// the frames its cell spans, half of a step before it to half of one after.
+#[derive(Debug)]
+struct LoudestColumns {
+    codes: Vec<u8>,
+    /// The loudest of all: the picture's colours are measured by it, which the
+    /// columns kept need not hold.
+    max_db: f64,
+    /// The frame that is added.
+    column: Vec<f32>,
 }
 
 impl SpectrogramImage {
-    pub(crate) fn new(bins: usize, expected_frames: usize) -> Self {
+    /// One of [expected_frames] frames; [pictured] is
+    /// [`AnalysisParams::pictured`].
+    pub(crate) fn new(bins: usize, expected_frames: usize, pictured: bool) -> Self {
         let stride = column_stride(expected_frames);
+        let columns = expected_frames.div_ceil(stride);
         SpectrogramImage {
             bins,
             stride,
-            db: Vec::with_capacity(expected_frames.div_ceil(stride) * bins),
+            db: Vec::with_capacity(columns * bins),
             frames: 0,
+            loudest: (pictured && stride > 1).then(|| LoudestColumns {
+                codes: Vec::with_capacity((columns + 1) * bins),
+                max_db: f64::NEG_INFINITY,
+                column: vec![0.0; bins],
+            }),
         }
     }
 
-    /// Whether a column is kept of the analysis's frame [frame].
-    pub(crate) fn keeps(&self, frame: usize) -> bool {
-        frame.is_multiple_of(self.stride)
+    /// Whether anything is kept of the analysis's frame [frame].
+    pub(crate) fn wants(&self, frame: usize) -> bool {
+        self.loudest.is_some() || frame.is_multiple_of(self.stride)
     }
 
-    /// Claims the next column; the caller writes its [bins] values there. An
-    /// unforeseen extra column (a caller with no frame count) regrows the
-    /// buffer.
-    pub(crate) fn next_column(&mut self) -> &mut [f32] {
+    /// Adds the frame [frame], one it [`Self::wants`]: [write] writes its
+    /// [bins] values. An unforeseen extra column (a caller with no frame
+    /// count) regrows the buffer.
+    pub(crate) fn add(&mut self, frame: usize, write: impl FnOnce(&mut [f32])) {
         let at = self.frames * self.bins;
-        self.db.resize(at + self.bins, 0.0);
-        self.frames += 1;
-        &mut self.db[at..]
+        let keeps = frame.is_multiple_of(self.stride);
+        if keeps {
+            self.db.resize(at + self.bins, 0.0);
+            self.frames += 1;
+        }
+        let Some(loudest) = &mut self.loudest else {
+            return write(&mut self.db[at..]);
+        };
+        write(&mut loudest.column);
+        if keeps {
+            self.db[at..].copy_from_slice(&loudest.column);
+        }
+        let cell = (frame + self.stride / 2) / self.stride * self.bins;
+        if loudest.codes.len() == cell {
+            loudest.codes.resize(cell + self.bins, 0);
+        }
+        for (code, &db) in loudest.codes[cell..].iter_mut().zip(&loudest.column) {
+            *code = (*code).max(level_code(db));
+            loudest.max_db = loudest.max_db.max(f64::from(db));
+        }
     }
 
     /// The finished [`Spectrogram`]: the buffer itself when the frame count
@@ -84,6 +122,22 @@ impl SpectrogramImage {
             min_db = -90.0;
             max_db = 0.0;
         }
+        let mut loudest = Vec::new();
+        if let Some(LoudestColumns {
+            mut codes,
+            max_db: peak,
+            ..
+        }) = self.loudest
+        {
+            // What came after the last column's cell is that column's too.
+            let after = codes.split_off(self.frames * self.bins);
+            let last = codes.len().saturating_sub(self.bins);
+            for (code, after) in codes[last..].iter_mut().zip(after) {
+                *code = (*code).max(after);
+            }
+            loudest = codes.into_boxed_slice().into_vec();
+            max_db = max_db.max(peak);
+        }
         Spectrogram {
             frames: self.frames,
             bins: self.bins,
@@ -92,6 +146,7 @@ impl SpectrogramImage {
             fft_size: fft_size as i64,
             hop: (hop * self.stride) as i64,
             db,
+            loudest,
             min_db,
             max_db,
         }
@@ -165,6 +220,7 @@ impl StreamingSpectrogramBuilder {
             fft_size,
             hop,
             max_hz,
+            pictured,
         } = params;
         let max_bin = spectrogram_bins(max_hz, fft_size, sample_rate);
         StreamingSpectrogramBuilder {
@@ -173,7 +229,7 @@ impl StreamingSpectrogramBuilder {
             hop,
             max_hz,
             stft: ColumnStft::new(fft_size, max_bin),
-            image: SpectrogramImage::new(max_bin, expected_frames),
+            image: SpectrogramImage::new(max_bin, expected_frames, pictured),
             raw: RollingF32::default(),
             window: vec![0.0; fft_size],
             next_frame: 0,
@@ -203,11 +259,12 @@ impl StreamingSpectrogramBuilder {
             if !flush && start + self.fft_size > len {
                 return;
             }
-            if self.image.keeps(self.next_frame) {
+            if self.image.wants(self.next_frame) {
                 self.raw
                     .slice_into(&mut self.window, start as i64, len as i64);
-                self.stft
-                    .column_into(&self.window, self.image.next_column());
+                self.image.add(self.next_frame, |column| {
+                    self.stft.column_into(&self.window, column)
+                });
             }
             self.next_frame += 1;
             self.raw.drop_below((self.next_frame * self.hop) as i64);
@@ -227,7 +284,7 @@ impl StreamingSpectrogramBuilder {
 /// Computes a [`Spectrogram`] from mono [samples]: a dB column per STFT
 /// frame ([`stft_frame_count`] framing, the last frame zero-padded), bins
 /// from DC up to [`AnalysisParams::max_hz`]; of a take of many frames, every
-/// [`column_stride`]-th. Pure.
+/// [`column_stride`]-th, and the loudest of them all if it is pictured. Pure.
 pub fn compute_spectrogram(
     samples: &[f32],
     sample_rate: i64,
@@ -237,18 +294,21 @@ pub fn compute_spectrogram(
         fft_size,
         hop,
         max_hz,
+        pictured,
     } = params;
     let max_bin = spectrogram_bins(max_hz, fft_size, sample_rate);
     // Empty input → no frames, so VoiceMetrics.frames == Spectrogram.frames
     // stays aligned (never a lone zero-padded frame; see stft_frame_count).
     let len = samples.len();
     let n_frames = stft_frame_count(len, fft_size, hop);
-    let mut image = SpectrogramImage::new(max_bin, n_frames);
+    let mut image = SpectrogramImage::new(max_bin, n_frames, pictured);
     let mut stft = ColumnStft::new(fft_size, max_bin);
     let mut window = vec![0.0f32; fft_size];
-    for fr in (0..n_frames).filter(|&fr| fr.is_multiple_of(column_stride(n_frames))) {
-        pad_slice_into(&mut window, samples, (fr * hop) as i64, len);
-        stft.column_into(&window, image.next_column());
+    for fr in 0..n_frames {
+        if image.wants(fr) {
+            pad_slice_into(&mut window, samples, (fr * hop) as i64, len);
+            image.add(fr, |column| stft.column_into(&window, column));
+        }
     }
     image.finish(max_hz, sample_rate, fft_size, hop)
 }

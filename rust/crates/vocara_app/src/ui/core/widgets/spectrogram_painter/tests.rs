@@ -4,6 +4,7 @@
 
 use super::*;
 use std::sync::Mutex as StdMutex;
+use vocara_model::models::spectrogram::level_code;
 
 /// The image cache is process-wide; tests that use it take turns.
 static CACHE_TESTS: StdMutex<()> = StdMutex::new(());
@@ -48,6 +49,7 @@ fn spec(frames: usize, bins: usize, db: impl Fn(usize, usize) -> f64) -> Spectro
         fft_size: 2048,
         hop: 512,
         db: values,
+        loudest: Vec::new(),
         min_db: -120.0,
         max_db,
     }
@@ -88,6 +90,42 @@ fn a_take_within_the_cap_keeps_one_column_per_frame() {
     let uncapped = spectrogram_pixels(&s, 72.0, 1 << 30);
     assert_eq!(capped.width, 400);
     assert_eq!(capped.pixels, uncapped.pixels);
+}
+
+#[test]
+fn a_long_takes_picture_is_of_the_loudest_of_all_its_frames() {
+    // Its columns are single frames, and what lies between two is in neither.
+    let quiet = spec(6, 2, |_, _| -40.0);
+    let mut s = Spectrogram {
+        max_db: 60.0,
+        ..quiet.clone()
+    };
+    s.loudest = vec![level_code(-40.0); 12];
+    s.loudest[2 * 2 + 1] = level_code(60.0);
+    let px = spectrogram_pixels(&s, 72.0, MAX_SPECTROGRAM_IMAGE_COLUMNS);
+    for frame in 0..6 {
+        let [low, high] = [1, 0].map(|y| rgb(&px.pixels, px.width, frame, y));
+        assert_eq!(low, BOTTOM, "{frame}");
+        assert_eq!(high, if frame == 2 { TOP } else { BOTTOM }, "{frame}");
+    }
+    // Pooled, too.
+    let px = spectrogram_pixels(&s, 72.0, 3);
+    let high = [0, 1, 2].map(|x| rgb(&px.pixels, px.width, x, 0));
+    assert_eq!(high, [BOTTOM, TOP, BOTTOM]);
+
+    // Coded, a level is off by a third of a dB at the most: a colour a hair
+    // from its own.
+    let levels = |f: usize, b: usize| (f * 40 + b) as f64 * 0.12 - 30.0;
+    let plain = spec(20, 40, levels);
+    let coded = Spectrogram {
+        loudest: plain.db.iter().map(|&db| level_code(db)).collect(),
+        ..plain.clone()
+    };
+    let [plain, coded] =
+        [&plain, &coded].map(|s| spectrogram_pixels(s, 72.0, MAX_SPECTROGRAM_IMAGE_COLUMNS));
+    for (a, b) in plain.pixels.iter().zip(&coded.pixels) {
+        assert!(a.abs_diff(*b) <= 3, "{a} {b}");
+    }
 }
 
 #[test]
@@ -369,6 +407,7 @@ fn the_live_colouring_is_the_take_colouring_of_the_same_bins() {
         fft_size: 2048,
         hop: 512,
         db,
+        loudest: Vec::new(),
         min_db: -120.0,
         max_db: peak,
     };
