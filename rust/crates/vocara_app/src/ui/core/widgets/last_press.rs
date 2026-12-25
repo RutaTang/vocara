@@ -351,6 +351,37 @@ pub fn last_click() -> Option<Click> {
     SEEN.with(Cell::get).click
 }
 
+thread_local! {
+    /// Where the pointer is in the window, while the root hands it down
+    /// ([`handing_down`]).
+    static POINTER: Cell<Option<Point>> = const { Cell::new(None) };
+}
+
+/// Runs `hand`, in which the root hands its content the pointer, at `cursor`
+/// (with an event, to draw it, for its look), so that what is in it can tell
+/// where that is in the window ([`in_window`]).
+pub fn handing_down<T>(cursor: mouse::Cursor, hand: impl FnOnce() -> T) -> T {
+    let around = POINTER.replace(cursor.land().position());
+    let done = hand();
+    POINTER.set(around);
+    done
+}
+
+/// Where in the window the pointer is that a widget is given at `cursor`, to
+/// compare with where a click came down ([`Click::position`]): a widget in a
+/// view that scrolls is given it in the coordinates of what scrolls, as far
+/// off as that is scrolled. Where `cursor` says in a tree without the root
+/// (a test's); none where `cursor` has none.
+///
+/// Compared as it was given, a double click's second lay that far from its
+/// first: one on a take's arrow, the takes scrolled down, opened its
+/// analysis and closed it again. And a press on something else as far off
+/// was taken for the second.
+pub fn in_window(cursor: mouse::Cursor) -> Option<Point> {
+    let here = cursor.position()?;
+    Some(POINTER.get().unwrap_or(here))
+}
+
 /// The click that what comes up now comes up after, for what destroys (see
 /// the module docs): the window's last, unless a key went down since it
 /// ended, whose doing it then is.

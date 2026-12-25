@@ -605,18 +605,18 @@ fn a_double_click_on_edit_does_not_reach_the_cancel_that_takes_its_place() {
 #[test]
 fn a_run_of_clicks_on_stop_does_not_record_over_the_take() {
     let ms = Duration::from_millis;
-    // Recording, the first click coming down on Stop: which of four `apart`
-    // began a take again.
-    let recorded = |apart: Duration| {
+    // Recording, the page scrolled by `down`, the first click coming down on
+    // Stop: which of four `apart` began a take again.
+    let recorded = |apart: Duration, down: f32| {
         let technique = Technique {
-            description: String::new(),
+            description: "A line of cues.\n".repeat(60),
             ..two_examples()
         };
         let mut h = Harness::loaded(Setup::new(technique).analysis(Outcome::Fresh));
         h.click(analysis::RECORD_PRACTICE);
         h.settle();
         let stop = h.find(analysis::STOP).expect("Stop").center();
-        let mut clicks = PressedAt::new(&h, stop);
+        let mut clicks = PressedAt::scrolled(&h, stop, down);
         (1..=4).find(|n| {
             let at = apart * (n - 1);
             if *n > 1 {
@@ -634,11 +634,49 @@ fn a_run_of_clicks_on_stop_does_not_record_over_the_take() {
             h.vm().is_recording_practice()
         })
     };
-    for apart in [100, 400, 950].map(ms) {
-        assert_eq!(recorded(apart), None, "{apart:?} apart");
+    for down in [0.0, 150.0] {
+        for apart in [100, 400, 950].map(ms) {
+            let again = recorded(apart, down);
+            assert_eq!(again, None, "{apart:?} apart, scrolled by {down}");
+        }
+        let paused = last_press::RUN_PAUSE + ms(40);
+        assert_eq!(recorded(paused, down), Some(2), "{paused:?}, {down}");
     }
-    let paused = last_press::RUN_PAUSE + ms(40);
-    assert_eq!(recorded(paused), Some(2), "{paused:?} apart");
+}
+
+// The page scrolled down, a double click on an example folded its analysis
+// away and out again. A later click does.
+#[test]
+fn a_double_click_on_an_example_leaves_its_analysis_folded_however_scrolled() {
+    let ms = Duration::from_millis;
+    let technique = Technique {
+        description: "A line of cues.\n".repeat(60),
+        ..two_examples()
+    };
+    // Which example's analysis is open after two clicks on the first's name,
+    // `after` one another, the page scrolled by `down`.
+    let open = |after: Duration, down: f32| {
+        let mut h = Harness::loaded(Setup::new(technique.clone()).analysis(Outcome::Fresh));
+        assert_eq!(h.vm().expanded_example_id().as_deref(), Some("M0"));
+        let name = h.find("Example 0").expect("the first").center();
+        let mut clicks = PressedAt::scrolled(&h, name, down);
+        let sent = clicks.click(&h, Duration::ZERO);
+        h.feed(sent);
+        h.settle();
+        assert_eq!(h.vm().expanded_example_id(), None);
+        clicks.drawn(&h, ms(40), after);
+        let sent = clicks.click(&h, after);
+        h.feed(sent);
+        h.settle();
+        h.vm().expanded_example_id()
+    };
+    for down in [0.0, 30.0, 110.0] {
+        for after in [80, 300].map(ms) {
+            assert_eq!(open(after, down), None, "{after:?}, scrolled by {down}");
+        }
+        let later = open(ms(1000), down);
+        assert_eq!(later.as_deref(), Some("M0"), "scrolled by {down}");
+    }
 }
 
 /// Clicks on the page at one point, on a window that keeps the page's
@@ -651,13 +689,25 @@ struct PressedAt {
 
 impl PressedAt {
     fn new(h: &Harness, at: Point) -> Self {
+        Self::scrolled(h, at, 0.0)
+    }
+
+    /// [`PressedAt::new`], the page scrolled by `down`: at what lies at `at`
+    /// before.
+    fn scrolled(h: &Harness, at: Point, down: f32) -> Self {
         // None of an earlier test's clicks on this thread.
         last_press::forget();
         let t0 = iced::time::Instant::now();
         let mut window = Frames::new(Size::new(TALL.width, 900.0));
-        window.point_at(at);
+        window.point_at(at - Vector::new(0.0, down));
+        let delta = mouse::ScrollDelta::Pixels { x: 0.0, y: -down };
+        let wheel = IcedEvent::Mouse(mouse::Event::WheelScrolled { delta });
         // Drawn long before.
-        let _ = window.frame(track(h.screen.view()), &[], t0 - Duration::from_secs(5));
+        let _ = window.frame(
+            track(h.screen.view()),
+            &[wheel],
+            t0 - Duration::from_secs(5),
+        );
         Self { window, t0 }
     }
 

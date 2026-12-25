@@ -1095,7 +1095,7 @@ impl Guard {
     /// Whether the pointer, at `cursor`, is where a press may still be a
     /// double click's second, while it settles.
     fn holds(&self, cursor: mouse::Cursor) -> bool {
-        self.settle.seen() && self.settle.holds(cursor.land().position())
+        self.settle.seen() && self.settle.holds(last_press::in_window(cursor.land()))
     }
 
     /// Whether nothing in it is given the pointer, at `cursor`: before it
