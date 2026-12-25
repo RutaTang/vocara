@@ -90,7 +90,9 @@ use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};
 use crate::ui::core::widgets::keyed::keyed;
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
-use crate::ui::core::widgets::painter::{color_key, draw_dots, KeyedCache, Same};
+use crate::ui::core::widgets::painter::{
+    color_key, curve_step, draw_dots, merged_dots, thinned_line, Dot, KeyedCache, Same,
+};
 use crate::ui::core::widgets::spectrogram_painter::{
     FormantTrackPainter, FrequencyGridPainter, LiveFormantPainter, PowerSpectrumPainter,
     RenderRequest, Rendered, SpectrogramImage, VowelSpacePainter, F0_COLOR, FORMANT_COLORS,
@@ -2583,7 +2585,8 @@ fn voiced_value_at(m: &VoiceMetrics, c: &[f32], fr: usize) -> f64 {
 /// its own lowest value to its highest, so a tilt that held two values a
 /// fraction of a dB apart lay along the top on one note and the bottom on
 /// the next, and an H1−H2 that moved a few dB swung the whole height.
-/// Nothing for an empty curve, nor for a flat one with no `min_span`.
+/// Nothing for an empty curve, nor for a flat one with no `min_span`. Each
+/// line has as many points as its pixels can show ([`thinned_line`]).
 pub fn timbre_curve(
     m: &VoiceMetrics,
     steady: &[bool],
@@ -2596,20 +2599,30 @@ pub fn timbre_curve(
     if frames == 0 || duration_ms <= 0 {
         return Vec::new();
     }
-    let drawn_value_at = |fr: usize| {
-        if steady.get(fr) == Some(&true) {
+    let (w, h) = (f64::from(size.width), f64::from(size.height));
+    // Each run's values, held to its pixels: the lowest and the highest of
+    // all are among them.
+    let mut runs: Vec<Vec<(f64, f64)>> = Vec::new();
+    let mut run = Vec::new();
+    for fr in 0..frames {
+        let v = if steady.get(fr) == Some(&true) {
             value_at(c, fr)
         } else {
             f64::NAN
-        }
-    };
-    let (mut mn, mut mx) = (f64::INFINITY, f64::NEG_INFINITY);
-    for fr in 0..frames {
-        let v = drawn_value_at(fr);
+        };
         if v.is_finite() {
-            mn = mn.min(v);
-            mx = mx.max(v);
+            let at = m.time_of_frame(fr as i64) * 1000.0 / duration_ms as f64;
+            let x = clamp_f64(at, 0.0, 1.0) * w;
+            run.push((curve_step(x), (x, v)));
+        } else if !run.is_empty() {
+            runs.push(thinned_line(run.drain(..)));
         }
+    }
+    runs.push(thinned_line(run));
+    let (mut mn, mut mx) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &(_, v) in runs.iter().flatten() {
+        mn = mn.min(v);
+        mx = mx.max(v);
     }
     // Never NaN (only finite values are taken): no range is a flat curve,
     // or none at all.
@@ -2618,30 +2631,12 @@ pub fn timbre_curve(
     }
     let span = (mx - mn).max(min_span);
     let mn = (mn + mx - span) / 2.0;
-    let (w, h) = (f64::from(size.width), f64::from(size.height));
-    let mut runs: Vec<Vec<Point>> = Vec::new();
-    let mut started = false;
-    for fr in 0..frames {
-        let v = drawn_value_at(fr);
-        if !v.is_finite() {
-            started = false;
-            continue;
-        }
-        let x = clamp_f64(
-            m.time_of_frame(fr as i64) * 1000.0 / duration_ms as f64,
-            0.0,
-            1.0,
-        ) * w;
-        let y = (1.0 - (v - mn) / span) * h * 0.86 + h * 0.07;
-        if !started {
-            runs.push(Vec::new());
-            started = true;
-        }
-        if let Some(run) = runs.last_mut() {
-            run.push(Point::new(x as f32, y as f32));
-        }
-    }
-    runs
+    let y = |v: f64| (1.0 - (v - mn) / span) * h * 0.86 + h * 0.07;
+    let point = |&(x, v): &(f64, f64)| Point::new(x as f32, y(v) as f32);
+    runs.iter()
+        .filter(|run| !run.is_empty())
+        .map(|run| run.iter().map(point).collect())
+        .collect()
 }
 
 #[cfg(test)]
@@ -2771,8 +2766,11 @@ impl<M> canvas::Program<M> for VibratoPainter {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RegisterBatch {
     pub color: Color,
-    pub dots: Vec<Point>,
+    pub dots: Vec<Dot>,
 }
+
+/// The register map's dots' radius.
+const REGISTER_DOT: f32 = 1.4;
 
 /// The dots `_RegisterMapPainter` draws in a `size` box: each voiced frame
 /// (an F0 and a register score) at its pitch (semitone Y between `lo_semi`
@@ -2780,9 +2778,10 @@ pub struct RegisterBatch {
 /// one batch per register, from chest to head. Dart coloured it along a
 /// chest→head gradient, while the legend and its shares went by the three: a
 /// take all in head read "Head 100%" under a curve in mix's colour. A batch
-/// is drawn at once ([`draw_dots`]): a 10-minute take is ~56k voiced frames,
-/// and one circle each every paint of the tab — every frame of a dock
-/// resize — cost tens of ms to record.
+/// is drawn at once ([`draw_dots`]), its dots as few as show the same
+/// ([`merged_dots`]): an hour's take is ~340k voiced frames, and one circle
+/// each every paint of the tab — every frame of a dock resize — cost
+/// hundreds of ms to record.
 pub fn register_batches(
     m: &VoiceMetrics,
     register: &RegisterMap,
@@ -2797,10 +2796,7 @@ pub fn register_batches(
     }
     let span = (hi_semi - lo_semi).clamp(1, 1 << 30) as f64;
     let (w, h) = (f64::from(size.width), f64::from(size.height));
-    let mut batches = Register::ALL.map(|register| RegisterBatch {
-        color: register_color(register),
-        dots: Vec::new(),
-    });
+    let mut batches = Register::ALL.map(|register| (register_color(register), Vec::new()));
     for fr in 0..frames {
         let hz = value_at(&m.f0, fr);
         let s = value_at(&register.score, fr);
@@ -2818,14 +2814,21 @@ pub fn register_batches(
         ) * w;
         let y = clamp_f64(1.0 - (midi - lo_semi as f64) / span, 0.0, 1.0) * h;
         batches[Register::of(s) as usize]
-            .dots
+            .1
             .push(Point::new(x as f32, y as f32));
     }
-    batches.into_iter().filter(|b| !b.dots.is_empty()).collect()
+    batches
+        .into_iter()
+        .filter(|(_, centers)| !centers.is_empty())
+        .map(|(color, centers)| RegisterBatch {
+            color,
+            dots: merged_dots(centers, REGISTER_DOT, size.height),
+        })
+        .collect()
 }
 
-/// `_RegisterMapPainter`: see [`register_batches`]. Each dot is a
-/// round-capped point 2.8 px wide: a 1.4 px circle.
+/// `_RegisterMapPainter`: see [`register_batches`]. Each dot is a 1.4 px
+/// circle.
 struct RegisterMapPainter {
     metrics: Arc<VoiceMetrics>,
     register: Arc<RegisterMap>,
@@ -2865,7 +2868,7 @@ impl<M> canvas::Program<M> for RegisterMapPainter {
                 self.duration_ms,
                 size,
             ) {
-                draw_dots(frame, batch.dots, 1.4, batch.color);
+                draw_dots(frame, batch.dots, REGISTER_DOT, batch.color);
             }
         })]
     }

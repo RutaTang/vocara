@@ -13,21 +13,26 @@ use vocara_store::db::AssetStore;
 
 use super::{alone, Fixture};
 
-/// Flushes that each take `delay` (F_FULLFSYNC of a large file just copied,
-/// on a busy disk), recording what the import reported while each ran.
+/// How long a test waits for something with nothing timed in its way: only a
+/// test gone wrong reaches it.
+const LIVENESS: Duration = Duration::from_secs(20);
+
+/// Flushes that, given `ends`, each last until they are told to end
+/// (F_FULLFSYNC of a large file just copied, on a busy disk), recording what
+/// the import reported while each ran.
 struct SlowFs {
-    delay: Duration,
+    ends: Option<Mutex<mpsc::Receiver<()>>>,
     first_flush: Mutex<Option<mpsc::Sender<()>>>,
     readings: Mutex<Vec<i64>>,
     in_flight: Mutex<Vec<usize>>,
 }
 
 impl SlowFs {
-    fn new(delay: Duration) -> (Arc<Self>, mpsc::Receiver<()>) {
+    fn new(ends: Option<mpsc::Receiver<()>>) -> (Arc<Self>, mpsc::Receiver<()>) {
         let (tx, rx) = mpsc::channel();
         (
             Arc::new(SlowFs {
-                delay,
+                ends: ends.map(Mutex::new),
                 first_flush: Mutex::new(Some(tx)),
                 readings: Mutex::new(Vec::new()),
                 in_flight: Mutex::new(Vec::new()),
@@ -48,7 +53,9 @@ impl SlowFs {
             .lock()
             .unwrap()
             .push(AssetStore::copies_in_flight());
-        thread::sleep(self.delay);
+        if let Some(ends) = &self.ends {
+            let _ = ends.lock().unwrap().recv_timeout(LIVENESS);
+        }
     }
 }
 
@@ -80,7 +87,7 @@ fn an_import_stays_listed_and_its_progress_keeps_moving_while_the_file_lands() {
     let _g = alone();
     // While the copied file is flushed, placed and committed.
     let f = fixture();
-    let (fs, _first) = SlowFs::new(Duration::from_millis(20));
+    let (fs, _first) = SlowFs::new(None);
     let store = f.store_with(fs.clone());
     store
         .import_file(&source(&f), AssetStore::DEFAULT_KIND)
@@ -107,17 +114,16 @@ fn an_import_stays_listed_and_its_progress_keeps_moving_while_the_file_lands() {
 #[test]
 fn a_quit_waits_for_a_save_still_landing_a_large_file_past_its_budget() {
     let _g = alone();
-    // Instead of cutting it off. Each flush is short (1 s), but together the
-    // four outlast one budget window (2.5 s). Two or more land in every
-    // window, so only a step a second and a half late or more (not scheduling
-    // jitter on a loaded machine) could read as a wedge.
+    // Instead of cutting it off. One flush ends in each budget window, so the
+    // four outlast one window by three, on any machine.
     //
-    // The quit's progress rule is played here as RecordingFinalizer runs it —
-    // wait one budget window; past it, keep waiting only while the reading
-    // moved since the last look, up to the ceiling. The same case against the
-    // real finalizer is vocara_services' tests/recording_finalizer_progress.rs.
+    // The quit's progress rule is played here as RecordingFinalizer runs it:
+    // past a window, it keeps waiting only while the reading moved since the
+    // last look. The same case against the real finalizer is
+    // vocara_services' tests/recording_finalizer_progress.rs.
     let f = fixture();
-    let (fs, first_flush) = SlowFs::new(Duration::from_secs(1));
+    let (end_flush, ends) = mpsc::channel();
+    let (fs, first_flush) = SlowFs::new(Some(ends));
     let store = Arc::new(f.store_with(fs));
     let src = source(&f);
     let landed = Arc::new(AtomicBool::new(false));
@@ -133,26 +139,26 @@ fn a_quit_waits_for_a_save_still_landing_a_large_file_past_its_budget() {
     // Bounded: an import that failed before its first flush leaves the
     // sender in the store this test holds, and an unbounded wait hung.
     first_flush
-        .recv_timeout(Duration::from_secs(20))
+        .recv_timeout(LIVENESS)
         .expect("the import reached its first flush");
     assert!(!landed.load(Ordering::SeqCst));
-    let budget = Duration::from_millis(2500);
-    let ceiling = Duration::from_secs(20);
-    let quit = Instant::now();
-    let mut mark = AssetStore::bytes_being_copied();
-    loop {
+    let mut windows = 0;
+    while !landed.load(Ordering::SeqCst) {
+        let mark = AssetStore::bytes_being_copied();
+        let _ = end_flush.send(());
+        // A window: it ends once the step it saw done has moved the reading,
+        // or the save has landed.
         let window = Instant::now();
-        while window.elapsed() < budget && !landed.load(Ordering::SeqCst) {
-            thread::sleep(Duration::from_millis(5));
+        while AssetStore::bytes_being_copied() == mark
+            && !landed.load(Ordering::SeqCst)
+            && window.elapsed() < LIVENESS
+        {
+            thread::sleep(Duration::from_millis(1));
         }
-        if landed.load(Ordering::SeqCst) {
-            break;
-        }
-        let now = AssetStore::bytes_being_copied();
-        if now == mark || quit.elapsed() >= ceiling {
+        windows += 1;
+        if AssetStore::bytes_being_copied() == mark && !landed.load(Ordering::SeqCst) {
             break; // a wedge: the quit goes on without the save
         }
-        mark = now;
     }
     let landed_when_quit_returned = landed.load(Ordering::SeqCst);
     save.join().unwrap();
@@ -161,4 +167,5 @@ fn a_quit_waits_for_a_save_still_landing_a_large_file_past_its_budget() {
         landed_when_quit_returned,
         "the quit exited while the save was still landing its file"
     );
+    assert!(windows >= 4, "{windows}: a step landed without the reading");
 }

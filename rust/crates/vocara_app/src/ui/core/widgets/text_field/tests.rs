@@ -627,6 +627,138 @@ fn a_selection_shows_no_caret_and_an_unfocused_window_none_either() {
     ));
 }
 
+/// The arrow key `named` pressed so many `times`, with or without ⇧ held.
+fn arrows(named: Named, times: usize, shift: bool) -> Vec<Event> {
+    let held = |modifiers| Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers));
+    let mut events = Vec::new();
+    if shift {
+        events.push(held(keyboard::Modifiers::SHIFT));
+    }
+    events.extend((0..times).map(|_| key(named)));
+    if shift {
+        events.push(held(keyboard::Modifiers::default()));
+    }
+    events
+}
+
+// The caret of a Hebrew name stood on the right of the letter it had
+// passed, and ← moved it to the right.
+#[test]
+fn the_caret_in_a_name_read_from_the_right_stands_where_the_next_letter_goes() {
+    caret::set_scale_factor(1.0);
+    let at = Point::new(TEXT_X + 150.0, MIDDLE);
+    // Where the caret is after `places` ← or → from the start, and what a
+    // letter typed there makes of the text.
+    let after = |text: &str, arrow: Named, places: usize| {
+        let mut window = window();
+        window.run(field(text), at, &click(), tick());
+        let mut keys = vec![key(Named::ArrowUp)];
+        keys.extend(arrows(arrow, places, false));
+        window.run(field(text), at, &keys, tick());
+        window.run(field(text), at, &[], tick());
+        let x = (0..300)
+            .find(|x| near(window.pixel(*x, MIDDLE as u32), Studio::ACCENT))
+            .expect("a caret");
+        let typed = input_of(window.run(field(text), at, &[typed("x")], tick()).0);
+        (x as f32 - TEXT_X, typed.expect("typed"))
+    };
+    let close = |x: f32, edge: f32| (x + caret::WIDTH / 2.0 - edge).abs() <= 1.5;
+    let hebrew = "שיר יפה";
+    let line = width(hebrew);
+    for places in 0..=hebrew.chars().count() {
+        let before: String = hebrew.chars().take(places).collect();
+        let rest: String = hebrew.chars().skip(places).collect();
+        let (x, typed) = after(hebrew, Named::ArrowLeft, places);
+        assert_eq!(typed, format!("{before}x{rest}"));
+        let edge = line - width(&before);
+        assert!(close(x, edge), "after {places}: {x} for {edge}");
+    }
+    // Hebrew in a name read from the left: past its first letter, the caret
+    // is on that letter's left.
+    let mixed = "Take שיר ok";
+    let (take, word) = (width("Take "), width("שיר"));
+    for (places, edge) in [
+        (0, 0.0),
+        (5, take),
+        (6, take + word - width("ש")),
+        (8, take),
+        (9, take + word + width(" ")),
+        (11, width(mixed)),
+    ] {
+        let (x, _) = after(mixed, Named::ArrowRight, places);
+        assert!(close(x, edge), "{mixed}, after {places}: {x} for {edge}");
+    }
+}
+
+// A Hebrew name selected, as a rename's dialog opens on it, looked like one
+// that was not.
+#[test]
+fn letters_selected_in_a_name_read_from_the_right_are_shown_selected() {
+    let at = Point::new(TEXT_X + 150.0, MIDDLE);
+    // The stretches of the line drawn as selected, with the letters `from`
+    // up to `to` selected.
+    let shown = |text: &str, forward: Named, from: usize, to: usize| -> Vec<(f32, f32)> {
+        let mut window = window();
+        window.run(field(text), at, &click(), tick());
+        let mut keys = vec![key(Named::ArrowUp)];
+        keys.extend(arrows(forward, from, false));
+        keys.extend(arrows(forward, to - from, true));
+        window.run(field(text), at, &keys, tick());
+        window.run(field(text), at, &[], tick());
+        // Along the line's last row, under the letters.
+        let row = (LINE_TOP + LINE) as u32 - 1;
+        let empty = window.pixel(TEXT_X as u32 + 200, row);
+        let mut found: Vec<(f32, f32)> = Vec::new();
+        for x in TEXT_X as u32 - 5..TEXT_X as u32 + 200 {
+            if window.pixel(x, row) == empty {
+                continue;
+            }
+            let x = x as f32 - TEXT_X;
+            match found.last_mut().filter(|last| last.1 == x) {
+                Some(last) => last.1 = x + 1.0,
+                None => found.push((x, x + 1.0)),
+            }
+        }
+        found
+    };
+    let hebrew = "שיר יפה";
+    let line = width(hebrew);
+    let mixed = "Take שיר ok";
+    let (take, word) = (width("Take "), width("שיר"));
+    let first = width("ש");
+    for (text, forward, from, to, stretches) in [
+        (hebrew, Named::ArrowLeft, 0, 7, vec![(0.0, line)]),
+        (
+            hebrew,
+            Named::ArrowLeft,
+            0,
+            3,
+            vec![(line - width("שיר"), line)],
+        ),
+        (mixed, Named::ArrowRight, 0, 11, vec![(0.0, width(mixed))]),
+        (
+            mixed,
+            Named::ArrowRight,
+            2,
+            6,
+            vec![(width("Ta"), take), (take + word - first, take + word)],
+        ),
+    ] {
+        let found = shown(text, forward, from, to);
+        assert_eq!(
+            found.len(),
+            stretches.len(),
+            "{text} {from}..{to}: {found:?}"
+        );
+        for (found, right) in found.iter().zip(&stretches) {
+            assert!(
+                (found.0 - right.0).abs() <= 1.0 && (found.1 - right.1).abs() <= 1.0,
+                "{text} {from}..{to}: {found:?} for {right:?}"
+            );
+        }
+    }
+}
+
 /// A double click at a word's start selects that word alone, as on
 /// macOS: iced's field took the word before the position too ("four five"
 /// for a click on the "f" of "five"). A double click inside a word, and a

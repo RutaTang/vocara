@@ -483,16 +483,20 @@ fn every_f0_dot_sits_at_its_frames_window_centre() {
     let size = Size::new(700.0, 220.0);
     let dots = formant_dots(&m, 5000.0, take_ms as i64, size);
     // F0 dots are the larger ones (1.4 px, formants 1.1 px), drawn last.
-    let f0: Vec<_> = dots.iter().filter(|d| (d.1 - 1.4).abs() < 1e-6).collect();
+    assert!(dots.iter().all(|track| !track.dots.is_empty()), "all draw");
+    let [.., f0] = &dots[..] else {
+        panic!("four tracks");
+    };
+    assert_eq!((dots.len(), f0.radius), (4, 1.4));
+    let f0 = &f0.dots;
     let voiced: Vec<usize> = (0..m.frames)
         .filter(|&f| m.f0[f].is_finite() && m.f0[f] > 0.0)
         .collect();
     assert_eq!(f0.len(), voiced.len());
     for (dot, &f) in f0.iter().zip(&voiced) {
-        let ms = f64::from(dot.0.x) / f64::from(size.width) * take_ms as f64;
+        let ms = f64::from(dot.top.x) / f64::from(size.width) * take_ms as f64;
         assert!((ms - m.time_of_frame(f as i64) * 1000.0).abs() < 0.01);
     }
-    assert!(dots.len() > 4 * voiced.len() - 4, "all four tracks draw");
 }
 
 #[test]
@@ -500,12 +504,10 @@ fn dots_skip_unvoiced_and_out_of_range_frames() {
     let mut m = tracks(10);
     m.f1 = vec![0.0, -5.0, f32::NAN, 6000.0, 500.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     let dots = formant_dots(&m, 5000.0, 1000, Size::new(100.0, 100.0));
-    let f1: Vec<_> = dots
-        .iter()
-        .filter(|d| d.2 == alpha(FORMANT_COLORS[0], 0.9))
-        .collect();
+    assert_eq!(dots[0].color, alpha(FORMANT_COLORS[0], 0.9));
+    let f1 = &dots[0].dots;
     assert_eq!(f1.len(), 1);
-    assert!((f1[0].0.y - 90.0).abs() < 1e-4);
+    assert!((f1[0].top.y - 90.0).abs() < 1e-4);
     assert!(formant_dots(&m, 5000.0, 0, Size::new(100.0, 100.0)).is_empty());
 }
 
@@ -513,9 +515,10 @@ fn dots_skip_unvoiced_and_out_of_range_frames() {
 fn live_formant_dots_spread_each_history_over_the_width() {
     let h = [100.0, f64::NAN, 300.0, 0.0];
     let dots = live_formant_dots(&h, &[], &[], &[], 400.0, Size::new(40.0, 100.0));
+    let dots: Vec<_> = dots.into_iter().flat_map(|track| track.dots).collect();
     assert_eq!(dots.len(), 2);
-    assert!((dots[0].0.x - 5.0).abs() < 1e-5 && (dots[0].0.y - 75.0).abs() < 1e-5);
-    assert!((dots[1].0.x - 25.0).abs() < 1e-5);
+    assert!((dots[0].top.x - 5.0).abs() < 1e-5 && (dots[0].top.y - 75.0).abs() < 1e-5);
+    assert!((dots[1].top.x - 25.0).abs() < 1e-5);
 }
 
 #[test]

@@ -8,11 +8,11 @@
 
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use vocara_services::recording_finalizer::RecordingFinalizer;
 use vocara_store::db::durable_fs::DurableFs;
@@ -20,10 +20,14 @@ use vocara_store::db::{AppDatabase, AssetStore};
 use vocara_store::sync::hlc::HlcClock;
 use vocara_store::sync::sync_writer::SyncWriter;
 
-/// Flushes that each take `delay` (F_FULLFSYNC of a large file just copied,
-/// on a busy disk), signalling the first.
+/// How long anything here waits for something with nothing timed in its way:
+/// only a test gone wrong reaches it.
+const LIVENESS: Duration = Duration::from_secs(20);
+
+/// Flushes that each last until they are told to end (F_FULLFSYNC of a large
+/// file just copied, on a busy disk), signalling the first.
 struct SlowFs {
-    delay: Duration,
+    ends: Mutex<mpsc::Receiver<()>>,
     first_flush: Mutex<Option<mpsc::Sender<()>>>,
 }
 
@@ -32,7 +36,7 @@ impl SlowFs {
         if let Some(tx) = self.first_flush.lock().unwrap().take() {
             let _ = tx.send(());
         }
-        thread::sleep(self.delay);
+        let _ = self.ends.lock().unwrap().recv_timeout(LIVENESS);
     }
 }
 
@@ -49,11 +53,12 @@ impl DurableFs for SlowFs {
 
 #[test]
 fn a_quit_waits_for_a_save_still_landing_a_large_file_past_its_budget_instead_of_cutting_it_off() {
-    // Each flush is short, but together the four outlast one budget window.
-    // Two or more land in every window, so only a step a second and a half
-    // late or more (not scheduling jitter on a loaded machine) could read as
-    // a wedge. Timed on purpose: the reading is the asset store's real one,
-    // which moves only as the real flushes end (1 s each, in 2.5 s windows).
+    // A flush ends as the quit reads the progress, and the reading waits for
+    // what that moves: the asset store's own reading, which moves only as a
+    // step of the landing is done. So the four flushes take four readings,
+    // three windows of the quit on any machine, and its budget is one. (With
+    // flushes and windows timed in seconds, one that woke late read as a
+    // wedge.)
     let tmp = tempfile::tempdir().unwrap();
     // Pre-made, so every flush the slow store sees comes AFTER the copy: the
     // landing tail this file is about.
@@ -64,22 +69,41 @@ fn a_quit_waits_for_a_save_still_landing_a_large_file_past_its_budget_instead_of
         Arc::new(HlcClock::new(format!("{:0<26}", "NODE"))),
     ));
     let (first_tx, first_flush) = mpsc::channel();
+    let (end_flush, ends) = mpsc::channel();
     let fs = Arc::new(SlowFs {
-        delay: Duration::from_secs(1),
+        ends: Mutex::new(ends),
         first_flush: Mutex::new(Some(first_tx)),
     });
     let store = Arc::new(AssetStore::new(db, tmp.path(), writer).with_fs(fs));
+    let landed = Arc::new(AtomicBool::new(false));
+    let readings = Arc::new(AtomicUsize::new(0));
+    let reading = {
+        let (landed, readings) = (Arc::clone(&landed), Arc::clone(&readings));
+        move || {
+            readings.fetch_add(1, Ordering::SeqCst);
+            let before = AssetStore::bytes_being_copied();
+            let _ = end_flush.send(());
+            let deadline = Instant::now() + LIVENESS;
+            while AssetStore::bytes_being_copied() == before
+                && !landed.load(Ordering::SeqCst)
+                && Instant::now() < deadline
+            {
+                thread::sleep(Duration::from_millis(1));
+            }
+            AssetStore::bytes_being_copied()
+        }
+    };
     let finalizer = Arc::new(
         RecordingFinalizer::for_testing()
-            .with_per_finalizer_budget(Duration::from_millis(2500))
-            .with_total_budget(Duration::from_millis(2500))
-            .with_progress_ceiling(Duration::from_secs(20))
-            .with_progress(AssetStore::bytes_being_copied),
+            .with_per_finalizer_budget(Duration::from_millis(50))
+            .with_total_budget(Duration::from_millis(50))
+            .with_progress_ceiling(Duration::from_secs(60))
+            .with_reading_limit(Duration::from_secs(60))
+            .with_progress(reading),
     );
     let src = tmp.path().join("video.mov");
     std::fs::write(&src, vec![7u8; 256 * 1024]).unwrap();
     let src = src.to_string_lossy().into_owned();
-    let landed = Arc::new(AtomicBool::new(false));
     let save = {
         let (finalizer, store, landed) = (
             Arc::clone(&finalizer),
@@ -96,7 +120,7 @@ fn a_quit_waits_for_a_save_still_landing_a_large_file_past_its_budget_instead_of
 
     // Quit once the copy is done and the file is landing.
     first_flush
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(LIVENESS)
         .expect("the import never flushed");
     assert!(!landed.load(Ordering::SeqCst));
     finalizer.finalize_all();
@@ -107,4 +131,6 @@ fn a_quit_waits_for_a_save_still_landing_a_large_file_past_its_budget_instead_of
         landed_when_quit_returned,
         "the quit exited while the save was still landing its file"
     );
+    let readings = readings.load(Ordering::SeqCst);
+    assert!(readings >= 4, "{readings}: the landing fit in the budget");
 }

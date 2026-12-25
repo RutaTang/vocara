@@ -452,20 +452,19 @@ mod tests {
         (f, never)
     }
 
-    /// A reading of [reg] against [length_of], and how long it took. It runs
-    /// on a thread waited on for at most 20 s: a reading held up by a stuck
-    /// file fails the test instead of hanging the suite.
+    /// A reading of [reg] against [length_of]. It runs on a thread waited on
+    /// for at most 20 s: a reading held up by a stuck file fails the test
+    /// instead of hanging the suite.
     fn read_within(
         reg: &Arc<ExportRegistry>,
         per_file: Duration,
         length_of: LengthOf,
-    ) -> Result<(u64, Duration), mpsc::RecvTimeoutError> {
+    ) -> Result<u64, mpsc::RecvTimeoutError> {
         let reg = Arc::clone(reg);
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
-            let clock = Instant::now();
             let n = ExportRegistry::bytes_written(&reg, per_file, Some(length_of));
-            let _ = tx.send((n, clock.elapsed()));
+            let _ = tx.send(n);
         });
         rx.recv_timeout(Duration::from_secs(20))
     }
@@ -505,13 +504,9 @@ mod tests {
         let (release, export) = hold_export(&reg, tmp.path(), "take.wav");
         assert_eq!(ExportRegistry::bytes_written(&reg, ANSWERED, None), 5);
 
-        // Its 50 ms and what a loaded machine adds, never a wait of its own.
+        // Its 50 ms, never the wait for an answer that does not come.
         let (f, _never) = stuck();
-        let reading = read_within(&reg, Duration::from_millis(50), f);
-        assert!(
-            matches!(reading, Ok((5, took)) if took < Duration::from_secs(3)),
-            "{reading:?}"
-        );
+        assert_eq!(read_within(&reg, Duration::from_millis(50), f), Ok(5));
 
         release.send(()).unwrap();
         export.join().unwrap().unwrap();
@@ -541,7 +536,7 @@ mod tests {
             }) as LengthOf
         };
         let wait = Duration::from_millis(10);
-        let read = |f| read_within(&reg, wait, f).map(|(n, _)| n);
+        let read = |f| read_within(&reg, wait, f);
         let first = read(Arc::clone(&slow));
         go_tx.send(()).unwrap(); // the late answer (100) lands
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -589,7 +584,7 @@ mod tests {
         let (next, again) = hold_export(&reg, tmp.path(), "take.wav");
         let (f, _never) = stuck();
         assert_eq!(
-            read_within(&reg, Duration::from_millis(20), f).map(|(n, _)| n),
+            read_within(&reg, Duration::from_millis(20), f),
             Ok(0),
             "nothing on record for this export yet"
         );
@@ -601,19 +596,14 @@ mod tests {
     fn several_stuck_files_cost_one_wait_not_one_each() {
         let tmp = tempfile::tempdir().unwrap();
         let reg = ExportRegistry::new();
-        let held: Vec<_> = ["a.wav", "b.wav", "c.wav", "d.wav"]
-            .iter()
-            .map(|name| hold_export(&reg, tmp.path(), name))
+        let held: Vec<_> = (0..30)
+            .map(|n| hold_export(&reg, tmp.path(), &format!("{n}.wav")))
             .collect();
         let (f, _never) = stuck();
-        let reading = read_within(&reg, Duration::from_secs(1), f);
-        // One shared wait (~1 s), never four in a row (≥ 4 s): the bound
-        // leaves a loaded machine two seconds of lateness, which a 200 ms
-        // wait against 600 ms did not.
-        assert!(
-            matches!(reading, Ok((_, took)) if took < Duration::from_secs(3)),
-            "{reading:?}"
-        );
+        // One shared second. Thirty in a row are past what `read_within`
+        // waits, however fast the machine; one of a machine nineteen seconds
+        // late is not.
+        assert_eq!(read_within(&reg, Duration::from_secs(1), f), Ok(0));
         for (release, export) in held {
             release.send(()).unwrap();
             export.join().unwrap().unwrap();

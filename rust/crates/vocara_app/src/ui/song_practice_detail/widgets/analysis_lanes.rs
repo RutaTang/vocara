@@ -82,7 +82,7 @@ use crate::ui::core::widgets::fading_scrollbar::{self, scrollable};
 use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, Glyph};
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
-use crate::ui::core::widgets::painter::{Drawn, KeyedCache, Same};
+use crate::ui::core::widgets::painter::{curve_step, Drawn, KeyedCache, Same};
 use crate::ui::core::widgets::spectrogram_painter::{
     FrequencyGridPainter, PowerSpectrumPainter, RenderRequest, Rendered, SpectrogramImage,
 };
@@ -1718,6 +1718,22 @@ impl<M> canvas::Program<M> for TakeLoudness {
     }
 }
 
+/// The loudest frame of a step across a drawing ([`curve_step`]): when it is
+/// on the timeline, and how loud.
+struct Peak {
+    step: i64,
+    ms: f64,
+    db: f64,
+}
+
+/// Frames with no silence between them: when the first and the last are, and
+/// the loudest of each step they reach across.
+struct Run {
+    first_ms: f64,
+    last_ms: f64,
+    peaks: Vec<Peak>,
+}
+
 impl LoudnessLanePainter {
     /// The shape in a `size` box, as a take's lane draws it
     /// ([`LoudnessScale::UnderPeak`]); see [`LoudnessLanePainter::shape_on`].
@@ -1746,47 +1762,61 @@ impl LoudnessLanePainter {
         let x_of = |ms: f64| (ms - self.view_start_ms as f64) / dur as f64 * w;
         let y_of = |db: f64| (1.0 - clamp_f64((db - floor) / range, 0.0, 1.0)) * h;
 
-        let mut shape = LoudnessShape::default();
-        let mut area: Vec<(f64, f64)> = Vec::new();
-        let mut line: Vec<(f64, f64)> = Vec::new();
-        let mut last_x = 0.0;
-        let close = |area: &mut Vec<(f64, f64)>,
-                     line: &mut Vec<(f64, f64)>,
-                     last_x: f64,
-                     shape: &mut LoudnessShape| {
-            if area.is_empty() {
-                return;
-            }
-            area.push((last_x, h));
-            shape.areas.push(std::mem::take(area));
-            shape.lines.push(std::mem::take(line));
-        };
+        // Of the frames of each step across the drawing the loudest, the most
+        // an envelope can show there. The steps are the timeline's, not the
+        // box's: the envelope keeps its shape as it is scrolled.
+        let mut runs: Vec<Run> = Vec::new();
+        let mut silent = true;
         // Only the frames that can reach the (clipped) box: zoomed in on a
         // long take, the path would otherwise run through every frame of it.
         let window =
             lane_visible_frames(m, self.start_ms, self.view_start_ms, dur, w, LANE_MARGIN_PX);
-        let mut fr = window.first;
-        while fr <= window.last {
+        for fr in window.first..=window.last {
             let db = m
                 .loudness
                 .get(fr as usize)
                 .map_or(f64::NAN, |&v| f64::from(v));
             if !db.is_finite() {
-                close(&mut area, &mut line, last_x, &mut shape);
-                fr += 1;
+                silent = true;
                 continue;
             }
-            let x = x_of(self.start_ms as f64 + m.time_of_frame(fr) * 1000.0);
-            let y = y_of(db);
-            if area.is_empty() {
-                area.push((x, h));
+            let ms = self.start_ms as f64 + m.time_of_frame(fr) * 1000.0;
+            let step = curve_step(ms / dur as f64 * w);
+            let peak = Peak { step, ms, db };
+            match runs.last_mut() {
+                // A silence shorter than a step is not to be seen either.
+                Some(run) if !silent || run.peaks.last().is_some_and(|p| p.step == step) => {
+                    run.last_ms = ms;
+                    match run.peaks.last_mut() {
+                        Some(last) if last.step == step => {
+                            if db > last.db {
+                                *last = peak;
+                            }
+                        }
+                        _ => run.peaks.push(peak),
+                    }
+                }
+                _ => runs.push(Run {
+                    first_ms: ms,
+                    last_ms: ms,
+                    peaks: vec![peak],
+                }),
             }
-            area.push((x, y));
-            line.push((x, y));
-            last_x = x;
-            fr += 1;
+            silent = false;
         }
-        close(&mut area, &mut line, last_x, &mut shape);
+
+        let mut shape = LoudnessShape::default();
+        for run in runs {
+            let line: Vec<_> = (run.peaks.iter())
+                .map(|peak| (x_of(peak.ms), y_of(peak.db)))
+                .collect();
+            let mut area = Vec::with_capacity(line.len() + 2);
+            area.push((x_of(run.first_ms), h));
+            area.extend(&line);
+            area.push((x_of(run.last_ms), h));
+            shape.areas.push(area);
+            shape.lines.push(line);
+        }
         if shape.lines.is_empty() {
             return None;
         }
