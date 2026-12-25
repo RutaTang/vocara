@@ -170,19 +170,17 @@ impl<'a, M: Clone + 'a> From<StudioPanKnob<'a, M>> for Element<'a, M> {
                         }
                     }
                     Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                        match state.gesture.moved(*position) {
-                            Some(
-                                Gesture::PanStart { by: delta, .. } | Gesture::PanUpdate(delta),
-                            ) => {
-                                let next = pan_after_drag(
-                                    state.drag.unwrap_or(value),
-                                    f64::from(delta.x),
-                                    f64::from(delta.y),
-                                );
-                                state.drag = Some(next);
-                                shell.publish(on_changed(next));
-                            }
-                            _ => {}
+                        if let Some(
+                            Gesture::PanStart { by: delta, .. } | Gesture::PanUpdate(delta),
+                        ) = state.gesture.moved(*position)
+                        {
+                            let next = pan_after_drag(
+                                state.drag.unwrap_or(value),
+                                f64::from(delta.x),
+                                f64::from(delta.y),
+                            );
+                            state.drag = Some(next);
+                            shell.publish(on_changed(next));
                         }
                     }
                     Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
