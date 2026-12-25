@@ -90,6 +90,7 @@ use crate::ui::core::widgets::confirm_dialog::{
 };
 use crate::ui::core::widgets::controls::icon_button;
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
+use crate::ui::core::widgets::fatal_open_screen::{LIBRARY_UNREADABLE, REVEAL_LIBRARY};
 use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::line_icon::glyphs;
 use crate::ui::core::widgets::slide::inert;
@@ -101,7 +102,7 @@ use crate::ui::settings::settings_screen::{settings_changes, SettingsFeed};
 use crate::ui::snack::{SnackEvent, SnackQueue, SnackStyle, SnackTimer};
 use crate::ui::song_practice_detail::view_model::note_owners::NoteOwnerStore;
 use crate::ui::{Screen, SnackBar, Update};
-use crate::util::finder::{show_in_finder, SHOW_IN_FINDER};
+use crate::util::finder::{open_folder, open_in_finder, show_in_finder, SHOW_IN_FINDER};
 
 /// How long after home mounts the once-per-run update auto-check fires: a
 /// beat later, so it never competes with first paint.
@@ -145,6 +146,9 @@ pub const CONSENT_NOT_SAVED: &str =
 /// How long the "Loading practice" dialog holds before the push (so it
 /// never just flashes).
 pub const OPENING_HOLD: Duration = Duration::from_millis(1500);
+
+/// The widest the line under an empty or unread list's heading runs.
+const STATE_LINE_WIDTH: f32 = 460.0;
 
 /// How long a failure toast stays up.
 pub const SNACK_DURATION: Duration = Duration::from_millis(2800);
@@ -242,6 +246,8 @@ pub enum Message {
     },
     /// The error state's Retry.
     Retry,
+    /// The error state's way to the library folder.
+    RevealLibrary,
     /// A command's outcome came back.
     Landed(Landing),
     /// The cards' previews came back (after a list read).
@@ -720,7 +726,7 @@ impl HomeScreen {
 impl Screen for HomeScreen {
     type Message = Message;
 
-    fn update(&mut self, message: Message, _services: &Services) -> Update<Message> {
+    fn update(&mut self, message: Message, services: &Services) -> Update<Message> {
         match message {
             Message::NewPractice => {
                 Update::dialog(new_practice_dialog(), |r| Message::Titled(r.text()))
@@ -782,6 +788,9 @@ impl Screen for HomeScreen {
                 title: Some(title),
             } => run_all([self.vm.execute_rename(id, title)]).into(),
             Message::Retry => run_all([self.vm.execute_load()]).into(),
+            Message::RevealLibrary => {
+                open_in_finder(services.library.folder().to_path_buf()).into()
+            }
             Message::Landed(landing) => self.landed(landing),
             Message::Previews(previews) => {
                 self.previews = previews.into_iter().map(|p| (p.id.clone(), p)).collect();
@@ -810,14 +819,7 @@ impl Screen for HomeScreen {
                     return Update::none();
                 };
                 Update::task(Task::perform(
-                    crate::util::blocking(move || {
-                        let opener = if cfg!(target_os = "macos") {
-                            "open"
-                        } else {
-                            "xdg-open"
-                        };
-                        let _ = std::process::Command::new(opener).arg(&folder).status();
-                    }),
+                    crate::util::blocking(move || open_folder(&folder)),
                     |_| Message::LeftBehindShown,
                 ))
             }
@@ -1204,11 +1206,14 @@ fn state_message<'a>(
             .font(font::SEMIBOLD)
             .color(Studio::TEXT_PRIMARY),
         Space::new().height(6),
-        text(line)
-            .size(type_scale::BODY)
-            .line_height(iced::Pixels(18.0))
-            .color(Studio::TEXT_SECONDARY)
-            .align_x(Horizontal::Center),
+        container(
+            text(line)
+                .size(type_scale::BODY)
+                .line_height(iced::Pixels(18.0))
+                .color(Studio::TEXT_SECONDARY)
+                .align_x(Horizontal::Center),
+        )
+        .max_width(STATE_LINE_WIDTH),
     ]
     .align_x(Horizontal::Center);
     if let Some(action) = action {
@@ -1235,16 +1240,20 @@ fn empty_state<'a>() -> Element<'a, Message> {
 
 /// Shown when the practice list fails to load — distinct from the empty
 /// state so a read error is never mistaken for a lost library. Offers a
-/// Retry that re-runs the load.
+/// Retry that re-runs the load, and the library folder, which a backup would
+/// go back into.
 fn error_state<'a>() -> Element<'a, Message> {
     state_message(
         Icon::TriangleAlert,
         "Couldn\u{2019}t load your practices",
-        "Something went wrong reading your library. Your data is safe.",
+        LIBRARY_UNREADABLE,
         Some(
-            studio_button("Retry", Message::Retry)
-                .icon(Icon::RefreshCw)
-                .into(),
+            row![
+                studio_button(REVEAL_LIBRARY, Message::RevealLibrary),
+                studio_button("Retry", Message::Retry).icon(Icon::RefreshCw),
+            ]
+            .spacing(8)
+            .into(),
         ),
     )
 }

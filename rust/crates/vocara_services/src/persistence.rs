@@ -1777,15 +1777,32 @@ fn still_retrying(f: &Path) -> bool {
         || attempts < Persistence::RECOVERY_RETRY_MIN_ATTEMPTS
 }
 
-/// One real read against every table the boot sweeps derive their keep-sets
-/// from. A miss (missing or corrupt table) fails, which closes the sweep
-/// gate in [`Persistence::open`]: when reference derivation can't be
-/// trusted, no destructive sweep may run.
+/// One real read against every table of what the user made, those the boot
+/// sweeps derive their keep-sets from among them. A miss (missing or corrupt
+/// table) fails, which closes the sweep gate in [`Persistence::open`]: when
+/// reference derivation can't be trusted, no destructive sweep may run, and
+/// a library that can't be read is left as it is.
+///
+/// Of the tables themselves: an index answered the count of most of them,
+/// and read a table with its pages damaged as a healthy one.
 fn probe_db_readable(db: &AppDatabase) -> Result<(), Error> {
-    for table in ["practices", "tracks", "clips", "technique_media", "assets"] {
-        db.query_row(&format!("SELECT COUNT(*) AS n FROM {table}"), [], |r| {
-            r.get::<_, i64>(0)
-        })?;
+    for table in [
+        "practices",
+        "interpretations",
+        "tracks",
+        "clips",
+        "practice_notes",
+        "technique_markers",
+        "fx_buses",
+        "techniques",
+        "technique_media",
+        "assets",
+    ] {
+        db.query_row(
+            &format!("SELECT COUNT(*) AS n FROM {table} NOT INDEXED"),
+            [],
+            |r| r.get::<_, i64>(0),
+        )?;
     }
     Ok(())
 }

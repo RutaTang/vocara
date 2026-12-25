@@ -1321,7 +1321,7 @@ fn repair_library_confirms_runs_the_repair_and_toasts_the_report() {
     assert!(confirm
         .body
         .as_deref()
-        .is_some_and(|b| b.contains("Your practices and recordings are not touched.")));
+        .is_some_and(|b| b.contains("whose practice, take or audio is gone is removed.")));
     assert_eq!(confirm.confirm_label, "Repair");
     assert!(!confirm.destructive);
     assert!(matches!(confirm.icon, Some(Icon::Wrench)));
@@ -1364,12 +1364,29 @@ fn repair_library_cancel_runs_nothing() {
     assert!(page.dialog.is_some());
 }
 
+// It said "It is safe to try again later.", which nothing had told it, in a
+// toast, and left the user there.
 #[test]
-fn a_repair_that_fails_says_it_is_safe_to_retry() {
+fn a_repair_that_fails_says_what_may_help_and_offers_the_library_folder() {
     let mut page = Setup::new().mount();
     page.send(Message::Repaired(Err("SqliteException(11)".into())));
-    assert_eq!(page.screen.toast(), Some(REPAIR_FAILED));
-    assert!(page.shows("The repair did not finish. It is safe to try again later."));
+    let request = page.dialog.take().expect("the failure");
+    let Dialog::Confirm(told) = &request.dialog else {
+        panic!("a plain dialog")
+    };
+    assert_eq!(told.title, REPAIR_FAILED_TITLE);
+    let body = told.body.as_deref().expect("why, and what next");
+    assert!(body.contains("couldn\u{2019}t be read") && body.contains("backup"));
+    assert!(!body.contains("safe"), "{body}");
+    assert_eq!(told.confirm_label, REVEAL_LIBRARY);
+    assert!(!told.destructive);
+    // The folder is shown only when asked for.
+    let on_result = request.on_result;
+    let units = |page: &mut Page, message: Message| page.send_held(message).units();
+    let closed = on_result(DialogResult::Confirmed(false));
+    assert_eq!(units(&mut page, closed), 0);
+    assert_eq!(units(&mut page, Message::RepairFailureTold(true)), 1);
+    assert!(!page.screen.repairing(), "it can be tried again");
 }
 
 fn report(found: usize, repaired: usize, swept: usize, corrupt: usize) -> RepairReport {
@@ -1701,7 +1718,7 @@ fn export_diagnostics_does_nothing_when_the_save_panel_is_cancelled() {
 #[test]
 fn a_toast_stays_its_time_and_a_new_one_replaces_it() {
     let mut page = Setup::new().mount();
-    page.send(Message::Repaired(Err("x".into())));
+    page.send(Message::Repaired(Ok(report(0, 0, 0, 0))));
     let first = page.screen.toast_seq().expect("a toast");
     page.send(Message::Exported(Exported::Saved));
     assert_eq!(page.screen.toast(), Some(DIAGNOSTICS_SAVED));

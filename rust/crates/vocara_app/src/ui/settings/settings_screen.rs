@@ -94,6 +94,7 @@ use crate::ui::core::theme::{self, alpha, bare_button, boxed, font, radius, type
 use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
 use crate::ui::core::widgets::controls::{segmented, thin_slider, toggle_switch};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
+use crate::ui::core::widgets::fatal_open_screen::REVEAL_LIBRARY;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
 use crate::ui::core::widgets::on_escape::on_escape_back;
 use crate::ui::core::widgets::slide::{cupertino, slide, PAGE_TRANSITION};
@@ -103,6 +104,7 @@ use crate::ui::core::widgets::toolbar;
 use crate::ui::home::widgets::update_notice::{self, UpdateDownloadDialog};
 use crate::ui::snack::{SnackEvent, SnackQueue, SnackStyle, SnackTimer};
 use crate::ui::{Screen, SnackBar, Update};
+use crate::util::finder::open_in_finder;
 use crate::util::to_string_as_fixed;
 
 /// How often the device lists are re-read while Settings is open.
@@ -130,8 +132,16 @@ pub const OFFSET_SLIDER: iced::widget::Id = iced::widget::Id::new("settings-offs
 /// The page's scroll view.
 pub const SCROLL: iced::widget::Id = iced::widget::Id::new("settings-scroll");
 
+/// The dialog after a repair that failed. What it says holds wherever it
+/// did: the repairs are one transaction.
+pub const REPAIR_FAILED_TITLE: &str = "The repair did not finish";
+pub const REPAIR_FAILED_BODY: &str =
+    "It stopped, most likely at a part of the library that couldn\u{2019}t be read. Repairs are \
+     made all together or not at all, so none is left half done. You can try again. If that \
+     doesn\u{2019}t help, make a copy of the library folder, then restore the folder from a \
+     backup, such as Time Machine.";
+
 /// The toasts.
-pub const REPAIR_FAILED: &str = "The repair did not finish. It is safe to try again later.";
 pub const SAVE_PANEL_FAILED: &str = "Couldn\u{2019}t open the save dialog.";
 pub const DIAGNOSTICS_INTO_APP_STORAGE: &str =
     "That folder holds Vocara\u{2019}s own files. Save the diagnostics somewhere else.";
@@ -495,6 +505,8 @@ pub enum Message {
     RepairAnswered(bool),
     /// The repair finished: its report, or why it failed.
     Repaired(Result<RepairReport, String>),
+    /// The failed repair's dialog closed: whether to show the library folder.
+    RepairFailureTold(bool),
     /// "Export diagnostics…": open the save panel.
     ExportDiagnostics,
     /// The save panel closed: the destination, `None` cancelled, or why it
@@ -848,8 +860,8 @@ impl SettingsScreen {
             ConfirmDialog::new("Repair library?")
                 .body(
                     "Vocara checks the library for inconsistencies, fixes what it finds, and \
-                     reclaims unused space. Your practices and recordings are not touched. \
-                     This can take a moment.",
+                     reclaims unused space. Anything whose practice, take or audio is gone is \
+                     removed. This can take a moment.",
                 )
                 .confirm_label("Repair")
                 .harmless()
@@ -1167,10 +1179,26 @@ impl Screen for SettingsScreen {
             Message::Repaired(outcome) => {
                 self.repairing = false;
                 match outcome {
-                    Ok(report) => self.show_toast(repair_summary(&report)),
-                    Err(_) => self.show_toast(REPAIR_FAILED),
+                    Ok(report) => {
+                        self.show_toast(repair_summary(&report));
+                        Update::none()
+                    }
+                    Err(_) => Update::dialog(
+                        ConfirmDialog::new(REPAIR_FAILED_TITLE)
+                            .body(REPAIR_FAILED_BODY)
+                            .confirm_label(REVEAL_LIBRARY)
+                            .cancel_label("Close")
+                            .harmless()
+                            .icon(Icon::Wrench),
+                        |result| Message::RepairFailureTold(result.confirmed()),
+                    ),
                 }
-                Update::none()
+            }
+            Message::RepairFailureTold(show) => {
+                if !show {
+                    return Update::none();
+                }
+                open_in_finder(self.library.folder().to_path_buf()).into()
             }
             Message::ExportDiagnostics => self.export_diagnostics(),
             Message::SavePathPicked(picked) => self.save_path_picked(picked),

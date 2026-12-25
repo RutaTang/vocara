@@ -77,6 +77,7 @@ use crate::ui::core::widgets::animated::animated_container;
 use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
 use crate::ui::core::widgets::controls::{icon_button, popup_button};
 use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, scrollable, Fading};
+use crate::ui::core::widgets::fatal_open_screen::{LIBRARY_UNREADABLE, REVEAL_LIBRARY};
 use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::keyed::keyed;
 use crate::ui::core::widgets::line_icon::glyphs;
@@ -94,6 +95,7 @@ use crate::ui::snack::{fixed_bar, SnackEvent, SnackQueue, SnackStyle};
 use crate::ui::song_practice_detail::widgets::mixer_shared::current_row;
 use crate::ui::song_practice_detail::widgets::track_context_menu::StudioMenuItem;
 use crate::ui::{Screen, SnackBar, Update};
+use crate::util::finder::open_in_finder;
 use crate::util::ActionError;
 
 /// The snack bar after a create that did not happen.
@@ -243,6 +245,8 @@ pub enum Message {
     },
     /// The read error's Retry.
     Retry,
+    /// The read error's way to the library folder.
+    RevealLibrary,
     /// A view model effect reported.
     Landed(Done),
     /// Sync applied remote changes (`Persistence.remoteApplied`).
@@ -450,6 +454,8 @@ impl TechniqueLibraryScreen {
                 Step::effect(self.vm.execute_delete(id))
             }
             Message::Retry => Step::effect(self.vm.execute_load()),
+            // The library's, which `update` has.
+            Message::RevealLibrary => Step::none(),
             Message::Landed(done) => self.landed(done),
             Message::RemoteApplied(event) => Step::effect(self.vm.on_remote_applied(&event)),
             Message::SnackExpired(seq) => {
@@ -779,7 +785,10 @@ impl Screen for TechniqueLibraryScreen {
         iced::Subscription::batch([applied, snacks])
     }
 
-    fn update(&mut self, message: Message, _services: &Services) -> Update<Message> {
+    fn update(&mut self, message: Message, services: &Services) -> Update<Message> {
+        if matches!(message, Message::RevealLibrary) {
+            return open_in_finder(services.library.folder().to_path_buf()).into();
+        }
         self.handle(message).into_update()
     }
 
@@ -1394,16 +1403,19 @@ fn state_message<'a>(
 
 /// Shown when the technique list fails to load — distinct from the empty
 /// state so a read error is never mistaken for a lost library. Offers a
-/// Retry that re-runs the load.
+/// Retry that re-runs the load, and the library folder, as Home's does.
 fn error_state<'a>() -> Element<'a, Message> {
     state_message(
         Icon::TriangleAlert,
         "Couldn\u{2019}t load your techniques",
-        "Something went wrong reading your library. Your data is safe.",
+        LIBRARY_UNREADABLE,
         Some(
-            studio_button("Retry", Message::Retry)
-                .icon(Icon::RefreshCw)
-                .into(),
+            row![
+                studio_button(REVEAL_LIBRARY, Message::RevealLibrary),
+                studio_button("Retry", Message::Retry).icon(Icon::RefreshCw),
+            ]
+            .spacing(8)
+            .into(),
         ),
     )
 }

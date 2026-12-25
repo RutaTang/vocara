@@ -586,9 +586,14 @@ fn a_load_failure_shows_the_error_state_and_retry_reloads() {
     // The error state — never the empty-library pitch — with a Retry
     // button.
     assert!(h.shows("Couldn\u{2019}t load your techniques"));
-    assert!(h.shows("Something went wrong reading your library. Your data is safe."));
+    assert!(h.shows(LIBRARY_UNREADABLE));
     assert!(h.shows("Retry"));
     assert!(!h.shows("Build your technique library"));
+
+    // And the way to the library folder.
+    assert_eq!(h.click(REVEAL_LIBRARY), vec![Message::RevealLibrary]);
+    let update = h.screen.update(Message::RevealLibrary, &h.services);
+    assert_eq!(update.task.units(), 1);
 
     // Retry re-runs the load; the repo now succeeds and the grid appears.
     assert_eq!(h.click("Retry"), vec![Message::Retry]);

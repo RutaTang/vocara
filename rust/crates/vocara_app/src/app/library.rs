@@ -8,7 +8,7 @@
 //! [`open_library`] (`vocara_services::persistence`); tests run
 //! [`open_library_stub`], an in-memory library.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use iced::futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -18,6 +18,8 @@ use vocara_services::local_storage_service::application_support_dir;
 use vocara_services::persistence::{library_dir, OpenError, OpenOptions, Persistence};
 use vocara_store::repositories::{SongPracticeRepository, TechniqueRepository};
 use vocara_store::sync::sync_engine::{RemoteApplied, RemoteAppliedSink};
+
+use crate::util::finder::open_folder;
 
 /// The opened library: Dart's `Persistence` (the database, the asset pool,
 /// both repositories and the remote-applied stream), with its repositories
@@ -132,6 +134,11 @@ impl Library {
         &self.persistence
     }
 
+    /// The folder that holds it all, for the pages that offer to show it.
+    pub fn folder(&self) -> &Path {
+        self.persistence.assets().root()
+    }
+
     /// A library over an in-memory database (`Persistence.memory`), its
     /// asset pool in a fresh temporary folder: what the app's tests open.
     pub fn in_memory() -> Self {
@@ -208,13 +215,7 @@ pub fn library_folder(env: AppEnvironment) -> Option<PathBuf> {
 /// support, and waits for the opener (`Process.run`). Best-effort: the fatal
 /// window stays up either way. Blocking: run it off the UI thread.
 pub fn reveal_library_folder(env: AppEnvironment) {
-    let Some(dir) = library_folder(env) else {
-        return;
-    };
-    let opener = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    let _ = std::process::Command::new(opener).arg(dir).status();
+    if let Some(dir) = library_folder(env) {
+        open_folder(&dir);
+    }
 }

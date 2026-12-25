@@ -1221,7 +1221,7 @@ fn a_save_that_fails_over_a_recorded_example_says_where_it_is_and_tries_again() 
         assert_eq!(
             dialog.body.as_deref(),
             Some(
-                "Your disk may be full. The example you recorded is safe in Vocara’s library \
+                "Your disk may be full. The example you recorded is kept in Vocara’s library \
                  folder: free up some space, then try again."
             )
         );

@@ -247,6 +247,14 @@ impl FatalOpenScreen {
 /// The actions' labels (sentence case, `DESIGN.md`).
 pub const COPY_DETAILS: &str = "Copy details";
 pub const REVEAL_LIBRARY: &str = "Reveal library folder";
+
+/// What a page says where a list of an open library can't be read: what is
+/// known, and what may help. That the data is safe, as it said, is nothing
+/// an unreadable library tells.
+pub const LIBRARY_UNREADABLE: &str =
+    "Vocara couldn\u{2019}t read all of your library. Nothing was changed. Try again. If that \
+     doesn\u{2019}t help, make a copy of the library folder, then restore the folder from a \
+     backup, such as Time Machine.";
 pub const QUIT: &str = "Quit Vocara";
 pub const QUIT_THIS: &str = "Quit this copy";
 pub const SHOW_OTHER: &str = "Show the open copy";

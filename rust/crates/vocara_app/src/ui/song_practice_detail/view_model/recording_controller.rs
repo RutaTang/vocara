@@ -2420,8 +2420,8 @@ impl RecordingController {
     fn save_verdict(&mut self, ok: bool, host: &mut dyn RecordingHost) {
         if !ok || !self.kept(host) {
             host.failed(
-                "Couldn\u{2019}t save the take. It will be recovered the next time \
-                 Vocara opens.",
+                "Couldn\u{2019}t save the take. The recording is kept, and Vocara will try \
+                 to recover it the next time it opens.",
             );
         }
     }

@@ -962,21 +962,21 @@ impl TechniqueDetailScreen {
     }
 
     /// A save did not persist. A toast, or, over an example recorded in the
-    /// edit, a dialog: it says that the recording is safe, and where.
+    /// edit, a dialog: it says that the recording is kept, and where.
     fn save_failed(&mut self, step: &mut Step) {
         let recordings = self.vm.unsaved_recordings().len();
         if recordings == 0 {
             self.snack_into(SAVE_FAILED);
             return;
         }
-        let safe = if recordings == 1 {
+        let kept = if recordings == 1 {
             "The example you recorded is".to_string()
         } else {
             format!("The {recordings} examples you recorded are")
         };
         let dialog = ConfirmDialog::new(RECORDING_UNSAVED_TITLE)
             .body(format!(
-                "Your disk may be full. {safe} safe in Vocara\u{2019}s library folder: free up \
+                "Your disk may be full. {kept} kept in Vocara\u{2019}s library folder: free up \
                  some space, then try again."
             ))
             .confirm_label(TRY_AGAIN)

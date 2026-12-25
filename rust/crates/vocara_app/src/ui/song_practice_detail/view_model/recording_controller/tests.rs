@@ -2217,7 +2217,7 @@ fn a_take_with_nothing_armed_becomes_a_new_take() {
 fn a_new_take_appended_to_a_lane_the_model_does_not_keep_is_staged_again_then_said_lost() {
     // The view model answering with a lane its model then does not hold:
     // each save judges the take lost by its ids and stages it again, and the
-    // last says it will be recovered.
+    // last says it is kept, to be recovered.
     let f = finalizer();
     let mic = FakeMic::new(&f);
     let mut s = Screen::new(Opts::new(&f).mic(&mic));
@@ -2228,7 +2228,7 @@ fn a_new_take_appended_to_a_lane_the_model_does_not_keep_is_staged_again_then_sa
     assert_eq!(s.saves, 3);
     assert_eq!(
         s.host.toasts,
-        ["Couldn\u{2019}t save the take. It will be recovered the next time Vocara opens."]
+        ["Couldn\u{2019}t save the take. The recording is kept, and Vocara will try to recover it the next time it opens."]
     );
 }
 
@@ -2658,7 +2658,7 @@ fn flow_a_take_whose_save_fails_twice_says_it_will_be_recovered_at_the_next_laun
     assert_eq!(Host::clips_of(&s.host.stored, "take1"), 1);
     assert_eq!(
         s.host.toasts.last().map(String::as_str),
-        Some("Couldn\u{2019}t save the take. It will be recovered the next time Vocara opens.")
+        Some("Couldn\u{2019}t save the take. The recording is kept, and Vocara will try to recover it the next time it opens.")
     );
 }
 

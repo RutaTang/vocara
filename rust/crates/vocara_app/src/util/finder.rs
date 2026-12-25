@@ -1,6 +1,7 @@
-//! Showing the user a file of theirs: Finder, with the file selected.
+//! Showing the user a file of theirs: Finder, with the file selected, or a
+//! folder, open.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use iced::Task;
@@ -17,6 +18,22 @@ pub fn show_in_finder<M: Send + 'static>(files: Vec<PathBuf>) -> Task<M> {
         }
     }))
     .discard()
+}
+
+/// Opens [folder] in Finder. Best-effort, as [`show_in_finder`] is.
+pub fn open_in_finder<M: Send + 'static>(folder: PathBuf) -> Task<M> {
+    Task::future(super::blocking(move || open_folder(&folder))).discard()
+}
+
+/// Opens [folder] in Finder, or what the Linux development build has for
+/// one, and waits for the opener. Blocking: run it off the UI thread.
+pub fn open_folder(folder: &Path) {
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let _ = Command::new(opener).arg(folder).status();
 }
 
 /// The command that shows [files]: Finder's own on [macos]; the Linux

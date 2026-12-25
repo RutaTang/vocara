@@ -1376,7 +1376,7 @@ fn a_take_whose_save_fails_twice_says_it_will_be_recovered_at_the_next_launch() 
     assert_eq!(stored.vocal_tracks[0].clips.len(), 1);
     assert_eq!(
         s.toasts.last().map(String::as_str),
-        Some("Couldn\u{2019}t save the take. It will be recovered the next time Vocara opens.")
+        Some("Couldn\u{2019}t save the take. The recording is kept, and Vocara will try to recover it the next time it opens.")
     );
 }
 
@@ -1398,7 +1398,7 @@ fn a_take_whose_save_fails_after_back_is_said_all_the_same() {
     s.settle();
     assert_eq!(
         s.failures,
-        ["Couldn\u{2019}t save the take. It will be recovered the next time Vocara opens."]
+        ["Couldn\u{2019}t save the take. The recording is kept, and Vocara will try to recover it the next time it opens."]
     );
     assert!(!w.finalizer.has_active());
 }

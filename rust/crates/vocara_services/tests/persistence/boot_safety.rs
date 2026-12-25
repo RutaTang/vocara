@@ -99,6 +99,53 @@ fn a_boot_whose_recovery_cannot_run_skips_every_destructive_sweep_so_the_staged_
     drop(p);
 }
 
+/// Overwrites the first page of [table] in the closed library at [root], its
+/// indexes left as they were.
+fn damage(root: &Path, table: &str) {
+    let db = raw(root);
+    let sql = "SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = ?";
+    let page: u32 = db.query_row(sql, [table], |r| r.get(0)).unwrap();
+    let size: u32 = db
+        .pragma_query_value(None, "page_size", |r| r.get(0))
+        .unwrap();
+    db.close().unwrap();
+    let (page, size) = (page as usize, size as usize);
+    let mut bytes = fs::read(db_path(root)).unwrap();
+    bytes[(page - 1) * size..page * size].fill(0xFF);
+    fs::write(db_path(root), bytes).unwrap();
+}
+
+// The probe counted most tables by an index, and never looked at some: a
+// library whose Home or technique list couldn't be read was swept all the
+// same.
+#[test]
+fn a_boot_on_a_library_with_a_damaged_table_leaves_everything_as_it_is() {
+    for table in [
+        "practices",
+        "interpretations",
+        "tracks",
+        "clips",
+        "practice_notes",
+        "technique_markers",
+        "fx_buses",
+        "techniques",
+        "technique_media",
+        "assets",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let practice_id = create_practice_and_close(root.path());
+        // One the boot would recover, and one a healthy boot's sweep clears.
+        let take = stage_orphan(root.path(), &practice_id, &mono_wav(4800));
+        let junk = take.with_file_name("junk.wav");
+        write(&junk, &(0..64u8).collect::<Vec<_>>());
+        damage(root.path(), table);
+
+        let p = boot(root.path());
+        assert!(take.exists() && junk.exists(), "{table}");
+        drop(p);
+    }
+}
+
 #[test]
 fn a_healthy_boot_recovers_the_staged_take_and_then_clears_staging() {
     let root = tempfile::tempdir().unwrap();

@@ -289,7 +289,21 @@ fn a_failed_read_shows_the_error_with_a_retry_never_the_empty_state() {
     repo.state().unreadable = true;
     let mut home = Home::over(repo.clone());
     assert!(home.shows("Couldn\u{2019}t load your practices"));
-    assert!(home.shows("Something went wrong reading your library. Your data is safe."));
+    // What is known, not that the data is safe, and where the library is.
+    assert!(home.shows(LIBRARY_UNREADABLE));
+    assert!(
+        LIBRARY_UNREADABLE.contains("Nothing was changed.") && !LIBRARY_UNREADABLE.contains("safe")
+    );
+    let asked: Vec<Message> = {
+        let mut ui = iced_test::simulator(home.screen.view());
+        ui.click(REVEAL_LIBRARY).expect("the way to the folder");
+        ui.into_messages().collect()
+    };
+    assert!(
+        matches!(asked.as_slice(), [Message::RevealLibrary]),
+        "{asked:?}"
+    );
+    assert_eq!(home.send_held(Message::RevealLibrary).units(), 1);
     assert!(!home.shows("No practices yet"));
     repo.state().unreadable = false;
     home.click("Retry");
