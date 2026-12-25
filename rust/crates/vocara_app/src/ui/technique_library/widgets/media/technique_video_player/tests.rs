@@ -52,10 +52,10 @@ fn play_on_a_video_example_whose_file_is_missing_shows_it_as_unavailable() {
     }
     // Even a Play that got through builds nothing.
     video.update(Message::Play, &players, false);
-    assert!(video.is_unavailable() && !video.has_player());
+    assert!(video.unplayable() == Some(Unplayable::Missing) && !video.has_player());
     {
         let mut ui = simulator(container(video.view(false)));
-        assert!(ui.find(UNAVAILABLE_CLIP_MESSAGE).is_ok());
+        assert!(ui.find(Unplayable::Missing.message()).is_ok());
     }
     drop(video);
     assert!(players.built().iter().all(FakePlayerHandle::disposed));
@@ -66,7 +66,8 @@ fn play_on_a_video_example_whose_file_is_missing_shows_it_as_unavailable() {
 #[test]
 fn a_video_example_that_fails_to_open_releases_its_player() {
     let players = FakeMediaPlayers::failing_open();
-    let mut video = TechniqueVideoPlayer::new(CLIP);
+    let file = tempfile::NamedTempFile::new().expect("a file");
+    let mut video = TechniqueVideoPlayer::new(file.path().to_str().expect("a path"));
     let sent = clicked(&video, false, POSTER);
     assert_eq!(sent, vec![Message::Play]);
     for m in sent {
@@ -75,9 +76,24 @@ fn a_video_example_that_fails_to_open_releases_its_player() {
     let built = players.built();
     assert_eq!(built.len(), 1);
     assert!(built[0].disposed());
-    assert!(video.is_unavailable() && !video.has_player());
+    assert!(video.unplayable() == Some(Unplayable::Refused) && !video.has_player());
     let mut ui = simulator(container(video.view(false)));
-    assert!(ui.find(UNAVAILABLE_CLIP_MESSAGE).is_ok());
+    assert!(ui.find(Unplayable::Refused.message()).is_ok());
+}
+
+// The Mac's player opens any path and fails as it loads. In fullscreen, which
+// shows the player alone, nothing was left to see or to press.
+#[test]
+fn a_video_that_fails_in_fullscreen_leaves_it() {
+    let players = FakeMediaPlayers::new();
+    let (mut video, handle) = started(&players);
+    let enter = Message::Controls(Command::ToggleFullscreen);
+    let entered = video.update(enter, &players, false);
+    assert_eq!(entered, Some(WindowRequest::EnterFullscreen));
+    handle.set_state(|s| s.error = Some("Cannot Decode".to_string()));
+    let failed = video.update(Message::Tick, &players, false);
+    assert_eq!(failed, Some(WindowRequest::ExitFullscreen));
+    assert!(video.unplayable().is_some() && !video.is_fullscreen());
 }
 
 #[test]
@@ -455,7 +471,10 @@ fn the_box_is_16_by_9_and_at_most_520_wide() {
     // The video sits inside the 1 px border: 518 × 291 at (1, 1).
     let video = TechniqueVideoPlayer::new(MISSING);
     let mut ui = simulator(container(video.view(false)));
-    let message = ui.find(UNAVAILABLE_CLIP_MESSAGE).expect("shown").bounds();
+    let message = ui
+        .find(Unplayable::Missing.message())
+        .expect("shown")
+        .bounds();
     let centre = message.center();
     assert!((centre.x - 260.0).abs() < 1.0, "{centre:?}");
     assert!((centre.y - 146.5).abs() < 1.0, "{centre:?}");

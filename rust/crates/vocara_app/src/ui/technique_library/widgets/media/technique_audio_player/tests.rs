@@ -1,7 +1,6 @@
 // The inline audio player over a fake media player (a test cannot run
 // AVFoundation, as a Dart widget test could not initialize media_kit): every
-// player built is released, a clip whose file is not on this device renders
-// as unavailable, and the bar drives the player as the Dart one did.
+// player built is released, a clip that cannot be played says why, and the bar drives the player as the Dart one did.
 
 use super::*;
 use iced::widget::{column, container};
@@ -65,12 +64,7 @@ fn messages(
 fn an_audio_example_whose_file_is_missing_shows_as_unavailable_and_leaks_no_player() {
     let players = FakeMediaPlayers::new();
     let audio = TechniqueAudioPlayer::new(MISSING, &players);
-    {
-        let mut ui = simulator(audio.view(false));
-        assert!(ui.find(UNAVAILABLE_CLIP_MESSAGE).is_ok());
-        assert!(UNAVAILABLE_CLIP_MESSAGE.contains("isn\u{2019}t on this device"));
-    }
-    assert!(audio.is_unavailable() && !audio.has_player());
+    says(&audio, Unplayable::Missing);
     drop(audio);
     assert!(
         players.built().iter().all(FakePlayerHandle::disposed),
@@ -78,18 +72,60 @@ fn an_audio_example_whose_file_is_missing_shows_as_unavailable_and_leaks_no_play
     );
 }
 
-#[test]
-fn a_clip_that_fails_to_open_releases_its_player_and_reads_a_static_zero() {
-    let players = FakeMediaPlayers::failing_open();
-    let audio = TechniqueAudioPlayer::new(CLIP, &players);
-    let built = players.built();
-    assert_eq!(built.len(), 1);
-    assert!(built[0].disposed(), "released at once, not leaked");
-    // Dart's catch: no player, the readout degrades to a static 0:00.
-    assert!(!audio.has_player() && !audio.is_unavailable());
-    assert!(!audio.needs_tick());
+/// A clip's file that is there.
+fn on_disk() -> tempfile::NamedTempFile {
+    tempfile::NamedTempFile::new().expect("a file")
+}
+
+/// Checks that `audio` holds no player and shows `why` in its place.
+#[track_caller]
+fn says(audio: &TechniqueAudioPlayer, why: Unplayable) {
+    assert_eq!(audio.unplayable(), Some(why));
+    assert!(!audio.has_player() && !audio.needs_tick());
     let mut ui = simulator(audio.view(false));
-    assert!(ui.find("0:00 / 0:00").is_ok());
+    assert!(ui.find(why.message()).is_ok(), "{why:?}");
+}
+
+// It read a static 0:00 (Dart's catch), its Play doing nothing, with no word
+// on why.
+#[test]
+fn a_clip_that_fails_to_open_releases_its_player_and_says_why() {
+    let players = FakeMediaPlayers::failing_open();
+    let file = on_disk();
+    let path = file.path().to_str().expect("a path").to_string();
+    says(
+        &TechniqueAudioPlayer::new(&path, &players),
+        Unplayable::Refused,
+    );
+    drop(file);
+    says(
+        &TechniqueAudioPlayer::new(&path, &players),
+        Unplayable::Missing,
+    );
+    let built = players.built();
+    assert_eq!(built.len(), 2);
+    assert!(built.iter().all(FakePlayerHandle::disposed), "not leaked");
+}
+
+// The Mac's player opens any path, and says only as it loads that it cannot
+// play it: nobody heard, and the bar stood at 0:00.
+#[test]
+fn a_clip_that_fails_as_it_loads_says_why() {
+    let players = FakeMediaPlayers::new();
+    let file = on_disk();
+    let path = file.path().to_str().expect("a path");
+    let mut audio = TechniqueAudioPlayer::new(path, &players);
+    let handle = players.built().pop().expect("a player");
+    handle.set_state(|s| s.loading = true);
+    let _ = audio.update(Message::Tick, false);
+    assert!(audio.has_player() && audio.needs_tick());
+    handle.set_state(|s| {
+        s.loading = false;
+        s.error = Some("Cannot Open".to_string());
+    });
+    let _ = audio.update(Message::Tick, false);
+    says(&audio, Unplayable::Refused);
+    assert!(handle.disposed());
 }
 
 /// A factory of null players: a build without media playback.
@@ -102,11 +138,14 @@ impl MediaPlayerFactory for NullPlayers {
 }
 
 #[test]
-fn a_build_without_playback_shows_every_clip_unavailable() {
-    let audio = TechniqueAudioPlayer::new(CLIP, &NullPlayers);
-    assert!(audio.is_unavailable() && !audio.has_player());
-    let mut ui = simulator(audio.view(false));
-    assert!(ui.find(UNAVAILABLE_CLIP_MESSAGE).is_ok());
+fn a_build_without_playback_says_that_a_clip_cannot_be_played() {
+    // Not that its file is missing, which is there.
+    let file = on_disk();
+    let path = file.path().to_str().expect("a path");
+    says(
+        &TechniqueAudioPlayer::new(path, &NullPlayers),
+        Unplayable::Refused,
+    );
 }
 
 #[test]
@@ -397,7 +436,10 @@ fn the_unavailable_row_keeps_the_players_footprint() {
         container(live.view(false)),
         container(missing.view(false))
     ]);
-    let message = ui.find(UNAVAILABLE_CLIP_MESSAGE).expect("shown").bounds();
+    let message = ui
+        .find(Unplayable::Missing.message())
+        .expect("shown")
+        .bounds();
     // The second row starts a row (HEIGHT) down and is as tall.
     assert!(message.y > HEIGHT && message.y + message.height < 2.0 * HEIGHT);
 }

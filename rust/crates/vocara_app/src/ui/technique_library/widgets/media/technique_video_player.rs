@@ -80,7 +80,7 @@ use iced::{
 };
 use vocara_services::media_player::{clamp_volume, MediaKind, MediaPlayerFactory, VideoFrame};
 
-use super::technique_audio_player::{is_unavailable_path, Transport, UNAVAILABLE_CLIP_MESSAGE};
+use super::technique_audio_player::{Transport, Unplayable};
 use super::video_controls::{self as controls, seek_target, video_controls, Command, Shortcut};
 use crate::ui::core::theme::{alpha, boxed, type_scale, Studio};
 use crate::ui::core::widgets::controls::labelled;
@@ -154,13 +154,8 @@ struct Shown {
 /// `TechniqueVideoPlayer`'s state (see the module docs).
 #[derive(Debug)]
 pub struct TechniqueVideoPlayer {
-    path: String,
     /// No player until the first play.
     transport: Transport,
-    /// True when the clip cannot be played here: its bytes are not on this
-    /// device (the repository's `asset://` placeholder), or opening it
-    /// failed.
-    unavailable: bool,
     frame: Option<Shown>,
     /// media_kit's fullscreen route is up.
     fullscreen: bool,
@@ -170,17 +165,15 @@ impl TechniqueVideoPlayer {
     /// The poster for the clip at `path`; no player yet.
     pub fn new(path: &str) -> TechniqueVideoPlayer {
         TechniqueVideoPlayer {
-            path: path.to_string(),
-            transport: Transport::new(None),
-            unavailable: is_unavailable_path(path),
+            transport: Transport::new(path),
             frame: None,
             fullscreen: false,
         }
     }
 
-    /// Whether the clip shows as unavailable.
-    pub fn is_unavailable(&self) -> bool {
-        self.unavailable
+    /// Why the clip cannot be played, once it is known that it can't.
+    pub fn unplayable(&self) -> Option<Unplayable> {
+        self.transport.unplayable()
     }
 
     /// Whether the player was started (Dart's `_controller != null`).
@@ -208,23 +201,11 @@ impl TechniqueVideoPlayer {
         self.frame.as_ref().map(|f| f.revision)
     }
 
-    /// `_start`: builds the player and opens the clip playing — once, and
-    /// never for a clip that cannot play here. A failure drops (disposes)
-    /// the player it built and shows the clip unavailable.
+    /// `_start`: builds the player and opens the clip playing, once.
     fn start(&mut self, players: &dyn MediaPlayerFactory) {
-        if self.transport.has_player() || self.unavailable {
-            return;
-        }
-        let started = players.create(MediaKind::Video).and_then(|mut player| {
-            player.open(&self.path, true)?;
-            Ok(player)
-        });
-        match started {
-            Ok(player) => {
-                self.transport = Transport::new(Some(player));
-                self.tick(false);
-            }
-            Err(_) => self.unavailable = true,
+        if !self.transport.has_player() {
+            self.transport.open(MediaKind::Video, true, players);
+            self.tick(false);
         }
     }
 
@@ -240,7 +221,9 @@ impl TechniqueVideoPlayer {
         let request = match message {
             Message::Tick => {
                 self.tick(play_blocked);
-                return None;
+                // Fullscreen shows the player alone, which has failed.
+                let failed = self.unplayable().is_some();
+                return failed.then(|| self.set_fullscreen(false)).flatten();
             }
             // Neither the pointer nor the keyboard reach the inline video
             // while a take records: a press queued before the block lands
@@ -369,7 +352,7 @@ impl TechniqueVideoPlayer {
 
     pub fn view(&self, play_blocked: bool) -> Element<'_, Message> {
         let content: Element<'_, Message> = if !self.transport.has_player() {
-            poster(self.unavailable, play_blocked)
+            poster(self.unplayable(), play_blocked)
         } else {
             stack![
                 self.picture(),
@@ -442,13 +425,12 @@ fn frame_handle(frame: &VideoFrame) -> image::Handle {
 
 /// `_Poster`: a dark surface with a centred play button (a translucent
 /// dark disc with a faint ring and the filled play glyph, "Play" to the
-/// widget tree), or the unavailable notice when the clip cannot be played
-/// here. While play is blocked the glyph dims to `TEXT_DISABLED`.
-fn poster<'a>(unavailable: bool, play_blocked: bool) -> Element<'a, Message> {
+/// widget tree), or why the clip cannot be played. While play is blocked the glyph dims to `TEXT_DISABLED`.
+fn poster<'a>(unplayable: Option<Unplayable>, play_blocked: bool) -> Element<'a, Message> {
     let black = |_: &Theme| boxed(Some(Color::BLACK), 0.0, None);
-    if unavailable {
+    if let Some(why) = unplayable {
         return container(
-            studio_text(UNAVAILABLE_CLIP_MESSAGE)
+            studio_text(why.message())
                 .size(type_scale::BODY)
                 .line_height(iced::Pixels(type_scale::LINE))
                 .color(Studio::TEXT_FAINT),

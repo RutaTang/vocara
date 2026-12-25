@@ -33,9 +33,8 @@
 //!   eighth of the amplitude), and the backend gives `AVPlayer.volume` that
 //!   gain.
 //! - [`NullMediaPlayer`] (every other build): opening fails with
-//!   [`MediaPlayerError::Unavailable`], which the example players show as the
-//!   unavailable clip, exactly as Dart showed a clip whose file is not on this
-//!   device.
+//!   [`MediaPlayerError::Unavailable`], and the example players say that the
+//!   clip can't be played.
 //! - [`FakeMediaPlayers`] (tests): records what each player was asked to do,
 //!   and whether it was dropped.
 //!
