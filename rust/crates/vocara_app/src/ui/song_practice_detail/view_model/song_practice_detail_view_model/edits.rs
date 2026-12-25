@@ -36,6 +36,9 @@ use super::{
     SelectionBefore, SongPracticeDetailViewModel, Started,
 };
 
+/// Said over the note editor when there is nothing left to save its text to.
+const NOTE_GONE: &str = "This note\u{2019}s take, or the note itself, has been deleted.";
+
 /// How much shorter than its audio a clip measured by an earlier build can
 /// be stored ([`exact_duration_ms`]).
 const LENGTH_SLACK_MS: i64 = 20;
@@ -2825,14 +2828,13 @@ impl SongPracticeDetailViewModel {
 
     /// Adds a note at `start_ms` (a point), or across `start_ms..end_ms` when
     /// `end_ms` is given and the span is long enough.
-    #[must_use]
     pub fn add_note(
         &mut self,
         track_id: &str,
         start_ms: i64,
         end_ms: Option<i64>,
         content: &str,
-    ) -> Vec<Effect> {
+    ) -> Started {
         let now = DateTime::now();
         let (s, e) = normalize_marker_range(start_ms, end_ms);
         let note = PracticeNote {
@@ -2851,12 +2853,10 @@ impl SongPracticeDetailViewModel {
         });
         // It belongs to the clip heard where it starts, from now on.
         self.c.settle_clip_owners();
-        self.save(SaveThen::Nothing);
-        self.finish()
+        self.save_note((track_id.to_string(), note.id))
     }
 
-    #[must_use]
-    pub fn add_note_at_playhead(&mut self, track_id: &str, content: &str) -> Vec<Effect> {
+    pub fn add_note_at_playhead(&mut self, track_id: &str, content: &str) -> Started {
         let at = i64::try_from(self.position().as_millis()).unwrap_or(i64::MAX);
         self.add_note(track_id, at, None, content)
     }
@@ -2865,13 +2865,7 @@ impl SongPracticeDetailViewModel {
     /// not from the copy the editor opened with: a split landing while the
     /// editor was up (or a sync) can have clamped its end since, and writing
     /// the copy back undid that.
-    #[must_use]
-    pub fn update_note_content(
-        &mut self,
-        track_id: &str,
-        note_id: &str,
-        content: &str,
-    ) -> Vec<Effect> {
+    pub fn update_note_content(&mut self, track_id: &str, note_id: &str, content: &str) -> Started {
         let (track_id, note_id) = self.mark_now(track_id, note_id);
         let now = DateTime::now();
         self.c.update_track(&track_id, &|t| AudioTrack {
@@ -2892,8 +2886,37 @@ impl SongPracticeDetailViewModel {
                 .collect(),
             ..t.clone()
         });
-        self.save(SaveThen::Nothing);
-        self.finish()
+        self.save_note((track_id, note_id))
+    }
+
+    /// Saves the text just given to `note` (its take and itself), for the
+    /// editor to wait on. Not of one another device has deleted meanwhile
+    /// (or its take): that would have closed the editor on text kept nowhere.
+    fn save_note(&mut self, note: (String, String)) -> Started {
+        let call = self.next_call();
+        if self.holds_mark(&note) {
+            self.save(SaveThen::Note(call, note));
+        } else {
+            self.c.toast(NOTE_GONE);
+            self.note_reply(call, note, false);
+        }
+        self.started(call)
+    }
+
+    /// A note's save is done. One that failed ahead of another queued behind
+    /// it has not lost the text yet: that one sends it too, and tells.
+    pub(super) fn note_saved(&mut self, call: Call, note: (String, String), landed: bool) {
+        let carried = !landed && self.c.running_save.is_some();
+        if carried && self.holds_mark(&self.mark_now(&note.0, &note.1)) {
+            return self.save(SaveThen::Note(call, note));
+        }
+        self.note_reply(call, note, landed);
+    }
+
+    fn note_reply(&mut self, call: Call, note: (String, String), landed: bool) {
+        let now = self.mark_now(&note.0, &note.1);
+        let kept = self.holds_mark(&now).then_some(now);
+        self.c.reply(Reply::NoteSaved { call, landed, kept });
     }
 
     #[must_use]

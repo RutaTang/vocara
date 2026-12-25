@@ -95,6 +95,8 @@ pub(in super::super) enum SaveThen {
     Versions(VersionsOp),
     Lyrics(LyricsThen),
     EmptyTake(Box<EmptyTake>),
+    /// A note's text was written: the call to answer, the take and the note.
+    Note(Call, (String, String)),
     Edit(Box<EditStep>),
     CommitMove,
 }
@@ -1253,6 +1255,8 @@ impl SongPracticeDetailViewModel {
                 }
                 Ok(false)
             }
+            // In the store, whatever became of the engine's sync after it.
+            (_, Err(_)) if running.ok && matches!(running.then, SaveThen::Note(..)) => Ok(true),
             (_, result) => result,
         };
         drop(running.hold);
@@ -1276,6 +1280,7 @@ impl SongPracticeDetailViewModel {
             }
             SaveThen::Lyrics(then) => self.lyrics_saved(then, result),
             SaveThen::EmptyTake(empty) => self.empty_take_saved(*empty, result.unwrap_or(false)),
+            SaveThen::Note(call, note) => self.note_saved(call, note, result.unwrap_or(false)),
             SaveThen::Edit(step) => self.edit_saved(*step, result),
             SaveThen::CommitMove => {
                 // A drag whose lane unmounted commits after the frame, which

@@ -547,7 +547,7 @@ fn an_editor_still_edits_and_deletes_the_moved_note_after_a_merge() {
     });
     s.act(|vm| vm.merge_track_down("top"));
     s.settle();
-    s.act(|vm| vm.update_note_content("bottom", "n1", "sharp here"));
+    s.call(|vm| vm.update_note_content("bottom", "n1", "sharp here"));
     s.act(|vm| vm.delete_note("bottom", "n2"));
     s.act(|vm| vm.delete_technique_marker("bottom", "m1"));
     s.settle();
@@ -570,8 +570,8 @@ fn an_editor_still_edits_the_moved_note_after_a_split() {
     set_position(&mut s, 500);
     s.act(|vm| vm.split_track_at_playhead("single"));
     s.settle();
-    s.act(|vm| vm.update_note_content("single", "n2", "sharp here"));
-    s.act(|vm| vm.update_note_content("single", "n1", "held"));
+    s.call(|vm| vm.update_note_content("single", "n2", "sharp here"));
+    s.call(|vm| vm.update_note_content("single", "n1", "held"));
     s.settle();
     let stored = f.repo.stored();
     assert_eq!(stored.vocal_tracks.len(), 2);
@@ -661,7 +661,7 @@ fn a_note_in_silence_a_clip_was_dropped_over_stays_when_the_clip_goes_back() {
         practice: seed_practice(Some(vec![lane])),
         ..Setup::default()
     });
-    s.act(|vm| vm.add_note("lane", 2000, None, "after"));
+    s.call(|vm| vm.add_note("lane", 2000, None, "after"));
     s.settle();
     let after_id = s.track("lane").notes[1].id.clone();
     drag(&mut s, "lane", "c", 1500);
@@ -1154,7 +1154,7 @@ fn content_reaching_into_the_tail_grows_the_timeline_by_a_tail() {
         ..Setup::default()
     });
     assert_eq!(s.practice().timeline_duration_ms, 8000);
-    s.act(|vm| vm.add_note("lane", 7900, None, "at the end"));
+    s.call(|vm| vm.add_note("lane", 7900, None, "at the end"));
     s.settle();
     assert_eq!(s.practice().timeline_duration_ms, 7900 + 2000);
     assert_eq!(
@@ -2341,7 +2341,7 @@ fn a_merge_whose_save_fails_leaves_both_takes_and_the_selection_as_they_were() {
     assert_eq!(s.vm.selected_track_id(), Some("bottom"));
     assert_eq!(s.vm.selected_clip_id(), Some("bottom-c0"));
     // The note is found where it is again.
-    s.act(|vm| vm.update_note_content("bottom", "n", "sharp here"));
+    s.call(|vm| vm.update_note_content("bottom", "n", "sharp here"));
     s.settle();
     assert_eq!(
         f.repo.stored().vocal_tracks[1].notes[0].content,
@@ -2452,7 +2452,7 @@ fn a_rename_and_a_note_landing_during_a_split_survive_it() {
     set_position(&mut s, 500);
     s.act(|vm| vm.split_track_at_playhead("single"));
     s.act(|vm| vm.rename_track("single", "Renamed"));
-    s.act(|vm| vm.add_note("single", 100, None, "mid-split"));
+    s.call(|vm| vm.add_note("single", 100, None, "mid-split"));
     s.pump_until(|_| f.repo.s().save_no >= 2);
     gate.open();
     s.settle();
@@ -2465,7 +2465,7 @@ fn a_rename_and_a_note_landing_during_a_split_survive_it() {
 #[test]
 fn a_notes_text_saved_from_the_copy_its_editor_opened_with_keeps_the_clamp_a_split_gave_it() {
     let (_f, mut s) = Fixture::open(Setup::default());
-    s.act(|vm| vm.add_note("single", 100, Some(900), "range"));
+    s.call(|vm| vm.add_note("single", 100, Some(900), "range"));
     s.settle();
     let opened = s.track("single").notes[0].clone(); // what the editor holds
     set_position(&mut s, 500);
@@ -2476,7 +2476,7 @@ fn a_notes_text_saved_from_the_copy_its_editor_opened_with_keeps_the_clamp_a_spl
     let clamped = notes[0].clone();
     assert_ne!(clamped.end_ms, Some(900), "precondition: split clamped");
 
-    s.act(|vm| vm.update_note_content("single", &opened.id, "edited"));
+    s.call(|vm| vm.update_note_content("single", &opened.id, "edited"));
     s.settle();
     let notes = s.track("single").notes.clone();
     assert_eq!(notes.len(), 1);
@@ -2495,7 +2495,7 @@ fn a_rename_and_a_note_landing_during_a_merge_survive_it() {
     });
     s.act(|vm| vm.merge_track_down("top"));
     s.act(|vm| vm.rename_track("top", "Renamed"));
-    s.act(|vm| vm.add_note("bottom", 1100, None, "on the bottom"));
+    s.call(|vm| vm.add_note("bottom", 1100, None, "on the bottom"));
     s.pump_until(|_| f.repo.s().save_no >= 2);
     gate.open();
     s.settle();

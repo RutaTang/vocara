@@ -952,6 +952,7 @@ impl Screen {
             Reply::Imported { call: c, .. }
             | Reply::ClipAdded { call: c, .. }
             | Reply::LyricsSaved { call: c, .. }
+            | Reply::NoteSaved { call: c, .. }
             | Reply::Techniques { call: c, .. }
             | Reply::TechniqueNames { call: c, .. } => *c == call,
         })

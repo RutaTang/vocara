@@ -326,6 +326,7 @@ impl SongPracticeDetailScreen {
             | Reply::Imported { call, .. }
             | Reply::ClipAdded { call, .. }
             | Reply::LyricsSaved { call, .. }
+            | Reply::NoteSaved { call, .. }
             | Reply::Techniques { call, .. }
             | Reply::TechniqueNames { call, .. } => *call,
         };
@@ -394,6 +395,22 @@ impl SongPracticeDetailScreen {
                 };
                 if leave {
                     self.vm.set_lyrics_mode(LyricsMode::Read);
+                }
+            }
+            (Awaited::NoteSave(field), Reply::NoteSaved { landed, kept, .. }) => {
+                let editor = self.note_editor.as_mut();
+                let Some((editor, target)) = editor.filter(|(e, _)| e.input_id() == field) else {
+                    return;
+                };
+                if landed {
+                    self.close_note_editor();
+                    return;
+                }
+                editor.save_failed();
+                // On the page all the same: saved again, a new note was
+                // added twice.
+                if let Some((track_id, note_id)) = kept {
+                    *target = NoteTarget::Edit { track_id, note_id };
                 }
             }
             _ => {}
@@ -1415,54 +1432,44 @@ impl SongPracticeDetailScreen {
     }
 
     fn note_editor_message(&mut self, m: note_editor::Message, step: &mut Step) {
-        let Some((editor, _)) = self.note_editor.as_mut() else {
+        let Some((editor, target)) = self.note_editor.as_mut() else {
             return;
         };
-        let result = match editor.update(m) {
-            note_editor::Step::Stay => return,
+        match editor.update(m) {
+            note_editor::Step::Stay => {}
             // Cancel, Escape or a tap outside over unsaved text: asked
             // over the editor, as the lyrics editor's Cancel asks. Kept, the
             // editor takes the keyboard back, which the dialog (and the
             // press outside, as any press outside a field) took.
             note_editor::Step::AskDiscard => {
                 let dialog = editor.discard_dialog();
-                return self.ask(dialog, Asked::DiscardNote, step);
+                self.ask(dialog, Asked::DiscardNote, step);
             }
-            note_editor::Step::Closed(result) => result,
-        };
-        // Delete is asked first, as removing a technique marker is (the
-        // note went at once, with nothing to go back to), over the editor:
-        // cancelled, the editor is as it was, its unsaved text with it.
-        // Closed first, a cancel lost the text typed into it.
-        if let (
-            Some(note_editor::NoteEditorResult { deleted: true, .. }),
-            Some((_, NoteTarget::Edit { track_id, note_id })),
-        ) = (&result, &self.note_editor)
-        {
-            let (track_id, note_id) = (track_id.clone(), note_id.clone());
-            return self.ask_delete_note(track_id, note_id, step);
+            // Delete is asked first, as removing a technique marker is (the
+            // note went at once, with nothing to go back to), over the
+            // editor: cancelled, the editor is as it was, its unsaved text
+            // with it. Closed first, a cancel lost the text typed into it.
+            note_editor::Step::Delete => {
+                if let NoteTarget::Edit { track_id, note_id } = target.clone() {
+                    self.ask_delete_note(track_id, note_id, step);
+                }
+            }
+            note_editor::Step::Save(content) => {
+                let saving = Awaited::NoteSave(editor.input_id());
+                let started = match target.clone() {
+                    NoteTarget::Add {
+                        track_id,
+                        start_ms,
+                        end_ms,
+                    } => self.vm.add_note(&track_id, start_ms, end_ms, &content),
+                    NoteTarget::Edit { track_id, note_id } => {
+                        self.vm.update_note_content(&track_id, &note_id, &content)
+                    }
+                };
+                self.await_call(started, saving, step);
+            }
+            note_editor::Step::Closed => self.close_note_editor(),
         }
-        let Some(target) = self.close_note_editor() else {
-            return;
-        };
-        let Some(result) = result else {
-            return;
-        };
-        let fx = match target {
-            NoteTarget::Add {
-                track_id,
-                start_ms,
-                end_ms,
-            } => match result.content {
-                Some(content) => self.vm.add_note(&track_id, start_ms, end_ms, &content),
-                None => return,
-            },
-            NoteTarget::Edit { track_id, note_id } => match result.content {
-                Some(content) => self.vm.update_note_content(&track_id, &note_id, &content),
-                None => return,
-            },
-        };
-        self.absorb(fx, step);
     }
 
     /// The note editor's Delete, and its menu's.
@@ -1472,13 +1479,13 @@ impl SongPracticeDetailScreen {
         self.ask(dialog, Asked::DeleteNote { track_id, note_id }, step);
     }
 
-    /// The note editor closes, fading out where it was: what it edited.
-    fn close_note_editor(&mut self) -> Option<NoteTarget> {
-        let (editor, target) = self.note_editor.take()?;
-        let mut motion = self.editor_motion.clone();
-        motion.close(Instant::now());
-        self.closing_editor = Some(Box::new((editor, motion)));
-        Some(target)
+    /// The note editor closes, fading out where it was.
+    fn close_note_editor(&mut self) {
+        if let Some((editor, _)) = self.note_editor.take() {
+            let mut motion = self.editor_motion.clone();
+            motion.close(Instant::now());
+            self.closing_editor = Some(Box::new((editor, motion)));
+        }
     }
 
     /// `_addTechniqueAt`: the picker, titled as the technique will be kept
@@ -1869,7 +1876,7 @@ impl SongPracticeDetailScreen {
     /// panel or the Focus view, and takes it.
     pub(super) fn show_unsaved(&mut self) -> Step {
         let mut step = Step::new();
-        if let Some((editor, _)) = self.note_editor.as_ref().filter(|(e, _)| e.changed()) {
+        if let Some((editor, _)) = self.note_editor.as_ref().filter(|(e, _)| e.unsaved()) {
             step.task(editor.focus());
         } else if self.unsaved_lyrics() {
             self.vm.set_lyrics_focus(false);

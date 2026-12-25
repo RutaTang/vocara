@@ -246,7 +246,10 @@ fn import_waveform_analysis_and_multi_track_playback_pipeline() {
     rig.vm.drain_engine_events();
 
     // Pin a note at the playhead on the accompaniment track.
-    rig.call(|vm| vm.add_note_at_playhead(&accompaniment.id, "test note"));
+    rig.call(|vm| {
+        vm.add_note_at_playhead(&accompaniment.id, "test note")
+            .effects
+    });
     let notes = &rig
         .vm
         .practice()
@@ -298,7 +301,7 @@ fn a_split_merges_back_whole_and_takes_merge_where_they_lie() {
     };
     let (first, second) = (Arc::clone(first), Arc::clone(second));
     let whole = first.clips[0].clone();
-    rig.call(|vm| vm.add_note(&first.id, 2_000, None, "after the cut"));
+    rig.call(|vm| vm.add_note(&first.id, 2_000, None, "after the cut").effects);
 
     // Split at 1.234 s, then merged: the take as it was, sample for sample.
     rig.call(|vm| vm.playback_do(|p, _| p.set_position(std::time::Duration::from_millis(1234))));

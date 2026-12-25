@@ -2802,8 +2802,8 @@ fn adding_a_note_via_the_take_header_saves_it_on_the_take() {
         ))),
     )));
     h.click("Add");
-    assert!(h.screen.note_editor().is_none(), "confirming closes it");
     h.settle();
+    assert!(h.screen.note_editor().is_none(), "confirming closes it");
     let notes: Vec<String> = h
         .repo
         .stored()
@@ -2966,6 +2966,72 @@ fn cancelling_a_notes_delete_goes_back_to_its_editor_with_its_edits() {
         h.repo.stored().vocal_tracks[0].notes[0].content,
         "flat here extra"
     );
+}
+
+/// Opens the note editor on "Take 1" with `text` typed into it.
+fn type_a_note(h: &mut Harness, text: &str) {
+    h.click(track_row::ADD_NOTE);
+    h.send(Message::NoteEditor(note_editor::Message::Edit(
+        iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(Arc::new(
+            text.into(),
+        ))),
+    )));
+}
+
+// The editor closed on Add, its note not on disk yet: a save that failed
+// took the note back off the page, and what was typed was gone.
+#[test]
+fn the_note_editor_stays_open_until_its_note_is_saved() {
+    let mut h = Harness::open(Setup::default());
+    type_a_note(&mut h, "breath runs out");
+    assert_eq!(h.screen.unsaved().len(), 1);
+    let gate = h.repo.hold_saves();
+    h.click("Add");
+    assert!(h.screen.note_editor().is_some(), "until it has landed");
+    assert!(
+        h.screen.unsaved().is_empty(),
+        "a Back or a quit asks nothing"
+    );
+    h.click("Add");
+    h.send(Message::NoteEditor(note_editor::Message::Cancel));
+    assert!(h.dialog.is_none(), "nor does its Cancel");
+    assert!(h.screen.note_editor().is_some());
+    gate.open();
+    h.settle();
+    assert!(h.screen.note_editor().is_none(), "landed");
+    assert_eq!(h.repo.stored().vocal_tracks[0].notes.len(), 1);
+}
+
+#[test]
+fn a_note_that_could_not_be_saved_is_still_in_its_editor() {
+    // Taken back off the page, and, the store unreadable too, still on it:
+    // saved again, it is there once.
+    for unreadable in [false, true] {
+        let mut h = Harness::open(Setup::default());
+        type_a_note(&mut h, "breath runs out");
+        h.repo.fail_saves(true);
+        h.repo.s().unreadable = unreadable;
+        h.click("Add");
+        h.settle();
+        let editor = h.screen.note_editor().expect("still open");
+        assert_eq!(editor.text(), "breath runs out");
+        assert_eq!(h.screen.unsaved().len(), 1, "it counts as unsaved again");
+        let said = "Couldn\u{2019}t save your changes.";
+        assert_eq!(h.screen.snack(), Some(said));
+
+        h.repo.fail_saves(false);
+        h.repo.s().unreadable = false;
+        h.click("Add");
+        h.settle();
+        assert!(h.screen.note_editor().is_none(), "unreadable: {unreadable}");
+        let stored = h.repo.stored();
+        let notes: Vec<&str> = stored.vocal_tracks[0]
+            .notes
+            .iter()
+            .map(|n| n.content.as_str())
+            .collect();
+        assert_eq!(notes, ["breath runs out"], "unreadable: {unreadable}");
+    }
 }
 
 // Escape (the note editor's Cancel) threw a note's typed text away without
@@ -3207,6 +3273,7 @@ fn a_double_click_on_the_note_editors_add_leaves_what_it_uncovers_alone() {
             window.frame_messages(track(h.screen.view()), &click, t0)
         });
         h.feed(messages);
+        h.settle();
         assert!(h.screen.note_editor().is_none(), "added");
         let second = t0 + after;
         match frames {

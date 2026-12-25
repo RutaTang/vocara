@@ -516,6 +516,8 @@ enum Awaited {
     LyricsImport(lyrics_panel::ImportTicket),
     /// The lyrics editor's Save.
     LyricsSave(lyrics_panel::SaveTicket),
+    /// The note editor's Add or Save, by the editor's field.
+    NoteSave(iced::widget::Id),
 }
 
 /// A drop (or a browse) importing its files one after the other.
@@ -1116,7 +1118,7 @@ impl Screen for SongPracticeDetailScreen {
         let note = self
             .note_editor
             .as_ref()
-            .filter(|(editor, _)| editor.changed())
+            .filter(|(editor, _)| editor.unsaved())
             .map(|(editor, _)| Unsaved {
                 what: "this note",
                 question: editor.discard_dialog(),

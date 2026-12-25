@@ -85,15 +85,15 @@
 //! `rename_track`, `set_track_color`, `duplicate_track`,
 //! `split_track_at_playhead`, `merge_track_down`, `merge_asked` (after what
 //! `merge_question` had to ask), `reanalyze_track`,
-//! `add_note`, `add_note_at_playhead`, `update_note_content`, `delete_note`,
-//! `add_technique`, `delete_technique_marker`, `stop_recording`,
+//! `delete_note`, `add_technique`, `delete_technique_marker`, `stop_recording`,
 //! `stop_before_leaving`, `commit_fx`, `on_remote_applied`,
 //! `refuse_structural_edit` (`(refused, effects)`), and the controller
 //! actions `playback_do`, `mixer_do`, `analysis_do`, `recording_do`,
 //! `versions_do`. Returning a [`Started`]: `add_accompaniment`,
 //! `add_reference`, `add_vocal_take`, `add_clip_to_take`,
 //! `import_lyrics_from_file`, `set_lyrics_text`, `import_lyrics`,
-//! `apply_edited_lyrics`, `available_techniques`. Plain: `select_bus`,
+//! `apply_edited_lyrics`, `add_note`, `add_note_at_playhead`,
+//! `update_note_content`, `available_techniques`. Plain: `select_bus`,
 //! `toggle_lyrics_panel`, `set_right_tab`, `set_lyrics_mode`,
 //! `set_lyrics_draft`, `set_lyrics_focus`, `seek`, `seek_to_lyric`,
 //! `move_clip_start_live`, `cancel_separation`, `dispose`.
@@ -101,7 +101,8 @@
 //! A call whose Dart future the screen awaits for its value returns a
 //! [`Started`]: its [`Call`] comes back in a [`Reply`] when it is done (the
 //! imports, so a multi-file drop runs one file after the other; the lyrics
-//! writes, whose editor stays open unless they landed; the technique list).
+//! and the notes' writes, whose editors stay open unless they landed; the
+//! technique list).
 //!
 //! # The controllers
 //!
@@ -769,6 +770,15 @@ pub enum Reply {
     /// [`SongPracticeDetailViewModel::apply_edited_lyrics`]) is done:
     /// whether it landed (the editor keeps its draft if not).
     LyricsSaved { call: Call, landed: bool },
+    /// A note's write ([`SongPracticeDetailViewModel::add_note`],
+    /// [`SongPracticeDetailViewModel::update_note_content`]) is done: whether
+    /// it landed (the editor stays open if not). `kept` is the take and the
+    /// note where the page still shows it all the same.
+    NoteSaved {
+        call: Call,
+        landed: bool,
+        kept: Option<(String, String)>,
+    },
     /// [`SongPracticeDetailViewModel::available_techniques`]: the library,
     /// or `None` when it could not be read.
     Techniques {
