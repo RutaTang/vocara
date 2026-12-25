@@ -1959,10 +1959,35 @@ impl MixerController {
         peaks
     }
 
+    /// Folds what is heard of every clip of `t` into `out`
+    /// ([`Self::fold_into`]): a peak under a clip on top of its own is left
+    /// out, as it is from playback (`lane_visible_spans`).
+    fn fold_lane(out: &mut [f64], timeline_ms: i64, t: &AudioTrack, gain: f64, on_timeline: bool) {
+        for (i, c) in t.clips.iter().enumerate() {
+            let above = &t.clips[i + 1..];
+            Self::fold_into(
+                out,
+                timeline_ms,
+                &c.waveform_peaks,
+                c.start_ms,
+                c.duration_ms,
+                t.volume * gain,
+                |ms| {
+                    let covers = |a: &AudioClip| {
+                        !a.audio_file_path.is_empty()
+                            && ms >= a.start_ms as f64
+                            && ms < a.end_ms() as f64
+                    };
+                    (!on_timeline || (ms >= 0.0 && ms < timeline_ms as f64))
+                        && !above.iter().any(covers)
+                },
+            );
+        }
+    }
+
     /// Folds `peaks` (spread over `duration_ms` from `start_ms`, scaled by
-    /// `vol`) into `out` by max over a `timeline_ms` timeline. `on_timeline`
-    /// skips what falls off the timeline instead of clamping it into the
-    /// first or last bin.
+    /// `vol`) into `out` by max over a `timeline_ms` timeline, those at a time
+    /// `keep` answers. One off the timeline goes into the first or last bin.
     fn fold_into(
         out: &mut [f64],
         timeline_ms: i64,
@@ -1970,7 +1995,7 @@ impl MixerController {
         start_ms: i64,
         duration_ms: i64,
         vol: f64,
-        on_timeline: bool,
+        keep: impl Fn(f64) -> bool,
     ) {
         if peaks.is_empty() || duration_ms <= 0 || vol <= 0.0 {
             return;
@@ -1979,7 +2004,7 @@ impl MixerController {
         let tl = timeline_ms as f64;
         for (i, peak) in peaks.iter().enumerate() {
             let tms = start_ms as f64 + (i as f64 + 0.5) / peaks.len() as f64 * duration_ms as f64;
-            if on_timeline && (tms < 0.0 || tms >= tl) {
+            if !keep(tms) {
                 continue;
             }
             let b = clamp_i64(floor_to_i64(tms / tl * n as f64), 0, n - 1) as usize;
@@ -2022,17 +2047,7 @@ impl MixerController {
             if !self.audible_track(host, &t, &solo) {
                 continue;
             }
-            for c in &t.clips {
-                Self::fold_into(
-                    &mut out,
-                    tl,
-                    &c.waveform_peaks,
-                    c.start_ms,
-                    c.duration_ms,
-                    t.volume * gain,
-                    false,
-                );
-            }
+            Self::fold_lane(&mut out, tl, &t, gain, false);
         }
         out
     }
@@ -2072,17 +2087,7 @@ impl MixerController {
             // Fold every clip of the take (not just the primary), so trailing
             // punched-in clips of a multi-clip take show in the master
             // envelope — matching the bus lanes.
-            for c in &t.clips {
-                Self::fold_into(
-                    &mut out,
-                    tl,
-                    &c.waveform_peaks,
-                    c.start_ms,
-                    c.duration_ms,
-                    t.volume * gain,
-                    true,
-                );
-            }
+            Self::fold_lane(&mut out, tl, &t, gain, true);
         }
         // The take being laid down isn't a track yet — fold its live envelope
         // in.
@@ -2094,7 +2099,7 @@ impl MixerController {
                 host.recording_start_ms(),
                 host.recording_duration_ms(),
                 1.0,
-                true,
+                |ms| ms >= 0.0 && ms < tl as f64,
             );
         }
 

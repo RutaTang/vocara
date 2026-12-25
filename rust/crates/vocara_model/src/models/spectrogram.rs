@@ -140,6 +140,41 @@ pub fn merge_frame_of(offset_ms: i64, sample_rate: i64, hop: i64) -> i64 {
     round_to_i64(offset_ms as f64 / 1000.0 * sample_rate as f64 / hop as f64)
 }
 
+/// Whether [part] can be laid on [lane]'s grid: it has frames, and windows
+/// and hops as long in samples (every clip's are, `AnalysisParams`). A file at
+/// another sample rate only spreads them over another time, which
+/// [`frames_over`] and [`frame_under`] turn into the lane's.
+pub(crate) fn fits_lane(part: &impl AnalysisFraming, lane: &impl AnalysisFraming) -> bool {
+    part.frames() > 0
+        && part.hop() == lane.hop()
+        && part.fft_size() == lane.fft_size()
+        && (part.sample_rate() == lane.sample_rate()
+            || (part.sample_rate() > 0 && lane.sample_rate() > 0))
+}
+
+/// How many frames of [lane]'s grid the frames of [part], which fits it
+/// ([`fits_lane`]), last.
+pub(crate) fn frames_over(part: &impl AnalysisFraming, lane: &impl AnalysisFraming) -> i64 {
+    let frames = part.frames() as i64;
+    if part.sample_rate() == lane.sample_rate() {
+        return frames;
+    }
+    (frames as f64 * lane.sample_rate() as f64 / part.sample_rate() as f64).ceil() as i64
+}
+
+/// The frame of [part] centred nearest where [lane]'s [frame] is, counted from
+/// the part's start.
+pub(crate) fn frame_under(
+    part: &impl AnalysisFraming,
+    lane: &impl AnalysisFraming,
+    frame: usize,
+) -> usize {
+    if part.sample_rate() == lane.sample_rate() {
+        return frame;
+    }
+    part.frame_at_time(lane.time_of_frame(frame as i64))
+}
+
 /// The longest lane span a merged analysis may materialize, in frames. A merge
 /// is sized by the lane SPAN, not by the audio in it, so two short clips placed
 /// hours apart — or an offset that arrived corrupt from persistence or a sync
@@ -176,33 +211,32 @@ pub struct SpectrogramPart {
 /// as silence; where clips overlap, the clip stacked
 /// above wins (the lane's later one, see `audio_track::lane_stack_order`).
 ///
-/// Parts must share [bins], [fft_size], [sample_rate] and [hop]; any part whose
-/// framing differs from the first is skipped, as are frameless parts. Returns
-/// `None` when nothing survives or when two or more parts span past
-/// [`MAX_MERGED_LANE_FRAMES`] (or past the cell budget), and a lone survivor
-/// starting at the lane origin unchanged (the very same [`Arc`]). Pure.
+/// The lane takes the framing of its first part. A clip recorded at another
+/// sample rate has frames that last another time and bins of another width: it
+/// is laid on the lane's grid, each frame the one nearest in time and each bin
+/// read between the two around its frequency. Skipped, as it was, a take of a
+/// 44.1 kHz file and a 48 kHz recording showed the one as silence. Parts of
+/// another [fft_size] or [hop], or of other [bins] at the same rate, are
+/// skipped, as are frameless parts. Returns `None` when nothing survives or
+/// when two or more parts span past [`MAX_MERGED_LANE_FRAMES`] (or past the
+/// cell budget), and a lone survivor starting at the lane origin unchanged (the
+/// very same [`Arc`]). Pure.
 pub fn merge_spectrograms(parts: &[SpectrogramPart]) -> Option<Arc<Spectrogram>> {
     debug_assert!(
         parts.iter().all(|p| p.offset_ms >= 0),
         "offsets are lane-relative and must be >= 0"
     );
-    let first = &parts.first()?.spectrogram;
     // Skip frameless parts too: they carry nothing to place, and must not
     // stretch the output span with pure gap.
+    let first = &parts.iter().find(|p| p.spectrogram.frames > 0)?.spectrogram;
     let kept: Vec<&SpectrogramPart> = parts
         .iter()
         .filter(|p| {
             let s = &p.spectrogram;
-            s.frames > 0
-                && s.bins == first.bins
-                && s.fft_size == first.fft_size
-                && s.sample_rate == first.sample_rate
-                && s.hop == first.hop
+            fits_lane(&**s, &**first)
+                && (s.bins == first.bins || s.sample_rate != first.sample_rate)
         })
         .collect();
-    if kept.is_empty() {
-        return None;
-    }
     let frame_of = |offset_ms: i64| merge_frame_of(offset_ms, first.sample_rate, first.hop);
     // A lone part at the lane origin IS the whole lane's analysis — unchanged.
     if kept.len() == 1 && frame_of(kept[0].offset_ms) == 0 {
@@ -218,7 +252,7 @@ pub fn merge_spectrograms(parts: &[SpectrogramPart]) -> Option<Arc<Spectrogram>>
     let mut min_db = f64::INFINITY;
     let mut max_db = f64::NEG_INFINITY;
     for p in &kept {
-        let end = frame_of(p.offset_ms).saturating_add(p.spectrogram.frames as i64);
+        let end = frame_of(p.offset_ms).saturating_add(frames_over(&*p.spectrogram, &**first));
         if end > total {
             total = end;
         }
@@ -251,8 +285,30 @@ pub fn merge_spectrograms(parts: &[SpectrogramPart]) -> Option<Arc<Spectrogram>>
     for i in order {
         let p = &kept[i].spectrogram;
         let at = frame_of(kept[i].offset_ms) as usize * bins;
-        let n = (p.frames * bins).min(p.db.len());
-        db[at..at + n].copy_from_slice(&p.db[..n]);
+        if p.sample_rate == first.sample_rate {
+            let n = (p.frames * bins).min(p.db.len());
+            db[at..at + n].copy_from_slice(&p.db[..n]);
+            continue;
+        }
+        // Where in the part's bins each of the lane's lies.
+        let from: Vec<f64> = (0..bins)
+            .map(|b| first.freq_of_bin(b) / p.bin_hz())
+            .collect();
+        let rows = db[at..].chunks_exact_mut(bins);
+        for (f, row) in rows.take(frames_over(&**p, &**first) as usize).enumerate() {
+            let start = frame_under(&**p, &**first, f) * p.bins;
+            let Some(column) = p.db.get(start..start + p.bins) else {
+                break;
+            };
+            for (cell, &pos) in row.iter_mut().zip(&from) {
+                let bin = pos as usize;
+                // Past the top of a file of a low rate: nothing measured.
+                *cell = column.get(bin).map_or(p.min_db as f32, |&lo| {
+                    let hi = column.get(bin + 1).copied().unwrap_or(lo);
+                    lo + (hi - lo) * pos.fract() as f32
+                });
+            }
+        }
     }
     Some(Arc::new(Spectrogram {
         frames: total as usize,

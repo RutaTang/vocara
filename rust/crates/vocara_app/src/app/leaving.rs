@@ -1,4 +1,5 @@
-//! Leaving over text typed and not saved yet: the question asked first.
+//! Leaving over text typed and not saved yet, or over a backing still being
+//! extracted: the question asked first.
 //!
 //! Every way out that loses what a page holds ([`Screen::unsaved`]) passes
 //! one of two places: a navigation that drops pages (`navigate`: a Back, a
@@ -36,30 +37,42 @@ pub(super) enum Leaving {
     Unfinished,
 }
 
-/// The question over what is `unsaved` (something): the editor's own when
-/// one alone holds text, else one naming them all. A relaunch says that it
-/// is one: it asks by itself, some time after "Update now" was pressed.
+/// The question over what is `unsaved` (something): its own when it is one
+/// alone, else one naming every editor's text and the work that would stop. A
+/// relaunch says that it is one: it asks by itself, some time after "Update
+/// now" was pressed.
 pub(super) fn question(mut unsaved: Vec<Unsaved>, leaving: &Leaving) -> ConfirmDialog {
     let relaunch = *leaving == Leaving::Relaunch;
     if unsaved.len() == 1 && !relaunch {
         return unsaved.remove(0).question;
     }
-    let edited: Vec<&str> = unsaved.iter().map(|u| u.what).collect();
-    let edits = format!(
-        "Your edits to {} have not been saved yet.",
-        and_list(&edited)
-    );
-    ConfirmDialog::new(DISCARD_TITLE)
-        .body(if relaunch {
-            // "This" would be the update.
-            format!(
-                "Vocara relaunches to install the update. {edits} Discarding them cannot be undone."
-            )
+    let mut said: Vec<String> = Vec::new();
+    if relaunch {
+        said.push("Vocara relaunches to install the update.".into());
+    }
+    let edited: Vec<&str> = unsaved.iter().filter_map(|u| u.what).collect();
+    if !edited.is_empty() {
+        let edits = and_list(&edited);
+        said.push(format!("Your edits to {edits} have not been saved yet."));
+        // "This" would be the update, or the work named after it.
+        said.push(if relaunch || edited.len() < unsaved.len() {
+            "Discarding them cannot be undone.".into()
         } else {
-            format!("{edits} This cannot be undone.")
-        })
-        .confirm_label("Discard")
-        .cancel_label("Keep editing")
+            "This cannot be undone.".into()
+        });
+    }
+    let mut work = unsaved.into_iter().filter(|u| u.what.is_none());
+    let mut asked = work.next().map(|u| u.question);
+    said.extend(asked.as_mut().and_then(|q| q.body.take()));
+    said.extend(work.filter_map(|u| u.question.body));
+    match asked {
+        // Nothing but the work.
+        Some(question) if edited.is_empty() => question,
+        _ => ConfirmDialog::new(DISCARD_TITLE)
+            .confirm_label("Discard")
+            .cancel_label("Keep editing"),
+    }
+    .body(said.join(" "))
 }
 
 /// What a quit asks before the app exits without everything saved: what

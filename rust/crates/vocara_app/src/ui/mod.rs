@@ -80,9 +80,10 @@ pub trait Screen {
         Update::none()
     }
 
-    /// The text typed on the page and neither saved nor being saved, which
-    /// goes with the page: asked about before anything drops it (a Back, a
-    /// quit). Empty when there is nothing to lose.
+    /// The text typed on the page and neither saved nor being saved, and
+    /// the long work it does, which go with the page: asked about before
+    /// anything drops it (a Back, a quit). Empty when there is nothing to
+    /// lose.
     fn unsaved(&self) -> Vec<Unsaved> {
         Vec::new()
     }
@@ -95,7 +96,8 @@ pub trait Screen {
     }
 
     /// "Discard" answered it for a quit: the page drops whatever of it the
-    /// quit would save by itself. The rest goes with the app.
+    /// quit would save by itself, and stops its work. The rest goes with the
+    /// app.
     fn discard_unsaved(&mut self, _services: &Services) -> Update<Self::Message> {
         Update::none()
     }
@@ -121,12 +123,13 @@ pub trait Screen {
     }
 }
 
-/// Text typed in one of a page's editors and not saved yet
-/// ([`Screen::unsaved`]).
+/// Text typed in one of a page's editors and not saved yet, or long work the
+/// page does ([`Screen::unsaved`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Unsaved {
-    /// What it edits, as "Your edits to … have not been saved yet" names it.
-    pub what: &'static str,
+    /// What it edits, as "Your edits to … have not been saved yet" names it;
+    /// `None` for work, which its question's body tells of.
+    pub what: Option<&'static str>,
     /// The question over it alone, as the editor's own Cancel asks it:
     /// "Discard" or "Keep editing".
     pub question: ConfirmDialog,

@@ -555,6 +555,8 @@ pub struct SettingsScreen {
     /// The save panel is up (a second tap opens no second one).
     picking: bool,
     exporting: bool,
+    /// The page left the stack.
+    closed: bool,
 
     /// The license page, while it is open over Settings.
     licenses: Option<Box<LicensesPage>>,
@@ -611,6 +613,7 @@ impl SettingsScreen {
             repairing: false,
             picking: false,
             exporting: false,
+            closed: false,
             licenses: None,
             licenses_route: None,
             closed_licenses: None,
@@ -913,13 +916,30 @@ impl SettingsScreen {
         .into()
     }
 
-    fn exported(&mut self, outcome: Exported) {
+    /// Says what became of the diagnostics' export: a failure on whichever
+    /// page is open by then.
+    fn exported(&mut self, outcome: Exported) -> Update<Message> {
         self.exporting = false;
-        self.show_toast(match outcome {
-            Exported::IntoAppStorage => DIAGNOSTICS_INTO_APP_STORAGE,
+        let mut update = Update::none();
+        let said = match outcome {
             Exported::Saved => DIAGNOSTICS_SAVED,
-            Exported::Failed => DIAGNOSTICS_FAILED,
-        });
+            Exported::IntoAppStorage | Exported::Failed => {
+                let why = match outcome {
+                    Exported::IntoAppStorage => DIAGNOSTICS_INTO_APP_STORAGE,
+                    _ => DIAGNOSTICS_FAILED,
+                };
+                update.failed.push(why.to_string());
+                why
+            }
+        };
+        self.show_toast(said);
+        update
+    }
+
+    /// Whether the page, gone from the stack, must be kept: its export has
+    /// yet to end.
+    pub fn lingers(&self) -> bool {
+        self.closed && self.exporting
     }
 }
 
@@ -1086,6 +1106,9 @@ impl Screen for SettingsScreen {
     type Message = Message;
 
     fn update(&mut self, message: Message, _services: &Services) -> Update<Message> {
+        if self.closed && !matches!(message, Message::Exported(_)) {
+            return Update::none();
+        }
         match message {
             Message::Back => Update::pop_or_go(Route::Home),
             Message::Poll => self.refresh().into(),
@@ -1154,10 +1177,7 @@ impl Screen for SettingsScreen {
             }
             Message::ExportDiagnostics => self.export_diagnostics(),
             Message::SavePathPicked(picked) => self.save_path_picked(picked),
-            Message::Exported(outcome) => {
-                self.exported(outcome);
-                Update::none()
-            }
+            Message::Exported(outcome) => self.exported(outcome),
             Message::OpenLicenses => {
                 self.licenses = Some(Box::new(LicensesPage::new()));
                 let mut route = Controller::new(PAGE_TRANSITION, PAGE_TRANSITION);
@@ -1229,9 +1249,11 @@ impl Screen for SettingsScreen {
     }
 
     /// The page left: the choices still waiting were made all the same (Dart
-    /// applied each as it was made), so they are applied. The rest of the
-    /// page's work runs out on its own; what it reports is dropped.
+    /// applied each as it was made), so they are applied on a thread of
+    /// their own, after the one in flight. The rest of the page's work runs
+    /// out on its own; what it reports is dropped, but an export's failure.
     fn dispose(&mut self, _services: &Services) {
+        self.closed = true;
         self.flush();
     }
 

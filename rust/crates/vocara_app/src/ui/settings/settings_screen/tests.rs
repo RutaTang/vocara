@@ -1427,6 +1427,34 @@ fn exporting_to(
     }
 }
 
+// A copy to a slow drive outlives the page, and what it fails of is said on
+// the one open by then.
+#[test]
+fn an_export_that_fails_once_settings_is_closed_is_said() {
+    let dir = TempDir::new().expect("a temporary folder");
+    // Into a folder that is gone by then.
+    let destination = dir.path().join("gone").join("vocara-diagnostics.txt");
+    let hooks = exporting_to(
+        destination,
+        own_log(dir.path()),
+        &Arc::new(Calls::default()),
+    );
+    let mut page = Setup::new().hooks(move |_| hooks).mount();
+    let mut export = Task::none();
+    let pick = page.send_held(Message::ExportDiagnostics);
+    for message in run_task(pick) {
+        export = page.send_held(message);
+    }
+    page.screen.dispose(&page.services);
+    assert!(page.screen.lingers());
+    let mut failed = Vec::new();
+    for message in run_task(export) {
+        failed.extend(page.screen.update(message, &page.services).failed);
+    }
+    assert_eq!(failed, [DIAGNOSTICS_FAILED]);
+    assert!(!page.screen.lingers());
+}
+
 // Dart: "Export diagnostics writes the bundle to the picked path".
 #[test]
 fn export_diagnostics_writes_the_bundle_to_the_picked_path() {
