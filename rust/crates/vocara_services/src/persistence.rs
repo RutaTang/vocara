@@ -80,8 +80,8 @@ use vocara_store::Error;
 
 use crate::audio_edit_service::trim_wav_head_in_place;
 use crate::audio_file_service::{
-    dart_int_try_parse, probe_wav, recording_placement_of, restamp_lost_header,
-    write_aligned_start_to, WavProbe,
+    dart_int_try_parse, is_unlabeled_audio, mend_recording_header, probe_wav,
+    recording_placement_of, write_aligned_start_to, WavProbe,
 };
 use crate::local_storage_service::application_support_dir;
 use crate::set_aside::{self, Recorded, SetAside};
@@ -186,7 +186,8 @@ enum RecoveryOutcome {
     /// bytes that some save already committed, or a practice that no longer
     /// exists.
     Junk,
-    /// An example whose technique is gone, or was never saved: moved out of
+    /// An example whose technique is gone, or was never saved, or a file that
+    /// is surely, or likely, a recording and cannot be read: moved out of
     /// staging for the user to be told of it ([`crate::set_aside`]).
     SetAside,
     /// The attempt could not complete — an unreadable file, a decoder
@@ -1096,9 +1097,10 @@ impl Persistence {
     /// staging file is then the ONLY copy of the take. The engine's
     /// recording writer patches the WAV header in place about once per
     /// second, so that file is a valid WAV covering the take up to the last
-    /// patch — re-attach it to its practice as a new vocal take, mirroring
-    /// the normal stop-recording finalize (waveform analysis, clip creation,
-    /// save).
+    /// patch: give it the header of all that is in it
+    /// ([`mend_recording_header`]) and re-attach it to its practice as a new
+    /// vocal take, mirroring the normal stop-recording finalize (waveform
+    /// analysis, clip creation, save).
     ///
     /// A technique's examples stream to
     /// `technique_media/<techniqueId>/recordings/<id>.wav`
@@ -1262,15 +1264,15 @@ impl Persistence {
     }
 
     /// Sets aside for the user ([`Persistence::take_set_aside`]) the
-    /// recording [f], which kept failing to recover: it holds what they sang,
-    /// and another app may read what this one could not. It went to the
-    /// trash, which empties itself, with a line in the log. A take whose
-    /// practice was deleted still does, like every take of it.
-    fn give_up(&self, f: &Path, made_for: &MadeFor) -> Result<(), AttemptError> {
+    /// recording [f], which kept failing to recover, or never could: it holds
+    /// what they sang, and another app may read what this one could not. It
+    /// went to the trash, which empties itself, with a line in the log. A
+    /// take whose practice was deleted still does, like every take of it.
+    fn give_up(&self, f: &Path, made_for: &MadeFor) -> Result<RecoveryOutcome, AttemptError> {
         let (made_as, title, homeless) = match made_for {
             MadeFor::Practice(id) => match self.db.find::<PracticeRow>(id)? {
                 Some(row) if row.deleted_at.is_none() => (Recorded::Take, Some(row.title), false),
-                _ => return Ok(()),
+                _ => return Ok(RecoveryOutcome::Junk),
             },
             MadeFor::Technique(id) => {
                 let row = self.db.find::<TechniqueRow>(id)?;
@@ -1280,8 +1282,8 @@ impl Persistence {
         };
         let root = self.assets.root();
         set_aside::set_aside(root, f, made_as, title.as_deref(), homeless)?;
-        log("one staged recording kept failing to recover; set aside for the user");
-        Ok(())
+        log("one staged recording could not be recovered; set aside for the user");
+        Ok(RecoveryOutcome::SetAside)
     }
 
     /// Recovers one staged WAV as a new vocal take of the practice, or a new
@@ -1310,9 +1312,14 @@ impl Persistence {
         // (`imports/`, `edits/`; a technique's, one level up), which the scan
         // above never enters:
         // misreviving one as a "take" would be worse than sweeping it. An
-        // empty payload (killed before the first ~1 s header patch) carries
-        // no audio worth keeping, unless the audio is there and only the
-        // header does not say so.
+        // empty payload carries no audio worth keeping.
+        //
+        // The payload is what the file holds, not what its header says, which
+        // a kill or a power cut leaves behind the audio
+        // (`mend_recording_header`). That holds for the recorder's own files
+        // alone. A name with the lane and the start in it, and a technique's
+        // recordings folder, are only ever the recorder's; the first release
+        // named imports and takes alike, and staged both here.
         //
         // An UNREADABLE file is not junk. `probe_wav` answers None only for
         // shape (too short / wrong layout / not PCM / gone) and FAILS on any
@@ -1322,11 +1329,7 @@ impl Persistence {
         // happened would sweep the only copy of a crashed take into the
         // trash, where the 30-day prune eventually deletes it — and no later
         // boot rescans the trash.
-        restamp_lost_header(file)?;
-        if !is_recorder_shaped(probe_wav(file)?) {
-            return Ok(RecoveryOutcome::Junk);
-        }
-
+        //
         // Bytes already referenced by a completed save → a normal leftover,
         // not an orphaned take (this is also what makes a re-run after a
         // mid-recovery crash a no-op instead of a duplicate take). Asked
@@ -1350,10 +1353,33 @@ impl Persistence {
                 restored = Some(imported);
             }
         }
-        let (hashes, i) = prefetched;
-        let hash = match (restored, hashes.of(i)) {
-            (Some(hash), _) | (None, Some(hash)) => hash,
-            (None, None) => AssetStore::sha256_of_file(file)?,
+        let mut hash = match restored {
+            None if is_recorder_shaped(probe_wav(file)?) => {
+                let (hashes, i) = prefetched;
+                Some(match hashes.of(i) {
+                    Some(hash) => hash,
+                    None => AssetStore::sha256_of_file(file)?,
+                })
+            }
+            restored => restored,
+        };
+        // Asked of the bytes as they are before the header is mended: an
+        // earlier build saved them so, and ended before it deleted them here.
+        let saved = |hash: &Option<String>| hash.as_ref().is_some_and(|h| referenced.contains(h));
+        if !saved(&hash) {
+            let recorders = match made_for {
+                MadeFor::Practice(_) => recording_placement_of(&file.to_string_lossy()).is_some(),
+                MadeFor::Technique(_) => true,
+            };
+            if recorders && mend_recording_header(file)? {
+                hash = Some(AssetStore::sha256_of_file(file)?);
+            } else if hash.is_none() && is_unlabeled_audio(file, recorders)? {
+                // Its rate and its format would be a guess.
+                return self.give_up(file, made_for);
+            }
+        }
+        let Some(hash) = hash else {
+            return Ok(RecoveryOutcome::Junk);
         };
         if referenced.contains(&hash) {
             self.note_pooled(file, &hash);

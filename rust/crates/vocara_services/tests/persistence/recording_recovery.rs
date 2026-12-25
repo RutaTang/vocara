@@ -1202,13 +1202,10 @@ fn an_orphan_of_a_deleted_or_unknown_practice_is_left_for_the_sweep() {
 fn empty_unparseable_and_non_recording_files_are_never_recovered() {
     let m = Memory::new();
     let practice = create_practice(&m);
-    // Killed before the first header patch: valid WAV, zero data bytes.
-    let empty = stage_orphan(
-        &m.root,
-        &practice.id,
-        &with_unpatched_tail(mono_wav(0), 48_000),
-        None,
-    );
+    // Killed before a sample was written: valid WAV, zero data bytes.
+    let empty = stage_orphan(&m.root, &practice.id, &mono_wav(0), None);
+    let name = format!("{}~{}~0.wav", new_id(), new_id());
+    let empty_take = stage_orphan(&m.root, &practice.id, &recorded(0), Some(&name));
     // Not a WAV at all.
     let garbage = stage_orphan(&m.root, &practice.id, &(0..128u8).collect::<Vec<_>>(), None);
     // A stereo file (an import, not something the recorder writes): flip the
@@ -1219,35 +1216,122 @@ fn empty_unparseable_and_non_recording_files_are_never_recovered() {
 
     assert_eq!(recover(&m, &fake_analyze()), 0);
     assert!(reload(&m, &practice.id).vocal_tracks.is_empty());
-    for f in [&empty, &garbage, &stereo] {
+    for f in [&empty, &empty_take, &garbage, &stereo] {
         assert!(f.exists()); // untouched, then swept
     }
     m.assets().sweep_staging(&HashSet::new(), &HashSet::new());
-    for f in [&empty, &garbage, &stereo] {
+    for f in [&empty, &empty_take, &garbage, &stereo] {
         assert!(!f.exists());
     }
 }
 
-/// A power cut can lose the header's writes and keep the audio's: the take
-/// went to the trash as one that never got going.
+/// A kill leaves the header up to a second behind the audio, and a power cut
+/// by as much as it lost of the header's writes, all of them at worst: the
+/// take ended where the header did, or went to the trash.
 #[test]
-fn a_take_whose_header_never_reached_the_disk_is_recovered_whole() {
+fn a_take_whose_header_is_behind_its_audio_or_lost_is_recovered_whole() {
+    let whole = recorded(120_000);
+    let audio = whole.len();
+    let mut no_header = whole.clone();
+    no_header[..44].fill(0);
+    let mut in_a_sample = with_header_at(whole.clone(), 96_000);
+    in_a_sample.extend([7u8; 3]);
+    for (what, left) in [
+        ("a second behind", with_header_at(whole.clone(), 72_000)),
+        ("killed inside a sample's write", in_a_sample),
+        ("sizes never written", with_header_at(whole.clone(), 0)),
+        ("no header", no_header),
+    ] {
+        let m = Memory::new();
+        let practice = create_practice(&m);
+        let name = format!("{}~{}~0.wav", new_id(), new_id());
+        stage_orphan(&m.root, &practice.id, &left, Some(&name));
+
+        assert_eq!(recover(&m, &fake_analyze()), 1, "{what}");
+
+        let after = reload(&m, &practice.id);
+        let clip = after.vocal_tracks[0].primary_clip().unwrap();
+        let kept = fs::read(&clip.audio_file_path).unwrap();
+        assert!(kept[..audio] == whole, "{what}");
+        assert_eq!(kept.len(), left.len(), "{what}");
+    }
+}
+
+/// The first release staged imports beside its recordings, named alike.
+#[test]
+fn what_follows_the_audio_of_a_file_that_may_be_an_import_does_not_become_sound() {
     let m = Memory::new();
     let practice = create_practice(&m);
-    let whole = mono_wav(96_000);
-    let mut lost = whole.clone();
-    lost[4..8].copy_from_slice(&36u32.to_le_bytes());
-    lost[40..44].copy_from_slice(&0u32.to_le_bytes());
-    // Cut off inside a sample.
-    lost.push(7);
-    stage_orphan(&m.root, &practice.id, &lost, None);
+    let mut import = recorded(4800);
+    import.extend(*b"LIST\x1a\0\0\0INFOISFT\x0e\0\0\0Lavf61.7.100\0\0");
+    let riff = import.len() as u32 - 8;
+    import[4..8].copy_from_slice(&riff.to_le_bytes());
+    stage_orphan(&m.root, &practice.id, &import, None);
 
     assert_eq!(recover(&m, &fake_analyze()), 1);
 
     let after = reload(&m, &practice.id);
     let clip = after.vocal_tracks[0].primary_clip().unwrap();
-    let kept = fs::read(&clip.audio_file_path).unwrap();
-    assert_eq!(kept[..whole.len()], whole);
+    assert!(fs::read(&clip.audio_file_path).unwrap() == import);
+}
+
+/// What it would be read as is a guess where its name does not say that this
+/// recorder wrote it.
+#[test]
+fn a_recording_without_a_header_that_may_not_be_the_recorders_is_set_aside() {
+    let m = Memory::new();
+    let practice = create_practice(&m);
+    let mut lost = recorded(60_000);
+    lost[..44].fill(0);
+    let staged = stage_orphan(&m.root, &practice.id, &lost, None);
+    // Nothing to speak of in it.
+    let short = stage_orphan(&m.root, &practice.id, &lost[..40_000], None);
+    // Certainly a recording, and no header a recorder writes.
+    let mut torn = recorded(60_000);
+    torn[20..36].fill(9);
+    let name = format!("{}~{}~0.wav", new_id(), new_id());
+    let ours = stage_orphan(&m.root, &practice.id, &torn, Some(&name));
+
+    assert_eq!(recover(&m, &fake_analyze()), 0);
+
+    assert!(reload(&m, &practice.id).vocal_tracks.is_empty());
+    assert!(!staged.exists() && !ours.exists());
+    assert!(short.exists());
+    let kept = m.take_set_aside();
+    let mut bytes: Vec<Vec<u8>> = kept.iter().map(|k| fs::read(&k.path).unwrap()).collect();
+    bytes.sort();
+    assert!(bytes == [lost, torn]);
+    for one in &kept {
+        assert_eq!((one.made_as, one.homeless), (Recorded::Take, false));
+        assert_eq!(one.title.as_ref(), Some(&practice.title));
+    }
+}
+
+/// The bytes that were saved are those of the header a crash left: an earlier
+/// build recovered them as they were, and ended before it deleted the file.
+/// Or the save was a stop's, and it is the staging copy that a power cut took
+/// the header of.
+#[test]
+fn a_saved_take_does_not_come_back_with_a_better_header() {
+    let m = Memory::new();
+    let practice = create_practice(&m);
+    let behind = with_header_at(recorded(120_000), 48_000);
+    let copy = m.root.join("saved.wav");
+    write(&copy, &behind);
+    let whole = m.root.join("stopped.wav");
+    write(&whole, &recorded(72_000));
+    let version = practice.active_version().map(|v| v.id.clone());
+    let saved = [&copy, &whole].map(|f| take_over(&text(f), "Take", version.as_deref()));
+    m.song_repo()
+        .save_practice(&with_takes(&practice, saved.into()))
+        .unwrap();
+    for left in [behind, with_header_at(recorded(72_000), 48_000)] {
+        let name = format!("{}~{}~0.wav", new_id(), new_id());
+        stage_orphan(&m.root, &practice.id, &left, Some(&name));
+    }
+
+    assert_eq!(recover(&m, &fake_analyze()), 0);
+    assert_eq!(reload(&m, &practice.id).vocal_tracks.len(), 2);
 }
 
 #[test]

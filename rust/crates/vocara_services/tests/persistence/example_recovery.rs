@@ -54,8 +54,8 @@ fn an_example_no_save_took_comes_back_on_the_technique_it_was_made_for() {
     let twang = create_technique(&m, "Twang");
     let belt = create_technique(&m, "Belt");
     // Killed while it recorded: samples past what the header covers.
-    let mut cut_off = mono_wav(4800);
-    cut_off.extend([7u8; 120]);
+    let whole = recorded(60_000);
+    let cut_off = with_header_at(whole.clone(), 48_000);
     let recording = record_example(&m.root, &twang.id, &cut_off);
     let stopped = record_example(&m.root, &twang.id, &mono_wav(2400));
 
@@ -75,7 +75,7 @@ fn an_example_no_save_took_comes_back_on_the_technique_it_was_made_for() {
             &example.path
         ));
     }
-    assert_eq!(fs::read(&after.media[0].path).unwrap(), cut_off);
+    assert!(fs::read(&after.media[0].path).unwrap() == whole);
     assert!(!recording.exists());
     assert!(!stopped.exists());
 }
