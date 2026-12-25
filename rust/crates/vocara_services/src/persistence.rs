@@ -27,7 +27,9 @@
 //! 9. Clear waveform scratch.
 //! 10. Gate open: drop the pre-migration backup, then, under the write gate
 //!     held exclusively, sweep staging, unreferenced assets, orphan pool
-//!     files and the trash, and compact the oplog.
+//!     files and the trash, and compact the oplog. The recovery and each
+//!     sweep that has something to move first look for damage
+//!     ([`LibraryCheck`]), and move nothing in a damaged library.
 //! 11. Hand the lock back to shared.
 //!
 //! Every call blocks its caller (Dart awaited them); the app runs them off
@@ -53,6 +55,7 @@ use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::id::new_id;
 use vocara_model::util::{dart_path, dart_string};
 use vocara_store::db::durable_fs::{self, DurableFs, SystemDurableFs};
+use vocara_store::db::library_check::LibraryCheck;
 use vocara_store::db::library_lock::{FixedGuard, HeldBy, LibraryGuard, LibraryLock};
 use vocara_store::db::rows::{PracticeRow, TechniqueRow};
 use vocara_store::db::safe_migrator::SafeMigrator;
@@ -234,7 +237,7 @@ impl AttemptError {
 /// (Dart logged `e.runtimeType`).
 fn store_error_kind(e: &Error) -> &'static str {
     match e {
-        Error::Sqlite(_) => "SqliteException",
+        Error::Sqlite(_) | Error::Damaged(_) => "SqliteException",
         Error::Io(_) => "FileSystemException",
         Error::InvalidData(_) => "InvalidDataException",
         Error::InvalidArgument(_) => "ArgumentError",
@@ -739,7 +742,12 @@ impl Persistence {
         // remain best-effort and never block launch.
         let mut sweep_gate_open = false;
         let analyze = analyze.unwrap_or_else(default_analyzer);
-        match probe_db_readable(&db).and_then(|()| persistence.recover_staged_recordings(&analyze))
+        // Answered reads are not enough: a damaged table can answer them all
+        // and have lost rows. Whatever moves or deletes a file checks that
+        // first, once for all of the boot.
+        let check = LibraryCheck::new(&db);
+        match probe_db_readable(&db)
+            .and_then(|()| persistence.recover_staged_recordings_in(&check, &analyze))
         {
             Ok(_) => sweep_gate_open = true,
             Err(e) => log(&format!(
@@ -755,13 +763,18 @@ impl Persistence {
         waveform_service::sweep_scratch(dir);
         if sweep_gate_open {
             // A migration's rollback copy has served its purpose once the
-            // migrated database has answered real reads and recovery ran on
-            // it. Kept on any boot that got less far.
-            if let Err(e) = migrator.discard_backup(&db_path) {
-                log(&format!(
-                    "pre-migration backup not discarded ({})",
-                    store_error_kind(&e)
-                ));
+            // migrated database has answered real reads, recovery ran on it
+            // and it is whole. Kept on any boot that got less far.
+            if dir.join(SafeMigrator::BAK_NAME).is_file() {
+                let discarded = check
+                    .passed()
+                    .and_then(|()| migrator.discard_backup(&db_path));
+                if let Err(e) = discarded {
+                    log(&format!(
+                        "pre-migration backup not discarded ({})",
+                        store_error_kind(&e)
+                    ));
+                }
             }
             // The whole boot maintenance pass holds the write gate
             // exclusively. Nothing user-facing is running yet, so this is
@@ -770,15 +783,16 @@ impl Persistence {
             // repair_library follows on a live store).
             persistence
                 .write_gate()
-                .exclusive(|| persistence.boot_maintenance());
+                .exclusive(|| persistence.boot_maintenance(&check));
         }
         Ok(persistence)
     }
 
     /// The boot maintenance pass [`Persistence::open`] runs under the write
     /// gate once the sweep gate is open. Each step is best-effort: a failure
-    /// is logged and never blocks launch.
-    fn boot_maintenance(&self) {
+    /// is logged and never blocks launch. Those that move or delete files share
+    /// [check], and on a damaged library do neither.
+    fn boot_maintenance(&self, check: &LibraryCheck<'_>) {
         // Reclaim staging leftovers: after a save, a recording/import has
         // been copied into the content-addressed pool and its working file
         // under audio/ or technique_media/ is an orphan (nothing persistent
@@ -787,15 +801,18 @@ impl Persistence {
         // whose recovery ATTEMPT failed are kept for a retry next boot (see
         // recover_staged_recordings) instead of being funneled to trash by
         // one environment-wide analyzer failure.
-        self.assets
-            .sweep_staging(&self.recovery_retry_paths(), &self.pooled_staging_paths());
+        self.assets.sweep_staging_in(
+            check,
+            &self.recovery_retry_paths(),
+            &self.pooled_staging_paths(),
+        );
         // Reclaim pooled bytes for assets no live clip/media/practice
         // references any more (removed takes, replaced accompaniment, deleted
         // examples). Derives the refcount from a query, so it's safe to run
         // at startup when nothing is in flight.
-        if let Err(e) = self
-            .assets
-            .sweep_unreferenced(AssetStore::DEFAULT_SWEEP_MIN_AGE)
+        if let Err(e) =
+            self.assets
+                .sweep_unreferenced_in(check, AssetStore::DEFAULT_SWEEP_MIN_AGE, None)
         {
             log(&format!(
                 "sweepUnreferenced failed ({})",
@@ -804,7 +821,7 @@ impl Persistence {
         }
         // Reclaim pool files left with no asset row at all (a crash between
         // the pool write and the asset-row commit).
-        if let Err(e) = self.assets.sweep_orphan_pool_files() {
+        if let Err(e) = self.assets.sweep_orphan_pool_files_in(check) {
             log(&format!(
                 "sweepOrphanPoolFiles failed ({})",
                 store_error_kind(&e)
@@ -813,7 +830,10 @@ impl Persistence {
         // The sweeps above park reclaimed files in the asset trash rather
         // than unlinking them; age trash out ONLY after a fully healthy boot,
         // so a sick boot can never shorten the recovery window.
-        if let Err(e) = self.assets.prune_trash(AssetStore::DEFAULT_TRASH_RETENTION) {
+        if let Err(e) = self
+            .assets
+            .prune_trash_in(check, AssetStore::DEFAULT_TRASH_RETENTION)
+        {
             log(&format!("pruneTrash failed ({})", store_error_kind(&e)));
         }
         // Compact the durability ledger: production attaches no sync
@@ -965,6 +985,10 @@ impl Persistence {
 
     fn repair_pass(&self) -> Result<RepairReport, Error> {
         self.write_gate().exclusive(|| {
+            // The rows a damaged library has lost would make violations of
+            // those that name them, and leftovers of their files.
+            let check = LibraryCheck::new(&self.db);
+            check.passed()?;
             let checker = IntegrityChecker::new(self.db.clone(), self.writer.clone());
             let found = checker.check()?;
             // One transaction around the whole repair fixpoint, exactly like
@@ -987,8 +1011,10 @@ impl Persistence {
             let swept = if reclaim {
                 let swept = self
                     .assets
-                    .sweep_unreferenced(AssetStore::DEFAULT_SWEEP_MIN_AGE)
-                    .and_then(|tombstoned| Ok(tombstoned + self.assets.sweep_orphan_pool_files()?));
+                    .sweep_unreferenced_in(&check, AssetStore::DEFAULT_SWEEP_MIN_AGE, None)
+                    .and_then(|tombstoned| {
+                        Ok(tombstoned + self.assets.sweep_orphan_pool_files_in(&check)?)
+                    });
                 self.guard.release_exclusive();
                 swept?
             } else {
@@ -1146,13 +1172,28 @@ impl Persistence {
     ///    deletes it — the take can never be attached twice.
     ///
     /// Fails (closing [`Persistence::open`]'s sweep gate) only when the pass
-    /// as a whole cannot run: the referenced hashes cannot be read, or the
-    /// staging tree cannot be listed. A single file's failure holds that
-    /// file back instead.
+    /// as a whole cannot run: the referenced hashes cannot be read, the
+    /// staging tree cannot be listed, or there is something in it and the
+    /// library is damaged. A take recovered into that one would leave its
+    /// staging file for a row that a restored library does not have. A single
+    /// file's failure holds that file back instead.
     pub fn recover_staged_recordings(&self, analyze: &WavAnalyzer) -> Result<usize, Error> {
+        self.recover_staged_recordings_in(&LibraryCheck::new(&self.db), analyze)
+    }
+
+    /// [`Persistence::recover_staged_recordings`] as one step of a pass that
+    /// shares the look at the library [check].
+    fn recover_staged_recordings_in(
+        &self,
+        check: &LibraryCheck<'_>,
+        analyze: &WavAnalyzer,
+    ) -> Result<usize, Error> {
         lock(&self.recovery_retry_paths).clear();
         lock(&self.pooled_staging_paths).clear();
         let staged = self.staged_recordings()?;
+        if !staged.is_empty() {
+            check.passed()?;
+        }
 
         // Content hashes referenced by any clip / technique-media /
         // separation row, live or tombstoned — see referenced_content_hashes

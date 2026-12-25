@@ -3,6 +3,7 @@
 
 pub mod asset_store;
 pub mod durable_fs;
+pub mod library_check;
 pub mod library_lock;
 pub mod rows;
 pub mod safe_migrator;

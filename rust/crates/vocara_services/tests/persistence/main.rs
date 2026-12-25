@@ -11,6 +11,7 @@
 #![cfg(unix)]
 
 mod boot_safety;
+mod damaged_library;
 mod example_recovery;
 mod migration_backup;
 mod recording_recovery;

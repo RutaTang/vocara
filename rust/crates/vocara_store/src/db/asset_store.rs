@@ -27,6 +27,7 @@ use vocara_model::util::id::new_id;
 
 use crate::dart;
 use crate::db::durable_fs::{self, DurableFs, SystemDurableFs};
+use crate::db::library_check::LibraryCheck;
 use crate::db::rows::AssetRow;
 use crate::db::write_gate::WriteGate;
 use crate::db::AppDatabase;
@@ -1017,6 +1018,26 @@ impl AssetStore {
     /// pool copy is the take, and a second one kept for 30 days doubled
     /// every recording's footprint.
     pub fn sweep_staging(&self, keep: &HashSet<String>, discard: &HashSet<String>) {
+        self.sweep_staging_in(&LibraryCheck::new(&self.db), keep, discard);
+    }
+
+    /// [`AssetStore::sweep_staging`] as one step of a pass that shares the
+    /// look at the library [check]: what is not to be kept was judged by it.
+    pub fn sweep_staging_in(
+        &self,
+        check: &LibraryCheck<'_>,
+        keep: &HashSet<String>,
+        discard: &HashSet<String>,
+    ) {
+        let trees = ["audio", "technique_media"].map(|name| self.root.join(name));
+        let holds_files = |tree: &PathBuf| {
+            list_recursive(tree).is_ok_and(|mut all| {
+                all.any(|e| !matches!(e, Ok(e) if e.kind == EntityKind::Directory))
+            })
+        };
+        if trees.iter().any(holds_files) && check.passed().is_err() {
+            return;
+        }
         // Files whose bytes the pool provably holds go for good, with their
         // hash record; the trash is for what nothing else holds a copy of.
         for path in discard {
@@ -1027,8 +1048,8 @@ impl AssetStore {
                 let _ = fs::remove_file(f);
             }
         }
-        for name in ["audio", "technique_media"] {
-            let _ = self.sweep_staging_tree(&self.root.join(name), keep);
+        for tree in &trees {
+            let _ = self.sweep_staging_tree(tree, keep);
         }
     }
 
@@ -1156,6 +1177,9 @@ impl AssetStore {
     /// reclaimed after the commit, as before: a crash in between leaves pool
     /// files no live row owns, which [`AssetStore::sweep_orphan_pool_files`]
     /// reclaims.
+    ///
+    /// Fails, sweeping nothing, when there is something to sweep and the
+    /// library is damaged (see [`LibraryCheck`]).
     pub fn sweep_unreferenced(&self, min_age: Duration) -> Result<usize> {
         self.sweep_unreferenced_with(min_age, None)
     }
@@ -1167,6 +1191,18 @@ impl AssetStore {
     /// window the atomic re-verification protects.
     pub fn sweep_unreferenced_with(
         &self,
+        min_age: Duration,
+        debug_before_tombstone: Option<&mut dyn FnMut(&str)>,
+    ) -> Result<usize> {
+        let check = LibraryCheck::new(&self.db);
+        self.sweep_unreferenced_in(&check, min_age, debug_before_tombstone)
+    }
+
+    /// [`AssetStore::sweep_unreferenced_with`] as one step of a pass that
+    /// shares the look at the library [check].
+    pub fn sweep_unreferenced_in(
+        &self,
+        check: &LibraryCheck<'_>,
         min_age: Duration,
         mut debug_before_tombstone: Option<&mut dyn FnMut(&str)>,
     ) -> Result<usize> {
@@ -1262,6 +1298,7 @@ impl AssetStore {
         if candidates.is_empty() {
             return Ok(0);
         }
+        check.passed()?;
 
         // Each tombstone UPDATE and its oplog entry MUST commit together (a
         // row mutation and its journal entry in the SAME transaction),
@@ -1517,8 +1554,15 @@ impl AssetStore {
     /// its user): it neither trips the fuse nor is kept by it.
     ///
     /// Meant to run at startup when nothing is in flight. Best-effort;
-    /// returns the count removed.
+    /// returns the count removed. Fails, removing nothing, when there is
+    /// something to remove and the library is damaged (see [`LibraryCheck`]).
     pub fn sweep_orphan_pool_files(&self) -> Result<usize> {
+        self.sweep_orphan_pool_files_in(&LibraryCheck::new(&self.db))
+    }
+
+    /// [`AssetStore::sweep_orphan_pool_files`] as one step of a pass that
+    /// shares the look at the library [check].
+    pub fn sweep_orphan_pool_files_in(&self, check: &LibraryCheck<'_>) -> Result<usize> {
         let pool = self.root.join("assets");
         if !pool.is_dir() {
             return Ok(0);
@@ -1596,6 +1640,7 @@ impl AssetStore {
                 // Transient copy artifact from a crashed import — never a
                 // valid pool file, but trash it anyway (uniform
                 // no-hard-delete policy).
+                check.passed()?;
                 if self.move_to_trash(&e.path) {
                     removed += 1;
                 }
@@ -1617,6 +1662,7 @@ impl AssetStore {
                     }
                 }
             }
+            check.passed()?;
             if self.move_to_trash(&e.path) {
                 removed += 1;
             }
@@ -1668,8 +1714,15 @@ impl AssetStore {
     /// Deliberately called by NOTHING in this store: the boot sequence wires
     /// it to run once AFTER a successful store open, so trash only ages out
     /// on a boot that proved the database (and with it the pool's ownership
-    /// info) is healthy.
+    /// info) is healthy. It fails, deleting nothing, when there is something
+    /// to delete and the library is damaged (see [`LibraryCheck`]).
     pub fn prune_trash(&self, retention: Duration) -> Result<usize> {
+        self.prune_trash_in(&LibraryCheck::new(&self.db), retention)
+    }
+
+    /// [`AssetStore::prune_trash`] as one step of a pass that shares the look
+    /// at the library [check].
+    pub fn prune_trash_in(&self, check: &LibraryCheck<'_>, retention: Duration) -> Result<usize> {
         let dir = self.trash_dir();
         if !dir.is_dir() {
             return Ok(0);
@@ -1690,6 +1743,7 @@ impl AssetStore {
             if stamp_ms >= cutoff_ms {
                 continue;
             }
+            check.passed()?;
             if delete_recursive(&e.path).is_ok() {
                 removed += 1;
             }
