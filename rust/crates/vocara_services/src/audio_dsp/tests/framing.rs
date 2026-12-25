@@ -230,3 +230,62 @@ fn a_lane_of_two_sample_rates_reads_every_clips_tone_where_it_sounds() {
         }
     }
 }
+
+// A take merged of a 44.1 kHz import and a 48 kHz recording: whichever comes
+// first, the other's pitch, loudness and spectrogram read as they do alone,
+// where they read as silence.
+#[test]
+fn a_lane_of_two_sample_rates_reads_both_clips() {
+    let tone = |rate: i64, hz: f64| {
+        let samples: Vec<f32> = (0..2 * rate)
+            .map(|i| (0.3 * (2.0 * PI * hz * i as f64 / rate as f64).sin()) as f32)
+            .collect();
+        let params = AnalysisParams::default();
+        (
+            Arc::new(compute_voice_metrics(&samples, rate, params)),
+            Arc::new(compute_spectrogram(&samples, rate, params)),
+        )
+    };
+    let tones = [tone(44_100, 220.0), tone(48_000, 330.0)];
+    for order in [[0, 1], [1, 0]] {
+        let parts = order.into_iter().zip([0, 3000]);
+        let metrics: Vec<_> = parts
+            .clone()
+            .map(|(i, offset_ms)| VoiceMetricsPart {
+                offset_ms,
+                metrics: Arc::clone(&tones[i].0),
+            })
+            .collect();
+        let spectrograms: Vec<_> = parts
+            .map(|(i, offset_ms)| SpectrogramPart {
+                offset_ms,
+                spectrogram: Arc::clone(&tones[i].1),
+            })
+            .collect();
+        let m = merge_voice_metrics(&metrics).expect("merges");
+        let s = merge_spectrograms(&spectrograms).expect("merges");
+        assert_eq!(m.frames, s.frames);
+        for (i, start) in order.into_iter().zip([0.0, 3.0]) {
+            let alone = &tones[i].0;
+            let hz = [220.0, 330.0][i];
+            for at in [0.2, 1.0, 1.8] {
+                let (f, own) = (m.frame_at_time(start + at), alone.frame_at_time(at));
+                let what = format!("{hz} Hz at {at} s of {order:?}");
+                assert_close(f64::from(m.f0[f]), hz, 1.0, &what);
+                assert_close(
+                    f64::from(m.loudness[f]),
+                    f64::from(alone.loudness[own]),
+                    0.5,
+                    &what,
+                );
+                let column = s.column_at_time(start + at);
+                let peak = (0..s.bins)
+                    .max_by(|a, b| column[*a].total_cmp(&column[*b]))
+                    .expect("bins");
+                assert_close(s.freq_of_bin(peak), hz, 1.5 * s.bin_hz(), &what);
+            }
+        }
+        // And silence between them.
+        assert!(m.f0[m.frame_at_time(2.5)].is_nan());
+    }
+}

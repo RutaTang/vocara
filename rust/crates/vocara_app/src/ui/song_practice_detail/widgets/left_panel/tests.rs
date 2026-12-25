@@ -27,6 +27,7 @@ use vocara_model::util::dart_num::pow_f64;
 
 use super::*;
 use crate::ui::core::theme;
+use crate::ui::core::widgets::pan_zoom::testing as pan_zoom;
 use crate::ui::core::widgets::studio_controls::studio_fader;
 use crate::ui::song_practice_detail::widgets::live_ui::{move_to, press, release, LiveUi};
 use crate::ui::song_practice_detail::widgets::track_context_menu::{MAIN_OUTPUT, UNFED_BUS};
@@ -37,6 +38,14 @@ const WINDOW: Size = Size {
     width: 1440.0,
     height: 1200.0,
 };
+
+/// The least height of a body that a strip with nothing to send to fits, and
+/// how much taller the rows of a send make it.
+const NO_SENDS_FIT: f32 = IDENTITY_HEIGHT
+    + (HAIRLINE_HEIGHT + 2.0 * ROUTING_PADDING + height::CONTROL)
+    + FOOTER_HEIGHT
+    + MIN_FX_HEIGHT;
+const SEND_ROW: f32 = height::CONTROL + ROUTING_SPACING;
 
 /// The strip's content width: the panel less its 1 px right border.
 const CONTENT_W: f32 = PANEL_WIDTH - 1.0;
@@ -122,14 +131,32 @@ impl Vm {
 
     /// The panel at the window's top-left, with an empty FX slot.
     fn view(&self) -> Element<'_, Message> {
-        self.view_with(|| Space::new().width(Length::Fill).height(Length::Fill).into())
+        self.view_with(|scrolls| {
+            Space::new()
+                .width(Length::Fill)
+                .height(fx_height(scrolls))
+                .into()
+        })
     }
 
-    fn view_with<'a>(&'a self, fx: impl Fn() -> Element<'a, Message> + 'a) -> Element<'a, Message> {
-        let panel = left_panel(self.inspector(), move |_| fx(), id);
+    fn view_with<'a>(
+        &'a self,
+        fx: impl Fn(bool) -> Element<'a, Message> + 'a,
+    ) -> Element<'a, Message> {
+        let panel = left_panel(self.inspector(), fx, id);
         container(panel)
             .height(self.height.map_or(Length::Fill, Length::Fixed))
             .into()
+    }
+}
+
+/// How tall an FX panel stands: as its room is where its list scrolls by
+/// itself, else (in a strip that scrolls) as its list.
+fn fx_height(scrolls: bool) -> Length {
+    if scrolls {
+        Length::Fill
+    } else {
+        Length::Fixed(400.0)
     }
 }
 
@@ -323,10 +350,10 @@ fn output_stands_as_far_under_what_it_follows_in_a_short_strip_as_in_a_tall_one(
     };
     let lone = bus("a", "Reverb");
     // The FX panel, a line at its bottom.
-    fn fx<'a>() -> Element<'a, Message> {
+    fn fx<'a>(scrolls: bool) -> Element<'a, Message> {
         container(studio_text("Last effect"))
             .width(Length::Fill)
-            .height(Length::Fill)
+            .height(fx_height(scrolls))
             .align_y(Vertical::Bottom)
             .into()
     }
@@ -357,11 +384,12 @@ fn output_stands_as_far_under_what_it_follows_in_a_short_strip_as_in_a_tall_one(
             };
             seen("Output").y - (seen(last).y + seen(last).height)
         };
-        let tall = gap(MIN_PINNED_HEIGHT);
+        // Three rows of sends fit there; without any a strip is short below.
+        let tall = gap(NO_SENDS_FIT + 3.0 * SEND_ROW);
         for height in [
-            MIN_PINNED_HEIGHT - 1.0,
-            MIN_PINNED_HEIGHT - 16.0,
-            300.0,
+            NO_SENDS_FIT - 1.0,
+            NO_SENDS_FIT - 16.0,
+            200.0,
             MIN_FOOTER_PINNED_HEIGHT,
         ] {
             assert_eq!(gap(height), tall, "{last} at {height}");
@@ -370,7 +398,7 @@ fn output_stands_as_far_under_what_it_follows_in_a_short_strip_as_in_a_tall_one(
 }
 
 // A short strip kept a backing's note in a box 120 px tall over a blank
-// band, and the note jumped as the strip grew past 420 px.
+// band, and the note jumped as the strip grew tall.
 #[test]
 fn a_backings_note_stands_in_the_middle_of_its_room_in_a_short_strip_too() {
     let mut backing = vocal("acc");
@@ -380,9 +408,10 @@ fn a_backings_note_stands_in_the_middle_of_its_room_in_a_short_strip_too() {
         vm.height = Some(HEADER_HEIGHT + height);
         bounds(&mut ui(), &vm, "Backing track plays dry, with no effects.").y
     };
-    let tall = note(MIN_PINNED_HEIGHT);
-    for height in [MIN_PINNED_HEIGHT - 1.0, 360.0, 300.0] {
-        let shorter = MIN_PINNED_HEIGHT - height;
+    let fits = IDENTITY_HEIGHT + IDENTITY_END + FOOTER_HEIGHT + MIN_FX_HEIGHT;
+    let tall = note(fits);
+    for shorter in [1.0, 10.0, MIN_FX_HEIGHT - DRY_HEIGHT] {
+        let height = fits - shorter;
         assert_eq!(note(height), tall - shorter / 2.0, "at {height}");
     }
 }
@@ -398,12 +427,17 @@ fn the_strip_keeps_its_scroll_position_as_its_layout_changes() {
             .buses(vec![bus("a", "Reverb")])
             .height(HEADER_HEIGHT + body)
     };
-    // An FX list longer than its room, which scrolls in it.
-    fn fx<'a>() -> Element<'a, Message> {
+    // An FX list longer than its room, which scrolls in it, or lies whole in
+    // a strip that scrolls.
+    fn fx<'a>(scrolls: bool) -> Element<'a, Message> {
         let list = iced::widget::column![studio_text("First effect"), Space::new().height(2000)];
         scrollable(list)
             .width(Length::Fill)
-            .height(Length::Fill)
+            .height(if scrolls {
+                Length::Fill
+            } else {
+                Length::Shrink
+            })
             .into()
     }
     let turn = |ui: &mut LiveUi, body: f32, lines: f32| {
@@ -419,7 +453,9 @@ fn the_strip_keeps_its_scroll_position_as_its_layout_changes() {
         // As drawn: a text's bounds are where it would be, unscrolled.
         seen.map(|seen| (whole.y, seen.y, seen.height))
     };
-    let short = MIN_PINNED_HEIGHT - 60.0;
+    // It has an empty send slot.
+    let fits = NO_SENDS_FIT + SEND_ROW;
+    let short = fits - 60.0;
     let mut ui = LiveUi::new(WINDOW);
     let at_first = y(&mut ui, short, "Take 1").expect("at the top");
     // Over the identity block: the strip, not the list.
@@ -429,18 +465,30 @@ fn the_strip_keeps_its_scroll_position_as_its_layout_changes() {
     assert_ne!(y(&mut ui, short, "Take 1"), Some(at_first), "scrolled");
     // Tall, with nothing to scroll, and back; then too short for its footer,
     // and back.
-    for other in [MIN_PINNED_HEIGHT + 100.0, MIN_FOOTER_PINNED_HEIGHT - 10.0] {
+    for other in [fits + 100.0, MIN_FOOTER_PINNED_HEIGHT - 10.0] {
         let _ = y(&mut ui, other, "Take 1");
         assert_eq!(y(&mut ui, short, "First effect"), scrolled, "from {other}");
     }
-    // The FX list's own, from a tall strip to a short one.
-    let tall = MIN_PINNED_HEIGHT + 100.0;
+    // The FX list's own, from a tall strip to a short one, where the strip
+    // alone scrolls, and back.
+    let tall = fits + 100.0;
     let mut ui = LiveUi::new(WINDOW);
     assert!(y(&mut ui, tall, "First effect").is_some());
     ui.point_at(Point::new(100.0, HEADER_HEIGHT + 150.0));
     turn(&mut ui, tall, -5.0);
     assert_eq!(y(&mut ui, tall, "First effect"), None, "scrolled out");
-    assert_eq!(y(&mut ui, short, "First effect"), None, "still");
+    assert!(y(&mut ui, short, "First effect").is_some());
+    assert_eq!(y(&mut ui, tall, "First effect"), None, "still");
+    // The place the list keeps for the tall strip takes no swipe from the
+    // short one.
+    let still = y(&mut ui, short, "First effect");
+    let swipe = pan_zoom::swipe(&[(0.0, -30.0), (0.0, -30.0)], std::time::Instant::now());
+    ui.run_sent(take(short).view_with(fx), swipe);
+    assert_ne!(
+        y(&mut ui, short, "First effect"),
+        still,
+        "the strip's swipe"
+    );
 }
 
 /// A wheel turned `lines` (down, below zero).
@@ -1141,7 +1189,7 @@ enum Fx {
 /// FX panel; its messages come out as `ShowDockTab(Mixer)` so the panel's
 /// message type stays the inspector's.
 fn fx_view(vm: &Vm) -> Element<'_, Message> {
-    vm.view_with(|| {
+    vm.view_with(|_| {
         iced::widget::column![
             text("FX"),
             container(

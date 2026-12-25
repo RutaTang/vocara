@@ -3,6 +3,7 @@
 //! colours, and what a lane's menu calls the take.
 
 use super::*;
+use crate::ui::song_practice_detail::view_model::analysis_cache::AnalysisLane;
 use crate::ui::song_practice_detail::widgets::left_panel;
 use crate::ui::song_practice_detail::widgets::track_context_menu::{DELETE_NOTE, EDIT_NOTE};
 
@@ -1916,9 +1917,215 @@ fn the_inspector_shows_a_scroll_bar_at_rest_wherever_it_cuts_its_content() {
     // The strip's thumb ends over the list's first row here: no second one is
     // under it.
     assert_eq!(bars(&mut h, 680.0), (true, false), "the strip's alone");
-    for height in [740.0, 790.0, 800.0] {
-        assert!(bars(&mut h, height).0, "the strip's, at {height}");
+    // From there the list gives way, not the Send row: at 760 and 780 it was
+    // out of sight, at 800 cut in half.
+    for height in [740.0, 760.0, 780.0, 800.0, 900.0] {
+        assert_eq!(bars(&mut h, height), (false, true), "the list's, {height}");
+        let send = h.find("Send").expect("the send slot");
+        let seen = send.visible_bounds().map(|seen| seen.height);
+        assert_eq!(seen, Some(send.bounds().height), "Send at {height}");
     }
-    assert_eq!(bars(&mut h, 900.0), (false, true), "the list's alone");
     assert_eq!(bars(&mut h, 1200.0), (false, false), "all of it in sight");
+}
+
+/// A page of a take `secs` long, its `lane` alone folded out under it.
+fn marker_lane_of(secs: i64, lane: AnalysisLane) -> Harness {
+    let mut t1 = take("t1", "Take 1");
+    t1.clips[0].duration_ms = secs * 1000;
+    let mut song = practice(vec![t1]);
+    song.timeline_duration_ms = secs * 1000;
+    let mut h = Harness::open(Setup {
+        practice: song,
+        ..Setup::default()
+    });
+    h.send(Message::Row {
+        track_id: "t1".into(),
+        message: track_row::Message::ToggleExpand,
+    });
+    let shown = h.vm().analysis().lanes_for("t1");
+    let (wanted, others): (Vec<_>, Vec<_>) = shown.iter().copied().partition(|l| *l == lane);
+    for l in wanted.is_empty().then_some(lane).into_iter().chain(others) {
+        h.send(Message::Lanes {
+            track_id: "t1".into(),
+            message: analysis_lanes::Message::ToggleLane {
+                track_id: "t1".into(),
+                lane: l,
+            },
+        });
+    }
+    h.settle();
+    h
+}
+
+/// The middle of `lane`, a marker lane alone under its take, down the page:
+/// under the tab bar, whose tab of its name stands left of the side panel's.
+fn lane_y(h: &Harness, lane: AnalysisLane) -> f32 {
+    use analysis_lanes::{LANE_TOOLBAR_HEIGHT, MARKER_LANE_HEIGHT};
+    let label = analysis_lanes::lane_label(lane);
+    let mut named: Vec<_> = (0..)
+        .map_while(|n| h.ui().find(nth(label, n)).ok())
+        .map(|t| t.bounds())
+        .collect();
+    named.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let tab = named.get(1).expect("the lane's header, then its tab");
+    tab.center_y() + (LANE_TOOLBAR_HEIGHT + MARKER_LANE_HEIGHT) / 2.0
+}
+
+// A range starts where it was pressed, so a click whose release came 2 px
+// further along was already one ("Note across 1:30.0 – 1:30.8" in four
+// minutes): up to some pixels it is still a click, on either lane, however
+// long the song and in however many moves the pointer went.
+#[test]
+fn a_click_that_wobbles_marks_a_point_and_a_drag_a_range() {
+    for (lane, secs) in [
+        (AnalysisLane::Notes, 60),
+        (AnalysisLane::Notes, 240),
+        (AnalysisLane::Technique, 60),
+        (AnalysisLane::Technique, 240),
+    ] {
+        let title = |by: i32, step: usize| {
+            let mut h = marker_lane_of(secs, lane);
+            let y = lane_y(&h, lane);
+            let mut events = vec![live_ui::move_to(700.0, y), live_ui::press()];
+            events.extend(
+                (1..=by.abs())
+                    .step_by(step)
+                    .chain([by.abs()])
+                    .map(|i| live_ui::move_to(700.0 + (i * by.signum()) as f32, y)),
+            );
+            events.push(live_ui::release());
+            let messages = LiveUi::new(h.size).run(h.screen.view(), events);
+            h.feed(messages);
+            match lane {
+                AnalysisLane::Notes => h.screen.note_editor().map(|e| e.title().to_string()),
+                _ => h.screen.technique_picker().map(|p| p.title().to_string()),
+            }
+            .expect("the lane's click asks for what to add")
+        };
+        for by in [2, 3, -2, -3] {
+            for step in [1, 10] {
+                let said = title(by, step);
+                assert!(
+                    said.contains(" at "),
+                    "{lane:?}, {secs} s, {by} px in steps of {step}: {said}"
+                );
+            }
+        }
+        for by in [12, -12] {
+            for step in [1, 20] {
+                let said = title(by, step);
+                assert!(
+                    said.contains(" across "),
+                    "{lane:?}, {secs} s, {by} px in steps of {step}: {said}"
+                );
+            }
+        }
+    }
+}
+
+/// A scroll view of the inspector: its place, what it holds and how far it
+/// is scrolled.
+#[derive(Debug, Clone, Copy)]
+struct Scrolled {
+    at: iced::Rectangle,
+    content: f32,
+    by: f32,
+}
+
+/// The inspector's scroll views that hold more than they show.
+fn cut_scroll_views(ui: &mut LiveUi, h: &Harness) -> Vec<Scrolled> {
+    let inspector = h.screen.left_panel_view(h.practice());
+    ui.find_all(inspector, |candidate: Candidate<'_>| {
+        let Candidate::Scrollable {
+            bounds,
+            visible_bounds,
+            content_bounds,
+            translation,
+            ..
+        } = candidate
+        else {
+            return None;
+        };
+        (content_bounds.height > bounds.height + 0.5).then(|| {
+            assert_eq!(visible_bounds, Some(bounds), "a view cut by another");
+            Scrolled {
+                at: bounds,
+                content: content_bounds.height,
+                by: translation.y,
+            }
+        })
+    })
+}
+
+// Between 786 and 846 px of window, the dock open, the strip fitted and gave
+// its list of effects no bar, as if it scrolled itself: five of a take's nine
+// effects were out of sight with nothing to say so. With a bus to send to,
+// the strip's bar at its end stopped short of the last five. And four sends
+// left the list 24 px. Whatever is cut has one bar now, which reaches its end.
+#[test]
+fn a_bar_reaches_whatever_the_inspector_cuts_at_any_height() {
+    let bus = |i: usize| {
+        Arc::new(FxBus::new(
+            format!("b{i}"),
+            format!("Room {i}"),
+            TrackFx::flat(),
+        ))
+    };
+    for (what, sends, buses, on_bus) in [
+        ("a take and no bus", 0, 0, false),
+        ("a take and a bus", 0, 1, false),
+        ("a take with four sends", 4, 4, false),
+        ("a bus", 0, 1, true),
+        ("a bus with four sends", 4, 5, true),
+    ] {
+        let send =
+            |to: usize| vocara_model::models::audio_fx::TrackSend::new(format!("b{to}"), 0.0);
+        let mut t1 = take("t1", "Take 1");
+        let mut buses: Vec<_> = (0..buses).map(bus).collect();
+        if on_bus {
+            if let Some(own) = buses.first_mut().map(Arc::make_mut) {
+                own.sends = (1..=sends).map(send).collect();
+            }
+        } else {
+            t1.sends = (0..sends).map(send).collect();
+        }
+        let mut p = practice(vec![t1]);
+        p.fx_buses = buses;
+        let mut h = Harness::open(Setup {
+            practice: p,
+            ..Setup::default()
+        });
+        if on_bus {
+            h.send(Message::SelectBus("b0".into()));
+        }
+        // Every height the panel has in windows of 680 to 1100 px, the dock
+        // open or closed, and some more.
+        for height in (200..=1000).step_by(2) {
+            let place = format!("{what}, {height} px");
+            let mut ui = LiveUi::new(Size::new(left_panel::PANEL_WIDTH, height as f32));
+            let cut = cut_scroll_views(&mut ui, &h);
+            assert!(cut.len() <= 1, "{place}: {cut:?}");
+            let Some(view) = cut.first() else { continue };
+            // Its thumb, dragged down to its end.
+            let x = view.at.x + view.at.width - 6.0;
+            ui.run(
+                h.screen.left_panel_view(h.practice()),
+                [
+                    live_ui::redraw(),
+                    live_ui::move_to(x, view.at.y + 12.0),
+                    live_ui::press(),
+                    live_ui::move_to(x, height as f32),
+                    live_ui::release(),
+                ],
+            );
+            let end = cut_scroll_views(&mut ui, &h);
+            assert_eq!(
+                end.first().map(|v| v.by),
+                Some((view.content - view.at.height).round()),
+                "{place}: {end:?}"
+            );
+            // Room to work in, where the list alone scrolls.
+            assert!(view.at.height > 90.0 || height < 260, "{place}: {view:?}");
+        }
+    }
 }

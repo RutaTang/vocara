@@ -381,7 +381,10 @@ impl SongPracticeDetailScreen {
 
     /// `LeftPanel`: the inspector, its FX slot filled with the shown
     /// channel's `FxPanel`.
-    fn left_panel_view<'a>(&'a self, practice: &'a SongPractice) -> Element<'a, Message> {
+    pub(super) fn left_panel_view<'a>(
+        &'a self,
+        practice: &'a SongPractice,
+    ) -> Element<'a, Message> {
         let vm = &*self.vm;
         let selected_track = selected_track_ref(vm, practice).map(|t| &**t);
         let selected_bus = vm.selected_bus().map(|b| &**b);
@@ -399,7 +402,7 @@ impl SongPracticeDetailScreen {
             },
         };
         let shown = &self.shown;
-        let fx_panel = move |list_bar: bool| -> Element<'a, Message> {
+        let fx_panel = move |chain_scrolls: bool| -> Element<'a, Message> {
             let target = match (selected_bus, selected_track) {
                 (Some(bus), _) => FxTarget::Bus {
                     id: &bus.id,
@@ -418,7 +421,7 @@ impl SongPracticeDetailScreen {
                     bin_hz: c.bin_hz(),
                 }),
                 gain_reduction_db: shown.gain_reduction_db,
-                list_bar,
+                chain_scrolls,
                 kept_chains: vm.mixer().kept_chains(target.id()),
                 kept_spaces: vm.mixer().kept_spaces(target.id()),
             }

@@ -110,9 +110,11 @@ pub const LOUDNESS_RANGE_DB: f64 = 48.0;
 /// its plot ([`LoudnessLook::ACCENT`]) and the span bar under it alike.
 pub const DYNAMICS_DBFS: (f64, f64) = (-60.0, 0.0);
 
-/// `kPrecisePointerHitSlop`: how far a mouse travels horizontally before a
-/// horizontal drag recognizer accepts it.
-const PRECISE_HIT_SLOP: f32 = 1.0;
+/// How far across a press on a marker lane travels before it draws a range.
+/// Up to here it is a click that wobbled: a range starts at the press, so
+/// two pixels would already draw one (most of a second, with a four-minute
+/// song in view).
+const RANGE_DRAG_SLOP: f32 = 4.0;
 
 /// `kTouchSlop`: how far a tap may travel before it is no tap.
 const TAP_SLOP: f32 = 18.0;
@@ -3135,7 +3137,7 @@ impl canvas::Program<Message> for MarkerGestures {
                 if at.distance(down) > TAP_SLOP {
                     state.tap_lost = true;
                 }
-                if (at.x - down.x).abs() > PRECISE_HIT_SLOP {
+                if (at.x - down.x).abs() > RANGE_DRAG_SLOP {
                     // From where it was pressed, not from where the first
                     // move took it (`DragStartBehavior.start`): a quick
                     // drag's first move is some pixels long, and the range
