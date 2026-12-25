@@ -516,7 +516,9 @@ pub(crate) fn lay_out(font_system: &mut FontSystem, spec: &Spec<'_>, bounds: Siz
     // where words of both directions are in the text: by its own first word
     // alone, a line of a Hebrew note that began with a Latin one read from
     // the left, that word at the wrong end.
-    let turns = whole.layout_runs().any(|run| letters::turns(run.glyphs));
+    let turns = whole
+        .layout_runs()
+        .any(|run| letters::turns(run.rtl, run.glyphs));
     let alone = |line: &Line, end: usize| {
         let bytes = line.start..end;
         if turns {

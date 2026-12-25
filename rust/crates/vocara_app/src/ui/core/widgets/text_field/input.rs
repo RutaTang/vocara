@@ -1926,13 +1926,13 @@ fn selected(state: &State, start: usize, end: usize) -> Vec<(f32, f32)> {
     letters::selected(run.text, run.glyphs, bytes)
 }
 
-/// Whether some of the line reads from the right (Arabic, Hebrew). iced's
+/// Whether the line, or some of it, reads from the right (Arabic, Hebrew). iced's
 /// `grapheme_position` has every letter start at its left edge, and the
 /// letters follow each other as they are drawn: a caret stood on the wrong
 /// side of its letter, and a selection's end left of its start, which drew
 /// nothing.
 fn turns(run: &LayoutRun<'_>) -> bool {
-    letters::turns(run.glyphs)
+    letters::turns(run.rtl, run.glyphs)
 }
 
 /// The byte of `text` its letter (grapheme) `index` starts at; past the

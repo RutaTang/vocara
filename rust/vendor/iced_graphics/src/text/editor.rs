@@ -236,7 +236,7 @@ impl editor::Editor for Editor {
                 // a row with words read from the right.
                 let visual_line = letters::row(layout, cursor);
                 let offset = layout.get(visual_line).map_or(0.0, |row| {
-                    if letters::turns(&row.glyphs) {
+                    if letters::turns(rtl(line), &row.glyphs) {
                         letters::edge(line.text(), &row.glyphs, cursor.index)
                     } else {
                         row.glyphs
@@ -811,6 +811,11 @@ impl PartialEq for Weak {
     }
 }
 
+/// vocara: whether `line` reads from the right (Arabic, Hebrew).
+fn rtl(line: &cosmic_text::BufferLine) -> bool {
+    line.shape_opt().is_some_and(|shape| shape.rtl)
+}
+
 fn highlight_line(
     line: &cosmic_text::BufferLine,
     from: usize,
@@ -826,7 +831,7 @@ fn highlight_line(
 
         if range.is_empty() {
             Vec::new()
-        } else if letters::turns(&visual_line.glyphs) {
+        } else if letters::turns(rtl(line), &visual_line.glyphs) {
             letters::selected(line.text(), &visual_line.glyphs, range)
                 .into_iter()
                 .map(|(left, right)| (left, right - left))

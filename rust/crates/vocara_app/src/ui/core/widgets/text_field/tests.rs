@@ -1127,6 +1127,67 @@ fn the_caret_goes_down_the_rows_of_a_paragraph_read_from_the_right() {
     assert!(rows > 0, "the paragraph takes several rows");
 }
 
+// A row of a Hebrew paragraph with Latin letters or digits alone stands at
+// the right end of the field as the others do: its caret and its marked
+// letters were drawn at the left end.
+#[test]
+fn a_row_of_latin_letters_in_a_hebrew_paragraph_has_its_caret_at_them() {
+    let (mut window, _) = both_ways();
+    let text = |row: &str| format!("שיר יפה {row} {row}");
+    for row in [
+        "communicationsinternational12",
+        "123456789012345678901234567",
+    ] {
+        let text = text(row);
+        let mut content = Content::with_text(&text);
+        let right = BOX - caret::MARGIN;
+        let left = right - width(row);
+        let beside = width("שיר יפה ");
+        assert!((5.0..beside).contains(&left), "{row}: {left} for {beside}");
+        let x = |letters: usize| left + width(&row[..letters]);
+        // Its second and its third row.
+        for (drawn_on, start) in [(1, text.find(row)), (2, text.rfind(row))] {
+            let start = start.expect("the row");
+            for letters in 1..=row.len() {
+                put_caret(&mut window, &mut content, 0, start + letters);
+                let why = (row, letters);
+                let (on, at) = caret_of(&window, &why);
+                assert_eq!(on, drawn_on, "{why:?}");
+                let edge = x(letters) - caret::WIDTH / 2.0;
+                assert!((at - edge).abs() <= 1.6, "{why:?}: {at} for {edge}");
+            }
+            press_each(&mut window, &mut content, &[Named::Home], false);
+            let (on, at) = caret_of(&window, &row);
+            assert_eq!(on, drawn_on, "{row}");
+            assert!((at - left).abs() <= 1.6, "{row}: {at} for {left}");
+            for (from, to) in [(0, row.len()), (3, 9), (0, 5), (20, row.len())] {
+                content.move_to(Cursor {
+                    position: Position {
+                        line: 0,
+                        column: start + from,
+                    },
+                    selection: Some(Position {
+                        line: 0,
+                        column: start + to,
+                    }),
+                });
+                edit_prose(&mut window, &mut content, Point::ORIGIN, &[]);
+                let y = (LINE_TOP + LINE * (drawn_on + 1) as f32) as u32 - 1;
+                let empty = window.pixel(TEXT_X as u32 + 2, y);
+                let drawn = drawn_along(&window, y, |pixel| pixel != empty);
+                let [(first, last)] = drawn[..] else {
+                    panic!("{row} {from} to {to}: {drawn:?}");
+                };
+                let (left, right) = (x(from), x(to));
+                assert!(
+                    (first - left).abs() <= 1.0 && (last - right).abs() <= 1.0,
+                    "{row} {from} to {to}: {drawn:?} for {left} to {right}"
+                );
+            }
+        }
+    }
+}
+
 /// Presses each of `keys` in a field of several lines, ⇧ held or not.
 fn press_each(window: &mut Window, content: &mut Content, keys: &[Named], shift: bool) {
     for named in keys {
