@@ -940,6 +940,15 @@ fn save_and_cancel_are_disabled_while_the_save_is_in_flight() {
     assert!(h.shows("Edit"));
 }
 
+/// The page over `setup`'s fakes, for the app to host (`through_the_app`),
+/// and its first task.
+pub(super) fn faked_page(
+    services: &Services,
+    setup: &Setup,
+) -> (TechniqueDetailScreen, Task<Message>) {
+    TechniqueDetailScreen::with_deps(setup.deps(), services, Arc::new(FakeMediaPlayers::new()))
+}
+
 // technique_detail_layout_test: 'Save while an example take records keeps
 // Cancel and the form frozen until the take and the edits are committed'.
 // Regression: Save stopped the take and awaited its import with Cancel
@@ -1053,8 +1062,10 @@ fn cancel_asks_before_discarding_typed_edits() {
 }
 
 // "Keep editing" gives the keyboard back to the field the user was in: the
-// press on Cancel (or Back) had taken it, and typing after the dialog went
-// nowhere. Before any field was used, the Name field, as the form opened.
+// press on Cancel had taken it, and typing after the dialog went nowhere.
+// Before any field was used, the Name field, as the form opened. The app's
+// own question (a Back, a quit: `through_the_app.rs`) answers the same way,
+// through `keep_editing`.
 #[test]
 fn keep_editing_gives_the_keyboard_back_to_the_field_in_use() {
     use crate::ui::core::widgets::text_field::editor::{Action, Edit};
@@ -1076,10 +1087,15 @@ fn keep_editing_gives_the_keyboard_back_to_the_field_in_use() {
     h.click("Cancel");
     assert_eq!(keep(&mut h), Some(ProseField::Description.id()));
     assert!(h.screen.editing(), "kept editing");
-    // A line field typed in after it, then Back.
+    // A line field typed in after it, then whatever would drop the page.
     h.send(Message::Field(LineField::Aliases, "Edge, Belt".into()));
-    h.send(Message::Back);
-    assert_eq!(keep(&mut h), Some(LineField::Aliases.id()));
+    assert_eq!(h.screen.unsaved().len(), 1);
+    let services = Services::detached(Arc::new(Library::in_memory()), AppEnvironment::Dev);
+    let kept = h.screen.keep_editing(&services);
+    assert_eq!(
+        crate::ui::home::testing::focused_after(h.screen.view(), h.size, kept.task),
+        Some(LineField::Aliases.id())
+    );
 
     // A wheel over a field after typing in another takes no keyboard.
     let mut h = Harness::loaded(Setup::new(twang(ID, vec![])));

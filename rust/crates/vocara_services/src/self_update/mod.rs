@@ -37,7 +37,10 @@
 //! and again right before the helper is started, the last moment it can
 //! still step back (the install takes seconds, and work started meanwhile
 //! is waited for too). While it installs, REC is not started at all
-//! ([`SelfUpdate::unless_installing`]).
+//! ([`SelfUpdate::unless_installing`]). Text typed and not saved holds it
+//! the same way ([`SelfUpdate::set_unsaved_edits`]), and there the app asks
+//! the user ([`SelfUpdate::waits_for_edits`]): before the helper starts, so
+//! that keeping the text can still call the update off.
 //!
 //! A swap that fails after Vocara quit puts the previous version back,
 //! relaunches it, and leaves the reason in a marker file, which the
@@ -125,9 +128,10 @@ pub enum Phase {
     Downloading { done: u64, total: u64 },
     /// Downloaded and its checksum matched, waiting for work the
     /// relaunch's quit would cut short to finish: a take being recorded or
-    /// saved, an import, a separation (see [`work_in_flight`]). Before the
-    /// install, and again before the swap helper starts if work began while
-    /// it installed. Cancellable.
+    /// saved, an import, a separation (see [`work_in_flight`]), or text
+    /// typed and not saved yet ([`SelfUpdate::set_unsaved_edits`]). Before
+    /// the install, and again before the swap helper starts if work began
+    /// while it installed. Cancellable.
     WaitingForWork,
     /// Downloaded and its checksum matched: the installer verifies the app
     /// on it and stages the swap.
@@ -278,6 +282,12 @@ struct State {
     /// Whether this copy can replace itself: `None` until asked, then the
     /// reason it cannot, if any.
     blocker: Option<Option<String>>,
+    /// Whether the app holds text typed and not saved yet
+    /// ([`SelfUpdate::set_unsaved_edits`]).
+    unsaved_edits: bool,
+    /// Whether nothing but that text holds the install waiting
+    /// ([`SelfUpdate::waits_for_edits`]).
+    held_by_edits: bool,
 }
 
 impl SelfUpdate {
@@ -301,6 +311,8 @@ impl SelfUpdate {
                     generation: 0,
                     cancel: None,
                     blocker: None,
+                    unsaved_edits: false,
+                    held_by_edits: false,
                 }),
                 listeners: Mutex::new(Vec::new()),
                 next_listener: AtomicU64::new(0),
@@ -389,6 +401,22 @@ impl SelfUpdate {
     /// Whether the app should quit now: the swap helper is waiting for it.
     pub fn wants_quit(&self) -> bool {
         self.state().phase == Phase::Relaunching
+    }
+
+    /// Says whether the app holds text typed and not saved yet, which the
+    /// relaunch's quit would lose: while it does, an install waits as it
+    /// does for a take ([`Phase::WaitingForWork`]).
+    pub fn set_unsaved_edits(&self, unsaved: bool) {
+        self.state().unsaved_edits = unsaved;
+    }
+
+    /// Whether the install waits, and for nothing but unsaved text: the app
+    /// asks the user about it now. Discarded, the app says there is none
+    /// ([`Self::set_unsaved_edits`]) and the install goes on; kept, it
+    /// cancels the update ([`Self::cancel`]).
+    pub fn waits_for_edits(&self) -> bool {
+        let s = self.state();
+        s.phase == Phase::WaitingForWork && s.held_by_edits
     }
 
     /// Runs `start` unless the update is installing or relaunching: `None`
@@ -782,8 +810,9 @@ impl Inner {
         }
     }
 
-    /// Waits while work the relaunch's quit would cut short is in flight
-    /// ([`Phase::WaitingForWork`], still cancellable), then moves attempt
+    /// Waits while work the relaunch's quit would cut short is in flight, or
+    /// text it would lose is unsaved ([`Phase::WaitingForWork`], still
+    /// cancellable), then moves attempt
     /// `generation` on to [`Phase::Installing`]; `false`, with nothing
     /// moved on, once it was cancelled.
     ///
@@ -794,12 +823,14 @@ impl Inner {
     fn wait_for_work(&self, generation: u64, cancel: &AtomicBool) -> bool {
         let mut waiting = false;
         loop {
+            let told;
             {
                 let mut s = self.state();
                 if s.generation != generation || cancel.load(Ordering::SeqCst) {
                     return false;
                 }
-                if !(self.work_in_flight)() {
+                let working = (self.work_in_flight)();
+                if !working && !s.unsaved_edits {
                     let moved = s.phase != Phase::Installing;
                     s.phase = Phase::Installing;
                     drop(s);
@@ -809,10 +840,17 @@ impl Inner {
                     return true;
                 }
                 s.phase = Phase::WaitingForWork;
+                // Said again when the last take is saved and the text alone
+                // holds it: the app asks about the text then.
+                let by_edits = !working;
+                told = waiting && s.held_by_edits == by_edits;
+                s.held_by_edits = by_edits;
             }
-            if !waiting {
+            if !told {
+                if !waiting {
+                    DiagnosticsLog::instance().log("update", "waiting for the work under way");
+                }
                 waiting = true;
-                DiagnosticsLog::instance().log("update", "waiting for the work under way");
                 self.notify();
             }
             std::thread::sleep(WORK_POLL);

@@ -1,0 +1,63 @@
+//! Leaving over text typed and not saved yet: the question asked first.
+//!
+//! Every way out that loses what a page holds ([`Screen::unsaved`]) passes
+//! one of two places: a navigation that drops pages (`navigate`: a Back, a
+//! page replaced; a page only covered keeps its text), and the quit guard
+//! (`App::quit`: the window's close button, Cmd+Q, the app menu, the Dock).
+//! Each asks here ([`Leaving`]) before it goes on: Discard carries it out,
+//! "Keep editing" drops it and shows the editor. An update's relaunch asks
+//! before it installs, while it can still be called off
+//! ([`vocara_services::self_update::SelfUpdate::waits_for_edits`]).
+//!
+//! One question is up at a time, and what it stands for is answered once:
+//! a second close click changes nothing, and a quit over a Back's question
+//! (or over the editor's own, from its Cancel) takes its place.
+//!
+//! [`Screen::unsaved`]: crate::ui::Screen::unsaved
+
+use crate::router::Navigation;
+use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, Dialog};
+use crate::ui::song_practice_detail::widgets::note_editor::DISCARD_NEW_TITLE;
+use crate::ui::technique_library::widgets::technique_detail_screen::DISCARD_TITLE;
+use crate::ui::Unsaved;
+use crate::util::english::and_list;
+
+/// What waits for the answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Leaving {
+    /// A navigation that drops the page (or pages) holding the text.
+    Page(Navigation),
+    /// The app's quit.
+    Quit,
+    /// The relaunch a downloaded update ends with.
+    Relaunch,
+}
+
+/// The question over what is `unsaved` (something): the editor's own when
+/// one alone holds text, else one naming them all. A relaunch says that it
+/// is one: it asks by itself, some time after "Update now" was pressed.
+pub(super) fn question(mut unsaved: Vec<Unsaved>, leaving: &Leaving) -> ConfirmDialog {
+    let relaunch = *leaving == Leaving::Relaunch;
+    if unsaved.len() == 1 && !relaunch {
+        return unsaved.remove(0).question;
+    }
+    let edited: Vec<&str> = unsaved.iter().map(|u| u.what).collect();
+    let edits = format!(
+        "Your edits to {} have not been saved yet. This cannot be undone.",
+        and_list(&edited)
+    );
+    ConfirmDialog::new(DISCARD_TITLE)
+        .body(if relaunch {
+            format!("Vocara relaunches to install the update. {edits}")
+        } else {
+            edits
+        })
+        .confirm_label("Discard")
+        .cancel_label("Keep editing")
+}
+
+/// Whether `dialog` is an editor's own question over its unsaved text (its
+/// Cancel, or Escape).
+pub(super) fn is_an_editors_question(dialog: &Dialog) -> bool {
+    matches!(dialog, Dialog::Confirm(d) if d.title == DISCARD_TITLE || d.title == DISCARD_NEW_TITLE)
+}
