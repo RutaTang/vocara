@@ -126,9 +126,14 @@ fn shown<'a>(way: Way, words: &'static str, align: Alignment, width: f32) -> Ele
 
 /// The first and the last column of the window with ink on it.
 fn ink(frames: &Frames) -> Option<(f32, f32)> {
+    ink_between(frames, 0.0, WINDOW.height)
+}
+
+/// The same between the rows `top` and `bottom` of it.
+fn ink_between(frames: &Frames, top: f32, bottom: f32) -> Option<(f32, f32)> {
     let column = |x: usize| {
         let (from, to) = (x as f32, x as f32 + 1.0);
-        frames.ink(Point::new(from, 0.0), Point::new(to, WINDOW.height)) > 0x80
+        frames.ink(Point::new(from, top), Point::new(to, bottom)) > 0x80
     };
     let columns = 0..WINDOW.width as usize;
     let first = columns.clone().find(|x| column(*x))?;
@@ -173,6 +178,65 @@ fn a_line_lies_where_it_is_aligned_whichever_way_it_reads() {
                     });
                     if !lies {
                         wrong.push(format!("{renderer} {way:?} {align:?} {words:?}: {ink:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// A lyric, a note: a short Hebrew line stood at the left of its room, and
+/// one of two rows at the right.
+#[test]
+fn what_is_written_in_lines_stands_at_the_side_it_is_read_from() {
+    const LINE: f32 = 20.0;
+    let (left, right) = (ROOM.x, ROOM.x + ROOM.width);
+    let texts: [(&str, &[f32]); 8] = [
+        ("שיר ראשון", &[right]),
+        ("Verse, soft", &[left]),
+        ("Take 2 مرحبا", &[left]),
+        ("12 שיר", &[right]),
+        ("שיר ראשון\nVerse, soft", &[right, left]),
+        ("Verse, soft\nمرحبا بالعالم", &[left, right]),
+        (
+            "שיר אהבה ארוך מאוד על הלילה והים והעיר הישנה",
+            &[right, right],
+        ),
+        // Cut at the end of its second row, below.
+        (
+            "Verse that is far too long for the two rows of the room it has, and שיר after it",
+            &[left, left],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (renderer, mut frames) in windows() {
+        for (words, sides) in texts {
+            for rows in [None, Some(2)] {
+                let mut lines = studio_text(words)
+                    .size(SIZE)
+                    .line_height(Pixels(LINE))
+                    .font(font::REGULAR)
+                    .color(Color::WHITE)
+                    .prose();
+                if let Some(rows) = rows {
+                    lines = lines.ellipsis(rows);
+                }
+                let room = container(lines)
+                    .width(ROOM.width)
+                    .padding(iced::Padding::ZERO.top(ROOM.y));
+                let view: Element<'_, ()> =
+                    iced::widget::row![Space::new().width(ROOM.x), room].into();
+                frames.frame(view, &[], Instant::now());
+                for (i, side) in sides.iter().enumerate() {
+                    let top = ROOM.y + i as f32 * LINE;
+                    let ink = ink_between(&frames, top, top + LINE);
+                    let lies = ink.is_some_and(|(from, to)| {
+                        let at = if *side == left { from } else { to };
+                        from >= left - 1.0 && to <= right + 1.0 && (at - side).abs() <= 4.0
+                    });
+                    if !lies {
+                        wrong.push(format!("{renderer} {rows:?} {words:?}, row {i}: {ink:?}"));
                     }
                 }
             }

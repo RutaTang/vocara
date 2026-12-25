@@ -750,6 +750,89 @@ fn focus_shows_the_lines_that_read_from_the_right() {
     }
 }
 
+// A short line that reads from the right stood at the left of its row, and
+// the second row of a longer one at the right. Each stands at the right, as
+// in the editor, and the times beside them stay in their column.
+#[test]
+fn a_line_that_reads_from_the_right_stands_at_the_right_of_its_row() {
+    use crate::ui::core::widgets::animated::testing::Frames;
+
+    let size = Size::new(290.0, 700.0);
+    let long = "שיר אהבה ארוך מאוד על הלילה והים והעיר הישנה";
+    // Whether each reads from the right, and how many rows it takes.
+    let lines = [
+        ("שיר ראשון", true, 1),
+        ("Verse, soft", false, 1),
+        (long, true, 2),
+        ("مرحبا", true, 1),
+        ("Take 2 مرحبا", false, 1),
+    ];
+    let timed = |i: usize| LyricLine::new(lines[i].0, Some(i as i64 * 1000));
+    let mut reader = Vm::reading((0..lines.len()).map(timed).collect());
+    reader.position_ms = 1500;
+    let mut sync = Vm::reading(reader.lyrics.clone());
+    sync.mode = LyricsMode::Sync;
+    let mut notes = Vm::reading(Vec::new());
+    notes.tab = RightTab::Notes;
+    let mut take = annotated_take(AudioTrackKind::Vocal);
+    let note = take.notes[0].clone();
+    let noted = |i: usize| PracticeNote {
+        id: format!("n{i}"),
+        position_ms: i as i64 * 1000,
+        end_ms: None,
+        content: lines[i].0.into(),
+        ..note.clone()
+    };
+    take.notes = (0..lines.len()).map(noted).collect();
+    notes.track = Some(take);
+    for (name, vm, hundredths) in [
+        ("reader", reader, ""),
+        ("sync", sync, ".00"),
+        ("notes", notes, ""),
+    ] {
+        let state = LyricsPanelState::new();
+        for mut frames in [Some(Frames::in_software(size)), Frames::on_a_gpu(size)]
+            .into_iter()
+            .flatten()
+        {
+            with_data!(vm, data, {
+                frames.frame(right_panel(&state, data), &[], std::time::Instant::now());
+            });
+            let mut times = Vec::new();
+            for (i, (words, from_the_right, rows)) in lines.into_iter().enumerate() {
+                let mut find = |label: &str| {
+                    let mut op = Selector::find(label);
+                    with_data!(vm, data, {
+                        let view = right_panel(&state, data);
+                        frames.operate(view, &mut operation::black_box(&mut op));
+                    });
+                    match op.finish() {
+                        Outcome::Some(Some(found)) => found.bounds(),
+                        _ => panic!("{name}: {label} is there"),
+                    }
+                };
+                times.push(find(&format!("0:0{i}{hundredths}")).x);
+                let at = find(words);
+                let line = at.height / rows as f32;
+                for row in 0..rows {
+                    let top = at.y + row as f32 * line;
+                    let ink = |from: f32, to: f32| {
+                        let (from, to) = (Point::new(from, top), Point::new(to, top + line));
+                        frames.ink(from, to) > 0x50
+                    };
+                    let left = ink(at.x, at.x + 8.0);
+                    let right = ink(at.x + at.width - 8.0, at.x + at.width);
+                    let name = format!("{name}: {words}, row {row}");
+                    assert_eq!(right, from_the_right, "{name}");
+                    // The row before the last may fill all the width.
+                    assert!(left != from_the_right || row + 1 < rows, "{name}");
+                }
+            }
+            assert!(times.iter().all(|x| *x == times[0]), "{name}: {times:?}");
+        }
+    }
+}
+
 // The panel dimmed the lines sung; Focus lit the lines with a time and
 // dimmed those without, so in a synced song its past and future read the
 // same. Both now show where the song is (`DESIGN.md`, Lyrics): the

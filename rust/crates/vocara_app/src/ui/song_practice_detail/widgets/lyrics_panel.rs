@@ -1670,12 +1670,12 @@ fn panel_reader<'a>(
                 Studio::TEXT_DISABLED
             })
             .wrapping(Wrapping::None);
-        let words = text(l.text.as_str())
+        let words = studio_text(l.text.as_str())
             .size(type_scale::TITLE)
             .line_height(iced::Pixels(20.0))
             .font(if current { font::MEDIUM } else { font::REGULAR })
             .color(words_color)
-            .width(Length::Fill);
+            .prose();
         let face = container(if timed {
             row![container(time).width(column), words]
                 .spacing(6)
@@ -2000,7 +2000,7 @@ fn sync_line<'a>(
             .line_height(iced::Pixels(20.0))
             .font(if target { font::MEDIUM } else { font::REGULAR })
             .color(if target { Color::WHITE } else { UPCOMING_LINE })
-            .width(Length::Fill)
+            .prose()
             .ellipsis(2),
         l.text.as_str(),
     )
@@ -2243,7 +2243,7 @@ fn note_tile<'a>(
             .size(type_scale::BODY)
             .line_height(iced::Pixels(type_scale::LINE))
             .color(Studio::TEXT_PRIMARY)
-            .width(Length::Fill)
+            .prose()
             .ellipsis(NOTE_LINES),
         note.content.as_str(),
     );

@@ -1188,7 +1188,7 @@ fn card_face<'a>(t: &'a Technique, vm: &'a TechniqueLibraryViewModel) -> Element
             .size(type_scale::BODY)
             .line_height(iced::Pixels(type_scale::LINE))
             .color(Studio::TEXT_SECONDARY)
-            .width(Length::Fill)
+            .prose()
             .ellipsis(2)
             .into()
     };

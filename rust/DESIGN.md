@@ -283,7 +283,8 @@ Line height 16 px for 11–12 px text unless noted.
 - **Lyrics**: rows of a 34 px time column (10 px tabular) and 13 px text
   with a 20 px line; the current line `#24242A` background radius 6, text
   white medium, its time `ACCENT_BRIGHT`; sung lines `TEXT_FAINT`, upcoming
-  `#C4C4CE`.
+  `#C4C4CE`. A line read from the right stands at the right of its row, as
+  notes and a technique's texts do; the times keep their column.
 - **Metric cards** (analysis summary): `SURFACE` radius 8, inset outline;
   11 px label, 18–20 px tabular value with an 11 px unit; a 4 px bar; a
   status dot only when it adds information.

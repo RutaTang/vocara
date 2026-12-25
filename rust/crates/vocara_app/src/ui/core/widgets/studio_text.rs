@@ -107,6 +107,8 @@ pub struct StudioText<'a> {
     max_lines: Option<usize>,
     /// Where it is cut when too long.
     cut: CutAt,
+    /// Whether each paragraph stands at its own side ([`Self::prose`]).
+    prose: bool,
 }
 
 /// Where a text too long for its lines is cut.
@@ -141,6 +143,7 @@ pub fn studio_text<'a>(content: impl Into<Cow<'a, str>>) -> StudioText<'a> {
         tabular: false,
         max_lines: None,
         cut: CutAt::End,
+        prose: false,
     }
 }
 
@@ -197,6 +200,17 @@ impl<'a> StudioText<'a> {
     /// The text's color; the renderer's text color when unset.
     pub fn color(mut self, color: impl Into<Color>) -> Self {
         self.color = Some(color.into());
+        self
+    }
+
+    /// What a user writes in lines (a lyric, a note), across all the width
+    /// it is given: each paragraph stands at the side of it that it is read
+    /// from, as in the field it was written in. By its longest line alone,
+    /// a Hebrew one that filled the width stood at the right, its second
+    /// line too, and a short one beside it at the left, where names stand.
+    pub fn prose(mut self) -> Self {
+        self.width = Length::Fill;
+        self.prose = true;
         self
     }
 
@@ -1120,6 +1134,7 @@ struct Key {
     tabular: bool,
     max_lines: Option<usize>,
     cut: CutAt,
+    prose: bool,
     version: Version,
 }
 
@@ -1200,6 +1215,7 @@ impl<M> Widget<M, Theme, Renderer> for StudioText<'_> {
                 tabular: spec.tabular,
                 max_lines: spec.max_lines,
                 cut: self.cut,
+                prose: self.prose,
                 version: font_system.version(),
             };
             if state.laid.key.as_ref() != Some(&key) {
@@ -1208,11 +1224,21 @@ impl<M> Widget<M, Theme, Renderer> for StudioText<'_> {
             if state.laid.key.as_ref() != Some(&key) {
                 #[cfg(test)]
                 testing::LAID_OUT.with(|n| n.set(n.get() + 1));
-                let laid = match self.cut {
+                let mut laid = match self.cut {
                     CutAt::End => lay_out(font_system.raw(), &spec, bounds),
                     CutAt::Middle => lay_out_middle(font_system.raw(), &spec, bounds),
                     CutAt::Quoted => lay_out_quoted(font_system.raw(), &spec, bounds),
                 };
+                if self.prose && bounds.width.is_finite() {
+                    // A paragraph read from the right lies at the end of the
+                    // width its buffer has.
+                    laid.min_bounds.width = bounds.width;
+                    laid.buffer.set_size(
+                        font_system.raw(),
+                        Some(laid.min_bounds.width),
+                        Some(laid.min_bounds.height),
+                    );
+                }
                 state.laid = LaidText {
                     key: Some(key),
                     buffer: Some(Arc::new(laid.buffer)),
