@@ -323,7 +323,10 @@ mod tests {
                 let mut press = iced_test::simulator::press_key(keyboard::Key::Named(key), None);
                 let mut ui = iced_test::simulator(screen.view());
                 let _ = ui.simulate([press.clone()]);
-                assert_eq!(ui.into_messages().collect::<Vec<_>>(), [does.clone()]);
+                assert_eq!(
+                    ui.into_messages().collect::<Vec<_>>(),
+                    std::slice::from_ref(does)
+                );
                 // Held down since before the window came up.
                 if let Event::Keyboard(keyboard::Event::KeyPressed { repeat, .. }) = &mut press {
                     *repeat = true;
