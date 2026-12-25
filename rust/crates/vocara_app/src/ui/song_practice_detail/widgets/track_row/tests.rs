@@ -500,7 +500,8 @@ fn a_take_fader_held_then_slid_saves_its_level(hold: Duration) {
     for event in [
         redraw(),
         move_to(at.x + 10.0, at.y),
-        move_to(at.x + 20.0, at.y),
+        // 20 px past a click's 4.
+        move_to(at.x + 24.0, at.y),
         release(),
     ] {
         step(&mut ui, &mut volume, &mut all, event);

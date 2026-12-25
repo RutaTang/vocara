@@ -13,10 +13,10 @@ use vocara_model::models::lyric_line::LyricLine;
 use vocara_model::util::name::same_name;
 
 use super::{
-    backing_set_toast, is_audio_path, ms, panel_data, Asked, Awaited, DropRun, DropZone,
-    InterpretationAction, Message, NoteTarget, OpenMenu, OpenPicker, Owed, Render, RunKind,
-    SongPracticeDetailScreen, Source, Step, CHOOSE_A_LYRICS_FILE, NO_AUDIO_IN_DROP, ONLY_AUDIO,
-    RECORD_AFTER_THE_UPDATE,
+    backing_set_toast, beside_original_toast, is_audio_path, ms, panel_data, Asked, Awaited,
+    DropRun, DropZone, InterpretationAction, Message, NoteTarget, OpenMenu, OpenPicker, Owed,
+    Render, RunKind, SongPracticeDetailScreen, Source, Step, CHOOSE_A_LYRICS_FILE,
+    NO_AUDIO_IN_DROP, ONLY_AUDIO, RECORD_AFTER_THE_UPDATE,
 };
 use crate::router::{Navigation, Route};
 use crate::ui::core::widgets::confirm_dialog::{
@@ -105,6 +105,11 @@ impl SongPracticeDetailScreen {
             Message::Row { track_id, message } => self.row_message(track_id, message, &mut step),
             Message::Lanes { track_id, message } => self.lanes(track_id, message, &mut step),
             Message::SetPlayReference(value) => {
+                for run in &mut self.runs {
+                    if let RunKind::Backing { picked, .. } = &mut run.kind {
+                        *picked = true;
+                    }
+                }
                 let fx = self.vm.set_play_reference(value);
                 self.absorb(fx, &mut step);
             }
@@ -361,16 +366,23 @@ impl SongPracticeDetailScreen {
                     };
                     run.landed += usize::from(landed);
                     // The drop's first file, the Accompaniment now: the lane
-                    // shows what was dropped on it.
-                    let show = match &mut run.kind {
-                        RunKind::Backing {
-                            beside_original, ..
-                        } => std::mem::take(beside_original),
-                        _ => false,
-                    };
-                    if show && landed && !self.disposed {
-                        let fx = self.vm.set_play_reference(false);
-                        self.absorb(fx, step);
+                    // shows what was dropped on it. Not in place of what the
+                    // user has picked since, nor of what is playing: it
+                    // changed what was heard in the middle of the song.
+                    if let RunKind::Backing {
+                        beside_original,
+                        picked,
+                        ..
+                    } = &mut run.kind
+                    {
+                        if std::mem::take(beside_original) && landed && !self.disposed {
+                            if *picked || self.vm.playback().is_playing() {
+                                run.beside_shown = self.vm.mixer().play_reference();
+                            } else {
+                                let fx = self.vm.set_play_reference(false);
+                                self.absorb(fx, step);
+                            }
+                        }
                     }
                 }
                 self.continue_run(id, step);
@@ -392,12 +404,12 @@ impl SongPracticeDetailScreen {
                     self.shown.technique_names = TechniqueNames::new(names);
                 }
             }
-            (
-                Awaited::LyricsFile,
-                Reply::LyricsRead {
-                    lines: Some(lines), ..
-                },
-            ) => self.lyrics_file_read(lines, step),
+            (Awaited::LyricsFile, Reply::LyricsRead { lines, .. }) => match lines {
+                Some(lines) => self.lyrics_file_read(lines, step),
+                // The page has said what is wrong with it, or is closed.
+                None if self.disposed => self.lyrics_file_lost("", step),
+                None => {}
+            },
             (Awaited::LyricsImport(ticket), _) => {
                 let replaced = {
                     let vm = &*self.vm;
@@ -1364,6 +1376,7 @@ impl SongPracticeDetailScreen {
                 RunKind::Backing {
                     taken: (!empty && !beside_original).then_some(slot),
                     beside_original,
+                    picked: false,
                 }
             }
             DropZone::NewTake => RunKind::NewTake,
@@ -1388,11 +1401,13 @@ impl SongPracticeDetailScreen {
             files: paths.len(),
             landed: 0,
             why: not_all.then(|| ONLY_AUDIO.to_string()),
+            beside_shown: false,
             imports,
         };
         if let RunKind::Backing {
             taken: None,
             beside_original,
+            ..
         } = run.kind
         {
             let Some(first) = run.queue.pop_front() else {
@@ -1446,6 +1461,8 @@ impl SongPracticeDetailScreen {
                 // takes with nothing said. Said once they have all landed:
                 // said first, an import's own toast replaced it.
                 self.toast(backing_set_toast(slot));
+            } else if run.beside_shown {
+                self.toast(beside_original_toast(run.files).to_string());
             }
             return;
         };
@@ -1926,12 +1943,14 @@ impl SongPracticeDetailScreen {
     /// The `lines` of a lyrics file, read: they replace the lyrics, asked
     /// first where there are any.
     fn lyrics_file_read(&mut self, lines: Vec<LyricLine>, step: &mut Step) {
-        // Lyrics typed into the editor and not saved yet are lost too.
-        if self.vm.lyrics().iter().any(|l| !l.is_blank()) || self.unsaved_lyrics() {
-            // Closed since: nobody is left to answer, and the lyrics stay.
-            if self.disposed {
-                return;
-            }
+        let lyrics = self.vm.lyrics().iter().any(|l| !l.is_blank());
+        // Closed since: nobody is left to answer, and the lyrics stay.
+        if self.disposed && lyrics {
+            return self.lyrics_file_lost(", which has lyrics already", step);
+        }
+        // Lyrics typed into the editor and not saved yet are lost too (closed,
+        // the page has asked about them).
+        if lyrics || !self.disposed && self.unsaved_lyrics() {
             let dialog = ConfirmDialog::new("Replace the current lyrics?")
                 .body("The file\u{2019}s lyrics replace every line here, and their times. This cannot be \
                      undone.")
@@ -1939,6 +1958,18 @@ impl SongPracticeDetailScreen {
             return self.ask(dialog, Asked::ImportLyrics(lines), step);
         }
         self.import_lyrics_now(lines, step);
+    }
+
+    /// The page was closed while a lyrics file was read, and it was not
+    /// imported, for `why`: said, where it went without a word.
+    fn lyrics_file_lost(&mut self, why: &str, step: &mut Step) {
+        let song = self.vm.practice().map(|p| p.title.clone());
+        // Nobody misses the lyrics of a song deleted since.
+        if let Some(song) = song.filter(|_| !self.vm.deleted()) {
+            let said =
+                format!("The lyrics file wasn\u{2019}t imported into \u{201C}{song}\u{201D}{why}.");
+            self.failed(said, step);
+        }
     }
 
     /// Lets go of the selected clip, its take staying selected.

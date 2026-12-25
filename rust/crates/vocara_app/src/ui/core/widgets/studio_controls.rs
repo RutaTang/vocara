@@ -922,7 +922,7 @@ mod tests {
         ]);
         let messages: Vec<_> = ui.into_messages().collect();
         let p = pans(messages.clone().into_iter());
-        assert!((p.last().unwrap() - 36.0 / 80.0).abs() < 1e-9);
+        assert!((p.last().unwrap() - 32.0 / 80.0).abs() < 1e-6, "{p:?}");
         assert_eq!(messages.last(), Some(&Msg::Commit));
     }
 
@@ -938,7 +938,7 @@ mod tests {
             release(),
         ]);
         let first = pans(ui.into_messages());
-        assert!((first.last().unwrap() - 36.0 / 80.0).abs() < 1e-9);
+        assert!((first.last().unwrap() - 32.0 / 80.0).abs() < 1e-6);
 
         // Changed elsewhere between drags (the inspector's knob for the same
         // channel, a sync): the next drag must not resume the last one's pan.
@@ -951,7 +951,7 @@ mod tests {
             release(),
         ]);
         let second = pans(ui.into_messages());
-        assert!((second.last().unwrap() - (-0.5 - 28.0 / 80.0)).abs() < 1e-9);
+        assert!((second.last().unwrap() - (-0.5 - 24.0 / 80.0)).abs() < 1e-6);
     }
 
     #[test]
@@ -966,7 +966,7 @@ mod tests {
             release(),
         ]);
         let up = pans(ui.into_messages());
-        assert!((up.last().unwrap() - 36.0 / 80.0).abs() < 1e-9, "{up:?}");
+        assert!((up.last().unwrap() - 32.0 / 80.0).abs() < 1e-6, "{up:?}");
         let mut ui = simulator(knob_at(0.0));
         ui.point_at(c);
         let _ = ui.simulate([
@@ -977,11 +977,42 @@ mod tests {
         ]);
         let down = pans(ui.into_messages());
         assert!(
-            (down.last().unwrap() + 36.0 / 80.0).abs() < 1e-9,
+            (down.last().unwrap() + 32.0 / 80.0).abs() < 1e-6,
             "{down:?}"
         );
         // Across still turns it as before.
         assert_eq!(pan_after_drag(0.0, 8.0, 0.0), 0.1);
+    }
+
+    // A slow drag did nothing for the 4 px of a click and then jumped by
+    // them: from C to R6, a fader by 2.5 %.
+    #[test]
+    fn a_slow_drag_goes_on_from_where_the_knob_and_the_fader_stand() {
+        use crate::ui::core::widgets::gesture::testing::assert_goes_on;
+        let drag = |view: Element<'static, Msg>, at: Point, path: &[iced::Vector]| {
+            let mut ui = simulator(view);
+            ui.point_at(at);
+            let moves = path.iter().map(|by| move_to(at.x + by.x, at.y + by.y));
+            let _ = ui.simulate([press()].into_iter().chain(moves).chain([release()]));
+            ui.into_messages()
+                .filter_map(|m| match m {
+                    Msg::Pan(v) | Msg::Level(v) => Some(v),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let (across, up) = (iced::Vector::new(1.0, 0.0), iced::Vector::new(0.0, -1.0));
+        for (value, far) in [(0.0, 60), (-0.6, 25), (0.6, 25)] {
+            for way in [across, up] {
+                assert_goes_on(value, way, 1.0 / 80.0, far, |path| {
+                    drag(knob_at(value), Point::new(512.0, 384.0), path)
+                });
+            }
+        }
+        // The 200 px fader at 0.5, its knob held 3 px off its centre.
+        assert_goes_on(0.5, across, 1.0 / 200.0, 100, |path| {
+            drag(fader(), Point::new(103.0, 8.0), path)
+        });
     }
 
     #[test]
@@ -1193,10 +1224,10 @@ mod tests {
     #[test]
     fn a_press_on_the_knob_holds_it_where_it_was_grabbed() {
         // The knob of the 200 px fader at 0.5 is at x 100; pressed 3 px
-        // right of its centre, then moved 20 px right.
+        // right of its centre, then moved 24 px right: 20 past a click's 4.
         let mut ui = simulator(fader());
         ui.point_at(Point::new(103.0, 8.0));
-        let _ = ui.simulate([press(), move_to(123.0, 8.0), release()]);
+        let _ = ui.simulate([press(), move_to(127.0, 8.0), release()]);
         let messages: Vec<_> = ui.into_messages().collect();
         assert_eq!(messages.len(), 2, "{messages:?}");
         assert!(matches!(messages[0], Msg::Level(v) if (v - 0.6).abs() < 1e-6));
@@ -1261,7 +1292,7 @@ mod tests {
         ui.point_at(Point::new(100.0, 8.0));
         let _ = handled_at(tick(), || ui.simulate([press(), release()]));
         let _ = handled_at(unhurried_tick(), || {
-            ui.simulate([press(), move_to(80.0, 8.0), release()])
+            ui.simulate([press(), move_to(76.0, 8.0), release()])
         });
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),

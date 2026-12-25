@@ -1,6 +1,7 @@
 //! The FX panel's interactive EQ (`_EqGraph`): a live input/output spectrum
 //! analyzer behind the combined response curve, plus a draggable dot per
-//! band (x = freq, y = gain), and the scroll wheel widening or narrowing the
+//! band (x = freq, y = gain; a press takes the nearest across, held by where
+//! it took it), and the scroll wheel widening or narrowing the
 //! nearest band's Q: a scroll signal's (`onPointerSignal`, a mouse wheel's,
 //! or a precise device's without gesture phases), never a trackpad's
 //! two-finger swipe, which reached Flutter as a pan-zoom gesture the
@@ -171,6 +172,15 @@ pub fn nearest_band(bands: &[EqBand], x: f64, w: f64) -> usize {
         }
     }
     best
+}
+
+/// Where a band's dot is drawn in a graph `w` wide whose gain scale is `h`
+/// tall ([`plot_height`]).
+pub fn band_dot(band: &EqBand, w: f64, h: f64) -> Point<f64> {
+    Point::new(
+        freq_to_x(clamp_f64(band.freq, EQ_MIN_HZ, EQ_MAX_HZ), w),
+        db_to_y(band.gain_db, h),
+    )
 }
 
 /// A band's Q after a wheel tick of `scroll_dy` (Flutter's
@@ -412,8 +422,11 @@ pub struct EqGraph<'a> {
 #[derive(Default)]
 pub struct EqState {
     gesture: PanDoubleTap,
-    /// The band a pan drags (survives the rebuilds each live edit causes).
-    dragging: Option<usize>,
+    /// The band a pan drags (survives the rebuilds each live edit causes),
+    /// and how far right of its dot and below it the pan holds it: taken to
+    /// the pointer, a band pressed above or below its dot jumped there by
+    /// as much, 10 dB and more.
+    dragging: Option<(usize, Vector<f64>)>,
     /// When the last wheel Q edit is due to persist.
     q_commit_at: Option<Instant>,
     /// Shift is held (macOS turns the wheel sideways under it).
@@ -466,19 +479,22 @@ impl canvas::Program<Message> for EqGraph<'_> {
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let p = pointer(cursor)?;
-                let local = p - bounds.position();
+                let local =
+                    |p: Point| Point::new(f64::from(p.x - bounds.x), f64::from(p.y - bounds.y));
                 match state.gesture.moved(p)? {
                     // The band pressed, not one the first movement got to.
-                    Gesture::PanStart { from, .. } => {
-                        let x = f64::from(from.x - bounds.x);
-                        state.dragging = Some(nearest_band(self.bands, x, w));
+                    Gesture::PanStart { from, by } => {
+                        let i = nearest_band(self.bands, local(from).x, w);
+                        let dot = band_dot(self.bands.get(i)?, w, plot_height(EQ_HEIGHT.into()));
+                        state.dragging = Some((i, local(p - by) - dot));
                     }
                     Gesture::PanUpdate(_) => {}
                     _ => return None,
                 }
-                let i = state.dragging?;
+                let (i, grab) = state.dragging?;
                 let band = self.bands.get(i)?;
-                let moved = band_dragged_to(band, f64::from(local.x), f64::from(local.y), w);
+                let to = local(p) - grab;
+                let moved = band_dragged_to(band, to.x, to.y, w);
                 Some(canvas::Action::publish((self.on_changed)(i, moved)).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
@@ -581,7 +597,7 @@ impl canvas::Program<Message> for EqGraph<'_> {
             });
         let mut layers = vec![grid, spectrum.into_geometry(), curve];
         // Live freq/gain readout for the band being dragged.
-        if let Some(band) = state.dragging.and_then(|i| self.bands.get(i)) {
+        if let Some(band) = state.dragging.and_then(|(i, _)| self.bands.get(i)) {
             let mut pill = Frame::new(renderer, size);
             draw_readout_pill(&mut pill, &readout_pill_text(band));
             layers.push(pill.into_geometry());
@@ -789,9 +805,8 @@ fn draw_curve(frame: &mut Frame, size: Size, bands: &[EqBand], on: bool) {
     );
     // Band nodes.
     for b in bands {
-        let x = freq_to_x(clamp_f64(b.freq, EQ_MIN_HZ, EQ_MAX_HZ), f64::from(w)) as f32;
-        let y = db_to_y(b.gain_db, f64::from(h)) as f32;
-        let dot = Path::circle(Point::new(x, y), 3.5);
+        let at = band_dot(b, f64::from(w), f64::from(h));
+        let dot = Path::circle(Point::new(at.x as f32, at.y as f32), 3.5);
         frame.fill(
             &dot,
             if on {

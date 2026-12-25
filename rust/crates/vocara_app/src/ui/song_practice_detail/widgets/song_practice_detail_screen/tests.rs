@@ -2496,23 +2496,26 @@ fn a_drop_on_a_set_backing_says_it_became_takes_once_they_have_landed() {
     assert!(h.shows(&notice), "the snack bar shows it");
 }
 
-// The page of a practice with only the Original opens on it, so an
-// instrumental dropped on the lane found its slot taken, and became a vocal
-// take with the Accompaniment's slot empty.
-#[test]
-fn a_drop_beside_the_original_alone_becomes_the_accompaniment() {
-    let original = || {
-        let mut p = practice(vec![take("t1", "Take 1")]);
-        p.reference = Some(Arc::new(
+/// A practice of Take 1 and the Original alone, "The song".
+fn original() -> SongPractice {
+    SongPractice {
+        reference: Some(Arc::new(
             AudioTrack::new("ref", AudioTrackKind::Reference, "The song", at()).with_audio(
                 "/pool/ref.wav",
                 0,
                 60000,
                 Vec::new(),
             ),
-        ));
-        p
-    };
+        )),
+        ..practice(vec![take("t1", "Take 1")])
+    }
+}
+
+// The page of a practice with only the Original opens on it, so an
+// instrumental dropped on the lane found its slot taken, and became a vocal
+// take with the Accompaniment's slot empty.
+#[test]
+fn a_drop_beside_the_original_alone_becomes_the_accompaniment() {
     let dropped = |practice, analyze, files: &[&str]| {
         let mut h = Harness::open(Setup {
             practice,
@@ -2553,6 +2556,62 @@ fn a_drop_beside_the_original_alone_becomes_the_accompaniment() {
         h.screen.snack(),
         Some(backing_set_toast("Original").as_str())
     );
+}
+
+// Landed, the Accompaniment took the lane, though the user had picked the
+// Original again since the drop, and with the song playing what was heard
+// changed in the middle of it.
+#[test]
+fn an_accompaniment_dropped_beside_the_original_leaves_a_picked_or_playing_lane_alone() {
+    let landed = |files: &[&str], meanwhile: fn(&mut Harness)| {
+        let analyze = GatedAnalyze::new();
+        let mut h = Harness::open(Setup {
+            practice: original(),
+            analyze: analyze.analyzer(),
+            ..Setup::default()
+        });
+        h.send(Message::SetPlayReference(true));
+        let lane = lane_at(&h, "The song");
+        h.drop_at(lane, files);
+        for file in 1..=files.len() {
+            h.pump_until(|_| analyze.parked() == file);
+            if file == 1 {
+                meanwhile(&mut h);
+            }
+            analyze.release_last();
+        }
+        h.settle();
+        assert!(h.practice().accompaniment.is_some());
+        h
+    };
+    let one = ["/src/a.wav"];
+    let on_original = |h: &Harness| h.vm().mixer().play_reference() && h.shows("The song");
+    let said = beside_original_toast(1);
+    // Nothing touched: the lane shows it.
+    let h = landed(&one, |_| {});
+    assert!(!on_original(&h));
+    assert_ne!(h.screen.snack(), Some(said));
+    // Picked since: the Original again, or the other, which shows it.
+    let h = landed(&one, |h| {
+        h.click("Accompaniment");
+        h.click("Original");
+    });
+    assert!(on_original(&h));
+    assert_eq!(h.screen.snack(), Some(said));
+    let h = landed(&one, |h| h.click("Accompaniment"));
+    assert!(!on_original(&h));
+    assert_ne!(h.screen.snack(), Some(said));
+    // Playing: what is heard stays, and it says where the files went.
+    let play = |h: &mut Harness| {
+        h.send(Message::Transport(
+            detail_transport_bar::Message::TogglePlay,
+        ));
+        assert!(h.vm().playback().is_playing());
+    };
+    let h = landed(&["/src/a.wav", "/src/b.wav"], play);
+    assert!(on_original(&h));
+    assert_eq!(h.practice().vocal_tracks.len(), 2);
+    assert_eq!(h.screen.snack(), Some(beside_original_toast(2)));
 }
 
 /// An analysis that cannot read the files `bad` names.
@@ -4339,6 +4398,7 @@ fn clearing_the_lyric_times_asks_first() {
 // every line and its tap time at once, with nothing to go back to.
 #[test]
 fn importing_a_lyrics_file_over_lyrics_asks_first() {
+    use iced::widget::text_editor::{Action, Edit};
     use vocara_model::models::lyric_line::LyricLine;
     let dir = tempfile::tempdir().expect("a temp dir");
     let file = dir.path().join("song.txt");
@@ -4398,6 +4458,7 @@ fn importing_a_lyrics_file_over_lyrics_asks_first() {
     h.screen.dispose(&h.services);
     h.settle();
     assert_eq!(h.repo.stored().lyrics.len(), 2);
+    assert_eq!(h.failures, Vec::<String>::new());
     let mut h = Harness::open(Setup {
         practice: p,
         ..Setup::default()
@@ -4407,6 +4468,58 @@ fn importing_a_lyrics_file_over_lyrics_asks_first() {
     h.settle();
     assert_eq!(stored(&h), before);
     assert!(h.dialog.is_none());
+    let lost = "The lyrics file wasn\u{2019}t imported into \u{201C}Song\u{201D}";
+    assert_eq!(h.failures, [format!("{lost}, which has lyrics already.")]);
+
+    // Not over words typed there and not saved: closing the page threw them
+    // away, asked first.
+    let mut h = Harness::open(Setup::default());
+    for m in [
+        lyrics_panel::Message::SetLyricsMode(lyrics_panel::LyricsMode::Edit),
+        lyrics_panel::Message::EditorAction(Action::Edit(Edit::Insert('x'))),
+    ] {
+        h.send(Message::Lyrics(m));
+    }
+    assert!(h.screen.unsaved_lyrics());
+    h.send(import());
+    h.screen.dispose(&h.services);
+    h.settle();
+    assert_eq!(h.repo.stored().lyrics.len(), 2);
+
+    // One that cannot be read, or holds none, says so too.
+    std::fs::write(&file, "\n\n").expect("no lyrics");
+    let mut h = Harness::open(Setup::default());
+    h.send(import());
+    h.screen.dispose(&h.services);
+    h.settle();
+    assert_eq!(h.failures, [format!("{lost}.")]);
+}
+
+// The question names no file: of two given one after the other, only the last
+// is asked about.
+#[test]
+fn of_two_lyrics_files_only_the_last_one_given_is_imported() {
+    use vocara_model::models::lyric_line::LyricLine;
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.lyrics = vec![LyricLine::new("First line", Some(1200))];
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    for name in ["first", "last"] {
+        let file = dir.path().join(format!("{name}.txt"));
+        std::fs::write(&file, format!("{name} file")).expect("lyrics");
+        h.send(Message::Lyrics(
+            lyrics_panel::Message::ImportLyricsFromFile(file, lyrics_panel::LyricsFileVia::Dropped),
+        ));
+    }
+    assert_eq!(h.screen.awaiting.len(), 1);
+    h.settle();
+    h.answer(DialogResult::Confirmed(true));
+    h.settle();
+    let words: Vec<String> = h.vm().lyrics().iter().map(|l| l.text.clone()).collect();
+    assert_eq!(words, ["last file"]);
 }
 
 // A file of the right type that holds no lyrics asked "Replace the current

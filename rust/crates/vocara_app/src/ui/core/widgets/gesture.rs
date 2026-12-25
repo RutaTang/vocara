@@ -5,8 +5,9 @@
 //! - A press becomes a PAN once the pointer is more than [`DRAG_SLOP`] from
 //!   where it went down, however it went there. The
 //!   pan then wins the arena, so the press is no longer a tap. Its start
-//!   reports the movement up to that point: swallowed, as Dart did
-//!   (`DragStartBehavior.start`), all of a quick drag could be lost.
+//!   reports the movement past those pixels ([`drag_from`]): swallowed too,
+//!   as Dart did (`DragStartBehavior.start`), all of a quick drag could be
+//!   lost.
 //! - A press released before that is a TAP. A tap whose press is a double
 //!   click's second after the previous tap ([`is_double`]) completes a
 //!   DOUBLE TAP on release.
@@ -32,14 +33,32 @@ use iced::{Point, Vector};
 
 use super::confirm_dialog::settle;
 
-/// How far from where it went down a press is a drag, on every control one
-/// moves something by: up to here it is a click that wobbled, and moves
-/// nothing. The drag then counts from the press, so its first movement is
-/// all of this. Flutter's (`kPrecisePointerPanSlop`, 2 px along the path, and
+/// How far from where it went down a press is a drag, on every control whose
+/// drag sets something: up to here it is a click that wobbled, and moves
+/// nothing. Flutter's (`kPrecisePointerPanSlop`, 2 px along the path, and
 /// `kPrecisePointerHitSlop`, 1 px one way) took a click with a wobble of 3 px
-/// for one, and it was saved: an EQ band went 10 dB up, a pan knob 4 % off,
-/// a loop's edge out of its place.
+/// for a drag, and it was saved: an EQ band went 10 dB up, a pan knob 4 %
+/// off, a loop's edge out of its place.
+///
+/// Past it, what follows the pointer itself (a clip, a note, a loop's edge, a
+/// playhead, the scroll thumb, the dock's edge) has moved as far as the
+/// pointer has, from the press on. What holds a value (a slider, a fader, a
+/// knob, an EQ band) goes on from the value it had, these pixels behind the
+/// pointer ([`drag_from`]).
 pub const DRAG_SLOP: f32 = 4.0;
+
+/// Where a value's drag counts from, once the pointer has left the press at
+/// `from` for `to`; `None` while the press is still a click ([`DRAG_SLOP`]).
+/// It is that many pixels from the press, towards the pointer: the value
+/// goes on from where it stood, pixel by pixel, and a quick drag loses those
+/// pixels only, not the whole of its first movement. Counted from the press,
+/// a slow drag did nothing for 4 px and then jumped by all of them: a
+/// threshold went from -34 to -31.4 dB at once, and setting it 1 dB up took
+/// going past it and back.
+pub fn drag_from(from: Point, to: Point) -> Option<Point> {
+    let away = from.distance(to);
+    (away > DRAG_SLOP).then(|| from + (to - from) * (DRAG_SLOP / away))
+}
 
 /// `kDoubleTapTimeout`: the shortest a double click's interval is taken to
 /// be, whatever the system's (`confirm_dialog::SETTLE_RANGE`).
@@ -99,7 +118,8 @@ pub const TOUCH_SLOP: f32 = 18.0;
 /// What a pointer event completed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Gesture {
-    /// The press at `from` became a pan, the pointer having moved `by` since.
+    /// The press at `from` became a pan, the pointer now `by` from where it
+    /// counts from ([`drag_from`]).
     PanStart {
         from: Point,
         by: Vector,
@@ -169,16 +189,14 @@ impl PanDoubleTap {
             return Some(Gesture::PanUpdate(delta));
         }
         down.last = to;
-        if down.at.distance(to) > DRAG_SLOP {
-            // The pan wins the arena: no tap, and no double tap either.
-            down.panning = true;
-            self.first_tap = None;
-            return Some(Gesture::PanStart {
-                from: down.at,
-                by: to - down.at,
-            });
-        }
-        None
+        let start = drag_from(down.at, to)?;
+        // The pan wins the arena: no tap, and no double tap either.
+        down.panning = true;
+        self.first_tap = None;
+        Some(Gesture::PanStart {
+            from: down.at,
+            by: to - start,
+        })
     }
 
     /// The primary button went up.
@@ -382,6 +400,47 @@ pub fn barrier_holds(event: &iced::Event) -> bool {
 }
 
 #[cfg(test)]
+pub mod testing {
+    use super::*;
+
+    /// Checks that a value's drag goes on from where the value stands
+    /// ([`drag_from`]), along `way` (a pixel) and back the other way, a pixel
+    /// worth `per_px`: pixel by pixel, each of them its own value, and `far`
+    /// pixels, in one movement or in many, all of them but the click's.
+    /// `drag` hands a control standing at `from` a press, the pointer's path
+    /// from there and a release, and gives the values it set.
+    pub fn assert_goes_on(
+        from: f64,
+        way: Vector,
+        per_px: f64,
+        far: u16,
+        mut drag: impl FnMut(&[Vector]) -> Vec<f64>,
+    ) {
+        let near = |a: f64, b: f64| (a - b).abs() < per_px.abs() / 100.0;
+        for (way, per_px) in [(way, per_px), (way * -1.0, -per_px)] {
+            let at = |px: u16| from + per_px * f64::from(px);
+            let mut path = |step: u16, to: u16| {
+                let steps = (1..).map(|i| i * step).take_while(|&px| px < to);
+                let path: Vec<_> = steps.chain([to]).map(|px| way * f32::from(px)).collect();
+                drag(&path)
+            };
+            let sent = path(1, 20);
+            assert!(
+                sent.len() == 16 && sent.iter().zip(1..).all(|(&v, px)| near(v, at(px))),
+                "from {from}, {per_px} a pixel: {sent:?}"
+            );
+            for step in [far, 9, 1] {
+                let sent = path(step, far);
+                assert!(
+                    sent.last().is_some_and(|&v| near(v, at(far - 4))),
+                    "from {from}, {far} px, {step} at a time: {sent:?}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -399,7 +458,7 @@ mod tests {
             g.moved(at(20.0)),
             Some(Gesture::PanStart {
                 from: at(5.0),
-                by: Vector::new(15.0, 0.0)
+                by: Vector::new(11.0, 0.0)
             })
         );
         assert_eq!(
@@ -409,10 +468,31 @@ mod tests {
         assert_eq!(g.release(t), Some(Gesture::PanEnd));
     }
 
+    // Counted from the press, a slow drag did nothing for 4 px and then
+    // jumped by them; with the whole of its first movement taken off, a quick
+    // one moved nothing.
+    #[test]
+    fn a_values_drag_counts_from_the_click_s_edge_whichever_way_it_goes() {
+        let press = Point::new(10.0, 20.0);
+        for within in [[0.0, 0.0], [4.0, 0.0], [0.0, -4.0], [2.8, 2.8]] {
+            assert_eq!(drag_from(press, press + within.into()), None, "{within:?}");
+        }
+        for (to, start) in [
+            ([5.0, 0.0], [4.0, 0.0]),
+            ([-100.0, 0.0], [-4.0, 0.0]),
+            ([0.0, 8.0], [0.0, 4.0]),
+            ([30.0, -40.0], [2.4, -3.2]),
+        ] {
+            let start = press + Vector::from(start);
+            let from = drag_from(press, press + to.into()).expect("a drag");
+            assert!(from.distance(start) < 1e-4, "{to:?}: {from:?}");
+        }
+    }
+
     // Two pixels along the path made a drag, whose first movement moves what
     // is held: a click with a wobble moved a knob, and was no click any more.
     #[test]
-    fn a_press_that_wobbles_is_a_tap_and_a_pan_counts_from_the_press() {
+    fn a_press_that_wobbles_is_a_tap_and_a_pan_goes_on_from_there() {
         let mut g = PanDoubleTap::default();
         let t = Instant::now();
         for press in 0..2 {
@@ -429,7 +509,7 @@ mod tests {
             g.moved(at(15.0)),
             Some(Gesture::PanStart {
                 from: at(10.0),
-                by: Vector::new(5.0, 0.0)
+                by: Vector::new(1.0, 0.0)
             })
         );
         // Then however near the press.
