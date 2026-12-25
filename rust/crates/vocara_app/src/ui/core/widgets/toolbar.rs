@@ -154,26 +154,28 @@ pub fn renamable_title<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     Wrap::<M, PanDoubleTap>::new(
         title(text),
-        Box::new(move |gesture, event, bounds, cursor, shell| match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let at = cursor
-                    .position_over(bounds)
-                    .filter(|_| !shell.is_event_captured());
-                match at {
-                    Some(at) => gesture.press(at, tap_time()),
-                    None => *gesture = PanDoubleTap::default(),
+        Box::new(move |gesture, event, bounds, cursor, shell| {
+            let made = match event {
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                    let at = cursor
+                        .position_over(bounds)
+                        .filter(|_| !shell.is_event_captured());
+                    match at {
+                        Some(at) => gesture.press(at, tap_time()),
+                        None => *gesture = PanDoubleTap::default(),
+                    }
+                    None
                 }
-            }
-            Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                let _ = gesture.moved(*position);
-            }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                if gesture.release(tap_time()) == Some(Gesture::DoubleTap) {
-                    shell.capture_event();
-                    shell.publish(on_rename.clone());
+                Event::Mouse(mouse::Event::CursorMoved { position }) => gesture.moved(*position),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                    gesture.release(tap_time())
                 }
+                _ => None,
+            };
+            if made == Some(Gesture::DoubleTap) {
+                shell.capture_event();
+                shell.publish(on_rename.clone());
             }
-            _ => {}
         }),
     )
     .into()

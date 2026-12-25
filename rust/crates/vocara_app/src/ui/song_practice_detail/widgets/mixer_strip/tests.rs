@@ -531,7 +531,7 @@ fn two_clicks_apart_on_a_fader_or_a_click_then_a_drag_reset_nothing() {
     ui.point_at(at);
     let _ = handled_at(tick(), || ui.simulate([press(), release()]));
     let second = drag_steps(at, &[Point::new(at.x, at.y + 20.0)]);
-    let _ = handled_at(unhurried_tick(), || drive(&mut ui, &second));
+    handled_at(unhurried_tick(), || drive(&mut ui, &second));
     let messages: Vec<_> = ui.into_messages().collect();
     let v = volumes(&messages);
     assert_eq!(v.len(), 1, "{messages:?}");
@@ -1670,7 +1670,7 @@ fn a_double_click_puts_the_monitor_knob_back_off() {
     ui.point_at(at);
     let _ = handled_at(tick(), || ui.simulate([press(), release()]));
     let second = drag_steps(at, &[Point::new(at.x + 40.0, at.y)]);
-    let _ = handled_at(unhurried_tick(), || drive(&mut ui, &second));
+    handled_at(unhurried_tick(), || drive(&mut ui, &second));
     let messages: Vec<_> = ui.into_messages().collect();
     let gain = level_after_drag(0.5, 40.0);
     assert_eq!(
