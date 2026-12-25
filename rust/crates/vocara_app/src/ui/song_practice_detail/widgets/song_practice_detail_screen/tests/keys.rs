@@ -434,6 +434,74 @@ fn space_in_sync_with_every_line_stamped_plays_and_pauses() {
     assert_eq!(taps(&h), 1);
 }
 
+// The Space for the last line came a moment after its last note, when playback
+// had just ended: it played the song over, and the next one stamped the line
+// at its start.
+#[test]
+fn space_just_after_the_song_ends_marks_the_last_line_there_and_plays_nothing_over() {
+    use std::time::Instant;
+    use vocara_model::models::lyric_line::LyricLine;
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.lyrics = vec![
+        LyricLine::new("First line", None),
+        LyricLine::new("Last line", None),
+    ];
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    h.send(Message::Lyrics(lyrics_panel::Message::SetLyricsMode(
+        lyrics_panel::LyricsMode::Sync,
+    )));
+    let mut ui = LiveUi::new(h.size);
+    let end = u64::try_from(h.practice().played_end_ms(false)).unwrap();
+    let times = |h: &Harness| -> Vec<Option<i64>> {
+        h.practice().lyrics.iter().map(|l| l.time_ms).collect()
+    };
+    let ended_until = |h: &mut Harness, until: Instant| {
+        let _ = h.screen.vm.playback_do(|p, _| p.set_ended_until(until));
+    };
+    tap(&mut h, &mut ui, Named::Space);
+    plays_to(&mut h, 600);
+    tap(&mut h, &mut ui, Named::Space);
+    plays_to(&mut h, end + 100);
+    plays_to(&mut h, end + 300);
+    plays_to(&mut h, end);
+    assert!(!h.vm().playback().is_playing());
+    ended_until(&mut h, Instant::now() + Duration::from_secs(3600));
+
+    tap(&mut h, &mut ui, Named::Space);
+    let marked = vec![Some(600), Some(i64::try_from(end).unwrap())];
+    assert_eq!(times(&h), marked, "marked at the end");
+    assert!(!h.vm().playback().is_playing());
+    // No line left: the key is a pause that came late, as the Play button's
+    // press is.
+    assert!(plays(&tap(&mut h, &mut ui, Named::Space)));
+    h.click("Play");
+    assert!(!h.vm().playback().is_playing());
+    assert_eq!(h.vm().playback().position(), Duration::from_millis(end));
+
+    // A moment later both are Play again, with a line left too; and at once
+    // with the playhead moved.
+    h.send(Message::Lyrics(lyrics_panel::Message::ClearLyricTimes));
+    h.answer(DialogResult::Confirmed(true));
+    h.settle();
+    let late = |h: &mut Harness| ended_until(h, Instant::now());
+    let moved = |h: &mut Harness| {
+        h.send(Message::Transport(detail_transport_bar::Message::GoToStart));
+    };
+    for then in [&late as &dyn Fn(&mut Harness), &moved] {
+        then(&mut h);
+        assert!(plays(&tap(&mut h, &mut ui, Named::Space)));
+        assert!(h.vm().playback().is_playing());
+        assert_eq!(times(&h), [None, None]);
+        plays_to(&mut h, end + 100);
+        plays_to(&mut h, end + 300);
+        plays_to(&mut h, end);
+        ended_until(&mut h, Instant::now() + Duration::from_secs(3600));
+    }
+}
+
 // In a song with no audio Sync said to press Space to play, and Space did
 // nothing. It says what to do first instead.
 #[test]

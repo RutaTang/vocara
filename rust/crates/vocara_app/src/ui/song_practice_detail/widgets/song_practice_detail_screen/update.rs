@@ -159,6 +159,10 @@ impl SongPracticeDetailScreen {
                 let fx = self.vm.playback_do(|p, h| p.pan_view(h, delta));
                 self.absorb(fx, &mut step);
             }
+            Message::HoldView(held) => {
+                let fx = self.vm.playback_do(|p, h| p.hold_view(h, held));
+                self.absorb(fx, &mut step);
+            }
             Message::ZoomView { factor, anchor } => {
                 let fx = self
                     .vm
@@ -1745,7 +1749,11 @@ impl SongPracticeDetailScreen {
              \u{201c}{}\u{201d}. This cannot be undone.",
             takes.top_name
         ))
-        .confirm_label("Merge");
+        .confirm_label("Merge")
+        // Not a red button that Return leaves alone, as the deletes' are: no
+        // clip, note or marker goes, only the lower take's mix, as the
+        // question says.
+        .destructive(false);
         self.ask(dialog, Asked::Merge(takes), step);
     }
 

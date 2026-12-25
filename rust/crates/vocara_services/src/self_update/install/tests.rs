@@ -520,7 +520,7 @@ fn the_swap_script_pins_its_tools_and_quotes_every_path() {
         "while kill -0 4242 2>/dev/null; do\n",
         &format!("if [ \"$i\" -ge {EXIT_WAIT_TICKS} ]; then\n"),
         "fail \"Vocara did not quit, so the update was not applied\"\n",
-        "&& \"$EXE\" --exchange-with \"$NEW\" 2>>\"$LOG\"; then\n",
+        "\n\"$EXE\" --exchange-with \"$NEW\" 2>>\"$LOG\"\n",
         "if ! /bin/mv \"$NEW\" \"$TARGET\" 2>>\"$LOG\"; then\n",
         "fail \"couldn\u{2019}t put the new version in place; the previous version was restored\"\n",
     ] {
@@ -623,6 +623,8 @@ pub(super) struct SwapFixture {
     copier: PathBuf,
     /// Stands in for the installed app's binary ([`exchange_if_asked`]).
     exe: PathBuf,
+    /// Why the copy beside the app is refused as it is made.
+    refused: Option<String>,
     drive: Drive,
 }
 
@@ -652,15 +654,16 @@ impl SwapFixture {
             write_script(&copier, "exec /bin/cp -R \"$1\" \"$2\"");
             copier
         };
-        // The binary's step in three, noted beside it. (The real binary makes
-        // its own in `vocara_app/tests/update_exchange.rs`.)
+        // The binary's step in three, noted beside it, for a new version that
+        // is as it should be. (The real binary makes its own in
+        // `vocara_app/tests/update_exchange.rs`.)
         let exe = root.join("vocara.sh");
         write_script(
             &exe,
-            "[ \"$1\" = --exchange-with ] && [ -d \"$2\" ] || exit 2\n\
+            "[ \"$1\" = --exchange-with ] && [ -d \"$2\" ] || exit 1\n\
              app=${2%.new-1-0}\n\
-             /bin/mv \"$app\" \"$2.x\" 2>/dev/null || exit 1\n\
-             /bin/mv \"$2\" \"$app\" && /bin/mv \"$2.x\" \"$2\" || exit 3\n\
+             /bin/mv \"$app\" \"$2.x\" 2>/dev/null || exit 3\n\
+             /bin/mv \"$2\" \"$app\" && /bin/mv \"$2.x\" \"$2\" || exit 9\n\
              printf '%s\\n' \"$2\" >> \"$(dirname \"$0\")/exchanged.txt\"",
         );
         let drive = Drive {
@@ -677,14 +680,25 @@ impl SwapFixture {
             opener,
             copier,
             exe,
+            refused: None,
             drive,
         }
     }
 
     /// The installed app is on a volume that cannot exchange two folders.
-    fn on_a_volume_without_exchange(mut self) -> SwapFixture {
-        self.exe = self.root.join("refused.sh");
-        write_script(&self.exe, "echo 'Operation not supported' >&2\nexit 1");
+    fn on_a_volume_without_exchange(self) -> SwapFixture {
+        self.with_binary("echo 'Operation not supported' >&2\nexit 3")
+    }
+
+    /// The installed app's binary does `body` instead of the exchange. `$0`
+    /// of the one that makes it is `$EXCHANGE`.
+    fn with_binary(mut self, body: &str) -> SwapFixture {
+        let exe = self.root.join("other.sh");
+        write_script(
+            &exe,
+            &format!("EXCHANGE=\"$(dirname \"$0\")/vocara.sh\"\n{body}"),
+        );
+        self.exe = exe;
         self
     }
 
@@ -705,7 +719,12 @@ impl SwapFixture {
             opener: &self.opener,
             copier: &self.copier,
         };
-        start_swap(&swap, &self.drive, &|| clear_to_swap)
+        let verify = |copy: &Path| {
+            assert_eq!(*copy, self.root.join("Applications/vocara.app.new-1-0"));
+            assert_eq!(version_of(copy).as_deref(), Some("new"), "whole by then");
+            self.refused.clone().map_or(Ok(()), Err)
+        };
+        start_swap(&swap, &self.drive, &verify, &|| clear_to_swap)
     }
 
     /// Runs the whole swap for a Vocara that has exited, returning its
@@ -872,6 +891,71 @@ fn a_volume_that_cannot_exchange_two_folders_gets_two_renames() {
     assert!(log.contains("two renames"), "{log}");
 }
 
+/// A new version the binary refuses, right before the swap, is not installed
+/// by the renames either: it goes, and the previous one is opened, which says
+/// so. The same when the binary ends before it could look, or did nothing.
+#[test]
+fn a_new_version_that_is_not_verified_again_is_not_installed() {
+    for (name, body, logged) in [
+        (
+            "refused",
+            "echo 'the new version was refused: its signature' >&2\nexit 1",
+            "its signature",
+        ),
+        ("crashed", "kill -SEGV $$", "status 139"),
+        ("missing", "exec /nonexistent/vocara", "status 12"),
+        ("idle", "exit 0", ""),
+    ] {
+        let fx = SwapFixture::new(name).with_binary(body);
+        assert!(!fx.swap().success(), "{name}");
+        assert_eq!(fx.version().as_deref(), Some("old"), "{name}");
+        assert_eq!(fx.beside(), [], "{name}");
+        assert!(!fx.staging.exists(), "{name}");
+        assert_eq!(fx.opened(), format!("{}\n", fx.target.display()), "{name}");
+        assert_eq!(
+            fx.failure().as_deref(),
+            Some(
+                "the new version couldn\u{2019}t be verified again right before the swap, so it \
+                 was not installed\n"
+            ),
+            "{name}"
+        );
+        let log = fx.log();
+        assert!(log.contains(logged), "{name}: {log}");
+        assert!(!log.contains(" installed "), "{name}: {log}");
+    }
+}
+
+/// The two did change places, whatever the binary's end says: that is what is
+/// logged and told, and the new version stays in and is opened.
+#[test]
+fn a_swap_that_was_made_counts_however_the_binary_ended() {
+    for (name, end) in [("crashed", "kill -SEGV $$"), ("wrong", "exit 3")] {
+        let fx = SwapFixture::new(name).with_binary(&format!("\"$EXCHANGE\" \"$@\"\n{end}"));
+        assert!(fx.swap().success(), "{name}: {}", fx.log());
+        assert_eq!(fx.version().as_deref(), Some("new"), "{name}");
+        assert_eq!(fx.beside(), [beside("bak", "old")], "{name}");
+        assert_eq!(fx.failure(), None, "{name}");
+        assert_eq!(fx.opened(), format!("{}\n", fx.target.display()), "{name}");
+        assert!(fx.log().contains(" installed "), "{name}: {}", fx.log());
+        assert!(!fx.log().contains("two renames"), "{name}: {}", fx.log());
+    }
+}
+
+/// The installed app was taken away while the helper waited: no new version
+/// comes in its place, unverified and unasked for.
+#[test]
+fn an_app_taken_away_meanwhile_gets_no_other_in_its_place() {
+    let mut fx = SwapFixture::new("away");
+    // In the app, as the binary is, and gone with it.
+    fx.exe = fx.target.join("Contents/vocara");
+    std::fs::rename(&fx.target, fx.root.join("Trash")).unwrap();
+    assert!(!fx.run_script(exited(), 50).success());
+    assert_eq!(fx.version(), None);
+    assert_eq!(fx.beside(), []);
+    assert!(fx.failure().is_some_and(|f| f.contains("not installed")));
+}
+
 /// The previous version is the only one on the drive for certain until the
 /// swap is there too: with a drive that fails to flush it, it stays, and goes
 /// at a later launch.
@@ -909,15 +993,48 @@ fn the_binary_swaps_only_its_own_app_with_an_update_of_it() {
         if !other.as_os_str().is_empty() {
             std::fs::create_dir_all(&other).unwrap();
         }
-        let err = exchange_with(&exe, &other).unwrap_err();
+        let err = exchange_with(&exe, &other, &|_, _| Ok(())).unwrap_err();
+        let NotExchanged::Refused(err) = err else {
+            panic!("{err:?}")
+        };
         assert!(err.contains("no update of this app"), "{err}");
         assert_eq!(fx.version().as_deref(), Some("old"), "{}", other.display());
     }
-    assert!(exchange_with(Path::new("/usr/bin/vocara"), &places.new).is_err());
+    let bare = Path::new("/usr/bin/vocara");
+    assert!(exchange_with(bare, &places.new, &|_, _| Ok(())).is_err());
+
+    // A link in its place, which would be verified where it points and moved.
+    std::fs::remove_dir_all(&places.new).unwrap();
+    std::os::unix::fs::symlink(&fx.staged, &places.new).unwrap();
+    let linked = exchange_with(&exe, &places.new, &|_, _| Ok(()));
+    assert!(
+        matches!(linked, Err(NotExchanged::Refused(_))),
+        "{linked:?}"
+    );
+    assert_eq!(fx.version().as_deref(), Some("old"));
+    std::fs::remove_file(&places.new).unwrap();
 
     std::fs::create_dir_all(places.new.join("Contents")).unwrap();
     std::fs::write(places.new.join("Contents/version"), "new").unwrap();
-    exchange_with(&exe, &places.new).unwrap();
+    // Verified against the app it is to replace, before anything moves.
+    let unverified = exchange_with(&exe, &places.new, &|new, target| {
+        assert_eq!((new, target), (&*places.new, &*fx.target));
+        assert_eq!(version_of(new).as_deref(), Some("new"));
+        Err("its signature is invalid".to_string())
+    });
+    let refused = NotExchanged::Refused("its signature is invalid".to_string());
+    assert_eq!(unverified, Err(refused));
+    assert_eq!(fx.version().as_deref(), Some("old"));
+
+    // Verified, and only the exchange fails: the renames may follow.
+    let gone = fx.root.join("Gone/vocara.app");
+    let beside_gone = fx.root.join("Gone/vocara.app.new-1-0");
+    std::fs::create_dir_all(&beside_gone).unwrap();
+    let gone = gone.join("Contents/MacOS/vocara");
+    let failed = exchange_with(&gone, &beside_gone, &|_, _| Ok(()));
+    assert!(matches!(failed, Err(NotExchanged::Failed(_))), "{failed:?}");
+
+    exchange_with(&exe, &places.new, &|_, _| Ok(())).unwrap();
     assert_eq!(fx.version().as_deref(), Some("new"));
     assert_eq!(version_of(&places.new).as_deref(), Some("old"));
 }
@@ -942,9 +1059,9 @@ fn paths_with_quotes_and_shell_characters_swap_as_named() {
     assert_eq!(fx.beside(), []);
 }
 
-/// A copy that fails, or does not reach the drive, or an update canceled
-/// after it, is over while Vocara still runs: no helper starts, and nothing
-/// is left beside the app.
+/// A copy that fails, or does not reach the drive, or is not the update that
+/// was staged, or an update canceled after it, is over while Vocara still
+/// runs: no helper starts, and nothing is left beside the app.
 #[test]
 fn a_swap_that_cannot_start_says_why_and_leaves_nothing() {
     let mut fx = SwapFixture::new("copy");
@@ -974,6 +1091,12 @@ fn a_swap_that_cannot_start_says_why_and_leaves_nothing() {
     assert_eq!((fx.beside(), fx.noted()), (vec![], false));
 
     fx.drive.fails_entries = false;
+    fx.refused = Some("the update\u{2019}s signature is invalid".to_string());
+    let err = fx.start(exited(), true).unwrap_err();
+    assert!(err.contains("signature is invalid"), "{err}");
+    assert_eq!((fx.beside(), fx.noted()), (vec![], false));
+
+    fx.refused = None;
     let err = fx.start(exited(), false).unwrap_err();
     assert!(err.contains("canceled"), "{err}");
     assert_eq!((fx.beside(), fx.noted()), (vec![], false));
@@ -1036,7 +1159,7 @@ fn only_what_a_swap_put_beside_the_app_is_cleared_away() {
 /// it to report.
 #[test]
 fn a_failed_swap_restores_and_relaunches_the_previous_version() {
-    let fx = SwapFixture::new("gone");
+    let fx = SwapFixture::new("gone").on_a_volume_without_exchange();
     let places = SwapPlaces::claim(&fx.updates, &fx.staging, &fx.target, &fx.drive).unwrap();
     // Nothing at `new` to rename.
     let helper = spawn_swap_helper(&SwapPlan {

@@ -254,17 +254,22 @@ without a login now that the repository is public.
    - it is copied with `ditto` into a private staging directory and verified
      again there; the image is detached.
 4. **Swap**: Vocara copies the staged app in beside the installed one
-   (`vocara.app.new-<pid>-<n>`) and flushes it to the drive, so a full disk
-   fails the update while Vocara still runs and a power cut never finds a
-   half-written app in the installed one's place. A detached `bash -c` helper
+   (`vocara.app.new-<pid>-<n>`), flushes it to the drive and verifies it like
+   the one on the image (signature, version), so a full disk fails the update
+   while Vocara still runs and a power cut never finds a half-written app in
+   the installed one's place. A detached `bash -c` helper
    (its script an argument, never a file; tools by absolute path) then waits
    up to three minutes for Vocara to exit, puts the copy in the installed
    app's place and relaunches with `open`. The two versions change places in
    one step (`renamex_np` with `RENAME_SWAP`), so a power cut always leaves an
    app under Vocara's name. No Mac command makes that call, so the helper runs
    the installed app's own binary for it (`vocara --exchange-with <copy>`,
-   which does nothing else and exits). Only where that fails, as on a volume
-   that cannot do it (APFS can), two renames follow, and `update.log` says so;
+   which does nothing else and exits). That binary first verifies the copy
+   once more, against its own app's signature and version, because any program
+   could have changed it while the helper waited. A copy that fails is
+   deleted, and the previous version relaunched to say so. Only where the
+   copy is verified and the exchange fails, as on a volume that cannot do it
+   (APFS can), two renames follow, and `update.log` says so;
    a power cut between those two leaves both versions beside the empty place,
    and the user has to rename one back or install Vocara again. The previous
    version (`vocara.app.bak-<pid>-<n>`) stays until the new one has started,

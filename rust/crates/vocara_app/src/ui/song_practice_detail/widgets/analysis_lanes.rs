@@ -3065,10 +3065,12 @@ fn chip_button<'a>(face: Element<'a, Message>, reports: Reports) -> Element<'a, 
 
 /// The background gesture of a marker lane (`GestureDetector(onTapUp,
 /// onHorizontalDrag…)`), drawing the live range highlight. The drag is held
-/// in TIMES (ms) — taken at the view start of the moment each was touched.
-/// Not pixels converted on release: follow-cursor can page the view while
-/// the drag is held, and the release-time view start would then commit a
-/// range the user never dragged over (and draw the highlight there too).
+/// in TIMES (ms) — the press's taken at the view start of that moment, not
+/// from its pixels on release: follow-cursor can page the view while the
+/// button is held, and a click then added its note a page late, a drag a
+/// range begun where nobody pressed. The other end is the time under the
+/// pointer, which the timeline can scroll under it too. Escape lets go of
+/// it all, adding nothing.
 struct MarkerGestures {
     dur: i64,
     view_start: i64,
@@ -3089,6 +3091,7 @@ pub(crate) struct MarkerDrag {
 }
 
 impl MarkerGestures {
+    /// The time under a pointer at `x`, on a lane `width` wide.
     fn ms_at(&self, x: f32, width: f32) -> i64 {
         let w = f64::from(width);
         lane_ms_of(
@@ -3148,8 +3151,25 @@ impl canvas::Program<Message> for MarkerGestures {
                 }
                 None
             }
+            // The timeline may have scrolled under a still pointer since the
+            // last frame: the range's end is what lies under it now, drawn
+            // in this frame. It followed at the next move only.
+            canvas::Event::Window(iced::window::Event::RedrawRequested(_)) => {
+                let (start, _) = state.range?;
+                let at = cursor.land().position_from(bounds.position())?;
+                state.range = Some((start, self.ms_at(at.x, bounds.width)));
+                None
+            }
+            canvas::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                ..
+            }) => {
+                state.down?;
+                *state = MarkerDrag::default();
+                Some(canvas::Action::request_redraw().and_capture())
+            }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                let (down, _) = state.down.take()?;
+                let (_, pressed) = state.down.take()?;
                 let range = state.range.take();
                 let tap_lost = std::mem::take(&mut state.tap_lost);
                 if let Some((start, cur)) = range {
@@ -3159,14 +3179,7 @@ impl canvas::Program<Message> for MarkerGestures {
                 if tap_lost {
                     return Some(canvas::Action::capture());
                 }
-                let up = cursor
-                    .land()
-                    .position_from(bounds.position())
-                    .unwrap_or(down);
-                Some(
-                    canvas::Action::publish(self.lane.add(self.ms_at(up.x, bounds.width), None))
-                        .and_capture(),
-                )
+                Some(canvas::Action::publish(self.lane.add(pressed, None)).and_capture())
             }
             _ => None,
         }
