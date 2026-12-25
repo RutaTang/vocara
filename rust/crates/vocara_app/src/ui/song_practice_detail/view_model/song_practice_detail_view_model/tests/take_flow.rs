@@ -2230,6 +2230,39 @@ fn record_new_take(s: &mut Screen) {
     s.settle();
 }
 
+// A poor take thrown out and sung again: with the take beside it selected
+// in its place, the new recording went into that one, over what it held.
+#[test]
+fn a_take_recorded_after_a_delete_is_one_of_its_own() {
+    let w = World::new(SongPractice {
+        vocal_tracks: Vec::new(),
+        ..seed(true)
+    });
+    let mic = FakeMic::new(&w.finalizer);
+    let mut s = w.pump_vm(Open::graph(&Graph::new(), &mic));
+    for _ in 0..3 {
+        record_new_take(&mut s);
+    }
+    // The last take, then the one in the middle.
+    for poor in [2, 1] {
+        let poor = ids(s.practice())[poor].clone();
+        s.select(&poor);
+        s.act(|vm| vm.delete_track(&poor));
+        s.settle();
+        let kept = ids(s.practice());
+        s.record();
+        s.stop();
+        s.settle();
+        let p = s.practice();
+        assert_eq!(p.vocal_tracks.len(), 3);
+        for id in &kept {
+            assert_eq!(clips_of(p, id), 1, "a take that was kept");
+        }
+        let again = ids(p).into_iter().find(|id| !kept.contains(id));
+        assert_eq!(clips_of(p, &again.expect("a new take")), 1);
+    }
+}
+
 #[test]
 fn a_take_recorded_after_copies_never_wears_the_colour_of_the_lane_above() {
     // Takes 1 to 4 coral, ochre, sage and periwinkle; Take 1's first copy
