@@ -25,7 +25,7 @@ use vocara_model::models::audio_track::AudioTrack;
 use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::song_practice::SongPractice;
 use vocara_model::util::dart_date_time::DateTime;
-use vocara_model::util::dart_num::round_to_i64;
+use vocara_model::util::dart_num::{clamp_i64, round_to_i64};
 use vocara_services::recording_finalizer::Importing;
 
 use super::shortcuts::{page_shortcuts, Shortcut};
@@ -68,7 +68,7 @@ use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model
 use crate::ui::song_practice_detail::widgets::analysis_lanes::{analysis_lanes, LaneImage};
 use crate::ui::song_practice_detail::widgets::bottom_dock::{self, bottom_dock, BottomDock};
 use crate::ui::song_practice_detail::widgets::detail_transport_bar::{
-    controls, detail_transport_bar, TransportBar, ZOOM_IN_FACTOR,
+    controls, detail_transport_bar, has_tracks, TransportBar, ZOOM_IN_FACTOR,
 };
 use crate::ui::song_practice_detail::widgets::fx_panel::{EqInput, FxPanel, FxTarget};
 use crate::ui::song_practice_detail::widgets::left_panel::{left_panel, Inspector};
@@ -154,6 +154,7 @@ pub(super) fn panel_data<'a>(
         current_lyric_index: vm.current_lyric_index(position_ms).map_or(-1, |i| i as i64),
         position_ms,
         running: vm.playback().is_playing() || vm.is_recording(),
+        playable: vm.practice().is_some_and(has_tracks),
         selected_track: vm
             .practice()
             .and_then(|p| selected_track_ref(vm, p))
@@ -2659,16 +2660,28 @@ pub const SCROLL_THUMB_HOT: Color = Color::from_rgb8(0x4A, 0x4A, 0x54);
 const THUMB_DRAG_SLOP: f32 = 1.0;
 
 /// The timeline scrollbar's groove and thumb, and the thumb's drag.
+#[derive(Debug, Clone, Copy)]
 struct Scrollbar {
     start_ms: i64,
     span_ms: i64,
     extent_ms: i64,
 }
 
-/// A press on the thumb in flight.
+/// The thumb's pointer state.
 #[derive(Debug, Default)]
 struct ThumbDrag {
-    press: Option<(f32, f32, bool)>,
+    press: Option<ThumbPress>,
+}
+
+/// A press on the thumb in flight.
+#[derive(Debug)]
+struct ThumbPress {
+    /// Where it went down, and the view's start then.
+    down: f32,
+    from_ms: i64,
+    /// The start the drag has taken the view to.
+    at_ms: i64,
+    dragging: bool,
 }
 
 impl Scrollbar {
@@ -2714,30 +2727,35 @@ impl canvas::Program<Message> for Scrollbar {
                 if !thumb.contains(p) {
                     return None;
                 }
-                state.press = Some((p.x, p.x, false));
+                state.press = Some(ThumbPress {
+                    down: p.x,
+                    from_ms: self.start_ms,
+                    at_ms: self.start_ms,
+                    dragging: false,
+                });
                 Some(canvas::Action::capture())
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                let (down, last, dragging) = state.press.as_mut()?;
-                let x = position.x - bounds.x;
-                if !*dragging {
-                    // The movement up to the slop is swallowed
-                    // (`DragStartBehavior.start`).
-                    if (x - *down).abs() > THUMB_DRAG_SLOP {
-                        *dragging = true;
-                        *last = x;
-                    }
+                let press = state.press.as_mut()?;
+                let dx = position.x - bounds.x - press.down;
+                press.dragging |= dx.abs() > THUMB_DRAG_SLOP;
+                if !press.dragging {
                     return None;
                 }
-                let dx = x - *last;
-                *last = x;
+                // The thumb keeps the pointer where it was pressed on it:
+                // by the whole travel since, the first movement and what
+                // went past the groove's end included. Move by move, the
+                // first swallowed, a quick drag left the thumb short, and
+                // one past the end and back out of the pointer's reach.
                 let (_, ms_per_px) = self.thumb(bounds);
-                if ms_per_px <= 0.0 || dx == 0.0 {
-                    return None;
-                }
-                Some(canvas::Action::publish(Message::PanView(round_to_i64(
-                    f64::from(dx) * ms_per_px,
-                ))))
+                let to_ms = clamp_i64(
+                    press.from_ms + round_to_i64(f64::from(dx) * ms_per_px),
+                    0,
+                    (self.extent_ms - self.span_ms).max(0),
+                );
+                let by = to_ms - press.at_ms;
+                press.at_ms = to_ms;
+                (by != 0).then(|| canvas::Action::publish(Message::PanView(by)))
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 state.press.take()?;
@@ -3036,6 +3054,51 @@ mod animations {
         window.point_at(Point::new(400.0, 50.0));
         let (_, panned) = window.frame_sent(view(), &[pad.changed(-6.0, 0.0, t0)], t0 + 3 * MS);
         assert!(panned.is_empty(), "{panned:?}");
+    }
+
+    // The first movement of a drag of the timeline's scroll bar was thrown
+    // away, all of a quick one's; past the groove's end and back, the thumb
+    // was no longer under the pointer either. It ends where the pointer does.
+    #[test]
+    fn the_timelines_scroll_bar_keeps_its_thumb_under_the_pointer() {
+        use crate::ui::song_practice_detail::widgets::live_ui::{self, LiveUi};
+
+        // A quarter of a minute in view, from 15 s on.
+        let bar = Scrollbar {
+            start_ms: 15_000,
+            span_ms: 15_000,
+            extent_ms: 60_000,
+        };
+        let size = Size::new(400.0 + 2.0 * GROOVE_INSET.0, SCROLLBAR_HEIGHT);
+        let (thumb, ms_per_px) = bar.thumb(Rectangle::with_size(size));
+        let at = thumb.center();
+        let view = || -> Element<'_, Message> {
+            canvas_widget(bar)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        };
+        let panned = |dxs: &[f32]| -> i64 {
+            let moves = dxs.iter().map(|dx| live_ui::move_to(at.x + dx, at.y));
+            let events = [live_ui::move_to(at.x, at.y), live_ui::press()]
+                .into_iter()
+                .chain(moves)
+                .chain([live_ui::release()]);
+            let sent = LiveUi::new(size).run(view(), events);
+            sent.iter()
+                .map(|m| match m {
+                    Message::PanView(ms) => *ms,
+                    other => panic!("{other:?}"),
+                })
+                .sum()
+        };
+        let by = |dx: f64| round_to_i64(dx * ms_per_px);
+        assert_eq!(panned(&[40.0]), by(40.0), "in one move");
+        assert_eq!(panned(&[1.0, 40.0]), by(40.0));
+        assert_eq!(panned(&[10.0, 25.0, 40.0]), by(40.0));
+        assert_eq!(panned(&[900.0]), 30_000, "to the end");
+        assert_eq!(panned(&[900.0, 40.0]), by(40.0), "and back");
+        assert_eq!(panned(&[-900.0, -20.0]), by(-20.0));
     }
 
     // Neither the wheel over the zoom slider nor Ctrl+wheel over the arrange

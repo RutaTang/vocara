@@ -18,11 +18,10 @@
 //!   state), hit-tested as the `Stack` was: the end handle over the start
 //!   handle over the body, inside the ruler. A press becomes a horizontal
 //!   drag once it has travelled more than [`HIT_SLOP`] across (a mouse's
-//!   `kPrecisePointerHitSlop`); on the body, the move that crossed it is
-//!   swallowed (`DragStartBehavior.start`). A handle's edge takes the whole
-//!   travel since the press (`DragStartBehavior.down`), so it stays under
-//!   the pointer. A press released before that, within [`TAP_SLOP`] of
-//!   where it went down, is a tap.
+//!   `kPrecisePointerHitSlop`), which that move already follows: the body
+//!   seeks to the pointer, and a handle's edge takes the whole travel since
+//!   the press, so it stays under it. A press released before that, within
+//!   [`TAP_SLOP`] of where it went down, is a tap.
 //! - `supportedDevices: kPointerDragDevices` (no trackpad): iced delivers a
 //!   two-finger trackpad swipe as `WheelScrolled`, never as a button drag,
 //!   and the ruler takes no wheel input, so a swipe over a handle or the
@@ -526,16 +525,12 @@ impl canvas::Program<Message> for Handles {
                     if press.dx.abs() <= HIT_SLOP {
                         return None;
                     }
-                    // The drag wins here. On the body the move that won is
-                    // swallowed (`DragStartBehavior.start`): the scrub
-                    // follows from the next. A handle's edge moves by the
-                    // whole travel since the press, this move's included:
-                    // started afresh from here (`onHorizontalDragStart`),
-                    // it lagged that far behind the pointer for the rest of
-                    // the drag, at a steady pace where the pointer had been
-                    // one move before.
+                    // The drag wins here, and this move counts. Swallowed
+                    // (`DragStartBehavior.start`), it was a quick scrub's
+                    // only one, and the playhead stayed where it was; a
+                    // handle's edge lagged that far behind the pointer for
+                    // the rest of the drag.
                     press.dragging = true;
-                    press.handle?;
                 }
                 if !live(dur, w) {
                     return None;

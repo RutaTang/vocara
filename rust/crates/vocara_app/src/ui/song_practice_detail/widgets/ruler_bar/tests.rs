@@ -149,8 +149,8 @@ fn with_the_loop_off_a_drag_on_the_playhead_at_the_start_scrubs() {
     assert!(ends(&messages).is_empty(), "{messages:?}");
     let expected = |dx: f64| (3.0 + dx) / f64::from(LANE_W) * TIMELINE_MS as f64;
     let s = seeks(&messages);
-    assert_eq!(s.len(), 2, "{messages:?}");
-    assert!((s[1] as f64 - expected(60.0)).abs() <= 1.0, "{s:?}");
+    assert_eq!(s.len(), 3, "{messages:?}");
+    assert!((s[2] as f64 - expected(60.0)).abs() <= 1.0, "{s:?}");
 }
 
 #[test]
@@ -160,8 +160,8 @@ fn with_the_loop_off_a_drag_at_the_loops_end_scrubs() {
     assert!(ends(&messages).is_empty(), "{messages:?}");
     assert!(starts(&messages).is_empty(), "{messages:?}");
     let s = seeks(&messages);
-    assert_eq!(s.len(), 1, "{messages:?}");
-    assert!(s[0] < 8000, "{s:?}");
+    assert_eq!(s.len(), 2, "{messages:?}");
+    assert!(s[1] < s[0] && s[0] < 8000, "{s:?}");
 }
 
 #[test]
@@ -189,9 +189,9 @@ fn with_the_loop_on_a_drag_on_the_playhead_marker_over_its_start_scrubs() {
     assert!(starts(&messages).is_empty(), "{messages:?}");
     assert!(ends(&messages).is_empty(), "{messages:?}");
     let s = seeks(&messages);
-    assert_eq!(s.len(), 2, "{messages:?}");
+    assert_eq!(s.len(), 3, "{messages:?}");
     let expected = 2000.0 + 60.0 / f64::from(LANE_W) * TIMELINE_MS as f64;
-    assert!((s[1] as f64 - expected).abs() <= 1.0, "{s:?}");
+    assert!((s[2] as f64 - expected).abs() <= 1.0, "{s:?}");
     // At the marker's tip too, a little off its centre.
     let tip = Point::new(at(2000.0).x + 4.0, 8.5);
     let messages = run(at_the_loop_start(), tip, drag(tip, &[10.0, 20.0]));
@@ -353,9 +353,9 @@ fn a_loop_handle_stays_under_the_pointer_from_its_drags_first_move() {
 // ------------------------------------------------------------------ the body
 
 #[test]
-fn a_drag_on_the_body_scrubs_from_its_second_move() {
-    // The move that wins the drag is swallowed (DragStartBehavior.start);
-    // each one after seeks to where the pointer is, clamped to the view.
+fn a_drag_on_the_body_scrubs_from_its_first_move() {
+    // Each move seeks to where the pointer is, clamped to the view, the one
+    // that wins the drag too: a quick flick has no other.
     let from = at(4000.0);
     let messages = run(
         ruler(0, TIMELINE_MS, 0, TIMELINE_MS),
@@ -363,8 +363,8 @@ fn a_drag_on_the_body_scrubs_from_its_second_move() {
         drag(from, &[10.0, 20.0, 2000.0]),
     );
     let s = seeks(&messages);
-    let expected = (4000.0 + 30.0 / f64::from(LANE_W) * TIMELINE_MS as f64).round() as i64;
-    assert_eq!(s, vec![expected, TIMELINE_MS], "{messages:?}");
+    let on = |px: f64| (4000.0 + px / f64::from(LANE_W) * TIMELINE_MS as f64).round() as i64;
+    assert_eq!(s, vec![on(10.0), on(30.0), TIMELINE_MS], "{messages:?}");
 }
 
 #[test]

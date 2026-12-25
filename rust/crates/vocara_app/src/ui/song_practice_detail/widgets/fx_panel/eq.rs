@@ -468,19 +468,18 @@ impl canvas::Program<Message> for EqGraph<'_> {
                 let p = pointer(cursor)?;
                 let local = p - bounds.position();
                 match state.gesture.moved(p)? {
-                    Gesture::PanStart => {
-                        state.dragging = Some(nearest_band(self.bands, f64::from(local.x), w));
-                        Some(canvas::Action::request_redraw().and_capture())
+                    // The band pressed, not one the first movement got to.
+                    Gesture::PanStart { from, .. } => {
+                        let x = f64::from(from.x - bounds.x);
+                        state.dragging = Some(nearest_band(self.bands, x, w));
                     }
-                    Gesture::PanUpdate(_) => {
-                        let i = state.dragging?;
-                        let band = self.bands.get(i)?;
-                        let moved =
-                            band_dragged_to(band, f64::from(local.x), f64::from(local.y), w);
-                        Some(canvas::Action::publish((self.on_changed)(i, moved)).and_capture())
-                    }
-                    _ => None,
+                    Gesture::PanUpdate(_) => {}
+                    _ => return None,
                 }
+                let i = state.dragging?;
+                let band = self.bands.get(i)?;
+                let moved = band_dragged_to(band, f64::from(local.x), f64::from(local.y), w);
+                Some(canvas::Action::publish((self.on_changed)(i, moved)).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 match state.gesture.release(tap_time())? {

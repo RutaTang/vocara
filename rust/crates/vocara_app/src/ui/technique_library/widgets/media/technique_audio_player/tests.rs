@@ -275,6 +275,23 @@ fn a_drag_follows_the_pointer_and_seeks_on_release() {
     assert_eq!(handle.seeks(), reports);
 }
 
+// The movement that began a drag was thrown away: a quick one had no other,
+// and the bar stayed where it was.
+#[test]
+fn a_drag_in_one_movement_seeks_to_where_it_ends() {
+    let (mut audio, handle, _players) = loaded();
+    let x = |f: f32| SCRUB_LEFT + SCRUB_WIDTH * f;
+    let events = vec![press(), move_to(x(0.75), ROW_MID), release()];
+    let sent = messages(&audio, false, Point::new(x(0.1), ROW_MID), events);
+    let reports: Vec<_> = sent
+        .into_iter()
+        .filter_map(|m| audio.update(m, false))
+        .collect();
+    assert_eq!(reports.len(), 1);
+    assert!((reports[0].as_millis() as i64 - 7500).abs() <= 15);
+    assert_eq!(handle.seeks(), reports);
+}
+
 #[test]
 fn a_press_that_wanders_off_vertically_is_no_tap() {
     let (audio, _handle, _players) = loaded();
