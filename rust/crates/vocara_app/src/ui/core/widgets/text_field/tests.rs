@@ -2466,7 +2466,12 @@ fn typed(text: &str) -> Event {
 /// and the control character it makes as the text.
 #[cfg(target_os = "macos")]
 fn control_typed(letter: &str, text: &str) -> Event {
-    iced_test::simulator::press_key(keyboard::Key::Character(letter.into()), Some(text.into()))
+    let key = keyboard::Key::Character(letter.into());
+    let mut pressed = iced_test::simulator::press_key(key, Some(text.into()));
+    if let Event::Keyboard(keyboard::Event::KeyPressed { modifiers, .. }) = &mut pressed {
+        *modifiers = keyboard::Modifiers::CTRL;
+    }
+    pressed
 }
 
 fn key(named: Named) -> Event {
@@ -3304,6 +3309,140 @@ fn control_a_and_control_e_move_the_caret_on_macos() {
         t0 + 400 * MS,
     );
     assert_eq!(input_of(messages), Some(format!("{text}Y")));
+}
+
+/// In a field of several lines too, by the row the caret is on, and ⌃P and
+/// ⌃N are ↑ and ↓. All but ⌃H did nothing there: iced took the control
+/// character of the press for a letter typed. The field keeps each of them.
+#[cfg(target_os = "macos")]
+#[test]
+fn control_and_a_letter_do_in_a_field_of_several_lines_what_they_do_on_macos() {
+    use Named::*;
+    let text = "The quick brown fox jumps over the lazy dog and sings\nשיר יפה";
+    let (mut window, _) = both_ways();
+    let control = |letter: &str| {
+        let held = keyboard::Modifiers::CTRL;
+        let character = char::from(letter.as_bytes()[0] - b'a' + 1);
+        [
+            Event::Keyboard(keyboard::Event::ModifiersChanged(held)),
+            control_typed(letter, &character.to_string()),
+            Event::Keyboard(keyboard::Event::ModifiersChanged(
+                keyboard::Modifiers::empty(),
+            )),
+        ]
+    };
+    for (letter, named, in_hebrew) in [
+        ("a", Home, Home),
+        ("e", End, End),
+        // By the text: a line read from the right goes on to the left.
+        ("b", ArrowLeft, ArrowRight),
+        ("f", ArrowRight, ArrowLeft),
+        ("p", ArrowUp, ArrowUp),
+        ("n", ArrowDown, ArrowDown),
+        ("h", Backspace, Backspace),
+        ("d", Delete, Delete),
+    ] {
+        // On the first line's two rows, and on the second line.
+        for (line, column, same) in [(0, 10, named), (0, 45, named), (1, "שיר".len(), in_hebrew)]
+        {
+            let done = |window: &mut Window, events: &[Event]| {
+                let mut content = Content::with_text(text);
+                put_caret(window, &mut content, line, column);
+                let now = tick();
+                let (messages, statuses) =
+                    window.run(prose(&content, false), Point::ORIGIN, events, now);
+                for message in messages {
+                    if let Msg::Edit(action) = message {
+                        content.perform(action);
+                    }
+                }
+                let kept = statuses.contains(&event::Status::Captured);
+                let Position { line, column } = content.cursor().position;
+                (content.text(), line, column, kept)
+            };
+            let why = format!("⌃{letter} from {column} in line {line}");
+            let by_control = done(&mut window, &control(letter));
+            assert_eq!(by_control, done(&mut window, &[key(same)]), "{why}");
+            let (now, to_line, to_column, kept) = by_control;
+            assert!(kept, "{why}");
+            let nowhere = (text, line, column);
+            assert_ne!((now.as_str(), to_line, to_column), nowhere, "{why}");
+        }
+    }
+}
+
+/// The same, told on any system: which letter is which, and that a press
+/// with another modifier held, or of another letter, is none of them.
+#[test]
+fn control_and_a_letter_are_the_keys_of_a_macos_text_view() {
+    use editor::{emacs_binding, Motion};
+    use keyboard::Modifiers;
+    type Binding = iced::widget::text_editor::Binding<Msg>;
+    let letter = |letter: &str| keyboard::Key::Character(letter.into());
+    let (back, on) = (Motion::Left, Motion::Right);
+    for (key, is, from_the_right) in [
+        ("a", Some(Binding::Move(Motion::Home)), None),
+        ("e", Some(Binding::Move(Motion::End)), None),
+        ("b", Some(Binding::Move(back)), Some(Binding::Move(on))),
+        ("f", Some(Binding::Move(on)), Some(Binding::Move(back))),
+        ("p", Some(Binding::Move(Motion::Up)), None),
+        ("n", Some(Binding::Move(Motion::Down)), None),
+        ("h", Some(Binding::Backspace), None),
+        ("d", Some(Binding::Delete), None),
+        ("z", None, None),
+    ] {
+        let binding = |held, right| emacs_binding::<Msg>(&letter(key), held, right);
+        assert_eq!(binding(Modifiers::CTRL, false), is, "⌃{key}");
+        let there = from_the_right.or(is);
+        assert_eq!(
+            binding(Modifiers::CTRL, true),
+            there,
+            "⌃{key}, on a Hebrew line"
+        );
+        for held in [
+            Modifiers::empty(),
+            Modifiers::LOGO,
+            Modifiers::CTRL | Modifiers::SHIFT,
+            Modifiers::CTRL | Modifiers::ALT,
+        ] {
+            assert_eq!(binding(held, false), None, "{key} with {held:?}");
+        }
+    }
+    let named = keyboard::Key::Named(Named::ArrowUp);
+    assert_eq!(emacs_binding::<Msg>(&named, Modifiers::CTRL, false), None);
+}
+
+/// Off macOS ⌃A marks the whole text, and the other letters do nothing.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn control_a_marks_the_whole_text_off_macos() {
+    let text = "one two\nthree four";
+    let (mut window, _) = both_ways();
+    for (letter, character) in [
+        ("a", '\u{1}'),
+        ("e", '\u{5}'),
+        ("n", '\u{e}'),
+        ("d", '\u{4}'),
+    ] {
+        let mut content = Content::with_text(text);
+        put_caret(&mut window, &mut content, 0, 3);
+        let mut pressed = typed(letter);
+        if let Event::Keyboard(keyboard::Event::KeyPressed {
+            modifiers, text, ..
+        }) = &mut pressed
+        {
+            *modifiers = keyboard::Modifiers::CTRL;
+            *text = Some(character.to_string().into());
+        }
+        edit_prose(&mut window, &mut content, Point::ORIGIN, &[pressed]);
+        assert_eq!(content.text(), text, "⌃{letter}");
+        let marked = (letter == "a").then(|| text.to_string());
+        assert_eq!(content.selection(), marked, "⌃{letter}");
+        if letter != "a" {
+            let there = Position { line: 0, column: 3 };
+            assert_eq!(content.cursor().position, there, "⌃{letter}");
+        }
+    }
 }
 
 #[test]

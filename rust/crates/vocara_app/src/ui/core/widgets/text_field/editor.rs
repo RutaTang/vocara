@@ -2744,6 +2744,41 @@ pub(super) fn command_motion(
     }
 }
 
+/// What a letter with ⌃ alone held (macOS's Emacs keys) does in a macOS
+/// text view: ⌃A and ⌃E go to the ends of the caret's row, ⌃B and ⌃F back
+/// and on by the text, `from_the_right` or not, ⌃P and ⌃N up and down, and
+/// ⌃H and ⌃D delete the letter before and after. iced's editor makes them
+/// the keys they are in a one-line field, but goes by the text of the press
+/// first, a control character, which it drops: all but ⌃H did nothing.
+pub(super) fn emacs_binding<Message>(
+    key: &keyboard::Key,
+    modifiers: keyboard::Modifiers,
+    from_the_right: bool,
+) -> Option<Binding<Message>> {
+    let keyboard::Key::Character(letter) = key.as_ref() else {
+        return None;
+    };
+    if modifiers != keyboard::Modifiers::CTRL {
+        return None;
+    }
+    let (back, on) = if from_the_right {
+        (Motion::Right, Motion::Left)
+    } else {
+        (Motion::Left, Motion::Right)
+    };
+    Some(match letter {
+        "a" => Binding::Move(Motion::Home),
+        "e" => Binding::Move(Motion::End),
+        "b" => Binding::Move(back),
+        "f" => Binding::Move(on),
+        "p" => Binding::Move(Motion::Up),
+        "n" => Binding::Move(Motion::Down),
+        "h" => Binding::Backspace,
+        "d" => Binding::Delete,
+        _ => return None,
+    })
+}
+
 enum Update<Message> {
     Click(Click),
     Drag(Point),
@@ -2858,6 +2893,11 @@ impl<Message> Update<Message> {
                         } else {
                             Binding::Move(motion)
                         });
+                    }
+                    if cfg!(target_os = "macos") {
+                        if let Some(emacs) = emacs_binding(key, *modifiers, from_the_right) {
+                            return binding(emacs);
+                        }
                     }
                 }
 
