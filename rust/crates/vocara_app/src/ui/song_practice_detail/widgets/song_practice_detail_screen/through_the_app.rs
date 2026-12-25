@@ -1289,6 +1289,20 @@ fn a_closed_songs_failed_save_is_said_on_home() {
     assert_eq!(app.lingering(), 0);
 }
 
+// "Couldn't save your changes." and no more, of each change to a library in
+// a folder Vocara may not write to.
+#[test]
+fn a_save_that_fails_as_the_library_can_not_be_written_to_says_so() {
+    let (library, id, _dir) = seeded(1);
+    let db = library.persistence().db().clone();
+    let mut app = boot(library, Some(&crate::router::song_practice(&id)));
+    db.execute_batch("PRAGMA query_only = ON").expect("set");
+    let save = mute(&mut app);
+    settle(&mut app, save);
+    let why = "Vocara isn\u{2019}t allowed to write to its library folder.";
+    assert!(shows(&app, &format!("{NOT_SAVED} {why}")));
+}
+
 /// A practice opened by itself, its take's spectrogram shown, left for Home
 /// with a save on its way: the app as the slide begins, the practice's page,
 /// the save, not run yet, and when it is.

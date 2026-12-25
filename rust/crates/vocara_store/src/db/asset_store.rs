@@ -103,6 +103,44 @@ impl std::fmt::Debug for AssetStore {
     }
 }
 
+/// A live asset that nothing in use names.
+struct Unreferenced {
+    id: String,
+    hash: String,
+    /// Whether a deleted row names it.
+    let_go: bool,
+}
+
+/// Which rows name an asset.
+#[derive(Clone, Copy)]
+enum Rows {
+    InUse,
+    Deleted,
+    /// Deleted before they were made: the clock was set back since, or the
+    /// row is damaged.
+    InDoubt,
+}
+
+/// The audio files a repair asks about (see [`AssetStore::loose_files`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LooseFiles {
+    pub files: Vec<PathBuf>,
+    /// How much space they take.
+    pub bytes: u64,
+}
+
+/// A file of the pool.
+struct PoolFile {
+    path: PathBuf,
+    /// The content it is named after; neither the mark of an import nor its
+    /// staged copy is.
+    hash: Option<String>,
+    /// Whether it is the mark of an import, not the file itself.
+    mark: bool,
+    /// Whether it is the file of an import whose row is not there.
+    unfinished: bool,
+}
+
 /// The outcome of [`AssetStore::stage_to_pool`]: hash and byte count
 /// measured over exactly the bytes staged at `tmp_path` — one pass, one
 /// truth.
@@ -401,6 +439,15 @@ impl AssetStore {
     /// The part of an import that runs in its pool file's turn: promote,
     /// row work, and the move of a duplicate copy to the trash.
     fn land(&self, staged: &StagedImport, ext: &str, kind: &str) -> Result<String> {
+        // Until the row is there, so that what a crash leaves in the pool is
+        // known for this import's, unless it was there before: no row may
+        // name it because the library lost that. Best-effort: without the
+        // mark the file stays.
+        let rel = Self::rel_path_for(&staged.hash, ext)?;
+        let mark = self.mark_of_import(&rel);
+        if matches!(self.root.join(&rel).try_exists(), Ok(false)) {
+            let _ = fs::write(&mark, []);
+        }
         // Promote BEFORE the row work: idempotent by content address, and it
         // replaces a truncated crash leftover with the verified bytes
         // whichever branch below wins.
@@ -486,6 +533,7 @@ impl AssetStore {
             Ok(id)
         })?;
         step_landed(); // the row committed
+        let _ = fs::remove_file(&mark);
         if let Some(duplicate) = duplicate {
             let hook = lock(&self.debug_before_trashing_duplicate).clone();
             if let Some(hook) = hook {
@@ -500,6 +548,13 @@ impl AssetStore {
             }
         }
         Ok(asset_id)
+    }
+
+    /// The empty file that stands for an import of the pool file [rel] whose
+    /// row is not there yet.
+    fn mark_of_import(&self, rel: &str) -> PathBuf {
+        let name = format!("{IMPORT_MARK}{}", p::basename(rel));
+        self.root.join("assets").join(".staging").join(name)
     }
 
     /// Whether a row points at the pool file [rel]: by that path, or by
@@ -1154,6 +1209,13 @@ impl AssetStore {
     ///    Real garbage is still reclaimed by the next sweep once it ages past
     ///    the window.
     ///
+    /// And one against a library that has lost rows without a trace, as an
+    /// older one has that was put in its place: unasked, only an asset that a
+    /// DELETED row names is reclaimed. Rows are never removed, so one that no
+    /// row names at all is no deleted take's; the take that named it may be
+    /// what is lost. A repair asks about those (see
+    /// [`AssetStore::loose_files`]).
+    ///
     /// The transport-seen / pending-journal / never-synced guards are read
     /// TWICE: coarsely in the candidate scan below, and again ATOMICALLY in
     /// each asset's tombstone (as conditions of its UPDATE itself). The scan
@@ -1206,99 +1268,16 @@ impl AssetStore {
         min_age: Duration,
         mut debug_before_tombstone: Option<&mut dyn FnMut(&str)>,
     ) -> Result<usize> {
-        // Quarantine FIRST, tables second: a concurrent pull's replay can
-        // apply a parked clip and delete its quarantine entry between the two
-        // scans. In this order the reference is visible either way — still
-        // parked when the quarantine is listed, or already a live row when
-        // the tables are read. The reverse order has a window where it is
-        // visible to neither.
-        let mut referenced = self.quarantine_referenced_asset_ids();
-        for r in Self::ASSET_REF_COLUMNS {
-            let sql = format!(
-                "SELECT DISTINCT {column} AS a FROM {table} \
-                 WHERE deleted_at IS NULL AND {column} IS NOT NULL",
-                column = r.column,
-                table = r.table
-            );
-            for a in self.db.query(&sql, [], |row| row.get::<_, SqlValue>("a"))? {
-                if let SqlValue::Text(a) = a {
-                    referenced.insert(a);
-                }
-            }
-        }
-
-        // The never-synced guard (first bullet of the doc): only assets
-        // whose record AND bytes never left this device are candidates. Both
-        // columns are per-device bookkeeping that only this device's sync
-        // engine ever advances past 'localOnly', so the predicate is exactly
-        // "no other device can possibly hold a reference we can't see".
-        // The pending-journal guard (second bullet of the doc) rides along as
-        // a NOT EXISTS conjunct — but only once a transport has ever existed:
-        // it can only shrink the candidate set the other guards produced, and
-        // on a never-synced library it would shrink it to nothing forever
-        // (see the bullet). Raw key read rather than SyncStateStore: this
-        // store must not depend on the sync layer.
-        let transport_seen = !self
-            .db
-            .query(
-                "SELECT 1 AS x FROM sync_state WHERE \"key\" = 'transport_seen'",
-                [],
-                |_| Ok(()),
-            )?
-            .is_empty();
-        let pending_journal_guard = if transport_seen {
-            "AND NOT EXISTS (SELECT 1 FROM oplog \
-             WHERE entity_table = 'assets' AND entity_id = assets.id)"
-        } else {
-            ""
-        };
-        let live = self.db.query(
-            &format!(
-                "SELECT id, content_hash, local_rel_path, created_at, updated_at \
-                 FROM assets WHERE deleted_at IS NULL \
-                 AND record_sync_state = 'localOnly' \
-                 AND bytes_sync_state = 'localOnly' \
-                 {pending_journal_guard}"
-            ),
-            [],
-            |r| {
-                Ok((
-                    r.get::<_, String>("id")?,
-                    r.get::<_, String>("content_hash")?,
-                    r.get::<_, i64>("created_at")?,
-                    r.get::<_, i64>("updated_at")?,
-                ))
-            },
-        )?;
-
-        let now_ms = now_ms();
-        let min_age_ms = i64::try_from(min_age.as_millis()).unwrap_or(i64::MAX);
-        let mut candidates: Vec<(String, String)> = Vec::new();
-        for (id, hash, created_at, updated_at) in live {
-            if referenced.contains(&id) {
-                continue;
-            }
-            // The age grace window (see doc): a young unreferenced row is
-            // treated as in flight, not as garbage. A row stamped more than
-            // [`FUTURE_STAMP_SLACK_MS`] ahead of now is not young: rows are
-            // stamped by the real clock now, so only a row from a clock once
-            // set ahead (stamped by the HLC's wall, before) can be, and it
-            // would otherwise wait until real time caught up.
-            let newest = created_at.max(updated_at);
-            let from_a_clock_set_ahead = newest > now_ms.saturating_add(FUTURE_STAMP_SLACK_MS);
-            if !from_a_clock_set_ahead && now_ms.saturating_sub(newest) < min_age_ms {
-                continue;
-            }
-
-            if let Some(hook) = debug_before_tombstone.as_mut() {
-                hook(&id);
-            }
-            candidates.push((id, hash));
+        let mut candidates = self.unreferenced(min_age)?;
+        candidates.retain(|asset| asset.let_go || check.asked());
+        if let Some(hook) = debug_before_tombstone.as_mut() {
+            candidates.iter().for_each(|asset| hook(&asset.id));
         }
         if candidates.is_empty() {
             return Ok(0);
         }
         check.passed()?;
+        check.before_a_change()?;
 
         // Each tombstone UPDATE and its oplog entry MUST commit together (a
         // row mutation and its journal entry in the SAME transaction),
@@ -1317,7 +1296,7 @@ impl AssetStore {
         // and the asset is skipped whole.
         let tombstoned_hashes = self.db.transaction(|| -> Result<Vec<String>> {
             let mut hashes = Vec::new();
-            for (id, hash) in &candidates {
+            for Unreferenced { id, hash, .. } in &candidates {
                 let s = self.writer.stamp_for("assets", id)?;
                 let changed = self.db.execute(
                     TOMBSTONE_SQL,
@@ -1390,6 +1369,115 @@ impl AssetStore {
             })?;
         }
         Ok(tombstoned_hashes.len())
+    }
+
+    /// The live assets that [`AssetStore::sweep_unreferenced`] may reclaim.
+    fn unreferenced(&self, min_age: Duration) -> Result<Vec<Unreferenced>> {
+        // Quarantine FIRST, tables second: a concurrent pull's replay can
+        // apply a parked clip and delete its quarantine entry between the two
+        // scans. In this order the reference is visible either way — still
+        // parked when the quarantine is listed, or already a live row when
+        // the tables are read. The reverse order has a window where it is
+        // visible to neither.
+        let mut referenced = self.quarantine_referenced_asset_ids();
+        referenced.extend(self.named_by(Rows::InUse)?);
+        let mut let_go = self.named_by(Rows::Deleted)?;
+        let_go.retain({
+            let in_doubt = self.named_by(Rows::InDoubt)?;
+            move |id| !in_doubt.contains(id)
+        });
+
+        // The never-synced guard (first bullet of the doc): only assets
+        // whose record AND bytes never left this device are candidates. Both
+        // columns are per-device bookkeeping that only this device's sync
+        // engine ever advances past 'localOnly', so the predicate is exactly
+        // "no other device can possibly hold a reference we can't see".
+        // The pending-journal guard (second bullet of the doc) rides along as
+        // a NOT EXISTS conjunct — but only once a transport has ever existed:
+        // it can only shrink the candidate set the other guards produced, and
+        // on a never-synced library it would shrink it to nothing forever
+        // (see the bullet). Raw key read rather than SyncStateStore: this
+        // store must not depend on the sync layer.
+        let transport_seen = !self
+            .db
+            .query(
+                "SELECT 1 AS x FROM sync_state WHERE \"key\" = 'transport_seen'",
+                [],
+                |_| Ok(()),
+            )?
+            .is_empty();
+        let pending_journal_guard = if transport_seen {
+            "AND NOT EXISTS (SELECT 1 FROM oplog \
+             WHERE entity_table = 'assets' AND entity_id = assets.id)"
+        } else {
+            ""
+        };
+        let live = self.db.query(
+            &format!(
+                "SELECT id, content_hash, local_rel_path, created_at, updated_at \
+                 FROM assets WHERE deleted_at IS NULL \
+                 AND record_sync_state = 'localOnly' \
+                 AND bytes_sync_state = 'localOnly' \
+                 {pending_journal_guard}"
+            ),
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, String>("id")?,
+                    r.get::<_, String>("content_hash")?,
+                    r.get::<_, i64>("created_at")?,
+                    r.get::<_, i64>("updated_at")?,
+                ))
+            },
+        )?;
+
+        let now_ms = now_ms();
+        let min_age_ms = i64::try_from(min_age.as_millis()).unwrap_or(i64::MAX);
+        let mut candidates = Vec::new();
+        for (id, hash, created_at, updated_at) in live {
+            if referenced.contains(&id) {
+                continue;
+            }
+            // The age grace window (see doc): a young unreferenced row is
+            // treated as in flight, not as garbage. A row stamped more than
+            // [`FUTURE_STAMP_SLACK_MS`] ahead of now is not young: rows are
+            // stamped by the real clock now, so only a row from a clock once
+            // set ahead (stamped by the HLC's wall, before) can be, and it
+            // would otherwise wait until real time caught up.
+            let newest = created_at.max(updated_at);
+            let from_a_clock_set_ahead = newest > now_ms.saturating_add(FUTURE_STAMP_SLACK_MS);
+            if !from_a_clock_set_ahead && now_ms.saturating_sub(newest) < min_age_ms {
+                continue;
+            }
+            candidates.push(Unreferenced {
+                let_go: let_go.contains(&id),
+                id,
+                hash,
+            });
+        }
+        Ok(candidates)
+    }
+
+    /// The ids of the assets that [rows] name.
+    fn named_by(&self, rows: Rows) -> Result<HashSet<String>> {
+        let mut ids = HashSet::new();
+        for AssetRefColumn { table, column } in Self::ASSET_REF_COLUMNS {
+            let which = match rows {
+                Rows::InUse => "deleted_at IS NULL",
+                Rows::Deleted => "deleted_at IS NOT NULL",
+                Rows::InDoubt => "deleted_at < created_at",
+            };
+            let sql = format!(
+                "SELECT DISTINCT {column} AS a FROM {table} \
+                 WHERE {which} AND {column} IS NOT NULL"
+            );
+            for a in self.db.query(&sql, [], |r| r.get::<_, SqlValue>("a"))? {
+                if let SqlValue::Text(a) = a {
+                    ids.insert(a);
+                }
+            }
+        }
+        Ok(ids)
     }
 
     /// Asset ids referenced by row payloads parked in the sync quarantine.
@@ -1523,39 +1611,34 @@ impl AssetStore {
         Ok(bad)
     }
 
-    /// Reclaims pool files that no LIVE asset references — by moving them
+    /// Reclaims pool files that this library is done with — by moving them
     /// into [`AssetStore::trash_dir`] (recoverable until
     /// [`AssetStore::prune_trash`] ages them out). Two cases:
     ///  - a crash between the pool write in `promote_staged` and the
     ///    asset-row transaction in [`AssetStore::import_file`] leaves a file
-    ///    with NO row at all; and
+    ///    with NO row at all, and the mark of its import; and
     ///  - a crash between the tombstone commit and the file reclaim in
     ///    [`AssetStore::sweep_unreferenced`] leaves a file whose only rows
     ///    are tombstoned (which the sweep never revisits, since it iterates
     ///    only live rows).
     ///
-    /// Both are covered by treating only LIVE (deleted_at IS NULL) content
-    /// hashes as owned.
+    /// Any other file that no row names, live or tombstoned, stays: asset
+    /// rows are never deleted, so this library never held it, or has lost
+    /// that it did. An older library in this one's place has no row for the
+    /// takes made since, and nothing that is wrong with it. A stray file
+    /// costs some disk; a wrong guess cost a recording. Only a repair takes
+    /// them, once the user has said so (see [`AssetStore::loose_files`]).
     ///
-    /// FUSE: when the assets table holds ZERO live rows while the pool holds
-    /// files, the sweep SKIPS entirely. No normal state looks like that — a
-    /// fresh install has no pool yet — so it means this database was lost
-    /// or replaced while the bytes survived (wiped/restored DB file), and
-    /// sweeping would reclaim every byte the user could still recover.
-    ///
-    /// The fuse is remembered (`pool_fuse_at`): the first take recorded into
-    /// the new library gave it a live row, and the next sweep then reclaimed
-    /// every byte of the old one (gone for good 30 days later). Once
-    /// tripped, a pool file older than the trip is never reclaimed; a newer
-    /// one can only be this database's own crash leftover.
-    ///
-    /// A file whose hash this database holds only in tombstoned rows is its
-    /// own leftover however old (a reclaim cut short, a library emptied by
-    /// its user): it neither trips the fuse nor is kept by it.
+    /// FUSE: with ZERO live rows in the assets table and such files in the
+    /// pool, this database was lost or replaced while the bytes survived
+    /// (wiped/restored DB file). That is remembered (`pool_fuse_at`) for
+    /// [`AssetStore::prune_trash`]: what the trash holds from before can be
+    /// the lost library's too.
     ///
     /// Meant to run at startup when nothing is in flight. Best-effort;
     /// returns the count removed. Fails, removing nothing, when there is
-    /// something to remove and the library is damaged (see [`LibraryCheck`]).
+    /// something to remove and the library is damaged, or held (see
+    /// [`LibraryCheck`]).
     pub fn sweep_orphan_pool_files(&self) -> Result<usize> {
         self.sweep_orphan_pool_files_in(&LibraryCheck::new(&self.db))
     }
@@ -1563,101 +1646,150 @@ impl AssetStore {
     /// [`AssetStore::sweep_orphan_pool_files`] as one step of a pass that
     /// shares the look at the library [check].
     pub fn sweep_orphan_pool_files_in(&self, check: &LibraryCheck<'_>) -> Result<usize> {
+        let (in_use, gone) = self.contents()?;
+        let wanted: HashSet<&String> = in_use.values().collect();
+        let pool = self.pool_files()?;
+        let of_no_row = |f: &PoolFile| {
+            let hash = f.hash.as_ref();
+            hash.is_some_and(|h| !wanted.contains(h) && !gone.contains(h)) && !f.unfinished
+        };
+        if wanted.is_empty() && !check.asked() && pool.iter().any(of_no_row) {
+            // Dart's debugPrint: a console line, not the diagnostics log.
+            eprintln!(
+                "AssetStore.sweepOrphanPoolFiles: the assets table has zero live rows but the \
+                 pool holds files; keeping the trash of the library that is lost."
+            );
+            self.db.execute(
+                "INSERT INTO sync_state (\"key\", value) VALUES (?, ?) \
+                 ON CONFLICT (\"key\") DO NOTHING",
+                [POOL_FUSE_KEY, now_ms().to_string().as_str()],
+            )?;
+        }
+        let mut removed = 0;
+        for f in &pool {
+            let is_wanted = f.hash.as_ref().is_some_and(|h| wanted.contains(h));
+            if is_wanted || (of_no_row(f) && !check.asked()) {
+                continue;
+            }
+            check.passed()?;
+            if f.mark {
+                let _ = fs::remove_file(&f.path);
+            } else if self.move_to_trash(&f.path) {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    /// The audio files that a repair asks about before it reclaims them, as
+    /// the library can't tell that the user is done with them: those that no
+    /// row names, live or deleted; and in a library on hold (see
+    /// [`super::hold`]) all that nothing in use names, as it may have lost
+    /// what did. [min_age] is the sweep's.
+    pub fn loose_files(&self, check: &LibraryCheck<'_>, min_age: Duration) -> Result<LooseFiles> {
+        let held = check.held();
+        let (in_use, gone) = self.contents()?;
+        let unreferenced = self.unreferenced(min_age)?;
+        let reclaimed: HashSet<&String> = unreferenced.iter().map(|asset| &asset.id).collect();
+        // Of two assets with the same content, one can be in use.
+        let kept = in_use.iter().filter(|(id, _)| !reclaimed.contains(id));
+        let kept: HashSet<&String> = kept.map(|(_, hash)| hash).collect();
+        let let_go = unreferenced.iter().filter(|asset| asset.let_go);
+        let let_go: HashSet<&String> = let_go.map(|asset| &asset.hash).chain(&gone).collect();
+        let mut loose = LooseFiles::default();
+        for f in self.pool_files()? {
+            let Some(hash) = &f.hash else { continue };
+            let known = let_go.contains(hash) || f.unfinished;
+            if !kept.contains(hash) && (held || !known) {
+                loose.bytes += fs::metadata(&f.path).map_or(0, |m| m.len());
+                loose.files.push(f.path);
+            }
+        }
+        loose.files.sort();
+        Ok(loose)
+    }
+
+    /// How many audio files there are in the pool, and how many of them nothing
+    /// in use has.
+    pub fn count_files(&self) -> Result<(usize, usize)> {
+        let (in_use, _) = self.contents()?;
+        let in_use: HashSet<&String> = in_use.values().collect();
+        let files = self.pool_files()?;
+        let all: Vec<&String> = files.iter().filter_map(|f| f.hash.as_ref()).collect();
+        let unused = all.iter().filter(|hash| !in_use.contains(**hash)).count();
+        Ok((all.len(), unused))
+    }
+
+    /// The content of each asset in use, by its id, whose files are
+    /// legitimately owned: of the live ones, and of those that a live row
+    /// names, whatever deleted them. And the content that only the other
+    /// assets have, whose files are this library's own leftovers, unless that
+    /// is in doubt.
+    fn contents(&self) -> Result<(HashMap<String, String>, HashSet<String>)> {
+        let named = self.named_by(Rows::InUse)?;
+        let in_doubt = self.named_by(Rows::InDoubt)?;
+        let (mut in_use, mut gone) = (HashMap::new(), HashSet::new());
+        for (id, hash, deleted, before) in self.db.query(
+            "SELECT id, content_hash, deleted_at IS NOT NULL AS deleted, \
+             ifnull(deleted_at < created_at, 0) AS before FROM assets",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, String>("id")?,
+                    r.get::<_, String>("content_hash")?,
+                    r.get::<_, bool>("deleted")?,
+                    r.get::<_, bool>("before")?,
+                ))
+            },
+        )? {
+            if !deleted || named.contains(&id) {
+                in_use.insert(id, hash);
+            } else if !before && !in_doubt.contains(&id) {
+                gone.insert(hash);
+            }
+        }
+        for hash in in_use.values() {
+            gone.remove(hash);
+        }
+        Ok((in_use, gone))
+    }
+
+    /// What this store put in the pool: the files named after their content,
+    /// and what an import cut short left there.
+    fn pool_files(&self) -> Result<Vec<PoolFile>> {
         let pool = self.root.join("assets");
         if !pool.is_dir() {
-            return Ok(0);
+            return Ok(Vec::new());
         }
-        // Content hashes with a LIVE asset row: a file matching one is
-        // legitimately owned. A file matching only a tombstoned hash (or no
-        // hash) is an orphan to reclaim.
-        let mut known: HashSet<String> = HashSet::new();
-        // Hashes only tombstoned rows hold: their files are this library's
-        // own leftovers, whatever the fuse says (see doc).
-        let mut tombstoned: HashSet<String> = HashSet::new();
-        for (h, gone) in self.db.query(
-            "SELECT content_hash AS h, MIN(deleted_at IS NOT NULL) AS gone \
-             FROM assets GROUP BY content_hash",
-            [],
-            |r| Ok((r.get::<_, SqlValue>("h")?, r.get::<_, SqlValue>("gone")?)),
-        )? {
-            let SqlValue::Text(h) = h else {
-                continue;
-            };
-            if gone == SqlValue::Integer(1) {
-                tombstoned.insert(h);
-            } else {
-                known.insert(h);
-            }
-        }
-        if known.is_empty() {
-            // The fuse (see doc): with no live assets at all, a pool file
-            // this database never held means "database lost, bytes survived"
-            // — protect the bytes and touch nothing.
-            for e in list_recursive(&pool)? {
-                let e = e?;
-                if e.kind != EntityKind::File {
-                    continue;
-                }
-                let name = basename(&e.path);
-                let Some(hash) = pool_hash(&name) else {
-                    continue;
-                };
-                if tombstoned.contains(hash) {
-                    continue;
-                }
-                // Dart's debugPrint: a console line, not the diagnostics log.
-                eprintln!(
-                    "AssetStore.sweepOrphanPoolFiles: skipped — the assets table has \
-                     zero live rows but the pool holds files; protecting the bytes."
-                );
-                self.db.execute(
-                    "INSERT INTO sync_state (\"key\", value) VALUES (?, ?) \
-                     ON CONFLICT (\"key\") DO NOTHING",
-                    [POOL_FUSE_KEY, now_ms().to_string().as_str()],
-                )?;
-                return Ok(0);
-            }
-        }
-        let protect_up_to = self.fuse_tripped_at()?;
-        let mut removed = 0;
+        let mut files = Vec::new();
+        let mut unfinished = HashSet::new();
         for e in list_recursive(&pool)? {
             let e = e?;
             if e.kind != EntityKind::File {
                 continue;
             }
             let name = basename(&e.path);
-            if name.ends_with(".part") {
-                // Transient copy artifact from a crashed import — never a
-                // valid pool file, but trash it anyway (uniform
-                // no-hard-delete policy).
-                check.passed()?;
-                if self.move_to_trash(&e.path) {
-                    removed += 1;
-                }
-                continue;
+            let marked = name.strip_prefix(IMPORT_MARK);
+            if let Some(imported) = marked {
+                unfinished.insert(imported.to_string());
             }
-            let Some(hash) = pool_hash(&name) else {
-                continue;
-            };
-            if known.contains(hash) {
-                continue;
-            }
-            // A file from before the fuse tripped, that this database never
-            // held: the lost library's. Kept too when its age can't be read.
-            if let Some(protect_up_to) = protect_up_to {
-                if !tombstoned.contains(hash) {
-                    match fs::metadata(&e.path).ok().map(|m| mtime_ms(&m)) {
-                        Some(ms) if ms > protect_up_to => {}
-                        _ => continue,
-                    }
-                }
-            }
-            check.passed()?;
-            if self.move_to_trash(&e.path) {
-                removed += 1;
+            let hash = pool_hash(&name).map(str::to_string);
+            // A `.part`: a copy from a crashed import, never a valid pool
+            // file, but to the trash with it anyway (uniform no-hard-delete
+            // policy).
+            if hash.is_some() || marked.is_some() || name.ends_with(".part") {
+                files.push(PoolFile {
+                    mark: marked.is_some(),
+                    unfinished: false,
+                    hash,
+                    path: e.path,
+                });
             }
         }
-        Ok(removed)
+        for f in &mut files {
+            f.unfinished = unfinished.contains(&basename(&f.path));
+        }
+        Ok(files)
     }
 
     /// When the fuse of [`AssetStore::sweep_orphan_pool_files`] tripped, in
@@ -1696,9 +1828,14 @@ impl AssetStore {
     }
 
     fn try_move_to_trash(&self, entity: &Path) -> io::Result<()> {
-        let dir = self.trash_dir();
-        fs::create_dir_all(&dir)?;
+        fs::create_dir_all(self.trash_dir())?;
         let base = p::basename(&entity.to_string_lossy());
+        fs::rename(entity, self.entry_in_trash(&base))
+    }
+
+    /// The path in the trash of what [base] was named, thrown away now.
+    fn entry_in_trash(&self, base: &str) -> PathBuf {
+        let dir = self.trash_dir();
         let stamp_ms = now_ms();
         let mut dest = dir.join(format!("{stamp_ms}-{base}"));
         // Uniquify if the same name lands twice within one millisecond —
@@ -1708,7 +1845,7 @@ impl AssetStore {
             dest = dir.join(format!("{stamp_ms}-{n}-{base}"));
             n += 1;
         }
-        fs::rename(entity, &dest)
+        dest
     }
 
     /// Hard-deletes trash entries older than [retention]
@@ -1717,10 +1854,12 @@ impl AssetStore {
     /// An entry without a parseable prefix is never deleted (don't age out
     /// bytes we can't date). Returns the number of entries removed.
     ///
-    /// A pool file that a live asset names again, and has no bytes for, goes
+    /// A pool file that an asset in use names again, and has no bytes for, goes
     /// back to its place, whatever its age: a library restored from a backup
     /// named takes thrown away since the backup was made. They were silent,
-    /// and their audio was deleted 30 days after it had been thrown away. An
+    /// and their audio was deleted 30 days after it had been thrown away. In
+    /// a library on hold too (see [`super::hold`]), as that is what one
+    /// restored from a copy is. An
     /// entry from before the fuse of [`AssetStore::sweep_orphan_pool_files`]
     /// tripped stays, unless it is this library's own: a lost library put it
     /// there, and this one can't tell what it is.
@@ -1729,7 +1868,7 @@ impl AssetStore {
     /// it to run once AFTER a successful store open, so trash only ages out
     /// on a boot that proved the database (and with it the pool's ownership
     /// info) is healthy. It fails, deleting nothing, when there is something
-    /// to delete and the library is damaged (see [`LibraryCheck`]).
+    /// to delete and the library is damaged or held (see [`LibraryCheck`]).
     pub fn prune_trash(&self, retention: Duration) -> Result<usize> {
         self.prune_trash_in(&LibraryCheck::new(&self.db), retention)
     }
@@ -1744,7 +1883,8 @@ impl AssetStore {
         let retention_us = i64::try_from(retention.as_micros()).unwrap_or(i64::MAX);
         let cutoff_ms = now_micros().saturating_sub(retention_us).div_euclid(1000);
         let protect_up_to = self.fuse_tripped_at()?;
-        let mut removed = 0;
+        let named = self.named_by(Rows::InUse)?;
+        let mut old = Vec::new();
         for e in list_dir(&dir)? {
             let e = e?;
             let name = basename(&e.path);
@@ -1754,38 +1894,82 @@ impl AssetStore {
             let Some(stamp_ms) = dart::parse_int(stamp) else {
                 continue;
             };
-            let rows: Vec<AssetRow> = match trashed_pool_hash(base) {
-                Some(hash) => self.db.select("content_hash = ?1", [hash])?,
-                None => Vec::new(),
-            };
+            let hash = trashed_pool_hash(base);
+            let rows = self.rows_of_trashed(base)?;
             let mut without_bytes = rows
                 .iter()
-                .filter(|r| r.deleted_at.is_none() && self.resolve_row(r).is_none())
+                .filter(|r| r.deleted_at.is_none() || named.contains(&r.id))
+                .filter(|r| self.resolve_row(r).is_none())
                 .peekable();
             if without_bytes.peek().is_some() {
-                check.passed()?;
-                if let Some(rel) = without_bytes.find_map(|r| r.local_rel_path.as_deref()) {
+                check.undamaged()?;
+                // By its content's name, whatever the row's path says.
+                let of_it = |rel: &&str| pool_hash(&p::basename(rel)) == hash;
+                let rels = without_bytes.filter_map(|r| r.local_rel_path.as_deref());
+                if let Some(rel) = rels.into_iter().find(of_it) {
                     self.put_back(&e.path, rel);
                 }
                 continue;
             }
             let a_lost_librarys = protect_up_to.is_some_and(|ms| stamp_ms <= ms) && rows.is_empty();
-            if stamp_ms >= cutoff_ms || a_lost_librarys {
-                continue;
+            if stamp_ms < cutoff_ms && !a_lost_librarys {
+                old.push(e.path);
             }
+        }
+        let mut removed = 0;
+        for entry in old {
             check.passed()?;
-            if delete_recursive(&e.path).is_ok() {
+            if delete_recursive(&entry).is_ok() {
                 removed += 1;
             }
         }
         Ok(removed)
     }
 
-    /// Moves the trash's [entry] to the pool path [rel]. Best-effort: on
-    /// failure it stays in the trash, for the next boot.
+    /// Dates everything in the trash now, so that it is kept as long again.
+    /// For the end of a hold: what a library threw away that had lost its
+    /// use, or didn't know it, is only now seen to be missing. What a lost
+    /// library threw away keeps the date by which it stays for good.
+    pub fn keep_trash_longer(&self) -> Result<()> {
+        let dir = self.trash_dir();
+        if !dir.is_dir() {
+            return Ok(());
+        }
+        let protect_up_to = self.fuse_tripped_at()?;
+        for e in list_dir(&dir)?.collect::<io::Result<Vec<_>>>()? {
+            let name = basename(&e.path);
+            let Some((stamp, base)) = name.split_once('-') else {
+                continue;
+            };
+            let Some(stamp_ms) = dart::parse_int(stamp) else {
+                continue;
+            };
+            let from_before = protect_up_to.is_some_and(|ms| stamp_ms <= ms);
+            if !from_before || !self.rows_of_trashed(base)?.is_empty() {
+                fs::rename(&e.path, self.entry_in_trash(base))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The assets, live or deleted, with the content of what is in the trash
+    /// and was named [base].
+    fn rows_of_trashed(&self, base: &str) -> Result<Vec<AssetRow>> {
+        match trashed_pool_hash(base) {
+            Some(hash) => self.db.select("content_hash = ?1", [hash]),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Moves the trash's [entry] to the pool path [rel], unless something is
+    /// there. Best-effort: on failure it stays in the trash, for the next
+    /// boot.
     fn put_back(&self, entry: &Path, rel: &str) {
         let to = PathBuf::from(self.join_root(rel));
         let Some(shard) = to.parent() else { return };
+        if !matches!(to.try_exists(), Ok(false)) {
+            return;
+        }
         let moved = self
             .create_dir_durably(shard)
             .and_then(|()| self.fs.atomic_rename(entry, &to));
@@ -1801,6 +1985,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     // No section under these locks leaves state half-written on a panic.
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+/// What the name of [`AssetStore::mark_of_import`] starts with.
+const IMPORT_MARK: &str = "importing-";
 
 /// `?, ?, ...` for [n] bound values.
 fn placeholders(n: usize) -> String {

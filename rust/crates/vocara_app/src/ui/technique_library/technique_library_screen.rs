@@ -62,7 +62,7 @@ use vocara_model::models::technique::Technique;
 use vocara_model::util::dart_string;
 use vocara_store::sync::sync_engine::RemoteApplied;
 
-use crate::app::library::RemoteAppliedBroadcast;
+use crate::app::library::{Library, RemoteAppliedBroadcast};
 
 use self::anchored::Anchored;
 use super::view_model::technique_library_view_model::{
@@ -190,6 +190,9 @@ pub struct TechniqueLibraryScreen {
     /// What the sync engine announces after applying remote rows (the
     /// library's broadcast): a freshness reload.
     remote_applied: Arc<RemoteAppliedBroadcast>,
+    library: Arc<Library>,
+    /// The name typed for a new technique, until there is one.
+    typed: Option<String>,
     /// Whether the tag filter's menu is open.
     tag_menu: bool,
     /// The technique whose Delete is counting its markers. The question
@@ -346,6 +349,8 @@ impl TechniqueLibraryScreen {
             grid_id: iced::widget::Id::unique(),
             grid_scroll: 0.0,
             remote_applied: services.library.remote_applied.clone(),
+            library: Arc::clone(&services.library),
+            typed: None,
             tag_menu: false,
             counting: None,
             queued_deletes: VecDeque::new(),
@@ -476,18 +481,26 @@ impl TechniqueLibraryScreen {
     /// `showNewTechniqueDialog(context)`, on the app's dialog stack; the
     /// name comes back as [`Message::NewTechniqueNamed`].
     fn show_new_technique_dialog(&mut self) -> Update<Message> {
-        self.new_technique_dialog(None)
+        // The name of one that couldn't be created is still there.
+        let typed = match self.vm.create_technique().running() {
+            true => None,
+            false => self.typed.take(),
+        };
+        self.new_technique_dialog(|dialog| match typed {
+            Some(name) => dialog.named(&name),
+            None => dialog,
+        })
     }
 
     /// The new-technique dialog, refusing the library's names, on the app's
-    /// dialog stack; over `refused`, marked, when the create refused that
-    /// name.
-    fn new_technique_dialog(&self, refused: Option<&str>) -> Update<Message> {
+    /// dialog stack; `over` the name of a create that failed, or that
+    /// refused the name.
+    fn new_technique_dialog(
+        &self,
+        over: impl FnOnce(NewTechniqueDialog) -> NewTechniqueDialog,
+    ) -> Update<Message> {
         let taken = self.vm.all().iter().map(|t| t.name.clone());
-        let mut dialog = NewTechniqueDialog::new().taken(taken);
-        if let Some(name) = refused {
-            dialog = dialog.refused(name);
-        }
+        let dialog = over(NewTechniqueDialog::new().taken(taken));
         Update::dialog(dialog, |result| Message::NewTechniqueNamed(result.text()))
     }
 
@@ -497,8 +510,11 @@ impl TechniqueLibraryScreen {
         let Some(name) = name else {
             return Step::none();
         };
-        match self.vm.execute_create(name) {
-            Some(effect) => Step::effect(Some(effect)),
+        match self.vm.execute_create(name.clone()) {
+            Some(effect) => {
+                self.typed = Some(name);
+                Step::effect(Some(effect))
+            }
             // Dropped as re-entry: the `await` returned at once, with no
             // created technique to open.
             None => {
@@ -542,6 +558,7 @@ impl TechniqueLibraryScreen {
             match self.vm.create_technique().result() {
                 Some(Ok(technique)) => {
                     let id = technique.id.clone();
+                    self.typed = None;
                     if let Some(navigation) = self.open_detail(Route::Technique { id }) {
                         step.update = step.update.and_navigate(navigation);
                     }
@@ -551,14 +568,15 @@ impl TechniqueLibraryScreen {
                 // name the list has.
                 Some(Err(ActionError::Failed(CreateError::NameTaken(name)))) => {
                     let name = name.clone();
-                    step.update.dialog = self.new_technique_dialog(Some(&name)).dialog;
+                    self.typed = None;
+                    step.update.dialog = self.new_technique_dialog(|d| d.refused(&name)).dialog;
                 }
-                _ => self.show_snack(CREATE_FAILED),
+                _ => self.show_not_saved(CREATE_FAILED),
             }
         }
         if deleting && !self.vm.delete_technique().running() {
             if !self.vm.delete_technique().completed() {
-                self.show_snack(DELETE_FAILED);
+                self.show_not_saved(DELETE_FAILED);
             }
             // The next confirmed delete, which waited for this one.
             if let Some(id) = self.queued_deletes.pop_front() {
@@ -566,6 +584,12 @@ impl TechniqueLibraryScreen {
             }
         }
         step
+    }
+
+    /// Shows [said], what wasn't saved, with why when that is known.
+    fn show_not_saved(&mut self, said: &str) {
+        let message = self.library.not_saved(said, "");
+        self.show_snack(&message);
     }
 
     /// `showSnackBar(SnackBar(content: Text(text)))`: shown now, or after

@@ -15,6 +15,7 @@ use rusqlite::Connection;
 use vocara_model::diagnostics::DiagnosticsLog;
 
 use crate::dart;
+use crate::db::library_check::LibraryCheck;
 use crate::db::rows::SyncQuarantineRow;
 use crate::db::schema::ALL_TABLES;
 use crate::db::AppDatabase;
@@ -235,12 +236,19 @@ impl fmt::Display for PullRun {
 /// [`IntegrityChecker`]'s `repair`, as a seam so a test can stand in for a
 /// process that dies before it — Dart subclassed the checker).
 pub trait IntegrityRepair: Send + Sync {
+    /// Detects what `repair` would repair, changing nothing.
+    fn check(&self) -> Result<Vec<IntegrityViolation>>;
+
     /// Detects and repairs the store's invariants; returns what could not
     /// be repaired.
     fn repair(&self) -> Result<Vec<IntegrityViolation>>;
 }
 
 impl IntegrityRepair for IntegrityChecker {
+    fn check(&self) -> Result<Vec<IntegrityViolation>> {
+        IntegrityChecker::check(self)
+    }
+
     fn repair(&self) -> Result<Vec<IntegrityViolation>> {
         IntegrityChecker::repair(self)
     }
@@ -523,11 +531,15 @@ fn single_or_none<T>(mut rows: Vec<T>) -> Result<Option<T>> {
 /// The Dart runtime type a store error would have had, for diagnostics.
 fn error_kind(e: &Error) -> &'static str {
     match e {
-        Error::Sqlite(_) | Error::Damaged(_) => "SqliteException",
+        Error::Sqlite(_)
+        | Error::Damaged(_)
+        | Error::Disagrees(_)
+        | Error::NotBackedUp { .. }
+        | Error::InUse => "SqliteException",
         Error::Io(_) => "FileSystemException",
         Error::InvalidData(_) => "InvalidDataException",
         Error::InvalidArgument(_) => "ArgumentError",
-        Error::State(_) | Error::Deleted(_) => "StateError",
+        Error::State(_) | Error::Deleted(_) | Error::Held => "StateError",
         Error::Format(_) => "FormatException",
         Error::Migration { .. } => "MigrationException",
         Error::HlcDrift(_) => "HlcDriftException",
@@ -1405,9 +1417,18 @@ impl Inner {
         if totals.applied > 0 || totals.replayed > 0 || totals.settled > 0 || rs.repair_debt {
             // Caught up: repair the invariants closure ONCE, in one
             // transaction so each repair write commits with its journal
-            // entry, then announce.
-            self.db.transaction(|| self.integrity.repair())?;
-            rs.repair_debt = false;
+            // entry, then announce. It deletes what has no parent, which a
+            // damaged library finds for rows whose parents are there: that
+            // is ruled out first, but only then, as it reads all of it. In
+            // one on hold it waits for the repair the user runs.
+            let check = LibraryCheck::new(&self.db);
+            let waits = !self.integrity.check()?.is_empty() && check.passed().is_err();
+            if waits {
+                check.undamaged()?;
+            } else {
+                self.db.transaction(|| self.integrity.repair())?;
+            }
+            rs.repair_debt = waits;
         }
         for event in announcements.drain(..) {
             self.fire_remote_applied(&event);

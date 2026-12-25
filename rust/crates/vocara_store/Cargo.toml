@@ -10,8 +10,9 @@ publish.workspace = true
 [dependencies]
 vocara_model.workspace = true
 # hooks: the oplog-insert notifier behind SyncEngine::start (the Rust form
-# of drift's tableUpdates stream).
-rusqlite = { workspace = true, features = ["hooks"] }
+# of drift's tableUpdates stream). backup: the copy made before a repair, and
+# the rebuilt library that takes a damaged one's place.
+rusqlite = { workspace = true, features = ["backup", "hooks"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

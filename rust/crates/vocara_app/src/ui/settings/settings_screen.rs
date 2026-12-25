@@ -79,12 +79,14 @@ use vocara_model::models::audio_device::AudioDevice;
 use vocara_model::util::export_copy::{export_copy, exports_into};
 use vocara_services::app_settings_service::{AppSettingsService, ListenerId};
 use vocara_services::graph_audio_playback_service::GraphAudioPlaybackService;
-use vocara_services::persistence::RepairReport;
+use vocara_services::persistence::{RepairOutcome, Repairs};
 use vocara_services::recording_finalizer::RecordingFinalizer;
 use vocara_services::self_update::{Phase, SelfInstall, SelfUpdate};
 use vocara_services::update_check_service::{UpdateCheckService, UpdateStatus};
+use vocara_store::db::hold::Mended;
 
 use super::licenses::{self, LicensesPage};
+use super::repair_words::{self, repair_summary, RepairFailure, REPAIR_FAILED_TITLE};
 use crate::app::library::Library;
 use crate::router::Route;
 use crate::services::Services;
@@ -132,15 +134,6 @@ pub const OFFSET_SLIDER: iced::widget::Id = iced::widget::Id::new("settings-offs
 /// The page's scroll view.
 pub const SCROLL: iced::widget::Id = iced::widget::Id::new("settings-scroll");
 
-/// The dialog after a repair that failed. What it says holds wherever it
-/// did: the repairs are one transaction.
-pub const REPAIR_FAILED_TITLE: &str = "The repair did not finish";
-pub const REPAIR_FAILED_BODY: &str =
-    "It stopped, most likely at a part of the library that couldn\u{2019}t be read. Repairs are \
-     made all together or not at all, so none is left half done. You can try again. If that \
-     doesn\u{2019}t help, make a copy of the library folder, then restore the folder from a \
-     backup, such as Time Machine.";
-
 /// The toasts.
 pub const SAVE_PANEL_FAILED: &str = "Couldn\u{2019}t open the save dialog.";
 pub const DIAGNOSTICS_INTO_APP_STORAGE: &str =
@@ -149,8 +142,8 @@ pub const DIAGNOSTICS_SAVED: &str =
     "Diagnostics saved. The file holds technical logs only, never your audio.";
 pub const DIAGNOSTICS_FAILED: &str = "Couldn\u{2019}t save the diagnostics file.";
 pub const DEVICES_REFRESHED: &str = "Device lists refreshed.";
-pub const AUTO_CHECK_NOT_SAVED: &str =
-    "Couldn\u{2019}t save the update setting. It applies until Vocara quits.";
+const AUTO_CHECK_NOT_SAVED: &str = "Couldn\u{2019}t save the update setting.";
+const UNTIL_QUIT: &str = "It applies until Vocara quits.";
 
 /// The "Check automatically" row's explanation: what an automatic check
 /// sends, and what it does not.
@@ -191,61 +184,6 @@ const VALUE_WIDTH: f32 = 44.0;
 
 /// The device groups' first row: the device the system picks.
 pub const SYSTEM_DEFAULT: &str = "System default";
-
-/// The repair result as one plain sentence with the report's numbers.
-///
-/// Its own function, and tested on its own, because the three counts are
-/// checked INDEPENDENTLY — integrity, the asset sweep, and the pool's
-/// byte-level verification — so combinations the screen tests cannot easily
-/// stage (a clean database holding a bit-rotted audio file) still have to
-/// read as one coherent sentence.
-pub fn repair_summary(report: &RepairReport) -> String {
-    // Damaged audio is named on its own, never folded into a count of things
-    // that were fixed: nothing was done about those files, and the sentence
-    // has to say so.
-    let damaged = if report.corrupt_pool_files > 0 {
-        format!(
-            " {} {} damaged and may not play correctly; nothing was changed.",
-            count(report.corrupt_pool_files, "audio file"),
-            if report.corrupt_pool_files == 1 {
-                "looks"
-            } else {
-                "look"
-            }
-        )
-    } else {
-        String::new()
-    };
-    if report.violations_found == 0 && report.assets_swept == 0 {
-        // Nothing to fix and a damaged file are both true at once, and the
-        // all-clear head then contradicts the very next sentence. Say what
-        // the repair DID instead of vouching for a library it just reported
-        // damage in.
-        let head = if report.corrupt_pool_files > 0 {
-            "Repair finished. Nothing needed fixing."
-        } else {
-            "Repair finished. Everything looks consistent."
-        };
-        return format!("{head}{damaged}");
-    }
-    let mut parts = vec![format!("found {}", count(report.violations_found, "issue"))];
-    if report.violations_found > 0 {
-        parts.push(format!("repaired {}", report.violations_repaired));
-    }
-    parts.push(format!(
-        "reclaimed {}",
-        count(report.assets_swept, "unused file")
-    ));
-    format!("Repair finished: {}.{damaged}", parts.join(", "))
-}
-
-fn count(n: usize, noun: &str) -> String {
-    if n == 1 {
-        format!("{n} {noun}")
-    } else {
-        format!("{n} {noun}s")
-    }
-}
 
 /// The version this binary was built as and its build number ("0.4.1
 /// (5)"), as the diagnostics bundle writes it when no bundle says.
@@ -503,10 +441,17 @@ pub enum Message {
     RepairLibrary,
     /// The repair confirmation closed: whether it was confirmed.
     RepairAnswered(bool),
-    /// The repair finished: its report, or why it failed.
-    Repaired(Result<RepairReport, String>),
-    /// The failed repair's dialog closed: whether to show the library folder.
-    RepairFailureTold(bool),
+    /// The repair finished: what it did or asks, or why it failed.
+    Repaired(Result<RepairOutcome, RepairFailure>),
+    /// The question before a repair removes something closed: what may be, if
+    /// it was confirmed.
+    RemovalAnswered {
+        agreed: Option<Repairs>,
+        /// What mending the library came to before the repair asked.
+        mended: Option<Mended>,
+    },
+    /// The dialog after a repair closed: whether to show the library folder.
+    RepairTold(bool),
     /// "Export diagnostics…": open the save panel.
     ExportDiagnostics,
     /// The save panel closed: the destination, `None` cancelled, or why it
@@ -861,7 +806,8 @@ impl SettingsScreen {
                 .body(
                     "Vocara checks the library for inconsistencies, fixes what it finds, and \
                      reclaims unused space. Anything whose practice, take or audio is gone is \
-                     removed. This can take a moment.",
+                     removed. You are asked first if that is more than a few items, or if there \
+                     is audio you may still want. This can take a moment.",
                 )
                 .confirm_label("Repair")
                 .harmless()
@@ -870,23 +816,59 @@ impl SettingsScreen {
         )
     }
 
-    fn repair_answered(&mut self, confirmed: bool) -> Update<Message> {
-        self.asking_repair = false;
-        if !confirmed || self.repairing {
+    /// Repairs the library, with leave to do [agreed].
+    fn repair(&mut self, agreed: Option<Repairs>) -> Update<Message> {
+        if self.repairing {
             return Update::none();
         }
         self.repairing = true;
         let library = Arc::clone(&self.library);
         Task::perform(
             crate::util::blocking(move || {
-                library
-                    .persistence()
-                    .repair_library()
-                    .map_err(|e| e.to_string())
+                let repaired = library.persistence().repair_library(agreed.as_ref());
+                repaired.map_err(RepairFailure::from)
             }),
-            |joined| Message::Repaired(joined.and_then(|r| r)),
+            |joined| Message::Repaired(joined.unwrap_or(Err(RepairFailure::Other))),
         )
         .into()
+    }
+
+    fn repaired(&mut self, outcome: Result<RepairOutcome, RepairFailure>) -> Update<Message> {
+        self.repairing = false;
+        let (title, body) = match outcome {
+            Ok(RepairOutcome::Asks { repairs, mended }) => {
+                self.asking_repair = true;
+                let (title, agree) = repair_words::removal_title(&repairs);
+                return Update::dialog(
+                    ConfirmDialog::new(title)
+                        .body(repair_words::removal_body(&repairs, mended.as_ref()))
+                        .confirm_label(agree)
+                        .icon(Icon::Wrench),
+                    move |result| Message::RemovalAnswered {
+                        agreed: result.confirmed().then_some(repairs),
+                        mended,
+                    },
+                );
+            }
+            Ok(RepairOutcome::Finished(report)) => {
+                let summary = repair_summary(&report);
+                if report.backup.is_none() {
+                    self.show_toast(format!("Repair finished. {summary}"));
+                    return Update::none();
+                }
+                ("Repair finished", summary)
+            }
+            Err(failure) => (REPAIR_FAILED_TITLE, repair_words::failed_body(&failure)),
+        };
+        Update::dialog(
+            ConfirmDialog::new(title)
+                .body(body)
+                .confirm_label(REVEAL_LIBRARY)
+                .cancel_label("Close")
+                .harmless()
+                .icon(Icon::Wrench),
+            |result| Message::RepairTold(result.confirmed()),
+        )
     }
 
     fn export_diagnostics(&mut self) -> Update<Message> {
@@ -1166,7 +1148,8 @@ impl Screen for SettingsScreen {
             Message::SetAutoCheck(enabled) => self.set_auto_check(enabled),
             Message::AutoCheckSaved(saved) => {
                 if saved.is_err() {
-                    self.show_toast(AUTO_CHECK_NOT_SAVED);
+                    let said = self.library.not_saved(AUTO_CHECK_NOT_SAVED, "");
+                    self.show_toast(format!("{said} {UNTIL_QUIT}"));
                 }
                 Update::none()
             }
@@ -1175,26 +1158,23 @@ impl Screen for SettingsScreen {
                 Update::none()
             }
             Message::RepairLibrary => self.repair_library(),
-            Message::RepairAnswered(confirmed) => self.repair_answered(confirmed),
-            Message::Repaired(outcome) => {
-                self.repairing = false;
-                match outcome {
-                    Ok(report) => {
-                        self.show_toast(repair_summary(&report));
-                        Update::none()
-                    }
-                    Err(_) => Update::dialog(
-                        ConfirmDialog::new(REPAIR_FAILED_TITLE)
-                            .body(REPAIR_FAILED_BODY)
-                            .confirm_label(REVEAL_LIBRARY)
-                            .cancel_label("Close")
-                            .harmless()
-                            .icon(Icon::Wrench),
-                        |result| Message::RepairFailureTold(result.confirmed()),
-                    ),
+            Message::RepairAnswered(confirmed) => {
+                self.asking_repair = false;
+                if !confirmed {
+                    return Update::none();
                 }
+                self.repair(None)
             }
-            Message::RepairFailureTold(show) => {
+            Message::Repaired(outcome) => self.repaired(outcome),
+            Message::RemovalAnswered { agreed, mended } => {
+                self.asking_repair = false;
+                if agreed.is_none() {
+                    self.show_toast(repair_words::nothing_removed(mended.as_ref()));
+                    return Update::none();
+                }
+                self.repair(agreed)
+            }
+            Message::RepairTold(show) => {
                 if !show {
                     return Update::none();
                 }

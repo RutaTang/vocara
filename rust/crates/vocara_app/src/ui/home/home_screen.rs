@@ -67,6 +67,7 @@ use vocara_model::models::practice_summary::{PracticePreview, PracticeSummary};
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_services::app_settings_service::AppSettingsService;
 use vocara_services::clock::uses_24_hours;
+use vocara_services::persistence::LibraryTrouble;
 use vocara_services::recording_finalizer::RecordingFinalizer;
 use vocara_services::self_update::SelfUpdate;
 use vocara_services::set_aside::SetAside;
@@ -79,7 +80,7 @@ use super::widgets::new_practice_dialog::{new_practice_dialog, rename_practice_d
 use super::widgets::practice_project_card::practice_project_card;
 use super::widgets::recovered_notice::{recovered_notice, CLOSE};
 use super::widgets::update_notice::{self, shows_banner, update_notice_banner};
-use crate::app::library::RemoteAppliedBroadcast;
+use crate::app::library::{Library, RemoteAppliedBroadcast};
 use crate::router::Route;
 use crate::services::Services;
 use crate::ui::core::icons::{self, Icon};
@@ -98,6 +99,7 @@ use crate::ui::core::widgets::studio_button::studio_button;
 use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::toolbar;
+use crate::ui::core::widgets::trouble_notice::trouble_notice;
 use crate::ui::settings::settings_screen::{settings_changes, SettingsFeed};
 use crate::ui::snack::{SnackEvent, SnackQueue, SnackStyle, SnackTimer};
 use crate::ui::song_practice_detail::view_model::note_owners::NoteOwnerStore;
@@ -139,9 +141,10 @@ pub const LEFT_BEHIND_BODY: &str = "An older version of Vocara kept a separate l
 pub const LEFT_BEHIND_SHOW: &str = "Show in Finder";
 pub const LEFT_BEHIND_LATER: &str = "Not now";
 
-/// The toast when the answer could not be kept.
-pub const CONSENT_NOT_SAVED: &str =
-    "Your update choice couldn\u{2019}t be saved. Vocara will ask again next time.";
+/// The toast when the answer could not be kept, with why, and
+/// [`ASKED_AGAIN`] after it.
+const CONSENT_NOT_SAVED: &str = "Your update choice couldn\u{2019}t be saved.";
+const ASKED_AGAIN: &str = "Vocara will ask again next time.";
 
 /// How long the "Loading practice" dialog holds before the push (so it
 /// never just flashes).
@@ -173,9 +176,11 @@ const LIBRARY_PADDING: Padding = Padding {
 pub const DELETE_PRACTICE_BODY: &str =
     "This removes the practice with its takes, recordings and notes. This cannot be undone.";
 
-const CREATE_FAILED: &str = "Couldn\u{2019}t create the practice. Please try again.";
-const DELETE_FAILED: &str = "Couldn\u{2019}t delete the practice. Please try again.";
-const RENAME_FAILED: &str = "Couldn\u{2019}t rename the practice. Please try again.";
+/// Each with why, or [`TRY_AGAIN`] (`Library::not_saved`).
+const CREATE_FAILED: &str = "Couldn\u{2019}t create the practice.";
+const DELETE_FAILED: &str = "Couldn\u{2019}t delete the practice.";
+const RENAME_FAILED: &str = "Couldn\u{2019}t rename the practice.";
+const TRY_AGAIN: &str = "Please try again.";
 
 /// A delay the screen is waiting out (see the module docs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -271,6 +276,14 @@ pub enum Message {
     },
     /// Recordings the launch could not put back are due to be told of.
     SetAsideDue,
+    /// What is wrong with the library, which is said once a run.
+    Trouble(Option<LibraryTrouble>),
+    /// That notice closed: whether it was the one kept until it is heard, and
+    /// whether to show the library folder.
+    TroubleTold {
+        kept: bool,
+        show: bool,
+    },
     /// Their notice closed: whether to show the files.
     SetAsideAnswered(bool),
     /// The folder was handed to Finder.
@@ -371,6 +384,9 @@ pub struct HomeScreen {
     /// The recordings this launch could not put back, until their notice
     /// closes (this mount's to tell: `Persistence::take_set_aside`).
     set_aside: Vec<SetAside>,
+    library: Arc<Library>,
+    /// The title typed for a new practice, until there is one.
+    typed: Option<String>,
 
     /// The failure toasts (one at a time: each replaces the one up).
     snacks: SnackQueue,
@@ -443,6 +459,8 @@ impl HomeScreen {
             left_behind: services.left_behind.clone(),
             settings: services.app_settings.clone(),
             set_aside: services.library.persistence().take_set_aside(),
+            library: Arc::clone(&services.library),
+            typed: None,
             snacks: SnackQueue::new(),
             loading: None,
             now: Instant::now(),
@@ -461,9 +479,14 @@ impl HomeScreen {
         } else {
             Task::done(Message::SetAsideDue)
         };
+        let library = Arc::clone(&services.library);
+        let trouble = Task::perform(
+            crate::util::blocking(move || library.persistence().take_trouble()),
+            |trouble| Message::Trouble(trouble.ok().flatten()),
+        );
         (
             screen,
-            Task::batch([run(first), startup, notice, recovered]),
+            Task::batch([run(first), startup, notice, recovered, trouble]),
         )
     }
 
@@ -552,16 +575,15 @@ impl HomeScreen {
     fn on_mutation_result(&mut self, failed: &mut Vec<String>) -> Vec<Option<Effect>> {
         let mut effects = Vec::new();
         if self.vm.create_project().error() {
-            self.show_error(CREATE_FAILED);
+            self.show_not_saved(CREATE_FAILED);
             effects.push(self.vm.clear_create_result());
         }
         if self.vm.delete_project().error() {
-            self.show_error(DELETE_FAILED);
+            self.show_not_saved(DELETE_FAILED);
             effects.push(self.vm.clear_delete_result());
         }
         if self.vm.rename_failed() {
-            self.show_error(RENAME_FAILED);
-            failed.push(RENAME_FAILED.to_string());
+            failed.push(self.show_not_saved(RENAME_FAILED));
             effects.push(self.vm.clear_rename_result());
         }
         effects
@@ -592,6 +614,13 @@ impl HomeScreen {
             // A panic in the check said nothing either.
             |outcome| Message::UpdateChecked(outcome.unwrap_or(AutoCheck::Checked)),
         )
+    }
+
+    /// Shows [said], what wasn't saved, with why, and returns it.
+    fn show_not_saved(&mut self, said: &str) -> String {
+        let message = self.library.not_saved(said, TRY_AGAIN);
+        self.show_error(&message);
+        message
     }
 
     /// Replaces any toast on screen with `message` (`clearSnackBars`, then
@@ -648,6 +677,7 @@ impl HomeScreen {
         }
         // A practice created from the prompt opens at once.
         if let Some(id) = created {
+            self.typed = None;
             self.open_detail(id);
         }
         // Each list read brings the cards' previews after it.
@@ -729,10 +759,20 @@ impl Screen for HomeScreen {
     fn update(&mut self, message: Message, services: &Services) -> Update<Message> {
         match message {
             Message::NewPractice => {
-                Update::dialog(new_practice_dialog(), |r| Message::Titled(r.text()))
+                let mut prompt = new_practice_dialog();
+                // The title of one that couldn't be created is still there.
+                if !self.vm.create_project().running() {
+                    if let Some(title) = self.typed.take() {
+                        prompt = prompt.initial(title);
+                    }
+                }
+                Update::dialog(prompt, |r| Message::Titled(r.text()))
             }
             Message::Titled(None) => Update::none(),
-            Message::Titled(Some(title)) => run_all([self.vm.execute_create(title)]).into(),
+            Message::Titled(Some(title)) => {
+                self.typed = Some(title.clone());
+                run_all([self.vm.execute_create(title)]).into()
+            }
             Message::OpenTechniques => Update::push(Route::Techniques),
             Message::OpenSettings => Update::push(Route::Settings),
             Message::Open(id) => {
@@ -850,6 +890,31 @@ impl Screen for HomeScreen {
                 };
                 Update::task(Task::batch([heard, shown]))
             }
+            Message::Trouble(None) => Update::none(),
+            Message::Trouble(Some(trouble)) => {
+                let kept = matches!(trouble, LibraryTrouble::WasDamaged(_));
+                Update::dialog(trouble_notice(&trouble), move |result| {
+                    Message::TroubleTold {
+                        kept,
+                        show: result.confirmed(),
+                    }
+                })
+            }
+            Message::TroubleTold { kept, show } => {
+                let library = Arc::clone(&services.library);
+                let told = match kept {
+                    true => Task::future(crate::util::blocking(move || {
+                        library.persistence().trouble_told()
+                    }))
+                    .discard(),
+                    false => Task::none(),
+                };
+                let shown = match show {
+                    true => open_in_finder(services.library.folder().to_path_buf()),
+                    false => Task::none(),
+                };
+                Update::task(Task::batch([told, shown]))
+            }
             Message::SetAsideDue => Update::dialog(
                 recovered_notice(
                     &self.set_aside,
@@ -940,7 +1005,8 @@ impl Screen for HomeScreen {
             Message::ConsentDismissed => Update::none(),
             Message::ConsentSaved(saved) => {
                 if saved.is_err() {
-                    self.show_error(CONSENT_NOT_SAVED);
+                    let said = self.library.not_saved(CONSENT_NOT_SAVED, "");
+                    self.show_error(&format!("{said} {ASKED_AGAIN}"));
                 }
                 Update::none()
             }

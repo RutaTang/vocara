@@ -15,8 +15,12 @@
 //! UTF-16 length). The DDL itself carries no such CHECK, so a raw SQL write
 //! is not checked, exactly as in Dart.
 
-use rusqlite::types::ToSql;
+use std::borrow::Cow;
+use std::str::from_utf8;
+
+use rusqlite::types::{ToSql, Type, Value, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row};
+use serde::de::IgnoredAny;
 
 use crate::dart;
 use crate::error::{Error, Result};
@@ -181,6 +185,101 @@ pub fn find_row<R: SyncedRow>(conn: &Connection, id: &str) -> Result<Option<R>> 
         .optional()?)
 }
 
+/// The text in the [column] of [row], if it has one, as far as damage left it
+/// readable: a title with one wrong letter took every song off the list.
+pub fn text<'r>(row: &'r Row<'_>, column: &str) -> rusqlite::Result<Option<Cow<'r, str>>> {
+    Ok(match row.get_ref(column)? {
+        // One flipped bit has SQLite read a text as bytes, and "none" as 0.
+        ValueRef::Text(text) | ValueRef::Blob(text) => Some(text_in(column, text)),
+        _ => None,
+    })
+}
+
+/// The value in the column [i] of [row], a text as [`text_in`] has it.
+pub(super) fn value(row: &Row<'_>, i: usize) -> rusqlite::Result<Value> {
+    match row.get_ref(i)? {
+        ValueRef::Text(text) => {
+            let text = text_in(row.as_ref().column_name(i)?, text);
+            Ok(Value::Text(text.into_owned()))
+        }
+        _ => row.get(i),
+    }
+}
+
+/// The text in the [bytes] of a [column]. Of one that is no UTF-8, what it was
+/// where only one text is a flipped bit away, else what can be read, with a
+/// "\u{FFFD}" for what can't.
+pub(super) fn text_in<'a>(column: &str, bytes: &'a [u8]) -> Cow<'a, str> {
+    let wrong = match from_utf8(bytes) {
+        Ok(text) => return Cow::Borrowed(text),
+        Err(e) => e.valid_up_to(),
+    };
+    let can_be = |text: &str| match column {
+        json if json.ends_with("_json") => serde_json::from_str::<IgnoredAny>(text).is_ok(),
+        name if is_a_name(name) => text.is_ascii(),
+        _ => true,
+    };
+    let mut flipped = bytes.to_vec();
+    let mut found = Vec::new();
+    // A letter has up to four bytes, and the first may be the wrong one.
+    for at in wrong.saturating_sub(3)..bytes.len().min(wrong + 4) {
+        for bit in 0..8 {
+            flipped[at] ^= 1 << bit;
+            let text = from_utf8(&flipped).ok().filter(|text| can_be(text));
+            found.extend(text.map(str::to_string));
+            flipped[at] ^= 1 << bit;
+        }
+    }
+    match (found.pop(), found.is_empty()) {
+        (Some(text), true) => Cow::Owned(text),
+        _ => String::from_utf8_lossy(bytes),
+    }
+}
+
+/// Whether the texts in [column] are names Vocara gives, of ASCII alone.
+fn is_a_name(column: &str) -> bool {
+    let of_all = ["id", "kind", "ext", "content_hash", "local_rel_path", "op"];
+    of_all.contains(&column)
+        || column.ends_with("_id")
+        || column.ends_with("_state")
+        || column.starts_with("hlc_")
+        || column == "entity_table"
+}
+
+/// A column of a row, as [`TableRow::from_row`] reads it.
+pub trait Column: Sized {
+    /// Reads the [column] of [row], a text as [`text`] does.
+    fn read(row: &Row<'_>, column: &str) -> rusqlite::Result<Self>;
+}
+
+impl Column for String {
+    fn read(row: &Row<'_>, column: &str) -> rusqlite::Result<Self> {
+        let none = || {
+            let at = row.as_ref().column_index(column).unwrap_or_default();
+            rusqlite::Error::InvalidColumnType(at, column.to_string(), Type::Null)
+        };
+        text(row, column)?.map(Cow::into_owned).ok_or_else(none)
+    }
+}
+
+impl Column for Option<String> {
+    fn read(row: &Row<'_>, column: &str) -> rusqlite::Result<Self> {
+        Ok(text(row, column)?.map(Cow::into_owned))
+    }
+}
+
+macro_rules! column {
+    ($($ty:ty),+) => {
+        $(impl Column for $ty {
+            fn read(row: &Row<'_>, column: &str) -> rusqlite::Result<Self> {
+                row.get(column)
+            }
+        })+
+    };
+}
+
+column!(i64, Option<i64>, f64, bool, Vec<u8>);
+
 /// Declares one row struct with its `Default` (the DDL defaults) and its
 /// [`TableRow`] impl.
 macro_rules! table_row {
@@ -208,7 +307,7 @@ macro_rules! table_row {
             const PRIMARY_KEY: &'static [&'static str] = &[$($pk),+];
 
             fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
-                Ok(Self { $( $field: row.get(stringify!($field))?, )* })
+                Ok(Self { $( $field: Column::read(row, stringify!($field))?, )* })
             }
 
             fn params(&self) -> Vec<&dyn ToSql> {
@@ -639,5 +738,41 @@ table_row! {
         hash: String = String::new(),
         /// When the upload completed (epoch ms).
         uploaded_at: i64 = 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_with_a_flipped_bit_reads_as_it_was_where_that_is_clear() {
+        let flipped = |column: &str, text: &str, at: usize, bit: u8| {
+            let mut bytes = text.as_bytes().to_vec();
+            bytes[at] ^= 1 << bit;
+            assert!(from_utf8(&bytes).is_err(), "{text} {at} {bit}");
+            text_in(column, &bytes).into_owned()
+        };
+        for text in ["Better", "a", "don\u{2019}t", "\u{1f3b5} B"] {
+            for at in 0..text.len() {
+                let is_first = text.is_char_boundary(at) || text.is_ascii();
+                if is_first {
+                    assert_eq!(flipped("title", text, at, 7), text, "{at}");
+                }
+            }
+        }
+        // As likely one as the other.
+        assert_eq!(flipped("title", "Caf\u{e9}", 3, 7), "CafC\u{fffd}");
+        assert_eq!(flipped("title", "VITAMIN C ", 8, 7), "VITAMIN \u{fffd} ");
+        // But no name has an accent, and what no JSON is was none.
+        assert_eq!(flipped("asset_id", "01JC3", 3, 7), "01JC3");
+        assert_eq!(flipped("content_hash", "C3", 0, 7), "C3");
+        let json = "{\"tags\":[\"C\",\"\u{e9}\"]}";
+        for at in (0..json.len()).filter(|at| json.as_bytes()[*at].is_ascii()) {
+            assert_eq!(flipped("tags_json", json, at, 7), json, "{at}");
+        }
+        // Two wrong ones, and none.
+        assert_eq!(text_in("title", b"\xE1\xE1b"), "\u{fffd}\u{fffd}b");
+        assert!(matches!(text_in("id", b"01J"), Cow::Borrowed("01J")));
     }
 }

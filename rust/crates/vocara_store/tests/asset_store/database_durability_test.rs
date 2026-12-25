@@ -32,7 +32,7 @@ fn a_gc_pass_commits_all_of_its_tombstones_together_not_one_drive_flush_per_asse
     const N: u8 = 6;
     let mut paths = Vec::new();
     for i in 0..N {
-        let id = f.import(&f.make_src(&format!("take{i}.wav"), &[i, i + 1, i + 2]));
+        let id = f.import_let_go(&f.make_src(&format!("take{i}.wav"), &[i, i + 1, i + 2]));
         paths.push(f.resolve(&id).unwrap());
     }
     // Unreferenced and past the age grace window: all garbage.

@@ -1,0 +1,207 @@
+//! What is said where something is wrong with the library: at launch, and with
+//! what couldn't be saved.
+
+use vocara_services::persistence::LibraryTrouble;
+use vocara_store::error::Unwritable;
+
+use super::confirm_dialog::ConfirmDialog;
+use super::fatal_open_screen::REVEAL_LIBRARY;
+use crate::ui::home::widgets::update_notice::human_size;
+use crate::ui::settings::repair_words::{first_few, mended_words, TO_GO_BACK};
+
+/// The notice at launch over a library that opened with [trouble].
+pub fn trouble_notice(trouble: &LibraryTrouble) -> ConfirmDialog {
+    let (title, body) = match trouble {
+        LibraryTrouble::Unwritable(why) => (
+            "Vocara can\u{2019}t save anything",
+            format!(
+                "{} You can look at and listen to what is in your library, but nothing you \
+                 change or record can be saved. {}, then quit and reopen Vocara.",
+                reason(*why),
+                remedy(*why)
+            ),
+        ),
+        LibraryTrouble::Damaged => (
+            "Part of your library can\u{2019}t be read",
+            "Songs, takes or changes may be missing from what you see. Make a copy of the library \
+             folder, then restore the folder from a backup, such as Time Machine. Until then, \
+             Vocara deletes none of its audio files."
+                .to_string(),
+        ),
+        LibraryTrouble::NoRoomToMend { bytes, why } => (
+            "Your library is damaged",
+            format!(
+                "Vocara can mend it, but needs {} of free space for that, for a copy of the \
+                 library first. {} {}, then quit and reopen Vocara. Until then, songs or takes \
+                 may be missing from what you see.",
+                human_size(*bytes),
+                why.map_or("The copy couldn\u{2019}t be written.", reason),
+                why.map_or("Make sure there is enough", remedy)
+            ),
+        ),
+        LibraryTrouble::Changed(rows) => (
+            "Your library is damaged",
+            format!(
+                "Damage to its file has changed {}. Run Repair library in Settings before you \
+                 change anything else. It asks you before it puts anything back. Until then, \
+                 Vocara deletes none of the library\u{2019}s audio files.",
+                first_few(rows, rows.len())
+            ),
+        ),
+        LibraryTrouble::InUse => (
+            "Another program is using your library",
+            "Vocara couldn\u{2019}t check the library, and may not be able to save what you \
+             change or record. Quit that program, then quit and reopen Vocara."
+                .to_string(),
+        ),
+        LibraryTrouble::WasDamaged(mended) => {
+            let what = match (mended.may_lack, &mended.copy) {
+                (true, None) => "Something in it is gone that other parts of it need: a song, a \
+                                 take, or an audio file."
+                    .to_string(),
+                _ => mended_words(mended),
+            };
+            let copy = match (&mended.copy, mended.older_versions.is_empty()) {
+                (Some(copy), true) => format!(
+                    " The library as it was is in the folder \u{201c}backups\u{201d} in the \
+                     library folder: {copy}. {TO_GO_BACK}"
+                ),
+                (Some(_), false) => format!(" {TO_GO_BACK}"),
+                (None, _) => String::new(),
+            };
+            (
+                match mended.may_lack {
+                    true => "Something may be missing from your library",
+                    false => "Your library was damaged",
+                },
+                format!(
+                    "{what}{copy} If you miss anything, make a copy of the library folder, then \
+                     restore the folder from a backup, such as Time Machine.\n\nVocara deletes \
+                     none of the library\u{2019}s audio files until you have run Repair library \
+                     in Settings."
+                ),
+            )
+        }
+    };
+    ConfirmDialog::new(title)
+        .body(body)
+        .confirm_label(REVEAL_LIBRARY)
+        .cancel_label("Close")
+        .harmless()
+}
+
+/// Why, as one sentence.
+pub fn reason(why: Unwritable) -> &'static str {
+    match why {
+        Unwritable::ReadOnly => "Vocara isn\u{2019}t allowed to write to its library folder.",
+        Unwritable::NoRoom => "The disk is full.",
+    }
+}
+
+/// What helps, for a sentence to go on after.
+pub fn remedy(why: Unwritable) -> &'static str {
+    match why {
+        Unwritable::ReadOnly => {
+            "Check the permissions of the library folder and of the disk it is on"
+        }
+        Unwritable::NoRoom => "Make some room on the disk",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use vocara_store::db::hold::Mended;
+
+    use super::*;
+
+    fn said(trouble: &LibraryTrouble) -> (String, String) {
+        let notice = trouble_notice(trouble);
+        assert_eq!(notice.confirm_label, REVEAL_LIBRARY);
+        assert!(!notice.destructive);
+        (notice.title, notice.body.expect("what is wrong"))
+    }
+
+    // Whoever restores a backup over the library loses what they made since.
+    #[test]
+    fn no_notice_has_the_user_restore_a_backup_before_they_copied_the_library() {
+        let mended = |may_lack, copy: Option<&str>, older: &[&str]| {
+            LibraryTrouble::WasDamaged(Mended {
+                may_lack,
+                copy: copy.map(str::to_string),
+                older_versions: older.iter().map(|o| o.to_string()).collect(),
+                ..Mended::default()
+            })
+        };
+        let copy = Some("vocara-1-damaged.db");
+        for trouble in [
+            LibraryTrouble::Damaged,
+            mended(true, copy, &[]),
+            mended(false, copy, &["the song \u{201c}A\u{201d}"]),
+            mended(true, None, &[]),
+        ] {
+            let (_, body) = said(&trouble);
+            let kept = body
+                .to_lowercase()
+                .find("make a copy of the library folder");
+            let restored = body.find("restore the folder from a backup");
+            assert!(kept.is_some() && kept < restored, "{body}");
+            assert!(!body.contains("was lost"), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_library_mended_at_launch_is_told_with_what_it_may_lack_and_its_copy() {
+        let mended = Mended {
+            copy: Some("vocara-1-damaged.db".to_string()),
+            ..Mended::default()
+        };
+        let (title, body) = said(&LibraryTrouble::WasDamaged(mended.clone()));
+        assert_eq!(title, "Your library was damaged");
+        let expected = "Vocara\u{2019}s list of your songs and takes was damaged and has been \
+                        rebuilt. The library as it was is in the folder \u{201c}backups\u{201d} \
+                        in the library folder: vocara-1-damaged.db. To go back to it, quit \
+                        Vocara, take vocara.db out of the library folder, with vocara.db-wal and \
+                        vocara.db-shm if they are there, and put the copy in its place as \
+                        vocara.db. If you miss anything,";
+        assert!(body.starts_with(expected), "{body}");
+        // Also where the copy is named with what it has.
+        let (_, body) = said(&LibraryTrouble::WasDamaged(Mended {
+            older_versions: vec!["the song \u{201c}A\u{201d}".to_string()],
+            ..mended.clone()
+        }));
+        assert_eq!(body.matches(TO_GO_BACK).count(), 1, "{body}");
+        let (title, _) = said(&LibraryTrouble::WasDamaged(Mended {
+            may_lack: true,
+            ..mended
+        }));
+        assert_eq!(title, "Something may be missing from your library");
+    }
+
+    #[test]
+    fn a_row_that_damage_changed_is_named_with_what_to_do() {
+        let songs = ["A", "B", "C", "D", "E"].map(|s| format!("the song \u{201c}{s}\u{201d}"));
+        let (title, body) = said(&LibraryTrouble::Changed(songs.to_vec()));
+        assert_eq!(title, "Your library is damaged");
+        let expected = "Damage to its file has changed the song \u{201c}A\u{201d}, the song \
+                        \u{201c}B\u{201d}, the song \u{201c}C\u{201d} and 2 more. Run Repair \
+                        library in Settings before you change anything else.";
+        assert!(body.starts_with(expected), "{body}");
+    }
+
+    #[test]
+    fn a_library_in_use_elsewhere_is_not_said_to_be_damaged() {
+        let (title, body) = said(&LibraryTrouble::InUse);
+        assert_eq!(title, "Another program is using your library");
+        assert!(!body.contains("damaged") && body.contains("Quit that program"));
+    }
+
+    #[test]
+    fn a_library_there_is_no_room_to_mend_says_how_much_it_needs() {
+        let (_, body) = said(&LibraryTrouble::NoRoomToMend {
+            bytes: 41_234_567,
+            why: Some(Unwritable::NoRoom),
+        });
+        assert!(body.contains("needs 41.2 MB of free space"), "{body}");
+        assert!(body.contains("The disk is full. Make some room"), "{body}");
+    }
+}

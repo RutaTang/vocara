@@ -17,7 +17,7 @@ use super::common::{
 };
 use super::{DebugLoadHook, TechniqueName, TechniqueRepository};
 use crate::dart;
-use crate::db::rows::{AssetRow, TechniqueMediaRow, TechniqueRow};
+use crate::db::rows::{AssetRow, Column, TechniqueMediaRow, TechniqueRow};
 use crate::db::{AppDatabase, AssetStore};
 use crate::error::{Error, Result};
 use crate::sync::reconcile::{reconcile_collection, ReconcileCollection};
@@ -674,10 +674,10 @@ impl TechniqueRepository for TechniqueRepositoryDrift {
             [],
             |row| {
                 let name = TechniqueName {
-                    name: row.get(1)?,
+                    name: Column::read(row, "name")?,
                     deleted: row.get(2)?,
                 };
-                Ok((row.get::<_, String>(0)?, name))
+                Ok((String::read(row, "id")?, name))
             },
         )?;
         Ok(names.into_iter().collect())

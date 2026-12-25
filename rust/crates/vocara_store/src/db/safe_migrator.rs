@@ -486,7 +486,10 @@ fn validate_core(copy: &Connection, target: i64) -> Result<()> {
         rows.collect::<rusqlite::Result<_>>()?
     };
     if integ.first().map(String::as_str) != Some("ok") {
-        return Err(Error::migration(format!("integrity_check: {integ:?}")));
+        return Err(Error::Migration {
+            message: "integrity_check".to_string(),
+            cause: Some(Box::new(Error::Damaged(format!("{integ:?}")))),
+        });
     }
     // foreign_key_check is a standalone checker, independent of the FK
     // pragma.

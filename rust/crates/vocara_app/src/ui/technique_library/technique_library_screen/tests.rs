@@ -984,6 +984,19 @@ fn a_create_that_fails_says_so_for_four_seconds() {
     assert!(h.navigations.is_empty());
     assert_eq!(h.screen.snack(), Some(CREATE_FAILED));
     assert!(h.shows(CREATE_FAILED));
+    // The name is not to be typed again, nor said to be another's, unless
+    // the user is done with it.
+    assert!(h.dialog.is_none(), "nothing over what it says");
+    for typed in ["Belt", ""] {
+        h.send(Message::NewTechnique);
+        match h.dialog.take().map(|d| d.dialog) {
+            Some(Dialog::NewTechnique(again)) => {
+                assert_eq!(again.name(), typed);
+                assert_eq!(again.error(), None);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
 
     // A second waits its turn behind the first.
     h.send(Message::NewTechniqueNamed(Some("Belt".into())));
@@ -1002,6 +1015,27 @@ fn a_create_that_fails_says_so_for_four_seconds() {
         std::time::Instant::now() + crate::ui::snack::TRANSITION,
     ));
     assert!(!h.shows(CREATE_FAILED), "gone");
+}
+
+#[test]
+fn a_library_that_can_not_be_written_to_is_why_a_create_or_a_delete_fails() {
+    let kept = stored("Belt", &[]);
+    let id = kept.id.clone();
+    let mut h = Harness::library(vec![kept]);
+    h.settle();
+    let db = h.services.library.persistence().db().clone();
+    db.execute_batch("PRAGMA query_only = ON").expect("set");
+    let why = "Vocara isn\u{2019}t allowed to write to its library folder.";
+    h.send(Message::NewTechniqueNamed(Some("Twang".into())));
+    h.settle();
+    assert_eq!(h.screen.snack(), Some(&*format!("{CREATE_FAILED} {why}")));
+    let seq = h.screen.snacks.current_seq().expect("one showing");
+    h.send(Message::SnackExpired(seq));
+    let confirmed = true;
+    h.send(Message::DeleteConfirmed { id, confirmed });
+    h.settle();
+    assert_eq!(h.screen.snack(), Some(&*format!("{DELETE_FAILED} {why}")));
+    assert_eq!(h.names(), ["Belt"]);
 }
 
 #[test]

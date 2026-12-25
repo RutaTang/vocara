@@ -38,8 +38,8 @@ use super::common::{
 use super::{DebugLoadHook, SongPracticeRepository};
 use crate::dart;
 use crate::db::rows::{
-    AssetRow, ClipRow, FxBusRow, InterpretationRow, PracticeNoteRow, PracticeRow, SyncedRow,
-    TechniqueMarkerRow, TrackRow, WaveformCacheRow,
+    AssetRow, ClipRow, Column, FxBusRow, InterpretationRow, PracticeNoteRow, PracticeRow,
+    SyncedRow, TechniqueMarkerRow, TrackRow, WaveformCacheRow,
 };
 use crate::db::{AppDatabase, AssetStore};
 use crate::error::{Error, Result};
@@ -1735,7 +1735,7 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
         let counts: HashMap<String, (i64, i64, i64, i64)> = self
             .db
             .query(
-                "SELECT t.practice_id AS pid, \
+                "SELECT t.practice_id, \
                  SUM(t.kind NOT IN ('accompaniment', 'reference')) AS takes, \
                  MAX(t.kind = 'accompaniment') AS backing, \
                  MAX(t.kind = 'reference') AS original, \
@@ -1745,7 +1745,7 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
                 [],
                 |r| {
                     Ok((
-                        r.get::<_, String>("pid")?,
+                        String::read(r, "practice_id")?,
                         (
                             r.get::<_, Option<i64>>("takes")?.unwrap_or(0),
                             r.get::<_, Option<i64>>("backing")?.unwrap_or(0),
@@ -1782,7 +1782,10 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
         let practices: Vec<(String, Option<String>)> = self.db.query(
             "SELECT id, active_interpretation_id FROM practices WHERE deleted_at IS NULL",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| {
+                let version = Column::read(r, "active_interpretation_id")?;
+                Ok((Column::read(r, "id")?, version))
+            },
         )?;
         // Each practice's interpretations, in their order.
         let mut versions: HashMap<String, Vec<String>> = HashMap::new();
@@ -1790,7 +1793,7 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
             "SELECT practice_id, id FROM interpretations WHERE deleted_at IS NULL \
              ORDER BY practice_id, order_index, id",
             [],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            |r| Ok((String::read(r, "practice_id")?, String::read(r, "id")?)),
         )? {
             versions.entry(practice).or_default().push(version);
         }
@@ -1809,12 +1812,12 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
             [],
             |r| {
                 let track = PreviewTrack {
-                    id: r.get(1)?,
-                    kind: r.get(2)?,
-                    version: r.get(3)?,
-                    tint: r.get(4)?,
+                    id: Column::read(r, "id")?,
+                    kind: Column::read(r, "kind")?,
+                    version: Column::read(r, "interpretation_id")?,
+                    tint: Column::read(r, "color_value")?,
                 };
-                Ok((r.get::<_, String>(0)?, track))
+                Ok((String::read(r, "practice_id")?, track))
             },
         )? {
             tracks.entry(practice).or_default().push(track);
@@ -1828,10 +1831,10 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
             [],
             |r| {
                 Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, String>(3)?,
+                    String::read(r, "track_id")?,
+                    i64::read(r, "start_ms")?,
+                    i64::read(r, "duration_ms")?,
+                    String::read(r, "content_hash")?,
                 ))
             },
         )? {

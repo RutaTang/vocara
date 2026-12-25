@@ -59,6 +59,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use iced::futures::future::{select, Either};
 use iced::futures::SinkExt;
 use iced::widget::{container, stack, Space};
 use iced::{window, Element, Length, Point, Size, Subscription, Task, Theme};
@@ -104,6 +105,10 @@ pub const START_VAR: &str = "VOCARA_START";
 /// Where to write a PNG of the app ~4 s after its first frame, then exit
 /// (Dart's `SCREENSHOT` dart-define, a dev-only preview hook).
 pub const SCREENSHOT_VAR: &str = "VOCARA_SCREENSHOT";
+
+/// How long an open takes before the window, empty until then, says what it
+/// waits for.
+const SLOW_OPEN: Duration = Duration::from_secs(1);
 
 /// How long after another Vocara was found to have the library it is asked
 /// for again. (An open itself asks for two seconds before it is refused.)
@@ -190,6 +195,8 @@ impl Boot {
 /// The library open's progress.
 #[derive(Debug, Clone)]
 pub enum LibraryEvent {
+    /// The open is taking longer than [`SLOW_OPEN`].
+    Slow,
     /// Another Vocara is still starting up on the library; this one waits.
     Waiting,
     /// The open finished.
@@ -557,8 +564,8 @@ impl RouteTransition {
 enum State {
     /// Opening the library; nothing to show yet.
     Opening,
-    /// Still opening, but waiting for another Vocara to finish starting up,
-    /// or to quit: the window that says which.
+    /// Still opening, but slowly, or waiting for another Vocara to finish
+    /// starting up, or to quit: the window that says which.
     Waiting(FatalOpenScreen),
     /// The library cannot open: the fatal window.
     Fatal(FatalOpenScreen),
@@ -923,8 +930,15 @@ impl App {
     fn library(&mut self, event: LibraryEvent) -> Task<Message> {
         let log = DiagnosticsLog::instance();
         match event {
-            LibraryEvent::Waiting => {
+            LibraryEvent::Slow => {
                 if matches!(self.state, State::Opening) {
+                    self.state = State::Waiting(FatalOpenScreen::opening_library());
+                }
+                Task::none()
+            }
+            LibraryEvent::Waiting => {
+                let slow = Some(&FatalOpenScreen::opening_library());
+                if matches!(self.state, State::Opening) || self.fatal() == slow {
                     self.state = State::Waiting(FatalOpenScreen::waiting_for_library());
                 }
                 Task::none()
@@ -972,9 +986,13 @@ impl App {
                         }
                         open_after(REFUSED_RETRY, self.boot.open_library)
                     }
-                    LibraryOpen::Failed { detail, log: full } => {
+                    LibraryOpen::Failed {
+                        detail,
+                        log: full,
+                        trouble,
+                    } => {
                         log.log("boot", &format!("open failed: {full}"));
-                        self.state = State::Fatal(FatalOpenScreen::open_failed(detail));
+                        self.state = State::Fatal(FatalOpenScreen::open_failed(detail, trouble));
                         Task::none()
                     }
                 }
@@ -1775,15 +1793,29 @@ fn exit_watchdog(after: Duration) {
 
 /// Opens the library `after` that long, telling the app how it goes.
 fn open_after(after: Duration, open: OpenLibrary) -> Task<Message> {
-    Task::run(
-        iced::stream::channel(
-            4,
-            async move |mut output: iced::futures::channel::mpsc::Sender<LibraryEvent>| {
-                let outcome = open_on_own_thread(after, open, output.clone()).await;
-                let _ = output.send(LibraryEvent::Finished(outcome)).await;
-            },
-        ),
-        Message::Library,
+    Task::run(library_events(after, open), Message::Library)
+}
+
+/// How an open goes that starts `after` that long.
+fn library_events(
+    after: Duration,
+    open: OpenLibrary,
+) -> impl iced::futures::Stream<Item = LibraryEvent> {
+    iced::stream::channel(
+        4,
+        async move |mut output: iced::futures::channel::mpsc::Sender<LibraryEvent>| {
+            let opening = open_on_own_thread(after, open, output.clone());
+            let opening = std::pin::pin!(opening);
+            let slow = std::pin::pin!(tokio::time::sleep(after + SLOW_OPEN));
+            let outcome = match select(opening, slow).await {
+                Either::Left((outcome, _)) => outcome,
+                Either::Right(((), opening)) => {
+                    let _ = output.send(LibraryEvent::Slow).await;
+                    opening.await
+                }
+            };
+            let _ = output.send(LibraryEvent::Finished(outcome)).await;
+        },
     )
 }
 
@@ -1818,6 +1850,7 @@ async fn open_on_own_thread(
         return LibraryOpen::Failed {
             detail: e.to_string(),
             log: format!("{e:?}"),
+            trouble: None,
         };
     }
     match outcome.await {
@@ -1825,11 +1858,13 @@ async fn open_on_own_thread(
         Ok(Err(panic)) => LibraryOpen::Failed {
             detail: panic.clone(),
             log: panic,
+            trouble: None,
         },
         // The thread always answers; this is the channel dropping unsent.
         Err(gone) => LibraryOpen::Failed {
             detail: gone.to_string(),
             log: format!("{gone:?}"),
+            trouble: None,
         },
     }
 }

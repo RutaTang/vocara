@@ -353,6 +353,15 @@ fn offset_tag(line: &str) -> Option<&str> {
 /// [`Error::Format`] for a document that would expand past a few times its
 /// own size.
 pub fn parse_lrc(content: &str) -> Result<Vec<LyricLine>> {
+    parse_lrc_keeping(content, |_| false)
+}
+
+/// [`parse_lrc`], but the untimed lines that [keep] picks are kept, without a
+/// time, each after the line it follows in [content].
+pub(super) fn parse_lrc_keeping(
+    content: &str,
+    keep: impl Fn(&str) -> bool,
+) -> Result<Vec<LyricLine>> {
     let mut offset_ms: i64 = 0;
     for raw in split_lines(content) {
         // An offset too long to be a number of milliseconds is no offset, and
@@ -362,7 +371,9 @@ pub fn parse_lrc(content: &str) -> Result<Vec<LyricLine>> {
             offset_ms = ms.clamp(-86_400_000, 86_400_000);
         }
     }
-    let mut out: Vec<LyricLine> = Vec::new();
+    // Each line with the time it is sorted by.
+    let mut out: Vec<(i64, LyricLine)> = Vec::new();
+    let mut last = 0;
     // A line's text is repeated once per time tag on it: half a megabyte of
     // tags before one long text came to billions of characters, and the save
     // ran out of memory encoding them.
@@ -375,8 +386,12 @@ pub fn parse_lrc(content: &str) -> Result<Vec<LyricLine>> {
         }
         let tags = time_tags(line);
         if tags.is_empty() {
+            if keep(line) {
+                out.push((last, LyricLine::new(line, None)));
+            }
             continue;
         }
+        let first = out.len();
         let mut untagged = String::with_capacity(line.len());
         let mut at = 0;
         for tag in &tags {
@@ -407,14 +422,16 @@ pub fn parse_lrc(content: &str) -> Result<Vec<LyricLine>> {
                     _ => value,
                 };
             }
-            out.push(LyricLine::new(text, Some((ms - offset_ms).max(0))));
+            let ms = (ms - offset_ms).max(0);
+            out.push((ms, LyricLine::new(text, Some(ms))));
         }
+        last = out[first].0;
     }
     // A stable sort, so distinct lines sharing a timestamp keep their order
     // (Dart pairs each line with its index as a tiebreaker for the same
     // reason: its List.sort is not stable).
-    out.sort_by_key(|l| l.time_ms.unwrap_or(0));
-    Ok(out)
+    out.sort_by_key(|(ms, _)| *ms);
+    Ok(out.into_iter().map(|(_, line)| line).collect())
 }
 
 /// Serializes [lines] to an `.lrc` document: synced lines get a `[mm:ss.cc]`

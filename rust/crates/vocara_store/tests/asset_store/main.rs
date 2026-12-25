@@ -19,8 +19,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use vocara_model::util::id::new_id;
 use vocara_store::db::durable_fs::{self, DurableFs};
-use vocara_store::db::rows::{AssetRow, OplogRow};
+use vocara_store::db::rows::{AssetRow, OplogRow, PracticeRow};
 use vocara_store::db::{AppDatabase, AssetStore};
 use vocara_store::sync::hlc::HlcClock;
 use vocara_store::sync::sync_writer::SyncWriter;
@@ -116,6 +117,33 @@ impl Fixture {
             .unwrap()
     }
 
+    /// [`Fixture::import`] of the audio of something the user deleted.
+    pub fn import_let_go(&self, path: &str) -> String {
+        let id = self.import(path);
+        self.let_go(&id);
+        id
+    }
+
+    /// Has a deleted row name the asset [id], as a take's does for good: only
+    /// such an asset is ever reclaimed unasked.
+    pub fn let_go(&self, id: &str) {
+        let s = self.writer.stamp();
+        self.db
+            .insert(&PracticeRow {
+                id: new_id(),
+                separation_asset_id: Some(id.to_string()),
+                created_at: s.at(),
+                updated_at: s.at(),
+                deleted_at: Some(s.at()),
+                hlc_wall: s.hlc.wall_ms,
+                hlc_ctr: s.hlc.counter,
+                hlc_node: s.hlc.node.clone(),
+                hlc_packed: s.hlc.packed(),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+
     pub fn resolve(&self, id: &str) -> Option<String> {
         self.store.resolve(id).unwrap()
     }
@@ -138,11 +166,20 @@ impl Fixture {
         self.db.select_all::<OplogRow>().unwrap()
     }
 
-    /// Marks [id] tombstoned with a raw write (`deleted_at = 1`).
+    /// Marks [id] tombstoned with a raw write.
     pub fn tombstone(&self, id: &str) {
         self.db
-            .execute("UPDATE assets SET deleted_at = 1 WHERE id = ?", [id])
+            .execute(
+                "UPDATE assets SET deleted_at = created_at WHERE id = ?",
+                [id],
+            )
             .unwrap();
+    }
+
+    /// Marks the pool file [path] as one whose import isn't done.
+    pub fn mark_import(&self, path: &Path) {
+        let name = path.file_name().unwrap().to_string_lossy();
+        self.make_src(&format!("assets/.staging/importing-{name}"), &[]);
     }
 
     /// Ages [id] past every grace window.

@@ -20,26 +20,30 @@
 //! 4. Upgrade a stale schema (copy, migrate, validate, swap).
 //! 5. Open the connection: the clock-timed busy wait, the oplog-insert
 //!    notifier, then the store's own open (schema, pragmas, indexes).
-//! 6. The device node id; the HLC clock seeded from every durable stamp.
-//! 7. Wire the writer, the asset pool and the repositories.
-//! 8. Probe the tables the sweeps read, then recover staged takes;
+//! 6. Look for damage ([`LibraryCheck`]), and make the indexes again where
+//!    only those are.
+//! 7. The device node id; the HLC clock seeded from every durable stamp.
+//! 8. Wire the writer, the asset pool and the repositories.
+//! 9. Probe the tables the sweeps read, then recover staged takes;
 //!    both succeeding opens the sweep gate.
-//! 9. Clear waveform scratch.
-//! 10. Gate open: drop the pre-migration backup, then, under the write gate
+//! 10. Clear waveform scratch.
+//! 11. Gate open: drop the pre-migration backup, then, under the write gate
 //!     held exclusively, sweep staging, unreferenced assets, orphan pool
-//!     files and the trash, and compact the oplog. The recovery and each
-//!     sweep that has something to move first look for damage
-//!     ([`LibraryCheck`]), and move nothing in a damaged library.
-//! 11. Hand the lock back to shared.
+//!     files and the trash, and compact the oplog. In a damaged library the
+//!     recovery and the sweeps move nothing, and nothing is compacted.
+//! 12. Hand the lock back to shared.
 //!
 //! Every call blocks its caller (Dart awaited them); the app runs them off
 //! the UI thread.
+
+mod repair;
 
 use std::collections::HashSet;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -55,13 +59,16 @@ use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::id::new_id;
 use vocara_model::util::{dart_path, dart_string};
 use vocara_store::db::durable_fs::{self, DurableFs, SystemDurableFs};
-use vocara_store::db::library_check::LibraryCheck;
+use vocara_store::db::hold::{self, Mended};
+use vocara_store::db::library_check::{mend_before_migration, LibraryCheck};
 use vocara_store::db::library_lock::{FixedGuard, HeldBy, LibraryGuard, LibraryLock};
 use vocara_store::db::rows::{PracticeRow, TechniqueRow};
 use vocara_store::db::safe_migrator::SafeMigrator;
 use vocara_store::db::schema::{ALL_TABLES, SCHEMA_V2_SQL};
+use vocara_store::db::writable::why_unwritable;
 use vocara_store::db::write_gate::WriteGate;
 use vocara_store::db::{AppDatabase, AssetStore, CURRENT_SCHEMA_VERSION};
+use vocara_store::error::Unwritable;
 use vocara_store::repositories::{
     SongPracticeRepository, SongPracticeRepositoryDrift, TechniqueRepository,
     TechniqueRepositoryDrift,
@@ -89,6 +96,8 @@ use crate::audio_file_service::{
 use crate::local_storage_service::application_support_dir;
 use crate::set_aside::{self, Recorded, SetAside};
 use crate::waveform_service::{self, WaveformError, WaveformResult, DEFAULT_TARGET_BUCKETS};
+
+pub use repair::{Removed, RepairOutcome, RepairReport, Repairs};
 
 /// The audio analyzer used to rebuild a recovered take's waveform peaks and
 /// duration — [`waveform_service::analyze`] in production, injectable so
@@ -138,31 +147,79 @@ pub enum OpenError {
     Io(#[from] io::Error),
 }
 
-/// What one [`Persistence::repair_library`] pass found and did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct RepairReport {
-    /// Cross-row integrity violations detected before repairing.
-    pub violations_found: usize,
-    /// How many of those the repair pass resolved.
-    pub violations_repaired: usize,
-    /// Unreferenced assets tombstoned plus orphaned pool files reclaimed.
-    pub assets_swept: usize,
-    /// Pooled files whose bytes no longer hash to the address they are
-    /// stored under (see [`AssetStore::verify_pool_integrity`]). Reported,
-    /// never touched: the file is still the user's recording.
-    pub corrupt_pool_files: usize,
+/// What keeps a library from opening, where that is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenTrouble {
+    /// A part of it can't be read.
+    Damaged,
+    /// Its folder can't be written to.
+    Unwritable(Unwritable),
+    /// Another program has it locked.
+    InUse,
 }
 
-impl fmt::Display for RepairReport {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "RepairReport(found: {}, repaired: {}, assetsSwept: {}, corruptPoolFiles: {})",
-            self.violations_found,
-            self.violations_repaired,
-            self.assets_swept,
-            self.corrupt_pool_files
-        )
+/// What the user is told at launch of a library that opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LibraryTrouble {
+    /// Nothing can be saved in it.
+    Unwritable(Unwritable),
+    /// A part of it can't be read, and it can't be mended.
+    Damaged,
+    /// It could be mended with so many bytes of room for that, or another
+    /// reason that kept them from being written gone.
+    NoRoomToMend { bytes: u64, why: Option<Unwritable> },
+    /// Damage changed these rows of it, and a repair asks what they are to
+    /// be.
+    Changed(Vec<String>),
+    /// Another program has it locked.
+    InUse,
+    /// It was damaged, and is mended, or rows of it are gone. Told once:
+    /// [`Persistence::trouble_told`].
+    WasDamaged(Mended),
+}
+
+impl OpenError {
+    /// What kept the library in [dir] from opening, if that is known.
+    pub fn trouble(&self, dir: &Path) -> Option<OpenTrouble> {
+        let unwritable = match self {
+            OpenError::Store(e) if e.in_use() => return Some(OpenTrouble::InUse),
+            OpenError::Store(e) if e.damaged() => return Some(OpenTrouble::Damaged),
+            OpenError::Store(e) => e.unwritable(),
+            OpenError::Io(_) => None,
+            OpenError::NewerLibrary { .. } | OpenError::LibraryInUse { .. } => return None,
+        };
+        let unwritable = unwritable.or_else(|| why_unwritable(dir));
+        unwritable.map(OpenTrouble::Unwritable)
+    }
+}
+
+/// Puts the pooled copy [pooled] of a take back over its staging file [file],
+/// which has less of it. Copied beside it, then renamed over it, so a failure
+/// leaves the file as it was. Whether it was restored.
+fn restore_from_pool(file: &Path, pooled: &Path) -> bool {
+    let had = fs::metadata(file).map_or(0, |m| m.len());
+    let mut beside = file.as_os_str().to_owned();
+    beside.push(".restoring");
+    let beside = PathBuf::from(beside);
+    let copied = fs::copy(pooled, &beside).and_then(|bytes| {
+        fs::File::open(&beside)?.sync_all()?;
+        fs::rename(&beside, file)?;
+        Ok(bytes)
+    });
+    match copied {
+        Ok(bytes) => {
+            log(&format!(
+                "recovered a take from its pooled copy ({bytes} bytes, the staging file had {had})"
+            ));
+            true
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&beside);
+            log(&format!(
+                "could not restore a take from its pooled copy ({e})"
+            ));
+            false
+        }
     }
 }
 
@@ -237,11 +294,15 @@ impl AttemptError {
 /// (Dart logged `e.runtimeType`).
 fn store_error_kind(e: &Error) -> &'static str {
     match e {
-        Error::Sqlite(_) | Error::Damaged(_) => "SqliteException",
+        Error::Sqlite(_)
+        | Error::Damaged(_)
+        | Error::Disagrees(_)
+        | Error::NotBackedUp { .. }
+        | Error::InUse => "SqliteException",
         Error::Io(_) => "FileSystemException",
         Error::InvalidData(_) => "InvalidDataException",
         Error::InvalidArgument(_) => "ArgumentError",
-        Error::State(_) | Error::Deleted(_) => "StateError",
+        Error::State(_) | Error::Deleted(_) | Error::Held => "StateError",
         Error::Format(_) => "FormatException",
         Error::Migration { .. } => "MigrationException",
         Error::HlcDrift(_) => "HlcDriftException",
@@ -421,6 +482,9 @@ pub struct Persistence {
     recovery_retry_paths: Mutex<HashSet<String>>,
     pooled_staging_paths: Mutex<HashSet<String>>,
     set_aside: Mutex<Vec<SetAside>>,
+    /// What was wrong with the library at launch, but for what it says itself.
+    trouble: Mutex<Option<LibraryTrouble>>,
+    asked_trouble: AtomicBool,
 }
 
 impl fmt::Debug for Persistence {
@@ -561,6 +625,38 @@ impl Persistence {
         std::mem::take(&mut lock(&self.set_aside))
     }
 
+    /// Why nothing can be written to the library, when that is so.
+    pub fn why_unwritable(&self) -> Option<Unwritable> {
+        // Begins a write, and changes no row.
+        let write = "UPDATE practices SET id = id WHERE FALSE";
+        let refused = self.db.execute(write, []).err();
+        refused
+            .and_then(|e| e.unwritable())
+            .or_else(|| why_unwritable(self.assets.root()))
+    }
+
+    /// What is wrong with the library, for the app to tell the user at
+    /// launch: only the first call of a run looks.
+    pub fn take_trouble(&self) -> Option<LibraryTrouble> {
+        if self.asked_trouble.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        let unwritable = self.why_unwritable().map(LibraryTrouble::Unwritable);
+        unwritable
+            .or_else(|| lock(&self.trouble).take())
+            .or_else(|| hold::untold(self.assets.root()).map(LibraryTrouble::WasDamaged))
+    }
+
+    /// The user has read [`LibraryTrouble::WasDamaged`].
+    pub fn trouble_told(&self) {
+        if let Err(e) = hold::set_told(self.assets.root()) {
+            log(&format!(
+                "what the library lost is told again next time ({})",
+                store_error_kind(&e)
+            ));
+        }
+    }
+
     // --- Sync -----------------------------------------------------------------
 
     /// Builds and wires the [`SyncEngine`] over this store: the applier (with
@@ -685,6 +781,9 @@ impl Persistence {
                     app_version: CURRENT_SCHEMA_VERSION,
                 });
             }
+            if (1..CURRENT_SCHEMA_VERSION).contains(&on_disk) {
+                mend_before_migration(&db_path);
+            }
         }
         // Upgrade a stale on-disk schema BEFORE the store opens the file: the
         // store refuses an in-place upgrade (the copy/validate/swap protocol
@@ -710,6 +809,27 @@ impl Persistence {
             ));
         }
         let db = Arc::new(db);
+        // Before anything reads it: with an index damaged, a library whose
+        // every row is there shows none of its songs, or takes without their
+        // clips. Mended here where that is all, once for all of the boot. A
+        // damaged table can answer every read and have lost rows, so whatever
+        // deletes a row, or moves or deletes a file, asks this first.
+        let check = LibraryCheck::new(&db);
+        // Whether it was found so now or at an earlier launch, the user has
+        // to answer a repair before any of that is done.
+        let _ = check.passed();
+        let trouble = match check.undamaged() {
+            Ok(()) => None,
+            Err(Error::NotBackedUp { bytes, why, .. }) => {
+                Some(LibraryTrouble::NoRoomToMend { bytes, why })
+            }
+            Err(Error::Disagrees(rows)) => {
+                let rows = rows.into_iter().map(|row| row.said);
+                Some(LibraryTrouble::Changed(rows.collect()))
+            }
+            Err(e) if e.in_use() => Some(LibraryTrouble::InUse),
+            Err(_) => Some(LibraryTrouble::Damaged),
+        };
         let node = read_or_create_node(dir)?;
         // Restore the HLC clock's monotonicity across restarts BEFORE wiring
         // the writer (the startup sweeps below tick it), so a new local edit
@@ -724,6 +844,7 @@ impl Persistence {
             guard,
             inserts,
         );
+        *lock(&persistence.trouble) = trouble;
         // Recover hard-kill orphaned recordings BEFORE the staging sweep
         // deletes them: a force quit / crash / kill -9 mid-record skips the
         // graceful stop + save, leaving the streamed WAV in staging as the
@@ -742,10 +863,6 @@ impl Persistence {
         // remain best-effort and never block launch.
         let mut sweep_gate_open = false;
         let analyze = analyze.unwrap_or_else(default_analyzer);
-        // Answered reads are not enough: a damaged table can answer them all
-        // and have lost rows. Whatever moves or deletes a file checks that
-        // first, once for all of the boot.
-        let check = LibraryCheck::new(&db);
         match probe_db_readable(&db)
             .and_then(|()| persistence.recover_staged_recordings_in(&check, &analyze))
         {
@@ -790,9 +907,17 @@ impl Persistence {
 
     /// The boot maintenance pass [`Persistence::open`] runs under the write
     /// gate once the sweep gate is open. Each step is best-effort: a failure
-    /// is logged and never blocks launch. Those that move or delete files share
-    /// [check], and on a damaged library do neither.
+    /// is logged and never blocks launch. All share [check], and move and
+    /// delete nothing in a damaged library, or one on hold: there it only
+    /// puts back from the trash what is missing.
     fn boot_maintenance(&self, check: &LibraryCheck<'_>) {
+        if let Err(e) = check.passed() {
+            log(&format!("no sweeps at this launch: {e}"));
+            let _ = self
+                .assets
+                .prune_trash_in(check, AssetStore::DEFAULT_TRASH_RETENTION);
+            return;
+        }
         // Reclaim staging leftovers: after a save, a recording/import has
         // been copied into the content-addressed pool and its working file
         // under audio/ or technique_media/ is an orphan (nothing persistent
@@ -897,6 +1022,8 @@ impl Persistence {
             recovery_retry_paths: Mutex::new(HashSet::new()),
             pooled_staging_paths: Mutex::new(HashSet::new()),
             set_aside: Mutex::new(Vec::new()),
+            trouble: Mutex::new(None),
+            asked_trouble: AtomicBool::new(false),
         }
     }
 
@@ -932,102 +1059,7 @@ impl Persistence {
         }
     }
 
-    // --- Repair ---------------------------------------------------------------
-
-    /// One user-invoked "repair library" pass: runs the cross-row integrity
-    /// repair to a fixpoint, then reclaims unreferenced assets and orphaned
-    /// pool files. Repairs journal through the normal write chokepoint like
-    /// any edit. Safe on a live store because the whole pass holds the write
-    /// gate exclusively: an in-flight save (import committed, clip/media rows
-    /// not yet) finishes first, and no new save starts mid-pass — so the GC
-    /// can never tombstone an asset a save just imported, or trash its
-    /// in-flight pool file. Meant for a diagnostics/settings action, never
-    /// the boot path (boot has its own gated sweeps in
-    /// [`Persistence::open`]).
-    ///
-    /// With sync attached, the pass also runs in the engine's serial
-    /// section: between two pages of a pull run the store can hold a
-    /// half-delivered aggregate (a live child whose parent's revive is on the
-    /// next page), and a repair judged against it would journal derived
-    /// intent that reaches every device. That section is taken FIRST and the
-    /// gate inside it: held the other way round, the gate's exclusive side
-    /// stayed held for as long as the pull run took to finish, and every
-    /// save, import and take stalled behind it. Neither order deadlocks —
-    /// the engine never takes the write gate, and nothing holding the gate
-    /// waits on a pump.
-    ///
-    /// The pool's content check ([`AssetStore::verify_pool_integrity`]) runs
-    /// after both, outside them: it only reads, and inside the gate a
-    /// re-hash of the whole pool held every save — the one that arms REC
-    /// included — for as long as it took, minutes for a large library.
-    pub fn repair_library(&self) -> Result<RepairReport, Error> {
-        let repaired = match self.sync() {
-            None => self.repair_pass()?,
-            Some(sync) => sync.run_exclusive(|| self.repair_pass())?,
-        };
-        // After the sweeps, so files on their way out are not re-hashed; one
-        // a later sweep takes mid-pass reads as unreadable, not corrupt.
-        // Reports only — see AssetStore::verify_pool_integrity for why
-        // nothing is touched.
-        let corrupt = self.assets.verify_pool_integrity()?;
-        for path in &corrupt {
-            log(&format!(
-                "pooled file does not match its content address: {path}"
-            ));
-        }
-        let report = RepairReport {
-            corrupt_pool_files: corrupt.len(),
-            ..repaired
-        };
-        log(&format!("repairLibrary: {report}"));
-        Ok(report)
-    }
-
-    fn repair_pass(&self) -> Result<RepairReport, Error> {
-        self.write_gate().exclusive(|| {
-            // The rows a damaged library has lost would make violations of
-            // those that name them, and leftovers of their files.
-            let check = LibraryCheck::new(&self.db);
-            check.passed()?;
-            let checker = IntegrityChecker::new(self.db.clone(), self.writer.clone());
-            let found = checker.check()?;
-            // One transaction around the whole repair fixpoint, exactly like
-            // the sync engine's end-of-pull repair: each individual repair is
-            // a row UPDATE plus its oplog entry, and the invariant "a row
-            // mutation and its journal entry commit in the SAME transaction"
-            // must hold here too — two autocommit statements would let a
-            // crash between them tombstone/heal a synced row with no journal
-            // entry, so the change would never propagate.
-            let unrepaired = self.db.transaction(|| checker.repair())?;
-            // A cascade can repair MORE than the initial scan saw; the
-            // report never claims a negative remainder.
-            let repaired = found.len().saturating_sub(unrepaired.len());
-            // Reclaiming needs the library to this process alone, asked NOW,
-            // not at boot: another instance's in-flight import is an
-            // unreferenced asset, a pool file with no row or a `.part` in the
-            // pool's staging until its save commits. Without exclusive,
-            // reclaim nothing.
-            let reclaim = self.guard.try_exclusive();
-            let swept = if reclaim {
-                let swept = self
-                    .assets
-                    .sweep_unreferenced_in(&check, AssetStore::DEFAULT_SWEEP_MIN_AGE, None)
-                    .and_then(|tombstoned| {
-                        Ok(tombstoned + self.assets.sweep_orphan_pool_files_in(&check)?)
-                    });
-                self.guard.release_exclusive();
-                swept?
-            } else {
-                0
-            };
-            Ok(RepairReport {
-                violations_found: found.len(),
-                violations_repaired: repaired,
-                assets_swept: swept,
-                corrupt_pool_files: 0,
-            })
-        })
-    }
+    // --- Oplog compaction -----------------------------------------------------
 
     /// Compacts the oplog: for every (entity_table, entity_id), keeps only
     /// the LATEST journaled op and deletes the superseded history. Returns
@@ -1074,52 +1106,20 @@ impl Persistence {
 
     // --- Boot recovery --------------------------------------------------------
 
-    /// Puts the pooled copy of [hash] back over the staging file [file] when
-    /// it holds more than the file does now and really has those bytes (the
-    /// file came back shorter after a power cut; see
-    /// `recover_orphan`). Copied beside it, then renamed over it, so a
-    /// failure leaves the file as it was. Whether it was restored.
-    fn restore_from_pool(&self, file: &Path, hash: &str) -> bool {
+    /// The pooled copy of [hash], when it holds more than the staging file
+    /// [file] does now and really has those bytes (the file came back shorter
+    /// after a power cut; see `recover_orphan`).
+    fn longer_in_pool(&self, file: &Path, hash: &str) -> Option<PathBuf> {
         let ext = file
             .extension()
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default();
-        let Ok(rel) = AssetStore::rel_path_for(hash, &ext) else {
-            return false;
-        };
+        let rel = AssetStore::rel_path_for(hash, &ext).ok()?;
         let pooled = self.assets.root().join(rel);
-        let (Ok(pooled_meta), Ok(file_meta)) = (fs::metadata(&pooled), fs::metadata(file)) else {
-            return false;
-        };
-        if !pooled_meta.is_file() || pooled_meta.len() <= file_meta.len() {
-            return false;
-        }
-        if AssetStore::sha256_of_file(&pooled).ok().as_deref() != Some(hash) {
-            return false;
-        }
-        let mut beside = file.as_os_str().to_owned();
-        beside.push(".restoring");
-        let beside = PathBuf::from(beside);
-        let copied = fs::copy(&pooled, &beside)
-            .and_then(|_| fs::File::open(&beside)?.sync_all())
-            .and_then(|()| fs::rename(&beside, file));
-        match copied {
-            Ok(()) => {
-                log(&format!(
-                    "recovered a take from its pooled copy ({} bytes, the staging file had {})",
-                    pooled_meta.len(),
-                    file_meta.len()
-                ));
-                true
-            }
-            Err(e) => {
-                let _ = fs::remove_file(&beside);
-                log(&format!(
-                    "could not restore a take from its pooled copy ({e})"
-                ));
-                false
-            }
-        }
+        let (pooled_meta, file_meta) = (fs::metadata(&pooled).ok()?, fs::metadata(file).ok()?);
+        let longer = pooled_meta.is_file() && pooled_meta.len() > file_meta.len();
+        let whole = longer && AssetStore::sha256_of_file(&pooled).ok().as_deref() == Some(hash);
+        whole.then_some(pooled)
     }
 
     /// Boot-time recovery of hard-kill orphaned recordings: takes, and
@@ -1177,6 +1177,9 @@ impl Persistence {
     /// library is damaged. A take recovered into that one would leave its
     /// staging file for a row that a restored library does not have. A single
     /// file's failure holds that file back instead.
+    ///
+    /// Into a library on hold it recovers too, but leaves every file where
+    /// and as it is: which of them are of no use, that one may not know.
     pub fn recover_staged_recordings(&self, analyze: &WavAnalyzer) -> Result<usize, Error> {
         self.recover_staged_recordings_in(&LibraryCheck::new(&self.db), analyze)
     }
@@ -1192,8 +1195,9 @@ impl Persistence {
         lock(&self.pooled_staging_paths).clear();
         let staged = self.staged_recordings()?;
         if !staged.is_empty() {
-            check.passed()?;
+            check.undamaged()?;
         }
+        let held = check.passed().is_err();
 
         // Content hashes referenced by any clip / technique-media /
         // separation row, live or tombstoned — see referenced_content_hashes
@@ -1221,18 +1225,19 @@ impl Persistence {
         std::thread::scope(|scope| {
             let hashes = StagedHashes::start(scope, &files, 4);
             for (i, (made_for, f)) in staged.iter().enumerate() {
-                match self.recover_orphan(f, made_for, &mut referenced, analyze, (&hashes, i)) {
+                let prefetched = (&*hashes, i);
+                match self.recover_orphan(f, made_for, &mut referenced, analyze, prefetched, held) {
                     Ok(RecoveryOutcome::Recovered) => recovered += 1,
                     // Provably not a recoverable take: leave it to the sweep.
                     Ok(RecoveryOutcome::Junk) => {}
                     // Out of the sweep's reach already.
                     Ok(RecoveryOutcome::SetAside) => {}
                     Ok(RecoveryOutcome::Failed) => {
-                        self.hold_back_for_retry(f, made_for, "the store reported a failure")
+                        self.hold_back_for_retry(f, made_for, "the store reported a failure", held)
                     }
                     Err(e) => {
                         let why = format!("the attempt threw ({})", e.kind());
-                        self.hold_back_for_retry(f, made_for, &why)
+                        self.hold_back_for_retry(f, made_for, &why, held)
                     }
                 }
             }
@@ -1309,10 +1314,10 @@ impl Persistence {
     /// failed attempt, and on at least
     /// [`Persistence::RECOVERY_RETRY_MIN_ATTEMPTS`] boots, is given up
     /// (`give_up`).
-    fn hold_back_for_retry(&self, f: &Path, made_for: &MadeFor, why: &str) {
+    fn hold_back_for_retry(&self, f: &Path, made_for: &MadeFor, why: &str, held: bool) {
         log(&format!("one staged recording failed to recover ({why})"));
         // One that cannot be moved either is as good where it is.
-        if still_retrying(f) || self.give_up(f, made_for).is_err() {
+        if still_retrying(f) || self.give_up(f, made_for, held).is_err() {
             lock(&self.recovery_retry_paths).insert(f.to_string_lossy().into_owned());
         }
     }
@@ -1322,8 +1327,17 @@ impl Persistence {
     /// what they sang, and another app may read what this one could not. It
     /// went to the trash, which empties itself, with a line in the log. One
     /// of a song or a technique the user deleted still does, like every other
-    /// recording of it.
-    fn give_up(&self, f: &Path, made_for: &MadeFor) -> Result<RecoveryOutcome, AttemptError> {
+    /// recording of it. In a library on hold ([held]) it stays, and no sweep
+    /// comes for it either: the song can be one that the library lost.
+    fn give_up(
+        &self,
+        f: &Path,
+        made_for: &MadeFor,
+        held: bool,
+    ) -> Result<RecoveryOutcome, AttemptError> {
+        if held {
+            return Ok(RecoveryOutcome::Junk);
+        }
         let made_as = match made_for {
             MadeFor::Practice(_) => Recorded::Take,
             MadeFor::Technique(_) => Recorded::Example,
@@ -1357,6 +1371,7 @@ impl Persistence {
         referenced: &mut HashSet<String>,
         analyze: &WavAnalyzer,
         prefetched: (&StagedHashes<'_>, usize),
+        held: bool,
     ) -> Result<RecoveryOutcome, AttemptError> {
         // Only what the recording engine writes is a candidate: a
         // canonical-header MONO WAV — 32-bit float today, 16-bit PCM from
@@ -1402,8 +1417,14 @@ impl Persistence {
             // the whole take. Recovered from it, the take is complete, and
             // the pooled file is its asset rather than an orphan the sweep
             // trashes.
-            if self.restore_from_pool(file, &imported) {
-                restored = Some(imported);
+            if let Some(pooled) = self.longer_in_pool(file, &imported) {
+                if held {
+                    // The file stays as it is until the hold ends.
+                    return Ok(RecoveryOutcome::Junk);
+                }
+                if restore_from_pool(file, &pooled) {
+                    restored = Some(imported);
+                }
             }
         }
         let mut hash = match restored {
@@ -1428,7 +1449,7 @@ impl Persistence {
                 hash = Some(AssetStore::sha256_of_file(file)?);
             } else if hash.is_none() && is_unlabeled_audio(file, recorders)? {
                 // Its rate and its format would be a guess.
-                return self.give_up(file, made_for);
+                return self.give_up(file, made_for, held);
             }
         }
         let Some(hash) = hash else {
@@ -1441,7 +1462,7 @@ impl Persistence {
         match self.home_of(made_for)? {
             Home::Live(_) => {}
             Home::Deleted => return Ok(RecoveryOutcome::Junk),
-            Home::Unknown => return self.give_up(file, made_for),
+            Home::Unknown => return self.give_up(file, made_for, held),
         }
 
         let outcome = match made_for {
@@ -1465,7 +1486,7 @@ impl Persistence {
         // is now an ordinary leftover. Delete it here; if the delete fails
         // the sweep (this boot) or the referenced-hash skip (next boot)
         // covers it.
-        if fs::remove_file(file).is_err() {
+        if !held && fs::remove_file(file).is_err() {
             log(
                 "recovered take staging copy not deleted (FileSystemException); the sweep covers \
                  it",

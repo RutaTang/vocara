@@ -40,6 +40,7 @@ pub mod studio_text;
 pub mod text_field;
 pub mod tick_boundary;
 pub mod toolbar;
+pub mod trouble_notice;
 pub mod visible_drop_target;
 pub mod waveform_painter;
 
