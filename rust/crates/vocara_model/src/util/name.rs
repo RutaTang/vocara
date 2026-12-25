@@ -40,6 +40,16 @@ pub fn without_breaks(s: &str) -> Cow<'_, str> {
     Cow::Owned(s.replace("\r\n", " ").replace(is_line_break, " "))
 }
 
+/// `s` with each line or paragraph break in it (a CR LF one) a line feed, the
+/// one a text of several lines is kept with: a text editor's or a word
+/// processor's others end no line in it. `s` itself when it has none.
+pub fn with_line_feeds(s: &str) -> Cow<'_, str> {
+    if !s.contains(|c| c != '\n' && is_line_break(c)) {
+        return Cow::Borrowed(s);
+    }
+    Cow::Owned(s.replace("\r\n", "\n").replace(is_line_break, "\n"))
+}
+
 /// A typed name as it is saved: [`without_breaks`], then trimmed as Dart
 /// trims (`dart_string::trim`); none ("") where nothing in it shows
 /// ([`is_blank`]).
@@ -378,7 +388,10 @@ mod tests {
         ] {
             assert_eq!(one_line(&format!("Bus{b}copy")), "Bus copy", "{b:?}");
             assert_eq!(without_breaks(&format!("Take{b}")), "Take ", "{b:?}");
+            let lines = format!("One{b}two\n{b}three");
+            assert_eq!(with_line_feeds(&lines), "One\ntwo\n\nthree", "{b:?}");
         }
+        assert!(matches!(with_line_feeds("One\ntwo"), Cow::Borrowed(_)));
         assert!(matches!(without_breaks("Take 1"), Cow::Borrowed("Take 1")));
         // Tabs and other spaces stay inside; only the ends are trimmed.
         assert_eq!(one_line("\u{FEFF}Lead\tvox "), "Lead\tvox");

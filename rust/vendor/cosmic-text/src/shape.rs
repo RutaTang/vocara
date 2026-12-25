@@ -943,9 +943,8 @@ impl ShapeLine {
     /// Shape a line into a set of spans, using a scratch buffer. If [`unicode_bidi::BidiInfo`]
     /// detects multiple paragraphs, they will be joined.
     ///
-    /// # Panics
-    ///
-    /// Will panic if `line` contains multiple paragraphs that do not have matching direction
+    /// vocara: all of them then read the way of the first, where upstream panics if one reads the
+    /// other way.
     pub fn new(
         font_system: &mut FontSystem,
         line: &str,
@@ -961,10 +960,6 @@ impl ShapeLine {
     /// See [`Self::new`].
     ///
     /// Reuses as much of the pre-existing internal allocations as possible.
-    ///
-    /// # Panics
-    ///
-    /// Will panic if `line` contains multiple paragraphs that do not have matching direction
     pub fn build(
         &mut self,
         font_system: &mut FontSystem,
@@ -980,18 +975,21 @@ impl ShapeLine {
         cached_spans.clear();
         cached_spans.extend(spans.drain(..).rev());
 
-        let bidi = unicode_bidi::BidiInfo::new(line, None);
-        let rtl = if bidi.paragraphs.is_empty() {
-            false
-        } else {
-            bidi.paragraphs[0].level.is_rtl()
-        };
+        let mut bidi = unicode_bidi::BidiInfo::new(line, None);
+        let level = bidi.paragraphs.first().map(|para| para.level);
+        let rtl = level.is_some_and(|level| level.is_rtl());
+
+        // vocara: a line can hold characters that end a paragraph but no line here (U+2029, U+0085
+        // and U+001C to U+001E): what follows one reads the way of the line's start, not its own.
+        // Upstream panicked where the two differ.
+        if bidi.paragraphs.iter().any(|para| Some(para.level) != level) {
+            bidi = unicode_bidi::BidiInfo::new(line, level);
+        }
 
         log::trace!("Line {}: '{}'", if rtl { "RTL" } else { "LTR" }, line);
 
         for para_info in &bidi.paragraphs {
             let line_rtl = para_info.level.is_rtl();
-            assert_eq!(line_rtl, rtl);
 
             let line_range = para_info.range.clone();
             let levels = Self::adjust_levels(&unicode_bidi::Paragraph::new(&bidi, para_info));
@@ -1146,7 +1144,12 @@ impl ShapeLine {
         // <http://www.unicode.org/reports/tr9/#L2>
 
         // Stop at the lowest *odd* level.
-        min_level = min_level.new_lowest_ge_rtl().expect("Level error");
+        // vocara: a row all at the deepest level there is (126, a number nested as deep as goes)
+        // has none, and nothing to turn round, where upstream panicked.
+        let Ok(lowest_rtl) = min_level.new_lowest_ge_rtl() else {
+            return runs;
+        };
+        min_level = lowest_rtl;
 
         while max_level >= min_level {
             // Look for the start of a sequence of consecutive runs of max_level or higher.

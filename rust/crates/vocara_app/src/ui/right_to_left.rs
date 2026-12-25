@@ -453,7 +453,7 @@ fn random_lines_of_both_directions_wrap_whole() {
     };
     use iced::advanced::graphics::text::font_system;
 
-    const PARTS: [&str; 28] = [
+    const PARTS: [&str; 31] = [
         "Take",
         "two",
         " ",
@@ -482,6 +482,10 @@ fn random_lines_of_both_directions_wrap_whole() {
         "été",
         "/",
         ":",
+        // What ends a paragraph but no line here.
+        "\u{2029}",
+        "\u{85}",
+        "\u{1c}",
     ];
     // The app's fonts.
     let _ = Frames::in_software(WINDOW);
@@ -517,7 +521,8 @@ fn random_lines_of_both_directions_wrap_whole() {
                 .map(|glyph| glyph.end)
                 .fold(end, usize::max);
         }
-        let blank = |letter: char| letter.is_whitespace() || letter == '\u{200f}';
+        let blank =
+            |letter: char| letter.is_whitespace() || matches!(letter, '\u{200f}' | '\u{1c}');
         let lost: String = text
             .char_indices()
             .filter(|(at, letter)| !laid[*at] && !blank(*letter))
@@ -529,6 +534,130 @@ fn random_lines_of_both_directions_wrap_whole() {
     }
     drop(held);
     assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Whatever a user pastes or a file holds, it is drawn, clicked and gone
+/// through: a paragraph separator that ends no line, before words read the
+/// other way, stopped the app, and so did a number nested as deep in words
+/// of the other direction as Unicode lets it.
+#[test]
+fn no_text_stops_the_app_whatever_is_in_it() {
+    use iced::advanced::graphics::text::cosmic_text::{
+        Affinity, Attrs, Buffer, Cursor, Family, Metrics, Motion, Shaping, Wrap,
+    };
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    const PARTS: [&str; 40] = [
+        "Take",
+        "2",
+        "12 – 16",
+        " ",
+        " ",
+        "  ",
+        "שיר",
+        "مرحبا",
+        "لا",
+        "لله",
+        "(",
+        "]",
+        "\t",
+        "\u{1c}",
+        "\u{1d}",
+        "\u{1e}",
+        "\u{1f}",
+        "\u{85}",
+        "\u{b}",
+        "\u{c}",
+        "\u{2028}",
+        "\u{2029}",
+        "\u{200e}",
+        "\u{200f}",
+        "\u{61c}",
+        "\u{202a}",
+        "\u{202b}",
+        "\u{202c}",
+        "\u{202d}",
+        "\u{202e}",
+        "\u{2066}",
+        "\u{2067}",
+        "\u{2069}",
+        "\u{200d}",
+        "\u{0}",
+        "\u{7}",
+        "👩‍👩‍👧",
+        "e\u{301}\u{323}",
+        "\u{5b8}",
+        "\u{fffd}",
+    ];
+    let motions = [
+        Motion::Left,
+        Motion::Right,
+        Motion::Up,
+        Motion::Down,
+        Motion::Home,
+        Motion::End,
+        Motion::LeftWord,
+        Motion::RightWord,
+        Motion::PageUp,
+        Motion::PageDown,
+    ];
+    // The app's fonts.
+    let _ = Frames::in_software(WINDOW);
+    let mut held = font_system().write().expect("the font system");
+    let fonts = held.raw();
+    let mut random = Random::new(20);
+    // The deepest a number is nested, in words read from the left in words
+    // read from the right and so on, and alone on a row of some widths.
+    let nested = "\u{202b}\u{202a}".repeat(63) + "12 12 12 12";
+    let mut texts = vec![nested; 100];
+    texts.extend((0..4_000).map(|_| -> String {
+        let parts = 0..=random.below(14);
+        parts.map(|_| PARTS[random.below(PARTS.len())]).collect()
+    }));
+    let mut stopped = Vec::new();
+    for text in texts {
+        let wrap = [Wrap::Word, Wrap::WordOrGlyph, Wrap::Glyph, Wrap::None][random.below(4)];
+        let width = random.below(200) as f32;
+        let gone_through = catch_unwind(AssertUnwindSafe(|| {
+            let mut buffer = Buffer::new(fonts, Metrics::new(12.0, 16.0));
+            buffer.set_wrap(fonts, wrap);
+            buffer.set_size(fonts, Some(width), Some(60.0));
+            let attrs = Attrs::new().family(Family::Name("Inter"));
+            buffer.set_text(fonts, &text, &attrs, Shaping::Advanced, None);
+            buffer.shape_until_scroll(fonts, false);
+            for _ in 0..4 {
+                let x = random.below(220) as f32 - 10.0;
+                let y = random.below(80) as f32 - 10.0;
+                let _ = buffer.hit(x, y);
+            }
+            let line = random.below(buffer.lines.len());
+            let words = buffer.lines[line].text();
+            let mut index = random.below(words.len() + 1);
+            while !words.is_char_boundary(index) {
+                index -= 1;
+            }
+            let affinity = [Affinity::Before, Affinity::After][random.below(2)];
+            let mut cursor = Cursor::new_with_affinity(line, index, affinity);
+            let mut x = None;
+            for _ in 0..12 {
+                let motion = motions[random.below(motions.len())];
+                if let Some(moved) = buffer.cursor_motion(fonts, cursor, x, motion) {
+                    (cursor, x) = moved;
+                }
+                buffer.shape_until_cursor(fonts, cursor, false);
+            }
+        }));
+        if gone_through.is_err() {
+            stopped.push(format!("{wrap:?} in {width}: {text:?}"));
+        }
+    }
+    drop(held);
+    assert!(
+        stopped.is_empty(),
+        "{}\n{}",
+        stopped.len(),
+        stopped.join("\n")
+    );
 }
 
 /// What shows nothing: the marks and the isolates that say how to read.

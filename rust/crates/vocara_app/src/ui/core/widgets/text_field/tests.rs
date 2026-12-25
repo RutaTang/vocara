@@ -1981,6 +1981,63 @@ fn a_right_click_in_a_multi_line_field_selects_the_word_on_its_line() {
     assert_eq!(window.board.0.as_deref(), Some("word"));
 }
 
+// The breaks of a word processor (U+2029, U+0085) ended no line in a field
+// of several lines and were drawn as nothing; before words read the other
+// way they stopped the app, from the library too.
+#[test]
+fn a_break_of_another_app_ends_a_line_in_a_field_of_several_lines() {
+    let breaks = [
+        "\u{2029}", "\u{85}", "\u{1c}", "\u{2028}", "\u{c}", "\r\n", "\r",
+    ];
+    let (chorus, hebrew) = ("Chorus", "שיר יפה");
+    let end = Point::new(TEXT_X + 1.0, LINE_TOP + 7.0);
+    for (first, second) in [(chorus, hebrew), (hebrew, chorus)] {
+        for br in breaks {
+            let copied = format!("{first}{br}{second}");
+            let lines = format!("{first}\n{second}");
+            let commit =
+                Event::InputMethod(iced::advanced::input_method::Event::Commit(copied.clone()));
+            // ⌘V, the menu's Paste, and what an input method hands over.
+            for way in 0..3 {
+                let (mut window, _) = both_ways();
+                window.board = Board(Some(copied.clone()));
+                let mut content = Content::new();
+                edit_prose(&mut window, &mut content, end, &click());
+                match way {
+                    0 => edit_prose(&mut window, &mut content, end, &command_letter("v")),
+                    1 => {
+                        edit_prose(&mut window, &mut content, end, &right_click());
+                        let paste = item_point(end, 1, 0, window.size);
+                        edit_prose(&mut window, &mut content, paste, &click());
+                    }
+                    _ => edit_prose(
+                        &mut window,
+                        &mut content,
+                        end,
+                        std::slice::from_ref(&commit),
+                    ),
+                }
+                assert_eq!(content.text(), lines, "{copied:?}, way {way}");
+            }
+            // One the library holds is shown, and gone through, as it is.
+            let (mut window, _) = both_ways();
+            let mut content = Content::with_text(&copied);
+            put_caret(&mut window, &mut content, 0, 0);
+            for _ in 0..copied.chars().count() {
+                let keys = [Named::ArrowRight, Named::ArrowDown];
+                press_each(&mut window, &mut content, &keys, false);
+            }
+            press_each(
+                &mut window,
+                &mut content,
+                &[Named::ArrowUp, Named::Home],
+                true,
+            );
+            assert_eq!(content.text(), copied);
+        }
+    }
+}
+
 /// A double click at a word's start in a multi-line field selects that
 /// word alone, as the single-line field's does: iced's editor took the word
 /// before it too ("alpha beta" for a click on the "b" of "beta"), on any

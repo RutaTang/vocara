@@ -252,6 +252,10 @@ comments) and the files named below; `LICENSE` is the upstream project's
   where its run reads the other way than its paragraph and has a word before
   it (a link in a Hebrew note, after its first word): upstream leaves out
   its first line's worth of letters (`src/shape.rs`, marked).
+  A line with a character that ends a paragraph but no line here (U+2029,
+  U+0085, U+001C to U+001E) reads as one paragraph, the way it starts, and a
+  row of a number nested as deep as Unicode lets it is laid out: upstream
+  panics on both (`src/shape.rs`, marked).
 
 Moving to a new cosmic-text release: carry the marked lines over (or drop
 the patch if upstream comes to take a face's variation coordinates and to

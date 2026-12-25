@@ -58,6 +58,7 @@ use iced::{
     Vector,
 };
 use unicode_segmentation::UnicodeSegmentation;
+use vocara_model::util::name::with_line_feeds;
 
 pub use iced::widget::text_editor::{
     Action, Cursor, Edit, Line, LineEnding, Motion, Position, Selection,
@@ -1872,13 +1873,8 @@ impl<Message> toolbar::Field<Message> for Menu<'_, Message> {
             Item::Paste if !self.read_only => {
                 if let Some(contents) = clipboard.read(clipboard::Kind::Standard) {
                     self.state.record(self.content, Kind::Other, &|_| {});
-                    self.state.publish(
-                        self.content,
-                        Edit::Paste(Arc::new(contents)),
-                        self.sink,
-                        shell,
-                        &|_| {},
-                    );
+                    self.state
+                        .publish(self.content, pasted(&contents), self.sink, shell, &|_| {});
                 }
             }
             Item::Cut | Item::Paste => {}
@@ -2368,13 +2364,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                             state.toolbar = None;
                             let lay_out = |copy: &Content| self.lay_out_to_caret(copy, renderer);
                             state.record(self.content, Kind::Typing, &lay_out);
-                            state.publish(
-                                self.content,
-                                Edit::Paste(Arc::new(text)),
-                                sink,
-                                shell,
-                                &lay_out,
-                            );
+                            state.publish(self.content, pasted(&text), sink, shell, &lay_out);
                         }
                     }
                 },
@@ -2426,12 +2416,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                             }
                             Binding::Paste => {
                                 if let Some(contents) = clipboard.read(clipboard::Kind::Standard) {
-                                    edit(
-                                        state,
-                                        shell,
-                                        Edit::Paste(Arc::new(contents)),
-                                        Kind::Other,
-                                    );
+                                    edit(state, shell, pasted(&contents), Kind::Other);
                                 }
                             }
                             // A keyboard move: the view around shows where
@@ -2736,6 +2721,14 @@ impl<'a, Message: 'a> From<TextEditor<'a, Message>> for Element<'a, Message> {
     fn from(text_editor: TextEditor<'a, Message>) -> Self {
         Self::new(text_editor)
     }
+}
+
+/// What a paste puts in the field, or an input method: the text with each
+/// line or paragraph break in it a line feed, as lyrics from a file come. A
+/// U+2029 or a U+0085, a word processor's, was kept and drawn as nothing, two
+/// lines on one.
+fn pasted(text: &str) -> Edit {
+    Edit::Paste(Arc::new(with_line_feeds(text).into_owned()))
 }
 
 /// ⌘↑ and ⌘↓ (`command` held) as a macOS text view takes them: to the
