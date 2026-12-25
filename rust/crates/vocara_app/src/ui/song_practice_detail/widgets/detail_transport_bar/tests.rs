@@ -390,15 +390,32 @@ fn a_long_title_never_overflows_the_bar() {
     let long = LONG.repeat(8);
     let p = practice(&[], &long);
     let mut ui = pump(bar(&p));
-    let counts = bounds_of(&mut ui, "0 takes · 0 notes");
     let left = transport_left(&mut ui);
-    // The counts still show, before the transport; the title gave way.
-    assert!(counts.x + counts.width <= left);
+    // The counts gave way to it, then it to the transport.
+    assert_eq!(bounds_of(&mut ui, "0 takes · 0 notes").width, 0.0);
     let title = bounds_of(&mut ui, &long);
-    assert!(title.x + title.width <= counts.x);
+    assert!(title.x + title.width <= left, "{title:?} vs {left}");
     // The transport stays centred on the bar.
     let time = bounds_of(&mut ui, "00:00.0");
     assert!(time.x > WINDOW.width / 2.0 - 200.0 && time.x < WINDOW.width / 2.0 + 100.0);
+}
+
+// On a narrow window the title was cut ("Se…ong") beside counts that were
+// whole.
+#[test]
+fn the_counts_give_way_to_the_title_on_a_narrow_window() {
+    let p = practice(&["t1", "t2"], "Second song");
+    let at = |width: f32| {
+        let size = Size::new(width, WINDOW.height);
+        let mut ui = Simulator::with_size(Settings::default(), size, detail_transport_bar(bar(&p)));
+        let counts = bounds_of(&mut ui, "2 takes · 0 notes");
+        (bounds_of(&mut ui, "Second song"), counts)
+    };
+    let (whole, counts) = at(1440.0);
+    assert!(counts.width > 0.0 && counts.x >= whole.x + whole.width);
+    let (title, counts) = at(960.0);
+    assert_eq!(title.width, whole.width, "whole");
+    assert_eq!(counts.width, 0.0);
 }
 
 #[test]

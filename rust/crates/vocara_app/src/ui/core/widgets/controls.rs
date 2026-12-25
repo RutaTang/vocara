@@ -46,6 +46,7 @@ use super::gesture::{drag_from, is_reset, pointer, tap_time};
 use super::just_placed::{just_placed, just_placed_to_destroy, key_of};
 use super::line_icon::{glyphs, line_icon_inherit, line_icon_stroked, Glyph};
 use super::material_tooltip::{material_tooltip, told_apart_tooltip};
+use super::painter::Drawn;
 use super::studio_text::studio_text;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, font, height, radius, type_scale, Studio};
@@ -1422,11 +1423,11 @@ impl SliderGrip {
 }
 
 impl<M: Clone> canvas::Program<Vec<M>> for ThinSlider<'_, M> {
-    type State = SliderGrip;
+    type State = Drawn<SliderGrip, (f32, Option<f32>, f32, bool)>;
 
     fn update(
         &self,
-        state: &mut SliderGrip,
+        state: &mut Self::State,
         event: &canvas::Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
@@ -1466,31 +1467,36 @@ impl<M: Clone> canvas::Program<Vec<M>> for ThinSlider<'_, M> {
 
     fn draw(
         &self,
-        _state: &SliderGrip,
+        state: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        draw_thin_slider_from(
-            &mut frame,
+        vec![state.cache.draw(
+            renderer,
             bounds.size(),
-            self.value,
-            self.origin,
-            self.knob,
-            if self.off {
-                SLIDER_FILL_OFF
-            } else {
-                SLIDER_FILL
+            (self.value, self.origin, self.knob, self.off),
+            |frame| {
+                draw_thin_slider_from(
+                    frame,
+                    bounds.size(),
+                    self.value,
+                    self.origin,
+                    self.knob,
+                    if self.off {
+                        SLIDER_FILL_OFF
+                    } else {
+                        SLIDER_FILL
+                    },
+                );
             },
-        );
-        vec![frame.into_geometry()]
+        )]
     }
 
     fn mouse_interaction(
         &self,
-        state: &SliderGrip,
+        state: &Self::State,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {

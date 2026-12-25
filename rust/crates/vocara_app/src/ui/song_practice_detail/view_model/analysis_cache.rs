@@ -901,6 +901,12 @@ impl AnalysisCache {
         self.spectrogram_cache.budget().bytes()
     }
 
+    /// Whether its caches have left the shared budget, for tests pinning
+    /// that a page gone lets them go.
+    pub fn has_let_go(&self) -> bool {
+        self.spectrogram_cache.is_disposed()
+    }
+
     /// Drops one half of a clip's analysis, as the shared byte budget does
     /// under pressure (the halves are separate entries). For tests.
     pub fn debug_drop_half(&mut self, path: &str, metrics: bool) {
@@ -2837,8 +2843,8 @@ impl AnalysisCache {
     }
 
     /// Tears the cache down: no further compute is admitted, the capture
-    /// pump and the heal retry stop, the live capture closes, and the caches
-    /// leave the shared budget.
+    /// pump and the heal retry stop, and the live capture closes. What it
+    /// holds stays for the page's picture, until [`Self::let_go`].
     pub fn dispose(&mut self) {
         self.disposed = true;
         self.disposed_flag.store(true, Ordering::SeqCst);
@@ -2852,15 +2858,19 @@ impl AnalysisCache {
                 engine.stop_capture();
             }
         }
-        // The shared budget outlives this screen, so a cache that does not
-        // LEAVE it keeps this practice's whole analysis payload resident for
-        // the life of the process.
+        // Deliberately no monitor stop: the view model owns the monitor and
+        // disposes it after the controllers.
+    }
+
+    /// The disposed screen is drawn no more: the caches leave the shared
+    /// budget. The budget outlives the screen, so a cache that does not
+    /// LEAVE it keeps this practice's whole analysis payload resident for
+    /// the life of the process.
+    pub fn let_go(&mut self) {
         self.spectrogram_cache.dispose();
         self.metrics_cache.dispose();
         self.agg_analysis_cache.dispose();
         self.eq_spectro_cache.dispose();
-        // Deliberately no monitor stop: the view model owns the monitor and
-        // disposes it after the controllers.
     }
 
     // --- Landing --------------------------------------------------------------

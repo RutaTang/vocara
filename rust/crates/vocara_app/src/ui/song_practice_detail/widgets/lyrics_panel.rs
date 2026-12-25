@@ -76,7 +76,7 @@ use crate::ui::core::text;
 use iced::advanced::widget::operation::scrollable::AbsoluteOffset;
 use iced::advanced::widget::operation::{Operation, Outcome, Scrollable};
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::canvas::{self, Frame, Geometry};
+use iced::widget::canvas::{self, Geometry};
 use iced::widget::text::{Alignment, Wrapping};
 use iced::widget::{
     button, canvas as canvas_widget, center, column, container, hover, responsive, row, stack,
@@ -103,6 +103,7 @@ use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, Glyph, Part};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip, text_tooltip};
 use crate::ui::core::widgets::on_escape::on_escape_in_field;
+use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::text_field::editor::{self as text_editor, text_editor};
 use crate::ui::core::widgets::visible_drop_target::visible_drop_target;
@@ -1259,31 +1260,31 @@ struct RotatedLabel {
 }
 
 impl canvas::Program<Message> for RotatedLabel {
-    type State = ();
+    type State = KeyedCache<&'static str>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        frame.translate(Vector::new(bounds.width / 2.0, 0.0));
-        frame.rotate(std::f32::consts::FRAC_PI_2);
-        frame.fill_text(canvas::Text {
-            content: self.label.to_string(),
-            position: Point::ORIGIN,
-            color: Studio::TEXT_SECONDARY,
-            size: Pixels(type_scale::LABEL),
-            line_height: 1.0.into(),
-            font: font::MEDIUM,
-            align_x: Alignment::Left,
-            align_y: Vertical::Center,
-            ..canvas::Text::default()
-        });
-        vec![frame.into_geometry()]
+        vec![cache.draw(renderer, bounds.size(), self.label, |frame| {
+            frame.translate(Vector::new(bounds.width / 2.0, 0.0));
+            frame.rotate(std::f32::consts::FRAC_PI_2);
+            frame.fill_text(canvas::Text {
+                content: self.label.to_string(),
+                position: Point::ORIGIN,
+                color: Studio::TEXT_SECONDARY,
+                size: Pixels(type_scale::LABEL),
+                line_height: 1.0.into(),
+                font: font::MEDIUM,
+                align_x: Alignment::Left,
+                align_y: Vertical::Center,
+                ..canvas::Text::default()
+            });
+        })]
     }
 }
 

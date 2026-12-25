@@ -38,7 +38,7 @@
 use std::time::{Duration, Instant};
 
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::canvas::{self, Frame, Geometry, Path};
+use iced::widget::canvas::{self, Geometry, Path};
 use iced::widget::text::Wrapping;
 use iced::widget::{canvas as canvas_widget, container, row, Space};
 use iced::{
@@ -57,6 +57,7 @@ use crate::ui::core::theme::{boxed, height, radius, type_scale, Studio};
 use crate::ui::core::widgets::controls::{icon_button, labelled, SLIDER_FILL, SLIDER_TRACK};
 use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
+use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::wrap::Wrap;
 
@@ -739,47 +740,49 @@ struct ScrubberPainter {
 }
 
 impl canvas::Program<Message> for ScrubberPainter {
-    type State = ();
+    type State = KeyedCache<(f32, bool)>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let width = bounds.width;
-        let top = (bounds.height - TRACK) / 2.0;
-        let bar = |w: f32| {
-            Path::rounded_rectangle(
-                Point::new(0.0, top),
-                Size::new(w, TRACK),
-                (TRACK / 2.0).min(w / 2.0).into(),
-            )
-        };
-        frame.fill(&bar(width), SLIDER_TRACK);
-        let filled = self.fraction.clamp(0.0, 1.0) * width;
-        if filled > 0.0 {
-            frame.fill(&bar(filled), SLIDER_FILL);
-        }
-        if cursor.is_over(bounds) {
-            // The slider's knob: `TEXT_PRIMARY` over a 1 px drop shadow.
-            let left = thumb_left(self.fraction.clamp(0.0, 1.0), width);
-            let centre = Point::new(left + THUMB / 2.0, bounds.height / 2.0);
-            frame.fill(
-                &Path::circle(Point::new(centre.x, centre.y + 1.0), THUMB / 2.0),
-                Color::from_rgba(0.0, 0.0, 0.0, 0.45),
-            );
-            frame.fill(&Path::circle(centre, THUMB / 2.0), Studio::TEXT_PRIMARY);
-        }
-        vec![frame.into_geometry()]
+        let hovered = cursor.is_over(bounds);
+        let key = (self.fraction, hovered);
+        vec![cache.draw(renderer, bounds.size(), key, |frame| {
+            let width = bounds.width;
+            let top = (bounds.height - TRACK) / 2.0;
+            let bar = |w: f32| {
+                Path::rounded_rectangle(
+                    Point::new(0.0, top),
+                    Size::new(w, TRACK),
+                    (TRACK / 2.0).min(w / 2.0).into(),
+                )
+            };
+            frame.fill(&bar(width), SLIDER_TRACK);
+            let filled = self.fraction.clamp(0.0, 1.0) * width;
+            if filled > 0.0 {
+                frame.fill(&bar(filled), SLIDER_FILL);
+            }
+            if hovered {
+                // The slider's knob: `TEXT_PRIMARY` over a 1 px drop shadow.
+                let left = thumb_left(self.fraction.clamp(0.0, 1.0), width);
+                let centre = Point::new(left + THUMB / 2.0, bounds.height / 2.0);
+                frame.fill(
+                    &Path::circle(Point::new(centre.x, centre.y + 1.0), THUMB / 2.0),
+                    Color::from_rgba(0.0, 0.0, 0.0, 0.45),
+                );
+                frame.fill(&Path::circle(centre, THUMB / 2.0), Studio::TEXT_PRIMARY);
+            }
+        })]
     }
 
     fn mouse_interaction(
         &self,
-        _: &(),
+        _: &Self::State,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {

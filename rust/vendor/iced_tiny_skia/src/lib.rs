@@ -24,7 +24,8 @@ pub use iced_graphics::core;
 
 pub use layer::Layer;
 pub use effect::{HardClip, PixelBox}; // vocara
-pub use layer::{Backdrop, Clip, Effect, Group}; // vocara
+pub use layer::{Backdrop, Clip, Effect, Group, Item}; // vocara
+pub use tiny_skia; // vocara
 pub use primitive::Primitive;
 pub use settings::Settings;
 
@@ -235,7 +236,20 @@ impl Renderer {
         self.layers.flush();
 
         for &damage_bounds in damage {
-            let damage_bounds = damage_bounds * scale_factor;
+            // vocara: out to whole pixels: what lies inside is drawn
+            // unmasked, and one it shades in part at the damage's edge was
+            // shaded again without having been cleared.
+            let damage_bounds = {
+                let bounds = damage_bounds * scale_factor;
+                let (x, y) = (bounds.x.floor(), bounds.y.floor());
+
+                Rectangle {
+                    x,
+                    y,
+                    width: (bounds.x + bounds.width).ceil() - x,
+                    height: (bounds.y + bounds.height).ceil() - y,
+                }
+            };
 
             let path = tiny_skia::PathBuilder::from_rect(
                 tiny_skia::Rect::from_xywh(

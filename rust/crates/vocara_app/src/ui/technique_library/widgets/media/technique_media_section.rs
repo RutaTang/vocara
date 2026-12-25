@@ -96,6 +96,7 @@ use crate::ui::core::widgets::controls::{
 };
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
+use crate::ui::core::widgets::painter::{color_key, KeyedCache};
 use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::text_field::text_input;
@@ -907,35 +908,40 @@ struct TurnedChevron {
 }
 
 impl canvas::Program<Message> for TurnedChevron {
-    type State = ();
+    type State = KeyedCache<(f32, [u32; 4])>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let scale = bounds.width / 24.0;
-        frame.translate(iced::Vector::new(bounds.width / 2.0, bounds.height / 2.0));
-        frame.rotate(self.turns * std::f32::consts::TAU);
-        let at = |x: f32, y: f32| Point::new((x - 12.0) * scale, (y - 12.0) * scale);
-        let chevron = Path::new(|p| {
-            p.move_to(at(6.0, 9.0));
-            p.line_to(at(12.0, 15.0));
-            p.line_to(at(18.0, 9.0));
-        });
-        frame.stroke(
-            &chevron,
-            canvas::Stroke::default()
-                .with_color(self.color)
-                .with_width(2.0 * scale)
-                .with_line_cap(canvas::LineCap::Round)
-                .with_line_join(canvas::LineJoin::Round),
-        );
-        vec![frame.into_geometry()]
+        vec![cache.draw(
+            renderer,
+            bounds.size(),
+            (self.turns, color_key(self.color)),
+            |frame| {
+                let scale = bounds.width / 24.0;
+                frame.translate(iced::Vector::new(bounds.width / 2.0, bounds.height / 2.0));
+                frame.rotate(self.turns * std::f32::consts::TAU);
+                let at = |x: f32, y: f32| Point::new((x - 12.0) * scale, (y - 12.0) * scale);
+                let chevron = Path::new(|p| {
+                    p.move_to(at(6.0, 9.0));
+                    p.line_to(at(12.0, 15.0));
+                    p.line_to(at(18.0, 9.0));
+                });
+                frame.stroke(
+                    &chevron,
+                    canvas::Stroke::default()
+                        .with_color(self.color)
+                        .with_width(2.0 * scale)
+                        .with_line_cap(canvas::LineCap::Round)
+                        .with_line_join(canvas::LineJoin::Round),
+                );
+            },
+        )]
     }
 }
 

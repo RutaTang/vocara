@@ -46,15 +46,16 @@
 
 use std::time::Duration;
 
-use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
+use iced::widget::canvas::{self, Geometry, Path, Stroke};
 use iced::widget::{canvas as canvas_widget, column, container, row, stack, Space};
 use iced::{mouse, Color, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 use vocara_model::util::dart_num::{clamp_f64, round_to_i64};
 
 use crate::ui::core::theme::{alpha, fill, Studio};
 use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};
+use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::waveform_painter::{
-    crisp, playhead_marker, playhead_x, TimeRulerPainter,
+    crisp, line_runs, playhead_marker, playhead_x, ruler_label_boxes, TimeRulerPainter,
 };
 
 #[cfg(test)]
@@ -285,6 +286,9 @@ pub fn ruler_bar<'a>(ruler: RulerBar) -> Element<'a, Message> {
     .into()
 }
 
+/// How far the song's end line keeps from the ticks' labels.
+const END_CLEARANCE: f32 = 2.0;
+
 /// The song's end and the playhead's marker, over the ticks, taking no
 /// input.
 struct Marker {
@@ -292,11 +296,12 @@ struct Marker {
 }
 
 impl<M> canvas::Program<M> for Marker {
-    type State = ();
+    /// The end's line, and the playhead's marker, which moves alone.
+    type State = (KeyedCache<(i64, i64, i64)>, KeyedCache<Option<f32>>);
 
     fn draw(
         &self,
-        _: &(),
+        (end, marker): &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
@@ -305,25 +310,34 @@ impl<M> canvas::Program<M> for Marker {
         let r = self.ruler;
         let w = f64::from(bounds.width);
         let dur = r.timeline_duration_ms;
-        let mut frame = Frame::new(renderer, bounds.size());
-        if r.song_end_ms > 0 {
-            if let Some(x) =
-                playhead_x(r.song_end_ms, r.view_start_ms, dur, w).filter(|&x| x > 0.0 && x < w)
-            {
-                let x = crisp(x as f32);
-                frame.stroke(
-                    &Path::line(Point::new(x, 0.0), Point::new(x, bounds.height)),
-                    Stroke::default()
-                        .with_color(Studio::TEXT_DISABLED)
-                        .with_width(1.0),
-                );
+        let key = (r.song_end_ms, r.view_start_ms, dur);
+        let end = end.draw(renderer, bounds.size(), key, |frame| {
+            if r.song_end_ms > 0 {
+                if let Some(x) =
+                    playhead_x(r.song_end_ms, r.view_start_ms, dur, w).filter(|&x| x > 0.0 && x < w)
+                {
+                    let x = crisp(x as f32);
+                    // Not through a tick's label ("1:30" at 1:31).
+                    let labels = ruler_label_boxes(dur, r.view_start_ms, w);
+                    for (top, bottom) in line_runs(x, bounds.height, &labels, END_CLEARANCE) {
+                        frame.stroke(
+                            &Path::line(Point::new(x, top), Point::new(x, bottom)),
+                            Stroke::default()
+                                .with_color(Studio::TEXT_DISABLED)
+                                .with_width(1.0),
+                        );
+                    }
+                }
             }
-        }
+        });
         let position = i64::try_from(r.position.as_millis()).unwrap_or(i64::MAX);
-        if let Some(x) = playhead_x(position, r.view_start_ms, dur, w) {
-            frame.fill(&playhead_marker(crisp(x as f32)), Studio::PLAYHEAD);
-        }
-        vec![frame.into_geometry()]
+        let x = playhead_x(position, r.view_start_ms, dur, w).map(|x| crisp(x as f32));
+        let marker = marker.draw(renderer, bounds.size(), x, |frame| {
+            if let Some(x) = x {
+                frame.fill(&playhead_marker(x), Studio::PLAYHEAD);
+            }
+        });
+        vec![end, marker]
     }
 }
 
@@ -340,11 +354,11 @@ struct LoopBand {
 }
 
 impl<M> canvas::Program<M> for LoopBand {
-    type State = ();
+    type State = KeyedCache<(i64, i64, i64, i64, bool)>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
@@ -353,39 +367,46 @@ impl<M> canvas::Program<M> for LoopBand {
         let r = self.ruler;
         let w = f64::from(bounds.width);
         let dur = r.timeline_duration_ms;
-        let mut frame = Frame::new(renderer, bounds.size());
-        if live(dur, w) {
-            let (left, right) = loop_fill(
-                x_of(r.loop_start_ms, r.view_start_ms, dur, w),
-                x_of(r.loop_end_ms, r.view_start_ms, dur, w),
-                w,
-            );
-            // A band whose end is left of its start has a negative width in
-            // Dart (nothing painted).
-            if r.loop_enabled && right > left {
-                frame.fill_rectangle(
-                    Point::new(left as f32, 0.0),
-                    Size::new((right - left) as f32, bounds.height),
-                    loop_fill_color(r.loop_enabled),
-                );
-            }
-            if r.loop_enabled {
-                for edge in [
+        let key = (
+            dur,
+            r.view_start_ms,
+            r.loop_start_ms,
+            r.loop_end_ms,
+            r.loop_enabled,
+        );
+        vec![cache.draw(renderer, bounds.size(), key, |frame| {
+            if live(dur, w) {
+                let (left, right) = loop_fill(
                     x_of(r.loop_start_ms, r.view_start_ms, dur, w),
                     x_of(r.loop_end_ms, r.view_start_ms, dur, w),
-                ] {
-                    // A 1 px edge down the ruler, where it is inside it.
-                    if (0.0..=w).contains(&edge) {
-                        let x = crisp((edge as f32).min(bounds.width - 0.5));
-                        frame.stroke(
-                            &Path::line(Point::new(x, 0.0), Point::new(x, bounds.height)),
-                            Stroke::default().with_color(LOOP_EDGE).with_width(1.0),
-                        );
+                    w,
+                );
+                // A band whose end is left of its start has a negative width in
+                // Dart (nothing painted).
+                if r.loop_enabled && right > left {
+                    frame.fill_rectangle(
+                        Point::new(left as f32, 0.0),
+                        Size::new((right - left) as f32, bounds.height),
+                        loop_fill_color(r.loop_enabled),
+                    );
+                }
+                if r.loop_enabled {
+                    for edge in [
+                        x_of(r.loop_start_ms, r.view_start_ms, dur, w),
+                        x_of(r.loop_end_ms, r.view_start_ms, dur, w),
+                    ] {
+                        // A 1 px edge down the ruler, where it is inside it.
+                        if (0.0..=w).contains(&edge) {
+                            let x = crisp((edge as f32).min(bounds.width - 0.5));
+                            frame.stroke(
+                                &Path::line(Point::new(x, 0.0), Point::new(x, bounds.height)),
+                                Stroke::default().with_color(LOOP_EDGE).with_width(1.0),
+                            );
+                        }
                     }
                 }
             }
-        }
-        vec![frame.into_geometry()]
+        })]
     }
 }
 

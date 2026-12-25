@@ -569,8 +569,10 @@ fn word_cut(text: &str, clusters: &[(usize, usize, f32)], room: f32) -> Option<(
         .map(|(_, cut)| cut)
 }
 
-/// The cut at a letter: the head takes half the room and the tail what the
-/// head leaves, the spaces either side of the "…" dropped. Whole clusters
+/// The cut at a letter: the head takes half the room, or its first letter
+/// where that has room at all (one letter of a name is its first; with room
+/// for the last alone, none is kept), and the tail what the head leaves, the spaces either side of the
+/// "…" dropped. Whole clusters
 /// only, so a glyph is never split; no number is cut, which would read as
 /// another ("Take 1…" of "Take 12"), unless it is all there is on its side.
 /// Between two whole words the head gives up a letter, so the cut does not
@@ -581,7 +583,10 @@ fn letter_cut(text: &str, clusters: &[(usize, usize, f32)], room: f32) -> (usize
     let after = |at: usize| text.get(at..).and_then(|t| t.chars().next());
     let in_number = |at: usize| is(char::is_numeric, before(at)) && is(char::is_numeric, after(at));
 
-    let mut head = fitting_prefix(clusters, room / 2.0);
+    let Some(&(_, first, _)) = clusters.first().filter(|c| c.2 <= room + EPSILON) else {
+        return (0, clusters.last().map_or(0, |c| c.1));
+    };
+    let mut head = fitting_prefix(clusters, room / 2.0).max(first);
     if in_number(head) {
         let start = text[..head].trim_end_matches(char::is_numeric).len();
         if start > 0 {
@@ -1031,6 +1036,16 @@ struct Key {
 /// The widget's tree state: the last layout and what it was made from.
 #[derive(Default)]
 struct State {
+    laid: LaidText,
+    /// The layout before it. A parent that measures a label, then gives it
+    /// the room there is (a marker's chip on its lane), lays it out twice in
+    /// each frame: both had it shaped again, for every marker of a song.
+    before: LaidText,
+}
+
+/// A text laid out, and what for.
+#[derive(Default)]
+struct LaidText {
     key: Option<Key>,
     buffer: Option<Arc<Buffer>>,
     min_bounds: Size,
@@ -1092,7 +1107,10 @@ impl<M> Widget<M, Theme, Renderer> for StudioText<'_> {
                 cut: self.cut,
                 version: font_system.version(),
             };
-            if state.key.as_ref() != Some(&key) {
+            if state.laid.key.as_ref() != Some(&key) {
+                std::mem::swap(&mut state.laid, &mut state.before);
+            }
+            if state.laid.key.as_ref() != Some(&key) {
                 #[cfg(test)]
                 testing::LAID_OUT.with(|n| n.set(n.get() + 1));
                 let laid = match self.cut {
@@ -1100,12 +1118,14 @@ impl<M> Widget<M, Theme, Renderer> for StudioText<'_> {
                     CutAt::Middle => lay_out_middle(font_system.raw(), &spec, bounds),
                     CutAt::Quoted => lay_out_quoted(font_system.raw(), &spec, bounds),
                 };
-                state.buffer = Some(Arc::new(laid.buffer));
-                state.min_bounds = laid.min_bounds;
-                state.shown = laid.shown;
-                state.key = Some(key);
+                state.laid = LaidText {
+                    key: Some(key),
+                    buffer: Some(Arc::new(laid.buffer)),
+                    min_bounds: laid.min_bounds,
+                    shown: laid.shown,
+                };
             }
-            state.min_bounds
+            state.laid.min_bounds
         })
     }
 
@@ -1119,7 +1139,7 @@ impl<M> Widget<M, Theme, Renderer> for StudioText<'_> {
         _cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        let state = tree.state.downcast_ref::<State>();
+        let state = &tree.state.downcast_ref::<State>().laid;
         let Some(buffer) = &state.buffer else {
             return;
         };
@@ -1143,7 +1163,7 @@ impl<M> Widget<M, Theme, Renderer> for StudioText<'_> {
         operation: &mut dyn Operation,
     ) {
         operation.text(None, layout.bounds(), &self.content);
-        if let Some(shown) = &tree.state.downcast_ref::<State>().shown {
+        if let Some(shown) = &tree.state.downcast_ref::<State>().laid.shown {
             operation.text(None, layout.bounds(), shown);
             operation.custom(None, layout.bounds(), &mut Cut);
         }

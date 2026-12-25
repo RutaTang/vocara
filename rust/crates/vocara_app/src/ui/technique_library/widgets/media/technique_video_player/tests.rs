@@ -14,12 +14,12 @@ const MISSING: &str = "asset://01J00000000000000000000000";
 const CLIP: &str = "/tmp/example.mp4";
 
 /// The poster's centre in the 1024 px window: the box is 520 wide, its
-/// video 518 × 291.375 inside the 1 px border.
+/// video 518 × 291 inside the 1 px border.
 const POSTER: Point = Point::new(260.0, 146.0);
 
 /// The inline controls' fullscreen button: 16 in from the video's right
 /// edge, centred on the bottom bar (its 56 px at the video's bottom).
-const FULLSCREEN_BUTTON: Point = Point::new(1.0 + 518.0 - 16.0 - 22.0, 1.0 + 291.375 - 28.0);
+const FULLSCREEN_BUTTON: Point = Point::new(1.0 + 518.0 - 16.0 - 22.0, 1.0 + 291.0 - 28.0);
 
 fn click() -> Vec<Event> {
     vec![
@@ -410,20 +410,53 @@ fn a_take_does_not_block_the_fullscreen_controls() {
     );
 }
 
+// A clip's black picture was square, over the box's rounded corners and its
+// bottom line.
+#[test]
+fn a_clips_picture_keeps_inside_the_boxs_outline() {
+    use crate::ui::core::widgets::animated::testing::{near, Frames};
+    use iced::time::Instant;
+
+    let players = FakeMediaPlayers::new();
+    let (mut video, handle) = started(&players);
+    handle.push_frame(16, 9, vec![255; 16 * 9 * 4]);
+    video.update(Message::Tick, &players, false);
+    let mut window = Frames::new(Size::new(600.0, 400.0));
+    let view = || {
+        container(video.view(false))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_| boxed(Some(Studio::SURFACE), 0.0, None))
+    };
+    window.frame(view(), &[], Instant::now());
+    let (right, bottom) = (519.0, 292.0);
+    // The picture is up, and the outline goes round it.
+    assert!(near(window.pixel(Point::new(260.0, 40.0)), Color::WHITE));
+    for (x, y) in [(260.0, 0.0), (0.0, 146.0), (right, 146.0), (260.0, bottom)] {
+        let line = window.pixel(Point::new(x, y));
+        assert!(near(line, Studio::BORDER_STRONG), "{line:?} at {x}, {y}");
+    }
+    // Outside its corners, the card.
+    for (x, y) in [(0.0, 0.0), (right, 0.0), (0.0, bottom), (right, bottom)] {
+        let corner = window.pixel(Point::new(x, y));
+        assert!(near(corner, Studio::SURFACE), "{corner:?} at {x}, {y}");
+    }
+}
+
 #[test]
 fn the_box_is_16_by_9_and_at_most_520_wide() {
     let size = aspect_size(Size::new(518.0, f32::INFINITY), ASPECT_RATIO);
-    assert_eq!(size, Size::new(518.0, 291.375));
+    assert_eq!(size, Size::new(518.0, 291.0), "in whole pixels");
     let tight = aspect_size(Size::new(520.0, 90.0), ASPECT_RATIO);
     assert_eq!(tight, Size::new(160.0, 90.0));
     let unbounded = aspect_size(Size::new(f32::INFINITY, 90.0), ASPECT_RATIO);
     assert_eq!(unbounded, Size::new(160.0, 90.0));
 
-    // The video sits inside the 1 px border: 518 × 291.375 at (1, 1).
+    // The video sits inside the 1 px border: 518 × 291 at (1, 1).
     let video = TechniqueVideoPlayer::new(MISSING);
     let mut ui = simulator(container(video.view(false)));
     let message = ui.find(UNAVAILABLE_CLIP_MESSAGE).expect("shown").bounds();
     let centre = message.center();
     assert!((centre.x - 260.0).abs() < 1.0, "{centre:?}");
-    assert!((centre.y - 146.6875).abs() < 1.0, "{centre:?}");
+    assert!((centre.y - 146.5).abs() < 1.0, "{centre:?}");
 }

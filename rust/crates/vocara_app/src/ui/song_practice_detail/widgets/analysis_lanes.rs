@@ -80,7 +80,7 @@ use crate::ui::core::widgets::fading_scrollbar::{self, scrollable};
 use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, Glyph};
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
-use crate::ui::core::widgets::painter::{KeyedCache, Same};
+use crate::ui::core::widgets::painter::{Drawn, KeyedCache, Same};
 use crate::ui::core::widgets::spectrogram_painter::{
     FrequencyGridPainter, PowerSpectrumPainter, RenderRequest, Rendered, SpectrogramImage,
 };
@@ -1192,7 +1192,10 @@ impl<M> canvas::Program<M> for HintPlayhead {
     /// for: the playhead moves on every frame of playback, the hint does
     /// not, and measuring it shaped the hint again under the font system's
     /// lock, three times a frame for each empty take folded out.
-    type State = std::cell::RefCell<Option<(&'static str, Size, Rectangle)>>;
+    type State = Drawn<
+        std::cell::RefCell<Option<(&'static str, Size, Rectangle)>>,
+        Option<(f32, Rectangle)>,
+    >;
 
     fn draw(
         &self,
@@ -1203,11 +1206,9 @@ impl<M> canvas::Program<M> for HintPlayhead {
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
         use crate::ui::core::widgets::waveform_painter::{crisp, line_runs, playhead_x};
-        let mut frame = Frame::new(renderer, bounds.size());
+        let size = bounds.size();
         let w = f64::from(bounds.width);
-        if let Some(x) = playhead_x(self.position_ms, self.start_ms, self.dur, w) {
-            let x = crisp(x as f32);
-            let size = bounds.size();
+        let line = playhead_x(self.position_ms, self.start_ms, self.dur, w).map(|x| {
             let mut kept = state.borrow_mut();
             let hint = match *kept {
                 Some((label, at, hint)) if label == self.label && at == size => hint,
@@ -1217,8 +1218,13 @@ impl<M> canvas::Program<M> for HintPlayhead {
                     hint
                 }
             };
-            let clear = [hint];
-            for (top, bottom) in line_runs(x, bounds.height, &clear, HINT_CLEARANCE) {
+            (crisp(x as f32), hint)
+        });
+        vec![state.cache.draw(renderer, size, line, |frame| {
+            let Some((x, hint)) = line else {
+                return;
+            };
+            for (top, bottom) in line_runs(x, size.height, &[hint], HINT_CLEARANCE) {
                 frame.stroke(
                     &Path::line(Point::new(x, top), Point::new(x, bottom)),
                     Stroke::default()
@@ -1226,8 +1232,7 @@ impl<M> canvas::Program<M> for HintPlayhead {
                         .with_width(1.0),
                 );
             }
-        }
-        vec![frame.into_geometry()]
+        })]
     }
 }
 

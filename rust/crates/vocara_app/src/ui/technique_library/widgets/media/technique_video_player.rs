@@ -10,9 +10,9 @@
 //! and slider, the position, the fullscreen button, the buffering spinner),
 //! which show while the pointer moves over the video and hide 3 s after.
 //!
-//! The box is Dart's: at most 520 wide, its 1 px `Studio.border` rounded
-//! 10 (the border insets the video by its width, as a `Container`'s border
-//! did), black.
+//! The box is Dart's: at most 520 wide, a black well whose 1 px border
+//! insets the video by its width (as a `Container`'s border did), its
+//! corners cut round (`ClipRRect`: [`rounded_well`]).
 //!
 //! # Fullscreen
 //!
@@ -55,9 +55,6 @@
 //!
 //! # Not as Flutter had it
 //!
-//! - iced clips to rectangles: the frame is not cut to the box's rounded
-//!   corners (`ClipRRect`); the controls' gradient rounds its bottom
-//!   corners to the border's inner radius.
 //! - The poster starts the player on its press (Dart's `onTap`, on the
 //!   release). The controls come up then, and that press is none of theirs:
 //!   the next is no double press's second.
@@ -85,12 +82,13 @@ use vocara_services::media_player::{clamp_volume, MediaKind, MediaPlayerFactory,
 
 use super::technique_audio_player::{is_unavailable_path, Transport, UNAVAILABLE_CLIP_MESSAGE};
 use super::video_controls::{self as controls, seek_target, video_controls, Command, Shortcut};
-use crate::ui::core::theme::{alpha, boxed, radius, type_scale, Studio};
+use crate::ui::core::theme::{alpha, boxed, type_scale, Studio};
 use crate::ui::core::widgets::controls::labelled;
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::wrap::Wrap;
+use crate::ui::song_practice_detail::widgets::voiceprint_view::rounded_well;
 
 /// How often a playing video is polled: a new frame can be due at 60 Hz.
 pub const VIDEO_POLL_INTERVAL: Duration = Duration::from_micros(16_667);
@@ -101,8 +99,7 @@ pub const MAX_WIDTH: f32 = 520.0;
 /// The box's width : height.
 pub const ASPECT_RATIO: f32 = 16.0 / 9.0;
 
-/// The box's corner radius (a well's, `DESIGN.md`), and its border's width.
-pub const RADIUS: f32 = radius::WELL;
+/// The box's border's width.
 pub const BORDER_WIDTH: f32 = 1.0;
 
 /// The poster's play button's diameter.
@@ -376,18 +373,17 @@ impl TechniqueVideoPlayer {
         } else {
             stack![
                 self.picture(),
-                video_controls(self.playback(), Message::Controls)
-                    .enabled(!play_blocked)
-                    .corner_radius(RADIUS - BORDER_WIDTH),
+                video_controls(self.playback(), Message::Controls).enabled(!play_blocked),
             ]
             .into()
         };
-        container(AspectRatio::new(content, ASPECT_RATIO))
+        let video = container(AspectRatio::new(content, ASPECT_RATIO))
             .width(Length::Fill)
-            .max_width(MAX_WIDTH)
             .padding(BORDER_WIDTH)
-            .clip(true)
-            .style(|_| boxed(Some(Color::BLACK), RADIUS, Some(Studio::BORDER_STRONG)))
+            .style(|_| boxed(Some(Color::BLACK), 0.0, None));
+        // On its example's card.
+        container(rounded_well(video, Studio::SURFACE))
+            .max_width(MAX_WIDTH)
             .into()
     }
 
@@ -505,7 +501,8 @@ impl<'a, M> AspectRatio<'a, M> {
     }
 }
 
-/// The size `AspectRatio` takes within `max`.
+/// The size `AspectRatio` takes within `max`, in whole pixels: a part of one
+/// more of the picture's height covered the bottom of the outline round it.
 fn aspect_size(max: Size, ratio: f32) -> Size {
     let mut width = max.width;
     if !width.is_finite() {
@@ -520,7 +517,7 @@ fn aspect_size(max: Size, ratio: f32) -> Size {
         height = max.height;
         width = height * ratio;
     }
-    Size::new(width, height)
+    Size::new(width.round(), height.round())
 }
 
 impl<M> Widget<M, Theme, Renderer> for AspectRatio<'_, M> {

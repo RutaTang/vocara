@@ -32,6 +32,7 @@ use super::voiceprint_view::{
     READOUT_GAP, TAB_PADDING,
 };
 use crate::ui::core::theme::{alpha, boxed, font, type_scale, Studio};
+use crate::ui::core::widgets::painter::{KeyedCache, Same};
 use crate::ui::core::widgets::studio_controls::minus_sign;
 use crate::ui::core::widgets::studio_hint::studio_hint;
 use crate::ui::core::widgets::studio_text::{studio_text, tabular_font};
@@ -453,122 +454,118 @@ struct RangeBarPainter {
 const RANGE_INSET: f32 = 20.0;
 
 impl<M> canvas::Program<M> for RangeBarPainter {
-    type State = ();
+    type State = KeyedCache<Same<VoiceProfile>>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let (w, h) = (bounds.width - 2.0 * RANGE_INSET, bounds.height);
         let p = &self.p;
-        let (Some(bar), Some(low), Some(high)) = (
-            range_bar(p, f64::from(w.max(0.0)), f64::from(h)),
-            p.low_midi,
-            p.high_midi,
-        ) else {
-            return vec![frame.into_geometry()];
-        };
-        frame.translate(iced::Vector::new(RANGE_INSET, 0.0));
-        let bar_y = (bar.bar_y as f32).round();
-        let line = |frame: &mut Frame, x0: f64, y0: f32, x1: f64, y1: f32, stroke: Stroke<'_>| {
-            frame.stroke(
-                &Path::line(Point::new(x0 as f32, y0), Point::new(x1 as f32, y1)),
-                stroke,
-            );
-        };
-        // C-octave gridlines and their names along the foot.
-        let grid = Stroke::default().with_color(Studio::GRID).with_width(1.0);
-        for &(gx, name) in &bar.grid {
-            let gx = (gx as f32).round() + 0.5;
-            line(
-                &mut frame,
-                f64::from(gx),
-                8.0,
-                f64::from(gx),
-                h - 22.0,
-                grid,
-            );
-            if let Some(c) = name {
-                frame.fill_text(profile_text(
-                    note_name_for_midi(c),
-                    gx,
-                    h - 18.0,
-                    Studio::TEXT_DISABLED,
-                    type_scale::AXIS,
-                    font::REGULAR,
-                    Alignment::Center,
-                ));
-            }
-        }
-        // Full sung range, then the tessitura over it.
-        let band = |color: Color| {
-            Stroke::default()
-                .with_color(color)
-                .with_width(8.0)
-                .with_line_cap(LineCap::Round)
-        };
-        line(
-            &mut frame,
-            bar.range.0,
-            bar_y,
-            bar.range.1,
-            bar_y,
-            band(RANGE_BAND),
-        );
-        if let Some((lo, hi)) = bar.tessitura {
-            line(
-                &mut frame,
-                lo,
-                bar_y,
-                hi,
-                bar_y,
-                band(alpha(TESSITURA_BAND, 0.9)),
-            );
-        }
-        // Passaggio marker (constrained to the range, so always on the bar).
-        if let (Some(px), Some(midi)) = (bar.passaggio, p.passaggio_midi) {
-            line(
-                &mut frame,
-                px,
-                bar_y - 12.0,
-                px,
-                bar_y + 12.0,
-                Stroke::default()
-                    .with_color(PASSAGGIO)
-                    .with_width(2.0)
-                    .with_line_cap(LineCap::Round),
-            );
-            frame.fill_text(profile_text(
-                note_name_for_midi(midi),
-                px as f32,
-                bar_y - 30.0,
-                PASSAGGIO,
-                type_scale::AXIS,
-                font::MEDIUM,
-                Alignment::Center,
-            ));
-        }
-        // Range end labels.
-        for (x, midi, align) in [
-            (bar.range.0, low, Alignment::Left),
-            (bar.range.1, high, Alignment::Right),
-        ] {
-            frame.fill_text(profile_text(
-                note_name_for_midi(midi),
-                x as f32,
-                bar_y + 12.0,
-                Studio::TEXT_SECONDARY,
-                type_scale::LABEL,
-                font::MEDIUM,
-                align,
-            ));
-        }
-        vec![frame.into_geometry()]
+        vec![
+            cache.draw(renderer, bounds.size(), Same(Arc::clone(p)), |frame| {
+                let (w, h) = (bounds.width - 2.0 * RANGE_INSET, bounds.height);
+                let (Some(bar), Some(low), Some(high)) = (
+                    range_bar(p, f64::from(w.max(0.0)), f64::from(h)),
+                    p.low_midi,
+                    p.high_midi,
+                ) else {
+                    return;
+                };
+                frame.translate(iced::Vector::new(RANGE_INSET, 0.0));
+                let bar_y = (bar.bar_y as f32).round();
+                let line =
+                    |frame: &mut Frame, x0: f64, y0: f32, x1: f64, y1: f32, stroke: Stroke<'_>| {
+                        frame.stroke(
+                            &Path::line(Point::new(x0 as f32, y0), Point::new(x1 as f32, y1)),
+                            stroke,
+                        );
+                    };
+                // C-octave gridlines and their names along the foot.
+                let grid = Stroke::default().with_color(Studio::GRID).with_width(1.0);
+                for &(gx, name) in &bar.grid {
+                    let gx = (gx as f32).round() + 0.5;
+                    line(frame, f64::from(gx), 8.0, f64::from(gx), h - 22.0, grid);
+                    if let Some(c) = name {
+                        frame.fill_text(profile_text(
+                            note_name_for_midi(c),
+                            gx,
+                            h - 18.0,
+                            Studio::TEXT_DISABLED,
+                            type_scale::AXIS,
+                            font::REGULAR,
+                            Alignment::Center,
+                        ));
+                    }
+                }
+                // Full sung range, then the tessitura over it.
+                let band = |color: Color| {
+                    Stroke::default()
+                        .with_color(color)
+                        .with_width(8.0)
+                        .with_line_cap(LineCap::Round)
+                };
+                line(
+                    frame,
+                    bar.range.0,
+                    bar_y,
+                    bar.range.1,
+                    bar_y,
+                    band(RANGE_BAND),
+                );
+                if let Some((lo, hi)) = bar.tessitura {
+                    line(
+                        frame,
+                        lo,
+                        bar_y,
+                        hi,
+                        bar_y,
+                        band(alpha(TESSITURA_BAND, 0.9)),
+                    );
+                }
+                // Passaggio marker (constrained to the range, so always on the bar).
+                if let (Some(px), Some(midi)) = (bar.passaggio, p.passaggio_midi) {
+                    line(
+                        frame,
+                        px,
+                        bar_y - 12.0,
+                        px,
+                        bar_y + 12.0,
+                        Stroke::default()
+                            .with_color(PASSAGGIO)
+                            .with_width(2.0)
+                            .with_line_cap(LineCap::Round),
+                    );
+                    frame.fill_text(profile_text(
+                        note_name_for_midi(midi),
+                        px as f32,
+                        bar_y - 30.0,
+                        PASSAGGIO,
+                        type_scale::AXIS,
+                        font::MEDIUM,
+                        Alignment::Center,
+                    ));
+                }
+                // Range end labels.
+                for (x, midi, align) in [
+                    (bar.range.0, low, Alignment::Left),
+                    (bar.range.1, high, Alignment::Right),
+                ] {
+                    frame.fill_text(profile_text(
+                        note_name_for_midi(midi),
+                        x as f32,
+                        bar_y + 12.0,
+                        Studio::TEXT_SECONDARY,
+                        type_scale::LABEL,
+                        font::MEDIUM,
+                        align,
+                    ));
+                }
+            }),
+        ]
     }
 }
 
@@ -796,42 +793,47 @@ struct DynBarPainter {
 }
 
 impl<M> canvas::Program<M> for DynBarPainter {
-    type State = ();
+    type State = KeyedCache<(f64, f64)>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let (w, mid_y) = (bounds.width, (bounds.height / 2.0).round());
-        frame.fill(
-            &Path::rounded_rectangle(
-                Point::new(0.0, mid_y - 2.0),
-                Size::new(w, 4.0),
-                iced::border::Radius::from(2.0),
-            ),
-            Studio::CONTROL_ACTIVE,
-        );
-        let x0 = dyn_bar_x(self.soft_db, f64::from(w)) as f32;
-        let x1 = dyn_bar_x(self.loud_db, f64::from(w)) as f32;
-        // The gradient spans the whole box, left to right.
-        let shade = gradient::Linear::new(Point::new(0.0, 0.0), Point::new(w, 0.0))
-            .add_stop(0.0, Color::from_rgb8(0x5A, 0x5A, 0x66))
-            .add_stop(1.0, Color::from_rgb8(0xC4, 0xC4, 0xCE));
-        frame.stroke(
-            &Path::line(Point::new(x0, mid_y), Point::new(x1, mid_y)),
-            Stroke {
-                style: Style::Gradient(shade.into()),
-                ..Stroke::default()
-                    .with_width(4.0)
-                    .with_line_cap(LineCap::Round)
+        vec![cache.draw(
+            renderer,
+            bounds.size(),
+            (self.soft_db, self.loud_db),
+            |frame| {
+                let (w, mid_y) = (bounds.width, (bounds.height / 2.0).round());
+                frame.fill(
+                    &Path::rounded_rectangle(
+                        Point::new(0.0, mid_y - 2.0),
+                        Size::new(w, 4.0),
+                        iced::border::Radius::from(2.0),
+                    ),
+                    Studio::CONTROL_ACTIVE,
+                );
+                let x0 = dyn_bar_x(self.soft_db, f64::from(w)) as f32;
+                let x1 = dyn_bar_x(self.loud_db, f64::from(w)) as f32;
+                // The gradient spans the whole box, left to right.
+                let shade = gradient::Linear::new(Point::new(0.0, 0.0), Point::new(w, 0.0))
+                    .add_stop(0.0, Color::from_rgb8(0x5A, 0x5A, 0x66))
+                    .add_stop(1.0, Color::from_rgb8(0xC4, 0xC4, 0xCE));
+                frame.stroke(
+                    &Path::line(Point::new(x0, mid_y), Point::new(x1, mid_y)),
+                    Stroke {
+                        style: Style::Gradient(shade.into()),
+                        ..Stroke::default()
+                            .with_width(4.0)
+                            .with_line_cap(LineCap::Round)
+                    },
+                );
             },
-        );
-        vec![frame.into_geometry()]
+        )]
     }
 }
 

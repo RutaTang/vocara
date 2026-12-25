@@ -949,6 +949,23 @@ fn a_lane_with_no_clip_selected_lights_its_clips_but_outlines_none() {
     assert!(!near(edge, Studio::CLIP_SELECTED_OUTLINE), "{edge:?}");
 }
 
+// Scrolled or zoomed so that less of a clip showed than its name is long,
+// the name ran on over the lane beside it.
+#[test]
+fn a_clips_name_ends_at_its_clips_edge() {
+    let track = take("t1", 500, vec![0.5; 100]);
+    let named = |name| LiveUi::new(WINDOW).snapshot(track_row(&track, name, VIEWPORT_MS, 0, |m| m));
+    let (long, short) = (named("A take with a long name"), named("A"));
+    let differs = |xs: std::ops::Range<usize>| {
+        (0..TRACK_ROW_HEIGHT as usize)
+            .flat_map(|y| xs.clone().map(move |x| (x, y)))
+            .find(|&(x, y)| long.pixel(x, y) != short.pixel(x, y))
+    };
+    let (start, end) = (lane_x(0.0) as usize, lane_x(500.0).ceil() as usize);
+    assert!(differs(start..end).is_some(), "drawn in its clip");
+    assert_eq!(differs(end..WINDOW.width as usize), None);
+}
+
 #[test]
 fn a_fader_tick_leaves_the_clips_waveforms_cached() {
     // A fader tick copies the take and its clips; the clip's waveform cache

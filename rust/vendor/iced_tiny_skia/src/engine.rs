@@ -1,7 +1,7 @@
 use crate::Primitive;
 use crate::core::renderer::Quad;
 use crate::core::{
-    Background, Color, Gradient, Rectangle, Size, Transformation, Vector,
+    Background, Color, Gradient, Rectangle, Transformation, Vector,
 };
 use crate::graphics::{Image, Text};
 use crate::text;
@@ -38,11 +38,16 @@ impl Engine {
     ) {
         let physical_bounds = quad.bounds * transformation;
 
-        if !clip_bounds.intersects(&physical_bounds) {
+        // vocara: with its shadow, and the shadow through the mask too:
+        // upstream drew it past the clip, darker again with each frame
+        // that drew a part of the window over a part of its quad.
+        let drawn_bounds = shadowed(quad) * transformation;
+
+        if !clip_bounds.intersects(&drawn_bounds) {
             return;
         }
 
-        let clip_mask = (!physical_bounds.is_within(&clip_bounds))
+        let clip_mask = (!drawn_bounds.is_within(&clip_bounds))
             .then_some(clip_mask as &_);
 
         let transform = into_transform(transformation);
@@ -139,7 +144,7 @@ impl Engine {
                     pixmap.as_ref(),
                     &tiny_skia::PixmapPaint::default(),
                     tiny_skia::Transform::default(),
-                    None,
+                    clip_mask,
                 );
             }
         }
@@ -472,15 +477,23 @@ impl Engine {
                 };
 
                 let transformation = transformation * *local_transformation;
-                let (width, height) = buffer.size();
 
-                let physical_bounds = Rectangle::new(
-                    raw.position,
-                    Size::new(
-                        width.unwrap_or(clip_bounds.width),
-                        height.unwrap_or(clip_bounds.height),
-                    ),
-                ) * transformation;
+                // vocara: inside its own clip too, as wgpu draws it:
+                // upstream drew it across the whole layer, so a label
+                // longer than its box ran on past the box's edge.
+                let Some(clip_bounds) = clip_bounds
+                    .intersection(&(raw.clip_bounds * transformation))
+                else {
+                    return;
+                };
+
+                // vocara: where its glyphs are, not the size its buffer was
+                // laid out in: most have none, and were drawn through a
+                // mask, set by a pass over the whole window for each.
+                let Some(ink) = text::ink_bounds(&buffer, raw.position) else {
+                    return;
+                };
+                let physical_bounds = ink * transformation;
 
                 if !clip_bounds.intersects(&physical_bounds) {
                     return;
@@ -861,6 +874,19 @@ fn rounded_box_sdf(
     let y = (to_center.y.abs() - size.height() + radius).max(0.0);
 
     (x.powf(2.0) + y.powf(2.0)).sqrt() - radius
+}
+
+/// vocara: what `quad` draws on: its bounds, and its shadow's.
+pub fn shadowed(quad: &Quad) -> Rectangle {
+    let shadow = quad.shadow;
+
+    if shadow.color.a > 0.0 {
+        let cast = quad.bounds + shadow.offset;
+
+        quad.bounds.union(&cast.expand(shadow.blur_radius))
+    } else {
+        quad.bounds
+    }
 }
 
 pub fn adjust_clip_mask(clip_mask: &mut tiny_skia::Mask, bounds: Rectangle) {

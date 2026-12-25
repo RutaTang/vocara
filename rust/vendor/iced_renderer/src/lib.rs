@@ -4,6 +4,9 @@
 #[cfg(feature = "wgpu-bare")]
 pub use iced_wgpu as wgpu;
 
+#[cfg(feature = "tiny-skia")]
+pub use iced_tiny_skia as tiny_skia; // vocara
+
 pub mod effects; // vocara
 pub mod fallback;
 

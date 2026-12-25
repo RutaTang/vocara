@@ -402,6 +402,40 @@ fn a_press_that_strays_up_or_down_is_neither_a_tap_nor_a_scrub() {
     assert!(ui.into_messages().next().is_none());
 }
 
+// A song 1:31 long has its end's line through "1:30".
+#[test]
+fn the_songs_end_stops_clear_of_a_ticks_label() {
+    use crate::ui::song_practice_detail::widgets::live_ui::LiveUi;
+    let size = Size::new(SCREEN_W, RULER_HEIGHT);
+    let ending = |song_end_ms: i64| {
+        let ruler = RulerBar {
+            song_end_ms,
+            ..not_looping(0, 0)
+        };
+        LiveUi::new(size).snapshot(container(ruler_bar(ruler)).width(SCREEN_W))
+    };
+    let none = ending(0);
+    let left = TIMELINE_H_MARGIN + TRACK_HEADER_W;
+    // The rows the line of a song ending at `x` in the ticks is drawn in.
+    let drawn = |x: f32| -> Vec<usize> {
+        let ruler = ending((x / LANE_W * TIMELINE_MS as f32).round() as i64);
+        let col = (left + x) as usize;
+        let differs =
+            |y: &usize| (col - 1..=col + 1).any(|col| ruler.pixel(col, *y) != none.pixel(col, *y));
+        // Its last row is the hairline under the ruler.
+        (0..RULER_HEIGHT as usize - 1).filter(differs).collect()
+    };
+    // Through "0:00", 4.5 px right of its tick and 7 to 19 px down.
+    let through = drawn(12.0);
+    assert!(through.contains(&2) && through.contains(&24), "{through:?}");
+    assert!(!through.iter().any(|y| (6..20).contains(y)), "{through:?}");
+    // Clear of it, all the way down.
+    assert_eq!(
+        drawn(60.0),
+        (0..RULER_HEIGHT as usize - 1).collect::<Vec<_>>()
+    );
+}
+
 // At high zoom the loop's edge ran through a tick's label ("0:20.4"): the
 // label is drawn over it now, and its glyphs stay whole.
 #[test]

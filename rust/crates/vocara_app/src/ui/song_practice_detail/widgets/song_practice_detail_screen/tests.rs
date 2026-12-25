@@ -112,6 +112,7 @@ use crate::ui::DialogRequest;
 mod arrange;
 mod at_rest;
 mod keys;
+mod leaving;
 
 /// Whether a question whose loss is final ends by saying so, as every
 /// delete's does (`removes_counted`).
@@ -1783,49 +1784,50 @@ fn a_section_rows_lines_stay_clear_of_its_controls() {
         loop_range: Some((2000, 9000)),
     };
     // The timeline part from x 100, 1000 px wide; the controls at 580..640.
+    let part = Rectangle::new(Point::new(100.0, 0.0), Size::new(1000.0, 30.0));
     let controls = Some(Rectangle::new(
         Point::new(580.0, 4.0),
         Size::new(60.0, 22.0),
     ));
-    let playheads = |marks: &[(f32, f32, Color)]| {
+    let playheads = |marks: &[(Rectangle, Color)]| {
         marks
             .iter()
-            .filter(|m| m.2 == Studio::PLAYHEAD)
-            .map(|m| m.0)
+            .filter(|m| m.1 == Studio::PLAYHEAD)
+            .map(|m| m.0.x)
             .collect::<Vec<_>>()
     };
     // Under the controls (x 600): not drawn; clear of them (x 200): drawn.
-    let under = view::section_marks(lines(5000), 100.0, 1000.0, controls, view::Tint::Clear);
+    let under = view::section_marks(lines(5000), part, controls, view::Tint::Clear);
     assert!(playheads(&under).is_empty(), "{under:?}");
-    let clear = view::section_marks(lines(1000), 100.0, 1000.0, controls, view::Tint::Clear);
+    let clear = view::section_marks(lines(1000), part, controls, view::Tint::Clear);
     assert_eq!(playheads(&clear), [200.0]);
     // The loop's edges (x 300 and 1000) and its tint, clear of them too.
     let edges: Vec<f32> = clear
         .iter()
-        .filter(|m| m.1 == 1.0 && m.2 != Studio::PLAYHEAD)
-        .map(|m| m.0)
+        .filter(|m| m.0.width == 1.0 && m.1 != Studio::PLAYHEAD)
+        .map(|m| m.0.x)
         .collect();
     assert_eq!(edges, [300.0, 1000.0]);
     let looped = view::SectionPlayhead {
         loop_range: Some((2000, 5000)),
         ..lines(1000)
     };
-    let marks = view::section_marks(looped, 100.0, 1000.0, controls, view::Tint::Clear);
+    let marks = view::section_marks(looped, part, controls, view::Tint::Clear);
     assert!(
-        !marks.iter().any(|m| m.1 == 1.0 && m.0 == 600.0),
+        !marks.iter().any(|m| m.0.width == 1.0 && m.0.x == 600.0),
         "the edge under the controls: {marks:?}"
     );
     // A row with no controls (Master's) draws every line.
-    let marks = view::section_marks(lines(5000), 100.0, 1000.0, None, view::Tint::Clear);
+    let marks = view::section_marks(lines(5000), part, None, view::Tint::Clear);
     assert_eq!(playheads(&marks), [600.0]);
     // The loop's tint showed through a ghost button ("New bus"), its edge
     // splitting it: it stops either side of the controls as the lines do.
     let tint = crate::ui::core::theme::alpha(Studio::ACCENT, 0.05);
     let tints: Vec<(f32, f32)> =
-        view::section_marks(lines(5000), 100.0, 1000.0, controls, view::Tint::Clear)
+        view::section_marks(lines(5000), part, controls, view::Tint::Clear)
             .iter()
-            .filter(|m| m.2 == tint)
-            .map(|m| (m.0, m.1))
+            .filter(|m| m.1 == tint)
+            .map(|m| (m.0.x, m.0.width))
             .collect();
     assert_eq!(tints, [(300.0, 276.0), (644.0, 356.0)]);
 }

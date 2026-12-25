@@ -1131,34 +1131,34 @@ fn module_header<'a>(
 struct HandleDots;
 
 impl canvas::Program<Message> for HandleDots {
-    type State = ();
+    type State = KeyedCache<()>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        for col in 0..2 {
-            for r in 0..3 {
-                frame.fill(
-                    &Path::circle(
-                        Point::new(1.5 + col as f32 * 3.0, 1.7 + r as f32 * 3.4),
-                        1.0,
-                    ),
-                    HANDLE_DOT,
-                );
+        vec![cache.draw(renderer, bounds.size(), (), |frame| {
+            for col in 0..2 {
+                for r in 0..3 {
+                    frame.fill(
+                        &Path::circle(
+                            Point::new(1.5 + col as f32 * 3.0, 1.7 + r as f32 * 3.4),
+                            1.0,
+                        ),
+                        HANDLE_DOT,
+                    );
+                }
             }
-        }
-        vec![frame.into_geometry()]
+        })]
     }
 
     fn mouse_interaction(
         &self,
-        _: &(),
+        _: &Self::State,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {

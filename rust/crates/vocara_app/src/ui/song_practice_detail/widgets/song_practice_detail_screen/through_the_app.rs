@@ -44,6 +44,8 @@ use crate::ui::core::icons;
 use crate::ui::core::theme::font;
 use crate::ui::core::widgets::confirm_dialog;
 use crate::ui::home::testing::{run_task, spawn_task, FakePractices};
+use crate::ui::redrawn::Picture;
+use crate::ui::song_practice_detail::view_model::analysis_cache::DockTab;
 
 const SIZE: Size = Size::new(1440.0, 1000.0);
 
@@ -1285,6 +1287,67 @@ fn a_closed_songs_failed_save_is_said_on_home() {
     assert_eq!(app.snack_bar().map(|b| b.text.as_str()), Some(said));
     assert!(shows(&app, said), "over Home");
     assert_eq!(app.lingering(), 0);
+}
+
+/// A practice opened by itself, its take's spectrogram shown, left for Home
+/// with a save on its way: the app as the slide begins, the practice's page,
+/// the save, not run yet, and when it is.
+fn left_with_a_save_on_its_way(
+    library: Arc<Library>,
+    practice: &str,
+) -> (App, PageId, Task<app::Message>, Instant) {
+    let mut app = boot(library, Some(&crate::router::song_practice(practice)));
+    let (page, screen) = song(&app);
+    let take = screen.view_model().practice().expect("loaded").vocal_tracks[0].clone();
+    let row = |message| Message::Row {
+        track_id: take.id.clone(),
+        message,
+    };
+    send(&mut app, row(track_row::Message::Select));
+    let tab = bottom_dock::Message::ShowDockTab(DockTab::Spectrogram);
+    send(&mut app, Message::Dock(tab));
+    let mute = app::Message::Song(page, row(track_row::Message::ToggleMute));
+    let save = app.update(mute);
+    let at = Instant::now();
+    back(&mut app);
+    let _ = app.update(app::Message::Frame(at));
+    assert_eq!(app.routes(), [Some(Route::Home)]);
+    assert_eq!(app.lingering(), 1);
+    (app, page, save, at)
+}
+
+/// A frame past the end of any page's slide.
+fn slid_out(at: Instant) -> app::Message {
+    app::Message::Frame(at + 100 * app::ROUTE_TRANSITION)
+}
+
+// A page kept for its save alone was gone from the window as that landed,
+// a few milliseconds into its slide.
+#[test]
+fn a_page_slides_all_the_way_out_though_its_save_lands_meanwhile() {
+    let (library, id, _dir) = seeded(1);
+    let (mut app, _, save, at) = left_with_a_save_on_its_way(library, &id);
+    let picture = |app: &App| Picture::of(app.view(), SIZE, at);
+    let sliding = picture(&app);
+    settle(&mut app, save);
+    assert_eq!(app.lingering(), 0, "saved");
+    assert_eq!(sliding.unlike(&picture(&app)), None);
+    let _ = app.update(slid_out(at));
+    assert_ne!(sliding.unlike(&picture(&app)), None, "Home alone");
+}
+
+// The analyses of a long song are most of what the app holds.
+#[test]
+fn a_page_lets_go_of_its_analyses_once_it_has_slid_out_whatever_it_waits_for() {
+    let (library, id, _dir) = seeded(1);
+    let (mut app, page, _save, at) = left_with_a_save_on_its_way(library, &id);
+    let has_let_go = |app: &App| match app.lingering_page(page) {
+        Some(Page::Song(song)) => song.view_model().analysis().has_let_go(),
+        other => panic!("the practice, lingering, not {other:?}"),
+    };
+    assert!(!has_let_go(&app), "it is still seen");
+    let _ = app.update(slid_out(at));
+    assert!(has_let_go(&app));
 }
 
 // Cmd+Q with a save on its way, which fails: the app exited with the message

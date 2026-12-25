@@ -89,7 +89,7 @@ use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};
 use crate::ui::core::widgets::keyed::keyed;
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
-use crate::ui::core::widgets::painter::{draw_dots, KeyedCache, Same};
+use crate::ui::core::widgets::painter::{color_key, draw_dots, KeyedCache, Same};
 use crate::ui::core::widgets::spectrogram_painter::{
     FormantTrackPainter, FrequencyGridPainter, LiveFormantPainter, PowerSpectrumPainter,
     RenderRequest, Rendered, SpectrogramImage, VowelSpacePainter, F0_COLOR, FORMANT_COLORS,
@@ -193,8 +193,8 @@ pub const NO_ANALYSIS_HINT: &str = "Analysis is available for recorded takes (WA
 /// What a tab that shows the mic too adds under a take's empty state.
 pub const LIVE_HINT: &str = "Switch to Live to watch your voice as you sing.";
 
-/// What a tab says while the backing track is selected: it has no voice
-/// analysis (none is made of it); under it, on a tab that shows the mic too
+/// What a tab says while a backing is selected: it has no voice analysis
+/// (none is made of it); under it, on a tab that shows the mic too
 /// (`live`), that the tab does, as of an empty take. The Summary said "Backing
 /// track has no voice analysis.", the Vocal tract "No take selected", the
 /// others "Select a recorded take to analyze.".
@@ -206,8 +206,9 @@ pub fn backing_selected(live: bool) -> String {
     }
 }
 
-/// What every tab says of the backing track ([`backing_selected`]).
-pub const BACKING_HINT: &str = "The backing track has no voice analysis.";
+/// What every tab says of a backing ([`backing_selected`]): the
+/// accompaniment or the Original.
+pub const BACKING_HINT: &str = "This track has no voice analysis.";
 
 /// What a take-based tab says of a take it has nothing to show for: no
 /// audio in it yet (as its analysis lanes say), or none it could analyze;
@@ -1245,16 +1246,16 @@ fn live_spectrogram_panel<'a>(
     .into()
 }
 
-/// The spectrogram wells' rounded clip radius (`DESIGN.md`'s wells).
+/// The wells' rounded clip radius (`DESIGN.md`'s wells).
 const LIVE_CLIP_RADIUS: f32 = 6.0;
 
 /// `content` as a rounded well: clipped round ([`RoundedCorners`] in
 /// `backdrop`, what lies around it) and outlined by an inset 1 px
 /// `BORDER_STRONG` line, as `theme::well` draws a well that can clip.
-fn rounded_well<'a>(
-    content: impl Into<Element<'a, Message>>,
+pub(crate) fn rounded_well<'a, M: 'a>(
+    content: impl Into<Element<'a, M>>,
     backdrop: Color,
-) -> Element<'a, Message> {
+) -> Element<'a, M> {
     stack![
         content.into(),
         canvas_widget(RoundedCorners {
@@ -1268,8 +1269,6 @@ fn rounded_well<'a>(
             .height(Length::Fill)
             .style(|_: &Theme| boxed(None, LIVE_CLIP_RADIUS, Some(Studio::BORDER_STRONG))),
     ]
-    .width(Length::Fill)
-    .height(Length::Fill)
     .into()
 }
 
@@ -1306,21 +1305,26 @@ impl RoundedCorners {
 }
 
 impl<M> canvas::Program<M> for RoundedCorners {
-    type State = ();
+    type State = KeyedCache<(f32, [u32; 4])>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        if self.radius > 0.0 {
-            frame.fill(&self.path(bounds.size()), self.backdrop);
-        }
-        vec![frame.into_geometry()]
+        vec![cache.draw(
+            renderer,
+            bounds.size(),
+            (self.radius, color_key(self.backdrop)),
+            |frame| {
+                if self.radius > 0.0 {
+                    frame.fill(&self.path(bounds.size()), self.backdrop);
+                }
+            },
+        )]
     }
 }
 
@@ -2407,27 +2411,27 @@ struct RotatedLabel {
 }
 
 impl<M> canvas::Program<M> for RotatedLabel {
-    type State = ();
+    type State = KeyedCache<&'static str>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        frame.translate(Vector::new(bounds.width / 2.0, bounds.height / 2.0));
-        frame.rotate(-FRAC_PI_2);
-        frame.fill_text(label_text(
-            self.label.to_string(),
-            Point::ORIGIN,
-            Studio::TEXT_DISABLED,
-            Alignment::Center,
-            Vertical::Center,
-        ));
-        vec![frame.into_geometry()]
+        vec![cache.draw(renderer, bounds.size(), self.label, |frame| {
+            frame.translate(Vector::new(bounds.width / 2.0, bounds.height / 2.0));
+            frame.rotate(-FRAC_PI_2);
+            frame.fill_text(label_text(
+                self.label.to_string(),
+                Point::ORIGIN,
+                Studio::TEXT_DISABLED,
+                Alignment::Center,
+                Vertical::Center,
+            ));
+        })]
     }
 }
 

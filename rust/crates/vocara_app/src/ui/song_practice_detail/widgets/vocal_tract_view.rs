@@ -65,7 +65,7 @@ use std::time::Duration;
 
 use iced::alignment::Vertical;
 use iced::time::Instant;
-use iced::widget::canvas::{self, Frame, Geometry};
+use iced::widget::canvas::{self, Geometry};
 use iced::widget::{canvas as canvas_widget, column, container, responsive, row, stack, Space};
 use iced::{
     mouse, Background, Border, Color, Element, Length, Padding, Pixels, Point, Rectangle, Renderer,
@@ -79,6 +79,7 @@ use self::spring::{PoseSpring, Spring};
 use crate::ui::core::theme::{alpha, boxed, font, type_scale, Studio};
 use crate::ui::core::widgets::controls::{labelled, segmented};
 use crate::ui::core::widgets::gesture::pointer;
+use crate::ui::core::widgets::painter::{Drawn, KeyedCache};
 use crate::ui::core::widgets::pan_zoom::{self, Scroll};
 use crate::ui::core::widgets::studio_hint::studio_hint;
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -867,26 +868,27 @@ fn well(state: &VocalTractState) -> Element<'_, Message> {
 }
 
 /// The 2D figure's canvas.
+#[derive(Clone, PartialEq)]
 struct Figure2d {
     pose: TractPose,
     rest: f32,
 }
 
 impl canvas::Program<Message> for Figure2d {
-    type State = ();
+    type State = KeyedCache<Self>;
 
     fn draw(
         &self,
-        _state: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        draw2d::draw_well_glow(&mut frame, bounds.size());
-        draw2d::draw_figure(&mut frame, bounds.size(), &self.pose, self.rest);
-        vec![frame.into_geometry()]
+        vec![cache.draw(renderer, bounds.size(), self.clone(), |frame| {
+            draw2d::draw_well_glow(frame, bounds.size());
+            draw2d::draw_figure(frame, bounds.size(), &self.pose, self.rest);
+        })]
     }
 }
 
@@ -906,11 +908,11 @@ pub struct Drag {
 }
 
 impl canvas::Program<Message> for Figure3d {
-    type State = Drag;
+    type State = Drawn<Drag, (TractPose, f32, Camera)>;
 
     fn update(
         &self,
-        state: &mut Drag,
+        state: &mut Self::State,
         event: &canvas::Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
@@ -972,27 +974,26 @@ impl canvas::Program<Message> for Figure3d {
 
     fn draw(
         &self,
-        _state: &Drag,
+        state: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        draw2d::draw_well_glow(&mut frame, bounds.size());
-        draw3d::draw_scene(
-            &mut frame,
+        vec![state.cache.draw(
+            renderer,
             bounds.size(),
-            &self.pose,
-            self.camera,
-            self.rest,
-        );
-        vec![frame.into_geometry()]
+            (self.pose.clone(), self.rest, self.camera),
+            |frame| {
+                draw2d::draw_well_glow(frame, bounds.size());
+                draw3d::draw_scene(frame, bounds.size(), &self.pose, self.camera, self.rest);
+            },
+        )]
     }
 
     fn mouse_interaction(
         &self,
-        state: &Drag,
+        state: &Self::State,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {

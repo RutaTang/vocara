@@ -45,8 +45,23 @@ comments) and the files named below; `LICENSE` is the upstream project's
   view), which drew across a scrolled prose field's border and caption.
   An editor whose lines lie inside its clip (most: the clip is its own
   box) draws unmasked, as upstream's did, sparing a window-sized fill of
-  the mask for each editor on each draw.
+  the mask for each editor on each draw. And a frame draws only what
+  changed (`src/layer.rs`): upstream takes every raw text, every canvas
+  drawn without a cache and every effect's layer for changed, and a raw
+  text's place for its whole clip, so that any frame of the app drew nearly
+  the whole window. Raw texts are compared by their buffer, uncached
+  canvases by what they draw, a group by its layers (`same_text`,
+  `Layer::damage_all`), and a raw text takes up its glyphs' box
+  (`src/text.rs`' `ink_bounds`), inside its own clip, which upstream did
+  not hold it to: a label longer than its box ran on past it. With so
+  little drawn again, what upstream's damage leaves out would show: a
+  quad's shadow (`src/engine.rs`' `shadowed`; it was drawn past the clip
+  too), a stroke's outer half (`src/primitive.rs`) and the pixels the
+  damage's edge cuts (`src/lib.rs`, out to whole ones). `Item` and the
+  `tiny_skia` crate are exported for the app's tests of it
+  (`ui/redrawn.rs`).
 - `iced_renderer` 0.14.0 (MIT, <https://github.com/iced-rs/iced>):
+  `src/lib.rs` exports `iced_tiny_skia` as it does `iced_wgpu`, and
   `src/effects.rs` (new) is the `Effects` trait the app's widgets call,
   implemented by both renderers and by the fallback renderer that is
   `iced::Renderer`, and `BackdropFilter`.
@@ -128,6 +143,11 @@ comments) and the files named below; `LICENSE` is the upstream project's
   the editor to a wrapped line's first row while the caret was at its
   end. A forward delete (`Action::Delete`, `src/edit/editor.rs`) marks
   the cursor moved, so the editor scrolls to the caret it leaves in place.
+  A family of the fallback lists is taken at its face nearest the weight
+  asked for (`src/font/fallback/mod.rs`): upstream passed over a family
+  without a face of that very weight for any other font that has one, so a
+  label in Inter Medium, which has no ♯, took it from a monospaced font
+  ("F ♯ 3").
 
 Moving to a new cosmic-text release: carry the marked lines over (or drop
 the patch if upstream comes to take a face's variation coordinates and to

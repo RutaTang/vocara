@@ -435,8 +435,8 @@ pub struct TechniqueDetailViewModel {
     /// instant and a changed reference recomputes while an unchanged one
     /// doesn't.
     ///
-    /// Byte-budgeted against the app-wide analysis budget, and disposed with
-    /// this view model: each entry carries a whole spectrogram (a 10-minute
+    /// Byte-budgeted against the app-wide analysis budget, which it leaves
+    /// with the page ([`Self::let_go`]): each entry carries a whole spectrogram (a 10-minute
     /// reference is ~44 MB of it), so an unbounded map pinned every example
     /// the user opened for as long as the screen lived, on top of whatever
     /// the practice screen was holding.
@@ -1732,10 +1732,8 @@ impl TechniqueDetailViewModel {
         let landed = match result {
             Ok(result) => {
                 // The screen can be gone by now (analysis outlives a quick
-                // back-out); its cache has left the shared analysis budget and
-                // nothing will read these latches again. The cache drops the
-                // write on its own, so this is about not doing pointless work,
-                // not about correctness.
+                // back-out): its cache leaves the shared analysis budget, and
+                // nothing will read these latches again.
                 if self.disposed {
                     self.end_reference_analysis(&path);
                     return;
@@ -2672,9 +2670,9 @@ impl TechniqueDetailViewModel {
     // --- Teardown ---------------------------------------------------------------------
 
     /// The page is gone (Dart's `dispose`): later notifies are no-ops, the
-    /// recorder is torn down, the analysis cache leaves the shared budget,
-    /// and the returned jobs clean up what the page leaves (run them with
-    /// [`Job::detach`]). Idempotent.
+    /// recorder is torn down, and the returned jobs clean up what the page
+    /// leaves (run them with [`Job::detach`]). Its analyses stay for its
+    /// picture, until [`Self::let_go`]. Idempotent.
     pub fn dispose(&mut self) -> Next {
         let mut next = Next::default();
         if self.disposed {
@@ -2688,10 +2686,6 @@ impl TechniqueDetailViewModel {
         // start is invalidated and arms nothing) and unregisters the quit
         // finalizer.
         self.recorder.dispose();
-        // The analysis budget is app-wide, so a cache that never leaves it
-        // keeps this technique's references resident for the life of the
-        // process.
-        self.ref_cache.dispose();
         // Clean up an abandoned practice take (Stop never pressed before
         // leaving).
         if let Some(path) = self.practice_temp_path.clone() {
@@ -2725,6 +2719,13 @@ impl TechniqueDetailViewModel {
             );
         }
         next
+    }
+
+    /// The page, disposed, is drawn no more: its analyses leave the shared
+    /// budget. The budget is app-wide, so a cache that never leaves it keeps
+    /// this technique's references resident for the life of the process.
+    pub fn let_go(&mut self) {
+        self.ref_cache.dispose();
     }
 
     /// Deletion of an example file the user gave up (Dart's

@@ -1193,11 +1193,10 @@ impl Screen for SongPracticeDetailScreen {
     }
 
     /// The page left the stack: a drag whose release will never come is
-    /// committed, the view model disposed (recording first, an in-flight
-    /// separation cancelled, the engine detached and disposed), and the
-    /// cached spectrogram images let go. What the view model still has in
-    /// flight, and the files of a drop still to import, keep the page
-    /// lingering.
+    /// committed, and the view model disposed (recording first, an in-flight
+    /// separation cancelled, the engine detached and disposed). What the
+    /// view model still has in flight, and the files of a drop still to
+    /// import, keep the page lingering.
     fn dispose(&mut self, _services: &Services) {
         if self.disposed {
             return;
@@ -1214,12 +1213,17 @@ impl Screen for SongPracticeDetailScreen {
         self.awaiting
             .retain(|_, a| matches!(a, Awaited::Drop(_) | Awaited::LyricsFile));
         self.snacks = SnackQueue::new();
+        // The commits' saves land on the lingering page.
+        self.teardown = step.work;
+    }
+
+    /// The page has slid out: its analyses and their images go.
+    fn let_go(&mut self) {
+        self.vm.let_go();
         self.voiceprint.clear();
         self.vocal_tract.clear();
         self.lane_images.clear();
         release_spectrogram_images();
-        // The commits' saves land on the lingering page.
-        self.teardown = step.work;
     }
 
     /// The snack bar showing, for the time it has left; it replaced the

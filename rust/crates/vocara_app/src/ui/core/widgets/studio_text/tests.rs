@@ -528,3 +528,63 @@ fn a_middle_cut_keeps_whole_words_and_numbers_where_it_can() {
     // At two words' ends, but with no room for their spaces.
     assert_eq!(cut("Bus one two", 7), "Bu\u{2026}two");
 }
+
+// "Émission claire" with room for a letter read "…e", its É wider than half
+// of it, beside a note's "Lif…".
+#[test]
+fn a_middle_cut_with_little_room_keeps_the_first_letter() {
+    let widths = [7.0, 5.0, 5.0, 4.0];
+    let clusters: Vec<_> = widths
+        .into_iter()
+        .enumerate()
+        .map(|(i, width)| (i, i + 1, width))
+        .collect();
+    let cut = |room: f32| middle_cut("Elle", &clusters, room);
+    assert_eq!(cut(6.0), (0, 4), "none of it");
+    assert_eq!(cut(10.0), (1, 4));
+    assert_eq!(cut(11.0), (1, 3));
+}
+
+// Inter has no sharp, and what font it came from was the luck of the weight:
+// a note's name in Medium ("F ♯ 3", spread out) took it from a monospaced
+// font, the only one on the machine with a Medium that has one.
+#[test]
+fn a_character_the_font_lacks_comes_from_the_listed_font_at_every_weight() {
+    use cosmic_text::fontdb::{Database, FaceInfo, Language, Source, Style, Weight};
+    use cosmic_text::{Fallback, PlatformFallback};
+
+    let mut fonts = Database::new();
+    // The icons' font has no letters; Inter plays the two that have.
+    let mut add = |bytes: &'static [u8], family: &str, weight: u16| {
+        let [id] = fonts.load_font_source(Source::Binary(Arc::new(bytes)))[..] else {
+            panic!("one face");
+        };
+        let face = fonts.face(id).expect("just loaded").clone();
+        fonts.remove_face(id);
+        fonts.push_face_info(FaceInfo {
+            families: vec![(family.into(), Language::English_UnitedStates)],
+            weight: Weight(weight),
+            style: Style::Normal,
+            ..face
+        })
+    };
+    let icons = crate::ui::core::icons::FONT_BYTES;
+    add(icons, "Icons", 400);
+    add(icons, "Icons", 500);
+    let first = PlatformFallback.common_fallback()[0];
+    let listed = add(font::FACES[0], first, 400);
+    add(font::FACES[0], "Another", 500);
+    let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), fonts);
+
+    let icons = iced::Font::with_name("Icons");
+    for weight in [iced::font::Weight::Normal, iced::font::Weight::Medium] {
+        let of = iced::Font { weight, ..icons };
+        let laid = lay_out(&mut fonts, &spec("A", 12.0, of), Size::INFINITE);
+        let from: Vec<_> = laid
+            .buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs.iter().map(|g| g.font_id))
+            .collect();
+        assert_eq!(from, [listed], "{weight:?}");
+    }
+}

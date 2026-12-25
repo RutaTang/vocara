@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::border::Radius;
-use iced::widget::canvas::{self, Frame, Geometry, Path};
+use iced::widget::canvas::{self, Geometry, Path};
 use iced::widget::{button, canvas as canvas_widget, column, container, hover, row, stack, Space};
 use iced::{
     mouse, Color, Element, Length, Padding, Point, Rectangle, Renderer, Shadow, Size, Theme, Vector,
@@ -33,10 +33,11 @@ use vocara_model::models::practice_summary::{PracticePreview, PracticeSummary, P
 use vocara_model::util::dart_date_time::DateTime;
 
 use crate::ui::core::icons::Icon;
-use crate::ui::core::theme::{alpha, bare_button, boxed, font, type_scale, Studio};
+use crate::ui::core::theme::{alpha, bare_button, boxed, font, radius, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::controls::icon_button;
 use crate::ui::core::widgets::material_tooltip::name_tooltip;
+use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::song_practice_detail::widgets::mixer_shared::{Opens, PopupMenu};
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
@@ -338,24 +339,29 @@ fn band<'a, M: 'a>(
         .map(|p| p.length_ms)
         .filter(|ms| *ms > 0)
     {
+        // On a badge: a take that runs to the end has its waveform there,
+        // and the bare digits could not be read on it.
+        let badge = container(
+            studio_text(length_label(length))
+                .size(type_scale::AXIS)
+                .line_height(iced::Pixels(12.0))
+                .tabular()
+                .color(Studio::TEXT_SECONDARY),
+        )
+        .padding([1, 5])
+        .style(|_| boxed(Some(alpha(Studio::WELL, 0.85)), radius::SMALL, None));
         layers = layers.push(
-            container(
-                studio_text(length_label(length))
-                    .size(type_scale::AXIS)
-                    .line_height(iced::Pixels(12.0))
-                    .tabular()
-                    .color(Studio::TEXT_FAINT),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding(Padding {
-                top: 0.0,
-                right: 8.0,
-                bottom: 6.0,
-                left: 0.0,
-            })
-            .align_x(Horizontal::Right)
-            .align_y(Vertical::Bottom),
+            container(badge)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(Padding {
+                    top: 0.0,
+                    right: 5.0,
+                    bottom: 5.0,
+                    left: 0.0,
+                })
+                .align_x(Horizontal::Right)
+                .align_y(Vertical::Bottom),
         );
     }
     layers.into()
@@ -364,6 +370,7 @@ fn band<'a, M: 'a>(
 /// The band's waveform: a filled, symmetric peak envelope over a faint
 /// centre line, each level scaled to the loudest (which reaches 26 px
 /// either side of the middle of the 60 px area), never thinner than 0.4.
+#[derive(Clone, PartialEq)]
 struct Waveform {
     peaks: Vec<f32>,
     color: Color,
@@ -374,44 +381,44 @@ const ENVELOPE: f32 = 26.0;
 const LEAST: f32 = 0.4;
 
 impl<M> canvas::Program<M> for Waveform {
-    type State = ();
+    type State = KeyedCache<Self>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let mid = (bounds.height / 2.0).round();
-        frame.fill_rectangle(
-            Point::new(0.0, mid - 0.5),
-            Size::new(bounds.width, 1.0),
-            Studio::BORDER_SUBTLE,
-        );
-        let loudest = self.peaks.iter().copied().fold(0.0f32, f32::max);
-        if self.peaks.len() >= 2 && loudest > 0.0 {
-            let step = bounds.width / (self.peaks.len() - 1) as f32;
-            let half = |v: f32| (v / loudest * ENVELOPE).max(LEAST);
-            let envelope = Path::new(|b| {
-                for (i, v) in self.peaks.iter().enumerate() {
-                    let p = Point::new(i as f32 * step, mid - half(*v));
-                    if i == 0 {
-                        b.move_to(p);
-                    } else {
-                        b.line_to(p);
+        vec![cache.draw(renderer, bounds.size(), self.clone(), |frame| {
+            let mid = (bounds.height / 2.0).round();
+            frame.fill_rectangle(
+                Point::new(0.0, mid - 0.5),
+                Size::new(bounds.width, 1.0),
+                Studio::BORDER_SUBTLE,
+            );
+            let loudest = self.peaks.iter().copied().fold(0.0f32, f32::max);
+            if self.peaks.len() >= 2 && loudest > 0.0 {
+                let step = bounds.width / (self.peaks.len() - 1) as f32;
+                let half = |v: f32| (v / loudest * ENVELOPE).max(LEAST);
+                let envelope = Path::new(|b| {
+                    for (i, v) in self.peaks.iter().enumerate() {
+                        let p = Point::new(i as f32 * step, mid - half(*v));
+                        if i == 0 {
+                            b.move_to(p);
+                        } else {
+                            b.line_to(p);
+                        }
                     }
-                }
-                for (i, v) in self.peaks.iter().enumerate().rev() {
-                    b.line_to(Point::new(i as f32 * step, mid + half(*v)));
-                }
-                b.close();
-            });
-            frame.fill(&envelope, self.color);
-        }
-        vec![frame.into_geometry()]
+                    for (i, v) in self.peaks.iter().enumerate().rev() {
+                        b.line_to(Point::new(i as f32 * step, mid + half(*v)));
+                    }
+                    b.close();
+                });
+                frame.fill(&envelope, self.color);
+            }
+        })]
     }
 }
 
@@ -806,6 +813,41 @@ mod tests {
         let mut window = Frames::new(Size::new(262.0, HEIGHT));
         window.frame(card(&p, None), &[], Instant::now());
         assert!(near(window.pixel(Point::new(100.0, 30.0)), Studio::WELL));
+    }
+
+    // A song whose take runs to the end has its waveform under the length.
+    #[test]
+    fn the_length_reads_over_a_waveform_that_runs_to_the_end() {
+        use crate::ui::core::widgets::animated::testing::Frames;
+        use iced::time::Instant;
+
+        let mut loud = preview("P1");
+        loud.peaks = vec![1.0; 128];
+        let size = Size::new(262.0, HEIGHT);
+        let mut window = Frames::new(size);
+        window.frame(card(&summary(2, 1, true), Some(&loud)), &[], Instant::now());
+        let label = iced_test::Simulator::with_size(
+            settings(),
+            size,
+            card(&summary(2, 1, true), Some(&loud)),
+        )
+        .find(length_label(loud.length_ms).as_str())
+        .expect("the length")
+        .bounds();
+        // The digits' brightest pixel against each one around them.
+        let rows = || (0..label.height as usize).map(|y| label.y + y as f32 + 0.5);
+        let columns = || (0..label.width as usize).map(|x| label.x + x as f32 + 0.5);
+        let digits = rows()
+            .flat_map(|y| columns().map(move |x| Point::new(x, y)))
+            .map(|at| window.pixel(at))
+            .max_by(|a, b| a.relative_luminance().total_cmp(&b.relative_luminance()))
+            .expect("pixels");
+        for y in rows() {
+            for x in [label.x - 2.0, label.x + label.width + 2.0] {
+                let around = window.pixel(Point::new(x, y));
+                assert!(digits.relative_contrast(around) >= 4.5, "at {x}, {y}");
+            }
+        }
     }
 
     #[test]

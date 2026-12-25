@@ -5,12 +5,15 @@
 //! lasting. Each screen is run here as the run loop runs it, until nothing
 //! is asked for any more; the song page, over the native engine and with
 //! everything it can show switched on, in its own tests
-//! (`song_practice_detail_screen::tests::at_rest`).
+//! (`song_practice_detail_screen::tests::at_rest`). Then it is drawn once
+//! more, as it is while a spinner turns on it: nothing else may cost
+//! anything (`ui::redrawn`).
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
+use iced::advanced::graphics::text::font_system;
 use iced::advanced::subscription::{self, into_recipes};
 use iced::futures::{stream, StreamExt};
 use iced::time::Instant;
@@ -27,7 +30,9 @@ use crate::app::{App, Boot, LibraryEvent, Message};
 use crate::router;
 use crate::services::Services;
 use crate::ui::core::widgets::animated::testing::Frames;
+use crate::ui::core::widgets::studio_text::testing::LAID_OUT;
 use crate::ui::home::testing::run_task;
+use crate::ui::redrawn::{drawn_anew, Surface};
 use crate::ui::settings::settings_screen;
 use crate::ui::technique_library::widgets::technique_detail_screen;
 
@@ -63,15 +68,50 @@ pub(crate) trait Shown {
 pub(crate) struct Window<T> {
     pub shown: T,
     frames: Frames,
+    surface: Surface,
     at: Instant,
 }
+
+/// The windows' size.
+const SIZE: Size = Size::new(1440.0, 900.0);
 
 impl<T: Shown> Window<T> {
     pub fn over(shown: T) -> Self {
         Self {
             shown,
-            frames: Frames::new(Size::new(1440.0, 900.0)),
+            frames: Frames::new(SIZE),
+            surface: Surface::new(SIZE),
             at: Instant::now(),
+        }
+    }
+
+    /// Fails if a frame of the window drawn over what it showed before,
+    /// where they differ, is not the frame drawn whole; or if one after it,
+    /// of the very same window (as a spinner's next frame draws all it
+    /// shows with it), draws, cuts into triangles or shapes a thing again.
+    pub fn draws_nothing_again(&mut self, what: &str) {
+        // A font another test loads meanwhile has every label shaped again:
+        // such a frame does not count.
+        let fonts = || font_system().read().expect("the fonts").version();
+        loop {
+            let loaded = fonts();
+            self.at = self.at.max(Instant::now());
+            self.frames.record(self.shown.view(), self.at);
+            self.surface.draw(&mut self.frames);
+            self.frames.shoot();
+            let apart = self.surface.unlike(self.frames.pixels());
+            assert_eq!(apart, None, "{what}: not as drawn whole");
+            let shaped = LAID_OUT.get();
+            self.frames.record(self.shown.view(), self.at);
+            let shaped = LAID_OUT.get() - shaped;
+            let drew = self.surface.draw(&mut self.frames);
+            if fonts() != loaded {
+                continue;
+            }
+            assert_eq!(drew, [], "{what}: drawn again");
+            assert_eq!(drawn_anew(&mut self.frames), [], "{what}: cut again");
+            assert_eq!(shaped, 0, "{what}: labels shaped again");
+            return;
         }
     }
 
@@ -238,6 +278,7 @@ fn every_page_rests_as_opened() {
     ] {
         let mut window = open(&library, &start);
         assert_eq!(window.settle(&start), Rest::Still, "{start}");
+        window.draws_nothing_again(&start);
     }
 }
 
@@ -251,6 +292,7 @@ fn a_technique_being_edited_and_the_licenses_rest() {
         technique_detail_screen::Message::Edit,
     ));
     assert_eq!(window.settle("edited"), Rest::Still);
+    window.draws_nothing_again("edited");
 
     let mut window = open(&library, "/settings");
     let (id, _) = window.shown.top().expect("running");
@@ -259,4 +301,5 @@ fn a_technique_being_edited_and_the_licenses_rest() {
         settings_screen::Message::OpenLicenses,
     ));
     assert_eq!(window.settle("the licenses"), Rest::Still);
+    window.draws_nothing_again("the licenses");
 }

@@ -226,10 +226,12 @@ Line height 16 px for 11–12 px text unless noted.
 - **Cards** (library, technique library): radius 8, `SURFACE` with an inset
   `BORDER` outline; hover `#1C1C21` with `#3A3A43` and a soft shadow. A
   library card has a 76 px `#0F0F12` band with the project's waveform in its
-  colour (or "No recordings yet") and its length, then the title (13 px
-  semibold) and a meta row (11 px: "Backing · 3 takes · 4 notes" in
-  `TEXT_SECONDARY`, a relative date in `TEXT_FAINT`: Today, Yesterday,
-  "Nov 24", then "Nov 24, 2025" in another year).
+  colour (or "No recordings yet") and its length (10 px `TEXT_SECONDARY` on
+  a badge of the band's colour at 85 %, which it can be read on over the
+  waveform), then the title (13 px semibold) and a meta row (11 px:
+  "Backing · 3 takes · 4 notes" in `TEXT_SECONDARY`, a relative date in
+  `TEXT_FAINT`: Today, Yesterday, "Nov 24", then "Nov 24, 2025" in another
+  year).
 - **Dialogs, menus, tooltips**: `SURFACE` cards radius 10 (menus 8), inset
   `BORDER_STRONG` outline, a soft shadow; titles 13 px semibold; field
   labels sentence case 11 px `TEXT_SECONDARY`; buttons right-aligned:

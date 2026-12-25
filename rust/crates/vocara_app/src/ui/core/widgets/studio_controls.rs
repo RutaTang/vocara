@@ -29,7 +29,7 @@ use iced::advanced::text::LineHeight;
 use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{renderer, Renderer as _, Widget};
 use iced::alignment::Horizontal;
-use iced::widget::canvas::{self, Frame, Geometry, LineCap, Path, Stroke};
+use iced::widget::canvas::{self, Geometry, LineCap, Path, Stroke};
 use iced::widget::{button, canvas as canvas_widget, column, container};
 use iced::{
     mouse, Background, Border, Color, Element, Event, Font, Length, Point, Rectangle, Renderer,
@@ -41,6 +41,7 @@ use super::controls::with_reset_hint;
 use super::each::each;
 use super::gesture::{pointer, tap_time, Gesture, PanDoubleTap};
 use super::material_tooltip::material_tooltip;
+use super::painter::{color_key, Drawn, KeyedCache};
 use super::studio_text::{self, studio_text};
 use super::wrap::Wrap;
 use crate::ui::core::icons::{self, Icon};
@@ -243,11 +244,11 @@ const KNOB_CAP: Color = Color::from_rgb8(0x20, 0x20, 0x26);
 const KNOB_RIM: Color = Color::from_rgb8(0x34, 0x34, 0x3D);
 
 impl<M> canvas::Program<M> for PanKnobPainter {
-    type State = ();
+    type State = KeyedCache<(f64, [u32; 4])>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
@@ -255,50 +256,55 @@ impl<M> canvas::Program<M> for PanKnobPainter {
     ) -> Vec<Geometry> {
         use iced::widget::canvas::path::Arc;
         use iced::Radians;
-        let mut frame = Frame::new(renderer, bounds.size());
-        let unit = bounds.width.min(bounds.height) / 26.0;
-        let c = Point::new(bounds.width / 2.0, bounds.height / 2.0);
-        let arc = |from: f32, to: f32| {
-            Path::new(|b| {
-                b.arc(Arc {
-                    center: c,
-                    radius: 10.0 * unit,
-                    start_angle: Radians(from),
-                    end_angle: Radians(to),
-                });
-            })
-        };
-        let line = |color: Color, width: f32| {
-            Stroke::default()
-                .with_color(color)
-                .with_width(width * unit)
-                .with_line_cap(LineCap::Round)
-        };
-        // Angles from the +x axis, clockwise on screen: the top is -90°.
-        let top = -std::f32::consts::FRAC_PI_2;
-        let sweep = 0.75 * std::f32::consts::PI;
-        frame.stroke(
-            &arc(top - sweep, top + sweep),
-            line(Studio::CONTROL_ACTIVE, 2.2),
-        );
-        let value = self.value.clamp(-1.0, 1.0) as f32;
-        if value.abs() >= 0.01 {
-            let to = top + value * sweep;
-            let (from, to) = if value < 0.0 { (to, top) } else { (top, to) };
-            frame.stroke(&arc(from, to), line(self.accent, 2.2));
-        }
-        let cap = Path::circle(c, 6.5 * unit);
-        frame.fill(&cap, KNOB_CAP);
-        frame.stroke(
-            &cap,
-            Stroke::default().with_color(KNOB_RIM).with_width(unit),
-        );
-        let dir = pan_indicator(self.value);
-        frame.stroke(
-            &Path::line(c, c + dir * (5.5 * unit)),
-            line(Studio::TEXT_PRIMARY, 1.6),
-        );
-        vec![frame.into_geometry()]
+        vec![cache.draw(
+            renderer,
+            bounds.size(),
+            (self.value, color_key(self.accent)),
+            |frame| {
+                let unit = bounds.width.min(bounds.height) / 26.0;
+                let c = Point::new(bounds.width / 2.0, bounds.height / 2.0);
+                let arc = |from: f32, to: f32| {
+                    Path::new(|b| {
+                        b.arc(Arc {
+                            center: c,
+                            radius: 10.0 * unit,
+                            start_angle: Radians(from),
+                            end_angle: Radians(to),
+                        });
+                    })
+                };
+                let line = |color: Color, width: f32| {
+                    Stroke::default()
+                        .with_color(color)
+                        .with_width(width * unit)
+                        .with_line_cap(LineCap::Round)
+                };
+                // Angles from the +x axis, clockwise on screen: the top is -90°.
+                let top = -std::f32::consts::FRAC_PI_2;
+                let sweep = 0.75 * std::f32::consts::PI;
+                frame.stroke(
+                    &arc(top - sweep, top + sweep),
+                    line(Studio::CONTROL_ACTIVE, 2.2),
+                );
+                let value = self.value.clamp(-1.0, 1.0) as f32;
+                if value.abs() >= 0.01 {
+                    let to = top + value * sweep;
+                    let (from, to) = if value < 0.0 { (to, top) } else { (top, to) };
+                    frame.stroke(&arc(from, to), line(self.accent, 2.2));
+                }
+                let cap = Path::circle(c, 6.5 * unit);
+                frame.fill(&cap, KNOB_CAP);
+                frame.stroke(
+                    &cap,
+                    Stroke::default().with_color(KNOB_RIM).with_width(unit),
+                );
+                let dir = pan_indicator(self.value);
+                frame.stroke(
+                    &Path::line(c, c + dir * (5.5 * unit)),
+                    line(Studio::TEXT_PRIMARY, 1.6),
+                );
+            },
+        )]
     }
 }
 
@@ -361,11 +367,11 @@ pub fn fader_knob_x(value: f64, width: f32) -> f32 {
 }
 
 impl<M: Clone> canvas::Program<Vec<M>> for Fader<'_, M> {
-    type State = super::controls::SliderGrip;
+    type State = Drawn<super::controls::SliderGrip, f64>;
 
     fn update(
         &self,
-        state: &mut super::controls::SliderGrip,
+        state: &mut Self::State,
         event: &canvas::Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
@@ -411,31 +417,33 @@ impl<M: Clone> canvas::Program<Vec<M>> for Fader<'_, M> {
 
     fn draw(
         &self,
-        _: &super::controls::SliderGrip,
+        state: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        // The level reads at the pointer's x across the whole width
-        // (`fader_value_at`); the knob is drawn there, held inside the ends.
-        let knob = super::controls::KNOB_SMALL;
-        let x = fader_knob_x(self.value, bounds.width);
-        let shown = super::controls::thin_slider_value(x, bounds.width, knob);
-        super::controls::draw_thin_slider(
-            &mut frame,
-            bounds.size(),
-            shown,
-            knob,
-            super::controls::SLIDER_FILL,
-        );
-        vec![frame.into_geometry()]
+        vec![state
+            .cache
+            .draw(renderer, bounds.size(), self.value, |frame| {
+                // The level reads at the pointer's x across the whole width
+                // (`fader_value_at`); the knob is drawn there, held inside the ends.
+                let knob = super::controls::KNOB_SMALL;
+                let x = fader_knob_x(self.value, bounds.width);
+                let shown = super::controls::thin_slider_value(x, bounds.width, knob);
+                super::controls::draw_thin_slider(
+                    frame,
+                    bounds.size(),
+                    shown,
+                    knob,
+                    super::controls::SLIDER_FILL,
+                );
+            })]
     }
 
     fn mouse_interaction(
         &self,
-        _: &super::controls::SliderGrip,
+        _: &Self::State,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {

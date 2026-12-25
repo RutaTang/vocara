@@ -226,6 +226,35 @@ impl Frames {
         moved: bool,
         batch: bool,
     ) -> (bool, Vec<M>) {
+        let ran = self.run_unshot(view, events, wheels, at, moved, batch);
+        self.shoot();
+        ran
+    }
+
+    /// Draws `view` at `at`, its pointer still, for what the renderer holds
+    /// of it: [`Frames::pixels`] shows it only once it is [shot](Self::shoot).
+    pub fn record<'a, M>(&mut self, view: impl Into<Element<'a, M>>, at: Instant) {
+        let _ = self.run_unshot(view, &[], &[], at, false, false);
+    }
+
+    /// Draws all the last frame holds into [`Frames::pixels`].
+    pub fn shoot(&mut self) {
+        self.pixels = self.renderer.screenshot(
+            Size::new(self.size.width as u32, self.size.height as u32),
+            1.0,
+            BACKGROUND,
+        );
+    }
+
+    fn run_unshot<'a, M>(
+        &mut self,
+        view: impl Into<Element<'a, M>>,
+        events: &[Event],
+        wheels: &[Option<Wheel>],
+        at: Instant,
+        moved: bool,
+        batch: bool,
+    ) -> (bool, Vec<M>) {
         // Where the pointer is as the frame's events begin.
         let start = self.cursor;
         if batch {
@@ -273,11 +302,6 @@ impl Frames {
                 text_color: Color::WHITE,
             },
             cursor,
-        );
-        self.pixels = self.renderer.screenshot(
-            Size::new(self.size.width as u32, self.size.height as u32),
-            1.0,
-            BACKGROUND,
         );
         self.cache = ui.into_cache();
         if let user_interface::State::Updated {
@@ -347,6 +371,11 @@ impl Frames {
                 _ => return at,
             }
         }
+    }
+
+    /// The renderer, holding what the last frame drew.
+    pub fn renderer(&mut self) -> &mut Renderer {
+        &mut self.renderer
     }
 
     /// The last frame, drawn, as RGBA rows.

@@ -853,7 +853,6 @@ pub struct VideoControls<'a, M> {
     playback: Playback,
     fullscreen: bool,
     enabled: bool,
-    radius: f32,
     on_command: Box<dyn Fn(Command) -> M + 'a>,
 }
 
@@ -866,7 +865,6 @@ pub fn video_controls<'a, M>(
         playback,
         fullscreen: false,
         enabled: true,
-        radius: 0.0,
         on_command: Box::new(on_command),
     }
 }
@@ -881,13 +879,6 @@ impl<M> VideoControls<'_, M> {
     /// Whether the pointer reaches them (`IgnorePointer(ignoring: !enabled)`).
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
-        self
-    }
-
-    /// The radius of the bottom corners the video is clipped to (the
-    /// gradient follows it).
-    pub fn corner_radius(mut self, radius: f32) -> Self {
-        self.radius = radius;
         self
     }
 
@@ -1499,15 +1490,7 @@ impl<M> VideoControls<'_, M> {
         renderer.fill_quad(
             Quad {
                 bounds,
-                border: Border {
-                    radius: Radius {
-                        top_left: 0.0,
-                        top_right: 0.0,
-                        bottom_right: self.radius,
-                        bottom_left: self.radius,
-                    },
-                    ..Border::default()
-                },
+                border: Border::default(),
                 shadow: Shadow::default(),
                 snap: false,
             },

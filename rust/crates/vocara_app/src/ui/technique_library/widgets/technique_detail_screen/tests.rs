@@ -33,6 +33,7 @@ use crate::ui::core::widgets::confirm_dialog::{self, Dialog, DialogResult};
 use crate::ui::core::widgets::held_modifiers::track;
 use crate::ui::core::widgets::last_press;
 use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+use crate::ui::redrawn::Picture;
 use crate::ui::technique_library::view_model::technique_detail_view_model::tests::support::{
     example, remote, twang, write_file, write_take, FakeMedia, Outcome, Setup, StartMode, ID,
 };
@@ -1939,6 +1940,35 @@ fn of_video(sent: &[Message]) -> Vec<video::Message> {
             other => panic!("not the video's: {other:?}"),
         })
         .collect()
+}
+
+// The players closed as Back was pressed: the video's card shrank to its
+// note, and the page under it jumped up as it slid out.
+#[test]
+fn the_page_slides_out_with_its_players_and_its_form_up() {
+    let mut h = Harness::loaded(Setup::new(audio_and_video()));
+    h.size = Size::new(1200.0, 1400.0);
+    h.send(to_video(video::Message::Play));
+    let at = iced::time::Instant::now();
+    let picture = |h: &Harness| Picture::of(h.screen.view(), h.size, at);
+    let playing = |h: &Harness| h.built().iter().any(|p| p.state().playing);
+    let below = |h: &Harness| h.find("Summary").expect("under them");
+    assert!(playing(&h));
+    let summary = below(&h);
+
+    h.screen.dispose(&h.services);
+    assert!(!playing(&h), "its sound stops at once");
+    assert!(!h.built().iter().any(FakePlayerHandle::disposed));
+    assert_eq!(below(&h), summary, "nothing moves");
+    h.screen.let_go();
+    assert!(h.built().iter().all(FakePlayerHandle::disposed));
+
+    // The editor, left with nothing typed: its form.
+    let mut h = Harness::loaded(Setup::new(audio_and_video()));
+    h.edit();
+    let before = picture(&h);
+    h.screen.dispose(&h.services);
+    assert_eq!(before.unlike(&picture(&h)), None);
 }
 
 /// What a key none of the page's widgets takes sends.
