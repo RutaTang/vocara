@@ -30,8 +30,8 @@ use vocara_services::recording_finalizer::Importing;
 
 use super::shortcuts::{page_shortcuts, Shortcut};
 use super::{
-    ms, selected_track_ref, DropZone, InterpretationAction, Message, OpenMenu, Shown,
-    SongPracticeDetailScreen, DELETE_INTERPRETATION, DROP_ON_A_LANE, FINISHING_SAVE,
+    is_audio_path, ms, selected_track_ref, DropZone, InterpretationAction, Message, OpenMenu,
+    Shown, SongPracticeDetailScreen, DELETE_INTERPRETATION, DROP_ON_A_LANE, FINISHING_SAVE,
     MIN_TIMELINE_HEIGHT, NEW_INTERPRETATION, NOT_LOADED, RENAME_INTERPRETATION, STOP_IMPORTING,
     WAIT_FOR_IMPORT, WAIT_FOR_SAVE, WAIT_FOR_SEPARATION,
 };
@@ -54,7 +54,9 @@ use crate::ui::core::widgets::studio_controls::studio_fader;
 use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::toolbar::window_backdrop;
-use crate::ui::core::widgets::visible_drop_target::{unclaimed_drop, visible_drop_target};
+use crate::ui::core::widgets::visible_drop_target::{
+    drop_highlight, unclaimed_drop, visible_drop_target,
+};
 use crate::ui::core::widgets::waveform_painter::{
     crisp, line_runs, mark_time_label, playhead_x, PlayheadPainter, TimelineGridPainter,
 };
@@ -718,22 +720,9 @@ impl SongPracticeDetailScreen {
         // highlight comes and goes.
         let mut highlighted = stack![row];
         if hover {
-            // The drop target: an accent wash with an inset 1 px accent
-            // outline, its corners a well's.
-            highlighted = highlighted.push(
-                container(Space::new())
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .style(|_| {
-                        boxed(
-                            Some(alpha(Studio::ACCENT, 0.06)),
-                            0.0,
-                            Some(alpha(Studio::ACCENT, 0.6)),
-                        )
-                    }),
-            );
+            highlighted = highlighted.push(drop_highlight());
         }
-        drop_zone(highlighted.into(), zone)
+        self.drop_zone(highlighted.into(), zone)
     }
 
     /// `_row(track)`: the take's `TrackRow`, its fold-out lanes, wrapped in
@@ -969,7 +958,32 @@ impl SongPracticeDetailScreen {
     ) -> Element<'a, Message> {
         let hover = self.drop_hover.as_ref() == Some(&zone);
         let row = hint_row(icon, hint, hover, Message::Browse(zone.clone()));
-        drop_zone(hint_lines(row, playhead), zone)
+        self.drop_zone(hint_lines(row, playhead), zone)
+    }
+
+    /// `_AudioDropZone`: a file drop target with its own hover state, taking
+    /// a drop only where it can be seen (a drop over a dialog, the lyrics
+    /// Focus view, or the dock over a lane scrolled out of view imported
+    /// into that hidden take). It lights up only for audio, and only while
+    /// the song takes an import.
+    fn drop_zone<'a>(
+        &'a self,
+        content: Element<'a, Message>,
+        zone: DropZone,
+    ) -> Element<'a, Message> {
+        let hover_zone = zone.clone();
+        visible_drop_target(content, move |paths| Message::Drop {
+            zone: zone.clone(),
+            paths,
+        })
+        .takes(|path| {
+            is_audio_path(&path.to_string_lossy()) && self.vm.structural_edit_wait().is_none()
+        })
+        .on_hover(move |hover| Message::DropHover {
+            zone: hover_zone.clone(),
+            hover,
+        })
+        .into()
     }
 
     /// `TakesHeader`: the "Vocal takes" section row, with the "New take"
@@ -1722,23 +1736,6 @@ impl<M> canvas::Program<M> for DashedOutline {
         );
         vec![frame.into_geometry()]
     }
-}
-
-/// `_AudioDropZone`: a file drop target with its own hover state, taking a
-/// drop only where it can be seen (a drop over a dialog, the lyrics Focus
-/// view, or the dock over a lane scrolled out of view imported into that
-/// hidden take).
-fn drop_zone(content: Element<'_, Message>, zone: DropZone) -> Element<'_, Message> {
-    let hover_zone = zone.clone();
-    visible_drop_target(content, move |paths| Message::Drop {
-        zone: zone.clone(),
-        paths,
-    })
-    .on_hover(move |hover| Message::DropHover {
-        zone: hover_zone.clone(),
-        hover,
-    })
-    .into()
 }
 
 /// The bus and master rows' height, their 1 px bottom line included.

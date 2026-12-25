@@ -739,6 +739,7 @@ impl<'a> TechniqueMediaSection<'a> {
         // Only where the zone can be seen (see VisibleDropTarget): a drop
         // over a dialog above it added the clip to this technique.
         visible_drop_target(tap, Message::Dropped)
+            .takes(|path| TechniqueMedia::is_supported_media(&path.to_string_lossy()))
             .on_hover(Message::DragHover)
             .enable(enabled)
             .into()

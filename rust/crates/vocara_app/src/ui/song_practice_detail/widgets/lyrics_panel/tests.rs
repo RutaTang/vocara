@@ -185,6 +185,19 @@ fn drop_events(at: Point, paths: &[&str]) -> Vec<Event> {
     events
 }
 
+/// What a drop of `paths` at `at` on `view` asks for, but for the light
+/// while it is dragged there.
+fn drop_on<'a>(
+    ui: &mut PanelUi,
+    view: Element<'a, Message>,
+    at: Point,
+    paths: &[&str],
+) -> Vec<Message> {
+    let mut asked = ui.run(view, drop_events(at, paths));
+    asked.retain(|m| !matches!(m, Message::DropHover(_)));
+    asked
+}
+
 fn space() -> Event {
     press_key(
         keyboard::Key::Named(keyboard::key::Named::Space),
@@ -419,10 +432,8 @@ fn a_drop_while_editing_reseeds_the_editor_with_the_import() {
 
     // The drop lands on the panel's body.
     let dropped = with_data!(vm, data, {
-        ui.run(
-            right_panel(&state, data),
-            drop_events(Point::new(150.0, 400.0), &["/tmp/song.lrc"]),
-        )
+        let at = Point::new(150.0, 400.0);
+        drop_on(&mut ui, right_panel(&state, data), at, &["/tmp/song.lrc"])
     });
     assert_eq!(
         dropped,
@@ -851,10 +862,8 @@ fn a_lyrics_file_dropped_on_the_focus_overlay_is_imported() {
     let mut ui = PanelUi::new(Size::new(900.0, 600.0));
     sync_focus(&mut ui, &mut state, &vm);
     let dropped = with_data!(vm, data, {
-        ui.run(
-            focus_view(&state, data),
-            drop_events(Point::new(450.0, 300.0), &["/tmp/song.lrc"]),
-        )
+        let at = Point::new(450.0, 300.0);
+        drop_on(&mut ui, focus_view(&state, data), at, &["/tmp/song.lrc"])
     });
     assert_eq!(
         dropped,
@@ -875,13 +884,97 @@ fn while_editing_the_focus_overlay_says_why_it_takes_no_drop() {
     let mut ui = PanelUi::new(Size::new(900.0, 600.0));
     sync_focus(&mut ui, &mut state, &vm);
     let dropped = with_data!(vm, data, {
-        ui.run(
-            focus_view(&state, data),
-            drop_events(Point::new(450.0, 300.0), &["/tmp/song.lrc"]),
-        )
+        let at = Point::new(450.0, 300.0);
+        drop_on(&mut ui, focus_view(&state, data), at, &["/tmp/song.lrc"])
     });
     assert_eq!(dropped.len(), 1);
     assert!(matches!(&dropped[0], Message::Toast(t) if t == EXIT_FOCUS_TO_IMPORT));
+}
+
+// The panel showed nothing while a lyrics file was dragged over it, though
+// every other place that takes a drop does.
+#[test]
+fn a_lyrics_file_dragged_over_the_lyrics_lights_them_up() {
+    let mut ui = PanelUi::new(Size::new(900.0, 700.0));
+    let state = LyricsPanelState::new();
+    // The light a drag of `paths` over the lyrics puts on, the panel's or
+    // the Focus view's.
+    let mut lit = |vm: &Vm, paths: &[&str]| {
+        let mut over = drop_events(Point::new(150.0, 400.0), paths);
+        over.truncate(1 + paths.len());
+        over.push(Event::Window(window::Event::FilesHoveredLeft));
+        with_data!(vm, data, {
+            let view = if data.lyrics_focus {
+                focus_view(&state, data)
+            } else {
+                right_panel(&state, data)
+            };
+            ui.run(view, over)
+        })
+    };
+    let on_and_off = vec![Message::DropHover(true), Message::DropHover(false)];
+    let mut focused = Vm::reading(timed(1000));
+    focused.focus = true;
+    let lines = Vm::reading(timed(1000));
+    for vm in [&Vm::reading(Vec::new()), &lines, &Vm::editing(), &focused] {
+        for paths in [&["/a.lrc"][..], &["/a.TXT"], &["/a.wav", "/a.lrc"]] {
+            assert_eq!(lit(vm, paths), on_and_off, "{paths:?}");
+        }
+        // Only for what they take.
+        assert_eq!(lit(vm, &["/a.wav", "/a.pdf"]), []);
+    }
+    // Nor over the editor kept under the Focus view: it takes none there.
+    focused.set_lyrics_mode(LyricsMode::Edit);
+    assert_eq!(lit(&focused, &["/a.lrc"]), []);
+}
+
+#[test]
+fn the_light_washes_the_lyrics_while_it_is_on() {
+    use crate::ui::core::widgets::animated::testing::{near, over, Frames};
+    let vm = Vm::reading(Vec::new());
+    let mut state = LyricsPanelState::new();
+    let mut window = Frames::new(PANEL);
+    let now = std::time::Instant::now();
+    // Beside the empty state's words.
+    let at = Point::new(PANEL_WIDTH / 2.0, PANEL.height - 40.0);
+    let mut shown = |state: &LyricsPanelState| {
+        with_data!(vm, data, {
+            window.frame(right_panel(state, data), &[], now);
+        });
+        window.pixel(at)
+    };
+    let rest = shown(&state);
+    state.drop_hover(true);
+    let lit = shown(&state);
+    let wash = over(alpha(Studio::ACCENT, 0.06), Studio::PANEL);
+    assert!(near(lit, wash) && !near(lit, rest), "{rest:?} to {lit:?}");
+    state.drop_hover(false);
+    assert_eq!(shown(&state), rest);
+}
+
+#[test]
+fn a_drop_of_a_song_and_its_lyrics_imports_the_lyrics() {
+    let vm = Vm::reading(timed(1000));
+    let state = LyricsPanelState::new();
+    let mut ui = PanelUi::new(PANEL);
+    let paths = ["/tmp/song.wav", "/tmp/song.lrc", "/tmp/other.lrc"];
+    let dropped = with_data!(vm, data, {
+        let at = Point::new(150.0, 400.0);
+        drop_on(&mut ui, right_panel(&state, data), at, &paths)
+    });
+    let import = |path: &str| {
+        vec![Message::ImportLyricsFromFile(
+            path.into(),
+            LyricsFileVia::Dropped,
+        )]
+    };
+    assert_eq!(dropped, import("/tmp/song.lrc"));
+    // With none in it, its first file, to be told what to drop instead.
+    let dropped = with_data!(vm, data, {
+        let at = Point::new(150.0, 400.0);
+        drop_on(&mut ui, right_panel(&state, data), at, &paths[..1])
+    });
+    assert_eq!(dropped, import("/tmp/song.wav"));
 }
 
 // Focus opened from the editor showed the saved lyrics, not the edits: a

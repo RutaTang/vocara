@@ -1219,6 +1219,10 @@ impl SongPracticeDetailScreen {
                 return;
             }
             P::ImportLyricsFromFile(path, via) => return self.import_lyrics_file(path, via, step),
+            P::DropHover(hover) => {
+                self.lyrics.drop_hover(hover);
+                return;
+            }
             P::EditorAction(action) => {
                 if let Some(text) = self.lyrics.perform(action) {
                     self.vm.set_lyrics_draft(Some(text));

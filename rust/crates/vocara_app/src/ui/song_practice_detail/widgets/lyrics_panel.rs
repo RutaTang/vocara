@@ -68,7 +68,7 @@
 //! lines to come a light grey; notes and technique markers as cards with a
 //! neutral time pill. Collapsed, a 34 px rail.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -105,12 +105,12 @@ use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip,
 use crate::ui::core::widgets::on_escape::on_escape_in_field;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::text_field::editor::{self as text_editor, text_editor};
-use crate::ui::core::widgets::visible_drop_target::visible_drop_target;
+use crate::ui::core::widgets::visible_drop_target::{drop_highlight, visible_drop_target};
 use crate::ui::core::widgets::waveform_painter::mark_time_label;
 use crate::ui::core::widgets::wrap::Wrap;
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
-    lines_after_edit, lyric_index_at, MarkerName, TechniqueNames, DELETED_TECHNIQUE,
-    LYRICS_FILE_EXTENSIONS,
+    lines_after_edit, lyric_index_at, lyrics_file_extension, MarkerName, TechniqueNames,
+    DELETED_TECHNIQUE, LYRICS_FILE_EXTENSIONS,
 };
 
 #[cfg(test)]
@@ -386,6 +386,9 @@ pub enum Message {
     /// between [`LyricsPanelState::begin_import`] and
     /// [`LyricsPanelState::end_import`].
     ImportLyricsFromFile(PathBuf, LyricsFileVia),
+    /// A lyrics file is dragged over what shows the lyrics, or no longer:
+    /// [`LyricsPanelState::drop_hover`].
+    DropHover(bool),
     /// The editor was used: hand it to [`LyricsPanelState::perform`]; an
     /// edit is `vm.lyricsDraft = text`.
     EditorAction(text_editor::Action),
@@ -567,6 +570,8 @@ pub struct LyricsPanelState {
     sync_list: Option<SyncList>,
     /// The lists scrolling to a revealed line, each from where it was.
     scrolls: Vec<(widget::Id, Implicit<f32>)>,
+    /// A lyrics file is dragged over the tab, or the Focus view.
+    drop_hover: bool,
 }
 
 impl Default for LyricsPanelState {
@@ -649,7 +654,14 @@ impl LyricsPanelState {
             focus_draft: None,
             sync_list: None,
             scrolls: Vec::new(),
+            drop_hover: false,
         }
+    }
+
+    /// A lyrics file is dragged over the tab, or the Focus view, or no
+    /// longer.
+    pub fn drop_hover(&mut self, hover: bool) {
+        self.drop_hover = hover;
     }
 
     /// A reveal found its line at `now`: its list scrolls there from where
@@ -1312,15 +1324,38 @@ fn lyrics_tab<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Elem
             (data.lyrics_mode, data.has_lyrics),
             lyrics_body(state, data),
         );
-        let body = visible_drop_target(body, |paths: Vec<PathBuf>| {
-            // A drop has at least one file.
-            Message::ImportLyricsFromFile(
-                paths.into_iter().next().unwrap_or_default(),
-                LyricsFileVia::Dropped,
-            )
-        });
+        let body = lyrics_drop_target(state, body, None);
         Element::from(column![top, body].width(Length::Fill).height(Length::Fill))
     })
+    .into()
+}
+
+/// `body`, which shows the lyrics, taking a dropped lyrics file, the first
+/// of a drop of several files (another kind is told what to drop instead),
+/// or refusing any with `refusal`. It lights up as the lanes do while such a
+/// file is dragged over it: it showed nothing, alone of the drop places.
+fn lyrics_drop_target<'a>(
+    state: &LyricsPanelState,
+    body: Element<'a, Message>,
+    refusal: Option<&'static str>,
+) -> Element<'a, Message> {
+    let is_lyrics = |path: &Path| lyrics_file_extension(path).is_some();
+    // Always a stack, so the body keeps its widget state as the highlight
+    // comes and goes.
+    let mut lit = stack![body];
+    if state.drop_hover {
+        lit = lit.push(drop_highlight());
+    }
+    visible_drop_target(lit, move |mut paths: Vec<PathBuf>| match refusal {
+        Some(refusal) => Message::Toast(refusal.to_string()),
+        // A drop has at least one file.
+        None => {
+            let first = paths.iter().position(|path| is_lyrics(path)).unwrap_or(0);
+            Message::ImportLyricsFromFile(paths.swap_remove(first), LyricsFileVia::Dropped)
+        }
+    })
+    .takes(move |path| refusal.is_none() && is_lyrics(path))
+    .on_hover(Message::DropHover)
     .into()
 }
 
@@ -2383,18 +2418,10 @@ pub fn lyrics_focus_overlay<'a>(
     .width(Length::Fill)
     .height(Length::Fill)
     .style(fill(Studio::BACKGROUND));
-    let target = visible_drop_target(body, move |paths: Vec<PathBuf>| {
-        // The panel's editor is kept under the overlay with the text it
-        // opened on, and its Save would put that back over the import.
-        if editing {
-            Message::Toast(EXIT_FOCUS_TO_IMPORT.to_string())
-        } else {
-            Message::ImportLyricsFromFile(
-                paths.into_iter().next().unwrap_or_default(),
-                LyricsFileVia::Dropped,
-            )
-        }
-    });
+    // The panel's editor is kept under the overlay with the text it opened
+    // on, and its Save would put that back over the import.
+    let refusal = editing.then_some(EXIT_FOCUS_TO_IMPORT);
+    let target = lyrics_drop_target(state, body.into(), refusal);
     // An opaque layer: nothing beneath it sees the pointer. It lies over
     // the page's toolbar, whose part of the title-bar band stays the
     // window's where nothing in the view takes the press.

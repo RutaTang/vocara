@@ -408,6 +408,18 @@ fn a_drag_over_the_zone_highlights_it() {
 }
 
 #[test]
+fn a_drag_of_nothing_it_can_add_leaves_the_zone_dark() {
+    let page = Page::new(Vec::new());
+    let zone = page.find(&edit, ADD_FIRST).expect("the zone").center();
+    for (path, lit) in [("/a.pdf", 0), ("/a.lrc", 0), ("/a.mov", 1), ("/a.opus", 1)] {
+        let mut ui = page.ui(&edit);
+        ui.point_at(zone);
+        let _ = ui.simulate([IcedEvent::Window(window::Event::FileHovered(path.into()))]);
+        assert_eq!(ui.into_messages().count(), lit, "{path}");
+    }
+}
+
+#[test]
 fn a_tap_on_the_zone_browses_and_adds_what_was_picked() {
     let mut page = Page::new(Vec::new());
     assert_eq!(page.click(&edit, ADD_FIRST), vec![Event::Browse]);
