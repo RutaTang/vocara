@@ -1260,7 +1260,10 @@ fn exits(task: Task<app::Message>) -> bool {
     let Some(mut actions) = iced_test::runtime::task::into_stream(task) else {
         return false;
     };
-    matches!(actions.next().now_or_never(), Some(Some(Action::Exit)))
+    // After what it asks of the widgets first (the keyboard, back to the field
+    // that had it before the question).
+    std::iter::from_fn(|| actions.next().now_or_never().flatten())
+        .any(|action| matches!(action, Action::Exit))
 }
 
 const NOT_SAVED: &str = "Couldn\u{2019}t save your changes.";
