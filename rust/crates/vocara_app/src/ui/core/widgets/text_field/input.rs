@@ -20,7 +20,7 @@ mod editor;
 pub mod scroll;
 
 use iced::advanced::clipboard::{self, Clipboard};
-use iced::advanced::graphics::text::cosmic_text::Affinity;
+use iced::advanced::graphics::text::cosmic_text::{Affinity, LayoutRun};
 use iced::advanced::input_method::{self, InputMethod};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::mouse::{self, click};
@@ -238,8 +238,8 @@ impl<'a, Message: Clone> TextInput<'a, Message> {
         // is not focused (see `scroll`).
         let offset = state.scroll.pixels();
 
-        // The caret to draw over the text, and whether a selection is
-        // drawn.
+        // The caret to draw over the text, and the selection to draw under
+        // it.
         let (caret, selection) = if let Some(focus) = state
             .is_focused
             .as_ref()
@@ -265,25 +265,22 @@ impl<'a, Message: Clone> TextInput<'a, Message> {
                         caret::rect(x, width, 0.0, text_bounds.height, max_x)
                     });
 
-                    (caret, None)
+                    (caret, Vec::new())
                 }
                 cursor::State::Selection { start, end } => {
-                    let left_position = glyph_x(state, start.min(end));
-                    let right_position = glyph_x(state, end.max(start));
+                    let selected = selected(state, start.min(end), end.max(start));
+                    let boxes = selected.into_iter().map(|(left, right)| Rectangle {
+                        x: text_bounds.x + left,
+                        y: text_bounds.y,
+                        width: right - left,
+                        height: text_bounds.height,
+                    });
 
-                    (
-                        None,
-                        Some(Rectangle {
-                            x: text_bounds.x + left_position,
-                            y: text_bounds.y,
-                            width: right_position - left_position,
-                            height: text_bounds.height,
-                        }),
-                    )
+                    (None, boxes.collect())
                 }
             }
         } else {
-            (None, None)
+            (None, Vec::new())
         };
 
         let draw = |renderer: &mut Renderer, viewport| {
@@ -299,11 +296,11 @@ impl<'a, Message: Clone> TextInput<'a, Message> {
                 state.value.raw()
             };
 
-            if let Some(selection) = selection {
+            for bounds in selection.iter().copied() {
                 renderer.with_translation(Vector::new(-offset, 0.0), |renderer| {
                     renderer.fill_quad(
                         renderer::Quad {
-                            bounds: selection,
+                            bounds,
                             ..renderer::Quad::default()
                         },
                         style.selection,
@@ -327,7 +324,7 @@ impl<'a, Message: Clone> TextInput<'a, Message> {
             );
         };
 
-        if selection.is_some() {
+        if !selection.is_empty() {
             renderer.with_layer(text_bounds, |renderer| draw(renderer, *viewport));
         } else {
             draw(renderer, text_bounds);
@@ -1050,6 +1047,14 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                         }
                     }
 
+                    let from_the_right = {
+                        let mut runs = state.value.raw().buffer().layout_runs();
+                        runs.next().is_some_and(|run| run.rtl)
+                    };
+                    let mirrored = mirrored(modified_key).filter(|_| from_the_right);
+                    let modified_key = mirrored.as_ref().unwrap_or(modified_key);
+
+                    // ⌃B and ⌃F go by the text, whichever way it reads.
                     #[cfg(target_os = "macos")]
                     let macos_shortcut = convert_macos_shortcut(key, modifiers);
 
@@ -1905,13 +1910,90 @@ impl operation::TextInput for State {
 }
 
 /// The glyph edge of the text position `index`, in the line's
-/// coordinates.
+/// coordinates: where the letter before it ends, or where the first starts.
 fn glyph_x(state: &State, index: usize) -> f32 {
-    state
-        .value
-        .raw()
-        .grapheme_position(0, index)
-        .map_or(0.0, |position| position.x)
+    let text = state.value.raw();
+    let Some(run) = text.buffer().layout_runs().next().filter(turns) else {
+        return text
+            .grapheme_position(0, index)
+            .map_or(0.0, |position| position.x);
+    };
+    match index.checked_sub(1) {
+        Some(before) => letters(&run).take(before + 1).last().map(|(_, end)| end),
+        None => letters(&run).next().map(|(start, _)| start),
+    }
+    .unwrap_or(0.0)
+}
+
+/// The stretches of the line, left and right edge, that the letters from
+/// `start` up to `end` take: one, or several where words of both directions
+/// stand between the two.
+fn selected(state: &State, start: usize, end: usize) -> Vec<(f32, f32)> {
+    let Some(run) = state.value.raw().buffer().layout_runs().next() else {
+        return Vec::new();
+    };
+    if !turns(&run) {
+        return vec![(glyph_x(state, start), glyph_x(state, end))];
+    }
+    let mut taken: Vec<(f32, f32)> = letters(&run)
+        .skip(start)
+        .take(end - start)
+        .map(|(from, to)| (from.min(to), from.max(to)))
+        .collect();
+    taken.sort_by(|a, b| a.0.total_cmp(&b.0));
+    taken.dedup_by(|next, last| {
+        let touches = next.0 <= last.1 + 0.1; // rounding, no letter is as thin
+        if touches {
+            last.1 = last.1.max(next.1);
+        }
+        touches
+    });
+    taken
+}
+
+/// Whether some of the line reads from the right (Arabic, Hebrew). iced's
+/// `grapheme_position` has every letter start at its left edge, and the
+/// letters follow each other as they are drawn: a caret stood on the wrong
+/// side of its letter, and a selection's end left of its start, which drew
+/// nothing.
+fn turns(run: &LayoutRun<'_>) -> bool {
+    run.glyphs.iter().any(|glyph| glyph.level.is_rtl())
+}
+
+/// The line's letters (graphemes) in the text's order: the edge each starts
+/// at and the one it ends at, its left one in a word read from the right.
+/// Letters drawn as one glyph share its width evenly.
+fn letters<'a>(run: &'a LayoutRun<'a>) -> impl Iterator<Item = (f32, f32)> + 'a {
+    run.text.grapheme_indices(true).filter_map(|(at, _)| {
+        let mut drawn = run
+            .glyphs
+            .iter()
+            .filter(|glyph| (glyph.start..glyph.end).contains(&at));
+        let first = drawn.next()?;
+        let (left, right) = drawn.fold((first.x, first.x + first.w), |(left, right), glyph| {
+            (left.min(glyph.x), right.max(glyph.x + glyph.w))
+        });
+        let shared = &run.text[first.start..first.end];
+        let each = (right - left) / shared.graphemes(true).count().max(1) as f32;
+        let before = shared[..at - first.start].graphemes(true).count() as f32 * each;
+        Some(if first.level.is_rtl() {
+            (right - before, right - before - each)
+        } else {
+            (left + before, left + before + each)
+        })
+    })
+}
+
+/// The arrow key the other way: ← in a name read from the right goes
+/// forward, as it points, in every field of the Mac and in this app's
+/// fields of several lines.
+fn mirrored(key: &keyboard::Key) -> Option<keyboard::Key> {
+    let other = match key.as_ref() {
+        keyboard::Key::Named(key::Named::ArrowLeft) => key::Named::ArrowRight,
+        keyboard::Key::Named(key::Named::ArrowRight) => key::Named::ArrowLeft,
+        _ => return None,
+    };
+    Some(keyboard::Key::Named(other))
 }
 
 /// The text's box.
