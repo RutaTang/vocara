@@ -7,7 +7,7 @@
 use iced::time::Instant;
 use iced::{Element, Point, Rectangle, Renderer, Size};
 use iced_renderer::fallback;
-use iced_renderer::graphics::{damage, Viewport};
+use iced_renderer::graphics::Viewport;
 use iced_renderer::tiny_skia::tiny_skia::{Mask, PixmapMut};
 use iced_renderer::tiny_skia::{self as software, Effect, Item, Layer};
 
@@ -49,7 +49,7 @@ impl Surface {
         let window = Rectangle::with_size(self.size);
         let layers = renderer.layers().to_vec();
         let differs = match &self.layers {
-            Some(last) => damage::group(Layer::damage_all(last, &layers), window),
+            Some(last) => Layer::damaged(last, &layers, window),
             None => vec![window],
         };
         self.layers = Some(layers);
@@ -148,7 +148,7 @@ mod tests {
     use iced::time::Instant;
     use iced::widget::text_editor::{self, Action, Edit};
     use iced::widget::{canvas, column, container, row, text, Space};
-    use iced::{mouse, Color, Element, Length, Pixels, Shadow, Theme, Vector};
+    use iced::{mouse, Color, Element, Length, Padding, Pixels, Shadow, Theme, Vector};
 
     use super::*;
     use crate::ui::core::theme::{type_scale, Studio};
@@ -156,6 +156,7 @@ mod tests {
     use crate::ui::core::widgets::opacity_layer::opacity_layer;
     use crate::ui::core::widgets::studio_hint::spinner;
     use crate::ui::core::widgets::studio_text::studio_text;
+    use crate::ui::random_pages::{self, Page, Random};
 
     const SIZE: Size = Size::new(400.0, 300.0);
 
@@ -346,6 +347,61 @@ mod tests {
                     None,
                     "{letter}, down {down}"
                 );
+            }
+        }
+    }
+
+    // Where a label's place in the list was taken by a chart's title, the
+    // title was drawn again where the label's own place would have it, not
+    // on its chart: it stayed out until something there was drawn again.
+    #[test]
+    fn a_chart_in_place_of_a_label_shows_its_title() {
+        let page = |shown: Element<'static, ()>| {
+            let beside = Space::new().width(40);
+            container(row![beside, shown]).padding(Padding::ZERO.top(120))
+        };
+        let label = || studio_text("Analyzing…").into();
+        let chart = || {
+            canvas(Centered("Sung range", Alignment::Left, Vertical::Top))
+                .width(300)
+                .height(100)
+                .into()
+        };
+        shows_each_as_drawn_whole(
+            "a label, a chart, a label",
+            [label(), chart(), label()].map(|shown| page(shown).into()),
+        );
+    }
+
+    // A canvas moved with the same texts on it had them stay where they were.
+    #[test]
+    fn a_canvas_that_moves_takes_its_text_along() {
+        let at = |down: f32| {
+            let chart = canvas(Centered("Vibrato", Alignment::Left, Vertical::Top));
+            column![Space::new().height(down), chart.width(300).height(100)]
+        };
+        shows_each_as_drawn_whole("moved", [0.0, 60.0, 90.0].map(|down| at(down).into()));
+    }
+
+    // Whatever a page was before, drawn over it where the two differ it
+    // shows what it would drawn whole.
+    #[test]
+    fn random_pages_drawn_over_one_another_are_those_drawn_whole() {
+        for seed in 0..60 {
+            let mut random = Random::new(seed);
+            let mut page = Page::new(&mut random);
+            let mut frames = Frames::in_software(random_pages::SIZE);
+            let mut surface = Surface::new(random_pages::SIZE);
+            for turned in 0..12 {
+                frames.record(page.view(), Instant::now());
+                surface.draw(&mut frames);
+                frames.shoot();
+                let unlike = surface.unlike(frames.pixels());
+                assert_eq!(
+                    unlike, None,
+                    "page {seed}, turned {turned} times: {page:#?}"
+                );
+                page.turn(&mut random);
             }
         }
     }

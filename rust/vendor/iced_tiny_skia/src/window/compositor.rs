@@ -1,6 +1,5 @@
 use crate::core::{Color, Rectangle, Size};
 use crate::graphics::compositor::{self, Information};
-use crate::graphics::damage;
 use crate::graphics::error::{self, Error};
 use crate::graphics::{self, Shell, Viewport};
 use crate::{Layer, Renderer, Settings};
@@ -173,12 +172,16 @@ pub fn present(
         }
     };
 
+    // vocara: the regions told apart in `Layer::damaged`, as the app's tests
+    // of them take them.
+    let window = Rectangle::with_size(viewport.logical_size());
     let damage = last_layers
         .and_then(|last_layers| {
-            (surface.background_color == background_color)
-                .then(|| Layer::damage_all(last_layers, renderer.layers()))
+            (surface.background_color == background_color).then(|| {
+                Layer::damaged(last_layers, renderer.layers(), window)
+            })
         })
-        .unwrap_or_else(|| vec![Rectangle::with_size(viewport.logical_size())]);
+        .unwrap_or_else(|| vec![window]);
 
     if damage.is_empty() {
         if let Some(last_layers) = last_layers {
@@ -187,11 +190,6 @@ pub fn present(
     } else {
         surface.layer_stack.push_front(renderer.layers().to_vec());
         surface.background_color = background_color;
-
-        let damage = damage::group(
-            damage,
-            Rectangle::with_size(viewport.logical_size()),
-        );
 
         let mut pixels = tiny_skia::PixmapMut::from_bytes(
             bytemuck::cast_slice_mut(&mut buffer),

@@ -50,8 +50,8 @@ comments) and the files named below; `LICENSE` is the upstream project's
     anyway, no new crate).
 - `iced_tiny_skia` 0.14.1 (MIT, <https://github.com/iced-rs/iced>): the
   effects' layers: `src/effect.rs` (new; with `HardClip` and `PixelBox`,
-  public for `iced_wgpu`), `src/layer.rs` (`Layer::effect`, redrawn whole
-  in the damage), `src/lib.rs` (the same five methods; the drawing loop
+  public for `iced_wgpu`), `src/layer.rs` (`Layer::effect`), `src/lib.rs`
+  (the same five methods; the drawing loop
   moved into `draw_layers`, which draws a group's layers into an offscreen
   pixmap and composites it, or in place and puts back what lies outside
   its clip, and filters backdrops), `src/engine.rs` and `src/geometry.rs`
@@ -70,20 +70,44 @@ comments) and the files named below; `LICENSE` is the upstream project's
   layer for changed, and a raw text's place for its whole clip, so that
   any frame of the app drew nearly the whole window. Raw texts are
   compared by their buffer, uncached canvases by what they draw, a group
-  by its layers (`same_text`, `Layer::damage_all`), and a raw text takes
-  up its glyphs' box (`src/text.rs`' `ink_bounds`), inside its own clip,
-  which upstream did not hold it to: a label longer than its box ran on
-  past it. A paragraph's and an editor's text take up theirs too, where
+  or a clip layer by its layers (`same_text`, `Layer::damage`), a list
+  that grew or shrank from both its ends (`differing`), and a raw text
+  takes up its glyphs' box (`src/text.rs`' `ink_bounds`), inside its own
+  clip, which upstream did not hold it to: a label longer than its box ran
+  on past it. A paragraph's and an editor's text take up theirs too, where
   upstream took their lines' box: a letter shades beside it (a "g" under a
   line as tall as its letters), and that was painted over itself, darker
-  at every change. And a canvas's text that ends or is centered at its
-  point is drawn again on that side of it too (`text_bounds`), where
-  upstream left what it had shown there behind. With so little drawn
-  again, what upstream's damage leaves out would show: a quad's shadow
-  (`src/engine.rs`' `shadowed`; it was drawn past the clip too), a
-  stroke's outer half (`src/primitive.rs`) and the pixels the damage's
-  edge cuts (`src/lib.rs`, out to whole ones). `Item` and the `tiny_skia`
-  crate are exported for the app's tests of it (`ui/redrawn.rs`).
+  at every change.
+
+  With so little drawn again, what upstream's damage gets wrong shows.
+  Each of these left something behind, left something out, or drew over
+  itself, and a test turns random pages into one another to hold what is
+  drawn in parts against the whole (`ui/redrawn.rs`, `ui/random_pages.rs`):
+  - `src/layer.rs`, `Layer::damage`: a text that takes another's place in
+    the list is where its own canvas has it, not where the other's did; two
+    canvases' texts are not the same where one has moved; two paragraphs or
+    editors as large as each other are not for that the same; a canvas's
+    text that ends or is centered at its point is on that side of it too,
+    and one in lines goes on below its bounds (`text_bounds`).
+    `Layer::damaged`: what is less than a point across is drawn too, and a
+    backdrop filter in one go with all it reads.
+  - `src/engine.rs`: a quad's shadow is drawn inside the clip and counts as
+    its place (`shadowed`); a clip holds whole pixels, those whose centers
+    it holds, as wgpu's scissor takes them (`within`); what is drawn beside
+    a part is told by all it may shade: a stroke's sharp corners and square
+    ends, a turned picture's corners, a canvas's text; and the mask is set
+    for what a clip cuts alone (`ClipMask`).
+  - `src/geometry.rs`: a canvas's text is cut to its canvas, as wgpu's.
+  - `src/raster.rs`: a picture lies on its bounds, not on a whole pixel of
+    its own, which drawn large takes up many.
+  - `src/effect.rs`, `HardClip::mask`: the pixels a clip holds are read off
+    the whole shape, whichever of them are asked for.
+  - `src/primitive.rs`: a stroke's outer half; `src/lib.rs`: the pixels the
+    damage's edge cuts, out to whole ones.
+
+  `Item` and the `tiny_skia` crate are exported for the app's tests of it.
+  Upstream cuts nothing `Frame::with_clip` draws to its region, and this
+  only its texts.
 - `iced_renderer` 0.14.0 (MIT, <https://github.com/iced-rs/iced>):
   `src/lib.rs` exports `iced_tiny_skia` as it does `iced_wgpu`, and
   `src/effects.rs` (new) is the `Effects` trait the app's widgets call,
