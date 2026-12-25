@@ -7,7 +7,7 @@ use vocara_store::error::Unwritable;
 use super::confirm_dialog::ConfirmDialog;
 use super::fatal_open_screen::REVEAL_LIBRARY;
 use crate::ui::home::widgets::update_notice::human_size;
-use crate::ui::settings::repair_words::{first_few, mended_words};
+use crate::ui::settings::repair_words::{first_few, mended_words, TO_GO_BACK};
 
 /// The notice at launch over a library that opened with [trouble].
 pub fn trouble_notice(trouble: &LibraryTrouble) -> ConfirmDialog {
@@ -64,9 +64,10 @@ pub fn trouble_notice(trouble: &LibraryTrouble) -> ConfirmDialog {
             let copy = match (&mended.copy, mended.older_versions.is_empty()) {
                 (Some(copy), true) => format!(
                     " The library as it was is in the folder \u{201c}backups\u{201d} in the \
-                     library folder: {copy}."
+                     library folder: {copy}. {TO_GO_BACK}"
                 ),
-                _ => String::new(),
+                (Some(_), false) => format!(" {TO_GO_BACK}"),
+                (None, _) => String::new(),
             };
             (
                 match mended.may_lack {
@@ -158,8 +159,17 @@ mod tests {
         assert_eq!(title, "Your library was damaged");
         let expected = "Vocara\u{2019}s list of your songs and takes was damaged and has been \
                         rebuilt. The library as it was is in the folder \u{201c}backups\u{201d} \
-                        in the library folder: vocara-1-damaged.db. If you miss anything,";
+                        in the library folder: vocara-1-damaged.db. To go back to it, quit \
+                        Vocara, take vocara.db out of the library folder, with vocara.db-wal and \
+                        vocara.db-shm if they are there, and put the copy in its place as \
+                        vocara.db. If you miss anything,";
         assert!(body.starts_with(expected), "{body}");
+        // Also where the copy is named with what it has.
+        let (_, body) = said(&LibraryTrouble::WasDamaged(Mended {
+            older_versions: vec!["the song \u{201c}A\u{201d}".to_string()],
+            ..mended.clone()
+        }));
+        assert_eq!(body.matches(TO_GO_BACK).count(), 1, "{body}");
         let (title, _) = said(&LibraryTrouble::WasDamaged(Mended {
             may_lack: true,
             ..mended

@@ -192,6 +192,13 @@ const IF_YOU_MISS: &str = "If you miss anything in Vocara, choose Cancel, make a
                            library folder, and then restore the folder from a backup, such as \
                            Time Machine.";
 
+/// What to do to go back to a copy of the library. With the other files of the
+/// one there still beside it, SQLite takes what those have for changes to the
+/// copy, and mixes the two.
+pub const TO_GO_BACK: &str = "To go back to it, quit Vocara, take vocara.db out of the library \
+                              folder, with vocara.db-wal and vocara.db-shm if they are there, \
+                              and put the copy in its place as vocara.db.";
+
 /// What a repair does about the rows that damage [changed].
 fn changed_words(changed: &[Changed]) -> Vec<String> {
     let (back, others): (Vec<&Changed>, Vec<&Changed>) =
@@ -374,7 +381,7 @@ pub fn repair_summary(report: &RepairReport) -> String {
     if let Some(copy) = report.backup.as_ref().and_then(|b| b.file_name()) {
         said.push(format!(
             "A copy of the library from before the repair is in the folder \u{201c}backups\u{201d} \
-             in the library folder: {}.",
+             in the library folder: {}. {TO_GO_BACK}",
             copy.to_string_lossy()
         ));
     }
@@ -501,7 +508,9 @@ mod tests {
             repair_summary(&report),
             "Removed 31 clips, 4 notes and 6 markers that belonged to something that was deleted. \
              A copy of the library from before the repair is in the folder \u{201c}backups\u{201d} \
-             in the library folder: vocara-1.db."
+             in the library folder: vocara-1.db. To go back to it, quit Vocara, take vocara.db out \
+             of the library folder, with vocara.db-wal and vocara.db-shm if they are there, and \
+             put the copy in its place as vocara.db."
         );
 
         let one = removes(&[(Removed::Take, 1)], 0, 1);
@@ -669,7 +678,9 @@ mod tests {
              step could be done, so Vocara deletes none of the library\u{2019}s audio files until \
              you have run Repair library again. Not every audio file could be read, so they weren\u{2019}t checked for damage. A copy of the \
              library from before the repair is in the folder \u{201c}backups\u{201d} in the library \
-             folder: vocara-1.db."
+             folder: vocara-1.db. To go back to it, quit Vocara, take vocara.db out of the library \
+             folder, with vocara.db-wal and vocara.db-shm if they are there, and put the copy in \
+             its place as vocara.db."
         );
     }
 
