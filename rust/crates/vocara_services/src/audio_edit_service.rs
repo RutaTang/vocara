@@ -724,13 +724,19 @@ impl AudioEditService {
     /// first is as long to the frame as [`AudioEditService::split_wav`] cuts
     /// it at that time. One that ends a part of a millisecond before or after
     /// it would move the second.
+    ///
+    /// At a rate with no whole number of frames in a millisecond (44.1 kHz),
+    /// it may be a frame off: every cut is rounded to one, so where a take was
+    /// cut more than once, the lengths of its parts add up to a frame beside
+    /// the time they are apart. Joined, they are the take again.
     pub fn splices(first_path: &str, second_path: &str, apart_ms: i64) -> bool {
         let layout = |path| parse_wav_at_path(path).ok().flatten();
         let (Some(a), Some(b)) = (layout(first_path), layout(second_path)) else {
             return false;
         };
-        compatible_for_merge(&a, &b)
-            && a.data_len / a.block_align == frames_at(apart_ms, a.sample_rate)
+        let off = a.data_len / a.block_align - frames_at(apart_ms, a.sample_rate);
+        let rounded = i64::from(a.sample_rate % 1000 != 0);
+        compatible_for_merge(&a, &b) && off.abs() <= rounded
     }
 
     /// Concatenates two WAVs end-to-end ([first_path] then [second_path])

@@ -569,6 +569,67 @@ fn only_wavs_of_one_format_splice() {
 }
 
 #[test]
+fn files_splice_a_frame_apart_only_where_a_millisecond_is_no_whole_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    // 10 ms is 441 frames at 44.1 kHz, and 480 at 48 kHz.
+    for (rate, whole, off) in [(44100, 441i64, 1), (48000, 480, 0)] {
+        for frames in whole - 3..=whole + 3 {
+            let path = path_of(dir.path(), &format!("{rate}-{frames}.wav"));
+            let file = write_wav_mono(&vec![0.1f64; frames as usize], rate);
+            fs::write(&path, file).unwrap();
+            assert_eq!(
+                AudioEditService::splices(&path, &path, 10),
+                (frames - whole).abs() <= off,
+                "{frames} frames at {rate} Hz"
+            );
+        }
+    }
+}
+
+// At 44.1 kHz a cut is at the frame nearest its millisecond, and the parts of
+// a take cut twice were a frame longer or shorter than the time between
+// them: in a quarter of the cuts, two of them stayed two clips.
+#[test]
+fn a_take_split_twice_merges_back_into_the_file_it_was() {
+    for rate in [44100, 48000] {
+        let dir = tempfile::tempdir().unwrap();
+        let edit = service(dir.path());
+        let take = path_of(dir.path(), "take.wav");
+        let tone: Vec<f64> = (0..4000)
+            .map(|i| f64::from(i % 997) / 997.0 - 0.5)
+            .collect();
+        fs::write(&take, write_wav_mono(&tone, rate)).unwrap();
+        let whole = fs::read(&take).unwrap();
+        let split = |path: &str, at| edit.split_wav(PRACTICE, path, at).unwrap();
+        let join = |a: &str, b: &str, apart_ms, what: &str| {
+            assert!(AudioEditService::splices(a, b, apart_ms), "{what}");
+            edit.concat_wav(PRACTICE, a, b).unwrap()
+        };
+        for first in 20..30 {
+            for second in 50..60 {
+                let what = format!("{rate} Hz, cut at {first} and {second} ms");
+                // The later cut made in the second half of the earlier one,
+                // or the earlier in the first half of the later.
+                let halves = split(&take, first);
+                let rest = split(&halves.second_path, second - first);
+                let later = [halves.first_path, rest.first_path, rest.second_path];
+                let halves = split(&take, second);
+                let rest = split(&halves.first_path, first);
+                let earlier = [rest.first_path, rest.second_path, halves.second_path];
+                for [a, b, c] in [later, earlier] {
+                    let front = join(&a, &b, first, &what);
+                    let from_front = join(&front, &c, second, &what);
+                    let back = join(&b, &c, second - first, &what);
+                    let from_back = join(&a, &back, first, &what);
+                    assert!(fs::read(from_front).unwrap() == whole, "{what}");
+                    assert!(fs::read(from_back).unwrap() == whole, "{what}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn ensure_streamable_wav_passes_an_engine_rate_canonical_wav_through_untouched() {
     // No re-encode, no copy.
     let dir = tempfile::tempdir().unwrap();
