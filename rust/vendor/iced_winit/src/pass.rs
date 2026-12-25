@@ -140,8 +140,16 @@ mod tests {
     // that it hands everything in through here is read off its source.
     #[test]
     fn the_run_loop_hands_events_and_frames_in_through_here() {
-        let run_loop: String =
-            include_str!("lib.rs").split_whitespace().collect();
+        // Neither a line commented out nor one that only speaks of it.
+        let code = |source: &str| -> String {
+            source
+                .lines()
+                .filter_map(|line| line.split("//").next())
+                .flat_map(str::split_whitespace)
+                .collect()
+        };
+        assert_eq!(code("a(); // b\n    // c();\n  d();"), "a();d();");
+        let run_loop = code(include_str!("lib.rs"));
         for (once, what) in [
             ("pass::hand_in(interface,&mutbatch,", "a window's events"),
             ("pass::draw(interface,now,unseen,", "a frame"),
@@ -154,8 +162,7 @@ mod tests {
             assert_eq!(run_loop.matches(once).count(), 1, "{what}: {once}");
         }
         assert!(!run_loop.contains("interface.update("), "all else");
-        let window: String =
-            include_str!("window.rs").split_whitespace().collect();
+        let window = code(include_str!("window.rs"));
         let kept = "self.redraw_at=asked(self.redraw_at,redraw_request);";
         assert!(window.contains(kept), "the sooner frame");
     }

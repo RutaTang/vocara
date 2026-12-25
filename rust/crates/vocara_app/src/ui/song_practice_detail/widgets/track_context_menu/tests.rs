@@ -894,6 +894,24 @@ fn a_quick_pick_of_the_first_row_of_a_menu_at_the_pointer_is_taken() {
     assert_eq!(picked(middle, (corner, corner)), [], "a double click's");
     let foot = Point::new(200.0, 560.0);
     assert_eq!(picked(foot, (10.0, 12.0)), [], "pulled up");
+    // Nobody has aimed at a row before the menu is on screen: a second
+    // press as far off, held up by a slow frame, is the double click's.
+    for frames in 0..3 {
+        last_press::forget();
+        let mut window = Frames::new(Size::new(600.0, 600.0));
+        let click = iced_test::simulator::click().collect::<Vec<_>>();
+        let t0 = iced::time::Instant::now();
+        window.point_at(middle);
+        let (_, first) = handled_at(t0, || window.frame_messages(view(false), &click, t0));
+        assert_eq!(first, [Host::Open]);
+        for n in 1..=frames {
+            let _ = window.frame(view(true), &[], t0 + n * 16 * MS);
+        }
+        window.point_at(middle + Vector::new(10.0, 12.0));
+        let second = t0 + 100 * MS;
+        let (_, picked) = handled_at(second, || window.frame_messages(view(true), &click, second));
+        assert_eq!(picked, [], "after {frames} frames of it");
+    }
 }
 
 #[test]

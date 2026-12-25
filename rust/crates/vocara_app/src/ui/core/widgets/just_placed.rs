@@ -30,7 +30,10 @@
 //! A press anywhere else is meant and goes through at once, as does any
 //! once it has settled, or on a control no click put in place (a key's,
 //! however soon after a click, or one there from the start that a test never
-//! drew).
+//! drew). A press it keeps may be one of a run of quick clicks, so it
+//! settles around that one in turn ([`Settle::kept`]): none of the run
+//! reaches it, however long it goes on, and a click after a short pause
+//! does.
 //!
 //! A slow update may hold the double click's second press with the first's
 //! release: both came to the window before it was built again. That press
@@ -283,9 +286,15 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
                 state.before = None;
                 given = mouse::Cursor::Unavailable;
             }
-            // Perhaps a double click's second.
-            Some((pointer, true)) if state.holds(cursor, layout.bounds(), self.menu) => {
+            // Perhaps a double click's second, or one of a run of quick
+            // clicks, which none of it takes: a run on a dialog's Delete
+            // got through to the dialog beneath, and answered that.
+            Some((pointer, true))
+                if state.holds(cursor, layout.bounds(), self.menu)
+                    && !state.settle.settled_at_press() =>
+            {
                 state.kept.push(pointer);
+                state.settle.kept(last, self.settle);
                 shell.capture_event();
                 return;
             }
@@ -521,25 +530,65 @@ mod tests {
     fn a_panels_double_click_is_kept_anywhere_on_what_its_first_put_there() {
         let t0 = Instant::now();
         let settle = settle();
-        let mut window = window();
-        let _ = window.frame(bar(true), &[], t0 - 100 * MS);
-        dialog::refocused(t0);
-        let _ = window.drawn(|| bar(false), t0 + 30 * MS, t0 + 100 * MS);
-        for at in [SAVE, Point::new(280.0, 15.0)] {
+        // Each a window of its own: once the second has come down, a click
+        // elsewhere is no part of that double click.
+        for (at, meant) in [(SAVE, Msg::Delete), (Point::new(280.0, 15.0), Msg::Edit)] {
+            last_press::forget();
+            let mut window = window();
+            let _ = window.frame(bar(true), &[], t0 - 100 * MS);
+            dialog::refocused(t0);
+            let _ = window.drawn(|| bar(false), t0 + 30 * MS, t0 + 100 * MS);
             window.point_at(at);
+            let mut click = |when: Instant| {
+                handled_at(when, || {
+                    window.frame_messages(bar(false), &[press(), release()], when)
+                })
+                .1
+            };
             let second = t0 + 150 * MS;
-            let (_, messages) = handled_at(second, || {
-                window.frame_messages(bar(false), &[press(), release()], second)
+            assert_eq!(click(second), [], "{at:?}");
+            // Settled around it.
+            let next = second + settle + 33 * MS;
+            let _ = window.drawn(|| bar(false), second + 16 * MS, next - MS);
+            let (_, messages) = handled_at(next, || {
+                window.frame_messages(bar(false), &[press(), release()], next)
             });
-            assert_eq!(messages, [], "{at:?}");
+            assert_eq!(messages, [meant]);
         }
-        // Settled.
-        let next = t0 + 30 * MS + settle + 17 * MS;
-        let _ = window.drawn(|| bar(false), t0 + 166 * MS, next - MS);
-        let (_, messages) = handled_at(next, || {
-            window.frame_messages(bar(false), &[press(), release()], next)
-        });
-        assert_eq!(messages, [Msg::Edit]);
+    }
+
+    /// Clicks in quick succession on Save: none reaches the trash that
+    /// took its place, however many, at the system's fastest double-click
+    /// speed too. The third did, an interval after the first. One after a
+    /// short pause does.
+    #[test]
+    fn a_run_of_quick_clicks_reaches_nothing_its_first_put_there() {
+        let run = |apart: Duration| {
+            last_press::forget();
+            let t0 = Instant::now();
+            let mut window = window();
+            let click = [press(), release()];
+            let _ = handled_at(t0, || window.frame(bar(true), &click, t0));
+            let mut last = t0;
+            let mut clicked = |at: Instant| {
+                let _ = window.drawn(|| bar(false), last + 16 * MS, at - MS);
+                last = at;
+                handled_at(at, || window.frame_messages(bar(false), &click, at)).1
+            };
+            for n in 1..=12 {
+                let messages = clicked(t0 + n * apart);
+                assert_eq!(messages, [], "click {n}, {apart:?} apart");
+            }
+            let paused = clicked(t0 + 12 * apart + 400 * MS);
+            assert_eq!(paused, [Msg::Delete], "{apart:?} apart");
+        };
+        for speed in [150, 500, 5000].map(|n| n * MS) {
+            dialog::with_system_interval(speed, || {
+                for apart in [100, 200, 350] {
+                    run(apart * MS);
+                }
+            });
+        }
     }
 
     /// Away from the first click, a quick click is meant: on the other
@@ -576,8 +625,9 @@ mod tests {
             window.frame_messages(bar(false), &[release()], late_at)
         });
         assert!(late.is_empty(), "{late:?}");
-        // The next click there, once it has settled, is the button's.
-        let next = t0 + settle + 200 * MS;
+        // The next click there, once it has settled around that one, is the
+        // button's.
+        let next = kept_at + last_press::RUN_APART + 40 * MS;
         let _ = window.drawn(|| bar(false), late_at + 16 * MS, next - MS);
         let (_, clicked) = handled_at(next, || {
             window.frame_messages(bar(false), &[press(), release()], next)
