@@ -38,7 +38,6 @@ use std::sync::Arc;
 
 use iced::advanced::clipboard::{self, Clipboard};
 use iced::advanced::graphics::text::cosmic_text::{self, Affinity, Buffer, LayoutLine, LineBox};
-use iced::advanced::graphics::text::letters;
 use iced::advanced::input_method::{self, InputMethod};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::mouse;
@@ -246,9 +245,7 @@ impl<'a, Message> TextEditor<'a, Message> {
             // out a line the selection covers none of, so a selection
             // ending at a line's start was shown by the line above, and
             // one of line breaks alone by the field's first line.
-            Selection::Range(_) => {
-                line_of(&internal.editor, internal.editor.cursor().position).unwrap_or((0.0, line))
-            }
+            Selection::Range(_) => caret_box(&internal.editor).unwrap_or((0.0, line)),
         };
         Some(Rectangle {
             y: text_bounds.y + top,
@@ -934,28 +931,17 @@ fn line_box(buffer: &Buffer, line: &LayoutLine) -> LineBox {
     line.line_box(buffer.metrics().line_height, buffer.is_empty_paragraph())
 }
 
-/// Which of a line's visual lines `layout` the text position `column` (a
-/// byte) lies on: the last that starts at or before it (at a wrap, the
-/// line it starts).
-fn visual_line(layout: &[LayoutLine], column: usize) -> usize {
-    layout
-        .iter()
-        .rposition(|line| letters::bytes(&line.glyphs).start <= column)
-        .unwrap_or(0)
-}
-
 /// The right end of the letters of the visual line of `editor` its caret
-/// lies on ([`visual_line`]): its width, or, on a line read from the right,
-/// the right end of what the text wraps in. 0 where the line is not laid
-/// out, and has no caret.
+/// lies on: its width, or, on a line read from the right, the right end of
+/// what the text wraps in. 0 where the line is not laid out, and has no
+/// caret.
 fn caret_line_end(editor: &RendererEditor) -> f32 {
-    let position = editor.cursor().position;
     editor
         .buffer()
         .lines
-        .get(position.line)
+        .get(editor.cursor().position.line)
         .and_then(cosmic_text::BufferLine::layout_opt)
-        .and_then(|layout| layout.get(visual_line(layout, position.column)))
+        .and_then(|layout| layout.get(editor.caret_row()))
         .map_or(0.0, |line| {
             let ends = line.glyphs.iter().map(|glyph| glyph.x + glyph.w);
             ends.fold(line.w, f32::max)
@@ -963,13 +949,14 @@ fn caret_line_end(editor: &RendererEditor) -> f32 {
 }
 
 /// The top (from the text box's) and the height of the visual line of
-/// `editor` that `position` lies on ([`visual_line`]), where the buffer
-/// lays it out, as [`selection`] puts iced's lines: `None` when its line
-/// is not laid out.
-fn line_of(editor: &RendererEditor, position: Position) -> Option<(f32, f32)> {
+/// `editor` that its caret, or its selection's moving end, lies on, where
+/// the buffer lays it out, as [`selection`] puts iced's lines: `None` when
+/// its line is not laid out.
+fn caret_box(editor: &RendererEditor) -> Option<(f32, f32)> {
     let buffer = editor.buffer();
-    let layout = buffer.lines.get(position.line)?.layout_opt()?;
-    let visual = visual_line(layout, position.column);
+    let line = editor.cursor().position.line;
+    let layout = buffer.lines.get(line)?.layout_opt()?;
+    let visual = editor.caret_row();
     let at = layout.get(visual)?;
     let tall =
         |lines: &[LayoutLine]| -> f32 { lines.iter().map(|v| line_box(buffer, v).height).sum() };
@@ -984,10 +971,10 @@ fn line_of(editor: &RendererEditor, position: Position) -> Option<(f32, f32)> {
     };
     let scroll = buffer.scroll();
     let from = scroll.line.min(buffer.lines.len());
-    let above = if position.line >= from {
-        laid_out(&buffer.lines[from..position.line])
+    let above = if line >= from {
+        laid_out(&buffer.lines[from..line])
     } else {
-        -laid_out(&buffer.lines[position.line..from])
+        -laid_out(&buffer.lines[line..from])
     };
     Some((
         above + tall(&layout[..visual]) - scroll.vertical,
@@ -1278,40 +1265,6 @@ impl Content {
     /// The selected text, if any.
     pub fn selection(&self) -> Option<String> {
         self.0.borrow().editor.copy()
-    }
-
-    /// `motion` from the caret as a macOS text view takes it: Up on the
-    /// first visual line goes to the start of the text and Down on the last
-    /// to its end (cosmic-text's leave the caret on that line). Shift
-    /// extends the selection the same way. Any other motion is itself.
-    fn past_the_edge(&self, motion: Motion) -> Motion {
-        let (up, to) = match motion {
-            Motion::Up => (true, Motion::DocumentStart),
-            Motion::Down => (false, Motion::DocumentEnd),
-            other => return other,
-        };
-        let internal = self.0.borrow();
-        let position = internal.editor.cursor().position;
-        let buffer = internal.editor.buffer();
-        let Some(layout) = buffer
-            .lines
-            .get(position.line)
-            .and_then(cosmic_text::BufferLine::layout_opt)
-        else {
-            return motion;
-        };
-        // The visual line the caret is on.
-        let visual = visual_line(layout, position.column);
-        let at_edge = if up {
-            position.line == 0 && visual == 0
-        } else {
-            position.line + 1 >= buffer.lines.len() && visual + 1 >= layout.len()
-        };
-        if at_edge {
-            to
-        } else {
-            motion
-        }
     }
 
     /// Whether its caret is on a line read from the right (Arabic,
@@ -1619,9 +1572,9 @@ impl State {
         }
     }
 
-    /// Moves the caret or the selection by the action `of` makes of the
-    /// content it acts on: `content`'s, through `sink`; or, while an
-    /// undo's or a redo's text waits, the caret it puts back. Published, a
+    /// Moves the caret or the selection by `action`: `content`'s, through
+    /// `sink`; or, while an undo's or a redo's text waits, the caret it
+    /// puts back. Published, a
     /// ⌘A or a ⌥← in the frame of a ⌘Z moved the owner's caret before the
     /// undo's was put back over it, and was lost.
     ///
@@ -1633,16 +1586,15 @@ impl State {
         &mut self,
         content: &Content,
         lay_out: &dyn Fn(&Content),
-        of: impl FnOnce(&Content) -> Action,
+        action: Action,
         sink: Sink<'_, Message>,
         shell: &mut Shell<'_, Message>,
     ) {
         let Some(mut scratch) = self.waiting() else {
-            self.act(content, of(content), sink, shell);
+            self.act(content, action, sink, shell);
             return;
         };
         lay_out(&scratch);
-        let action = of(&scratch);
         scratch.perform(action);
         if let Some(waiting) = &mut self.restore {
             waiting.cursor = scratch.cursor();
@@ -2375,6 +2327,23 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                     }
                     shell.capture_event();
                 }
+                Update::Paragraph(edge, mark) => {
+                    // A key's selection grows by characters, and the view
+                    // around shows where the caret went.
+                    state.granularity = Granularity::Character;
+                    state.schedule(false);
+                    let lay_out = |copy: &Content| self.lay_out_to_caret(copy, renderer);
+                    let from = state.current(self.content, &lay_out);
+                    let mut copy = Content::with_text(&from.text);
+                    copy.move_to(from.cursor);
+                    for action in to_paragraph_edge(copy, edge, mark, &lay_out) {
+                        state.select(self.content, &lay_out, action, sink, shell);
+                    }
+                    if let Some(focus) = &mut state.focus {
+                        focus.updated_at = caret::blink_from();
+                    }
+                    shell.capture_event();
+                }
                 Update::InputMethod(update) => match update {
                     Ime::Toggle(is_open) => {
                         state.preedit = is_open.then(input_method::Preedit::new);
@@ -2471,35 +2440,23 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                             // back, if one waits (`State::select`).
                             Binding::Move(motion) => {
                                 state.schedule(false);
-                                state.select(
-                                    content,
-                                    lay_out,
-                                    |content| Action::Move(content.past_the_edge(motion)),
-                                    sink,
-                                    shell,
-                                );
+                                state.select(content, lay_out, Action::Move(motion), sink, shell);
                             }
                             Binding::Select(motion) => {
                                 state.schedule(false);
-                                state.select(
-                                    content,
-                                    lay_out,
-                                    |content| Action::Select(content.past_the_edge(motion)),
-                                    sink,
-                                    shell,
-                                );
+                                state.select(content, lay_out, Action::Select(motion), sink, shell);
                             }
                             Binding::SelectWord => {
                                 state.schedule(false);
-                                state.select(content, lay_out, |_| Action::SelectWord, sink, shell);
+                                state.select(content, lay_out, Action::SelectWord, sink, shell);
                             }
                             Binding::SelectLine => {
                                 state.schedule(false);
-                                state.select(content, lay_out, |_| Action::SelectLine, sink, shell);
+                                state.select(content, lay_out, Action::SelectLine, sink, shell);
                             }
                             Binding::SelectAll => {
                                 state.schedule(false);
-                                state.select(content, lay_out, |_| Action::SelectAll, sink, shell);
+                                state.select(content, lay_out, Action::SelectAll, sink, shell);
                             }
                             Binding::Insert(c) => {
                                 edit(state, shell, Edit::Insert(c), Kind::Typing);
@@ -2804,6 +2761,132 @@ pub(super) fn command_motion(
     }
 }
 
+/// What a letter with ⌃ held (macOS's Emacs keys, but for [`paragraph_key`])
+/// does in a macOS text view: ⌃B and ⌃F go back and on by the text,
+/// `from_the_right` or not, and ⌃P and ⌃N up and down, with ⇧ marking what
+/// they pass, and ⌃H and ⌃D delete the letter before and after. iced's
+/// editor makes them the keys they are in a one-line field, but goes by the
+/// text of the press first, a control character, which it drops: all but
+/// ⌃H did nothing.
+pub(super) fn emacs_binding<Message>(
+    key: &keyboard::Key,
+    modifiers: keyboard::Modifiers,
+    from_the_right: bool,
+) -> Option<Binding<Message>> {
+    let keyboard::Key::Character(letter) = key.as_ref() else {
+        return None;
+    };
+    let mark = control_held(modifiers)?;
+    let motion = match letter {
+        "b" => across(Edge::Start, from_the_right),
+        "f" => across(Edge::End, from_the_right),
+        "p" => Motion::Up,
+        "n" => Motion::Down,
+        "h" if !mark => return Some(Binding::Backspace),
+        "d" if !mark => return Some(Binding::Delete),
+        _ => return None,
+    };
+    Some(if mark {
+        Binding::Select(motion)
+    } else {
+        Binding::Move(motion)
+    })
+}
+
+/// Whether ⇧ is held with ⌃, if ⌃ is held and nothing else.
+fn control_held(modifiers: keyboard::Modifiers) -> Option<bool> {
+    let shift = modifiers & keyboard::Modifiers::SHIFT;
+    (modifiers - shift == keyboard::Modifiers::CTRL).then_some(!shift.is_empty())
+}
+
+/// An end of a paragraph, the text between two line breaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Edge {
+    Start,
+    End,
+}
+
+/// The end of the caret's paragraph that ⌃A or ⌃E goes to in a macOS text
+/// view, however many rows it takes (⌘← and ⌘→ go to a row's), and whether
+/// ⇧ has it mark the text on the way.
+pub(super) fn paragraph_key(
+    key: &keyboard::Key,
+    modifiers: keyboard::Modifiers,
+) -> Option<(Edge, bool)> {
+    let edge = match key.as_ref() {
+        keyboard::Key::Character("a") => Edge::Start,
+        keyboard::Key::Character("e") => Edge::End,
+        _ => return None,
+    };
+    Some((edge, control_held(modifiers)?))
+}
+
+/// The arrow that goes a letter toward `edge` on a line read
+/// `from_the_right` or not.
+fn across(edge: Edge, from_the_right: bool) -> Motion {
+    if (edge == Edge::Start) != from_the_right {
+        Motion::Left
+    } else {
+        Motion::Right
+    }
+}
+
+/// The moves that take the caret of `from`, a copy of a field's text, to
+/// `edge` of its paragraph, marking the text on the way if `mark`; `lay_out`
+/// lays it out as the field lays out its own. iced has none that goes past
+/// the end of a row: these go a letter into the next row and to that one's
+/// end, row by row. At `edge` already the caret stays there. Without `mark`
+/// they leave marked text from its own start or end, as ↑ and ↓ do.
+pub(super) fn to_paragraph_edge(
+    mut from: Content,
+    edge: Edge,
+    mark: bool,
+    lay_out: &dyn Fn(&Content),
+) -> Vec<Action> {
+    // Laid out anew at each: the line that marked text ends on may read the
+    // other way than the caret's, and be out of view, not laid out yet.
+    let letter = |from: &Content| {
+        lay_out(from);
+        across(edge, from.reads_from_the_right())
+    };
+    let row = match edge {
+        Edge::Start => Motion::Home,
+        Edge::End => Motion::End,
+    };
+    let there = |from: &Content| {
+        let Position { line, column } = from.cursor().position;
+        match edge {
+            Edge::Start => column == 0,
+            Edge::End => from.line(line).is_none_or(|line| column >= line.text.len()),
+        }
+    };
+    let mut moves = Vec::new();
+    let mut go = |from: &mut Content, motion| {
+        let action = if mark {
+            Action::Select(motion)
+        } else {
+            Action::Move(motion)
+        };
+        from.perform(action.clone());
+        moves.push(action);
+    };
+    if !mark && from.cursor().selection.is_some() {
+        let arrow = letter(&from);
+        go(&mut from, arrow);
+    }
+    loop {
+        let before = from.cursor().position;
+        if !there(&from) {
+            let arrow = letter(&from);
+            go(&mut from, arrow);
+        }
+        go(&mut from, row);
+        if there(&from) || from.cursor().position == before {
+            return moves;
+        }
+    }
+}
+
 enum Update<Message> {
     Click(Click),
     Drag(Point),
@@ -2812,6 +2895,8 @@ enum Update<Message> {
     Scroll(f32),
     InputMethod(Ime),
     Binding(Binding<Message>),
+    /// ⌃A or ⌃E on macOS ([`paragraph_key`]).
+    Paragraph(Edge, bool),
     /// ⌘Z (`false`) or ⇧⌘Z (`true`), while it is focused.
     History(bool),
 }
@@ -2918,6 +3003,14 @@ impl<Message> Update<Message> {
                         } else {
                             Binding::Move(motion)
                         });
+                    }
+                    if cfg!(target_os = "macos") {
+                        if let Some((edge, mark)) = paragraph_key(key, *modifiers) {
+                            return Some(Self::Paragraph(edge, mark));
+                        }
+                        if let Some(emacs) = emacs_binding(key, *modifiers, from_the_right) {
+                            return binding(emacs);
+                        }
                     }
                 }
 

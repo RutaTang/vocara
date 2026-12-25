@@ -1425,6 +1425,7 @@ impl SongPracticeDetailScreen {
             queue: audio,
             files: paths.len(),
             landed: 0,
+            shown: false,
             why: not_all.then(|| ONLY_AUDIO.to_string()),
             beside_shown: false,
             imports,
@@ -2368,11 +2369,12 @@ impl SongPracticeDetailScreen {
     }
 
     /// Scrolls to the take `id` just added: by the button, by REC, which
-    /// recorded where nothing showed it, or the first of the files imported
-    /// at once. Once, as it comes, so a scroll of the user's after it stays;
+    /// recorded where nothing showed it, or the first that files imported at
+    /// once make. Once, as it comes, so a scroll of the user's after it stays;
     /// and never under a lane they are dragging.
-    fn take_added(&self, id: &str, step: &mut Step) {
-        let one_is_shown = self.runs.last().is_some_and(|run| run.landed > 0);
+    fn take_added(&mut self, id: &str, step: &mut Step) {
+        let run = self.runs.last_mut();
+        let one_is_shown = run.is_some_and(|run| std::mem::replace(&mut run.shown, true));
         if !self.disposed && !one_is_shown && self.lane_drag.is_none() {
             Self::show_added(id, step);
         }

@@ -1,7 +1,6 @@
 //! Draw text.
 pub mod cache;
 pub mod editor;
-pub mod letters;
 pub mod paragraph;
 
 pub use cache::Cache;
@@ -9,6 +8,8 @@ pub use editor::Editor;
 pub use paragraph::Paragraph;
 
 pub use cosmic_text;
+// vocara: for the caret and the selection of the app's one-line fields.
+pub use cosmic_text::letters;
 
 use crate::core::alignment;
 use crate::core::font::{self, Font};

@@ -565,6 +565,8 @@ struct DropRun {
     /// How many files it was given, and how many of them are in the song.
     files: usize,
     landed: usize,
+    /// Whether the page has scrolled to a take of it: to the first alone.
+    shown: bool,
     /// What the page said last of one that is not.
     why: Option<String>,
     /// Its Accompaniment landed beside the Original, which the lane still

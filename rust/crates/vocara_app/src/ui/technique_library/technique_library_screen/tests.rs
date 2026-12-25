@@ -369,6 +369,25 @@ fn the_grid_keeps_cards_at_most_280_wide() {
     assert_eq!(grid_columns(100.0), (1, 36.0));
 }
 
+/// As in the field it was written in, and as a wrapped one stood already.
+#[test]
+fn a_short_summary_read_from_the_right_stands_at_the_right_of_its_card() {
+    use crate::ui::core::widgets::animated::testing::Frames;
+    let mut window = Frames::new(Size::new(280.0, 150.0));
+    let mut ink = |summary: &str| {
+        let mut technique = stored("Twang", &[]);
+        technique.summary = summary.into();
+        let vm = Harness::library(vec![technique.clone()]).screen.vm;
+        let view = container(card(&technique, &vm)).width(280).height(150);
+        window.frame(view, &[], iced::time::Instant::now());
+        // The rows of the summary, under the name, at both sides.
+        let rows = |from: f32, to: f32| window.ink(Point::new(from, 36.0), Point::new(to, 72.0));
+        (rows(10.0, 60.0) > 0x60, rows(220.0, 270.0) > 0x60)
+    };
+    assert_eq!(ink("Bright"), (true, false));
+    assert_eq!(ink("צליל בהיר"), (false, true));
+}
+
 // The card's tags sit on one row, but a tag too long for it wrapped inside
 // its chip, and the fixed-height card past its cell. Such a tag is cut to
 // the row, and the rest are counted.

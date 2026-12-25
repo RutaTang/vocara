@@ -897,6 +897,22 @@ fn both_ways() -> (Window, Content) {
     (window, content)
 }
 
+/// The row a field of several lines draws its caret on, once, and the
+/// caret's left edge from the left end of the text.
+fn caret_of(window: &Window, why: &dyn std::fmt::Debug) -> (usize, f32) {
+    let drawn: Vec<(usize, f32)> = (0..11)
+        .flat_map(|row| {
+            let y = (LINE_TOP + LINE * (row as f32 + 0.5)) as u32;
+            let drawn = drawn_along(window, y, |pixel| near(pixel, Studio::ACCENT));
+            drawn.into_iter().map(move |(left, _)| (row, left))
+        })
+        .collect();
+    let [caret] = drawn[..] else {
+        panic!("{why:?}: {drawn:?}");
+    };
+    caret
+}
+
 /// Hands `events` to a field of several lines, performs what it asks for,
 /// and draws it: each time a second on from the last, two halves of the
 /// caret's blink, so that it is shown.
@@ -1097,16 +1113,7 @@ fn the_caret_goes_down_the_rows_of_a_paragraph_read_from_the_right() {
             selection: None,
         });
         edit_prose(&mut window, &mut content, Point::ORIGIN, &[]);
-        let drawn: Vec<(u32, f32)> = (0..4)
-            .flat_map(|row| {
-                let y = (LINE_TOP + LINE * (row as f32 + 0.5)) as u32;
-                let drawn = drawn_along(&window, y, |pixel| near(pixel, Studio::ACCENT));
-                drawn.into_iter().map(move |(left, _)| (row, left))
-            })
-            .collect();
-        let [(at, left)] = drawn[..] else {
-            panic!("after {n}: {drawn:?}");
-        };
+        let (at, left) = caret_of(&window, &n);
         if at == row {
             assert!(left < x, "after {n}: {left}, before it {x}");
         } else {
@@ -1118,6 +1125,373 @@ fn the_caret_goes_down_the_rows_of_a_paragraph_read_from_the_right() {
         (row, x) = (at, left);
     }
     assert!(rows > 0, "the paragraph takes several rows");
+}
+
+/// Presses each of `keys` in a field of several lines, ⇧ held or not.
+fn press_each(window: &mut Window, content: &mut Content, keys: &[Named], shift: bool) {
+    for named in keys {
+        let pressed = with_shift(*named, shift);
+        edit_prose(window, content, Point::ORIGIN, &pressed);
+    }
+}
+
+/// Puts the caret of a field of several lines at the byte `column` of its
+/// line `line`, nothing marked: what is stays so by `move_to` alone.
+fn put_caret(window: &mut Window, content: &mut Content, line: usize, column: usize) {
+    content.perform(Action::Move(editor::Motion::DocumentStart));
+    content.move_to(Cursor {
+        position: Position { line, column },
+        selection: None,
+    });
+    edit_prose(window, content, Point::ORIGIN, &[]);
+}
+
+// ↑ and ↓ went by the count of letters: under the end of "iiii" the caret
+// came after four letters of "WWWW", three times as far to the right, and in
+// a line read from the right it came to its other end.
+#[test]
+fn up_and_down_go_to_the_place_nearest_to_the_carets() {
+    let (mut window, _) = both_ways();
+    let lines = [
+        "iiiiiiiiiiiiiiiiiiiiiiii",
+        "WWWWWWWWWW",
+        "Home שיר ok 12",
+        "ill will",
+        "שיר יפה וגשם",
+        "12 שיר ok",
+        "The quick brown",
+    ];
+    let mut content = Content::with_text(&lines.join("\n"));
+    // Each place of each line, and where the caret is drawn at it.
+    let places: Vec<Vec<(usize, f32)>> = lines
+        .iter()
+        .enumerate()
+        .map(|(line, text)| {
+            let ends = text.char_indices().map(|(at, _)| at).chain([text.len()]);
+            ends.map(|column| {
+                put_caret(&mut window, &mut content, line, column);
+                (column, caret_of(&window, &(line, column)).1)
+            })
+            .collect()
+        })
+        .collect();
+    for (line, from) in places.iter().enumerate() {
+        for &(column, x) in from {
+            for (arrow, to) in [
+                (Named::ArrowUp, line.checked_sub(1)),
+                (Named::ArrowDown, Some(line + 1)),
+            ] {
+                let Some(there) = to.and_then(|to| places.get(to)) else {
+                    continue;
+                };
+                let to = to.expect("a line");
+                put_caret(&mut window, &mut content, line, column);
+                press_each(&mut window, &mut content, &[arrow], false);
+                let why = format!("{arrow:?} from {column} in {:?}", lines[line]);
+                let Cursor {
+                    position,
+                    selection: None,
+                } = content.cursor()
+                else {
+                    panic!("{why}: marked");
+                };
+                assert_eq!(position.line, to, "{why}");
+                // Past the line's letters, the end of it on that side.
+                let whole = lines[to].len();
+                let (left, right) = if lines[to].contains("שיר") && to > 3 {
+                    let right = BOX - caret::MARGIN;
+                    (right - width(lines[to]), right)
+                } else {
+                    (0.0, width(lines[to]))
+                };
+                let ends = if left > 0.0 { [whole, 0] } else { [0, whole] };
+                if x < left - 1.0 {
+                    assert_eq!(position.column, ends[0], "{why}, left of the line");
+                } else if x > right + 1.0 {
+                    assert_eq!(position.column, ends[1], "{why}, right of the line");
+                } else if x > left + 1.0 && x < right - 1.0 {
+                    let away = |x_there: f32| (x_there - x).abs();
+                    let nearest = there.iter().map(|(_, x)| away(*x)).fold(BOX, f32::min);
+                    let (_, came) = there
+                        .iter()
+                        .find(|(column, _)| *column == position.column)
+                        .unwrap_or_else(|| panic!("{why}: inside a letter"));
+                    // The caret is drawn on whole pixels, and a pixel to
+                    // the right at the line's right end.
+                    assert!(
+                        away(*came) <= nearest + 2.0,
+                        "{why}: from {x} to {came}, {nearest} away"
+                    );
+                }
+            }
+        }
+    }
+}
+
+// The way down a column of lines, some of them short or empty, comes out
+// where it began, and turns back there: from where the last short line had
+// put the caret, it went on at that line's length.
+#[test]
+fn up_and_down_keep_to_the_place_they_began_at() {
+    use Named::{ArrowDown as Down, ArrowUp as Up};
+    let text = "WWWWWWWW\nii\n\nWWWWWWWW\nשיר";
+    for shift in [false, true] {
+        let (mut window, _) = both_ways();
+        let mut content = Content::with_text(text);
+        put_caret(&mut window, &mut content, 0, 6);
+        for (n, (arrow, line, column)) in [
+            (Down, 1, 2),
+            (Down, 2, 0),
+            (Down, 3, 6),
+            // Its left end is right of the caret's place.
+            (Down, 4, "שיר".len()),
+            // The last line, the text's end.
+            (Down, 4, "שיר".len()),
+            (Up, 3, 6),
+            (Up, 2, 0),
+            (Up, 1, 2),
+            (Up, 0, 6),
+            // The first line, the text's start.
+            (Up, 0, 0),
+            (Down, 1, 2),
+            (Down, 2, 0),
+            (Down, 3, 6),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            press_each(&mut window, &mut content, &[arrow], shift);
+            let at = content.cursor();
+            let position = Position { line, column };
+            assert_eq!(at.position, position, "press {n}, {arrow:?}, ⇧ {shift}");
+            // The letters between are marked, from where it began.
+            let from = Position { line: 0, column: 6 };
+            let marked = Some(from).filter(|from| shift && *from != position);
+            assert_eq!(at.selection, marked, "press {n}, {arrow:?}, ⇧ {shift}");
+        }
+        // Down over the short lines, and on with ⇧ let go.
+        put_caret(&mut window, &mut content, 0, 6);
+        press_each(&mut window, &mut content, &[Down, Down], shift);
+        press_each(&mut window, &mut content, &[Down], false);
+        let there = Cursor {
+            position: Position { line: 3, column: 6 },
+            selection: None,
+        };
+        assert_eq!(content.cursor(), there, "on from ⇧ {shift}");
+    }
+}
+
+// Any other move, a click and an edit end that: the way goes on from where
+// the caret is then.
+#[test]
+fn a_move_a_click_and_an_edit_forget_where_up_and_down_began() {
+    use Named::{ArrowDown as Down, ArrowLeft, ArrowRight, Backspace, End, Home};
+    let text = "WWWWWWWW\niii\n\nWWWWWWWW";
+    let at_its_end = Point::new(TEXT_X + width("iii") + 1.0, LINE_TOP + LINE * 1.5);
+    let paste = || Action::Edit(editor::Edit::Paste(std::sync::Arc::new("i".into())));
+    type Act<'a> = Box<dyn Fn(&mut Window, &mut Content) + 'a>;
+    let keys = |keys: Vec<Named>| -> Act<'_> {
+        Box::new(move |window, content| press_each(window, content, &keys, false))
+    };
+    let events = |at: Point, events: Vec<Event>| -> Act<'_> {
+        Box::new(move |window, content| edit_prose(window, content, at, &events))
+    };
+    for (what, act) in [
+        ("End, where it is", keys(vec![End])),
+        ("Home", keys(vec![Home])),
+        ("left", keys(vec![ArrowLeft])),
+        ("left and right", keys(vec![ArrowLeft, ArrowRight])),
+        ("a click where it is", events(at_its_end, click().to_vec())),
+        ("a letter typed", events(Point::ORIGIN, vec![typed("i")])),
+        ("a letter deleted", keys(vec![Backspace])),
+        (
+            "a letter pasted",
+            Box::new(|_: &mut Window, content: &mut Content| content.perform(paste())),
+        ),
+        ("a letter put in and out", {
+            let there = vec![typed("i"), key(Backspace)];
+            events(Point::ORIGIN, there)
+        }),
+    ] {
+        let (mut window, _) = both_ways();
+        let mut content = Content::with_text(text);
+        put_caret(&mut window, &mut content, 0, 6);
+        press_each(&mut window, &mut content, &[Down], false);
+        let short = Position { line: 1, column: 3 };
+        assert_eq!(content.cursor().position, short, "{what}");
+        act(&mut window, &mut content);
+        // The same caret, in a field that has seen no move.
+        let mut fresh = Content::with_text(&content.text());
+        let Position { line, column } = content.cursor().position;
+        assert_eq!(line, 1, "{what}");
+        put_caret(&mut window, &mut fresh, line, column);
+        press_each(&mut window, &mut fresh, &[Down, Down], false);
+        edit_prose(&mut window, &mut content, Point::ORIGIN, &[]);
+        press_each(&mut window, &mut content, &[Down, Down], false);
+        let to = content.cursor().position;
+        assert_eq!(to, fresh.cursor().position, "{what}");
+        assert!(to.column < 3, "{what}: {to:?}");
+    }
+}
+
+// With letters marked, they let go and stayed at the end of them.
+#[test]
+fn up_and_down_leave_marked_letters_from_their_start_and_their_end() {
+    let (mut window, _) = both_ways();
+    let mut content = Content::with_text("one two six\none two six\none two six");
+    let [start, end] = [4, 7].map(|column| Position { line: 1, column });
+    for (position, selection) in [(start, end), (end, start)] {
+        for (arrow, line, column) in [(Named::ArrowUp, 0, 4), (Named::ArrowDown, 2, 7)] {
+            content.move_to(Cursor {
+                position,
+                selection: Some(selection),
+            });
+            edit_prose(&mut window, &mut content, Point::ORIGIN, &[]);
+            press_each(&mut window, &mut content, &[arrow], false);
+            let there = Cursor {
+                position: Position { line, column },
+                selection: None,
+            };
+            assert_eq!(content.cursor(), there, "{arrow:?} from {position:?}");
+        }
+    }
+}
+
+// The end of a row and the start of the next can be the same place in the
+// text (a word longer than its row, which breaks inside): the caret at the
+// row's end went on from the next row. And inside "لا", two letters drawn as
+// one, it went on from the paragraph's first row.
+#[test]
+fn up_and_down_leave_a_wrapped_row_from_the_one_the_caret_is_drawn_on() {
+    let words = "The quick brown fox jumps over the lazy dog and sings of it all night long";
+    for (text, onward) in [
+        ("W".repeat(60).as_str(), Named::ArrowRight),
+        // A thin letter over the wide ones for each pixel or so along them.
+        (
+            ["i".repeat(70), "W".repeat(40)].concat().as_str(),
+            Named::ArrowRight,
+        ),
+        (words, Named::ArrowRight),
+        (
+            "שיר יפה על אהבה ישנה וגשם של ערב בעיר גדולה מאוד ורחוקה מכאן, ומישהו שר אותה עד הבוקר",
+            Named::ArrowLeft,
+        ),
+        (
+            "لا أغنية جميلة عن الحب والمطر ولا ليل ولا نهار لا سلام ولا كلام بل لا أحد هنا ولا هناك",
+            Named::ArrowLeft,
+        ),
+    ] {
+        let (mut window, _) = both_ways();
+        let mut content = Content::with_text(text);
+        put_caret(&mut window, &mut content, 0, text.len());
+        let (last, _) = caret_of(&window, &"at the end");
+        assert!(last >= 2, "{text}: on {last} rows");
+        put_caret(&mut window, &mut content, 0, 0);
+        let mut row_before = 0;
+        while content.cursor().position.column < text.len() {
+            press_each(&mut window, &mut content, &[onward], false);
+            let why = (text, content.cursor().position.column);
+            let (row, x) = caret_of(&window, &why);
+            assert!((row_before..=row_before + 1).contains(&row), "{why:?}");
+            row_before = row;
+            if row < last {
+                press_each(&mut window, &mut content, &[Named::ArrowDown], false);
+                assert_eq!(caret_of(&window, &why).0, row + 1, "down from {why:?}");
+                press_each(&mut window, &mut content, &[Named::ArrowUp], false);
+                assert_eq!(caret_of(&window, &why), (row, x), "and back to {why:?}");
+            }
+        }
+        // From each row's ends too.
+        put_caret(&mut window, &mut content, 0, 0);
+        for row in 0..last {
+            for end in [Named::Home, Named::End] {
+                press_each(&mut window, &mut content, &[end], false);
+                assert_eq!(caret_of(&window, &text).0, row, "{end:?} in {text}");
+                press_each(&mut window, &mut content, &[Named::ArrowDown], false);
+                let (below, _) = caret_of(&window, &text);
+                assert_eq!(below, row + 1, "down from {end:?} of {row} in {text}");
+                press_each(&mut window, &mut content, &[Named::ArrowUp], false);
+                assert_eq!(caret_of(&window, &text).0, row, "and back in {text}");
+            }
+            press_each(&mut window, &mut content, &[Named::ArrowDown], false);
+        }
+        // And Home and End keep to the row, inside such a letter as well.
+        for (column, _) in text.char_indices() {
+            for end in [Named::Home, Named::End] {
+                put_caret(&mut window, &mut content, 0, column);
+                let (row, _) = caret_of(&window, &(text, column));
+                press_each(&mut window, &mut content, &[end], false);
+                let (to, _) = caret_of(&window, &(text, column));
+                assert_eq!(to, row, "{end:?} from {column} in {text}");
+            }
+        }
+    }
+}
+
+// ⇧↘ to the end of a row inside such a word: the view around was asked to
+// show the row below.
+#[test]
+fn letters_marked_to_a_rows_end_are_shown_by_that_row() {
+    let (mut window, _) = both_ways();
+    let mut content = Content::with_text(&"W".repeat(60));
+    let mut rows = Vec::new();
+    for row in 0..3 {
+        put_caret(&mut window, &mut content, 0, 0);
+        press_each(
+            &mut window,
+            &mut content,
+            &vec![Named::ArrowDown; row],
+            false,
+        );
+        press_each(&mut window, &mut content, &[Named::End], true);
+        let marked = content.selection().expect("marked");
+        assert!((10..30).contains(&marked.len()), "{marked}");
+        let requests = window.requests(prose(&content, false));
+        let jump = requests.iter().find(|r| !r.animate).expect("a jump");
+        rows.push(jump.rect.y);
+    }
+    assert_eq!(rows, [0.0, 1.0, 2.0].map(|row| LINE_TOP + LINE * row));
+}
+
+// A page is as many rows, by the same way.
+#[test]
+fn a_page_up_and_down_keep_to_the_place_they_began_at() {
+    caret::set_scale_factor(1.0);
+    let (long, short) = ("WWWWWWWW", "ii");
+    let lines = [long, short, long, short, long, short, short, short, long];
+    let mut content = Content::with_text(&lines.join("\n"));
+    let mut window = window();
+    let mut run = |content: &mut Content, events: &[Event]| {
+        let now = tick();
+        // Four rows tall.
+        let at = Point::new(TEXT_X, MIDDLE);
+        let (messages, _) = window.run(prose_lines(content, 4.0), at, events, now);
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        window.run(prose_lines(content, 4.0), at, &[], now);
+    };
+    run(&mut content, &click());
+    content.move_to(Cursor {
+        position: Position { line: 0, column: 6 },
+        selection: None,
+    });
+    run(&mut content, &[]);
+    for (page, line, column) in [
+        (Named::PageDown, 4, 6),
+        (Named::PageDown, 8, 6),
+        (Named::PageUp, 4, 6),
+        (Named::PageUp, 0, 6),
+        (Named::ArrowDown, 1, 2),
+        (Named::PageDown, 5, 2),
+        (Named::ArrowUp, 4, 6),
+    ] {
+        run(&mut content, &[key(page)]);
+        let position = Position { line, column };
+        assert_eq!(content.cursor().position, position, "{page:?}");
+    }
 }
 
 // The letters marked in such a line were shown marked at the field's left
@@ -2092,7 +2466,12 @@ fn typed(text: &str) -> Event {
 /// and the control character it makes as the text.
 #[cfg(target_os = "macos")]
 fn control_typed(letter: &str, text: &str) -> Event {
-    iced_test::simulator::press_key(keyboard::Key::Character(letter.into()), Some(text.into()))
+    let key = keyboard::Key::Character(letter.into());
+    let mut pressed = iced_test::simulator::press_key(key, Some(text.into()));
+    if let Event::Keyboard(keyboard::Event::KeyPressed { modifiers, .. }) = &mut pressed {
+        *modifiers = keyboard::Modifiers::CTRL;
+    }
+    pressed
 }
 
 fn key(named: Named) -> Event {
@@ -2930,6 +3309,300 @@ fn control_a_and_control_e_move_the_caret_on_macos() {
         t0 + 400 * MS,
     );
     assert_eq!(input_of(messages), Some(format!("{text}Y")));
+}
+
+/// In a field of several lines too, where ⌃A and ⌃E go to the ends of the
+/// paragraph and ⌃P and ⌃N are ↑ and ↓. All but ⌃H did nothing there: iced
+/// took the control character of the press for a letter typed. The field
+/// keeps each of them. With ⇧ held those that move the caret mark the text.
+#[cfg(target_os = "macos")]
+#[test]
+fn control_and_a_letter_do_in_a_field_of_several_lines_what_they_do_on_macos() {
+    use Named::*;
+    let text = "The quick brown fox jumps over the lazy dog and sings\nשיר יפה";
+    let (mut window, _) = both_ways();
+    let control = |letter: &str, shift: bool| {
+        let mut held = keyboard::Modifiers::CTRL;
+        held.set(keyboard::Modifiers::SHIFT, shift);
+        let character = char::from(letter.as_bytes()[0] - b'a' + 1);
+        let mut pressed = control_typed(letter, &character.to_string());
+        if let Event::Keyboard(keyboard::Event::KeyPressed { modifiers, .. }) = &mut pressed {
+            *modifiers = held;
+        }
+        [
+            Event::Keyboard(keyboard::Event::ModifiersChanged(held)),
+            pressed,
+            Event::Keyboard(keyboard::Event::ModifiersChanged(
+                keyboard::Modifiers::empty(),
+            )),
+        ]
+    };
+    // What a field holds once it has had `events`, and whether it kept any.
+    let done = |window: &mut Window, line: usize, column: usize, events: &[Event]| {
+        let mut content = Content::with_text(text);
+        put_caret(window, &mut content, line, column);
+        let now = tick();
+        let (messages, statuses) = window.run(prose(&content, false), Point::ORIGIN, events, now);
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+        let kept = statuses.contains(&event::Status::Captured);
+        (content.text(), content.cursor(), kept)
+    };
+    // On the first line's two rows, and on the second line.
+    for (line, column) in [(0, 10), (0, 45), (1, "שיר".len())] {
+        let from = Position { line, column };
+        for (letter, named, in_hebrew) in [
+            // By the text: a line read from the right goes on to the left.
+            ("b", ArrowLeft, ArrowRight),
+            ("f", ArrowRight, ArrowLeft),
+            ("p", ArrowUp, ArrowUp),
+            ("n", ArrowDown, ArrowDown),
+            ("h", Backspace, Backspace),
+            ("d", Delete, Delete),
+        ] {
+            let same = if line == 1 { in_hebrew } else { named };
+            for shift in [false, true] {
+                let deletes = matches!(letter, "h" | "d");
+                if deletes && shift {
+                    continue;
+                }
+                let why = format!("⌃{letter} from {from:?}, ⇧ {shift}");
+                let by_control = done(&mut window, line, column, &control(letter, shift));
+                let by_name = done(&mut window, line, column, &with_shift(same, shift));
+                assert_eq!(by_control, by_name, "{why}");
+                let (now, to, kept) = by_control;
+                assert!(kept, "{why}");
+                assert_eq!(now != text, deletes, "{why}");
+                assert_eq!(to.position == from, letter == "d", "{why}");
+                let marked = (shift && to.position != from).then_some(from);
+                assert_eq!(to.selection, marked, "{why}");
+            }
+        }
+        let end = text.lines().nth(line).map_or(0, str::len);
+        for (letter, to) in [("a", 0), ("e", end)] {
+            for shift in [false, true] {
+                // Typed with the press, before its owner has performed it.
+                let typed = [&control(letter, shift)[..], &[typed("X")]].concat();
+                let why = format!("⌃{letter} from {from:?}, ⇧ {shift}");
+                let position = Position { line, column: to };
+                let there = Cursor {
+                    position,
+                    selection: shift.then_some(from),
+                };
+                let pressed = done(&mut window, line, column, &typed[..3]);
+                assert_eq!(pressed, (text.to_string(), there, true), "{why}");
+                let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+                let over = if shift {
+                    to.min(column)..to.max(column)
+                } else {
+                    to..to
+                };
+                lines[line].replace_range(over, "X");
+                let (now, _, _) = done(&mut window, line, column, &typed);
+                assert_eq!(now, lines.join("\n"), "{why}");
+            }
+        }
+    }
+    // Pressed with ↑, which its owner has yet to perform: on from there.
+    let pressed = [&with_shift(ArrowUp, false)[..], &control("a", false)].concat();
+    let (_, to, _) = done(&mut window, 1, "שיר".len(), &pressed);
+    assert_eq!(to.position, Position { line: 0, column: 0 }, "↑ and ⌃A");
+}
+
+/// The same, told on any system: which letter is which, and that a press
+/// with another modifier held, or of another letter, is none of them.
+#[test]
+fn control_and_a_letter_are_the_keys_of_a_macos_text_view() {
+    use editor::{emacs_binding, paragraph_key, Edge, Motion};
+    use keyboard::Modifiers;
+    type Binding = iced::widget::text_editor::Binding<Msg>;
+    let letter = |letter: &str| keyboard::Key::Character(letter.into());
+    let (control, shift) = (Modifiers::CTRL, Modifiers::SHIFT);
+    let others = [
+        Modifiers::empty(),
+        shift,
+        Modifiers::LOGO,
+        control | Modifiers::ALT,
+        control | Modifiers::LOGO,
+    ];
+    let (back, on) = (Motion::Left, Motion::Right);
+    for (key, is, from_the_right) in [
+        ("b", Some(back), on),
+        ("f", Some(on), back),
+        ("p", Some(Motion::Up), Motion::Up),
+        ("n", Some(Motion::Down), Motion::Down),
+        ("a", None, back),
+        ("e", None, back),
+        ("z", None, back),
+    ] {
+        let binding = |held, right| emacs_binding::<Msg>(&letter(key), held, right);
+        let there = is.map(|_| from_the_right);
+        for (right, motion) in [(false, is), (true, there)] {
+            let why = format!("⌃{key}, on a Hebrew line {right}");
+            assert_eq!(binding(control, right), motion.map(Binding::Move), "{why}");
+            let marks = motion.map(Binding::Select);
+            assert_eq!(binding(control | shift, right), marks, "⇧ and {why}");
+        }
+        for held in others {
+            assert_eq!(binding(held, false), None, "{key} with {held:?}");
+        }
+    }
+    for (key, deletes) in [("h", Binding::Backspace), ("d", Binding::Delete)] {
+        let binding = |held| emacs_binding::<Msg>(&letter(key), held, false);
+        assert_eq!(binding(control), Some(deletes), "⌃{key}");
+        for held in others.into_iter().chain([control | shift]) {
+            assert_eq!(binding(held), None, "{key} with {held:?}");
+        }
+    }
+    for (key, edge) in [
+        ("a", Some(Edge::Start)),
+        ("e", Some(Edge::End)),
+        ("b", None),
+    ] {
+        let goes = |held| paragraph_key(&letter(key), held);
+        assert_eq!(goes(control), edge.map(|edge| (edge, false)), "⌃{key}");
+        assert_eq!(
+            goes(control | shift),
+            edge.map(|edge| (edge, true)),
+            "⌃⇧{key}"
+        );
+        for held in others {
+            assert_eq!(goes(held), None, "{key} with {held:?}");
+        }
+    }
+    let named = keyboard::Key::Named(Named::ArrowUp);
+    assert_eq!(emacs_binding::<Msg>(&named, control, false), None);
+    assert_eq!(paragraph_key(&named, control), None);
+}
+
+/// ⌃A and ⌃E go to the ends of the paragraph over the rows it takes, from
+/// any place in it, and stay there when pressed again. With ⇧ they mark the
+/// text on the way; without it they leave marked text from its own start
+/// and end.
+#[test]
+fn control_a_and_e_go_to_the_ends_of_the_paragraph() {
+    use editor::{to_paragraph_edge, Edge};
+    let long_word = "W".repeat(60);
+    let hebrew =
+        "שיר יפה על אהבה ישנה וגשם של ערב בעיר גדולה מאוד ורחוקה מכאן, ומישהו שר אותה עד הבוקר";
+    let mut lines = vec![
+        "The quick brown fox jumps over the lazy dog and sings of it all night long",
+        hebrew,
+        "",
+        &long_word,
+    ];
+    let paragraphs = lines.len();
+    // One more far below the view, laid out nowhere yet.
+    lines.extend(["short"; 16]);
+    lines.push(hebrew);
+    let text = lines.join("\n");
+    let window = std::cell::RefCell::new(both_ways().0);
+    let lay_out = |content: &Content| {
+        let prose = prose(content, false);
+        window.borrow_mut().run(prose, Point::ORIGIN, &[], tick());
+    };
+    // Where the moves leave the caret in the field.
+    let goes = |from: Cursor, edge, mark| {
+        let [mut content, copy] = [(); 2].map(|()| {
+            let mut content = Content::with_text(&text);
+            content.move_to(from);
+            content
+        });
+        lay_out(&content);
+        for action in to_paragraph_edge(copy, edge, mark, &lay_out) {
+            content.perform(action);
+            lay_out(&content);
+        }
+        content.cursor()
+    };
+    let at = |line, column| Position { line, column };
+    let start_of = |line| (Edge::Start, at(line, 0));
+    let end_of = |line: usize| (Edge::End, at(line, lines[line].len()));
+    for (line, words) in lines.iter().enumerate().take(paragraphs) {
+        let places = words.char_indices().map(|(at, _)| at).step_by(3);
+        for column in places.chain([words.len()]) {
+            let from = at(line, column);
+            for (edge, position) in [start_of(line), end_of(line)] {
+                for mark in [false, true] {
+                    let caret = Cursor {
+                        position: from,
+                        selection: None,
+                    };
+                    let there = Cursor {
+                        position,
+                        selection: (mark && position != from).then_some(from),
+                    };
+                    assert_eq!(goes(caret, edge, mark), there, "{edge:?} of {from:?}");
+                }
+            }
+        }
+    }
+    // Marked from the first line to the last one: from the middle of the
+    // one to that of the other, and from the end to the start.
+    let last = lines.len() - 1;
+    let (start, end) = (at(0, 50), at(last, "שיר יפה על אהבה".len()));
+    let (first_end, last_start) = (end_of(0).1, start_of(last).1);
+    for (position, anchor) in [
+        (start, end),
+        (end, start),
+        (first_end, last_start),
+        (last_start, first_end),
+    ] {
+        let marked = Cursor {
+            position,
+            selection: Some(anchor),
+        };
+        for (edge, position) in [start_of(0), end_of(last)] {
+            let there = Cursor {
+                position,
+                selection: None,
+            };
+            assert_eq!(goes(marked, edge, false), there, "{edge:?} of {marked:?}");
+        }
+        for (edge, position) in [start_of(position.line), end_of(position.line)] {
+            let there = Cursor {
+                position,
+                selection: Some(anchor),
+            };
+            assert_eq!(goes(marked, edge, true), there, "⇧ {edge:?} of {marked:?}");
+        }
+    }
+}
+
+/// Off macOS ⌃A marks the whole text, and the other letters do nothing.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn control_a_marks_the_whole_text_off_macos() {
+    let text = "one two\nthree four";
+    let (mut window, _) = both_ways();
+    for (letter, character) in [
+        ("a", '\u{1}'),
+        ("e", '\u{5}'),
+        ("n", '\u{e}'),
+        ("d", '\u{4}'),
+    ] {
+        let mut content = Content::with_text(text);
+        put_caret(&mut window, &mut content, 0, 3);
+        let mut pressed = typed(letter);
+        if let Event::Keyboard(keyboard::Event::KeyPressed {
+            modifiers, text, ..
+        }) = &mut pressed
+        {
+            *modifiers = keyboard::Modifiers::CTRL;
+            *text = Some(character.to_string().into());
+        }
+        edit_prose(&mut window, &mut content, Point::ORIGIN, &[pressed]);
+        assert_eq!(content.text(), text, "⌃{letter}");
+        let marked = (letter == "a").then(|| text.to_string());
+        assert_eq!(content.selection(), marked, "⌃{letter}");
+        if letter != "a" {
+            let there = Position { line: 0, column: 3 };
+            assert_eq!(content.cursor().position, there, "⌃{letter}");
+        }
+    }
 }
 
 #[test]

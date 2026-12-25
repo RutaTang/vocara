@@ -2097,6 +2097,26 @@ fn the_started_video_takes_the_pages_keys_and_its_fullscreen_covers_the_window()
     assert!(tap(&h, Key::Named(Named::Space)).is_empty());
 }
 
+// A description of a Hebrew line and a Latin one: each at the side it stood
+// at in the form's field.
+#[test]
+fn each_line_of_a_description_stands_at_the_side_it_is_read_from() {
+    use crate::ui::core::widgets::animated::testing::Frames;
+    let mut window = Frames::new(Size::new(400.0, 100.0));
+    let view: Element<'_, Message> = prose_section("Description", "צליל בהיר\nBright");
+    window.frame(view, &[], std::time::Instant::now());
+    let ink = |top: f32| {
+        let side = |from: f32, to: f32| {
+            window.ink(Point::new(from, top), Point::new(to, top + PROSE_LINE)) > 0x60
+        };
+        (side(0.0, 40.0), side(360.0, 400.0))
+    };
+    // Under the heading, 18 px, and the gap after it.
+    let first = 18.0 + 6.0;
+    assert_eq!(ink(first), (false, true));
+    assert_eq!(ink(first + PROSE_LINE), (true, false));
+}
+
 // A tag of 120 letters wrapped inside its 20 px pill, its second line
 // hanging below it into the next row. Each tag is one line now, cut short
 // with "…" at the page's widest, and whole in its tooltip; a tag shown

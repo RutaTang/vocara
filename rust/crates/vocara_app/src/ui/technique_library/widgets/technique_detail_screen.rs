@@ -84,7 +84,6 @@ mod through_the_app;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::ui::core::text;
 use iced::alignment::Vertical;
 use iced::widget::{center, column, container, row, stack, Column, Row, Space};
 use iced::{widget, Element, Length, Padding, Pixels, Subscription, Task};
@@ -1671,11 +1670,11 @@ fn prose_section<'a>(label: &'a str, value: &'a str) -> Element<'a, Message> {
     } else {
         // Inside the reading column, never past it.
         container(
-            text(value)
+            studio_text(value)
                 .size(PROSE_SIZE)
                 .line_height(Pixels(PROSE_LINE))
                 .color(Studio::TEXT_PRIMARY)
-                .width(Length::Fill),
+                .prose(),
         )
         .width(Length::Fill)
         .clip(true)

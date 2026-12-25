@@ -130,19 +130,23 @@ comments) and the files named below; `LICENSE` is the upstream project's
   shown, a take's name stood on the next one's strip, and on a canvas, whose
   room has no end, a debug build panicked. The app's tests of it are in
   `ui/right_to_left.rs`.
-  `src/text/letters.rs` (new) says where the letters of a line stand that is
-  read from the right or has words that are, for the caret and the selection
-  of `src/text/editor.rs` and of the app's one-line fields. Upstream adds up
-  the widths of the glyphs before a letter from the left end of the field: in
-  a line read from the right, which stands at its right end, the caret and
-  the marked letters were drawn far from the text. It also takes a line to
-  start with its first glyph and to end with its last: with the caret before
-  a number that such a line starts with ("12 שיר"), whose last digit is the
-  first glyph, it looked for a row above the first and panicked. An arrow
+  The caret and the selection of `src/text/editor.rs`, and of the app's
+  one-line fields, stand where the letters of a line are drawn that is read
+  from the right or has words that are (`cosmic_text::letters`, below).
+  Upstream adds up the widths of the glyphs before a letter from the left end
+  of the field: in a line read from the right, which stands at its right end,
+  the caret and the marked letters were drawn far from the text. It also
+  takes a line to start with its first glyph and to end with its last: with
+  the caret before a number that such a line starts with ("12 שיר"), whose
+  last digit is the first glyph, it looked for a row above the first and
+  panicked. An arrow
   that lets go of a selection leaves the caret at the end of it that the
   arrow points to in such a line too, where upstream takes the last letter
-  for the right one. The app's tests of it are in
-  `ui/core/widgets/text_field/tests.rs`.
+  for the right one. An arrow up or down, or a page, goes on from the end of
+  the selection that it points to, where upstream only lets go of it. The
+  caret is drawn on the row that the cursor's moves take it to be on
+  (`letters::row`), which `Editor::caret_row` tells the app. The app's tests
+  of it are in `ui/core/widgets/text_field/tests.rs`.
 - `cosmic-text` 0.15.0 (MIT OR Apache-2.0,
   <https://github.com/pop-os/cosmic-text>; `LICENSE-MIT` and
   `LICENSE-APACHE` its own; only `src`, the manifests, the licenses and
@@ -214,17 +218,26 @@ comments) and the files named below; `LICENSE` is the upstream project's
   Lucide asks for its typographic line gap of 90 units, `hhea`'s is 0):
   what CoreText gave Skia. The `syntect` and `vi` editors (features the
   workspace does not enable) still step by the line height.
-  `ends` (`src/buffer.rs`) says where a row of a line starts and ends in
-  the text, for `Home`, `End` and a click before or past it: upstream takes
-  its first and its last glyph for that, which in a row with words of both
-  directions are those at its ends as drawn, so `End` in "Hello שיר" went
-  into the last word. `Buffer::layout_cursor` (`src/buffer.rs`) lays out
-  a cursor at a glyph edge of the other affinity than the edge's at that
-  edge: upstream put it at its line's start, so a cursor at a line's end
+  `src/letters.rs` (new) says where the letters of a line stand, whichever
+  way they are read, which row of a wrapped line a cursor is on, and which
+  place of a row is the nearest to a point. By it a row starts and ends in
+  the text (`letters::bytes`), for `Home`, `End` and a click before or past
+  it: upstream takes its first and its last glyph for that, which in a row
+  with words of both directions are those at its ends as drawn, so `End` in
+  "Hello שיר" went into the last word. `Motion::Up` and `Motion::Down`, and
+  so the pages, go to the place of the next row nearest to the one they began
+  at, and past the first and the last row to the text's start and its end;
+  any other move, a click and an edit (`src/edit/editor.rs`) end such a run.
+  Upstream counts glyphs, so the caret drifted along with every row whose
+  letters were wider or narrower, and stays in the first and the last row.
+  `Buffer::layout_cursor` (`src/buffer.rs`) lays out a cursor at a glyph edge
+  of the other affinity than the edge's at that edge: upstream put it at its line's start, so a cursor at a line's end
   `After` (where `BufferEnd` and `Left` from the next line's start leave
   it) scrolled the editor to a wrapped line's first row while the caret
-  was at its end. A forward delete (`Action::Delete`, `src/edit/editor.rs`) marks
-  the cursor moved, so the editor scrolls to the caret it leaves in place.
+  was at its end; and a cursor inside a glyph of several letters (the Arabic
+  "لا") on the row that shows it, where upstream put it at the line's
+  start. A forward delete (`Action::Delete`, `src/edit/editor.rs`) marks the
+  cursor moved, so the editor scrolls to the caret it leaves in place.
   A family of the fallback lists is taken at its face nearest the weight
   asked for (`src/font/fallback/mod.rs`): upstream passed over a family
   without a face of that very weight for any other font that has one, so a
