@@ -1165,6 +1165,68 @@ fn a_lane_image_follows_the_spectrogram_it_shows() {
     assert!(!image.shows(&b));
 }
 
+// Zoomed in, an hour's spectrogram went in steps of a fifth of a second: the
+// image of a whole take has several frames to a column.
+#[test]
+fn a_long_take_seen_large_shows_each_of_its_frames_where_it_is() {
+    const START: i64 = 3_000;
+    let frames = 40_000;
+    let loud = |frame: usize| frame.is_multiple_of(2) || frame % 10 == 3;
+    let spec = Arc::new(Spectrogram {
+        frames,
+        bins: 4,
+        max_hz: 5000.0,
+        sample_rate: SR,
+        fft_size: FFT,
+        hop: HOP,
+        db: (0..frames * 4)
+            .map(|i| if loud(i / 4) { 60.0 } else { -12.0 })
+            .collect(),
+        loudest: Vec::new(),
+        min_db: -12.0,
+        max_db: 60.0,
+    });
+    let track = track(START, ((frames as i64 - 1) * HOP + FFT) * 1000 / SR);
+    let mut image = image_for(Some(&spec));
+    let width = 1000.0;
+    let mut ui = LiveUi::new(Size::new(TRACK_HEADER_W + width, PITCH_LANE_HEIGHT));
+    // A second across, at three places, then one scrolled on by a tenth
+    // within the part there is.
+    for (view_start, asked) in [
+        (START, true),
+        (200_000, true),
+        (429_000, true),
+        (428_900, false),
+    ] {
+        let request = image.part_request(view_start - START, view_start - START + 1000);
+        assert_eq!(request.is_some(), asked, "{view_start}");
+        if let Some(request) = request {
+            image.rendered(request.run());
+        }
+        let frame = ui.snapshot(spectrogram_lane(
+            &track,
+            1000,
+            view_start,
+            0,
+            false,
+            Some(Arc::clone(&spec)),
+            Some(&image),
+        ));
+        let mut seen = 0;
+        for f in 0..frames {
+            let at = START as f64 + spec.time_of_frame(f as i64) * 1000.0 - view_start as f64;
+            if !(5.0..995.0).contains(&at) {
+                continue;
+            }
+            // Between two lines of the frequency grid.
+            let [r, ..] = frame.pixel((f64::from(TRACK_HEADER_W) + at) as usize, 30);
+            assert_eq!(r > 0x80, loud(f), "frame {f} at {at} from {view_start}");
+            seen += 1;
+        }
+        assert!(seen > 60, "{seen}");
+    }
+}
+
 // ------------------------------------------ lane_painter_window_test
 
 const LANE: Size = Size {

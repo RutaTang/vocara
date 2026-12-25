@@ -71,7 +71,7 @@ use super::song_practice_detail_view_model::clip_heard_at;
 mod job;
 
 pub use job::{AnalysisJob, JobDone, JobKind, MergedLane, WantedProbe};
-use job::{Outcome, Work};
+use job::{OnScreen, Outcome, ShownIn, Work};
 
 #[cfg(test)]
 mod tests;
@@ -401,8 +401,8 @@ impl Derived {
     }
 }
 
-fn lock(derived: &Mutex<Derived>) -> MutexGuard<'_, Derived> {
-    derived.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// One half of a clip's analysis, naming its in-flight map.
@@ -549,6 +549,8 @@ pub struct AnalysisCache {
     disposed: bool,
     /// [`AnalysisCache::disposed`] for the jobs' `wanted` probes.
     disposed_flag: Arc<AtomicBool>,
+    /// What the screen shows, for them too ([`AnalysisCache::follow`]).
+    on_screen: Arc<Mutex<OnScreen>>,
     revision: u64,
 
     // --- Caches ---
@@ -832,6 +834,7 @@ impl AnalysisCache {
             now: options.now.unwrap_or_else(|| Box::new(Instant::now)),
             disposed: false,
             disposed_flag: Arc::new(AtomicBool::new(false)),
+            on_screen: Arc::default(),
             revision: 0,
             spectrogram_cache,
             metrics_cache,
@@ -1658,8 +1661,12 @@ impl AnalysisCache {
             return self.finish(host);
         }
         let disowned = Arc::new(AtomicBool::new(false));
-        let wanted =
-            WantedProbe::not_disowned(Arc::clone(&self.disposed_flag), Arc::clone(&disowned));
+        let wanted = WantedProbe::not_disowned(
+            Arc::clone(&self.disposed_flag),
+            Arc::clone(&self.on_screen),
+            ShownIn::Subject(s.key.clone()),
+            Arc::clone(&disowned),
+        );
         let id = self.id();
         self.tract_in_flight.insert(s.key.clone(), id);
         self.pending.insert(
@@ -2501,10 +2508,12 @@ impl AnalysisCache {
             r.parts.insert(clip.audio_file_path.clone(), part);
         }
         r.next += 1;
+        let track_id = r.track.id.clone();
         // Between clips is the only place this loop can be abandoned: every
         // further clip claims an analysis-gate slot, and the merge allocates
-        // a lane-length result, for a cache with no reader left.
-        if self.disposed {
+        // a lane-length result, for a cache with no reader left, or a take
+        // that is not on screen any more.
+        if self.disposed || !self.shows_lane(&track_id, host) {
             self.agg_finally(run, host);
             return;
         }
@@ -2578,8 +2587,12 @@ impl AnalysisCache {
         // ~250 ms in the dock's getters). Asked again once a slot admits it:
         // one queued while the screen closed took the slot from the next
         // screen's analysis.
-        let wanted =
-            WantedProbe::not_disowned(Arc::clone(&self.disposed_flag), Arc::clone(&r.disowned));
+        let wanted = WantedProbe::not_disowned(
+            Arc::clone(&self.disposed_flag),
+            Arc::clone(&self.on_screen),
+            ShownIn::Take(r.track.id.clone()),
+            Arc::clone(&r.disowned),
+        );
         let id = self.id();
         self.pending.insert(id, Pending::Merge { run });
         self.effects.push(AnalysisEffect::Run(AnalysisJob {
@@ -2598,11 +2611,17 @@ impl AnalysisCache {
         &mut self,
         run: u64,
         result: Result<Option<MergedLane>, String>,
+        stopped: bool,
         host: &dyn AnalysisHost,
     ) {
         let Some(key) = self.agg_runs.get(&run).map(|r| r.key.clone()) else {
             return;
         };
+        if stopped {
+            // Merged again, as a disowned one is, if the take is back on
+            // screen meanwhile.
+            self.agg_disowned.insert(key.clone());
+        }
         match result {
             Err(_) => {
                 if !self.agg_disowned.contains(&key) {
@@ -2676,8 +2695,8 @@ impl AnalysisCache {
         }
         self.forgive_heal(&r.key);
         self.notify();
-        // Merge the lane as it is now for a queued ask, and for a disowned
-        // merge a view still shows: it left the lane with no result and no
+        // Merge the lane as it is now for a queued ask or a disowned merge,
+        // if a view still shows it: it left the lane with no result and no
         // spinner, and nothing else asks again (the folded-out lanes compute
         // only on these pushes). The queued asks wait for that rerun.
         let rerun_then = match &queued {
@@ -2685,8 +2704,7 @@ impl AnalysisCache {
             None => Cont::Done,
         };
         let mut rerun = Some(rerun_then);
-        if !self.disposed && (queued.is_some() || (disowned && self.shows_lane(&r.track.id, host)))
-        {
+        if !self.disposed && (queued.is_some() || disowned) && self.shows_lane(&r.track.id, host) {
             if let Some(live) = host.track_by_id(&r.track.id) {
                 if live.clips.len() > 1 {
                     if let Some(then) = rerun.take() {
@@ -2921,22 +2939,23 @@ impl AnalysisCache {
     /// A job's result: the rest of the Dart function that awaited it.
     #[must_use]
     pub fn job_done(&mut self, done: JobDone, host: &dyn AnalysisHost) -> Vec<AnalysisEffect> {
+        self.follow(host);
         match self.pending.remove(&done.id) {
             Some(Pending::Compute(c)) => {
-                if c.generation == self.generation_of(&c.path) {
+                if c.generation == self.generation_of(&c.path) && !done.stopped {
                     match done.why_none {
                         Some(why) => self.no_analysis.insert(c.path.clone(), why),
                         None => self.no_analysis.remove(&c.path),
                     };
                 }
-                self.compute_landed(c, done.outcome);
+                self.compute_landed(c, done.outcome, done.stopped);
             }
             Some(Pending::Merge { run }) => {
                 let result = match done.outcome {
                     Outcome::Merge(result) => result,
                     _ => Err("not a merge".to_string()),
                 };
-                self.agg_merged(run, result, host);
+                self.agg_merged(run, result, done.stopped, host);
             }
             Some(Pending::VocalTract(t)) => {
                 let result = match done.outcome {
@@ -2950,35 +2969,38 @@ impl AnalysisCache {
         self.finish(host)
     }
 
-    fn compute_landed(&mut self, c: Compute, outcome: Outcome) {
+    /// A clip's compute landed; [stopped] is [`JobDone`]'s.
+    fn compute_landed(&mut self, c: Compute, outcome: Outcome, stopped: bool) {
         match c.kind {
             JobKind::Spectrogram => {
                 let result = match outcome {
                     Outcome::Spectrogram(r) => r,
                     _ => Err("not a spectrogram".to_string()),
                 };
-                self.half_landed(Half::Spectrogram, c, result.map(|s| s.map(Landed::Spec)));
+                let result = result.map(|s| s.map(Landed::Spec));
+                self.half_landed(Half::Spectrogram, c, result, stopped);
             }
             JobKind::Metrics => {
                 let result = match outcome {
                     Outcome::Metrics(r) => r,
                     _ => Err("not metrics".to_string()),
                 };
-                self.half_landed(Half::Metrics, c, result.map(|m| m.map(Landed::Metrics)));
+                let result = result.map(|m| m.map(Landed::Metrics));
+                self.half_landed(Half::Metrics, c, result, stopped);
             }
             JobKind::Both => {
                 let result = match outcome {
                     Outcome::Both(r) => r,
                     _ => Err("not a pair".to_string()),
                 };
-                self.both_landed(c, result);
+                self.both_landed(c, result, stopped);
             }
             JobKind::EqSpectrogram => {
                 let result = match outcome {
                     Outcome::Spectrogram(r) => r,
                     _ => Err("not a spectrogram".to_string()),
                 };
-                self.eq_landed(c, result);
+                self.eq_landed(c, result, stopped);
             }
             // never a clip compute's
             JobKind::MergeLane | JobKind::VocalTract => {}
@@ -2987,7 +3009,13 @@ impl AnalysisCache {
 
     /// `_ensureSpectrogramForPath` / `_ensureMetricsForPath` after their
     /// await.
-    fn half_landed(&mut self, half: Half, c: Compute, result: Result<Option<Landed>, String>) {
+    fn half_landed(
+        &mut self,
+        half: Half,
+        c: Compute,
+        result: Result<Option<Landed>, String>,
+        stopped: bool,
+    ) {
         let path = c.path;
         let mut stale = false;
         match result {
@@ -3006,6 +3034,7 @@ impl AnalysisCache {
                 // voiced gate.
                 lock(&self.derived).ltas.remove(&path);
             }
+            Ok(None) if stopped => {}
             Ok(None) => match half {
                 Half::Spectrogram => {
                     self.spectrogram_unavailable.insert(path.clone());
@@ -3048,6 +3077,10 @@ impl AnalysisCache {
         if stale && self.recompute_on_stale.contains(&path) {
             self.ensure_half_for_path(half, &path, Cont::Done);
         }
+        if self.is_back(stopped && !stale, &path) {
+            self.ensure_half_for_path(half, &path, c.then);
+            return;
+        }
         self.complete(c.then, TakeAnalysis::default());
     }
 
@@ -3056,6 +3089,7 @@ impl AnalysisCache {
         &mut self,
         c: Compute,
         result: Result<Option<vocara_services::spectrogram_service::TakeAnalysisBundle>, String>,
+        stopped: bool,
     ) {
         let path = c.path;
         let mut stale = false;
@@ -3069,6 +3103,7 @@ impl AnalysisCache {
                 stale = true;
                 ret = Some(TakeAnalysis::default());
             }
+            Ok(None) if stopped => {}
             Ok(both) => {
                 let both = both.unwrap_or_default();
                 match both.spectrogram {
@@ -3128,18 +3163,28 @@ impl AnalysisCache {
         if stale && self.recompute_on_stale.contains(&path) {
             self.ensure_clip_analysis(&path, Cont::Done);
         }
+        if self.is_back(stopped && !stale, &path) {
+            self.ensure_clip_analysis(&path, c.then);
+            return;
+        }
         let ret = ret.unwrap_or_else(|| self.clip_analysis(&path));
         self.complete(c.then, ret);
     }
 
     /// `_ensureEqSpectrogramForPath` after its await.
-    fn eq_landed(&mut self, c: Compute, result: Result<Option<Arc<Spectrogram>>, String>) {
+    fn eq_landed(
+        &mut self,
+        c: Compute,
+        result: Result<Option<Arc<Spectrogram>>, String>,
+        stopped: bool,
+    ) {
         let path = c.path;
         match result {
             // See `path_generation`. No retry is scheduled here:
             // eq_input_column re-asks on the next frame it is painted, which
             // starts a fresh compute once the loading flag clears below.
             Ok(_) if self.disposed || c.generation != self.generation_of(&path) => {}
+            Ok(None) if stopped => {}
             Ok(Some(spec)) => self.eq_spectro_cache.insert(path.clone(), spec),
             Ok(None) => {
                 self.eq_spectro_unavailable.insert(path.clone());
@@ -3154,7 +3199,45 @@ impl AnalysisCache {
         self.notify();
     }
 
+    /// Whether the compute for [path], [stopped] when no view showed it, is
+    /// asked for again: it is shown again since, and who came back joined it.
+    fn is_back(&self, stopped: bool, path: &str) -> bool {
+        stopped && lock(&self.on_screen).clips.contains(path)
+    }
+
     // --- The async machinery --------------------------------------------------
+
+    /// Notes what the screen shows of [host]'s takes, by which the jobs in
+    /// flight tell whether they are still wanted: the analysis subject, the
+    /// takes folded out with a lane that shows it, and what the EQ of the
+    /// selected take reads. To be called as the selection changes; the calls
+    /// that start work do it themselves.
+    pub fn follow(&mut self, host: &dyn AnalysisHost) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let mut now = OnScreen::default();
+        let paths = |t: &AudioTrack| -> Vec<String> {
+            t.clips.iter().map(|c| c.audio_file_path.clone()).collect()
+        };
+        let mut whole = |t: &AudioTrack| {
+            now.clips.extend(paths(t));
+            now.takes.insert(t.id.clone());
+        };
+        for id in self.expanded_tracks.iter().filter(|id| self.folded_out(id)) {
+            host.track_by_id(id).iter().for_each(|t| whole(t));
+        }
+        if let (Some(s), Some(t)) = (self.analysis_subject(host), host.selected_track()) {
+            if s.aggregate {
+                whole(&t);
+            } else {
+                now.clips.insert(s.key.clone());
+            }
+            now.selected.extend(paths(&t));
+            now.subject = Some(s.key);
+        }
+        *lock(&self.on_screen) = now;
+    }
 
     fn id(&mut self) -> u64 {
         self.next_id += 1;
@@ -3197,12 +3280,19 @@ impl AnalysisCache {
     }
 
     /// Starts a clip compute on a worker: Dart's call into the service, whose
-    /// `wanted` asks — once the gate admits it — whether this cache is still
-    /// open and the file unchanged, so a song left with several lanes open
-    /// doesn't run their queued analyses for no one.
+    /// `wanted` asks — once the gate admits it, and as it reads — whether
+    /// this cache is still open, the file unchanged and still shown, so a
+    /// song left with several lanes open, or a take left for another, doesn't
+    /// have its analysis run for no one.
     fn start_compute(&mut self, kind: JobKind, path: &str, params: AnalysisParams, c: Compute) {
+        let shown_in = match kind {
+            JobKind::EqSpectrogram => ShownIn::Eq(path.to_string()),
+            _ => ShownIn::Clip(path.to_string()),
+        };
         let wanted = WantedProbe::generation(
             Arc::clone(&self.disposed_flag),
+            Arc::clone(&self.on_screen),
+            shown_in,
             self.generation_cell(path),
             c.generation,
         );
@@ -3263,6 +3353,12 @@ impl AnalysisCache {
     /// Runs the queued microtasks (Dart's microtask queue) until none is
     /// left, then hands back the effects the call produced.
     fn finish(&mut self, host: &dyn AnalysisHost) -> Vec<AnalysisEffect> {
+        self.run_microtasks(host);
+        self.follow(host);
+        std::mem::take(&mut self.effects)
+    }
+
+    fn run_microtasks(&mut self, host: &dyn AnalysisHost) {
         while let Some(task) = self.microtasks.pop_front() {
             match task {
                 Microtask::Resume(Waiter {
@@ -3280,7 +3376,6 @@ impl AnalysisCache {
                 Microtask::Complete(then, value) => self.run_cont(then, value, host),
             }
         }
-        std::mem::take(&mut self.effects)
     }
 
     fn run_cont(&mut self, cont: Cont, value: TakeAnalysis, host: &dyn AnalysisHost) {
@@ -3303,12 +3398,17 @@ impl AnalysisCache {
             }
             Cont::AggPart { run } => self.agg_part(run, value, host),
             Cont::HealSelectedAgg { key } => {
-                if !self.disposed && !self.agg_analysis_cache.contains_key(&key) {
+                // A merge stopped as the take was left says nothing.
+                let shown = self.analysis_subject(host).is_some_and(|s| s.key == key);
+                if !self.disposed && shown && !self.agg_analysis_cache.contains_key(&key) {
                     self.heal_blocked = Some(key);
                 }
             }
             Cont::HealLaneAgg { key } => {
+                let live = |id: &String| host.track_by_id(id);
+                let mut shown = self.expanded_tracks.iter().filter_map(live);
                 if !self.disposed
+                    && shown.any(|t| Self::aggregate_key_for(&t) == key)
                     && !self.agg_analysis_cache.contains_key(&key)
                     && !self.agg_unavailable.contains(&key)
                 {
@@ -3319,11 +3419,17 @@ impl AnalysisCache {
         }
     }
 
+    /// Whether a sub-lane folded out of `track_id` shows its analysis.
+    fn folded_out(&self, track_id: &str) -> bool {
+        let needs = self.lane_needs(track_id);
+        self.is_track_expanded(track_id) && (needs.metrics || needs.spectrogram)
+    }
+
     /// Whether a view still shows `track_id`'s whole-lane analysis: its
     /// folded-out sub-lanes, or the dock and inspector with the lane itself
     /// (not one of its clips) as the subject.
     fn shows_lane(&self, track_id: &str, host: &dyn AnalysisHost) -> bool {
-        self.is_track_expanded(track_id)
+        self.folded_out(track_id)
             || (host.selected_track().is_some_and(|t| t.id == track_id)
                 && self.analysis_subject(host).is_some_and(|s| s.aggregate))
     }

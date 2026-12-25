@@ -2561,6 +2561,7 @@ impl SongPracticeDetailScreen {
                 .analysis_do(|a, h| a.heal_selected_analysis(spectrogram, metrics, h));
             self.absorb(fx, step);
         }
+        self.vm.follow_analysis();
         self.shown.read(&self.vm);
         if self.marker_menu_stale() {
             self.menu = None;
@@ -2652,6 +2653,9 @@ impl SongPracticeDetailScreen {
         } else {
             self.voiceprint.clear();
         }
+        let (view_start, span) = self
+            .vm
+            .with_playback(|p, h| (p.view_start_ms(h), p.view_span_ms(h)));
         let mut kept = HashSet::new();
         for take in &self.shown.vocal_takes {
             let id = take.id.as_str();
@@ -2671,7 +2675,11 @@ impl SongPracticeDetailScreen {
                     .flatten()
             });
             let image = self.lane_images.entry(id.to_string()).or_default();
-            if let Some(render) = image.sync_request(spec.as_ref()) {
+            let shown_from = view_start - take.start_ms();
+            let render = image
+                .sync_request(spec.as_ref())
+                .or_else(|| image.part_request(shown_from, shown_from + span));
+            if let Some(render) = render {
                 step.renders.push((Render::Lane(id.to_string()), render));
             }
             kept.insert(id.to_string());
