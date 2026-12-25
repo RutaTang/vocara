@@ -854,6 +854,20 @@ fn a_press_just_after_playback_ended_by_itself_does_not_play_the_song_over() {
     assert_eq!(*engine.calls(), ["seek:0", "play"]);
 }
 
+// A second is most of a short exercise: its Play was dead for as long after
+// each end.
+#[test]
+fn a_short_song_can_be_played_again_sooner() {
+    let (mut c, engine, mut h) = controller(800);
+    h.practice.timeline_duration_ms = 10_000;
+    c.toggle_play(&mut h);
+    runs_to(&mut c, &engine, &h, 810);
+    let before = Instant::now();
+    runs_to(&mut c, &engine, &h, 1_100);
+    let until = c.ended_until().expect("ended");
+    assert!(until >= before + ms(160) && until <= Instant::now() + ms(160));
+}
+
 // Paused while the effects ring, the engine stayed where it had run on to,
 // and Play went on from there: over the start of a clip added at the song's
 // end meanwhile.

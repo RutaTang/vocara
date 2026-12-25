@@ -2291,6 +2291,19 @@ fn a_clip_held_still_stays_where_it_is_while_the_song_plays_on() {
     h.settle();
     assert_eq!(h.repo.stored().vocal_tracks[0].clips[0].start_ms, nudged);
 
+    // Covered while the button is down (Cmd+comma opens Settings over the
+    // page), the timeline is built anew when the page is back, and the
+    // release never came to it: nothing is held any more.
+    let held = |h: &Harness| h.vm().playback().view_held();
+    run(&mut h, &mut ui, vec![press(), redraw()]);
+    assert!(held(&h));
+    plays_to(&mut h, 22_000);
+    ui = LiveUi::new(h.size);
+    ui.point_at(Point::new(x, y));
+    run(&mut h, &mut ui, vec![redraw()]);
+    assert!(!held(&h));
+    assert_eq!(view(&h), 22_000 - 1_150, "it moves on");
+
     // A fader held in a track's header holds no part of the timeline.
     let name = header_label(&h, "Take 1");
     run(
@@ -2298,7 +2311,7 @@ fn a_clip_held_still_stays_where_it_is_while_the_song_plays_on() {
         &mut ui,
         vec![move_to(name.center_x(), name.center_y()), press()],
     );
-    plays_to(&mut h, 20_000);
-    assert_eq!(view(&h), 20_000 - 1_150);
+    plays_to(&mut h, 33_000);
+    assert_eq!(view(&h), 33_000 - 1_150);
     run(&mut h, &mut ui, vec![release()]);
 }

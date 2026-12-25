@@ -101,7 +101,8 @@ const RECORD_REACH_STEP_MS: i64 = 10_000;
 const LONGEST_RING_MS: i64 = 10_000;
 
 /// How long after playback ended by itself a press of Play or Space is still
-/// taken for the one it was meant as, aimed at the song's last moment.
+/// taken for the one it was meant as, aimed at the song's last moment; at
+/// most a fifth of the song, so that a short one can be played again at once.
 const PRESS_AFTER_THE_END: Duration = Duration::from_secs(1);
 
 /// A whole-millisecond `Duration` (`Duration(milliseconds: ms)`); the loop
@@ -353,15 +354,18 @@ impl PlaybackController {
     }
 
     /// Where the playhead goes for the engine's position `d` (`landed`: where
-    /// a seek of this controller's put it), and the end of playback: the engine's clock runs on for as long as it plays, and past
-    /// the song's end nothing stopped it, the time display reading
-    /// "01:05.0 / 01:00.0" over silence. Past the end of the last clip played
-    /// ([`SongPractice::played_end_ms`]) the playhead rests there while the
-    /// effects ring on ([`SongPractice::played_tail_ms`], as it is now: a
-    /// reverb can be raised meanwhile), at most [`LONGEST_RING_MS`], and then
-    /// playback pauses, the engine's clock taken back to where the playhead
-    /// rests. A playhead put past the end, to record or paste there, rests
-    /// where it was put. Not while the loop is on (the engine goes round it)
+    /// a seek of this controller's put it), ending playback at the song's end.
+    /// The engine's clock runs on for as long as it plays: nothing stopped it
+    /// there, and the time display read "01:05.0 / 01:00.0" over silence.
+    ///
+    /// Past the end of the last clip played ([`SongPractice::played_end_ms`])
+    /// the playhead rests there while the effects ring on
+    /// ([`SongPractice::played_tail_ms`], as it is now: a reverb can be raised
+    /// meanwhile), at most [`LONGEST_RING_MS`]. Then playback pauses, and the
+    /// engine's clock is taken back to where the playhead rests. A playhead
+    /// put past the end, to record or paste there, rests where it was put.
+    ///
+    /// Playback does not end while the loop is on (the engine goes round it)
     /// or a take arms, nor with a clip whose length is not known; nor by a
     /// position from before a seek still to land, which took the playhead
     /// back to the end from where the user had just put it.
@@ -382,7 +386,7 @@ impl PlaybackController {
         if d >= ending.at + rings && self.engine.is_playing() {
             self.engine.pause();
             self.engine.seek(ending.at);
-            self.ended_until = Some(Instant::now() + PRESS_AFTER_THE_END);
+            self.ended_until = Some(Instant::now() + PRESS_AFTER_THE_END.min(end / 5));
         }
         ending.at
     }
@@ -787,6 +791,12 @@ impl PlaybackController {
         }
         self.view_start_ms = next;
         self.viewport_changed();
+    }
+
+    /// Whether the view waits for something on the timeline to be let go of
+    /// ([`PlaybackController::hold_view`]).
+    pub fn view_held(&self) -> bool {
+        self.view_hold.is_some()
     }
 
     /// Keeps the view from following the playhead while the pointer holds
