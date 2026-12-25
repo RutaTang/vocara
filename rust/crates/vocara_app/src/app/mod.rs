@@ -1024,14 +1024,18 @@ impl App {
             .then(|| ask_first(running, unsaved, Leaving::Relaunch))
     }
 
-    /// The question over unsaved text was answered: `leaving` goes on, or,
-    /// the text kept, it does not, and its editor is shown.
+    /// The question over unsaved text, or over what a quit could not save,
+    /// was answered: `leaving` goes on, or, the text kept, it does not, and
+    /// its editor is shown.
     fn answered(&mut self, leaving: Leaving, discard: bool) -> Task<Message> {
         if leaving == Leaving::Unfinished {
             if discard {
                 return self.exit();
             }
             self.closing = false;
+            if let State::Running(running) = &self.state {
+                running.services.self_update.stay();
+            }
             return Task::none();
         }
         let State::Running(running) = &mut self.state else {
@@ -1043,6 +1047,11 @@ impl App {
             // "Update now" starts it afresh.
             if running.services.self_update.waits_for_edits() {
                 running.services.self_update.cancel();
+            }
+            // Asked as the app quit for the relaunch. (A quit already past
+            // its questions goes on whatever this one was about.)
+            if !self.closing {
+                running.services.self_update.stay();
             }
             return show_unsaved(running);
         }

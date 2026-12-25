@@ -270,7 +270,9 @@ without a login now that the repository is public.
    there), which the relaunched Vocara shows once ("Update failed: …").
 5. **Quit**: Vocara quits through its normal quit path (the quit guard:
    separation sidecars stopped, recordings finalized), which is what the
-   helper waits for.
+   helper waits for. If that quit has something to ask (a save that failed,
+   text just typed) and the user stays, the helper is ended, its copy is
+   deleted, and "Update now" starts afresh.
 
 ### What must stay true
 

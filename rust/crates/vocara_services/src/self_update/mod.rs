@@ -31,7 +31,9 @@
 //!    ([`SelfUpdate::startup`]).
 //! 4. **The quit** ([`Phase::Relaunching`]): the app quits through its normal
 //!    quit path (the quit guard: the separation sidecars stopped, the
-//!    recordings finalized), which is what the helper waits for.
+//!    recordings finalized), which is what the helper waits for. Asked about
+//!    something then, the user may stay, which calls the update off
+//!    ([`SelfUpdate::stay`]).
 //!
 //! The quit cuts short whatever is still under way — a take is stopped
 //! where it is, a separation killed, an import dropped — so the install
@@ -183,9 +185,14 @@ pub trait Installer: Send + Sync {
     /// Verifies the image, stages its app and starts the helper that swaps
     /// it in once Vocara exits, asking [`InstallRequest::clear_to_swap`]
     /// right before it starts the helper. Returns once the helper is
-    /// running; the app must then quit. Blocking.
-    fn install(&self, request: &InstallRequest<'_>) -> Result<(), String>;
+    /// running, with what calls it off; the app must then quit, or call it
+    /// off. Blocking.
+    fn install(&self, request: &InstallRequest<'_>) -> Result<CallOff, String>;
 }
+
+/// Ends the swap helper that waits for Vocara to exit, and deletes what it
+/// was to put in place: the app stays after all. Blocking.
+pub type CallOff = Box<dyn FnOnce() + Send>;
 
 /// How often an install waiting for work asks again (see
 /// [`Phase::WaitingForWork`]).
@@ -221,7 +228,7 @@ impl Installer for Unsupported {
         Some("Vocara can update itself only on macOS".to_string())
     }
 
-    fn install(&self, _request: &InstallRequest<'_>) -> Result<(), String> {
+    fn install(&self, _request: &InstallRequest<'_>) -> Result<CallOff, String> {
         Err("Vocara can update itself only on macOS".to_string())
     }
 }
@@ -272,7 +279,6 @@ struct Inner {
     work_in_flight: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
-#[derive(Debug)]
 struct State {
     phase: Phase,
     /// The version the attempt under way (or the last one) installs.
@@ -282,6 +288,8 @@ struct State {
     generation: u64,
     /// The attempt under way's cancel flag.
     cancel: Option<Arc<AtomicBool>>,
+    /// While [`Phase::Relaunching`], what calls the swap off.
+    call_off: Option<CallOff>,
     /// Whether this copy can replace itself: `None` until asked, then the
     /// reason it cannot, if any.
     blocker: Option<Option<String>>,
@@ -313,6 +321,7 @@ impl SelfUpdate {
                     version: None,
                     generation: 0,
                     cancel: None,
+                    call_off: None,
                     blocker: None,
                     unsaved_edits: false,
                     held_by_edits: false,
@@ -369,7 +378,7 @@ impl SelfUpdate {
             fn blocker(&self) -> Option<String> {
                 Some(self.0.clone())
             }
-            fn install(&self, _request: &InstallRequest<'_>) -> Result<(), String> {
+            fn install(&self, _request: &InstallRequest<'_>) -> Result<CallOff, String> {
                 Err(self.0.clone())
             }
         }
@@ -520,17 +529,11 @@ impl SelfUpdate {
         };
         self.inner.notify();
         DiagnosticsLog::instance().log("update", &format!("start: {}", release.version));
-        *self.inner.workers_lock() += 1;
-        let inner = Arc::clone(&self.inner);
         let release = release.clone();
-        let spawned = std::thread::Builder::new()
-            .name("self-update".into())
-            .spawn(move || {
-                let _done = WorkerDone(&inner);
-                inner.attempt(generation, &release, &cancel);
-            });
+        let spawned = self
+            .inner
+            .spawn(move |inner| inner.attempt(generation, &release, &cancel));
         if let Err(e) = spawned {
-            self.inner.worker_ended();
             self.inner.finish(
                 generation,
                 Phase::Failed(format!("couldn\u{2019}t start the update: {e}")),
@@ -538,6 +541,30 @@ impl SelfUpdate {
             return false;
         }
         true
+    }
+
+    /// The user stays in Vocara, asked about something as it quit for the
+    /// relaunch: the update is called off, and the phase back to idle at once
+    /// (from where "Update now" starts afresh). Left relaunching, it kept
+    /// REC off for the rest of the run ([`Self::unless_installing`]), and
+    /// swapped the app under a quit some minutes later that nobody asked to
+    /// relaunch. Nothing when no relaunch is due. Never blocks.
+    pub fn stay(&self) {
+        let call_off = {
+            let mut s = self.state();
+            if s.phase != Phase::Relaunching {
+                return;
+            }
+            s.phase = Phase::Idle;
+            s.call_off.take()
+        };
+        DiagnosticsLog::instance().log("update", "called off: Vocara stays");
+        self.inner.notify();
+        if let Some(call_off) = call_off {
+            // Off the UI thread: it deletes a whole app. Without a thread the
+            // helper swaps the app at the next quit, or gives up waiting.
+            let _ = self.inner.spawn(move |_| call_off());
+        }
     }
 
     /// Cancels the download under way: the phase is back to idle at once
@@ -651,8 +678,8 @@ enum Outcome {
     /// This copy cannot replace itself, and why.
     Blocked(String),
     Failed(String),
-    /// The helper waits for Vocara to exit.
-    Installed,
+    /// The helper waits for Vocara to exit, or to be called off.
+    Installed(CallOff),
 }
 
 impl Inner {
@@ -662,6 +689,23 @@ impl Inner {
 
     fn workers_lock(&self) -> MutexGuard<'_, usize> {
         self.workers.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Runs `work` on a thread of its own, counted while it runs
+    /// ([`SelfUpdate::wait_for_workers`]).
+    fn spawn(self: &Arc<Self>, work: impl FnOnce(&Inner) + Send + 'static) -> io::Result<()> {
+        *self.workers_lock() += 1;
+        let inner = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("self-update".into())
+            .spawn(move || {
+                let _done = WorkerDone(&inner);
+                work(&inner);
+            });
+        if spawned.is_err() {
+            self.worker_ended();
+        }
+        spawned.map(drop)
     }
 
     fn worker_ended(&self) {
@@ -722,11 +766,12 @@ impl Inner {
                 log.log("update", "not installed");
                 self.finish(generation, Phase::Failed(reason));
             }
-            Outcome::Installed => {
+            Outcome::Installed(call_off) => {
                 log.log(
                     "update",
                     &format!("staged {}; relaunching", release.version),
                 );
+                self.state().call_off = Some(call_off);
                 self.finish(generation, Phase::Relaunching);
             }
         }
@@ -808,7 +853,7 @@ impl Inner {
         // verified app out of it, and a retry downloads afresh.
         files::discard_download(&dest);
         match installed {
-            Ok(()) => Outcome::Installed,
+            Ok(call_off) => Outcome::Installed(call_off),
             // Cancelled while it waited before the swap: nothing started.
             Err(_) if !self.current(generation) => Outcome::Cancelled,
             Err(e) => Outcome::Failed(e),

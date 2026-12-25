@@ -1121,6 +1121,30 @@ fn a_click_on_its_way_as_the_updates_question_comes_up_discards_nothing() {
     fake.settle();
 }
 
+// Typed in the moment between the install and the quit it asks for: the
+// quit asks, and the text kept, the update is called off with it.
+#[test]
+fn text_kept_as_the_update_relaunches_calls_it_off() {
+    let (library, id, _dir) = seeded(1);
+    let (mut app, quits) = counting_quits(library, &id);
+    let fake = updates_waiting_on(false, Default::default());
+    app.set_self_update(fake.updater.clone());
+    assert!(fake.updater.start(&release(Some(&image()))));
+    fake.settle();
+    assert_eq!(fake.updater.phase(), Phase::Relaunching);
+    type_lyrics(&mut app, "First line");
+    let task = app.update(app::Message::UpdaterChanged);
+    settle(&mut app, task);
+    assert!(shows(&app, LYRICS_BODY));
+    answer(&mut app, confirm_dialog::Message::Cancel);
+    fake.settle();
+    assert_eq!(fake.updater.phase(), Phase::Idle);
+    assert_eq!(fake.installer.called_off.load(Ordering::SeqCst), 1);
+    let task = app.update(app::Message::UpdaterChanged);
+    settle(&mut app, task);
+    assert_eq!((app.dialogs(), quits.0.load(Ordering::SeqCst)), (0, 0));
+}
+
 // A quit asked over the update's question is what the answer is about: the
 // app goes, the update with it.
 #[test]
@@ -1187,10 +1211,21 @@ impl QuitHooks for QuitsOver {
 /// "Song" with its "Take 1" over Home, the store it is saved to, in an app
 /// whose quit waits for its saves as `finalizer` does.
 fn song_over_home(finalizer: RecordingFinalizer) -> (App, Arc<MemRepo>) {
+    song_over_home_updating(finalizer, None)
+}
+
+/// [`song_over_home`], the app's self-update `updater` when given.
+fn song_over_home_updating(
+    finalizer: RecordingFinalizer,
+    updater: Option<&Arc<SelfUpdate>>,
+) -> (App, Arc<MemRepo>) {
     let finalizer = Arc::new(finalizer);
     let hooks = Arc::new(QuitsOver(Arc::clone(&finalizer)));
     let library = Arc::new(Library::in_memory());
     let mut app = boot_hooked(library, None, Services::detached, hooks);
+    if let Some(updater) = updater {
+        app.set_self_update(Arc::clone(updater));
+    }
     let (screen, opening, repo) = hosted_page(app.services(), &finalizer);
     let task = app.push_page(Page::Song(Box::new(screen)), move |id| {
         opening.map(move |m| app::Message::Song(id, m))
@@ -1275,6 +1310,35 @@ fn a_quit_says_what_it_could_not_save_before_the_app_exits() {
         app.on_screen();
         assert!(exits(app.update(answer)));
     }
+}
+
+// The quit was an update's, for its relaunch: staying, the user got a Vocara
+// that took no recording until it was quit, "installing an update".
+#[test]
+fn staying_through_an_updates_relaunch_leaves_rec_on() {
+    let _ours = app::QUIT_REQUESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let fake = updates_waiting_on(false, Default::default());
+    let finalizer = RecordingFinalizer::for_testing();
+    let (mut app, repo) = song_over_home_updating(finalizer, Some(&fake.updater));
+    assert!(fake.updater.start(&release(Some(&image()))));
+    fake.settle();
+    repo.fail_saves(true);
+    let save = mute(&mut app);
+    let quit = app.update(app::Message::UpdaterChanged);
+    pump(&mut app, Task::batch([save, quit]));
+    assert!(app.quitting() && shows(&app, LOST));
+    click(&mut app, "Don\u{2019}t quit");
+    assert!(!app.quitting());
+    repo.fail_saves(false);
+
+    let (id, _) = song(&app);
+    let rec = detail_transport_bar::Message::StartRecording;
+    let task = app.update(app::Message::Song(id, Message::Transport(rec)));
+    pump(&mut app, task);
+    assert!(!shows(&app, RECORD_AFTER_THE_UPDATE));
+    fake.settle();
+    assert_eq!(fake.updater.phase(), Phase::Idle);
+    assert_eq!(fake.installer.called_off.load(Ordering::SeqCst), 1);
 }
 
 // A quit waits a few seconds for a save, then exited under it.

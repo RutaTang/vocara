@@ -999,8 +999,13 @@ fn a_vocara_that_does_not_quit_is_not_swapped() {
 #[test]
 fn a_swap_called_off_ends_its_helper_and_leaves_nothing() {
     let fx = SwapFixture::new("off");
-    // The Vocara it waits for.
-    let mut vocara = Command::new("/bin/sleep").arg("600").spawn().unwrap();
+    // The Vocara it waits for: it goes with the pipe it reads, a failed
+    // test's too.
+    let mut vocara = Command::new("/bin/cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
     let helper = fx.start(vocara.id(), true).unwrap();
     assert_eq!(fx.beside(), [beside("new", "new")]);
     let pid = helper.helper.id();
@@ -1009,7 +1014,7 @@ fn a_swap_called_off_ends_its_helper_and_leaves_nothing() {
     // SAFETY: signal 0 sends nothing; it asks whether the process exists.
     let there = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
     assert!(!there, "nobody waits for Vocara any more");
-    vocara.kill().unwrap();
+    drop(vocara.stdin.take());
     vocara.wait().unwrap();
     assert_eq!(fx.version().as_deref(), Some("old"));
     assert_eq!((fx.beside(), fx.noted()), (vec![], false));
