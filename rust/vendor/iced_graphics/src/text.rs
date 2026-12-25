@@ -1,6 +1,7 @@
 //! Draw text.
 pub mod cache;
 pub mod editor;
+pub mod letters;
 pub mod paragraph;
 
 pub use cache::Cache;

@@ -130,6 +130,16 @@ comments) and the files named below; `LICENSE` is the upstream project's
   shown, a take's name stood on the next one's strip, and on a canvas, whose
   room has no end, a debug build panicked. The app's tests of it are in
   `ui/right_to_left.rs`.
+  `src/text/letters.rs` (new) says where the letters of a line stand that is
+  read from the right or has words that are, for the caret and the selection
+  of `src/text/editor.rs` and of the app's one-line fields. Upstream adds up
+  the widths of the glyphs before a letter from the left end of the field: in
+  a line read from the right, which stands at its right end, the caret and
+  the marked letters were drawn far from the text. It also takes a line to
+  start with its first glyph and to end with its last: with the caret before
+  a number that such a line starts with ("12 שיר"), whose last digit is the
+  first glyph, it looked for a row above the first and panicked. The app's
+  tests of it are in `ui/core/widgets/text_field/tests.rs`.
 - `cosmic-text` 0.15.0 (MIT OR Apache-2.0,
   <https://github.com/pop-os/cosmic-text>; `LICENSE-MIT` and
   `LICENSE-APACHE` its own; only `src`, the manifests, the licenses and

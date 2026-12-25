@@ -17,7 +17,7 @@ use iced::{
 use iced_test::runtime::user_interface::{self, UserInterface};
 
 use super::caret;
-use super::editor::{self, Action, Edit, Position};
+use super::editor::{self, Action, Cursor, Edit, Position};
 use super::input;
 use super::toolbar::{self, Item};
 use super::*;
@@ -755,6 +755,292 @@ fn letters_selected_in_a_name_read_from_the_right_are_shown_selected() {
                 (found.0 - right.0).abs() <= 1.0 && (found.1 - right.1).abs() <= 1.0,
                 "{text} {from}..{to}: {found:?} for {right:?}"
             );
+        }
+    }
+}
+
+/// Lines of a field of several: read from the right, which start at the
+/// field's right end, from the left, and with words of the other direction.
+const BOTH_WAYS: [&str; 5] = ["Home one", "שיר יפה", "Home שיר ok", "12 שיר ok", "שיר ok"];
+
+/// The edge each letter of the line `line` of [`BOTH_WAYS`] starts at and
+/// the one it ends at, from the text's left end: its left one, for one read
+/// from the right.
+fn both_ways_letters(line: usize) -> Vec<(f32, f32)> {
+    // `word`'s letters from `start` on, to its right or to its left.
+    let word = |start: f32, word: &str, way: f32| -> Vec<(f32, f32)> {
+        let end = |n: usize| start + way * width(&word.chars().take(n).collect::<String>());
+        let count = word.chars().count();
+        (0..count).map(|n| (end(n), end(n + 1))).collect()
+    };
+    let (right, left) = (1.0, -1.0);
+    let from = BOX - caret::MARGIN;
+    let (space, ok) = (width(" "), width("ok"));
+    let (song, twelve) = (width("שיר"), width("12"));
+    let name = width("Home ");
+    match line {
+        0 => word(0.0, "Home one", right),
+        1 => word(from, "שיר יפה", left),
+        2 => [
+            word(0.0, "Home ", right),
+            word(name + song, "שיר", left),
+            word(name + song, " ok", right),
+        ]
+        .concat(),
+        3 => [
+            word(from - twelve, "12", right),
+            word(from - twelve, " שיר ", left),
+            word(from - twelve - 2.0 * space - song - ok, "ok", right),
+        ]
+        .concat(),
+        _ => [
+            word(from, "שיר ", left),
+            word(from - song - space - ok, "ok", right),
+        ]
+        .concat(),
+    }
+}
+
+/// The columns, in letters, of the line `line` of [`BOTH_WAYS`] as a
+/// position in the text.
+fn both_ways_position(line: usize, letters: usize) -> Position {
+    let before = BOTH_WAYS[line].chars().take(letters);
+    Position {
+        line,
+        column: before.map(char::len_utf8).sum(),
+    }
+}
+
+/// Checks that the caret in a field of several lines holding [`BOTH_WAYS`]
+/// is drawn once, `letters` letters into the line `line`: where the letter
+/// before it ends, or the line's first starts.
+fn assert_caret_after(window: &Window, line: usize, letters: usize, why: &str) {
+    let placed = both_ways_letters(line);
+    let edge = match letters.checked_sub(1) {
+        Some(before) => placed[before].1,
+        None => placed[0].0,
+    };
+    let y = (LINE_TOP + LINE * line as f32 + LINE / 2.0) as u32;
+    let drawn = drawn_along(window, y, |pixel| near(pixel, Studio::ACCENT));
+    let text = BOTH_WAYS[line];
+    let [(from, to)] = drawn[..] else {
+        panic!("{text}, after {letters}, {why}: {drawn:?}");
+    };
+    // On the edge, to its nearest pixel; from it on after the letter at the
+    // line's right end.
+    let end = placed.iter().fold(0.0, |end: f32, l| end.max(l.0).max(l.1));
+    let middle = if edge > end - 0.1 {
+        edge + caret::WIDTH / 2.0
+    } else {
+        edge
+    };
+    assert!(
+        ((from + to) / 2.0 - middle).abs() <= 0.6,
+        "{text}, after {letters}, {why}: {drawn:?} for {edge}"
+    );
+}
+
+/// The stretches of the row of pixels `y` that `is` holds for, from the left
+/// end of the text of a field of several lines, a little past its ends.
+fn drawn_along(window: &Window, y: u32, is: impl Fn(Color) -> bool) -> Vec<(f32, f32)> {
+    let mut found: Vec<(f32, f32)> = Vec::new();
+    for x in TEXT_X as u32 - 5..(TEXT_X + BOX) as u32 + 5 {
+        if !is(window.pixel(x, y)) {
+            continue;
+        }
+        let x = x as f32 - TEXT_X;
+        match found.last_mut().filter(|last| last.1 == x) {
+            Some(last) => last.1 = x + 1.0,
+            None => found.push((x, x + 1.0)),
+        }
+    }
+    found
+}
+
+/// Checks that the letters `from` up to `to` of the line `line` of
+/// [`BOTH_WAYS`] are drawn as selected, and no other of that line.
+fn assert_selected(window: &Window, line: usize, from: usize, to: usize, why: &str) {
+    let mut right: Vec<(f32, f32)> = both_ways_letters(line)[from..to]
+        .iter()
+        .map(|(start, end)| (start.min(*end), start.max(*end)))
+        .collect();
+    right.sort_by(|a, b| a.0.total_cmp(&b.0));
+    right.dedup_by(|next, last| {
+        let touches = next.0 <= last.1 + 0.1;
+        if touches {
+            last.1 = last.1.max(next.1);
+        }
+        touches
+    });
+    // Along the line's last row, under the letters.
+    let y = (LINE_TOP + LINE * (line + 1) as f32) as u32 - 1;
+    let empty = window.pixel(TEXT_X as u32 + 120, y);
+    let drawn = drawn_along(window, y, |pixel| pixel != empty);
+    let alike = drawn.len() == right.len()
+        && drawn.iter().zip(&right).all(|(drawn, right)| {
+            (drawn.0 - right.0).abs() <= 1.0 && (drawn.1 - right.1).abs() <= 1.0
+        });
+    let text = BOTH_WAYS[line];
+    assert!(
+        alike,
+        "{text}, {from} to {to}, {why}: {drawn:?} for {right:?}"
+    );
+}
+
+/// A field of several lines holding [`BOTH_WAYS`], its focus taken.
+fn both_ways() -> (Window, Content) {
+    caret::set_scale_factor(1.0);
+    let mut content = Content::with_text(&BOTH_WAYS.join("\n"));
+    let mut window = window();
+    let at = Point::new(TEXT_X + 5.0, MIDDLE);
+    edit_prose(&mut window, &mut content, at, &click());
+    (window, content)
+}
+
+/// Hands `events` to a field of several lines, performs what it asks for,
+/// and draws it: each time a second on from the last, two halves of the
+/// caret's blink, so that it is shown.
+fn edit_prose(window: &mut Window, content: &mut Content, at: Point, events: &[Event]) {
+    for _ in 0..9 {
+        tick();
+    }
+    let now = tick();
+    let (messages, _) = window.run(prose(content, false), at, events, now);
+    for message in messages {
+        if let Msg::Edit(action) = message {
+            content.perform(action);
+        }
+    }
+    window.run(prose(content, false), at, &[], now);
+}
+
+// In the lyrics as text, the caret of an Arabic or a Hebrew line stood at
+// the left end of the field, whose right end the line is at. Before "12" at
+// the start of such a line there was no place for it, and iced panicked.
+#[test]
+fn the_caret_of_a_field_of_several_lines_stands_at_the_letters_read_from_the_right() {
+    let (mut window, mut content) = both_ways();
+    for (line, text) in BOTH_WAYS.iter().enumerate() {
+        for letters in 0..=text.chars().count() {
+            content.move_to(Cursor {
+                position: both_ways_position(line, letters),
+                selection: None,
+            });
+            edit_prose(&mut window, &mut content, Point::ORIGIN, &[]);
+            assert_caret_after(&window, line, letters, "put there");
+        }
+        // Come to its end by ← from the start of the next line.
+        let mut before = Content::with_text(&format!("{}\nx", BOTH_WAYS[..=line].join("\n")));
+        before.perform(Action::Move(editor::Motion::DocumentEnd));
+        before.perform(Action::Move(editor::Motion::Left));
+        before.perform(Action::Move(editor::Motion::Left));
+        edit_prose(&mut window, &mut before, Point::ORIGIN, &[]);
+        assert_caret_after(&window, line, text.chars().count(), "from the next line");
+    }
+}
+
+// A paragraph over several rows goes on at the right end of the next one.
+#[test]
+fn the_caret_goes_down_the_rows_of_a_paragraph_read_from_the_right() {
+    let (mut window, _) = both_ways();
+    let text = "שיר יפה על אהבה ישנה וגשם של ערב בעיר גדולה מאוד ורחוקה 12 ok";
+    let mut content = Content::with_text(text);
+    let end = BOX - caret::MARGIN;
+    // Where the last caret was: its row and its left edge.
+    let (mut row, mut x) = (0, f32::MAX);
+    let mut rows = 0;
+    for (n, (column, letter)) in text.char_indices().enumerate() {
+        if letter.is_ascii_alphanumeric() {
+            break;
+        }
+        content.move_to(Cursor {
+            position: Position { line: 0, column },
+            selection: None,
+        });
+        edit_prose(&mut window, &mut content, Point::ORIGIN, &[]);
+        let drawn: Vec<(u32, f32)> = (0..4)
+            .flat_map(|row| {
+                let y = (LINE_TOP + LINE * (row as f32 + 0.5)) as u32;
+                let drawn = drawn_along(&window, y, |pixel| near(pixel, Studio::ACCENT));
+                drawn.into_iter().map(move |(left, _)| (row, left))
+            })
+            .collect();
+        let [(at, left)] = drawn[..] else {
+            panic!("after {n}: {drawn:?}");
+        };
+        if at == row {
+            assert!(left < x, "after {n}: {left}, before it {x}");
+        } else {
+            assert_eq!(at, row + 1, "after {n}");
+            // The first letter of the row is behind it, its end is past that.
+            assert!(left > end - 20.0, "after {n}: {left} for {end}");
+            rows += 1;
+        }
+        (row, x) = (at, left);
+    }
+    assert!(rows > 0, "the paragraph takes several rows");
+}
+
+// The letters marked in such a line were shown marked at the field's left
+// end.
+#[test]
+fn letters_selected_in_a_field_of_several_lines_are_marked_where_they_stand() {
+    let (mut window, mut content) = both_ways();
+    for (line, text) in BOTH_WAYS.iter().enumerate() {
+        let count = text.chars().count();
+        for (from, to) in (0..count).flat_map(|from| (from + 1..=count).map(move |to| (from, to))) {
+            content.move_to(Cursor {
+                position: both_ways_position(line, to),
+                selection: Some(both_ways_position(line, from)),
+            });
+            edit_prose(&mut window, &mut content, Point::ORIGIN, &[]);
+            assert_selected(&window, line, from, to, "put there");
+        }
+    }
+}
+
+// By a click and by a drag as well: the caret is on the side of the letter
+// that was clicked, and what a drag went over is marked.
+#[test]
+fn a_click_and_a_drag_over_letters_read_from_the_right_show_where_they_went() {
+    let (mut window, mut content) = both_ways();
+    let [press, release] = click();
+    for line in 0..BOTH_WAYS.len() {
+        let letters = both_ways_letters(line);
+        let at = |x: f32| Point::new(TEXT_X + x, LINE_TOP + LINE * line as f32 + LINE / 2.0);
+        for (n, (start, end)) in letters.iter().enumerate() {
+            // iced takes a click at the whole pixel left of it: a space is
+            // too thin to tell its halves.
+            if (end - start).abs() < 5.0 {
+                continue;
+            }
+            let into = |part: f32| at(start + (end - start) * part);
+            for (part, after) in [(0.2, n), (0.8, n + 1)] {
+                edit_prose(&mut window, &mut content, into(part), &click());
+                assert_caret_after(&window, line, after, "clicked");
+            }
+            if n == 0 {
+                continue;
+            }
+            // From the line's first letter over this one.
+            let (first, _) = letters[0];
+            let from = at(first + (letters[0].1 - first) * 0.2);
+            edit_prose(
+                &mut window,
+                &mut content,
+                from,
+                std::slice::from_ref(&press),
+            );
+            let position = into(0.8);
+            let moved = Event::Mouse(iced::mouse::Event::CursorMoved { position });
+            edit_prose(&mut window, &mut content, position, &[moved]);
+            edit_prose(
+                &mut window,
+                &mut content,
+                position,
+                std::slice::from_ref(&release),
+            );
+            assert_selected(&window, line, 0, n + 1, "dragged over");
         }
     }
 }

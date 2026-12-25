@@ -38,6 +38,7 @@ use std::sync::Arc;
 
 use iced::advanced::clipboard::{self, Clipboard};
 use iced::advanced::graphics::text::cosmic_text::{self, Affinity, Buffer, LayoutLine, LineBox};
+use iced::advanced::graphics::text::letters;
 use iced::advanced::input_method::{self, InputMethod};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::mouse;
@@ -939,13 +940,15 @@ fn line_box(buffer: &Buffer, line: &LayoutLine) -> LineBox {
 fn visual_line(layout: &[LayoutLine], column: usize) -> usize {
     layout
         .iter()
-        .rposition(|line| line.glyphs.first().map_or(0, |g| g.start) <= column)
+        .rposition(|line| letters::bytes(&line.glyphs).start <= column)
         .unwrap_or(0)
 }
 
-/// The width of the visual line of `editor` its caret lies on
-/// ([`visual_line`]); 0 where it is not laid out, and has no caret.
-fn caret_line_width(editor: &RendererEditor) -> f32 {
+/// The right end of the letters of the visual line of `editor` its caret
+/// lies on ([`visual_line`]): its width, or, on a line read from the right,
+/// the right end of what the text wraps in. 0 where the line is not laid
+/// out, and has no caret.
+fn caret_line_end(editor: &RendererEditor) -> f32 {
     let position = editor.cursor().position;
     editor
         .buffer()
@@ -953,7 +956,10 @@ fn caret_line_width(editor: &RendererEditor) -> f32 {
         .get(position.line)
         .and_then(cosmic_text::BufferLine::layout_opt)
         .and_then(|layout| layout.get(visual_line(layout, position.column)))
-        .map_or(0.0, |line| line.w)
+        .map_or(0.0, |line| {
+            let ends = line.glyphs.iter().map(|glyph| glyph.x + glyph.w);
+            ends.fold(line.w, f32::max)
+        })
 }
 
 /// The top (from the text box's) and the height of the visual line of
@@ -2629,7 +2635,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                 {
                     caret = Some(caret::rect(
                         position.x,
-                        caret_line_width(&internal.editor),
+                        caret_line_end(&internal.editor),
                         position.y,
                         self.line_height_px(renderer),
                         text_bounds.width - caret::MARGIN,

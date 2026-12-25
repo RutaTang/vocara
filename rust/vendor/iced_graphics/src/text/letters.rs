@@ -1,0 +1,108 @@
+//! vocara: where the letters of a line stand that reads from the right
+//! (Arabic, Hebrew), or that has words which do.
+//!
+//! iced takes the letters of a line to follow each other as its glyphs do,
+//! each one starting at its left edge, and the line to start at the left of
+//! its room: a caret stood on the wrong side of its letter, or at the left
+//! of a room whose text is at the right, and so did the marked letters.
+use cosmic_text::LayoutGlyph;
+use unicode_segmentation::UnicodeSegmentation;
+
+use std::ops::Range;
+
+/// Whether some of the `glyphs` of a line are read from the right.
+pub fn turns(glyphs: &[LayoutGlyph]) -> bool {
+    glyphs.iter().any(|glyph| glyph.level.is_rtl())
+}
+
+/// The bytes of their line that `glyphs` stand for. The first and the last
+/// glyph do not tell them where words of both directions stand: those at
+/// the ends are the first and the last to be seen, not to be read.
+pub fn bytes(glyphs: &[LayoutGlyph]) -> Range<usize> {
+    let start = glyphs.iter().map(|glyph| glyph.start).min();
+    let end = glyphs.iter().map(|glyph| glyph.end).max();
+    start.unwrap_or(0)..end.unwrap_or(0)
+}
+
+/// Where a caret at the byte `index` of the line `text` stands among
+/// `glyphs`, a row of it: where the letter before it ends, or where the
+/// row's first starts.
+pub fn edge(text: &str, glyphs: &[LayoutGlyph], index: usize) -> f32 {
+    letters(text, glyphs)
+        .take_while(|(at, _)| *at < index)
+        .last()
+        .map(|(_, (_, end))| end)
+        .or_else(|| letters(text, glyphs).next().map(|(_, (start, _))| start))
+        .unwrap_or(0.0)
+}
+
+/// The stretches, left and right edge, that the letters in the bytes
+/// `range` of the line `text` take of `glyphs`, a row of it: one, or several
+/// where words of both directions stand between the two.
+pub fn selected(
+    text: &str,
+    glyphs: &[LayoutGlyph],
+    range: Range<usize>,
+) -> Vec<(f32, f32)> {
+    let mut taken: Vec<(f32, f32)> = letters(text, glyphs)
+        .filter(|(at, _)| range.contains(at))
+        .map(|(_, (from, to))| (from.min(to), from.max(to)))
+        .collect();
+
+    taken.sort_by(|a, b| a.0.total_cmp(&b.0));
+    taken.dedup_by(|next, last| {
+        // Rounding, no letter is as thin.
+        let touches = next.0 <= last.1 + 0.1;
+
+        if touches {
+            last.1 = last.1.max(next.1);
+        }
+
+        touches
+    });
+
+    taken
+}
+
+/// The letters (graphemes) of the line `text` that `glyphs`, a row of it,
+/// show, in the text's order: the byte each starts at, and the edge it
+/// starts at and the one it ends at, its left one in a word read from the
+/// right. Letters drawn as one glyph share its width evenly.
+fn letters<'a>(
+    text: &'a str,
+    glyphs: &'a [LayoutGlyph],
+) -> impl Iterator<Item = (usize, (f32, f32))> + 'a {
+    let shown = bytes(glyphs);
+
+    text[shown.clone()]
+        .grapheme_indices(true)
+        .filter_map(move |(at, _)| {
+            let at = shown.start + at;
+            let mut drawn = glyphs
+                .iter()
+                .filter(|glyph| (glyph.start..glyph.end).contains(&at));
+            let first = drawn.next()?;
+            let (left, right) = drawn.fold(
+                (first.x, first.x + first.w),
+                |(left, right), glyph| {
+                    (left.min(glyph.x), right.max(glyph.x + glyph.w))
+                },
+            );
+
+            let shared = &text[first.start..first.end];
+            let each =
+                (right - left) / shared.graphemes(true).count().max(1) as f32;
+            let before = shared[..at - first.start].graphemes(true).count()
+                as f32
+                * each;
+
+            Some((
+                at,
+                if first.level.is_rtl() {
+                    (right - before, right - before - each)
+                } else {
+                    (left + before, left + before + each)
+                },
+            ))
+        })
+}

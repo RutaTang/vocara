@@ -6,6 +6,7 @@ use crate::core::text::highlighter::{self, Highlighter};
 use crate::core::text::{LineHeight, Wrapping};
 use crate::core::{Font, Pixels, Point, Rectangle, Size};
 use crate::text;
+use crate::text::letters;
 
 use cosmic_text::Edit as _;
 
@@ -174,6 +175,13 @@ impl editor::Editor for Editor {
                         )
                     })
                     .enumerate()
+                    // vocara: a row may have several stretches of the
+                    // selection ([`letters::selected`]).
+                    .flat_map(|(visual_line, stretches)| {
+                        stretches
+                            .into_iter()
+                            .map(move |stretch| (visual_line, stretch))
+                    })
                     .filter_map(|(visual_line, (x, width))| {
                         if width > 0.0 {
                             Some(Rectangle {
@@ -209,18 +217,21 @@ impl editor::Editor for Editor {
 
                 let mut lines = layout.iter().enumerate();
 
+                // vocara: the end of a row, which is not at its width
+                // where words read from the right are in it.
+                let row_end = |row: &cosmic_text::LayoutLine| {
+                    if letters::turns(&row.glyphs) {
+                        letters::edge(line.text(), &row.glyphs, usize::MAX)
+                    } else {
+                        row.w
+                    }
+                };
+                let text = line.text();
+
                 let (visual_line, offset) = lines
                     .find_map(|(i, line)| {
-                        let start = line
-                            .glyphs
-                            .first()
-                            .map(|glyph| glyph.start)
-                            .unwrap_or(0);
-                        let end = line
-                            .glyphs
-                            .last()
-                            .map(|glyph| glyph.end)
-                            .unwrap_or(0);
+                        let std::ops::Range { start, end } =
+                            letters::bytes(&line.glyphs);
 
                         let is_cursor_before_start = start > cursor.index;
 
@@ -240,7 +251,14 @@ impl editor::Editor for Editor {
                             // i is guaranteed to be > 0 because `start` is always
                             // 0 for the first line, so there is no way for the
                             // cursor to be before it.
-                            Some((i - 1, layout[i - 1].w))
+                            Some((i - 1, row_end(&layout[i - 1])))
+                        } else if is_cursor_before_end
+                            && letters::turns(&line.glyphs)
+                        {
+                            let offset =
+                                letters::edge(text, &line.glyphs, cursor.index);
+
+                            Some((i, offset))
                         } else if is_cursor_before_end {
                             let offset = line
                                 .glyphs
@@ -256,7 +274,7 @@ impl editor::Editor for Editor {
                     })
                     .unwrap_or((
                         layout.len().saturating_sub(1),
-                        layout.last().map(|line| line.w).unwrap_or(0.0),
+                        layout.last().map(row_end).unwrap_or(0.0),
                     ));
 
                 Selection::Caret(Point::new(
@@ -782,27 +800,24 @@ fn highlight_line(
     line: &cosmic_text::BufferLine,
     from: usize,
     to: usize,
-) -> impl Iterator<Item = (f32, f32)> + '_ {
+) -> impl Iterator<Item = Vec<(f32, f32)>> + '_ {
     let layout = line.layout_opt().map(Vec::as_slice).unwrap_or_default();
 
     layout.iter().map(move |visual_line| {
-        let start = visual_line
-            .glyphs
-            .first()
-            .map(|glyph| glyph.start)
-            .unwrap_or(0);
-        let end = visual_line
-            .glyphs
-            .last()
-            .map(|glyph| glyph.end)
-            .unwrap_or(0);
+        let std::ops::Range { start, end } =
+            letters::bytes(&visual_line.glyphs);
 
         let range = start.max(from)..end.min(to);
 
         if range.is_empty() {
-            (0.0, 0.0)
+            Vec::new()
+        } else if letters::turns(&visual_line.glyphs) {
+            letters::selected(line.text(), &visual_line.glyphs, range)
+                .into_iter()
+                .map(|(left, right)| (left, right - left))
+                .collect()
         } else if range.start == start && range.end == end {
-            (0.0, visual_line.w)
+            vec![(0.0, visual_line.w)]
         } else {
             let first_glyph = visual_line
                 .glyphs
@@ -820,7 +835,7 @@ fn highlight_line(
                 .map(|glyph| glyph.w)
                 .sum();
 
-            (x, width)
+            vec![(x, width)]
         }
     })
 }
