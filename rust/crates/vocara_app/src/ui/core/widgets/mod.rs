@@ -43,5 +43,6 @@ pub mod waveform_painter;
 
 pub(crate) mod gesture;
 pub(crate) mod handed_on;
+pub(crate) mod menu_barrier;
 pub(crate) mod painter;
 pub(crate) mod wrap;

@@ -127,12 +127,20 @@ impl Click {
 
     /// Whether what came up after it may be its doing, and a press near it
     /// its double click's second: no key went down since (what came up is
-    /// the key's), and it was no secondary click (which opens a menu at the
-    /// pointer, and a press on a row of it there is meant).
+    /// the key's: Edit clicked, closed again by Escape, then clicked again
+    /// was held as if the first click had put it there), and it was no
+    /// secondary click (which opens a menu at the pointer, and a press on a
+    /// row of it there is meant).
     fn may_go_on(&self) -> bool {
         let secondary =
             matches!(self.by, Some(Pointer::Button(button)) if button != mouse::Button::Left);
         !self.keyed && !secondary
+    }
+
+    /// Whether it was made as `first` was, as a double click's second is: by
+    /// the same button, or by a finger as that one.
+    fn made_as(&self, first: &Click) -> bool {
+        self.finger == first.finger && (self.finger || self.by == first.by)
     }
 
     /// Whether the pointer, at `at`, is where its double click's second
@@ -513,6 +521,8 @@ pub struct Settle {
     settles: Option<Instant>,
     /// How long that is, at least, after the click is let go.
     lasts: Duration,
+    /// Whether it is what lies around a menu ([`Settle::of_a_menu`]).
+    around_menu: bool,
 }
 
 /// How much of it a frame draws ([`Settle::frame`]).
@@ -575,6 +585,23 @@ impl Settle {
         }
     }
 
+    /// [`Settle::after`], for what lies around a menu that `click` opened
+    /// (`menu_barrier`). It settles around a secondary click as well, whose
+    /// second would close the menu: no row is there for a press near it to
+    /// be meant for.
+    pub fn of_a_menu(click: Option<Click>) -> Self {
+        Self {
+            around_menu: true,
+            ..Self::after(click)
+        }
+    }
+
+    /// Whether what came up after `click` may be its doing, and a press near
+    /// it its double click's second ([`Click::may_go_on`]).
+    fn may_go_on(&self, click: &Click) -> bool {
+        click.may_go_on() || self.around_menu && !click.keyed
+    }
+
     /// A frame at `at`, which shows `shown` of it, the window's last click
     /// `last`, for what settles over `settle` and must show for as long as
     /// `read` says before it is on screen: the frame it asks for next.
@@ -601,7 +628,7 @@ impl Settle {
                 self.lasts = settle;
                 self.settles = self
                     .click
-                    .filter(|click| opened(click, at, settle))
+                    .filter(|click| self.may_go_on(click) && opened(click, at, settle))
                     .map(|click| (at + settle).max(click.at + RUN_APART));
                 self.asked = self.settles.is_some()
                     && self.click.is_some_and(|click| {
@@ -723,11 +750,20 @@ impl Settle {
     /// there (one that came down somewhere, near which only a double click's
     /// second lands, or any that may have opened it).
     pub fn holds(&self, at: Option<Point>) -> bool {
-        let Some(click) = self.click.filter(Click::may_go_on) else {
+        let Some(click) = self.click.filter(|click| self.may_go_on(click)) else {
             return false;
         };
         let placed = self.settles.is_some() || click.position.is_some();
         click.near(at) && (self.settling() || !self.seen() && placed)
+    }
+
+    /// Whether `press`, the one being handled, may be the second of the
+    /// double click whose first opened the menu it lies around
+    /// ([`Settle::of_a_menu`]): one of the button that opened it.
+    pub fn keeps_from_barrier(&self, press: &Click) -> bool {
+        self.click.is_some_and(|first| press.made_as(&first))
+            && self.holds(press.position)
+            && !self.settled_at_press()
     }
 
     /// [`Settle::holds`] of a menu over `bounds`, which mostly hangs from
@@ -764,12 +800,6 @@ impl Settle {
 /// dialog that came up on its own much later): it settled for up to 1.5 s
 /// all the same, deaf to clicks on what the user could read.
 pub fn opened(click: &Click, at: Instant, settle: Duration) -> bool {
-    // After a key a click near the last one is no double click's second:
-    // Edit clicked, closed again by Escape, then clicked again was held as
-    // if the first click had put it there.
-    if !click.may_go_on() {
-        return false;
-    }
     click.released.is_none() || at.saturating_duration_since(click.ended()) < settle
 }
 

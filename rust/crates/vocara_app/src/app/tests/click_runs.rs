@@ -2,8 +2,9 @@
 //! a window where the question's red Delete comes up right there: however
 //! slow, up to the pause that ends a run (`last_press`), however long each is
 //! held, and however late a busy app takes them in, they delete nothing. And
-//! that a click which is meant still is one. Each both where the platform
-//! tells when a button went down (macOS) and where it does not.
+//! that a click which is meant still is one. Then double clicks on each button
+//! that opens a menu, which leave it open as a click does. Each both where the
+//! platform tells when a button went down (macOS) and where it does not.
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -29,10 +30,13 @@ use crate::ui::core::widgets::animated::testing::{move_to, Frames, MS};
 use crate::ui::core::widgets::last_press::{self, pressed, RUN_PAUSE};
 use crate::ui::core::widgets::pan_zoom::testing::handled_at;
 use crate::ui::home::testing::{run_task, run_task_on};
-use crate::ui::song_practice_detail::widgets::song_practice_detail_screen::DELETE_INTERPRETATION;
+use crate::ui::song_practice_detail::widgets::song_practice_detail_screen::{
+    DELETE_INTERPRETATION, NEW_INTERPRETATION,
+};
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
     DELETE_CLIP, DELETE_NOTE, DELETE_TAKE, MERGE_DOWN,
 };
+use crate::ui::song_practice_detail::widgets::track_row::TRACK_MENU;
 
 /// A window to line a menu's row up in, wide enough for lanes under it.
 pub(super) const WIDTH: f32 = 1200.0;
@@ -732,6 +736,108 @@ fn practices_deleted_one_after_another_all_go() {
                 screen.click(spot, at);
             }
             assert_eq!((screen.app.dialogs(), left()), (0, 16 - n), "{apart:?}");
+        }
+    }
+}
+
+/// Something that opens a menu: a click of `with` on the first text reading
+/// `label` of what `open` opens, on which a text reading `row` comes up.
+struct Menu {
+    open: fn() -> Opened,
+    label: &'static str,
+    with: Button,
+    row: &'static str,
+}
+
+/// A menu of each kind the app has: at the pointer, below its button (the
+/// takes', the inspector's), a control's own, the tag filter's, a card's.
+fn menus() -> [Menu; 6] {
+    let (left, right) = (Button::Left, Button::Right);
+    let song = || song(10_000, as_it_is, |s| s.vocal_tracks.len());
+    let library = || techniques(|_| crate::router::TECHNIQUE_LIBRARY.to_string());
+    [
+        (song as fn() -> Opened, TRACK_MENU, left, DELETE_TAKE),
+        (song, "Interpretation 1", left, NEW_INTERPRETATION),
+        (song, "Master", left, "Master"),
+        (song, "Flat", left, "Warm Lead"),
+        (library, "All tags", left, "Untagged"),
+        (home, "Practice 16", right, "Rename\u{2026}"),
+    ]
+    .map(|(open, label, with, row)| Menu {
+        open,
+        label,
+        with,
+        row,
+    })
+}
+
+/// A double click on a take's "\u{2026}" closed the menu it had opened when its
+/// second click landed a pixel left of its first or above it, and any on a
+/// pop-up button did. On each it leaves the menu open, as a click does,
+/// drifted or not; a later click there closes it; and one elsewhere does at
+/// once.
+#[test]
+fn a_double_click_on_a_menus_button_leaves_the_menu_open() {
+    let drifts = [(0, 0), (-1, 0), (0, -1), (1, 0), (0, 1), (-9, -9)]
+        .map(|(x, y)| Vector::new(x as f32, y as f32));
+    for (told, menu) in TOLD
+        .into_iter()
+        .flat_map(|told| menus().map(|menu| (told, menu)))
+    {
+        let Menu {
+            label, with, row, ..
+        } = menu;
+        let mut screen = Screen::new((menu.open)().app, Size::new(WIDTH, 900.0), told);
+        let button = screen.all(label)[0].center();
+        let closed = screen.all(row).len();
+        let open = |screen: &mut Screen| screen.all(row).len() > closed;
+        let mut at = screen.now;
+        for apart in [60, 250, 450] {
+            for drift in drifts {
+                let case = format!("{label}: {apart} ms apart, {drift:?}, told: {told}");
+                at += 2000 * MS;
+                screen.click_with(with, button, at);
+                assert!(open(&mut screen), "{case}: opened");
+                at += apart * MS;
+                screen.click_with(with, button + drift, at);
+                assert!(open(&mut screen), "{case}: a double click");
+                at += 700 * MS;
+                screen.click_with(with, button + drift, at);
+                assert!(!open(&mut screen), "{case}: a later click");
+            }
+        }
+        // Elsewhere, and with another button beside where a right click
+        // opened it.
+        let beside = button - Vector::new(2.0, 2.0);
+        let elsewhere = (with == Button::Right).then_some(beside);
+        for to in elsewhere.into_iter().chain([Point::new(600.0, 850.0)]) {
+            at += 2000 * MS;
+            screen.click_with(with, button, at);
+            assert!(open(&mut screen), "{label}: opened");
+            screen.click(to, at + 200 * MS);
+            assert!(!open(&mut screen), "{label}: a click at {to}, told: {told}");
+        }
+    }
+}
+
+/// So do quick clicks one after another, near the button's foot, whose last
+/// drifts down onto the menu's first row: it was picked.
+#[test]
+fn a_run_of_quick_clicks_on_a_menus_button_leaves_the_menu_open() {
+    for (told, menu) in TOLD
+        .into_iter()
+        .flat_map(|told| menus().map(|menu| (told, menu)))
+    {
+        let mut screen = Screen::new((menu.open)().app, Size::new(WIDTH, 900.0), told);
+        let button = screen.all(menu.label)[0];
+        let foot = Point::new(button.center_x(), button.y + button.height - 1.0);
+        let closed = screen.all(menu.row).len();
+        let first = screen.now + 16 * MS;
+        for (n, down) in [0.0, -1.0, 1.0, 16.0].into_iter().enumerate() {
+            let at = first + n as u32 * 300 * MS;
+            screen.click_with(menu.with, foot + Vector::new(0.0, down), at);
+            let open = screen.all(menu.row).len() > closed;
+            assert!(open, "{}: click {}, told: {told}", menu.label, n + 1);
         }
     }
 }
