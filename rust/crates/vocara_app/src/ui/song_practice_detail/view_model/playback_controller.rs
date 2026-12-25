@@ -69,6 +69,13 @@ pub trait PlaybackHost {
         false
     }
 
+    /// Whether the Original is the backing in use, not the Accompaniment
+    /// (the mixer's `play_reference`): which of them the song's end goes by.
+    /// Not by default.
+    fn plays_original(&self) -> bool {
+        false
+    }
+
     /// Whether the native engine opened. One that failed (no output device
     /// when the song opened) plays nothing and never opens by itself. Always,
     /// by default.
@@ -99,6 +106,17 @@ fn in_milliseconds(d: Duration) -> i64 {
     i64::try_from(d.as_millis()).unwrap_or(i64::MAX)
 }
 
+/// The song played to its end, its last effects still ringing on: the
+/// playhead rests while they do, and playback ends once they have
+/// ([`PlaybackController::run_out`]).
+#[derive(Debug, Clone, Copy)]
+struct Ending {
+    /// Where the playhead rests: the song's end, or where it was put past it.
+    at: Duration,
+    /// The engine's position once nothing more can sound.
+    until: Duration,
+}
+
 /// Transport, seek, loop/cycle region, the master-clock playhead, and
 /// timeline zoom / viewport pan / follow-cursor for the song detail screen.
 /// Owns the engine's position/playing stream subscriptions; does NOT own the
@@ -112,6 +130,15 @@ pub struct PlaybackController {
     position: Duration,
 
     is_playing: bool,
+
+    /// Set once playback has run past the song's end, until it is back
+    /// before it.
+    ending: Option<Ending>,
+
+    /// Where a seek of this controller's last put the engine, until the
+    /// engine reports it: a playhead put past the song's end goes there,
+    /// where one that runs there stops at the end.
+    put: Option<Duration>,
 
     /// Set in [`PlaybackController::dispose`]. Guards the notifications and
     /// stream deliveries that can race the tear-down.
@@ -194,6 +221,8 @@ impl PlaybackController {
             playing_events,
             position: Duration::ZERO,
             is_playing: false,
+            ending: None,
+            put: None,
             disposed: false,
             revision: 0,
             viewport_revision: 0,
@@ -264,8 +293,9 @@ impl PlaybackController {
     /// notifies; a position moves the playhead and follows it — except while
     /// recording, when the playhead follows the recording clock instead (the
     /// recording controller's level tick writes it through
-    /// [`PlaybackController::set_recording_position`]). Returns whether any
-    /// event arrived. After [`PlaybackController::dispose`] nothing is
+    /// [`PlaybackController::set_recording_position`]). A position past the
+    /// song's end ends playback ([`PlaybackController::run_out`]). Returns
+    /// whether any event arrived. After [`PlaybackController::dispose`] nothing is
     /// delivered.
     pub fn drain_engine_events(&mut self, host: &dyn PlaybackHost) -> bool {
         let playing = drain(&mut self.playing_events);
@@ -277,11 +307,60 @@ impl PlaybackController {
         }
         for d in positions {
             if !host.is_recording() {
-                self.position = d;
-                self.maybe_follow_cursor(host, in_milliseconds(d));
+                self.position = self.run_out(host, d);
+                self.maybe_follow_cursor(host, in_milliseconds(self.position));
             }
         }
         any
+    }
+
+    /// Where the playhead goes for the engine's position `d`, and the end of
+    /// playback: the engine's clock runs on for as long as it plays, and past
+    /// the song's end nothing stopped it, the time display reading
+    /// "01:05.0 / 01:00.0" over silence. Past the end of the last clip played
+    /// ([`SongPractice::played_end_ms`]) the playhead rests there while the
+    /// effects ring on ([`SongPractice::played_tail_ms`]), and then playback
+    /// pauses, the engine's clock taken back to where the playhead rests. A
+    /// playhead put past the end, to record or paste there, rests where it
+    /// was put. Not while the loop is on (the engine goes round it) or a take
+    /// arms, nor with a clip whose length is not known.
+    fn run_out(&mut self, host: &dyn PlaybackHost, d: Duration) -> Duration {
+        if self.put.take_if(|put| *put == d).is_some() {
+            self.ending = None;
+            return d;
+        }
+        let end = Self::song_end(host).filter(|_| !self.loop_enabled && !host.take_holds_start());
+        let Some(end) = end.filter(|end| d > *end) else {
+            self.ending = None;
+            return d;
+        };
+        let ending = match self.ending {
+            Some(ending) => ending,
+            None => {
+                let tail = host
+                    .practice()
+                    .and_then(|p| p.played_tail_ms(host.plays_original()));
+                let Some(tail) = tail else {
+                    return d;
+                };
+                let at = end.max(self.position);
+                *self.ending.insert(Ending {
+                    at,
+                    until: at + millis(tail),
+                })
+            }
+        };
+        if d >= ending.until && self.engine.is_playing() {
+            self.engine.pause();
+            self.engine.seek(ending.at);
+        }
+        ending.at
+    }
+
+    /// Where the last clip played ends; none with no practice.
+    fn song_end(host: &dyn PlaybackHost) -> Option<Duration> {
+        host.practice()
+            .map(|p| millis(p.played_end_ms(host.plays_original())))
     }
 
     // --- Transport -----------------------------------------------------------
@@ -307,8 +386,23 @@ impl PlaybackController {
         } else if !host.engine_available() {
             host.toast(Self::NO_DEVICE_MESSAGE);
         } else {
+            // From the song's end (where the last play left it) or past it
+            // there is nothing to hear: play it over, as a player does.
+            let over = !self.loop_enabled
+                && !Self::take_holds_transport(host)
+                && Self::song_end(host).is_some_and(|end| !end.is_zero() && self.position >= end);
+            if over {
+                self.put_playhead(Duration::ZERO);
+            }
             self.engine.play();
         }
+    }
+
+    /// Seeks the engine to `to`, which reports it back as the playhead's
+    /// place.
+    fn put_playhead(&mut self, to: Duration) {
+        self.put = Some(to);
+        self.engine.seek(to);
     }
 
     /// Moves the backing. Ignored while a take is in flight: the take is
@@ -322,7 +416,7 @@ impl PlaybackController {
             return;
         }
         self.transport_moves += 1;
-        self.engine.seek(to);
+        self.put_playhead(to);
     }
 
     /// The recording clock's playhead write. While a take is armed the
@@ -360,7 +454,7 @@ impl PlaybackController {
         } else {
             0
         };
-        self.engine.seek(millis(start));
+        self.put_playhead(millis(start));
     }
 
     // --- Loop / cycle region ------------------------------------------------
@@ -621,10 +715,11 @@ impl PlaybackController {
         self.viewport_changed();
     }
 
-    /// Defaults the play region to the content length (the longest take),
-    /// keeps a default end on the content's end as it grows (see
-    /// `loop_end_follows_content`), and keeps a dragged one within it. Also
-    /// what re-arms the loop after recording disabled the engine's wrap.
+    /// Defaults the play region to the song's length (the last clip played,
+    /// see [`Self::loop_max_ms`]), keeps a default end on the song's end as it
+    /// grows (see `loop_end_follows_content`), and keeps a dragged one within
+    /// the content. Also what re-arms the loop after recording disabled the
+    /// engine's wrap.
     ///
     /// When the content shrinks under the loop, as a DAW trims a cycle to
     /// what is left: a loop running past the audio's new end ends there,
@@ -647,7 +742,7 @@ impl PlaybackController {
         // Clamp the loop to real audio (content), not the padded timeline, and
         // pull it BACK when content shrinks — e.g. deleting the longest take
         // must not leave loopEnd cycling through a now-silent tail.
-        let max = Self::loop_max_ms(host);
+        let max = Self::content_end_ms(host);
         let audio = host.practice().is_some_and(|p| p.content_end_ms() > 0);
         let emptied = std::mem::replace(&mut self.loop_had_audio, audio) && !audio;
         let mut cut = false;
@@ -660,7 +755,9 @@ impl PlaybackController {
             self.loop_end_follows_content = true;
             cut = true;
         }
-        if self.loop_end_follows_content || self.loop_end_ms <= 0 || self.loop_end_ms > max {
+        if self.loop_end_follows_content || self.loop_end_ms <= 0 {
+            self.loop_end_ms = self.loop_max_ms(host);
+        } else if self.loop_end_ms > max {
             self.loop_end_ms = max;
         }
         if self.loop_start_ms < 0 {
@@ -689,14 +786,30 @@ impl PlaybackController {
         let pos_ms = in_milliseconds(self.position);
         if pos_ms < self.loop_start_ms || pos_ms >= self.loop_end_ms {
             self.position = millis(self.loop_start_ms);
-            self.engine.seek(millis(self.loop_start_ms));
+            self.put_playhead(self.position);
         }
     }
 
-    /// The furthest a loop edge may go: the end of real audio, NOT the padded
-    /// timeline — looping into the ~15% silent tail just plays dead air each
-    /// cycle.
-    fn loop_max_ms(host: &dyn PlaybackHost) -> i64 {
+    /// The furthest the loop's end goes, and its default: the end of what
+    /// plays ([`SongPractice::played_end_ms`]), NOT the padded timeline (the
+    /// ~15% silent tail) nor the end of another interpretation's longer take:
+    /// looping on into either plays dead air each cycle. For a loop that
+    /// starts past it, set where another interpretation plays on, the
+    /// content's: the loop is there still when that one is back.
+    fn loop_max_ms(&self, host: &dyn PlaybackHost) -> i64 {
+        let played = host
+            .practice()
+            .map_or(0, |p| p.played_end_ms(host.plays_original()));
+        if played >= self.loop_start_ms + Self::MIN_LOOP_MS {
+            played
+        } else {
+            Self::content_end_ms(host)
+        }
+    }
+
+    /// The end of the practice's audio, shown or not; the timeline's with
+    /// none.
+    fn content_end_ms(host: &dyn PlaybackHost) -> i64 {
         let content = host.practice().map_or(0, SongPractice::content_end_ms);
         if content > 0 {
             content
@@ -720,7 +833,7 @@ impl PlaybackController {
 
     /// Drags the right edge of the loop region.
     pub fn set_loop_end(&mut self, host: &dyn PlaybackHost, ms: i64) {
-        let max = Self::loop_max_ms(host);
+        let max = self.loop_max_ms(host);
         // Guard the lower bound symmetrically: for sub-MIN_LOOP_MS content
         // `loop_start_ms + MIN_LOOP_MS` can exceed the loop max (lower >
         // upper).

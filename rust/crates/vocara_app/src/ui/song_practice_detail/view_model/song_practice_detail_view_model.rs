@@ -1365,7 +1365,7 @@ impl Core {
     /// nothing goes by it: an opening works the length out from what the
     /// practice holds ([`SongPractice::opening_timeline_ms`]), and so do
     /// Home's card and the time display, which show the song's own, without
-    /// the tail ([`SongPractice::content_end_ms`]).
+    /// the tail ([`SongPractice::played_end_ms`]).
     fn ensure_timeline(&mut self) {
         let Some(practice) = self.practice.as_deref() else {
             return;
@@ -1944,6 +1944,7 @@ impl SongPracticeDetailViewModel {
                     let host = PlaybackView {
                         c: &mut self.c,
                         recording: &self.recording,
+                        original: self.mixer.play_reference(),
                     };
                     self.playback.restore_loop(&host, on, start, end, follows);
                 }
@@ -2034,6 +2035,7 @@ impl SongPracticeDetailViewModel {
         let host = PlaybackView {
             c: &self.c,
             recording: &self.recording,
+            original: self.mixer.play_reference(),
         };
         self.playback.fit_if_whole(&host);
         std::mem::take(&mut self.c.out)
@@ -2187,6 +2189,7 @@ impl SongPracticeDetailViewModel {
         let host = PlaybackView {
             c: &self.c,
             recording: &self.recording,
+            original: self.mixer.play_reference(),
         };
         f(&self.playback, &host)
     }
@@ -2234,6 +2237,7 @@ impl SongPracticeDetailViewModel {
         let mut host = PlaybackView {
             c: &mut self.c,
             recording: &self.recording,
+            original: self.mixer.play_reference(),
         };
         f(&mut self.playback, &mut host);
         self.finish()
@@ -2376,6 +2380,7 @@ impl SongPracticeDetailViewModel {
                     let host = PlaybackView {
                         c: &self.c,
                         recording: &self.recording,
+                        original: self.mixer.play_reference(),
                     };
                     self.playback.set_recording_position(&host, at);
                 }
@@ -2430,6 +2435,7 @@ impl SongPracticeDetailViewModel {
         let host = PlaybackView {
             c: &mut self.c,
             recording: &self.recording,
+            original: self.mixer.play_reference(),
         };
         self.playback.ensure_loop_range(&host);
     }
@@ -2556,6 +2562,7 @@ impl SongPracticeDetailViewModel {
         let host = PlaybackView {
             c: &self.c,
             recording: &self.recording,
+            original: self.mixer.play_reference(),
         };
         self.playback.drain_engine_events(&host)
     }
@@ -2784,6 +2791,9 @@ impl SongPracticeDetailViewModel {
             .and_then(|b| self.c.track_by_id(b))
             .is_some_and(|t| t.is_backing());
         self.mixer_call(|m, h| m.set_play_reference(h, value));
+        // The song ends where the backing in use does, and a default loop
+        // with it.
+        self.ensure_loop_range();
         let shown = self.active_backing().map(|b| b.id.clone());
         // Still where the detour left it (any pick of the user's own ends
         // it).
@@ -2868,6 +2878,7 @@ impl SongPracticeDetailViewModel {
         let host = PlaybackView {
             c: &mut self.c,
             recording: &self.recording,
+            original: self.mixer.play_reference(),
         };
         self.playback.seek(&host, to);
     }

@@ -665,6 +665,15 @@ impl SongPracticeDetailViewModel {
         self.c.base_hashes = loaded.base_hashes;
         // Marks loaded for the first time belong where they lie.
         self.c.settle_clip_owners();
+        if before.is_none()
+            && self
+                .c
+                .practice
+                .as_deref()
+                .is_some_and(SongPractice::opens_on_original)
+        {
+            self.mixer.set_play_reference_silently(true);
+        }
         let play_reference = self.mixer.play_reference();
         self.c.ensure_selection(play_reference);
         // The timeline is this screen's (see `Core::ensure_timeline`): an

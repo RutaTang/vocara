@@ -59,6 +59,7 @@ fn bar(practice: &SongPractice) -> TransportBar<'_> {
     TransportBar {
         practice,
         visible_note_count: 0,
+        original: false,
         is_playing: false,
         is_recording: false,
         is_starting_take: false,
@@ -474,6 +475,54 @@ fn the_time_displays_total_is_where_the_audio_ends() {
     assert_eq!(song_length_ms(&bar(&empty)), 0);
 }
 
+// The total counted the takes of every interpretation and the backing not
+// in use: it could stand past the last clip on screen, with nothing to hear
+// between the two.
+#[test]
+fn the_time_displays_total_is_what_the_page_plays() {
+    use vocara_model::models::take_version::TakeVersion;
+
+    let at = DateTime::utc_ymd(2026, 1, 1);
+    let audio = |id: &str, kind, version: Option<&str>, ms| {
+        let mut t =
+            AudioTrack::new(id, kind, id, at).with_audio(format!("/{id}.wav"), 0, ms, vec![]);
+        t.version_id = version.map(Into::into);
+        Arc::new(t)
+    };
+    let mut p = practice(&[], "Hai Kuo");
+    p.versions = vec![
+        Arc::new(TakeVersion::new("v1", "One", at)),
+        Arc::new(TakeVersion::new("v2", "Two", at)),
+    ];
+    p.active_version_id = Some("v1".into());
+    p.vocal_tracks = vec![
+        audio("t1", AudioTrackKind::Vocal, Some("v1"), 30_000),
+        audio("t2", AudioTrackKind::Vocal, Some("v2"), 90_000),
+    ];
+    p.reference = Some(audio("o", AudioTrackKind::Reference, None, 120_000));
+    fn original(p: &SongPractice) -> TransportBar<'_> {
+        TransportBar {
+            original: true,
+            ..bar(p)
+        }
+    }
+    assert_eq!(song_length_ms(&bar(&p)), 30_000);
+    assert_eq!(song_length_ms(&original(&p)), 120_000);
+    p.active_version_id = Some("v2".into());
+    assert_eq!(song_length_ms(&bar(&p)), 90_000);
+    // Nothing to play on the Accompaniment: Play is dead, not a clock
+    // running over silence; one playing as its backing went can be paused.
+    p.vocal_tracks.clear();
+    assert_eq!(song_length_ms(&bar(&p)), 0);
+    assert_eq!(controls(&bar(&p)).play, None);
+    assert_eq!(controls(&original(&p)).play, Some(Message::TogglePlay));
+    let playing = TransportBar {
+        is_playing: true,
+        ..bar(&p)
+    };
+    assert_eq!(controls(&playing).play, Some(Message::TogglePlay));
+}
+
 /// The time display's playhead reading's width for `content`.
 fn time_width(content: &str) -> f32 {
     let spec = Spec {
@@ -602,15 +651,19 @@ fn the_counts_label_is_singular_at_one_take_or_one_note() {
 
 #[test]
 fn a_backing_alone_can_play() {
-    // The reference (Original) is playable too.
+    // The reference (Original) is playable too, where it is in use.
     let mut p = practice(&[], "Hai Kuo");
-    p.reference = Some(Arc::new(AudioTrack::new(
+    let original = AudioTrack::new(
         "r",
         AudioTrackKind::Reference,
         "Original",
         DateTime::utc_ymd(2026, 1, 1),
-    )));
-    let c = controls(&bar(&p));
+    );
+    p.reference = Some(Arc::new(original.with_audio("/r.wav", 0, 4000, vec![])));
+    let c = controls(&TransportBar {
+        original: true,
+        ..bar(&p)
+    });
     assert_eq!(c.play, Some(Message::TogglePlay));
     assert_eq!(c.stop, Some(Message::Stop));
     assert_eq!(c.go_to_start, Some(Message::GoToStart));
