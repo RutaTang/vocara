@@ -89,6 +89,16 @@ comments) and the files named below; `LICENSE` is the upstream project's
   `src/effects.rs` (new) is the `Effects` trait the app's widgets call,
   implemented by both renderers and by the fallback renderer that is
   `iced::Renderer`, and `BackdropFilter`.
+- `iced_graphics` 0.14.0 (MIT, <https://github.com/iced-rs/iced>):
+  `src/text.rs`' `align` lays a single line that reads from the right
+  (Arabic, Hebrew) out again in a room of its own width, as it does several
+  lines and a line without an alignment. Upstream finds that it must, and
+  forgets it as it clears the line's alignment: the line stayed where it was
+  laid out, at the right end of the room it was measured in, and was drawn
+  there, past the edge of what it was in. A centered lyric line was not
+  shown, a take's name stood on the next one's strip, and on a canvas, whose
+  room has no end, a debug build panicked. The app's tests of it are in
+  `ui/right_to_left.rs`.
 - `cosmic-text` 0.15.0 (MIT OR Apache-2.0,
   <https://github.com/pop-os/cosmic-text>; `LICENSE-MIT` and
   `LICENSE-APACHE` its own; only `src`, the manifests, the licenses and
@@ -357,9 +367,11 @@ bounding box, inside a clip layer) through a mask, which rounds within one
 8-bit step of drawing it unmasked.
 
 Moving to a new iced release: re-check whether upstream composites the
-border over the fill, and drop that patch if it does; carry the effects'
-layers over (upstream has neither), keeping the three renderers' drawing
-loops as upstream's with the effects' branches added.
+border over the fill, and drop that patch if it does; and whether its
+`align` keeps `needs_relayout` for a line that reads from the right, and
+drop `iced_graphics` if it does; carry the effects' layers over (upstream
+has neither), keeping the three renderers' drawing loops as upstream's with
+the effects' branches added.
 
 Moving iced_winit to a new release: carry the new modules and the marked
 lines over (`src/pass.rs`'s test reads off `src/lib.rs` that it goes

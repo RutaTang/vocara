@@ -705,6 +705,51 @@ fn focus_on_screen(ui: &mut PanelUi, state: &LyricsPanelState, vm: &Vm, label: &
     with_data!(vm, data, { ui.on_screen(focus_view(state, data), label) })
 }
 
+// A line that reads from the right was not drawn in Focus unless it wrapped:
+// it lay past the right edge of its row (`ui/right_to_left.rs`).
+#[test]
+fn focus_shows_the_lines_that_read_from_the_right() {
+    use crate::ui::core::widgets::animated::testing::Frames;
+
+    let size = Size::new(900.0, 600.0);
+    let words = ["שיר ראשון", "مرحبا بالعالم", "מרחק two", "line four"];
+    for timed in [true, false] {
+        let line = |i: usize| LyricLine::new(words[i], timed.then_some(i as i64 * 1000));
+        let mut vm = Vm::reading((0..words.len()).map(line).collect());
+        vm.focus = true;
+        vm.position_ms = 1500;
+        let mut state = LyricsPanelState::new();
+        with_data!(vm, data, {
+            let _ = state.sync_requests(&data);
+        });
+        let state = state;
+        let windows = [Some(Frames::in_software(size)), Frames::on_a_gpu(size)];
+        for mut frames in windows.into_iter().flatten() {
+            with_data!(vm, data, {
+                frames.frame(focus_view(&state, data), &[], std::time::Instant::now());
+            });
+            for words in words {
+                let mut op = Selector::find(words);
+                with_data!(vm, data, {
+                    let view = focus_view(&state, data);
+                    frames.operate(view, &mut operation::black_box(&mut op));
+                });
+                let Outcome::Some(Some(found)) = op.finish() else {
+                    panic!("{words} is there");
+                };
+                let row = found.bounds();
+                // Across its middle, as wide as the shortest of them.
+                let middle = Point::new(row.center_x() - 30.0, row.y);
+                let end = Point::new(row.center_x() + 30.0, row.y + row.height);
+                assert!(frames.ink(middle, end) > 0x40, "{words} is shown");
+                let edge = Point::new(row.x + row.width - 100.0, row.y);
+                let end = Point::new(size.width, row.y + row.height);
+                assert!(frames.ink(edge, end) < 0x40, "{words} is centered");
+            }
+        }
+    }
+}
+
 // The panel dimmed the lines sung; Focus lit the lines with a time and
 // dimmed those without, so in a synced song its past and future read the
 // same. Both now show where the song is (`DESIGN.md`, Lyrics): the
