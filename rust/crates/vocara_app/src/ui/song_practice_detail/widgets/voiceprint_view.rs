@@ -77,7 +77,7 @@ use vocara_model::models::voice_metrics::{
 };
 use vocara_model::util::dart_num::{clamp_f64, floor_to_i64, round_to_i64};
 use vocara_services::monitor_service::{MonitorService, MonitorState};
-use vocara_services::spectrogram_service::NoAnalysis;
+use vocara_services::spectrogram_service::{NoAnalysis, ANALYZED_RATES};
 
 use super::left_panel::{draw_register_bar, register_color, split_unit};
 use super::live_spectrogram::live_spectrogram;
@@ -213,23 +213,33 @@ pub fn backing_selected(live: bool) -> String {
 /// accompaniment or the Original.
 pub const BACKING_HINT: &str = "This track has no voice analysis.";
 
-/// What stands in for the analysis of a take that has none: its file is
-/// missing or it is too long, or, where it is neither, that only recorded
-/// takes have one, `recorded_only` in the words of the view.
+/// What stands in for the analysis of a take that has none: what stopped it
+/// (its file is missing, it is too long…), or, where its audio is not of a
+/// kind that is recorded, that only recorded takes have one, `recorded_only`
+/// in the words of the view.
 pub fn no_analysis_hint(why: Option<NoAnalysis>, recorded_only: &str) -> String {
     match why {
         Some(NoAnalysis::Missing) => MISSING_AUDIO_HINT.to_string(),
-        // One line in the Vocal tract's column too.
+        // One line in the Vocal tract's column, each of them.
         Some(NoAnalysis::TooLong) => {
             let hours = LONGEST_ANALYZED.as_secs() / 3600;
             format!("Takes longer than {hours} hour are not analyzed.")
         }
+        Some(NoAnalysis::SampleRate) => {
+            let [from, to] = [ANALYZED_RATES.start(), ANALYZED_RATES.end()].map(|hz| hz / 1000);
+            format!("Only takes of {from} to {to} kHz are analyzed.")
+        }
+        Some(NoAnalysis::Unreadable) => UNREADABLE_AUDIO_HINT.to_string(),
+        Some(NoAnalysis::Failed) => "This take couldn\u{2019}t be analyzed.".to_string(),
         Some(NoAnalysis::Unsupported) | None => recorded_only.to_string(),
     }
 }
 
 /// What every view says of a take whose audio file is gone.
 pub const MISSING_AUDIO_HINT: &str = "This take\u{2019}s audio file is missing.";
+
+/// What every view says of a take whose audio file can't be read to its end.
+pub const UNREADABLE_AUDIO_HINT: &str = "This take\u{2019}s audio file can\u{2019}t be read.";
 
 /// What a take-based tab says of a take it has nothing to show for: no
 /// audio in it yet (as its analysis lanes say), or none it could analyze, and

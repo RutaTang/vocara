@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::f64::consts::{LN_10, LN_2, SQRT_2};
 use std::sync::Arc;
 
-use super::spectrogram::{merged_span_is_legal, AnalysisFraming, PartFrames, Spectrogram};
+use super::spectrogram::{can_lay_out, lane_is_too_long, AnalysisFraming, PartFrames, Spectrogram};
 use crate::util::dart_num::{
     ceil_to_i64, clamp_f64, clamp_i64, compare_f64, floor_to_i64, min_f64, pow_f64, round_to_i64,
 };
@@ -1887,12 +1887,13 @@ pub fn merge_voice_metrics(parts: &[VoiceMetricsPart]) -> Option<Arc<VoiceMetric
     }
 
     // Nine span-sized Float32 curves plus the active mask follow, so the same
-    // span budget the spectrogram merge of this lane honors has to be paid here
+    // limit the spectrogram merge of this lane honors has to be paid here
     // FIRST — this is the merge that allocates first, which is what let a
     // corrupt or hostile offset size an allocation the sibling merge would have
     // refused. Past it there is no merged view; the caller shows the aggregate
     // as unavailable.
-    if !merged_span_is_legal(total, first.as_ref()) {
+    let framed = parts.iter().map(|p| (p.offset_ms, p.metrics.as_ref() as _));
+    if !can_lay_out(total, first.as_ref()) || lane_is_too_long(framed) {
         return None;
     }
     let total = total as usize;

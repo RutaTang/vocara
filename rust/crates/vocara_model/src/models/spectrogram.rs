@@ -287,24 +287,31 @@ pub fn column_stride(frames: usize) -> usize {
     frames.div_ceil(MAX_SPECTROGRAM_COLUMNS).max(1)
 }
 
-/// Whether a merged lane of `frames` frames of this framing may be
-/// materialized: up to [`LONGEST_ANALYZED`], and the frame its last window
-/// ends in. BOTH lane merges ask before they allocate, so an illegal span
-/// cannot be admitted by whichever merge a caller happens to run first.
-/// Non-positive spans are illegal too: they only arise from offsets that
-/// overflowed the frame conversion, and a merge must refuse rather than index
-/// by them.
-pub fn merged_span_is_legal(frames: i64, framing: &impl AnalysisFraming) -> bool {
-    frames > 0 && frames <= longest_span_frames(framing.sample_rate(), framing.hop())
+/// Whether the lane of these analyses, each with its clip's start on the
+/// lane, is longer than [`LONGEST_ANALYZED`]: one of them has a frame that
+/// begins later. BOTH lane merges ask before they allocate, and who runs both
+/// asks of all their parts at once. In time, not in frames: of a long clip the
+/// spectrogram has only every second, third… frame, and a lane a twentieth of
+/// a second too long by its curves was not by its spectrogram, so it had the
+/// one and not the other.
+pub fn lane_is_too_long<'a>(
+    parts: impl IntoIterator<Item = (i64, &'a dyn AnalysisFraming)>,
+) -> bool {
+    parts.into_iter().any(|(offset_ms, part)| {
+        let last = part.frames() as i64 - 1;
+        let begins = (last * part.hop()) as f64 / part.sample_rate() as f64;
+        // A framing no frame can be placed by has no length.
+        last >= 0
+            && part.sample_rate() > 0
+            && offset_ms as f64 / 1000.0 + begins > LONGEST_ANALYZED.as_secs_f64()
+    })
 }
 
-/// The frames [`merged_span_is_legal`] allows at a `sample_rate`/`hop`
-/// framing.
-pub fn longest_span_frames(sample_rate: i64, hop: i64) -> i64 {
-    if sample_rate <= 0 || hop <= 0 {
-        return 0;
-    }
-    ceil_to_i64(LONGEST_ANALYZED.as_secs_f64() * sample_rate as f64 / hop as f64) + 1
+/// Whether a merge can lay out a lane of `frames` frames of this framing. A
+/// span that is not positive only arises from offsets that overflowed the
+/// frame conversion, and a merge must refuse rather than index by them.
+pub(super) fn can_lay_out(frames: i64, framing: &impl AnalysisFraming) -> bool {
+    frames > 0 && framing.sample_rate() > 0 && framing.hop() > 0
 }
 
 /// The grid of a merged lane: a clip's framing with every `stride`-th of its
@@ -391,14 +398,16 @@ pub fn merge_spectrograms(parts: &[SpectrogramPart]) -> Option<Arc<Spectrogram>>
 
     // The merged array is sized by the lane SPAN, not the audio in it: two
     // short clips hours apart would allocate gigabytes of gap columns. The
-    // shared span budget fails soft (no merged view rather than an OOM), and
-    // the voice-metrics merge of the same lane applies it identically, so
-    // neither merge can admit a lane the other refuses.
+    // shared limit fails soft (no merged view rather than an OOM), as it does
+    // in the voice-metrics merge of the same lane.
     let span = |kept: &[(PartFrames, &Arc<Spectrogram>)]| {
         kept.iter().map(|(at, _)| at.to).max().unwrap_or(0)
     };
     let mut total = span(&kept);
-    if !merged_span_is_legal(total, &grid) {
+    let framed = parts
+        .iter()
+        .map(|p| (p.offset_ms, p.spectrogram.as_ref() as _));
+    if !can_lay_out(total, &grid) || lane_is_too_long(framed) {
         return None;
     }
     let stride = column_stride(total as usize);

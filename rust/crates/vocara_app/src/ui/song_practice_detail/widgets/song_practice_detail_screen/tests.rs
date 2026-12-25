@@ -2225,7 +2225,8 @@ fn the_vocal_tract_header_names_the_selected_backing() {
 /// A take whose audio file is gone, or one too long to analyze, read
 /// "Analysis is available for recorded takes (WAV)." in every tab and "Pitch
 /// is available for recorded WAV takes." in its lane, though it is a recorded
-/// WAV take. Each says why there is none.
+/// WAV take, and so did one of a high sample rate or whose file broke off in
+/// the reading. Each says why there is none.
 #[test]
 fn a_take_with_no_analysis_says_why_in_every_tab_and_lane() {
     for (why, said) in [
@@ -2237,6 +2238,15 @@ fn a_take_with_no_analysis_says_why_in_every_tab_and_lane() {
             NoAnalysis::TooLong,
             "Takes longer than 1 hour are not analyzed.",
         ),
+        (
+            NoAnalysis::SampleRate,
+            "Only takes of 8 to 96 kHz are analyzed.",
+        ),
+        (
+            NoAnalysis::Unreadable,
+            "This take\u{2019}s audio file can\u{2019}t be read.",
+        ),
+        (NoAnalysis::Failed, "This take couldn\u{2019}t be analyzed."),
     ] {
         let mut h = Harness::open(Setup {
             no_analysis: why,

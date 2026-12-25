@@ -601,7 +601,9 @@ pub struct AnalysisCache {
     // multi-clip takes ever populate these.
     agg_analysis_cache: LruBytesCache<TakeAnalysis>,
     agg_loading: HashSet<String>,
-    agg_unavailable: HashSet<String>,
+    /// The merges that gave nothing, and why where it is not its clips'
+    /// ([`AnalysisCache::why_lane_has_none`]).
+    agg_unavailable: HashMap<String, Option<NoAnalysis>>,
     /// Lane merges in flight (keys in `agg_loading`) that an
     /// [`AnalysisCache::evict_analysis`] of a file they fold has disowned:
     /// their result describes bytes already declared stale, so it is neither
@@ -850,7 +852,7 @@ impl AnalysisCache {
             no_analysis: HashMap::new(),
             agg_analysis_cache,
             agg_loading: HashSet::new(),
-            agg_unavailable: HashSet::new(),
+            agg_unavailable: HashMap::new(),
             agg_disowned: HashSet::new(),
             agg_in_flight: HashMap::new(),
             agg_queued: HashMap::new(),
@@ -1343,7 +1345,7 @@ impl AnalysisCache {
             return (spectrogram || metrics)
                 && !self.agg_loading.contains(&s.key)
                 && !self.agg_analysis_cache.contains_key(&s.key)
-                && !self.agg_unavailable.contains(&s.key);
+                && !self.agg_unavailable.contains_key(&s.key);
         }
         if self.spectrogram_loading.contains(&s.key) || self.metrics_loading.contains(&s.key) {
             return false;
@@ -1404,7 +1406,7 @@ impl AnalysisCache {
         if self.heal_blocked.as_deref() != Some(key) {
             return;
         }
-        if self.agg_analysis_cache.contains_key(key) || self.agg_unavailable.contains(key) {
+        if self.agg_analysis_cache.contains_key(key) || self.agg_unavailable.contains_key(key) {
             self.heal_blocked = None;
         }
     }
@@ -1430,7 +1432,7 @@ impl AnalysisCache {
             return false;
         };
         if s.aggregate {
-            self.agg_unavailable.contains(&s.key)
+            self.agg_unavailable.contains_key(&s.key)
         } else {
             self.metrics_unavailable.contains(&s.key)
         }
@@ -1457,17 +1459,16 @@ impl AnalysisCache {
             .copied()
     }
 
-    /// Why the take of several clips `t` has no merged analysis `key`: why
-    /// its first clip has none, or, where they all do, that they lie too far
-    /// apart for one.
+    /// Why the take of several clips `t` has no merged analysis `key`: what
+    /// the merge says, or, where there was nothing to merge, why the first
+    /// clip that has no analysis has none.
     fn why_lane_has_none(&self, t: &AudioTrack, key: &str) -> Option<NoAnalysis> {
-        if !self.agg_unavailable.contains(key) {
-            return None;
-        }
-        t.clips
-            .iter()
-            .find_map(|c| self.no_analysis.get(&c.audio_file_path).copied())
-            .or(Some(NoAnalysis::TooLong))
+        let why = *self.agg_unavailable.get(key)?;
+        why.or_else(|| {
+            t.clips
+                .iter()
+                .find_map(|c| self.no_analysis.get(&c.audio_file_path).copied())
+        })
     }
 
     /// The voice profile (range / passaggio / dynamics) for the analysis
@@ -1823,7 +1824,7 @@ impl AnalysisCache {
         };
         host.is_moving_live(track_id)
             && !self.agg_analysis_cache.contains_key(key)
-            && !self.agg_unavailable.contains(key)
+            && !self.agg_unavailable.contains_key(key)
     }
 
     // --- Per-lane analysis ----------------------------------------------------
@@ -2034,7 +2035,7 @@ impl AnalysisCache {
             let key = Self::aggregate_key_for(&t);
             return !self.agg_loading.contains(&key)
                 && !self.agg_analysis_cache.contains_key(&key)
-                && !self.agg_unavailable.contains(&key)
+                && !self.agg_unavailable.contains_key(&key)
                 && !self.lane_heal_blocked.contains(&key);
         }
         let Some(path) = t.primary_clip().map(|c| c.audio_file_path.as_str()) else {
@@ -2429,7 +2430,7 @@ impl AnalysisCache {
         if self.disposed
             || self.agg_analysis_cache.contains_key(&key)
             || self.agg_loading.contains(&key)
-            || self.agg_unavailable.contains(&key)
+            || self.agg_unavailable.contains_key(&key)
         {
             self.complete(then, TakeAnalysis::default());
             return;
@@ -2611,6 +2612,7 @@ impl AnalysisCache {
         &mut self,
         run: u64,
         result: Result<Option<MergedLane>, String>,
+        why_none: Option<NoAnalysis>,
         stopped: bool,
         host: &dyn AnalysisHost,
     ) {
@@ -2625,7 +2627,7 @@ impl AnalysisCache {
         match result {
             Err(_) => {
                 if !self.agg_disowned.contains(&key) {
-                    self.agg_unavailable.insert(key);
+                    self.agg_unavailable.insert(key, why_none);
                 }
             }
             Ok(None) => {}
@@ -2670,7 +2672,7 @@ impl AnalysisCache {
                             }
                         }
                     } else {
-                        self.agg_unavailable.insert(key);
+                        self.agg_unavailable.insert(key, why_none);
                     }
                 }
             }
@@ -2790,7 +2792,7 @@ impl AnalysisCache {
             }
         }
         self.agg_unavailable
-            .retain(|key| !Self::aggregate_folds(key, path));
+            .retain(|key, _| !Self::aggregate_folds(key, path));
         if self
             .heal_blocked
             .as_deref()
@@ -2955,7 +2957,7 @@ impl AnalysisCache {
                     Outcome::Merge(result) => result,
                     _ => Err("not a merge".to_string()),
                 };
-                self.agg_merged(run, result, done.stopped, host);
+                self.agg_merged(run, result, done.why_none, done.stopped, host);
             }
             Some(Pending::VocalTract(t)) => {
                 let result = match done.outcome {
@@ -3410,7 +3412,7 @@ impl AnalysisCache {
                 if !self.disposed
                     && shown.any(|t| Self::aggregate_key_for(&t) == key)
                     && !self.agg_analysis_cache.contains_key(&key)
-                    && !self.agg_unavailable.contains(&key)
+                    && !self.agg_unavailable.contains_key(&key)
                 {
                     self.lane_heal_blocked.insert(key);
                 }

@@ -62,6 +62,11 @@ struct StubState {
     metrics_calls: usize,
     /// How many times the pair compute ran.
     both_calls: usize,
+    /// Paths whose pair compute fails to read, and those it panics over.
+    unread: HashSet<String>,
+    panics: HashSet<String>,
+    /// What the service says of a path it has nothing for.
+    why_by_path: HashMap<String, NoAnalysis>,
 }
 
 impl Stub {
@@ -132,12 +137,21 @@ impl SpectrogramAnalyses for Stub {
         }
         let mut s = self.s();
         s.both_calls += 1;
+        if s.unread.contains(path) {
+            return Err(io::Error::other("the disk went away"));
+        }
+        assert!(!s.panics.contains(path), "a fault of the analysis");
         Ok(Some(TakeAnalysisBundle {
             spectrogram: s.specs_by_path.get(path).cloned(),
             metrics: s.metrics_by_path.get(path).cloned(),
             ltas: s.ltas_by_path.get(path).cloned(),
             profile: s.profile_by_path.get(path).cloned(),
         }))
+    }
+
+    fn why_none(&self, path: &str) -> NoAnalysis {
+        let s = self.s();
+        *s.why_by_path.get(path).unwrap_or(&NoAnalysis::Unsupported)
     }
 }
 
@@ -893,6 +907,116 @@ fn a_queued_pair_compute_stops_being_wanted_once_the_cache_closes_or_the_file_ch
     assert!(!wanted.is_wanted(), "its screen closed");
     d.release("c1.wav");
     d.settle(&mut cache, &host);
+}
+
+// --- why a take has no analysis ----------------------------------------------------
+
+/// What the cache says of `track`, selected and folded out, once analyzed.
+fn why_none(stub: &Arc<Stub>, track: &Arc<AudioTrack>) -> Option<NoAnalysis> {
+    let host = Host::selecting(track);
+    let mut cache = cache(stub);
+    let mut d = Driver::default();
+    let e = cache.ensure_selected_spectrogram(&host);
+    d.go(&mut cache, &host, e);
+    let analyzed =
+        cache.selected_metrics(&host).is_some() || cache.selected_spectrogram(&host).is_some();
+    let why = cache.no_analysis(&host);
+    assert_eq!(why, cache.no_analysis_for(&track.id, &host));
+    assert_eq!(why.is_none(), analyzed, "{why:?}");
+    why
+}
+
+// A file that broke off in the reading was said to be no recorded take.
+#[test]
+fn a_clip_whose_compute_fails_says_what_failed() {
+    let track = lane(vec![clip("c1", 0)]);
+    let stub = Stub::new(&["c1.wav"], 10);
+    assert_eq!(why_none(&stub, &track), None);
+    let c1 = || "c1.wav".to_string();
+    stub.s().why_by_path.insert(c1(), NoAnalysis::Unreadable);
+    stub.s().unread.insert(c1());
+    assert_eq!(why_none(&stub, &track), Some(NoAnalysis::Unreadable));
+    // A panic says nothing of the file.
+    stub.s().unread.clear();
+    stub.s().panics.insert(c1());
+    assert_eq!(why_none(&stub, &track), Some(NoAnalysis::Failed));
+}
+
+// Whatever a lane's merge gave nothing for, its take was said to be longer
+// than an hour.
+#[test]
+fn a_lane_is_said_to_be_too_long_only_where_it_is() {
+    let hours_ms = 2 * 3_600_000;
+    let stub = Stub::new(&["c1.wav", "c2.wav", "c3.wav"], 10);
+    let far = lane(vec![clip("c1", 0), clip("c2", hours_ms)]);
+    assert_eq!(why_none(&stub, &far), Some(NoAnalysis::TooLong));
+    let near = lane(vec![clip("c1", 0), clip("c2", 2000)]);
+    assert_eq!(why_none(&stub, &near), None);
+
+    // Its merge fails.
+    let broken = VoiceMetrics {
+        f0: Vec::new(),
+        ..metrics_value(10)
+    };
+    let whole = stub
+        .s()
+        .metrics_by_path
+        .insert("c2.wav".into(), Arc::new(broken));
+    assert_eq!(why_none(&stub, &near), Some(NoAnalysis::Failed));
+
+    // Nothing to merge: what is said of its clips.
+    let gone = |path: &str, why| {
+        let mut s = stub.s();
+        s.metrics_by_path.remove(path);
+        s.specs_by_path.remove(path);
+        s.why_by_path.insert(path.into(), why);
+    };
+    gone("c1.wav", NoAnalysis::SampleRate);
+    gone("c2.wav", NoAnalysis::Missing);
+    assert_eq!(why_none(&stub, &near), Some(NoAnalysis::SampleRate));
+
+    // The clips that have an analysis lie too far apart, whatever the first
+    // one lacks.
+    let whole = whole.expect("the stub's");
+    stub.s().metrics_by_path.insert("c2.wav".into(), whole);
+    let clips = vec![clip("c1", 0), clip("c2", 1000), clip("c3", hours_ms)];
+    assert_eq!(why_none(&stub, &lane(clips)), Some(NoAnalysis::TooLong));
+}
+
+// Each merge judged the lane by its own frames, and a long clip's spectrogram
+// has only every second, third… one: a lane a little over an hour had a
+// spectrogram and no curves.
+#[test]
+fn a_lane_has_its_spectrogram_and_its_curves_or_neither() {
+    let stub = Stub::new(&["c1.wav", "c2.wav"], 100);
+    // Of the ten seconds the second clip lasts, a frame each 0.7 s.
+    let sparse = Spectrogram {
+        hop: 7 * HOP,
+        ..Spectrogram::clone(&spec(15, 2))
+    };
+    for path in ["c1.wav", "c2.wav"] {
+        stub.s()
+            .specs_by_path
+            .insert(path.into(), Arc::new(sparse.clone()));
+    }
+    // The start of the last frame of the curves, then, is at 9.9 s, that of
+    // the spectrogram's at 9.8 s.
+    for (at, too_long) in [(3_590_100, false), (3_590_150, true), (3_590_250, true)] {
+        let track = lane(vec![clip("c1", 0), clip("c2", at)]);
+        let host = Host::selecting(&track);
+        let mut cache = cache(&stub);
+        let mut d = Driver::default();
+        let e = cache.ensure_selected_spectrogram(&host);
+        d.go(&mut cache, &host, e);
+        assert_eq!(cache.selected_metrics(&host).is_none(), too_long, "{at}");
+        assert_eq!(
+            cache.selected_spectrogram(&host).is_none(),
+            too_long,
+            "{at}"
+        );
+        let why = too_long.then_some(NoAnalysis::TooLong);
+        assert_eq!(cache.no_analysis(&host), why, "{at}");
+    }
 }
 
 // --- a take left -----------------------------------------------------------------

@@ -21,7 +21,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use vocara_model::models::spectrogram::{merge_spectrograms, Spectrogram, SpectrogramPart};
+use vocara_model::models::spectrogram::{
+    lane_is_too_long, merge_spectrograms, AnalysisFraming, Spectrogram, SpectrogramPart,
+};
 use vocara_model::models::voice_metrics::{
     analyze_voice_profile, compute_ltas, merge_voice_metrics, Ltas, VoiceMetrics, VoiceMetricsPart,
     VoiceProfile, VoiceProfileOptions,
@@ -252,6 +254,7 @@ impl AnalysisJob {
     pub fn run(self) -> JobDone {
         let id = self.id;
         let mut why_none = None;
+        let panicked = Cell::new(false);
         // What the work was told, not what it would be told now: the user may
         // be back at the take it was stopped for.
         let stopped = Cell::new(false);
@@ -271,18 +274,22 @@ impl AnalysisJob {
                 let predicate = || ask(&wanted);
                 let wanted: Option<&dyn Fn() -> bool> = Some(&predicate);
                 let outcome = match kind {
-                    JobKind::Metrics => Outcome::Metrics(caught(|| {
+                    JobKind::Metrics => Outcome::Metrics(caught(&panicked, || {
                         service.compute_metrics_from_file(&path, params, wanted)
                     })),
-                    JobKind::Both => Outcome::Both(caught(|| {
+                    JobKind::Both => Outcome::Both(caught(&panicked, || {
                         service.compute_both_from_file(&path, params, wanted)
                     })),
-                    _ => Outcome::Spectrogram(caught(|| {
+                    _ => Outcome::Spectrogram(caught(&panicked, || {
                         service.compute_from_file(&path, params, wanted)
                     })),
                 };
                 if outcome.is_none() && !stopped.get() {
-                    why_none = Some(service.why_none(&path));
+                    // A panic is no word on the file.
+                    why_none = Some(match panicked.get() {
+                        true => NoAnalysis::Failed,
+                        false => service.why_none(&path),
+                    });
                 }
                 outcome
             }
@@ -291,7 +298,7 @@ impl AnalysisJob {
                 metrics,
                 body,
                 wanted,
-            } => Outcome::VocalTract(caught(|| {
+            } => Outcome::VocalTract(caught(&panicked, || {
                 // A few seconds for a long take: in a gate slot like every
                 // heavy compute, and dropped (between stretches of frames)
                 // once no one wants it.
@@ -308,19 +315,27 @@ impl AnalysisJob {
                 metrics,
                 specs,
                 wanted,
-            } => Outcome::Merge(caught(|| {
-                // Holding one of the app-wide analysis slots like every other
-                // heavy compute: its input is every clip's analysis. Nothing,
-                // without a merge, when it is no longer wanted once a slot
-                // admits it.
-                Ok(gate.run(|| {
-                    if ask(&wanted) {
-                        Some(merge_lane(&metrics, &specs))
-                    } else {
-                        None
-                    }
-                }))
-            })),
+            } => {
+                let too_long = lane_is_too_long(framings(&metrics, &specs));
+                let outcome = caught(&panicked, || {
+                    // Holding one of the app-wide analysis slots like every
+                    // other heavy compute: its input is every clip's
+                    // analysis. Nothing, without a merge, when it is no
+                    // longer wanted once a slot admits it.
+                    Ok(gate.run(|| {
+                        ask(&wanted).then(|| match too_long {
+                            true => MergedLane::default(),
+                            false => merge_lane(&metrics, &specs),
+                        })
+                    }))
+                });
+                why_none = match &outcome {
+                    _ if too_long => Some(NoAnalysis::TooLong),
+                    Err(_) => Some(NoAnalysis::Failed),
+                    Ok(_) => None,
+                };
+                Outcome::Merge(outcome)
+            }
         };
         JobDone {
             id,
@@ -372,20 +387,39 @@ impl Outcome {
 pub struct JobDone {
     pub(super) id: u64,
     pub(super) outcome: Outcome,
-    /// Why a clip's compute gave nothing.
+    /// Why a clip's compute gave nothing, or a lane's merge.
     pub(super) why_none: Option<NoAnalysis>,
     /// Whether it stopped, no longer wanted ([`WantedProbe`]): it gave
     /// nothing, and that says nothing of the audio.
     pub(super) stopped: bool,
 }
 
-/// Runs `f`, turning an error or a panic into its message.
-fn caught<T>(f: impl FnOnce() -> io::Result<T>) -> Result<T, String> {
+/// Runs `f`, turning an error or a panic into its message; `panicked` tells
+/// them apart.
+fn caught<T>(panicked: &Cell<bool>, f: impl FnOnce() -> io::Result<T>) -> Result<T, String> {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(e)) => Err(e.to_string()),
-        Err(payload) => Err(panic_message(payload.as_ref())),
+        Err(payload) => {
+            panicked.set(true);
+            Err(panic_message(payload.as_ref()))
+        }
     }
+}
+
+/// The parts of a lane's two merges, for the one answer to whether it is too
+/// long for either.
+fn framings<'a>(
+    metrics: &'a [VoiceMetricsPart],
+    specs: &'a [SpectrogramPart],
+) -> impl Iterator<Item = (i64, &'a dyn AnalysisFraming)> {
+    let metrics = metrics
+        .iter()
+        .map(|p| (p.offset_ms, p.metrics.as_ref() as _));
+    let specs = specs
+        .iter()
+        .map(|p| (p.offset_ms, p.spectrogram.as_ref() as _));
+    metrics.chain(specs)
 }
 
 /// A lane's merged analysis plus the LTAS and voice profile the dock derives
