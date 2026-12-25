@@ -889,9 +889,9 @@ fn a_drag_on_the_spectrogram_seeks_along_with_the_pointer() {
     ui.simulate([iced::Event::Mouse(mouse::Event::ButtonPressed(
         mouse::Button::Left,
     ))]);
-    // Within the hit slop: still a tap.
-    ui.point_at(at(w / 4.0 + 0.5));
-    ui.simulate([moved(at(w / 4.0 + 0.5))]);
+    // Still a click, which wobbles.
+    ui.point_at(at(w / 4.0 + 3.0));
+    ui.simulate([moved(at(w / 4.0 + 3.0))]);
     ui.point_at(at(w / 2.0));
     ui.simulate([moved(at(w / 2.0))]);
     // Past the panel's right edge: clamped to the subject's end.

@@ -86,6 +86,7 @@ use crate::ui::core::theme::{self, boxed, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::cap_label::cap_label;
 use crate::ui::core::widgets::controls::{labelled, meter_color};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
+use crate::ui::core::widgets::gesture::DRAG_SLOP;
 use crate::ui::core::widgets::keyed::keyed;
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::painter::{draw_dots, KeyedCache, Same};
@@ -1081,14 +1082,10 @@ fn take_spectro_stack<'a>(
     .into()
 }
 
-/// `kPrecisePointerHitSlop`: how far a mouse press travels horizontally
-/// before a horizontal drag recognizer accepts it.
-const PRECISE_HIT_SLOP: f32 = 1.0;
-
 /// The seek gesture over the take spectrogram (Dart's `GestureDetector`,
 /// `HitTestBehavior.opaque`): a press seeks to where it lands (its tap-down;
 /// Flutter sent it after 100 ms or on release, unless a drag won first), and
-/// once the pointer has moved past the hit slop horizontally, every move of
+/// once the pointer is [`DRAG_SLOP`] across from there, every move of
 /// the drag seeks to the pointer — inside the panel or past its edges
 /// (clamped to the span).
 struct SeekArea {
@@ -1137,7 +1134,7 @@ impl canvas::Program<Message> for SeekArea {
                 let down = state.down?;
                 let at = cursor.position_from(bounds.position())?;
                 if !state.dragging {
-                    if (at.x - down.x).abs() <= PRECISE_HIT_SLOP {
+                    if (at.x - down.x).abs() <= DRAG_SLOP {
                         return None;
                     }
                     state.dragging = true;

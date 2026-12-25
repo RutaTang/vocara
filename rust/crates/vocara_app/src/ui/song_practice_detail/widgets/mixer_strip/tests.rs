@@ -558,9 +558,17 @@ fn two_clicks_apart_on_a_fader_or_a_click_then_a_drag_reset_nothing() {
         assert!((set[1] - at(low + on)).abs() < 1e-3, "{on} px on: {set:?}");
         assert_eq!(count_of(&messages, &Message::CommitTrackVolume), 2);
     }
+    // A click on the cap that wobbles sets nothing.
+    let at = on_column(fader, cap);
     let strip = view();
     let mut ui = simulator(STRIP, strip.view());
-    let at = on_column(fader, cap);
+    let wobble = [Point::new(at.x, at.y + 3.0), at];
+    drive(&mut ui, &drag_steps(at, &wobble));
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert_eq!(volumes(&messages), [], "{messages:?}");
+    assert_eq!(count_of(&messages, &Message::CommitTrackVolume), 0);
+    let strip = view();
+    let mut ui = simulator(STRIP, strip.view());
     ui.point_at(at);
     let _ = handled_at(tick(), || ui.simulate([press(), release()]));
     let second = drag_steps(at, &[Point::new(at.x, at.y + 20.0)]);
@@ -1679,9 +1687,12 @@ fn a_double_click_puts_the_monitor_knob_back_off() {
     let at = monitor_knob(&mut ui, "50%");
     ui.point_at(at);
     // At successive ticks of the clock the knob times its clicks by.
-    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+    drive(&mut ui, &drag_steps(at, &[Point::new(at.x + 3.0, at.y)]));
     let first: Vec<_> = ui.into_messages().collect();
-    assert!(first.is_empty(), "a click alone sets nothing: {first:?}");
+    assert!(
+        first.is_empty(),
+        "a click alone sets nothing, wobble and all: {first:?}"
+    );
     let mut ui = simulator(STRIP, view().view());
     ui.point_at(at);
     let _ = handled_at(tick(), || ui.simulate([press(), release()]));

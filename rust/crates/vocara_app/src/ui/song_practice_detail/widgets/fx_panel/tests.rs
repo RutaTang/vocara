@@ -996,6 +996,26 @@ fn an_eq_band_drag_edits_live_and_commits_on_release() {
     assert_eq!(commits(&messages), 1);
 }
 
+// The band nearest across goes to the pointer, however far above or below it:
+// a click near the top with 3 px of wobble put one 10 dB up, and saved it.
+#[test]
+fn a_click_on_the_eq_that_wobbles_moves_no_band() {
+    let fx = with(|fx| fx.eq_on = true);
+    let mut ui = simulator(SIZE, view(track(Some(&fx))));
+    let b = eq_box(&mut ui);
+    let at = Point::new(b.center_x(), b.y + 10.0);
+    let by = |dx: f32, dy: f32| Point::new(at.x + dx, at.y + dy);
+    drive(
+        &mut ui,
+        &drag_steps(
+            at,
+            &[by(3.0, 0.0), by(0.0, 0.0), by(0.0, 3.0), by(1.0, 1.0)],
+        ),
+    );
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(messages.is_empty(), "{messages:?}");
+}
+
 #[test]
 fn a_wheel_q_edit_is_live_at_once_and_commits_after_its_debounce() {
     let fx = with(|fx| fx.eq_on = true);

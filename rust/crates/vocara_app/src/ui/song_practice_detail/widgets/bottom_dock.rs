@@ -60,6 +60,7 @@ use super::voice_profile_view::{dynamics_view, range_view};
 use super::voiceprint_view::{self as voiceprint, VoiceprintState};
 use crate::ui::core::theme::{boxed, fill, Studio};
 use crate::ui::core::widgets::controls::{icon_button, tab, tab_strip, view_toggle, Tab, TabSize};
+use crate::ui::core::widgets::gesture::DRAG_SLOP;
 use crate::ui::core::widgets::line_icon::glyphs;
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::wrap::Wrap;
@@ -116,10 +117,6 @@ pub fn toggle_label(open: bool, tab: DockTab) -> &'static str {
         (false, _) => "Show analysis panel",
     }
 }
-
-/// How far a mouse moves vertically before the grabber's drag wins
-/// (`kPrecisePointerHitSlop`).
-const DRAG_SLOP: f32 = 1.0;
 
 /// Short tab label for each dock feature (`_tabLabel`), in sentence case.
 pub fn tab_label(t: DockTab) -> &'static str {

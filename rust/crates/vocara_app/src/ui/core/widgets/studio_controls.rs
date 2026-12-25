@@ -1000,6 +1000,31 @@ mod tests {
         );
     }
 
+    // 3 px of wobble panned 4 % off and saved it, and cost a double click its
+    // reset.
+    #[test]
+    fn a_click_on_the_knob_that_wobbles_pans_nothing() {
+        use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick, unhurried_tick};
+        let c = Point::new(512.0, 384.0);
+        let click = || {
+            let wobble = [(3.0, 0.0), (0.0, 0.0), (0.0, -3.0), (2.0, 2.0)];
+            let moves = wobble.map(|(dx, dy)| move_to(c.x + dx, c.y + dy));
+            [press()].into_iter().chain(moves).chain([release()])
+        };
+        let mut ui = simulator(knob_at(0.0));
+        ui.point_at(c);
+        let _ = ui.simulate(click());
+        assert!(ui.into_messages().next().is_none());
+        let mut ui = simulator(knob_at(0.7));
+        ui.point_at(c);
+        let _ = handled_at(tick(), || ui.simulate(click()));
+        let _ = handled_at(unhurried_tick(), || ui.simulate(click()));
+        assert_eq!(
+            ui.into_messages().collect::<Vec<_>>(),
+            vec![Msg::Pan(0.0), Msg::Commit]
+        );
+    }
+
     // A double click is on one spot: taps 10 px apart re-center nothing.
     #[test]
     fn two_taps_apart_leave_the_knob_alone() {
@@ -1176,11 +1201,16 @@ mod tests {
         assert_eq!(messages.len(), 2, "{messages:?}");
         assert!(matches!(messages[0], Msg::Level(v) if (v - 0.6).abs() < 1e-6));
         assert_eq!(messages[1], Msg::End);
-        // A click on it, unmoved, neither changes nor saves the level.
-        let mut ui = simulator(fader());
-        ui.point_at(Point::new(97.0, 8.0));
-        let _ = ui.simulate([press(), release()]);
-        assert!(ui.into_messages().next().is_none());
+        // A click on it, wobble and all, neither changes nor saves the
+        // level; beside it, a click sets the level where it went down.
+        let click = |x: f32| {
+            let mut ui = simulator(fader());
+            ui.point_at(Point::new(x, 8.0));
+            let _ = ui.simulate([press(), move_to(x + 3.0, 8.0), release()]);
+            ui.into_messages().collect::<Vec<_>>()
+        };
+        assert_eq!(click(97.0), []);
+        assert_eq!(click(50.0), [Msg::Level(0.25), Msg::End]);
     }
 
     #[test]

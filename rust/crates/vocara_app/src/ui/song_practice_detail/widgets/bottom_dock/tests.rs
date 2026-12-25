@@ -166,9 +166,9 @@ fn the_docks_edge_stays_under_the_pointer_that_drags_it() {
     let of = || dock(true, DockTab::Mixer, false);
     let cap = f64::from(600.0 - CHROME_HEIGHT);
     assert_eq!(dragged(of(), &[-94.0]), [300.0], "in one move");
-    // Not for a click that wobbles by less than a pixel.
-    assert!(dragged(of(), &[6.5]).is_empty());
-    assert_eq!(dragged(of(), &[6.5, 4.0, -6.0]), [202.0, 212.0]);
+    // Not for a click that wobbles.
+    assert!(dragged(of(), &[9.0, 3.0]).is_empty());
+    assert_eq!(dragged(of(), &[4.0, 1.0, -6.0]), [205.0, 212.0]);
     assert_eq!(dragged(of(), &[-2000.0, -4.0]), [cap, 210.0], "and back");
     // From the height on screen: a drag down from a capped dock moves it at
     // once (from the stored height it first had to make up the excess).

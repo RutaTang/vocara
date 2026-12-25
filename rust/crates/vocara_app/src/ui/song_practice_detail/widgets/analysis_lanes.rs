@@ -77,6 +77,7 @@ use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::controls::{tab, tab_strip, view_toggle, TabSize};
 use crate::ui::core::widgets::fading_scrollbar::{self, scrollable};
+use crate::ui::core::widgets::gesture::DRAG_SLOP;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, Glyph};
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::painter::{KeyedCache, Same};
@@ -109,12 +110,6 @@ pub const LOUDNESS_RANGE_DB: f64 = 48.0;
 /// The dBFS scale the dock's Dynamics tab reads loudness on, bottom to top:
 /// its plot ([`LoudnessLook::ACCENT`]) and the span bar under it alike.
 pub const DYNAMICS_DBFS: (f64, f64) = (-60.0, 0.0);
-
-/// How far across a press on a marker lane travels before it draws a range.
-/// Up to here it is a click that wobbled: a range starts at the press, so
-/// two pixels would already draw one (most of a second, with a four-minute
-/// song in view).
-const RANGE_DRAG_SLOP: f32 = 4.0;
 
 /// `kTouchSlop`: how far a tap may travel before it is no tap.
 const TAP_SLOP: f32 = 18.0;
@@ -3140,7 +3135,7 @@ impl canvas::Program<Message> for MarkerGestures {
                 if at.distance(down) > TAP_SLOP {
                     state.tap_lost = true;
                 }
-                if (at.x - down.x).abs() > RANGE_DRAG_SLOP {
+                if (at.x - down.x).abs() > DRAG_SLOP {
                     // From where it was pressed, not from where the first
                     // move took it (`DragStartBehavior.start`): a quick
                     // drag's first move is some pixels long, and the range

@@ -42,7 +42,7 @@ use iced::{
 };
 
 use super::each::each;
-use super::gesture::{is_reset, tap_time, PRECISE_PAN_SLOP};
+use super::gesture::{is_reset, tap_time, DRAG_SLOP};
 use super::just_placed::just_placed;
 use super::line_icon::{glyphs, line_icon_inherit, line_icon_stroked, Glyph};
 use super::material_tooltip::{material_tooltip, told_apart_tooltip};
@@ -1381,11 +1381,12 @@ impl SliderGrip {
     }
 
     /// The pointer moved to `p`, `x` from the left edge, while held: the x
-    /// to set the level from, if it moves the level.
+    /// to set the level from, if it moves the level. Not while the press is
+    /// still a click ([`DRAG_SLOP`]).
     pub fn moved(&mut self, p: Point, x: f32) -> Option<f32> {
         let held = self.held.as_mut()?;
-        held.dragged |= held.at.distance(p) > PRECISE_PAN_SLOP;
-        if !held.changed && p.x == held.at.x {
+        held.dragged |= held.at.distance(p) > DRAG_SLOP;
+        if !held.dragged || (!held.changed && p.x == held.at.x) {
             // Across the knob only: the level stays.
             return None;
         }
@@ -2517,8 +2518,9 @@ mod tests {
         );
         let mut ui = iced_test::simulator(view(true));
         ui.point_at(Point::new(27.0, 6.0));
-        let _ = ui.simulate([press(), release()]);
-        assert!(ui.into_messages().next().is_none(), "a click on it holds");
+        let _ = ui.simulate([press(), move_to(30.0, 6.0), release()]);
+        let sent: Vec<_> = ui.into_messages().collect();
+        assert!(sent.is_empty(), "a click on it holds, wobble and all");
         // The clicks 400 ms apart on the clock the slider times them by: a
         // double click however busy the machine.
         let double = |ui: &mut iced_test::Simulator<'_, Msg>| {

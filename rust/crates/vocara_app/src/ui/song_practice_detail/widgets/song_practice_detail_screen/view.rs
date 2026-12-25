@@ -43,6 +43,7 @@ use crate::ui::core::widgets::controls::{
     ghost_button, msr_button, popup_button, segmented, MsrKind,
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
+use crate::ui::core::widgets::gesture::DRAG_SLOP;
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
 use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::line_icon::glyphs;
@@ -2645,10 +2646,6 @@ const GROOVE_INSET: (f32, f32) = (4.0, 3.0);
 pub const SCROLL_THUMB: Color = Color::from_rgb8(0x3A, 0x3A, 0x43);
 pub const SCROLL_THUMB_HOT: Color = Color::from_rgb8(0x4A, 0x4A, 0x54);
 
-/// How far a mouse moves horizontally before the thumb's drag wins
-/// (`kPrecisePointerHitSlop`).
-const THUMB_DRAG_SLOP: f32 = 1.0;
-
 /// The timeline scrollbar's groove and thumb, and the thumb's drag.
 #[derive(Debug, Clone, Copy)]
 struct Scrollbar {
@@ -2728,7 +2725,7 @@ impl canvas::Program<Message> for Scrollbar {
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 let press = state.press.as_mut()?;
                 let dx = position.x - bounds.x - press.down;
-                press.dragging |= dx.abs() > THUMB_DRAG_SLOP;
+                press.dragging |= dx.abs() > DRAG_SLOP;
                 if !press.dragging {
                     return None;
                 }
@@ -3098,6 +3095,7 @@ mod animations {
         let by = |dx: f64| round_to_i64(dx * ms_per_px);
         assert_eq!(panned(&[40.0]), by(40.0), "in one move");
         assert_eq!(panned(&[1.0, 40.0]), by(40.0));
+        assert_eq!(panned(&[3.0, -3.0]), 0, "a click that wobbles");
         assert_eq!(panned(&[10.0, 25.0, 40.0]), by(40.0));
         assert_eq!(panned(&[900.0]), 30_000, "to the end");
         assert_eq!(panned(&[900.0, 40.0]), by(40.0), "and back");
