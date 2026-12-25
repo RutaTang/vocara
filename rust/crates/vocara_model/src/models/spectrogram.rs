@@ -6,6 +6,7 @@
 //! [`Arc::ptr_eq`].
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::util::dart_num::{ceil_to_i64, clamp_i64, round_to_i64};
 
@@ -208,22 +209,72 @@ impl PartFrames {
     }
 }
 
-/// The longest lane span a merged analysis may materialize, in frames. A merge
-/// is sized by the lane SPAN, not by the audio in it, so two short clips placed
-/// hours apart — or an offset that arrived corrupt from persistence or a sync
-/// peer — would allocate the whole gap. At 48 kHz with hop 512 this admits
-/// 53 minutes of lane, far past the 10-minute per-clip analysis ceiling that
-/// bounds any legal take, and costs ~11 MB of voice-metrics curves or ~257 MB
-/// of 214-bin spectrogram.
-pub const MAX_MERGED_LANE_FRAMES: i64 = 300 * 1000;
+/// The longest take that is analyzed: a file of it, and the lane of one made
+/// of several clips. As long as the longest take that can be recorded or
+/// played. A file is read a piece at a time, so its length costs time and the
+/// result, not the file's own size in memory: an hour at 48 kHz is ~13 MB of
+/// voice-metrics curves and, kept to [`MAX_SPECTROGRAM_COLUMNS`], ~48 MB of
+/// spectrogram. A lane is sized by its SPAN, not by the audio in it, so two
+/// short clips placed hours apart, or an offset that arrived corrupt, would
+/// allocate the whole gap.
+pub const LONGEST_ANALYZED: Duration = Duration::from_secs(60 * 60);
 
-/// Whether a merged lane span of [frames] frames may be materialized. BOTH
-/// lane merges ask before they allocate, so an illegal span cannot be admitted
-/// by whichever merge a caller happens to run first. Non-positive spans are
-/// illegal too: they only arise from offsets that overflowed the frame
-/// conversion, and a merge must refuse rather than index by them.
-pub fn merged_span_is_legal(frames: i64) -> bool {
-    frames > 0 && frames <= MAX_MERGED_LANE_FRAMES
+/// The most columns a spectrogram keeps: a little over the 56,250 of ten
+/// minutes at 48 kHz with one every 512 samples. A longer take keeps every
+/// second, third… one ([`column_stride`]), so an hour of it holds no more
+/// than ten minutes did (~48 MB at 215 bins, ~170 MB at the 769 of the EQ's
+/// range) in the caches the whole app shares. Nothing on screen is as wide:
+/// the picture of a take is 16,384 columns at the most.
+pub const MAX_SPECTROGRAM_COLUMNS: usize = 60 * 1000;
+
+/// Of an analysis of `frames` frames, every how many-th the spectrogram keeps
+/// as a column: 1, all of them, up to [`MAX_SPECTROGRAM_COLUMNS`].
+pub fn column_stride(frames: usize) -> usize {
+    frames.div_ceil(MAX_SPECTROGRAM_COLUMNS).max(1)
+}
+
+/// Whether a merged lane of `frames` frames of this framing may be
+/// materialized: up to [`LONGEST_ANALYZED`], and the frame its last window
+/// ends in. BOTH lane merges ask before they allocate, so an illegal span
+/// cannot be admitted by whichever merge a caller happens to run first.
+/// Non-positive spans are illegal too: they only arise from offsets that
+/// overflowed the frame conversion, and a merge must refuse rather than index
+/// by them.
+pub fn merged_span_is_legal(frames: i64, framing: &impl AnalysisFraming) -> bool {
+    frames > 0 && frames <= longest_span_frames(framing.sample_rate(), framing.hop())
+}
+
+/// The frames [`merged_span_is_legal`] allows at a `sample_rate`/`hop`
+/// framing.
+pub fn longest_span_frames(sample_rate: i64, hop: i64) -> i64 {
+    if sample_rate <= 0 || hop <= 0 {
+        return 0;
+    }
+    ceil_to_i64(LONGEST_ANALYZED.as_secs_f64() * sample_rate as f64 / hop as f64) + 1
+}
+
+/// The grid of a merged lane: a clip's framing with every `stride`-th of its
+/// frames.
+struct LaneGrid {
+    frames: usize,
+    hop: i64,
+    fft_size: i64,
+    sample_rate: i64,
+}
+
+impl AnalysisFraming for LaneGrid {
+    fn frames(&self) -> usize {
+        self.frames
+    }
+    fn hop(&self) -> i64 {
+        self.hop
+    }
+    fn fft_size(&self) -> i64 {
+        self.fft_size
+    }
+    fn sample_rate(&self) -> i64 {
+        self.sample_rate
+    }
 }
 
 /// One clip's spectrogram and its start relative to the lane's span start
@@ -249,8 +300,10 @@ pub struct SpectrogramPart {
 /// ([`PartFrames`]) and by frequency: skipped, its clip read as silence.
 /// Frameless parts are skipped. Returns
 /// `None` when nothing survives or when two or more parts span past
-/// [`MAX_MERGED_LANE_FRAMES`] (or past the cell budget), and a lone survivor
-/// starting at the lane origin unchanged (the very same [`Arc`]). Pure.
+/// [`LONGEST_ANALYZED`], and a lone survivor starting at the lane origin
+/// unchanged (the very same [`Arc`]). A lane of more frames than
+/// [`MAX_SPECTROGRAM_COLUMNS`] keeps every [`column_stride`]-th, as one long
+/// clip does. Pure.
 pub fn merge_spectrograms(parts: &[SpectrogramPart]) -> Option<Arc<Spectrogram>> {
     debug_assert!(
         parts.iter().all(|p| p.offset_ms >= 0),
@@ -259,13 +312,22 @@ pub fn merge_spectrograms(parts: &[SpectrogramPart]) -> Option<Arc<Spectrogram>>
     // Skip frameless parts: they carry nothing to place, and must not
     // stretch the output span with pure gap.
     let first = &parts.iter().find(|p| p.spectrogram.frames > 0)?.spectrogram;
-    let kept: Vec<(PartFrames, &Arc<Spectrogram>)> = parts
-        .iter()
-        .filter_map(|p| {
-            let s = &p.spectrogram;
-            Some((PartFrames::of(p.offset_ms, s.as_ref(), first.as_ref())?, s))
-        })
-        .collect();
+    let placed = |grid: &LaneGrid| -> Vec<(PartFrames, &Arc<Spectrogram>)> {
+        parts
+            .iter()
+            .filter_map(|p| {
+                let s = &p.spectrogram;
+                Some((PartFrames::of(p.offset_ms, s.as_ref(), grid)?, s))
+            })
+            .collect()
+    };
+    let mut grid = LaneGrid {
+        frames: first.frames,
+        hop: first.hop,
+        fft_size: first.fft_size,
+        sample_rate: first.sample_rate,
+    };
+    let mut kept = placed(&grid);
     // A lone part at the lane origin IS the whole lane's analysis — unchanged.
     if let [(at, lone)] = kept.as_slice() {
         if at.from == 0 {
@@ -273,36 +335,39 @@ pub fn merge_spectrograms(parts: &[SpectrogramPart]) -> Option<Arc<Spectrogram>>
         }
     }
 
+    // The merged array is sized by the lane SPAN, not the audio in it: two
+    // short clips hours apart would allocate gigabytes of gap columns. The
+    // shared span budget fails soft (no merged view rather than an OOM), and
+    // the voice-metrics merge of the same lane applies it identically, so
+    // neither merge can admit a lane the other refuses.
+    let span = |kept: &[(PartFrames, &Arc<Spectrogram>)]| {
+        kept.iter().map(|(at, _)| at.to).max().unwrap_or(0)
+    };
+    let mut total = span(&kept);
+    if !merged_span_is_legal(total, &grid) {
+        return None;
+    }
+    let stride = column_stride(total as usize);
+    if stride > 1 {
+        grid.hop *= stride as i64;
+        kept = placed(&grid);
+        total = span(&kept);
+    }
+
     // Place parts as the lane stacks its clips, so a clip stacked above another
     // overwrites its frames where they overlap: what plays is what is shown.
     let order = crate::models::audio_track::lane_stack_order(kept.len());
 
     let bins = first.bins;
-    let mut total: i64 = 0;
     let mut min_db = f64::INFINITY;
     let mut max_db = f64::NEG_INFINITY;
-    for (at, p) in &kept {
-        if at.to > total {
-            total = at.to;
-        }
+    for (_, p) in &kept {
         if p.min_db < min_db {
             min_db = p.min_db;
         }
         if p.max_db > max_db {
             max_db = p.max_db;
         }
-    }
-    // The merged array is sized by the lane SPAN, not the audio in it: two
-    // short clips hours apart would allocate gigabytes of gap columns. Two
-    // fail-soft bounds (no merged view rather than an OOM): the shared span
-    // budget, which the voice-metrics merge of the same lane applies
-    // identically so neither merge can admit a lane the other refuses, and a
-    // cell budget for the WIDTH — a wide-bin display merge reaches 256 MB well
-    // inside a legal span. Span first, so a saturated frame count cannot wrap
-    // `total * bins` negative and sail past the cell budget.
-    const MAX_MERGED_CELLS: i64 = 64 * 1000 * 1000; // Float32 cells ≈ 256 MB
-    if !merged_span_is_legal(total) || total * bins as i64 > MAX_MERGED_CELLS {
-        return None;
     }
     let floor_db = if min_db.is_finite() { min_db } else { 0.0 };
 
@@ -318,7 +383,7 @@ pub fn merge_spectrograms(parts: &[SpectrogramPart]) -> Option<Arc<Spectrogram>>
         let same_bins = p.bins == bins && p.bin_hz() == first.bin_hz();
         let bin_at = |b: usize| round_to_i64(first.freq_of_bin(b) / p.bin_hz()) as usize;
         for frame in at.from..at.to {
-            let source = at.source(frame, p.as_ref(), first.as_ref()) * p.bins;
+            let source = at.source(frame, p.as_ref(), &grid) * p.bins;
             let Some(column) = p.db.get(source..source + p.bins) else {
                 continue;
             };
@@ -341,7 +406,7 @@ pub fn merge_spectrograms(parts: &[SpectrogramPart]) -> Option<Arc<Spectrogram>>
         max_hz: first.max_hz,
         sample_rate: first.sample_rate,
         fft_size: first.fft_size,
-        hop: first.hop,
+        hop: grid.hop,
         db,
         min_db: floor_db,
         max_db: if max_db.is_finite() { max_db } else { 0.0 },

@@ -70,9 +70,11 @@ use vocara_model::models::audio_track::AudioTrack;
 use vocara_model::models::spectrogram::{AnalysisFraming, Spectrogram};
 use vocara_model::models::voice_metrics::VoiceMetrics;
 use vocara_model::util::dart_num::{clamp_f64, round_to_i64};
+use vocara_services::spectrogram_service::NoAnalysis;
 
 use super::pitch_lane::{lane_visible_frames, pitch_lane, LANE_MARGIN_PX, PITCH_LANE_HEIGHT};
 use super::track_row::TRACK_HEADER_W;
+use super::voiceprint_view::no_analysis_hint;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::controls::{tab, tab_strip, view_toggle, TabSize};
@@ -344,6 +346,7 @@ pub struct AnalysisLanes<'a> {
     spectrogram_loading: bool,
     spectrogram: Option<Arc<Spectrogram>>,
     image: Option<&'a LaneImage>,
+    no_analysis: Option<NoAnalysis>,
     lacks_data: Option<u64>,
     technique_names: Option<&'a TechniqueNames>,
 }
@@ -370,6 +373,7 @@ pub fn analysis_lanes(
         spectrogram_loading: false,
         spectrogram: None,
         image: None,
+        no_analysis: None,
         lacks_data: None,
         technique_names: None,
     }
@@ -418,6 +422,13 @@ impl<'a> AnalysisLanes<'a> {
         self
     }
 
+    /// Why the take has no analysis (`AnalysisCache::no_analysis_for`), which
+    /// the lanes left without say.
+    pub fn no_analysis(mut self, why: Option<NoAnalysis>) -> Self {
+        self.no_analysis = why;
+        self
+    }
+
     /// `!vm.liveMonitor && vm.analysis.laneLacksData(id)`, and the revision
     /// of the screen the lanes are built from (bumped on every change it
     /// notifies): while it holds, the lanes report [`Message::HealLane`]
@@ -446,6 +457,7 @@ impl<'a> From<AnalysisLanes<'a>> for Element<'a, Message> {
                 l.metrics.clone(),
             )
             .view_start_ms(view_start)
+            .no_analysis(l.no_analysis)
             .parts();
             parts.push(LanePart {
                 header,
@@ -462,6 +474,7 @@ impl<'a> From<AnalysisLanes<'a>> for Element<'a, Message> {
                 position,
                 l.metrics_loading,
                 l.metrics.clone(),
+                l.no_analysis,
             ));
         }
         if l.lanes.contains(&AnalysisLane::Spectrogram) {
@@ -473,6 +486,7 @@ impl<'a> From<AnalysisLanes<'a>> for Element<'a, Message> {
                 l.spectrogram_loading,
                 l.spectrogram.clone(),
                 l.image,
+                l.no_analysis,
             ));
         }
         if l.lanes.contains(&AnalysisLane::Power) {
@@ -482,6 +496,7 @@ impl<'a> From<AnalysisLanes<'a>> for Element<'a, Message> {
                 l.spectrogram_loading,
                 l.spectrogram.as_deref(),
                 l.metrics.as_deref(),
+                l.no_analysis,
             ));
         }
         if l.lanes.contains(&AnalysisLane::Notes) {
@@ -1127,7 +1142,7 @@ pub fn well_hint<'a, M: 'a>(label: impl Into<String>) -> Element<'a, M> {
 /// lanes of a take with no audio drew none, while the loop's band crossed
 /// them. The playhead breaks around the hint ([`HintPlayhead`]).
 pub(crate) fn hint_with_playhead<'a, M: 'a>(
-    label: &'static str,
+    label: &str,
     position_ms: i64,
     dur: i64,
     start_ms: i64,
@@ -1135,7 +1150,7 @@ pub(crate) fn hint_with_playhead<'a, M: 'a>(
     stack![
         well_hint(label),
         canvas_widget(HintPlayhead {
-            label,
+            label: label.to_string(),
             position_ms,
             dur,
             start_ms,
@@ -1155,7 +1170,7 @@ const HINT_CLEARANCE: f32 = 4.0;
 /// `PlayheadPainter` draws it, broken where it would cross the hint, which
 /// [`well_hint`] centres in the lane.
 struct HintPlayhead {
-    label: &'static str,
+    label: String,
     position_ms: i64,
     dur: i64,
     start_ms: i64,
@@ -1192,10 +1207,8 @@ impl<M> canvas::Program<M> for HintPlayhead {
     /// for: the playhead moves on every frame of playback, the hint does
     /// not, and measuring it shaped the hint again under the font system's
     /// lock, three times a frame for each empty take folded out.
-    type State = Drawn<
-        std::cell::RefCell<Option<(&'static str, Size, Rectangle)>>,
-        Option<(f32, Rectangle)>,
-    >;
+    type State =
+        Drawn<std::cell::RefCell<Option<(String, Size, Rectangle)>>, Option<(f32, Rectangle)>>;
 
     fn draw(
         &self,
@@ -1210,11 +1223,11 @@ impl<M> canvas::Program<M> for HintPlayhead {
         let w = f64::from(bounds.width);
         let line = playhead_x(self.position_ms, self.start_ms, self.dur, w).map(|x| {
             let mut kept = state.borrow_mut();
-            let hint = match *kept {
-                Some((label, at, hint)) if label == self.label && at == size => hint,
+            let hint = match &*kept {
+                Some((label, at, hint)) if *label == self.label && *at == size => *hint,
                 _ => {
-                    let hint = hint_box(self.label, size);
-                    *kept = Some((self.label, size, hint));
+                    let hint = hint_box(&self.label, size);
+                    *kept = Some((self.label.clone(), size, hint));
                     hint
                 }
             };
@@ -1290,12 +1303,14 @@ pub fn spectrogram_lane<'a>(
         loading,
         spectrogram,
         image,
+        None,
     )
     .row()
 }
 
 /// The spectrogram lane's [`LanePart`] (its header reads the top of its
 /// frequency axis).
+#[allow(clippy::too_many_arguments)]
 fn spectrogram_part<'a>(
     track: &AudioTrack,
     timeline_duration_ms: i64,
@@ -1304,12 +1319,14 @@ fn spectrogram_part<'a>(
     loading: bool,
     spectrogram: Option<Arc<Spectrogram>>,
     image: Option<&'a LaneImage>,
+    why_none: Option<NoAnalysis>,
 ) -> LanePart<'a> {
     let top_khz = spectrogram
         .as_ref()
         .filter(|_| !loading)
         .map(|spec| format!("Up to {} kHz", round_to_i64(spec.max_hz / 1000.0)));
-    let hint = |label| hint_with_playhead(label, position_ms, timeline_duration_ms, view_start_ms);
+    let hint =
+        |label: &str| hint_with_playhead(label, position_ms, timeline_duration_ms, view_start_ms);
     let body = if !track.has_clip() {
         hint(NO_AUDIO_HINT)
     } else if loading {
@@ -1355,7 +1372,7 @@ fn spectrogram_part<'a>(
         })
         .into()
     } else {
-        hint(NO_SPECTROGRAM_HINT)
+        hint(&no_analysis_hint(why_none, NO_SPECTROGRAM_HINT))
     };
     LanePart {
         header: lane_header("Spectrogram", top_khz),
@@ -1406,7 +1423,7 @@ pub fn power_lane<'a>(
     spectrogram: Option<&Spectrogram>,
     metrics: Option<&VoiceMetrics>,
 ) -> Element<'a, Message> {
-    power_part(track, position_ms, loading, spectrogram, metrics).row()
+    power_part(track, position_ms, loading, spectrogram, metrics, None).row()
 }
 
 /// The power lane's [`LanePart`].
@@ -1416,6 +1433,7 @@ fn power_part<'a>(
     loading: bool,
     spectrogram: Option<&Spectrogram>,
     metrics: Option<&VoiceMetrics>,
+    why_none: Option<NoAnalysis>,
 ) -> LanePart<'a> {
     let body = if !track.has_clip() {
         well_hint(NO_AUDIO_HINT)
@@ -1441,7 +1459,7 @@ fn power_part<'a>(
         .style(fill(Studio::WELL))
         .into()
     } else {
-        well_hint(NO_POWER_HINT)
+        well_hint(no_analysis_hint(why_none, NO_POWER_HINT))
     };
     LanePart {
         header: lane_header("Power spectrum", Some("At the playhead".to_string())),
@@ -1470,12 +1488,14 @@ pub fn loudness_lane<'a>(
         position_ms,
         loading,
         metrics,
+        None,
     )
     .row()
 }
 
 /// The loudness lane's [`LanePart`]: the envelope in the take's `color`,
 /// its header reading the take's peak.
+#[allow(clippy::too_many_arguments)]
 fn loudness_part<'a>(
     track: &AudioTrack,
     color: Color,
@@ -1484,13 +1504,15 @@ fn loudness_part<'a>(
     position_ms: i64,
     loading: bool,
     metrics: Option<Arc<VoiceMetrics>>,
+    why_none: Option<NoAnalysis>,
 ) -> LanePart<'a> {
     let peak = metrics
         .as_ref()
         .filter(|m| !loading && m.frames > 0)
         .and_then(loudness_peak_of)
         .map(|db| format!("Peak {} dB", signed_db(db)));
-    let hint = |label| hint_with_playhead(label, position_ms, timeline_duration_ms, view_start_ms);
+    let hint =
+        |label: &str| hint_with_playhead(label, position_ms, timeline_duration_ms, view_start_ms);
     let body = match metrics {
         _ if !track.has_clip() => hint(NO_AUDIO_HINT),
         _ if loading => hint(ANALYZING_HINT),
@@ -1511,7 +1533,7 @@ fn loudness_part<'a>(
         .width(Length::Fill)
         .height(Length::Fill)
         .into(),
-        _ => hint(NO_LOUDNESS_HINT),
+        _ => hint(&no_analysis_hint(why_none, NO_LOUDNESS_HINT)),
     };
     LanePart {
         header: lane_header("Loudness", peak),

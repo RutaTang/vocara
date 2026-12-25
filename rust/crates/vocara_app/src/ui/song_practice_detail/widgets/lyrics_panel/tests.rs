@@ -2060,6 +2060,54 @@ fn the_notes_and_the_techniques_are_each_found_where_they_were_left() {
     assert!(shows(&mut ui, &vm, "note 0"), "another take\u{2019}s");
 }
 
+// Three notes of one second read "0:04.6", "0:05" and "0:05.4".
+#[test]
+fn the_times_of_a_takes_notes_and_of_its_techniques_have_their_tenths_alike() {
+    let mut take = annotated_take(AudioTrackKind::Vocal);
+    let (note, marker) = (take.notes[0].clone(), take.technique_markers[0].clone());
+    let shown = |take: &AudioTrack, label: &str| {
+        [RightTab::Notes, RightTab::Techniques].map(|tab| {
+            let mut vm = Vm::reading(twelve_lines());
+            vm.tab = tab;
+            vm.track = Some(take.clone());
+            let state = LyricsPanelState::new();
+            let mut ui = PanelUi::new(Size::new(300.0, 600.0));
+            with_data!(vm, data, { ui.on_screen(right_panel(&state, data), label) })
+        })
+    };
+    for (starts, reads) in [
+        (vec![4600, 5000, 5400], vec!["0:04.6", "0:05.0", "0:05.4"]),
+        (vec![4000, 5000], vec!["0:04", "0:05"]),
+    ] {
+        let of = |i: usize| (format!("m{i}"), starts[i], None);
+        take.notes = (0..starts.len())
+            .map(|i| {
+                let (id, position_ms, end_ms) = of(i);
+                PracticeNote {
+                    id,
+                    position_ms,
+                    end_ms,
+                    ..note.clone()
+                }
+            })
+            .collect();
+        take.technique_markers = (0..starts.len())
+            .map(|i| {
+                let (id, position_ms, end_ms) = of(i);
+                TechniqueMarker {
+                    id,
+                    position_ms,
+                    end_ms,
+                    ..marker.clone()
+                }
+            })
+            .collect();
+        for label in reads {
+            assert_eq!(shown(&take, label), [true, true], "{label}");
+        }
+    }
+}
+
 #[test]
 fn the_techniques_tab_counts_the_takes_markers_as_notes_counts_notes() {
     // Notes had a count after its tab; Techniques had none. (No notes, so a

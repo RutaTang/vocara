@@ -3,7 +3,7 @@
 
 use std::f64::consts::PI;
 
-use vocara_model::models::spectrogram::Spectrogram;
+use vocara_model::models::spectrogram::{column_stride, Spectrogram, MAX_SPECTROGRAM_COLUMNS};
 
 use super::super::{
     compute_spectrogram, compute_voice_metrics, compute_voice_metrics_and_spectrogram,
@@ -381,4 +381,44 @@ fn every_spectrogram_builder_still_assembles_exactly_the_old_columns() {
         let s = take.finish().spectrogram.expect("asked for a spectrogram");
         expect_same(&s, &want, frames, bins, &format!("{what} streamed take"));
     }
+}
+
+/// A take of more frames than a spectrogram keeps columns gets every second,
+/// third… of them, whichever way it is computed: an hour's has no more than
+/// ten minutes'. The curves keep every frame.
+#[test]
+fn a_long_take_keeps_every_nth_column() {
+    let (fft, hop, sr) = (64, 2, 8000);
+    let columns = MAX_SPECTROGRAM_COLUMNS;
+    let samples = tone_with_noise(columns * 2 * hop + 1001, sr, &mut DartRandom::new(7));
+    let frames = stft_frame_count(samples.len(), fft, hop);
+    let stride = column_stride(frames);
+    assert_eq!(stride, 3, "{frames} frames");
+
+    let every = params(fft, hop, 4000.0);
+    let whole = compute_spectrogram(&samples, sr, every);
+    // The columns themselves: of windows three hops apart, each as it is.
+    let apart = compute_spectrogram(&samples, sr, params(fft, hop * stride, 4000.0));
+    assert_eq!(whole.frames, frames.div_ceil(stride));
+    assert_eq!(whole.hop, (hop * stride) as i64);
+    let cells = whole.frames * whole.bins;
+    assert_bits_eq(&whole.db, &apart.db[..cells], "the batch");
+
+    let built = streamed(&samples, sr, every, frames, 4096);
+    assert_eq!((built.frames, built.hop), (whole.frames, whole.hop));
+    assert_bits_eq(&built.db, &whole.db, "the builder");
+
+    let mut analyzer = StreamingTakeAnalyzer::new(sr, every, frames, true);
+    analyzer.add(&samples, None);
+    let take = analyzer.finish();
+    let spectrogram = take.spectrogram.expect("asked for");
+    assert_eq!(
+        (take.metrics.frames, take.metrics.hop),
+        (frames, hop as i64)
+    );
+    assert_eq!(
+        (spectrogram.frames, spectrogram.hop),
+        (whole.frames, whole.hop)
+    );
+    assert_bits_eq(&spectrogram.db, &whole.db, "the analyzer");
 }

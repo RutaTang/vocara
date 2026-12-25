@@ -236,3 +236,59 @@ fn a_line_held_to_its_own_width_stays_one_line() {
     }
     assert!(broken.is_empty(), "{}\n{}", broken.len(), broken.join("\n"));
 }
+
+/// Words of both directions wrap at their spaces, as others do: the first
+/// word of a run of the other direction was never taken to the next line,
+/// but stuck out of its room by all of its length, and a dialog's title by
+/// the closing quote of the name in it. A quote stays with its word.
+#[test]
+fn a_line_of_both_directions_wraps_between_its_words_inside_its_room() {
+    use crate::ui::core::widgets::studio_text::{lay_out, Spec};
+    use iced::advanced::graphics::text::font_system;
+    use iced::advanced::text::Wrapping;
+
+    const TEXTS: [&str; 5] = [
+        "Delete “שיר אהבה ארוך מאוד על הלילה והים והעיר הישנה 12”?",
+        "Breath runs out in שיר אהבה ארוך and once more in the אהבה after it",
+        "אני שר את Somewhere Over the Rainbow בכל בוקר with my sister",
+        "أغنية طويلة جدا Blackbird عن الحب (soft) والحياة والليل take 12",
+        "Verse, soft, then loud, then soft again and out",
+    ];
+    // The app's fonts.
+    let _ = Frames::in_software(WINDOW);
+    let mut fonts = font_system().write().expect("the font system");
+    let mut wrong = Vec::new();
+    for content in TEXTS {
+        for wrapping in [Wrapping::Word, Wrapping::WordOrGlyph] {
+            // From wider than the longest word to wider than all of them.
+            for width in 110..500 {
+                let width = width as f32;
+                let spec = Spec {
+                    content,
+                    size: SIZE,
+                    line_height: SIZE * 1.5,
+                    font: font::REGULAR,
+                    align_x: Alignment::Default,
+                    wrapping,
+                    letter_spacing: 0.0,
+                    tabular: false,
+                    max_lines: None,
+                };
+                let laid = lay_out(fonts.raw(), &spec, Size::new(width, 900.0));
+                let mut lines = Vec::new();
+                let mut widest = 0.0_f32;
+                for run in laid.buffer.layout_runs() {
+                    let ends = run.glyphs.iter().flat_map(|g| [g.start, g.end]);
+                    let (from, to) = (ends.clone().min(), ends.max());
+                    lines.push(&content[from.unwrap_or(0)..to.unwrap_or(0)]);
+                    widest = widest.max(run.line_w);
+                }
+                let words: Vec<&str> = lines.iter().map(|line| line.trim()).collect();
+                if widest > width || words.join(" ") != content {
+                    wrong.push(format!("{wrapping:?} in {width}: {widest} {lines:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}

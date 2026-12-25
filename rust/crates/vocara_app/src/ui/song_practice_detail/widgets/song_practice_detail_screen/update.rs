@@ -603,7 +603,7 @@ impl SongPracticeDetailScreen {
             track_row::Message::Rename => return self.rename_track(id, step),
             track_row::Message::ContextMenu => {
                 // A clip selected on the take stays so.
-                if self.vm.selected_track_id() != Some(id) || self.vm.selected_bus_id().is_some() {
+                if self.vm.picked_track_id() != Some(id) {
                     let fx = self.vm.select_track(id);
                     self.absorb(fx, step);
                 }
@@ -956,9 +956,7 @@ impl SongPracticeDetailScreen {
             X::SelectTrack { id } => self.vm.select_track(&id),
             X::SelectTrackForMenu { id } => {
                 // A clip selected on the take stays so, as on its lane.
-                if self.vm.selected_track_id() == Some(id.as_str())
-                    && self.vm.selected_bus_id().is_none()
-                {
+                if self.vm.picked_track_id() == Some(id.as_str()) {
                     return;
                 }
                 self.vm.select_track(&id)
@@ -1167,11 +1165,12 @@ impl SongPracticeDetailScreen {
         }
         let fx = self.vm.analysis_do(|a, h| a.ensure_vocal_tract(h));
         self.absorb(fx, step);
-        let (track, state, unavailable) = self.vm.with_analysis(|a, h| {
+        let (track, state, unavailable, why) = self.vm.with_analysis(|a, h| {
             (
                 a.selected_vocal_tract(h).is_some(),
                 a.vocal_tract_at_playhead(h),
                 a.selected_metrics_unavailable(h) || a.vocal_tract_failed(h),
+                a.no_analysis(h),
             )
         });
         match state {
@@ -1184,7 +1183,7 @@ impl SongPracticeDetailScreen {
                 let rest = vocal_tract_engine::resting_pose();
                 self.vocal_tract.feed(Some(rest), clock, now);
             }
-            None if unavailable => self.vocal_tract.feed_unavailable(clock, now),
+            None if unavailable => self.vocal_tract.feed_unavailable(why, clock, now),
             None => self.vocal_tract.feed_preparing(false, clock, now),
         }
     }

@@ -163,7 +163,7 @@ pub(super) struct Separation {
     old_accompaniment: Option<Arc<AudioTrack>>,
     old_reference: Option<Arc<AudioTrack>>,
     prev_play_reference: bool,
-    prev_selection: (Option<String>, Option<String>, Option<String>, u64),
+    prev_selection: (Option<String>, bool, Option<String>, Option<String>, u64),
 }
 
 /// A split in flight.
@@ -176,7 +176,7 @@ pub(super) struct Split {
     /// The take the split made.
     second_id: String,
     /// The lane and clip selected before, with the user's choices so far.
-    selected: (Option<String>, Option<String>, u64),
+    selected: (Option<String>, bool, Option<String>, u64),
     moved_keys: Vec<(String, String)>,
 }
 
@@ -1036,6 +1036,7 @@ impl SongPracticeDetailViewModel {
                     AudioTrack { clips, ..t.clone() }
                 });
                 self.c.selected_track_id = Some(target_id);
+                self.c.selection_fell = false;
                 self.c.selected_clip_id = Some(clip_id);
                 self.c.selected_bus_id = None; // track and bus selection are exclusive
                 self.save(SaveThen::Edit(Box::new(EditStep::ImportSaved(Box::new(
@@ -1200,7 +1201,7 @@ impl SongPracticeDetailViewModel {
             old_accompaniment: None,
             old_reference: None,
             prev_play_reference: false,
-            prev_selection: (None, None, None, 0),
+            prev_selection: (None, false, None, None, 0),
         };
         self.c.job(
             JobKind::Separate,
@@ -1335,6 +1336,7 @@ impl SongPracticeDetailViewModel {
         // screen.
         sep.prev_selection = (
             self.c.selected_track_id.clone(),
+            self.c.selection_fell,
             self.c.selected_clip_id.clone(),
             self.c.selected_bus_id.clone(),
             self.c.user_selections,
@@ -1411,9 +1413,10 @@ impl SongPracticeDetailViewModel {
             return self.separation_clean_up(sep, Err(f));
         }
         // Unless the user picked a lane while the save ran.
-        let (track, clip, bus, picks) = sep.prev_selection.clone();
+        let (track, fell, clip, bus, picks) = sep.prev_selection.clone();
         if self.c.user_selections == picks {
             self.c.selected_track_id = track;
+            self.c.selection_fell = fell;
             self.c.selected_clip_id = clip;
             self.c.selected_bus_id = bus;
         }
@@ -1592,12 +1595,14 @@ impl SongPracticeDetailViewModel {
         self.c.set_practice(next);
         let before = SelectionBefore {
             token: self.c.id(),
-            track: self.c.selected_track_id.clone(),
+            // Not one the selection fell to, which it falls to again.
+            track: self.c.picked_track_id().map(str::to_string),
             bus: self.c.selected_bus_id.clone(),
             picks: self.c.user_selections,
         };
         self.c.selection_before_empty_take = Some(before.clone());
         self.c.selected_track_id = Some(track_id.clone());
+        self.c.selection_fell = false;
         self.c.selected_bus_id = None; // track and bus selection are exclusive
         self.save(SaveThen::EmptyTake(Box::new(EmptyTake {
             asked,
@@ -2330,7 +2335,7 @@ impl SongPracticeDetailViewModel {
                 })
                 .collect(),
             second_id: new_id(),
-            selected: (None, None, 0),
+            selected: (None, false, None, 0),
             moved_keys: Vec::new(),
         };
         if sources.is_empty() {
@@ -2569,10 +2574,11 @@ impl SongPracticeDetailViewModel {
         // that went to the new take there.
         split.selected = (
             self.c.selected_track_id.clone(),
+            self.c.selection_fell,
             self.c.selected_clip_id.clone(),
             self.c.user_selections,
         );
-        let selected = split.selected.1.as_deref();
+        let selected = split.selected.2.as_deref();
         let now = made
             .iter()
             .find(|(_, from, _)| Some(from.as_str()) == selected);
@@ -2614,9 +2620,10 @@ impl SongPracticeDetailViewModel {
                 // selection goes back with it, unless the user moved it
                 // meanwhile: the revert has let go of a clip or a lane only
                 // the split made.
-                let (track, clip, picks) = split.selected.clone();
+                let (track, fell, clip, picks) = split.selected.clone();
                 if self.c.user_selections == picks {
                     self.c.selected_track_id = track;
+                    self.c.selection_fell = fell;
                     self.c.selected_clip_id = clip;
                     self.ensure_selection_analyzed();
                 }

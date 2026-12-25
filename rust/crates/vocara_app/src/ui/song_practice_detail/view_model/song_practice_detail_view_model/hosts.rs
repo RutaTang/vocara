@@ -232,8 +232,8 @@ impl RecordingHost for RecordingView<'_> {
         self.c.practice.as_deref()
     }
 
-    fn selected_track_id(&self) -> Option<&str> {
-        self.c.selected_track_id.as_deref()
+    fn picked_track_id(&self) -> Option<&str> {
+        self.c.picked_track_id()
     }
 
     fn track_by_id(&self, id: &str) -> Option<Arc<AudioTrack>> {

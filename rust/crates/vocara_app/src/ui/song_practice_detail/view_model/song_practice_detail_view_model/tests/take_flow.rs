@@ -230,6 +230,10 @@ impl EngineBindings for Graph {
         Ok(s.staging.len() as i32 - 1)
     }
 
+    fn track_lane(&self, _track: i32, _leader: i32) -> Result<(), EngineError> {
+        Ok(())
+    }
+
     fn tracks_commit_staged(&self) -> Result<(), EngineError> {
         self.s().staged = true;
         Ok(())
@@ -415,7 +419,7 @@ impl EngineBindings for Graph {
 struct FakeMic {
     s: Arc<Mutex<MicState>>,
     permission: Option<Arc<Gate>>,
-    ready: Option<Arc<Gate>>,
+    ready: Mutex<Option<Arc<Gate>>>,
     stop_gate: StopFinalizeGate,
 }
 
@@ -442,9 +446,17 @@ impl FakeMic {
         Arc::new(FakeMic {
             s: Arc::new(Mutex::new(MicState::default())),
             permission: permission.cloned(),
-            ready: ready.cloned(),
+            ready: Mutex::new(ready.cloned()),
             stop_gate: StopFinalizeGate::new(Arc::clone(finalizer)),
         })
+    }
+
+    /// Parks the starts from now on, their take set up, until the returned
+    /// gate opens.
+    fn hold_ready(&self) -> Arc<Gate> {
+        let gate = Gate::new();
+        *guard(&self.ready) = Some(Arc::clone(&gate));
+        gate
     }
 
     fn s(&self) -> MutexGuard<'_, MicState> {
@@ -485,7 +497,7 @@ impl MicRecorder for FakeMic {
         };
         let s = Arc::clone(&self.s);
         let permission = self.permission.clone();
-        let ready = self.ready.clone();
+        let ready = guard(&self.ready).clone();
         PendingStart::from_fn(move || {
             let outcome: Result<MicRecordingStart, DestinationError> = (|| {
                 if let Some(p) = &permission {
@@ -2228,6 +2240,225 @@ fn record_new_take(s: &mut Screen) {
     s.record();
     s.stop();
     s.settle();
+}
+
+// A poor take thrown out and sung again: with the take beside it selected
+// in its place, the new recording went into that one, over what it held.
+#[test]
+fn a_take_recorded_after_a_delete_is_one_of_its_own() {
+    let w = World::new(SongPractice {
+        vocal_tracks: Vec::new(),
+        ..seed(true)
+    });
+    let mic = FakeMic::new(&w.finalizer);
+    let mut s = w.pump_vm(Open::graph(&Graph::new(), &mic));
+    for _ in 0..3 {
+        record_new_take(&mut s);
+    }
+    // The last take, then the one in the middle.
+    for poor in [2, 1] {
+        let poor = ids(s.practice())[poor].clone();
+        s.select(&poor);
+        s.act(|vm| vm.delete_track(&poor));
+        s.settle();
+        let kept = ids(s.practice());
+        s.record();
+        s.stop();
+        s.settle();
+        let p = s.practice();
+        assert_eq!(p.vocal_tracks.len(), 3);
+        for id in &kept {
+            assert_eq!(clips_of(p, id), 1, "a take that was kept");
+        }
+        let again = ids(p).into_iter().find(|id| !kept.contains(id));
+        assert_eq!(clips_of(p, &again.expect("a new take")), 1);
+    }
+}
+
+/// REC, then Stop: the take the recording went into. It is the one that
+/// showed the record dot, or, where none did, one of its own.
+fn sing(s: &mut Screen) -> String {
+    let dot = s.vm.record_target_id();
+    let before = s.practice().clone();
+    s.record();
+    s.stop();
+    s.settle();
+    let grew = |id: &String| clips_of(s.practice(), id) > clips_of(&before, id);
+    let into: Vec<String> = ids(s.practice()).into_iter().filter(grew).collect();
+    assert_eq!(into.len(), 1, "{into:?}");
+    match dot {
+        Some(dot) => assert_eq!(dot, into[0], "where its dot showed"),
+        None => assert!(!ids(&before).contains(&into[0]), "into a take it had"),
+    }
+    into[0].clone()
+}
+
+/// A song without a take yet, with an accompaniment, an original, both or
+/// neither; and three takes sung into it, each asked for with "+ New take".
+fn sung(accompaniment: bool, original: bool) -> (World, Arc<FakeMic>, Screen) {
+    let reference = AudioTrack::new("ref", AudioTrackKind::Reference, "The song", at()).with_audio(
+        "/pool/ref.wav",
+        0,
+        5000,
+        Vec::new(),
+    );
+    let w = World::new(SongPractice {
+        vocal_tracks: Vec::new(),
+        reference: original.then(|| Arc::new(reference)),
+        ..seed(accompaniment)
+    });
+    let mic = FakeMic::new(&w.finalizer);
+    let mut s = w.pump_vm(Open::graph(&Graph::new(), &mic));
+    for n in 0..3 {
+        s.act(|vm| vm.new_take());
+        s.settle();
+        sing(&mut s);
+        assert_eq!(ids(s.practice()).len(), n + 1, "into the new take");
+    }
+    (w, mic, s)
+}
+
+/// The takes `s` holds after its middle one, picked, is deleted.
+fn delete_the_middle_take(s: &mut Screen) -> Vec<String> {
+    let poor = ids(s.practice())[1].clone();
+    s.select(&poor);
+    s.act(|vm| vm.delete_track(&poor));
+    s.settle();
+    ids(s.practice())
+}
+
+// Without a backing the selection falls to the first take, and REC recorded
+// into it.
+#[test]
+fn rec_after_a_delete_makes_its_own_take_whatever_backs_the_song() {
+    for (accompaniment, original) in [(true, false), (false, true), (true, true), (false, false)] {
+        for shown in [false, true] {
+            let (_w, _mic, mut s) = sung(accompaniment, original);
+            s.act(|vm| vm.set_play_reference(shown));
+            let kept = delete_the_middle_take(&mut s);
+            assert!(s.vm.selected_track_id().is_some());
+            assert_eq!(s.vm.record_target_id(), None, "no lane has its dot");
+            let own = sing(&mut s);
+            assert!(!kept.contains(&own));
+            // The take just recorded is recorded into, as ever.
+            assert_eq!(sing(&mut s), own);
+            // The one just recorded thrown out: the same again.
+            s.act(|vm| vm.delete_track(&own));
+            s.settle();
+            assert!(!kept.contains(&sing(&mut s)));
+        }
+    }
+}
+
+#[test]
+fn a_take_picked_after_a_delete_is_recorded_into() {
+    let (_w, _mic, mut s) = sung(false, false);
+    let kept = delete_the_middle_take(&mut s);
+    assert_eq!(s.vm.selected_track_id(), Some(kept[0].as_str()));
+    // The one the selection fell to, clicked: its dot comes on.
+    let revision = s.vm.revision();
+    s.select(&kept[0]);
+    assert_ne!(s.vm.revision(), revision);
+    assert_eq!(sing(&mut s), kept[0]);
+
+    let kept = delete_the_middle_take(&mut s);
+    assert_eq!(kept.len(), 1);
+    let clip = s.track(&kept[0]).clips[0].id.clone();
+    s.act(|vm| vm.select_clip(&kept[0], &clip));
+    assert_eq!(sing(&mut s), kept[0]);
+}
+
+// Each gave back the selection there was before it, as if it had been
+// picked.
+#[test]
+fn a_new_take_that_fails_or_a_rec_called_off_after_a_delete_arms_no_take_it_had() {
+    let (w, mic, mut s) = sung(false, false);
+    let kept = delete_the_middle_take(&mut s);
+    w.repo.s().fail_next_save = true;
+    s.act(|vm| vm.new_take());
+    s.settle();
+    assert_eq!(ids(s.practice()), kept, "it was not saved");
+    assert_eq!(s.vm.record_target_id(), None);
+
+    let ready = mic.hold_ready();
+    s.rec();
+    s.pump_until(|s| ids(s.practice()).len() > kept.len());
+    s.stop();
+    ready.open();
+    s.await_start();
+    s.settle();
+    assert_eq!(ids(s.practice()), kept, "its empty take is dropped");
+    assert_eq!(s.vm.record_target_id(), None);
+    let own = sing(&mut s);
+    assert!(!kept.contains(&own));
+
+    // A take picked before either is armed again after it.
+    s.select(&kept[1]);
+    w.repo.s().fail_next_save = true;
+    s.act(|vm| vm.new_take());
+    s.settle();
+    assert_eq!(sing(&mut s), kept[1]);
+}
+
+#[test]
+fn a_delete_that_is_not_saved_leaves_the_take_picked() {
+    let (w, _mic, mut s) = sung(false, false);
+    let all = ids(s.practice());
+    s.select(&all[1]);
+    w.repo.s().fail_next_save = true;
+    s.act(|vm| vm.delete_track(&all[1]));
+    s.settle();
+    assert_eq!(ids(s.practice()), all, "back");
+    assert_eq!(sing(&mut s), all[1], "picked, and there again");
+}
+
+#[test]
+fn a_split_arms_a_take_only_if_it_was_picked() {
+    let (w, _mic, mut s) = sung(false, false);
+    let kept = delete_the_middle_take(&mut s);
+    // The take the selection fell to, cut in two.
+    s.at_ms(500);
+    s.act(|vm| vm.split_track_at_playhead(&kept[0]));
+    s.settle();
+    let halves = ids(s.practice());
+    assert_eq!(halves.len(), 3);
+    assert_eq!(s.vm.record_target_id(), None);
+    assert!(!halves.contains(&sing(&mut s)));
+
+    // A clip picked in a take, and the split that takes it to the new half
+    // not saved: the take it is back in is still the one picked.
+    s.at_ms(3000);
+    s.select(&kept[1]);
+    assert_eq!(sing(&mut s), kept[1]);
+    let clip = s.track(&kept[1]).clips[1].id.clone();
+    s.act(|vm| vm.select_clip(&kept[1], &clip));
+    s.at_ms(2000);
+    w.repo.s().fail_next_save = true;
+    s.act(|vm| vm.split_track_at_playhead(&kept[1]));
+    s.settle();
+    assert_eq!(s.vm.selected_clip_id(), Some(clip.as_str()));
+    assert_eq!(sing(&mut s), kept[1]);
+}
+
+// The first take of the interpretation switched to, or left once one is
+// deleted, was recorded into, too.
+#[test]
+fn rec_in_another_interpretation_makes_its_own_take_there() {
+    let (_w, _mic, mut s) = sung(false, false);
+    s.act(|vm| vm.versions_do(|v, h| v.set_active("v2", h)));
+    s.settle();
+    let there = sing(&mut s);
+    assert_eq!(s.track(&there).version_id.as_deref(), Some("v2"));
+    assert_eq!(sing(&mut s), there, "just recorded");
+    s.act(|vm| vm.versions_do(|v, h| v.set_active("v1", h)));
+    s.settle();
+    let own = sing(&mut s);
+    assert_eq!(s.track(&own).version_id.as_deref(), Some("v1"));
+    s.act(|vm| vm.versions_do(|v, h| v.delete("v1", h)));
+    s.settle();
+    let own = sing(&mut s);
+    assert_ne!(own, there);
+    assert_eq!(s.track(&own).version_id.as_deref(), Some("v2"));
 }
 
 #[test]

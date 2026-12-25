@@ -24,7 +24,6 @@ use std::sync::Arc;
 
 use vocara_model::util::dart_path;
 use vocara_model::util::export_copy::{export_copy, exports};
-use vocara_store::db::AssetStore;
 
 use crate::audio_file_service::AudioFiles;
 use crate::lane_export::{
@@ -194,13 +193,6 @@ impl AudioExporter {
         if self.exporting() {
             return Err(WAIT.into());
         }
-        // Bytes another device holds, not yet here: as edits of it say, not
-        // "missing".
-        if sources.iter().any(|s| AssetStore::asset_id_of(s).is_some()) {
-            return Err(format!(
-                "This {noun}\u{2019}s {medium} isn\u{2019}t on this device yet, so it can\u{2019}t be exported."
-            ));
-        }
         // Claimed before the save panel opens, in one step with the check: a
         // double-click while a slow drive answered let both through, two panels
         // and two copies.
@@ -213,7 +205,9 @@ impl AudioExporter {
         }
         let _claim = Claim(&self.exporting);
         let missing = match sources {
-            [] | [_] => format!("The {medium} file for this {noun} is missing."),
+            [] | [_] => format!(
+                "This {noun}\u{2019}s {medium} file is missing, so it can\u{2019}t be exported."
+            ),
             _ => format!(
                 "Some of this {noun}\u{2019}s {medium} is missing, so it can\u{2019}t be exported."
             ),

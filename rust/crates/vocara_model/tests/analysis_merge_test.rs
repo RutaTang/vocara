@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use vocara_model::models::spectrogram::{
-    merge_spectrograms, AnalysisFraming, Spectrogram, SpectrogramPart, MAX_MERGED_LANE_FRAMES,
+    longest_span_frames, merge_spectrograms, AnalysisFraming, Spectrogram, SpectrogramPart,
+    MAX_SPECTROGRAM_COLUMNS,
 };
 use vocara_model::models::voice_metrics::{
     merge_voice_metrics, note_changes, steady_average, steady_frames, steady_frames_between,
@@ -939,7 +940,7 @@ fn a_lane_span_past_the_budget_is_refused_by_both_merges() {
     // FIRST, so a corrupt or hostile offset used to size that allocation
     // behind a release-stripped assert while the sibling merge's cap never
     // got a say.
-    let offset_ms = (MAX_MERGED_LANE_FRAMES + 10) * 1000 * HOP / SR; // past the budget
+    let offset_ms = (longest_span_frames(SR, HOP) + 10) * 1000 * HOP / SR; // past the budget
     let part = m(&[1.0, 2.0], &[1, 1]).build();
     assert!(merge_voice_metrics(&[m_at(0, &part), m_at(offset_ms, &part)]).is_none());
     let s = spec(&[0.0, 0.0, 0.0, 0.0], 2, -60.0, 0.0, 2);
@@ -950,10 +951,40 @@ fn a_lane_span_past_the_budget_is_refused_by_both_merges() {
 fn a_span_exactly_at_the_budget_still_merges() {
     // The bound is inclusive, so the admissible lane is not one frame
     // shorter than the constant advertises.
-    let offset_ms = (MAX_MERGED_LANE_FRAMES - 2) * 1000 * HOP / SR;
+    let offset_ms = (longest_span_frames(SR, HOP) - 2) * 1000 * HOP / SR;
     let part = m(&[1.0, 2.0], &[1, 1]).build();
     let merged = merge_voice_metrics(&[m_at(0, &part), m_at(offset_ms, &part)]).unwrap();
-    assert_eq!(merged.frames as i64, MAX_MERGED_LANE_FRAMES);
+    assert_eq!(merged.frames as i64, longest_span_frames(SR, HOP));
+}
+
+/// A lane of more frames than a spectrogram keeps columns gets every second,
+/// third… of them, as one long clip does, each still where it sounds.
+#[test]
+fn a_long_lane_keeps_every_nth_column_where_it_sounds() {
+    // 100 frames a second: a lane of a little over 20 minutes.
+    let hop = 10;
+    let at_hop = |frames: usize, db: f32| {
+        Arc::new(Spectrogram {
+            hop,
+            ..Spectrogram::clone(&spec(&vec![db; frames], frames, -60.0, 0.0, 1))
+        })
+    };
+    let late_ms = 1_200_000;
+    let merged = merge_spectrograms(&[
+        s_at(0, &at_hop(1000, -10.0)),
+        s_at(late_ms, &at_hop(1000, -20.0)),
+    ])
+    .unwrap();
+    assert_eq!(merged.hop, hop * 3);
+    assert!(merged.frames <= MAX_SPECTROGRAM_COLUMNS);
+    // The window (2048 ms) and the hop are what a clip's first frame is late.
+    let level = |seconds: f64| merged.column_at_time(seconds)[0];
+    assert_eq!(level(1.1), -10.0);
+    assert_eq!(level(10.9), -10.0);
+    assert_eq!(level(11.2), -60.0);
+    assert_eq!(level(1200.9), -60.0);
+    assert_eq!(level(1201.1), -20.0);
+    assert_eq!(level(1210.9), -20.0);
 }
 
 #[test]

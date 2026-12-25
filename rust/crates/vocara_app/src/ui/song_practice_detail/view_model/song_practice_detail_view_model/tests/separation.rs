@@ -344,7 +344,7 @@ fn a_failed_save_after_separation_deletes_the_transcoded_wav_and_the_import_copy
     assert!(s.practice().accompaniment.is_none(), "nothing kept live");
     assert!(s
         .toasts
-        .contains(&"Couldn\u{2019}t save the separated track.".to_string()));
+        .contains(&"Couldn\u{2019}t save the extracted backing track.".to_string()));
 }
 
 #[test]
