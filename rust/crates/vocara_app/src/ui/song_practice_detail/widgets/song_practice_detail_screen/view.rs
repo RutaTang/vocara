@@ -208,6 +208,7 @@ impl Shown {
         self.summary = vm.with_analysis(|a, h| bottom_dock::SummaryData {
             spectrogram_loading: a.spectrogram_loading(h),
             metrics_loading: a.metrics_loading(h),
+            no_analysis: a.no_analysis(h),
             metrics: a.selected_metrics(h),
             profile: a.selected_profile(h),
             register: a.selected_register(h),
@@ -947,6 +948,7 @@ impl SongPracticeDetailScreen {
             .technique_names(&self.shown.technique_names)
             .metrics(metrics_loading, metrics)
             .spectrogram(spectrogram_loading, spectrogram, image)
+            .no_analysis(vm.with_analysis(|a, h| a.no_analysis_for(id, h)))
             .lacks_data(!vm.analysis().live_monitor() && lacks, vm.revision());
         let track_id = track.id.clone();
         Element::from(lanes).map(move |m| Message::Lanes {

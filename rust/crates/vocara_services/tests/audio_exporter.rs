@@ -382,13 +382,16 @@ fn a_missing_source_file_says_so_instead_of_opening_the_panel() {
     assert!(picks.lock().unwrap().is_empty());
     assert_eq!(
         said.unwrap_err(),
-        "The audio file for this take is missing."
+        "This take\u{2019}s audio file is missing, so it can\u{2019}t be exported."
     );
     assert!(!exporter.exporting());
 }
 
+/// A take or example whose file has gone from the library has only its asset's
+/// name for a path. It read "isn't on this device yet", as if it were still
+/// to come.
 #[test]
-fn bytes_not_on_this_device_yet_are_said_so_not_missing() {
+fn a_file_gone_from_the_library_is_said_to_be_missing() {
     let f = Fixture::new();
     let picks = picks();
     let exporter = f.exporter(&picks, |_| Ok(None));
@@ -401,7 +404,7 @@ fn bytes_not_on_this_device_yet_are_said_so_not_missing() {
                 "video"
             )
             .unwrap_err(),
-        "This example\u{2019}s video isn\u{2019}t on this device yet, so it can\u{2019}t be exported."
+        "This example\u{2019}s video file is missing, so it can\u{2019}t be exported."
     );
     assert!(picks.lock().unwrap().is_empty());
 }
@@ -456,7 +459,7 @@ fn a_video_examples_export_says_video_not_audio() {
 
     assert_eq!(
         said.unwrap_err(),
-        "The video file for this example is missing."
+        "This example\u{2019}s video file is missing, so it can\u{2019}t be exported."
     );
 }
 

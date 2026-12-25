@@ -104,7 +104,7 @@ fn profile_guard<'a, M: 'a>(
         (_, Some(_)) => studio_hint(empty_hint).into(),
         // Nothing to analyze, or no analysis: as every tab says it; the
         // profile tabs do not show the mic.
-        (_, None) => studio_hint(nothing_to_show(&track, false)).into(),
+        (_, None) => studio_hint(nothing_to_show(&track, src.no_analysis(), false)).into(),
     }
 }
 

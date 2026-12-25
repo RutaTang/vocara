@@ -16,6 +16,7 @@ use vocara_model::models::audio_track::AudioTrack;
 use vocara_model::models::spectrogram::Spectrogram;
 use vocara_model::models::voice_metrics::{Ltas, RegisterMap, VoiceMetrics, VoiceProfile};
 use vocara_services::monitor_service::MonitorService;
+use vocara_services::spectrogram_service::NoAnalysis;
 use vocara_services::vocal_tract::VocalTractTrack;
 
 /// The read-only surface the bottom-dock analysis views need from their host
@@ -65,6 +66,12 @@ pub trait AnalysisSource {
     /// budget drops one, or an analysis lane asked for its own), and a view
     /// that waited on the other showed a spinner over what it already had.
     fn metrics_loading(&self) -> bool;
+
+    /// Why the subject has no analysis, once it was refused one: an empty view
+    /// said that a take was no WAV when its file was missing or too long.
+    fn no_analysis(&self) -> Option<NoAnalysis> {
+        None
+    }
 
     /// True when the views should show the live mic instead of the subject.
     fn live_monitor(&self) -> bool;

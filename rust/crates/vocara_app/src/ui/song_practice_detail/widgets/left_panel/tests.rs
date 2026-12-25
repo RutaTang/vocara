@@ -1354,6 +1354,7 @@ fn summary<'a>(track: &'a AudioTrack) -> VoiceSummary<'a> {
         selected_track: Some(track),
         spectrogram_loading: false,
         metrics_loading: false,
+        no_analysis: None,
         metrics: None,
         profile: None,
         register: None,

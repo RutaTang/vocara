@@ -282,7 +282,7 @@ impl MetricsPass {
         for (l, &m) in self.logmag.iter_mut().zip(&mags[..=half]) {
             *l = db20(m);
         }
-        if let Some(image) = &mut self.image {
+        if let Some(image) = self.image.as_mut().filter(|image| image.keeps(fr)) {
             let column = image.next_column();
             for (d, &v) in column.iter_mut().zip(&self.logmag[..self.spectrogram_bins]) {
                 *d = v as f32;

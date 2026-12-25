@@ -1892,7 +1892,7 @@ pub fn merge_voice_metrics(parts: &[VoiceMetricsPart]) -> Option<Arc<VoiceMetric
     // corrupt or hostile offset size an allocation the sibling merge would have
     // refused. Past it there is no merged view; the caller shows the aggregate
     // as unavailable.
-    if !merged_span_is_legal(total) {
+    if !merged_span_is_legal(total, first.as_ref()) {
         return None;
     }
     let total = total as usize;
@@ -2290,12 +2290,26 @@ impl Ltas {
 
 /// Averages a take's [`Spectrogram`] over its voiced frames (gated by
 /// [m].active, falling back to all frames if too few are voiced) into an [`Ltas`].
+/// The two are of one take, but a long one's spectrogram keeps only every
+/// second, third… of the metrics' frames
+/// ([`column_stride`](super::spectrogram::column_stride)): a column is gated by
+/// the frame it was kept of.
 /// Averaging is done in linear power (10^(dB/10)) then converted back to dB.
 pub fn compute_ltas(s: &Spectrogram, m: Option<&VoiceMetrics>) -> Ltas {
     let bins = s.bins;
+    let metrics_frame = |column: usize, m: &VoiceMetrics| {
+        if s.hop == m.hop || m.hop <= 0 {
+            column
+        } else {
+            (column as i64 * s.hop / m.hop) as usize
+        }
+    };
     let frames = match m {
         None => s.frames,
-        Some(m) => s.frames.min(m.frames),
+        Some(m) => (0..s.frames)
+            .rev()
+            .find(|&column| metrics_frame(column, m) < m.frames)
+            .map_or(0, |last| last + 1),
     };
     let mut pow_sum = vec![0.0f64; bins];
 
@@ -2318,7 +2332,7 @@ pub fn compute_ltas(s: &Spectrogram, m: Option<&VoiceMetrics>) -> Ltas {
 
     let mut n = match m {
         None => 0,
-        Some(m) => accumulate(&|fr| m.active[fr] == 1),
+        Some(m) => accumulate(&|column| m.active[metrics_frame(column, m)] == 1),
     };
     if n < 8 {
         n = accumulate(&|_| true);

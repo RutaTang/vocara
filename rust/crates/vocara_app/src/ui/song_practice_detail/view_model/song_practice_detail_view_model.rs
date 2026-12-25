@@ -185,7 +185,7 @@ use vocara_services::monitor_service::MonitorService;
 use vocara_services::playback_engine_factory::create_playback_engine;
 use vocara_services::recording_finalizer::{Hold, Importing, Landing, RecordingFinalizer};
 use vocara_services::source_separation_service::SourceSeparationService;
-use vocara_services::spectrogram_service::SpectrogramAnalyses;
+use vocara_services::spectrogram_service::{NoAnalysis, SpectrogramAnalyses};
 use vocara_services::vocal_tract::VocalTractTrack;
 use vocara_services::waveform_service::{self, WaveformResult, DEFAULT_TARGET_BUCKETS};
 use vocara_store::repositories::{SongPracticeRepository, TechniqueName, TechniqueRepository};
@@ -3208,6 +3208,10 @@ impl AnalysisSource for SongPracticeDetailViewModel {
 
     fn metrics_loading(&self) -> bool {
         self.with_analysis(|a, h| a.metrics_loading(h))
+    }
+
+    fn no_analysis(&self) -> Option<NoAnalysis> {
+        self.with_analysis(|a, h| a.no_analysis(h))
     }
 
     fn live_monitor(&self) -> bool {
