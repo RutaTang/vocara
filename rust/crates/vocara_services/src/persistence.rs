@@ -173,6 +173,16 @@ enum MadeFor {
     Technique(String),
 }
 
+/// Where a staged recording belongs.
+enum Home {
+    /// In the library, under this title (a technique's name).
+    Live(String),
+    /// Nowhere any more: the user deleted it, asked about its recordings too.
+    Deleted,
+    /// The library never held it.
+    Unknown,
+}
+
 /// How one staged WAV's boot recovery ended. [`RecoveryOutcome::Junk`] and
 /// [`RecoveryOutcome::Failed`] are both "not recovered", but only junk lets
 /// the staging sweep take the file: nothing may trash the only copy of a take
@@ -183,12 +193,13 @@ enum RecoveryOutcome {
     /// example; the staging copy is a leftover.
     Recovered,
     /// Provably not a recoverable take: not the shape the recorder writes,
-    /// bytes that some save already committed, or a practice that no longer
-    /// exists.
+    /// bytes that some save already committed, or made for a song or a
+    /// technique the user deleted.
     Junk,
-    /// An example whose technique is gone, or was never saved, or a file that
-    /// is surely, or likely, a recording and cannot be read: moved out of
-    /// staging for the user to be told of it ([`crate::set_aside`]).
+    /// A take or an example whose song or technique the library never held,
+    /// or a file that is surely, or likely, a recording and cannot be read:
+    /// moved out of staging for the user to be told of it
+    /// ([`crate::set_aside`]).
     SetAside,
     /// The attempt could not complete — an unreadable file, a decoder
     /// failure, a store that reported an error. Held back for the next boot
@@ -1108,14 +1119,16 @@ impl Persistence {
     /// Save of the edit they were made in, so one staged there with nothing
     /// referencing it was being recorded, or stopped and not saved yet, when
     /// the app went: it comes back as one more example of its technique
-    /// (`attach_example`), or, its technique gone, is set aside for the user
-    /// ([`Persistence::take_set_aside`]). One the user discarded or deleted
-    /// has no file here any more.
+    /// (`attach_example`). One the user discarded or deleted has no file here
+    /// any more.
+    ///
+    /// Of either, one whose song or technique the library never held is set
+    /// aside for the user ([`Persistence::take_set_aside`]).
     ///
     /// Must run BEFORE [`AssetStore::sweep_staging`]: whatever this pass
     /// does not recover (already-saved leftovers, empty/unparseable files,
-    /// non-recording audio, files of deleted practices) is deleted by the
-    /// sweep exactly as before.
+    /// non-recording audio, files of deleted practices and techniques) is
+    /// deleted by the sweep exactly as before.
     ///
     /// Crash-safety / idempotency (this recovery can itself be hard-killed):
     /// the per-file order is (1) pool import + take/clip row commit — both
@@ -1266,22 +1279,21 @@ impl Persistence {
     /// Sets aside for the user ([`Persistence::take_set_aside`]) the
     /// recording [f], which kept failing to recover, or never could: it holds
     /// what they sang, and another app may read what this one could not. It
-    /// went to the trash, which empties itself, with a line in the log. A
-    /// take whose practice was deleted still does, like every take of it.
+    /// went to the trash, which empties itself, with a line in the log. One
+    /// of a song or a technique the user deleted still does, like every other
+    /// recording of it.
     fn give_up(&self, f: &Path, made_for: &MadeFor) -> Result<RecoveryOutcome, AttemptError> {
-        let (made_as, title, homeless) = match made_for {
-            MadeFor::Practice(id) => match self.db.find::<PracticeRow>(id)? {
-                Some(row) if row.deleted_at.is_none() => (Recorded::Take, Some(row.title), false),
-                _ => return Ok(RecoveryOutcome::Junk),
-            },
-            MadeFor::Technique(id) => {
-                let row = self.db.find::<TechniqueRow>(id)?;
-                let live = row.as_ref().is_some_and(|t| t.deleted_at.is_none());
-                (Recorded::Example, row.map(|t| t.name), !live)
-            }
+        let made_as = match made_for {
+            MadeFor::Practice(_) => Recorded::Take,
+            MadeFor::Technique(_) => Recorded::Example,
+        };
+        let title = match self.home_of(made_for)? {
+            Home::Live(title) => Some(title),
+            Home::Unknown => None,
+            Home::Deleted => return Ok(RecoveryOutcome::Junk),
         };
         let root = self.assets.root();
-        set_aside::set_aside(root, f, made_as, title.as_deref(), homeless)?;
+        set_aside::set_aside(root, f, made_as, title.as_deref())?;
         log("one staged recording could not be recovered; set aside for the user");
         Ok(RecoveryOutcome::SetAside)
     }
@@ -1385,6 +1397,11 @@ impl Persistence {
             self.note_pooled(file, &hash);
             return Ok(RecoveryOutcome::Junk);
         }
+        match self.home_of(made_for)? {
+            Home::Live(_) => {}
+            Home::Deleted => return Ok(RecoveryOutcome::Junk),
+            Home::Unknown => return self.give_up(file, made_for),
+        }
 
         let outcome = match made_for {
             MadeFor::Practice(id) => self.attach_take(file, id, analyze)?,
@@ -1417,10 +1434,7 @@ impl Persistence {
     }
 
     /// Saves the staged example [file] into the technique [technique_id], as
-    /// one more recording at the end of its examples. One whose technique is
-    /// gone, or was never saved, is set aside for the user: unlike a take's
-    /// practice, whose delete says it takes its takes with it, nothing told
-    /// them this recording would go.
+    /// one more recording at the end of its examples.
     ///
     /// Not analyzed first, as a take is for its waveform: an example's is
     /// read when its page shows it, and a file that got here is one the
@@ -1430,14 +1444,6 @@ impl Persistence {
         file: &Path,
         technique_id: &str,
     ) -> Result<RecoveryOutcome, AttemptError> {
-        // Its own query first, for what `attach_take` says of a practice.
-        let row = self.db.find::<TechniqueRow>(technique_id)?;
-        if !row.as_ref().is_some_and(|t| t.deleted_at.is_none()) {
-            let name = row.as_ref().map(|t| t.name.as_str());
-            let root = self.assets.root();
-            set_aside::set_aside(root, file, Recorded::Example, name, true)?;
-            return Ok(RecoveryOutcome::SetAside);
-        }
         let Ok(loaded) = self.tech_repo.load_technique(technique_id) else {
             return Ok(RecoveryOutcome::Failed);
         };
@@ -1473,15 +1479,6 @@ impl Persistence {
         analyze: &WavAnalyzer,
     ) -> Result<RecoveryOutcome, AttemptError> {
         let path = file.to_string_lossy().into_owned();
-        // The practice must still exist and be live (tombstones filtered);
-        // an underivable id lands here too and the file is swept. Asked as
-        // its own query first BECAUSE the repository's get collapses "gone"
-        // and "the read failed" into one error, and only the former is proof
-        // the file is junk — this select fails on a database failure and
-        // holds the file back.
-        if !self.practice_is_live(practice_id)? {
-            return Ok(RecoveryOutcome::Junk);
-        }
         // Loaded with its base, and saved against it as an editor saves: the
         // base-less save took the store's own rows as the base, so every row
         // this build re-encodes differently than it was stored (a field
@@ -1607,12 +1604,27 @@ impl Persistence {
         })
     }
 
-    /// Whether a LIVE (non-tombstoned) practice row with [id] exists. Fails
-    /// on a database failure — the caller depends on that to tell "gone"
-    /// apart from "could not be read".
-    fn practice_is_live(&self, id: &str) -> Result<bool, Error> {
-        let row = self.db.find::<PracticeRow>(id)?;
-        Ok(matches!(row, Some(r) if r.deleted_at.is_none()))
+    /// Where a recording [made_for] that belongs (an underivable id is one
+    /// the library never held). Its own query BECAUSE the repositories' reads
+    /// collapse "gone" and "the read failed" into one error, and only the
+    /// former may cost the file its place: this one fails on a database
+    /// failure, which holds the file back.
+    fn home_of(&self, made_for: &MadeFor) -> Result<Home, Error> {
+        let row = match made_for {
+            MadeFor::Practice(id) => {
+                let row = self.db.find::<PracticeRow>(id)?;
+                row.map(|p| (p.title, p.deleted_at))
+            }
+            MadeFor::Technique(id) => {
+                let row = self.db.find::<TechniqueRow>(id)?;
+                row.map(|t| (t.name, t.deleted_at))
+            }
+        };
+        Ok(match row {
+            Some((title, None)) => Home::Live(title),
+            Some((_, Some(_))) => Home::Deleted,
+            None => Home::Unknown,
+        })
     }
 
     /// Content hashes of every asset ANY referencing row — live or

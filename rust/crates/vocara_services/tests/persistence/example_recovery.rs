@@ -182,47 +182,39 @@ fn an_example_whose_recovery_failed_is_kept_for_the_next_boot() {
 }
 
 #[test]
-fn an_example_whose_technique_is_gone_is_kept_and_told_of_until_the_user_has_heard() {
+fn an_example_of_an_unknown_technique_is_kept_and_told_of_until_the_user_has_heard() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let first = mono_wav(4800);
-    let second = mono_wav(2400);
+    let bytes = mono_wav(2400);
     let started = {
         let p = boot(root);
+        // The question a technique is deleted by says that its examples go.
         let twang = create_technique(&p, "Twang");
         p.tech_repo().delete_technique(&twang.id).unwrap();
-        let of_twang = record_example(root, &twang.id, &first);
+        record_example(root, &twang.id, &mono_wav(4800));
         // Of a technique this library never held.
-        record_example(root, &new_id(), &second);
-        let id = dart_path::basename_without_extension(&text(&of_twang));
+        let staged = record_example(root, &new_id(), &bytes);
+        let id = dart_path::basename_without_extension(&text(&staged));
         minted_at_ms(&id).unwrap()
     };
 
     let p = boot(root);
-    let mut kept = p.take_set_aside();
-    // Both may have started in the same millisecond.
-    kept.sort_by_key(|k| k.title.is_none());
-    assert_eq!(kept.len(), 2);
-    assert_eq!(kept[0].title.as_deref(), Some("Twang"));
-    assert_eq!(kept[0].recorded_at.millis_since_epoch(), started);
-    assert_eq!(kept[1].title, None);
-    for one in &kept {
-        assert_eq!((one.made_as, one.homeless), (Recorded::Example, true));
-    }
-    for (one, bytes) in kept.iter().zip([&first, &second]) {
-        assert_eq!(one.path.parent().unwrap(), root.join(RECOVERED_DIR));
-        assert_eq!(&fs::read(&one.path).unwrap(), bytes);
-    }
-    let name = text(&kept[0].path);
-    assert!(dart_path::basename(&name).starts_with("Twang - Recording 20"));
+    let kept = p.take_set_aside();
+    assert_eq!(kept.len(), 1);
+    let one = &kept[0];
+    assert_eq!((one.made_as, one.homeless), (Recorded::Example, true));
+    assert_eq!(one.title, None);
+    assert_eq!(one.recorded_at.millis_since_epoch(), started);
+    assert_eq!(one.path.parent().unwrap(), root.join(RECOVERED_DIR));
+    assert_eq!(fs::read(&one.path).unwrap(), bytes);
+    let name = text(&one.path);
+    assert!(dart_path::basename(&name).starts_with("Technique - Recording 20"));
     assert!(p.take_set_aside().is_empty(), "once a run");
     drop(p);
 
-    // The app went before the user heard of them: the next launch tells it.
+    // The app went before the user heard of it: the next launch tells it.
     let p = boot(root);
-    let mut again = p.take_set_aside();
-    again.sort_by_key(|k| k.title.is_none());
-    assert_eq!(again, kept);
+    assert_eq!(p.take_set_aside(), kept);
     set_aside::acknowledge(&kept);
     drop(p);
 
@@ -236,14 +228,16 @@ fn an_example_whose_technique_is_gone_is_kept_and_told_of_until_the_user_has_hea
 fn recordings_of_one_minute_and_name_are_kept_side_by_side() {
     let m = Memory::new();
     let twang = create_technique(&m, "A/B: twang");
-    m.tech_repo().delete_technique(&twang.id).unwrap();
     // Both ids in one minute, whatever the clock says now.
     let minute = 1_766_570_400_000u128;
     let dir = media(&m.root).new_recording_path(&twang.id).unwrap();
     let dir = Path::new(&dir).parent().unwrap().to_path_buf();
-    for (i, samples) in [2400, 4800].into_iter().enumerate() {
+    for (i, samples) in [60_000, 70_000].into_iter().enumerate() {
         let id = vocara_model::util::id::encode((minute + i as u128) << 80);
-        fs::write(dir.join(format!("{id}.wav")), mono_wav(samples)).unwrap();
+        // No header a recorder writes: it cannot be read.
+        let mut torn = recorded(samples);
+        torn[20..36].fill(9);
+        fs::write(dir.join(format!("{id}.wav")), torn).unwrap();
     }
 
     assert_eq!(recover(&m), 0);

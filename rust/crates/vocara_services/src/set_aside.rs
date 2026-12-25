@@ -1,6 +1,7 @@
 //! Recordings a crash left behind that boot recovery ([`crate::persistence`])
-//! cannot bring back: an example with no technique to go to, and a take or an
-//! example that failed to come back launch after launch. It moves each into
+//! cannot bring back: a take or an example whose song or technique the
+//! library never held, and one that cannot be read, or failed to come back
+//! launch after launch. It moves each into
 //! the library's `recovered` folder, under a name that says what it is, and
 //! the app tells the user, who can get at the file.
 //!
@@ -42,21 +43,21 @@ pub struct SetAside {
     /// The song or the technique it was recorded for; `None` when the library
     /// never held it.
     pub title: Option<String>,
-    /// Whether that is gone from the library, rather than the recording
-    /// having failed to come back.
+    /// Whether the library never held that, rather than the recording having
+    /// failed to come back.
     pub homeless: bool,
     /// When its recording started.
     pub recorded_at: DateTime,
 }
 
-/// Moves the staged recording [file] into [root]'s [`RECOVERED_DIR`]; the
-/// rest is as in [`SetAside`]. On an error it is where it was.
+/// Moves the staged recording [file] into [root]'s [`RECOVERED_DIR`];
+/// [made_as] and [title] are as in [`SetAside`]. On an error it is where it
+/// was.
 pub(crate) fn set_aside(
     root: &Path,
     file: &Path,
     made_as: Recorded,
     title: Option<&str>,
-    homeless: bool,
 ) -> io::Result<()> {
     let dir = root.join(RECOVERED_DIR);
     fs::create_dir_all(&dir)?;
@@ -65,7 +66,7 @@ pub(crate) fn set_aside(
         path: free_name(&dir, file, title.unwrap_or(made_as.unnamed()), &recorded_at),
         made_as,
         title: title.map(str::to_string),
-        homeless,
+        homeless: title.is_none(),
         recorded_at,
     };
     let note = note_of(&kept.path);

@@ -573,7 +573,7 @@ fn a_boot_with_many_staged_files_reaches_the_same_outcome_for_each_with_hashes_c
         stage_orphan(&m.root, &b.id, &mono_wav_gain(5200, 0.6), None),
     ];
     let not_a_take = stage_orphan(&m.root, &a.id, &[1, 2, 3, 4, 5, 6, 7, 8], None);
-    let orphaned_practice = stage_orphan(&m.root, &new_id(), &mono_wav(4800), None);
+    let of_no_practice = stage_orphan(&m.root, &new_id(), &mono_wav(4800), None);
 
     assert_eq!(recover(&m, &fake_analyze()), 3);
     assert_eq!(reload(&m, &a.id).vocal_tracks.len(), 1); // twins: ONE take
@@ -586,7 +586,8 @@ fn a_boot_with_many_staged_files_reaches_the_same_outcome_for_each_with_hashes_c
         assert!(!f.exists());
     }
     assert!(not_a_take.exists());
-    assert!(orphaned_practice.exists());
+    assert!(!of_no_practice.exists());
+    assert_eq!(m.take_set_aside().len(), 1);
     assert!(m.recovery_retry_paths().is_empty());
     // A second boot finds nothing new to adopt.
     assert_eq!(recover(&m, &fake_analyze()), 0);
@@ -1183,19 +1184,40 @@ fn numbering_continues_after_existing_takes_in_the_interpretation() {
 }
 
 #[test]
-fn an_orphan_of_a_deleted_or_unknown_practice_is_left_for_the_sweep() {
+fn a_take_of_a_deleted_practice_goes_with_it_and_one_of_an_unknown_practice_is_kept() {
     let m = Memory::new();
     let practice = create_practice(&m);
     m.song_repo().delete_practice(&practice.id).unwrap();
-    let tombstoned = stage_orphan(&m.root, &practice.id, &mono_wav(4800), None);
-    let unknown = stage_orphan(&m.root, "no-such-practice", &mono_wav(4800), None);
+    let deleted = stage_orphan(&m.root, &practice.id, &mono_wav(4800), None);
+    let bytes = recorded(2400);
+    let unknown = stage_orphan(&m.root, "no-such-practice", &bytes, None);
+    // Nor is one read that says nothing of what it is.
+    let mut lost = recorded(60_000);
+    lost[..44].fill(0);
+    let lost_of_deleted = stage_orphan(&m.root, &practice.id, &lost, None);
+    let lost_of_unknown = stage_orphan(&m.root, "no-such-practice", &lost, None);
+    // Nothing was sung in it.
+    let empty = stage_orphan(&m.root, "no-such-practice", &recorded(0), None);
 
     assert_eq!(recover(&m, &fake_analyze()), 0);
-    assert!(tombstoned.exists()); // untouched, then swept
-    assert!(unknown.exists());
+
+    let kept = m.take_set_aside();
+    let mut held: Vec<Vec<u8>> = kept.iter().map(|k| fs::read(&k.path).unwrap()).collect();
+    held.sort_by_key(Vec::len);
+    assert!(held == [bytes, lost]);
+    for one in &kept {
+        assert_eq!((one.made_as, one.homeless), (Recorded::Take, true));
+        assert_eq!(one.title, None);
+    }
+    assert!(!unknown.exists() && !lost_of_unknown.exists());
+    // The rest is the sweep's, and nobody is told of it.
+    for left in [&deleted, &lost_of_deleted, &empty] {
+        assert!(left.exists());
+    }
     m.assets().sweep_staging(&HashSet::new(), &HashSet::new());
-    assert!(!tombstoned.exists());
-    assert!(!unknown.exists());
+    for left in [&deleted, &lost_of_deleted, &empty] {
+        assert!(!left.exists());
+    }
 }
 
 #[test]
