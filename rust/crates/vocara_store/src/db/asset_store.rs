@@ -1299,6 +1299,7 @@ impl AssetStore {
             return Ok(0);
         }
         check.passed()?;
+        check.before_a_change()?;
 
         // Each tombstone UPDATE and its oplog entry MUST commit together (a
         // row mutation and its journal entry in the SAME transaction),

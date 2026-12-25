@@ -8,7 +8,9 @@ use vocara_engine::wav::WavStream;
 use vocara_model::models::song_practice::SongPractice;
 use vocara_services::audio_dsp::write_wav_mono;
 use vocara_services::engine::ENGINE_RATE;
-use vocara_services::persistence::{OpenError, OpenOptions, Persistence, WavAnalyzer};
+use vocara_services::persistence::{
+    OpenError, OpenOptions, Persistence, RepairOutcome, RepairReport, WavAnalyzer,
+};
 use vocara_services::waveform_service::WaveformResult;
 use vocara_store::db::library_lock::LibraryGuard;
 use vocara_store::repositories::SongPracticeRepository;
@@ -137,6 +139,14 @@ impl Drop for Memory {
     fn drop(&mut self) {
         drop(self.p.take());
         let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// What a repair that has nothing to ask did.
+pub fn repair(p: &Persistence) -> RepairReport {
+    match p.repair_library(None).unwrap() {
+        RepairOutcome::Finished(report) => report,
+        asks => panic!("{asks:?}"),
     }
 }
 

@@ -18,6 +18,11 @@ pub struct IntegrityViolation {
     pub table: String,
     pub id: String,
     pub detail: String,
+    /// Whether its repair deletes the row; any other clears a pointer in it.
+    pub deletes: bool,
+    /// Whether the row names one the library doesn't have at all, not one
+    /// that was deleted.
+    pub bereft: bool,
 }
 
 impl IntegrityViolation {
@@ -27,8 +32,20 @@ impl IntegrityViolation {
             table: table.to_string(),
             id,
             detail,
+            deletes: false,
+            bereft: false,
         }
     }
+}
+
+/// What one repair did.
+#[derive(Debug, Clone, Default)]
+pub struct Repaired {
+    /// Every violation it repaired, those a repair made included: a deleted
+    /// take leaves its clips behind.
+    pub done: Vec<IntegrityViolation>,
+    /// What it could not (should be empty).
+    pub left: Vec<IntegrityViolation>,
 }
 
 impl fmt::Display for IntegrityViolation {
@@ -186,13 +203,29 @@ impl IntegrityChecker {
 
     /// [`IntegrityChecker::repair`] with an explicit pass cap.
     pub fn repair_with_max_passes(&self, max_passes: usize) -> Result<Vec<IntegrityViolation>> {
+        Ok(self.repairs(max_passes)?.left)
+    }
+
+    /// [`IntegrityChecker::repair`], telling what it did.
+    pub fn repair_telling(&self) -> Result<Repaired> {
+        self.repairs(Self::DEFAULT_MAX_PASSES)
+    }
+
+    fn repairs(&self, max_passes: usize) -> Result<Repaired> {
+        let mut done = Vec::new();
         for _ in 0..max_passes {
-            let found = self.scan(true)?;
+            let mut found = self.scan(true)?;
             if found.is_empty() {
-                return Ok(Vec::new());
+                return Ok(Repaired {
+                    done,
+                    left: Vec::new(),
+                });
             }
+            done.append(&mut found);
         }
-        self.scan(false) // remaining after the cap
+        // Remaining after the cap.
+        let left = self.scan(false)?;
+        Ok(Repaired { done, left })
     }
 
     /// (id, hlc_packed) of every row [sql] selects as `id` and `h`.
@@ -207,23 +240,27 @@ impl IntegrityChecker {
         //    tombstoned — unless the parent's newer state is still parked
         //    (deferred, see parked_newer).
         for (child, fk, parent, inv) in CHILD_EDGES {
-            let rows = self.ids_and_stamps(&format!(
-                "SELECT c.id AS id, c.hlc_packed AS h FROM {child} c WHERE \
-                 c.deleted_at IS NULL AND NOT EXISTS \
+            let sql = format!(
+                "SELECT c.id AS id, c.hlc_packed AS h, \
+                 NOT EXISTS (SELECT 1 FROM {parent} p WHERE p.id = c.{fk}) AS bereft \
+                 FROM {child} c WHERE c.deleted_at IS NULL AND NOT EXISTS \
                  (SELECT 1 FROM {parent} p WHERE p.id = c.{fk} AND p.deleted_at IS NULL) \
                  AND NOT {}",
                 Self::parked_newer(parent, &format!("c.{fk}"))
-            ))?;
-            for (id, h) in rows {
+            );
+            let rows: Vec<(String, String, bool)> = self.db.query(&sql, [], |r| {
+                Ok((r.get("id")?, r.get("h")?, r.get("bereft")?))
+            })?;
+            for (id, h, bereft) in rows {
                 if repair {
                     self.tombstone(child, &id, &h)?;
                 }
-                out.push(IntegrityViolation::new(
-                    inv,
-                    child,
-                    id,
-                    format!("{parent} missing/tombstoned"),
-                ));
+                let detail = format!("{parent} missing/tombstoned");
+                out.push(IntegrityViolation {
+                    deletes: true,
+                    bereft,
+                    ..IntegrityViolation::new(inv, child, id, detail)
+                });
             }
         }
 
@@ -273,15 +310,16 @@ impl IntegrityChecker {
             "separation_asset_id",
         )?);
         // A vocal take's interpretation must be a live interpretation of its
-        // OWN practice; otherwise unassign it.
+        // OWN practice, and any other track's must exist; otherwise unassign
+        // it.
         out.extend(self.scalar(
             repair,
             "vocal-interp",
             &format!(
                 "SELECT t.id AS id, t.hlc_packed AS h FROM tracks t WHERE \
-                 t.deleted_at IS NULL AND t.kind = 'vocal' AND t.interpretation_id IS NOT NULL AND NOT EXISTS \
+                 t.deleted_at IS NULL AND t.interpretation_id IS NOT NULL AND NOT EXISTS \
                  (SELECT 1 FROM interpretations i WHERE i.id = t.interpretation_id AND \
-                 i.deleted_at IS NULL AND i.practice_id = t.practice_id) \
+                 (t.kind != 'vocal' OR i.deleted_at IS NULL AND i.practice_id = t.practice_id)) \
                  AND NOT {}",
                 Self::parked_newer("interpretations", "t.interpretation_id")
             ),
@@ -357,12 +395,11 @@ impl IntegrityChecker {
                 if repair {
                     self.tombstone("tracks", &id, &h)?;
                 }
-                out.push(IntegrityViolation::new(
-                    "slot-dup",
-                    "tracks",
-                    id,
-                    format!("duplicate live {kind} slot"),
-                ));
+                let detail = format!("duplicate live {kind} slot");
+                out.push(IntegrityViolation {
+                    deletes: true,
+                    ..IntegrityViolation::new("slot-dup", "tracks", id, detail)
+                });
             }
         }
 

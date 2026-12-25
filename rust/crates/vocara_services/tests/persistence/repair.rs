@@ -35,8 +35,8 @@ fn a_save_made_while_repair_library_re_hashes_the_pool_does_not_wait_for_the_re_
 
     let repaired = AtomicBool::new(false);
     std::thread::scope(|scope| {
-        let repair = scope.spawn(|| {
-            let report = m.repair_library();
+        let repairing = scope.spawn(|| {
+            let report = repair(&m);
             repaired.store(true, Ordering::SeqCst);
             report
         });
@@ -44,7 +44,7 @@ fn a_save_made_while_repair_library_re_hashes_the_pool_does_not_wait_for_the_re_
         std::thread::sleep(Duration::from_millis(200));
         let saved = m.song_repo().create_practice("Edited meanwhile");
         let repaired_before_the_save = repaired.load(Ordering::SeqCst);
-        let report = repair.join().unwrap().unwrap();
+        let report = repairing.join().unwrap();
 
         assert!(saved.is_ok(), "{saved:?}");
         assert!(
@@ -58,10 +58,6 @@ fn a_save_made_while_repair_library_re_hashes_the_pool_does_not_wait_for_the_re_
 #[test]
 fn repair_on_a_clean_store_finds_and_sweeps_nothing() {
     let m = Memory::new();
-    let report = m.repair_library().unwrap();
+    let report = repair(&m);
     assert_eq!(report, RepairReport::default());
-    assert_eq!(
-        report.to_string(),
-        "RepairReport(found: 0, repaired: 0, assetsSwept: 0, corruptPoolFiles: 0)"
-    );
 }

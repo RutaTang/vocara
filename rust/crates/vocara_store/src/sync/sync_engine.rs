@@ -15,6 +15,7 @@ use rusqlite::Connection;
 use vocara_model::diagnostics::DiagnosticsLog;
 
 use crate::dart;
+use crate::db::library_check::LibraryCheck;
 use crate::db::rows::SyncQuarantineRow;
 use crate::db::schema::ALL_TABLES;
 use crate::db::AppDatabase;
@@ -235,12 +236,19 @@ impl fmt::Display for PullRun {
 /// [`IntegrityChecker`]'s `repair`, as a seam so a test can stand in for a
 /// process that dies before it — Dart subclassed the checker).
 pub trait IntegrityRepair: Send + Sync {
+    /// Detects what `repair` would repair, changing nothing.
+    fn check(&self) -> Result<Vec<IntegrityViolation>>;
+
     /// Detects and repairs the store's invariants; returns what could not
     /// be repaired.
     fn repair(&self) -> Result<Vec<IntegrityViolation>>;
 }
 
 impl IntegrityRepair for IntegrityChecker {
+    fn check(&self) -> Result<Vec<IntegrityViolation>> {
+        IntegrityChecker::check(self)
+    }
+
     fn repair(&self) -> Result<Vec<IntegrityViolation>> {
         IntegrityChecker::repair(self)
     }
@@ -523,7 +531,7 @@ fn single_or_none<T>(mut rows: Vec<T>) -> Result<Option<T>> {
 /// The Dart runtime type a store error would have had, for diagnostics.
 fn error_kind(e: &Error) -> &'static str {
     match e {
-        Error::Sqlite(_) | Error::Damaged(_) => "SqliteException",
+        Error::Sqlite(_) | Error::Damaged(_) | Error::NotBackedUp { .. } => "SqliteException",
         Error::Io(_) => "FileSystemException",
         Error::InvalidData(_) => "InvalidDataException",
         Error::InvalidArgument(_) => "ArgumentError",
@@ -1405,7 +1413,12 @@ impl Inner {
         if totals.applied > 0 || totals.replayed > 0 || totals.settled > 0 || rs.repair_debt {
             // Caught up: repair the invariants closure ONCE, in one
             // transaction so each repair write commits with its journal
-            // entry, then announce.
+            // entry, then announce. It deletes what has no parent, which a
+            // damaged library finds for rows whose parents are there: that
+            // is ruled out first, but only then, as it reads all of it.
+            if !self.integrity.check()?.is_empty() {
+                LibraryCheck::new(&self.db).passed()?;
+            }
             self.db.transaction(|| self.integrity.repair())?;
             rs.repair_debt = false;
         }

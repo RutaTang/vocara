@@ -2,12 +2,15 @@
 //! `lib/data/db`).
 
 pub mod asset_store;
+pub mod backup;
 pub mod durable_fs;
 pub mod library_check;
 pub mod library_lock;
+mod mend;
 pub mod rows;
 pub mod safe_migrator;
 pub mod schema;
+pub mod writable;
 pub mod write_gate;
 
 pub use asset_store::AssetStore;

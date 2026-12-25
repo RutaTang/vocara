@@ -368,13 +368,13 @@ fn repair_in_the_boot_owner_reclaims_nothing_once_another_instance_has_opened_th
     let mut other = OtherProcess::hold_shared(&lock_path(root.path()));
     let work = plant_in_flight_work(root.path(), &practice_id);
 
-    let held = owner.repair_library().unwrap();
+    let held = repair(&owner);
     assert_eq!(held.assets_swept, 0);
     assert!(work.pooled.exists(), "import landing");
     assert!(work.part.exists(), "copy still running");
 
     other.release();
-    let alone = owner.repair_library().unwrap();
+    let alone = repair(&owner);
     assert!(alone.assets_swept > 0);
     assert!(!work.pooled.exists(), "a real orphan now");
 }
