@@ -503,9 +503,11 @@ pub(crate) fn middle_cut(
 /// the "…" ("Take … 2 copy"): without them it read as another's whole name
 /// ("Take 2 copy"). Of the cuts that fit, the one with the most numbers,
 /// which tell names alike apart ("Take 1 … copy", not "Take … copy"), then
-/// the most text, more of its end where two tie. `None` where the first and
-/// the last word do not fit, or would leave over half the room empty (a
-/// long word between them).
+/// the most text, more of its end where two tie. Its start takes a third of
+/// the room at least, and so does its end where a cut has it so: the most
+/// text alone was nearly all of a name's end, and "The … Opera (duet,
+/// Christine’s part)" had lost what it is known by. `None` where no cut does
+/// (a long word at the start, or little room).
 fn word_cut(text: &str, clusters: &[(usize, usize, f32)], room: f32) -> Option<(usize, usize)> {
     /// A word: its byte range, where it starts and ends along the line, and
     /// how many of the words up to it have a number.
@@ -516,6 +518,9 @@ fn word_cut(text: &str, clusters: &[(usize, usize, f32)], room: f32) -> Option<(
         to: f32,
         numbers: usize,
     }
+    /// What a cut keeps, the best of them the greatest: whether its end has
+    /// a third of the room, how many numbers, and how much text.
+    type Kept = (bool, usize, f32);
     let mut words: Vec<Word> = Vec::new();
     let mut x = 0.0;
     let mut in_word = false;
@@ -545,7 +550,7 @@ fn word_cut(text: &str, clusters: &[(usize, usize, f32)], room: f32) -> Option<(
         numbers += usize::from(has_number);
         word.numbers = numbers;
     }
-    let mut best: Option<((usize, f32), (usize, usize))> = None;
+    let mut best: Option<(Kept, (usize, usize))> = None;
     // The head is the words before `next`, the tail those after `last`, the
     // first word left out and the last one.
     for (next, before) in words.iter().skip(1).zip(&words) {
@@ -557,16 +562,20 @@ fn word_cut(text: &str, clusters: &[(usize, usize, f32)], room: f32) -> Option<(
         else {
             break;
         };
+        if head < room / 3.0 {
+            continue;
+        }
+        let tail = x - last.to;
         let kept = (
+            tail >= room / 3.0,
             before.numbers + numbers - last.numbers,
-            head + (x - last.to),
+            head + tail,
         );
         if best.is_none_or(|(most, _)| kept > most) {
             best = Some((kept, (next.start, last.end)));
         }
     }
-    best.filter(|((_, width), _)| *width >= room / 2.0)
-        .map(|(_, cut)| cut)
+    best.map(|(_, cut)| cut)
 }
 
 /// The cut at a letter: the head takes half the room, or its first letter
