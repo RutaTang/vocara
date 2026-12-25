@@ -13,11 +13,13 @@ use iced_renderer::tiny_skia::{self as software, Effect, Item, Layer};
 
 use crate::ui::core::widgets::animated::testing::{Frames, BACKGROUND};
 
-/// The software renderer in `renderer`, which every test draws with.
+/// The software renderer in `renderer`, a window's drawn in software.
 fn software(renderer: &mut Renderer) -> &mut software::Renderer {
     match renderer {
         fallback::Renderer::Secondary(renderer) => renderer,
-        fallback::Renderer::Primary(_) => panic!("the tests draw without a GPU"),
+        fallback::Renderer::Primary(_) => {
+            panic!("a window drawn by a GPU: `Frames::in_software` has it drawn without")
+        }
     }
 }
 
