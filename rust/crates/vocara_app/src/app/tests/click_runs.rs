@@ -2,13 +2,15 @@
 //! a window where the question's red Delete comes up right there: however
 //! slow, up to the pause that ends a run (`last_press`), however long each is
 //! held, and however late a busy app takes them in, they delete nothing. And
-//! that a click which is meant still is one. Each both where the platform
-//! tells when a button went down (macOS) and where it does not.
+//! that a click which is meant still is one. Then double clicks on each button
+//! that opens a menu, which leave it open as a click does. Each both where the
+//! platform tells when a button went down (macOS) and where it does not.
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
 
-use iced::advanced::widget::operation::black_box;
+use iced::advanced::widget::operation::{black_box, Outcome};
+use iced::advanced::widget::Operation;
 use iced::mouse::{self, Button};
 use iced::{window, Event, Point, Rectangle, Vector};
 use iced_test::selector::{Candidate, Selector};
@@ -27,14 +29,17 @@ use crate::ui::core::theme::font;
 use crate::ui::core::widgets::animated::testing::{move_to, Frames, MS};
 use crate::ui::core::widgets::last_press::{self, pressed, RUN_PAUSE};
 use crate::ui::core::widgets::pan_zoom::testing::handled_at;
-use crate::ui::home::testing::run_task;
-use crate::ui::song_practice_detail::widgets::song_practice_detail_screen::DELETE_INTERPRETATION;
+use crate::ui::home::testing::{run_task, run_task_on};
+use crate::ui::song_practice_detail::widgets::song_practice_detail_screen::{
+    DELETE_INTERPRETATION, NEW_INTERPRETATION,
+};
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
     DELETE_CLIP, DELETE_NOTE, DELETE_TAKE, MERGE_DOWN,
 };
+use crate::ui::song_practice_detail::widgets::track_row::TRACK_MENU;
 
 /// A window to line a menu's row up in, wide enough for lanes under it.
-const WIDTH: f32 = 1200.0;
+pub(super) const WIDTH: f32 = 1200.0;
 
 /// How long each click of a run is held, and let go before the next, in
 /// milliseconds.
@@ -65,17 +70,8 @@ fn settle(app: &mut App, task: Task<Message>) {
     }
 }
 
-fn feed(app: &mut App, messages: Vec<Message>) {
-    for message in messages {
-        let task = app.update(message);
-        settle(app, task);
-    }
-    // Its dialogs all the way in, or gone: as soon as any may be answered.
-    app.on_screen();
-}
-
 /// The app at `start` over `library`, every task run.
-fn opened(library: Arc<Library>, start: &str) -> App {
+pub(super) fn opened(library: Arc<Library>, start: &str) -> App {
     let mut boot = Boot::new(AppEnvironment::Dev);
     boot.start = Some(start.to_string());
     let (mut app, _open) = App::new(boot);
@@ -123,19 +119,19 @@ fn all(app: &App, size: Size, label: &str) -> Vec<Rectangle> {
 }
 
 /// The app in its window, drawn as it asks to be, on the test's clock.
-struct Screen {
-    app: App,
+pub(super) struct Screen {
+    pub(super) app: App,
     size: Size,
     window: Frames,
     pointer: Point,
     /// When it was last drawn.
-    now: Instant,
+    pub(super) now: Instant,
     /// Whether the platform tells it when a button went down.
     told: bool,
 }
 
 impl Screen {
-    fn new(app: App, size: Size, told: bool) -> Self {
+    pub(super) fn new(app: App, size: Size, told: bool) -> Self {
         // One that has had no press.
         last_press::forget();
         let mut screen = Self {
@@ -152,7 +148,7 @@ impl Screen {
 
     /// Draws a frame at `at`, then hands in `events`, which come then: the
     /// app has what comes of them.
-    fn feed_in(&mut self, events: &[Event], at: Instant) {
+    pub(super) fn feed_in(&mut self, events: &[Event], at: Instant) {
         let events = events.iter().map(|event| (event.clone(), at)).collect();
         let held = self.turn(events, at);
         assert!(held.is_empty(), "one at a time");
@@ -174,11 +170,32 @@ impl Screen {
         let (messages, held) = if told { pass() } else { handled_at(at, pass) };
         self.now = at;
         if !messages.is_empty() {
-            feed(&mut self.app, messages);
+            handled_at(at, || self.take_in(messages));
         }
         let waits = came.len() - held.len();
         let held = held.into_iter().map(|(event, _)| event);
         held.zip(came.into_iter().skip(waits)).collect()
+    }
+
+    /// The app has `messages`, and its window what they lead to asks of the
+    /// widgets (to have the keyboard).
+    pub(super) fn take_in(&mut self, messages: Vec<Message>) {
+        let mut queue = VecDeque::from(messages);
+        while let Some(message) = queue.pop_front() {
+            let task = self.app.update(message);
+            queue.extend(run_task_on(task, |operation| {
+                let mut next = Some(operation);
+                while let Some(mut operation) = next.take() {
+                    self.window.operate(self.app.view(), &mut *operation);
+                    if let Outcome::Chain(then) = operation.finish() {
+                        next = Some(then);
+                    }
+                }
+            }));
+        }
+        // Its dialogs all the way in, or gone: as soon as any may be
+        // answered.
+        self.app.on_screen();
     }
 
     /// Clicks at `to`, where the pointer is, at `first` and then at `pace`
@@ -215,7 +232,7 @@ impl Screen {
 
     /// Draws each frame asked for before `at`, and the ones by which what
     /// the app did last is on screen.
-    fn drawn(&mut self, at: Instant) {
+    pub(super) fn drawn(&mut self, at: Instant) {
         for _ in 0..3 {
             if self.now + 16 * MS < at {
                 self.feed_in(&[], self.now + 16 * MS);
@@ -251,16 +268,20 @@ impl Screen {
         self.click_held(button, to, at, 40);
     }
 
-    fn click(&mut self, to: Point, at: Instant) {
+    pub(super) fn click(&mut self, to: Point, at: Instant) {
         self.click_with(Button::Left, to, at);
     }
 
+    /// Runs `operation` over the window's widgets.
+    pub(super) fn operate(&mut self, operation: &mut dyn Operation) {
+        self.window.operate(self.app.view(), operation);
+    }
+
     /// Where each text reading `label` shows ([`noting`]).
-    fn all(&mut self, label: &str) -> Vec<Rectangle> {
+    pub(super) fn all(&mut self, label: &str) -> Vec<Rectangle> {
         let mut shown = Vec::new();
         let mut find = noting(label, &mut shown).find();
-        self.window
-            .operate(self.app.view(), &mut black_box(&mut find));
+        self.operate(&mut black_box(&mut find));
         drop(find);
         shown
     }
@@ -298,8 +319,8 @@ fn lined_up(label: Rectangle, spots: impl Fn(Size) -> Vec<Point>) -> (Size, Poin
 }
 
 /// A page with something on it to delete, and how much of it there is left.
-struct Opened {
-    app: App,
+pub(super) struct Opened {
+    pub(super) app: App,
     left: Box<dyn Fn() -> usize>,
 }
 
@@ -350,7 +371,7 @@ fn id(thing: &str, n: i64) -> String {
     format!("{thing}-{n:026}")
 }
 
-fn trash() -> String {
+pub(super) fn trash() -> String {
     char::from(Icon::Trash2).to_string()
 }
 
@@ -370,7 +391,7 @@ fn home() -> Opened {
 }
 
 /// The technique library at `start`, holding thirty techniques.
-fn techniques(start: impl Fn(&str) -> String) -> Opened {
+pub(super) fn techniques(start: impl Fn(&str) -> String) -> Opened {
     let library = Arc::new(Library::in_memory());
     for n in 10..40 {
         let name = format!("Technique {n}");
@@ -518,7 +539,7 @@ fn no_run_of_clicks_on_save_asks_to_delete_the_technique() {
 /// `takes_ms`, each as `changed` leaves it, by its number; two
 /// interpretations beside the takes' own; and how much of what `count` counts
 /// it holds.
-fn song(
+pub(super) fn song(
     takes_ms: i64,
     changed: fn(i64, &mut AudioTrack),
     count: fn(&SongPractice) -> usize,
@@ -566,7 +587,7 @@ fn song(
 }
 
 /// A take of [`song`] as it is.
-fn as_it_is(_: i64, _: &mut AudioTrack) {}
+pub(super) fn as_it_is(_: i64, _: &mut AudioTrack) {}
 
 /// Runs of clicks on the row `label`, which asks before it deletes, of the
 /// menu a right click in the lanes of what `open` opens brings up.
@@ -715,6 +736,108 @@ fn practices_deleted_one_after_another_all_go() {
                 screen.click(spot, at);
             }
             assert_eq!((screen.app.dialogs(), left()), (0, 16 - n), "{apart:?}");
+        }
+    }
+}
+
+/// Something that opens a menu: a click of `with` on the first text reading
+/// `label` of what `open` opens, on which a text reading `row` comes up.
+struct Menu {
+    open: fn() -> Opened,
+    label: &'static str,
+    with: Button,
+    row: &'static str,
+}
+
+/// A menu of each kind the app has: at the pointer, below its button (the
+/// takes', the inspector's), a control's own, the tag filter's, a card's.
+fn menus() -> [Menu; 6] {
+    let (left, right) = (Button::Left, Button::Right);
+    let song = || song(10_000, as_it_is, |s| s.vocal_tracks.len());
+    let library = || techniques(|_| crate::router::TECHNIQUE_LIBRARY.to_string());
+    [
+        (song as fn() -> Opened, TRACK_MENU, left, DELETE_TAKE),
+        (song, "Interpretation 1", left, NEW_INTERPRETATION),
+        (song, "Master", left, "Master"),
+        (song, "Flat", left, "Warm Lead"),
+        (library, "All tags", left, "Untagged"),
+        (home, "Practice 16", right, "Rename\u{2026}"),
+    ]
+    .map(|(open, label, with, row)| Menu {
+        open,
+        label,
+        with,
+        row,
+    })
+}
+
+/// A double click on a take's "\u{2026}" closed the menu it had opened when its
+/// second click landed a pixel left of its first or above it, and any on a
+/// pop-up button did. On each it leaves the menu open, as a click does,
+/// drifted or not; a later click there closes it; and one elsewhere does at
+/// once.
+#[test]
+fn a_double_click_on_a_menus_button_leaves_the_menu_open() {
+    let drifts = [(0, 0), (-1, 0), (0, -1), (1, 0), (0, 1), (-9, -9)]
+        .map(|(x, y)| Vector::new(x as f32, y as f32));
+    for (told, menu) in TOLD
+        .into_iter()
+        .flat_map(|told| menus().map(|menu| (told, menu)))
+    {
+        let Menu {
+            label, with, row, ..
+        } = menu;
+        let mut screen = Screen::new((menu.open)().app, Size::new(WIDTH, 900.0), told);
+        let button = screen.all(label)[0].center();
+        let closed = screen.all(row).len();
+        let open = |screen: &mut Screen| screen.all(row).len() > closed;
+        let mut at = screen.now;
+        for apart in [60, 250, 450] {
+            for drift in drifts {
+                let case = format!("{label}: {apart} ms apart, {drift:?}, told: {told}");
+                at += 2000 * MS;
+                screen.click_with(with, button, at);
+                assert!(open(&mut screen), "{case}: opened");
+                at += apart * MS;
+                screen.click_with(with, button + drift, at);
+                assert!(open(&mut screen), "{case}: a double click");
+                at += 700 * MS;
+                screen.click_with(with, button + drift, at);
+                assert!(!open(&mut screen), "{case}: a later click");
+            }
+        }
+        // Elsewhere, and with another button beside where a right click
+        // opened it.
+        let beside = button - Vector::new(2.0, 2.0);
+        let elsewhere = (with == Button::Right).then_some(beside);
+        for to in elsewhere.into_iter().chain([Point::new(600.0, 850.0)]) {
+            at += 2000 * MS;
+            screen.click_with(with, button, at);
+            assert!(open(&mut screen), "{label}: opened");
+            screen.click(to, at + 200 * MS);
+            assert!(!open(&mut screen), "{label}: a click at {to}, told: {told}");
+        }
+    }
+}
+
+/// So do quick clicks one after another, near the button's foot, whose last
+/// drifts down onto the menu's first row: it was picked.
+#[test]
+fn a_run_of_quick_clicks_on_a_menus_button_leaves_the_menu_open() {
+    for (told, menu) in TOLD
+        .into_iter()
+        .flat_map(|told| menus().map(|menu| (told, menu)))
+    {
+        let mut screen = Screen::new((menu.open)().app, Size::new(WIDTH, 900.0), told);
+        let button = screen.all(menu.label)[0];
+        let foot = Point::new(button.center_x(), button.y + button.height - 1.0);
+        let closed = screen.all(menu.row).len();
+        let first = screen.now + 16 * MS;
+        for (n, down) in [0.0, -1.0, 1.0, 16.0].into_iter().enumerate() {
+            let at = first + n as u32 * 300 * MS;
+            screen.click_with(menu.with, foot + Vector::new(0.0, down), at);
+            let open = screen.all(menu.row).len() > closed;
+            assert!(open, "{}: click {}, told: {told}", menu.label, n + 1);
         }
     }
 }

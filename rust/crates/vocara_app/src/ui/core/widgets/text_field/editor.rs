@@ -65,6 +65,7 @@ pub use iced::widget::text_editor::{
 
 use super::super::gesture::Click;
 use super::super::held_modifiers;
+use super::super::keyboard_back::LetGo;
 use super::super::pan_zoom::{self, Scroll, TOUCH_SLOP};
 use super::show_on_screen::{self, Request};
 use super::toolbar::{self, Item};
@@ -1343,6 +1344,8 @@ impl fmt::Debug for Content {
 #[derive(Debug, Default)]
 pub struct State {
     focus: Option<Focus>,
+    /// When it last let go of the focus, if it has had it.
+    let_go: Option<LetGo>,
     preedit: Option<input_method::Preedit>,
     last_click: Option<Click>,
     drag_click: Option<mouse::click::Kind>,
@@ -1448,7 +1451,9 @@ impl State {
     /// Loses the focus: its menu and its drag go, and its text goes back
     /// to its start ([`TextEditor::refit`]).
     fn blur(&mut self) {
-        self.focus = None;
+        if self.focus.take().is_some() {
+            self.let_go = Some(LetGo::now());
+        }
         self.toolbar = None;
         self.end_drag();
         self.refit = Some(Refit::Start);
@@ -1781,6 +1786,14 @@ impl crate::ui::core::widgets::focus_traversal::Traversable for State {
 
     fn unfocus_by_traversal(&mut self) {
         self.blur();
+    }
+
+    fn let_go(&self) -> Option<LetGo> {
+        self.let_go
+    }
+
+    fn focus_again(&mut self) {
+        operation::Focusable::focus(self);
     }
 }
 

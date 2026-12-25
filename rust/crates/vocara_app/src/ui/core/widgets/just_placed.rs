@@ -108,7 +108,8 @@ pub fn just_placed_to_destroy<'a, M: 'a>(
 /// first row is taken as soon as it comes, and where it took the place of
 /// another of them, one on a row beside the one picked there as soon as it
 /// has shown for as long as a dialog must ([`READ`],
-/// [`Settle::holds_in_menu`]).
+/// [`Settle::holds_in_menu`]). A run of quick clicks goes on around it too,
+/// where its barrier keeps them (`menu_barrier`).
 pub fn menu_just_placed<'a, M: 'a>(
     key: impl Hash,
     content: impl Into<Element<'a, M>>,
@@ -221,6 +222,12 @@ impl State {
     /// it: not one that, the platform says, came once it had settled.
     fn keeps(&self, cursor: mouse::Cursor, bounds: Rectangle, kind: Kind) -> bool {
         self.holds(cursor, bounds, kind) && (self.in_run(kind) || !self.settle.settled_at_press())
+    }
+
+    /// Whether a press it gets now, the pointer at `cursor` and not over it,
+    /// may be of the run of quick clicks that opened it, a menu.
+    fn keeps_beside(&self, cursor: mouse::Cursor) -> bool {
+        self.settle.holds(cursor.position()) && !self.settle.settled_at_press()
     }
 }
 
@@ -368,6 +375,11 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
                 state.settle.kept(last, self.settle);
                 shell.capture_event();
                 return;
+            }
+            // Beside the menu, on its button: the next of the run may drift
+            // onto a row.
+            Some((_, true)) if self.kind == Kind::Menu && state.keeps_beside(cursor) => {
+                state.settle.kept(last, self.settle);
             }
             Some(_) => {}
             // A wheel is no part of a double click: what is under the

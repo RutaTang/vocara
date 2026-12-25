@@ -16,6 +16,7 @@ pub mod focus_traversal;
 pub mod held_modifiers;
 pub mod holds_keyboard;
 pub mod just_placed;
+pub mod keyboard_back;
 pub mod keyed;
 pub mod last_press;
 pub mod line_icon;
@@ -42,5 +43,6 @@ pub mod waveform_painter;
 
 pub(crate) mod gesture;
 pub(crate) mod handed_on;
+pub(crate) mod menu_barrier;
 pub(crate) mod painter;
 pub(crate) mod wrap;
