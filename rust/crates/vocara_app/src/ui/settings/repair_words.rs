@@ -2,10 +2,12 @@
 //! the pages.
 
 use vocara_services::persistence::{Removed, RepairReport, Repairs};
+use vocara_store::db::disagreement::Changed;
+use vocara_store::db::hold::Mended;
 use vocara_store::error::Unwritable;
 use vocara_store::Error;
 
-use crate::ui::core::widgets::unwritable_notice::{reason, remedy};
+use crate::ui::core::widgets::trouble_notice::{reason, remedy};
 use crate::ui::home::widgets::update_notice::human_size;
 
 /// Why a repair changed nothing.
@@ -13,13 +15,16 @@ use crate::ui::home::widgets::update_notice::human_size;
 pub enum RepairFailure {
     /// The library has lost rows, or may have.
     Damaged,
-    /// No copy of it, of so many bytes, could be made first.
+    /// There was no room for a copy of it first, which takes so many bytes, or
+    /// none could be written.
     NoCopy {
         bytes: u64,
         why: Option<Unwritable>,
     },
     /// Nothing can be written to it.
     Unwritable(Unwritable),
+    /// Another program has the library locked.
+    InUse,
     Other,
 }
 
@@ -28,6 +33,7 @@ impl From<Error> for RepairFailure {
         match e {
             Error::Damaged(_) => RepairFailure::Damaged,
             Error::NotBackedUp { bytes, why, .. } => RepairFailure::NoCopy { bytes, why },
+            e if e.in_use() => RepairFailure::InUse,
             e => match e.unwritable() {
                 Some(why) => RepairFailure::Unwritable(why),
                 None => RepairFailure::Other,
@@ -56,10 +62,15 @@ pub fn failed_body(failure: &RepairFailure) -> String {
                     .to_string(),
             };
             format!(
-                "Vocara makes a copy of the library ({}) before it repairs it, and that failed. \
-                 {help}, then try again. Nothing was changed.",
+                "Vocara makes a copy of the library before it repairs it, which takes {} in all, \
+                 and that failed. {help}, then try again. Nothing was changed.",
                 human_size(*bytes)
             )
+        }
+        RepairFailure::InUse => {
+            "Another program is using the library. Quit that program, then try again. Nothing was \
+             changed."
+                .to_string()
         }
         RepairFailure::Unwritable(why) => format!(
             "{} {}, then try again. Nothing was changed.",
@@ -76,49 +87,187 @@ pub fn failed_body(failure: &RepairFailure) -> String {
     }
 }
 
-/// The question before a repair removes [repairs].
-pub fn removal_title(repairs: &Repairs) -> String {
+/// The question before a repair makes [repairs]: what it is about, and the
+/// button that agrees.
+pub fn removal_title(repairs: &Repairs) -> (String, &'static str) {
+    if !repairs.changed.is_empty() {
+        return ("Mend the library?".to_string(), "Mend");
+    }
     let items = count(repairs.removals(), "item", "items");
-    format!("Remove {items} from the library?")
+    let files = count(repairs.loose.files.len(), "audio file", "audio files");
+    match (repairs.removals(), repairs.loose.files.len()) {
+        (0, 0) => {
+            let settings = count(repairs.cleared, "setting", "settings");
+            (format!("Clear {settings} in the library?"), "Clear")
+        }
+        (0, _) => (format!("Move {files} to the trash?"), "Move to trash"),
+        (_, 0) => (format!("Remove {items} from the library?"), "Remove"),
+        _ => (
+            format!("Remove {items} and {files} from the library?"),
+            "Remove",
+        ),
+    }
 }
 
-/// What that question says of them, once the library's index was made again,
-/// if [indexes_mended].
-pub fn removal_body(repairs: &Repairs, indexes_mended: bool) -> String {
-    let mut said = Vec::new();
-    if indexes_mended {
-        said.push(INDEX_REBUILT.to_string());
+/// What that question says of them, once the library was [mended], if it was.
+pub fn removal_body(repairs: &Repairs, mended: Option<&Mended>) -> String {
+    let mut said: Vec<String> = mended.map(mended_words).into_iter().collect();
+    if !repairs.changed.is_empty() {
+        said.extend(changed_words(&repairs.changed));
+        said.push(format!(
+            "Before anything is changed, a copy of the library is kept. {IF_YOU_MISS}"
+        ));
+        return said.join("\n\n");
     }
     let one = repairs.removals() == 1;
-    let belong = if one { "belongs" } else { "belong" };
-    let mut what = format!("{} {belong} to {}.", listed(repairs), owner(repairs));
-    if repairs.with_audio > 0 {
-        what.push_str(&match (repairs.with_audio, one) {
-            (_, true) => " Its audio is still there.".to_string(),
-            (1, _) => " The audio of 1 of them is still there.".to_string(),
-            (n, _) => format!(" The audio of {n} of them is still there."),
+    if repairs.removals() > 0 {
+        let belong = if one { "belongs" } else { "belong" };
+        let mut what = format!("{} {belong} to {}.", listed(repairs), owner(repairs));
+        if repairs.with_audio > 0 {
+            what.push_str(&match (repairs.with_audio, one) {
+                (_, true) => " Its audio is still there.".to_string(),
+                (1, _) => " The audio of 1 of them is still there.".to_string(),
+                (n, _) => format!(" The audio of {n} of them is still there."),
+            });
+        }
+        said.push(what);
+    }
+    if repairs.cleared > 0 {
+        said.push(match repairs.unfiled {
+            0 => format!(
+                "{} something that is gone, such as a take\u{2019}s bus, and will be cleared.",
+                count(repairs.cleared, "setting names", "settings name")
+            ),
+            n => {
+                let others = match repairs.cleared - n {
+                    0 => String::new(),
+                    n => format!(
+                        " {} something else that is gone and will be cleared.",
+                        count(n, "other setting names", "other settings name")
+                    ),
+                };
+                format!(
+                    "{} filed under an interpretation that is gone, and will be filed under \
+                     none.{others}",
+                    count(n, "take is", "takes are")
+                )
+            }
         });
     }
-    said.push(what);
-    let them = if one { "it" } else { "them" };
-    said.push(format!(
-        "If you miss {them} in Vocara, don\u{2019}t remove {them}: choose Cancel, and restore \
-         the library folder from a backup, such as Time Machine. If you do, a copy of the \
-         library is kept first."
-    ));
+    let rows = repairs.removals() + repairs.unfiled;
+    if !repairs.named.is_empty() {
+        let named = first_few(&repairs.named, rows);
+        said.push(format!("This is about {named}."));
+    }
+    let files = repairs.loose.files.len();
+    if files > 0 {
+        let (belong, may) = match files {
+            1 => ("belongs", "It may be of a take"),
+            _ => ("belong", "They may be of takes"),
+        };
+        said.push(format!(
+            "{} on the disk ({}) {belong} to no song, take or technique. {may} you deleted, or \
+             that the library has lost.",
+            count(files, "audio file", "audio files"),
+            human_size(repairs.loose.bytes)
+        ));
+    }
+    let kept = match (
+        repairs.with_audio + files,
+        repairs.removals() + repairs.cleared,
+    ) {
+        (0, _) => "Before anything is changed, a copy of the library is kept.",
+        (_, 0) => "The audio stays in the library\u{2019}s trash for 30 days.",
+        _ => {
+            "Before anything is changed, a copy of the library is kept, and the audio stays in \
+             the library\u{2019}s trash for 30 days."
+        }
+    };
+    said.push(format!("{IF_YOU_MISS} {kept}"));
     said.join("\n\n")
 }
 
+/// What a question tells whoever can't agree to it.
+const IF_YOU_MISS: &str = "If you miss anything in Vocara, choose Cancel, make a copy of the \
+                           library folder, and then restore the folder from a backup, such as \
+                           Time Machine.";
+
+/// What a repair does about the rows that damage [changed].
+fn changed_words(changed: &[Changed]) -> Vec<String> {
+    let (back, kept): (Vec<&Changed>, Vec<&Changed>) =
+        changed.iter().partition(|row| row.can_be_put_back());
+    let names = |rows: &[&Changed]| {
+        let named: Vec<String> = rows.iter().map(|row| row.said.clone()).collect();
+        first_few(&named, named.len())
+    };
+    let mut said = Vec::new();
+    if !back.is_empty() {
+        said.push(format!(
+            "Damage to the library\u{2019}s file has changed {}. Vocara still has what was there \
+             before, and can put it back.",
+            names(&back)
+        ));
+    }
+    if !kept.is_empty() {
+        said.push(format!(
+            "Two parts of the library disagree about {}, and Vocara can\u{2019}t tell which is \
+             right. What you see in Vocara once it is mended may be an earlier version.",
+            names(&kept)
+        ));
+    }
+    said
+}
+
+/// The first few of [named], and how many more there are [of_all].
+pub fn first_few(named: &[String], of_all: usize) -> String {
+    const FEW: usize = 3;
+    let few = named.iter().take(FEW).cloned();
+    let more = of_all.saturating_sub(named.len().min(FEW));
+    let more = (more > 0).then(|| format!("{more} more"));
+    in_a_row(&few.chain(more).collect::<Vec<String>>())
+}
+
 /// What a repair the user kept from removing anything did.
-pub fn nothing_removed(indexes_mended: bool) -> String {
-    match indexes_mended {
-        true => format!("{INDEX_REBUILT} Nothing was removed."),
-        false => "Nothing was removed.".to_string(),
+pub fn nothing_removed(mended: Option<&Mended>) -> String {
+    match mended {
+        Some(mended) => format!("{} Nothing was removed.", mended_words(mended)),
+        None => "Nothing was removed.".to_string(),
     }
 }
 
-const INDEX_REBUILT: &str = "The library\u{2019}s index, by which Vocara finds your songs and \
-                             takes, was damaged and has been rebuilt. No song or take was lost.";
+/// What mending the library came to. Never that nothing was lost: a page of
+/// the index that can't be read may have known of more.
+pub fn mended_words(mended: &Mended) -> String {
+    let (older, back) = (&mended.older_versions, &mended.put_back);
+    let mut said = match mended.may_lack {
+        true => {
+            "The library was damaged and has been mended, but something may be missing from \
+                 it: a song, a take, or a change you made."
+        }
+        false if older.is_empty() && back.is_empty() => {
+            "Vocara\u{2019}s list of your songs and takes was damaged and has been rebuilt."
+        }
+        false => "The library was damaged and has been mended.",
+    }
+    .to_string();
+    if !back.is_empty() {
+        said.push_str(&format!(
+            " What damage had changed was put back: {}.",
+            first_few(back, back.len())
+        ));
+    }
+    if !older.is_empty() {
+        said.push_str(&format!(
+            " There were two versions of {}. The newer was kept",
+            first_few(older, older.len())
+        ));
+        said.push_str(&match &mended.copy {
+            Some(copy) => format!(", and the older is in the copy {copy}."),
+            None => ".".to_string(),
+        });
+    }
+    said
+}
 
 /// What the repair did, in plain sentences with the report's numbers.
 ///
@@ -129,9 +278,7 @@ const INDEX_REBUILT: &str = "The library\u{2019}s index, by which Vocara finds y
 /// to read as one coherent text.
 pub fn repair_summary(report: &RepairReport) -> String {
     let mut said = Vec::new();
-    if report.indexes_mended {
-        said.push(INDEX_REBUILT.to_string());
-    }
+    said.extend(report.mended.as_ref().map(mended_words));
     let repairs = &report.repairs;
     if repairs.removals() > 0 {
         let what = listed(repairs);
@@ -142,13 +289,44 @@ pub fn repair_summary(report: &RepairReport) -> String {
     }
     if repairs.cleared > 0 {
         let settings = count(repairs.cleared, "setting", "settings");
-        said.push(format!(
-            "Cleared {settings} that named something deleted, such as a take\u{2019}s bus."
-        ));
+        said.push(match repairs.unfiled {
+            0 => format!(
+                "Cleared {settings} that named something that is gone, such as a take\u{2019}s bus."
+            ),
+            n if n == repairs.cleared => format!(
+                "Filed {} under no interpretation, as theirs is gone.",
+                count(n, "take", "takes")
+            ),
+            _ => format!(
+                "Cleared {settings} that named something that is gone, such as a take\u{2019}s \
+                 interpretation."
+            ),
+        });
     }
     if report.assets_swept > 0 {
         let files = count(report.assets_swept, "unused file", "unused files");
-        said.push(format!("Reclaimed {files}."));
+        said.push(format!(
+            "Moved {files} to the library\u{2019}s trash, which keeps {} for 30 days.",
+            if report.assets_swept == 1 {
+                "it"
+            } else {
+                "them"
+            }
+        ));
+    }
+    if report.unreclaimed {
+        said.push(
+            "Some unused audio files couldn\u{2019}t be moved to the trash, and are still in the \
+             library folder."
+                .to_string(),
+        );
+    }
+    if report.still_held {
+        said.push(
+            "Not every step could be done, so Vocara deletes none of the library\u{2019}s audio \
+             files until you have run Repair library again."
+                .to_string(),
+        );
     }
     if report.unrepaired > 0 {
         let problems = count(report.unrepaired, "problem", "problems");
@@ -159,7 +337,7 @@ pub fn repair_summary(report: &RepairReport) -> String {
         // all-clear then contradicts the very next sentence. Say what the
         // repair DID instead of vouching for a library it just reported
         // damage in.
-        let all_clear = report.corrupt_pool_files == 0;
+        let all_clear = report.corrupt_pool_files == 0 && !report.unverified;
         said.push(match all_clear {
             true => "Everything looks consistent.".to_string(),
             false => "Nothing needed fixing.".to_string(),
@@ -177,6 +355,12 @@ pub fn repair_summary(report: &RepairReport) -> String {
         said.push(format!(
             "{files} {look} damaged and may not play correctly. {they} left as before."
         ));
+    }
+    if report.unverified {
+        said.push(
+            "Not every audio file could be read, so they weren\u{2019}t checked for damage."
+                .to_string(),
+        );
     }
     if let Some(copy) = report.backup.as_ref().and_then(|b| b.file_name()) {
         said.push(format!(
@@ -205,8 +389,12 @@ fn listed(repairs: &Repairs) -> String {
         };
         count(*n, one, many)
     });
-    let kinds: Vec<String> = kinds.collect();
-    match kinds.split_last() {
+    in_a_row(&kinds.collect::<Vec<String>>())
+}
+
+/// "a, b and c".
+fn in_a_row(all: &[String]) -> String {
+    match all.split_last() {
         Some((last, [])) => last.clone(),
         Some((last, others)) => format!("{} and {last}", others.join(", ")),
         None => String::new(),
@@ -228,6 +416,8 @@ fn count(n: usize, one: &str, many: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use vocara_store::db::LooseFiles;
+
     use super::*;
 
     fn removes(removed: &[(Removed, usize)], with_audio: usize, bereft: usize) -> Repairs {
@@ -235,8 +425,12 @@ mod tests {
             removed: removed.iter().copied().collect(),
             with_audio,
             bereft,
-            cleared: 0,
+            ..Repairs::default()
         }
+    }
+
+    fn names(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
     }
 
     // It counted "41 issues", which told nobody what was gone.
@@ -247,13 +441,21 @@ mod tests {
             (Removed::Note, 4),
             (Removed::Marker, 6),
         ];
-        let repairs = removes(&kinds, 31, 0);
-        assert_eq!(removal_title(&repairs), "Remove 41 items from the library?");
-        let body = removal_body(&repairs, false);
-        let expected = "31 clips, 4 notes and 6 markers belong to something that was deleted. The \
-                        audio of 31 of them is still there.\n\nIf you miss them in Vocara, \
-                        don\u{2019}t remove them: ";
-        assert!(body.starts_with(expected), "{body}");
+        let repairs = Repairs {
+            named: names(&["a clip of \u{201c}Take 2\u{201d} of \u{201c}Song\u{201d}"]),
+            ..removes(&kinds, 31, 0)
+        };
+        let title = "Remove 41 items from the library?".to_string();
+        assert_eq!(removal_title(&repairs), (title, "Remove"));
+        assert_eq!(
+            removal_body(&repairs, None),
+            "31 clips, 4 notes and 6 markers belong to something that was deleted. The audio of 31 \
+             of them is still there.\n\nThis is about a clip of \u{201c}Take 2\u{201d} of \
+             \u{201c}Song\u{201d} and 40 more.\n\nIf you miss anything in Vocara, choose Cancel, \
+             make a copy of the library folder, and then restore the folder from a backup, such as \
+             Time Machine. Before anything is changed, a copy of the library is kept, and the \
+             audio stays in the library\u{2019}s trash for 30 days."
+        );
         let report = RepairReport {
             repairs,
             backup: Some("/library/backups/vocara-1.db".into()),
@@ -267,27 +469,104 @@ mod tests {
         );
 
         let one = removes(&[(Removed::Take, 1)], 0, 1);
-        assert_eq!(removal_title(&one), "Remove 1 item from the library?");
-        let body = removal_body(&one, true);
-        assert!(body.starts_with(INDEX_REBUILT), "{body}");
+        assert_eq!(removal_title(&one).0, "Remove 1 item from the library?");
+        let mended = Mended::default();
+        let body = removal_body(&one, Some(&mended));
+        assert!(body.starts_with(&mended_words(&mended)), "{body}");
         assert!(body.contains("\n\n1 take belongs to something that is missing from the library."));
         let some = removes(&[(Removed::Bus, 2)], 0, 1);
         assert!(
-            removal_body(&some, false).contains("2 buses belong to something that was deleted, or")
+            removal_body(&some, None).contains("2 buses belong to something that was deleted, or")
         );
     }
 
     #[test]
-    fn a_rebuilt_index_loses_nothing_and_says_so() {
+    fn a_question_about_files_alone_says_how_many_and_how_large_they_are() {
+        let of = |files: usize| Repairs {
+            loose: LooseFiles {
+                files: vec!["/library/assets/a.wav".into(); files],
+                bytes: 41_234_567,
+            },
+            ..Repairs::default()
+        };
+        let title = "Move 8 audio files to the trash?".to_string();
+        assert_eq!(removal_title(&of(8)), (title, "Move to trash"));
+        let body = removal_body(&of(8), None);
+        let expected = "8 audio files on the disk (41.2 MB) belong to no song, take or technique. \
+                        They may be of takes you deleted, or that the library has lost.\n\nIf you \
+                        miss anything in Vocara, choose Cancel, make a copy of the library folder,";
+        assert!(body.starts_with(expected), "{body}");
+        assert!(body.ends_with("The audio stays in the library\u{2019}s trash for 30 days."));
+        assert!(removal_body(&of(1), None).contains("1 audio file on the disk (41.2 MB) belongs"));
+        let both = Repairs {
+            loose: of(1).loose,
+            ..removes(&[(Removed::Note, 2)], 0, 0)
+        };
+        let title = removal_title(&both).0;
+        assert_eq!(title, "Remove 2 items and 1 audio file from the library?");
+    }
+
+    #[test]
+    fn a_question_about_what_takes_are_filed_under_says_so() {
+        let repairs = Repairs {
+            cleared: 62,
+            unfiled: 61,
+            named: names(&["the take \u{201c}A\u{201d}", "the take \u{201c}B\u{201d}"]),
+            ..Repairs::default()
+        };
+        let title = "Clear 62 settings in the library?".to_string();
+        assert_eq!(removal_title(&repairs), (title, "Clear"));
+        let body = removal_body(&repairs, None);
+        let expected =
+            "61 takes are filed under an interpretation that is gone, and will be filed \
+                        under none. 1 other setting names something else that is gone and will be \
+                        cleared.\n\nThis is about the take \u{201c}A\u{201d}, the take \
+                        \u{201c}B\u{201d} and 59 more.\n\n";
+        assert!(body.starts_with(expected), "{body}");
+        assert!(body.ends_with("a copy of the library is kept."), "{body}");
+    }
+
+    // Whatever the library's indexes knew more than its tables may be gone.
+    #[test]
+    fn what_mending_the_library_came_to_never_says_that_nothing_was_lost() {
+        let copy = || Some("vocara-1-damaged.db".to_string());
+        let plain = Mended {
+            copy: copy(),
+            ..Mended::default()
+        };
+        let lacking = Mended {
+            may_lack: true,
+            ..plain.clone()
+        };
+        let older = Mended {
+            older_versions: names(&["the song \u{201c}A\u{201d}", "b", "c", "d", "e"]),
+            put_back: names(&["the song \u{201c}B\u{201d}"]),
+            ..plain.clone()
+        };
+        let list = "Vocara\u{2019}s list of your songs and takes was damaged and has been rebuilt.";
+        assert_eq!(mended_words(&plain), list);
+        assert_eq!(
+            mended_words(&lacking),
+            "The library was damaged and has been mended, but something may be missing from it: a \
+             song, a take, or a change you made."
+        );
+        assert_eq!(
+            mended_words(&older),
+            "The library was damaged and has been mended. What damage had changed was put back: \
+             the song \u{201c}B\u{201d}. There were two versions of the song \
+             \u{201c}A\u{201d}, b, c and 2 more. The newer was kept, and the older is in the copy \
+             vocara-1-damaged.db."
+        );
         let report = RepairReport {
-            indexes_mended: true,
+            mended: Some(plain.clone()),
             ..RepairReport::default()
         };
-        assert_eq!(repair_summary(&report), INDEX_REBUILT);
+        assert_eq!(repair_summary(&report), list);
         assert_eq!(
-            nothing_removed(true),
-            format!("{INDEX_REBUILT} Nothing was removed.")
+            nothing_removed(Some(&plain)),
+            format!("{list} Nothing was removed.")
         );
+        assert_eq!(nothing_removed(None), "Nothing was removed.");
     }
 
     // Dart: repairSummary "a damaged file is not reported as an all-clear". A
@@ -329,9 +608,32 @@ mod tests {
         };
         assert_eq!(
             repair_summary(&report),
-            "Cleared 1 setting that named something deleted, such as a take\u{2019}s bus. \
-             Reclaimed 4 unused files. 1 problem couldn\u{2019}t be repaired. 1 audio file looks \
+            "Cleared 1 setting that named something that is gone, such as a take\u{2019}s bus. \
+             Moved 4 unused files to the library\u{2019}s trash, which keeps them for 30 days. 1 \
+             problem couldn\u{2019}t be repaired. 1 audio file looks \
              damaged and may not play correctly. It was left as before."
+        );
+    }
+
+    // The rows are gone by then, so that nothing was changed isn't so.
+    #[test]
+    fn what_fails_after_the_repair_is_said_beside_what_it_did() {
+        let report = RepairReport {
+            repairs: removes(&[(Removed::Note, 2)], 0, 0),
+            unreclaimed: true,
+            still_held: true,
+            unverified: true,
+            backup: Some("/library/backups/vocara-1.db".into()),
+            ..RepairReport::default()
+        };
+        assert_eq!(
+            repair_summary(&report),
+            "Removed 2 notes that belonged to something that was deleted. Some unused audio files \
+             couldn\u{2019}t be moved to the trash, and are still in the library folder. Not every \
+             step could be done, so Vocara deletes none of the library\u{2019}s audio files until \
+             you have run Repair library again. Not every audio file could be read, so they weren\u{2019}t checked for damage. A copy of the \
+             library from before the repair is in the folder \u{201c}backups\u{201d} in the library \
+             folder: vocara-1.db."
         );
     }
 
@@ -358,7 +660,7 @@ mod tests {
             (Some(Unwritable::ReadOnly), "Check the permissions"),
             (None, "Check that the disk isn\u{2019}t full"),
         ] {
-            assert!(body(why).contains(helps) && body(why).contains("(41.2 MB)"));
+            assert!(body(why).contains(helps) && body(why).contains(" 41.2 MB "));
             assert!(body(why).ends_with("Nothing was changed."));
         }
     }

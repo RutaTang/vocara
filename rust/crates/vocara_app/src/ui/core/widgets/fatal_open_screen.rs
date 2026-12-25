@@ -23,7 +23,7 @@ use vocara_services::persistence::OpenTrouble;
 use crate::ui::core::theme::{self, font, radius, type_scale, Studio};
 use crate::ui::core::widgets::controls::{primary_button, secondary_button};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
-use crate::ui::core::widgets::unwritable_notice::{reason, remedy};
+use crate::ui::core::widgets::trouble_notice::{reason, remedy};
 use crate::ui::core::widgets::wrap::Wrap;
 
 /// What the user can do on the fatal window.
@@ -147,6 +147,11 @@ impl FatalOpenScreen {
                 "Part of the library couldn\u{2019}t be read. Nothing was changed. Quit and reopen \
                  Vocara to try again. If that doesn\u{2019}t help, make a copy of the library \
                  folder, then restore the folder from a backup, such as Time Machine."
+                    .to_string()
+            }
+            Some(OpenTrouble::InUse) => {
+                "Another program is using the library. Quit that program, then quit and reopen \
+                 Vocara."
                     .to_string()
             }
             Some(OpenTrouble::Unwritable(why)) => format!(

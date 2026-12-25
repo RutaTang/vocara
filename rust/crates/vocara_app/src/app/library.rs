@@ -19,7 +19,7 @@ use vocara_services::persistence::{library_dir, OpenError, OpenOptions, OpenTrou
 use vocara_store::repositories::{SongPracticeRepository, TechniqueRepository};
 use vocara_store::sync::sync_engine::{RemoteApplied, RemoteAppliedSink};
 
-use crate::ui::core::widgets::unwritable_notice::reason;
+use crate::ui::core::widgets::trouble_notice::reason;
 use crate::util::finder::open_folder;
 
 /// The opened library: Dart's `Persistence` (the database, the asset pool,

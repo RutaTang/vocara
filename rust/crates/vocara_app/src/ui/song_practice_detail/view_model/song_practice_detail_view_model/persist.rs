@@ -19,7 +19,7 @@ use super::edits::{EditStep, EmptyTake, TakeBack};
 use super::jobs::{Failure, Output};
 use super::lyrics::LyricsThen;
 use super::{Call, Effect, JobKind, SongPracticeDetailViewModel};
-use crate::ui::core::widgets::unwritable_notice::reason;
+use crate::ui::core::widgets::trouble_notice::reason;
 
 /// How long a reopen waits for what the last screen on this practice left
 /// landing before it opens on the store as it is (see `start_load`).

@@ -283,6 +283,7 @@ impl IntegrityChecker {
         out.extend(self.scalar(
             repair,
             "active-interp",
+            "interpretations",
             &format!(
                 "SELECT p.id AS id, p.hlc_packed AS h FROM practices p WHERE \
                  p.deleted_at IS NULL AND p.active_interpretation_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM \
@@ -299,6 +300,7 @@ impl IntegrityChecker {
         out.extend(self.scalar(
             repair,
             "separation-asset",
+            "assets",
             &format!(
                 "SELECT p.id AS id, p.hlc_packed AS h FROM practices p WHERE \
                  p.deleted_at IS NULL AND p.separation_asset_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM assets \
@@ -315,6 +317,7 @@ impl IntegrityChecker {
         out.extend(self.scalar(
             repair,
             "vocal-interp",
+            "interpretations",
             &format!(
                 "SELECT t.id AS id, t.hlc_packed AS h FROM tracks t WHERE \
                  t.deleted_at IS NULL AND t.interpretation_id IS NOT NULL AND NOT EXISTS \
@@ -332,6 +335,7 @@ impl IntegrityChecker {
         out.extend(self.scalar(
             repair,
             "track-bus",
+            "fx_buses",
             &format!(
                 "SELECT t.id AS id, t.hlc_packed AS h FROM tracks t WHERE \
                  t.deleted_at IS NULL AND t.bus_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM fx_buses b WHERE \
@@ -351,6 +355,7 @@ impl IntegrityChecker {
         out.extend(self.scalar(
             repair,
             "bus-output",
+            "fx_buses",
             &format!(
                 "SELECT b.id AS id, b.hlc_packed AS h FROM fx_buses b WHERE \
                  b.deleted_at IS NULL AND b.output_bus_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM fx_buses o \
@@ -406,26 +411,33 @@ impl IntegrityChecker {
         Ok(out)
     }
 
+    /// The rows [sql] selects, whose [column] names one of [target] that it
+    /// can't.
     fn scalar(
         &self,
         repair: bool,
         invariant: &str,
+        target: &str,
         sql: &str,
         table: &str,
         column: &str,
     ) -> Result<Vec<IntegrityViolation>> {
         let rows = self.ids_and_stamps(sql)?;
+        let gone = format!(
+            "SELECT NOT EXISTS (SELECT 1 FROM {target} WHERE id = r.{column}) \
+             FROM {table} r WHERE r.id = ?"
+        );
         let mut out = Vec::new();
         for (id, h) in rows {
+            let bereft = self.db.query_row(&gone, [&id], |r| r.get(0))?;
             if repair {
                 self.null_column(table, column, &id, &h)?;
             }
-            out.push(IntegrityViolation::new(
-                invariant,
-                table,
-                id,
-                format!("{column} dangling"),
-            ));
+            let detail = format!("{column} dangling");
+            out.push(IntegrityViolation {
+                bereft,
+                ..IntegrityViolation::new(invariant, table, id, detail)
+            });
         }
         Ok(out)
     }

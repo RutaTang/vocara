@@ -67,11 +67,11 @@ use vocara_model::models::practice_summary::{PracticePreview, PracticeSummary};
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_services::app_settings_service::AppSettingsService;
 use vocara_services::clock::uses_24_hours;
+use vocara_services::persistence::LibraryTrouble;
 use vocara_services::recording_finalizer::RecordingFinalizer;
 use vocara_services::self_update::SelfUpdate;
 use vocara_services::set_aside::SetAside;
 use vocara_services::update_check_service::{AutoCheck, UpdateCheckService};
-use vocara_store::error::Unwritable;
 use vocara_store::repositories::SongPracticeRepository;
 use vocara_store::sync::sync_engine::RemoteApplied;
 
@@ -99,7 +99,7 @@ use crate::ui::core::widgets::studio_button::studio_button;
 use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::toolbar;
-use crate::ui::core::widgets::unwritable_notice::unwritable_notice;
+use crate::ui::core::widgets::trouble_notice::trouble_notice;
 use crate::ui::settings::settings_screen::{settings_changes, SettingsFeed};
 use crate::ui::snack::{SnackEvent, SnackQueue, SnackStyle, SnackTimer};
 use crate::ui::song_practice_detail::view_model::note_owners::NoteOwnerStore;
@@ -276,11 +276,10 @@ pub enum Message {
     },
     /// Recordings the launch could not put back are due to be told of.
     SetAsideDue,
-    /// Whether something keeps the library from being written to, which is
-    /// said once a run.
-    Writable(Option<Unwritable>),
+    /// What is wrong with the library, which is said once a run.
+    Trouble(Option<LibraryTrouble>),
     /// That notice closed: whether to show the library folder.
-    UnwritableTold(bool),
+    TroubleTold(bool),
     /// Their notice closed: whether to show the files.
     SetAsideAnswered(bool),
     /// The folder was handed to Finder.
@@ -477,13 +476,13 @@ impl HomeScreen {
             Task::done(Message::SetAsideDue)
         };
         let library = Arc::clone(&services.library);
-        let unwritable = Task::perform(
-            crate::util::blocking(move || library.persistence().take_unwritable()),
-            |why| Message::Writable(why.ok().flatten()),
+        let trouble = Task::perform(
+            crate::util::blocking(move || library.persistence().take_trouble()),
+            |trouble| Message::Trouble(trouble.ok().flatten()),
         );
         (
             screen,
-            Task::batch([run(first), startup, notice, recovered, unwritable]),
+            Task::batch([run(first), startup, notice, recovered, trouble]),
         )
     }
 
@@ -887,13 +886,21 @@ impl Screen for HomeScreen {
                 };
                 Update::task(Task::batch([heard, shown]))
             }
-            Message::Writable(None) => Update::none(),
-            Message::Writable(Some(why)) => Update::dialog(unwritable_notice(why), |result| {
-                Message::UnwritableTold(result.confirmed())
+            Message::Trouble(None) => Update::none(),
+            Message::Trouble(Some(trouble)) => Update::dialog(trouble_notice(&trouble), |result| {
+                Message::TroubleTold(result.confirmed())
             }),
-            Message::UnwritableTold(false) => Update::none(),
-            Message::UnwritableTold(true) => {
-                open_in_finder(services.library.folder().to_path_buf()).into()
+            Message::TroubleTold(show) => {
+                let library = Arc::clone(&services.library);
+                let told = Task::future(crate::util::blocking(move || {
+                    library.persistence().trouble_told()
+                }))
+                .discard();
+                let shown = match show {
+                    true => open_in_finder(services.library.folder().to_path_buf()),
+                    false => Task::none(),
+                };
+                Update::task(Task::batch([told, shown]))
             }
             Message::SetAsideDue => Update::dialog(
                 recovered_notice(

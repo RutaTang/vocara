@@ -83,6 +83,7 @@ use vocara_services::persistence::{RepairOutcome, Repairs};
 use vocara_services::recording_finalizer::RecordingFinalizer;
 use vocara_services::self_update::{Phase, SelfInstall, SelfUpdate};
 use vocara_services::update_check_service::{UpdateCheckService, UpdateStatus};
+use vocara_store::db::hold::Mended;
 
 use super::licenses::{self, LicensesPage};
 use super::repair_words::{self, repair_summary, RepairFailure, REPAIR_FAILED_TITLE};
@@ -446,8 +447,8 @@ pub enum Message {
     /// it was confirmed.
     RemovalAnswered {
         agreed: Option<Repairs>,
-        /// Whether the repair made the library's index again before it asked.
-        indexes_mended: bool,
+        /// What mending the library came to before the repair asked.
+        mended: Option<Mended>,
     },
     /// The dialog after a repair closed: whether to show the library folder.
     RepairTold(bool),
@@ -805,8 +806,8 @@ impl SettingsScreen {
                 .body(
                     "Vocara checks the library for inconsistencies, fixes what it finds, and \
                      reclaims unused space. Anything whose practice, take or audio is gone is \
-                     removed. You are asked first if that is more than a few items, or if any \
-                     still has its audio. This can take a moment.",
+                     removed. You are asked first if that is more than a few items, or if there \
+                     is audio you may still want. This can take a moment.",
                 )
                 .confirm_label("Repair")
                 .harmless()
@@ -835,19 +836,17 @@ impl SettingsScreen {
     fn repaired(&mut self, outcome: Result<RepairOutcome, RepairFailure>) -> Update<Message> {
         self.repairing = false;
         let (title, body) = match outcome {
-            Ok(RepairOutcome::Asks {
-                repairs,
-                indexes_mended,
-            }) => {
+            Ok(RepairOutcome::Asks { repairs, mended }) => {
                 self.asking_repair = true;
+                let (title, agree) = repair_words::removal_title(&repairs);
                 return Update::dialog(
-                    ConfirmDialog::new(repair_words::removal_title(&repairs))
-                        .body(repair_words::removal_body(&repairs, indexes_mended))
-                        .confirm_label("Remove")
+                    ConfirmDialog::new(title)
+                        .body(repair_words::removal_body(&repairs, mended.as_ref()))
+                        .confirm_label(agree)
                         .icon(Icon::Wrench),
                     move |result| Message::RemovalAnswered {
                         agreed: result.confirmed().then_some(repairs),
-                        indexes_mended,
+                        mended,
                     },
                 );
             }
@@ -1167,13 +1166,10 @@ impl Screen for SettingsScreen {
                 self.repair(None)
             }
             Message::Repaired(outcome) => self.repaired(outcome),
-            Message::RemovalAnswered {
-                agreed,
-                indexes_mended,
-            } => {
+            Message::RemovalAnswered { agreed, mended } => {
                 self.asking_repair = false;
                 if agreed.is_none() {
-                    self.show_toast(repair_words::nothing_removed(indexes_mended));
+                    self.show_toast(repair_words::nothing_removed(mended.as_ref()));
                     return Update::none();
                 }
                 self.repair(agreed)

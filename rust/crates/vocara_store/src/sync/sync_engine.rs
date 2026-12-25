@@ -531,11 +531,15 @@ fn single_or_none<T>(mut rows: Vec<T>) -> Result<Option<T>> {
 /// The Dart runtime type a store error would have had, for diagnostics.
 fn error_kind(e: &Error) -> &'static str {
     match e {
-        Error::Sqlite(_) | Error::Damaged(_) | Error::NotBackedUp { .. } => "SqliteException",
+        Error::Sqlite(_)
+        | Error::Damaged(_)
+        | Error::Disagrees(_)
+        | Error::NotBackedUp { .. }
+        | Error::InUse => "SqliteException",
         Error::Io(_) => "FileSystemException",
         Error::InvalidData(_) => "InvalidDataException",
         Error::InvalidArgument(_) => "ArgumentError",
-        Error::State(_) | Error::Deleted(_) => "StateError",
+        Error::State(_) | Error::Deleted(_) | Error::Held => "StateError",
         Error::Format(_) => "FormatException",
         Error::Migration { .. } => "MigrationException",
         Error::HlcDrift(_) => "HlcDriftException",
@@ -1415,12 +1419,16 @@ impl Inner {
             // transaction so each repair write commits with its journal
             // entry, then announce. It deletes what has no parent, which a
             // damaged library finds for rows whose parents are there: that
-            // is ruled out first, but only then, as it reads all of it.
-            if !self.integrity.check()?.is_empty() {
-                LibraryCheck::new(&self.db).passed()?;
+            // is ruled out first, but only then, as it reads all of it. In
+            // one on hold it waits for the repair the user runs.
+            let check = LibraryCheck::new(&self.db);
+            let waits = !self.integrity.check()?.is_empty() && check.passed().is_err();
+            if waits {
+                check.undamaged()?;
+            } else {
+                self.db.transaction(|| self.integrity.repair())?;
             }
-            self.db.transaction(|| self.integrity.repair())?;
-            rs.repair_debt = false;
+            rs.repair_debt = waits;
         }
         for event in announcements.drain(..) {
             self.fire_remote_applied(&event);

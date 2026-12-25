@@ -13,6 +13,7 @@
 mod boot_safety;
 mod damaged_library;
 mod example_recovery;
+mod held_library;
 mod migration_backup;
 mod recording_recovery;
 mod repair;

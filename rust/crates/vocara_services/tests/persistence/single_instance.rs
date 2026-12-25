@@ -374,7 +374,9 @@ fn repair_in_the_boot_owner_reclaims_nothing_once_another_instance_has_opened_th
     assert!(work.part.exists(), "copy still running");
 
     other.release();
-    let alone = repair(&owner);
+    // It asks about it now, as no row names it.
+    let (repairs, alone) = repair_answered(&owner);
+    assert_eq!(repairs.loose.files.len(), 1);
     assert!(alone.assets_swept > 0);
     assert!(!work.pooled.exists(), "a real orphan now");
 }

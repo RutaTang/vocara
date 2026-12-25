@@ -233,7 +233,9 @@ fn repair_library_repairs_cross_row_violations_and_reports_counts() {
         .execute("DELETE FROM oplog WHERE entity_table = 'assets'", [])
         .unwrap();
 
-    let report = repair(&m);
+    // It asks about the audio first, which no row names.
+    let (repairs, report) = repair_answered(&m);
+    assert_eq!(repairs.loose.files.len(), 1);
     let interpretation = BTreeMap::from([(Removed::Interpretation, 1)]);
     assert_eq!(report.repairs.removed, interpretation);
     assert_eq!(report.unrepaired, 0);

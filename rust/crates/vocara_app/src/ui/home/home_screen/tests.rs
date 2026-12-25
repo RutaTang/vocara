@@ -1562,6 +1562,45 @@ fn a_recording_the_launch_could_not_put_back_is_told_of_until_it_is_heard() {
     assert_eq!(kept.len(), 1, "the recording stays: {kept:?}");
 }
 
+/// It was only in the log. A quit over the notice leaves it to the next
+/// launch.
+#[test]
+fn a_library_mended_at_launch_is_told_of_until_it_was_heard() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let library = reopened(dir.path());
+    library.song_repo().create_practice("Song").expect("saved");
+    let number = |sql: &str| -> i64 {
+        let read = library.db().query_row(sql, [], |r| r.get(0));
+        read.expect("read")
+    };
+    let index = "SELECT rootpage FROM sqlite_schema WHERE name = 'ix_tracks_practice'";
+    let (page, size) = (number(index), number("PRAGMA page_size"));
+    library.close().expect("closed");
+    let file = dir.path().join("vocara.db");
+    let mut damaged = std::fs::read(&file).expect("read");
+    let at = usize::try_from((page - 1) * size).expect("an offset");
+    damaged[at..at + usize::try_from(size).expect("a size")].fill(0);
+    std::fs::write(&file, damaged).expect("written");
+
+    let mount = || {
+        let library = Arc::new(Library::new(reopened(dir.path())));
+        Home::mount(Services::detached(library, AppEnvironment::Dev))
+    };
+    for _ in 1..=2 {
+        let home = mount();
+        let Some(DialogRequest {
+            dialog: Dialog::Confirm(notice),
+            ..
+        }) = &home.dialog
+        else {
+            panic!("the notice, through the app's dialog stack")
+        };
+        assert_eq!(notice.title, "Your library was damaged");
+    }
+    mount().answer(DialogResult::Confirmed(false));
+    assert!(mount().dialog.is_none(), "heard");
+}
+
 /// The settings load on a thread of their own, and may be over before Home
 /// listens: it asks as it starts to listen, too.
 #[test]

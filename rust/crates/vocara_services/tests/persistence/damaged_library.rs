@@ -16,8 +16,9 @@ use vocara_model::models::song_practice::SongPractice;
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::id::new_id;
 use vocara_services::persistence::{
-    OpenTrouble, Persistence, Removed, RepairOutcome, RepairReport, Repairs,
+    LibraryTrouble, OpenTrouble, Persistence, Removed, RepairOutcome, Repairs,
 };
+use vocara_store::db::hold;
 use vocara_store::db::safe_migrator::SafeMigrator;
 use vocara_store::db::schema::SYNCED_TABLES;
 use vocara_store::error::Unwritable;
@@ -26,22 +27,22 @@ use vocara_store::Error;
 
 use crate::support::*;
 
-const TAKES: usize = 60;
+pub const TAKES: usize = 60;
 
 /// A closed library of [`TAKES`] takes, and one the user deleted, whose audio
 /// a boot on it would move to the trash.
-struct Library {
+pub struct Library {
     root: tempfile::TempDir,
     /// The database file as it was closed.
-    healthy: Vec<u8>,
-    page_size: usize,
+    pub healthy: Vec<u8>,
+    pub page_size: usize,
     /// The takes' audio in the pool.
-    in_use: Vec<PathBuf>,
-    deleted: PathBuf,
+    pub in_use: Vec<PathBuf>,
+    pub deleted: PathBuf,
 }
 
 impl Library {
-    fn new() -> Library {
+    pub fn new() -> Library {
         let root = tempfile::tempdir().unwrap();
         let imports = tempfile::tempdir().unwrap();
         let p = boot(root.path());
@@ -80,7 +81,7 @@ impl Library {
     }
 
     /// [`Library::new`] with rows in every table.
-    fn of_everything() -> Library {
+    pub fn of_everything() -> Library {
         let mut library = Library::new();
         let db = Connection::open(db_path(library.root())).unwrap();
         let stamps = "created_at, updated_at, hlc_wall, hlc_ctr, hlc_node, hlc_packed";
@@ -149,13 +150,13 @@ impl Library {
         library
     }
 
-    fn root(&self) -> &Path {
+    pub fn root(&self) -> &Path {
         self.root.path()
     }
 
     /// Changes the closed library as it was by [sql], which the references
     /// in it don't hold back.
-    fn change(&self, sql: &str) {
+    pub fn change(&self, sql: &str) {
         self.replace(&self.healthy);
         let db = Connection::open(db_path(self.root())).unwrap();
         db.pragma_update(None, "foreign_keys", false).unwrap();
@@ -164,7 +165,7 @@ impl Library {
     }
 
     /// Leaves the closed library as version 1 of the app had it.
-    fn as_of_version_1(&self) {
+    pub fn as_of_version_1(&self) {
         let db = Connection::open(db_path(self.root())).unwrap();
         db.execute_batch(
             "DROP TABLE sync_state; DROP TABLE sync_quarantine; DROP TABLE asset_sync; \
@@ -174,7 +175,7 @@ impl Library {
     }
 
     /// The first column of what [sql] finds in the library as it was closed.
-    fn found(&self, sql: &str) -> Vec<String> {
+    pub fn found(&self, sql: &str) -> Vec<String> {
         self.replace(&self.healthy);
         let db = Connection::open(db_path(self.root())).unwrap();
         let mut found = db.prepare(sql).unwrap();
@@ -184,7 +185,7 @@ impl Library {
 
     /// Every index damaged in the ways a page is, each page of it in turn:
     /// what it is, and where in the file which page goes.
-    fn damaged_indexes(&self) -> Vec<(String, usize, Vec<u8>)> {
+    pub fn damaged_indexes(&self) -> Vec<(String, usize, Vec<u8>)> {
         let indexes = "SELECT name FROM sqlite_schema WHERE type = 'index' ORDER BY name";
         let indexes = self.found(indexes);
         let page = |at: usize| self.healthy[at..at + self.page_size].to_vec();
@@ -213,7 +214,7 @@ impl Library {
     }
 
     /// Where in the file each page of [btree], a table or an index, starts.
-    fn pages(&self, btree: &str) -> Vec<usize> {
+    pub fn pages(&self, btree: &str) -> Vec<usize> {
         let db = Connection::open(db_path(self.root())).unwrap();
         let mut found = db
             .prepare("SELECT pageno FROM dbstat WHERE name = ? ORDER BY pageno")
@@ -225,14 +226,14 @@ impl Library {
     }
 
     /// Puts [page] at [at] in the closed library.
-    fn damage(&self, at: usize, page: &[u8]) {
+    pub fn damage(&self, at: usize, page: &[u8]) {
         let mut file = self.healthy.clone();
         file[at..at + page.len()].copy_from_slice(page);
         self.replace(&file);
     }
 
     /// Puts [page] at [at] in the library [p] has open.
-    fn turn_bad_while_open(&self, p: &Persistence, at: usize, page: &[u8]) {
+    pub fn turn_bad_while_open(&self, p: &Persistence, at: usize, page: &[u8]) {
         // All of it in the file, and none of it in memory.
         let settled = "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA shrink_memory";
         p.db().execute_batch(settled).unwrap();
@@ -244,7 +245,15 @@ impl Library {
         std::mem::forget(file);
     }
 
-    fn replace(&self, file: &[u8]) {
+    /// Puts [file] in the closed library's place, as one that was never
+    /// damaged.
+    pub fn replace(&self, file: &[u8]) {
+        self.restore(file);
+        let _ = fs::remove_file(self.root().join(hold::FILE_NAME));
+    }
+
+    /// Puts [file] in the closed library's place, as the user does.
+    pub fn restore(&self, file: &[u8]) {
         for left in ["vocara.db-wal", "vocara.db-shm"] {
             let _ = fs::remove_file(self.root().join(left));
         }
@@ -253,7 +262,7 @@ impl Library {
 
     /// Takes the newest live row of [table] out of its page and leaves it in
     /// the indexes, as a drive does that lost the page's last write.
-    fn lose_the_newest_row(&self, table: &str) {
+    pub fn lose_the_newest_row(&self, table: &str) {
         self.replace(&self.healthy);
         let pages = self.pages(table);
         let newest = format!("SELECT MAX(rowid) FROM {table} WHERE deleted_at IS NULL");
@@ -267,7 +276,7 @@ impl Library {
 
     /// Flips one bit of [text] wherever [btree] holds it, but not where it is
     /// a file's name in a path.
-    fn flip_a_bit(&self, btree: &str, text: &str) {
+    pub fn flip_a_bit(&self, btree: &str, text: &str) {
         self.replace(&self.healthy);
         let mut file = self.healthy.clone();
         for at in self.pages(btree) {
@@ -282,12 +291,28 @@ impl Library {
     }
 
     /// What [sql] finds first in the library as it was closed.
-    fn read(&self, sql: &str) -> String {
+    pub fn read(&self, sql: &str) -> String {
         self.found(sql).swap_remove(0)
     }
 
+    /// The library's file as it is now.
+    pub fn file(&self) -> Vec<u8> {
+        fs::read(db_path(self.root())).unwrap()
+    }
+
+    /// Whether nothing is removed from it unasked.
+    pub fn is_held(&self) -> bool {
+        self.root().join(hold::FILE_NAME).exists()
+    }
+
+    /// Whether the audio of every take is in its place, whole.
+    pub fn has_all_its_audio(&self) -> bool {
+        let mut takes = self.in_use.iter().enumerate();
+        takes.all(|(i, f)| fs::read(f).is_ok_and(|audio| audio == mono_wav(10 + i)))
+    }
+
     /// The copies of it that were made, the oldest first.
-    fn backups(&self) -> Vec<PathBuf> {
+    pub fn backups(&self) -> Vec<PathBuf> {
         let Ok(dir) = fs::read_dir(self.root().join("backups")) else {
             return Vec::new();
         };
@@ -297,7 +322,7 @@ impl Library {
     }
 
     /// Takes the audio out of the trash again.
-    fn put_back(&self) {
+    pub fn put_back(&self) {
         let trash = self.root().join("trash");
         for f in self.in_use.iter().chain([&self.deleted]) {
             let name = format!("-{}", f.file_name().unwrap().to_string_lossy());
@@ -315,7 +340,7 @@ impl Library {
 
     /// Boots on the library as it is now, and tells whether it left every
     /// file where it was.
-    fn boot_leaves_everything(&self) -> bool {
+    pub fn boot_leaves_everything(&self) -> bool {
         drop(boot(self.root()));
         self.in_use
             .iter()
@@ -325,13 +350,13 @@ impl Library {
     }
 }
 
-fn db_path(root: &Path) -> PathBuf {
+pub fn db_path(root: &Path) -> PathBuf {
     root.join("vocara.db")
 }
 
 /// Every row of what the user made, all of it but the assets, which a sweep
 /// may change.
-fn all_rows(p: &Persistence) -> Vec<String> {
+pub fn all_rows(p: &Persistence) -> Vec<String> {
     let tables = SYNCED_TABLES.iter().filter(|t| **t != "assets");
     let mut rows = Vec::new();
     for table in tables {
@@ -350,7 +375,7 @@ fn all_rows(p: &Persistence) -> Vec<String> {
 }
 
 /// The live rows of what the user made.
-fn live_rows(p: &Persistence) -> i64 {
+pub fn live_rows(p: &Persistence) -> i64 {
     let tables = SYNCED_TABLES.iter().filter(|t| **t != "assets");
     let live = |t| {
         count(
@@ -363,23 +388,15 @@ fn live_rows(p: &Persistence) -> i64 {
 }
 
 /// What a repair asks about.
-fn asked(p: &Persistence) -> Repairs {
+pub fn asked(p: &Persistence) -> Repairs {
     match p.repair_library(None).unwrap() {
         RepairOutcome::Asks { repairs, .. } => repairs,
         done => panic!("{done:?}"),
     }
 }
 
-/// What a repair that was given leave to do [agreed] did.
-fn repair_agreed(p: &Persistence, agreed: &Repairs) -> RepairReport {
-    match p.repair_library(Some(agreed)).unwrap() {
-        RepairOutcome::Finished(report) => report,
-        asks => panic!("{asks:?}"),
-    }
-}
-
 /// The songs as Home lists them, each with its number of takes.
-fn listed(p: &Persistence) -> Vec<(String, usize)> {
+pub fn listed(p: &Persistence) -> Vec<(String, usize)> {
     let songs = p.song_repo().list_practice_summaries().unwrap();
     songs.into_iter().map(|s| (s.id, s.take_count)).collect()
 }
@@ -453,7 +470,7 @@ fn a_boot_moves_no_audio_after_a_lost_write_or_a_flipped_bit() {
 }
 
 #[test]
-fn a_damaged_library_empties_no_trash_and_keeps_what_is_staged_until_it_is_restored() {
+fn a_library_once_damaged_removes_nothing_until_a_repair_even_when_it_is_restored() {
     let library = Library::new();
     let root = library.root();
     let song = library.read("SELECT id FROM practices");
@@ -463,48 +480,68 @@ fn a_damaged_library_empties_no_trash_and_keeps_what_is_staged_until_it_is_resto
     write(&leftover, b"left");
     let trashed = root.join("trash").join("1000-old.wav");
     write(&trashed, b"old");
-    let thrown_away = &library.in_use[0];
-    let name = thrown_away.file_name().unwrap().to_string_lossy();
-    let named_again = root.join("trash").join(format!("2000-{name}"));
-    fs::rename(thrown_away, &named_again).unwrap();
     let backup = root.join(SafeMigrator::BAK_NAME);
     write(&backup, &library.healthy);
     let take = root.join("audio").join(song).join("take.wav");
-    let deleted = library.deleted.clone();
-    let mut files = vec![leftover, trashed, named_again, backup, deleted];
+    write(&take, &mono_wav(4800));
+    let files = [&leftover, &trashed, &backup, &take, &library.deleted];
+    let stay = |when: &str| {
+        for f in files {
+            assert!(f.exists(), "{when}: {f:?}");
+        }
+        assert!(library.has_all_its_audio(), "{when}");
+    };
+    let recovered = "SELECT COUNT(*) FROM tracks WHERE display_name LIKE '%(recovered)'";
 
     let asset = library.read("SELECT asset_id FROM clips");
     library.flip_a_bit("clips", &asset);
     drop(boot(root));
-    assert!(files.iter().all(|f| f.exists()));
-    write(&take, &mono_wav(4800));
-    files.push(take);
-    drop(boot(root));
-    assert!(files.iter().all(|f| f.exists()), "with a take to recover");
-    assert!(library.in_use[1..].iter().all(|f| f.exists()));
-
-    library.replace(&library.healthy);
+    stay("damaged");
     let p = boot(root);
-    let recovered = "SELECT COUNT(*) FROM tracks WHERE display_name LIKE '%(recovered)'";
+    stay("mended");
+    assert_eq!(count(&p, recovered, &[]), 1, "the take is there as ever");
+    drop(p);
+
+    // The staged file is all that this one has of the take.
+    library.restore(&library.healthy);
+    for launch in ["first", "second"] {
+        let p = boot(root);
+        stay(&format!("the {launch} launch once restored"));
+        assert_eq!(count(&p, recovered, &[]), 1);
+        assert_eq!(p.take_trouble().is_some(), launch == "first", "no nagging");
+        p.trouble_told();
+    }
+    let p = boot(root);
+    let (repairs, _) = repair_answered(&p);
+    assert_eq!(repairs.loose.files, [library.deleted.as_path()]);
+    assert!(!library.is_held());
+    drop(p);
+    // As many days as ever from here on for what is in the trash.
+    let p = boot(root);
+    assert!(!trashed.exists() && !backup.exists() && !take.exists());
+    assert!(!leftover.exists() && !library.deleted.exists());
+    let trash = fs::read_dir(root.join("trash")).unwrap();
+    let trash = trash.map(|e| e.unwrap().file_name().to_string_lossy().into_owned());
+    let trash: Vec<String> = trash.collect();
+    assert!(trash.iter().any(|entry| entry.ends_with("-old.wav")));
     assert_eq!(count(&p, recovered, &[]), 1);
-    assert!(files.iter().all(|f| !f.exists()));
-    assert!(library.in_use.iter().all(|f| f.exists()));
+    assert!(library.has_all_its_audio());
 }
 
 // Nor is a file put back that it names: it may name another's.
 #[test]
-fn a_damaged_library_takes_nothing_out_of_the_trash() {
+fn a_library_that_can_not_be_mended_takes_nothing_out_of_the_trash() {
     let library = Library::new();
     let audio = &library.in_use[0];
     let entry = format!("2000-{}", audio.file_name().unwrap().to_string_lossy());
     let entry = library.root().join("trash").join(entry);
     write(&entry, &fs::read(audio).unwrap());
     fs::remove_file(audio).unwrap();
-    fs::remove_file(&library.deleted).unwrap();
-    library.lose_the_newest_row("clips");
+    let page = *library.pages("clips").last().unwrap();
+    library.damage(page, &vec![0; library.page_size]);
     drop(boot(library.root()));
     assert!(entry.exists() && !audio.exists());
-    library.replace(&library.healthy);
+    library.restore(&library.healthy);
     drop(boot(library.root()));
     assert!(audio.exists() && !entry.exists());
 }
@@ -522,19 +559,19 @@ fn a_library_migrated_from_a_damaged_one_moves_no_audio() {
     let (of_clips, empty) = (first_page("clips"), first_page("technique_markers"));
     library.damage(of_clips, &library.healthy[empty..empty + library.page_size]);
     library.as_of_version_1();
-    let backup = library.root().join(SafeMigrator::BAK_NAME);
     for boot in ["first", "second"] {
         assert!(library.boot_leaves_everything(), "the {boot} boot");
-        assert!(backup.exists());
+        assert!(library.is_held());
+        assert_eq!(library.backups().len(), 1, "the library as it was");
     }
 
-    fs::remove_file(&backup).unwrap();
+    fs::remove_dir_all(library.root().join("backups")).unwrap();
     library.replace(&library.healthy);
     library.as_of_version_1();
     drop(boot(library.root()));
-    assert!(!backup.exists());
-    assert!(library.in_use.iter().all(|f| f.exists()));
-    assert!(!library.deleted.exists());
+    assert!(!library.root().join(SafeMigrator::BAK_NAME).exists());
+    assert!(library.has_all_its_audio());
+    assert!(!library.deleted.exists() && library.backups().is_empty());
 }
 
 // With the entries of one index gone and every row there, a launch showed no
@@ -551,11 +588,14 @@ fn an_index_damaged_at_rest_is_made_again_at_launch() {
     for (what, at, page) in library.damaged_indexes() {
         library.damage(at, &page);
         let p = boot(library.root());
-        let report = repair(&p);
-        let audio = library.in_use.iter().all(|f| f.exists());
+        let trouble = p.take_trouble();
+        let (_, report) = repair_answered(&p);
         let same = listed(&p) == songs && all_rows(&p) == rows;
-        if !same || !audio || report.indexes_mended || report.repairs.removals() > 0 {
-            wrong.push(format!("{what}: {report:?}"));
+        // Told, but not that something may be missing.
+        let told = matches!(&trouble, Some(LibraryTrouble::WasDamaged(m)) if !m.may_lack);
+        let lost = report.mended.is_some() || report.repairs.removals() > 0;
+        if !same || !library.has_all_its_audio() || !told || lost {
+            wrong.push(format!("{what}: {trouble:?}, {report:?}"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -590,12 +630,15 @@ fn a_repair_with_any_index_damaged_makes_it_again_and_loses_not_one_row() {
         library.replace(&library.healthy);
         let p = boot(library.root());
         library.turn_bad_while_open(&p, at, &page);
+        // The launch has taken the deleted take's audio, so nothing is left
+        // to ask about.
         let report = repair(&p);
-        let audio = library.in_use.iter().all(|f| f.exists());
         let same = listed(&p) == songs && all_rows(&p) == rows;
-        if !same || !audio || !report.indexes_mended || report.repairs.removals() > 0 {
+        let mended = report.mended.as_ref().is_some_and(|m| !m.may_lack);
+        if !same || !library.has_all_its_audio() || !mended || report.repairs.removals() > 0 {
             wrong.push(format!("{what}: {report:?}"));
         }
+        assert!(!library.is_held(), "{what}");
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
@@ -605,8 +648,10 @@ fn a_repair_with_any_index_damaged_makes_it_again_and_loses_not_one_row() {
 #[test]
 fn a_repair_of_a_damaged_library_fails_and_changes_nothing() {
     let library = Library::new();
-    library.lose_the_newest_row("tracks");
+    let page = *library.pages("tracks").last().unwrap();
+    library.damage(page, &vec![0; library.page_size]);
     let p = boot(library.root());
+    assert_eq!(p.take_trouble(), Some(LibraryTrouble::Damaged));
     let gone = "SELECT COUNT(*) FROM clips WHERE deleted_at IS NOT NULL";
     let before = count(&p, gone, &[]);
     assert!(matches!(p.repair_library(None), Err(Error::Damaged(_))));
@@ -618,7 +663,7 @@ fn a_repair_of_a_damaged_library_fails_and_changes_nothing() {
 // With its techniques damaged, the technique library couldn't load while a
 // repair found everything consistent.
 #[test]
-fn a_repair_with_any_table_damaged_says_so_in_the_log_and_changes_nothing() {
+fn a_repair_with_any_table_the_user_filled_damaged_says_so_and_changes_nothing() {
     let library = Library::of_everything();
     let log = tempfile::tempdir().unwrap();
     DiagnosticsLog::instance().bind_directory(log.path());
@@ -628,11 +673,12 @@ fn a_repair_with_any_table_damaged_says_so_in_the_log_and_changes_nothing() {
         log.matches("repairLibrary failed").count()
     };
     let tables = library.found("SELECT name FROM sqlite_schema WHERE type = 'table'");
-    assert!(tables.contains(&"techniques".to_string()));
+    // The others are made again: another test's.
+    let tables = tables.iter().filter(|t| SYNCED_TABLES.contains(&&t[..]));
     let mut wrong = Vec::new();
     for table in tables {
         library.replace(&library.healthy);
-        let page = library.pages(&table)[0];
+        let page = library.pages(table)[0];
         let p = boot(library.root());
         library.turn_bad_while_open(&p, page, &vec![0; library.page_size]);
         let (file, logged) = (fs::read(db_path(library.root())).unwrap(), failures());
@@ -663,10 +709,15 @@ fn a_repair_asks_before_it_removes_what_still_has_its_audio() {
     let expected = Repairs {
         removed: removed.into(),
         with_audio: 1,
-        bereft: 0,
-        cleared: 0,
+        rows: repairs.rows.clone(),
+        named: repairs.named.clone(),
+        ..Repairs::default()
     };
     assert_eq!(repairs, expected);
+    assert_eq!(repairs.rows.len(), 3);
+    // The take is named by its own name and its song's.
+    let clip = "a clip of \u{201c}Take\u{201d} of \u{201c}Song\u{201d}".to_string();
+    assert!(repairs.named.contains(&clip), "{:?}", repairs.named);
     // Leave to do something else is none to do this.
     let other = p.repair_library(Some(&Repairs::default())).unwrap();
     assert!(matches!(other, RepairOutcome::Asks { .. }), "{other:?}");
@@ -691,8 +742,9 @@ fn a_repair_asks_before_it_removes_more_than_a_handful() {
     let library = Library::of_everything();
     let notes_of_deleted_takes = |n: usize| {
         library.change(&format!(
-            "UPDATE technique_markers SET deleted_at = 1; UPDATE clips SET deleted_at = 1; \
-             UPDATE tracks SET deleted_at = 1 WHERE id IN (SELECT track_id FROM practice_notes \
+            "UPDATE technique_markers SET deleted_at = updated_at; \
+             UPDATE clips SET deleted_at = updated_at; \
+             UPDATE tracks SET deleted_at = updated_at WHERE id IN (SELECT track_id FROM practice_notes \
              WHERE deleted_at IS NULL ORDER BY id LIMIT {n})"
         ));
         boot(library.root())
@@ -727,23 +779,20 @@ fn a_row_whose_parent_is_gone_stops_the_sweeps_until_a_repair_that_asks_first() 
         library.replace(&lost);
         let p = boot(library.root());
         let before = all_rows(&p);
-        let (repairs, report) = match p.repair_library(None).unwrap() {
-            // Nothing is removed for a choice of something that is gone.
-            RepairOutcome::Finished(report) => (report.repairs.clone(), report),
-            RepairOutcome::Asks { repairs, .. } => {
-                assert!(repairs.bereft > 0, "{reference}: {repairs:?}");
-                assert_eq!(all_rows(&p), before, "{reference}");
-                let report = repair_agreed(&p, &repairs);
-                (repairs, report)
-            }
-        };
+        let repairs = asked(&p);
+        let lost = repairs.bereft > 0 || repairs.ask_anyway;
+        assert!(lost, "{reference}: {repairs:?}");
+        assert_eq!(all_rows(&p), before, "{reference}");
+        assert!(library.is_held(), "{reference}");
+        let report = repair_agreed(&p, &repairs);
+        assert!(!library.is_held(), "{reference}");
         assert!(repairs.removals() + repairs.cleared > 0, "{reference}");
         assert!(report.backup.is_some(), "{reference}");
         // It sweeps last, and the next launch does again: of all but what
         // the songs' separations name.
         assert!(!library.deleted.exists(), "{reference}");
-        let none_in_use =
-            "UPDATE clips SET deleted_at = 1; UPDATE technique_media SET deleted_at = 1";
+        let none_in_use = "UPDATE clips SET deleted_at = updated_at WHERE deleted_at IS NULL; \
+             UPDATE technique_media SET deleted_at = updated_at";
         p.db().execute_batch(none_in_use).unwrap();
         p.close().unwrap();
         let p = boot(library.root());
@@ -859,8 +908,9 @@ fn a_library_that_can_not_be_written_to_says_why() {
     let before = files();
     p.db().execute_batch("PRAGMA query_only = ON").unwrap();
     assert_eq!(p.why_unwritable(), Some(Unwritable::ReadOnly));
-    assert_eq!(p.take_unwritable(), Some(Unwritable::ReadOnly));
-    assert_eq!(p.take_unwritable(), None, "told once a run");
+    let trouble = LibraryTrouble::Unwritable(Unwritable::ReadOnly);
+    assert_eq!(p.take_trouble(), Some(trouble));
+    assert_eq!(p.take_trouble(), None, "told once a run");
     p.db().execute_batch("PRAGMA query_only = OFF").unwrap();
     assert_eq!(p.why_unwritable(), None);
     assert_eq!(files(), before);
