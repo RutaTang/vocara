@@ -1618,17 +1618,7 @@ impl AssetStore {
                 return Ok(0);
             }
         }
-        let fuse: Option<SqlValue> = self.db.query_opt(
-            "SELECT value FROM sync_state WHERE \"key\" = ?",
-            [POOL_FUSE_KEY],
-            |r| r.get("value"),
-        )?;
-        // `int.tryParse('${fuse?.data['value'] ?? ''}')`.
-        let protect_up_to = match fuse {
-            Some(SqlValue::Text(t)) => dart::parse_int(&t),
-            Some(SqlValue::Integer(i)) => Some(i),
-            _ => None,
-        };
+        let protect_up_to = self.fuse_tripped_at()?;
         let mut removed = 0;
         for e in list_recursive(&pool)? {
             let e = e?;
@@ -1668,6 +1658,22 @@ impl AssetStore {
             }
         }
         Ok(removed)
+    }
+
+    /// When the fuse of [`AssetStore::sweep_orphan_pool_files`] tripped, in
+    /// milliseconds since the epoch, if it ever did.
+    fn fuse_tripped_at(&self) -> Result<Option<i64>> {
+        let fuse: Option<SqlValue> = self.db.query_opt(
+            "SELECT value FROM sync_state WHERE \"key\" = ?",
+            [POOL_FUSE_KEY],
+            |r| r.get("value"),
+        )?;
+        // `int.tryParse('${fuse?.data['value'] ?? ''}')`.
+        Ok(match fuse {
+            Some(SqlValue::Text(t)) => dart::parse_int(&t),
+            Some(SqlValue::Integer(i)) => Some(i),
+            _ => None,
+        })
     }
 
     // --- Trash (GC recoverability) -------------------------------------------
@@ -1711,6 +1717,14 @@ impl AssetStore {
     /// An entry without a parseable prefix is never deleted (don't age out
     /// bytes we can't date). Returns the number of entries removed.
     ///
+    /// A pool file that a live asset names again, and has no bytes for, goes
+    /// back to its place, whatever its age: a library restored from a backup
+    /// named takes thrown away since the backup was made. They were silent,
+    /// and their audio was deleted 30 days after it had been thrown away. An
+    /// entry from before the fuse of [`AssetStore::sweep_orphan_pool_files`]
+    /// tripped stays, unless it is this library's own: a lost library put it
+    /// there, and this one can't tell what it is.
+    ///
     /// Deliberately called by NOTHING in this store: the boot sequence wires
     /// it to run once AFTER a successful store open, so trash only ages out
     /// on a boot that proved the database (and with it the pool's ownership
@@ -1729,18 +1743,34 @@ impl AssetStore {
         }
         let retention_us = i64::try_from(retention.as_micros()).unwrap_or(i64::MAX);
         let cutoff_ms = now_micros().saturating_sub(retention_us).div_euclid(1000);
+        let protect_up_to = self.fuse_tripped_at()?;
         let mut removed = 0;
         for e in list_dir(&dir)? {
             let e = e?;
             let name = basename(&e.path);
-            let stamp_ms = match name.find('-') {
-                Some(dash) if dash > 0 => dart::parse_int(&name[..dash]),
-                _ => None,
-            };
-            let Some(stamp_ms) = stamp_ms else {
+            let Some((stamp, base)) = name.split_once('-') else {
                 continue;
             };
-            if stamp_ms >= cutoff_ms {
+            let Some(stamp_ms) = dart::parse_int(stamp) else {
+                continue;
+            };
+            let rows: Vec<AssetRow> = match trashed_pool_hash(base) {
+                Some(hash) => self.db.select("content_hash = ?1", [hash])?,
+                None => Vec::new(),
+            };
+            let mut without_bytes = rows
+                .iter()
+                .filter(|r| r.deleted_at.is_none() && self.resolve_row(r).is_none())
+                .peekable();
+            if without_bytes.peek().is_some() {
+                check.passed()?;
+                if let Some(rel) = without_bytes.find_map(|r| r.local_rel_path.as_deref()) {
+                    self.put_back(&e.path, rel);
+                }
+                continue;
+            }
+            let a_lost_librarys = protect_up_to.is_some_and(|ms| stamp_ms <= ms) && rows.is_empty();
+            if stamp_ms >= cutoff_ms || a_lost_librarys {
                 continue;
             }
             check.passed()?;
@@ -1749,6 +1779,19 @@ impl AssetStore {
             }
         }
         Ok(removed)
+    }
+
+    /// Moves the trash's [entry] to the pool path [rel]. Best-effort: on
+    /// failure it stays in the trash, for the next boot.
+    fn put_back(&self, entry: &Path, rel: &str) {
+        let to = PathBuf::from(self.join_root(rel));
+        let Some(shard) = to.parent() else { return };
+        let moved = self
+            .create_dir_durably(shard)
+            .and_then(|()| self.fs.atomic_rename(entry, &to));
+        if moved.is_ok() {
+            self.fs.fsync_dir(shard);
+        }
     }
 }
 
@@ -1859,6 +1902,17 @@ fn pool_hash(name: &str) -> Option<&str> {
         None | Some(b'.') => Some(hash),
         Some(_) => None,
     }
+}
+
+/// The content hash of the pool file moved to the trash as `<ms>-[base]`
+/// (or as `<ms>-<n>-<name>`, the second of that name in one millisecond), or
+/// `None` for anything else the trash holds.
+fn trashed_pool_hash(base: &str) -> Option<&str> {
+    pool_hash(base).or_else(|| {
+        let (n, name) = base.split_once('-')?;
+        n.parse::<u32>().ok()?;
+        pool_hash(name)
+    })
 }
 
 /// Reads [src_path] once, in fixed-size chunks, hashing every byte and —

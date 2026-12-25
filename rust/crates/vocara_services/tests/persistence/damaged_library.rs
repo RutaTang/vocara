@@ -253,10 +253,15 @@ fn a_damaged_library_empties_no_trash_and_keeps_what_is_staged_until_it_is_resto
     write(&leftover, b"left");
     let trashed = root.join("trash").join("1000-old.wav");
     write(&trashed, b"old");
+    let thrown_away = &library.in_use[0];
+    let name = thrown_away.file_name().unwrap().to_string_lossy();
+    let named_again = root.join("trash").join(format!("2000-{name}"));
+    fs::rename(thrown_away, &named_again).unwrap();
     let backup = root.join(SafeMigrator::BAK_NAME);
     write(&backup, b"backup");
     let take = root.join("audio").join(song).join("take.wav");
-    let mut files = vec![leftover, trashed, backup, library.deleted.clone()];
+    let deleted = library.deleted.clone();
+    let mut files = vec![leftover, trashed, named_again, backup, deleted];
 
     let asset = library.read("SELECT asset_id FROM clips");
     library.flip_a_bit("clips", &asset);
@@ -266,7 +271,7 @@ fn a_damaged_library_empties_no_trash_and_keeps_what_is_staged_until_it_is_resto
     files.push(take);
     drop(boot(root));
     assert!(files.iter().all(|f| f.exists()), "with a take to recover");
-    assert!(library.in_use.iter().all(|f| f.exists()));
+    assert!(library.in_use[1..].iter().all(|f| f.exists()));
 
     library.replace(&library.healthy);
     let p = boot(root);
@@ -274,6 +279,24 @@ fn a_damaged_library_empties_no_trash_and_keeps_what_is_staged_until_it_is_resto
     assert_eq!(count(&p, recovered, &[]), 1);
     assert!(files.iter().all(|f| !f.exists()));
     assert!(library.in_use.iter().all(|f| f.exists()));
+}
+
+// Nor is a file put back that it names: it may name another's.
+#[test]
+fn a_damaged_library_takes_nothing_out_of_the_trash() {
+    let library = Library::new();
+    let audio = &library.in_use[0];
+    let entry = format!("2000-{}", audio.file_name().unwrap().to_string_lossy());
+    let entry = library.root().join("trash").join(entry);
+    write(&entry, &fs::read(audio).unwrap());
+    fs::remove_file(audio).unwrap();
+    fs::remove_file(&library.deleted).unwrap();
+    library.lose_the_newest_row("clips");
+    drop(boot(library.root()));
+    assert!(entry.exists() && !audio.exists());
+    library.replace(&library.healthy);
+    drop(boot(library.root()));
+    assert!(audio.exists() && !entry.exists());
 }
 
 // A repair takes a clip whose track is gone for a leftover, and the audio
