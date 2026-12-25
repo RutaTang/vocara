@@ -55,7 +55,7 @@
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::Instant;
@@ -524,6 +524,51 @@ impl SpectrogramAnalyses for SmallAnalyses {
             ltas: None,
             profile: None,
         }))
+    }
+}
+
+/// Reads "/pool/t2.wav" without end, until it isn't wanted any more; every
+/// other file as [`SmallAnalyses`].
+#[derive(Default)]
+struct EndlessSecondTake {
+    reading: AtomicBool,
+    stopped: AtomicUsize,
+}
+
+impl SpectrogramAnalyses for EndlessSecondTake {
+    fn compute_from_file(
+        &self,
+        path: &str,
+        params: AnalysisParams,
+        wanted: Option<&dyn Fn() -> bool>,
+    ) -> std::io::Result<Option<Arc<Spectrogram>>> {
+        SmallAnalyses.compute_from_file(path, params, wanted)
+    }
+
+    fn compute_metrics_from_file(
+        &self,
+        path: &str,
+        params: AnalysisParams,
+        wanted: Option<&dyn Fn() -> bool>,
+    ) -> std::io::Result<Option<Arc<VoiceMetrics>>> {
+        SmallAnalyses.compute_metrics_from_file(path, params, wanted)
+    }
+
+    fn compute_both_from_file(
+        &self,
+        path: &str,
+        params: AnalysisParams,
+        wanted: Option<&dyn Fn() -> bool>,
+    ) -> std::io::Result<Option<TakeAnalysisBundle>> {
+        if path != "/pool/t2.wav" {
+            return SmallAnalyses.compute_both_from_file(path, params, wanted);
+        }
+        while wanted.is_some_and(|wanted| wanted()) {
+            self.reading.store(true, Ordering::SeqCst);
+            thread::sleep(Duration::from_millis(1));
+        }
+        self.stopped.fetch_add(1, Ordering::SeqCst);
+        Ok(None)
     }
 }
 
@@ -2416,6 +2461,38 @@ fn the_dock_asks_again_for_analysis_the_cache_let_go() {
     assert!(!h
         .vm()
         .with_analysis(|a, host| a.selected_analysis_incomplete(host)));
+}
+
+// A take left was analyzed to its end, an hour's for a minute, in one of the
+// two places the take on screen waited for.
+#[test]
+fn whatever_is_clicked_next_stops_the_analysis_of_the_take_left() {
+    let bus = Message::SelectBus("b1".into());
+    let row = |message| Message::Row {
+        track_id: "t1".into(),
+        message,
+    };
+    for next in [bus, row(track_row::Message::Select)] {
+        let what = format!("{next:?}");
+        let endless = Arc::new(EndlessSecondTake::default());
+        let mut song = practice(vec![take("t1", "Take 1"), take("t2", "Take 2")]);
+        song.fx_buses = vec![Arc::new(FxBus::new("b1", "Bus 1", TrackFx::flat()))];
+        let mut h = Harness::open(Setup {
+            practice: song,
+            analyzer: Some(Arc::clone(&endless) as Arc<dyn SpectrogramAnalyses>),
+            ..Setup::default()
+        });
+        let left = |h: &Harness| h.vm().with_analysis(|a, host| a.metrics_loading(host));
+        h.send(Message::Row {
+            track_id: "t2".into(),
+            message: track_row::Message::Select,
+        });
+        h.pump_until(|_| endless.reading.load(Ordering::SeqCst));
+        assert!(left(&h));
+        h.send(next);
+        h.settle();
+        assert_eq!(endless.stopped.load(Ordering::SeqCst), 1, "{what}");
+    }
 }
 
 // ------------------------------------------------------- folded-out lanes

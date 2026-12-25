@@ -97,8 +97,11 @@ impl SpectrogramAnalyses for Stub {
         &self,
         path: &str,
         _params: AnalysisParams,
-        _wanted: Option<&dyn Fn() -> bool>,
+        wanted: Option<&dyn Fn() -> bool>,
     ) -> io::Result<Option<Arc<Spectrogram>>> {
+        if wanted.is_some_and(|wanted| !wanted()) {
+            return Ok(None);
+        }
         let mut s = self.s();
         s.spec_calls += 1;
         Ok(s.specs_by_path.get(path).cloned())
@@ -108,8 +111,11 @@ impl SpectrogramAnalyses for Stub {
         &self,
         path: &str,
         _params: AnalysisParams,
-        _wanted: Option<&dyn Fn() -> bool>,
+        wanted: Option<&dyn Fn() -> bool>,
     ) -> io::Result<Option<Arc<VoiceMetrics>>> {
+        if wanted.is_some_and(|wanted| !wanted()) {
+            return Ok(None);
+        }
         let mut s = self.s();
         s.metrics_calls += 1;
         Ok(s.metrics_by_path.get(path).cloned())
@@ -119,8 +125,11 @@ impl SpectrogramAnalyses for Stub {
         &self,
         path: &str,
         _params: AnalysisParams,
-        _wanted: Option<&dyn Fn() -> bool>,
+        wanted: Option<&dyn Fn() -> bool>,
     ) -> io::Result<Option<TakeAnalysisBundle>> {
+        if wanted.is_some_and(|wanted| !wanted()) {
+            return Ok(None);
+        }
         let mut s = self.s();
         s.both_calls += 1;
         Ok(Some(TakeAnalysisBundle {
@@ -285,6 +294,9 @@ struct Driver {
     /// Lane merges are parked, not run (the gate's slots are taken).
     hold_merges: bool,
     merges: Vec<AnalysisJob>,
+    /// Every job is parked, for the test to run.
+    hold_jobs: bool,
+    jobs: VecDeque<AnalysisJob>,
     /// The `wanted` predicate of the last pair compute.
     last_wanted: Option<WantedProbe>,
     mic_requests: usize,
@@ -306,6 +318,10 @@ impl Driver {
 
     fn start(&mut self, job: AnalysisJob) {
         let kind = job.kind();
+        if self.hold_jobs {
+            self.jobs.push_back(job);
+            return;
+        }
         if kind == JobKind::MergeLane && self.hold_merges {
             self.merges.push(job);
             return;
@@ -357,6 +373,12 @@ impl Driver {
             .partition(|(k, _)| *k == kind);
         self.held_kinds = kept;
         self.ready.extend(released.into_iter().map(|(_, d)| d));
+    }
+
+    /// Runs the oldest job parked, whose result is then ready.
+    fn run_parked(&mut self) {
+        let job = self.jobs.pop_front().expect("a parked job");
+        self.ready.push_back(job.run());
     }
 
     /// Frees the gate: the parked merges run, and later ones run at once.
@@ -871,6 +893,237 @@ fn a_queued_pair_compute_stops_being_wanted_once_the_cache_closes_or_the_file_ch
     assert!(!wanted.is_wanted(), "its screen closed");
     d.release("c1.wav");
     d.settle(&mut cache, &host);
+}
+
+// --- a take left -----------------------------------------------------------------
+
+/// Takes of one clip each, "A", "B" and "C", none analyzed, and a driver that
+/// parks what they start.
+fn three_takes() -> (Arc<Stub>, [Arc<AudioTrack>; 3], Driver) {
+    let take = |id: &str| lane_with(vec![clip(&id.to_lowercase(), 0)], id);
+    let d = Driver {
+        hold_jobs: true,
+        ..Driver::default()
+    };
+    let stub = Stub::new(&["a.wav", "b.wav", "c.wav"], 10);
+    (stub, ["A", "B", "C"].map(take), d)
+}
+
+/// Selects `track` as the page does.
+fn choose(cache: &mut AnalysisCache, d: &mut Driver, host: &mut Host, track: &Arc<AudioTrack>) {
+    host.select(track);
+    let e = cache.ensure_selected_spectrogram(host);
+    d.go(cache, host, e);
+}
+
+// Three takes of an hour clicked one after another were analyzed to their
+// ends, two at a time: the third, the one on screen, waited a minute for a
+// slot.
+#[test]
+fn a_take_left_for_another_stops_being_analyzed() {
+    let (stub, [a, b, c], mut d) = three_takes();
+    let mut host = Host::with_tracks(&[&a, &b, &c]);
+    let mut cache = cache(&stub);
+    for take in [&a, &b, &c] {
+        choose(&mut cache, &mut d, &mut host, take);
+    }
+    let wanted: Vec<bool> = d.jobs.iter().map(AnalysisJob::is_wanted).collect();
+    assert_eq!(wanted, [false, false, true]);
+    (0..3).for_each(|_| d.run_parked());
+    d.settle(&mut cache, &host);
+    assert_eq!(stub.calls(), (1, 0, 0), "the one on screen alone");
+    assert!(cache.selected_metrics(&host).is_some());
+
+    // Come back to, it is analyzed: stopped is not "could not be analyzed".
+    host.select(&a);
+    assert!(!cache.metrics_loading(&host));
+    assert!(!cache.selected_metrics_unavailable(&host));
+    assert_eq!(cache.no_analysis(&host), None);
+    assert!(cache.selected_analysis_incomplete(&host));
+    choose(&mut cache, &mut d, &mut host, &a);
+    d.run_parked();
+    d.settle(&mut cache, &host);
+    assert!(cache.selected_metrics(&host).is_some());
+}
+
+#[test]
+fn a_take_left_with_nothing_chosen_instead_stops_too() {
+    // No call of the cache follows a click on a bus: the page tells it.
+    let (stub, [a, ..], mut d) = three_takes();
+    let mut host = Host::with_tracks(&[&a]);
+    let mut cache = cache(&stub);
+    choose(&mut cache, &mut d, &mut host, &a);
+    host.selected = None;
+    assert!(d.jobs[0].is_wanted());
+    cache.follow(&host);
+    assert!(!d.jobs[0].is_wanted());
+}
+
+#[test]
+fn a_take_come_back_to_goes_on_or_is_analyzed_anew() {
+    let (stub, [a, b, _], mut d) = three_takes();
+    let mut host = Host::with_tracks(&[&a, &b]);
+    let mut cache = cache(&stub);
+    // Before its compute asked again: it goes on.
+    choose(&mut cache, &mut d, &mut host, &a);
+    choose(&mut cache, &mut d, &mut host, &b);
+    choose(&mut cache, &mut d, &mut host, &a);
+    assert_eq!(d.jobs.len(), 2, "A's own is joined");
+    d.run_parked();
+    d.settle(&mut cache, &host);
+    assert!(cache.selected_metrics(&host).is_some());
+    assert_eq!(stub.calls(), (1, 0, 0));
+
+    // After: B's stopped, and what it says comes with B on screen.
+    d.run_parked();
+    choose(&mut cache, &mut d, &mut host, &b);
+    assert!(cache.metrics_loading(&host), "B's own is joined");
+    d.settle(&mut cache, &host);
+    assert!(cache.metrics_loading(&host), "and started anew");
+    d.run_parked();
+    d.settle(&mut cache, &host);
+    assert!(cache.selected_metrics(&host).is_some());
+    assert_eq!(stub.calls(), (2, 0, 0));
+}
+
+#[test]
+fn a_take_folded_out_is_analyzed_whichever_is_chosen() {
+    let (stub, [a, b, _], mut d) = three_takes();
+    let mut host = Host::with_tracks(&[&a, &b]);
+    let mut cache = cache(&stub);
+    let e = cache.toggle_track_expanded("A", &host);
+    d.go(&mut cache, &host, e);
+    choose(&mut cache, &mut d, &mut host, &b);
+    assert!(d.jobs[0].is_wanted(), "its Pitch lane shows it");
+    let e = cache.toggle_lane("A", AnalysisLane::Pitch, &host);
+    d.go(&mut cache, &host, e);
+    assert!(!d.jobs[0].is_wanted(), "no lane does");
+    let e = cache.toggle_lane("A", AnalysisLane::Loudness, &host);
+    d.go(&mut cache, &host, e);
+    assert!(d.jobs[0].is_wanted());
+    let e = cache.toggle_track_expanded("A", &host);
+    d.go(&mut cache, &host, e);
+    assert!(!d.jobs[0].is_wanted(), "folded in");
+}
+
+#[test]
+fn the_vocal_tract_of_a_take_left_stops_too_and_is_asked_for_again() {
+    let (stub, [a, b, _], mut d) = three_takes();
+    let mut host = Host::with_tracks(&[&a, &b]);
+    let mut cache = cache(&stub);
+    choose(&mut cache, &mut d, &mut host, &a);
+    d.run_parked();
+    d.settle(&mut cache, &host);
+    let e = cache.ensure_vocal_tract(&host);
+    d.go(&mut cache, &host, e);
+    assert_eq!(d.jobs[0].kind(), JobKind::VocalTract);
+    assert!(d.jobs[0].is_wanted());
+    choose(&mut cache, &mut d, &mut host, &b);
+    assert!(!d.jobs[0].is_wanted());
+    d.run_parked();
+    d.settle(&mut cache, &host);
+    host.select(&a);
+    assert!(!cache.vocal_tract_loading(&host) && !cache.vocal_tract_failed(&host));
+    d.jobs.clear();
+    let e = cache.ensure_vocal_tract(&host);
+    d.go(&mut cache, &host, e);
+    assert_eq!(d.jobs.len(), 1);
+    assert!(cache.vocal_tract_loading(&host));
+}
+
+#[test]
+fn a_take_of_several_clips_left_stops_between_them_and_as_they_are_merged() {
+    let stub = Stub::new(&["a1.wav", "a2.wav", "a3.wav", "b.wav"], 10);
+    let a = lane_with(vec![clip("a1", 0), clip("a2", 2000), clip("a3", 4000)], "A");
+    let b = lane_with(vec![clip("b", 0)], "B");
+    let mut host = Host::with_tracks(&[&a, &b]);
+    let mut cache = cache(&stub);
+    let mut d = Driver {
+        hold_jobs: true,
+        ..Driver::default()
+    };
+    // Asked for as the dock asks: a merge that gives nothing is not asked
+    // for again, but one that was stopped is.
+    let ask = |cache: &mut AnalysisCache, d: &mut Driver, host: &Host| {
+        let e = cache.heal_selected_analysis(Some(true), Some(true), host);
+        d.go(cache, host, e);
+    };
+    host.select(&a);
+    ask(&mut cache, &mut d, &host);
+    d.run_parked(); // a1
+    d.settle(&mut cache, &host);
+    choose(&mut cache, &mut d, &mut host, &b);
+    d.run_parked(); // a2, no longer wanted
+    d.settle(&mut cache, &host);
+    assert_eq!(d.jobs.len(), 1, "b alone: a3 is not begun");
+    d.run_parked();
+    d.settle(&mut cache, &host);
+    assert_eq!(stub.calls(), (2, 0, 0), "a1 and b");
+
+    // Back, and left again as the clips are merged.
+    host.select(&a);
+    assert!(cache.lacks_analysis(true, true, &host));
+    ask(&mut cache, &mut d, &host);
+    (0..2).for_each(|_| {
+        d.run_parked();
+        d.settle(&mut cache, &host);
+    });
+    assert_eq!(d.jobs[0].kind(), JobKind::MergeLane);
+    choose(&mut cache, &mut d, &mut host, &b);
+    d.run_parked();
+    d.settle(&mut cache, &host);
+    host.select(&a);
+    assert!(cache.selected_metrics(&host).is_none());
+    assert!(!cache.selected_metrics_unavailable(&host));
+
+    // Back before the merge that stopped is through: merged once more.
+    ask(&mut cache, &mut d, &host);
+    choose(&mut cache, &mut d, &mut host, &b);
+    d.run_parked();
+    host.select(&a);
+    d.settle(&mut cache, &host);
+    assert!(cache.metrics_loading(&host));
+    d.run_parked();
+    d.settle(&mut cache, &host);
+    assert_eq!(cache.selected_metrics(&host).map(|m| m.frames), Some(50));
+    assert_eq!(stub.calls(), (4, 0, 0), "each clip once");
+}
+
+#[test]
+fn a_clip_chosen_in_a_take_keeps_its_own_analysis_and_leaves_the_others() {
+    let (stub, a) = {
+        let clips = vec![clip("a1", 0), clip("a2", 2000)];
+        (Stub::new(&["a1.wav", "a2.wav"], 10), lane_with(clips, "A"))
+    };
+    let mut host = Host::selecting(&a);
+    let mut cache = cache(&stub);
+    let mut d = Driver {
+        hold_jobs: true,
+        ..Driver::default()
+    };
+    choose(&mut cache, &mut d, &mut host, &a);
+    host.clip_id = Some("a2".into());
+    let e = cache.ensure_selected_spectrogram(&host);
+    d.go(&mut cache, &host, e);
+    let wanted: Vec<bool> = d.jobs.iter().map(AnalysisJob::is_wanted).collect();
+    assert_eq!(wanted, [false, true], "a1's and a2's");
+    // The take's EQ plays them all.
+    host.position = Duration::from_millis(500);
+    let (_, e) = cache.eq_input_column("A", &host);
+    d.go(&mut cache, &host, e);
+    assert!(d.jobs[2].is_wanted());
+    host.selected = None;
+    cache.follow(&host);
+    assert!(!d.jobs[2].is_wanted());
+    // Stopped, it is asked for again.
+    (0..3).for_each(|_| d.run_parked());
+    d.settle(&mut cache, &host);
+    host.select(&a);
+    let (_, e) = cache.eq_input_column("A", &host);
+    d.go(&mut cache, &host, e);
+    d.run_parked();
+    d.settle(&mut cache, &host);
+    assert!(cache.eq_input_column("A", &host).0.is_some());
 }
 
 #[test]
@@ -1479,9 +1732,9 @@ fn removing_one_lanes_file_keeps_the_analysis_of_a_lane_that_never_played_it() {
     let (stub, host) = two_lanes();
     let mut cache = cache(&stub);
     let mut d = Driver::default();
-    let e = cache.ensure_metrics_for("A", &host);
+    let e = cache.toggle_track_expanded("A", &host);
     d.go(&mut cache, &host, e);
-    let e = cache.ensure_metrics_for("C", &host);
+    let e = cache.toggle_track_expanded("C", &host);
     d.go(&mut cache, &host, e);
 
     cache.evict_analysis("a1.wav", false);
@@ -1499,9 +1752,9 @@ fn a_lane_merge_in_flight_survives_an_eviction_of_a_file_it_does_not_fold() {
     let mut cache = cache(&stub);
     let mut d = Driver::default();
     d.hold("c2.wav");
-    let e = cache.ensure_metrics_for("A", &host);
+    let e = cache.toggle_track_expanded("A", &host);
     d.go(&mut cache, &host, e);
-    let e = cache.ensure_metrics_for("C", &host);
+    let e = cache.toggle_track_expanded("C", &host);
     d.go(&mut cache, &host, e);
 
     cache.evict_analysis("a1.wav", false);
@@ -1868,7 +2121,7 @@ fn a_lane_asks_only_for_the_half_it_shows_once_the_other_is_in() {
     let host = Host::with_tracks(&[&track]);
     let mut cache = cache(&stub);
     let mut d = Driver::default();
-    let e = cache.ensure_metrics_for(&track.id, &host);
+    let e = cache.toggle_track_expanded(&track.id, &host);
     d.go(&mut cache, &host, e);
     assert_eq!(stub.calls().0, 1, "neither half held: the pair");
 
@@ -1929,7 +2182,7 @@ fn under_a_budget_that_cannot_hold_a_takes_pair_the_pair_stays_whole() {
 
     // Another take's analysis pushes this one out: asked again, not left
     // blank.
-    let e = cache.ensure_metrics_for("other", &host);
+    let e = cache.toggle_track_expanded("other", &host);
     d.go(&mut cache, &host, e);
     assert!(cache.lacks_analysis(false, true, &host));
     let e = cache.heal_selected_analysis(Some(false), Some(true), &host);
@@ -2227,7 +2480,7 @@ fn dragging_a_clip_leaves_the_lane_merge_waiting_for_where_it_lands() {
 fn the_eq_column_follows_the_clip_under_the_playhead_and_computes_its_display_spectrogram() {
     let track = lane(vec![clip("c1", 0), clip("c2", 2000)]);
     let stub = Stub::new(&["c1.wav", "c2.wav"], 10);
-    let mut host = Host::with_tracks(&[&track]);
+    let mut host = Host::selecting(&track);
     host.position = Duration::from_millis(2500);
     let mut cache = cache(&stub);
     let mut d = Driver::default();

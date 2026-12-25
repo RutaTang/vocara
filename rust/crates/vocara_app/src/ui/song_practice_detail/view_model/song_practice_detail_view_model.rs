@@ -2320,6 +2320,15 @@ impl SongPracticeDetailViewModel {
         self.finish()
     }
 
+    /// The selection or the lanes folded out may have changed: the analyses
+    /// no view shows any more stop.
+    pub fn follow_analysis(&mut self) {
+        self.analysis_call(|a, h| {
+            a.follow(h);
+            Vec::new()
+        });
+    }
+
     fn analysis_call(
         &mut self,
         f: impl FnOnce(&mut AnalysisCache, &dyn AnalysisHost) -> Vec<AnalysisEffect>,

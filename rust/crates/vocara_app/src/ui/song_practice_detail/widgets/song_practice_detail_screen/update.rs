@@ -2561,6 +2561,7 @@ impl SongPracticeDetailScreen {
                 .analysis_do(|a, h| a.heal_selected_analysis(spectrogram, metrics, h));
             self.absorb(fx, step);
         }
+        self.vm.follow_analysis();
         self.shown.read(&self.vm);
         if self.marker_menu_stale() {
             self.menu = None;

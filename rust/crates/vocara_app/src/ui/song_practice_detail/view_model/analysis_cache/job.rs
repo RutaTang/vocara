@@ -6,18 +6,20 @@
 //! too.
 //!
 //! An [`AnalysisJob`] carries everything its worker needs and nothing of the
-//! cache: the service, the path, and a [`WantedProbe`] — shared atomics the
-//! cache flips on the UI thread (its dispose, a path's generation, a lane
-//! merge disowned by an eviction) and the worker reads once the gate admits
-//! the job. That is Dart's rule that the `wanted` predicate must not ride
+//! cache: the service, the path, and a [`WantedProbe`] — shared state the
+//! cache changes on the UI thread (its dispose, what the screen shows, a
+//! path's generation, a lane merge disowned by an eviction) and the worker
+//! reads once the gate admits the job, and as it works. That is Dart's rule that the `wanted` predicate must not ride
 //! into the isolate, in Rust's terms: the job is `Send`, the cache is not
 //! reachable from it.
 
+use std::cell::Cell;
+use std::collections::HashSet;
 use std::fmt;
 use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use vocara_model::models::spectrogram::{merge_spectrograms, Spectrogram, SpectrogramPart};
 use vocara_model::models::voice_metrics::{
@@ -51,13 +53,59 @@ pub enum JobKind {
     VocalTract,
 }
 
+/// What the screen shows, by which the jobs tell whether anyone still waits
+/// for them (see `AnalysisCache::follow`).
+#[derive(Debug, Default)]
+pub(super) struct OnScreen {
+    /// The clip files whose analysis is shown: the selected clip's, those of
+    /// a take selected or folded out.
+    pub clips: HashSet<String>,
+    /// The takes shown as a whole, by id.
+    pub takes: HashSet<String>,
+    /// The key of the analysis subject.
+    pub subject: Option<String>,
+    /// The clip files of the selected take, which its EQ shows as it plays.
+    pub selected: HashSet<String>,
+}
+
+/// Where a job's result is shown.
+#[derive(Clone, Debug)]
+pub(super) enum ShownIn {
+    /// As the analysis of a clip's file.
+    Clip(String),
+    /// As the analysis of a whole take.
+    Take(String),
+    /// As a view of the subject.
+    Subject(String),
+    /// In the EQ of a take that plays a file.
+    Eq(String),
+}
+
+impl OnScreen {
+    pub(super) fn shows(&self, what: &ShownIn) -> bool {
+        match what {
+            ShownIn::Clip(path) => self.clips.contains(path),
+            ShownIn::Take(id) => self.takes.contains(id),
+            ShownIn::Subject(key) => self.subject.as_ref() == Some(key),
+            ShownIn::Eq(path) => self.selected.contains(path),
+        }
+    }
+}
+
 /// Whether a job is still wanted once the gate admits it (Dart's `wanted`
-/// closures): the cache is still open and, for a clip compute, its file is
-/// unchanged; for a lane merge, no eviction disowned it. Cheap to clone and
-/// `Send`: atomics the cache shares with its jobs.
+/// closures), and again as it works: the cache is still open, the screen
+/// still shows what it is for and, for a clip compute, its file is unchanged;
+/// for a lane merge, no eviction disowned it. Cheap to clone and `Send`: what
+/// it asks, the cache shares with its jobs.
+///
+/// A take left for another used to be analyzed to its end. An hour's works
+/// for the best part of a minute, and two of them held both of the app's
+/// analysis slots from the take on screen.
 #[derive(Clone)]
 pub struct WantedProbe {
     disposed: Arc<AtomicBool>,
+    on_screen: Arc<Mutex<OnScreen>>,
+    shown_in: ShownIn,
     test: WantedTest,
 }
 
@@ -70,23 +118,42 @@ enum WantedTest {
 }
 
 impl WantedProbe {
-    pub(super) fn generation(disposed: Arc<AtomicBool>, cell: Arc<AtomicU64>, at: u64) -> Self {
+    pub(super) fn generation(
+        disposed: Arc<AtomicBool>,
+        on_screen: Arc<Mutex<OnScreen>>,
+        shown_in: ShownIn,
+        cell: Arc<AtomicU64>,
+        at: u64,
+    ) -> Self {
         WantedProbe {
             disposed,
+            on_screen,
+            shown_in,
             test: WantedTest::Generation { cell, at },
         }
     }
 
-    pub(super) fn not_disowned(disposed: Arc<AtomicBool>, disowned: Arc<AtomicBool>) -> Self {
+    pub(super) fn not_disowned(
+        disposed: Arc<AtomicBool>,
+        on_screen: Arc<Mutex<OnScreen>>,
+        shown_in: ShownIn,
+        disowned: Arc<AtomicBool>,
+    ) -> Self {
         WantedProbe {
             disposed,
+            on_screen,
+            shown_in,
             test: WantedTest::NotDisowned(disowned),
         }
     }
 
     /// The predicate itself.
     pub fn is_wanted(&self) -> bool {
-        if self.disposed.load(Ordering::SeqCst) {
+        let shown = |on: &Mutex<OnScreen>| {
+            let on = on.lock().unwrap_or_else(PoisonError::into_inner);
+            on.shows(&self.shown_in)
+        };
+        if self.disposed.load(Ordering::SeqCst) || !shown(&self.on_screen) {
             return false;
         }
         match &self.test {
@@ -185,6 +252,14 @@ impl AnalysisJob {
     pub fn run(self) -> JobDone {
         let id = self.id;
         let mut why_none = None;
+        // What the work was told, not what it would be told now: the user may
+        // be back at the take it was stopped for.
+        let stopped = Cell::new(false);
+        let ask = |wanted: &WantedProbe| {
+            let wanted = wanted.is_wanted();
+            stopped.set(stopped.get() || !wanted);
+            wanted
+        };
         let outcome = match self.work {
             Work::Compute {
                 kind,
@@ -193,7 +268,7 @@ impl AnalysisJob {
                 params,
                 wanted,
             } => {
-                let predicate = move || wanted.is_wanted();
+                let predicate = || ask(&wanted);
                 let wanted: Option<&dyn Fn() -> bool> = Some(&predicate);
                 let outcome = match kind {
                     JobKind::Metrics => Outcome::Metrics(caught(|| {
@@ -206,7 +281,7 @@ impl AnalysisJob {
                         service.compute_from_file(&path, params, wanted)
                     })),
                 };
-                if outcome.is_none() {
+                if outcome.is_none() && !stopped.get() {
                     why_none = Some(service.why_none(&path));
                 }
                 outcome
@@ -221,7 +296,7 @@ impl AnalysisJob {
                 // heavy compute, and dropped (between stretches of frames)
                 // once no one wants it.
                 Ok(gate.run(|| {
-                    let predicate = || wanted.is_wanted();
+                    let predicate = || ask(&wanted);
                     if !predicate() {
                         return None;
                     }
@@ -239,7 +314,7 @@ impl AnalysisJob {
                 // without a merge, when it is no longer wanted once a slot
                 // admits it.
                 Ok(gate.run(|| {
-                    if wanted.is_wanted() {
+                    if ask(&wanted) {
                         Some(merge_lane(&metrics, &specs))
                     } else {
                         None
@@ -251,6 +326,7 @@ impl AnalysisJob {
             id,
             outcome,
             why_none,
+            stopped: stopped.get(),
         }
     }
 }
@@ -298,6 +374,9 @@ pub struct JobDone {
     pub(super) outcome: Outcome,
     /// Why a clip's compute gave nothing.
     pub(super) why_none: Option<NoAnalysis>,
+    /// Whether it stopped, no longer wanted ([`WantedProbe`]): it gave
+    /// nothing, and that says nothing of the audio.
+    pub(super) stopped: bool,
 }
 
 /// Runs `f`, turning an error or a panic into its message.
