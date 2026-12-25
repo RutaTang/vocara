@@ -36,6 +36,11 @@ pub trait DurableFs: Send + Sync {
         fsync_dir(path)
     }
 
+    /// Flush a folder with everything in it. See [`fsync_tree`].
+    fn fsync_tree(&self, dir: &Path) -> io::Result<()> {
+        fsync_tree(dir)
+    }
+
     /// Atomically replace [dest] with [src] (same filesystem). Rename is
     /// atomic on POSIX; the caller is responsible for both paths being on one
     /// volume (a cross-volume rename fails).
@@ -87,6 +92,31 @@ pub fn fsync_dir(path: &Path) {
             native_flush(&dir, cfg!(target_os = "macos"));
         }
     }
+}
+
+/// Flush the folder [dir], and every file and folder in it, to permanent
+/// storage. Each gets a plain `fsync`, which on macOS hands it to the drive,
+/// and [dir] last an `F_FULLFSYNC`, which empties the drive's cache of all of
+/// them: one per file costs a drive's full flush each. Fails when something
+/// in it cannot be flushed.
+pub fn fsync_tree(dir: &Path) -> io::Result<()> {
+    fsync_entries(dir)?;
+    fsync_dir(dir);
+    Ok(())
+}
+
+fn fsync_entries(dir: &Path) -> io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            fsync_entries(&entry.path())?;
+        } else if kind.is_file() {
+            plain_fsync(&File::open(entry.path())?)?;
+        }
+        // A link is in its folder's own entries.
+    }
+    plain_fsync(&File::open(dir)?)
 }
 
 /// Flushes [file] (F_FULLFSYNC when [full_fsync], else a plain fsync).
@@ -151,6 +181,20 @@ mod tests {
         std::fs::write(dir.path().join("entry.bin"), [1, 2, 3]).unwrap();
         SystemDurableFs.fsync_dir(dir.path());
         assert!(dir.path().join("entry.bin").exists());
+    }
+
+    #[test]
+    fn fsync_tree_goes_through_a_whole_folder_and_follows_no_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let deep = dir.path().join("a/b");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("file"), b"bytes").unwrap();
+        std::os::unix::fs::symlink("/nowhere", deep.join("link")).unwrap();
+        SystemDurableFs.fsync_tree(dir.path()).unwrap();
+        assert_eq!(std::fs::read(deep.join("file")).unwrap(), b"bytes");
+        assert!(SystemDurableFs
+            .fsync_tree(&dir.path().join("missing"))
+            .is_err());
     }
 
     #[test]

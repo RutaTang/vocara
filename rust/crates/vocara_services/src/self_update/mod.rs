@@ -24,9 +24,11 @@
 //!    an Apple anchor — that is what establishes provenance — the image must
 //!    carry Apple's notarization ticket, and the bundle must declare exactly
 //!    the version offered, newer than the running one. The verified app is
-//!    copied into a private staging directory, and a detached helper is
-//!    started that waits for Vocara to exit, swaps the bundle (backing up the
-//!    old one, restoring it on failure), and relaunches.
+//!    copied into a private staging directory and from there in beside the
+//!    installed one, and a detached helper is started that waits for Vocara
+//!    to exit, renames the two (or back, on a failure), and relaunches. The
+//!    previous version goes once the new one has started
+//!    ([`SelfUpdate::startup`]).
 //! 4. **The quit** ([`Phase::Relaunching`]): the app quits through its normal
 //!    quit path (the quit guard: the separation sidecars stopped, the
 //!    recordings finalized), which is what the helper waits for.
@@ -64,6 +66,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use vocara_model::diagnostics::DiagnosticsLog;
+use vocara_store::db::durable_fs::SystemDurableFs;
 
 use crate::local_storage_service::LocalStorageService;
 use crate::recording_finalizer::RecordingFinalizer;
@@ -468,9 +471,10 @@ impl SelfUpdate {
     /// The once-per-run start-up work, all local: a swap that failed after
     /// the last run quit for it is reported now (the helper relaunched the
     /// previous version and left the reason behind; this is the first moment
-    /// anyone can show it), and the downloads and staged installs earlier
-    /// runs left behind are swept ([`files::sweep_stale_downloads`]).
-    /// Blocking: off the UI thread.
+    /// anyone can show it), the downloads and staged installs earlier
+    /// runs left behind are swept ([`files::sweep_stale_downloads`]), and what
+    /// a finished swap left beside the app is cleared away
+    /// ([`files::clear_finished_swaps`]). Blocking: off the UI thread.
     pub fn startup(&self) {
         if self.inner.started_up.swap(true, Ordering::SeqCst) {
             return;
@@ -479,6 +483,7 @@ impl SelfUpdate {
             return;
         };
         files::sweep_stale_downloads(&updates);
+        files::clear_finished_swaps(&updates, &SystemDurableFs);
         let Some(reason) = files::take_install_failure(&updates) else {
             return;
         };

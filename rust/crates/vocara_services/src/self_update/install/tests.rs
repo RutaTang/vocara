@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::*;
+use crate::self_update::files::clear_finished_swaps;
 
 fn identity(identifier: &str, team: &str) -> SigningIdentity {
     SigningIdentity {
@@ -482,47 +483,43 @@ fn quoting_keeps_every_byte_as_written() {
     }
 }
 
-fn plan_for<'a>(paths: &'a [PathBuf; 7]) -> SwapPlan<'a> {
-    SwapPlan {
+const UPDATES: &str = "/Users/me/Library/Application Support/com.rutatang.vocara/updates";
+
+/// The script of a swap of `target`, whose places are named as the note
+/// names them.
+fn script_for(target: &Path) -> OsString {
+    let updates = Path::new(UPDATES);
+    let places = SwapPlaces::of(updates, "1-0", target.to_path_buf());
+    swap_script(&SwapPlan {
         pid: 4242,
-        staged_app: &paths[0],
-        staging: &paths[1],
-        target: &paths[2],
-        log: &paths[3],
-        failed_marker: &paths[4],
-        opener: &paths[5],
-        copier: &paths[6],
+        staging: &updates.join("stage-1-0"),
+        places: &places,
+        log: &updates.join(INSTALL_LOG),
+        failed_marker: &updates.join(INSTALL_FAILED_MARKER),
+        opener: Path::new(OPENER),
         wait_ticks: EXIT_WAIT_TICKS,
-    }
+    })
 }
 
 /// The helper's text: its PATH pinned, every tool by absolute path, every
 /// path single-quoted, the wait bounded, and no file it runs from.
 #[test]
 fn the_swap_script_pins_its_tools_and_quotes_every_path() {
-    let paths = [
-        PathBuf::from("/Users/me/Library/Application Support/com.rutatang.vocara/updates/stage-1-0/vocara.app"),
-        PathBuf::from("/Users/me/Library/Application Support/com.rutatang.vocara/updates/stage-1-0"),
-        PathBuf::from("/Applications/vocara.app"),
-        PathBuf::from("/Users/me/Library/Application Support/com.rutatang.vocara/updates/update.log"),
-        PathBuf::from("/Users/me/Library/Application Support/com.rutatang.vocara/updates/last-update-failed"),
-        PathBuf::from(OPENER),
-        PathBuf::from(COPIER),
-    ];
-    let script = swap_script(&plan_for(&paths)).into_string().unwrap();
+    let script = script_for(Path::new("/Applications/vocara.app"));
+    let script = script.into_string().unwrap();
     assert!(script.starts_with("set -u\nPATH=/usr/bin:/bin:/usr/sbin:/sbin\nexport PATH\n"));
     assert!(!script.starts_with("#!"), "an argument, never a file");
     for line in [
         "TARGET='/Applications/vocara.app'\n",
+        "NEW='/Applications/vocara.app.new-1-0'\n",
+        "PREVIOUS='/Applications/vocara.app.bak-1-0'\n",
         "STAGING='/Users/me/Library/Application Support/com.rutatang.vocara/updates/stage-1-0'\n",
         "OPENER='/usr/bin/open'\n",
-        "COPIER='/usr/bin/ditto'\n",
         "while kill -0 4242 2>/dev/null; do\n",
         &format!("if [ \"$i\" -ge {EXIT_WAIT_TICKS} ]; then\n"),
         "fail \"Vocara did not quit, so the update was not applied\"\n",
-        "BACKUP=\"$TARGET.bak-$$\"\n",
-        "if ! \"$COPIER\" \"$STAGED\" \"$NEW\" 2>>\"$LOG\"; then\n",
-        "fail \"couldn\u{2019}t copy the new version into place; nothing was changed\"\n",
+        "if ! /bin/mv \"$NEW\" \"$TARGET\" 2>>\"$LOG\"; then\n",
+        "fail \"couldn\u{2019}t put the new version in place; the previous version was restored\"\n",
     ] {
         assert!(script.contains(line), "missing {line:?} in\n{script}");
     }
@@ -544,38 +541,78 @@ fn the_swap_script_pins_its_tools_and_quotes_every_path() {
 #[test]
 fn the_swap_script_keeps_a_paths_bytes() {
     let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/Applications/voc\xffara.app"));
-    let paths = [
-        PathBuf::from("/s/vocara.app"),
-        PathBuf::from("/s"),
-        odd,
-        PathBuf::from("/l"),
-        PathBuf::from("/f"),
-        PathBuf::from(OPENER),
-        PathBuf::from(COPIER),
-    ];
-    let script = swap_script(&plan_for(&paths));
+    let script = script_for(&odd);
     let bytes = script.as_bytes();
-    let wanted = b"TARGET='/Applications/voc\xffara.app'\n";
-    assert!(bytes.windows(wanted.len()).any(|w| w == wanted));
+    for wanted in [
+        b"TARGET='/Applications/voc\xffara.app'\n".as_slice(),
+        b"NEW='/Applications/voc\xffara.app.new-1-0'\n",
+    ] {
+        assert!(bytes.windows(wanted.len()).any(|w| w == wanted));
+    }
 }
 
-/// Writes an executable shell script.
+/// Writes an executable shell script, from a process of its own: written
+/// here, it would for a moment be open in whatever another test's thread
+/// starts just then, and what is open for writing cannot be run.
 fn write_script(path: &Path, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let written = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "printf '%s\\n' '#!/bin/sh' \"$1\" > \"$0\" && chmod 755 \"$0\"",
+        ])
+        .args([path.as_os_str(), body.as_ref()])
+        .status()
+        .unwrap();
+    assert!(written.success());
 }
 
-/// A private fixture for running the real swap script: an installed app, a
-/// staged update, and a recorder standing in for `open`.
+/// The drive, as far as the swap asks it to keep anything: each flush, with
+/// the version in the installed app's place at the time.
+#[derive(Default)]
+struct Drive {
+    flushed: std::sync::Mutex<Vec<(PathBuf, Option<String>)>>,
+    target: PathBuf,
+    fails: bool,
+}
+
+impl Drive {
+    fn note(&self, path: &Path) {
+        let mut flushed = self.flushed.lock().unwrap();
+        flushed.push((path.to_path_buf(), version_of(&self.target)));
+    }
+}
+
+impl DurableFs for Drive {
+    fn fsync_dir(&self, path: &Path) {
+        self.note(path);
+    }
+
+    fn fsync_tree(&self, dir: &Path) -> std::io::Result<()> {
+        assert_eq!(version_of(dir).as_deref(), Some("new"), "whole by then");
+        self.note(dir);
+        if self.fails {
+            return Err(std::io::ErrorKind::StorageFull.into());
+        }
+        Ok(())
+    }
+}
+
+fn version_of(app: &Path) -> Option<String> {
+    std::fs::read_to_string(app.join("Contents/version")).ok()
+}
+
+/// A private fixture for running a real swap: an installed app, a staged
+/// update, and a recorder standing in for `open`.
 pub(super) struct SwapFixture {
     _dir: tempfile::TempDir,
-    pub(super) root: PathBuf,
-    pub(super) target: PathBuf,
-    pub(super) staging: PathBuf,
-    pub(super) staged: PathBuf,
+    root: PathBuf,
+    updates: PathBuf,
+    target: PathBuf,
+    staging: PathBuf,
+    staged: PathBuf,
     opener: PathBuf,
     copier: PathBuf,
+    drive: Drive,
 }
 
 impl SwapFixture {
@@ -585,7 +622,8 @@ impl SwapFixture {
         let target = root.join("Applications/vocara.app");
         std::fs::create_dir_all(target.join("Contents")).unwrap();
         std::fs::write(target.join("Contents/version"), "old").unwrap();
-        let staging = root.join("updates/stage-1-0");
+        let updates = root.join("updates");
+        let staging = updates.join("stage-1-0");
         let staged = staging.join("vocara.app");
         std::fs::create_dir_all(staged.join("Contents")).unwrap();
         std::fs::write(staged.join("Contents/version"), "new").unwrap();
@@ -603,75 +641,112 @@ impl SwapFixture {
             write_script(&copier, "exec /bin/cp -R \"$1\" \"$2\"");
             copier
         };
+        let drive = Drive {
+            target: target.clone(),
+            ..Drive::default()
+        };
         SwapFixture {
             _dir: dir,
             root,
+            updates,
             target,
             staging,
             staged,
             opener,
             copier,
+            drive,
         }
     }
 
-    /// Runs the script to completion against a pid that has already exited
-    /// (or `pid`, when given), returning bash's exit status.
-    pub(super) fn run(&self, pid: Option<u32>, ticks: u32) -> std::process::ExitStatus {
-        let pid = pid.unwrap_or_else(|| {
-            let mut child = Command::new("/usr/bin/true").spawn().unwrap();
-            let id = child.id();
-            child.wait().unwrap();
-            id
-        });
-        let plan = SwapPlan {
+    /// Starts the swap for a Vocara of `pid`.
+    fn start(&self, pid: u32, clear_to_swap: bool) -> Result<SwapHelper, String> {
+        let swap = Swap {
             pid,
             staged_app: &self.staged,
             staging: &self.staging,
             target: &self.target,
-            log: &self.root.join("update.log"),
-            failed_marker: &self.root.join("failed"),
+            updates: &self.updates,
             opener: &self.opener,
             copier: &self.copier,
-            wait_ticks: ticks,
         };
-        let script = swap_script(&plan);
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(Command::new("/bin/bash").arg("-c").arg(script).status());
-        });
-        // A hang detector, not a speed bound: macOS assesses the fixture's
-        // fresh scripts the first time they run, which on a busy runner
-        // takes seconds.
-        rx.recv_timeout(std::time::Duration::from_secs(90))
-            .expect("the swap script hung")
-            .unwrap()
+        start_swap(&swap, &self.drive, &|| clear_to_swap)
     }
 
-    pub(super) fn version(&self) -> Option<String> {
-        std::fs::read_to_string(self.target.join("Contents/version")).ok()
+    /// Runs the whole swap for a Vocara that has exited, returning its
+    /// helper's exit status.
+    fn swap(&self) -> std::process::ExitStatus {
+        ended(self.start(exited(), true).unwrap().helper)
     }
 
-    pub(super) fn opened(&self) -> String {
+    /// Runs the helper's script alone, the new version beside the app as
+    /// `start_swap` puts it, for `pid`, which it waits for `ticks` long.
+    fn run_script(&self, pid: u32, ticks: u32) -> std::process::ExitStatus {
+        let places =
+            SwapPlaces::claim(&self.updates, &self.staging, &self.target, &self.drive).unwrap();
+        copy_beside(&self.staged, &places.new, &self.copier, &self.drive).unwrap();
+        self.close_applications();
+        ended(
+            spawn_swap_helper(&SwapPlan {
+                pid,
+                staging: &self.staging,
+                places: &places,
+                log: &self.updates.join(INSTALL_LOG),
+                failed_marker: &self.updates.join(INSTALL_FAILED_MARKER),
+                opener: &self.opener,
+                wait_ticks: ticks,
+            })
+            .unwrap(),
+        )
+    }
+
+    /// For [`Self::run_script`] of a fixture named "closed": nobody may move
+    /// anything in the installed app's folder.
+    fn close_applications(&self) {
+        use std::os::unix::fs::PermissionsExt;
+        if self.root.ends_with("closed") {
+            let closed = std::fs::Permissions::from_mode(0o555);
+            std::fs::set_permissions(self.target.parent().unwrap(), closed).unwrap();
+        }
+    }
+
+    fn version(&self) -> Option<String> {
+        version_of(&self.target)
+    }
+
+    fn opened(&self) -> String {
         std::fs::read_to_string(self.root.join("opened.txt")).unwrap_or_default()
     }
 
-    pub(super) fn failure(&self) -> Option<String> {
-        std::fs::read_to_string(self.root.join("failed")).ok()
+    fn failure(&self) -> Option<String> {
+        std::fs::read_to_string(self.updates.join(INSTALL_FAILED_MARKER)).ok()
     }
 
-    pub(super) fn log(&self) -> String {
-        std::fs::read_to_string(self.root.join("update.log")).unwrap_or_default()
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.updates.join(INSTALL_LOG)).unwrap_or_default()
     }
 
-    /// What the swap left beside the app: a backup, or a copy of the new
-    /// version.
-    pub(super) fn leftovers(&self) -> Vec<PathBuf> {
-        std::fs::read_dir(self.target.parent().unwrap())
+    /// The versions of what is beside the app, by the end of their names.
+    fn beside(&self) -> Vec<(String, Option<String>)> {
+        let mut beside: Vec<_> = std::fs::read_dir(self.target.parent().unwrap())
             .unwrap()
             .flatten()
             .map(|e| e.path())
             .filter(|path| *path != self.target)
-            .collect()
+            .map(|path| {
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                (
+                    name.trim_start_matches("vocara.app.").to_string(),
+                    version_of(&path),
+                )
+            })
+            .collect();
+        beside.sort();
+        beside
+    }
+
+    /// Whether the note of what the swap put beside the app is there.
+    fn noted(&self) -> bool {
+        self.updates.join("swap-1-0").exists()
     }
 }
 
@@ -685,21 +760,60 @@ impl Drop for SwapFixture {
     }
 }
 
+/// The id of a process that is gone.
+fn exited() -> u32 {
+    let mut child = Command::new("/usr/bin/true").spawn().unwrap();
+    let id = child.id();
+    child.wait().unwrap();
+    id
+}
+
+/// The helper's exit status, once it ends.
+fn ended(mut helper: Child) -> std::process::ExitStatus {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(helper.wait()));
+    // A hang detector, not a speed bound: macOS assesses the fixture's
+    // fresh scripts the first time they run, which on a busy runner
+    // takes seconds.
+    rx.recv_timeout(std::time::Duration::from_secs(90))
+        .expect("the swap script hung")
+        .unwrap()
+}
+
+fn beside(what: &str, version: &str) -> (String, Option<String>) {
+    (format!("{what}-1-0"), Some(version.to_string()))
+}
+
 /// The happy path, executed for real: the new bundle replaces the old, the
-/// backup and the staging directory are gone, and the NEW app is opened.
+/// staging directory is gone, and the NEW app is opened, which then clears
+/// the previous one away. What a power cut may find is on the drive before
+/// anything counts on it: the note before the copy, the copy before the
+/// swap, and the swap before the previous version goes.
 #[test]
-fn the_swap_script_installs_the_staged_copy_and_relaunches_it() {
+fn a_swap_installs_the_staged_copy_and_relaunches_it() {
     let fx = SwapFixture::new("ok");
-    assert!(fx.run(None, 50).success(), "{}", fx.log());
+    assert!(fx.swap().success(), "{}", fx.log());
     assert_eq!(fx.version().as_deref(), Some("new"));
     assert!(!fx.staging.exists(), "the staging directory must be pruned");
-    assert!(
-        fx.leftovers().is_empty(),
-        "the backup and the copy must be gone"
-    );
     assert_eq!(fx.failure(), None);
     assert_eq!(fx.opened(), format!("{}\n", fx.target.display()));
     assert!(fx.log().contains("installed"), "{}", fx.log());
+    // Until the new one has started, and so can.
+    assert_eq!(fx.beside(), [beside("bak", "old")]);
+
+    clear_finished_swaps(&fx.updates, &fx.drive);
+    assert_eq!(fx.beside(), []);
+    assert!(!fx.noted());
+    assert_eq!(fx.version().as_deref(), Some("new"));
+    let old = || Some("old".to_string());
+    assert_eq!(
+        *fx.drive.flushed.lock().unwrap(),
+        [
+            (fx.updates.clone(), old()),
+            (fx.root.join("Applications/vocara.app.new-1-0"), old()),
+            (fx.root.join("Applications"), Some("new".to_string())),
+        ]
+    );
 }
 
 /// Every path reaches the script single-quoted: an install and a staging
@@ -709,96 +823,135 @@ fn the_swap_script_installs_the_staged_copy_and_relaunches_it() {
 #[test]
 fn paths_with_quotes_and_shell_characters_swap_as_named() {
     let fx = SwapFixture::new("it's \"odd\" $HOME `id` & ;");
-    assert!(fx.run(None, 50).success(), "{}", fx.log());
+    assert!(fx.swap().success(), "{}", fx.log());
     assert_eq!(fx.version().as_deref(), Some("new"));
     assert!(!fx.staging.exists());
-    assert!(fx.leftovers().is_empty());
     assert_eq!(fx.failure(), None);
     assert_eq!(
         fx.opened(),
         format!("{}\n", fx.target.display()),
         "the opener must get the path as one argument, verbatim"
     );
+    clear_finished_swaps(&fx.updates, &fx.drive);
+    assert_eq!(fx.beside(), []);
 }
 
-/// The copy fails: the old app stays where it is, is RELAUNCHED (Vocara
-/// already quit for this), and the reason is left for it to report.
+/// A copy that fails, or does not reach the drive, or an update canceled
+/// after it, is over while Vocara still runs: no helper starts, and nothing
+/// is left beside the app.
 #[test]
-fn a_failed_copy_keeps_and_relaunches_the_previous_version() {
-    let fx = SwapFixture::new("copy");
-    std::fs::remove_dir_all(&fx.staged).unwrap(); // nothing to copy
-    assert!(!fx.run(None, 50).success());
+fn a_swap_that_cannot_start_says_why_and_leaves_nothing() {
+    let mut fx = SwapFixture::new("copy");
+    let half = fx.root.join("half-ditto.sh");
+    write_script(
+        &half,
+        "/bin/mkdir -p \"$2/Contents\"\necho 'No space left on device' >&2\nexit 1",
+    );
+    let whole = std::mem::replace(&mut fx.copier, half);
+    let err = fx.start(exited(), true).unwrap_err();
+    assert_eq!(
+        err,
+        "couldn\u{2019}t copy the new version into place: No space left on device"
+    );
+    assert_eq!((fx.beside(), fx.noted()), (vec![], false));
+
+    fx.copier = whole;
+    fx.drive.fails = true;
+    let err = fx.start(exited(), true).unwrap_err();
+    assert!(err.contains("copy the new version into place"), "{err}");
+    assert_eq!((fx.beside(), fx.noted()), (vec![], false));
+
+    fx.drive.fails = false;
+    let err = fx.start(exited(), false).unwrap_err();
+    assert!(err.contains("canceled"), "{err}");
+    assert_eq!((fx.beside(), fx.noted()), (vec![], false));
     assert_eq!(fx.version().as_deref(), Some("old"));
-    assert!(fx.leftovers().is_empty());
+    assert_eq!(fx.opened(), "");
+}
+
+/// Vocara is cut short in the middle of the copy (a power cut, a crash):
+/// the installed app still opens, and a later launch clears the half copy
+/// away, once the staging directory of the swap is gone.
+#[test]
+fn a_swap_cut_short_in_the_copy_leaves_the_app_whole_and_no_litter_for_good() {
+    let fx = SwapFixture::new("cut");
+    let places = SwapPlaces::claim(&fx.updates, &fx.staging, &fx.target, &fx.drive).unwrap();
+    std::fs::create_dir_all(places.new.join("Contents")).unwrap();
+    assert_eq!(fx.version().as_deref(), Some("old"));
+
+    clear_finished_swaps(&fx.updates, &fx.drive);
+    assert_eq!(fx.beside(), [("new-1-0".to_string(), None)], "still at it");
+
+    std::fs::remove_dir_all(&fx.staging).unwrap();
+    clear_finished_swaps(&fx.updates, &fx.drive);
+    assert_eq!((fx.beside(), fx.noted()), (vec![], false));
+    assert_eq!(fx.version().as_deref(), Some("old"));
+}
+
+/// Only what a swap noted goes: an app the user keeps under such a name
+/// stays, and so does everything while no app is in the installed one's
+/// place, which a cut between the two renames leaves so.
+#[test]
+fn only_what_a_swap_put_beside_the_app_is_cleared_away() {
+    let fx = SwapFixture::new("theirs");
+    let applications = fx.target.parent().unwrap();
+    for name in ["vocara.app.bak-7-0", "vocara.app.bak-1", "vocara.app.new"] {
+        std::fs::create_dir_all(applications.join(name)).unwrap();
+    }
+    assert!(fx.swap().success(), "{}", fx.log());
+    std::fs::rename(&fx.target, applications.join("vocara.app.new-1-0")).unwrap();
+    let all = fx.beside();
+    assert_eq!(all.len(), 5, "{all:?}");
+    clear_finished_swaps(&fx.updates, &fx.drive);
+    assert_eq!(fx.beside(), all, "no app: these are all there is of it");
+
+    std::fs::create_dir_all(&fx.target).unwrap();
+    clear_finished_swaps(&fx.updates, &fx.drive);
+    let left: Vec<String> = fx.beside().into_iter().map(|(name, _)| name).collect();
+    assert_eq!(left, ["bak-1", "bak-7-0", "new"]);
+
+    // Nor is such an app written over, or taken for the swap's own.
+    std::fs::create_dir_all(&fx.staging).unwrap();
+    std::fs::create_dir_all(applications.join("vocara.app.new-1-0")).unwrap();
+    let err = fx.start(exited(), true).unwrap_err();
+    assert!(err.contains("vocara.app.new-1-0 is in the"), "{err}");
+    assert!(applications.join("vocara.app.new-1-0").exists());
+}
+
+/// The new version cannot take the app's place: the previous one goes back,
+/// is RELAUNCHED (Vocara already quit for this), and the reason is left for
+/// it to report.
+#[test]
+fn a_failed_swap_restores_and_relaunches_the_previous_version() {
+    let fx = SwapFixture::new("gone");
+    let places = SwapPlaces::claim(&fx.updates, &fx.staging, &fx.target, &fx.drive).unwrap();
+    // Nothing at `new` to rename.
+    let helper = spawn_swap_helper(&SwapPlan {
+        pid: exited(),
+        staging: &fx.staging,
+        places: &places,
+        log: &fx.updates.join(INSTALL_LOG),
+        failed_marker: &fx.updates.join(INSTALL_FAILED_MARKER),
+        opener: &fx.opener,
+        wait_ticks: 50,
+    });
+    assert!(!ended(helper.unwrap()).success());
+    assert_eq!(fx.version().as_deref(), Some("old"));
+    assert_eq!(fx.beside(), []);
     assert!(!fx.staging.exists());
     assert_eq!(fx.opened(), format!("{}\n", fx.target.display()));
     // As Home's banner shows it, the curly apostrophe through the shell.
     assert_eq!(
         fx.failure().as_deref(),
-        Some("couldn\u{2019}t copy the new version into place; nothing was changed\n")
+        Some("couldn\u{2019}t put the new version in place; the previous version was restored\n")
     );
-    // The log says why: the copier's own complaint about the missing source.
+    // The log says why: mv's own complaint about what it cannot find.
     let log = fx.log();
     assert!(
         log.lines()
-            .any(|l| l.contains(&*fx.staged.to_string_lossy()) && !l.contains("update failed")),
+            .any(|l| l.contains("vocara.app.new-1-0") && !l.contains("update failed")),
         "{log}"
     );
-}
-
-/// The helper is cut short in the middle of the copy (a power cut, a
-/// log-out): the installed app still opens. It was moved aside before the
-/// copy, so all there was under its name was half of the new one.
-#[test]
-fn a_swap_cut_short_in_the_copy_leaves_the_installed_app_whole() {
-    let mut fx = SwapFixture::new("cut");
-    let copier = fx.root.join("cut-ditto.sh");
-    write_script(&copier, "/bin/mkdir -p \"$2/Contents\"\nkill -9 $PPID");
-    fx.copier = copier;
-    assert!(!fx.run(None, 50).success());
-    assert_eq!(fx.version().as_deref(), Some("old"));
-    assert_eq!(fx.opened(), "", "the helper is gone");
-}
-
-/// The copy fails halfway and leaves a half copy `rm` cannot fully remove
-/// (a folder it may not write): it stays beside the app, and the log says
-/// where.
-#[test]
-fn a_half_copy_that_cannot_be_removed_stays_out_of_the_apps_way() {
-    use std::os::unix::fs::PermissionsExt;
-    if root() {
-        eprintln!("skipped: root removes what a read-only folder holds");
-        return;
-    }
-    let mut fx = SwapFixture::new("half");
-    let copier = fx.root.join("half-ditto.sh");
-    write_script(
-        &copier,
-        "/bin/mkdir -p \"$2/Contents/locked\" && : > \"$2/Contents/locked/half\" \
-         && /bin/chmod 555 \"$2/Contents/locked\"\nexit 1",
-    );
-    fx.copier = copier;
-    assert!(!fx.run(None, 50).success());
-    let halves = fx.leftovers();
-    for half in &halves {
-        let _ = std::fs::set_permissions(
-            half.join("Contents/locked"),
-            std::fs::Permissions::from_mode(0o755),
-        );
-    }
-    assert_eq!(fx.version().as_deref(), Some("old"), "{}", fx.log());
-    assert!(!fx.target.join("Contents/locked").exists());
-    assert_eq!(halves.len(), 1, "the half copy alone: {halves:?}");
-    assert!(!fx.staging.exists());
-    assert_eq!(fx.opened(), format!("{}\n", fx.target.display()));
-    assert!(
-        fx.failure()
-            .is_some_and(|f| f.contains("nothing was changed")),
-        "{:?}",
-        fx.failure()
-    );
-    let left = format!("left the incomplete copy at {}", halves[0].display());
-    assert!(fx.log().contains(&left), "{}", fx.log());
 }
 
 /// The installed app cannot even be moved aside: nothing changes, the old
@@ -809,16 +962,8 @@ fn an_unmovable_install_is_left_alone_and_relaunched() {
         eprintln!("skipped: root may move out of a read-only folder");
         return;
     }
-    let mut fx = SwapFixture::new("mv");
-    // The folder closes once the copy is in it, so that the move is what
-    // fails.
-    let copier = fx.root.join("closing-ditto.sh");
-    write_script(
-        &copier,
-        "/bin/cp -R \"$1\" \"$2\" && /bin/chmod 555 \"$(dirname \"$2\")\"",
-    );
-    fx.copier = copier;
-    assert!(!fx.run(None, 50).success());
+    let fx = SwapFixture::new("closed");
+    assert!(!fx.run_script(exited(), 50).success());
     assert_eq!(fx.version().as_deref(), Some("old"));
     assert!(!fx.staging.exists());
     assert_eq!(fx.opened(), format!("{}\n", fx.target.display()));
@@ -832,12 +977,12 @@ fn an_unmovable_install_is_left_alone_and_relaunched() {
     );
 }
 
-/// A Vocara that never exits is never swapped out from under itself, and no
-/// second copy is opened next to it.
+/// A Vocara that never exits is never swapped out from under itself, no
+/// second copy is opened next to it, and the new one goes.
 #[test]
 fn a_vocara_that_does_not_quit_is_not_swapped() {
     let fx = SwapFixture::new("alive");
-    assert!(!fx.run(Some(std::process::id()), 3).success());
+    assert!(!fx.run_script(std::process::id(), 3).success());
     assert_eq!(fx.version().as_deref(), Some("old"));
     assert_eq!(
         fx.opened(),
@@ -845,5 +990,29 @@ fn a_vocara_that_does_not_quit_is_not_swapped() {
         "nothing may be opened next to a running Vocara"
     );
     assert!(!fx.staging.exists());
+    assert_eq!(fx.beside(), []);
     assert!(fx.failure().is_some_and(|f| f.contains("did not quit")));
+}
+
+/// Called off while Vocara runs, the helper swaps nothing when it exits
+/// after all, and leaves nothing.
+#[test]
+fn a_swap_called_off_ends_its_helper_and_leaves_nothing() {
+    let fx = SwapFixture::new("off");
+    // The Vocara it waits for.
+    let mut vocara = Command::new("/bin/sleep").arg("600").spawn().unwrap();
+    let helper = fx.start(vocara.id(), true).unwrap();
+    assert_eq!(fx.beside(), [beside("new", "new")]);
+    let pid = helper.helper.id();
+    std::fs::write(fx.updates.join(INSTALL_FAILED_MARKER), "did not quit").unwrap();
+    helper.call_off();
+    // SAFETY: signal 0 sends nothing; it asks whether the process exists.
+    let there = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
+    assert!(!there, "nobody waits for Vocara any more");
+    vocara.kill().unwrap();
+    vocara.wait().unwrap();
+    assert_eq!(fx.version().as_deref(), Some("old"));
+    assert_eq!((fx.beside(), fx.noted()), (vec![], false));
+    assert!(!fx.staging.exists());
+    assert_eq!((fx.failure(), fx.opened()), (None, String::new()));
 }

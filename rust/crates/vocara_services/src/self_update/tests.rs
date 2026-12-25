@@ -637,6 +637,25 @@ fn startup_reports_a_failed_swap_once() {
     assert!(!updates.join(files::INSTALL_FAILED_MARKER).exists());
 }
 
+/// The version a good swap put in place clears the previous one away. The
+/// note that says where it is was written by that previous version: its name
+/// and what it holds cannot change from one release to the next.
+#[test]
+fn startup_clears_away_the_previous_version() {
+    let fx = fixture(FakeTransport::serving(b""));
+    let updates = fx.updates.path().join("updates");
+    let app = fx.updates.path().join("Applications/vocara.app");
+    let previous = fx.updates.path().join("Applications/vocara.app.bak-4242-1");
+    for dir in [&updates, &app, &previous.join("Contents")] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(updates.join("swap-4242-1"), app.to_str().unwrap()).unwrap();
+    fx.service.startup();
+    assert!(app.exists());
+    assert!(!previous.exists());
+    assert!(!updates.join("swap-4242-1").exists());
+}
+
 #[test]
 fn a_removed_listener_hears_nothing_more() {
     let fx = fixture(FakeTransport::serving(b""));

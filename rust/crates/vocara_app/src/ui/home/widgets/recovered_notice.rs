@@ -44,10 +44,10 @@ fn told_alone(one: &SetAside, now: &DateTime) -> String {
         }
         (Recorded::Example, None) => "an example you recorded".to_string(),
     };
-    let why = match (one.homeless, &one.title) {
+    let why = match (one.homeless, one.made_as) {
         (false, _) => "couldn\u{2019}t recover it afterward",
-        (true, Some(_)) => "that technique is no longer in your library",
-        (true, None) => "its technique isn\u{2019}t in your library",
+        (true, Recorded::Take) => "its song isn\u{2019}t in your library",
+        (true, Recorded::Example) => "its technique isn\u{2019}t in your library",
     };
     format!(
         "Vocara closed before {what} ({when}) was saved, and {why}. The recording is kept in \
@@ -116,9 +116,14 @@ mod tests {
         );
         for (example, says) in [
             (
-                kept(Recorded::Example, Some("Twang"), true, 24),
-                "the example you recorded for “Twang” (Nov 24, 9:05) was saved, and that \
-                 technique is no longer in your library.",
+                kept(Recorded::Example, Some("Twang"), false, 24),
+                "the example you recorded for “Twang” (Nov 24, 9:05) was saved, and couldn’t \
+                 recover it afterward.",
+            ),
+            (
+                kept(Recorded::Take, None, true, 24),
+                "a take you recorded (Nov 24, 9:05) was saved, and its song isn’t in your \
+                 library.",
             ),
             (
                 kept(Recorded::Example, None, true, 24),
