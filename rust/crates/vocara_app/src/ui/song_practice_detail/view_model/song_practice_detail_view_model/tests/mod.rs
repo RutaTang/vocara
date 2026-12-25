@@ -24,6 +24,7 @@ mod structural;
 mod take_flow;
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -43,7 +44,9 @@ use vocara_model::models::voice_metrics::VoiceMetrics;
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_services::app_settings_service::{AppSettingsService, DeviceQueries};
 use vocara_services::audio_dsp::AnalysisParams;
-use vocara_services::audio_edit_service::{AudioEditError, AudioEdits, SplitPaths};
+use vocara_services::audio_edit_service::{
+    AudioEditError, AudioEditService, AudioEdits, SplitPaths,
+};
 use vocara_services::audio_file_service::{AudioFileError, AudioFiles};
 use vocara_services::local_storage_service::LocalStorageService;
 use vocara_services::playback_engine::{
@@ -536,8 +539,11 @@ impl AudioEdits for FakeEdits {
         })
     }
 
-    fn splices(&self, _first: &str, _second: &str) -> bool {
-        !*guard(&self.formats_differ)
+    /// Any two files do, but for the length of a first one a test has
+    /// written, which is asked of the real service.
+    fn splices(&self, first: &str, _second: &str, apart_ms: i64) -> bool {
+        let meets = !Path::new(first).exists() || AudioEditService::splices(first, first, apart_ms);
+        meets && !*guard(&self.formats_differ)
     }
 
     fn concat_wav(

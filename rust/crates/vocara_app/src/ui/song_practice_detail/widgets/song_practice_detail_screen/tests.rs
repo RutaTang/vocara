@@ -375,7 +375,7 @@ impl AudioEdits for FakeEdits {
         })
     }
 
-    fn splices(&self, _: &str, _: &str) -> bool {
+    fn splices(&self, _: &str, _: &str, _: i64) -> bool {
         true
     }
 
