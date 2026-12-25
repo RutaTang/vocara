@@ -111,16 +111,98 @@ fn bus_edits(messages: &[Message]) -> Vec<(String, TrackFx)> {
 #[test]
 fn small_rates_and_times_keep_a_decimal_in_their_readout() {
     // The doubler's 0.6 Hz default read "1 Hz"; a 0.2 ms attack "0 ms".
-    assert_eq!(fx_value_label(0.6, "Hz"), "0.6 Hz");
+    assert_eq!(fx_value_label(0.6, "Hz"), "0.60 Hz");
+    assert_eq!(fx_value_label(4.0, "Hz"), "4.0 Hz");
     assert_eq!(fx_value_label(0.2, "ms"), "0.2 ms");
     assert_eq!(fx_value_label(120.0, "Hz"), "120 Hz");
     assert_eq!(fx_value_label(2500.0, "Hz"), "2.5 kHz");
     assert_eq!(fx_value_label(40.0, "ms"), "40 ms");
     // The other units, with a true minus sign.
     assert_eq!(fx_value_label(4.0, ":1"), "4.0 : 1");
-    assert_eq!(fx_value_label(-18.4, "dB"), "\u{2212}18 dB");
-    assert_eq!(fx_value_label(-0.4, "dB"), "0 dB");
+    assert_eq!(fx_value_label(-18.4, "dB"), "\u{2212}18.4 dB");
+    assert_eq!(fx_value_label(-0.04, "dB"), "0.0 dB");
     assert_eq!(fx_value_label(0.255, ""), "26%");
+}
+
+// The limiter's ceiling read "0 dB" at its default of -0.3 dB, and the
+// doubler's slowest rate, 0.05 Hz, "0.1 Hz".
+#[test]
+fn every_effect_reads_its_defaults_its_presets_and_its_sliders_ends_as_they_are() {
+    // Each slider's label, value, unit and ends, as the panel gives them.
+    let sliders = |fx: &TrackFx| {
+        let (c, d, g) = (fx.comp, fx.de_esser, fx.gate);
+        let (e, s, o, l, r) = (fx.delay, fx.saturation, fx.doubler, fx.limiter, fx.reverb);
+        [
+            ("Threshold", c.threshold_db, "dB", -48.0, 0.0),
+            ("Ratio", c.ratio, ":1", 1.0, 12.0),
+            ("Makeup", c.makeup_db, "dB", 0.0, 18.0),
+            ("Frequency", d.freq, "Hz", 2000.0, 16000.0),
+            ("Threshold", d.threshold_db, "dB", -60.0, 0.0),
+            ("Range", d.range_db, "dB", 0.0, 24.0),
+            ("Threshold", g.threshold_db, "dB", -80.0, 0.0),
+            ("Range", g.range_db, "dB", 0.0, 80.0),
+            ("Attack", g.attack_ms, "ms", 0.1, 50.0),
+            ("Release", g.release_ms, "ms", 10.0, 500.0),
+            ("Time", e.time_ms, "ms", 1.0, 1500.0),
+            ("Feedback", e.feedback, "", 0.0, 0.95),
+            ("Mix", e.mix, "", 0.0, 1.0),
+            ("Drive", s.drive_db, "dB", 0.0, 36.0),
+            ("Mix", s.mix, "", 0.0, 1.0),
+            ("Delay", o.delay_ms, "ms", 1.0, 50.0),
+            ("Depth", o.depth_ms, "ms", 0.0, 20.0),
+            ("Rate", o.rate_hz, "Hz", 0.05, 8.0),
+            ("Mix", o.mix, "", 0.0, 1.0),
+            ("Ceiling", l.ceiling_db, "dB", -12.0, 0.0),
+            ("Release", l.release_ms, "ms", 1.0, 500.0),
+            ("Size", r.room_size, "", 0.0, 1.0),
+            ("Damping", r.damping, "", 0.0, 1.0),
+            ("Mix", r.wet, "", 0.0, 1.0),
+        ]
+    };
+    // The number a readout says.
+    let said = |readout: &str| -> f64 {
+        let number: String = readout
+            .replace('\u{2212}', "-")
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || "-.".contains(*c))
+            .collect();
+        let n: f64 = number.parse().expect(readout);
+        match readout {
+            r if r.contains("kHz") => n * 1000.0,
+            r if r.ends_with('%') => n / 100.0,
+            _ => n,
+        }
+    };
+    let vocal = FxPresets::vocal().into_iter().map(|p| (p.name, p.fx));
+    let reverb = FxPresets::reverb()
+        .into_iter()
+        .map(|p| (p.name, with(|fx| fx.reverb = p.reverb)));
+    for (name, fx) in [("Flat", TrackFx::flat())]
+        .into_iter()
+        .chain(vocal)
+        .chain(reverb)
+    {
+        for (label, value, unit, min, max) in sliders(&fx) {
+            for v in [value, min, max] {
+                let readout = fx_value_label(v, unit);
+                assert!(
+                    (said(&readout) - v).abs() < 1e-9,
+                    "{name}, {label} at {v}: {readout}"
+                );
+            }
+        }
+    }
+    // The widest fit their column.
+    let fx = with(|fx| {
+        fx.gate_on = true;
+        fx.gate.threshold_db = -58.8;
+    });
+    let mut ui = simulator(SIZE, view(track(Some(&fx))));
+    let readout = text_at(&mut ui, "\u{2212}58.8 dB", 0).expect("its readout");
+    assert!(
+        readout.height < 20.0 && readout.width <= 54.0,
+        "{readout:?}"
+    );
 }
 
 #[test]
@@ -443,7 +525,7 @@ fn every_insert_editor_renders_with_its_plugin_on() {
     }
     // The defaults' readouts, in their units.
     assert!(
-        text_at(&mut ui, "0.6 Hz", 0).is_some(),
+        text_at(&mut ui, "0.60 Hz", 0).is_some(),
         "the doubler's rate"
     );
 }

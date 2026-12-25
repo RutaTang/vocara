@@ -1193,10 +1193,13 @@ fn power_toggle<'a>(on: bool, on_tap: Vec<Message>) -> Element<'a, Message> {
     tap(face, on_tap, Some(mouse::Interaction::Pointer))
 }
 
-/// An FX parameter's readout, with a true minus sign. Below 10 Hz or 10 ms
-/// it keeps a decimal: the doubler's rate (0.05–8 Hz) read its 0.6 Hz
-/// default as "1 Hz", and anything under 0.5 as "0 Hz"; the gate's attack
-/// (from 0.1 ms) likewise "0 ms".
+/// An FX parameter's readout, with a true minus sign, never rounded into a
+/// value it is not. Levels read to a tenth of a dB, as the mixer's do: the
+/// limiter's ceiling, -0.3 dB by default, read "0 dB", and the threshold the
+/// same over two steps of its slider. Below 10 Hz or 10 ms it keeps a
+/// decimal, and two below 1 Hz: the doubler's rate (0.05–8 Hz) read its
+/// 0.6 Hz default as "1 Hz", then its 0.05 Hz end as "0.1 Hz"; the gate's
+/// attack (from 0.1 ms) read "0 ms".
 pub fn fx_value_label(v: f64, unit: &str) -> String {
     let fine = |x: f64| {
         if x < 10.0 {
@@ -1207,10 +1210,16 @@ pub fn fx_value_label(v: f64, unit: &str) -> String {
     };
     let label = match unit {
         ":1" => format!("{} : 1", to_string_as_fixed(v, 1)),
-        "dB" => format!("{} dB", v.round() as i64),
+        // Just under zero is zero, not "−0.0".
+        "dB" => format!(
+            "{} dB",
+            to_string_as_fixed((v * 10.0).round() / 10.0 + 0.0, 1)
+        ),
         "Hz" => {
             if v >= 1000.0 {
                 format!("{} kHz", to_string_as_fixed(v / 1000.0, 1))
+            } else if v < 1.0 {
+                format!("{} Hz", to_string_as_fixed(v, 2))
             } else {
                 format!("{} Hz", fine(v))
             }
