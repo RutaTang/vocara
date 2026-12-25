@@ -464,7 +464,7 @@ fn a_double_click_on_a_cards_trash_neither_answers_nor_closes_its_delete_dialog(
         // of its own: a double click has one second.
         app.on_screen();
         let shown = confirm_dialog::testing::shown(t0);
-        let [_, _, on_screen] = confirm_dialog::testing::first_frames(t0);
+        let [.., on_screen] = confirm_dialog::testing::first_frames(t0);
         for (frames, second) in [
             (vec![frame(t0)], t0),
             (shown.to_vec(), on_screen),

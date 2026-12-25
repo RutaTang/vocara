@@ -71,7 +71,7 @@ use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
 use iced::{mouse, window, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
 
-use super::confirm_dialog::{settle, READ_TIME};
+use super::confirm_dialog::{settle, READ};
 use super::last_press::{self, pressed, Pointer, Settle, Shown};
 
 /// `content`, newly in place: it takes no press that would be the second
@@ -93,7 +93,8 @@ pub fn just_placed<'a, M: 'a>(
 /// that open in its place: where it hangs from the pointer, a click on its
 /// first row is taken as soon as it comes, and where it took the place of
 /// another of them, one on a row beside the one picked there as soon as it
-/// has shown for [`READ_TIME`] ([`Settle::holds_in_menu`]).
+/// has shown for as long as a dialog must ([`READ`],
+/// [`Settle::holds_in_menu`]).
 pub fn menu_just_placed<'a, M: 'a>(
     key: impl Hash,
     content: impl Into<Element<'a, M>>,
@@ -270,9 +271,9 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
         let last = last_press::last_click();
         if let Event::Window(window::Event::RedrawRequested(at)) = event {
             let read = if state.replaced {
-                READ_TIME
+                READ
             } else {
-                Duration::ZERO
+                last_press::Read::default()
             };
             let next = state
                 .settle
@@ -657,11 +658,11 @@ mod tests {
         let _ = handled_at(t0 - settle, || {
             window.frame(bar(true), &[press(), release()], t0 - settle)
         });
-        let [first, second, third] = dialog::first_frames(t0);
-        for at in [first, second, third] {
+        let frames = dialog::first_frames(t0);
+        for at in frames {
             let _ = window.frame(bar(false), &[], at);
         }
-        let at = third + 10 * MS;
+        let at = frames[3] + 10 * MS;
         let (_, clicked) = handled_at(at, || {
             window.frame_messages(bar(false), &[press(), release()], at)
         });

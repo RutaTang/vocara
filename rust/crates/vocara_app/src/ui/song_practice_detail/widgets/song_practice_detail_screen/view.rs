@@ -2928,6 +2928,7 @@ mod animations {
             [
                 RedrawRequest::NextFrame,
                 RedrawRequest::NextFrame,
+                RedrawRequest::NextFrame,
                 RedrawRequest::At(t0 + settle),
                 RedrawRequest::NextFrame,
                 RedrawRequest::Wait,

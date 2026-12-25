@@ -2921,7 +2921,8 @@ fn the_note_editor_and_the_picker_come_in_and_go_over_150_ms() {
 /// last, as the app draws its dialogs (its clock is the frames it has
 /// handled, and it handles one once the next is drawn): the editor's first
 /// two frames drew it at nothing and its third barely. It takes a press
-/// once it has shown, from that one, for long enough to be taken in.
+/// once it has shown, from when that one was on screen, for long enough to
+/// be taken in.
 #[test]
 fn the_note_editor_takes_no_press_until_frames_have_shown_it_long_enough_to_read() {
     use crate::ui::core::widgets::animated::testing::{Frames, MS};
@@ -2934,8 +2935,8 @@ fn the_note_editor_takes_no_press_until_frames_have_shown_it_long_enough_to_read
     let t0 = Instant::now() + std::time::Duration::from_secs(1);
     h.screen.editor_motion = DialogMotion::opening(t0);
     let frame = |k: u32| t0 + 16 * k * MS;
-    // No click opened it near where it is clicked.
-    testing::opened_by_a_click(Point::new(5.0, 5.0), t0 - 1000 * MS);
+    // The click that opened it was not near where it is clicked.
+    testing::opened_by_a_click(Point::new(5.0, 5.0), t0 - 30 * MS);
     let cancel = h.find("Cancel").expect("its Cancel").bounds().center();
     let mut window = Frames::new(h.size);
     window.point_at(cancel);
@@ -2943,7 +2944,7 @@ fn the_note_editor_takes_no_press_until_frames_have_shown_it_long_enough_to_read
         IcedEvent::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
         IcedEvent::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
     ];
-    // The first frame that showed it.
+    // When the first frame that showed it was on screen: as the next began.
     let mut shown = None;
     for k in 1..=40 {
         // Frame `k` drawn at the time of frame `k - 2`.
@@ -2962,12 +2963,12 @@ fn the_note_editor_takes_no_press_until_frames_have_shown_it_long_enough_to_read
         assert_eq!(cancelled, read, "a click after frame {}", k - 1);
         if cancelled {
             // The third frame drew it barely, and `READ_TIME` is 13 frames
-            // on from it.
-            assert_eq!(k, 18);
+            // on from the fourth.
+            assert_eq!(k, 19);
             return;
         }
         if card > 0.0 {
-            shown.get_or_insert(frame(k));
+            shown.get_or_insert(frame(k + 1));
         }
     }
     panic!("no click taken");
