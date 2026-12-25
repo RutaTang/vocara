@@ -53,9 +53,10 @@ pub fn saw(event: &Event) {
     HELD.with(|cell| cell.set(held));
 }
 
-/// `content`, each event taken in ([`saw`], and a click and what comes
-/// after it by `last_press::saw`) before any widget or overlay in it has
-/// it: the app's root.
+/// `content`, each event taken in ([`saw`], a click and what comes after it
+/// by `last_press::saw`, and what may take the keyboard out of a field by
+/// `keyboard_back::saw`) before any widget or overlay in it has it: the
+/// app's root.
 pub fn track<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     Element::new(Track {
         content: content.into(),
@@ -145,6 +146,7 @@ impl<M> Widget<M, Theme, Renderer> for Track<'_, M> {
     ) {
         saw(event);
         super::last_press::saw(event, cursor);
+        super::keyboard_back::saw(event);
         self.content.as_widget_mut().update(
             &mut tree.children[0],
             event,
@@ -239,6 +241,7 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for Seen<'_, M> {
     ) {
         saw(event);
         super::last_press::saw(event, cursor);
+        super::keyboard_back::saw(event);
         self.0
             .as_overlay_mut()
             .update(event, layout, cursor, renderer, clipboard, shell);

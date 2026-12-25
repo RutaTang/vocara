@@ -152,21 +152,31 @@ fn runtime() -> tokio::runtime::Runtime {
 /// runtime's blocking pool, as in the app) and returns the messages it
 /// produced. Widget operations (a focus) are dropped.
 pub(crate) fn run_task<M: Send + 'static>(task: Task<M>) -> Vec<M> {
+    run_task_on(task, |_| {})
+}
+
+/// [`run_task`], each widget operation it asks for handed to `operate` as
+/// it does.
+pub(crate) fn run_task_on<M: Send + 'static>(
+    task: Task<M>,
+    mut operate: impl FnMut(Box<dyn iced::advanced::widget::Operation>),
+) -> Vec<M> {
     use iced::futures::StreamExt;
     use iced_test::runtime::Action;
-    let Some(stream) = iced_test::runtime::task::into_stream(task) else {
+    let Some(mut stream) = iced_test::runtime::task::into_stream(task) else {
         return Vec::new();
     };
-    runtime().block_on(
-        stream
-            .filter_map(|action| async move {
-                match action {
-                    Action::Output(m) => Some(m),
-                    _ => None,
-                }
-            })
-            .collect(),
-    )
+    runtime().block_on(async {
+        let mut messages = Vec::new();
+        while let Some(action) = stream.next().await {
+            match action {
+                Action::Output(m) => messages.push(m),
+                Action::Widget(operation) => operate(operation),
+                _ => {}
+            }
+        }
+        messages
+    })
 }
 
 /// Runs `task` on a thread of its own and hands each message over as it is
@@ -197,7 +207,7 @@ pub(crate) fn focused_after<M: Send + 'static>(
     size: iced::Size,
     task: Task<M>,
 ) -> Option<iced::widget::Id> {
-    use iced::advanced::widget::operation::{Focusable, Operation};
+    use iced::advanced::widget::operation::{Focusable, Operation, Outcome};
     use iced::futures::StreamExt;
     use iced::widget::Id;
     use iced_test::runtime::user_interface::{Cache, UserInterface};
@@ -238,8 +248,15 @@ pub(crate) fn focused_after<M: Send + 'static>(
     )
     .expect("a headless renderer");
     let mut ui = UserInterface::build(view, size, Cache::default(), &mut renderer);
-    for mut op in operations {
-        ui.operate(&renderer, op.as_mut());
+    for op in operations {
+        // And what it leads to, as the runtime does.
+        let mut next = Some(op);
+        while let Some(mut op) = next.take() {
+            ui.operate(&renderer, op.as_mut());
+            if let Outcome::Chain(then) = op.finish() {
+                next = Some(then);
+            }
+        }
     }
     let mut focused = Focused(None);
     ui.operate(&renderer, &mut focused);

@@ -12,6 +12,7 @@ use crate::ui::core::motion::Curve;
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, DialogState};
 
 mod click_runs;
+mod keyboard_back;
 
 fn boot(start: Option<&str>) -> App {
     let mut b = Boot::new(AppEnvironment::Dev);

@@ -1226,13 +1226,15 @@ fn cancel_asks_before_discarding_typed_edits() {
     assert_eq!(h.setup.repo.st().base_saves, 0);
 }
 
-// "Keep editing" gives the keyboard back to the field the user was in: the
-// press on Cancel had taken it, and typing after the dialog went nowhere.
-// Before any field was used, the Name field, as the form opened. The app's
-// own question (a Back, a quit: `through_the_app.rs`) answers the same way,
-// through `keep_editing`.
+// "Keep editing" gives the keyboard back to the field that had it
+// (`app/tests/keyboard_back.rs`): the press on Cancel had taken it, and
+// typing after the dialog went nowhere. In a window that has drawn the form
+// anew since, as each here is, and as after a quit asked from Settings over
+// it, to the field last typed in; before any was, to the Name field, as the
+// form opened. The app's own question (a Back, a quit: `through_the_app.rs`)
+// answers the same way, through `keep_editing`.
 #[test]
-fn keep_editing_gives_the_keyboard_back_to_the_field_in_use() {
+fn keep_editing_in_a_form_drawn_anew_goes_on_in_the_field_last_typed_in() {
     use crate::ui::core::widgets::text_field::editor::{Action, Edit};
     let mut h = Harness::loaded(Setup::new(twang(ID, vec![])));
     let keep = |h: &mut Harness| {
