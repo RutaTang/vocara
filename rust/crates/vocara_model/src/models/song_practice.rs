@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use super::audio_fx::ReverbSettings;
+use super::audio_fx::{ReverbSettings, TrackFx, TrackSend, SEND_OFF_DB};
 use super::audio_track::{default_take_color_index, AudioTrack, TAKE_COLORS};
 use super::fx_bus::{FxBus, BUS_COLOR};
 use super::json::{as_map, double, field, list_of, nullable, opt_int, opt_num, opt_str, req_str};
@@ -322,9 +322,109 @@ impl SongPractice {
         max + 1
     }
 
-    /// The end of the latest-finishing lane (its last clip's end) — the minimum
-    /// length the timeline must span so no audio is clipped off the end, and
-    /// the song's length as Home's card and the time display show it.
+    /// Whether the practice's page opens on the Original: it has one, and no
+    /// Accompaniment to play. It opened on the Accompaniment's empty lane, the
+    /// one recording the practice had out of sight and silent.
+    pub fn opens_on_original(&self) -> bool {
+        let plays = |t: &Option<Arc<AudioTrack>>| t.as_ref().is_some_and(|t| t.has_clip());
+        plays(&self.reference) && !plays(&self.accompaniment)
+    }
+
+    /// What the practice's page plays: the backing in use (the Original where
+    /// `original`, else the Accompaniment) and the takes of the
+    /// interpretation shown ([`SongPractice::lists_take`]).
+    fn played_tracks(&self, original: bool) -> impl Iterator<Item = &Arc<AudioTrack>> {
+        let backing = if original {
+            &self.reference
+        } else {
+            &self.accompaniment
+        };
+        backing
+            .iter()
+            .chain(self.vocal_tracks.iter().filter(|t| self.lists_take(t)))
+    }
+
+    /// The song's length as its page's time display and Home's card show it:
+    /// where the last clip of what the page plays ends (the backing in use,
+    /// the Original where `original`, and the interpretation's takes); 0 with
+    /// none. Another interpretation's takes and the other backing, which
+    /// [`SongPractice::content_end_ms`] counts, are neither seen nor heard.
+    pub fn played_end_ms(&self, original: bool) -> i64 {
+        self.played_tracks(original)
+            .map(|t| t.end_ms())
+            .fold(0, i64::max)
+    }
+
+    /// Whether the page has anything to play: a clip on a lane it plays.
+    pub fn plays_anything(&self, original: bool) -> bool {
+        self.played_tracks(original).any(|t| t.has_clip())
+    }
+
+    /// How long the effects ring on after the last clip of what the page
+    /// plays: that long past [`SongPractice::played_end_ms`] nothing more can
+    /// sound. None when a clip's length was never recorded: it plays to its
+    /// file's end, wherever that is.
+    pub fn played_tail_ms(&self, original: bool) -> Option<i64> {
+        /// What a clip's file may run on past its length in whole
+        /// milliseconds, and what a doubler or a filter still holds then.
+        const SETTLE_MS: f64 = 250.0;
+        let mut tail = 0.0_f64;
+        for t in self.played_tracks(original) {
+            if t.clips.iter().any(|c| c.duration_ms <= 0) {
+                return None;
+            }
+            // A backing plays dry, straight to the master.
+            if t.is_backing() || t.muted || !t.has_clip() {
+                continue;
+            }
+            let own = t.fx.as_ref().map_or(0.0, TrackFx::tail_ms);
+            let send = t.fx.as_ref().map_or(SEND_OFF_DB, |fx| fx.send_db);
+            let buses = self.fx_buses.len();
+            let onward = self.onward_tail_ms(send, t.bus_id.as_deref(), &t.sends, buses);
+            tail = tail.max(own + onward);
+        }
+        Some((tail + SETTLE_MS).ceil() as i64)
+    }
+
+    /// How long a channel's sound rings on past its own fader: in the shared
+    /// reverb it sends to, and in the buses it goes through (its output's and
+    /// its sends'), each with its own chain and what it feeds in turn, at
+    /// most `buses` deep.
+    fn onward_tail_ms(
+        &self,
+        send_db: f64,
+        output: Option<&str>,
+        sends: &[TrackSend],
+        buses: usize,
+    ) -> f64 {
+        let room = if send_db > SEND_OFF_DB {
+            self.reverb.unwrap_or_default().tail_ms()
+        } else {
+            0.0
+        };
+        if buses == 0 {
+            return room;
+        }
+        let sent = sends
+            .iter()
+            .filter(|s| s.level_db > SEND_OFF_DB)
+            .map(|s| s.bus_id.as_str());
+        output
+            .into_iter()
+            .chain(sent)
+            .filter_map(|id| self.bus_by_id(Some(id)))
+            .filter(|b| !b.muted)
+            .map(|b| {
+                let output = b.output_bus_id.as_deref();
+                b.fx.tail_ms() + self.onward_tail_ms(b.fx.send_db, output, &b.sends, buses - 1)
+            })
+            .fold(room, f64::max)
+    }
+
+    /// The end of the latest-finishing lane (its last clip's end), shown or
+    /// not: the minimum length the timeline must span so no audio is clipped
+    /// off the end. What the page plays may end before it
+    /// ([`SongPractice::played_end_ms`]).
     pub fn content_end_ms(&self) -> i64 {
         let mut max = self.accompaniment.as_ref().map_or(0, |a| a.end_ms());
         let reference_end = self.reference.as_ref().map_or(0, |r| r.end_ms());

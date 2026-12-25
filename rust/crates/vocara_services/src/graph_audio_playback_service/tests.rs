@@ -1408,3 +1408,85 @@ fn the_mic_recovery_calls_reach_the_engine_and_its_diagnostics_are_drained() {
         "a disposed engine is not asked"
     );
 }
+
+// The page ends playback once the effects have rung out, by the lengths the
+// model works out for them (`tail_ms`): the engine's own reverb and delay are
+// 60 dB down by then, and for the longest of them not long before.
+#[test]
+fn the_engines_reverb_and_delay_ring_out_as_long_as_the_model_says() {
+    use vocara_engine::dsp::delay::{self, DelayNode};
+    use vocara_engine::dsp::reverb::ReverbNode;
+    use vocara_engine::node::{Node, ProcessIo};
+    use vocara_model::models::audio_fx::DelaySettings;
+
+    const FRAMES: usize = 512;
+    /// When what `node` makes of a tenth of a second of noise is last within
+    /// 60 dB of its loudest, in ms after the noise ended.
+    fn rings_for(node: &mut dyn Node, sr: f64, ms: f64) -> f64 {
+        node.prepare(sr, FRAMES);
+        let noise = (sr * 0.1) as usize;
+        let blocks = noise.div_ceil(FRAMES) + (ms * 1.5 * sr / 1000.0) as usize / FRAMES + 1;
+        let mut seed = 1u32;
+        let mut out = Vec::new();
+        for block in 0..blocks {
+            let mut input = [0.0f32; FRAMES * 2];
+            for (i, s) in input.iter_mut().enumerate() {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                if block * FRAMES + i / 2 < noise {
+                    *s = (seed >> 16) as f32 / 65_536.0 - 0.5;
+                }
+            }
+            let mut output = [0.0f32; FRAMES * 2];
+            node.process(&mut ProcessIo {
+                inputs: &[&input],
+                outputs: &mut [&mut output],
+                frames: FRAMES,
+                tl: (block * FRAMES) as i64,
+                sr,
+            });
+            out.extend_from_slice(&output);
+        }
+        let loudest = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        let last = out.iter().rposition(|s| s.abs() > loudest / 1000.0);
+        (last.expect("it sounds") / 2) as f64 / sr * 1000.0 - 100.0
+    }
+
+    for sr in [44_100.0, 48_000.0] {
+        for room_size in [0.0, 0.5, 0.9] {
+            let settings = ReverbSettings {
+                room_size,
+                damping: 0.0,
+                wet: 1.0,
+                width: 1.0,
+            };
+            let said = settings.tail_ms();
+            let mut node = ReverbNode::new(room_size as f32, 0.0, 1.0, 0.0, 1.0);
+            let rang = rings_for(&mut node, sr, said);
+            assert!(
+                rang <= said + 250.0,
+                "room {room_size}: {rang} of {said} ms"
+            );
+            assert!(rang >= said * 0.6, "room {room_size}: {rang} of {said} ms");
+        }
+        for (time_ms, feedback) in [(350.0, 0.0), (250.0, 0.5), (400.0, 0.7)] {
+            let settings = DelaySettings {
+                time_ms,
+                feedback,
+                mix: 1.0,
+            };
+            let said = settings.tail_ms();
+            let mut node = DelayNode::new();
+            for (param, value) in [
+                (delay::param::TIME_MS, time_ms),
+                (delay::param::FEEDBACK, feedback),
+                (delay::param::MIX, 1.0),
+                (delay::param::BYPASS, 0.0),
+            ] {
+                node.set_param(param, value as f32);
+            }
+            let rang = rings_for(&mut node, sr, said);
+            assert!(rang <= said + 250.0, "delay {time_ms}: {rang} of {said} ms");
+            assert!(rang >= said * 0.6, "delay {time_ms}: {rang} of {said} ms");
+        }
+    }
+}

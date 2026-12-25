@@ -36,6 +36,8 @@ use vocara_services::source_separation_service::FakeSourceSeparationService;
 use vocara_services::spectrogram_service::SpectrogramService;
 use vocara_store::repositories::SongPracticeRepository;
 
+use vocara_services::engine::ENGINE_RATE;
+
 /// The tone's rate: Dart's 44.1 kHz where the engine can transcode it, the
 /// engine's own where there is no engine (see the module doc).
 #[cfg(feature = "device")]
@@ -356,6 +358,143 @@ fn a_take_of_several_clips_splits_and_merges_back_as_it_sounded() {
     rig.vm.dispose();
     rig.settle();
     let _ = std::fs::remove_dir_all(persistence.assets().root());
+}
+
+/// Numbers below a bound, the same every run.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+}
+
+/// Writes `frames` of noise as [`write_sine_wav`] writes a tone: no two
+/// stretches of it are alike.
+fn write_noise_wav(path: &Path, frames: u64, rng: &mut Rng) -> PathBuf {
+    let len = u32::try_from(frames * 2).unwrap();
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend((36 + len).to_le_bytes());
+    bytes.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    bytes.extend(ENGINE_RATE.to_le_bytes());
+    bytes.extend((ENGINE_RATE * 2).to_le_bytes());
+    bytes.extend(b"\x02\0\x10\0data");
+    bytes.extend(len.to_le_bytes());
+    for _ in 0..frames {
+        let sample = i16::try_from(rng.below(20_001)).unwrap() - 10_000;
+        bytes.extend(sample.to_le_bytes());
+    }
+    std::fs::write(path, bytes).unwrap();
+    path.to_path_buf()
+}
+
+/// What `takes` play together, from the first of them.
+fn heard_together(takes: &[Arc<AudioTrack>], root: &Path) -> Vec<i32> {
+    let start = |t: &AudioTrack| t.clips.iter().map(|c| c.start_ms).min().unwrap();
+    let origin = takes.iter().map(|t| start(t)).min().unwrap();
+    let mut mix: Vec<i32> = Vec::new();
+    for take in takes {
+        let at = usize::try_from(start(take) - origin).unwrap() * ENGINE_RATE as usize / 1_000;
+        let file = heard(take, root);
+        let samples = file[44..].as_chunks::<2>().0;
+        mix.resize(mix.len().max(at + samples.len()), 0);
+        for (i, sample) in samples.iter().enumerate() {
+            mix[at + i] += i32::from(i16::from_le_bytes(*sample));
+        }
+    }
+    mix
+}
+
+// Lanes of clips of any length, some laid end to end, split anywhere: at
+// where a clip starts or ends, and near it, too. Cut just where a clip on
+// top starts or ends, the one below ended or came back with a click, and
+// a merge kept it, for it could not tell its halves.
+#[test]
+fn any_split_sounds_as_the_take_did_and_so_does_merging_it_again() {
+    let mut rng = Rng(0xfeed_beef_1234);
+    let (mut split_at_all, mut at_edges) = (0, 0);
+    for lane in 0..10 {
+        let tmp = tempfile::tempdir().unwrap();
+        let persistence = Persistence::memory().unwrap();
+        let repo = persistence.song_repo().clone();
+        let (mut rig, practice_id) = open(&persistence, tmp.path());
+        let takes = || {
+            repo.get_practice(&practice_id)
+                .unwrap()
+                .vocal_tracks
+                .clone()
+        };
+        let first = 20_000 + rng.below(28_000);
+        let first = write_noise_wav(&tmp.path().join("0.wav"), first, &mut rng);
+        let started = rig.vm.add_vocal_take(&first.to_string_lossy());
+        rig.take(started.effects);
+        rig.settle();
+        let id = takes()[0].id.clone();
+        for i in 1..2 + rng.below(4) {
+            let frames = 4_000 + rng.below(16_000);
+            let file = write_noise_wav(&tmp.path().join(format!("{i}.wav")), frames, &mut rng);
+            let clips = &takes()[0].clips;
+            let other = &clips[usize::try_from(rng.below(clips.len() as u64)).unwrap()];
+            let at = match rng.below(4) {
+                0 => other.end_ms(),
+                1 => other.start_ms,
+                _ => i64::try_from(rng.below(800)).unwrap(),
+            };
+            rig.call(|vm| {
+                vm.add_clip_to_take(&id, &file.to_string_lossy(), Some(at))
+                    .effects
+            });
+        }
+        let whole = Arc::clone(&takes()[0]);
+        let sound = heard_together(&[Arc::clone(&whole)], tmp.path());
+        let edges: Vec<i64> = whole
+            .clips
+            .iter()
+            .flat_map(|c| [c.start_ms, c.end_ms()])
+            .collect();
+        for _ in 0..6 {
+            let edge = edges[usize::try_from(rng.below(edges.len() as u64)).unwrap()];
+            let near = i64::try_from(rng.below(51)).unwrap() - 25;
+            let cut = match rng.below(4) {
+                0 => i64::try_from(rng.below(1_000)).unwrap(),
+                1 | 2 => edge,
+                _ => (edge + near).max(0),
+            };
+            let what = format!("lane {lane}, {edges:?} split at {cut}");
+            let to = std::time::Duration::from_millis(cut.unsigned_abs());
+            rig.call(|vm| vm.playback_do(|p, _| p.set_position(to)));
+            let offered = rig.vm.offers_split(&takes()[0]);
+            rig.call(|vm| vm.split_track_at_playhead(&id));
+            let halves = takes();
+            assert_eq!(halves.len(), 1 + usize::from(offered), "{what}");
+            if !offered {
+                continue;
+            }
+            split_at_all += 1;
+            at_edges += usize::from(edges.contains(&cut));
+            assert!(heard_together(&halves, tmp.path()) == sound, "{what}");
+            rig.call(|vm| vm.merge_track_down(&id));
+            let merged = takes();
+            assert_eq!(merged.len(), 1, "{what}: {:?}", rig.toasts);
+            // Where three others meet, a clip under them can stay in two:
+            // which ones were its halves is not to be told, and not heard.
+            let meet = edges.iter().filter(|e| **e == cut).count();
+            assert!(
+                merged[0].clips.len() <= whole.clips.len() || meet > 2,
+                "{what}"
+            );
+            assert!(heard_together(&merged, tmp.path()) == sound, "{what}");
+        }
+        rig.vm.dispose();
+        rig.settle();
+        let _ = std::fs::remove_dir_all(persistence.assets().root());
+    }
+    // Enough of them were split at all, and just at an edge.
+    assert!(split_at_all > 10, "{split_at_all}");
+    assert!(at_edges > 5, "{at_edges}");
 }
 
 #[test]

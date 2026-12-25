@@ -470,7 +470,10 @@ fn a_previews_length_is_where_the_last_clip_ends() {
             .expect("a preview")
             .length_ms
     };
-    let audio_ends = |id: &str| f.load(id).aggregate.content_end_ms();
+    let audio_ends = |id: &str| {
+        let p = f.load(id).aggregate;
+        p.played_end_ms(p.opens_on_original())
+    };
     let clip = |name: &str, start_ms: i64, duration_ms: i64| AudioClip {
         start_ms,
         duration_ms,
@@ -541,7 +544,7 @@ fn a_previews_length_is_where_the_last_clip_ends() {
     assert_eq!(b.timeline_duration_ms, 0);
     assert_eq!(length(&b.id), 6000);
     assert_eq!(length(&b.id), audio_ends(&b.id));
-    // The original reaches as far as any lane, though no card draws it.
+    // The Original alone is what the page opens on, and the card draws it.
     let c = f.create("C");
     let c = f.save(&SongPractice {
         reference: Some(Arc::new(AudioTrack {
@@ -552,6 +555,71 @@ fn a_previews_length_is_where_the_last_clip_ends() {
     });
     assert_eq!(length(&c.id), 30_000);
     assert_eq!(length(&c.id), audio_ends(&c.id));
+    let summaries = f.songs.list_practice_summaries().unwrap();
+    let summary = summaries.iter().find(|s| s.id == c.id).expect("C's");
+    assert!(summary.has_reference && !summary.has_accompaniment);
+}
+
+// The card's length took in every interpretation's takes and the Original
+// behind the Accompaniment, neither of which its page opens to play.
+#[test]
+fn a_preview_is_of_what_the_page_opens_to_play() {
+    use vocara_model::models::practice_summary::PreviewSource;
+
+    let f = Fixture::new();
+    let preview = |id: &str| {
+        let all = f.songs.list_practice_previews().unwrap();
+        all.into_iter().find(|p| p.id == id).expect("a preview")
+    };
+    let clip = |name: &str, duration_ms: i64| AudioClip {
+        duration_ms,
+        ..f.clip_with_peaks(name, name.as_bytes(), &[0.5; 10])
+    };
+    let backing = |kind, name: &str, ms| {
+        Some(Arc::new(AudioTrack {
+            clips: vec![clip(name, ms)],
+            ..lane(kind, name)
+        }))
+    };
+    let a = f.create("A");
+    let first = a.versions[0].id.clone();
+    let other = TakeVersion::new(new_id(), "Interpretation 2", d2026());
+    let with_clip = |name: &str, version: &str, ms| AudioTrack {
+        clips: vec![clip(name, ms)],
+        ..take(name, Some(version))
+    };
+    let longer = with_clip("longer", &other.id, 90_000);
+    let longer_id = longer.id.clone();
+    let shown = with_clip("shown", &first, 40_000);
+    let shown_id = shown.id.clone();
+    let mut a = with_takes(&a, vec![longer, shown]);
+    a.versions.push(Arc::new(other));
+    a.reference = backing(AudioTrackKind::Reference, "original", 120_000);
+    a.accompaniment = backing(AudioTrackKind::Accompaniment, "backing", 60_000);
+    let a = f.save(&a);
+    let card = preview(&a.id);
+    assert_eq!(card.length_ms, 60_000, "the Accompaniment's");
+    assert_eq!(
+        (card.source, card.track_id),
+        (Some(PreviewSource::Take), shown_id)
+    );
+    // Only another interpretation has takes: the page opens to play the
+    // backing, and the card shows that.
+    let loaded = f.load(&a.id);
+    let mut left = loaded.aggregate.clone();
+    left.vocal_tracks.retain(|t| t.id == longer_id);
+    f.save_with_base(&left, &loaded.base_hashes).unwrap();
+    let card = preview(&a.id);
+    assert_eq!(card.length_ms, 60_000);
+    assert_eq!(card.source, Some(PreviewSource::Backing));
+    // With no backing either, the page opens to play nothing, but the
+    // practice has a recording: the card shows that one.
+    let loaded = f.load(&a.id);
+    let mut left = loaded.aggregate.clone();
+    (left.accompaniment, left.reference) = (None, None);
+    f.save_with_base(&left, &loaded.base_hashes).unwrap();
+    let card = preview(&a.id);
+    assert_eq!((card.length_ms, card.track_id), (90_000, longer_id));
 }
 
 #[test]

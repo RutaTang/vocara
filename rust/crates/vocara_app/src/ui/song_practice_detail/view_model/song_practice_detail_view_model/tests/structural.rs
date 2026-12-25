@@ -2448,6 +2448,134 @@ fn a_split_cuts_every_clip_under_the_playhead_and_a_merge_joins_them_again() {
     );
 }
 
+// "Add audio clip at playhead" leaves the playhead just where the new clip
+// starts. Cut there, the clip below ended with no fade, a click, and lay in
+// three pieces after a merge.
+#[test]
+fn a_split_where_a_clip_on_top_starts_or_ends_is_cut_clear_of_it() {
+    let lane = || AudioTrack {
+        clips: vec![
+            clip("a", "/pool/a.wav", 0, 6000),
+            clip("punch", "/pool/punch.wav", 1237, 1000),
+        ],
+        notes: vec![note("sung", 1233, None)],
+        ..AudioTrack::new("lane", AudioTrackKind::Vocal, "Take 2", at())
+    };
+    // (playhead, where it is cut, how many clips the first take has)
+    for (playhead, cut, before) in [
+        (1237, 1230, 1),
+        (1236, 1230, 1),
+        (2237, 2244, 2),
+        (2240, 2244, 2),
+        (1230, 1230, 1),
+        (2244, 2244, 2),
+    ] {
+        let (f, mut s) = Fixture::open(Setup {
+            practice: seed_practice(Some(vec![lane()])),
+            ..Setup::default()
+        });
+        set_position(&mut s, playhead);
+        s.act(|vm| vm.split_track_at_playhead("lane"));
+        s.settle();
+        assert_eq!(s.toasts, ["Take split."], "at {playhead}");
+        let stored = f.repo.stored();
+        let (first, second) = (&stored.vocal_tracks[0], &stored.vocal_tracks[1]);
+        assert_eq!(first.clips.len(), before, "at {playhead}");
+        assert_eq!(second.clips[0].start_ms, cut, "at {playhead}");
+        // What lies on the timeline goes by the cut, too.
+        let sung_first = usize::from(1233 < cut);
+        assert_eq!(first.notes.len(), sung_first, "at {playhead}");
+        assert_eq!(second.notes.len(), 1 - sung_first, "at {playhead}");
+    }
+}
+
+// Near an end of a clip hidden under another, the split was refused, with
+// the playhead well inside the only one heard there.
+#[test]
+fn a_clip_nobody_hears_does_not_stop_a_split_near_its_end() {
+    let (_f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![AudioTrack {
+            clips: vec![
+                clip("hidden", "/pool/hidden.wav", 1000, 1000),
+                clip("sung", "/pool/sung.wav", 0, 6000),
+            ],
+            ..AudioTrack::new("lane", AudioTrackKind::Vocal, "Take 2", at())
+        }])),
+        ..Setup::default()
+    });
+    let lane = s.vm.track_by_id("lane").expect("the take");
+    for (at, offered) in [(1050, true), (1950, true), (100, false), (5900, false)] {
+        set_position(&mut s, at);
+        assert_eq!(s.vm.offers_split(&lane), offered, "at {at}");
+    }
+}
+
+// Of a file at 44.1 kHz, a millisecond is 44 samples, which measure as none:
+// a clip of no length, which the split would fail on.
+#[test]
+fn a_split_leaves_a_hidden_clip_no_half_too_short_to_measure() {
+    // One ends every 10 ms, so that no cut is clear of them all.
+    let hidden = |i: i64| {
+        clip(
+            &format!("h{i}"),
+            &format!("/pool/h{i}.wav"),
+            i,
+            2960 + 9 * i,
+        )
+    };
+    let mut clips: Vec<AudioClip> = (0..10).map(hidden).collect();
+    clips.push(clip("sung", "/pool/sung.wav", 0, 6000));
+    let ends: Vec<i64> = clips.iter().map(AudioClip::end_ms).collect();
+    assert_eq!(ends[..3], [2960, 2970, 2980]);
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![AudioTrack {
+            clips,
+            ..AudioTrack::new("lane", AudioTrackKind::Vocal, "Take 2", at())
+        }])),
+        ..Setup::default()
+    });
+    set_position(&mut s, 2999);
+    s.act(|vm| vm.split_track_at_playhead("lane"));
+    s.settle();
+    assert_eq!(s.toasts, ["Take split."]);
+    let second = &f.repo.stored().vocal_tracks[1];
+    assert_eq!(second.clips[0].start_ms, 2998);
+}
+
+// The halves of a clip cut 5 ms after another one's end: two of the first
+// take's clips end within the 20 ms an earlier build can have stored one
+// short, and only one starts there, so none was joined.
+#[test]
+fn the_halves_that_touch_are_joined_whatever_else_ends_near_them() {
+    let take = |id: &str, name: &str, clips| AudioTrack {
+        clips,
+        ..AudioTrack::new(id, AudioTrackKind::Vocal, name, at())
+    };
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![
+            take(
+                "top",
+                "Take 1",
+                vec![
+                    clip("other", "/pool/other.wav", 0, 2000),
+                    clip("a1", "/pool/a1.wav", 1000, 1005),
+                ],
+            ),
+            take(
+                "bottom",
+                "Take 2",
+                vec![clip("a2", "/pool/a2.wav", 2005, 3000)],
+            ),
+        ])),
+        ..Setup::default()
+    });
+    s.act(|vm| vm.merge_track_down("top"));
+    s.settle();
+    let stored = f.repo.stored();
+    assert_eq!(paths(&stored), ["/pool/other.wav", "/edit/merged.wav"]);
+    assert_eq!(stored.vocal_tracks[0].clips[1].start_ms, 1000);
+}
+
 #[test]
 fn a_split_that_fails_halfway_leaves_no_file_and_the_take_whole() {
     let practice = seed_practice(Some(vec![punched_lane()]));

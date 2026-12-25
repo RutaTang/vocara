@@ -552,15 +552,20 @@ fn only_wavs_of_one_format_splice() {
         fs::write(&path, bytes).unwrap();
         path
     };
-    let a = write("a.wav", &write_wav_mono(&[0.1f64; 100], 48000));
+    let a = write("a.wav", &write_wav_mono(&[0.1f64; 96], 48000));
+    let longer = write("longer.wav", &write_wav_mono(&[0.1f64; 100], 48000));
     let b = write("b.wav", &write_wav_mono(&[0.2f64; 100], 48000));
     let slower = write("slower.wav", &write_wav_mono(&[0.2f64; 100], 44100));
     let song = write("song.mp3", b"ID3 not a wav");
     let gone = path_of(dir.path(), "gone.wav");
-    assert!(AudioEditService::splices(&a, &b));
-    assert!(!AudioEditService::splices(&a, &slower));
-    assert!(!AudioEditService::splices(&a, &song));
-    assert!(!AudioEditService::splices(&gone, &a));
+    assert!(AudioEditService::splices(&a, &b, 2));
+    assert!(!AudioEditService::splices(&a, &slower, 2));
+    assert!(!AudioEditService::splices(&a, &song, 2));
+    assert!(!AudioEditService::splices(&gone, &a, 2));
+    // Joined, the second would play four frames later, or a millisecond
+    // earlier.
+    assert!(!AudioEditService::splices(&longer, &b, 2));
+    assert!(!AudioEditService::splices(&a, &b, 3));
 }
 
 #[test]

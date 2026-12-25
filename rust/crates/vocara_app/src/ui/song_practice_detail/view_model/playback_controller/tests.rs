@@ -6,6 +6,7 @@
 //! reach the controller, the port calls
 //! [`PlaybackController::drain_engine_events`].
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -25,6 +26,8 @@ use super::*;
 struct FakeEngine {
     position: Broadcast<Duration>,
     playing: Broadcast<bool>,
+    /// Whether the engine runs: set by play, cleared by pause.
+    running: AtomicBool,
     calls: Mutex<Vec<String>>,
 }
 
@@ -52,7 +55,7 @@ impl PlaybackEngine for FakeEngine {
     }
 
     fn is_playing(&self) -> bool {
-        false
+        self.running.load(Ordering::SeqCst)
     }
 
     fn set_loop(&self, enabled: bool, start_ms: i64, end_ms: i64) {
@@ -63,10 +66,12 @@ impl PlaybackEngine for FakeEngine {
     fn sync(&self, _tracks: Vec<TrackPlayback>, _buses: Vec<BusPlayback>) {}
 
     fn play(&self) {
+        self.running.store(true, Ordering::SeqCst);
         self.calls().push("play".into());
     }
 
     fn pause(&self) {
+        self.running.store(false, Ordering::SeqCst);
         self.calls().push("pause".into());
     }
 
@@ -133,6 +138,7 @@ struct Host {
     recording: bool,
     starting: bool,
     available: bool,
+    original: bool,
     toasts: Vec<String>,
 }
 
@@ -143,6 +149,7 @@ impl Host {
             recording: false,
             starting: false,
             available: true,
+            original: false,
             toasts: Vec::new(),
         }
     }
@@ -159,6 +166,10 @@ impl PlaybackHost for Host {
 
     fn take_holds_start(&self) -> bool {
         self.starting
+    }
+
+    fn plays_original(&self) -> bool {
+        self.original
     }
 
     fn engine_available(&self) -> bool {
@@ -704,4 +715,189 @@ fn the_whole_timeline_stays_in_view_as_it_grows() {
         assert_eq!(c.view_start_ms(&h), 0, "{how}: saved");
         assert_eq!(c.timeline_zoom(&h), 0.0, "{how}: saved");
     }
+}
+
+// ------------------------------------------------------------ the song's end
+
+/// The engine's clock at `at`, delivered.
+fn runs_to(c: &mut PlaybackController, engine: &FakeEngine, h: &Host, at: u64) {
+    engine.emit_position(ms(at));
+    c.drain_engine_events(h);
+}
+
+/// A 60 s song playing from its start, its take through `fx`.
+fn playing(fx: Option<TrackFx>) -> (PlaybackController, Arc<FakeEngine>, Host) {
+    let (mut c, engine, mut h) = controller(60_000);
+    h.practice.timeline_duration_ms = 69_000;
+    let mut take = (*h.practice.vocal_tracks[0]).clone();
+    take.fx = fx;
+    h.practice.vocal_tracks = vec![Arc::new(take)];
+    c.toggle_play(&mut h);
+    engine.calls().clear();
+    (c, engine, h)
+}
+
+// Nothing stopped playback at the song's end: the clock ran on over silence,
+// the time display reading "01:05.0 / 01:00.0".
+#[test]
+fn playback_ends_at_the_songs_end() {
+    let (mut c, engine, mut h) = playing(None);
+    runs_to(&mut c, &engine, &h, 59_990);
+    assert_eq!(c.position(), ms(59_990));
+    // Past the end the playhead rests there, and nothing rings on for long.
+    runs_to(&mut c, &engine, &h, 60_100);
+    assert_eq!(c.position(), ms(60_000));
+    assert!(engine.calls().is_empty(), "a file may run on a little");
+    runs_to(&mut c, &engine, &h, 61_000);
+    assert_eq!(c.position(), ms(60_000));
+    assert_eq!(*engine.calls(), ["pause", "seek:60000"]);
+    // The engine reports the seek back, and stays paused.
+    runs_to(&mut c, &engine, &h, 60_000);
+    runs_to(&mut c, &engine, &h, 60_000);
+    assert_eq!(*engine.calls(), ["pause", "seek:60000"]);
+    assert_eq!(c.position(), ms(60_000));
+
+    // Play from there plays the song over.
+    engine.calls().clear();
+    c.toggle_play(&mut h);
+    assert_eq!(*engine.calls(), ["seek:0", "play"]);
+    runs_to(&mut c, &engine, &h, 0);
+    assert_eq!(c.position(), Duration::ZERO);
+    // From anywhere before the end it plays on from where it is.
+    c.toggle_play(&mut h);
+    runs_to(&mut c, &engine, &h, 30_000);
+    engine.calls().clear();
+    c.toggle_play(&mut h);
+    assert_eq!(*engine.calls(), ["play"]);
+}
+
+#[test]
+fn the_effects_ring_out_before_playback_ends() {
+    let mut fx = TrackFx::flat();
+    fx.reverb_on = true;
+    let tail = u64::try_from(fx.reverb.tail_ms() as i64).unwrap();
+    assert!(tail > 1000, "a medium room: {tail} ms");
+    let (mut c, engine, h) = playing(Some(fx));
+    runs_to(&mut c, &engine, &h, 60_000 + tail);
+    assert_eq!(c.position(), ms(60_000), "it rests at the end meanwhile");
+    assert!(engine.calls().is_empty(), "the room still rings");
+    runs_to(&mut c, &engine, &h, 60_000 + tail + 300);
+    assert_eq!(*engine.calls(), ["pause", "seek:60000"]);
+}
+
+#[test]
+fn the_songs_end_is_that_of_what_the_page_plays() {
+    let at = DateTime::local_ymd(2026, 1, 1);
+    let backing = |kind, ms| {
+        Some(Arc::new(
+            AudioTrack::new("b", kind, "Backing", at).with_audio("/pool/b.wav", 0, ms, Vec::new()),
+        ))
+    };
+    let (mut c, engine, mut h) = playing(None);
+    h.practice.accompaniment = backing(AudioTrackKind::Accompaniment, 90_000);
+    h.practice.reference = backing(AudioTrackKind::Reference, 120_000);
+    runs_to(&mut c, &engine, &h, 80_000);
+    assert_eq!(c.position(), ms(80_000), "the Accompaniment plays on");
+    // The Original in use: it plays on past the Accompaniment.
+    h.original = true;
+    runs_to(&mut c, &engine, &h, 100_000);
+    assert_eq!(c.position(), ms(100_000));
+    // Back to the Accompaniment, over by now: the playhead stays, and
+    // playback ends.
+    h.original = false;
+    runs_to(&mut c, &engine, &h, 100_020);
+    runs_to(&mut c, &engine, &h, 100_400);
+    assert_eq!(*engine.calls(), ["pause", "seek:100000"]);
+    assert_eq!(c.position(), ms(100_000));
+}
+
+#[test]
+fn a_loop_a_take_and_a_clip_of_unknown_length_do_not_end_at_the_songs_end() {
+    // The loop: the engine goes round it.
+    let (mut c, engine, mut h) = playing(None);
+    c.ensure_loop_range(&h);
+    c.toggle_loop(&h);
+    engine.calls().clear();
+    runs_to(&mut c, &engine, &h, 62_000);
+    assert_eq!(c.position(), ms(62_000));
+    assert!(engine.calls().is_empty());
+    c.toggle_loop(&h);
+    // A take: the mic runs on, and its clock has the playhead.
+    engine.calls().clear();
+    h.recording = true;
+    c.set_recording_position(&h, ms(75_000));
+    runs_to(&mut c, &engine, &h, 75_000);
+    assert_eq!(c.position(), ms(75_000));
+    h.recording = false;
+    h.starting = true;
+    runs_to(&mut c, &engine, &h, 75_000);
+    assert!(engine.calls().is_empty(), "nor one arming");
+    h.starting = false;
+    // A clip whose length was never recorded plays to its file's end.
+    let take = (*h.practice.vocal_tracks[0]).clone();
+    h.practice.vocal_tracks = vec![Arc::new(take.with_audio("/pool/a.wav", 0, 0, Vec::new()))];
+    runs_to(&mut c, &engine, &h, 80_000);
+    assert_eq!(c.position(), ms(80_000));
+    assert!(engine.calls().is_empty());
+}
+
+// A playhead put past the end goes there: a take is recorded from it, and
+// audio pasted at it.
+#[test]
+fn a_playhead_put_past_the_songs_end_goes_there() {
+    let (mut c, engine, mut h) = playing(None);
+    c.toggle_play(&mut h);
+    c.seek(&h, ms(65_000));
+    runs_to(&mut c, &engine, &h, 65_000);
+    assert_eq!(c.position(), ms(65_000));
+    // Put there while it plays, with nothing to hear: it stops there.
+    c.seek(&h, ms(30_000));
+    runs_to(&mut c, &engine, &h, 30_000);
+    c.toggle_play(&mut h);
+    c.seek(&h, ms(65_000));
+    engine.calls().clear();
+    runs_to(&mut c, &engine, &h, 65_000);
+    runs_to(&mut c, &engine, &h, 65_400);
+    assert_eq!(*engine.calls(), ["pause", "seek:65000"]);
+    assert_eq!(c.position(), ms(65_000));
+}
+
+// The default loop ran on over another interpretation's longer take, silent
+// here.
+#[test]
+fn the_default_loop_ends_with_what_plays_and_a_loop_past_it_stays() {
+    use vocara_model::models::take_version::TakeVersion;
+
+    let (mut c, _engine, mut h) = controller(60_000);
+    let at = DateTime::local_ymd(2026, 1, 1);
+    h.practice.versions = vec![
+        Arc::new(TakeVersion::new("v1", "One", at)),
+        Arc::new(TakeVersion::new("v2", "Two", at)),
+    ];
+    let take = |id: &str, version: &str, ms: i64| {
+        let mut t = AudioTrack::new(id, AudioTrackKind::Vocal, id, at).with_audio(
+            "/pool/a.wav",
+            0,
+            ms,
+            Vec::new(),
+        );
+        t.version_id = Some(version.into());
+        Arc::new(t)
+    };
+    h.practice.vocal_tracks = vec![take("t1", "v1", 60_000), take("t2", "v2", 90_000)];
+    h.practice.active_version_id = Some("v1".into());
+    c.ensure_loop_range(&h);
+    assert_eq!((c.loop_start_ms(), c.loop_end_ms()), (0, 60_000));
+    h.practice.active_version_id = Some("v2".into());
+    c.ensure_loop_range(&h);
+    assert_eq!((c.loop_start_ms(), c.loop_end_ms()), (0, 90_000));
+    // One dragged into the longer take's last part is there still after a
+    // look at the other interpretation.
+    c.set_loop_start(&h, 70_000);
+    c.set_loop_end(&h, 80_000);
+    h.practice.active_version_id = Some("v1".into());
+    c.ensure_loop_range(&h);
+    h.practice.active_version_id = Some("v2".into());
+    c.ensure_loop_range(&h);
+    assert_eq!((c.loop_start_ms(), c.loop_end_ms()), (70_000, 80_000));
 }

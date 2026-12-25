@@ -1732,12 +1732,13 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
         // The counts hydration would produce, from the live rows it reads: a
         // vocal take is any live track that is not a backing, and the note
         // count spans every live lane.
-        let counts: HashMap<String, (i64, i64, i64)> = self
+        let counts: HashMap<String, (i64, i64, i64, i64)> = self
             .db
             .query(
                 "SELECT t.practice_id AS pid, \
                  SUM(t.kind NOT IN ('accompaniment', 'reference')) AS takes, \
                  MAX(t.kind = 'accompaniment') AS backing, \
+                 MAX(t.kind = 'reference') AS original, \
                  SUM((SELECT COUNT(*) FROM practice_notes n \
                    WHERE n.track_id = t.id AND n.deleted_at IS NULL)) AS notes \
                  FROM tracks t WHERE t.deleted_at IS NULL GROUP BY t.practice_id",
@@ -1748,6 +1749,7 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
                         (
                             r.get::<_, Option<i64>>("takes")?.unwrap_or(0),
                             r.get::<_, Option<i64>>("backing")?.unwrap_or(0),
+                            r.get::<_, Option<i64>>("original")?.unwrap_or(0),
                             r.get::<_, Option<i64>>("notes")?.unwrap_or(0),
                         ),
                     ))
@@ -1758,11 +1760,13 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
         Ok(rows
             .into_iter()
             .map(|p| {
-                let (takes, backing, notes) = counts.get(&p.id).copied().unwrap_or((0, 0, 0));
+                let (takes, backing, original, notes) =
+                    counts.get(&p.id).copied().unwrap_or((0, 0, 0, 0));
                 PracticeSummary {
                     updated_at: dt(p.updated_at),
                     take_count: usize::try_from(takes).unwrap_or(0),
                     has_accompaniment: backing != 0,
+                    has_reference: original != 0,
                     note_count: usize::try_from(notes).unwrap_or(0),
                     id: p.id,
                     title: p.title,
@@ -1773,28 +1777,48 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
 
     fn list_practice_previews(&self) -> Result<Vec<PracticePreview>> {
         // Four cheap reads (no blob but the chosen tracks' peaks): the
-        // practices, their live vocal and backing tracks, those tracks' live
-        // clips with their assets' content hashes, and how far each
-        // practice's audio reaches.
+        // practices, their live interpretations, their live tracks, and
+        // those tracks' live clips with their assets' content hashes.
         let practices: Vec<(String, Option<String>)> = self.db.query(
             "SELECT id, active_interpretation_id FROM practices WHERE deleted_at IS NULL",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        // (track, practice, vocal, interpretation), in the tracks' order,
-        // and each track's tint (the card draws the track in its colour).
-        type TrackRow = (String, String, bool, Option<String>, Option<i64>);
-        let tracks: Vec<TrackRow> = self.db.query(
-            "SELECT id, practice_id, kind = 'vocal', interpretation_id, color_value FROM tracks \
-             WHERE deleted_at IS NULL AND kind IN ('vocal', 'accompaniment') \
-             ORDER BY practice_id, order_index, created_at, id",
+        // Each practice's interpretations, in their order.
+        let mut versions: HashMap<String, Vec<String>> = HashMap::new();
+        for (practice, version) in self.db.query(
+            "SELECT practice_id, id FROM interpretations WHERE deleted_at IS NULL \
+             ORDER BY practice_id, order_index, id",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-        )?;
-        let tints: HashMap<&str, Option<i64>> = tracks
-            .iter()
-            .map(|(id, _, _, _, tint)| (id.as_str(), *tint))
-            .collect();
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )? {
+            versions.entry(practice).or_default().push(version);
+        }
+        // Each practice's tracks, in their order, with each one's tint (the
+        // card draws the track in its colour).
+        struct PreviewTrack {
+            id: String,
+            kind: String,
+            version: Option<String>,
+            tint: Option<i64>,
+        }
+        let mut tracks: HashMap<String, Vec<PreviewTrack>> = HashMap::new();
+        for (practice, track) in self.db.query(
+            "SELECT practice_id, id, kind, interpretation_id, color_value FROM tracks \
+             WHERE deleted_at IS NULL ORDER BY practice_id, order_index, id",
+            [],
+            |r| {
+                let track = PreviewTrack {
+                    id: r.get(1)?,
+                    kind: r.get(2)?,
+                    version: r.get(3)?,
+                    tint: r.get(4)?,
+                };
+                Ok((r.get::<_, String>(0)?, track))
+            },
+        )? {
+            tracks.entry(practice).or_default().push(track);
+        }
         // (start, duration, content hash) per track, in the clips' order.
         let mut clips: HashMap<String, Vec<(i64, i64, String)>> = HashMap::new();
         for (track, start, duration, hash) in self.db.query(
@@ -1816,61 +1840,65 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
                 .or_default()
                 .push((start, duration, hash));
         }
-        // Each practice's length, read from its rows as
-        // `SongPractice::content_end_ms` reads it from the aggregate: the end
-        // of its last live clip (the original's too, and one whose bytes have
-        // not arrived). Every live track's are the aggregate's: `hydrate`
-        // keeps the first live backing and the first live original it reads,
-        // but a practice holds at most one of each (the `ux_track_slot`
-        // unique index, which every open makes sure of). Not the length its
-        // page's timeline has: that runs on past the audio, to a note or a
-        // lyric line there and a tail after it, and a 60 s song read 1:09.
-        // Nor its row's, which lags what it holds (a save writes it only with
-        // a change to the rest of the row).
-        let lengths: HashMap<String, i64> = self
-            .db
-            .query(
-                "SELECT t.practice_id, MAX(c.start_ms + c.duration_ms) FROM clips c \
-                 JOIN tracks t ON t.id = c.track_id \
-                 WHERE c.deleted_at IS NULL AND t.deleted_at IS NULL GROUP BY t.practice_id",
-                [],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
-            )?
-            .into_iter()
-            .collect();
-        // The track each card draws: the first take with audio (the active
-        // interpretation's first), else the first backing with audio.
-        let active: HashMap<&str, Option<&str>> = practices
-            .iter()
-            .map(|(id, active)| (id.as_str(), active.as_deref()))
-            .collect();
-        let mut chosen: HashMap<&str, (&str, PreviewSource, bool)> = HashMap::new();
-        for (track, practice, vocal, interpretation, _) in &tracks {
-            if !clips.contains_key(track) {
+        // What each card shows, by the rules the practice's page plays it by
+        // (`SongPractice::played_end_ms` on the backing it opens on): the
+        // takes of the interpretation it opens on and the Accompaniment,
+        // else the Original. Its length is where the last of their clips
+        // ends (one whose bytes have not arrived counts too), and it draws
+        // the first of those takes, else that backing. Neither the length of
+        // the page's timeline, which runs on past the audio, to a note or a
+        // lyric line there and a tail after it (a 60 s song read 1:09), nor
+        // the row's, which lags what it holds (a save writes it only with a
+        // change to the rest of the row). A practice whose audio is all in
+        // its other interpretations is not one without: it shows the first
+        // take there.
+        let mut lengths: HashMap<&str, i64> = HashMap::new();
+        let mut chosen: HashMap<&str, (&PreviewTrack, PreviewSource)> = HashMap::new();
+        for (practice, active) in &practices {
+            let with_audio = |t: &&PreviewTrack| clips.contains_key(&t.id);
+            let tracks = tracks.get(practice).map_or(&[][..], Vec::as_slice);
+            let backing = |kind: &str| tracks.iter().filter(with_audio).find(|t| t.kind == kind);
+            let backing = backing("accompaniment").or_else(|| backing("reference"));
+            // `SongPractice::lists_take`: the active interpretation's (the
+            // first where the pointer names none), and the strays'.
+            let versions = versions.get(practice).map_or(&[][..], Vec::as_slice);
+            let shown = versions
+                .iter()
+                .find(|v| Some(*v) == active.as_ref())
+                .or(versions.first());
+            let listed = |t: &&PreviewTrack| {
+                shown.is_none()
+                    || t.version.as_ref() == shown
+                    || !versions.iter().any(|v| Some(v) == t.version.as_ref())
+            };
+            let (takes, others): (Vec<&PreviewTrack>, Vec<&PreviewTrack>) = tracks
+                .iter()
+                .filter(with_audio)
+                .filter(|t| t.kind != "accompaniment" && t.kind != "reference")
+                .partition(listed);
+            let played = takes.iter().copied().chain(backing);
+            let drawn = match (takes.first(), backing) {
+                (Some(take), _) => Some((*take, PreviewSource::Take)),
+                (None, Some(backing)) => Some((backing, PreviewSource::Backing)),
+                (None, None) => others.first().map(|t| (*t, PreviewSource::Take)),
+            };
+            let Some(drawn) = drawn else {
                 continue;
-            }
-            let source = if *vocal {
-                PreviewSource::Take
-            } else {
-                PreviewSource::Backing
             };
-            let in_active = *vocal
-                && active.get(practice.as_str()).copied().flatten() == interpretation.as_deref();
-            let better = match chosen.get(practice.as_str()) {
-                None => true,
-                Some((_, PreviewSource::Backing, _)) => source == PreviewSource::Take,
-                Some((_, PreviewSource::Take, was_active)) => {
-                    source == PreviewSource::Take && in_active && !was_active
-                }
-            };
-            if better {
-                chosen.insert(practice.as_str(), (track.as_str(), source, in_active));
-            }
+            // (The other take's own, where nothing opens to play.)
+            let length = played
+                .chain([drawn.0])
+                .filter_map(|t| clips.get(&t.id))
+                .flatten()
+                .map(|(start, duration, _)| start + duration)
+                .fold(0, i64::max);
+            lengths.insert(practice, length);
+            chosen.insert(practice, drawn);
         }
         // Their peaks, from the waveform cache.
         let hashes: Vec<String> = chosen
             .values()
-            .flat_map(|(track, _, _)| clips.get(*track).into_iter().flatten())
+            .flat_map(|(track, _)| clips.get(&track.id).into_iter().flatten())
             .map(|(_, _, hash)| hash.clone())
             .collect::<IndexSet<_>>()
             .into_iter()
@@ -1896,12 +1924,12 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
         Ok(practices
             .iter()
             .map(|(id, _)| {
-                let length = lengths.get(id).copied().unwrap_or(0);
-                let Some((track, source, _)) = chosen.get(id.as_str()) else {
+                let length = lengths.get(id.as_str()).copied().unwrap_or(0);
+                let Some((track, source)) = chosen.get(id.as_str()) else {
                     return PracticePreview::compose(id.clone(), length, None, &[]);
                 };
                 let drawn: Vec<PreviewClip> = clips
-                    .get(*track)
+                    .get(&track.id)
                     .into_iter()
                     .flatten()
                     .map(|(start, duration, hash)| PreviewClip {
@@ -1911,7 +1939,7 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
                     })
                     .collect();
                 PracticePreview::compose(id.clone(), length, Some(*source), &drawn)
-                    .of_track(*track, tints.get(track).copied().flatten())
+                    .of_track(&track.id, track.tint)
             })
             .collect())
     }

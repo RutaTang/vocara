@@ -17,6 +17,8 @@ pub struct PracticeSummary {
     /// Every vocal take, in every interpretation.
     pub take_count: usize,
     pub has_accompaniment: bool,
+    /// Whether it has the Original.
+    pub has_reference: bool,
     /// Notes on every lane.
     pub note_count: usize,
 }
@@ -31,6 +33,7 @@ impl PracticeSummary {
             updated_at: p.updated_at,
             take_count: p.vocal_tracks.len(),
             has_accompaniment: p.has_accompaniment(),
+            has_reference: p.has_reference(),
             note_count: p.note_count(),
         }
     }
@@ -39,9 +42,12 @@ impl PracticeSummary {
 /// Which track a library card's waveform is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewSource {
-    /// The practice's first vocal take (the active interpretation's first).
+    /// The practice's first vocal take with audio (the active
+    /// interpretation's first).
     Take,
-    /// Its backing, when it has no take with audio.
+    /// Its backing, when it plays no take with audio: the Accompaniment, or
+    /// the Original where its page opens on that
+    /// ([`SongPractice::opens_on_original`]).
     Backing,
 }
 
@@ -60,9 +66,8 @@ pub struct PreviewClip {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PracticePreview {
     pub id: String,
-    /// The practice's length: where its last take or backing clip ends
-    /// ([`SongPractice::content_end_ms`]), as its page reads it; 0 with no
-    /// audio.
+    /// The practice's length, as its page reads it: where the last clip it
+    /// opens to play ends ([`SongPractice::played_end_ms`]); 0 with no audio.
     pub length_ms: i64,
     /// The track the waveform is of; none when no take or backing has
     /// audio with cached peaks.

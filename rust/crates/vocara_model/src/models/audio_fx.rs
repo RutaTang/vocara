@@ -335,6 +335,15 @@ impl DelaySettings {
         mix: 0.0,
     };
 
+    /// How long its echoes go on after the sound that made them, until they
+    /// are 60 dB down: 0 with none mixed in.
+    pub fn tail_ms(&self) -> f64 {
+        if self.mix <= 0.0 {
+            return 0.0;
+        }
+        self.time_ms * (1.0 + rounds_to_fade(self.feedback).ceil())
+    }
+
     pub fn to_json(&self) -> Value {
         json!({
             "timeMs": double(self.time_ms),
@@ -509,6 +518,16 @@ impl TrackSend {
     }
 }
 
+/// How many rounds of a loop fed back by `feedback` it takes for what goes
+/// round it to fall 60 dB (to a thousandth), where a room's reverberation is
+/// counted as over.
+fn rounds_to_fade(feedback: f64) -> f64 {
+    if feedback <= 0.0 {
+        return 0.0;
+    }
+    0.001_f64.ln() / feedback.ln()
+}
+
 /// Max post-fader aux sends per channel (matches the engine's `MAX_SENDS`).
 pub const MAX_SENDS: usize = 4;
 
@@ -587,6 +606,24 @@ impl TrackFx {
     /// everything off. Frequencies match the engine's `EqNode::default_strip`.
     pub fn flat() -> TrackFx {
         TrackFx::new(FLAT_BANDS.to_vec())
+    }
+
+    /// How long the chain rings on after the sound put through it: its delay's
+    /// echoes, then its reverb of them ([`DelaySettings::tail_ms`],
+    /// [`ReverbSettings::tail_ms`]). The other plugins hold a few milliseconds
+    /// at most.
+    pub fn tail_ms(&self) -> f64 {
+        let echoes = if self.delay_on {
+            self.delay.tail_ms()
+        } else {
+            0.0
+        };
+        let room = if self.reverb_on {
+            self.reverb.tail_ms()
+        } else {
+            0.0
+        };
+        echoes + room
     }
 
     /// Normalizes a saved EQ to the fixed 6-slot layout the engine expects (band
@@ -803,6 +840,19 @@ impl ReverbSettings {
         wet: 0.25,
         width: 1.0,
     };
+
+    /// How long the room rings on after the sound in it, until it is 60 dB
+    /// down: 0 with none mixed in. The engine's reverb is eight feedback
+    /// combs, fed back by `room_size * 0.28 + 0.7`; the longest, a round of
+    /// 1640 samples at 44.1 kHz (as many ms at any rate), rings longest.
+    /// Damping only shortens it.
+    pub fn tail_ms(&self) -> f64 {
+        if self.wet <= 0.0 {
+            return 0.0;
+        }
+        const LONGEST_COMB_MS: f64 = 1640.0 / 44.1;
+        LONGEST_COMB_MS * rounds_to_fade(self.room_size * 0.28 + 0.7)
+    }
 
     pub fn to_json(&self) -> Value {
         json!({
