@@ -115,7 +115,7 @@ use crate::ui::core::theme::{self, boxed, font, radius, type_scale, Studio};
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, DialogResult};
 use crate::ui::core::widgets::controls::{icon_button, primary_button, secondary_button};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
-use crate::ui::core::widgets::just_placed::just_placed;
+use crate::ui::core::widgets::just_placed::{just_placed, just_placed_to_destroy};
 use crate::ui::core::widgets::on_escape::{on_escape, on_escape_back};
 use crate::ui::core::widgets::spectrogram_painter::{release_spectrogram_images, RenderRequest};
 use crate::ui::core::widgets::studio_hint::spinner;
@@ -1265,7 +1265,8 @@ impl TechniqueDetailScreen {
         // takes no click that would be the second of the double click that
         // switched it: a double click on Save asked to delete what it had
         // just saved, one on Edit cancelled the edit it opened, and one on
-        // Cancel opened the editor again.
+        // Cancel opened the editor again. The trash takes none of a slower
+        // run of clicks on Save either.
         if self.editing {
             // The form's commit: Cancel, then the one primary action.
             bar = bar
@@ -1290,7 +1291,7 @@ impl TechniqueDetailScreen {
                     secondary_button("Edit", vm.can_edit().then_some(Message::Edit)),
                 ))
                 .push(Space::new().width(6))
-                .push(just_placed(
+                .push(just_placed_to_destroy(
                     "delete",
                     icon_button(Icon::Trash2, Message::Delete).tooltip(DELETE_TIP),
                 ));

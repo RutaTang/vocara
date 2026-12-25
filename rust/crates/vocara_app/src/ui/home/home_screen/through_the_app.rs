@@ -502,13 +502,18 @@ fn a_double_click_on_a_cards_trash_neither_answers_nor_closes_its_delete_dialog(
         let messages: Vec<app::Message> = ui.into_messages().collect();
         assert!(messages.is_empty(), "{label}, a run: {messages:?}");
         // At the frame after, it has settled, and a click is its answer,
-        // the only one.
+        // the only one: Delete's once a slower run would be over too.
         last_press::forget();
         confirm_dialog::testing::opened_by_a_click(at, t0);
         let mut ui = over(&app, size, at);
         let _ = ui.simulate(shown);
-        let _ = ui.simulate([frame(t0 + interval)]);
-        let next = t0 + interval + std::time::Duration::from_millis(16);
+        let settled = if deletes {
+            last_press::RUN_PAUSE
+        } else {
+            interval
+        };
+        let _ = ui.simulate([frame(t0 + settled)]);
+        let next = t0 + settled + std::time::Duration::from_millis(16);
         let _ = ui.simulate([frame(next)]);
         let _ = handled_at(next, || ui.simulate(click_at.clone()));
         let messages: Vec<app::Message> = ui.into_messages().collect();
@@ -665,6 +670,7 @@ fn a_double_clicks_second_press_batched_with_a_move_on_leaves_the_dialog_asking(
 #[test]
 fn a_double_click_on_a_dialogs_delete_leaves_what_lies_beneath_alone() {
     use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::last_press;
     use crate::ui::core::widgets::pan_zoom::testing::handled_at;
     use iced::mouse::{Button, Event as Mouse};
     use iced::Event;
@@ -700,9 +706,9 @@ fn a_double_click_on_a_dialogs_delete_leaves_what_lies_beneath_alone() {
         let (_, messages) = handled_at(t0, || window.frame_messages(app.view(), &click_at, t0));
         feed(&mut app, messages);
         assert_eq!(app.dialogs(), 1, "the dialog is up");
-        // Settled, its Delete takes the first click of a double click.
+        // After a pause, its Delete takes the first click of a double click.
         app.on_screen();
-        let t1 = t0 + interval + 100 * MS;
+        let t1 = t0 + last_press::RUN_PAUSE + 100 * MS;
         let _ = window.drawn(|| app.view(), t0 + 16 * MS, t1 - MS);
         let (_, messages) = handled_at(t1, || window.frame_messages(app.view(), &click_at, t1));
         feed(&mut app, messages);

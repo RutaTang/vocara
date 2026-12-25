@@ -10,6 +10,7 @@ use iced_test::Simulator;
 use vocara_model::util::dart_date_time::DateTime;
 
 use super::*;
+use crate::ui::core::widgets::last_press;
 
 /// The detail view model's `normalizeMarkerRange` (with its 120 ms
 /// `kMinMarkerRangeMs`), which the screen passes in.
@@ -206,7 +207,8 @@ fn it_takes_no_click_while_it_settles() {
         ["Cancel", "Save", "Delete"].map(|label| ui.find(label).expect(label).bounds().center())
     };
     // It asks for the frames that put it on screen, the frame at which it
-    // settles and the one after, and for none once it has.
+    // settles and the one after, and then for the one at which a run of
+    // clicks from the first is over, which its Delete waits out.
     opened_by_a_click(save, t0);
     let mut frames = first_frames(t0).to_vec();
     frames.extend([t0 + settle, t0 + settle + next]);
@@ -218,7 +220,7 @@ fn it_takes_no_click_while_it_settles() {
             RedrawRequest::NextFrame,
             RedrawRequest::At(t0 + settle),
             RedrawRequest::NextFrame,
-            RedrawRequest::Wait,
+            RedrawRequest::At(t0 + last_press::RUN_PAUSE),
         ]
     );
     // Below the title-bar band, the barrier.
@@ -238,6 +240,41 @@ fn it_takes_no_click_while_it_settles() {
         ui.click("Cancel").expect("the cancel button");
     });
     assert_eq!(steps, [Step::Closed]);
+}
+
+/// Clicks on a note one after another, where the editor the first opened has
+/// its Delete, do not ask to delete the note, however slow they are; one
+/// after a pause does.
+#[test]
+fn its_delete_takes_no_click_of_the_run_that_opened_it() {
+    use confirm_dialog::testing::{pressed, released, Live};
+    use iced::time::Instant;
+    let ms = std::time::Duration::from_millis;
+    let t0 = Instant::now();
+    let existing = note(0, None, "breath");
+    let editor = NoteEditor::new(Some(&existing), Duration::ZERO, None, normalize);
+    let delete = {
+        let mut ui = iced_test::simulator(editor.view());
+        ui.find("Delete").expect("Delete").bounds().center()
+    };
+    for apart in [60, 200, 360, 400, 500, 700, 950].map(ms) {
+        last_press::forget();
+        pressed(delete, t0);
+        released(t0 + ms(40));
+        let mut window = Live::new(editor.view(), delete, t0 + ms(50));
+        let mut last = t0;
+        for n in 1..8 {
+            last = t0 + n * apart;
+            let took = window.click(last);
+            assert!(
+                took.is_empty(),
+                "click {}, {apart:?} apart: {took:?}",
+                n + 1
+            );
+        }
+        let took = window.click(last + last_press::RUN_PAUSE + ms(40));
+        assert!(matches!(took[..], [Message::Delete]), "{apart:?}: {took:?}");
+    }
 }
 
 /// A click in the title-bar band over the editor moves the window, and it

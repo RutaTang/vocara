@@ -393,6 +393,7 @@ impl Running {
     /// once, then showed over a dialog opened during it).
     fn take_dialog(&mut self, depth: usize) -> OpenDialog {
         self.dialogs_gone += 1;
+        last_press::uncovered();
         for closing in &mut self.closing {
             if closing.depth > depth {
                 closing.depth -= 1;

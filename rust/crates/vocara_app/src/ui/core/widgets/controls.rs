@@ -43,7 +43,7 @@ use iced::{
 
 use super::each::each;
 use super::gesture::{is_reset, tap_time, PRECISE_PAN_SLOP};
-use super::just_placed::just_placed;
+use super::just_placed::{just_placed, just_placed_to_destroy, key_of};
 use super::line_icon::{glyphs, line_icon_inherit, line_icon_stroked, Glyph};
 use super::material_tooltip::{material_tooltip, told_apart_tooltip};
 use super::studio_text::studio_text;
@@ -862,7 +862,9 @@ pub fn dialog_button_colors(
     }
 }
 
-/// A 28 px dialog button of `kind`.
+/// A 28 px dialog button of `kind`. A destructive one takes no press of the
+/// run of clicks that brought it up under the pointer (`last_press`), in
+/// whatever dialog.
 pub fn dialog_button<'a, M: Clone + 'a>(
     label: impl Into<Cow<'a, str>>,
     on_press: Option<M>,
@@ -873,19 +875,24 @@ pub fn dialog_button<'a, M: Clone + 'a>(
     } else {
         font::SEMIBOLD
     };
-    let label = studio_text(label.into())
+    let label: Cow<'a, str> = label.into();
+    let key = key_of(&label);
+    let label = studio_text(label)
         .size(type_scale::BODY)
         .line_height(iced::Pixels(type_scale::LINE))
         .font(weight);
-    button(container(label).center_y(Length::Fill))
+    let target = button(container(label).center_y(Length::Fill))
         .padding(Padding::from([0, 12]))
         .height(height::TOOLBAR_BUTTON)
         .on_press_maybe(on_press)
         .style(move |_, status| {
             let (fill, text, outline) = dialog_button_colors(kind, status);
             styled(fill, text, radius::WELL, outline)
-        })
-        .into()
+        });
+    match kind {
+        DialogButton::Destructive => just_placed_to_destroy(key, target),
+        DialogButton::Primary | DialogButton::Secondary => target.into(),
+    }
 }
 
 // ------------------------------------------------------- segmented control

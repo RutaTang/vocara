@@ -915,8 +915,9 @@ pub const READ: last_press::Read = last_press::Read {
 /// (on a card's trash, it deleted the practice). A short pause does, and
 /// clicks 400 ms apart or more ([`last_press::RUN_APART`]): it settled
 /// around each for the system's double-click interval once, and clicked once
-/// a second never answered. Anywhere else it takes a click as soon as it has
-/// been read, run or no run.
+/// a second never answered. But a red button waits out slower runs too
+/// ([`last_press`]). Anywhere else it takes a click as soon as it has been
+/// read, run or no run.
 ///
 /// Keys are no double click's, and reach it at once, but for Return, which
 /// may confirm: it waits for as long as a press does, and one held since
@@ -1850,6 +1851,7 @@ pub(crate) mod testing {
 mod tests {
     use super::*;
     use crate::ui::core::widgets::gesture::DRIFT_SLOP;
+    use crate::ui::core::widgets::held_modifiers::track;
     use iced::keyboard::key::Named;
     use iced::Point;
 
@@ -2209,7 +2211,7 @@ mod tests {
         let click = [press(Button::Left), release(Button::Left)];
         let t0 = Instant::now();
         let settle = settle();
-        let state = DialogState::new(ConfirmDialog::new("Delete?"));
+        let state = harmless();
         let (cancel, delete) = buttons(&state);
         let spots = [
             ("the barrier", Point::new(5.0, BELOW_BAND), Message::Cancel),
@@ -2296,7 +2298,7 @@ mod tests {
         let state = DialogState::new(ConfirmDialog::new("Delete this clip?"));
         let (_, delete) = buttons(&state);
         let answered = || {
-            let mut ui = iced_test::simulator(state.view());
+            let mut ui = iced_test::simulator(track(state.view()));
             ui.point_at(delete);
             let _ = ui.simulate(testing::shown(t0));
             let _ = ui.simulate(click.clone());
@@ -2310,20 +2312,24 @@ mod tests {
         ];
         // No press yet.
         assert_eq!(
-            testing::frames_ask(state.view(), &testing::first_frames(t0)),
+            testing::frames_ask(track(state.view()), &testing::first_frames(t0)),
             on_screen
         );
         assert_eq!(answered(), [Message::Confirm], "no press");
         // The last, there, ended a double click's interval or more before
         // it first drew: a press it takes came after then, and a second
         // press would have come by then.
+        last_press::forget();
         testing::opened_by_a_click(delete, t0 - 2 * settle);
         assert_eq!(
-            testing::frames_ask(state.view(), &testing::first_frames(t0)),
+            testing::frames_ask(track(state.view()), &testing::first_frames(t0)),
             on_screen
         );
+        last_press::forget();
+        testing::opened_by_a_click(delete, t0 - 2 * settle);
         assert_eq!(answered(), [Message::Confirm], "a press long before");
         // A key went down (⌫) since.
+        last_press::forget();
         testing::opened_by_a_click(delete, t0 - 2 * settle);
         let backspace =
             iced_test::simulator::press_key(keyboard::Key::Named(Named::Backspace), None);
@@ -2331,6 +2337,7 @@ mod tests {
         assert_eq!(answered(), [Message::Confirm], "a key since");
         // A panel over the window took its focus and gave it back, then a
         // key opened it.
+        last_press::forget();
         testing::refocused(t0 - Duration::from_millis(100));
         testing::seen(backspace, delete, t0 - Duration::from_millis(5));
         assert_eq!(answered(), [Message::Confirm], "a key since the focus");
@@ -2347,8 +2354,9 @@ mod tests {
         let state = DialogState::new(ConfirmDialog::new("Delete?"));
         let (cancel, delete) = buttons(&state);
         let clicked = |opened: Point, at: Point| {
+            last_press::forget();
             testing::opened_by_a_click(opened, t0);
-            let mut ui = iced_test::simulator(state.view());
+            let mut ui = iced_test::simulator(track(state.view()));
             ui.point_at(at);
             let _ = ui.simulate(testing::shown(t0));
             let _ = ui.simulate(click.clone());
@@ -2375,7 +2383,7 @@ mod tests {
         then: &[iced::time::Instant],
     ) -> Vec<Message> {
         use iced::mouse::Button;
-        let mut ui = iced_test::simulator(state.view());
+        let mut ui = iced_test::simulator(track(state.view()));
         ui.point_at(at);
         let _ = ui.simulate(testing::shown(first));
         for time in then {
@@ -2405,6 +2413,7 @@ mod tests {
         let state = DialogState::new(ConfirmDialog::new("Delete?"));
         let (_, delete) = buttons(&state);
         let click_at = |pressed: iced::time::Instant, released: iced::time::Instant| {
+            last_press::forget();
             testing::pressed(delete, pressed);
             testing::released(released);
         };
@@ -2438,8 +2447,9 @@ mod tests {
             ([end - ms(1), end], vec![]),
             ([end, end + ms(1)], vec![Message::Confirm]),
         ] {
+            last_press::forget();
             testing::pressed(delete, t0);
-            let mut ui = iced_test::simulator(state.view());
+            let mut ui = iced_test::simulator(track(state.view()));
             ui.point_at(delete);
             let _ = ui.simulate(testing::shown(t0 + ms(10)));
             testing::released(t0 + ms(2000));
@@ -2462,9 +2472,11 @@ mod tests {
         let (cancel, delete) = buttons(&state);
         let later = Duration::from_secs(10);
         // The window got its focus back from a panel, then nothing.
+        last_press::forget();
         testing::refocused(t0 - later);
         assert_eq!(clicked_after(&state, cancel, t0, &[]), [Message::Cancel]);
         // The last click there, then nothing.
+        last_press::forget();
         testing::opened_by_a_click(delete, t0 - later);
         assert_eq!(clicked_after(&state, delete, t0, &[]), [Message::Confirm]);
     }
@@ -2547,10 +2559,19 @@ mod tests {
         })
     }
 
+    /// A dialog whose confirm button, still labelled Delete, is no red one:
+    /// it takes a click as every button did before what destroys waited out
+    /// slower runs of them (`last_press`), so the rule for a double click can
+    /// be told from that one.
+    fn harmless() -> DialogState {
+        DialogState::new(ConfirmDialog::new("Delete?").destructive(false))
+    }
+
     /// Somebody who clicks a button in a dialog steadily gets an answer in
     /// by the third click, at any pace of 400 ms or more, however long each
     /// is held, and at any double-click speed: whether a click opened the
-    /// dialog there, or it came up on its own a moment before the first.
+    /// dialog there (on a red button, a pace of a second), or it came up on
+    /// its own a moment before the first.
     /// Each click it kept put it off by a whole interval once, and one a
     /// second never answered at the slowest; and in a window with nothing
     /// else to draw it was deaf everywhere, to Return as well: the frame it
@@ -2558,12 +2579,16 @@ mod tests {
     #[test]
     fn a_dialog_answers_somebody_who_clicks_it_steadily() {
         let ms = Duration::from_millis;
-        let state = DialogState::new(ConfirmDialog::new("Delete?"));
-        let (_, delete) = buttons(&state);
+        let (red, harmless) = (DialogState::new(ConfirmDialog::new("Delete?")), harmless());
+        let (_, delete) = buttons(&red);
+        assert_eq!(buttons(&harmless).1, delete);
         let t0 = iced::time::Instant::now();
         for (speed, draw, timed) in windows() {
             testing::with_system_interval(speed, || {
                 for apart in [400, 450, 500, 600, 800, 1000, 1250, 1500].map(ms) {
+                    // A press handled late may have come two frames before.
+                    let late = if timed { ms(0) } else { draw * 2 + ms(32) };
+                    let waited_out = apart < last_press::RUN_PAUSE + late;
                     // The first click on it: the opening click's pace, or
                     // that long after it came up.
                     let firsts = [(true, apart - ms(90))]
@@ -2572,7 +2597,12 @@ mod tests {
                     for ((opened, first), held) in
                         firsts.flat_map(|first| [60, 150].map(|held| (first, ms(held))))
                     {
-                        let mut window = live(&state, delete, t0, opened);
+                        let state = if opened && waited_out {
+                            &harmless
+                        } else {
+                            &red
+                        };
+                        let mut window = live(state, delete, t0, opened);
                         (window.draw, window.timed) = (draw, timed);
                         let clicks = (0..10u32)
                             .find(|n| {
@@ -2599,7 +2629,8 @@ mod tests {
     /// however many: nothing seeming to happen on a slow machine, the user
     /// clicks a card's trash again and again, and the fourth or fifth
     /// deleted the practice for good. A click on another button meanwhile is
-    /// answered at once, and one on that spot after a short pause.
+    /// answered at once, and one on that spot after a short pause, or a
+    /// longer one where a click opened the dialog there.
     #[test]
     fn a_run_of_quick_clicks_never_confirms_a_delete() {
         let ms = Duration::from_millis;
@@ -2646,11 +2677,104 @@ mod tests {
                         // Handled up to two frames late, where that is all
                         // the time there is.
                         let late = if timed { ms(0) } else { draw * 2 };
-                        let paused = window.click(last + ms(400) + late);
+                        let pause = if opened {
+                            last_press::RUN_PAUSE + ms(40)
+                        } else {
+                            ms(400)
+                        };
+                        let paused = window.click(last + pause + late);
                         assert_eq!(paused, [Message::Confirm], "a pause, {case}");
                     }
                 }
             });
+        }
+    }
+
+    /// Nor do slower ones, where the first opened the dialog there: 0.4 s
+    /// apart, the third click on a card's trash deleted the practice. A
+    /// click on Delete is taken after a pause, at once elsewhere on it, and
+    /// back there, once the pointer has been elsewhere, as soon as it is no
+    /// double click's second.
+    #[test]
+    fn no_run_of_clicks_confirms_the_delete_it_brought_up() {
+        use iced::mouse::Event as Mouse;
+        let ms = Duration::from_millis;
+        let state = DialogState::new(ConfirmDialog::new("Delete?"));
+        let (cancel, delete) = buttons(&state);
+        let spot = delete - Vector::new(14.0, 0.0);
+        let other = spot + Vector::new(DRIFT_SLOP + 2.0, 0.0);
+        let t0 = iced::time::Instant::now();
+        for (speed, draw, timed) in windows() {
+            testing::with_system_interval(speed, || {
+                for apart in [60, 200, 360, 370, 380, 390, 400, 450, 500, 650, 800, 950].map(ms) {
+                    let case =
+                        format!("{apart:?} apart, {speed:?}, {draw:?} a frame, timed: {timed}");
+                    // The opening click's press, then eight more.
+                    let run = || {
+                        let mut window = live(&state, spot, t0, true);
+                        (window.draw, window.timed) = (draw, timed);
+                        let mut at = t0 - ms(90);
+                        for n in 0..8 {
+                            at += apart;
+                            if at <= t0 {
+                                continue;
+                            }
+                            let answered = window.click_held(at, ms(40));
+                            assert_eq!(answered, [], "click {}, {case}", n + 2);
+                        }
+                        (window, at)
+                    };
+                    let late = if timed { ms(0) } else { draw * 2 };
+                    // A double click's second may be as slow as the system
+                    // lets it, however short the run.
+                    let settled = t0 + settle() + ms(40) + late;
+                    let (mut window, last) = run();
+                    let paused =
+                        window.click(settled.max(last + last_press::RUN_PAUSE + ms(40) + late));
+                    assert_eq!(paused, [Message::Confirm], "a pause, {case}");
+                    let (mut window, last) = run();
+                    window.point_at(other);
+                    // Once the dialog has been read, the run ever so quick.
+                    let elsewhere = window.click((last + ms(100)).max(t0 + ms(700)));
+                    assert_eq!(elsewhere, [Message::Confirm], "elsewhere on it, {case}");
+                    let (mut window, last) = run();
+                    for (at, to) in [(ms(100), cancel), (ms(200), spot)] {
+                        window.point_at(to);
+                        let moved = Event::Mouse(Mouse::CursorMoved { position: to });
+                        assert_eq!(window.send(&[moved], last + at), []);
+                    }
+                    let back = window.click(settled.max(last + ms(400) + late));
+                    assert_eq!(back, [Message::Confirm], "away and back, {case}");
+                }
+            });
+        }
+    }
+
+    /// Cancel, and a button that is no red one, answer such a run as they
+    /// did: by its third click, 0.4 s apart. So do Escape and Return in the
+    /// midst of one.
+    #[test]
+    fn a_run_of_clicks_is_answered_where_nothing_is_destroyed() {
+        let ms = Duration::from_millis;
+        let (red, harmless) = (DialogState::new(ConfirmDialog::new("Delete?")), harmless());
+        let (cancel, confirm) = buttons(&harmless);
+        let t0 = iced::time::Instant::now();
+        for (state, at, answer) in [
+            (&red, cancel, Message::Cancel),
+            (&harmless, confirm, Message::Confirm),
+        ] {
+            let mut window = live(state, at, t0, true);
+            let answers = [310, 710].map(|after| window.click(t0 + ms(after)));
+            assert_eq!(answers, [vec![], vec![answer]]);
+        }
+        // Nor does a key wait for one to be over.
+        for (state, key, answer) in [
+            (&red, key(Named::Escape, false), Message::Cancel),
+            (&harmless, key(Named::Enter, false), Message::Confirm),
+        ] {
+            let mut window = live(state, confirm, t0, true);
+            assert_eq!(window.click(t0 + ms(310)), []);
+            assert_eq!(window.send(&[key], t0 + ms(400)), [answer]);
         }
     }
 
@@ -2686,15 +2810,18 @@ mod tests {
     #[test]
     fn a_dialog_on_slow_frames_answers_a_click_a_second() {
         let ms = Duration::from_millis;
-        let state = DialogState::new(ConfirmDialog::new("Delete?"));
-        let (_, delete) = buttons(&state);
+        let (red, harmless) = (DialogState::new(ConfirmDialog::new("Delete?")), harmless());
+        let (_, delete) = buttons(&red);
         let t0 = iced::time::Instant::now();
         // Handled up to two frames late, where the platform does not tell
         // when a click came.
         for (timed, most) in [(true, 2), (false, 4)] {
             for (opened, busy) in [(true, true), (true, false), (false, true), (false, false)] {
+                // Nor does it tell there that they are a second apart, which
+                // is no run a red button waits out.
+                let state = if opened && !timed { &harmless } else { &red };
                 for first in (0..1000).step_by(25).map(ms) {
-                    let mut window = live(&state, delete, t0, opened);
+                    let mut window = live(state, delete, t0, opened);
                     (window.draw, window.timed, window.busy) = (ms(400), timed, busy);
                     let clicks = (0..10u32)
                         .find(|n| !window.click(t0 + first + ms(1000) * *n).is_empty())
@@ -2823,9 +2950,10 @@ mod tests {
         let (_, delete) = buttons(&state);
         let click = [press(Button::Left), release(Button::Left)];
         // No click opened it.
-        testing::opened_by_a_click(Point::ORIGIN, t0 - 10 * settle());
         for gone_since in [true, false] {
-            let mut window = testing::Steps::new(state.view(), Some(delete));
+            last_press::forget();
+            testing::opened_by_a_click(Point::ORIGIN, t0 - 10 * settle());
+            let mut window = testing::Steps::new(track(state.view()), Some(delete));
             if gone_since {
                 let _ = window.step(&[Event::Window(window::Event::Unfocused)]);
             }
@@ -2865,9 +2993,10 @@ mod tests {
         let (_, delete) = buttons(&state);
         let click = [press(Button::Left), release(Button::Left)];
         // No click opened it.
-        testing::opened_by_a_click(Point::ORIGIN, t0 - 10 * settle());
         for seen_before in [false, true] {
-            let mut window = testing::Steps::new(state.view(), Some(delete));
+            last_press::forget();
+            testing::opened_by_a_click(Point::ORIGIN, t0 - 10 * settle());
+            let mut window = testing::Steps::new(track(state.view()), Some(delete));
             if seen_before {
                 for frame in testing::shown(t0 - ms(1000)) {
                     let _ = window.step(&[frame]);
@@ -2910,7 +3039,7 @@ mod tests {
         let ms = Duration::from_millis;
         let t0 = iced::time::Instant::now();
         let settle = settle();
-        let state = DialogState::new(ConfirmDialog::new("Delete?"));
+        let state = harmless();
         let (_, delete) = buttons(&state);
         testing::pressed(delete, t0);
         let mut window = testing::Steps::new(state.view(), Some(delete));
@@ -2982,6 +3111,7 @@ mod tests {
         let (cancel, delete) = buttons(&state);
         let barrier = Point::new(5.0, BELOW_BAND);
         let panel_closed = || {
+            last_press::forget();
             // The Import click, then the panel over the window.
             testing::opened_by_a_click(Point::new(300.0, 200.0), t0 - ms(5000));
             testing::refocused(t0);
@@ -3005,9 +3135,14 @@ mod tests {
             panel_closed();
             let settling = clicked_after(&state, at, first, &[first + settle]);
             assert_eq!(settling, [], "{name}");
+            // What replaces waits out a slower run from that click on.
+            let end = if at == delete {
+                t0 + last_press::RUN_PAUSE
+            } else {
+                first + settle
+            };
             panel_closed();
-            let settled =
-                clicked_after(&state, at, first, &[first + settle, first + settle + ms(1)]);
+            let settled = clicked_after(&state, at, first, &[end, end + ms(1)]);
             assert_eq!(settled.len(), 1, "{name}, settled");
         }
         // A click into the window gave it its focus back: one it saw, and
@@ -3029,55 +3164,66 @@ mod tests {
         use iced::time::Instant;
         use iced::widget::button;
         let t0 = Instant::now();
-        let settle = settle();
-        let state = DialogState::new(ConfirmDialog::new("Delete?"));
-        let (cancel, delete) = buttons(&state);
-        // Delete's fill, clear of its label.
-        let label = iced_test::simulator(state.view())
-            .find("Delete")
-            .expect("Delete")
-            .bounds();
-        let fill = Point::new(label.x - 6.0, delete.y);
-        let fill_of = |status| {
-            dialog_button_colors(DialogButton::Destructive, status)
-                .0
-                .expect("filled")
-        };
-        let hovered = |window: &Frames| {
-            let shown = window.pixel(fill);
-            let hovered = near(shown, fill_of(button::Status::Hovered));
-            assert!(
-                hovered || near(shown, fill_of(button::Status::Active)),
-                "{shown:?} at {fill:?}"
-            );
-            hovered
-        };
-        testing::opened_by_a_click(delete, t0);
-        let mut window = Frames::new(iced::Size::new(1024.0, 768.0));
-        // Before it is on screen it takes no press anywhere.
-        window.point_at(cancel);
-        for (n, at) in testing::first_frames(t0).into_iter().enumerate().take(3) {
-            window.frame(state.view(), &[], at);
-            assert_eq!(window.interaction(), Interaction::Idle, "frame {n}");
+        // One that destroys nothing, and a red one, which waits out a run of
+        // clicks from the one that opened it.
+        let red = DialogState::new(ConfirmDialog::new("Delete?"));
+        for (state, settle, red) in [
+            (harmless(), settle(), false),
+            (red, last_press::RUN_PAUSE, true),
+        ] {
+            let kind = if red {
+                DialogButton::Destructive
+            } else {
+                DialogButton::Primary
+            };
+            let (cancel, delete) = buttons(&state);
+            // Delete's fill, clear of its label.
+            let label = iced_test::simulator(state.view())
+                .find("Delete")
+                .expect("Delete")
+                .bounds();
+            let fill = Point::new(label.x - 6.0, delete.y);
+            let fill_of = |status| dialog_button_colors(kind, status).0.expect("filled");
+            let hovered = |window: &Frames| {
+                let shown = window.pixel(fill);
+                let hovered = near(shown, fill_of(button::Status::Hovered));
+                assert!(
+                    hovered || near(shown, fill_of(button::Status::Active)),
+                    "{shown:?} at {fill:?}"
+                );
+                hovered
+            };
+            last_press::forget();
+            testing::opened_by_a_click(delete, t0);
+            let mut window = Frames::new(iced::Size::new(1024.0, 768.0));
+            // Before it is on screen it takes no press anywhere.
+            window.point_at(if red { delete } else { cancel });
+            for (n, at) in testing::first_frames(t0).into_iter().enumerate().take(3) {
+                window.frame(track(state.view()), &[], at);
+                assert_eq!(window.interaction(), Interaction::Idle, "frame {n}");
+            }
+            window.point_at(delete);
+            window.frame(track(state.view()), &[], testing::first_frames(t0)[3]);
+            assert_eq!(window.interaction(), Interaction::Idle, "settling");
+            assert!(!hovered(&window), "settling");
+            // Once the pointer has been away, a run of clicks is over.
+            if !red {
+                window.point_at(cancel);
+                window.frame(track(state.view()), &[], t0 + settle - 20 * MS);
+                assert_eq!(window.interaction(), Interaction::Pointer, "away");
+                window.point_at(delete);
+            }
+            window.frame(track(state.view()), &[], t0 + settle - 19 * MS);
+            assert_eq!(window.interaction(), Interaction::Idle, "back");
+            assert!(!hovered(&window), "back");
+            // A press it gets after the frame at which it settles may have
+            // come before: it settles at the next.
+            window.frame(track(state.view()), &[], t0 + settle);
+            assert_eq!(window.interaction(), Interaction::Idle, "at its end");
+            window.frame(track(state.view()), &[], t0 + settle + MS);
+            assert_eq!(window.interaction(), Interaction::Pointer, "settled");
+            assert!(hovered(&window), "settled");
         }
-        window.point_at(delete);
-        window.frame(state.view(), &[], testing::first_frames(t0)[3]);
-        assert_eq!(window.interaction(), Interaction::Idle, "settling");
-        assert!(!hovered(&window), "settling");
-        window.point_at(cancel);
-        window.frame(state.view(), &[], t0 + settle - 20 * MS);
-        assert_eq!(window.interaction(), Interaction::Pointer, "away");
-        window.point_at(delete);
-        window.frame(state.view(), &[], t0 + settle - 19 * MS);
-        assert_eq!(window.interaction(), Interaction::Idle, "back");
-        assert!(!hovered(&window), "back");
-        // A press it gets after the frame at which it settles may have
-        // come before: it settles at the next.
-        window.frame(state.view(), &[], t0 + settle);
-        assert_eq!(window.interaction(), Interaction::Idle, "at its end");
-        window.frame(state.view(), &[], t0 + settle + MS);
-        assert_eq!(window.interaction(), Interaction::Pointer, "settled");
-        assert!(hovered(&window), "settled");
     }
 
     /// What came before a dialog first shows, and how long it must then show.
@@ -3144,7 +3290,7 @@ mod tests {
         use iced::mouse::Button;
         let ms = Duration::from_millis;
         let click = [press(Button::Left), release(Button::Left)];
-        let state = DialogState::new(ConfirmDialog::new("Delete?"));
+        let state = harmless();
         let (cancel, delete) = buttons(&state);
         let t0 = iced::time::Instant::now();
         // Not the window coming back: the whole dialog settles around that,
@@ -3446,20 +3592,22 @@ mod tests {
         // The second click `after` the first, a frame after the dialog is
         // on screen.
         let second_click = |after: Duration| {
+            last_press::forget();
             testing::opened_by_a_click(at, t0);
             let mut window = Frames::new(size);
             window.point_at(at);
-            let _ = window.drawn(|| state.view(), t0, t0 + after - MS);
+            let _ = window.drawn(|| track(state.view()), t0, t0 + after - MS);
             let second = t0 + after;
             let (_, messages) = handled_at(second, || {
-                window.frame_batch(state.view(), &click_and_move, second)
+                window.frame_batch(track(state.view()), &click_and_move, second)
             });
             messages
         };
         let settling = second_click(settle() * 4 / 5);
         assert!(settling.is_empty(), "settling: {settling:?}");
-        // Settled, the same batch is a click on Delete.
-        assert_eq!(second_click(settle() + 100 * MS), [Message::Confirm]);
+        // After a pause, the same batch is a click on Delete.
+        let paused = second_click(last_press::RUN_PAUSE + 100 * MS);
+        assert_eq!(paused, [Message::Confirm]);
     }
 
     /// A clip menu's Delete clip row lies under the dialog's red Delete,
@@ -3487,6 +3635,7 @@ mod tests {
             ("the barrier", Point::new(500.0, 650.0), Message::Cancel),
         ] {
             let opened = |ui: &mut iced_test::Simulator<'_, Message>| {
+                last_press::forget();
                 testing::pressed(row, t0);
                 testing::released(t0 + ms(60));
                 ui.point_at(row);
@@ -3501,7 +3650,7 @@ mod tests {
                 // it come as the second was, the first just on screen).
                 let came = [t0 + interval, frames[1], frames[2], frames[3]];
                 for (handed_in, when) in came.iter().enumerate() {
-                    let mut ui = iced_test::simulator(state.view());
+                    let mut ui = iced_test::simulator(track(state.view()));
                     opened(&mut ui);
                     for (n, at) in frames.into_iter().enumerate() {
                         if n == handed_in {
@@ -3520,7 +3669,7 @@ mod tests {
             // a press came: one away from that click is taken, and one there
             // once it has settled (as it had then).
             for (at, answer) in [(cancel, Message::Cancel), (row, answer)] {
-                let mut ui = iced_test::simulator(state.view());
+                let mut ui = iced_test::simulator(track(state.view()));
                 opened(&mut ui);
                 for at in frames {
                     frame_at(&mut ui, at);
@@ -3598,11 +3747,12 @@ mod tests {
                 .expect("filled")
         };
         // No click opened it.
+        last_press::forget();
         testing::opened_by_a_click(Point::ORIGIN, t0 - 10 * settle());
         let mut window = Frames::new(iced::Size::new(1024.0, 768.0));
         window.point_at(delete);
         for (n, at) in testing::first_frames(t0).into_iter().enumerate() {
-            window.frame(state.view(), &[], at);
+            window.frame(track(state.view()), &[], at);
             let hover = if n < 3 {
                 button::Status::Active
             } else {
