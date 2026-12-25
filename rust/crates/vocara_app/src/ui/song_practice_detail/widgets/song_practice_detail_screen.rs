@@ -225,7 +225,8 @@ pub fn backing_set_toast(slot: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DropZone {
     /// The backing region: fill the empty backing slot (per the
-    /// Accompaniment / Original toggle); any extra files become new takes.
+    /// Accompaniment / Original toggle, or the Accompaniment's beside an
+    /// Original); any extra files become new takes.
     Backing,
     /// The (empty) vocal-takes area: each file becomes a new take.
     NewTake,
@@ -543,8 +544,12 @@ struct DropRun {
 #[derive(Debug)]
 enum RunKind {
     /// `_dropBacking`: the first file fills the empty backing slot, or, the
-    /// slot `taken` (its name), every file becomes a take.
-    Backing { taken: Option<&'static str> },
+    /// slot `taken` (its name), every file becomes a take. `beside_original`:
+    /// the lane shows the Original, and the slot is the Accompaniment's.
+    Backing {
+        taken: Option<&'static str>,
+        beside_original: bool,
+    },
     /// `_dropNewTake`.
     NewTake,
     /// `_dropClipToTake`: where the next clip lands.

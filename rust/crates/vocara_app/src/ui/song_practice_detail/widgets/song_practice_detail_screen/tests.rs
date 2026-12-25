@@ -2496,6 +2496,65 @@ fn a_drop_on_a_set_backing_says_it_became_takes_once_they_have_landed() {
     assert!(h.shows(&notice), "the snack bar shows it");
 }
 
+// The page of a practice with only the Original opens on it, so an
+// instrumental dropped on the lane found its slot taken, and became a vocal
+// take with the Accompaniment's slot empty.
+#[test]
+fn a_drop_beside_the_original_alone_becomes_the_accompaniment() {
+    let original = || {
+        let mut p = practice(vec![take("t1", "Take 1")]);
+        p.reference = Some(Arc::new(
+            AudioTrack::new("ref", AudioTrackKind::Reference, "The song", at()).with_audio(
+                "/pool/ref.wav",
+                0,
+                60000,
+                Vec::new(),
+            ),
+        ));
+        p
+    };
+    let dropped = |practice, analyze, files: &[&str]| {
+        let mut h = Harness::open(Setup {
+            practice,
+            analyze,
+            ..Setup::default()
+        });
+        h.send(Message::SetPlayReference(true));
+        let lane = lane_at(&h, "The song");
+        h.drop_at(lane, files);
+        h.settle();
+        h
+    };
+    let h = dropped(original(), ok_analyze(), &["/src/a.wav", "/src/b.wav"]);
+    let filled = h.practice().accompaniment.clone().expect("filled");
+    assert!(h.practice().reference.is_some());
+    assert_eq!(h.practice().vocal_tracks.len(), 2, "the rest are takes");
+    assert!(!h.vm().mixer().play_reference(), "the lane shows it");
+    assert!(h.shows(&filled.display_name) && !h.shows("The song"));
+    assert_ne!(
+        h.screen.snack(),
+        Some(backing_set_toast("Original").as_str())
+    );
+
+    // Not imported, the lane stays on the Original.
+    let h = dropped(original(), unreadable(&["/0.wav"]), &["/src/a.wav"]);
+    assert!(h.practice().accompaniment.is_none());
+    assert!(h.vm().mixer().play_reference() && h.shows("The song"));
+
+    // Both there, there is no slot to fill.
+    let both = SongPractice {
+        accompaniment: Some(Arc::new(backing())),
+        ..original()
+    };
+    let h = dropped(both, ok_analyze(), &["/src/a.wav"]);
+    assert_eq!(h.practice().vocal_tracks.len(), 2);
+    assert!(h.vm().mixer().play_reference());
+    assert_eq!(
+        h.screen.snack(),
+        Some(backing_set_toast("Original").as_str())
+    );
+}
+
 /// An analysis that cannot read the files `bad` names.
 fn unreadable(bad: &'static [&'static str]) -> TakeAnalyzer {
     Arc::new(move |path: &str| {

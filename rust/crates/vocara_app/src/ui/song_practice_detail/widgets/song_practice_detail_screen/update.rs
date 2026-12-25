@@ -358,6 +358,18 @@ impl SongPracticeDetailScreen {
                         _ => false,
                     };
                     run.landed += usize::from(landed);
+                    // The drop's first file, the Accompaniment now: the lane
+                    // shows what was dropped on it.
+                    let show = match &mut run.kind {
+                        RunKind::Backing {
+                            beside_original, ..
+                        } => std::mem::take(beside_original),
+                        _ => false,
+                    };
+                    if show && landed && !self.disposed {
+                        let fx = self.vm.set_play_reference(false);
+                        self.absorb(fx, step);
+                    }
                 }
                 self.continue_run(id, step);
             }
@@ -1278,24 +1290,22 @@ impl SongPracticeDetailScreen {
         let kind = match zone {
             // The first file fills the empty backing slot (per the
             // Accompaniment / Original toggle); any remaining files become
-            // new vocal takes.
+            // new vocal takes. With only the Original there, the page opened
+            // on it: the slot the drop is meant for is the Accompaniment's.
             DropZone::Backing => {
                 let reference = self.vm.mixer().play_reference();
                 let practice = self.vm.practice();
-                let empty = practice.is_some_and(|p| {
-                    if reference {
-                        p.reference.is_none()
-                    } else {
-                        p.accompaniment.is_none()
-                    }
-                });
-                let slot = if reference {
-                    "Original"
+                let no_original = practice.is_some_and(|p| p.reference.is_none());
+                let no_accompaniment = practice.is_some_and(|p| p.accompaniment.is_none());
+                let (empty, slot) = if reference {
+                    (no_original, "Original")
                 } else {
-                    "Accompaniment"
+                    (no_accompaniment, "Accompaniment")
                 };
+                let beside_original = reference && !no_original && no_accompaniment;
                 RunKind::Backing {
-                    taken: (!empty).then_some(slot),
+                    taken: (!empty && !beside_original).then_some(slot),
+                    beside_original,
                 }
             }
             DropZone::NewTake => RunKind::NewTake,
@@ -1321,12 +1331,16 @@ impl SongPracticeDetailScreen {
             why: not_all.then(|| ONLY_AUDIO.to_string()),
             _hold: self.vm.hold_imports(),
         };
-        if let RunKind::Backing { taken: None } = run.kind {
+        if let RunKind::Backing {
+            taken: None,
+            beside_original,
+        } = run.kind
+        {
             let Some(first) = run.queue.pop_front() else {
                 return;
             };
             self.runs.push(run);
-            let started = if self.vm.mixer().play_reference() {
+            let started = if self.vm.mixer().play_reference() && !beside_original {
                 self.vm.add_reference(&first)
             } else {
                 self.vm.add_accompaniment(&first)
@@ -1361,7 +1375,10 @@ impl SongPracticeDetailScreen {
             } else if let Some(why) = run.why {
                 // Not about a file, then: another edit of the user's.
                 self.failed(why, step);
-            } else if let RunKind::Backing { taken: Some(slot) } = run.kind {
+            } else if let RunKind::Backing {
+                taken: Some(slot), ..
+            } = run.kind
+            {
                 // The lane lit up as the target, and the files then landed as
                 // takes with nothing said. Said once they have all landed:
                 // said first, an import's own toast replaced it.
