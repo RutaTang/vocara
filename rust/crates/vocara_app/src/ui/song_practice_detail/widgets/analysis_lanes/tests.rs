@@ -2762,3 +2762,24 @@ fn long_technique_names_that_start_alike_read_apart_on_their_pills() {
         "{notes:?}"
     );
 }
+
+/// Its chip was nearly three times as strong as a live technique's, under
+/// grey text.
+#[test]
+fn the_marker_of_a_deleted_technique_is_fainter_than_a_live_one_and_can_be_read() {
+    use crate::ui::core::theme::contrast;
+    for color in Studio::TRACK_COLORS {
+        let live = MarkerStyle::technique(color);
+        let gone = live.faint();
+        assert!(gone.fill.a < live.fill.a && gone.border.a < live.border.a);
+        assert!(gone.icon_color.a < live.icon_color.a);
+        let on = |under: f32, over: f32| under + (over - under) * gone.fill.a;
+        let chip = iced::Color::from_rgb(
+            on(Studio::WELL.r, gone.fill.r),
+            on(Studio::WELL.g, gone.fill.g),
+            on(Studio::WELL.b, gone.fill.b),
+        );
+        let read = contrast(gone.label_color, chip);
+        assert!(read >= 4.0, "{read} on {color:?}");
+    }
+}

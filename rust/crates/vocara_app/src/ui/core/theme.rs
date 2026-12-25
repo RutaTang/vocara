@@ -730,6 +730,23 @@ pub fn bare_button(_: &Theme, _: button::Status) -> button::Style {
     }
 }
 
+/// WCAG's contrast ratio of two opaque colors.
+#[cfg(test)]
+pub fn contrast(a: Color, b: Color) -> f32 {
+    let luminance = |c: Color| {
+        let lin = |v: f32| {
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+    };
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -792,21 +809,6 @@ mod tests {
 
     #[test]
     fn text_on_the_background_meets_its_contrast() {
-        // WCAG's relative luminance and contrast ratio.
-        let luminance = |c: Color| {
-            let lin = |v: f32| {
-                if v <= 0.03928 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
-        };
-        let contrast = |a: Color, b: Color| {
-            let (x, y) = (luminance(a), luminance(b));
-            (x.max(y) + 0.05) / (x.min(y) + 0.05)
-        };
         // DESIGN.md: TEXT_FAINT is at least 4.5:1 on the background.
         assert!(contrast(Studio::TEXT_FAINT, Studio::BACKGROUND) >= 4.5);
         assert!(contrast(Studio::TEXT_SECONDARY, Studio::PANEL) >= 4.5);
