@@ -1,4 +1,4 @@
-use iced::widget::{button, column, container, mouse_area, Column, Row, Space};
+use iced::widget::{button, column, container, mouse_area, row, Column, Row, Space};
 use iced_winit::gesture::Phase;
 
 use super::pan_zoom::testing::{set_event_time, Sent, Trackpad};
@@ -266,6 +266,69 @@ fn an_always_shown_bar_is_up_at_rest_and_takes_the_thumbs_drag() {
     window.frame(view(50.0), &[release()], t0 + 5300 * MS);
     window.frame(view(50.0), &[], t0 + 6000 * MS);
     assert!(near(window.pixel(top), BACKGROUND));
+}
+
+// A view that scrolls across had no bar: with a dozen takes nothing said
+// that the mixer's buses and its master went on out of sight.
+#[test]
+fn a_horizontal_views_bar_runs_along_its_bottom() {
+    let view = |content: f32| -> Element<'_, f32> {
+        scrollable(row![Space::new().width(content).height(100)])
+            .horizontal()
+            .on_scroll(|viewport| viewport.absolute_offset().x)
+            .fading()
+            .always_shown()
+            .width(100)
+            .height(100)
+            .into()
+    };
+    let mut window = window();
+    let t0 = Instant::now();
+    let (left, right) = (Point::new(10.0, 94.0), Point::new(90.0, 94.0));
+    window.point_at(Point::new(40.0, 50.0));
+    window.frame(view(300.0), &[], t0);
+    // A third of the content is seen, under the least length: 48 px, 8 thick
+    // and 2 off the edge.
+    for (x, y, on) in [
+        (1.0, 94.0, true),
+        (46.0, 94.0, true),
+        (50.0, 94.0, false),
+        (10.0, 90.0, true),
+        (10.0, 97.0, true),
+        (10.0, 88.0, false),
+        (10.0, 99.0, false),
+        (94.0, 10.0, false),
+    ] {
+        let color = if on { thumb(0.30) } else { BACKGROUND };
+        assert!(near(window.pixel(Point::new(x, y)), color), "({x}, {y})");
+    }
+    let mut run = |to: Point, events: &[Event], at: u32| {
+        window.point_at(to);
+        let (_, messages) = window.frame_messages(view(300.0), events, t0 + at * MS);
+        offset(&messages)
+    };
+    // The thumb follows the pointer across: 52 px of travel for 200.
+    run(left, &[], 100);
+    run(left, &[press()], 200);
+    let moved = run(Point::new(36.0, 40.0), &[], 300);
+    assert_eq!(moved.map(f32::round), Some(100.0));
+    let moved = run(right, &[release()], 400);
+    assert_eq!(moved, Some(200.0), "to the end");
+    // A press on the track pages, back here.
+    run(left, &[], 500);
+    run(left, &[press(), release()], 600);
+    run(left, &[], 616);
+    assert_eq!(run(left, &[], 800).map(f32::round), Some(120.0));
+    // A wheel on it scrolls across, whichever way it turns.
+    assert_eq!(run(left, &[lines(1.0)], 900).map(f32::round), Some(160.0));
+    let across = mouse::ScrollDelta::Lines { x: 1.0, y: 0.0 };
+    let across = Event::Mouse(mouse::Event::WheelScrolled { delta: across });
+    assert_eq!(run(left, &[across], 1000).map(f32::round), Some(120.0));
+    // Nothing to scroll: none.
+    window.point_at(Point::new(40.0, 50.0));
+    window.frame(view(100.0), &[], t0 + 1100 * MS);
+    window.frame(view(100.0), &[], t0 + 1200 * MS);
+    assert!(near(window.pixel(left), BACKGROUND));
 }
 
 #[test]

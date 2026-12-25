@@ -403,6 +403,35 @@ fn a_two_finger_trackpad_swipe_over_a_strip_moves_nothing() {
     assert!(messages.is_empty(), "{messages:?}");
 }
 
+// With a dozen takes the buses and the master lay out of sight to the right,
+// and nothing said that they were there.
+#[test]
+fn a_desk_whose_strips_go_on_out_of_sight_has_a_bar_that_reaches_the_master() {
+    use crate::ui::core::widgets::animated::testing::{near, Frames as Window};
+    let buses = [fx_bus("b", "Hall")];
+    // In the desk's padding, under the strips.
+    let bar = Point::new(24.0, STRIP.height - 6.0);
+    let shown = |takes: &[Arc<AudioTrack>]| {
+        let mut window = Window::new(STRIP);
+        window.frame(desk(takes, &buses, true).view(), &[], Instant::now());
+        !near(window.pixel(bar), DESK)
+    };
+    assert!(!shown(&takes(0..1)), "they all fit");
+    let twelve = takes(0..12);
+    assert!(shown(&twelve));
+
+    let mut ui = simulator(STRIP, desk(&twelve, &buses, true).view());
+    let in_sight = |ui: &mut Simulator<'_, Message>| {
+        let field = ui.find(nth(MASTER_DB, 0)).expect("in the tree");
+        field.visible_bounds().is_some()
+    };
+    assert!(!in_sight(&mut ui));
+    let end = Point::new(STRIP.width, bar.y);
+    drive(&mut ui, &drag_steps(bar, &[end]));
+    assert!(in_sight(&mut ui), "dragged to its end");
+    assert!(ui.into_messages().next().is_none(), "and it sets nothing");
+}
+
 #[test]
 fn a_strip_fader_scrolled_away_mid_drag_still_saves_its_level() {
     // A sideways scroll during the drag moves the strip out of view; the

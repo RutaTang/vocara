@@ -389,11 +389,14 @@ impl<'a> MixerStrip<'a> {
         if self.supports_effects {
             desk = desk.push(StripKey::AddBus, add_bus_tile());
         }
-        // The horizontal `ListView`: Material's scroll behavior gave a
-        // horizontal scrollable no scrollbar.
+        // The horizontal `ListView`, under a bar that is up whenever the
+        // strips go on out of sight: Dart's had none, and with a dozen takes
+        // nothing said that the buses and the master were there.
         container(
             scrollable(desk)
                 .horizontal()
+                .fading()
+                .always_shown()
                 .width(Length::Fill)
                 .height(Length::Fill),
         )
