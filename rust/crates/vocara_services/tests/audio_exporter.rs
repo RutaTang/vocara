@@ -5,8 +5,8 @@
 //! models; their file names are the ones those view models suggest
 //! (`AudioExporter.fileName` over the practice or technique and the item),
 //! and their outcomes the messages the exporter returns for the toast. What
-//! only the view models decide (a multi-clip take refused before the panel,
-//! clips numbered by their place on the timeline) is left to their ports.
+//! only the view models decide (clips numbered by their place on the timeline)
+//! is left to their ports.
 #![cfg(unix)]
 
 use std::fs;

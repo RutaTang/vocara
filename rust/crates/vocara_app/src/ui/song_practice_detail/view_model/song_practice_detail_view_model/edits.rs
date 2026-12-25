@@ -23,6 +23,7 @@ use vocara_model::util::id::new_id;
 use vocara_model::util::name;
 use vocara_services::audio_exporter::AudioExporter;
 use vocara_services::engine::media::MAX_PLAYBACK_DURATION;
+use vocara_services::lane_export::LaneClip;
 use vocara_services::source_separation_service::SeparationError;
 use vocara_services::waveform_service::{exact_duration_ms, WaveformResult};
 
@@ -1316,12 +1317,11 @@ impl SongPracticeDetailViewModel {
     // --- Exporting audio ---------------------------------------------------------------
     // The escape hatch that guarantees audio is never trapped in the app's
     // private container: any track's audio can be copied out to a
-    // user-chosen location, byte-for-byte.
+    // user-chosen location, sample for sample.
 
-    /// Exports a track's audio to a user-chosen location. Single-clip lanes
-    /// only (the file IS the lane); a multi-clip lane is refused with a
-    /// pointer to the per-clip export — v1 does not render a lane's clips +
-    /// gaps into one file.
+    /// Exports a track's audio to a user-chosen location: a single clip's
+    /// file, which IS the lane, byte for byte; several clips as one WAV of
+    /// what they play (see `vocara_services::lane_export`).
     #[must_use]
     pub fn export_track_audio(&mut self, track_id: &str) -> Vec<Effect> {
         let practice = self.c.practice.clone();
@@ -1333,21 +1333,26 @@ impl SongPracticeDetailViewModel {
             self.c.toast("This take has no audio to export yet.");
             return self.finish();
         }
-        if track.clips.len() > 1 {
-            self.c.toast(
-                "This take has multiple clips. Export each clip from its own right-click menu.",
-            );
+        let noun = if track.is_backing() { "track" } else { "take" };
+        let name = |source: &str| {
+            AudioExporter::file_name(&practice.title, &track.display_name, source, "")
+        };
+        if let [clip] = &track.clips[..] {
+            let source = &clip.audio_file_path;
+            self.export_file(source, &name(source), noun);
             return self.finish();
         }
-        let clip = &track.clips[0];
-        let name = AudioExporter::file_name(
-            &practice.title,
-            &track.display_name,
-            &clip.audio_file_path,
-            "",
-        );
-        let noun = if track.is_backing() { "track" } else { "take" };
-        self.export_file(&clip.audio_file_path, &name, noun);
+        let clips: Vec<LaneClip> = track
+            .clips
+            .iter()
+            .map(|c| LaneClip {
+                path: c.audio_file_path.clone(),
+                start_ms: c.start_ms,
+            })
+            .collect();
+        // Made of them all, whatever each is.
+        let name = name("lane.wav");
+        self.export_job(move |exporter| exporter.export_lane(&clips, &name, noun));
         self.finish()
     }
 
@@ -1385,15 +1390,22 @@ impl SongPracticeDetailViewModel {
         self.finish()
     }
 
-    /// Exports `source` (see [`AudioExporter`]); a cancelled save panel is
-    /// silent, every other outcome is said.
-    fn export_file(&mut self, source: &str, suggested_name: &str, noun: &str) {
-        let exporter = Arc::clone(&self.c.exporter);
+    /// Exports `source` (see [`AudioExporter`]).
+    fn export_file(&mut self, source: &str, suggested_name: &str, noun: &'static str) {
         let source = source.to_string();
         let suggested_name = suggested_name.to_string();
-        let noun = noun.to_string();
+        self.export_job(move |e| e.export(&source, &suggested_name, noun, "audio"));
+    }
+
+    /// Runs `export`; a cancelled save panel is silent, every other outcome
+    /// is said.
+    fn export_job(
+        &mut self,
+        export: impl FnOnce(&AudioExporter) -> Option<String> + Send + 'static,
+    ) {
+        let exporter = Arc::clone(&self.c.exporter);
         self.c.job(JobKind::Export, Pending::Export, move || {
-            Output::Exported(exporter.export(&source, &suggested_name, &noun, "audio"))
+            Output::Exported(export(&exporter))
         });
     }
 

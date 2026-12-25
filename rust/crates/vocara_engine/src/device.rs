@@ -5562,22 +5562,14 @@ pub fn resample_sinc(
     to: u32,
 ) -> Result<Vec<[Smp; CHANNELS]>, String> {
     use rubato::audioadapter_buffers::direct::InterleavedSlice;
-    use rubato::{
-        Async, FixedAsync, Indexing, Resampler, SincInterpolationParameters, SincInterpolationType,
-        WindowFunction,
-    };
+    use rubato::{Async, FixedAsync, Indexing, Resampler};
 
     if from == to || frames.is_empty() {
         return Ok(frames);
     }
     let ratio = to as f64 / from as f64;
     let n = frames.len();
-    // rubato's reference offline-quality parameters (SincFixedInput in its examples):
-    // 128-tap sinc, 256x oversampled table, quadratic table interpolation, Blackman2
-    // window, cutoff derived from the window/taps by the library.
-    let params = SincInterpolationParameters::new(128, WindowFunction::Blackman2)
-        .oversampling_factor(256)
-        .interpolation(SincInterpolationType::Quadratic);
+    let params = crate::resample::offline_params();
     let mut rs = Async::<Smp>::new_sinc(ratio, 1.0, &params, 1024, CHANNELS, FixedAsync::Input)
         .map_err(|e| format!("resampler construction: {e}"))?;
 
