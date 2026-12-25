@@ -2903,7 +2903,7 @@ fn takes_that_overlap_are_not_merged_and_it_says_why() {
         assert_eq!(
             s.toasts,
             [
-                "These takes overlap at 00:01, and a lane plays only one clip at a time. Move or \
+                "These takes overlap at 0:01, and a lane plays only one clip at a time. Move or \
                  delete a clip so that they no longer overlap, then merge them."
             ]
         );
@@ -3279,6 +3279,36 @@ fn a_take_duplicated_twice_numbers_its_second_copy() {
     assert_eq!(
         names,
         ["Take 1", "Take 1 copy", "Take 1 copy 2", "Take 1 copy 3"]
+    );
+}
+
+// Each duplicated from the last one made, as a take worked on is, the third
+// was "Take 1 copy copy copy".
+#[test]
+fn a_copy_of_a_copy_is_the_next_copy_and_goes_right_under_it() {
+    let (_f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![
+            take("single", "Take 1", "/pool/take1.wav"),
+            take("two", "Take 2", "/pool/take2.wav"),
+        ])),
+        ..Setup::default()
+    });
+    s.act(|vm| vm.duplicate_track("single"));
+    s.settle();
+    for _ in 0..2 {
+        let last = s.vm.selected_track_id().expect("the copy").to_string();
+        s.act(|vm| vm.duplicate_track(&last));
+        s.settle();
+    }
+    assert_eq!(
+        lane_names(&s),
+        [
+            "Take 1",
+            "Take 1 copy",
+            "Take 1 copy 2",
+            "Take 1 copy 3",
+            "Take 2"
+        ]
     );
 }
 

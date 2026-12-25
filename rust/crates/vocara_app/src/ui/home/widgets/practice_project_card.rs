@@ -31,6 +31,7 @@ use iced::{
 };
 use vocara_model::models::practice_summary::{PracticePreview, PracticeSummary, PreviewSource};
 use vocara_model::util::dart_date_time::DateTime;
+use vocara_model::util::format::format_length_ms;
 
 use crate::ui::core::icons::Icon;
 use crate::ui::core::theme::{alpha, bare_button, boxed, font, radius, type_scale, Studio};
@@ -149,17 +150,6 @@ pub fn relative_time(at: &DateTime, now: &DateTime, hours24: bool) -> String {
     let meridiem = if hour < 12 { "AM" } else { "PM" };
     let hour = (hour + 11) % 12 + 1;
     format!("{date}, {hour}:{minute:02} {meridiem}")
-}
-
-/// A length as the band reads it: "0:48", "4:10", "1:02:03".
-pub fn length_label(ms: i64) -> String {
-    let seconds = ms.max(0) / 1000;
-    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
-    if h > 0 {
-        format!("{h}:{m:02}:{s:02}")
-    } else {
-        format!("{m}:{s:02}")
-    }
 }
 
 /// The colour a practice's waveform takes: its track's on the practice page
@@ -343,7 +333,7 @@ fn band<'a, M: 'a>(
         // On a badge: a take that runs to the end has its waveform there,
         // and the bare digits could not be read on it.
         let badge = container(
-            studio_text(length_label(length))
+            studio_text(format_length_ms(length))
                 .size(type_scale::AXIS)
                 .line_height(iced::Pixels(12.0))
                 .tabular()
@@ -530,12 +520,22 @@ mod tests {
         );
     }
 
+    // Of 50 ms, a song's card read "0:00", as one with no audio would.
     #[test]
-    fn the_length_reads_minutes_and_seconds() {
-        assert_eq!(length_label(48_000), "0:48");
-        assert_eq!(length_label(250_400), "4:10");
-        assert_eq!(length_label(3_723_000), "1:02:03");
-        assert_eq!(length_label(-5), "0:00");
+    fn the_length_reads_as_a_clock_and_never_as_none() {
+        for (ms, reads) in [
+            (48_000, "0:48"),
+            (250_400, "4:10"),
+            (3_723_000, "1:02:03"),
+            (50, "0:00.1"),
+        ] {
+            let mut loud = preview("P1");
+            loud.length_ms = ms;
+            let size = Size::new(262.0, HEIGHT);
+            let card = card(&summary(2, 1, true), Some(&loud));
+            let mut ui = iced_test::Simulator::with_size(settings(), size, card);
+            assert!(ui.find(reads).is_ok(), "{ms} ms as {reads}");
+        }
     }
 
     // The card's waveform took a colour by the practice's id, which matched
@@ -835,7 +835,7 @@ mod tests {
             size,
             card(&summary(2, 1, true), Some(&loud)),
         )
-        .find(length_label(loud.length_ms).as_str())
+        .find(format_length_ms(loud.length_ms).as_str())
         .expect("the length")
         .bounds();
         // The digits' brightest pixel against each one around them.

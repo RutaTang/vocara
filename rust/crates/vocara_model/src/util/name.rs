@@ -270,27 +270,62 @@ pub fn as_read(text: &str) -> String {
 /// strip indistinguishable from the other. Taken as [`same_name`] has it:
 /// beside a "verb copy", a copy of "Verb" is "Verb copy 2", or it would
 /// have a name its own rename refuses.
+///
+/// A copy's copy is another of what it was copied from, as in the Finder:
+/// the one after it ("Take 2 copy 2" of "Take 2 copy"). It was "Take 2 copy
+/// copy", and the next "Take 2 copy copy copy".
 pub fn copy_name<'a>(source: &str, taken: impl IntoIterator<Item = &'a str>) -> String {
     let taken: HashSet<String> = taken.into_iter().map(name_key).collect();
+    let (source, copies) = copied_from(source).unwrap_or((source, 0));
     let name = |n: usize| match n {
         1 => format!("{source} copy"),
         n => format!("{source} copy {n}"),
     };
-    (1..)
+    let first = copies + 1;
+    (first..)
         .map(name)
         .find(|candidate| !taken.contains(&name_key(candidate)))
-        .unwrap_or_else(|| name(taken.len() + 1))
+        .unwrap_or_else(|| name(first))
+}
+
+/// What `name` is a copy of by it, if by its name it is a copy's
+/// ([`copy_name`]), and the how manieth: 1 of "`source` copy", 2 of "`source`
+/// copy 2". Of a copy's copy as they were named before ("`source` copy 2
+/// copy"), what the first was copied from, and the highest number.
+fn copied_from(name: &str) -> Option<(&str, usize)> {
+    let once = |name: &'_ str| -> Option<(usize, usize)> {
+        if let Some(source) = name.strip_suffix(" copy") {
+            return Some((source.len(), 1));
+        }
+        let (source, number) = name.rsplit_once(" copy ")?;
+        let n = number.parse::<u32>().ok()?;
+        (n > 1 && n.to_string() == number).then_some((source.len(), n as usize))
+    };
+    let (mut source, mut copies) = (name, 0);
+    while let Some((len, n)) = once(source) {
+        if source[..len].trim().is_empty() {
+            break;
+        }
+        (source, copies) = (&source[..len], copies.max(n));
+    }
+    (copies > 0).then_some((source, copies))
 }
 
 /// Whether `name` is one [`copy_name`] gives a copy of what is named
-/// `source` ("`source` copy", "`source` copy 2"), or one the app makes of
-/// such a copy: its copy ("`source` copy copy", "`source` copy 2 copy 3")
-/// or a split's second half ("`source` copy (2)"). A duplicated take's
-/// place is after its source's copies, so the copies read in the order
-/// they were made. Only these forms count: any "`source` copy …" did, and
-/// a take the user named "Take 1 copy of the chorus" was taken for a copy
-/// of Take 1, the next copy going under it.
+/// `source` ("`source` copy", "`source` copy 2"; "Take 1 copy 3" of "Take 1
+/// copy 2"), or one the app makes or made of such a copy: its copy
+/// ("`source` copy copy", "`source` copy 2 copy 3") or a split's second half
+/// ("`source` copy (2)"). A duplicated take's place is after its source's
+/// copies, so the copies read in the order they were made. Only these forms
+/// count: any "`source` copy …" did, and a take the user named "Take 1 copy
+/// of the chorus" was taken for a copy of Take 1, the next copy going under
+/// it.
 pub fn is_copy_name(source: &str, name: &str) -> bool {
+    if let (Some((of, n)), Some((also_of, m))) = (copied_from(source), copied_from(name)) {
+        if of == also_of && m > n {
+            return true;
+        }
+    }
     let Some(mut rest) = name.strip_prefix(source) else {
         return false;
     };
@@ -554,11 +589,41 @@ mod tests {
             copy_name("Caf\u{E9}", ["Caf\u{E9}", "Cafe\u{301} copy"]),
             "Caf\u{E9} copy 2"
         );
-        // A copy of a copy is that copy's copy.
+    }
+
+    // Duplicated again and again, each from the last, a take gave "Take 1
+    // copy copy copy".
+    #[test]
+    fn a_copys_copy_is_the_next_copy() {
+        for (source, copy) in [
+            ("Take 1 copy", "Take 1 copy 2"),
+            ("Take 1 copy 2", "Take 1 copy 3"),
+            // Not the number before its own, which reads as an older copy.
+            ("Take 1 copy 7", "Take 1 copy 8"),
+            // As they were named until now.
+            ("Take 1 copy copy", "Take 1 copy 2"),
+            ("Take 1 copy 3 copy", "Take 1 copy 4"),
+            // Not a number `copy_name` gives, nor a copy of nothing.
+            ("Take 1 copy 02", "Take 1 copy 02 copy"),
+            ("Take 1 copy 1", "Take 1 copy 1 copy"),
+            ("My copy of it", "My copy of it copy"),
+            ("copy", "copy copy"),
+            (" copy", " copy copy"),
+            (
+                "Take copy 18446744073709551615",
+                "Take copy 18446744073709551615 copy",
+            ),
+        ] {
+            assert_eq!(copy_name(source, ["Take 1", source]), copy, "{source:?}");
+        }
         assert_eq!(
-            copy_name("Take 1 copy", ["Take 1", "Take 1 copy"]),
-            "Take 1 copy copy"
+            copy_name("Verb copy", ["Verb", "Verb copy", "verb copy 2"]),
+            "Verb copy 3"
         );
+        assert!(is_copy_name("Take 1 copy", "Take 1 copy 2"));
+        assert!(is_copy_name("Take 1 copy 2", "Take 1 copy 12"));
+        assert!(!is_copy_name("Take 1 copy 2", "Take 1 copy"), "its source");
+        assert!(!is_copy_name("Take 1 copy", "Take 2 copy 2"));
     }
 
     #[test]

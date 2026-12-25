@@ -59,7 +59,7 @@ use crate::ui::core::widgets::visible_drop_target::{
     drop_highlight, unclaimed_drop, visible_drop_target,
 };
 use crate::ui::core::widgets::waveform_painter::{
-    crisp, line_runs, mark_time_label, playhead_x, PlayheadPainter, TimelineGridPainter,
+    crisp, line_runs, mark_time_label, playhead_x, MarkTimes, PlayheadPainter, TimelineGridPainter,
 };
 use crate::ui::core::widgets::wrap::Wrap;
 use crate::ui::home::widgets::practice_project_card::relative_time;
@@ -813,11 +813,12 @@ impl SongPracticeDetailScreen {
         // A note by its first words; a marker by its technique's name,
         // whole, which its row cuts in the middle as names are cut: two
         // long names that start alike read the same cut to first words.
-        // Each by its time as everywhere else (`mark_time_label`).
-        let entry = |(start, end): (i64, Option<i64>), text: &str, action: MarkerAction| {
+        // Each by its time as its card reads it, beside the others
+        // (`MarkTimes`).
+        let entry = |time: String, text: &str, action: MarkerAction| {
             let name = matches!(action, MarkerAction::ShowMarker(_));
             ClusterEntry {
-                time: mark_time_label(start, end),
+                time,
                 text: if name {
                     text.to_string()
                 } else {
@@ -834,11 +835,12 @@ impl SongPracticeDetailScreen {
                     .iter()
                     .filter_map(|id| track.notes.iter().find(|n| n.id == *id))
                     .collect();
+                let times = MarkTimes::of(notes.iter().map(|n| (n.position_ms, n.end_ms)));
                 let entries = notes
                     .iter()
                     .map(|n| {
                         entry(
-                            (n.position_ms, n.end_ms),
+                            times.label(n.position_ms, n.end_ms),
                             &n.content,
                             MarkerAction::EditNote(n.id.clone()),
                         )
@@ -851,11 +853,12 @@ impl SongPracticeDetailScreen {
                     .iter()
                     .filter_map(|id| track.technique_markers.iter().find(|m| m.id == *id))
                     .collect();
+                let times = MarkTimes::of(markers.iter().map(|m| (m.position_ms, m.end_ms)));
                 let entries = markers
                     .iter()
                     .map(|m| {
                         entry(
-                            (m.position_ms, m.end_ms),
+                            times.label(m.position_ms, m.end_ms),
                             names.of(m).name,
                             MarkerAction::ShowMarker(m.id.clone()),
                         )

@@ -5208,9 +5208,9 @@ fn interpretations_alike_in_every_way_are_told_apart_by_their_place() {
     assert_eq!(
         subtitles(&p),
         [
-            "No takes \u{b7} Jun 18, 9:05 PM \u{b7} 1 of 2",
+            "No takes \u{b7} Jun 18, 9:05 PM \u{b7} 1\u{a0}of\u{a0}2",
             "",
-            "No takes \u{b7} Jun 18, 9:05 PM \u{b7} 2 of 2"
+            "No takes \u{b7} Jun 18, 9:05 PM \u{b7} 2\u{a0}of\u{a0}2"
         ]
     );
     let mut orphan = take("t1", "Take 1");

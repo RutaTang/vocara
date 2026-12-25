@@ -1527,7 +1527,9 @@ fn sync_times_read_minutes_seconds_and_hundredths() {
     assert_eq!(sync_time(0), "0:00.00");
     assert_eq!(sync_time(61_234), "1:01.23");
     assert_eq!(sync_time(3_599_999), "59:59.99");
-    assert_eq!(sync_time(6_000_000), "100:00.00");
+    // As the ruler above them counts: this read "100:00.00".
+    assert_eq!(sync_time(6_000_000), "1:40:00.00");
+    assert_eq!(sync_time(-5), "0:00.00");
 }
 
 #[test]

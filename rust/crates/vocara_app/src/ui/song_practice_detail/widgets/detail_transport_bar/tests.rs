@@ -285,6 +285,21 @@ fn a_double_click_on_pause_plays_on() {
     );
 }
 
+/// So does Loop: the second of two quick clicks turns it back. (Reported as
+/// lost on a busy machine, where it only showed late.)
+#[test]
+fn a_double_click_on_loop_turns_it_there_and_back() {
+    let p = practice(&["t1"], "Hai Kuo");
+    let looping = || TransportBar {
+        loop_enabled: true,
+        ..bar(&p)
+    };
+    assert_eq!(
+        double_click(|| bar(&p), looping, "Loop"),
+        [vec![Message::ToggleLoop], vec![Message::ToggleLoop]]
+    );
+}
+
 #[test]
 fn the_zoom_icons_step_the_timeline_out_and_in() {
     let p = practice(&["t1"], "Hai Kuo");
@@ -396,7 +411,7 @@ fn a_long_title_never_overflows_the_bar() {
     let title = bounds_of(&mut ui, &long);
     assert!(title.x + title.width <= left, "{title:?} vs {left}");
     // The transport stays centred on the bar.
-    let time = bounds_of(&mut ui, "00:00.0");
+    let time = bounds_of(&mut ui, "0:00.0");
     assert!(time.x > WINDOW.width / 2.0 - 200.0 && time.x < WINDOW.width / 2.0 + 100.0);
 }
 
@@ -404,12 +419,12 @@ fn a_long_title_never_overflows_the_bar() {
 // whole.
 #[test]
 fn the_counts_give_way_to_the_title_on_a_narrow_window() {
-    let p = practice(&["t1", "t2"], "Second song");
+    let p = practice(&["t1", "t2"], "Our second song");
     let at = |width: f32| {
         let size = Size::new(width, WINDOW.height);
         let mut ui = Simulator::with_size(Settings::default(), size, detail_transport_bar(bar(&p)));
         let counts = bounds_of(&mut ui, "2 takes · 0 notes");
-        (bounds_of(&mut ui, "Second song"), counts)
+        (bounds_of(&mut ui, "Our second song"), counts)
     };
     let (whole, counts) = at(1440.0);
     assert!(counts.width > 0.0 && counts.x >= whole.x + whole.width);
@@ -444,19 +459,21 @@ fn the_time_display_reads_the_playhead_over_the_songs_length() {
         position: Duration::from_millis(61_560),
         ..bar(&p)
     });
-    assert!(ui.find("01:01.5").is_ok());
-    assert!(ui.find("00:04.0").is_ok());
-    assert_eq!(time_text(0), "00:00.0");
+    assert!(ui.find("1:01.5").is_ok());
+    assert!(ui.find("0:04.0").is_ok());
+    let reads = |position, total| {
+        let (now, total) = time_display(Duration::from_millis(position), total);
+        format!("{now} / {total}")
+    };
+    assert_eq!(reads(12_400, 48_000), "0:12.4 / 0:48.0");
     // The tenth is truncated, never rounded up.
-    assert_eq!(time_text(59_999), "00:59.9");
-    assert_eq!(time_text(180_000), "03:00.0");
-    assert_eq!(time_text(6_000_000), "100:00.0");
-    // A negative length reads as zero.
-    assert_eq!(time_text(-5), "00:00.0");
-    assert_eq!(
-        time_display(Duration::from_millis(12_400), 48_000),
-        ("00:12.4".to_string(), "00:48.0".to_string())
-    );
+    assert_eq!(reads(59_999, 180_000), "0:59.9 / 3:00.0");
+    // As its card and the ruler read a song of three hours: this was
+    // "180:00.0".
+    assert_eq!(reads(0, 10_800_000), "0:00.0 / 3:00:00.0");
+    // One of 50 ms is not one with no audio; a negative length reads as zero.
+    assert_eq!(reads(0, 50), "0:00.0 / 0:00.1");
+    assert_eq!(reads(0, -5), "0:00.0 / 0:00.0");
 }
 
 // The total was the timeline's length, which runs on past the audio: a 60 s
@@ -475,7 +492,7 @@ fn the_time_displays_total_is_where_the_audio_ends() {
     p.timeline_duration_ms = p.opening_timeline_ms();
     assert_eq!(p.timeline_duration_ms, 103_500);
     assert_eq!(song_length_ms(&bar(&p)), 60_000);
-    assert!(pump(bar(&p)).find("01:00.0").is_ok());
+    assert!(pump(bar(&p)).find("1:00.0").is_ok());
 
     // Recording past that end, the song is as long as it has got.
     let recording = |ms, is_recording| TransportBar {
@@ -555,7 +572,7 @@ fn time_width(content: &str) -> f32 {
 fn the_time_display_keeps_its_width_as_the_clock_runs() {
     // Tabular figures: the transport would shift a pixel every tenth
     // otherwise.
-    let widths: Vec<f32> = ["00:00.0", "11:11.1", "48:59.4"]
+    let widths: Vec<f32> = ["10:00.0", "11:11.1", "48:59.4"]
         .iter()
         .map(|s| time_width(s))
         .collect();
@@ -567,6 +584,31 @@ fn the_time_display_keeps_its_width_as_the_clock_runs() {
         widths.iter().all(|w| (w - widths[0]).abs() < 0.05),
         "{widths:?}"
     );
+}
+
+// The minutes were padded to two digits, which kept the display's width up to
+// a hundred of them and read as no other length in the app.
+#[test]
+fn the_transport_stays_where_it_is_as_the_minutes_get_another_digit() {
+    let mut p = practice(&["t1"], "Hai Kuo");
+    Arc::make_mut(&mut p.vocal_tracks[0]).clips[0].duration_ms = 5_400_000;
+    let at = |position: u64, reads: &str| {
+        let mut ui = pump(TransportBar {
+            position: Duration::from_millis(position),
+            ..bar(&p)
+        });
+        let time = bounds_of(&mut ui, reads);
+        (bounds_of(&mut ui, "Play").x, time.x + time.width)
+    };
+    let (play, end) = at(0, "0:00.0");
+    for (position, reads) in [(600_000, "10:00.0"), (3_600_000, "1:00:00.0")] {
+        let (p, e) = at(position, reads);
+        assert!((p - play).abs() < 0.05, "Play at {position}: {p}, {play}");
+        assert!(
+            (e - end).abs() < 0.5,
+            "the time's end at {position}: {e}, {end}"
+        );
+    }
 }
 
 // ----------------------------------------------------------- the zoom slider

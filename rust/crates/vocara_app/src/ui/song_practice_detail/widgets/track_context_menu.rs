@@ -517,7 +517,12 @@ pub fn told_apart(names: &[&str], about: impl Fn(usize) -> String) -> Vec<Option
                 return Some(says);
             }
             let place = alike.iter().position(|&j| j == i).map_or(0, |at| at + 1);
-            Some(format!("{says} \u{b7} {place} of {}", alike.len()))
+            // Not broken over two lines, as a menu's row breaks what is long:
+            // "2" at the end of one and "of 2" on the next read as neither.
+            Some(format!(
+                "{says} \u{b7} {place}\u{a0}of\u{a0}{}",
+                alike.len()
+            ))
         })
         .collect()
 }

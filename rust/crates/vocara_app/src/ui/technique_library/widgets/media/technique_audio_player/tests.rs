@@ -376,7 +376,8 @@ fn it_is_polled_only_while_loading_playing_or_settling_a_command() {
 fn the_readout_and_the_bar_read_like_dart() {
     assert_eq!(format_clock(Duration::ZERO), "0:00");
     assert_eq!(format_clock(Duration::from_millis(65_999)), "1:05");
-    assert_eq!(format_clock(Duration::from_secs(3661)), "61:01");
+    // As every length in the app: Dart's read "61:01".
+    assert_eq!(format_clock(Duration::from_secs(3661)), "1:01:01");
     assert_eq!(fraction_at(-5.0, 100.0), 0.0);
     assert_eq!(fraction_at(150.0, 100.0), 1.0);
     assert_eq!(fraction_at(25.0, 100.0), 0.25);

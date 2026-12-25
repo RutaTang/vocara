@@ -70,6 +70,7 @@ use vocara_model::models::voice_metrics::{
 };
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::dart_num::round_to_i64;
+use vocara_model::util::format::format_length_ms;
 
 use super::pitch_lane::{note_vibrato_of, pitch_in_tune_percent, pitch_notes_of, PitchNote};
 use super::track_context_menu::{
@@ -469,7 +470,7 @@ pub fn take_subtitle(track: &AudioTrack, interpretation: Option<&str>) -> String
     let sub = sub.unwrap_or_default();
     let rest = format!(
         "{} · {}",
-        short_clock(track.duration_ms()),
+        format_length_ms(track.duration_ms()),
         fmt_date(&track.created_at)
     );
     if sub.is_empty() {
@@ -477,12 +478,6 @@ pub fn take_subtitle(track: &AudioTrack, interpretation: Option<&str>) -> String
     } else {
         format!("{sub} · {rest}")
     }
-}
-
-/// A length as the meta line reads it: "0:39", "12:05" (minutes unpadded).
-pub fn short_clock(ms: i64) -> String {
-    let s = ms.max(0) / 1000;
-    format!("{}:{:02}", s / 60, s % 60)
 }
 
 /// The Output pop-up's label: the destination bus's name, else

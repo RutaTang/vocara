@@ -154,17 +154,10 @@ fn the_bars_lay_out_as_media_kit_did() {
 }
 
 #[test]
-fn the_position_reads_as_media_kits_labels() {
-    assert_eq!(position_text(s(5), s(12)), "00:05 / 00:12");
-    assert_eq!(position_text(s(65), s(600)), "01:05 / 10:00");
-    // Up to an hour's reference the minutes run on.
-    assert_eq!(position_text(s(3600), s(3600)), "60:00 / 60:00");
-    assert_eq!(position_text(s(61), s(3601)), "00:01:01 / 01:00:01");
-    assert_eq!(
-        duration_label(s(90_061), s(90_061)),
-        "001:01:01:01",
-        "past a day"
-    );
+fn the_position_reads_as_every_time_in_the_app() {
+    assert_eq!(position_text(s(5), s(12)), "0:05 / 0:12");
+    assert_eq!(position_text(s(65), s(600)), "1:05 / 10:00");
+    assert_eq!(position_text(s(61), s(3601)), "1:01 / 1:00:01");
     assert_eq!(volume_icon(0.0), MaterialIcon::VolumeOff);
     assert_eq!(volume_icon(49.9), MaterialIcon::VolumeDown);
     assert_eq!(volume_icon(50.0), MaterialIcon::VolumeUp);

@@ -57,9 +57,9 @@ fn a_library_that_could_not_be_read_is_not_called_empty() {
 
 #[test]
 fn it_spins_until_the_library_arrives_then_says_when_it_is_empty() {
-    let mut picker = TechniquePicker::new("Add technique at 00:12");
+    let mut picker = TechniquePicker::new("Add technique at 0:12");
     assert!(picker.is_loading());
-    assert!(shows(&picker, "Add technique at 00:12"));
+    assert!(shows(&picker, "Add technique at 0:12"));
     assert!(!shows(
         &picker,
         "No techniques yet. Add some in the technique library first."
