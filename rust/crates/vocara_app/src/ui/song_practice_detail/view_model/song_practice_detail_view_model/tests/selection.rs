@@ -108,12 +108,18 @@ fn a_selected_bus_that_no_longer_exists_gives_the_selection_back_to_a_lane() {
     assert!(s.vm.selected_track_id().is_some());
 }
 
+// Such a practice opened on the Accompaniment's empty lane, its one backing
+// hidden and silent: it opens on the Original, and with the Accompaniment
+// picked the hidden lane is not the one selected.
 #[test]
-fn a_practice_holding_only_the_original_never_selects_its_hidden_lane() {
+fn a_practice_holding_only_the_original_opens_on_it() {
     let spectro = Arc::new(CountingSpectro::default());
     let mut p = practice(None, None);
     p.reference = Some(backing("ref", AudioTrackKind::Reference));
-    let (_f, s) = open(p, &spectro);
+    let (_f, mut s) = open(p, &spectro);
+    assert!(s.vm.mixer().play_reference());
+    assert_eq!(s.vm.selected_track_id(), Some("ref"));
+    s.act(|vm| vm.set_play_reference(false));
     assert_ne!(s.vm.selected_track_id(), Some("ref"));
 }
 

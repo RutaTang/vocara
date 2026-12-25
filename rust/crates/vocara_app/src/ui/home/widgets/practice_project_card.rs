@@ -8,7 +8,7 @@
 //! The card: radius 8, `#18181C` with an inset `Studio::BORDER` outline; a
 //! 76 px waveform band (`Studio::WELL`) over a 1 px line, holding the
 //! practice's waveform in its colour (or "No recordings yet" when it has no
-//! take and no backing) and its length at the bottom right; then the title
+//! take, no backing and no Original) and its length at the bottom right; then the title
 //! (13 px semibold, one line, ellipsized) and a meta row ("Backing · 3 takes
 //! · 4 notes" in `TEXT_SECONDARY`, the relative date in `TEXT_FAINT`).
 //! Under the pointer it lifts: `#1C1C21` with a `#3A3A43` outline and a soft
@@ -75,9 +75,9 @@ pub fn card_look(hovered: bool) -> Decoration {
     }
 }
 
-/// "Backing · 3 takes · 4 notes": the backing, the takes, the notes (a
-/// count of none left out), the first word capitalized. With nothing at
-/// all, "No takes yet".
+/// "Backing · 3 takes · 4 notes": the backing ("Original" where that is the
+/// only one), the takes, the notes (a count of none left out), the first
+/// word capitalized. With nothing at all, "No takes yet".
 pub fn meta(p: &PracticeSummary) -> String {
     let plural = |n: usize, one: &str, many: &str| {
         if n == 1 {
@@ -86,12 +86,15 @@ pub fn meta(p: &PracticeSummary) -> String {
             format!("{n} {many}")
         }
     };
-    if !p.has_accompaniment && p.take_count == 0 && p.note_count == 0 {
+    let backed = p.has_accompaniment || p.has_reference;
+    if !backed && p.take_count == 0 && p.note_count == 0 {
         return "No takes yet".to_string();
     }
     let mut parts = Vec::new();
     if p.has_accompaniment {
         parts.push("Backing".to_string());
+    } else if p.has_reference {
+        parts.push("Original".to_string());
     }
     parts.push(if p.take_count == 0 {
         "no takes".to_string()
@@ -295,11 +298,13 @@ fn band<'a, M: 'a>(
             ..boxed(Some(Studio::WELL), 0.0, None)
         });
     let mut layers = stack![well].width(Length::Fill).height(BAND_HEIGHT);
-    // Audio somewhere: a take or a backing (its preview, once read, says
-    // whether any has a clip). Takes with no clip drew a blank band, and
-    // their timeline's length as the practice's.
-    let recorded = (practice.take_count > 0 || practice.has_accompaniment)
-        && preview.is_none_or(PracticePreview::has_audio);
+    // Audio somewhere: a take, a backing or the Original (its preview, once
+    // read, says whether any has a clip). Takes with no clip drew a blank
+    // band, and their timeline's length as the practice's; a practice left
+    // with the Original alone said it had no recordings.
+    let recorded =
+        (practice.take_count > 0 || practice.has_accompaniment || practice.has_reference)
+            && preview.is_none_or(PracticePreview::has_audio);
     if !recorded {
         layers = layers.push(
             container(
@@ -445,6 +450,7 @@ mod tests {
             updated_at: DateTime::local(2026, 3, 4, 5, 6, 7, 0, 0).expect("a date"),
             take_count: takes,
             has_accompaniment: backing,
+            has_reference: false,
             note_count: notes,
         }
     }
@@ -582,6 +588,30 @@ mod tests {
         let mut ui = iced_test::simulator(card(&p, Some(&uncached)));
         assert!(ui.find("No recordings yet").is_err());
         assert!(ui.find("0:20").is_ok());
+    }
+
+    // A practice left with the Original alone (its Accompaniment deleted
+    // after an extraction) said "No recordings yet", with no length.
+    #[test]
+    fn the_original_alone_is_a_recording() {
+        let p = PracticeSummary {
+            has_reference: true,
+            ..summary(0, 0, false)
+        };
+        let original = PracticePreview::compose("P1", 60_000, Some(PreviewSource::Backing), &[])
+            .of_track("P1-original", None);
+        let mut ui = iced_test::simulator(card(&p, Some(&original)));
+        assert!(ui.find("No recordings yet").is_err());
+        assert!(ui.find("1:00").is_ok());
+        assert!(ui.find("Original · no takes").is_ok());
+        let mut ui = iced_test::simulator(card(&p, None));
+        assert!(ui.find("No recordings yet").is_err(), "before its preview");
+        // With an Accompaniment too, the backing is that.
+        let both = PracticeSummary {
+            has_accompaniment: true,
+            ..p
+        };
+        assert_eq!(meta(&both), "Backing · no takes");
     }
 
     // Cut at its end, "Scales, warm-up, day 1" and "…, day 2" read alike:

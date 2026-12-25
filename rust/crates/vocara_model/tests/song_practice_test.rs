@@ -761,3 +761,110 @@ fn references_audio_sees_every_lane() {
     assert!(!p.references_audio("/tmp/b.wav"));
     let _: Value = p.to_json();
 }
+
+// What the page plays ends at the last clip of the interpretation shown and
+// the backing in use, and rings on through the effects on its way to the
+// master.
+#[test]
+fn what_the_page_plays_ends_and_rings_on_by_what_it_plays() {
+    use vocara_model::models::audio_fx::{ReverbSettings, TrackSend};
+
+    let backing = |kind, ms| {
+        Some(Arc::new(
+            AudioTrack::new("b", kind, "b", d2026()).with_audio("/tmp/b.wav", 0, ms, vec![]),
+        ))
+    };
+    let mut p = SongPractice::new("p", "Song", d2026(), d2026());
+    assert_eq!(p.played_end_ms(false), 0);
+    assert!(!p.plays_anything(false) && !p.opens_on_original());
+    p.versions = vec![
+        Arc::new(TakeVersion::new("v1", "One", d2026())),
+        Arc::new(TakeVersion::new("v2", "Two", d2026())),
+    ];
+    // A stale pointer opens on the first; a take filed under an
+    // interpretation not here is listed there.
+    p.active_version_id = Some("gone".into());
+    let take = |id: &str, version, ms| {
+        Arc::new(vocal(id, Some(version)).with_audio(format!("/tmp/{id}.wav"), 0, ms, vec![]))
+    };
+    p.vocal_tracks = vec![take("t1", "v1", 3000), take("t2", "v2", 9000)];
+    assert_eq!(p.played_end_ms(false), 3000);
+    assert_eq!(p.content_end_ms(), 9000);
+    p.vocal_tracks.push(take("stray", "quarantined", 4000));
+    assert_eq!(p.played_end_ms(false), 4000);
+    p.vocal_tracks.truncate(1);
+    p.reference = backing(AudioTrackKind::Reference, 6000);
+    assert!(p.opens_on_original(), "the one backing it has");
+    assert_eq!(
+        (p.played_end_ms(false), p.played_end_ms(true)),
+        (3000, 6000)
+    );
+    p.accompaniment = backing(AudioTrackKind::Accompaniment, 5000);
+    assert!(!p.opens_on_original());
+    assert_eq!(
+        (p.played_end_ms(false), p.played_end_ms(true)),
+        (5000, 6000)
+    );
+
+    // The tail: none but a moment's grace dry, and each room and delay on
+    // the way to the master one after the other.
+    let grace = p.played_tail_ms(false).expect("lengths known");
+    assert!(grace < 1000, "{grace} ms");
+    let with = |edit: &dyn Fn(&mut AudioTrack, &mut FxBus)| {
+        let mut p = p.clone();
+        let mut take = (*p.vocal_tracks[0]).clone();
+        let mut bus = FxBus::new("bus", "Hall", TrackFx::flat());
+        edit(&mut take, &mut bus);
+        p.vocal_tracks = vec![Arc::new(take)];
+        p.fx_buses = vec![Arc::new(bus)];
+        p.played_tail_ms(false).expect("lengths known") - grace
+    };
+    let near = |got: i64, want: f64| assert!((got as f64 - want).abs() <= 1.0, "{got} for {want}");
+    let room = ReverbSettings::DEFAULT.tail_ms();
+    let mut echo = TrackFx::flat();
+    echo.delay_on = true;
+    echo.delay.mix = 0.3;
+    let echoes = echo.delay.tail_ms();
+    near(with(&|_, _| {}), 0.0);
+    // The shared reverb, a delay, then both in turn.
+    let sending = |on: bool| TrackFx {
+        send_db: if on { -12.0 } else { -120.0 },
+        ..echo.clone()
+    };
+    near(with(&|t, _| t.fx = Some(sending(false))), echoes);
+    near(with(&|t, _| t.fx = Some(sending(true))), echoes + room);
+    // A bus's room, fed by the output or by a send that is up, not by one
+    // that is off; and none of it from a muted take.
+    let hall = |b: &mut FxBus| b.fx.reverb_on = true;
+    let to_bus = |t: &mut AudioTrack| t.bus_id = Some("bus".into());
+    let hall_ms = with(&|t, b| {
+        to_bus(t);
+        hall(b);
+    });
+    near(hall_ms, room);
+    let sent = |db: f64| {
+        with(&|t, b| {
+            t.sends = vec![TrackSend::new("bus", db)];
+            hall(b);
+        })
+    };
+    near(sent(-6.0), room);
+    near(sent(-120.0), 0.0);
+    let muted = with(&|t, b| {
+        to_bus(t);
+        hall(b);
+        t.muted = true;
+    });
+    near(muted, 0.0);
+    // A route in a circle ends all the same.
+    let circle = with(&|t, b| {
+        to_bus(t);
+        hall(b);
+        b.output_bus_id = Some("bus".into());
+    });
+    assert!(circle >= hall_ms);
+
+    // A clip whose length was never recorded ends nobody knows where.
+    p.accompaniment = backing(AudioTrackKind::Accompaniment, 0);
+    assert_eq!(p.played_tail_ms(false), None);
+}
