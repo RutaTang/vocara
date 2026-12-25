@@ -1288,6 +1288,7 @@ mod tests {
                 fft_size: 1024,
                 hop: 256,
                 max_hz: 18000.0,
+                pictured: true,
             },
         ] {
             let want_spec = compute_spectrogram(&pcm.samples, pcm.sample_rate, params);

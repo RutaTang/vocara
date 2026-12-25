@@ -280,7 +280,7 @@ pub struct AnalysisCacheOptions {
 // on-screen subject is never the eviction victim. Sizes are the typed-data
 // payloads (the dominant term).
 fn spec_bytes(s: &Spectrogram) -> usize {
-    s.db.len() * 4
+    s.bytes()
 }
 
 // Budgeted per frame: the metrics payload plus the score curve its memoized
@@ -2391,6 +2391,8 @@ impl AnalysisCache {
             path,
             AnalysisParams {
                 max_hz: EQ_DISPLAY_MAX_HZ,
+                // The EQ draws the column of a moment only.
+                pictured: false,
                 ..AnalysisParams::default()
             },
             Compute {

@@ -419,6 +419,7 @@ fn spec(frames: usize, bins: usize) -> Arc<Spectrogram> {
         fft_size: 2048,
         hop: HOP,
         db: vec![0.0; frames * bins],
+        loudest: Vec::new(),
         min_db: -60.0,
         max_db: 0.0,
     })

@@ -90,6 +90,7 @@ impl StreamingStft {
             fft_size,
             hop,
             max_hz,
+            ..
         } = params;
         let max_bin = spectrogram_bins(max_hz, fft_size, sample_rate);
         StreamingStft {
@@ -256,6 +257,7 @@ impl LiveVoiceAnalyzer {
             fft_size,
             hop,
             max_hz,
+            ..
         } = params;
         let sr = sample_rate as f64;
         let half = fft_size / 2;

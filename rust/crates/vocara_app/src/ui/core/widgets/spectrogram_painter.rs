@@ -26,16 +26,19 @@ use crate::ui::core::theme::{alpha, Studio};
 // ------------------------------------------------------------- model seam
 
 pub use vocara_model::models::spectrogram::AnalysisFraming;
-use vocara_model::models::spectrogram::Spectrogram;
+use vocara_model::models::spectrogram::{code_level, Spectrogram};
 use vocara_model::models::voice_metrics::VoiceMetrics;
 use vocara_model::util::dart_num::clamp_f64;
 
 /// What the spectrogram painters read of a [`Spectrogram`]: a
 /// [`frames`](AnalysisFraming::frames) × [`bins`](Self::bins) grid of dB
-/// values, row-major (`db[frame * bins + bin]`), and its peak.
+/// values, row-major (`db[frame * bins + bin]`), and its peak. A long take's,
+/// of which not every frame is kept, has the loudest of them all beside
+/// ([`Spectrogram::loudest`], empty otherwise).
 pub trait SpectrogramData: AnalysisFraming + Send + Sync {
     fn bins(&self) -> usize;
     fn db(&self) -> &[f32];
+    fn loudest(&self) -> &[u8];
     fn max_db(&self) -> f64;
 }
 
@@ -45,6 +48,9 @@ impl SpectrogramData for Spectrogram {
     }
     fn db(&self) -> &[f32] {
         &self.db
+    }
+    fn loudest(&self) -> &[u8] {
+        &self.loudest
     }
     fn max_db(&self) -> f64 {
         self.max_db
@@ -178,7 +184,11 @@ pub fn spectrogram_pixels(
 ) -> Pixels8 {
     let frames = s.frames();
     let h = s.bins();
-    let db = s.db();
+    let (db, loudest) = (s.db(), s.loudest());
+    let level = |cell: usize| match loudest.get(cell) {
+        Some(&code) => code_level(code),
+        None => f64::from(db[cell]),
+    };
     let w = if frames <= max_columns {
         frames
     } else {
@@ -208,7 +218,7 @@ pub fn spectrogram_pixels(
         for f in 0..w {
             let base = f * h;
             for b in 0..h {
-                let t = (f64::from(db[base + b]) - floor) / range;
+                let t = (level(base + b) - floor) / range;
                 let idx = ((h - 1 - b) * w + f) * 4; // flip: low freq at bottom
                 heat(t, &mut pixels, idx);
             }
@@ -229,7 +239,7 @@ pub fn spectrogram_pixels(
         for f in c * frames / w..last {
             let base = f * h;
             for (b, m) in max_db.iter_mut().enumerate() {
-                let v = f64::from(db[base + b]);
+                let v = level(base + b);
                 if v > *m {
                     *m = v;
                 }

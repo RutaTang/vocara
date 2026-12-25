@@ -76,6 +76,10 @@ pub struct AnalysisParams {
     pub hop: usize,
     /// Top of the spectrogram's frequency range (Hz).
     pub max_hz: f64,
+    /// Whether a picture is drawn of the spectrogram: a long take's then has
+    /// the loudest of all its frames beside the ones it keeps columns of
+    /// (`Spectrogram::loudest`), for which every frame is transformed.
+    pub pictured: bool,
 }
 
 impl Default for AnalysisParams {
@@ -84,6 +88,7 @@ impl Default for AnalysisParams {
             fft_size: 2048,
             hop: 512,
             max_hz: 5000.0,
+            pictured: true,
         }
     }
 }

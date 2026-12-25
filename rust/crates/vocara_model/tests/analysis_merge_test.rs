@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use vocara_model::models::spectrogram::{
-    longest_span_frames, merge_spectrograms, AnalysisFraming, Spectrogram, SpectrogramPart,
-    MAX_SPECTROGRAM_COLUMNS,
+    code_level, level_code, longest_span_frames, merge_spectrograms, AnalysisFraming, Spectrogram,
+    SpectrogramPart, MAX_SPECTROGRAM_COLUMNS,
 };
 use vocara_model::models::voice_metrics::{
     merge_voice_metrics, note_changes, steady_average, steady_frames, steady_frames_between,
@@ -93,6 +93,7 @@ fn spec(db: &[f32], frames: usize, min_db: f64, max_db: f64, bins: usize) -> Arc
         fft_size: 2048,
         hop: HOP,
         db: db.to_vec(),
+        loudest: Vec::new(),
         min_db,
         max_db,
     })
@@ -877,6 +878,7 @@ fn a_spectrogram_of_another_sample_rate_is_placed_by_time_and_frequency() {
             fft_size: 2048,
             hop: 512,
             db,
+            loudest: Vec::new(),
             min_db: 0.0,
             max_db: 5000.0,
         };
@@ -985,6 +987,66 @@ fn a_long_lane_keeps_every_nth_column_where_it_sounds() {
     assert_eq!(level(1200.9), -60.0);
     assert_eq!(level(1201.1), -20.0);
     assert_eq!(level(1210.9), -20.0);
+}
+
+/// A lane's columns are as far apart as a long clip's, and what a clip sounds
+/// between two of them is in its picture too.
+#[test]
+fn a_long_lane_keeps_the_loudest_of_all_its_clips_frames() {
+    let clip = |hop: i64, frames: usize, loud: &[usize]| {
+        let mut db = vec![-20.0; frames];
+        loud.iter().for_each(|&frame| db[frame] = 10.0);
+        Spectrogram {
+            hop,
+            ..Spectrogram::clone(&spec(&db, frames, -20.0, 10.0, 1))
+        }
+    };
+    let levels = |merged: &Spectrogram| {
+        let at = |cell: usize| {
+            (
+                merged.time_of_frame(cell as i64),
+                code_level(merged.loudest[cell]),
+            )
+        };
+        let loud = (0..merged.frames).map(at).filter(|&(_, level)| level > 0.0);
+        loud.map(|(seconds, _)| seconds).collect::<Vec<f64>>()
+    };
+    // 100 frames a second, every third of them kept in 25 minutes.
+    let loud = [0, 301, 302, 304, 999];
+    let short = Arc::new(clip(10, 1000, &loud));
+    // The later clip's first frame and its last lie in the cell of a column
+    // beside its own ones, or do not.
+    for late_ms in [1_500_000, 1_500_010, 1_500_020] {
+        let merged = merge_spectrograms(&[s_at(0, &short), s_at(late_ms, &short)]).unwrap();
+        assert_eq!((merged.hop, merged.loudest.len()), (30, merged.db.len()));
+        let got = levels(&merged);
+        for start in [0.0, late_ms as f64 / 1000.0] {
+            for &frame in &loud {
+                let at = start + short.time_of_frame(frame as i64);
+                assert!(got.iter().any(|t| (t - at).abs() <= 0.0301), "{at}");
+            }
+        }
+        assert!(got.len() <= 10, "and nothing else: {got:?}");
+        // In between, the floor of the clips.
+        let gap = merged.frame_at_time(700.0);
+        assert_eq!(merged.loudest[gap], level_code(-20.0));
+    }
+
+    // A long clip, which has its own, beside a short one: the lane is framed
+    // as the long one.
+    let mut long = clip(30, 50_000, &[]);
+    long.loudest = vec![level_code(-20.0); 50_000];
+    long.loudest[7] = level_code(10.0);
+    let merged = merge_spectrograms(&[s_at(0, &Arc::new(long)), s_at(1_500_000, &short)]).unwrap();
+    assert_eq!(merged.hop, 30);
+    let got = levels(&merged);
+    let near = |at: f64| got.iter().any(|t| (t - at).abs() <= 0.0301);
+    assert!(near(1.024 + 0.21), "the long clip's own: {got:?}");
+    assert!(near(1501.024 + 3.01) && near(1501.024 + 9.99), "{got:?}");
+
+    // Where every frame has its column, the columns are all there is.
+    let merged = merge_spectrograms(&[s_at(0, &short), s_at(20_000, &short)]).unwrap();
+    assert!(merged.loudest.is_empty());
 }
 
 #[test]

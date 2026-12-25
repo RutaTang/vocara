@@ -164,7 +164,7 @@ impl MetricsPass {
             max_energy: 1e-12,
             spectrogram_bins,
             image: (spectrogram_bins > 0)
-                .then(|| SpectrogramImage::new(spectrogram_bins, capacity_frames)),
+                .then(|| SpectrogramImage::new(spectrogram_bins, capacity_frames, true)),
             len: 0,
             peak: 0.0,
             clipped: 0,
@@ -282,11 +282,12 @@ impl MetricsPass {
         for (l, &m) in self.logmag.iter_mut().zip(&mags[..=half]) {
             *l = db20(m);
         }
-        if let Some(image) = self.image.as_mut().filter(|image| image.keeps(fr)) {
-            let column = image.next_column();
-            for (d, &v) in column.iter_mut().zip(&self.logmag[..self.spectrogram_bins]) {
-                *d = v as f32;
-            }
+        if let Some(image) = self.image.as_mut().filter(|image| image.wants(fr)) {
+            image.add(fr, |column| {
+                for (d, &v) in column.iter_mut().zip(&self.logmag[..self.spectrogram_bins]) {
+                    *d = v as f32;
+                }
+            });
         }
         for k in half + 1..fft_size {
             self.logmag[k] = self.logmag[fft_size - k];
@@ -663,7 +664,12 @@ pub fn compute_voice_metrics_and_spectrogram(
 /// The spectrogram of a pass asked for none (only a zero-bin request: a
 /// maxHz at or below 0), assembled as the image would assemble it.
 fn empty_spectrogram(params: AnalysisParams, sample_rate: i64) -> Spectrogram {
-    SpectrogramImage::new(0, 0).finish(params.max_hz, sample_rate, params.fft_size, params.hop)
+    SpectrogramImage::new(0, 0, false).finish(
+        params.max_hz,
+        sample_rate,
+        params.fft_size,
+        params.hop,
+    )
 }
 
 /// The batch frame loop shared by [`compute_voice_metrics`] and
@@ -783,6 +789,7 @@ impl StreamingTakeAnalyzer {
             fft_size,
             hop,
             max_hz,
+            ..
         } = params;
         let bins = if spectrogram {
             spectrogram_bins(max_hz, fft_size, sample_rate)

@@ -3,7 +3,9 @@
 
 use std::f64::consts::PI;
 
-use vocara_model::models::spectrogram::{column_stride, Spectrogram, MAX_SPECTROGRAM_COLUMNS};
+use vocara_model::models::spectrogram::{
+    code_level, column_stride, level_code, AnalysisFraming, Spectrogram, MAX_SPECTROGRAM_COLUMNS,
+};
 
 use super::super::{
     compute_spectrogram, compute_voice_metrics, compute_voice_metrics_and_spectrogram,
@@ -17,6 +19,7 @@ fn params(fft_size: usize, hop: usize, max_hz: f64) -> AnalysisParams {
         fft_size,
         hop,
         max_hz,
+        pictured: true,
     }
 }
 
@@ -407,6 +410,7 @@ fn a_long_take_keeps_every_nth_column() {
     let built = streamed(&samples, sr, every, frames, 4096);
     assert_eq!((built.frames, built.hop), (whole.frames, whole.hop));
     assert_bits_eq(&built.db, &whole.db, "the builder");
+    assert!(built.loudest == whole.loudest && !whole.loudest.is_empty());
 
     let mut analyzer = StreamingTakeAnalyzer::new(sr, every, frames, true);
     analyzer.add(&samples, None);
@@ -421,4 +425,78 @@ fn a_long_take_keeps_every_nth_column() {
         (whole.frames, whole.hop)
     );
     assert_bits_eq(&spectrogram.db, &whole.db, "the analyzer");
+    assert!(spectrogram.loudest == whole.loudest);
+}
+
+/// From some forty minutes on a take's columns are further apart than their
+/// windows are long, and of 3,600 short sounds in an hour 1,112 were in none.
+/// The loudest of all the frames are kept beside them, for the picture.
+#[test]
+fn no_short_sound_of_a_long_take_is_missing_from_its_picture() {
+    // The first minutes of what was said to be an hour, with an hour's stride
+    // and windows five sixths as long as it.
+    let (fft, hop, sr) = (80, 16, 8000);
+    let of_an_hour = MAX_SPECTROGRAM_COLUMNS * 5 + 1000;
+    let frames = 10_006;
+    let mut samples = tone_with_noise((frames - 1) * hop + fft, sr, &mut DartRandom::new(11));
+    samples.iter_mut().for_each(|s| *s *= 1e-4);
+    // A sound of 8 samples every 1,009, at 1 kHz, and one behind the last
+    // column's window.
+    let sounds = (300..samples.len() - 100).step_by(1009);
+    let sounds: Vec<usize> = sounds.chain([samples.len() - 40]).collect();
+    for &at in &sounds {
+        for i in 0..8 {
+            samples[at + i] = (2.0 * PI * i as f64 / 8.0).sin() as f32;
+        }
+    }
+    let every = params(fft, hop, 4000.0);
+    let whole = streamed(&samples, sr, every, of_an_hour, 4096);
+    let stride = column_stride(of_an_hour);
+    assert_eq!((stride, whole.hop), (6, 96));
+    let bins = whole.bins;
+    assert_eq!(whole.loudest.len(), whole.db.len());
+
+    let bin = 10; // 1 kHz, of 100 Hz each.
+    let mut missed = 0;
+    for &at in &sounds {
+        let column = whole.frame_at_time((at + 4) as f64 / sr as f64);
+        let near = column.saturating_sub(1)..(column + 2).min(whole.frames);
+        let heard =
+            |level: &dyn Fn(usize) -> f64| near.clone().any(|c| level(c * bins + bin) > 0.0);
+        assert!(heard(&|cell| code_level(whole.loudest[cell])), "{at}");
+        missed += usize::from(!heard(&|cell| f64::from(whole.db[cell])));
+    }
+    assert!(
+        missed > sounds.len() / 20,
+        "the columns alone miss {missed}"
+    );
+
+    // Exactly: of the frames nearer to a column than to another, the loudest.
+    // The last ones, nearer to the column that would follow, are the last's.
+    let all = compute_spectrogram(&samples, sr, every);
+    assert_eq!(all.frames, frames);
+    assert!(all.loudest.is_empty(), "every frame has its column");
+    let mut want = vec![0u8; whole.db.len()];
+    assert_eq!((frames - 1 + stride / 2) / stride, whole.frames);
+    for (frame, column) in all.db.chunks(bins).enumerate() {
+        let to = ((frame + stride / 2) / stride).min(whole.frames - 1) * bins;
+        for (code, &db) in want[to..to + bins].iter_mut().zip(column) {
+            *code = (*code).max(level_code(db));
+        }
+    }
+    assert!(whole.loudest == want);
+    assert_eq!(whole.max_db, all.max_db);
+
+    // The same of a take's analysis; and none of it where nothing is drawn.
+    let mut analyzer = StreamingTakeAnalyzer::new(sr, every, of_an_hour, true);
+    analyzer.add(&samples, None);
+    let taken = analyzer.finish().spectrogram.expect("asked for");
+    assert!(taken.loudest == want && taken.max_db == all.max_db);
+    let undrawn = AnalysisParams {
+        pictured: false,
+        ..every
+    };
+    let undrawn = streamed(&samples, sr, undrawn, of_an_hour, 4096);
+    assert!(undrawn.loudest.is_empty());
+    assert_bits_eq(&undrawn.db, &whole.db, "the columns");
 }

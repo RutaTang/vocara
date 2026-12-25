@@ -551,7 +551,7 @@ impl std::fmt::Debug for TechniqueDetailViewModel {
 /// Resident payload of one reference analysis: the two typed-data members
 /// dominate; the LTAS, profile and register map are bounded summaries.
 fn analysis_bytes(a: &TechniqueAnalysis) -> usize {
-    a.spectrogram.db.len() * 4 + a.metrics.frames * VoiceMetrics::BYTES_PER_FRAME
+    a.spectrogram.bytes() + a.metrics.frames * VoiceMetrics::BYTES_PER_FRAME
 }
 
 /// Dart's `e.runtimeType` for a media file failure, for the log.

@@ -69,6 +69,7 @@ fn spec(frames: usize, bins: usize, db_of_bin: impl Fn(usize) -> f64) -> Spectro
         fft_size: FFT,
         hop: HOP,
         db,
+        loudest: Vec::new(),
         min_db: -90.0,
         max_db: 0.0,
     }
@@ -128,6 +129,7 @@ fn averages_in_power_a_loud_bin_dominates_the_mean() {
         fft_size: FFT,
         hop: HOP,
         db,
+        loudest: Vec::new(),
         min_db: -90.0,
         max_db: 0.0,
     };

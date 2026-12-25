@@ -487,6 +487,7 @@ fn small_spectrogram() -> Arc<Spectrogram> {
         fft_size: 2048,
         hop: 512,
         db: vec![-30.0; frames * bins],
+        loudest: Vec::new(),
         min_db: -60.0,
         max_db: 0.0,
     })
