@@ -72,7 +72,7 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::futures::channel::mpsc;
 use iced::futures::{Stream, StreamExt};
 use iced::widget::{button, column, container, row, stack, Column, Space};
-use iced::{mouse, Color, Element, Event, Length, Padding, Pixels, Subscription, Task, Theme};
+use iced::{Color, Element, Length, Padding, Pixels, Subscription, Task, Theme};
 use vocara_model::diagnostics::DiagnosticsLog;
 use vocara_model::models::audio_device::AudioDevice;
 use vocara_model::util::export_copy::{export_copy, exports_into};
@@ -91,17 +91,14 @@ use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::motion::{self, Controller};
 use crate::ui::core::theme::{self, alpha, bare_button, boxed, font, radius, type_scale, Studio};
 use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
-use crate::ui::core::widgets::controls::{segmented, thin_slider, toggle_switch, with_reset_hint};
+use crate::ui::core::widgets::controls::{segmented, thin_slider, toggle_switch};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
-use crate::ui::core::widgets::gesture;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
-use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::on_escape::on_escape_back;
 use crate::ui::core::widgets::slide::{cupertino, slide, PAGE_TRANSITION};
 use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::toolbar;
-use crate::ui::core::widgets::wrap::Wrap;
 use crate::ui::home::widgets::update_notice::{self, UpdateDownloadDialog};
 use crate::ui::snack::{SnackEvent, SnackQueue, SnackStyle, SnackTimer};
 use crate::ui::{Screen, SnackBar, Update};
@@ -1811,7 +1808,7 @@ fn offset_row<'a>(ms: f64) -> Element<'a, Message> {
     let ms = ms.clamp(lo, hi);
     let at = |ms: f64| ((ms - lo) / (hi - lo)) as f32;
     // Bipolar: filled from no offset, either way; a double click puts it
-    // back there.
+    // back there, and its tooltip says so.
     let slider = thin_slider(
         at(ms),
         move |v| {
@@ -1821,28 +1818,10 @@ fn offset_row<'a>(ms: f64) -> Element<'a, Message> {
         },
         Message::OffsetReleased,
     )
-    .origin(at(0.0));
-    // A double click counted on the pointer events' clock: on the wall
-    // clock, a test's came apart when the machine was busy.
-    let slider = container(Wrap::<Message, Option<gesture::Click>>::new(
-        slider,
-        Box::new(|last, event, bounds, cursor, shell| {
-            if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event {
-                let Some(at) = cursor.position_over(bounds) else {
-                    return;
-                };
-                let click = gesture::Click::new(at, *last);
-                if click.kind() == iced::advanced::mouse::click::Kind::Double {
-                    shell.publish(Message::Choose(Choice::RecordingOffset(0.0)));
-                }
-                *last = Some(click);
-            }
-        }),
-    ))
-    .id(OFFSET_SLIDER)
-    .width(Length::Fill);
-    // The double click's reset, said as every resettable slider says it.
-    let slider = material_tooltip(slider, with_reset_hint(OFFSET_TIP), 6.0);
+    .origin(at(0.0))
+    .reset_to(at(0.0))
+    .tip(OFFSET_TIP);
+    let slider = container(slider).id(OFFSET_SLIDER).width(Length::Fill);
     container(
         row![
             container(

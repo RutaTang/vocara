@@ -92,11 +92,12 @@ use super::track_row::{bus_auto_color, bus_color, colour_menu, take_color};
 use crate::ui::core::theme::{self, alpha, font, radius, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::controls::{
-    draw_fader, draw_meter, labelled, msr_button, with_reset_hint, MsrKind, FADER_CAP,
+    draw_fader, draw_meter, labelled, msr_button, with_reset_hint, MsrKind, Released, FADER_CAP,
     FADER_METER_GAP, FADER_WIDTH, METER_GAP, METER_WIDTH,
 };
+use crate::ui::core::widgets::each::each;
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
-use crate::ui::core::widgets::gesture::{is_double, tap_time, PRECISE_PAN_SLOP};
+use crate::ui::core::widgets::gesture::{is_reset, tap_time, PRECISE_PAN_SLOP};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
@@ -713,16 +714,18 @@ fn fader_meters<'a>(
 ) -> Element<'a, Message> {
     let width = fader_meters_width(meters.len());
     let tip = input.as_ref().map(|input| with_reset_hint(input.tip));
-    let fader = canvas_widget(VerticalFader {
-        value: value.clamp(0.0, 1.0),
-        meters,
-        input,
-    })
-    .width(width)
-    .height(Length::Fill);
+    let fader = each(
+        canvas_widget(VerticalFader {
+            value: value.clamp(0.0, 1.0),
+            meters,
+            input,
+        })
+        .width(width)
+        .height(Length::Fill),
+    );
     match tip {
         Some(tip) => material_tooltip(fader, tip, 6.0).into(),
-        None => fader.into(),
+        None => fader,
     }
 }
 
@@ -1235,17 +1238,18 @@ pub fn level_after_drag(from: f64, dx: f64) -> f64 {
 /// knob: a 270° track, a 6.5 px cap with its pointer) for a level from 0
 /// to 1, its value arc from the start of the track; its reading under it
 /// at 10 px. Drag sideways to set it (the release commits the audio
-/// gains); a double click puts it back where it starts, off, as the pan
-/// knob's re-centers and the faders go back to 0 dB (it had none);
-/// disabled, it is drawn at 35 % and takes no input.
+/// gains); a double click puts it back where it starts, off, and commits
+/// that, as the pan knob's re-centers and the faders go back to 0 dB (it had
+/// none); disabled, it is drawn at 35 % and takes no input.
 fn level_knob<'a>(value: f64, readout: String, enabled: bool) -> Element<'a, Message> {
-    let knob: Element<'a, Message> = canvas_widget(LevelKnob {
-        value: value.clamp(0.0, 1.0),
-        enabled,
-    })
-    .width(PAN_KNOB_SIZE)
-    .height(PAN_KNOB_SIZE)
-    .into();
+    let knob = each(
+        canvas_widget(LevelKnob {
+            value: value.clamp(0.0, 1.0),
+            enabled,
+        })
+        .width(PAN_KNOB_SIZE)
+        .height(PAN_KNOB_SIZE),
+    );
     let knob: Element<'a, Message> = if enabled {
         knob
     } else {
@@ -1283,11 +1287,13 @@ struct KnobDrag {
     /// it is no click.
     at: Option<Point>,
     dragged: bool,
+    /// Whether it is a double click's second, if it does not travel.
+    second: bool,
     /// The last click's release: where and when (for a double click).
     last_click: Option<(Point, Instant)>,
 }
 
-impl canvas::Program<Message> for LevelKnob {
+impl canvas::Program<Vec<Message>> for LevelKnob {
     type State = KnobDrag;
 
     fn update(
@@ -1296,7 +1302,7 @@ impl canvas::Program<Message> for LevelKnob {
         event: &canvas::Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
-    ) -> Option<canvas::Action<Message>> {
+    ) -> Option<canvas::Action<Vec<Message>>> {
         if !self.enabled {
             return None;
         }
@@ -1304,30 +1310,19 @@ impl canvas::Program<Message> for LevelKnob {
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let p = cursor.position_over(bounds)?;
                 let now = tap_time();
-                let double = state
+                let second = state
                     .last_click
                     .take()
-                    .is_some_and(|(at, up)| is_double(at, up, p, now));
-                // Reset, held there: a drag on goes on from it, and the
-                // release commits it.
-                let from = if double {
-                    AppSettingsService::DEFAULT_MONITOR_GAIN
-                } else {
-                    self.value
-                };
+                    .is_some_and(|(at, up)| is_reset(at, up, p, now));
                 *state = KnobDrag {
-                    from: Some((p.x, from)),
-                    moved: double,
+                    from: Some((p.x, self.value)),
+                    moved: false,
                     at: Some(p),
-                    dragged: double,
+                    dragged: false,
+                    second,
                     last_click: None,
                 };
-                Some(if double {
-                    canvas::Action::publish(Message::SetMonitorGainLive { gain: from })
-                        .and_capture()
-                } else {
-                    canvas::Action::capture()
-                })
+                Some(canvas::Action::capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 let (x, from) = state.from?;
@@ -1336,20 +1331,26 @@ impl canvas::Program<Message> for LevelKnob {
                     .at
                     .is_some_and(|at| at.distance(*position) > PRECISE_PAN_SLOP);
                 let gain = level_after_drag(from, f64::from(position.x - x));
-                Some(canvas::Action::publish(Message::SetMonitorGainLive { gain }).and_capture())
+                let set = vec![Message::SetMonitorGainLive { gain }];
+                Some(canvas::Action::publish(set).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 state.from.take()?;
-                let at = state.at.take();
-                state.last_click = at
-                    .filter(|_| !std::mem::take(&mut state.dragged))
+                let second = state.second && !state.dragged;
+                state.last_click = state
+                    .at
+                    .take()
+                    .filter(|_| !state.dragged && !second)
                     .map(|at| (at, tap_time()));
-                let moved = std::mem::take(&mut state.moved);
-                Some(if moved {
-                    canvas::Action::publish(Message::CommitAudioGains).and_capture()
-                } else {
-                    canvas::Action::capture()
-                })
+                let released = Released {
+                    changed: state.moved,
+                    second,
+                };
+                let reset = Message::SetMonitorGainLive {
+                    gain: AppSettingsService::DEFAULT_MONITOR_GAIN,
+                };
+                let messages = released.messages(Some(reset), Message::CommitAudioGains);
+                Some(canvas::Action::publish(messages).and_capture())
             }
             _ => None,
         }
@@ -1470,8 +1471,9 @@ pub fn cap_grab(dy: f32, value: f64, height: f32) -> Option<f32> {
 /// was grabbed ([`cap_grab`]); a press elsewhere sets the level there at
 /// once. Every move while held sets the level from the pointer's y; the
 /// release saves it, once, if the press moved it. A double click resets it
-/// (a level to 0 dB, the record gain to where a new library starts it), as
-/// the pan knob's re-centers the pan.
+/// (a level to 0 dB, the record gain to where a new library starts it) and
+/// saves that, as its second press is let go where it came down
+/// ([`is_reset`]), as the pan knob's re-centers the pan.
 struct VerticalFader<'a> {
     value: f64,
     /// Each meter's level (0 to 1), left to right.
@@ -1501,6 +1503,8 @@ struct Held {
     changed: bool,
     /// Whether it has travelled, so it is no click.
     dragged: bool,
+    /// Whether it is a double click's second, if it does not travel.
+    second: bool,
 }
 
 #[derive(Default)]
@@ -1522,7 +1526,7 @@ fn fader_draws() -> usize {
     FADER_DRAWS.with(std::cell::Cell::get)
 }
 
-impl canvas::Program<Message> for VerticalFader<'_> {
+impl canvas::Program<Vec<Message>> for VerticalFader<'_> {
     type State = FaderState;
 
     fn update(
@@ -1531,38 +1535,32 @@ impl canvas::Program<Message> for VerticalFader<'_> {
         event: &canvas::Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
-    ) -> Option<canvas::Action<Message>> {
+    ) -> Option<canvas::Action<Vec<Message>>> {
         let input = self.input.as_ref()?;
         let h = bounds.height;
+        let set =
+            |level: f64| canvas::Action::publish(vec![(input.on_changed)(level)]).and_capture();
         match event {
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let p = cursor.position_over(bounds)?;
                 let dy = p.y - bounds.y;
                 let now = tap_time();
-                let double = state
+                let second = state
                     .last_click
                     .take()
-                    .is_some_and(|(at, up)| is_double(at, up, p, now));
-                let (level, grab) = if double {
-                    // Back to its reset, held there: a drag on goes on
-                    // from it.
-                    (Some(input.reset), dy - vertical_fader_y(input.reset, h))
-                } else {
-                    match cap_grab(dy, self.value, h) {
-                        Some(grab) => (None, grab),
-                        None => (Some(vertical_fader_value(dy, h)), 0.0),
-                    }
+                    .is_some_and(|(at, up)| is_reset(at, up, p, now));
+                let (level, grab) = match cap_grab(dy, self.value, h) {
+                    Some(grab) => (None, grab),
+                    None => (Some(vertical_fader_value(dy, h)), 0.0),
                 };
                 state.held = Some(Held {
                     at: p,
                     grab,
                     changed: level.is_some(),
-                    dragged: double,
+                    dragged: false,
+                    second,
                 });
-                Some(match level {
-                    Some(level) => canvas::Action::publish((input.on_changed)(level)).and_capture(),
-                    None => canvas::Action::capture(),
-                })
+                Some(level.map_or_else(canvas::Action::capture, set))
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let held = state.held.as_mut()?;
@@ -1576,17 +1574,19 @@ impl canvas::Program<Message> for VerticalFader<'_> {
                     return Some(canvas::Action::capture());
                 }
                 held.changed = true;
-                let level = vertical_fader_value(p.y - bounds.y - held.grab, h);
-                Some(canvas::Action::publish((input.on_changed)(level)).and_capture())
+                Some(set(vertical_fader_value(p.y - bounds.y - held.grab, h)))
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 let held = state.held.take()?;
-                state.last_click = (!held.dragged).then(|| (held.at, tap_time()));
-                Some(if held.changed {
-                    canvas::Action::publish(input.on_change_end.clone()).and_capture()
-                } else {
-                    canvas::Action::capture()
-                })
+                let second = held.second && !held.dragged;
+                state.last_click = (!held.dragged && !second).then(|| (held.at, tap_time()));
+                let released = Released {
+                    changed: held.changed,
+                    second,
+                };
+                let reset = (input.on_changed)(input.reset);
+                let messages = released.messages(Some(reset), input.on_change_end.clone());
+                Some(canvas::Action::publish(messages).and_capture())
             }
             _ => None,
         }

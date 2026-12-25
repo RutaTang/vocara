@@ -41,7 +41,8 @@ use iced::{
     Size, Theme, Vector,
 };
 
-use super::gesture::{is_double, tap_time, PRECISE_PAN_SLOP};
+use super::each::each;
+use super::gesture::{is_reset, tap_time, PRECISE_PAN_SLOP};
 use super::just_placed::just_placed;
 use super::line_icon::{glyphs, line_icon_inherit, line_icon_stroked, Glyph};
 use super::material_tooltip::{material_tooltip, told_apart_tooltip};
@@ -1154,12 +1155,13 @@ pub const KNOB_SMALL: f32 = 8.0;
 /// sets the value from the pointer's x. Every move while held sets it from
 /// there; the release sends `on_release` once if the press changed the
 /// value (where a caller commits). With [`ThinSlider::reset_to`], a double
-/// click sets the value given, as the mixer's faders go back to 0 dB.
+/// click sets the value given as it ends, as the mixer's faders go back to
+/// 0 dB, and sends its release.
 /// Build with [`thin_slider`].
 pub struct ThinSlider<'a, M> {
     value: f32,
     on_change: Box<dyn Fn(f32) -> M + 'a>,
-    on_release: Option<M>,
+    on_release: M,
     knob: f32,
     off: bool,
     height: f32,
@@ -1194,7 +1196,7 @@ pub fn thin_slider<'a, M>(
     ThinSlider {
         value: value.clamp(0.0, 1.0),
         on_change: Box::new(on_change),
-        on_release: Some(on_release),
+        on_release,
         knob: KNOB,
         off: false,
         height: SLIDER_HEIGHT,
@@ -1277,10 +1279,10 @@ impl<'a, M: Clone + 'a> From<ThinSlider<'a, M>> for Element<'a, M> {
             (None, Some(_)) => Some(hint.to_string()),
             (tip, None) => tip,
         };
-        let slider = canvas_widget(s).width(Length::Fill).height(height);
+        let slider = each(canvas_widget(s).width(Length::Fill).height(height));
         match tip {
             Some(tip) => material_tooltip(slider, tip, 6.0).into(),
-            None => slider.into(),
+            None => slider,
         }
     }
 }
@@ -1293,9 +1295,11 @@ pub const KNOB_GRAB_SLACK: f32 = 2.0;
 /// vertical faders take theirs: a press on the knob holds it where it was
 /// grabbed, so the press alone moves nothing and a drag moves the level by
 /// the pointer's travel; a press elsewhere sets the level where it lands;
-/// a double click sets the slider's reset value. Positions are x from the
-/// slider's left edge. (A press on the knob jumped the level by the press's
-/// distance from the knob's centre: −8.7 dB read −7.8, then −9.8.)
+/// a double click sets the slider's reset value, as its second press is let
+/// go where it came down ([`is_reset`]), in place of what the first set.
+/// Positions are x from the slider's left edge. (A press on the knob jumped
+/// the level by the press's distance from the knob's centre: −8.7 dB read
+/// −7.8, then −9.8.)
 #[derive(Debug, Default)]
 pub struct SliderGrip {
     held: Option<Grip>,
@@ -1314,13 +1318,35 @@ struct Grip {
     changed: bool,
     /// Whether it has travelled, so it is no click.
     dragged: bool,
+    /// Whether it is a double click's second, if it does not travel.
+    second: bool,
+}
+
+/// How a press on a slider, a fader or a knob was let go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Released {
+    /// Whether it changed the value.
+    pub changed: bool,
+    /// Whether it was a double click's second.
+    pub second: bool,
+}
+
+impl Released {
+    /// What it sends: for a double click `reset`, which puts a control that
+    /// has one back at its reset, then `end`, the control's release (where a
+    /// caller commits), once, if either changed the value.
+    pub fn messages<M>(self, reset: Option<M>, end: M) -> Vec<M> {
+        let reset = reset.filter(|_| self.second);
+        let changed = self.changed || reset.is_some();
+        reset.into_iter().chain(changed.then_some(end)).collect()
+    }
 }
 
 impl SliderGrip {
     /// A primary press at `p`, `x` from the left edge, on a slider whose
     /// knob is drawn at `knob_x` (`reach` either side of it takes it) for a
-    /// level placed at `level_x`. A double click goes to `reset_x` when the
-    /// slider has one. The x to set the level from, if the press sets it.
+    /// level placed at `level_x`. The x to set the level from, if the press
+    /// sets it.
     pub fn press(
         &mut self,
         p: Point,
@@ -1328,24 +1354,23 @@ impl SliderGrip {
         knob_x: f32,
         level_x: f32,
         reach: f32,
-        reset_x: Option<f32>,
     ) -> Option<f32> {
         let now = tap_time();
-        let double = self
+        let second = self
             .last_click
             .take()
-            .is_some_and(|(at, up)| is_double(at, up, p, now));
-        let (set, grab, reset) = match reset_x {
-            // Reset, held there: a drag on goes on from it.
-            Some(reset_x) if double => (Some(reset_x), x - reset_x, true),
-            _ if (x - knob_x).abs() <= reach => (None, x - level_x, false),
-            _ => (Some(x), 0.0, false),
+            .is_some_and(|(at, up)| is_reset(at, up, p, now));
+        let (set, grab) = if (x - knob_x).abs() <= reach {
+            (None, x - level_x)
+        } else {
+            (Some(x), 0.0)
         };
         self.held = Some(Grip {
             at: p,
             grab,
             changed: set.is_some(),
-            dragged: reset,
+            dragged: false,
+            second,
         });
         set
     }
@@ -1368,16 +1393,19 @@ impl SliderGrip {
         Some(x - held.grab)
     }
 
-    /// The press let go: whether it changed the level (and so owes its
-    /// release); `None` when none was held.
-    pub fn release(&mut self) -> Option<bool> {
+    /// The press let go; `None` when none was held.
+    pub fn release(&mut self) -> Option<Released> {
         let held = self.held.take()?;
-        self.last_click = (!held.dragged).then(|| (held.at, tap_time()));
-        Some(held.changed)
+        let second = held.second && !held.dragged;
+        self.last_click = (!held.dragged && !second).then(|| (held.at, tap_time()));
+        Some(Released {
+            changed: held.changed,
+            second,
+        })
     }
 }
 
-impl<M: Clone> canvas::Program<M> for ThinSlider<'_, M> {
+impl<M: Clone> canvas::Program<Vec<M>> for ThinSlider<'_, M> {
     type State = SliderGrip;
 
     fn update(
@@ -1386,39 +1414,34 @@ impl<M: Clone> canvas::Program<M> for ThinSlider<'_, M> {
         event: &canvas::Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
-    ) -> Option<canvas::Action<M>> {
+    ) -> Option<canvas::Action<Vec<M>>> {
         let (width, knob) = (bounds.width, self.knob);
-        let set = |x: f32| (self.on_change)(thin_slider_value(x, width, knob));
+        let set = |x: f32| {
+            let value = thin_slider_value(x, width, knob);
+            canvas::Action::publish(vec![(self.on_change)(value)]).and_capture()
+        };
         match event {
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let p = cursor.position_over(bounds)?;
                 let knob_x = thin_slider_knob_x(self.value, width, knob);
-                let reset_x = self.reset.map(|r| thin_slider_knob_x(r, width, knob));
                 let pressed = state.press(
                     p,
                     p.x - bounds.x,
                     knob_x,
                     knob_x,
                     knob / 2.0 + KNOB_GRAB_SLACK,
-                    reset_x,
                 );
-                Some(match pressed {
-                    Some(x) => canvas::Action::publish(set(x)).and_capture(),
-                    None => canvas::Action::capture(),
-                })
+                Some(pressed.map_or_else(canvas::Action::capture, set))
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { position }) if state.is_held() => {
-                Some(match state.moved(*position, position.x - bounds.x) {
-                    Some(x) => canvas::Action::publish(set(x)).and_capture(),
-                    None => canvas::Action::capture(),
-                })
+                let moved = state.moved(*position, position.x - bounds.x);
+                Some(moved.map_or_else(canvas::Action::capture, set))
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                let changed = state.release()?;
-                Some(match self.on_release.clone().filter(|_| changed) {
-                    Some(release) => canvas::Action::publish(release).and_capture(),
-                    None => canvas::Action::capture(),
-                })
+                let released = state.release()?;
+                let reset = self.reset.map(&self.on_change);
+                let messages = released.messages(reset, self.on_release.clone());
+                Some(canvas::Action::publish(messages).and_capture())
             }
             _ => None,
         }
@@ -2509,11 +2532,58 @@ mod tests {
             ui.into_messages().collect::<Vec<_>>(),
             vec![Msg::Level(1.0), Msg::Done]
         );
+        // As its second press is let go, not before: a click on the knob,
+        // then a drag of it, moves it by the pointer's travel, from where it
+        // was, not from the reset.
+        let mut ui = iced_test::simulator(view(true));
+        ui.point_at(Point::new(33.0, 6.0));
+        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+        let _ = handled_at(unhurried_tick(), || {
+            ui.simulate([press(), move_to(43.0, 6.0), release()])
+        });
+        assert_eq!(
+            ui.into_messages().collect::<Vec<_>>(),
+            vec![Msg::Level(0.35), Msg::Done],
+            "a click, then a drag"
+        );
+        // Off the knob, the first click sets the level there, which the
+        // reset takes the place of, saved once more.
+        let mut ui = iced_test::simulator(view(true));
+        ui.point_at(Point::new(65.0, 6.0));
+        double(&mut ui);
+        let sent: Vec<_> = ui.into_messages().collect();
+        assert_eq!(sent[..2], [Msg::Level(0.6), Msg::Done], "{sent:?}");
+        assert!(sent.ends_with(&[Msg::Level(1.0), Msg::Done]), "{sent:?}");
         // With no reset value, a double click is two clicks on the knob.
         let mut ui = iced_test::simulator(view(false));
         ui.point_at(Point::new(30.0, 6.0));
         double(&mut ui);
         assert!(ui.into_messages().next().is_none());
+    }
+
+    /// Two clicks near each other on a slider, meant for two values (the
+    /// second a correction), put it at its reset: a volume jumped to 0 dB,
+    /// its loudest.
+    #[test]
+    fn two_clicks_apart_on_a_thin_slider_set_two_values() {
+        use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick, unhurried_tick};
+        for on in [7.0, 12.0, 18.0, 23.0] {
+            for second_at in [tick, unhurried_tick] {
+                let slider = thin_slider(0.25, Msg::Level, Msg::Done).reset_to(1.0);
+                let view: Element<'static, Msg> = container(slider).width(110).into();
+                let mut ui = iced_test::simulator(view);
+                ui.point_at(Point::new(60.0, 6.0));
+                let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+                ui.point_at(Point::new(60.0 + on, 6.0));
+                let _ = handled_at(second_at(), || ui.simulate([press(), release()]));
+                let sent: Vec<_> = ui.into_messages().collect();
+                assert!(
+                    matches!(sent[..], [Msg::Level(a), Msg::Done, Msg::Level(b), Msg::Done]
+                        if (a - 0.55).abs() < 1e-6 && (b - a - on / 100.0).abs() < 1e-6),
+                    "{on} px on: {sent:?}"
+                );
+            }
+        }
     }
 
     #[test]

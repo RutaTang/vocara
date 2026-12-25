@@ -610,20 +610,26 @@ fn a_send_pulled_all_the_way_down_is_off_not_at_minus_48_db() {
 #[test]
 fn a_double_click_puts_a_send_back_at_0_db() {
     use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
-    let mut t = with_sends(vocal("t1"), &["a"]);
-    t.sends[0].level_db = -32.0;
-    let vm = Vm::new().track(t).buses(vec![bus("a", "Reverb")]);
+    let at = |level_db: f64| {
+        let mut t = with_sends(vocal("t1"), &["a"]);
+        t.sends[0].level_db = level_db;
+        Vm::new().track(t).buses(vec![bus("a", "Reverb")])
+    };
     let mut ui = ui();
-    let target = bounds(&mut ui, &vm, "Reverb");
+    let target = bounds(&mut ui, &at(-32.0), "Reverb");
     // On the level's slider (see the test above), off its knob.
     let y = target.center_y() + 11.0 + 12.0;
     ui.point_at(Point::new(14.0 + 62.0 + 8.0 + 20.0, y));
     // The clicks at successive ticks of the clock the slider times them
     // by: a double click however busy the machine.
-    let mut click = || handled_at(tick(), || ui.run(vm.view(), [press(), release()]));
-    let first = click();
-    assert_ne!(send_levels(&first).last(), Some(&0.0), "{first:?}");
-    let second = click();
+    let mut click = |vm: Vm| handled_at(tick(), || ui.run(vm.view(), [press(), release()]));
+    let first = click(at(-32.0));
+    let [set] = send_levels(&first)[..] else {
+        panic!("a level where it was clicked: {first:?}");
+    };
+    assert_ne!(set, 0.0);
+    // The second lands on the knob, where the first put it.
+    let second = click(at(set));
     assert_eq!(send_levels(&second), [0.0], "{second:?}");
     assert_eq!(second.last(), Some(&Message::CommitFx));
 }

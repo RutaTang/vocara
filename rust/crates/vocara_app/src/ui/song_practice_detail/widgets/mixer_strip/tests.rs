@@ -498,6 +498,48 @@ fn a_double_click_resets_a_fader_to_0_db() {
     assert_eq!(messages.last(), Some(&Message::CommitMasterVolume));
 }
 
+// Two clicks on a fader 6 to 24 px apart, the second to correct the first,
+// put it at 0 dB, its loudest. So did a click on its cap, then a drag of it,
+// which went on from there.
+#[test]
+fn two_clicks_apart_on_a_fader_or_a_click_then_a_drag_reset_nothing() {
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick, unhurried_tick};
+    let tracks = take_at(0.8);
+    let view = || desk(&tracks, &[], false);
+    let mut ui = simulator(STRIP, view().view());
+    let fader = bus_fader(&mut ui, 0, &strip_db(0.8));
+    let cap = vertical_fader_y(0.8, fader.height);
+    let low = cap + 30.0;
+    for on in [7.0, 12.0, 18.0, 23.0] {
+        let strip = view();
+        let mut ui = simulator(STRIP, strip.view());
+        ui.point_at(on_column(fader, low));
+        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+        ui.point_at(on_column(fader, low + on));
+        let _ = handled_at(unhurried_tick(), || ui.simulate([press(), release()]));
+        let messages: Vec<_> = ui.into_messages().collect();
+        let set: Vec<f64> = volumes(&messages).iter().map(|v| v.1).collect();
+        let at = |y: f32| vertical_fader_value(y, fader.height);
+        assert_eq!(set.len(), 2, "{on} px on: {messages:?}");
+        assert!((set[0] - at(low)).abs() < 1e-3, "{on} px on: {set:?}");
+        assert!((set[1] - at(low + on)).abs() < 1e-3, "{on} px on: {set:?}");
+        assert_eq!(count_of(&messages, &Message::CommitTrackVolume), 2);
+    }
+    let strip = view();
+    let mut ui = simulator(STRIP, strip.view());
+    let at = on_column(fader, cap);
+    ui.point_at(at);
+    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+    let second = drag_steps(at, &[Point::new(at.x, at.y + 20.0)]);
+    let _ = handled_at(unhurried_tick(), || drive(&mut ui, &second));
+    let messages: Vec<_> = ui.into_messages().collect();
+    let v = volumes(&messages);
+    assert_eq!(v.len(), 1, "{messages:?}");
+    let expected = vertical_fader_value(cap + 20.0, fader.height);
+    assert!((v[0].1 - expected).abs() < 1e-3, "{v:?} vs {expected}");
+    assert_eq!(count_of(&messages, &Message::CommitTrackVolume), 1);
+}
+
 // ------------------------------------------ strips keep their own drag
 
 // Matched by position, the master strip's fader was rebuilt from scratch
@@ -1622,6 +1664,31 @@ fn a_double_click_puts_the_monitor_knob_back_off() {
         ]
     );
     assert_eq!(AppSettingsService::DEFAULT_MONITOR_GAIN, 0.0);
+    // Nor does a click then a drag of it, which goes on from where it is, or
+    // two clicks apart.
+    let mut ui = simulator(STRIP, view().view());
+    ui.point_at(at);
+    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+    let second = drag_steps(at, &[Point::new(at.x + 40.0, at.y)]);
+    let _ = handled_at(unhurried_tick(), || drive(&mut ui, &second));
+    let messages: Vec<_> = ui.into_messages().collect();
+    let gain = level_after_drag(0.5, 40.0);
+    assert_eq!(
+        messages,
+        vec![
+            Message::SetMonitorGainLive { gain },
+            Message::CommitAudioGains
+        ]
+    );
+    let mut ui = simulator(STRIP, view().view());
+    for (at, when) in [
+        (Point::new(at.x - 5.0, at.y), tick()),
+        (Point::new(at.x + 5.0, at.y), unhurried_tick()),
+    ] {
+        ui.point_at(at);
+        let _ = handled_at(when, || ui.simulate([press(), release()]));
+    }
+    assert!(ui.into_messages().next().is_none(), "two clicks apart");
 }
 
 #[test]
