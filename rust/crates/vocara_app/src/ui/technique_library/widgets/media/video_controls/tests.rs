@@ -752,6 +752,41 @@ fn the_wheel_over_the_volume_button_steps_it_by_5() {
 }
 
 #[test]
+fn the_wheel_over_the_volume_button_leaves_the_page_where_it_is() {
+    use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, scrollable};
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum Msg {
+        Video(Command),
+        Page(f32),
+    }
+    let p = halfway();
+    let page = || -> Element<'static, Msg> {
+        fading_scrollbar(
+            scrollable(column![
+                container(video_controls(p, Msg::Video)).width(W).height(H),
+                Space::new().height(2.0 * WINDOW.height),
+            ])
+            .height(Length::Fill)
+            .on_scroll(|view| Msg::Page(view.absolute_offset().y)),
+        )
+    };
+    let mut window = Frames::new(WINDOW);
+    let t0 = Instant::now();
+    window.point_at(VOLUME);
+    window.frame(page(), &[], t0);
+    window.frame(page(), &[], t0 + 600 * MS);
+    let down = || wheel(mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 });
+    let (_, sent) = window.frame_messages(page(), &[down()], t0 + 610 * MS);
+    assert_eq!(sent, [Msg::Video(Command::SetVolume(75.0))]);
+    // Off the button, the page's.
+    window.point_at(MIDDLE);
+    window.frame(page(), &[], t0 + 700 * MS);
+    let (_, sent) = window.frame_messages(page(), &[down()], t0 + 710 * MS);
+    assert_eq!(sent, [Msg::Page(40.0)]);
+}
+
+#[test]
 fn a_trackpad_swipe_over_the_volume_button_leaves_it_and_a_precise_wheel_steps_it() {
     use crate::ui::core::widgets::pan_zoom::testing::Trackpad;
     use iced_winit::gesture::Phase;

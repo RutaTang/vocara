@@ -1372,12 +1372,15 @@ impl<M> Widget<M, Theme, Renderer> for VideoControls<'_, M> {
                 // device's without gesture phases; Shift's axis swap on
                 // macOS put back). A trackpad's swipe was a pan-zoom
                 // gesture it never saw, nor the momentum after it.
+                // The button keeps it: the page scrolled with each step, and
+                // took the button from under the pointer.
                 let over = state.bars.as_ref().is_some_and(|b| b.volume.hover);
                 let dy = pan_zoom::scroll_delta(*delta, state.shift).y;
                 if over && dy != 0.0 && pan_zoom::current() == Scroll::Signal {
                     let step = if dy < 0.0 { VOLUME_STEP } else { -VOLUME_STEP };
                     let volume = (self.playback.volume + step).clamp(0.0, FULL_VOLUME);
                     self.publish(shell, Command::SetVolume(volume));
+                    shell.capture_event();
                 }
             }
             _ => {}
