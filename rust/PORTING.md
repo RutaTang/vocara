@@ -754,5 +754,5 @@ behavior and its tests are ported and the gates pass.
 | `utils/format.dart` | 13 | `vocara_model::util::format` | done |
 | `utils/id.dart` | 87 | `vocara_model::util::id` | done |
 | `utils/lru_bytes_cache.dart` | 242 | `vocara_model::util::lru_bytes_cache` | done |
-| `utils/lyrics_format.dart` | 223 | `vocara_model::util::lyrics_format` | done |
+| `utils/lyrics_format.dart` | 223 | `vocara_model::util::lyrics_format` (and `vocara_model::util::lyrics_file`, new: files in other encodings, tags about the song, times of words) | done |
 | `utils/result.dart` | 32 | `(std Result; no port)` | done |

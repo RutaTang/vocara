@@ -739,6 +739,70 @@ impl PressedAt {
     }
 }
 
+/// How far the page has scrolled.
+#[derive(Default)]
+struct Scrolled(f32);
+
+impl iced::advanced::widget::Operation for Scrolled {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        _: Option<&widget::Id>,
+        _: Rectangle,
+        _: Rectangle,
+        translation: Vector,
+        _: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        self.0 = self.0.max(translation.y);
+    }
+}
+
+// With three lines in the two-line Summary, the wheel over it moved nothing
+// any more once they had scrolled, and a scroll of the page stopped at it as
+// it slid under the pointer.
+#[test]
+fn the_wheel_scrolls_the_page_over_and_past_the_prose_fields() {
+    let mut technique = twang(ID, vec![]);
+    technique.summary = "one\ntwo\nthree".into();
+    technique.description = ["a line"; 12].join("\n");
+    let mut h = Harness::loaded(Setup::new(technique));
+    h.size = Size::new(1200.0, 640.0);
+    h.edit();
+    let summary = h.find("Summary").expect("its caption");
+    let over = Point::new(summary.x + 40.0, summary.y + summary.height + 20.0);
+    let t0 = iced::time::Instant::now();
+    let mut window = Frames::new(h.size);
+    window.point_at(over);
+    window.frame(h.screen.view(), &[], t0);
+    // One notch of a wheel down: whether a field took it, and how far the
+    // page has scrolled since.
+    let mut notch = |window: &mut Frames, at: iced::time::Instant| {
+        let wheel = IcedEvent::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
+        });
+        let (_, messages) = handled_at(at, || window.frame_messages(h.screen.view(), &[wheel], at));
+        let taken = messages
+            .iter()
+            .any(|m| matches!(m, Message::Prose(_, text_editor::Action::Scroll { .. })));
+        h.feed(messages);
+        let mut page = Scrolled::default();
+        window.operate(h.screen.view(), &mut page);
+        (taken, page.0)
+    };
+    let ms = Duration::from_millis;
+    // Its third line first, then the page, field after field: Description,
+    // whose text overflows too, comes under the pointer.
+    assert_eq!(notch(&mut window, t0), (true, 0.0));
+    for n in 1..=8u8 {
+        let to = 40.0 * f32::from(n);
+        let at = t0 + ms(100) * u32::from(n);
+        assert_eq!(notch(&mut window, at), (false, to));
+    }
+}
+
 // technique_detail_layout_test: 'dropping only unsupported files reports
 // the skip'. Regression guard: the drop zone used to filter unsupported
 // files out BEFORE calling the view model, so a drop of only unsupported

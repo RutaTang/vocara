@@ -1230,6 +1230,217 @@ fn a_horizontal_view_drags_flings_and_takes_the_wheel_across() {
     assert_eq!(offset(&scrolled).map(f32::round), Some(before + 50.0));
 }
 
+// ------------------------------------ one scroll over views in a view
+
+/// An outer view of 80 px of its own over a 60 px view of 400 px, over 300 px
+/// of its own.
+fn page<'a>() -> Element<'a, Scrolled> {
+    fading_scrollbar(
+        scrollable(column![
+            Space::new().height(80),
+            scrollable(column![Space::new().width(100).height(400)])
+                .width(Length::Fill)
+                .height(60)
+                .on_scroll(|v| Scrolled::Inner(v.absolute_offset().y)),
+            Space::new().height(300),
+        ])
+        .width(100)
+        .height(100)
+        .on_scroll(|v| Scrolled::Outer(v.absolute_offset().y)),
+    )
+}
+
+// A page scrolled with the wheel stopped at the first list or text field
+// that slid under the pointer, which scrolled to its own end first.
+#[test]
+fn a_wheels_scroll_that_began_on_the_page_stays_the_pages() {
+    let mut window = window();
+    let t0 = Instant::now();
+    window.point_at(Point::new(40.0, 50.0));
+    window.frame(page(), &[], t0);
+    let mut pad = Trackpad::new();
+    let mut at = t0;
+    // The first notch brings the inner view under the pointer, and the next
+    // ones, half a second apart at the most, go on with the page.
+    for (after, to) in [(0, 40.0), (100, 80.0), (500, 120.0)] {
+        at += after * MS;
+        let scrolled = send_scrolled(&mut window, page(), &[pad.lines(0.0, -1.0, at)], at);
+        assert_eq!(scrolled, [Scrolled::Outer(to)], "after {after} ms");
+    }
+    // And back, the inner view under the pointer all the way.
+    at += 100 * MS;
+    let scrolled = send_scrolled(&mut window, page(), &[pad.lines(0.0, 1.5, at)], at);
+    assert_eq!(scrolled, [Scrolled::Outer(60.0)]);
+    // Left alone for longer, the next is another scroll: the inner view's.
+    at += 501 * MS;
+    let scrolled = send_scrolled(&mut window, page(), &[pad.lines(0.0, -1.0, at)], at);
+    assert_eq!(scrolled, [Scrolled::Inner(40.0)]);
+    // At its end that one goes on to the page, which then has it.
+    for (lines, to) in [
+        (-9.0, Scrolled::Inner(340.0)),
+        (-1.0, Scrolled::Outer(100.0)),
+        (1.0, Scrolled::Outer(60.0)),
+    ] {
+        at += 100 * MS;
+        let scrolled = send_scrolled(&mut window, page(), &[pad.lines(0.0, lines, at)], at);
+        assert_eq!(scrolled, [to]);
+    }
+    // The pointer moved to the inner view: that one's, at once.
+    window.point_at(Point::new(40.0, 40.0));
+    at += 100 * MS;
+    let scrolled = send_scrolled(&mut window, page(), &[pad.lines(0.0, 1.0, at)], at);
+    assert_eq!(scrolled, [Scrolled::Inner(300.0)]);
+}
+
+#[test]
+fn a_page_at_its_end_keeps_the_wheels_scroll_from_what_is_in_it() {
+    let mut window = window();
+    let t0 = Instant::now();
+    window.point_at(Point::new(40.0, 90.0));
+    window.frame(page(), &[], t0);
+    let mut pad = Trackpad::new();
+    // Down, then back to its top and further: the inner view, under the
+    // pointer there, stays where it was put.
+    let put = [pad.lines(0.0, -1.0, t0)];
+    assert_eq!(
+        send_scrolled(&mut window, page(), &put, t0),
+        [Scrolled::Inner(40.0)]
+    );
+    window.point_at(Point::new(40.0, 50.0));
+    let mut at = t0 + 100 * MS;
+    for (lines, scrolled) in [
+        (-1.0, vec![Scrolled::Outer(40.0)]),
+        (1.0, vec![Scrolled::Outer(0.0)]),
+        (1.0, vec![]),
+    ] {
+        at += 100 * MS;
+        let sent = [pad.lines(0.0, lines, at)];
+        assert_eq!(send_scrolled(&mut window, page(), &sent, at), scrolled);
+    }
+}
+
+// A swipe on a list or a text field at its end moved nothing: its drag won
+// the gesture from the page's all the same.
+#[test]
+fn a_swipe_that_starts_on_a_view_at_its_end_is_the_pages() {
+    let mut window = window();
+    let t0 = Instant::now();
+    window.point_at(Point::new(40.0, 20.0));
+    window.frame(nested(400.0), &[], t0);
+    let mut pad = Trackpad::new();
+    let mut swipe = |window: &mut Frames, at: Instant, dy: f32| {
+        send_scrolled(window, nested(400.0), &[pad.began(at)], at);
+        // Past its slop, then on.
+        let start = [pad.changed(0.0, 20.0 * dy.signum(), at)];
+        assert_eq!(send_scrolled(window, nested(400.0), &start, at), []);
+        let scrolled = send_scrolled(window, nested(400.0), &[pad.changed(0.0, dy, at)], at);
+        send_scrolled(window, nested(400.0), &[pad.ended(at)], at);
+        scrolled
+    };
+    // At its top, and down to its end.
+    let at = |n: u32| t0 + 100 * n * MS;
+    assert_eq!(swipe(&mut window, at(1), -340.0), [Scrolled::Inner(340.0)]);
+    assert_eq!(swipe(&mut window, at(2), -30.0), [Scrolled::Outer(30.0)]);
+    // Back: the inner view's again, for it can move.
+    assert_eq!(swipe(&mut window, at(3), 340.0), [Scrolled::Inner(0.0)]);
+    assert_eq!(swipe(&mut window, at(4), 30.0), [Scrolled::Outer(0.0)]);
+    // Both at their top: nothing moves, and a turn back in the same swipe
+    // scrolls the inner one.
+    let t = at(5);
+    send_scrolled(&mut window, nested(400.0), &[pad.began(t)], t);
+    for (dy, scrolled) in [
+        (30.0, vec![]),
+        (30.0, vec![]),
+        (-5.0, vec![]),
+        (-5.0, vec![Scrolled::Inner(5.0)]),
+    ] {
+        let sent = [pad.changed(0.0, dy, t)];
+        assert_eq!(
+            send_scrolled(&mut window, nested(400.0), &sent, t),
+            scrolled
+        );
+    }
+}
+
+// The technique editor's Summary, two lines tall with three in it: at its
+// text's end the wheel moved nothing any more.
+#[test]
+fn a_multi_line_field_at_its_texts_end_leaves_the_scroll_to_the_page() {
+    use crate::ui::core::widgets::text_field::editor::{text_editor, Content};
+
+    #[derive(Debug, Clone)]
+    enum Msg {
+        Edit(iced::widget::text_editor::Action),
+        Page(f32),
+    }
+    /// A field of two 14 px lines at the top of the page.
+    fn view(content: &Content) -> Element<'_, Msg> {
+        fading_scrollbar(
+            scrollable(column![
+                text_editor(content)
+                    .on_action(Msg::Edit)
+                    .size(14)
+                    .line_height(1.0)
+                    .padding(0)
+                    .height(28),
+                Space::new().height(300),
+            ])
+            .width(100)
+            .height(100)
+            .on_scroll(|viewport| Msg::Page(viewport.absolute_offset().y)),
+        )
+    }
+    let mut window = window();
+    let t0 = Instant::now();
+    window.point_at(Point::new(40.0, 10.0));
+    let mut pad = Trackpad::new();
+    // One event: how many lines the field scrolled and where the page went.
+    let mut content = Content::with_text("one\ntwo\nthree\nfour");
+    window.frame(view(&content), &[], t0);
+    let mut sent = |sent: Sent, at: Instant| {
+        set_event_time(Some(at));
+        let (_, messages) = window.frame_sent(view(&content), &[sent], at);
+        let mut done = (0, None);
+        for message in messages {
+            match message {
+                Msg::Edit(action) => {
+                    if let iced::widget::text_editor::Action::Scroll { lines } = &action {
+                        done.0 += *lines;
+                    }
+                    content.perform(action);
+                }
+                Msg::Page(y) => done.1 = Some(y),
+            }
+        }
+        window.frame_sent(view(&content), &[], at);
+        set_event_time(None);
+        done
+    };
+    // The wheel, a line of the field's a notch: its two lines out of view,
+    // then the page.
+    let slow = |n: u32| t0 + 600 * n * MS;
+    assert_eq!(sent(pad.lines(0.0, -1.0, slow(1)), slow(1)), (1, None));
+    assert_eq!(sent(pad.lines(0.0, -1.0, slow(2)), slow(2)), (1, None));
+    let past = sent(pad.lines(0.0, -0.2, slow(3)), slow(3));
+    assert_eq!(past, (0, Some(8.0)), "at its end");
+    // Up again, the field first, then the page.
+    assert_eq!(sent(pad.lines(0.0, 1.0, slow(4)), slow(4)).1, None);
+    assert_eq!(sent(pad.lines(0.0, 1.0, slow(5)), slow(5)).1, None);
+    assert_eq!(sent(pad.lines(0.0, 1.0, slow(6)), slow(6)), (0, Some(0.0)));
+    // A swipe up from its top is the page's; down, its own.
+    let at = slow(7);
+    sent(pad.began(at), at);
+    sent(pad.changed(0.0, -20.0, at), at);
+    let (lines, page) = sent(pad.changed(0.0, -28.0, at), at);
+    assert_eq!((lines, page), (2, None));
+    sent(pad.ended(at), at);
+    let at = slow(8);
+    sent(pad.began(at), at);
+    sent(pad.changed(0.0, -20.0, at), at);
+    let (lines, page) = sent(pad.changed(0.0, -28.0, at), at);
+    assert_eq!((lines, page), (0, Some(28.0)));
+}
+
 // ------------------------------------------------- inertia cancels
 
 /// [`send`] for a view publishing [`Scrolled`]: what it published.

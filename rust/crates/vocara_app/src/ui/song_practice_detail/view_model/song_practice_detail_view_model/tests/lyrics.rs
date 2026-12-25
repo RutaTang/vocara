@@ -218,6 +218,31 @@ fn a_text_file_with_one_bracketed_time_keeps_every_line() {
     );
 }
 
+// Files as other apps write them: the tags about the song and the times of
+// the words are no words of it, and one not in UTF-8 could not be read.
+#[test]
+fn an_lrc_file_gives_its_lines_and_their_times_alone() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let file = dir.path().join("song.lrc");
+    let chinese = "[ti:月亮]\r\n[00:12.00]你问我爱你有多深\r\n";
+    let gbk = b"[ti:\xd4\xc2\xc1\xc1]\r\n[00:12.00]\xc4\xe3\xce\xca\xce\xd2\xb0\xae\xc4\xe3\xd3\xd0\xb6\xe0\xc9\xee\r\n";
+    let utf16: Vec<u8> = chinese.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let words_timed = "[ar:Me]\n[00:12.00]<00:12.00>你问我<00:12.90>爱你有多深";
+    for bytes in [chinese.as_bytes(), gbk, &utf16, words_timed.as_bytes()] {
+        std::fs::write(&file, bytes).expect("lyrics");
+        let (_f, mut s) = Fixture::open(Setup::default());
+        s.import_lyrics_file(&file).expect("lyrics");
+        assert_eq!(words(&s), ["你问我爱你有多深"]);
+        assert_eq!(times(&s), [Some(12_000)]);
+    }
+    // The same pasted into the editor and saved.
+    let (_f, mut s) = Fixture::open(Setup::default());
+    let call = s.call(|vm| vm.apply_edited_lyrics(words_timed));
+    assert!(s.landed(call));
+    assert_eq!(times(&s), [Some(12_000)]);
+    assert_eq!(s.vm.lyrics(), lines_after_edit(&[], words_timed));
+}
+
 #[test]
 fn a_dropped_file_of_another_kind_is_refused_with_a_word() {
     let (_f, mut s) = Fixture::open(Setup::default());

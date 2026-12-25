@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use vocara_model::models::song_practice::SongPractice;
 use vocara_model::models::technique::Technique;
+use vocara_model::util::lyrics_file;
 use vocara_services::audio_edit_service::{AudioEditError, AudioEdits};
 use vocara_services::audio_exporter::Exported;
 use vocara_services::audio_file_service::{AudioFileError, AudioFiles};
@@ -374,7 +375,8 @@ pub(super) fn analyze_said(
 
 /// Reads a dropped lyrics file: a plain file, no further than `cap` bytes
 /// (a link to a device reports no length and was read without end, and a
-/// pipe held the import open for good), decoded as UTF-8.
+/// pipe held the import open for good), in whatever encoding it is
+/// ([`lyrics_file::decode`]).
 pub(super) fn read_lyrics_file(path: &str, cap: u64) -> LyricsRead {
     use std::io::Read;
     // `FileSystemEntity.type` follows links, as `metadata` does.
@@ -392,10 +394,7 @@ pub(super) fn read_lyrics_file(path: &str, cap: u64) -> LyricsRead {
     if bytes.len() as u64 > cap {
         return LyricsRead::TooLarge;
     }
-    match String::from_utf8(bytes) {
-        Ok(text) => LyricsRead::Text(text),
-        Err(_) => LyricsRead::Unreadable,
-    }
+    lyrics_file::decode(&bytes).map_or(LyricsRead::Unreadable, LyricsRead::Text)
 }
 
 /// Copies every clip file of a lane (`_edits.duplicate`), stopping at the

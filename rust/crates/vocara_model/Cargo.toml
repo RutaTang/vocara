@@ -16,6 +16,8 @@ sha2.workspace = true
 hex.workspace = true
 libc.workspace = true
 unicode-normalization.workspace = true
+chardetng.workspace = true
+encoding_rs.workspace = true
 
 # An export over a file already there (util/export_copy/replacement.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
