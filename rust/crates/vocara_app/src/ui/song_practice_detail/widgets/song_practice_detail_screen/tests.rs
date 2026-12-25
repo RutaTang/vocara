@@ -4330,6 +4330,7 @@ fn clearing_the_lyric_times_asks_first() {
 // every line and its tap time at once, with nothing to go back to.
 #[test]
 fn importing_a_lyrics_file_over_lyrics_asks_first() {
+    use iced::widget::text_editor::{Action, Edit};
     use vocara_model::models::lyric_line::LyricLine;
     let dir = tempfile::tempdir().expect("a temp dir");
     let file = dir.path().join("song.txt");
@@ -4389,6 +4390,7 @@ fn importing_a_lyrics_file_over_lyrics_asks_first() {
     h.screen.dispose(&h.services);
     h.settle();
     assert_eq!(h.repo.stored().lyrics.len(), 2);
+    assert_eq!(h.failures, Vec::<String>::new());
     let mut h = Harness::open(Setup {
         practice: p,
         ..Setup::default()
@@ -4398,6 +4400,58 @@ fn importing_a_lyrics_file_over_lyrics_asks_first() {
     h.settle();
     assert_eq!(stored(&h), before);
     assert!(h.dialog.is_none());
+    let lost = "The lyrics file wasn\u{2019}t imported into \u{201C}Song\u{201D}";
+    assert_eq!(h.failures, [format!("{lost}, which has lyrics already.")]);
+
+    // Not over words typed there and not saved: closing the page threw them
+    // away, asked first.
+    let mut h = Harness::open(Setup::default());
+    for m in [
+        lyrics_panel::Message::SetLyricsMode(lyrics_panel::LyricsMode::Edit),
+        lyrics_panel::Message::EditorAction(Action::Edit(Edit::Insert('x'))),
+    ] {
+        h.send(Message::Lyrics(m));
+    }
+    assert!(h.screen.unsaved_lyrics());
+    h.send(import());
+    h.screen.dispose(&h.services);
+    h.settle();
+    assert_eq!(h.repo.stored().lyrics.len(), 2);
+
+    // One that cannot be read, or holds none, says so too.
+    std::fs::write(&file, "\n\n").expect("no lyrics");
+    let mut h = Harness::open(Setup::default());
+    h.send(import());
+    h.screen.dispose(&h.services);
+    h.settle();
+    assert_eq!(h.failures, [format!("{lost}.")]);
+}
+
+// The question names no file: of two given one after the other, only the last
+// is asked about.
+#[test]
+fn of_two_lyrics_files_only_the_last_one_given_is_imported() {
+    use vocara_model::models::lyric_line::LyricLine;
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.lyrics = vec![LyricLine::new("First line", Some(1200))];
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    for name in ["first", "last"] {
+        let file = dir.path().join(format!("{name}.txt"));
+        std::fs::write(&file, format!("{name} file")).expect("lyrics");
+        h.send(Message::Lyrics(
+            lyrics_panel::Message::ImportLyricsFromFile(file, lyrics_panel::LyricsFileVia::Dropped),
+        ));
+    }
+    assert_eq!(h.screen.awaiting.len(), 1);
+    h.settle();
+    h.answer(DialogResult::Confirmed(true));
+    h.settle();
+    let words: Vec<String> = h.vm().lyrics().iter().map(|l| l.text.clone()).collect();
+    assert_eq!(words, ["last file"]);
 }
 
 // A file of the right type that holds no lyrics asked "Replace the current

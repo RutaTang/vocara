@@ -404,12 +404,12 @@ impl SongPracticeDetailScreen {
                     self.shown.technique_names = TechniqueNames::new(names);
                 }
             }
-            (
-                Awaited::LyricsFile,
-                Reply::LyricsRead {
-                    lines: Some(lines), ..
-                },
-            ) => self.lyrics_file_read(lines, step),
+            (Awaited::LyricsFile, Reply::LyricsRead { lines, .. }) => match lines {
+                Some(lines) => self.lyrics_file_read(lines, step),
+                // The page has said what is wrong with it, or is closed.
+                None if self.disposed => self.lyrics_file_lost("", step),
+                None => {}
+            },
             (Awaited::LyricsImport(ticket), _) => {
                 let replaced = {
                     let vm = &*self.vm;
@@ -1939,12 +1939,14 @@ impl SongPracticeDetailScreen {
     /// The `lines` of a lyrics file, read: they replace the lyrics, asked
     /// first where there are any.
     fn lyrics_file_read(&mut self, lines: Vec<LyricLine>, step: &mut Step) {
-        // Lyrics typed into the editor and not saved yet are lost too.
-        if self.vm.lyrics().iter().any(|l| !l.is_blank()) || self.unsaved_lyrics() {
-            // Closed since: nobody is left to answer, and the lyrics stay.
-            if self.disposed {
-                return;
-            }
+        let lyrics = self.vm.lyrics().iter().any(|l| !l.is_blank());
+        // Closed since: nobody is left to answer, and the lyrics stay.
+        if self.disposed && lyrics {
+            return self.lyrics_file_lost(", which has lyrics already", step);
+        }
+        // Lyrics typed into the editor and not saved yet are lost too (closed,
+        // the page has asked about them).
+        if lyrics || !self.disposed && self.unsaved_lyrics() {
             let dialog = ConfirmDialog::new("Replace the current lyrics?")
                 .body("The file\u{2019}s lyrics replace every line here, and their times. This cannot be \
                      undone.")
@@ -1952,6 +1954,18 @@ impl SongPracticeDetailScreen {
             return self.ask(dialog, Asked::ImportLyrics(lines), step);
         }
         self.import_lyrics_now(lines, step);
+    }
+
+    /// The page was closed while a lyrics file was read, and it was not
+    /// imported, for `why`: said, where it went without a word.
+    fn lyrics_file_lost(&mut self, why: &str, step: &mut Step) {
+        let song = self.vm.practice().map(|p| p.title.clone());
+        // Nobody misses the lyrics of a song deleted since.
+        if let Some(song) = song.filter(|_| !self.vm.deleted()) {
+            let said =
+                format!("The lyrics file wasn\u{2019}t imported into \u{201C}{song}\u{201D}{why}.");
+            self.failed(said, step);
+        }
     }
 
     /// Lets go of the selected clip, its take staying selected.

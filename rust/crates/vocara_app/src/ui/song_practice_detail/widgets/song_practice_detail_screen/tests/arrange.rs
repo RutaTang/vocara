@@ -1194,6 +1194,11 @@ fn a_right_click_on_a_marks_card_opens_the_menu_it_has_on_its_lane() {
         })
     );
     assert!(h.shows(OPEN_IN_LIBRARY));
+    // It goes with its card, as the tab is left.
+    tab(&mut h, RightTab::Notes);
+    assert_eq!(h.screen.open_menu(), None);
+    tab(&mut h, RightTab::Techniques);
+    right_click(&mut h, "Twang");
     h.click(REMOVE_MARKER);
     assert!(h.screen.open_menu().is_none());
     h.answer(DialogResult::Confirmed(true));
@@ -1208,9 +1213,17 @@ fn a_right_click_on_a_marks_card_opens_the_menu_it_has_on_its_lane() {
     assert!(h.track("t1").notes.iter().all(|n| n.id != "second"));
 
     // The panel lists the card no more: no menu is left open over it.
-    right_click(&mut h, "Breath before the phrase");
+    let note = "Breath before the phrase";
+    right_click(&mut h, note);
     tab(&mut h, RightTab::Techniques);
     assert_eq!(h.screen.open_menu(), None);
+    tab(&mut h, RightTab::Notes);
+    right_click(&mut h, note);
+    let toggle = || Message::Lyrics(lyrics_panel::Message::ToggleLyricsPanel);
+    h.send(toggle());
+    assert_eq!(h.screen.open_menu(), None, "the panel closed");
+    h.send(toggle());
+    tab(&mut h, RightTab::Techniques);
     // One on the lane stays.
     h.send(Message::Row {
         track_id: "t1".into(),
