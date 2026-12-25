@@ -66,6 +66,7 @@ use iced::{Color, Element, Length, Padding, Subscription, Task, Theme};
 use vocara_model::models::practice_summary::{PracticePreview, PracticeSummary};
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_services::app_settings_service::AppSettingsService;
+use vocara_services::clock::uses_24_hours;
 use vocara_services::recording_finalizer::RecordingFinalizer;
 use vocara_services::self_update::SelfUpdate;
 use vocara_services::set_aside::SetAside;
@@ -848,7 +849,11 @@ impl Screen for HomeScreen {
                 Update::task(Task::batch([heard, shown]))
             }
             Message::SetAsideDue => Update::dialog(
-                recovered_notice(&self.set_aside, &DateTime::now()),
+                recovered_notice(
+                    &self.set_aside,
+                    &DateTime::now(),
+                    uses_24_hours().unwrap_or(false),
+                ),
                 |result| Message::SetAsideAnswered(result.confirmed()),
             ),
             Message::SetAsideAnswered(show) => {
