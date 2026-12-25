@@ -1587,8 +1587,7 @@ fn a_library_mended_at_launch_is_told_of_until_it_was_heard() {
         let library = Arc::new(Library::new(reopened(dir.path())));
         Home::mount(Services::detached(library, AppEnvironment::Dev))
     };
-    for _ in 1..=2 {
-        let home = mount();
+    let title = |home: &Home| {
         let Some(DialogRequest {
             dialog: Dialog::Confirm(notice),
             ..
@@ -1596,8 +1595,25 @@ fn a_library_mended_at_launch_is_told_of_until_it_was_heard() {
         else {
             panic!("the notice, through the app's dialog stack")
         };
-        assert_eq!(notice.title, "Your library was damaged");
+        notice.title.clone()
+    };
+    for _ in 1..=2 {
+        assert_eq!(title(&mount()), "Your library was damaged");
     }
+    // Nor did they hear it by another that a launch in between had to tell.
+    let deleted_at = |at: &str| {
+        let library = reopened(dir.path());
+        let sql = format!("UPDATE practices SET deleted_at = {at}");
+        library.db().execute(&sql, []).expect("written");
+        library.close().expect("closed");
+    };
+    deleted_at("0");
+    let mut other = mount();
+    assert_ne!(title(&other), "Your library was damaged");
+    other.answer(DialogResult::Confirmed(false));
+    drop(other);
+    deleted_at("NULL");
+    assert_eq!(title(&mount()), "Your library was damaged");
     mount().answer(DialogResult::Confirmed(false));
     assert!(mount().dialog.is_none(), "heard");
 }

@@ -278,8 +278,12 @@ pub enum Message {
     SetAsideDue,
     /// What is wrong with the library, which is said once a run.
     Trouble(Option<LibraryTrouble>),
-    /// That notice closed: whether to show the library folder.
-    TroubleTold(bool),
+    /// That notice closed: whether it was the one kept until it is heard, and
+    /// whether to show the library folder.
+    TroubleTold {
+        kept: bool,
+        show: bool,
+    },
     /// Their notice closed: whether to show the files.
     SetAsideAnswered(bool),
     /// The folder was handed to Finder.
@@ -887,15 +891,24 @@ impl Screen for HomeScreen {
                 Update::task(Task::batch([heard, shown]))
             }
             Message::Trouble(None) => Update::none(),
-            Message::Trouble(Some(trouble)) => Update::dialog(trouble_notice(&trouble), |result| {
-                Message::TroubleTold(result.confirmed())
-            }),
-            Message::TroubleTold(show) => {
+            Message::Trouble(Some(trouble)) => {
+                let kept = matches!(trouble, LibraryTrouble::WasDamaged(_));
+                Update::dialog(trouble_notice(&trouble), move |result| {
+                    Message::TroubleTold {
+                        kept,
+                        show: result.confirmed(),
+                    }
+                })
+            }
+            Message::TroubleTold { kept, show } => {
                 let library = Arc::clone(&services.library);
-                let told = Task::future(crate::util::blocking(move || {
-                    library.persistence().trouble_told()
-                }))
-                .discard();
+                let told = match kept {
+                    true => Task::future(crate::util::blocking(move || {
+                        library.persistence().trouble_told()
+                    }))
+                    .discard(),
+                    false => Task::none(),
+                };
                 let shown = match show {
                     true => open_in_finder(services.library.folder().to_path_buf()),
                     false => Task::none(),
