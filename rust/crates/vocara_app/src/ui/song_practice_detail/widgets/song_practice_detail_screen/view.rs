@@ -2309,22 +2309,34 @@ fn last_control(content: iced::advanced::Layout<'_>) -> Option<Rectangle> {
 /// How far either side of a section row's controls its lines stop.
 const LINES_CLEARANCE: f32 = 4.0;
 
-/// What a section row draws under its content, as `(x, width, colour)`
-/// strips down the row, on a timeline part `w` wide from `x0`: the loop's
-/// tint, then its edges and the playhead, each a 1 px line, but none
-/// across the `controls`' box (and [`LINES_CLEARANCE`] beside it), the
-/// tint too as `tint` says. Under a control with no fill of its own (a
-/// ghost button: "New bus"), the tint showed through it, its edge
-/// splitting the button in two.
+/// What a section row draws under its content, in its timeline `part`: the
+/// loop's tint, then its edges and the playhead, each a 1 px line down the
+/// row, but none through the `controls`' box (nor [`LINES_CLEARANCE`] round
+/// it), the tint too as `tint` says. Under a control with no fill of its own
+/// (a ghost button: "New bus"), the tint showed through it, its edge
+/// splitting the button in two. Only round the box: over and under a drop
+/// hint's line they go on, as round a lane's texts. Stopped for the whole
+/// row there, the playhead went through one empty zone and was hidden by the
+/// next, whose longer line it was in.
 pub(super) fn section_marks(
     lines: SectionPlayhead,
-    x0: f32,
-    w: f64,
+    part: Rectangle,
     controls: Option<Rectangle>,
     tint: Tint,
-) -> Vec<(f32, f32, Color)> {
-    let clear = |x: f32| {
-        controls.is_some_and(|c| x >= c.x - LINES_CLEARANCE && x <= c.x + c.width + LINES_CLEARANCE)
+) -> Vec<(Rectangle, Color)> {
+    let (x0, w) = (part.x, f64::from(part.width));
+    let strip = |x: f32, width: f32, color: Color| {
+        let bounds = Rectangle::new(Point::new(x, part.y), Size::new(width, part.height));
+        (bounds, color)
+    };
+    let in_row = controls.map(|c| c - iced::Vector::new(0.0, part.y));
+    let line = |x: f32, color: Color| {
+        line_runs(x, part.height, in_row.as_slice(), LINES_CLEARANCE)
+            .into_iter()
+            .map(move |(top, bottom)| {
+                let at = Point::new(x - 0.5, part.y + top);
+                (Rectangle::new(at, Size::new(1.0, bottom - top)), color)
+            })
     };
     let mut marks = Vec::new();
     if let Some(((left, right), edges)) = lines
@@ -2337,26 +2349,21 @@ pub(super) fn section_marks(
         match clear_of.map(|c| (c.x - LINES_CLEARANCE, c.x + c.width + LINES_CLEARANCE)) {
             Some((from, to)) if from < right && to > left => {
                 if from > left {
-                    marks.push((left, from - left, tint));
+                    marks.push(strip(left, from - left, tint));
                 }
                 if to < right {
-                    marks.push((to, right - to, tint));
+                    marks.push(strip(to, right - to, tint));
                 }
             }
-            _ => marks.push((left, right - left, tint)),
+            _ => marks.push(strip(left, right - left, tint)),
         }
         for edge in edges {
-            let x = crisp(x0 + edge);
-            if !clear(x) {
-                marks.push((x - 0.5, 1.0, alpha(Studio::ACCENT_BRIGHT, LOOP_EDGE_ALPHA)));
-            }
+            let color = alpha(Studio::ACCENT_BRIGHT, LOOP_EDGE_ALPHA);
+            marks.extend(line(crisp(x0 + edge), color));
         }
     }
     if let Some(px) = playhead_x(lines.position_ms, lines.view_start_ms, lines.span_ms, w) {
-        let x = crisp(x0 + px as f32);
-        if !clear(x) {
-            marks.push((x - 0.5, 1.0, Studio::PLAYHEAD));
-        }
+        marks.extend(line(crisp(x0 + px as f32), Studio::PLAYHEAD));
     }
     marks
 }
@@ -2401,13 +2408,16 @@ impl iced::advanced::Widget<Message, Theme, Renderer> for SectionLines<'_> {
     ) {
         use iced::advanced::Renderer as _;
         let b = layout.bounds();
-        let x0 = b.x + TIMELINE_H_MARGIN + TRACK_HEADER_W;
-        let w = f64::from(b.width - TRACK_HEADER_W - 2.0 * TIMELINE_H_MARGIN);
+        let part = Rectangle {
+            x: b.x + TIMELINE_H_MARGIN + TRACK_HEADER_W,
+            width: b.width - TRACK_HEADER_W - 2.0 * TIMELINE_H_MARGIN,
+            ..b
+        };
         let controls = (self.clear)(layout);
-        for (x, width, color) in section_marks(self.lines, x0, w, controls, self.tint) {
+        for (bounds, color) in section_marks(self.lines, part, controls, self.tint) {
             renderer.fill_quad(
                 iced::advanced::renderer::Quad {
-                    bounds: Rectangle::new(Point::new(x, b.y), Size::new(width, b.height)),
+                    bounds,
                     ..iced::advanced::renderer::Quad::default()
                 },
                 color,
@@ -3374,10 +3384,12 @@ mod animations {
         };
         let ms_at = |x: f32| ((x - x0) * 10.0) as i64;
         let middle = TRACK_ROW_HEIGHT / 2.0;
-        // Across the line: not drawn, above it either.
+        // Across the line: not drawn there, but above and below it, as
+        // across the next zone's, whose line is elsewhere.
         let over_line = ms_at(line.center_x());
         assert!(!drawn(over_line, middle));
-        assert!(!drawn(over_line, 2.0));
+        assert!(drawn(over_line, 2.0));
+        assert!(drawn(over_line, TRACK_ROW_HEIGHT - 2.0));
         // Clear of it: drawn down the whole row, across the box.
         let clear = ms_at(x0 + 10.0);
         assert!(x_of(clear) < line.x - 10.0, "{line:?}");
