@@ -12,10 +12,15 @@ comments) and the files named below; `LICENSE` is the upstream project's
     on an opaque fill (a hovered card's coral at 60 %) showed the page
     behind the card through it instead of the card's own fill.
   - `src/geometry.rs` cuts a path of nothing but dots (lines of no length
-    with round ends) once, and draws every dot with those triangles
-    (`dots`, `stroke_dots`). Upstream has each dot cut anew: a ten minute
-    take's four curves of the Spectrogram tab took some 90 ms at every size
-    of the chart, where the same triangles copied take some 30.
+    with round ends) and upright bars (lines straight down) once, and draws
+    each with those triangles, a bar's lower end moved down (`dots`,
+    `stroke_dots`). Upstream has each dot cut anew: a ten minute take's four
+    curves of the Spectrogram tab took some 90 ms at every size of the
+    chart, where the same triangles copied take some 30.
+    A shape is filled by a sweep along its longer side (`sweep`): upstream
+    always sweeps down, which has every point of a curve sorted in among all
+    its rises and falls. The 5,000 points of a loudness curve on a wide
+    window took some 35 ms, and take some 3.
     And what a clipped part of a frame draws lies over what the frame drew
     before it (`Frame::paste`): upstream put it under all the frame draws
     itself, so a level meter's track covered its level.

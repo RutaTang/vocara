@@ -20,7 +20,7 @@ use iced::{
     mouse, Color, Element, Length, Pixels, Point, Rectangle, Renderer, Size, Task, Theme, Vector,
 };
 
-use super::painter::{draw_dots, KeyedCache, Same};
+use super::painter::{draw_dots, merged_dots, Dot, KeyedCache, Same};
 use crate::ui::core::theme::{alpha, Studio};
 
 // ------------------------------------------------------------- model seam
@@ -1054,54 +1054,75 @@ impl<M> canvas::Program<M> for PowerSpectrumPainter {
     }
 }
 
-/// One overlay dot: centre, radius and colour.
-pub type Dot = (Point, f32, Color);
+/// The dots of one track of the overlay: their radius and colour.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DotTrack {
+    pub radius: f32,
+    pub color: Color,
+    pub dots: Vec<Dot>,
+}
 
-/// The dots [`FormantTrackPainter`] draws in a `size` box: F1, F2, F3 (1.1
-/// px, [`FORMANT_COLORS`] at 90 %) then F0 on top (1.4 px, [`F0_COLOR`]), one
-/// per frame with a frequency in (0, `max_hz`], at the frame's window centre
-/// on the time axis — the middle of the image column [`SpectrogramImage`]
-/// draws for the same frame, so dots sit on the ridges AND under the playhead
-/// at the moment they mark (not `(fr + 0.5) / frames`: the frame count is not
-/// the box length).
+/// The overlay's tracks, in the order they are drawn: F1, F2, F3 (1.1 px,
+/// [`FORMANT_COLORS`] at 90 %), then F0 on top (1.4 px, [`F0_COLOR`]).
+fn dot_tracks<T, C: Iterator<Item = Point>>(
+    [f0, f1, f2, f3]: [T; 4],
+    height: f32,
+    centers: impl Fn(T) -> C,
+) -> Vec<DotTrack> {
+    let [c1, c2, c3] = FORMANT_COLORS;
+    [
+        (f1, 1.1, c1),
+        (f2, 1.1, c2),
+        (f3, 1.1, c3),
+        (f0, 1.4, F0_COLOR),
+    ]
+    .map(|(track, radius, color)| DotTrack {
+        radius,
+        color: alpha(color, 0.9),
+        dots: merged_dots(centers(track), radius, height),
+    })
+    .into()
+}
+
+/// The dots [`FormantTrackPainter`] draws in a `size` box ([`dot_tracks`]):
+/// one per frame with a frequency in (0, `max_hz`], at the frame's window
+/// centre on the time axis — the middle of the image column
+/// [`SpectrogramImage`] draws for the same frame, so dots sit on the ridges
+/// AND under the playhead at the moment they mark (not `(fr + 0.5) / frames`:
+/// the frame count is not the box length).
 pub fn formant_dots(
     metrics: &dyn FormantTracks,
     max_hz: f64,
     timeline_duration_ms: i64,
     size: Size,
-) -> Vec<Dot> {
+) -> Vec<DotTrack> {
     let frames = metrics.frames();
     let dur = timeline_duration_ms;
-    let mut dots = Vec::new();
     if frames == 0 || dur <= 0 {
-        return dots;
+        return Vec::new();
     }
     let (w, h) = (f64::from(size.width), f64::from(size.height));
-    let mut track = |f: &[f32], color: Color, radius: f32| {
-        for (fr, &hz) in f.iter().enumerate().take(frames) {
-            let hz = f64::from(hz);
-            if hz.is_nan() || hz <= 0.0 || hz > max_hz {
-                continue;
-            }
-            let x = metrics.time_of_frame(fr as i64) * 1000.0 / dur as f64 * w;
-            let y = (1.0 - hz / max_hz) * h;
-            dots.push((Point::new(x as f32, y as f32), radius, alpha(color, 0.9)));
-        }
-    };
-    track(metrics.f1(), FORMANT_COLORS[0], 1.1);
-    track(metrics.f2(), FORMANT_COLORS[1], 1.1);
-    track(metrics.f3(), FORMANT_COLORS[2], 1.1);
-    track(metrics.f0(), F0_COLOR, 1.4); // F0 on top, slightly larger
-    dots
+    let tracks = [metrics.f0(), metrics.f1(), metrics.f2(), metrics.f3()];
+    dot_tracks(tracks, size.height, |f| {
+        f.iter()
+            .enumerate()
+            .take(frames)
+            .filter_map(move |(fr, &hz)| {
+                let hz = f64::from(hz);
+                if hz.is_nan() || hz <= 0.0 || hz > max_hz {
+                    return None;
+                }
+                let x = metrics.time_of_frame(fr as i64) * 1000.0 / dur as f64 * w;
+                let y = (1.0 - hz / max_hz) * h;
+                Some(Point::new(x as f32, y as f32))
+            })
+    })
 }
 
-/// Draws `overlay` one batch per run of dots alike (a 10-minute take is ~56k
-/// frames per track; one batch per track, as Dart drew one point batch per
-/// track).
-fn draw_overlay_dots(frame: &mut Frame, overlay: &[Dot]) {
-    for alike in overlay.chunk_by(|a, b| (a.1, a.2) == (b.1, b.2)) {
-        let (_, radius, color) = alike[0];
-        draw_dots(frame, alike.iter().map(|dot| dot.0), radius, color);
+/// Draws `overlay`, a track at a time.
+fn draw_overlay_dots(frame: &mut Frame, overlay: Vec<DotTrack>) {
+    for track in overlay {
+        draw_dots(frame, track.dots, track.radius, track.color);
     }
 }
 
@@ -1138,7 +1159,7 @@ impl<M> canvas::Program<M> for FormantTrackPainter {
                 self.timeline_duration_ms,
                 bounds.size(),
             );
-            draw_overlay_dots(frame, &dots);
+            draw_overlay_dots(frame, dots);
         })]
     }
 }
@@ -1153,25 +1174,19 @@ pub fn live_formant_dots(
     f3: &[f64],
     max_hz: f64,
     size: Size,
-) -> Vec<Dot> {
-    let mut dots = Vec::new();
+) -> Vec<DotTrack> {
     let (w, h) = (f64::from(size.width), f64::from(size.height));
-    let mut track = |f: &[f64], color: Color, radius: f32| {
+    dot_tracks([f0, f1, f2, f3], size.height, |f| {
         let n = f.len();
-        for (c, &hz) in f.iter().enumerate() {
+        f.iter().enumerate().filter_map(move |(c, &hz)| {
             if hz.is_nan() || hz <= 0.0 || hz > max_hz {
-                continue;
+                return None;
             }
             let x = (c as f64 + 0.5) / n as f64 * w;
             let y = (1.0 - hz / max_hz) * h;
-            dots.push((Point::new(x as f32, y as f32), radius, alpha(color, 0.9)));
-        }
-    };
-    track(f1, FORMANT_COLORS[0], 1.1);
-    track(f2, FORMANT_COLORS[1], 1.1);
-    track(f3, FORMANT_COLORS[2], 1.1);
-    track(f0, F0_COLOR, 1.4);
-    dots
+            Some(Point::new(x as f32, y as f32))
+        })
+    })
 }
 
 /// `LiveFormantPainter`: the live equivalent of [`FormantTrackPainter`],
@@ -1206,7 +1221,7 @@ impl<M> canvas::Program<M> for LiveFormantPainter {
             self.max_hz,
             bounds.size(),
         );
-        draw_overlay_dots(&mut frame, &dots);
+        draw_overlay_dots(&mut frame, dots);
         vec![frame.into_geometry()]
     }
 }

@@ -3145,6 +3145,7 @@ mod tests {
     /// once the focus had gone never saw it go, and took that click.
     #[test]
     fn a_dialog_drawn_while_the_window_was_away_takes_no_press_until_it_is_shown_again() {
+        use crate::ui::core::widgets::pan_zoom::testing::handled_at;
         use iced::mouse::Button;
         use iced::window::RedrawRequest;
         let ms = Duration::from_millis;
@@ -3154,29 +3155,38 @@ mod tests {
         let click = [press(Button::Left), release(Button::Left)];
         // No click opened it.
         for gone_since in [true, false] {
-            last_press::forget();
-            testing::opened_by_a_click(Point::ORIGIN, t0 - 10 * settle());
-            let mut window = testing::Steps::new(track(state.view()), Some(delete));
-            if gone_since {
-                let _ = window.step(&[Event::Window(window::Event::Unfocused)]);
+            for drawn in 1..=4 {
+                last_press::forget();
+                testing::opened_by_a_click(Point::ORIGIN, t0 - 10 * settle());
+                let mut window = testing::Steps::new(track(state.view()), Some(delete));
+                if gone_since {
+                    let _ = window.step(&[Event::Window(window::Event::Unfocused)]);
+                }
+                for frame in testing::shown(t0) {
+                    let _ = window.step(&[frame]);
+                }
+                // The click that brings it back comes in with its focus. Each
+                // press has its time from the test, as the frames have: read
+                // off the clock, a busy machine's came after frames that were
+                // to follow it.
+                let returned = t0 + ms(400);
+                let back = Event::Window(window::Event::Focused);
+                let asked = handled_at(returned, || {
+                    window.step(&[back, click[0].clone(), click[1].clone()])
+                });
+                assert_eq!(asked, RedrawRequest::NextFrame);
+                assert!(window.messages.is_empty(), "the click that brought it back");
+                // Shown so long after it that no run of clicks goes on.
+                let frames = testing::first_frames(returned + 2 * last_press::RUN_PAUSE);
+                for at in &frames[..drawn] {
+                    let _ = window.step(&[frame(*at)]);
+                }
+                let _ = handled_at(frames[drawn - 1], || window.step(&click));
+                let read = drawn == frames.len();
+                let taken = window.messages == [Message::Confirm];
+                assert_eq!(taken, read, "after {drawn} frames: {:?}", window.messages);
+                assert!(taken || window.messages.is_empty());
             }
-            for frame in testing::shown(t0) {
-                let _ = window.step(&[frame]);
-            }
-            // The click that brings it back comes in with its focus.
-            let back = Event::Window(window::Event::Focused);
-            let asked = window.step(&[back, click[0].clone(), click[1].clone()]);
-            assert_eq!(asked, RedrawRequest::NextFrame);
-            assert!(window.messages.is_empty(), "the click that brought it back");
-            let [first, second, third, fourth] = testing::shown(t0 + ms(1000));
-            for frame in [first, second, third] {
-                let _ = window.step(&[frame]);
-                let _ = window.step(&click);
-                assert!(window.messages.is_empty(), "too soon since");
-            }
-            let _ = window.step(&[fourth]);
-            let _ = window.step(&click);
-            assert_eq!(window.messages, [Message::Confirm], "read since");
         }
     }
 

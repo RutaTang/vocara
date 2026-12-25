@@ -9,7 +9,7 @@ use iced::{Element, Point, Rectangle, Renderer, Size};
 use iced_renderer::fallback;
 use iced_renderer::graphics::Viewport;
 use iced_renderer::tiny_skia::tiny_skia::{Mask, PixmapMut};
-use iced_renderer::tiny_skia::{self as software, Effect, Item, Layer};
+use iced_renderer::tiny_skia::{self as software, Effect, Item, Layer, Primitive};
 
 use crate::ui::core::widgets::animated::testing::{Frames, BACKGROUND};
 
@@ -139,6 +139,29 @@ pub(crate) fn drawn_anew(frames: &mut Frames) -> Vec<Rectangle> {
     let mut anew = Vec::new();
     collect(software(frames.renderer()).layers(), &mut anew);
     anew
+}
+
+/// How many points each path has that the last of `frames` shows, drawn anew
+/// or from its cache.
+pub(crate) fn points_drawn(frames: &mut Frames) -> Vec<usize> {
+    fn collect(layers: &[Layer], into: &mut Vec<usize>) {
+        for layer in layers {
+            match &layer.effect {
+                Some(Effect::Group(group)) => collect(group.layers.as_slice(), into),
+                Some(Effect::Clip(clip)) => collect(clip.layers.as_slice(), into),
+                Some(Effect::Backdrop(_)) | None => {}
+            }
+            for item in &layer.primitives {
+                into.extend(item.as_slice().iter().map(|primitive| {
+                    let (Primitive::Fill { path, .. } | Primitive::Stroke { path, .. }) = primitive;
+                    path.len()
+                }));
+            }
+        }
+    }
+    let mut points = Vec::new();
+    collect(software(frames.renderer()).layers(), &mut points);
+    points
 }
 
 #[cfg(test)]

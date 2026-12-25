@@ -112,6 +112,7 @@ use crate::ui::song_practice_detail::widgets::track_row::TRACK_ROW_HEIGHT;
 use crate::ui::song_practice_detail::widgets::voiceprint_view;
 use crate::ui::DialogRequest;
 
+mod an_hour;
 mod arrange;
 mod at_rest;
 mod keys;
@@ -1096,6 +1097,8 @@ struct Setup {
     graph: bool,
     /// Analyses with something in them (else nothing analyses).
     analyses: bool,
+    /// What analyses the takes, over either.
+    analyzer: Option<Arc<dyn SpectrogramAnalyses>>,
     /// Why nothing analyses, where nothing does.
     no_analysis: NoAnalysis,
     /// Whether the backing can be extracted from the original.
@@ -1115,6 +1118,7 @@ impl Default for Setup {
             techniques: Vec::new(),
             graph: false,
             analyses: false,
+            analyzer: None,
             no_analysis: NoAnalysis::Unsupported,
             separation: false,
             settle: true,
@@ -1154,11 +1158,13 @@ impl Fakes {
                 setup.techniques.into_iter().map(|t| (t, false)).collect(),
             ))),
             audio_files: Arc::clone(&files) as Arc<dyn AudioFiles>,
-            spectrograms: if setup.analyses {
-                Arc::new(SmallAnalyses) as Arc<dyn SpectrogramAnalyses>
-            } else {
-                Arc::new(NoSpectrograms(setup.no_analysis))
-            },
+            spectrograms: setup.analyzer.unwrap_or_else(|| {
+                if setup.analyses {
+                    Arc::new(SmallAnalyses)
+                } else {
+                    Arc::new(NoSpectrograms(setup.no_analysis))
+                }
+            }),
             separation: Arc::new(FakeSourceSeparationService {
                 available: setup.separation,
             }),

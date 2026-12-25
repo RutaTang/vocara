@@ -41,6 +41,7 @@ use vocara_services::audio_dsp::{compute_spectrogram, compute_voice_metrics, Ana
 
 use super::*;
 use crate::ui::core::theme::app_theme;
+use crate::ui::core::widgets::painter::testing::assert_alike;
 use crate::ui::song_practice_detail::widgets::live_spectrogram::tests::{raster, sine, Raster};
 use crate::ui::song_practice_detail::widgets::live_ui::{
     move_to, press, redraw, release, right_click, LiveUi,
@@ -1090,6 +1091,55 @@ fn a_nan_gap_breaks_the_envelope_into_runs() {
     }
 }
 
+// Every frame of an hour's take was a point of one shape to fill, and the
+// window froze for a minute at each step of a zoom. The loudest of the frames
+// that share a pixel is the one seen, wherever the view is scrolled to.
+#[test]
+fn of_the_frames_that_share_a_pixel_the_loudest_is_drawn() {
+    let mut m = loudness_metrics(6000);
+    m.loudness = (0..6000).map(|i| -40.0 + (i * 7 % 11) as f32).collect();
+    m.loudness[3003] = -10.0;
+    // A silence shorter than a pixel, and a longer one.
+    m.loudness[1000] = f32::NAN;
+    m.loudness[4000..4100].fill(f32::NAN);
+    let metrics = Arc::new(m);
+    let of = |view_start_ms| {
+        let painter = LoudnessLanePainter {
+            metrics: Arc::clone(&metrics),
+            timeline_duration_ms: 64_000,
+            start_ms: 0,
+            view_start_ms,
+        };
+        painter.shape(LANE).expect("an envelope")
+    };
+    let whole = of(0);
+    let [before, after] = &whole.lines[..] else {
+        panic!("cut at the longer silence alone: {}", whole.lines.len());
+    };
+    let points = before.len() + after.len();
+    let across = LANE.width as usize;
+    assert!((across..=2 * across + 2).contains(&points), "{points}");
+    let x = |frame: i64| metrics.time_of_frame(frame) / 64.0 * f64::from(LANE.width);
+    let top = before.iter().min_by(|a, b| a.1.total_cmp(&b.1));
+    assert_eq!(
+        top,
+        Some(&(x(3003), 0.0)),
+        "the loudest frame, in its place"
+    );
+    // Every step of these has a frame at the top of its range.
+    let level = before[10].1;
+    for p in before.iter().filter(|p| p.0 != x(3003)) {
+        assert!((p.1 - level).abs() < 3.0, "{p:?}, not at {level}");
+    }
+
+    // Scrolled by a part of a pixel, the same frames are drawn.
+    let scrolled = of(37);
+    let by = 37.0 / 64_000.0 * f64::from(LANE.width);
+    for (a, b) in before.iter().zip(&scrolled.lines[0]).skip(20).take(400) {
+        assert!((a.0 - b.0 - by).abs() < 1e-6 && a.1 == b.1, "{a:?} {b:?}");
+    }
+}
+
 #[test]
 fn a_lane_image_follows_the_spectrogram_it_shows() {
     let a = analyzed(&sine(4800, 220.0, SR as f64))
@@ -1294,14 +1344,9 @@ fn the_windowed_loudness_lane_draws_exactly_the_whole_take_pixels() {
             LANE,
         );
         let got = rasterize(p.view(), LANE);
-        assert_eq!(got.rgba.len(), want.rgba.len());
-        let differing = got
-            .rgba
-            .iter()
-            .zip(&want.rgba)
-            .filter(|(a, b)| a != b)
-            .count();
-        assert_eq!(differing, 0, "({dur}, {view}, {start})");
+        // The whole minute has eleven frames to a step across.
+        let thinned = dur == WINDOWS[0].0;
+        assert_alike(&got.rgba, &want.rgba, thinned, (dur, view, start));
     }
 }
 
