@@ -143,6 +143,11 @@ comments) and the files named below; `LICENSE` is the upstream project's
   the editor to a wrapped line's first row while the caret was at its
   end. A forward delete (`Action::Delete`, `src/edit/editor.rs`) marks
   the cursor moved, so the editor scrolls to the caret it leaves in place.
+  A family of the fallback lists is taken at its face nearest the weight
+  asked for (`src/font/fallback/mod.rs`): upstream passed over a family
+  without a face of that very weight for any other font that has one, so a
+  label in Inter Medium, which has no ♯, took it from a monospaced font
+  ("F ♯ 3").
 
 Moving to a new cosmic-text release: carry the marked lines over (or drop
 the patch if upstream comes to take a face's variation coordinates and to
