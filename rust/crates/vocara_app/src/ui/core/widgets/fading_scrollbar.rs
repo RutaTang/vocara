@@ -48,6 +48,14 @@
 //!   the range (`pointerScroll`: a line 40 px, as the embedder sent it, a
 //!   precise device's point a pixel); one that would not move the view
 //!   goes on to what lies around it.
+//! - **A wheel's scroll is the view's until it is over**, whatever the view
+//!   brings under the pointer meanwhile: the next signals are part of it
+//!   while the pointer rests where it was, no modifier comes or goes and no
+//!   button is pressed, up to [`WHEEL_PAUSE`] apart, and what lies in the
+//!   view sees none of them. Flutter handed each to whatever was under the
+//!   pointer by then: a scroll down the inspector stopped at the EQ, and its
+//!   next notches changed a band's Q. (A trackpad's gesture is hit tested at
+//!   its start and needs no such rule.)
 //! - **An inertia cancel** (a finger touching the trackpad less than 50 ms
 //!   after macOS's momentum last moved, once per momentum: `pan_zoom`)
 //!   where the pointer is over the view stops what moves it where its last
@@ -182,6 +190,7 @@ use iced::{
     Renderer, Size, Theme, Vector,
 };
 
+use super::gesture::CLICK_SLOP;
 use super::pan_zoom::{self, Scroll, TOUCH_SLOP};
 use super::scroll_fling::{self, Ballistic, MacOsVelocityTracker};
 use crate::ui::core::motion::{self, Controller, Curve, Lerp};
@@ -229,6 +238,10 @@ const MIN_OVERSCROLL_LENGTH: f32 = 18.0;
 /// The square around the thumb's centre that brings a hidden bar in under
 /// the pointer (`_kMinInteractiveSize`).
 const MIN_INTERACTIVE_SIZE: f32 = 48.0;
+
+/// How long after a wheel's signal the next is still the same scroll (see
+/// the module docs), as iced's own scroll views count one.
+pub const WHEEL_PAUSE: Duration = Duration::from_millis(1500);
 
 /// Less overflow than this is nothing to scroll (`precisionErrorTolerance`,
 /// widened to absorb f32 layout noise).
@@ -883,6 +896,17 @@ struct PanDrag {
     stage: Stage,
 }
 
+/// A wheel's scroll of the view, while its next signal is part of it
+/// ([`WHEEL_PAUSE`]).
+#[derive(Debug, Clone, Copy)]
+struct Wheeling {
+    /// When its last signal came, where the pointer was and with what
+    /// modifiers held.
+    last: Instant,
+    at: Point,
+    modifiers: keyboard::Modifiers,
+}
+
 /// What the timer is told, the last word counting.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Timer {
@@ -942,6 +966,8 @@ struct State {
     asked: u64,
     /// The pan-zoom gesture last started over the view.
     pan: Option<Pan>,
+    /// The wheel's scroll of the view last under way.
+    wheeling: Option<Wheeling>,
 }
 
 /// `controller` is heading in or in (`isForwardOrCompleted`).
@@ -988,6 +1014,7 @@ impl State {
             modifiers: keyboard::Modifiers::default(),
             asked: show_on_screen::asked(),
             pan: None,
+            wheeling: None,
         }
     }
 
@@ -1150,6 +1177,25 @@ impl State {
         self.stop_runs();
         self.moved(to, true);
         Some(to)
+    }
+
+    /// Whether a scroll signal over the view, the pointer at `at`, goes on
+    /// with the wheel's scroll of it under way.
+    fn wheels_on(&self, at: Point) -> bool {
+        self.wheeling.is_some_and(|wheeling| {
+            pan_zoom::event_time().saturating_duration_since(wheeling.last) <= WHEEL_PAUSE
+                && wheeling.at.distance(at) < CLICK_SLOP
+                && wheeling.modifiers == self.modifiers
+        })
+    }
+
+    /// A scroll signal, the pointer at `at`, was the view's.
+    fn wheeled(&mut self, at: Option<Point>) {
+        self.wheeling = at.map(|at| Wheeling {
+            last: pan_zoom::event_time(),
+            at,
+            modifiers: self.modifiers,
+        });
     }
 
     /// `goIdle`, as an inertia cancel's `pointerScroll(0)` (`goBallistic(0)`
@@ -1571,14 +1617,17 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
         let shown = state.opacity() > 0.0;
         let mut content_cursor = state.content_cursor(bar, cursor);
         let mut pass = true;
-        // A wheel event the view looks at once its content has.
+        // A wheel event the view looks at once its content has, unless it
+        // goes on with the wheel's scroll of the view.
         let mut wheel = None;
+        let mut wheels_on = false;
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(button)) => {
                 // The pointer goes down with its first button, and is hit
                 // tested then: what it lands on has it until the last is up.
                 let down = state.buttons == 0;
                 state.buttons |= button_bit(*button);
+                state.wheeling = None;
                 let taken = cursor
                     .position_over(bounds)
                     .map(|at| axis.turn(at))
@@ -1725,6 +1774,7 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
                             state.stop_runs();
                             scroll(scrollable, child, to);
                             state.moved(to, true);
+                            state.wheeled(cursor.position());
                             shell.capture_event();
                         }
                     }
@@ -1752,6 +1802,12 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
                     _ => {
                         content_cursor = cursor;
                         wheel = Some((scroll_event, *delta));
+                        if scroll_event == Scroll::Signal {
+                            let delta = pan_zoom::scroll_delta(*delta, state.modifiers.shift());
+                            let along = axis.signal(delta, state.modifiers.shift());
+                            let at = cursor.position_over(bounds).filter(|_| along != 0.0);
+                            wheels_on = at.is_some_and(|at| state.wheels_on(at));
+                        }
                     }
                 }
             }
@@ -1765,7 +1821,9 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
         }
 
         if pass {
-            let taken = if wheel.is_some() {
+            let taken = if wheels_on {
+                false
+            } else if wheel.is_some() {
                 update_probed(
                     scrollable,
                     child,
@@ -1806,7 +1864,13 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
                             scroll(scrollable, child, to);
                             held = true;
                         }
+                        // Against the view's end too: what lies there is no
+                        // more the wheel's than on the way.
+                        if held || wheels_on {
+                            state.wheeled(cursor.position());
+                        }
                     }
+                    Scroll::Signal if taken => state.wheeling = None,
                     Scroll::Start { gesture, time } if over && can_drag => {
                         state.pan_start(gesture, time);
                         held = true;

@@ -1089,6 +1089,64 @@ fn a_wheel_scrolls_the_innermost_view_it_would_move_40_px_a_line() {
     assert_eq!(scrolled, []);
 }
 
+// A wheel's next notch went to whatever its scroll had brought under the
+// pointer: down the inspector, to the EQ, where it changed a band's Q.
+#[test]
+fn a_wheels_scroll_is_the_views_to_its_end_whatever_comes_under_the_pointer() {
+    // 160 px down, a view of its own.
+    let view = || -> Element<'_, Scrolled> {
+        scrollable(column![
+            Space::new().height(160),
+            scrollable(column![Space::new().width(100).height(600)])
+                .width(Length::Fill)
+                .height(200)
+                .on_scroll(|v| Scrolled::Inner(v.absolute_offset().y)),
+        ])
+        .width(100)
+        .height(100)
+        .on_scroll(|v| Scrolled::Outer(v.absolute_offset().y))
+        .into()
+    };
+    let at = Point::new(50.0, 50.0);
+    // `notches` a tenth of a second apart, the inner view under the pointer
+    // from the third on; then, `pause` after the last, `between` and a notch.
+    let after = |notches: usize, pause: u32, to: Point, between: &[Event]| {
+        let mut window = window();
+        let mut pad = Trackpad::new();
+        let mut now = Instant::now();
+        window.point_at(at);
+        window.frame(view(), &[], now);
+        for i in 1..=notches {
+            now += 100 * MS;
+            let scrolled = send_scrolled(&mut window, view(), &[pad.lines(0.0, -1.0, now)], now);
+            let expected = Scrolled::Outer((i as f32 * 40.0).min(260.0));
+            if i <= 7 {
+                assert_eq!(scrolled, [expected], "notch {i}");
+            } else {
+                assert_eq!(scrolled, [], "notch {i}, against the end");
+            }
+        }
+        now += pause * MS;
+        window.point_at(to);
+        set_event_time(Some(now));
+        window.frame(view(), between, now);
+        send_scrolled(&mut window, view(), &[pad.lines(0.0, -1.0, now)], now)
+    };
+    // The same scroll, slower and with a hand's tremor.
+    let near = at + Vector::new(3.0, -2.0);
+    assert_eq!(after(4, 1400, near, &[]), [Scrolled::Outer(200.0)]);
+    // Against the end for longer than a pause, too.
+    assert_eq!(after(30, 100, at, &[]), []);
+    // Another: after a pause, elsewhere, with a key held, after a click.
+    let inner = [Scrolled::Inner(40.0)];
+    assert_eq!(after(4, 1600, at, &[]), inner);
+    assert_eq!(after(9, 1600, at, &[]), inner);
+    assert_eq!(after(4, 100, Point::new(50.0, 60.0), &[]), inner);
+    let command = keyboard::Event::ModifiersChanged(keyboard::Modifiers::COMMAND);
+    assert_eq!(after(4, 100, at, &[Event::Keyboard(command)]), inner);
+    assert_eq!(after(4, 100, at, &[press(), release()]), inner);
+}
+
 /// An outer view whose content is, at its top, a 60 px view of `inner` px,
 /// over 300 px of its own.
 fn nested<'a>(inner: f32) -> Element<'a, Scrolled> {
