@@ -318,9 +318,25 @@ impl LaneImage {
         self.image.show(spec)
     }
 
+    /// Brings up the part of the take the lane shows, `from_ms` to `to_ms`
+    /// from the take's start, in full where the image of the whole has too
+    /// few columns ([`SpectrogramImage::show_part`]). Call it when
+    /// [`Self::sync_request`] has nothing to run, and run what it returns the
+    /// same way.
+    pub fn part_request(&mut self, from_ms: i64, to_ms: i64) -> Option<RenderRequest> {
+        self.image
+            .show_part(from_ms as f64 / 1000.0, to_ms as f64 / 1000.0)
+    }
+
     /// Lands a render ([`Message::ImageRendered`]); a stale one is dropped.
     pub fn rendered(&mut self, done: Rendered) {
         self.image.rendered(done);
+    }
+
+    /// [`SpectrogramImage::part`].
+    #[cfg(test)]
+    pub fn part(&self) -> Option<std::ops::Range<usize>> {
+        self.image.part()
     }
 
     /// Whether the image (rendered or rendering) is `spec`'s.

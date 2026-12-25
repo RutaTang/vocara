@@ -476,6 +476,109 @@ fn a_max_pooled_column_sits_over_the_frames_it_pools() {
     assert!(centre_ms <= ms_of(f64::from(dst.x) + (c + 1) as f64 * col_w));
 }
 
+/// Seconds of `s` in whose middle frame `mid` is, `across` frames of them.
+fn around(s: &Spectrogram, mid: usize, across: usize) -> (f64, f64) {
+    let from = s.cell_start((mid - across / 2) as i64);
+    (
+        from,
+        from + (across as i64 * s.hop) as f64 / s.sample_rate as f64,
+    )
+}
+
+/// Asks for the part around `mid` and lands it; whether there was one to
+/// render.
+fn show_around(image: &mut SpectrogramImage, s: &Spectrogram, mid: usize, across: usize) -> bool {
+    let (from, to) = around(s, mid, across);
+    let request = image.show_part(from, to);
+    let asked = request.is_some();
+    if let Some(request) = request {
+        image.rendered(request.run());
+    }
+    asked
+}
+
+#[test]
+fn a_part_of_a_long_take_seen_large_has_a_column_to_each_of_its_frames() {
+    let _guard = cache_lock();
+    // Pooled, every column has a frame at the peak.
+    let loud = |f: usize| f.is_multiple_of(2) || f % 10 == 3;
+    let s = Arc::new(spec(40_000, 2, |f, _| if loud(f) { 60.0 } else { -12.0 }));
+    let mut image = SpectrogramImage::new();
+    let whole = image.show(&s).expect("the whole");
+    let (from, to) = around(&s, 20_003, 100);
+    assert!(image.show_part(from, to).is_none(), "the whole comes first");
+    image.rendered(whole.run());
+
+    let request = image.show_part(from, to).expect("a part");
+    assert!(image.show_part(from, to).is_none(), "asked for once");
+    image.rendered(request.run());
+    assert_eq!(image.part(), Some(19_853..20_153), "room for a scroll");
+    let Some(Handle::Rgba {
+        width,
+        height,
+        pixels,
+        ..
+    }) = &image.parts[0].image
+    else {
+        panic!("the part");
+    };
+    assert_eq!((*width, *height), (300, 2));
+    for x in 0..300 {
+        let colour = if loud(19_853 + x) { TOP } else { BOTTOM };
+        assert_eq!(rgb(pixels, 300, x, 0), colour, "{x}");
+    }
+
+    // Scrolled on it stays, until its end comes near.
+    assert!(!show_around(&mut image, &s, 20_063, 100));
+    assert!(show_around(&mut image, &s, 20_093, 100));
+    assert_eq!(image.part(), Some(19_943..20_243));
+    // At the take's ends there is no more to come.
+    for (at, part) in [(50, 0..200), (39_950, 39_800..40_000)] {
+        assert!(show_around(&mut image, &s, at, 100));
+        assert_eq!(image.part(), Some(part), "{at}");
+        assert!(!show_around(&mut image, &s, at, 100), "{at}");
+    }
+    assert_eq!(image.parts.len(), 2, "the last one and the one before");
+
+    // Out of view, the part it had stays; seen as wide as the image shows it,
+    // it goes.
+    let end = s.cell_end(39_999);
+    assert!(image.show_part(end + 1.0, end + 2.0).is_none());
+    assert!(image.show_part(-2.0, -1.0).is_none());
+    assert!(image.part().is_some());
+    assert!(!show_around(&mut image, &s, 20_000, 6_000));
+    assert_eq!(image.part(), None);
+    assert!(show_around(&mut image, &s, 20_000, 5_000));
+}
+
+#[test]
+fn a_part_is_dropped_with_its_take_and_a_failed_one_is_not_asked_for_again() {
+    let _guard = cache_lock();
+    let takes = [0, 1].map(|_| Arc::new(spec(20_000, 1, |_, _| 0.0)));
+    let mut image = SpectrogramImage::new();
+    let whole = image.show(&takes[0]).expect("the whole");
+    image.rendered(whole.run());
+    let (from, to) = around(&takes[0], 10_000, 100);
+    let left = image.show_part(from, to).expect("a part");
+    let whole = image.show(&takes[1]).expect("another's");
+    image.rendered(left.run());
+    assert_eq!(image.part(), None, "the take left is the other's");
+    image.rendered(whole.run());
+    let failed = image.show_part(from, to).expect("its own part");
+    image.rendered(Rendered {
+        image: None,
+        ..failed.run()
+    });
+    assert!(image.show_part(from, to).is_none());
+    assert!(show_around(&mut image, &takes[1], 15_000, 100));
+
+    // A take of which every frame has its column has no parts.
+    let short = Arc::new(spec(MAX_SPECTROGRAM_IMAGE_COLUMNS, 1, |_, _| 0.0));
+    let whole = image.show(&short).expect("the whole");
+    image.rendered(whole.run());
+    assert!(!show_around(&mut image, &short, 8_000, 100));
+}
+
 fn tracks(frames: usize) -> VoiceMetrics {
     let curve = |base: f32| -> Vec<f32> {
         (0..frames)

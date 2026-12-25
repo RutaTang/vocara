@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use vocara_model::models::lyric_line::LyricLine;
 use vocara_model::models::practice_note::PracticeNote;
-use vocara_model::models::spectrogram::{column_stride, level_code};
+use vocara_model::models::spectrogram::{column_stride, level_code, AnalysisFraming};
 use vocara_model::models::technique_marker::TechniqueMarker;
 use vocara_model::models::voice_metrics::{
     analyze_voice_profile, compute_ltas, steady_frames, VoiceProfileOptions,
@@ -218,8 +218,12 @@ fn song() -> SongPractice {
 }
 
 fn an_hour() -> Harness {
+    an_hour_of(song())
+}
+
+fn an_hour_of(song: SongPractice) -> Harness {
     let mut h = Harness::open(Setup {
-        practice: song(),
+        practice: song,
         analyzer: Some(Arc::new(AnHour)),
         ..Setup::default()
     });
@@ -326,6 +330,44 @@ fn an_hours_curves_have_a_few_points_to_each_across_and_no_more() {
         }
         zoom(h, 10.0);
     });
+}
+
+/// Zoomed in, the picture went in steps of a fifth of a second.
+#[test]
+fn an_hours_spectrogram_is_drawn_from_its_own_columns_wherever_it_is_zoomed_into() {
+    // The take begins a while into the song.
+    const START: i64 = 600_000;
+    let mut song = song();
+    let whole = take("t1", "Take 1");
+    song.vocal_tracks = vec![Arc::new(whole.with_audio(
+        "/pool/t1.wav",
+        START,
+        HOUR_MS,
+        vec![],
+    ))];
+    let mut h = an_hour_of(song);
+    h.send(at_rest::row(track_row::Message::ToggleExpand));
+    lane(&mut h, AnalysisLane::Spectrogram, true);
+    h.settle();
+    let spec = Arc::clone(ANALYSED.spectrogram.as_ref().expect("analysed"));
+    let mut close = 0;
+    through_the_zoom(&mut h, 12, |h, step| {
+        let (from, span) = h
+            .vm()
+            .with_playback(|p, h| (p.view_start_ms(h), p.view_span_ms(h)));
+        let part = h.screen.lane_images["t1"].part();
+        // Of five minutes the image of the whole has a column to each pixel.
+        if span > 300_000 {
+            assert!(step != "5 zoomed out" || part.is_none());
+            return;
+        }
+        let [first, last] =
+            [from, from + span].map(|ms| spec.frame_at_time((ms - START) as f64 / 1000.0));
+        let part = part.expect("a part");
+        assert!(part.start <= first && last < part.end, "{step} {span}");
+        close += 1;
+    });
+    assert!(close >= 16, "{close}");
 }
 
 /// How long the page's frames take over an hour's take, lane by lane and tab

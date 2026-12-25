@@ -10,6 +10,7 @@
 //! from the models' own [`AnalysisFraming`].
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use iced::alignment::Vertical;
@@ -182,7 +183,18 @@ pub fn spectrogram_pixels(
     dynamic_range_db: f64,
     max_columns: usize,
 ) -> Pixels8 {
-    let frames = s.frames();
+    part_pixels(s, 0..s.frames(), dynamic_range_db, max_columns)
+}
+
+/// [`spectrogram_pixels`] of the frames of `part` alone, in the colours the
+/// whole take has.
+fn part_pixels(
+    s: &dyn SpectrogramData,
+    part: Range<usize>,
+    dynamic_range_db: f64,
+    max_columns: usize,
+) -> Pixels8 {
+    let (first, frames) = (part.start, part.len());
     let h = s.bins();
     let (db, loudest) = (s.db(), s.loudest());
     let level = |cell: usize| match loudest.get(cell) {
@@ -216,7 +228,7 @@ pub fn spectrogram_pixels(
 
     if w == frames {
         for f in 0..w {
-            let base = f * h;
+            let base = (first + f) * h;
             for b in 0..h {
                 let t = (level(base + b) - floor) / range;
                 let idx = ((h - 1 - b) * w + f) * 4; // flip: low freq at bottom
@@ -237,7 +249,7 @@ pub fn spectrogram_pixels(
         max_db.fill(f64::NEG_INFINITY);
         let last = (c + 1) * frames / w;
         for f in c * frames / w..last {
-            let base = f * h;
+            let base = (first + f) * h;
             for (b, m) in max_db.iter_mut().enumerate() {
                 let v = level(base + b);
                 if v > *m {
@@ -362,13 +374,22 @@ pub fn spectrogram_image_rect(
     timeline_duration_ms: i64,
     size: Size,
 ) -> Option<Rectangle> {
-    let frames = s.frames();
-    if frames == 0 || timeline_duration_ms <= 0 {
+    part_rect(s, &(0..s.frames()), timeline_duration_ms, size)
+}
+
+/// [`spectrogram_image_rect`] of an image of the frames of `part`.
+fn part_rect(
+    s: &dyn SpectrogramData,
+    part: &Range<usize>,
+    timeline_duration_ms: i64,
+    size: Size,
+) -> Option<Rectangle> {
+    if part.is_empty() || timeline_duration_ms <= 0 {
         return None;
     }
     let dur = timeline_duration_ms as f64;
-    let start = s.cell_start(0) * 1000.0 / dur;
-    let end = s.cell_end(frames as i64 - 1) * 1000.0 / dur;
+    let start = s.cell_start(part.start as i64) * 1000.0 / dur;
+    let end = s.cell_end(part.end as i64 - 1) * 1000.0 / dur;
     let w = f64::from(size.width);
     Some(Rectangle::new(
         Point::new((start * w) as f32, 0.0),
@@ -381,18 +402,35 @@ pub fn spectrogram_image_rect(
 /// owns one per place it shows a spectrogram, calls [`show`](Self::show)
 /// with the spectrogram it should show (every view, or when it changes),
 /// runs the returned request as a task and hands the result to
-/// [`rendered`](Self::rendered).
+/// [`rendered`](Self::rendered). Where it shows a part of the spectrogram
+/// large, it calls [`show_part`](Self::show_part) then, in the same way.
 #[derive(Default)]
 pub struct SpectrogramImage {
     spectrogram: Option<Arc<dyn SpectrogramData>>,
     image: Option<Handle>,
+    /// The parts drawn a column to each frame over the image, the newest
+    /// last. The one before stays under it: a renderer may take a few frames
+    /// to have the new one, and the part would blur for as long.
+    parts: Vec<Part>,
+    /// A part is being rendered.
+    rendering_part: bool,
     generation: u64,
 }
 
-/// A render [`SpectrogramImage::show`] asked for.
+/// A part of a spectrogram, a column to each of its `frames`.
+struct Part {
+    frames: Range<usize>,
+    /// `None` where its render failed.
+    image: Option<Handle>,
+}
+
+/// A render [`SpectrogramImage::show`] or [`SpectrogramImage::show_part`]
+/// asked for.
 pub struct RenderRequest {
     generation: u64,
     spectrogram: Arc<dyn SpectrogramData>,
+    /// The frames of a part; `None` for the whole.
+    part: Option<Range<usize>>,
 }
 
 /// A finished render, for [`SpectrogramImage::rendered`]. `image` is `None`
@@ -400,15 +438,26 @@ pub struct RenderRequest {
 #[derive(Debug, Clone)]
 pub struct Rendered {
     generation: u64,
+    part: Option<Range<usize>>,
     image: Option<Handle>,
 }
 
 impl RenderRequest {
-    /// Renders on the current thread (through the shared cache).
+    /// Renders on the current thread (the whole through the shared cache).
     pub fn run(self) -> Rendered {
-        let image = crate::util::run_caught::<_, ()>(|| Ok(cached_image(&self.spectrogram))).ok();
+        let image = crate::util::run_caught::<_, ()>(|| {
+            Ok(match &self.part {
+                None => cached_image(&self.spectrogram),
+                Some(part) => {
+                    let px = part_pixels(self.spectrogram.as_ref(), part.clone(), 72.0, usize::MAX);
+                    decode_rgba_image(px.pixels, px.width, px.height)
+                }
+            })
+        })
+        .ok();
         Rendered {
             generation: self.generation,
+            part: self.part,
             image,
         }
     }
@@ -418,10 +467,11 @@ impl RenderRequest {
         self,
         on_done: impl FnOnce(Rendered) -> M + Send + 'static,
     ) -> Task<M> {
-        let generation = self.generation;
+        let (generation, part) = (self.generation, self.part.clone());
         Task::perform(crate::util::blocking(move || self.run()), move |joined| {
             on_done(joined.unwrap_or(Rendered {
                 generation,
+                part,
                 image: None,
             }))
         })
@@ -447,12 +497,58 @@ impl SpectrogramImage {
         {
             return None;
         }
-        self.image = None;
-        self.spectrogram = Some(Arc::clone(&s));
-        self.generation += 1;
+        *self = Self {
+            spectrogram: Some(Arc::clone(&s)),
+            generation: self.generation + 1,
+            ..Self::default()
+        };
         Some(RenderRequest {
             generation: self.generation,
             spectrogram: s,
+            part: None,
+        })
+    }
+
+    /// Shows the seconds `from` to `to` of the spectrogram in full: the image
+    /// of a take past [`MAX_SPECTROGRAM_IMAGE_COLUMNS`] frames has several of
+    /// them to a column, which zoomed in is a step of a fifth of a second in
+    /// an hour's take, and of a part that is short enough every frame gets a
+    /// column of its own. Returns the render to run, if there is one: of the
+    /// part and as much again on both sides, so that few steps of a scroll
+    /// ask for another. One runs at a time, over the image of the whole; so
+    /// call it at every view.
+    pub fn show_part(&mut self, from: f64, to: f64) -> Option<RenderRequest> {
+        let s = self.spectrogram.as_ref()?;
+        let frames = s.frames();
+        if self.image.is_none() || frames <= MAX_SPECTROGRAM_IMAGE_COLUMNS {
+            return None;
+        }
+        // The frames whose cells are in view.
+        let shown = (s.frame_position(from) + 0.5).floor().max(0.0) as usize
+            ..((s.frame_position(to) + 0.5).ceil().max(0.0) as usize).min(frames);
+        let across = shown.len();
+        if across == 0 {
+            return None;
+        }
+        if 3 * across > MAX_SPECTROGRAM_IMAGE_COLUMNS {
+            self.parts.clear();
+            return None;
+        }
+        let widened =
+            |by: usize| shown.start.saturating_sub(by)..shown.end.saturating_add(by).min(frames);
+        let needed = widened(across / 4 + 1);
+        let covered = self
+            .parts
+            .last()
+            .is_some_and(|part| part.frames.start <= needed.start && needed.end <= part.frames.end);
+        if covered || self.rendering_part {
+            return None;
+        }
+        self.rendering_part = true;
+        Some(RenderRequest {
+            generation: self.generation,
+            spectrogram: Arc::clone(s),
+            part: Some(widened(across)),
         })
     }
 
@@ -464,8 +560,18 @@ impl SpectrogramImage {
         if done.generation != self.generation {
             return;
         }
-        if let Some(image) = done.image {
-            self.image = Some(image);
+        match (done.part, done.image) {
+            (None, Some(image)) => self.image = Some(image),
+            (None, None) => {}
+            // One that failed is kept too: it would be asked for again at
+            // once, and fail again.
+            (Some(frames), image) => {
+                self.rendering_part = false;
+                if self.parts.len() > 1 {
+                    self.parts.remove(0);
+                }
+                self.parts.push(Part { frames, image });
+            }
         }
     }
 
@@ -474,13 +580,24 @@ impl SpectrogramImage {
         self.image.as_ref()
     }
 
+    /// The frames of the newest part that has a column to each.
+    #[cfg(test)]
+    pub fn part(&self) -> Option<Range<usize>> {
+        self.parts.last().map(|part| part.frames.clone())
+    }
+
     /// The image placed on a `timeline_duration_ms` axis filling the parent;
     /// nothing while it renders, for an empty spectrogram or with no axis.
     pub fn view<'a, M: 'a>(&self, timeline_duration_ms: i64) -> Element<'a, M> {
         match (&self.image, &self.spectrogram) {
             (Some(image), Some(s)) if s.frames() > 0 && timeline_duration_ms > 0 => {
+                let whole = (0..s.frames(), image.clone());
+                let parts = self
+                    .parts
+                    .iter()
+                    .filter_map(|part| Some((part.frames.clone(), part.image.clone()?)));
                 canvas_widget(SpectrogramImagePainter {
-                    image: image.clone(),
+                    images: std::iter::once(whole).chain(parts).collect(),
                     spectrogram: Arc::clone(s),
                     timeline_duration_ms,
                 })
@@ -494,7 +611,8 @@ impl SpectrogramImage {
 }
 
 struct SpectrogramImagePainter {
-    image: Handle,
+    /// The images and the frames each is of, one over the other.
+    images: Vec<(Range<usize>, Handle)>,
     spectrogram: Arc<dyn SpectrogramData>,
     timeline_duration_ms: i64,
 }
@@ -511,15 +629,18 @@ impl<M> canvas::Program<M> for SpectrogramImagePainter {
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        if let Some(dst) = spectrogram_image_rect(
-            self.spectrogram.as_ref(),
-            self.timeline_duration_ms,
-            bounds.size(),
-        ) {
-            frame.draw_image(
-                dst,
-                canvas::Image::new(self.image.clone()).filter_method(FilterMethod::Linear),
-            );
+        for (part, image) in &self.images {
+            if let Some(dst) = part_rect(
+                self.spectrogram.as_ref(),
+                part,
+                self.timeline_duration_ms,
+                bounds.size(),
+            ) {
+                frame.draw_image(
+                    dst,
+                    canvas::Image::new(image.clone()).filter_method(FilterMethod::Linear),
+                );
+            }
         }
         vec![frame.into_geometry()]
     }
