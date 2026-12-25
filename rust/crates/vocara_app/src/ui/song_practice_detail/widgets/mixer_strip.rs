@@ -96,9 +96,7 @@ use crate::ui::core::widgets::controls::{
     FADER_METER_GAP, FADER_WIDTH, METER_GAP, METER_WIDTH,
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
-use crate::ui::core::widgets::gesture::{
-    tap_time, DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT, PRECISE_PAN_SLOP,
-};
+use crate::ui::core::widgets::gesture::{is_double, tap_time, PRECISE_PAN_SLOP};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
@@ -1306,11 +1304,10 @@ impl canvas::Program<Message> for LevelKnob {
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let p = cursor.position_over(bounds)?;
                 let now = tap_time();
-                // Saturating: a test's events' clock can go back.
-                let double = state.last_click.take().is_some_and(|(at, up)| {
-                    now.saturating_duration_since(up) <= DOUBLE_TAP_TIMEOUT
-                        && at.distance(p) <= DOUBLE_TAP_SLOP
-                });
+                let double = state
+                    .last_click
+                    .take()
+                    .is_some_and(|(at, up)| is_double(at, up, p, now));
                 // Reset, held there: a drag on goes on from it, and the
                 // release commits it.
                 let from = if double {
@@ -1542,12 +1539,10 @@ impl canvas::Program<Message> for VerticalFader<'_> {
                 let p = cursor.position_over(bounds)?;
                 let dy = p.y - bounds.y;
                 let now = tap_time();
-                // Saturating: a test's events' clock can go back (std
-                // documents that `duration_since` may panic then).
-                let double = state.last_click.take().is_some_and(|(at, up)| {
-                    now.saturating_duration_since(up) <= DOUBLE_TAP_TIMEOUT
-                        && at.distance(p) <= DOUBLE_TAP_SLOP
-                });
+                let double = state
+                    .last_click
+                    .take()
+                    .is_some_and(|(at, up)| is_double(at, up, p, now));
                 let (level, grab) = if double {
                     // Back to its reset, held there: a drag on goes on
                     // from it.

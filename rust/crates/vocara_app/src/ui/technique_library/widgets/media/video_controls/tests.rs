@@ -705,16 +705,16 @@ fn a_trackpad_swipe_over_the_volume_button_leaves_it_and_a_precise_wheel_steps_i
 // ------------------------------------------------------------ double press
 
 #[test]
-fn two_taps_within_400_ms_toggle_fullscreen() {
+fn two_taps_within_a_double_clicks_interval_toggle_fullscreen() {
     let t0 = Instant::now();
     let p = halfway();
     let (mut window, t) = shown(p, t0);
     let tap = [press(), release()];
     let (_, sent) = window.frame_messages(view(p), &tap, t + 600 * MS);
     assert!(sent.is_empty(), "one tap");
-    let (_, sent) = window.frame_messages(view(p), &tap, t + 900 * MS);
+    let (_, sent) = window.frame_messages(view(p), &tap, t + 1_050 * MS);
     assert_eq!(sent, vec![Command::ToggleFullscreen]);
-    let (_, sent) = window.frame_messages(view(p), &tap, t + 1_400 * MS);
+    let (_, sent) = window.frame_messages(view(p), &tap, t + 1_550 * MS);
     assert!(sent.is_empty(), "500 ms after the last");
     // A tap on the seek bar counts; one the play button won does not.
     window.point_at(on_seek_bar(0.5));
@@ -722,10 +722,15 @@ fn two_taps_within_400_ms_toggle_fullscreen() {
     window.frame(view(p), &tap, t + 2_100 * MS);
     let (_, sent) = window.frame_messages(view(p), &tap, t + 2_300 * MS);
     assert!(sent.contains(&Command::ToggleFullscreen), "{sent:?}");
+    // Two along it seek twice.
+    window.frame(view(p), &tap, t + 2_900 * MS);
+    window.point_at(on_seek_bar(0.8));
+    let (_, sent) = window.frame_messages(view(p), &tap, t + 3_100 * MS);
+    assert!(!sent.contains(&Command::ToggleFullscreen), "{sent:?}");
     window.point_at(PLAY);
-    window.frame(view(p), &[], t + 3_000 * MS);
-    window.frame(view(p), &tap, t + 3_100 * MS);
-    let (_, sent) = window.frame_messages(view(p), &tap, t + 3_300 * MS);
+    window.frame(view(p), &[], t + 4_000 * MS);
+    window.frame(view(p), &tap, t + 4_100 * MS);
+    let (_, sent) = window.frame_messages(view(p), &tap, t + 4_300 * MS);
     assert_eq!(sent, vec![Command::PlayOrPause]);
 }
 
@@ -767,7 +772,7 @@ fn a_scrolled_page_moves_the_controls_and_their_taps_with_it() {
 }
 
 #[test]
-fn a_tap_within_400_ms_of_their_creation_toggles_fullscreen() {
+fn a_tap_within_a_double_clicks_interval_of_their_creation_toggles_fullscreen() {
     // `last` starts as the controls are made: a double click whose first
     // click started the video lands its second on them.
     let p = halfway();
@@ -775,7 +780,7 @@ fn a_tap_within_400_ms_of_their_creation_toggles_fullscreen() {
     window.point_at(MIDDLE);
     let t0 = Instant::now();
     window.frame(view(p), &[], t0);
-    let (_, sent) = window.frame_messages(view(p), &[press(), release()], t0 + 300 * MS);
+    let (_, sent) = window.frame_messages(view(p), &[press(), release()], t0 + 450 * MS);
     assert_eq!(sent, vec![Command::ToggleFullscreen]);
 }
 

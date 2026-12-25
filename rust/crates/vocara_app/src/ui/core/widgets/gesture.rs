@@ -7,9 +7,9 @@
 //!   pan then wins the arena, so the press is no longer a tap. With
 //!   `DragStartBehavior.start` (GestureDetector's default) the movement up to
 //!   that point is swallowed: the first update reports only what moves after.
-//! - A press released before that is a TAP. A tap whose press lands within
-//!   [`DOUBLE_TAP_TIMEOUT`] of the previous tap's release and within
-//!   [`DOUBLE_TAP_SLOP`] of its press completes a DOUBLE TAP on release.
+//! - A press released before that is a TAP. A tap whose press is a double
+//!   click's second after the previous tap ([`is_double`]) completes a
+//!   DOUBLE TAP on release.
 //!   Flutter's `kDoubleTapMinTime` (a second press at least 40 ms after the
 //!   first, against a touch screen's bounce) is left out: iced's events
 //!   carry no time, so a press is timed when it is handled
@@ -30,29 +30,44 @@ use std::time::{Duration, Instant};
 
 use iced::{Point, Vector};
 
+use super::confirm_dialog::settle;
+
 /// `kPrecisePointerPanSlop`: how far a mouse press travels before it pans.
 pub const PRECISE_PAN_SLOP: f32 = 2.0;
 
-/// `kDoubleTapTimeout`.
+/// `kDoubleTapTimeout`: the shortest a double click's interval is taken to
+/// be, whatever the system's (`confirm_dialog::SETTLE_RANGE`).
 pub const DOUBLE_TAP_TIMEOUT: Duration = Duration::from_millis(300);
 
-/// `kDoubleTapSlop`: how far the second tap may land from the first.
+/// `kDoubleTapSlop`: how far a finger's second tap may land from the first.
 pub const DOUBLE_TAP_SLOP: f32 = 100.0;
 
 /// How near the last a press must land to count on from it as a double
 /// click's second, as iced's `mouse::Click` counts ([`Click`]).
 pub const CLICK_SLOP: f32 = 6.0;
 
-/// How near a click a press counts as its double click's second to what
-/// that click has just put there, which then takes none of it
-/// (`last_press::Settle`: a dialog, a control that took another's place).
-/// Wider than [`CLICK_SLOP`], by which a double click is counted: a hand on
-/// a trackpad drifts 10 to 18 px between the two, and at 6 px a drifted
-/// double click on the technique editor's Save asked to delete what it had
-/// just saved, and one on a card's trash closed the dialog it had opened.
-/// Narrower than the step from a toolbar's button to the next one's (28 px
-/// and their gap), where a click is meant.
+/// How near a click a press counts as its double click's second: to what
+/// takes double clicks ([`is_double`]), and to what that click has just put
+/// there, which then takes none of it (`last_press::Settle`: a dialog, a
+/// control that took another's place). Wider than [`CLICK_SLOP`], by which
+/// a text field counts one: a hand on a trackpad drifts 10 to 18 px between
+/// the two, and at 6 px a drifted double click on the technique editor's
+/// Save asked to delete what it had just saved, and one on a card's trash
+/// closed the dialog it had opened. Narrower than the step from a toolbar's
+/// button to the next one's (28 px and their gap), where a click is meant.
 pub const DRIFT_SLOP: f32 = 24.0;
+
+/// Whether a press at `at`, at `now`, is a double click's second, after a
+/// click that went down at `first` and was let go at `up`: within the
+/// system's double-click interval ([`settle`]) and [`DRIFT_SLOP`] of it, as
+/// what keeps a double click's second from what its first brought up counts
+/// one (`last_press::Settle`). Flutter's fixed 300 ms and 100 px were the
+/// rule once: a double click 400 ms apart, well within a Mac's default
+/// 0.5 s, renamed nothing and reset nothing, and two quick clicks on a
+/// fader, meant for two levels, put it back at its reset.
+pub fn is_double(first: Point, up: Instant, at: Point, now: Instant) -> bool {
+    now.saturating_duration_since(up) <= settle() && first.distance(at) < DRIFT_SLOP
+}
 
 /// `kTouchSlop`: how far a tap may travel from where it went down and still
 /// be a tap (the pre-accept slop of `PrimaryPointerGestureRecognizer`, which
@@ -96,12 +111,7 @@ impl PanDoubleTap {
     /// The primary button went down at `at`.
     pub fn press(&mut self, at: Point, now: Instant) {
         let second_tap = match self.first_tap {
-            Some(first)
-                if now.saturating_duration_since(first.up) <= DOUBLE_TAP_TIMEOUT
-                    && first.at.distance(at) <= DOUBLE_TAP_SLOP =>
-            {
-                true
-            }
+            Some(first) if is_double(first.at, first.up, at, now) => true,
             _ => {
                 // Timed out or too far: this press starts afresh.
                 self.first_tap = None;
@@ -166,9 +176,10 @@ pub fn tap_time() -> Instant {
 }
 
 /// A primary click, counted as iced's `mouse::Click` counts it (which the
-/// text fields and the settings' slider used): a press within 300 ms and
-/// 6 px of the last counts on from it (single, double, triple, then double
-/// again), timed by [`tap_time`].
+/// text fields and the settings' slider used): a press within 6 px and the
+/// system's double-click interval ([`settle`]; iced's is 300 ms) of the last
+/// counts on from it (single, double, triple, then double again), timed by
+/// [`tap_time`].
 #[derive(Debug, Clone, Copy)]
 pub struct Click {
     kind: iced::advanced::mouse::click::Kind,
@@ -184,8 +195,7 @@ impl Click {
         let kind = match previous {
             Some(previous)
                 if previous.position.distance(position) < CLICK_SLOP
-                    && time.saturating_duration_since(previous.time)
-                        <= Duration::from_millis(300)
+                    && time.saturating_duration_since(previous.time) <= settle()
                     && time >= previous.time =>
             {
                 match previous.kind {
@@ -391,13 +401,40 @@ mod tests {
         let t = Instant::now();
         g.press(at(0.0), t);
         g.release(t);
-        g.press(at(0.0), t + Duration::from_millis(400));
-        assert_eq!(g.release(t + Duration::from_millis(420)), None);
-        g.press(at(0.0), t + Duration::from_millis(500));
+        g.press(at(0.0), t + Duration::from_millis(600));
+        assert_eq!(g.release(t + Duration::from_millis(620)), None);
+        g.press(at(0.0), t + Duration::from_millis(700));
         assert_eq!(
-            g.release(t + Duration::from_millis(520)),
+            g.release(t + Duration::from_millis(720)),
             Some(Gesture::DoubleTap)
         );
+    }
+
+    // A double click's interval was a fixed 300 ms: 350 to 450 ms apart, a
+    // double click by a Mac's default, a take was not renamed.
+    #[test]
+    fn a_double_click_is_timed_by_the_systems_interval_and_lands_near_its_first() {
+        use super::super::confirm_dialog::testing::with_system_interval;
+        use super::super::pan_zoom::testing::handled_at;
+        use iced::advanced::mouse::click::Kind;
+        let ms = Duration::from_millis;
+        let t = Instant::now();
+        // The system's speed, and the latest second press that counts.
+        for (system, latest) in [(150, 300), (500, 500), (1000, 1000), (5000, 1500)] {
+            with_system_interval(ms(system), || {
+                for (apart, double) in [(latest, true), (latest + 1, false)] {
+                    let case = format!("{system} ms set, {apart} ms apart");
+                    let second = t + ms(apart);
+                    assert_eq!(is_double(at(0.0), t, at(4.0), second), double, "{case}");
+                    let first = handled_at(t, || Click::new(at(0.0), None));
+                    let next = handled_at(second, || Click::new(at(4.0), Some(first)));
+                    assert_eq!(next.kind() == Kind::Double, double, "{case}");
+                }
+            });
+        }
+        // As far on as a hand on a trackpad drifts, and further.
+        assert!(is_double(at(0.0), t, at(18.0), t + ms(100)));
+        assert!(!is_double(at(0.0), t, at(30.0), t + ms(100)));
     }
 
     #[test]

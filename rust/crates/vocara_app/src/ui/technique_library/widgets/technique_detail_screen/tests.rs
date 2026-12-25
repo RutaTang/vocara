@@ -483,6 +483,38 @@ fn a_double_click_on_save_does_not_reach_the_trash_that_takes_its_place() {
     );
 }
 
+// Clicks on Save in quick succession, however many, only save: the third,
+// 300 ms or more after the second, asked to delete the technique. Slower
+// ones, 0.4 s apart or more, are clicks on what is there: the second may be
+// a double click's yet, the third is the trash's, which asks.
+#[test]
+fn a_run_of_clicks_on_save_does_not_reach_the_trash_that_takes_its_place() {
+    let ms = Duration::from_millis;
+    // Which of clicks on Save, `apart`, asked to delete.
+    let asked = |apart: Duration| {
+        let mut h = Harness::loaded(Setup::new(twang(ID, vec![])));
+        h.edit();
+        let save = h.find("Save").expect("Save").center();
+        let mut clicks = PressedAt::new(&h, save);
+        (1..=5).find(|n| {
+            let at = apart * (n - 1);
+            if *n > 1 {
+                clicks.drawn(&h, at - apart + ms(40), at);
+            }
+            let sent = clicks.click(&h, at);
+            h.feed(sent);
+            h.settle();
+            h.dialog.is_some()
+        })
+    };
+    for apart in [300, 330, 360].map(ms) {
+        assert_eq!(asked(apart), None, "{apart:?} apart");
+    }
+    for apart in [400, 450, 500].map(ms) {
+        assert_eq!(asked(apart), Some(3), "{apart:?} apart");
+    }
+}
+
 // The hand drifts on a trackpad: a double click on Save whose second click
 // came down 13 to 18 px from the first, still on the trash, asked to delete
 // what it had just saved every time. A click on the button beside, however

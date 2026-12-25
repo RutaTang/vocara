@@ -31,7 +31,7 @@ use iced::alignment::Vertical;
 use iced::widget::scrollable::AbsoluteOffset;
 use iced::widget::{column, container, row, Column, Space};
 use iced::{
-    keyboard, mouse, Alignment, Background, Border, Element, Event, Length, Padding, Point,
+    keyboard, mouse, window, Alignment, Background, Border, Element, Event, Length, Padding, Point,
     Rectangle, Renderer, Shadow, Size, Theme, Vector,
 };
 
@@ -883,8 +883,9 @@ impl<'a, M: Clone + 'a> From<PopupMenu<'a, M>> for Element<'a, M> {
 
 /// The open menu over the whole window: a barrier with no color
 /// (`barrierDismissible`), so a tap outside the menu (any button, landing
-/// on its release within the tap slop: `gesture::AnyTap`) or Escape closes
-/// it, and nothing beneath sees the pointer or the keyboard meanwhile.
+/// on its release within the tap slop: `gesture::AnyTap`), Escape or the
+/// window losing the focus closes it, and nothing beneath sees the pointer
+/// or the keyboard meanwhile.
 struct MenuOverlay<'a, 'b, M> {
     menu: &'b mut Element<'a, M>,
     tree: &'b mut Tree,
@@ -1007,6 +1008,10 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for MenuOverlay<'_, '_, M> {
             self.close(shell);
             shell.capture_event();
             return;
+        }
+        // As a Mac's menu goes with its app's focus.
+        if let Event::Window(window::Event::Unfocused) = event {
+            self.close(shell);
         }
         let bounds = menu.bounds();
         let (tapped, taken) = any_tap_event(
@@ -1662,6 +1667,36 @@ mod tests {
         assert_eq!(picked(row_above, 200 * MS).len(), 1);
         // It covers the trigger: a click there once it has settled picks.
         assert_eq!(picked(on_trigger, settle() + 100 * MS).len(), 1);
+    }
+
+    /// A menu stayed open as another app came to the front, and its rows
+    /// worked once back, where a Mac's menu closes.
+    #[test]
+    fn a_menu_closes_as_the_window_loses_the_focus() {
+        use crate::ui::core::widgets::animated::testing::{Frames, MS};
+        use iced::time::Instant;
+        let click = [
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ];
+        // What a click on its row picked, `meanwhile` first.
+        let picked = |meanwhile: &[Event]| {
+            let view = || {
+                let items = vec![MenuItem::new("Effect", vec![()])];
+                let trigger = container(Space::new()).width(80).height(24);
+                Element::from(PopupMenu::new(trigger, items, 160.0, Opens::BelowOnTap))
+            };
+            let mut window = Frames::new(Size::new(300.0, 200.0));
+            let t0 = Instant::now();
+            window.point_at(Point::new(40.0, 12.0));
+            let _ = window.frame(view(), &click, t0);
+            let _ = window.frame(view(), meanwhile, t0 + 1000 * MS);
+            window.point_at(Point::new(60.0, 48.0));
+            window.frame_messages(view(), &click, t0 + 2000 * MS).1
+        };
+        assert_eq!(picked(&[]), [()]);
+        let away = [window::Event::Unfocused, window::Event::Focused].map(Event::Window);
+        assert_eq!(picked(&away), []);
     }
 
     /// Escape closed a menu, and a click on what it covered came in the

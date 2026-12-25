@@ -1082,6 +1082,42 @@ fn a_double_click_on_the_practice_title_renames_the_practice() {
     assert!(h.shows("Hai Kuo Tian Kong"), "the toolbar reads it");
 }
 
+/// A double click at a Mac's usual speed (350 to 450 ms between its clicks)
+/// on the practice's title or a take's name opened no rename, but a hurried
+/// one did.
+#[test]
+fn a_double_click_at_a_macs_usual_speed_renames_the_practice_and_a_take() {
+    for apart in [120, 350, 450].map(Duration::from_millis) {
+        let mut h = two_takes();
+        let title = h.practice().title.clone();
+        let at = h.find(&title).expect("the title").bounds().center();
+        let (_, second) = double_click_at(&mut h, at, apart);
+        let renames = |sent: &Message| {
+            use detail_transport_bar::Message::RenamePractice;
+            matches!(sent, Message::Transport(RenamePractice))
+        };
+        assert!(second.iter().any(renames), "{apart:?}: {second:?}");
+        let mut h = two_takes();
+        let at = {
+            let mut ui = h.ui();
+            // Its header's: the first is the inspector's.
+            let name = ui.find(nth("Take 1", 1)).expect("the take's name");
+            name.visible_bounds().expect("in sight").center()
+        };
+        let (_, second) = double_click_at(&mut h, at, apart);
+        assert!(
+            second.iter().any(|sent| matches!(
+                sent,
+                Message::Row {
+                    message: track_row::Message::Rename,
+                    ..
+                }
+            )),
+            "{apart:?}: {second:?}"
+        );
+    }
+}
+
 // "Delete this clip?" did not say which, over overlapping clips.
 #[test]
 fn the_delete_clip_question_names_the_clip_by_its_take_and_start() {
@@ -1558,11 +1594,8 @@ fn a_bus_lane_of_a_name_two_buses_have_says_which_it_is_in_its_tooltip() {
     }
 }
 
-/// A technique marker picked from its cluster's list has its own menu come
-/// up in the list's place, under the pointer: a double click on the second
-/// of three opened the library, and one on the third asked to remove it.
-#[test]
-fn a_double_click_on_a_clusters_marker_picks_nothing_in_its_menu() {
+/// Three technique markers of one take, drawn as a cluster, and their names.
+fn a_marker_cluster() -> (Harness, [&'static str; 3]) {
     let names = ["Belt", "Growl", "Twang"];
     let mut t1 = take("t1", "Take 1");
     t1.technique_markers = names
@@ -1583,18 +1616,32 @@ fn a_double_click_on_a_clusters_marker_picks_nothing_in_its_menu() {
         .zip(1..)
         .map(|(name, n)| Technique::new(format!("T{n}"), *name, at(), at()))
         .collect();
-    let mut h = Harness::open(Setup {
+    let h = Harness::open(Setup {
         practice: practice(vec![t1]),
         techniques,
         ..Setup::default()
     });
+    (h, names)
+}
+
+/// The list of [`a_marker_cluster`]'s markers, opened.
+fn open_the_cluster(h: &mut Harness) {
+    h.send(Message::Lanes {
+        track_id: "t1".into(),
+        message: analysis_lanes::Message::TechniqueCluster(
+            (1..=3).map(|n| format!("m{n}")).collect(),
+        ),
+    });
+}
+
+/// A technique marker picked from its cluster's list has its own menu come
+/// up in the list's place, under the pointer: a double click on the second
+/// of three opened the library, and one on the third asked to remove it.
+#[test]
+fn a_double_click_on_a_clusters_marker_picks_nothing_in_its_menu() {
+    let (mut h, names) = a_marker_cluster();
     for (name, n) in names.iter().zip(1..) {
-        h.send(Message::Lanes {
-            track_id: "t1".into(),
-            message: analysis_lanes::Message::TechniqueCluster(
-                (1..=3).map(|n| format!("m{n}")).collect(),
-            ),
-        });
+        open_the_cluster(&mut h);
         let entry = h.find(name).expect("listed").bounds().center();
         let (first, second) = double_click_at(&mut h, entry, Duration::from_millis(200));
         assert!(
@@ -1608,5 +1655,35 @@ fn a_double_click_on_a_clusters_marker_picks_nothing_in_its_menu() {
             "its menu is still up"
         );
         h.send(Message::DismissMenu);
+    }
+}
+
+/// A pick in a marker's menu less than 24 px from the pick in its cluster's
+/// list, 0.4 s after it, was taken for a double click's second that had
+/// drifted, and did nothing. Sooner than anyone could have aimed, it still
+/// is, and so is one right there.
+#[test]
+fn a_quick_pick_beside_the_last_in_the_menu_that_took_its_place_is_taken() {
+    let (mut h, names) = a_marker_cluster();
+    // What a click `down` from one on the second marker listed, `after` it,
+    // sent.
+    let mut picked = |down: f32, after: u64| {
+        open_the_cluster(&mut h);
+        let entry = h.find(names[1]).expect("listed").bounds().center();
+        let on = Vector::new(0.0, down);
+        let (_, second) = two_clicks(&mut h, entry, on, Duration::from_millis(after));
+        h.send(Message::DismissMenu);
+        second
+    };
+    for (down, after) in [(10.0, 400), (20.0, 300)] {
+        let sent = picked(down, after);
+        assert!(
+            matches!(sent[..], [Message::MarkerMenu(_)]),
+            "{down} px on, {after} ms on: {sent:?}"
+        );
+    }
+    for (down, after) in [(20.0, 200), (4.0, 400)] {
+        let sent = picked(down, after);
+        assert!(sent.is_empty(), "{down} px on, {after} ms on: {sent:?}");
     }
 }

@@ -41,7 +41,7 @@ use iced::{
     Size, Theme, Vector,
 };
 
-use super::gesture::{tap_time, DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT, PRECISE_PAN_SLOP};
+use super::gesture::{is_double, tap_time, PRECISE_PAN_SLOP};
 use super::just_placed::just_placed;
 use super::line_icon::{glyphs, line_icon_inherit, line_icon_stroked, Glyph};
 use super::material_tooltip::{material_tooltip, told_apart_tooltip};
@@ -1331,12 +1331,10 @@ impl SliderGrip {
         reset_x: Option<f32>,
     ) -> Option<f32> {
         let now = tap_time();
-        // Saturating: a test's events' clock can go back (std documents
-        // that `duration_since` may panic then).
-        let double = self.last_click.take().is_some_and(|(at, up)| {
-            now.saturating_duration_since(up) <= DOUBLE_TAP_TIMEOUT
-                && at.distance(p) <= DOUBLE_TAP_SLOP
-        });
+        let double = self
+            .last_click
+            .take()
+            .is_some_and(|(at, up)| is_double(at, up, p, now));
         let (set, grab, reset) = match reset_x {
             // Reset, held there: a drag on goes on from it.
             Some(reset_x) if double => (Some(reset_x), x - reset_x, true),
@@ -2478,7 +2476,7 @@ mod tests {
     // reset it.
     #[test]
     fn a_thin_slider_holds_its_knob_where_grabbed_and_resets_on_a_double_click() {
-        use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
+        use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick, unhurried_tick};
         // 110 px, a 10 px knob: at 0.25 the knob's centre is at x 30.
         let view = |reset: bool| -> Element<'static, Msg> {
             let slider = thin_slider(0.25, Msg::Level, Msg::Done);
@@ -2498,11 +2496,11 @@ mod tests {
         ui.point_at(Point::new(27.0, 6.0));
         let _ = ui.simulate([press(), release()]);
         assert!(ui.into_messages().next().is_none(), "a click on it holds");
-        // Both clicks handled at one time on the clock the slider times
-        // them by: a double click however busy the machine.
+        // The clicks 400 ms apart on the clock the slider times them by: a
+        // double click however busy the machine.
         let double = |ui: &mut iced_test::Simulator<'_, Msg>| {
-            let clicks = [press(), release(), press(), release()];
-            let _ = handled_at(tick(), || ui.simulate(clicks));
+            let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+            let _ = handled_at(unhurried_tick(), || ui.simulate([press(), release()]));
         };
         let mut ui = iced_test::simulator(view(true));
         ui.point_at(Point::new(30.0, 6.0));

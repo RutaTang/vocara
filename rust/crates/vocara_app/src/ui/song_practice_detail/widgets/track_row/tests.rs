@@ -866,14 +866,14 @@ fn a_tap_on_the_header_or_the_lanes_empty_stretch_selects_the_lane() {
 // DAW it renames the track.
 #[test]
 fn a_double_click_on_the_name_renames_the_take() {
-    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick, unhurried_tick};
     let track = clips_take(&[("a".into(), 4000)]);
     let mut ui = sim(row_of(&track));
     let name = ui.find("Take 1").expect("the label").bounds();
     ui.point_at(name.center());
-    // Handled at one tick of the clock the header times taps by.
-    let double = || [press(), release(), press(), release()];
-    let _ = handled_at(tick(), || ui.simulate(double()));
+    // 400 ms apart on the clock the header times taps by.
+    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+    let _ = handled_at(unhurried_tick(), || ui.simulate([press(), release()]));
     assert_eq!(
         ui.into_messages().collect::<Vec<_>>(),
         vec![Message::Select, Message::Rename]
@@ -881,7 +881,8 @@ fn a_double_click_on_the_name_renames_the_take() {
     // Elsewhere on the header, a double click is two taps.
     let mut ui = sim(row_of(&track));
     ui.point_at(Point::new(100.0, TRACK_ROW_HEIGHT - 8.0));
-    let _ = handled_at(tick(), || ui.simulate(double()));
+    let double = [press(), release(), press(), release()];
+    let _ = handled_at(tick(), || ui.simulate(double));
     assert!(!ui.into_messages().any(|m| m == Message::Rename));
 }
 

@@ -85,8 +85,9 @@
 //!
 //! Every tap the controls' own recognizer wins — on the video, the seek
 //! bar, the strip, the text, not on a button or the slider — compares its
-//! release with the last one (at first, the controls' creation): within
-//! 400 ms it toggles fullscreen.
+//! release with the last one (at first, the controls' creation): within the
+//! system's double-click interval (media_kit's was 400 ms, short of a Mac's
+//! default 0.5 s) and near it, it toggles fullscreen.
 //!
 //! # Keyboard (`:526-575`)
 //!
@@ -134,6 +135,8 @@ use iced::{
 use crate::ui::core::material_icons::{self, MaterialIcon};
 use crate::ui::core::motion::{Controller, Curve, Implicit};
 use crate::ui::core::theme::{faded, font, Studio};
+use crate::ui::core::widgets::confirm_dialog::settle;
+use crate::ui::core::widgets::gesture::DRIFT_SLOP;
 use crate::ui::core::widgets::opacity_layer::Effects as _;
 use crate::ui::core::widgets::pan_zoom::{self, Scroll};
 use crate::ui::core::widgets::studio_hint::arc_at;
@@ -266,9 +269,6 @@ pub const GRADIENT_START: f32 = 0.5;
 /// `CircularProgressIndicator`).
 pub const SPINNER_SIZE: f32 = 36.0;
 pub const SPINNER_STROKE: f32 = 4.0;
-
-/// Two taps' releases this close toggle fullscreen.
-pub const DOUBLE_PRESS: Duration = Duration::from_millis(400);
 
 /// `kTouchSlop`: how far a press may wander and still be a tap.
 pub const TOUCH_SLOP: f32 = 18.0;
@@ -772,10 +772,12 @@ struct State {
     hide_at: Option<Instant>,
     /// (Re)start the timer at the next frame.
     restart: bool,
-    /// `last`: the last tap's release (the controls' creation at first).
-    last_tap: Option<Instant>,
+    /// `last`: the last tap's release (the controls' creation at first), and
+    /// where it went down.
+    last_tap: Option<(Instant, Option<Point>)>,
     tap: Option<VideoTap>,
-    tap_up: bool,
+    /// Where a tap let go since the last frame went down.
+    tap_up: Option<Point>,
     /// The buffering indicator's tween, and when its spinner mounted.
     buffering: Implicit<f32>,
     spinner_since: Option<Instant>,
@@ -799,7 +801,7 @@ impl State {
             restart: false,
             last_tap: None,
             tap: None,
-            tap_up: false,
+            tap_up: None,
             buffering: Implicit::new(0.0, CONTROLS_TRANSITION_DURATION, Curve::Linear),
             spinner_since: None,
             buttons: 0,
@@ -942,11 +944,15 @@ impl<M> VideoControls<'_, M> {
         let now = state.now.map_or(now, |was| was.max(now));
         state.now = Some(now);
         if state.last_tap.is_none() {
-            state.last_tap = Some(now);
+            state.last_tap = Some((now, None));
         }
-        if std::mem::take(&mut state.tap_up) {
-            let last = state.last_tap.replace(now).unwrap_or(now);
-            if now.saturating_duration_since(last) < DOUBLE_PRESS {
+        if let Some(at) = state.tap_up.take() {
+            // Two quick clicks along the seek bar seek twice.
+            let double = |(up, last): (Instant, Option<Point>)| {
+                now.saturating_duration_since(up) < settle()
+                    && last.is_none_or(|last| last.distance(at) < DRIFT_SLOP)
+            };
+            if state.last_tap.replace((now, Some(at))).is_some_and(double) {
                 self.publish(shell, Command::ToggleFullscreen);
             }
         }
@@ -1332,8 +1338,8 @@ impl<M> Widget<M, Theme, Renderer> for VideoControls<'_, M> {
             mouse::Event::ButtonReleased(button) => {
                 state.buttons &= !button_bit(*button);
                 let left = *button == mouse::Button::Left;
-                if left && state.tap.take().is_some() {
-                    state.tap_up = true;
+                if let Some(tap) = state.tap.take_if(|_| left) {
+                    state.tap_up = Some(tap.at);
                     shell.request_redraw();
                 }
                 let Some(bars) = state.bars.as_mut() else {

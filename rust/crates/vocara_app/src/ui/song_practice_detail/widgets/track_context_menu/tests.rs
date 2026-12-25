@@ -988,6 +988,18 @@ fn a_tap_outside_or_escape_dismisses_and_nothing_beneath_sees_it() {
     assert_eq!(ui.run(host_view(false), right_click()), vec![Host::Open]);
 }
 
+/// A menu stayed open as another app came to the front, and its rows worked
+/// once back, where a Mac's menu closes.
+#[test]
+fn a_menu_closes_as_the_window_loses_the_focus() {
+    let mut ui = LiveUi::new(Size::new(1000.0, 800.0));
+    ui.point_at(Point::new(150.0, 70.0));
+    assert_eq!(ui.run(host_view(false), right_click()), vec![Host::Open]);
+    let away = || [iced::Event::Window(iced::window::Event::Unfocused)];
+    assert_eq!(ui.run(host_view(true), away()), vec![Host::Dismiss]);
+    assert_eq!(ui.run(host_view(false), away()), vec![]);
+}
+
 // A technique's name cut short in the marker menu's header showed no tip on
 // hover: the menu over the window never handed its header's tooltip on, so
 // the name could not be read whole there.
