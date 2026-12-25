@@ -16,6 +16,9 @@ comments) and the files named below; `LICENSE` is the upstream project's
     (`dots`, `stroke_dots`). Upstream has each dot cut anew: a ten minute
     take's four curves of the Spectrogram tab took some 90 ms at every size
     of the chart, where the same triangles copied take some 30.
+    And what a clipped part of a frame draws lies over what the frame drew
+    before it (`Frame::paste`): upstream put it under all the frame draws
+    itself, so a level meter's track covered its level.
   - `src/text.rs` prepares a kept text again when the bounds it is shown in
     change (`Upload::bounds`), too. Its glyphs outside them are left out as
     it is prepared, and upstream did not ask whether they still are: the

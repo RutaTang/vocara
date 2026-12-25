@@ -500,6 +500,11 @@ impl geometry::frame::Backend for Frame {
     }
 
     fn paste(&mut self, frame: Frame) {
+        // vocara: over what this frame drew so far. Upstream left that for
+        // `into_geometry`, and so drew it over what was pasted before.
+        let drawn = std::mem::replace(&mut self.buffers, BufferStack::new());
+        self.meshes.extend(drawn.into_meshes(self.clip_bounds));
+
         self.meshes.extend(frame.meshes);
         self.meshes
             .extend(frame.buffers.into_meshes(frame.clip_bounds));

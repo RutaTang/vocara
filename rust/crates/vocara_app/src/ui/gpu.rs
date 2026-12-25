@@ -219,6 +219,27 @@ fn draws_the_same(ways: [&dyn Fn(&mut canvas::Frame); 2]) {
     assert_eq!(apart(one, other, SIZE, |a, b| a != b), None);
 }
 
+// A part cut to a region was drawn under all that is not, whichever came
+// first: a level meter's track covered its level.
+#[test]
+fn a_part_cut_to_a_region_lies_over_what_was_drawn_before_it() {
+    let bar = |frame: &mut canvas::Frame, left: f32, width: f32, color: Color| {
+        frame.fill_rectangle(Point::new(left, 20.0), Size::new(width, 30.5), color);
+    };
+    let level = Rectangle::new(Point::ORIGIN, Size::new(60.0, 100.0));
+    draws_the_same([
+        &|frame| {
+            bar(frame, 10.0, 200.0, Color::WHITE);
+            frame.with_clip(level, |frame| bar(frame, 10.0, 200.0, Color::BLACK));
+            bar(frame, 30.0, 10.0, Color::WHITE);
+        },
+        &|frame| {
+            bar(frame, 60.0, 150.0, Color::WHITE);
+            bar(frame, 30.0, 10.0, Color::WHITE);
+        },
+    ]);
+}
+
 // The dots of a take's curves are cut into triangles once for them all
 // (`iced_wgpu`'s `stroke_dots`, vendored).
 #[test]
