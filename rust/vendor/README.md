@@ -11,6 +11,11 @@ comments) and the files named below; `LICENSE` is the upstream project's
     Upstream draws the border in place of the fill, so a translucent border
     on an opaque fill (a hovered card's coral at 60 %) showed the page
     behind the card through it instead of the card's own fill.
+  - `src/geometry.rs` cuts a path of nothing but dots (lines of no length
+    with round ends) once, and draws every dot with those triangles
+    (`dots`, `stroke_dots`). Upstream has each dot cut anew: a ten minute
+    take's four curves of the Spectrogram tab took some 90 ms at every size
+    of the chart, where the same triangles copied take some 30.
   - The effects' layers (see below): `src/effect.rs` and
     `src/shader/effect.wgsl` (new), `src/layer.rs` (`Layer::effect`, an
     effect's layer merging with nothing), `src/lib.rs` (the renderer's

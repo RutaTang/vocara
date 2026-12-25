@@ -99,7 +99,8 @@ impl<S, K> std::ops::DerefMut for Drawn<S, K> {
 /// cuts a fill into triangles by following every outline that crosses each
 /// line, and a take's dots lie on top of each other by the thousand: the
 /// time grows with nearly the cube of the take's length, to many seconds for
-/// one of four minutes. A stroke is cut dot by dot.
+/// one of four minutes. A stroke is cut dot by dot, and a path of nothing
+/// but dots once for them all (`iced_wgpu`'s `stroke_dots`, vendored).
 pub fn draw_dots(
     frame: &mut Frame,
     centers: impl IntoIterator<Item = Point>,
@@ -134,6 +135,9 @@ pub fn color_key(c: Color) -> [u32; 4] {
 mod tests {
     use iced::widget::canvas;
     use iced::{mouse, Element, Rectangle, Theme};
+    use iced_renderer::geometry::frame::Backend;
+    use iced_renderer::graphics::mesh::{Indexed, Mesh, SolidVertex2D};
+    use iced_renderer::wgpu::geometry::{self as gpu, dots};
 
     use super::*;
     use crate::ui::core::widgets::animated::testing::Frames;
@@ -177,6 +181,60 @@ mod tests {
             assert!(!end.is_edge() && end.to() == begun, "{end:?}");
         }
         assert!(events.next().is_none());
+    }
+
+    /// The triangles the Mac's renderer draws strokes of `paths` with.
+    fn triangles(paths: &[Path], stroke: Stroke<'_>) -> Indexed<SolidVertex2D> {
+        let mut frame = gpu::Frame::new(Rectangle::with_size(Size::new(1400.0, 220.0)));
+        for path in paths {
+            frame.stroke(path, stroke);
+        }
+        let gpu::Geometry::Live { mut meshes, .. } = frame.into_geometry() else {
+            panic!("a frame just drawn");
+        };
+        match (meshes.pop(), meshes.len()) {
+            (Some(Mesh::Solid { buffers, .. }), 0) => buffers,
+            other => panic!("one mesh in one color: {other:?}"),
+        }
+    }
+
+    // Cut one by one, a ten minute take's formants took the Mac's renderer
+    // some ninety milliseconds at every height the dock was dragged to.
+    #[test]
+    fn dots_are_cut_once_for_all_into_the_triangles_each_would_be_cut_into() {
+        let centers = (0..500).map(|i| {
+            let i = i as f32;
+            Point::new(i * 0.37, 110.0 + 90.0 * (i * 0.7).sin())
+        });
+        let path = dots_path(centers.clone());
+        let taken = dots(&path).expect("a path of dots, which are cut once for all");
+        assert!(taken.into_iter().eq(centers.clone()));
+
+        // A line after them has them all cut one by one.
+        let line = |b: &mut canvas::path::Builder| {
+            b.move_to(Point::ORIGIN);
+            b.line_to(Point::new(5.0, 5.0));
+        };
+        let with_line = Path::new(|b| {
+            for center in centers {
+                b.move_to(center);
+                b.line_to(center);
+            }
+            line(b);
+        });
+        assert_eq!(dots(&with_line), None);
+
+        for radius in [1.1, 1.4, 3.0] {
+            let stroke = Stroke::default()
+                .with_color(Color { a: 0.9, ..RED })
+                .with_width(2.0 * radius)
+                .with_line_cap(LineCap::Round);
+            let once = triangles(&[path.clone(), Path::new(line)], stroke);
+            let one_by_one = triangles(std::slice::from_ref(&with_line), stroke);
+            assert!(once.indices.len() > 500 * 3);
+            assert_eq!(once.vertices, one_by_one.vertices, "radius {radius}");
+            assert_eq!(once.indices, one_by_one.indices, "radius {radius}");
+        }
     }
 
     #[test]
