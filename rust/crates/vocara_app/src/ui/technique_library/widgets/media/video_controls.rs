@@ -65,8 +65,8 @@
 //!   turned off. Its states (the mute, the saved volume, the hover) are
 //!   the button's: they go when the bars unmount.
 //! - **The position** (`:1593-1601`): `position / duration` in Inter 12,
-//!   white, line height 1, as `DurationExtension.label` writes them
-//!   ([`duration_label`]).
+//!   white, line height 1, as every time in the app reads
+//!   ([`position_text`]).
 //! - **Buffering** (`:817-870`): a 36 px white spinner (Material's
 //!   indeterminate `CircularProgressIndicator`) centred in the primary
 //!   bar's space, fading in and out over 150 ms; it is not part of the
@@ -134,6 +134,8 @@ use iced::{
     gradient, keyboard, mouse, window, Background, Border, Color, Element, Event, Length, Pixels,
     Point, Radians, Rectangle, Renderer, Shadow, Size, Theme,
 };
+
+use vocara_model::util::format::format_clock;
 
 use crate::ui::core::material_icons::{self, MaterialIcon};
 use crate::ui::core::motion::{Controller, Curve, Implicit};
@@ -404,31 +406,10 @@ pub fn seek_target(position: Duration, delta_ms: i64, duration: Duration) -> Opt
     })
 }
 
-/// `DurationExtension.label(reference:)`: `mm:ss`, `hh:mm:ss` once the
-/// reference passes an hour, `ddd:hh:mm:ss` once it passes a day; the
-/// leading field is the whole count (61 minutes is `61:00` under an hour's
-/// reference).
-pub fn duration_label(d: Duration, reference: Duration) -> String {
-    let secs = d.as_secs();
-    let (days, hours, minutes) = (secs / 86_400, secs / 3_600, secs / 60);
-    let (h, m, s) = (hours - days * 24, minutes - hours * 60, secs - minutes * 60);
-    if reference > Duration::from_secs(86_400) {
-        format!("{days:03}:{h:02}:{m:02}:{s:02}")
-    } else if reference > Duration::from_secs(3_600) {
-        format!("{hours:02}:{m:02}:{s:02}")
-    } else {
-        format!("{minutes:02}:{s:02}")
-    }
-}
-
-/// The position text: `position / duration`, each labelled against the
-/// duration.
+/// The position text: `position / duration`, as the audio player's bar
+/// reads them. (media_kit's padded the minutes, "00:05 / 00:12".)
 pub fn position_text(position: Duration, duration: Duration) -> String {
-    format!(
-        "{} / {}",
-        duration_label(position, duration),
-        duration_label(duration, duration)
-    )
+    format!("{} / {}", format_clock(position), format_clock(duration))
 }
 
 /// The volume icon for `volume`.

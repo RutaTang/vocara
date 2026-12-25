@@ -59,10 +59,11 @@ use crate::ui::core::widgets::visible_drop_target::{
     drop_highlight, unclaimed_drop, visible_drop_target,
 };
 use crate::ui::core::widgets::waveform_painter::{
-    crisp, line_runs, mark_time_label, playhead_x, PlayheadPainter, TimelineGridPainter,
+    crisp, line_runs, mark_time_label, playhead_x, MarkTimes, PlayheadPainter, TimelineGridPainter,
 };
 use crate::ui::core::widgets::wrap::Wrap;
 use crate::ui::home::widgets::practice_project_card::relative_time;
+use crate::ui::song_practice_detail::lane_names::slot_label;
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
 use crate::ui::song_practice_detail::view_model::interpretations_controller::InterpretationsController;
 use crate::ui::song_practice_detail::view_model::mixer_controller::SoloResolution;
@@ -814,11 +815,12 @@ impl SongPracticeDetailScreen {
         // A note by its first words; a marker by its technique's name,
         // whole, which its row cuts in the middle as names are cut: two
         // long names that start alike read the same cut to first words.
-        // Each by its time as everywhere else (`mark_time_label`).
-        let entry = |(start, end): (i64, Option<i64>), text: &str, action: MarkerAction| {
+        // Each by its time as its card reads it, beside the others
+        // (`MarkTimes`).
+        let entry = |time: String, text: &str, action: MarkerAction| {
             let name = matches!(action, MarkerAction::ShowMarker(_));
             ClusterEntry {
-                time: mark_time_label(start, end),
+                time,
                 text: if name {
                     text.to_string()
                 } else {
@@ -835,11 +837,12 @@ impl SongPracticeDetailScreen {
                     .iter()
                     .filter_map(|id| track.notes.iter().find(|n| n.id == *id))
                     .collect();
+                let times = MarkTimes::of(notes.iter().map(|n| (n.position_ms, n.end_ms)));
                 let entries = notes
                     .iter()
                     .map(|n| {
                         entry(
-                            (n.position_ms, n.end_ms),
+                            times.label(n.position_ms, n.end_ms),
                             &n.content,
                             MarkerAction::EditNote(n.id.clone()),
                         )
@@ -852,11 +855,12 @@ impl SongPracticeDetailScreen {
                     .iter()
                     .filter_map(|id| track.technique_markers.iter().find(|m| m.id == *id))
                     .collect();
+                let times = MarkTimes::of(markers.iter().map(|m| (m.position_ms, m.end_ms)));
                 let entries = markers
                     .iter()
                     .map(|m| {
                         entry(
-                            (m.position_ms, m.end_ms),
+                            times.label(m.position_ms, m.end_ms),
                             names.of(m).name,
                             MarkerAction::ShowMarker(m.id.clone()),
                         )
@@ -900,10 +904,11 @@ impl SongPracticeDetailScreen {
         let (current_color_value, auto_color) = colour_menu(track);
         TrackMenu {
             is_vocal: !track.is_backing(),
+            is_original: track.is_reference(),
             can_merge_down: idx.is_some_and(|i| i + 1 < vocals.len()),
             can_split: vm.offers_split(track),
             // Only the Original (reference) can be separated — the
-            // Accompaniment is already the backing. The item is HIDDEN when
+            // backing track is one already. The item is HIDDEN when
             // the engine is unusable (the view model probes availability once
             // at construction, so it is resolved long before a menu opens) —
             // a dead action must not be offered.
@@ -1425,7 +1430,7 @@ fn separation_overlay<'a>(progress: Option<f64>, can_cancel: bool) -> Element<'a
         row![
             badge,
             Space::new().width(12),
-            container(confirm_dialog::title("Extracting the backing")).width(Length::Fill),
+            container(confirm_dialog::title("Extracting the backing track")).width(Length::Fill),
             studio_text(format!("{pct}%"))
                 .size(theme::type_scale::TITLE)
                 .font(font::MEDIUM)
@@ -1489,7 +1494,7 @@ pub(super) struct SectionPlayhead {
     pub(super) loop_range: Option<(i64, i64)>,
 }
 
-/// A section label of the lane list ("Accompaniment", "Vocal takes", "FX
+/// A section label of the lane list ("Backing track", "Vocal takes", "FX
 /// buses", "Master"): 11 px semibold `TEXT_SECONDARY`, sentence case.
 fn section_label<'a>(label: &'static str) -> Element<'a, Message> {
     studio_text(label)
@@ -1539,21 +1544,17 @@ fn section_row<'a>(
     .into()
 }
 
-/// `_BackingHeader`: the section row with the Accompaniment ⇄ Original
+/// `_BackingHeader`: the section row with the Backing track ⇄ Original
 /// segmented control that one-click switches which backing plays (and is
 /// shown). Switching is seamless — the playhead doesn't move.
 fn backing_header<'a>(reference: bool, playhead: SectionPlayhead) -> Element<'a, Message> {
     let toggle = segmented(
-        &[(false, "Accompaniment"), (true, "Original")],
+        &[false, true].map(|original| (original, slot_label(original))),
         reference,
         Message::SetPlayReference,
     );
     section_row(
-        section_label(if reference {
-            "Reference · original"
-        } else {
-            "Accompaniment"
-        }),
+        section_label(slot_label(reference)),
         toggle.into(),
         playhead,
     )
@@ -2281,7 +2282,7 @@ pub(super) fn band_pieces(band: Rectangle, holes: &[Rectangle]) -> Vec<Rectangle
 /// A section row's content with the playhead and the loop (its tint and
 /// edges) across its timeline part, under the content and clear of its
 /// controls (the last of its row): drawn over them, the lines ran through
-/// "Accompaniment | Original", "New take" and the interpretation pop-up.
+/// "Backing track | Original", "New take" and the interpretation pop-up.
 struct SectionLines<'a> {
     content: Element<'a, Message>,
     lines: SectionPlayhead,

@@ -41,7 +41,7 @@ use std::time::Duration;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Operation, Tree};
 use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
-use iced::alignment::Vertical;
+use iced::alignment::{Horizontal, Vertical};
 use iced::border::Radius;
 use iced::widget::text::Wrapping;
 use iced::widget::{button, container, row, Space};
@@ -50,6 +50,7 @@ use iced::{
     Shadow, Size, Theme, Vector,
 };
 use vocara_model::models::song_practice::SongPractice;
+use vocara_model::util::format::format_clock_tenths;
 
 use crate::ui::core::theme::{alpha, boxed, font, height, radius, type_scale, Studio};
 use crate::ui::core::widgets::controls::{
@@ -58,7 +59,7 @@ use crate::ui::core::widgets::controls::{
 use crate::ui::core::widgets::line_icon::glyphs;
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::studio_hint::spinner;
-use crate::ui::core::widgets::studio_text::{studio_text, StudioText};
+use crate::ui::core::widgets::studio_text::{line, studio_text, StudioText};
 use crate::ui::core::widgets::toolbar;
 
 #[cfg(test)]
@@ -271,15 +272,6 @@ fn count_of(n: usize, one: &str, many: &str) -> String {
     }
 }
 
-/// A time on the display: "mm:ss.t", the minutes growing past 99, the
-/// tenth truncated (the display never shows a tenth not yet reached); a
-/// negative time reads as zero.
-pub fn time_text(ms: i64) -> String {
-    let tenths = ms.max(0) / 100;
-    let (minutes, seconds, tenth) = (tenths / 600, (tenths / 10) % 60, tenths % 10);
-    format!("{minutes:02}:{seconds:02}.{tenth}")
-}
-
 /// The song's length as the time display reads it: where the last clip of
 /// what the page plays ends ([`SongPractice::played_end_ms`]), as Home's card
 /// has it for the page it opens, and 0 with no audio. Not the timeline's,
@@ -296,11 +288,17 @@ pub fn song_length_ms(bar: &TransportBar<'_>) -> i64 {
     }
 }
 
-/// The time display's two readings: the playhead and the song's length.
+/// The time display's two readings, each to the tenth
+/// ([`format_clock_tenths`]): the playhead and the song's length, a tenth at
+/// least where it has any.
 pub fn time_display(position: Duration, total_duration_ms: i64) -> (String, String) {
+    let length = match total_duration_ms {
+        1.. => total_duration_ms.max(100),
+        _ => 0,
+    };
     (
-        time_text(i64::try_from(position.as_millis()).unwrap_or(i64::MAX)),
-        time_text(total_duration_ms),
+        format_clock_tenths(i64::try_from(position.as_millis()).unwrap_or(i64::MAX)),
+        format_clock_tenths(length),
     )
 }
 
@@ -465,21 +463,34 @@ fn play_button<'a>(playing: bool, on_press: Option<Message>) -> Element<'a, Mess
 
 /// The time display (`DESIGN.md`, Type): a 30 px `INSET` well, radius 7,
 /// an inset `BORDER` outline, 12 px in; the playhead in `TEXT_PRIMARY`, a
-/// faint "/", the length in `TEXT_FAINT`; 14 px medium, tabular figures.
+/// faint "/", the length in `TEXT_FAINT`; 14 px medium, tabular figures. The
+/// playhead has the length's room, or the transport beside it would move as
+/// the minutes get another digit.
 fn time_readout<'a>(now: String, total: String) -> Element<'a, Message> {
+    const SPACING: f32 = 0.2;
     let part = |content: String, color: Color| -> StudioText<'a> {
         studio_text(content)
             .size(type_scale::TIME)
             .font(font::MEDIUM)
             .line_height(iced::Pixels(18.0))
-            .letter_spacing(0.2)
+            .letter_spacing(SPACING)
             .tabular()
             .color(color)
             .wrapping(Wrapping::None)
     };
+    let longer = if now.len() > total.len() {
+        &now
+    } else {
+        &total
+    };
+    let natural = crate::ui::core::text::NATURAL;
+    let (_, line) = line(longer, type_scale::TIME, natural, font::MEDIUM, true);
+    let room = (line.width + SPACING * longer.len() as f32).ceil();
     container(
         row![
-            part(now, Studio::TEXT_PRIMARY),
+            container(part(now, Studio::TEXT_PRIMARY))
+                .width(room)
+                .align_x(Horizontal::Right),
             part("/".to_string(), TIME_SLASH),
             part(total, Studio::TEXT_FAINT),
         ]

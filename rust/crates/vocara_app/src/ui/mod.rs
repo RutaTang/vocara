@@ -43,6 +43,8 @@ pub mod home;
 mod random_pages;
 #[cfg(test)]
 mod redrawn;
+#[cfg(test)]
+mod right_to_left;
 pub mod settings;
 pub mod snack;
 pub mod song_practice_detail;

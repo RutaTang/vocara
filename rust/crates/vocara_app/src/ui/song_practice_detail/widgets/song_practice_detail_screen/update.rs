@@ -26,6 +26,7 @@ use crate::ui::core::widgets::in_view;
 use crate::ui::core::widgets::waveform_painter::{mark_time_phrase, time_label_among};
 use crate::ui::home::widgets::new_practice_dialog::rename_practice_dialog;
 use crate::ui::snack::{SnackBar, SnackStyle};
+use crate::ui::song_practice_detail::lane_names::{self, noun, slot_noun};
 use crate::ui::song_practice_detail::view_model::interpretations_controller::{
     name_taken_message as interpretation_name_taken, InterpretationsController,
 };
@@ -1393,9 +1394,9 @@ impl SongPracticeDetailScreen {
                 let no_original = practice.is_some_and(|p| p.reference.is_none());
                 let no_accompaniment = practice.is_some_and(|p| p.accompaniment.is_none());
                 let (empty, slot) = if reference {
-                    (no_original, "Original")
+                    (no_original, slot_noun(true))
                 } else {
-                    (no_accompaniment, "Accompaniment")
+                    (no_accompaniment, slot_noun(false))
                 };
                 let beside_original = reference && !no_original && no_accompaniment;
                 RunKind::Backing {
@@ -1786,13 +1787,13 @@ impl SongPracticeDetailScreen {
         // and its notes", uncounted, and left out its technique markers,
         // which go too. A backing has no notes to lose (none can be added
         // to it): it said "and its notes" all the same.
-        let (what, audio) = if track.is_backing() {
-            ("the track", "its audio file")
+        let audio = if track.is_backing() {
+            "its audio file"
         } else {
-            ("the take", "its audio")
+            "its audio"
         };
         let body = removes(
-            what,
+            &format!("the {}", noun(&track)),
             (!track.clips.is_empty()).then_some(audio),
             track.notes.len(),
             track.technique_markers.len(),
@@ -1838,10 +1839,11 @@ impl SongPracticeDetailScreen {
             return;
         };
         let mut prompt = rename_dialog(&track.display_name);
-        if !track.is_backing() {
-            prompt.title = "Rename take".to_string();
-            prompt.hint = "Take name".to_string();
-        }
+        prompt.title = format!("Rename {}", noun(&track));
+        prompt.hint = match lane_names::backing_label(&track) {
+            None => "Take name".to_string(),
+            Some(_) => "Name".to_string(),
+        };
         self.ask(prompt, Asked::RenameTrack(track.id.clone()), step);
     }
 
@@ -1889,29 +1891,29 @@ impl SongPracticeDetailScreen {
                 .practice()
                 .is_some_and(|p| p.accompaniment.is_some());
         let dialog = ConfirmDialog::new(if reseparate {
-            "Re-extract the backing?"
+            "Re-extract the backing track?"
         } else {
-            "Extract the backing?"
+            "Extract the backing track?"
         })
         .icon(crate::ui::core::icons::Icon::WandSparkles)
         .body(if reseparate {
-            "Runs separation on the original again. This takes a minute or two. The instrumental \
-             in the Accompaniment slot is replaced by the new one, and its name, color, level and \
-             pan go with it. This cannot be undone."
+            "Extracts it from the original again. This takes a minute or two. The backing track \
+             there now is replaced by the new one, and its name, color, level and pan go with it. \
+             This cannot be undone."
         } else if replaces_import {
-            "Pulls the instrumental out of the song into the Accompaniment slot. The Original \
-             stays put. This takes a minute or two. The backing track there now is replaced, and \
-             its audio file, name, color, level and pan go with it. This cannot be undone."
+            "Pulls the instrumental out of the original to sing over. The original stays as it \
+             is. This takes a minute or two. The backing track there now is replaced, and its \
+             audio file, name, color, level and pan go with it. This cannot be undone."
         } else {
-            "Pulls the instrumental out of the song into the Accompaniment slot to sing over. The \
-             Original stays put. This takes a minute or two."
+            "Pulls the instrumental out of the original to sing over. The original stays as it \
+             is. This takes a minute or two."
         })
         .confirm_label(if reseparate {
             "Re-extract"
         } else if replaces_import {
-            "Replace backing"
+            "Replace backing track"
         } else {
-            "Extract backing"
+            "Extract backing track"
         });
         let dialog = if reseparate || replaces_import {
             dialog
@@ -2790,10 +2792,10 @@ pub(super) fn discard_lyrics_dialog() -> ConfirmDialog {
 
 /// Asked before leaving stops a backing's extraction.
 pub(super) fn stop_extracting_dialog() -> ConfirmDialog {
-    ConfirmDialog::new("Stop extracting the backing?")
+    ConfirmDialog::new("Stop extracting the backing track?")
         .body(
-            "The backing is still being extracted from the song. If you go on, that stops and \
-             has to start over.",
+            "The backing track is still being extracted from the original. If you go on, that \
+             stops and has to start over.",
         )
         .confirm_label("Stop extracting")
         .cancel_label("Keep extracting")

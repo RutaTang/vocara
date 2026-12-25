@@ -352,7 +352,7 @@ fn open_confirm(app: &mut App, title: &str) {
     );
 }
 
-/// The app menu's Preferences… (⌘,) opens Settings, as Home's gear does:
+/// The app menu's Settings… (⌘,) opens Settings, as Home's gear does:
 /// not under a dialog, and once.
 #[test]
 fn preferences_opens_settings_unless_a_dialog_is_up() {

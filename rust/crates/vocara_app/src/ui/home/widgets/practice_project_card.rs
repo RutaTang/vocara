@@ -9,7 +9,7 @@
 //! 76 px waveform band (`Studio::WELL`) over a 1 px line, holding the
 //! practice's waveform in its colour (or "No recordings yet" when it has no
 //! take, no backing and no Original) and its length at the bottom right; then the title
-//! (13 px semibold, one line, ellipsized) and a meta row ("Backing · 3 takes
+//! (13 px semibold, one line, ellipsized) and a meta row ("Backing track · 3 takes
 //! · 4 notes" in `TEXT_SECONDARY`, the relative date in `TEXT_FAINT`).
 //! Under the pointer it lifts: `#1C1C21` with a `#3A3A43` outline and a soft
 //! shadow, over 120 ms, linear (the Dart card's `AnimatedContainer`
@@ -31,6 +31,7 @@ use iced::{
 };
 use vocara_model::models::practice_summary::{PracticePreview, PracticeSummary, PreviewSource};
 use vocara_model::util::dart_date_time::DateTime;
+use vocara_model::util::format::format_length_ms;
 
 use crate::ui::core::icons::Icon;
 use crate::ui::core::theme::{alpha, bare_button, boxed, font, radius, type_scale, Studio};
@@ -39,6 +40,7 @@ use crate::ui::core::widgets::controls::{icon_button, IconButtonSize};
 use crate::ui::core::widgets::material_tooltip::name_tooltip;
 use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::song_practice_detail::lane_names;
 use crate::ui::song_practice_detail::widgets::mixer_shared::{Opens, PopupMenu};
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
     studio_menu, StudioMenuItem, STUDIO_MENU_WIDTH,
@@ -76,7 +78,7 @@ pub fn card_look(hovered: bool) -> Decoration {
     }
 }
 
-/// "Backing · 3 takes · 4 notes": the backing ("Original" where that is the
+/// "Backing track · 3 takes · 4 notes": the backing ("Original" where that is the
 /// only one), the takes, the notes (a count of none left out), the first
 /// word capitalized. With nothing at all, "No takes yet".
 pub fn meta(p: &PracticeSummary) -> String {
@@ -93,9 +95,9 @@ pub fn meta(p: &PracticeSummary) -> String {
     }
     let mut parts = Vec::new();
     if p.has_accompaniment {
-        parts.push("Backing".to_string());
+        parts.push(lane_names::BACKING_TRACK.to_string());
     } else if p.has_reference {
-        parts.push("Original".to_string());
+        parts.push(lane_names::ORIGINAL.to_string());
     }
     parts.push(if p.take_count == 0 {
         "no takes".to_string()
@@ -148,17 +150,6 @@ pub fn relative_time(at: &DateTime, now: &DateTime, hours24: bool) -> String {
     let meridiem = if hour < 12 { "AM" } else { "PM" };
     let hour = (hour + 11) % 12 + 1;
     format!("{date}, {hour}:{minute:02} {meridiem}")
-}
-
-/// A length as the band reads it: "0:48", "4:10", "1:02:03".
-pub fn length_label(ms: i64) -> String {
-    let seconds = ms.max(0) / 1000;
-    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
-    if h > 0 {
-        format!("{h}:{m:02}:{s:02}")
-    } else {
-        format!("{m}:{s:02}")
-    }
 }
 
 /// The colour a practice's waveform takes: its track's on the practice page
@@ -350,7 +341,7 @@ fn band<'a, M: 'a>(
         .filter(|ms| *ms > 0)
     {
         let badge = container(
-            studio_text(length_label(length))
+            studio_text(format_length_ms(length))
                 .size(type_scale::AXIS)
                 .line_height(iced::Pixels(12.0))
                 .tabular()
@@ -505,9 +496,12 @@ mod tests {
 
     #[test]
     fn the_meta_row_reads_backing_takes_and_notes() {
-        assert_eq!(meta(&summary(3, 4, true)), "Backing · 3 takes · 4 notes");
-        assert_eq!(meta(&summary(1, 0, true)), "Backing · 1 take");
-        assert_eq!(meta(&summary(0, 0, true)), "Backing · no takes");
+        assert_eq!(
+            meta(&summary(3, 4, true)),
+            "Backing track · 3 takes · 4 notes"
+        );
+        assert_eq!(meta(&summary(1, 0, true)), "Backing track · 1 take");
+        assert_eq!(meta(&summary(0, 0, true)), "Backing track · no takes");
         assert_eq!(meta(&summary(6, 1, false)), "6 takes · 1 note");
         assert_eq!(meta(&summary(0, 0, false)), "No takes yet");
         assert_eq!(meta(&summary(0, 2, false)), "No takes · 2 notes");
@@ -536,12 +530,22 @@ mod tests {
         );
     }
 
+    // Of 50 ms, a song's card read "0:00", as one with no audio would.
     #[test]
-    fn the_length_reads_minutes_and_seconds() {
-        assert_eq!(length_label(48_000), "0:48");
-        assert_eq!(length_label(250_400), "4:10");
-        assert_eq!(length_label(3_723_000), "1:02:03");
-        assert_eq!(length_label(-5), "0:00");
+    fn the_length_reads_as_a_clock_and_never_as_none() {
+        for (ms, reads) in [
+            (48_000, "0:48"),
+            (250_400, "4:10"),
+            (3_723_000, "1:02:03"),
+            (50, "0:00.1"),
+        ] {
+            let mut loud = preview("P1");
+            loud.length_ms = ms;
+            let size = Size::new(262.0, HEIGHT);
+            let card = card(&summary(2, 1, true), Some(&loud));
+            let mut ui = iced_test::Simulator::with_size(settings(), size, card);
+            assert!(ui.find(reads).is_ok(), "{ms} ms as {reads}");
+        }
     }
 
     // The card's waveform took a colour by the practice's id, which matched
@@ -573,7 +577,7 @@ mod tests {
         let p = summary(2, 1, true);
         let mut ui = iced_test::simulator(card(&p, Some(&preview("P1"))));
         assert!(ui.find("Bohemian Rhapsody").is_ok());
-        assert!(ui.find("Backing · 2 takes · 1 note").is_ok());
+        assert!(ui.find("Backing track · 2 takes · 1 note").is_ok());
         assert!(ui.find("Today").is_ok());
         assert!(ui.find("0:48").is_ok());
         // Before its preview: no length, no "No recordings yet".
@@ -628,7 +632,7 @@ mod tests {
             has_accompaniment: true,
             ..p
         };
-        assert_eq!(meta(&both), "Backing · no takes");
+        assert_eq!(meta(&both), "Backing track · no takes");
     }
 
     // Cut at its end, "Scales, warm-up, day 1" and "…, day 2" read alike:
@@ -847,7 +851,7 @@ mod tests {
         let size = Size::new(262.0, HEIGHT);
         let view = || card(&summary(2, 1, true), Some(&loud));
         let mut ui = iced_test::Simulator::with_size(settings(), size, view());
-        let length = length_label(loud.length_ms);
+        let length = format_length_ms(loud.length_ms);
         let length = ui.find(length.as_str()).expect("the length").bounds();
         let title = Point::new(100.0, 110.0);
         ui.point_at(title);

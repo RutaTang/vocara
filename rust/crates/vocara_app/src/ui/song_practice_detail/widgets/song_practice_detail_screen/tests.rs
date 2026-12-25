@@ -99,6 +99,7 @@ use crate::router::{Navigation, Route};
 use crate::ui::core::icons;
 use crate::ui::core::theme::font;
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, Dialog, DialogResult};
+use crate::ui::song_practice_detail::lane_names::{slot_noun, BACKING_TRACK};
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
 use crate::ui::song_practice_detail::view_model::mixer_controller::EngineHandle;
 use crate::ui::song_practice_detail::view_model::recording_controller::TakeAnalyzer;
@@ -1771,7 +1772,7 @@ fn a_rows_loop_band_draws_over_what_the_row_draws_in_layers() {
 }
 
 // The playhead and the loop's edges ran through a section row's controls
-// ("Accompaniment | Original", "New take", the interpretation pop-up):
+// ("Backing track | Original", "New take", the interpretation pop-up):
 // they now pass under the row, clear of its controls.
 #[test]
 fn a_section_rows_lines_stay_clear_of_its_controls() {
@@ -2560,7 +2561,7 @@ fn a_drop_on_a_set_backing_says_it_became_takes_once_they_have_landed() {
     let lane = lane_at(&h, "Backing");
     h.drop_at(lane, &["/src/a.wav", "/src/b.wav"]);
     h.pump_until(|_| analyze.parked() == 1);
-    let notice = backing_set_toast("Accompaniment");
+    let notice = backing_set_toast(slot_noun(false));
     assert_ne!(h.screen.snack(), Some(notice.as_str()));
     analyze.release_last();
     h.pump_until(|_| analyze.parked() == 2);
@@ -2668,12 +2669,12 @@ fn an_accompaniment_dropped_beside_the_original_leaves_a_picked_or_playing_lane_
     assert_ne!(h.screen.snack(), Some(said));
     // Picked since: the Original again, or the other, which shows it.
     let h = landed(&one, |h| {
-        h.click("Accompaniment");
+        h.click(BACKING_TRACK);
         h.click("Original");
     });
     assert!(on_original(&h));
     assert_eq!(h.screen.snack(), Some(said));
-    let h = landed(&one, |h| h.click("Accompaniment"));
+    let h = landed(&one, |h| h.click(BACKING_TRACK));
     assert!(!on_original(&h));
     assert_ne!(h.screen.snack(), Some(said));
     // Playing: what is heard stays, and it says where the files went.
@@ -5033,13 +5034,68 @@ fn paste_lyrics_opens_the_editor_on_the_clipboards_text() {
     assert_eq!(h.screen.lyrics.editor_text().as_deref(), Some(""));
 }
 
+// Reported as lost within half a second of a click on M, S or another row,
+// on a busy machine: the menu only showed late there. What keeps a run of
+// clicks from a button that destroys (`last_press`) keeps nothing from it.
+#[test]
+fn a_right_click_on_a_takes_name_opens_its_menu_however_soon_after_a_click() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::held_modifiers::track;
+    use crate::ui::core::widgets::last_press;
+    use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+    use iced::mouse::{Button, Event as Mouse};
+    let click = |button| {
+        [
+            IcedEvent::Mouse(Mouse::ButtonPressed(button)),
+            IcedEvent::Mouse(Mouse::ButtonReleased(button)),
+        ]
+    };
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![take("t1", "Take 1"), take("t2", "Take 2")]),
+        ..Setup::default()
+    });
+    let name = header_label(&h, "Take 2").center();
+    for first in ["M", "S", "Take 1", "Take 2"] {
+        let pressed = match first {
+            "M" | "S" => h.find(first).expect(first).bounds().center(),
+            row => header_label(&h, row).center(),
+        };
+        for gap in [0, 16, 60, 200, 450] {
+            last_press::forget();
+            let mut window = Frames::new(h.size);
+            let t0 = Instant::now();
+            window.point_at(pressed);
+            let _ = window.frame(track(h.screen.view()), &[], t0 - 16 * MS);
+            let left = click(Button::Left);
+            let (_, sent) = handled_at(t0, || {
+                window.frame_messages(track(h.screen.view()), &left, t0)
+            });
+            assert!(!sent.is_empty(), "{first} was not clicked");
+            for message in sent {
+                h.send(message);
+            }
+            let at = t0 + gap * MS;
+            window.point_at(name);
+            let right = click(Button::Right);
+            let (_, sent) = handled_at(at, || {
+                window.frame_messages(track(h.screen.view()), &right, at)
+            });
+            let menu = |m: &Message| {
+                matches!(m, Message::Row { track_id, message: track_row::Message::ContextMenu }
+                    if track_id == "t2")
+            };
+            assert!(sent.iter().any(menu), "{gap} ms after {first}: {sent:?}");
+        }
+    }
+}
+
 // playhead_repaint_test: 'deleting the backing's clip asks to delete the
 // backing' — a backing lane is its one clip, which covers most of it. Its
 // menu had a clip's two rows, so a right-click nearly anywhere on the lane
 // offered neither its colour nor its name; it is the lane's own.
 #[test]
 fn a_right_click_on_the_backings_clip_opens_the_lanes_menu() {
-    use crate::ui::song_practice_detail::widgets::track_context_menu::DELETE_TRACK;
+    use crate::ui::song_practice_detail::widgets::track_context_menu::DELETE_BACKING;
     let mut p = practice(vec![take("t1", "Take 1")]);
     p.accompaniment = Some(Arc::new(backing()));
     let mut h = Harness::open(Setup {
@@ -5058,7 +5114,7 @@ fn a_right_click_on_the_backings_clip_opens_the_lanes_menu() {
     assert_eq!(h.screen.open_menu(), Some(&OpenMenu::Track("acc".into())));
     assert_eq!(h.vm().selected_clip_id(), Some(clip.as_str()), "selected");
     assert!(!h.shows(DELETE_CLIP));
-    h.click(DELETE_TRACK);
+    h.click(DELETE_BACKING);
     let Dialog::Confirm(confirm) = h.dialog() else {
         panic!("a confirmation");
     };
@@ -5236,9 +5292,9 @@ fn interpretations_alike_in_every_way_are_told_apart_by_their_place() {
     assert_eq!(
         subtitles(&p),
         [
-            "No takes \u{b7} Jun 18, 9:05 PM \u{b7} 1 of 2",
+            "No takes \u{b7} Jun 18, 9:05 PM \u{b7} 1\u{a0}of\u{a0}2",
             "",
-            "No takes \u{b7} Jun 18, 9:05 PM \u{b7} 2 of 2"
+            "No takes \u{b7} Jun 18, 9:05 PM \u{b7} 2\u{a0}of\u{a0}2"
         ]
     );
     let mut orphan = take("t1", "Take 1");

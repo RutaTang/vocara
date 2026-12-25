@@ -314,7 +314,7 @@ fn the_fallback_says_why_this_copy_cannot_update_itself() {
         &dialog,
         "Vocara can\u{2019}t update itself here: Vocara is not running from an installed app."
     ));
-    assert!(dialog_shows(&dialog, "Open Download Page"));
+    assert!(dialog_shows(&dialog, "Open download page"));
 }
 
 #[test]
@@ -362,7 +362,7 @@ fn the_url_cannot_be_edited() {
 fn open_download_page_opens_the_release_url_and_keeps_the_dialog() {
     let mut dialog = UpdateDownloadDialog::new(release(None), unavailable());
     let messages = dialog_messages(&dialog, |ui| {
-        ui.click("Open Download Page").expect("the open button");
+        ui.click("Open download page").expect("the open button");
         let _ = ui.tap_key(iced::keyboard::Key::Named(
             iced::keyboard::key::Named::Escape,
         ));
@@ -430,7 +430,7 @@ fn the_dialog_updates_shows_the_download_and_cancels_it() {
     let fake = updates(true);
     fake.updater.prepare();
     let mut dialog = UpdateDownloadDialog::new(release(Some(&image())), fake.updater.clone());
-    assert!(!dialog_shows(&dialog, "Open Download Page"));
+    assert!(!dialog_shows(&dialog, "Open download page"));
     let messages = dialog_messages(&dialog, |ui| {
         ui.click("Update now").expect("update now");
     });
@@ -519,7 +519,7 @@ fn a_failure_in_the_dialog_offers_try_again_and_the_release_page() {
         "Update failed: the update\u{2019}s signature is invalid"
     ));
     let messages = dialog_messages(&dialog, |ui| {
-        ui.click("Open Download Page").expect("the release page");
+        ui.click("Open download page").expect("the release page");
         ui.click("Try again").expect("try again");
     });
     assert_eq!(messages, [DialogMessage::Secondary, DialogMessage::Confirm]);

@@ -859,6 +859,7 @@ fn track_channel<'a>(
     let (current_color_value, auto_color) = colour_menu(t);
     let menu = strip_track_menu(&TrackMenu {
         is_vocal: !t.is_backing(),
+        is_original: t.is_reference(),
         current_color_value,
         auto_color,
         ..TrackMenu::default()

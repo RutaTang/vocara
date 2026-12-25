@@ -71,6 +71,39 @@ fn deleting_the_selected_take_analyzes_the_take_the_selection_moves_to() {
     assert!(guard(&spectro.asked).contains(&"/pool/t1.wav".to_string()));
 }
 
+// It went to the first lane, the backing, so that going through takes to
+// throw the poor ones out meant finding one's place again after each.
+#[test]
+fn deleting_the_selected_take_selects_the_one_below_it_and_of_the_last_the_one_above() {
+    let spectro = Arc::new(CountingSpectro::default());
+    let takes = ["t1", "t2", "t3", "t4"].map(|id| take(id, id, &format!("/pool/{id}.wav")));
+    let mut p = practice(Some(takes.to_vec()), None);
+    p.accompaniment = Some(backing("acc", AudioTrackKind::Accompaniment));
+    let (f, mut s) = open(p, &spectro);
+    for (deleted, next) in [("t2", "t3"), ("t4", "t3"), ("t3", "t1"), ("t1", "acc")] {
+        s.act(|vm| vm.select_track(deleted));
+        s.act(|vm| vm.delete_track(deleted));
+        s.settle();
+        assert_eq!(s.vm.selected_track_id(), Some(next), "{deleted} deleted");
+    }
+    assert!(f.repo.stored().vocal_tracks.is_empty());
+}
+
+#[test]
+fn a_delete_that_is_not_the_selected_takes_or_is_not_saved_moves_no_selection() {
+    let spectro = Arc::new(CountingSpectro::default());
+    let takes = ["t1", "t2", "t3"].map(|id| take(id, id, &format!("/pool/{id}.wav")));
+    let (f, mut s) = open(practice(Some(takes.to_vec()), None), &spectro);
+    s.act(|vm| vm.select_track("t2"));
+    s.act(|vm| vm.delete_track("t3"));
+    s.settle();
+    assert_eq!(s.vm.selected_track_id(), Some("t2"));
+    f.repo.s().fail_next_save = true;
+    s.act(|vm| vm.delete_track("t2"));
+    s.settle();
+    assert_eq!(s.vm.selected_track_id(), Some("t2"), "back with its take");
+}
+
 #[test]
 fn deleting_the_active_interpretation_analyzes_the_take_it_falls_back_to() {
     let spectro = Arc::new(CountingSpectro::default());

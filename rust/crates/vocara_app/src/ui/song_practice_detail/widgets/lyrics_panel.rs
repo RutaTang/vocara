@@ -90,6 +90,7 @@ use vocara_model::models::audio_track::AudioTrack;
 use vocara_model::models::lyric_line::LyricLine;
 use vocara_model::models::practice_note::PracticeNote;
 use vocara_model::models::technique_marker::TechniqueMarker;
+use vocara_model::util::format::format_clock_ms;
 
 use crate::ui::core::icons::Icon;
 use crate::ui::core::motion::{Curve, Implicit};
@@ -100,6 +101,7 @@ use crate::ui::core::widgets::controls::{
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
 use crate::ui::core::widgets::just_placed::just_placed;
+use crate::ui::core::widgets::keyed::{keyed, keyed_in_place};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, Glyph, Part};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip, text_tooltip};
 use crate::ui::core::widgets::on_escape::on_escape_in_field;
@@ -107,7 +109,7 @@ use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::text_field::editor::{self as text_editor, text_editor};
 use crate::ui::core::widgets::visible_drop_target::{drop_highlight, visible_drop_target};
-use crate::ui::core::widgets::waveform_painter::mark_time_label;
+use crate::ui::core::widgets::waveform_painter::MarkTimes;
 use crate::ui::core::widgets::wrap::Wrap;
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
     lines_after_edit, lyric_index_at, lyrics_file_extension, MarkerName, TechniqueNames,
@@ -152,8 +154,22 @@ pub fn lyric_color(i: usize, active: i64) -> Color {
     }
 }
 
-/// The lyric rows' time column.
+/// The lyric rows' time column, and Sync's, to the hundredth; and what each
+/// takes more where a line is timed an hour in ([`time_column`]).
 pub const TIME_COLUMN: f32 = 34.0;
+const SYNC_TIME_COLUMN: f32 = 52.0;
+const HOURS_COLUMN: f32 = 14.0;
+
+/// The time column of `lyrics`: `column` wide, with room for the hours once
+/// a line has any.
+fn time_column(lyrics: &[LyricLine], column: f32) -> f32 {
+    let hours = |line: &LyricLine| line.time_ms.is_some_and(|ms| ms >= 3_600_000);
+    if lyrics.iter().any(hours) {
+        column + HOURS_COLUMN
+    } else {
+        column
+    }
+}
 
 /// The panel's line glyphs (`DESIGN.md`, Icons: the 24-unit grid), beside
 /// the shared set.
@@ -1131,10 +1147,16 @@ pub fn right_panel<'a>(
     if !data.lyrics_open {
         return rail();
     }
+    // The notes and the techniques are each found where they were left: the
+    // two lists had one scroll position between them, and one scrolled to its
+    // end had the other open at its end. Another take's start at their top.
+    let take = data.selected_track.map_or("", |track| track.id.as_str());
     let body = match data.right_tab {
-        RightTab::Notes => notes_view(data),
-        RightTab::Techniques => techniques_view(data),
-        RightTab::Lyrics => lyrics_tab(state, data),
+        RightTab::Notes => keyed_in_place("notes", true, keyed(take, notes_view(data))),
+        RightTab::Techniques => {
+            keyed_in_place("techniques", true, keyed(take, techniques_view(data)))
+        }
+        RightTab::Lyrics => keyed_in_place("lyrics", false, lyrics_tab(state, data)),
     };
     container(row![
         vrule(),
@@ -1611,12 +1633,6 @@ fn lyrics_reader<'a>(
         .into()
 }
 
-/// A lyric's time in the reader's column: `m:ss`.
-pub fn lyric_time(ms: i64) -> String {
-    let s = ms.max(0) / 1000;
-    format!("{}:{:02}", s / 60, s % 60)
-}
-
 /// The panel's reader: a row per line (`DESIGN.md`, Lyrics) — a
 /// [`TIME_COLUMN`] of 10 px tabular time and the line at 13 px on a 20 px
 /// line; the `active` line on a [`CURRENT_LINE`] pill, white and medium,
@@ -1629,6 +1645,7 @@ fn panel_reader<'a>(
     active: i64,
 ) -> Element<'a, Message> {
     let timed = data.lyrics.iter().any(LyricLine::is_synced);
+    let column = time_column(data.lyrics, TIME_COLUMN);
     let mut lines = Column::new().spacing(1);
     for (i, l) in data.lyrics.iter().enumerate() {
         let id = state.line_id(List::Reader, i);
@@ -1643,7 +1660,7 @@ fn panel_reader<'a>(
         let words_color = lyric_color(i, active);
         let i = i as i64;
         let current = i == active;
-        let time = studio_text(l.time_ms.map(lyric_time).unwrap_or_default())
+        let time = studio_text(l.time_ms.map(format_clock_ms).unwrap_or_default())
             .size(type_scale::AXIS)
             .line_height(iced::Pixels(20.0))
             .tabular()
@@ -1660,7 +1677,7 @@ fn panel_reader<'a>(
             .color(words_color)
             .width(Length::Fill);
         let face = container(if timed {
-            row![container(time).width(TIME_COLUMN), words]
+            row![container(time).width(column), words]
                 .spacing(6)
                 .align_y(Vertical::Top)
         } else {
@@ -1794,17 +1811,12 @@ fn editor_style(_: &Theme, _: text_editor::Status) -> text_editor::Style {
 
 // ------------------------------------------------------------ the sync view
 
-/// A sync time: `m:ss.cc`, the app's `m:ss` (the reader's, the notes')
-/// to the hundredth a tap is timed to. (`_LyricsSync._fmt` padded the
-/// minutes, "00:01.00", where the panel beside it read "0:01".)
+/// A sync time: the clock's ([`format_clock_ms`], as the reader and the
+/// notes read theirs) to the hundredth a tap is timed to. (`_LyricsSync._fmt`
+/// padded the minutes, "00:01.00", where the panel beside it read "0:01".)
 pub fn sync_time(ms: i64) -> String {
-    let s = ms.div_euclid(1000);
-    format!(
-        "{}:{:02}.{:02}",
-        s.div_euclid(60),
-        s.rem_euclid(60),
-        ms.rem_euclid(1000) / 10
-    )
+    let hundredths = ms.max(0) % 1000 / 10;
+    format!("{}.{hundredths:02}", format_clock_ms(ms))
 }
 
 /// The how-to hint: 11 px `TEXT_FAINT`, full width over the lines.
@@ -1993,7 +2005,8 @@ fn sync_line<'a>(
         l.text.as_str(),
     )
     .above();
-    let face = container(row![container(time).width(52), words].align_y(Vertical::Top))
+    let column = time_column(data.lyrics, SYNC_TIME_COLUMN);
+    let face = container(row![container(time).width(column), words].align_y(Vertical::Top))
         .padding([6, 8])
         .width(Length::Fill)
         .style(move |_| {
@@ -2066,9 +2079,12 @@ fn notes_view<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
         } else if data.selected_track_notes.is_empty() {
             items = items.push(hint(NO_NOTES_HINT));
         } else {
-            for n in data.selected_track_notes {
+            let notes = data.selected_track_notes;
+            let times = MarkTimes::of(notes.iter().map(|n| (n.position_ms, n.end_ms)));
+            for n in notes {
                 items = items.push(note_tile(
                     n,
+                    times,
                     None,
                     vec![
                         seek(n.position_ms),
@@ -2090,9 +2106,12 @@ fn notes_view<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
     if data.all_notes.is_empty() {
         items = items.push(hint("Select a take and pin notes on the timeline."));
     } else {
+        let of = |r: &NoteRef| (r.note.position_ms, r.note.end_ms);
+        let times = MarkTimes::of(data.all_notes.iter().map(of));
         for r in data.all_notes {
             items = items.push(note_tile(
                 &r.note,
+                times,
                 Some(&r.track_name),
                 vec![
                     Message::SelectTrack(r.track_id.clone()),
@@ -2143,12 +2162,12 @@ fn notes_header<'a>(
         .into()
 }
 
-/// The time (or the range) pill of a card, as every place that names a
-/// note or a marker reads it ([`mark_time_label`]): 10 px tabular
-/// `TEXT_SECONDARY` on `CONTROL`, radius 4.
-fn time_chip<'a>(start_ms: i64, end_ms: Option<i64>) -> Element<'a, Message> {
+/// The pill of a card with its `time` (or its range), read as its list's
+/// others ([`MarkTimes`]): 10 px tabular `TEXT_SECONDARY` on `CONTROL`,
+/// radius 4.
+fn time_chip<'a>(time: String) -> Element<'a, Message> {
     container(
-        studio_text(mark_time_label(start_ms, end_ms))
+        studio_text(time)
             .size(type_scale::AXIS)
             .line_height(iced::Pixels(16.0))
             .font(font::MEDIUM)
@@ -2214,6 +2233,7 @@ pub const NOTE_LINES: usize = 3;
 /// the window's height.
 fn note_tile<'a>(
     note: &'a PracticeNote,
+    times: MarkTimes,
     subtitle: Option<&'a str>,
     on_tap: Vec<Message>,
     on_menu: Message,
@@ -2238,7 +2258,7 @@ fn note_tile<'a>(
         );
     }
     let content = row![
-        time_chip(note.position_ms, note.end_ms),
+        time_chip(times.label(note.position_ms, note.end_ms)),
         Space::new().width(8),
         words
     ];
@@ -2266,9 +2286,12 @@ fn techniques_view<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
     } else if data.selected_track_techniques.is_empty() {
         items = items.push(hint(NO_TECHNIQUES_HINT));
     } else {
-        for m in data.selected_track_techniques {
+        let markers = data.selected_track_techniques;
+        let times = MarkTimes::of(markers.iter().map(|m| (m.position_ms, m.end_ms)));
+        for m in markers {
             items = items.push(technique_tile(
                 m,
+                times,
                 data.technique_names.of(m),
                 seek(m.position_ms),
                 Message::EditTechnique {
@@ -2296,6 +2319,7 @@ pub const REMOVE_MARKER_TIP: &str = "Remove marker";
 /// technique a newer one of its name is.
 fn technique_tile<'a>(
     marker: &'a TechniqueMarker,
+    times: MarkTimes,
     name: MarkerName<'a>,
     on_tap: Message,
     on_remove: Message,
@@ -2328,7 +2352,7 @@ fn technique_tile<'a>(
         name_tooltip(label, name.name)
     };
     let content = row![
-        time_chip(marker.position_ms, marker.end_ms),
+        time_chip(times.label(marker.position_ms, marker.end_ms)),
         Space::new().width(8),
         line_icon(
             glyphs::PULSE,

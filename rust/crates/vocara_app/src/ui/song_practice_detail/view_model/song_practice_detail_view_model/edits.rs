@@ -1296,8 +1296,9 @@ impl SongPracticeDetailViewModel {
         }) else {
             // The lane was replaced or removed while separating: the stems
             // describe audio this project no longer has.
-            self.c
-                .toast("The original changed while separating. Try again.");
+            self.c.toast(
+                "The original changed while the backing track was being extracted. Try again.",
+            );
             return self.separation_clean_up(sep, Ok(()));
         };
         let base_name = strip_instrumental(&live_original.display_name);
@@ -1418,7 +1419,8 @@ impl SongPracticeDetailViewModel {
         }
         self.ensure_selection_analyzed();
         self.c.notify();
-        self.c.failed("Couldn\u{2019}t save the separated track.");
+        self.c
+            .failed("Couldn\u{2019}t save the extracted backing track.");
         self.separation_clean_up(sep, Ok(()));
     }
 
@@ -1480,7 +1482,7 @@ impl SongPracticeDetailViewModel {
             self.c.toast("This take has no audio to export yet.");
             return self.finish();
         }
-        let noun = if track.is_backing() { "track" } else { "take" };
+        let noun = crate::ui::song_practice_detail::lane_names::noun(&track);
         let name = |source: &str| {
             AudioExporter::file_name(&practice.title, &track.display_name, source, "")
         };

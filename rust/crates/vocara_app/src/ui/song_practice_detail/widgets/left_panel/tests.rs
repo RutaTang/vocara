@@ -1705,7 +1705,7 @@ fn a_takes_subtitle_is_its_interpretation_length_and_date_with_no_number() {
         "Original · 0:05 · Jan 1"
     );
     original.kind = AudioTrackKind::Accompaniment;
-    assert!(take_subtitle(&original, None).starts_with("Accompaniment · "));
+    assert!(take_subtitle(&original, None).starts_with("Backing track · "));
     let mut take = vocal("t1");
     take.display_name = "Take 2".into();
     assert_eq!(
@@ -1713,12 +1713,15 @@ fn a_takes_subtitle_is_its_interpretation_length_and_date_with_no_number() {
         "Tender · 0:05 · Jan 1"
     );
     assert_eq!(take_subtitle(&take, None), "0:05 · Jan 1");
+    // As the ruler and the song's card read a length: this was "150:00".
+    let mut long = take.clone();
+    long.clips[0].duration_ms = 9_000_000;
+    assert_eq!(take_subtitle(&long, None), "2:30:00 · Jan 1");
     take.display_name = "Chorus only".into();
     assert_eq!(
         take_subtitle(&take, Some("Tender")),
         "Tender · 0:05 · Jan 1"
     );
-    assert_eq!(short_clock(754_000), "12:34");
     assert_eq!(fmt_date(&DateTime::utc_ymd(2026, 11, 23)), "Nov 23");
 }
 

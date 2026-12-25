@@ -76,13 +76,13 @@ fn offers_export_track_for_a_backing_lane_with_audio() {
         can_export: true,
         ..TrackMenu::default()
     };
-    assert!(shows(track_context_menu(&menu), EXPORT_TRACK));
+    assert!(shows(track_context_menu(&menu), EXPORT_BACKING));
 }
 
 #[test]
 fn hides_export_for_a_lane_with_no_audio() {
     assert!(!shows(track_context_menu(&vocal()), "Export take…"));
-    assert!(!shows(track_context_menu(&vocal()), EXPORT_TRACK));
+    assert!(!shows(track_context_menu(&vocal()), EXPORT_BACKING));
 }
 
 #[test]
@@ -115,20 +115,37 @@ fn offers_export_clip_and_runs_the_action() {
     );
 }
 
-// "Export audio…" stood over "Delete track…": each names what it acts on.
+// "Export audio…" stood over "Delete track…", and neither said which of the
+// two backings: each names what it acts on.
 #[test]
 fn a_lane_menus_export_and_delete_name_the_same_thing() {
-    let menu = |is_vocal| TrackMenu {
+    let menu = |is_vocal, is_original| TrackMenu {
         is_vocal,
+        is_original,
         can_export: true,
         ..TrackMenu::default()
     };
-    for (is_vocal, export, delete, of) in [
-        (true, EXPORT_TAKE, DELETE_TAKE, "take\u{2026}"),
-        (false, EXPORT_TRACK, DELETE_TRACK, "track\u{2026}"),
+    for (is_vocal, is_original, export, delete, of) in [
+        (true, false, EXPORT_TAKE, DELETE_TAKE, "take\u{2026}"),
+        (
+            false,
+            false,
+            EXPORT_BACKING,
+            DELETE_BACKING,
+            "backing track\u{2026}",
+        ),
+        (
+            false,
+            true,
+            EXPORT_ORIGINAL,
+            DELETE_ORIGINAL,
+            "original\u{2026}",
+        ),
     ] {
-        assert!(shows(track_context_menu(&menu(is_vocal)), export));
-        assert!(shows(track_context_menu(&menu(is_vocal)), delete));
+        let menu = menu(is_vocal, is_original);
+        assert!(shows(track_context_menu(&menu), export));
+        assert!(shows(track_context_menu(&menu), delete));
+        assert!(shows(strip_track_menu(&menu), delete));
         assert!(export.ends_with(of) && delete.ends_with(of));
     }
     assert!(shows(clip_context_menu(), EXPORT_CLIP) && shows(clip_context_menu(), DELETE_CLIP));
@@ -200,7 +217,7 @@ fn vocal_only_rows_follow_the_lane_kind() {
     assert!(shows(track_context_menu(&vocal()), DELETE_TAKE));
     assert!(shows(
         track_context_menu(&TrackMenu::default()),
-        DELETE_TRACK
+        DELETE_BACKING
     ));
     assert!(!shows(
         track_context_menu(&TrackMenu::default()),
@@ -1285,13 +1302,50 @@ fn buses_of_one_name_are_told_apart_by_what_feeds_them_then_by_their_place() {
     let told = BusSubtitles::of(&buses, &[]);
     assert_eq!(
         told.get(&buses[0]).as_deref(),
-        Some("Nothing routed to it \u{b7} 1 of 2")
+        Some("Nothing routed to it \u{b7} 1\u{a0}of\u{a0}2")
     );
     assert_eq!(
         told.get(&buses[1]).as_deref(),
-        Some("Nothing routed to it \u{b7} 2 of 2")
+        Some("Nothing routed to it \u{b7} 2\u{a0}of\u{a0}2")
     );
     assert_eq!(told.master(), None, "no bus has its name");
+}
+
+// Two interpretations of one name, made in the same minute, read "No takes ·
+// Jun 18, 9:05 PM · 2" and "of 2" under it in their menu.
+#[test]
+fn a_place_among_names_alike_is_never_broken_over_two_lines() {
+    use crate::ui::core::widgets::studio_text::testing::{laid, spec};
+    use crate::ui::core::widgets::studio_text::Spec;
+    use iced::advanced::graphics::text::cosmic_text::LayoutGlyph;
+    use iced::widget::text::Wrapping;
+    let told = told_apart(&["Belted", "Belted"], |_| {
+        "No takes \u{b7} Jun 18, 9:05 PM".into()
+    });
+    let place = "2\u{a0}of\u{a0}2";
+    let says = told[1].as_deref().expect("its place");
+    let mut broken = 0;
+    for width in 60..=260 {
+        let spec = Spec {
+            wrapping: Wrapping::Word,
+            ..spec(says, 11.0, crate::ui::core::theme::font::REGULAR)
+        };
+        let laid = laid(&spec, width as f32);
+        let lines: Vec<String> = laid
+            .buffer
+            .layout_runs()
+            .map(|run| {
+                let at = |g: &LayoutGlyph| g.start..g.end;
+                run.glyphs.iter().map(|g| &run.text[at(g)]).collect()
+            })
+            .collect();
+        broken += usize::from(lines.len() > 1);
+        assert!(
+            lines.iter().any(|l| l.contains(place)),
+            "{width}: {lines:?}"
+        );
+    }
+    assert!(broken > 50, "it was to wrap: {broken}");
 }
 
 // A bus named "Master" read as the master itself in the output menus, which

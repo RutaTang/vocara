@@ -29,7 +29,7 @@ use super::painter::{color_key, KeyedCache, Same};
 use super::studio_text::fill_tabular_text;
 use crate::ui::core::system_font;
 use crate::ui::core::theme::{clip, faded};
-pub use vocara_model::util::format::format_clock_ms;
+use vocara_model::util::format::{format_clock_ms, format_clock_tenths};
 
 /// Picks a readable time-grid interval (in ms) so labels/lines land roughly
 /// every `min_px` pixels (72 by default).
@@ -330,14 +330,30 @@ pub fn ruler_interval_ms(duration_ms: i64, width: f64) -> i64 {
 /// The ruler's major steps under a second (ms), finest first.
 const SUB_SECOND_INTERVALS: [i64; 3] = [100, 200, 500];
 
-/// A ruler tick's label: [`ruler_label`], and its tenth ("0:12.4") where
-/// the ticks fall closer than a second apart (`interval_ms`).
+/// A ruler tick's label: the clock's ([`format_clock_ms`]), and its tenth
+/// ("0:12.4") where the ticks fall closer than a second apart
+/// (`interval_ms`).
 pub fn ruler_tick_label(ms: i64, interval_ms: i64) -> String {
-    let label = ruler_label(ms);
-    if interval_ms >= 1000 {
-        return label;
+    clock(ms, interval_ms < 1000)
+}
+
+/// The clock's reading of `ms`, to the tenth where `tenths` asks for it.
+fn clock(ms: i64, tenths: bool) -> String {
+    if tenths {
+        format_clock_tenths(ms)
+    } else {
+        format_clock_ms(ms)
     }
-    format!("{label}.{}", ms.max(0) % 1000 / 100)
+}
+
+/// Whether the clock's seconds alone leave out a tenth of `ms`.
+fn off_the_second(ms: i64) -> bool {
+    ms.max(0) % 1000 >= 100
+}
+
+/// Whether the clock's seconds alone read two times alike.
+fn in_one_second(a: i64, b: i64) -> bool {
+    a.max(0) / 1000 == b.max(0) / 1000
 }
 
 /// A time that names one of several things by when it is (a clip by its
@@ -347,43 +363,53 @@ pub fn ruler_tick_label(ms: i64, interval_ms: i64) -> String {
 /// second. To the second alone, a clip at 0:00.9 read "0:00", and two
 /// clips starting in one second read alike.
 pub fn time_label_among(ms: i64, mut others: impl Iterator<Item = i64>) -> String {
-    let second = |ms: i64| ms.max(0) / 1000;
-    let off_the_second = ms.max(0) % 1000 >= 100;
-    if off_the_second || others.any(|o| second(o) == second(ms)) {
-        ruler_tick_label(ms, 100)
-    } else {
-        ruler_label(ms)
-    }
-}
-
-/// A span of time from `start_ms` to `end_ms` as every range in the app
-/// reads it: its ends as [`time_label_among`] names them, each beside the
-/// other (both to the tenth when they share a second), an en dash between
-/// ("0:06 – 0:09", "0:06.4 – 0:09.4"). The Techniques tab wrote "0:06 –
-/// 0:09", the marker menu "0:06.4 → 0:09.4", the note editor "Note across
-/// … → …".
-pub fn time_range_label(start_ms: i64, end_ms: i64) -> String {
-    format!(
-        "{} \u{2013} {}",
-        time_label_among(start_ms, std::iter::once(end_ms)),
-        time_label_among(end_ms, std::iter::once(start_ms))
+    clock(
+        ms,
+        off_the_second(ms) || others.any(|o| in_one_second(o, ms)),
     )
 }
 
-/// When a note or a technique marker is, as every place that names one
-/// reads it: its card in the Notes or Techniques tab, the lane's stack
-/// menu, the note editor's and the technique picker's titles, the marker's
-/// menu and its remove question. A point by its own time alone
-/// ([`time_label_among`] with no neighbours: to the tenth only off the
-/// whole second), a range as every range reads ([`time_range_label`]).
-/// Three notes at 0:00 read "0:00" in the list, "0:00.0" in the stack menu
-/// and "Note at 0:00.0" in the editor, which named them beside the take's
-/// other notes: a tenth added for a neighbour in the same second told
-/// nothing apart that the neighbour's own tenth did not.
+/// When a note or a technique marker is, as every place that names one alone
+/// reads it: the note editor's and the technique picker's titles, the
+/// marker's menu and its remove question. Its time is to the tenth only off
+/// the whole second; a range's ends are both, where either is or they share
+/// a second, an en dash between ("0:06 – 0:09", "0:06.4 – 0:09.0"). The
+/// marks of a list read theirs alike ([`MarkTimes`]).
 pub fn mark_time_label(start_ms: i64, end_ms: Option<i64>) -> String {
-    match end_ms {
-        Some(end) if is_mark_range(start_ms, end_ms) => time_range_label(start_ms, end),
-        _ => time_label_among(start_ms, std::iter::empty()),
+    MarkTimes::of([(start_ms, end_ms)]).label(start_ms, end_ms)
+}
+
+/// How the marks of one list (a card's in the Notes or Techniques tab, a
+/// lane's stack menu) read their times: every one to the tenth where one of
+/// them needs it. Each by itself, a list read "0:04.6", "0:05", "0:05.4",
+/// and which of two came first took a second look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MarkTimes {
+    tenths: bool,
+}
+
+impl MarkTimes {
+    /// Those of a list of `marks`, each its start and its end if it has one.
+    pub fn of(marks: impl IntoIterator<Item = (i64, Option<i64>)>) -> Self {
+        let needs_it = |(start, end): (i64, Option<i64>)| {
+            let end = end.filter(|_| is_mark_range(start, end));
+            off_the_second(start)
+                || end.is_some_and(|end| off_the_second(end) || in_one_second(start, end))
+        };
+        Self {
+            tenths: marks.into_iter().any(needs_it),
+        }
+    }
+
+    /// The time of the list's mark at `start_ms`, or from there to `end_ms`.
+    pub fn label(self, start_ms: i64, end_ms: Option<i64>) -> String {
+        let start = clock(start_ms, self.tenths);
+        match end_ms {
+            Some(end) if is_mark_range(start_ms, end_ms) => {
+                format!("{start} \u{2013} {}", clock(end, self.tenths))
+            }
+            _ => start,
+        }
     }
 }
 
@@ -449,17 +475,6 @@ pub fn minor_tick_xs(timeline_duration_ms: i64, start_ms: i64, width: f64) -> Ve
         }
     }
     xs
-}
-
-/// A ruler label: `m:ss` (`0:10`, `12:48`), `h:mm:ss` past an hour.
-pub fn ruler_label(ms: i64) -> String {
-    let s = ms.max(0) / 1000;
-    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
-    if h > 0 {
-        format!("{h}:{m:02}:{s:02}")
-    } else {
-        format!("{m}:{s:02}")
-    }
 }
 
 /// A line down at `x` over a box `height` tall, as the runs it is drawn in
@@ -997,11 +1012,14 @@ mod tests {
     // the marker menu "0:06.4 → 0:09.4", the note editor "… → …".
     #[test]
     fn a_range_reads_its_ends_as_times_do_an_en_dash_between() {
-        assert_eq!(time_range_label(6_000, 9_000), "0:06 \u{2013} 0:09");
-        assert_eq!(time_range_label(6_400, 9_400), "0:06.4 \u{2013} 0:09.4");
+        let range = |start, end| mark_time_label(start, Some(end));
+        assert_eq!(range(6_000, 9_000), "0:06 \u{2013} 0:09");
+        assert_eq!(range(6_400, 9_400), "0:06.4 \u{2013} 0:09.4");
         // Within one second: both to the tenth, so they read apart.
-        assert_eq!(time_range_label(6_000, 6_800), "0:06.0 \u{2013} 0:06.8");
-        assert_eq!(time_range_label(65_000, 70_000), "1:05 \u{2013} 1:10");
+        assert_eq!(range(6_000, 6_800), "0:06.0 \u{2013} 0:06.8");
+        assert_eq!(range(65_000, 70_000), "1:05 \u{2013} 1:10");
+        // Its two ends alike: this read "0:06.4 – 0:09".
+        assert_eq!(range(6_400, 9_000), "0:06.4 \u{2013} 0:09.0");
     }
 
     // A note's or a marker's time reads by itself alone: three notes at
@@ -1013,6 +1031,30 @@ mod tests {
         assert_eq!(mark_time_label(23_960, None), "0:23.9");
         assert_eq!(mark_time_label(6_000, Some(9_000)), "0:06 \u{2013} 0:09");
         assert_eq!(mark_time_label(6_000, Some(6_000)), "0:06", "no span");
+    }
+
+    // A list of notes read "0:04.6", "0:05", "0:05.4".
+    #[test]
+    fn the_times_of_one_list_have_their_tenths_alike() {
+        let read = |marks: &[(i64, Option<i64>)]| -> Vec<String> {
+            let times = MarkTimes::of(marks.iter().copied());
+            marks.iter().map(|&(s, e)| times.label(s, e)).collect()
+        };
+        assert_eq!(
+            read(&[(4_600, None), (5_000, None), (5_400, None)]),
+            ["0:04.6", "0:05.0", "0:05.4"]
+        );
+        // None to show, none shown; an end at its start is no range's.
+        assert_eq!(
+            read(&[(0, None), (0, None), (5_000, Some(5_000))]),
+            ["0:00", "0:00", "0:05"]
+        );
+        // A range's end counts as much.
+        assert_eq!(
+            read(&[(1_000, None), (2_000, Some(3_700))]),
+            ["0:01.0", "0:02.0 \u{2013} 0:03.7"]
+        );
+        assert!(read(&[]).is_empty());
     }
 
     // Its wording goes by the same test as its label: a stored end at the
@@ -1344,11 +1386,11 @@ mod tests {
 
     #[test]
     fn ruler_labels_read_minutes_and_seconds() {
-        assert_eq!(ruler_label(0), "0:00");
-        assert_eq!(ruler_label(10_000), "0:10");
-        assert_eq!(ruler_label(768_000), "12:48");
-        assert_eq!(ruler_label(3_723_000), "1:02:03");
-        assert_eq!(ruler_label(-5), "0:00");
+        assert_eq!(ruler_tick_label(0, 1000), "0:00");
+        assert_eq!(ruler_tick_label(10_000, 1000), "0:10");
+        assert_eq!(ruler_tick_label(768_000, 1000), "12:48");
+        assert_eq!(ruler_tick_label(3_723_000, 1000), "1:02:03");
+        assert_eq!(ruler_tick_label(-5, 1000), "0:00");
     }
 
     // Zoomed all the way in (a second across a 672 px arrange), the ruler
@@ -1407,10 +1449,10 @@ mod tests {
 
     #[test]
     fn format_clock_reads_minutes_and_seconds() {
-        assert_eq!(format_clock_ms(0), "00:00");
-        assert_eq!(format_clock_ms(-5), "00:00");
-        assert_eq!(format_clock_ms(61999), "01:01");
-        assert_eq!(format_clock_ms(6_000_000), "100:00");
+        assert_eq!(format_clock_ms(0), "0:00");
+        assert_eq!(format_clock_ms(-5), "0:00");
+        assert_eq!(format_clock_ms(61999), "1:01");
+        assert_eq!(format_clock_ms(6_000_000), "1:40:00");
     }
 
     #[test]

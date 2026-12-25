@@ -46,6 +46,7 @@ use iced::{
     mouse, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size, Subscription,
     Theme,
 };
+use vocara_model::util::format::format_clock;
 use vocara_services::media_player::{
     MediaKind, MediaPlayer, MediaPlayerFactory, PlayerState, VideoFrame, FULL_VOLUME,
 };
@@ -127,12 +128,6 @@ pub fn pause_while_play_blocked(
         return true;
     }
     false
-}
-
-/// Dart's `_fmt`: whole minutes, then the seconds padded to two digits.
-pub fn format_clock(d: Duration) -> String {
-    let s = d.as_secs();
-    format!("{}:{:02}", s / 60, s % 60)
 }
 
 /// The player bar's messages: Dart's callbacks.
