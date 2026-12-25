@@ -312,8 +312,9 @@ fn a_dragged_clip_ends_where_the_pointer_does_however_it_went() {
     assert_eq!(lane.messages, vec![Message::SelectClip("a".into())]);
 }
 
-// The view pages on under a held clip while the song plays: the clip stayed
-// where the pointer had left it on the timeline, out of sight.
+// The user scrolls or zooms the view under a held clip: the clip stayed
+// where the pointer had left it on the timeline, out of sight. (The view
+// does not follow the playhead meanwhile: `PlaybackController::hold_view`.)
 #[test]
 fn a_dragged_clip_stays_under_the_pointer_as_the_timeline_scrolls() {
     let track = clips_take(&[("a".into(), 4000)]);
@@ -335,6 +336,39 @@ fn a_dragged_clip_stays_under_the_pointer_as_the_timeline_scrolls() {
     // Once, not on every frame.
     assert_eq!(ui.run(paged(), [redraw(), redraw()]), []);
     assert_eq!(ui.run(paged(), [release()]), [Message::MoveCommit]);
+}
+
+// Escape let go of the selection and left the clip held, so a drag begun by
+// mistake could only be ended by dropping the clip somewhere.
+#[test]
+fn escape_puts_a_clip_being_dragged_back_where_it_was() {
+    use iced::event::Status;
+    use iced::keyboard::{key::Named, Key};
+    let escape = || iced_test::simulator::press_key(Key::Named(Named::Escape), None);
+    let mut lane = ClipLane::new(&[("a", 4000)]);
+    let at = clip_center(4000, 1000);
+    lane.ui.point_at(at);
+    lane.run([press(), lane.by(at, 30.0), lane.by(at, 80.0), escape()]);
+    assert_eq!(lane.start("a"), 4000);
+    assert_eq!(
+        lane.commits, 1,
+        "the model moved: what it holds now is saved"
+    );
+    // Held no more.
+    lane.run([lane.by(at, 120.0), release()]);
+    assert_eq!(lane.start("a"), 4000);
+    assert_eq!(lane.commits, 1);
+
+    // The key is the drag's then, not the page's (which lets go of the
+    // selected clip on it); over a clip only pressed it is the page's.
+    let track = clips_take(&[("a".into(), 4000)]);
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), WINDOW, row_of(&track));
+    ui.point_at(at);
+    assert_eq!(ui.simulate([press(), escape()])[1], Status::Ignored);
+    let _ = ui.simulate([release(), press()]);
+    let drag = lane.by(at, 30.0);
+    ui.point_at(Point::new(at.x + 30.0, at.y));
+    assert_eq!(ui.simulate([drag, escape()])[1], Status::Captured);
 }
 
 #[test]

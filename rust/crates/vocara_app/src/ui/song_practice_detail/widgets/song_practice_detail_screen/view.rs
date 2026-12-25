@@ -549,7 +549,7 @@ impl SongPracticeDetailScreen {
             .height(Length::Fill)
             .style(fill(Studio::BACKGROUND));
         // The loop band is each row's (see `banded`), as its playhead is.
-        column![ruler, lanes, self.scrollbar(practice, dur, view_start)].into()
+        holds_view(column![ruler, lanes, self.scrollbar(practice, dur, view_start)].into())
     }
 
     /// The `ListView` of lanes: the backing, the vocal takes, the FX buses
@@ -1788,6 +1788,28 @@ pub(super) fn wheel_pan_ms(x: f32, y: f32, shift: bool, width: f32, span: i64) -
     Some(round_to_i64(
         f64::from(delta) / f64::from(width) * span as f64,
     ))
+}
+
+/// Reports a press on the timeline, right of the track headers, and its
+/// release wherever it is ([`Message::HoldView`]): after what was pressed has
+/// had them, so a clip let go of is where it was held as the view moves on.
+fn holds_view(content: Element<'_, Message>) -> Element<'_, Message> {
+    Wrap::<Message, bool>::new(
+        content,
+        Box::new(|held, event, bounds, cursor, shell| {
+            let now = match event {
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => cursor
+                    .position_over(bounds)
+                    .is_some_and(|p| p.x >= bounds.x + TRACK_HEADER_W + TIMELINE_H_MARGIN),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => false,
+                _ => return,
+            };
+            if std::mem::replace(held, now) != now {
+                shell.publish(Message::HoldView(now));
+            }
+        }),
+    )
+    .into()
 }
 
 /// The `Listener` over the lane list: pans the viewport by a two-finger

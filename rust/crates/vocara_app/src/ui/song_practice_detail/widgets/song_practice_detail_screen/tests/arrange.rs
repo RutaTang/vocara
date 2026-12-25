@@ -2161,3 +2161,84 @@ fn a_bar_reaches_whatever_the_inspector_cuts_at_any_height() {
         }
     }
 }
+
+/// The engine played on to `ms`, and what the page does about it.
+fn plays_to(h: &mut Harness, ms: u64) {
+    h.vm().playback().engine().seek(Duration::from_millis(ms));
+    let fx = h.screen.vm.playback_do(|p, host| {
+        p.drain_engine_events(host);
+    });
+    let mut step = Step::new();
+    h.screen.absorb(fx, &mut step);
+    h.absorb(step);
+}
+
+// Lining a clip up by ear while the song plays: held still, it jumped a page
+// on as the view followed the playhead, and letting go saved it there. The
+// view waits for the release.
+#[test]
+fn a_clip_held_still_stays_where_it_is_while_the_song_plays_on() {
+    use live_ui::{move_to, press, redraw, release};
+
+    let mut p = practice(vec![AudioTrack {
+        clips: Vec::new(),
+        ..take("t1", "Take 1")
+    }
+    .with_audio("/pool/t1.wav", 0, 6000, Vec::new())]);
+    p.accompaniment = Some(Arc::new(backing()));
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    // A sixth of the timeline in view, 11.5 s, playing.
+    let zoomed = h
+        .screen
+        .vm
+        .playback_do(|p, host| p.zoom_timeline(host, 1.0 / 6.0));
+    let mut step = Step::new();
+    h.screen.absorb(zoomed, &mut step);
+    h.absorb(step);
+    h.send(Message::Transport(
+        detail_transport_bar::Message::TogglePlay,
+    ));
+    plays_to(&mut h, 7_000);
+    let start = |h: &Harness| h.track("t1").clips[0].start_ms;
+    let view = |h: &Harness| h.vm().with_playback(|p, host| p.view_start_ms(host));
+    assert_eq!((start(&h), view(&h)), (0, 0));
+    let y = header_label(&h, "Take 1").center_y();
+    let headers = h.find("Vocal takes").expect("the section").bounds().x - 14.0;
+    let x = headers + track_row::TRACK_HEADER_W + 60.0;
+    let mut ui = LiveUi::new(h.size);
+    let run = |h: &mut Harness, ui: &mut LiveUi, events: Vec<IcedEvent>| {
+        for event in events {
+            let sent = ui.run(h.screen.view(), [event]);
+            h.feed(sent);
+        }
+    };
+    run(
+        &mut h,
+        &mut ui,
+        vec![move_to(x, y), press(), move_to(x + 6.0, y)],
+    );
+    let nudged = start(&h);
+    assert!((50..200).contains(&nudged), "6 px: {nudged} ms");
+    plays_to(&mut h, 10_500);
+    run(&mut h, &mut ui, vec![redraw()]);
+    assert_eq!((start(&h), view(&h)), (nudged, 0), "held");
+    run(&mut h, &mut ui, vec![release()]);
+    assert_eq!(view(&h), 10_500 - 1_150, "the page it waited with");
+    run(&mut h, &mut ui, vec![redraw()]);
+    h.settle();
+    assert_eq!(h.repo.stored().vocal_tracks[0].clips[0].start_ms, nudged);
+
+    // A fader held in a track's header holds no part of the timeline.
+    let name = header_label(&h, "Take 1");
+    run(
+        &mut h,
+        &mut ui,
+        vec![move_to(name.center_x(), name.center_y()), press()],
+    );
+    plays_to(&mut h, 20_000);
+    assert_eq!(view(&h), 20_000 - 1_150);
+    run(&mut h, &mut ui, vec![release()]);
+}

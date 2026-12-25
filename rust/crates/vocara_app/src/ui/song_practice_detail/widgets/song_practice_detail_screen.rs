@@ -395,6 +395,10 @@ pub enum Message {
     /// A horizontal swipe over the lanes, or the scrollbar's thumb dragged:
     /// pan the view by this many ms (`vm.playback.panView`).
     PanView(i64),
+    /// The pointer took hold of something on the timeline, or let go of it:
+    /// the view follows the playhead no further meanwhile
+    /// (`PlaybackController::hold_view`).
+    HoldView(bool),
     /// Cmd+wheel or a trackpad's pinch over the lanes: zoom the view by
     /// `factor`, keeping the time `anchor` across it (0 its left edge, 1
     /// its right) in place.

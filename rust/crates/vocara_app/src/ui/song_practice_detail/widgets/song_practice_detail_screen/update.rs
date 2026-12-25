@@ -159,6 +159,10 @@ impl SongPracticeDetailScreen {
                 let fx = self.vm.playback_do(|p, h| p.pan_view(h, delta));
                 self.absorb(fx, &mut step);
             }
+            Message::HoldView(held) => {
+                let fx = self.vm.playback_do(|p, h| p.hold_view(h, held));
+                self.absorb(fx, &mut step);
+            }
             Message::ZoomView { factor, anchor } => {
                 let fx = self
                     .vm

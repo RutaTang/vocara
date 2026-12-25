@@ -571,11 +571,12 @@ fn a_dragged_range_starts_where_it_was_pressed() {
     }
 }
 
-// The playhead reaching the window's end, follow-cursor pages the view on
-// under a held button. A drag's range keeps the time it was pressed at, and
-// its end goes with the timeline to what lies under the pointer now, where
-// the next move took it before; a click adds its note at the time it was
-// pressed on, not the one a page later that lies there on its release.
+// The user scrolls the view under a held button (it does not follow the
+// playhead meanwhile: `PlaybackController::hold_view`). A drag's range keeps
+// the time it was pressed at, and its end goes with the timeline to what
+// lies under the pointer now, where the next move took it before; a click
+// adds its note at the time it was pressed on, not the one a page later that
+// lies there on its release.
 #[test]
 fn a_page_flip_under_a_held_button_keeps_the_time_that_was_pressed() {
     let t = track(0, 60000);

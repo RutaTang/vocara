@@ -289,6 +289,51 @@ fn the_recording_clock_follows_the_cursor_too() {
     assert_eq!(c.position(), ms(span - 1));
 }
 
+// What is held on the timeline stays under the pointer, so a view that paged
+// on took a clip held still a page along, and its release saved it there.
+#[test]
+fn the_view_waits_while_the_timeline_is_held_and_then_catches_up_once() {
+    let (mut c, engine, h) = controller(300_000);
+    c.zoom_timeline(&h, 0.1);
+    let span = span_of(&c, &h);
+    c.hold_view(&h, true);
+    engine.emit_position(ms(span - 1));
+    c.drain_engine_events(&h);
+    engine.emit_position(ms(span * 2));
+    c.drain_engine_events(&h);
+    assert_eq!(c.view_start_ms(&h), 0, "held");
+    assert_eq!(c.position(), ms(span * 2), "the playhead plays on");
+    let layouts = c.viewport_revision();
+    c.hold_view(&h, false);
+    let page = i64::try_from(span * 2 - span / 10).unwrap();
+    assert_eq!(c.view_start_ms(&h), page, "caught up");
+    assert_eq!(c.viewport_revision(), layouts + 1);
+
+    // The user's own scroll moves it, and no page is owed for that.
+    c.hold_view(&h, true);
+    c.pan_view(&h, -5_000);
+    let panned = c.view_start_ms(&h);
+    assert_eq!(panned, page - 5_000);
+    c.hold_view(&h, false);
+    assert_eq!(c.view_start_ms(&h), panned);
+}
+
+// A fit-all view steps out ahead of a take that runs past the timeline's end,
+// which moves what is held under the pointer as a page does.
+#[test]
+fn a_take_running_past_the_timeline_end_waits_for_what_is_held_too() {
+    let (mut c, _engine, mut h) = controller(20_000);
+    h.recording = true;
+    c.set_recording_position(&h, ms(19_000));
+    c.hold_view(&h, true);
+    c.set_recording_position(&h, ms(26_000));
+    assert_eq!(c.view_span_ms(&h), 20_000, "held");
+    let layouts = c.viewport_revision();
+    c.hold_view(&h, false);
+    assert_eq!(c.view_span_ms(&h), 30_000);
+    assert_eq!(c.viewport_revision(), layouts + 1);
+}
+
 #[test]
 fn a_recording_that_stays_inside_the_window_does_not_scroll_it() {
     let (mut c, _engine, mut h) = controller(300_000);

@@ -35,6 +35,7 @@
 //!   ([`Message::ClipMoveLive`]), and the release commits
 //!   ([`Message::MoveCommit`]). (Dart swallowed the movement that won the
 //!   drag, `DragStartBehavior.start`: a quick drag's first is most of it.)
+//!   Escape puts the clip back where it was, and commits that.
 //!   A press that does not drag is a tap (released
 //!   within the 18 px tap slop): it selects the clip, opens the note, or
 //!   selects the lane. Only the primary button: a two-finger trackpad swipe
@@ -95,8 +96,8 @@ use iced::widget::{
     stack, Space,
 };
 use iced::{
-    mouse, touch, widget, window, Border, Color, Element, Event, Length, Padding, Point, Rectangle,
-    Renderer, Shadow, Size, Theme, Vector,
+    keyboard, mouse, touch, widget, window, Border, Color, Element, Event, Length, Padding, Point,
+    Rectangle, Renderer, Shadow, Size, Theme, Vector,
 };
 use vocara_model::models::audio_track::{AudioClip, AudioTrack};
 use vocara_model::models::fx_bus::{FxBus, BUS_COLOR};
@@ -1227,6 +1228,18 @@ impl LaneState {
                 }
                 if press.at.distance(p) > TAP_SLOP {
                     press.tap = false;
+                }
+            }
+            // Escape puts a clip held back where it was. (It let go of the
+            // selection, the clip still held.)
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                ..
+            }) if !shell.is_event_captured() => {
+                if let Some(mut drag) = self.drag.take() {
+                    drag.follow(drag.from_ms, shell);
+                    shell.publish(Message::MoveCommit);
+                    shell.capture_event();
                 }
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {

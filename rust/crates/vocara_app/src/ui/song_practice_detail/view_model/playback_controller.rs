@@ -117,6 +117,17 @@ struct Ending {
     until: Duration,
 }
 
+/// The pointer holds something of the timeline (a clip, a note's range, a
+/// loop edge), and the view with it ([`PlaybackController::hold_view`]).
+#[derive(Debug, Clone, Copy)]
+struct ViewHold {
+    /// Where the playhead was when it took hold: how far the extent reaches
+    /// while a take runs past the timeline's end.
+    head: Duration,
+    /// Whether the view would have paged on since.
+    owed: bool,
+}
+
 /// Transport, seek, loop/cycle region, the master-clock playhead, and
 /// timeline zoom / viewport pan / follow-cursor for the song detail screen.
 /// Owns the engine's position/playing stream subscriptions; does NOT own the
@@ -182,6 +193,9 @@ pub struct PlaybackController {
     view_start_ms: i64,
 
     follow_cursor: bool,
+
+    /// Set while the pointer holds something of the timeline.
+    view_hold: Option<ViewHold>,
 }
 
 impl fmt::Debug for PlaybackController {
@@ -235,6 +249,7 @@ impl PlaybackController {
             view_span_ms: 0,
             view_start_ms: 0,
             follow_cursor: true,
+            view_hold: None,
         }
     }
 
@@ -500,7 +515,7 @@ impl PlaybackController {
         // head and its forming waveform off the window, with nowhere to scroll
         // after them. While recording, the position is the record head.
         if host.is_recording() {
-            let head = in_milliseconds(self.position);
+            let head = in_milliseconds(self.view_hold.map_or(self.position, |hold| hold.head));
             if head > c {
                 c = (head / RECORD_REACH_STEP_MS + 1) * RECORD_REACH_STEP_MS;
             }
@@ -711,8 +726,37 @@ impl PlaybackController {
         if next == self.view_start_ms {
             return;
         }
+        if let Some(hold) = &mut self.view_hold {
+            hold.owed = true;
+            return;
+        }
         self.view_start_ms = next;
         self.viewport_changed();
+    }
+
+    /// Keeps the view from following the playhead while the pointer holds
+    /// something of the timeline, and lets it catch up once it lets go. What
+    /// is held stays under the pointer, so a clip held still while the song
+    /// played jumped a page on with the view, and was saved there. The
+    /// user's own scroll and zoom still move the view, and what is held.
+    pub fn hold_view(&mut self, host: &dyn PlaybackHost, held: bool) {
+        if held {
+            self.view_hold = Some(ViewHold {
+                head: self.position,
+                owed: false,
+            });
+            return;
+        }
+        let extent = self.extent_ms(host);
+        let Some(hold) = self.view_hold.take() else {
+            return;
+        };
+        if self.extent_ms(host) != extent {
+            self.viewport_changed();
+        }
+        if hold.owed {
+            self.maybe_follow_cursor(host, in_milliseconds(self.position));
+        }
     }
 
     /// Defaults the play region to the song's length (the last clip played,
