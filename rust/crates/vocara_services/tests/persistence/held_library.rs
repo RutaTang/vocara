@@ -555,13 +555,14 @@ fn whatever_an_index_still_has_of_a_damaged_row_is_put_back() {
         let back = repairs.changed.iter().all(|row| row.can_be_put_back());
         assert!(back, "{what}: {:?}", repairs.changed);
         // What it asks next is about files at most.
-        while let RepairOutcome::Asks {
-            repairs: more,
-            mended,
-        } = p.repair_library(Some(&repairs)).unwrap()
-        {
+        loop {
+            let (mended, more) = match p.repair_library(Some(&repairs)).unwrap() {
+                RepairOutcome::Asks { repairs, mended } => (mended, Some(repairs)),
+                RepairOutcome::Finished(report) => (report.mended, None),
+            };
             let lacks = mended.is_some_and(|mended| mended.may_lack);
             assert!(!lacks, "{what}: put back, and called missing");
+            let Some(more) = more else { break };
             assert_eq!((more.removals(), more.cleared), (0, 0), "{what}: {more:?}");
             repairs = more;
         }
@@ -935,6 +936,29 @@ fn a_wrong_letter_stops_neither_a_mend_nor_a_migration() {
         assert_eq!(p.take_trouble(), None, "{what}");
         assert!(moved(&library).is_empty() && !library.is_held(), "{what}");
     }
+}
+
+#[test]
+fn a_wrong_letter_in_an_id_does_not_keep_other_rows_from_being_put_back() {
+    let mut library = Library::of_everything();
+    let whole = boot(library.root());
+    let rows = all_rows(&whole);
+    whole.close().unwrap();
+    library.healthy = library.file();
+    let take = "SELECT MIN(rowid) FROM tracks WHERE kind = 'accompaniment'";
+    let moved_away = format!("UPDATE tracks SET practice_id = 'x' WHERE rowid = ({take})");
+    change_the_table_alone(&library, "tracks", &moved_away);
+    let damaged = library.file();
+    let healthy = std::mem::replace(&mut library.healthy, damaged);
+    let song = library.read("SELECT CAST(MAX(rowid) AS TEXT) FROM practices");
+    misspell(&library, "practices", "id", song.parse().unwrap());
+    library.healthy = healthy;
+    let p = boot(library.root());
+    let repairs = asked(&p);
+    assert_eq!(repairs.changed.len(), 2, "{repairs:?}");
+    let agreed = p.repair_library(Some(&repairs)).unwrap();
+    assert!(matches!(agreed, RepairOutcome::Finished(_)), "{agreed:?}");
+    assert_eq!(all_rows(&p), rows);
 }
 
 // Whatever its asset's row says of itself, the clip is in use.
