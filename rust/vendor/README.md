@@ -208,6 +208,11 @@ comments) and the files named below; `LICENSE` is the upstream project's
   without a face of that very weight for any other font that has one, so a
   label in Inter Medium, which has no ♯, took it from a monospaced font
   ("F ♯ 3").
+  A line of both directions wraps before a word that begins a run of the
+  other one (`ShapeLine::wrap_before_span`, `src/shape.rs`), at the last
+  space or the last break between two words of a run before it: upstream
+  wraps only between the words of one run, so that word stuck out of its
+  line by all of its length.
 
 Moving to a new cosmic-text release: carry the marked lines over (or drop
 the patch if upstream comes to take a face's variation coordinates and to

@@ -1200,6 +1200,107 @@ impl ShapeLine {
         lines
     }
 
+    /// vocara: takes what a line holds to `visual_lines` before the first
+    /// word of a span that has no room after it, all but the end of a word
+    /// that goes on in that span (a quote, the bracket around a word of the
+    /// other direction), if that leaves the word its `room`. Upstream wraps
+    /// only between the words of one span: that first word stayed on the
+    /// line, past its width.
+    fn wrap_before_span(
+        &self,
+        line: &mut VisualLine,
+        visual_lines: &mut Vec<VisualLine>,
+        cached_visual_lines: &mut Vec<VisualLine>,
+        font_size: f32,
+        room: Option<f32>,
+    ) {
+        if line.ranges.is_empty() {
+            return;
+        }
+        let mut next = cached_visual_lines.pop().unwrap_or_default();
+        // From the end of the line back to where it may break: at a space,
+        // or between two words of one span.
+        for r in (0..line.ranges.len()).rev() {
+            let (span_index, start, end) = line.ranges[r];
+            let span = &self.spans[span_index];
+            let words = start.0..end.0 + usize::from(end.1 != 0);
+            // The words in the order they are read; only a line's first word
+            // may have begun on the line before.
+            let forward = self.rtl == span.level.is_rtl();
+            let nth_last = |n: usize| {
+                if forward {
+                    words.end - 1 - n
+                } else {
+                    words.start + n
+                }
+            };
+            let without_last = |n: usize| {
+                if forward {
+                    (span_index, start, (end.0 - n, 0))
+                } else {
+                    (span_index, (start.0 + n, 0), end)
+                }
+            };
+            let blank = span.words[nth_last(0)].blank;
+            if !blank && words.len() < 2 {
+                continue;
+            }
+            let after = line.ranges.split_off(r);
+            let taken = if blank {
+                1
+            } else {
+                let last = nth_last(0);
+                next.ranges.push((span_index, (last, 0), (last + 1, 0)));
+                1 + usize::from(span.words[nth_last(1)].blank)
+            };
+            next.ranges.extend_from_slice(&after[1..]);
+            if words.len() > taken {
+                line.ranges.push(without_last(taken));
+            }
+            break;
+        }
+        self.measure(line, font_size);
+        self.measure(&mut next, font_size);
+        let whole = mem::replace(line, next);
+        if !whole.ranges.is_empty() {
+            visual_lines.push(whole);
+        }
+        // The word's own beginning leaves no room for the rest of it.
+        if room.is_some_and(|room| line.w > room) && !line.ranges.is_empty() {
+            let next = cached_visual_lines.pop().unwrap_or_default();
+            visual_lines.push(mem::replace(line, next));
+        }
+    }
+
+    /// vocara: a line's width and its spaces, added up as a line's words are
+    /// as it is filled.
+    fn measure(&self, line: &mut VisualLine, font_size: f32) {
+        (line.w, line.spaces) = (0., 0);
+        for &(span_index, start, end) in &line.ranges {
+            let span = &self.spans[span_index];
+            let mut width = 0.;
+            let mut add = |i: usize| {
+                let word = &span.words[i];
+                let from = if i == start.0 { start.1 } else { 0 };
+                let to = if i == end.0 { end.1 } else { word.glyphs.len() };
+                width += if (from, to) == (0, word.glyphs.len()) {
+                    word.width(font_size)
+                } else {
+                    let glyphs = &word.glyphs[from..to];
+                    glyphs.iter().map(|glyph| glyph.width(font_size)).sum()
+                };
+                line.spaces += u32::from(word.blank);
+            };
+            let words = start.0..end.0 + usize::from(end.1 != 0);
+            if self.rtl == span.level.is_rtl() {
+                words.for_each(&mut add);
+            } else {
+                words.rev().for_each(&mut add);
+            }
+            line.w += width;
+        }
+    }
+
     pub fn layout_to_buffer(
         &self,
         scratch: &mut ShapeBuffer,
@@ -1388,6 +1489,15 @@ impl ShapeLine {
                                 visual_lines.push(current_visual_line);
                                 current_visual_line = cached_visual_lines.pop().unwrap_or_default();
                                 number_of_blanks = 0;
+                            } else {
+                                // vocara: the first word of its span, after others.
+                                self.wrap_before_span(
+                                    &mut current_visual_line,
+                                    &mut visual_lines,
+                                    &mut cached_visual_lines,
+                                    font_size,
+                                    width_opt.map(|width| width - word_width),
+                                );
                             }
 
                             if word.blank {
@@ -1509,6 +1619,15 @@ impl ShapeLine {
                                 visual_lines.push(current_visual_line);
                                 current_visual_line = cached_visual_lines.pop().unwrap_or_default();
                                 number_of_blanks = 0;
+                            } else {
+                                // vocara: the first word of its span, after others.
+                                self.wrap_before_span(
+                                    &mut current_visual_line,
+                                    &mut visual_lines,
+                                    &mut cached_visual_lines,
+                                    font_size,
+                                    width_opt.map(|width| width - word_width),
+                                );
                             }
 
                             if word.blank {
