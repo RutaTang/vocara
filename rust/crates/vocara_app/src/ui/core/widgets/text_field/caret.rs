@@ -57,6 +57,12 @@ pub use crate::ui::core::scale_factor::{scale_factor, set_scale_factor};
 /// How far left of the text's box a caret before its first letter reaches.
 pub const LEFT_OVERHANG: f32 = WIDTH / 2.0;
 
+/// How far short of its line's width the place after its last letter may
+/// come out: one is summed letter by letter, the other word by word, in
+/// `f32`, and they part by up to 0.0002 px in a line of some words, by more
+/// in a longer one. No letter is this thin.
+const EPSILON: f32 = 0.1;
+
 /// The caret's rectangle, in the text's own coordinates, for a caret at the
 /// glyph edge `x` of a line `line_width` wide, from `line_top`,
 /// `line_height` tall, whose left edge may reach `max_x` at most (the wider
@@ -67,7 +73,7 @@ pub const LEFT_OVERHANG: f32 = WIDTH / 2.0;
 /// from its edges, so the caret is centred, filling the two pixels between
 /// the stems of "ll".
 pub fn rect(x: f32, line_width: f32, line_top: f32, line_height: f32, max_x: f32) -> Rectangle {
-    let after_the_last = x > 0.0 && x >= line_width;
+    let after_the_last = x > 0.0 && x >= line_width - EPSILON;
     let left = if after_the_last { x } else { x - WIDTH / 2.0 };
     Rectangle {
         x: left.min(max_x.max(0.0)),

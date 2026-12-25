@@ -289,6 +289,106 @@ fn the_caret_is_two_pixels_wide_a_pixel_taller_each_way_and_after_the_last_lette
     caret::set_scale_factor(1.0);
 }
 
+/// The place after a text's last letter, summed letter by letter, comes out
+/// up to 0.0002 px short of the line's width, summed word by word, in about
+/// half of the texts of some words at 12 px: the caret took that place for
+/// one between two letters, and covered a pixel of the last one. At the end
+/// of a text it starts at the edge, whatever the text, at each size a field
+/// is set in.
+#[test]
+fn the_caret_starts_at_the_end_of_any_text() {
+    fn placed<'a>(field: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
+        container(field)
+            .width(660)
+            .padding(Padding {
+                top: 20.0,
+                left: 20.0,
+                ..Padding::ZERO
+            })
+            .into()
+    }
+    let one_line = |text: &str, size: f32| {
+        placed(
+            text_input("", text)
+                .on_input(Msg::Input)
+                .size(size)
+                .line_height(1.0)
+                .padding(theme::FIELD_PADDING)
+                .caret_color(Studio::ACCENT),
+        )
+    };
+    fn lines(content: &Content, size: f32) -> Element<'_, Msg> {
+        placed(
+            text_editor(content)
+                .on_action(Msg::Edit)
+                .size(size)
+                .line_height(1.0)
+                .padding(theme::FIELD_PADDING)
+                .caret_color(Studio::ACCENT),
+        )
+    }
+    let modifiers = |held| Event::Keyboard(keyboard::Event::ModifiersChanged(held));
+    let to_the_end = [
+        modifiers(keyboard::Modifiers::COMMAND),
+        key(Named::ArrowDown),
+        key(Named::ArrowRight),
+        modifiers(keyboard::Modifiers::default()),
+    ];
+    // On half pixels, a caret 1 px left of the edge is two of them off.
+    caret::set_scale_factor(2.0);
+    let mut wrong = Vec::new();
+    for size in [12.0, 13.0, 14.0] {
+        for text in [
+            "drill",
+            "Take 12 copy",
+            "Until all is still",
+            "Hold the last note until all is still",
+            "Lead vocal, second verse, warmer and closer to the mic",
+            "Keep the jaw loose, let the breath go first, then the tone, and count to four",
+        ] {
+            for multi_line in [false, true] {
+                let mut window = Window::new(Size::new(700.0, 80.0));
+                window.scale = 2.0;
+                let mut content = Content::with_text(text);
+                let t0 = tick();
+                let at = Point::new(TEXT_X + 5.0, MIDDLE);
+                let mut frame = |window: &mut Window, events: &[Event], now: Instant| {
+                    if multi_line {
+                        for message in window.run(lines(&content, size), at, events, now).0 {
+                            if let Msg::Edit(action) = message {
+                                content.perform(action);
+                            }
+                        }
+                    } else {
+                        window.run(one_line(text, size), at, events, now);
+                    }
+                };
+                frame(&mut window, &click(), t0);
+                frame(&mut window, &to_the_end, t0 + 1000 * MS);
+                // The first of its pixels, on a row through the line.
+                let row = |window: &Window| -> Vec<Color> {
+                    let y = (MIDDLE * 2.0) as u32;
+                    (0..1400).map(|x| window.pixel(x, y)).collect()
+                };
+                frame(&mut window, &[], t0 + 1100 * MS);
+                let shown = row(&window);
+                frame(&mut window, &[], t0 + 1600 * MS);
+                let hidden = row(&window);
+                let caret = (0..1400).find(|&x| shown[x] != hidden[x]).expect("a caret");
+                let end = laid(&spec(text, size, font::REGULAR), f32::INFINITY)
+                    .min_bounds
+                    .width;
+                // On the whole pixel nearest to it: either one from a half.
+                if (caret as f32 - (TEXT_X + end) * 2.0).abs() > 0.51 {
+                    wrong.push((text, size, multi_line));
+                }
+            }
+        }
+    }
+    caret::set_scale_factor(1.0);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Two device pixels left of the glyph edge, the caret at the end of
 /// "drill" covered all of its last "l" at 1x, and the text read "dril"; at
 /// the start of "lamp" it covered the "l" at 1x and 2x. A field, and a
