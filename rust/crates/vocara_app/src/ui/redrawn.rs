@@ -141,11 +141,15 @@ pub(crate) fn drawn_anew(frames: &mut Frames) -> Vec<Rectangle> {
 
 #[cfg(test)]
 mod tests {
+    use iced::advanced::text::Alignment;
+    use iced::alignment::Vertical;
     use iced::time::Instant;
-    use iced::widget::{column, container, row, Space};
-    use iced::{Color, Element, Length, Pixels, Shadow, Vector};
+    use iced::widget::text_editor::{self, Action, Edit};
+    use iced::widget::{canvas, column, container, row, text, Space};
+    use iced::{mouse, Color, Element, Length, Pixels, Shadow, Theme, Vector};
 
     use super::*;
+    use crate::ui::core::theme::{type_scale, Studio};
     use crate::ui::core::widgets::animated::testing::MS;
     use crate::ui::core::widgets::opacity_layer::opacity_layer;
     use crate::ui::core::widgets::studio_hint::spinner;
@@ -235,6 +239,112 @@ mod tests {
             surface.draw(&mut frames);
             frames.shoot();
             assert_eq!(surface.unlike(frames.pixels()), None, "{label} at {down}");
+        }
+    }
+
+    /// Draws each of `views` over the one before it, where they differ, and
+    /// checks that the window shows what it would drawn whole.
+    fn shows_each_as_drawn_whole<'a>(what: &str, views: impl IntoIterator<Item = Element<'a, ()>>) {
+        let mut frames = Frames::new(SIZE);
+        let mut surface = Surface::new(SIZE);
+        let at = Instant::now();
+        for (i, view) in views.into_iter().enumerate() {
+            frames.record(view, at);
+            surface.draw(&mut frames);
+            frames.shoot();
+            assert_eq!(surface.unlike(frames.pixels()), None, "{what}, frame {i}");
+        }
+    }
+
+    // In a line as tall as its letters a "g" shades the row under the line's
+    // box. Drawn again within that box alone, a label was painted over what
+    // was left of it there, darker at every change.
+    #[test]
+    fn a_label_drawn_again_is_not_drawn_over_itself() {
+        let label = |color: Color, down: f32| {
+            let label = text("Analyzing…")
+                .size(type_scale::AXIS)
+                .line_height(1.0)
+                .color(color);
+            column![Space::new().height(down), label].into()
+        };
+        for down in [10.0, 10.25, 10.5, 10.75] {
+            let colors = [Studio::TEXT_FAINT, Color::WHITE, Studio::TEXT_FAINT];
+            shows_each_as_drawn_whole(
+                &format!("down {down}"),
+                colors.map(|color| label(color, down)),
+            );
+        }
+    }
+
+    /// A text in the middle of a canvas.
+    struct Centered(&'static str, Alignment, Vertical);
+
+    impl canvas::Program<()> for Centered {
+        type State = ();
+
+        fn draw(
+            &self,
+            _: &(),
+            renderer: &Renderer,
+            _: &Theme,
+            bounds: Rectangle,
+            _: mouse::Cursor,
+        ) -> Vec<canvas::Geometry> {
+            let mut frame = canvas::Frame::new(renderer, bounds.size());
+            frame.fill_text(canvas::Text {
+                content: self.0.into(),
+                position: frame.center(),
+                color: Color::WHITE,
+                align_x: self.1,
+                align_y: self.2,
+                ..canvas::Text::default()
+            });
+            vec![frame.into_geometry()]
+        }
+    }
+
+    // Only what lies right of and under the point a text is set at was drawn
+    // again, whatever side of it the text is on.
+    #[test]
+    fn a_canvas_text_that_changes_leaves_nothing_of_itself_behind() {
+        for x in [Alignment::Left, Alignment::Center, Alignment::Right] {
+            for y in [Vertical::Top, Vertical::Center, Vertical::Bottom] {
+                shows_each_as_drawn_whole(
+                    &format!("{x:?} {y:?}"),
+                    ["going", "7", "going"].map(|content| {
+                        canvas(Centered(content, x, y))
+                            .width(300)
+                            .height(200)
+                            .into()
+                    }),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_field_typed_in_is_not_drawn_over_itself() {
+        for down in [10.0, 10.25, 10.5, 10.75] {
+            let mut content = text_editor::Content::<Renderer>::new();
+            let mut frames = Frames::new(SIZE);
+            let mut surface = Surface::new(SIZE);
+            for letter in "gyg jq".chars() {
+                content.perform(Action::Edit(Edit::Insert(letter)));
+                let field = iced::widget::text_editor(&content)
+                    .size(type_scale::AXIS)
+                    .line_height(1.0)
+                    .padding(0);
+                let view: Element<'_, ()> = column![Space::new().height(down), field].into();
+                frames.record(view, Instant::now());
+                surface.draw(&mut frames);
+                frames.shoot();
+                assert_eq!(
+                    surface.unlike(frames.pixels()),
+                    None,
+                    "{letter}, down {down}"
+                );
+            }
         }
     }
 }

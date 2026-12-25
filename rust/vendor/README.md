@@ -38,28 +38,29 @@ comments) and the files named below; `LICENSE` is the upstream project's
   before it in the layer had left, so a label after a text editor taller
   than its box (a prose field in a scroll view) was not drawn. It also
   draws an editor's text through the mask set to its clip wherever its
-  lines lie past the clip (`src/text.rs`' `editor_extent`: each line in
-  view, across its glyphs), as wgpu clips every text: upstream drew it
+  letters reach past the clip, as wgpu clips every text: upstream drew it
   unmasked when the editor's bounds lay within the clip, but an editor
   draws past them (the part of a line scrolled out above that is still in
   view), which drew across a scrolled prose field's border and caption.
-  An editor whose lines lie inside its clip (most: the clip is its own
-  box) draws unmasked, as upstream's did, sparing a window-sized fill of
-  the mask for each editor on each draw. And a frame draws only what
-  changed (`src/layer.rs`): upstream takes every raw text, every canvas
-  drawn without a cache and every effect's layer for changed, and a raw
-  text's place for its whole clip, so that any frame of the app drew nearly
-  the whole window. Raw texts are compared by their buffer, uncached
-  canvases by what they draw, a group by its layers (`same_text`,
-  `Layer::damage_all`), and a raw text takes up its glyphs' box
-  (`src/text.rs`' `ink_bounds`), inside its own clip, which upstream did
-  not hold it to: a label longer than its box ran on past it. With so
-  little drawn again, what upstream's damage leaves out would show: a
-  quad's shadow (`src/engine.rs`' `shadowed`; it was drawn past the clip
-  too), a stroke's outer half (`src/primitive.rs`) and the pixels the
-  damage's edge cuts (`src/lib.rs`, out to whole ones). `Item` and the
-  `tiny_skia` crate are exported for the app's tests of it
-  (`ui/redrawn.rs`).
+  And a frame draws only what changed (`src/layer.rs`): upstream takes
+  every raw text, every canvas drawn without a cache and every effect's
+  layer for changed, and a raw text's place for its whole clip, so that
+  any frame of the app drew nearly the whole window. Raw texts are
+  compared by their buffer, uncached canvases by what they draw, a group
+  by its layers (`same_text`, `Layer::damage_all`), and a raw text takes
+  up its glyphs' box (`src/text.rs`' `ink_bounds`), inside its own clip,
+  which upstream did not hold it to: a label longer than its box ran on
+  past it. A paragraph's and an editor's text take up theirs too, where
+  upstream took their lines' box: a letter shades beside it (a "g" under a
+  line as tall as its letters), and that was painted over itself, darker
+  at every change. And a canvas's text that ends or is centered at its
+  point is drawn again on that side of it too (`text_bounds`), where
+  upstream left what it had shown there behind. With so little drawn
+  again, what upstream's damage leaves out would show: a quad's shadow
+  (`src/engine.rs`' `shadowed`; it was drawn past the clip too), a
+  stroke's outer half (`src/primitive.rs`) and the pixels the damage's
+  edge cuts (`src/lib.rs`, out to whole ones). `Item` and the `tiny_skia`
+  crate are exported for the app's tests of it (`ui/redrawn.rs`).
 - `iced_renderer` 0.14.0 (MIT, <https://github.com/iced-rs/iced>):
   `src/lib.rs` exports `iced_tiny_skia` as it does `iced_wgpu`, and
   `src/effects.rs` (new) is the `Effects` trait the app's widgets call,

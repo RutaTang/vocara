@@ -1,5 +1,7 @@
 use crate::Primitive;
+use crate::core::alignment; // vocara
 use crate::core::renderer::Quad;
+use crate::core::text::Alignment; // vocara
 use crate::core::{
     self, Background, Color, Point, Rectangle, Svg, Transformation,
 };
@@ -94,6 +96,13 @@ impl Layer {
         clip_bounds: Rectangle,
         transformation: Transformation,
     ) {
+        // vocara: clipped as a raw text is, below.
+        let Some(clip_bounds) = ink_bounds(paragraph.buffer(), position)
+            .and_then(|ink| ink.intersection(&clip_bounds))
+        else {
+            return;
+        };
+
         let paragraph = Text::Paragraph {
             paragraph: paragraph.downgrade(),
             position,
@@ -113,6 +122,13 @@ impl Layer {
         clip_bounds: Rectangle,
         transformation: Transformation,
     ) {
+        // vocara: clipped as a raw text is, below.
+        let Some(clip_bounds) = ink_bounds(editor.buffer(), position)
+            .and_then(|ink| ink.intersection(&clip_bounds))
+        else {
+            return;
+        };
+
         let editor = Text::Editor {
             editor: editor.downgrade(),
             position,
@@ -406,16 +422,64 @@ impl Layer {
     }
 }
 
-/// vocara: [`Text::visible_bounds`], a raw text's where it is drawn:
-/// upstream gives them without its transformation, those of a scrolled one
-/// where it was laid out.
+/// vocara: where `text` may draw, which is where it is drawn again once it
+/// changes. Upstream gives its lines' box ([`Text::visible_bounds`]), and a
+/// letter reaches out of it: what it shaded there was left behind, or drawn
+/// over again, darker each time. A raw text's lacked its transformation,
+/// those of a scrolled one being where it was laid out.
 fn text_bounds(text: &Text) -> Option<Rectangle> {
-    let bounds = text.visible_bounds()?;
+    match text {
+        // Clipped to their ink as the layer took them.
+        Text::Paragraph {
+            clip_bounds,
+            transformation,
+            ..
+        }
+        | Text::Editor {
+            clip_bounds,
+            transformation,
+            ..
+        } => Some(*clip_bounds * *transformation),
+        Text::Raw {
+            raw,
+            transformation,
+        } => Some(raw.clip_bounds * *transformation),
+        // Not laid out yet: from the point it is set at on, where it starts
+        // there, and anywhere where it ends or is centered there, which
+        // upstream took to start there too.
+        Text::Cached {
+            bounds,
+            size,
+            align_x,
+            align_y,
+            clip_bounds,
+            ..
+        } => {
+            let from = bounds.expand(size.0 / 2.0);
+            let (x, width) = match align_x {
+                Alignment::Default
+                | Alignment::Left
+                | Alignment::Justified => (from.x, from.width),
+                Alignment::Center | Alignment::Right => {
+                    (clip_bounds.x, clip_bounds.width)
+                }
+            };
+            let (y, height) = match align_y {
+                alignment::Vertical::Top => (from.y, from.height),
+                alignment::Vertical::Center | alignment::Vertical::Bottom => {
+                    (clip_bounds.y, clip_bounds.height)
+                }
+            };
 
-    Some(match text {
-        Text::Raw { transformation, .. } => bounds * *transformation,
-        _ => bounds,
-    })
+            Rectangle {
+                x,
+                y,
+                width,
+                height,
+            }
+            .intersection(clip_bounds)
+        }
+    }
 }
 
 /// vocara: whether two frames drew the same text. Upstream takes no two raw
