@@ -2894,6 +2894,9 @@ fn merging_takes_of_two_mixes_asks_first() {
         )
     );
     assert_eq!(confirm.confirm_label, "Merge");
+    // The default button, which Return presses: red, as a delete's, it took
+    // no Return, though a merge deletes nothing.
+    assert!(!confirm.destructive);
     h.answer(DialogResult::Confirmed(false));
     h.settle();
     assert_eq!(h.practice().vocal_tracks.len(), 2, "cancelled");
