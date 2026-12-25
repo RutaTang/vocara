@@ -112,6 +112,7 @@ use crate::ui::DialogRequest;
 mod arrange;
 mod at_rest;
 mod keys;
+mod leaving;
 
 /// Whether a question whose loss is final ends by saying so, as every
 /// delete's does (`removes_counted`).

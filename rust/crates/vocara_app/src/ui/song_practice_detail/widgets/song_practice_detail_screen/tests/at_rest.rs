@@ -50,7 +50,7 @@ fn every_effect() -> TrackFx {
 /// A song with one of everything: a take and a bus with every effect on,
 /// the take with a note and a technique, a backing, the original, and
 /// lyrics.
-fn one_of_everything() -> SongPractice {
+pub(super) fn one_of_everything() -> SongPractice {
     let mut t1 = take("t1", "Take 1");
     t1.fx = Some(every_effect());
     t1.notes.push(PracticeNote {
@@ -88,7 +88,7 @@ fn one_of_everything() -> SongPractice {
     }
 }
 
-fn row(message: track_row::Message) -> Message {
+pub(super) fn row(message: track_row::Message) -> Message {
     Message::Row {
         track_id: "t1".into(),
         message,

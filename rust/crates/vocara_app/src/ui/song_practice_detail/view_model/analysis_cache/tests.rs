@@ -2034,9 +2034,10 @@ fn a_clip_pairs_ltas_and_profile_are_served_from_the_analysis_compute() {
 }
 
 #[test]
-fn a_disposed_screen_stops_charging_the_shared_budget() {
+fn a_screen_gone_stops_charging_the_shared_budget_once_it_has_slid_out() {
     // The budget outlives any one screen, so a cache that does not leave it
-    // keeps that screen's whole payload resident for the process's life.
+    // keeps that screen's whole payload resident for the process's life. The
+    // screen is drawn for as long as it slides out, with what it had.
     let shared = LruBytesBudget::new(1 << 30);
     let (_, stub, host) = single();
     let mut cache = cache_with(
@@ -2049,10 +2050,13 @@ fn a_disposed_screen_stops_charging_the_shared_budget() {
     let mut d = Driver::default();
     let e = cache.ensure_selected_spectrogram(&host);
     d.go(&mut cache, &host, e);
-    assert!(shared.bytes() > 0);
+    let held = shared.bytes();
+    assert!(held > 0);
 
     cache.dispose();
+    assert_eq!(shared.bytes(), held);
 
+    cache.let_go();
     assert_eq!(shared.bytes(), 0);
     assert_eq!(shared.member_count(), 0);
 }

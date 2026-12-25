@@ -20,11 +20,11 @@
 //! A navigation slides the pages as the `MaterialPage`s go_router built did
 //! on macOS (`CupertinoPageTransition`, 500 ms; [`RouteTransition`]). The
 //! stack changes at once — a popped page is disposed at once, as before —
-//! and only the drawing follows: the page going is drawn as it goes (from
-//! the app, or from its lingering), taking no input. The slide moves the
-//! page's layout with its drawing, so a tap during it lands where the page
-//! is drawn, as Flutter hit-tested the moving page. Each page's toolbar
-//! slides with it.
+//! and only the drawing follows: the page going is drawn as it goes, with
+//! the picture it had (from the app, or from its lingering), taking no
+//! input. The slide moves the page's layout with its drawing, so a tap
+//! during it lands where the page is drawn, as Flutter hit-tested the moving
+//! page. Each page's toolbar slides with it.
 //!
 //! A studio dialog comes in and goes as Flutter's `DialogRoute` did (150
 //! ms, `confirm_dialog::DialogMotion`): its barrier and card fade in, and a
@@ -357,6 +357,21 @@ impl Running {
         }
     }
 
+    /// The transition running ends, its time up or another beginning: the
+    /// pages gone from the stack are drawn no more, and let go of what only
+    /// their pictures needed.
+    fn end_route(&mut self) -> Option<RouteTransition> {
+        let mut route = self.route.take()?;
+        for (id, held) in route.gone() {
+            let lingering = self.lingering.iter_mut().find(|(p, _)| p == id);
+            let page = held.as_deref_mut().or(lingering.map(|(_, page)| page));
+            if let Some(page) = page {
+                page.let_go();
+            }
+        }
+        Some(route)
+    }
+
     /// The dialogs fading at `depth`, over the open dialogs under it and
     /// under the one there, in the order they are drawn.
     fn fading(&self, depth: usize) -> impl Iterator<Item = &ClosingDialog> {
@@ -423,14 +438,14 @@ impl Running {
             return slots;
         };
         let (primary, secondary, shadow) = route.progress(self.now);
-        let gone_view = |id: PageId, held: &'a Option<Box<Page>>| -> Option<Element<'a, Message>> {
+        let gone_view = |(id, held): &'a GonePage| -> Option<Element<'a, Message>> {
             let page = held.as_deref().or_else(|| {
                 self.lingering
                     .iter()
-                    .find(|(p, _)| *p == id)
+                    .find(|(p, _)| p == id)
                     .map(|(_, page)| page)
             })?;
-            Some(page.view(id))
+            Some(page.view(*id))
         };
         match &route.kind {
             RouteKind::Push { below } => {
@@ -449,10 +464,10 @@ impl Running {
                     .shadow(shadow)
                     .into();
             }
-            RouteKind::Pop { gone, held } => {
+            RouteKind::Pop { gone } => {
                 slots[depth] = slide(focus_scope(page.view(top)), secondary).into();
                 // Where it was: over the page it reveals.
-                if let Some(view) = gone_view(*gone, held) {
+                if let Some(view) = gone_view(gone) {
                     slots.push(
                         slide(focus_scope(view), primary)
                             .shadow(shadow)
@@ -464,7 +479,7 @@ impl Running {
             RouteKind::Go { gone } => {
                 slots[0] = gone
                     .iter()
-                    .filter_map(|(id, held)| gone_view(*id, held))
+                    .filter_map(gone_view)
                     .fold(stack![], |layers, view| {
                         layers.push(slide(view, 0.0).inert())
                     })
@@ -508,19 +523,26 @@ struct RouteTransition {
 enum RouteKind {
     /// The page on top was pushed over `below`.
     Push { below: PageId },
-    /// Page `gone` was popped off the one on top now; the page itself is
-    /// `held` here, or lingers.
-    Pop {
-        gone: PageId,
-        held: Option<Box<Page>>,
-    },
-    /// The page on top replaced these (each held here, or lingering).
-    Go {
-        gone: Vec<(PageId, Option<Box<Page>>)>,
-    },
+    /// This page was popped off the one on top now.
+    Pop { gone: GonePage },
+    /// The page on top replaced these.
+    Go { gone: Vec<GonePage> },
 }
 
+/// A page gone from the stack that a transition still draws: held here, or
+/// lingering.
+type GonePage = (PageId, Option<Box<Page>>);
+
 impl RouteTransition {
+    /// The pages gone from the stack that it draws.
+    fn gone(&mut self) -> &mut [GonePage] {
+        match &mut self.kind {
+            RouteKind::Push { .. } => &mut [],
+            RouteKind::Pop { gone } => std::slice::from_mut(gone),
+            RouteKind::Go { gone } => gone,
+        }
+    }
+
     /// The moving page's offset (in its widths, rightward), the covered
     /// page's, and the edge shadow's strength, at `now`.
     fn progress(&self, now: Instant) -> (f32, f32, f32) {
@@ -785,7 +807,7 @@ impl App {
                         .as_ref()
                         .is_some_and(|r| !r.controller.is_animating(now))
                     {
-                        running.route = None;
+                        running.end_route();
                     }
                 }
                 Task::none()
@@ -831,6 +853,7 @@ impl App {
             router,
             lingering,
             messenger,
+            route,
             ..
         } = running.as_mut();
         if let Some(page) = router.get_mut(id) {
@@ -844,11 +867,19 @@ impl App {
                 None => Task::none(),
             };
         }
-        let Some((_, page)) = lingering.iter_mut().find(|(p, _)| *p == id) else {
+        let Some(at) = lingering.iter().position(|(p, _)| *p == id) else {
             return Task::none();
         };
-        let update = update(page, services);
-        lingering.retain(|(_, p)| p.lingers());
+        let update = update(&mut lingering[at].1, services);
+        if !lingering[at].1.lingers() {
+            let (_, page) = lingering.remove(at);
+            // Still sliding out, it stays for that: it was gone from the
+            // window at once, work of a few milliseconds landing.
+            let gone = route.as_mut().map(RouteTransition::gone);
+            if let Some((_, held)) = gone.and_then(|g| g.iter_mut().find(|(p, _)| *p == id)) {
+                *held = Some(Box::new(page));
+            }
+        }
         let Some(mut update) = update else {
             return Task::none();
         };
@@ -864,6 +895,19 @@ impl App {
         match &self.state {
             State::Running(r) => r.lingering.len(),
             _ => 0,
+        }
+    }
+
+    /// The page `id`, gone from the stack, while it lingers.
+    #[cfg(test)]
+    pub(crate) fn lingering_page(&self, id: PageId) -> Option<&Page> {
+        match &self.state {
+            State::Running(r) => r
+                .lingering
+                .iter()
+                .find(|(p, _)| *p == id)
+                .map(|(_, page)| page),
+            _ => None,
         }
     }
 
@@ -1585,6 +1629,7 @@ fn carry_out(running: &mut Running, navigation: Navigation) -> Task<Message> {
     };
     match change {
         Change::Pushed(id) => {
+            running.end_route();
             running.route = covered(&running.router, id).map(|below| RouteTransition {
                 kind: RouteKind::Push { below },
                 controller: forward(now),
@@ -1599,6 +1644,7 @@ fn carry_out(running: &mut Running, navigation: Navigation) -> Task<Message> {
                 tasks.push(task);
                 gone.push((id, held));
             }
+            running.end_route();
             running.route = Some(RouteTransition {
                 kind: RouteKind::Go { gone },
                 controller: forward(now),
@@ -1613,7 +1659,7 @@ fn carry_out(running: &mut Running, navigation: Navigation) -> Task<Message> {
             let (teardown, held) = retire(running, gone, p);
             // A page popped while it was still coming in goes back from
             // where it got (its route animation reversed).
-            let mut controller = match running.route.take() {
+            let mut controller = match running.end_route() {
                 Some(RouteTransition {
                     kind: RouteKind::Push { .. },
                     controller,
@@ -1622,7 +1668,7 @@ fn carry_out(running: &mut Running, navigation: Navigation) -> Task<Message> {
             };
             controller.reverse(now);
             running.route = Some(RouteTransition {
-                kind: RouteKind::Pop { gone, held },
+                kind: RouteKind::Pop { gone: (gone, held) },
                 controller,
             });
             // The push the revealed page made has completed.

@@ -229,6 +229,12 @@ impl Page {
         }
     }
 
+    /// Tells the page, gone from the stack, that it is drawn no more (see
+    /// [`Screen::let_go`]).
+    pub fn let_go(&mut self) {
+        with_screen!(self, screen, _wrap => screen.let_go(), ());
+    }
+
     /// Whether the page, gone from the stack, is kept until the work it
     /// started lands (the song page's view model outlives it while a take,
     /// a save or a guarded edit is in flight, as Dart's futures did; any page

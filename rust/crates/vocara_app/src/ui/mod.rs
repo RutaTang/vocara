@@ -113,8 +113,15 @@ pub trait Screen {
         Update::none()
     }
 
-    /// The page left the stack (popped, or dropped by a go).
+    /// The page left the stack (popped, or dropped by a go): its work and its
+    /// sound stop. What it shows stays, for it is drawn until it has slid
+    /// out ([`Self::let_go`]).
     fn dispose(&mut self, _services: &Services) {}
+
+    /// The page, disposed, is drawn no more: its transition has ended. What
+    /// only its picture needed goes (its cached analyses, its images, its
+    /// players), whatever it still waits for.
+    fn let_go(&mut self) {}
 
     /// Hands the app the page's snack bars — the one showing, with the time
     /// it has left, then the ones waiting their turn — and stops showing

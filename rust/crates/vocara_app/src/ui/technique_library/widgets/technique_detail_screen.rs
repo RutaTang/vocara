@@ -1549,17 +1549,26 @@ impl Screen for TechniqueDetailScreen {
         step.into_update()
     }
 
-    /// The page left the stack: the form's teardown (closing the view
-    /// model's edit session), then the view model's; the clean-up they hand
-    /// over runs on threads of its own (nothing waits for it). The players
-    /// stop with the page, and the cached Spectrogram images go.
+    /// The page left the stack: the view model's edit session closes (as
+    /// [`Self::dispose_form`] closes it, but the form stays, as the page's
+    /// picture does), then the view model; the clean-up they hand over runs
+    /// on threads of its own (nothing waits for it). The players stop where
+    /// they are.
     fn dispose(&mut self, _services: &Services) {
-        let mut next = self.dispose_form();
+        let mut next = self.vm.end_edit();
         next.extend(self.vm.dispose());
         for job in next.jobs() {
             job.detach();
         }
+        self.players.pause_all();
+    }
+
+    /// The page has slid out: its players close, and its analyses and their
+    /// images go. The players closed as it left the stack, and their cards
+    /// and all the page below them jumped up as it slid.
+    fn let_go(&mut self) {
         self.players = ExamplePlayers::new();
+        self.vm.let_go();
         self.voiceprint.clear();
         release_spectrogram_images();
     }

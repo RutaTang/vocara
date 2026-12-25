@@ -3064,6 +3064,11 @@ impl SongPracticeDetailViewModel {
     pub fn is_disposed(&self) -> bool {
         self.c.disposed
     }
+
+    /// The page, disposed, is drawn no more: its analyses go.
+    pub fn let_go(&mut self) {
+        self.analysis.let_go();
+    }
 }
 
 /// The recording host for a read: `record_target_id` reads only the model

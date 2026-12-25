@@ -4,7 +4,8 @@
 //! has not changed hands the renderer the one it has, where one drawn anew
 //! has the Mac's cut into triangles again, sixty times a second.
 
-use iced::{Point, Rectangle, Renderer, Size};
+use iced::time::Instant;
+use iced::{Element, Point, Rectangle, Renderer, Size};
 use iced_renderer::fallback;
 use iced_renderer::graphics::{damage, Viewport};
 use iced_renderer::tiny_skia::tiny_skia::{Mask, PixmapMut};
@@ -64,23 +65,55 @@ impl Surface {
     /// Where the pixels differ from `whole`: the same frame drawn all over
     /// again ([`Frames::pixels`]).
     pub fn unlike(&self, whole: &[u8]) -> Option<Rectangle> {
-        let width = self.size.width as usize;
-        self.pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(whole.as_chunks::<4>().0)
-            .enumerate()
-            // The surface's pixels are blue first; one drawn through a clip
-            // has its blends rounded another way.
-            .filter(|(_, (a, b))| {
-                a[2].abs_diff(b[0]) > 4 || a[1].abs_diff(b[1]) > 4 || a[0].abs_diff(b[2]) > 4
-            })
-            .map(|(i, _)| {
-                let at = Point::new((i % width) as f32, (i / width) as f32);
-                Rectangle::new(at, Size::new(1.0, 1.0))
-            })
-            .reduce(|a, b| a.union(&b))
+        // The surface's pixels are blue first; one drawn through a clip has
+        // its blends rounded another way.
+        apart(&self.pixels, whole, self.size, |a, b| {
+            a[2].abs_diff(b[0]) > 4 || a[1].abs_diff(b[1]) > 4 || a[0].abs_diff(b[2]) > 4
+        })
+    }
+}
+
+/// Where the pixels of two windows, both `size`, `differ`.
+fn apart(
+    a: &[u8],
+    b: &[u8],
+    size: Size,
+    differ: impl Fn(&[u8; 4], &[u8; 4]) -> bool,
+) -> Option<Rectangle> {
+    let width = size.width as usize;
+    a.as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0)
+        .enumerate()
+        .filter(|(_, (a, b))| differ(a, b))
+        .map(|(i, _)| {
+            let at = Point::new((i % width) as f32, (i / width) as f32);
+            Rectangle::new(at, Size::new(1.0, 1.0))
+        })
+        .reduce(|a, b| a.union(&b))
+}
+
+/// What a view shows: its first frame, in a window of its own.
+pub(crate) struct Picture {
+    size: Size,
+    pixels: Vec<u8>,
+}
+
+impl Picture {
+    pub fn of<'a, M: 'a>(view: Element<'a, M>, size: Size, at: Instant) -> Self {
+        let mut frames = Frames::new(size);
+        frames.record(view, at);
+        frames.shoot();
+        Self {
+            size,
+            pixels: frames.pixels().to_vec(),
+        }
+    }
+
+    /// Where it differs from `other`, of the same size.
+    pub fn unlike(&self, other: &Picture) -> Option<Rectangle> {
+        apart(&self.pixels, &other.pixels, self.size, |a, b| a != b)
     }
 }
 
