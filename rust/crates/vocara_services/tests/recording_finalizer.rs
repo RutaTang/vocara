@@ -21,10 +21,10 @@
 //! can pass before the work it watches has begun. Where the code shows a
 //! state that proves the work under way, the check waits for it first (a
 //! quit's run reading its progress, see [`waiting_shown`]); a `settled`
-//! call, and a quit waiting on another's run, show none. Every wait is
-//! bounded, so a test that goes wrong fails instead of hanging. What is
-//! still timed is a budget the code under test is about, with the margins
-//! said where it is.
+//! call shows none. Every wait is bounded, so a test that goes wrong fails
+//! instead of hanging. Nothing is measured: a fault that costs time costs
+//! more than [`LIVENESS`], the one bound there is, and the right run less by
+//! many seconds, which is what a slow machine may take.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -39,9 +39,27 @@ fn ms(n: u64) -> Duration {
 }
 
 /// How long a test waits for something that happens with nothing timed in
-/// its way (a thread scheduled, a gate opened): only a test gone wrong
-/// reaches it.
-const LIVENESS: Duration = Duration::from_secs(2);
+/// its way (a thread scheduled, a gate opened), and for a quit that a wedge
+/// must not hold: only a test gone wrong reaches it, on a machine seconds
+/// slow too. A bound that tells right from wrong is made of it: the fault
+/// costs more than it.
+const LIVENESS: Duration = Duration::from_secs(20);
+
+/// A budget no test waits out, past [`LIVENESS`]: a wait that ends with it,
+/// not with what it is for, fails the test.
+const AMPLE: Duration = Duration::from_secs(60);
+
+/// A total budget that a test does spend.
+const SPENT: Duration = Duration::from_millis(150);
+
+/// A finalizer that waits for as long as a test lasts, for the ones that a
+/// slow machine must not have give up.
+fn patient() -> RecordingFinalizer {
+    RecordingFinalizer::for_testing()
+        .with_per_finalizer_budget(AMPLE)
+        .with_total_budget(AMPLE)
+        .with_reading_limit(AMPLE)
+}
 
 /// The tests here time a quit's budgets in tens of milliseconds, so they run
 /// one at a time: side by side (cargo's default), their threads' sleeps and
@@ -180,16 +198,16 @@ impl Quit {
     }
 
     /// `quit.timeout(limit)`: the test standing in for macOS's own watchdog.
-    fn join_within(self, limit: Duration) {
+    fn join(self) {
         self.ended
-            .recv_timeout(limit)
+            .recv_timeout(LIVENESS)
             .expect("the quit outlived the watchdog");
     }
 }
 
 /// `finalizer.finalizeAll().timeout(limit)`.
-fn finalize_all_within(f: &Arc<RecordingFinalizer>, limit: Duration) {
-    Quit::start(f).join_within(limit);
+fn finalize_all(f: &Arc<RecordingFinalizer>) {
+    Quit::start(f).join();
 }
 
 /// A finalizer that counts its calls, standing in for Dart's
@@ -233,7 +251,7 @@ fn a_wedged_finalizer_cannot_hold_the_quit_and_does_not_starve_the_rest() {
     let f = shared(
         RecordingFinalizer::for_testing()
             .with_per_finalizer_budget(ms(30))
-            .with_total_budget(ms(500)),
+            .with_total_budget(AMPLE),
     );
     let never = Never::default();
     let wedge = never.gate();
@@ -241,7 +259,7 @@ fn a_wedged_finalizer_cannot_hold_the_quit_and_does_not_starve_the_rest() {
     let ran = probe(&f);
 
     // The outer guard is the test's stand-in for macOS's own watchdog.
-    finalize_all_within(&f, Duration::from_secs(2));
+    finalize_all(&f);
 
     // Called beside the wedge, which never returns: one after it, never.
     until_called(&ran, 1, "the wedged callback must not starve the next one");
@@ -251,53 +269,44 @@ fn a_wedged_finalizer_cannot_hold_the_quit_and_does_not_starve_the_rest() {
 fn a_stuck_progress_reading_holds_neither_the_saves_nor_a_quit_they_finished_in_time() {
     let _serial = serial();
     // Read first, the reading held every save back for its whole limit, and
-    // the quit after they were done.
+    // the quit after they were done. Here that limit is a minute: a run that
+    // waits for the reading at all outlives the watchdog.
     let never = Never::default();
     let stuck = never.gate();
-    let f = shared(
-        RecordingFinalizer::for_testing()
-            .with_per_finalizer_budget(Duration::from_secs(1))
-            .with_total_budget(Duration::from_secs(3))
-            .with_progress(move || {
-                stuck.wait();
-                0
-            }),
-    );
-    let clock = Instant::now();
-    let started = Arc::new(Mutex::new(None));
-    let at = Arc::clone(&started);
-    f.register(
-        &Finalizer::new(move || *at.lock().unwrap() = Some(clock.elapsed())),
-        false,
-    );
-    finalize_all_within(&f, Duration::from_secs(5));
-    // Read first, the finalizer was called only once the reading's limit
-    // was out, and the quit returned no sooner: each bound is the least the
-    // fault costs, where the run itself takes two thread spawns.
-    let started = started.lock().unwrap().expect("the finalizer ran");
-    assert!(started < RecordingFinalizer::READING_LIMIT, "{started:?}");
-    assert!(clock.elapsed() < RecordingFinalizer::READING_LIMIT);
+    let f = shared(patient().with_progress(move || {
+        stuck.wait();
+        0
+    }));
+    let ran = probe(&f);
+    finalize_all(&f);
+    // It settled, so it ran: the quit waits for that alone.
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
 }
 
 #[test]
 fn a_quit_whose_finalizers_all_settled_leaves_the_next_one_its_full_budget() {
     let _serial = serial();
-    // A fresh run waits up to the total (150 ms) on its finalizers; a spent
-    // one returns before calling a single one. The per-finalizer window is
-    // wide, so only the total tells them apart. (A save that had to land
-    // inside that window failed whenever its thread woke late.)
-    let f = shared(
-        RecordingFinalizer::for_testing()
-            .with_per_finalizer_budget(ms(300))
-            .with_total_budget(ms(150)),
-    );
-    f.register(&Finalizer::new(|| {}), false);
-    f.finalize_all();
+    // A fresh run waits up to the total on its finalizers; a
+    // spent one returns before calling a single one. The first run's is a
+    // take, which has the whole per-finalizer window to settle in: cut off
+    // because its thread woke late, it would leave its clock running, which
+    // is another scenario. The take goes as it is stopped, as a real one
+    // does, so the next run is not given that window for it.
+    let f = shared(patient().with_total_budget(SPENT));
+    let slot: Arc<OnceLock<Finalizer>> = Arc::new(OnceLock::new());
+    let take = Finalizer::new({
+        let (f, slot) = (Arc::clone(&f), Arc::clone(&slot));
+        move || f.unregister(slot.get().unwrap())
+    });
+    slot.set(take.clone()).unwrap();
+    f.register(&take, true);
+    finalize_all(&f);
+    assert!(!f.has_active(), "the take was stopped");
     // Past the total since that quit began, however late this wakes: kept,
     // its clock would leave the next run nothing.
-    thread::sleep(ms(200));
+    thread::sleep(SPENT + ms(100));
     let calls = probe(&f);
-    finalize_all_within(&f, Duration::from_secs(2));
+    finalize_all(&f);
     until_called(&calls, 1, "the earlier quit spent its budget");
 }
 
@@ -325,9 +334,9 @@ fn a_take_armed_while_a_cut_off_quit_waited_is_still_finalized_by_the_exit_reque
         }),
         true,
     );
-    close.join_within(Duration::from_secs(2));
+    close.join();
     thread::sleep(ms(40)); // past the total: spent for any other run
-    finalize_all_within(&f, Duration::from_secs(2));
+    finalize_all(&f);
     until_called(&stopped, 1, "the exit request's run skipped the new take");
     assert_eq!(stopped.load(Ordering::SeqCst), 1);
 }
@@ -374,9 +383,9 @@ fn a_take_rearmed_on_the_same_screen_during_the_wait_is_finalized_too() {
     // The close button's run stopped take 1.
     until_called(&stops, 1, "the close button's run never started");
     arm(); // REC again while the close button's run waits
-    close.join_within(Duration::from_secs(2));
+    close.join();
     thread::sleep(ms(40)); // past the total: spent for any other run
-    finalize_all_within(&f, Duration::from_secs(2));
+    finalize_all(&f);
     until_called(&stops, 2, "take 2 was never stopped");
 }
 
@@ -386,15 +395,11 @@ fn a_take_armed_during_the_wait_and_stopped_by_the_user_keeps_its_own_budget() {
     // Its stop-and-save carries on under waits not marked starts_work; with
     // the take's own finalizer gone, the exit request's run found the budget
     // spent and exited mid-save.
-    // The take's own budget is the per-finalizer window (2 s, which only
-    // a test gone wrong waits out: the run returns once the save lands);
-    // the spent total (60 ms) would give it nothing, and the run would
-    // return before calling a single finalizer.
-    let f = shared(
-        RecordingFinalizer::for_testing()
-            .with_per_finalizer_budget(Duration::from_secs(2))
-            .with_total_budget(ms(60)),
-    );
+    // The take's own budget is the per-finalizer window, which only a test
+    // gone wrong waits out: the run returns once the save lands. The spent
+    // total would give it nothing, and the run would return before calling a
+    // single finalizer.
+    let f = shared(patient().with_total_budget(SPENT));
     let wedge = Gate::default();
     let wedged = {
         let wedge = wedge.clone();
@@ -416,14 +421,14 @@ fn a_take_armed_during_the_wait_and_stopped_by_the_user_keeps_its_own_budget() {
             saved.store(true, Ordering::SeqCst);
         })
     };
-    close.join_within(Duration::from_secs(2)); // cut off at the 60 ms total
+    close.join(); // cut off at the total
     wedge.open();
     wedged.join().unwrap();
     let exit = Quit::start(&f);
     // The exit request's run called its finalizers: it had a budget.
     until_called(&started, 2, "the exit request's run found the budget spent");
     commit.open(); // take 2's save lands while that run waits on it
-    exit.join_within(Duration::from_secs(3));
+    exit.join();
     assert!(saved.load(Ordering::SeqCst), "take 2's save at exit");
     save.join().unwrap();
 }
@@ -435,8 +440,8 @@ fn a_take_stopped_during_the_wait_with_nothing_to_save_earns_no_budget() {
     // anyway, it gave the exit request's run a full wait on nothing.
     let f = shared(
         RecordingFinalizer::for_testing()
-            .with_per_finalizer_budget(ms(100))
-            .with_total_budget(ms(60)),
+            .with_per_finalizer_budget(AMPLE)
+            .with_total_budget(SPENT),
     );
     let never = Never::default();
     let wedge = never.gate();
@@ -447,13 +452,13 @@ fn a_take_stopped_during_the_wait_with_nothing_to_save_earns_no_budget() {
     let practice_take = Finalizer::new(|| {});
     f.register(&practice_take, true); // REC
     f.unregister(&practice_take); // Stop: nothing to save
-    close.join_within(Duration::from_secs(2));
+    close.join();
     assert_eq!(calls.load(Ordering::SeqCst), 1, "the close button's run");
 
     // Spent: the run returns before calling a single finalizer, so the count
     // cannot move whenever its threads wake. (Given a wait, it calls the
-    // probe at once and waits out the wedge's 100 ms.)
-    finalize_all_within(&f, Duration::from_secs(2));
+    // probe at once and outlives the watchdog, waiting for the wedge.)
+    finalize_all(&f);
     assert_eq!(calls.load(Ordering::SeqCst), 1, "the budget is spent");
 }
 
@@ -462,13 +467,20 @@ fn a_stops_tail_added_during_the_wait_is_waited_on_by_the_next_run() {
     let _serial = serial();
     // Reusing the first call's run, the exit request's run waited only on the
     // tails that existed then, and exited mid-save of the later one.
-    // The exit request's run has 500 ms to see take 2's save land, which
-    // takes one thread's wake-up.
-    let f = shared(
-        RecordingFinalizer::for_testing()
-            .with_per_finalizer_budget(ms(500))
-            .with_total_budget(Duration::from_secs(2)),
-    );
+    // The close button's run is cut off after one window, with nothing
+    // moving. The exit request's sees something move at each window's end,
+    // and so waits for take 2's save however late its thread wakes.
+    let moving = Arc::new(AtomicBool::new(false));
+    let f = shared(patient().with_per_finalizer_budget(ms(50)).with_progress({
+        let (moving, moved) = (Arc::clone(&moving), AtomicI64::new(0));
+        move || {
+            if moving.load(Ordering::SeqCst) {
+                moved.fetch_add(1, Ordering::SeqCst) + 1
+            } else {
+                0
+            }
+        }
+    }));
     // A stable finalizer waiting on a growing set, like the mic controller's.
     // Each call says how many tails it read and, once it has waited every
     // one out, how many it waited on, so the test knows which tails a run
@@ -506,14 +518,15 @@ fn a_stops_tail_added_during_the_wait_is_waited_on_by_the_next_run() {
             read
         })
     };
-    close.join_within(Duration::from_secs(2)); // cut off at 500 ms
+    close.join(); // cut off after its window
+    moving.store(true, Ordering::SeqCst);
     first.open();
     assert_eq!(
         waits.recv_timeout(LIVENESS),
         Ok(1),
         "the close button's call"
     );
-    finalize_all_within(&f, Duration::from_secs(2));
+    finalize_all(&f);
     assert_eq!(
         waits.try_recv(),
         Ok(2),
@@ -551,10 +564,10 @@ fn a_takes_own_stop_and_save_earns_the_quit_no_second_budget() {
     });
     slot.set(finalize_on_quit.clone()).unwrap();
     f.register(&finalize_on_quit, true);
-    finalize_all_within(&f, Duration::from_secs(2));
+    finalize_all(&f);
     until_called(&calls, 1, "the close button's run");
     thread::sleep(ms(5)); // past the total, whatever the run's last reading took
-    finalize_all_within(&f, Duration::from_secs(2));
+    finalize_all(&f);
     assert_eq!(calls.load(Ordering::SeqCst), 1, "a second budget");
 }
 
@@ -564,34 +577,30 @@ fn a_quit_the_app_survived_leaves_the_next_one_a_fresh_budget() {
     let f = shared(
         RecordingFinalizer::for_testing()
             .with_per_finalizer_budget(ms(30))
-            .with_total_budget(ms(40))
-            .with_progress_ceiling(ms(60)),
+            .with_total_budget(SPENT)
+            .with_progress_ceiling(SPENT),
     );
     let never = Never::default();
     let wedge = never.gate();
     f.register(&Finalizer::new(move || wedge.wait()), false);
-    finalize_all_within(&f, Duration::from_secs(2));
-    // Older than any quit lasts (the ceiling and a window, 90 ms), however
-    // late this wakes.
-    thread::sleep(ms(150));
+    finalize_all(&f);
+    // Older than any quit lasts (the ceiling and a window), however late
+    // this wakes; and past the total, so the old clock leaves nothing.
+    thread::sleep(SPENT + ms(100));
     let calls = probe(&f);
-    finalize_all_within(&f, Duration::from_secs(2));
+    finalize_all(&f);
     until_called(&calls, 1, "the old quit left the budget spent for good");
 }
 
 #[test]
 fn several_wedged_finalizers_cost_the_quit_one_budget_not_one_each() {
     let _serial = serial();
-    // Timed: one budget is the property. One window (200 ms) and a reading
-    // against five one after another (1 s), with the bound halfway.
-    let f = shared(
-        RecordingFinalizer::for_testing()
-            .with_per_finalizer_budget(ms(200))
-            .with_total_budget(Duration::from_secs(5)),
-    );
+    // One window of half a second and a reading, where fifty one after
+    // another (25 s) outlive the watchdog on any machine.
+    let f = shared(patient().with_per_finalizer_budget(ms(500)));
     let parked = Never::default();
     let entered = Arc::new(AtomicUsize::new(0));
-    for _ in 0..5 {
+    for _ in 0..50 {
         let (entered, parked) = (Arc::clone(&entered), parked.gate());
         f.register(
             &Finalizer::new(move || {
@@ -602,13 +611,8 @@ fn several_wedged_finalizers_cost_the_quit_one_budget_not_one_each() {
         );
     }
 
-    let sw = Instant::now();
-    finalize_all_within(&f, Duration::from_secs(2));
-    let took = sw.elapsed();
-
-    until_called(&entered, 5, "every finalizer runs");
-    // Five budgets one after another would be 1 s.
-    assert!(took < ms(600), "{took:?}");
+    finalize_all(&f);
+    until_called(&entered, 50, "every finalizer runs");
 }
 
 /// The windows the copy tests run under: a save is read as stalled when the
@@ -692,10 +696,10 @@ impl Copy {
 fn copying(copy: &Arc<Copy>) -> Arc<RecordingFinalizer> {
     let copy = Arc::clone(copy);
     shared(
-        RecordingFinalizer::for_testing()
+        patient()
             .with_per_finalizer_budget(WINDOW)
             .with_total_budget(TOTAL)
-            .with_progress_ceiling(Duration::from_secs(5))
+            .with_progress_ceiling(AMPLE)
             .with_progress(move || copy.read()),
     )
 }
@@ -718,7 +722,7 @@ fn a_save_queued_behind_a_long_copy_lands_before_the_quit_exits() {
             muted.store(true, Ordering::SeqCst);
         })
     };
-    finalize_all_within(&f, Duration::from_secs(2));
+    finalize_all(&f);
     assert!(
         muted.load(Ordering::SeqCst),
         "the quit exited under the queued save"
@@ -732,7 +736,8 @@ fn a_copy_keeps_the_quit_waiting_for_the_save_it_belongs_to_then_a_wedged_one_is
     let _serial = serial();
     // The copy is evidence for the save it belongs to, which the quit waits
     // on alongside the wedged one; once it lands nothing moves, and the
-    // wedged save is cut off one budget later.
+    // wedged save is cut off one budget later: a quit that never cut it off
+    // would outlive the watchdog.
     let copying_save = Copy::new(0);
     let f = copying(&copying_save);
     let never = Never::default();
@@ -745,19 +750,10 @@ fn a_copy_keeps_the_quit_waiting_for_the_save_it_belongs_to_then_a_wedged_one_is
             landed.store(true, Ordering::SeqCst);
         })
     };
-    let sw = Instant::now();
-    finalize_all_within(&f, Duration::from_secs(2));
+    finalize_all(&f);
     assert!(
         landed.load(Ordering::SeqCst),
         "the copying save was not waited on"
-    );
-    // The copy, then one window more for the wedge: a few windows, well
-    // under the join's two seconds, which only a quit that never cut the
-    // wedge would reach.
-    assert!(
-        sw.elapsed() < ms(1500),
-        "the wedge is cut: {:?}",
-        sw.elapsed()
     );
     copy.join().unwrap();
 }
@@ -769,16 +765,16 @@ fn the_exit_request_after_a_close_button_quit_does_not_wait_it_all_over_again() 
     // request that runs it again for whatever is still pending.
     let f = shared(
         RecordingFinalizer::for_testing()
-            .with_per_finalizer_budget(ms(100))
-            .with_total_budget(ms(150)),
+            .with_per_finalizer_budget(AMPLE)
+            .with_total_budget(SPENT),
     );
     let never = Never::default();
     let wedge = never.gate();
     spawn_hold(&f, move || wedge.wait());
     let calls = probe(&f);
-    finalize_all_within(&f, Duration::from_secs(2));
-    thread::sleep(ms(60));
-    finalize_all_within(&f, Duration::from_secs(2));
+    finalize_all(&f);
+    until_called(&calls, 1, "the close button's run");
+    finalize_all(&f);
     assert_eq!(calls.load(Ordering::SeqCst), 1, "budget already spent");
 }
 
@@ -796,7 +792,7 @@ fn a_held_save_still_copying_past_its_budget_keeps_the_quit_waiting() {
             landed.store(true, Ordering::SeqCst);
         })
     };
-    finalize_all_within(&f, Duration::from_secs(2));
+    finalize_all(&f);
     assert!(
         landed.load(Ordering::SeqCst),
         "the quit cut off a save still copying"
@@ -818,7 +814,7 @@ fn a_save_still_copying_is_not_cut_off_when_another_copy_lands() {
             landed.store(true, Ordering::SeqCst);
         })
     };
-    finalize_all_within(&f, Duration::from_secs(2));
+    finalize_all(&f);
     assert!(
         landed.load(Ordering::SeqCst),
         "the drop was read as a stalled save"
@@ -926,26 +922,24 @@ fn imports_are_followed_file_by_file_and_stopped_by_whoever_waits_for_them() {
 #[test]
 fn a_held_save_that_stops_progressing_is_still_cut_off() {
     let _serial = serial();
+    // One window and a reading, against a ceiling past the watchdog.
     let f = shared(
-        RecordingFinalizer::for_testing()
+        patient()
             .with_per_finalizer_budget(ms(40))
             .with_total_budget(ms(60))
-            .with_progress_ceiling(Duration::from_secs(5))
+            .with_progress_ceiling(AMPLE)
             .with_progress(|| 7), // never moves
     );
     let never = Never::default();
     let wedge = never.gate();
     spawn_hold(&f, move || wedge.wait());
-    let sw = Instant::now();
-    finalize_all_within(&f, Duration::from_secs(2));
-    // One window and a reading, against the 5 s ceiling.
-    assert!(sw.elapsed() < ms(1500), "{:?}", sw.elapsed());
+    finalize_all(&f);
 }
 
 #[test]
 fn a_held_save_keeps_the_quit_waiting_until_it_settles_and_only_that_long() {
     let _serial = serial();
-    let (f, waiting) = waiting_shown(RecordingFinalizer::for_testing());
+    let (f, waiting) = waiting_shown(patient());
     let commit = Gate::default();
     let saved = {
         let commit = commit.clone();
@@ -961,13 +955,13 @@ fn a_held_save_keeps_the_quit_waiting_until_it_settles_and_only_that_long() {
         waiting.opened_within(LIVENESS),
         "the quit's run never took the save up"
     );
-    // A run waiting on the save, against its 5 s budget: given a moment to
+    // A run waiting on the save, against its budget: given a moment to
     // return early, it has not.
     thread::sleep(ms(50));
     assert!(!quit.is_done(), "the quit waits for the airborne save");
 
     commit.open();
-    quit.join_within(Duration::from_secs(2));
+    quit.join();
     assert_eq!(
         saved.join().unwrap(),
         7,
@@ -997,7 +991,7 @@ fn a_quit_that_gave_up_waiting_has_cut_off_what_is_still_running() {
 #[test]
 fn a_failed_held_save_reaches_its_caller_never_the_quit() {
     let _serial = serial();
-    let f = shared(RecordingFinalizer::for_testing());
+    let f = shared(patient());
     let commit = Gate::default();
     let saved = {
         let commit = commit.clone();
@@ -1010,7 +1004,7 @@ fn a_failed_held_save_reaches_its_caller_never_the_quit() {
     commit.open();
 
     assert!(saved.join().unwrap().is_err());
-    quit.join_within(Duration::from_secs(2)); // completes normally
+    quit.join(); // completes normally
     assert!(!f.has_active());
 }
 
@@ -1019,20 +1013,20 @@ fn a_panicking_held_save_still_releases_the_quit() {
     let _serial = serial();
     // Rust's form of a held save that throws: the panic reaches its caller,
     // and the hold is gone with it.
-    let f = shared(RecordingFinalizer::for_testing());
+    let f = shared(patient());
     let held = {
         let f = Arc::clone(&f);
         thread::spawn(move || f.hold(|| panic!("disk full")))
     };
     assert!(held.join().is_err());
     assert!(!f.has_active());
-    finalize_all_within(&f, Duration::from_secs(2));
+    finalize_all(&f);
 }
 
 #[test]
 fn the_normal_path_still_runs_every_finalizer_to_completion() {
     let _serial = serial();
-    let f = shared(RecordingFinalizer::for_testing());
+    let f = shared(patient());
     let ran = Arc::new(AtomicUsize::new(0));
     for fails in [false, true, false] {
         let ran = Arc::clone(&ran);
@@ -1047,7 +1041,7 @@ fn the_normal_path_still_runs_every_finalizer_to_completion() {
         );
     }
 
-    f.finalize_all();
+    finalize_all(&f);
 
     assert_eq!(ran.load(Ordering::SeqCst), 3);
 }
@@ -1056,11 +1050,9 @@ fn the_normal_path_still_runs_every_finalizer_to_completion() {
 fn a_reopened_practice_waits_for_its_landing_take_but_not_for_a_wedged_one() {
     let _serial = serial();
     // A budget of a minute: landed returns with its take, where one that
-    // waited out its budget would outlast the test's two seconds. (Timed
-    // against a 300 ms budget, a late wake-up read as waiting it out.)
-    let f = shared(
-        RecordingFinalizer::for_testing().with_per_finalizer_budget(Duration::from_secs(60)),
-    );
+    // waited out its budget would outlast the test's wait. (Timed against a
+    // 300 ms budget, a late wake-up read as waiting it out.)
+    let f = shared(patient());
     let take = Gate::default();
     let taking = {
         let take = take.clone();
@@ -1098,7 +1090,7 @@ fn a_reopened_practice_waits_for_its_landing_take_but_not_for_a_wedged_one() {
         });
     }
     waited
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(LIVENESS)
         .expect("a wedged landing held the reopened screen");
 }
 
@@ -1107,7 +1099,7 @@ fn landed_waits_only_for_the_takes_landing_when_it_was_asked() {
     let _serial = serial();
     // Unlike settled: a reopened screen shows what landed by the time it
     // opened, and a take stopped after that is not its to wait for.
-    let f = shared(RecordingFinalizer::for_testing());
+    let f = shared(patient());
     let first = Gate::default();
     let later = Never::default();
     let first_landing = {
@@ -1129,7 +1121,7 @@ fn landed_waits_only_for_the_takes_landing_when_it_was_asked() {
     spawn_landing(&f, "p", move || wedge.wait());
     first.open();
     landed
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(LIVENESS)
         .expect("landed waited on a take listed after it was asked");
     first_landing.join().unwrap();
     assert!(f.is_landing("p"), "the later take is still landing");
@@ -1149,7 +1141,7 @@ fn settled_within_gives_up_at_its_limit_and_answers_once_the_take_lands() {
     assert!(f.is_landing("p"));
     assert!(!f.settled_within("p", ms(30)));
     take.open();
-    assert!(f.settled_within("p", Duration::from_secs(2)));
+    assert!(f.settled_within("p", LIVENESS));
     taking.join().unwrap();
 }
 
@@ -1157,7 +1149,7 @@ fn settled_within_gives_up_at_its_limit_and_answers_once_the_take_lands() {
 fn the_guard_forms_hold_and_list_until_dropped() {
     let _serial = serial();
     // A save handed off to another thread is held from the hand-off on.
-    let (f, waiting) = waiting_shown(RecordingFinalizer::for_testing());
+    let (f, waiting) = waiting_shown(patient());
     let hold = f.begin_hold();
     let landing = f.begin_landing("p");
     assert!(f.has_active());
@@ -1173,7 +1165,7 @@ fn the_guard_forms_hold_and_list_until_dropped() {
         drop(landing);
         drop(hold);
     });
-    quit.join_within(Duration::from_secs(2));
+    quit.join();
     worker.join().unwrap();
     assert!(!f.has_active());
     assert!(!f.is_landing("p"));
@@ -1184,7 +1176,7 @@ fn concurrent_quits_share_one_run() {
     let _serial = serial();
     // A close click racing a Cmd+Q exit request: the second waits on the
     // first's run instead of calling the finalizers again.
-    let f = shared(RecordingFinalizer::for_testing());
+    let f = shared(patient());
     let calls = Arc::new(AtomicUsize::new(0));
     let release = Gate::default();
     let entered = Gate::default();
@@ -1205,15 +1197,15 @@ fn concurrent_quits_share_one_run() {
         "the close's run never called its finalizer"
     );
     let exit = Quit::start(&f);
-    // The close's run waits on its finalizer for 5 s: whenever the exit
-    // request's run gets going, it cannot be done. (A quit waiting on
-    // another's run shows nothing to wait for; the one call counted below
-    // is what shows the run shared.)
-    thread::sleep(ms(30));
+    // Let go before the exit request had asked, the close's run would leave
+    // it one of its own to make.
+    until("the exit request made a run of its own", || {
+        f.quits_waiting() == 2
+    });
     assert!(!exit.is_done(), "the exit request waits on the close's run");
     release.open();
-    close.join_within(Duration::from_secs(2));
-    exit.join_within(Duration::from_secs(2));
+    close.join();
+    exit.join();
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
@@ -1226,22 +1218,17 @@ fn a_progress_reading_that_misbehaves_neither_holds_nor_stops_the_quit(
     let f = shared(
         RecordingFinalizer::for_testing()
             .with_per_finalizer_budget(ms(50))
-            .with_total_budget(ms(80))
+            .with_total_budget(AMPLE)
+            .with_reading_limit(ms(50))
             .with_progress(reading),
     );
-    let saved = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&saved);
-    f.register(
-        &Finalizer::new(move || flag.store(true, Ordering::SeqCst)),
-        true,
-    );
-    let clock = Instant::now();
-    f.finalize_all();
-    assert!(saved.load(Ordering::SeqCst));
-    assert!(
-        clock.elapsed() < RecordingFinalizer::READING_LIMIT * 3,
-        "one bounded reading, then the finalizers"
-    );
+    // A wedged save, so the run asks for its readings.
+    let never = Never::default();
+    let wedge = never.gate();
+    f.register(&Finalizer::new(move || wedge.wait()), false);
+    let saved = probe(&f);
+    finalize_all(&f);
+    until_called(&saved, 1, "the save beside it");
 }
 
 #[test]

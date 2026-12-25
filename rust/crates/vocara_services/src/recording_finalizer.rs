@@ -188,6 +188,7 @@ pub struct RecordingFinalizer {
     per_finalizer_budget: Duration,
     total_budget: Duration,
     progress_ceiling: Duration,
+    reading_limit: Duration,
 
     /// A reading that moves while finalizers do real work (the asset store's
     /// import counter: bytes copied, plus a tick per finished landing step —
@@ -215,7 +216,7 @@ impl fmt::Debug for RecordingFinalizer {
 
 impl RecordingFinalizer {
     /// How long one progress reading may take (see
-    /// [`RecordingFinalizer::finalize_all`]).
+    /// [`RecordingFinalizer::finalize_all`]), unless a test says otherwise.
     pub const READING_LIMIT: Duration = Duration::from_secs(2);
 
     fn with_progress_reading(progress: Progress) -> Self {
@@ -223,6 +224,7 @@ impl RecordingFinalizer {
             per_finalizer_budget: DEFAULT_PER_FINALIZER,
             total_budget: DEFAULT_TOTAL,
             progress_ceiling: DEFAULT_PROGRESS_CEILING,
+            reading_limit: Self::READING_LIMIT,
             progress,
             state: Mutex::new(State::default()),
             landing_changed: Condvar::new(),
@@ -266,6 +268,13 @@ impl RecordingFinalizer {
     /// See [`RecordingFinalizer::progress_ceiling`].
     pub fn with_progress_ceiling(mut self, ceiling: Duration) -> Self {
         self.progress_ceiling = ceiling;
+        self
+    }
+
+    /// How long one progress reading may take, in place of
+    /// [`RecordingFinalizer::READING_LIMIT`].
+    pub fn with_reading_limit(mut self, limit: Duration) -> Self {
+        self.reading_limit = limit;
         self
     }
 
@@ -655,12 +664,15 @@ impl RecordingFinalizer {
             let forgotten = self
                 .progress_ceiling
                 .saturating_add(self.per_finalizer_budget);
-            if s.quit_clock.is_some_and(|c| c.elapsed() > forgotten) {
+            // One reading for all of it: the run that begins a quit has the
+            // whole of its budget, however slow the machine is here.
+            let now = Instant::now();
+            if s.quit_clock.is_some_and(|c| now - c > forgotten) {
                 s.quit_clock = None;
                 s.invoked.clear();
                 s.uncounted_work = false;
             }
-            let clock = *s.quit_clock.get_or_insert_with(Instant::now);
+            let clock = *s.quit_clock.get_or_insert(now);
             // The uncounted take's budget only while it left work behind (a song
             // take's stop-and-save registers it): a practice take stopped with
             // nothing to save earned the exit request's run a full wait on nothing.
@@ -672,7 +684,7 @@ impl RecordingFinalizer {
             let window = if fresh {
                 per
             } else {
-                per.min(self.total_budget.saturating_sub(clock.elapsed()))
+                per.min(self.total_budget.saturating_sub(now - clock))
             };
             if window.is_zero() {
                 drop(s);
@@ -742,6 +754,18 @@ impl RecordingFinalizer {
         );
     }
 
+    /// How many calls the run in flight answers: the one that started it and
+    /// those waiting on it with it (see
+    /// [`RecordingFinalizer::finalize_all`]). What a test waits on before it
+    /// lets that run end, where a sleep could end before the second call.
+    pub fn quits_waiting(&self) -> usize {
+        // Each caller holds the run, and so does its place here.
+        let s = self.lock();
+        s.in_flight
+            .as_ref()
+            .map_or(0, |run| Arc::strong_count(run) - 1)
+    }
+
     /// The progress reading, given at most [`READING_LIMIT`] from now, or
     /// `None`: a reading stuck or failing counts as no movement, instead of
     /// holding the quit, and every save waiting behind it. A backstop: the
@@ -761,7 +785,11 @@ impl RecordingFinalizer {
                 }
             });
         match spawned {
-            Ok(_) => Reading::Pending { rx, started },
+            Ok(_) => Reading::Pending {
+                rx,
+                started,
+                limit: self.reading_limit,
+            },
             Err(_) => Reading::Ready(None),
         }
     }
@@ -772,6 +800,7 @@ enum Reading {
     Pending {
         rx: mpsc::Receiver<i64>,
         started: Instant,
+        limit: Duration,
     },
     Ready(Option<i64>),
 }
@@ -781,8 +810,8 @@ impl Reading {
     fn get(self) -> Option<i64> {
         match self {
             Reading::Ready(v) => v,
-            Reading::Pending { rx, started } => rx
-                .recv_timeout(RecordingFinalizer::READING_LIMIT.saturating_sub(started.elapsed()))
+            Reading::Pending { rx, started, limit } => rx
+                .recv_timeout(limit.saturating_sub(started.elapsed()))
                 .ok(),
         }
     }
