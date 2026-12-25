@@ -26,13 +26,14 @@ use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::song_practice::SongPractice;
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::dart_num::round_to_i64;
+use vocara_services::recording_finalizer::Importing;
 
 use super::shortcuts::{page_shortcuts, Shortcut};
 use super::{
     ms, selected_track_ref, DropZone, InterpretationAction, Message, OpenMenu, Shown,
     SongPracticeDetailScreen, DELETE_INTERPRETATION, DROP_ON_A_LANE, FINISHING_SAVE,
-    MIN_TIMELINE_HEIGHT, NEW_INTERPRETATION, NOT_LOADED, RENAME_INTERPRETATION, WAIT_FOR_SAVE,
-    WAIT_FOR_SEPARATION,
+    MIN_TIMELINE_HEIGHT, NEW_INTERPRETATION, NOT_LOADED, RENAME_INTERPRETATION, STOP_IMPORTING,
+    WAIT_FOR_IMPORT, WAIT_FOR_SAVE, WAIT_FOR_SEPARATION,
 };
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::motion::Curve;
@@ -40,7 +41,7 @@ use crate::ui::core::theme::{self, alpha, bare_button, boxed, fill, font, Studio
 use crate::ui::core::widgets::animated::{animated, animated_container, Decoration};
 use crate::ui::core::widgets::click_through::click_through;
 use crate::ui::core::widgets::controls::{
-    ghost_button, msr_button, popup_button, segmented, MsrKind,
+    ghost_button, msr_button, popup_button, secondary_button, segmented, MsrKind,
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
@@ -249,7 +250,10 @@ impl SongPracticeDetailScreen {
         });
         let content = column![
             detail_transport_bar(self.transport_bar(practice)).map(Message::Transport),
-            catch_up_guard(workspace.into(), vm.catching_up()),
+            catch_up_guard(
+                workspace.into(),
+                vm.catching_up().then(|| vm.imports_ahead())
+            ),
         ];
         // A click that shows or hides a panel (the inspector, the right
         // panel, the dock) or the Focus view moves what lies under the
@@ -1246,27 +1250,60 @@ fn no_workspace(child: Element<'_, Message>) -> Element<'_, Message> {
     .into()
 }
 
+/// Which file of a drop the page waits for.
+fn importing_text(imports: Importing) -> String {
+    let Importing {
+        file,
+        files,
+        stopping,
+    } = imports;
+    match (files, stopping) {
+        (1, _) => "Importing a file\u{2026}".to_string(),
+        (_, false) => format!("Importing file {file} of {files}\u{2026}"),
+        (_, true) => format!("Finishing file {file} of {files}\u{2026}"),
+    }
+}
+
 /// `_CatchUpGuard`: the workspace under the transport while the screen
-/// catches up on a save an earlier screen on this practice left landing —
-/// shown, dimmed, and taking no input: an edit made on the read from before
-/// that save lands loses either itself or the save. The transport above
-/// stays live, so Back and playback still work. One subtree either way, so
-/// the workspace keeps its state when the guard lifts.
-fn catch_up_guard(workspace: Element<'_, Message>, catching_up: bool) -> Element<'_, Message> {
+/// catches up on what an earlier screen on this practice left landing: a
+/// save, or the files of a drop (`Some(Some(_))`), which can be many, so the
+/// ones still to come can be stopped. Shown, dimmed, and taking no input: an
+/// edit made on the read from before that save lands loses either itself or
+/// the save. The transport above stays live, so Back and playback still
+/// work. One subtree either way, so the workspace keeps its state when the
+/// guard lifts.
+fn catch_up_guard(
+    workspace: Element<'_, Message>,
+    behind: Option<Option<Importing>>,
+) -> Element<'_, Message> {
     let mut layers = stack![container(workspace)
         .width(Length::Fill)
         .height(Length::Fill)];
-    if catching_up {
+    if let Some(imports) = behind {
+        let (says, wait) = match imports {
+            None => (FINISHING_SAVE.to_string(), WAIT_FOR_SAVE),
+            Some(i) => (importing_text(i), WAIT_FOR_IMPORT),
+        };
+        // Newly under the pointer, maybe, of the click that opened the page.
+        let stop = imports
+            .filter(|i| !i.stopping && i.file < i.files)
+            .map(|_| {
+                just_placed(
+                    (),
+                    secondary_button(STOP_IMPORTING, Some(Message::StopImports)),
+                )
+            });
         // A file dropped on the guard: nothing beneath takes it through the
         // guard, so it is said instead. The workspace dims under the
         // dialogs' barrier; the message sits on a toast card.
         let note = container(
             row![
                 spinner(12.0, 1.5, Studio::TEXT_SECONDARY),
-                text(FINISHING_SAVE)
+                text(says)
                     .size(theme::type_scale::BODY)
                     .color(Studio::TEXT_PRIMARY),
             ]
+            .push(stop)
             .spacing(10)
             .align_y(Vertical::Center),
         )
@@ -1279,7 +1316,7 @@ fn catch_up_guard(workspace: Element<'_, Message>, catching_up: bool) -> Element
             .center_y(Length::Fill)
             .style(fill(theme::DIALOG_BARRIER));
         layers = layers.push(opaque(visible_drop_target(dim, |_| {
-            Message::RefusedDrop(WAIT_FOR_SAVE)
+            Message::RefusedDrop(wait)
         })));
     }
     container(layers)
@@ -1316,7 +1353,6 @@ fn separation_fill<'a>(progress: f64) -> Element<'a, Message> {
 /// (`confirm_dialog::settling`).
 fn separation_overlay<'a>(progress: Option<f64>, can_cancel: bool) -> Element<'a, Message> {
     use crate::ui::core::widgets::confirm_dialog;
-    use crate::ui::core::widgets::controls::secondary_button;
     let p = progress.unwrap_or(0.0).clamp(0.0, 1.0);
     let pct = round_to_i64(p * 100.0);
     // The confirm dialogs' icon badge.

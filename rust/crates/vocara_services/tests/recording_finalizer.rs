@@ -32,7 +32,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use vocara_services::recording_finalizer::{Finalizer, RecordingFinalizer};
+use vocara_services::recording_finalizer::{Finalizer, Importing, RecordingFinalizer};
 
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
@@ -874,6 +874,53 @@ fn settled_waits_out_a_landing_past_the_budget_and_one_listed_while_it_waits() {
     assert!(second_landing.join().unwrap().is_err());
     first_landing.join().unwrap();
     assert!(!f.is_landing("p"));
+}
+
+#[test]
+fn imports_are_followed_file_by_file_and_stopped_by_whoever_waits_for_them() {
+    let _serial = serial();
+    let f = shared(RecordingFinalizer::for_testing());
+    assert_eq!(f.importing("p"), None);
+    let run = f.begin_imports("p", 3);
+    let other = f.begin_imports("q", 2);
+    assert!(run.next_file() && other.next_file());
+    let at = |file, stopping| {
+        Some(Importing {
+            file,
+            files: 3,
+            stopping,
+        })
+    };
+    assert_eq!(f.importing("p"), at(1, false));
+    assert!(f.is_landing("p") && f.has_active());
+
+    // Not where the caller saw it: told at once. Where it did: once it moves.
+    assert!(!f.settled_or_importing("p", None));
+    let wait = |seen| {
+        let (tx, moved) = mpsc::channel();
+        let f = Arc::clone(&f);
+        thread::spawn(move || tx.send(f.settled_or_importing("p", seen)));
+        moved
+    };
+    let moved = wait(at(1, false));
+    assert!(run.next_file());
+    assert_eq!(moved.recv_timeout(LIVENESS), Ok(false));
+    let moved = wait(at(2, false));
+    f.stop_imports("p");
+    assert_eq!(moved.recv_timeout(LIVENESS), Ok(false));
+    assert_eq!(f.importing("p"), at(2, true));
+
+    // The file it is on is its last; another practice's run goes on.
+    assert!(!run.next_file());
+    assert_eq!(f.importing("p"), at(2, true));
+    assert!(other.next_file());
+    let settled = wait(at(2, true));
+    drop(run);
+    assert_eq!(settled.recv_timeout(LIVENESS), Ok(true));
+    assert_eq!(f.importing("p"), None);
+    assert!(!f.is_landing("p") && f.has_active());
+    drop(other);
+    assert!(!f.has_active());
 }
 
 #[test]

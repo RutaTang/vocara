@@ -9,7 +9,7 @@ use indexmap::IndexMap;
 use vocara_model::models::audio_track::AudioClip;
 use vocara_model::models::song_practice::SongPractice;
 use vocara_services::graph_audio_playback_service::SyncError;
-use vocara_services::recording_finalizer::{Hold, Landing};
+use vocara_services::recording_finalizer::{Hold, Importing, Landing};
 use vocara_store::sync::sync_hashes::Loaded;
 
 use super::super::interpretations_controller::VersionsOp;
@@ -74,6 +74,8 @@ pub(in super::super) struct CatchUp {
     guarded: bool,
     settled: bool,
     adopted: bool,
+    /// How far the imports it waits for were when last looked at.
+    pub(super) imports: Option<Importing>,
 }
 
 /// What a save persists and how (the three bodies Dart queued).
@@ -342,6 +344,13 @@ impl SongPracticeDetailViewModel {
                 // Against the practice as read: what is gone is left out.
                 self.restore_view_state(view.as_ref());
             }
+            // The files it waits for have moved on: said, and waited for on.
+            Pending::CatchUpSettled
+                if matches!(output, Output::Settled(false)) && !self.c.disposed =>
+            {
+                self.c.notify();
+                self.await_landing();
+            }
             Pending::CatchUpSettled => {
                 if let Some(cu) = self.c.catch_up.as_mut() {
                     cu.settled = true;
@@ -515,13 +524,23 @@ impl SongPracticeDetailViewModel {
             guarded,
             settled: false,
             adopted: false,
+            imports: None,
         });
+        self.await_landing();
+    }
+
+    /// Waits until what is landing on this practice has settled, or the
+    /// imports among it are at another file.
+    fn await_landing(&mut self) {
         let finalizer = Arc::clone(&self.c.finalizer);
         let id = self.c.practice_id.clone();
+        let seen = finalizer.importing(&id);
+        if let Some(cu) = self.c.catch_up.as_mut() {
+            cu.imports = seen;
+        }
         self.c
             .job(JobKind::Landing, Pending::CatchUpSettled, move || {
-                finalizer.settled(&id);
-                Output::Settled(true)
+                Output::Settled(finalizer.settled_or_importing(&id, seen))
             });
     }
 
