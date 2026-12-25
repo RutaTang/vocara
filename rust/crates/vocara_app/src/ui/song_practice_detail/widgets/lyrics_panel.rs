@@ -265,6 +265,11 @@ pub const SYNC_ALL_TIMED_HINT: &str = "Every line has its time. Click a line as 
 pub const SYNC_NOTHING_TO_PLAY_HINT: &str = "There is nothing to play yet. Add a backing track or \
                                              record a take, then time each line as you reach it.";
 
+/// The answer to a click on a line in Sync while the song stands at its start
+/// or its end, where the line would get no time.
+pub const SYNC_PLAY_FIRST: &str =
+    "Play the song to time a line: it gets the playhead\u{2019}s time.";
+
 /// The Focus view's answer to a drop while the panel's editor is open.
 pub const EXIT_FOCUS_TO_IMPORT: &str = "Exit focus view to import into the lyrics you are editing.";
 
@@ -476,6 +481,9 @@ pub struct ScrollStart {
 pub enum LyricsFileVia {
     Chosen,
     Dropped,
+    /// Dropped with other files, which are left: which one was read is said.
+    /// Of two lyrics files, the second went without a word.
+    DroppedWithOthers,
 }
 
 /// The platform's open panel for a lyrics file, filtered to the extensions
@@ -1332,7 +1340,8 @@ fn lyrics_tab<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Elem
 }
 
 /// `body`, which shows the lyrics, taking a dropped lyrics file, the first
-/// of a drop of several files (another kind is told what to drop instead),
+/// of a drop of several files, which is said (another kind is told what to
+/// drop instead),
 /// or refusing any with `refusal`. It lights up as the lanes do while such a
 /// file is dragged over it: it showed nothing, alone of the drop places.
 fn lyrics_drop_target<'a>(
@@ -1352,7 +1361,12 @@ fn lyrics_drop_target<'a>(
         // A drop has at least one file.
         None => {
             let first = paths.iter().position(|path| is_lyrics(path)).unwrap_or(0);
-            Message::ImportLyricsFromFile(paths.swap_remove(first), LyricsFileVia::Dropped)
+            let via = if paths.len() > 1 {
+                LyricsFileVia::DroppedWithOthers
+            } else {
+                LyricsFileVia::Dropped
+            };
+            Message::ImportLyricsFromFile(paths.swap_remove(first), via)
         }
     })
     .takes(move |path| refusal.is_none() && is_lyrics(path))
@@ -1821,8 +1835,8 @@ fn line_left(data: &RightPanelData<'_>) -> bool {
 
 /// `_LyricsSync`: the lines with their times, the next one to stamp
 /// outlined; Tap, or Space while the song plays, stamps it, a click re-times
-/// a line. Neither Tap nor a click does anything where the playhead marks no
-/// place in the song (`times_lyrics`).
+/// a line. Where the playhead marks no place in the song (`times_lyrics`),
+/// Tap is off, and a click is told why.
 fn lyrics_sync<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Element<'a, Message> {
     let line_left = line_left(&data);
     let view = responsive(move |size| {
@@ -1997,7 +2011,7 @@ fn sync_line<'a>(
         .padding(0)
         .width(Length::Fill)
         .style(theme::bare_button)
-        .on_press_maybe(data.times_lyrics.then_some(Message::StampLyricAt(i)));
+        .on_press(Message::StampLyricAt(i));
     container(line).width(Length::Fill).id(id).into()
 }
 

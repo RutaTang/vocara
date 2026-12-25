@@ -18,7 +18,7 @@ use vocara_services::media_player::{FakeMediaPlayers, FakePlayerHandle};
 use super::*;
 use crate::ui::core::widgets::confirm_dialog::{DialogState, DialogStep};
 use crate::ui::technique_library::widgets::media::example_players::{ExampleKey, ExamplePlayer};
-use crate::ui::technique_library::widgets::media::technique_audio_player::UNAVAILABLE_CLIP_MESSAGE;
+use crate::ui::technique_library::widgets::media::technique_audio_player::Unplayable;
 
 const SIZE: Size = Size::new(1200.0, 1400.0);
 
@@ -1030,11 +1030,11 @@ fn a_clip_whose_file_is_missing_reads_unavailable_in_its_card() {
         example("M0", "/tmp/example-0.wav", "Example 0"),
         example("M1", MISSING, "Example 1"),
     ]);
-    assert!(page.shows(&read, UNAVAILABLE_CLIP_MESSAGE));
+    assert!(page.shows(&read, Unplayable::Missing.message()));
     assert_eq!(page.built().len(), 1);
     // Its bytes arrive in a reload: a player.
     page.show(two());
-    assert!(!page.shows(&read, UNAVAILABLE_CLIP_MESSAGE));
+    assert!(!page.shows(&read, Unplayable::Missing.message()));
     assert_eq!(page.built().len(), 2);
 }
 

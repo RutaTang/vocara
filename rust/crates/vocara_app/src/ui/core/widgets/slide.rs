@@ -8,13 +8,16 @@
 //! slide rebuilds the view, and iced lays a rebuilt view out anew, so the
 //! layout follows the slide frame by frame. A page sliding away takes no
 //! input at all and is out of reach of operations (`IgnorePointer` on a
-//! route going away); [`inert`] makes anything so.
+//! route going away); [`inert`] makes anything so. Its frames still reach
+//! it: iced's buttons learn in them how to look, and one that never saw a
+//! frame looks disabled.
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Operation, Tree};
-use iced::advanced::{overlay, renderer, Clipboard, Renderer as _, Shell, Widget};
+use iced::advanced::{clipboard, overlay, renderer, Clipboard, Renderer as _, Shell, Widget};
 use iced::{
-    mouse, Background, Color, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector,
+    mouse, window, Background, Color, Element, Event, Length, Rectangle, Renderer, Size, Theme,
+    Vector,
 };
 
 use std::time::Duration;
@@ -48,6 +51,17 @@ pub fn cupertino(route: &Controller, now: Instant) -> (f32, f32, f32) {
 /// outward (`<Color>[Color(0x04000000), CupertinoColors.transparent]`).
 const SHADOW: [Color; 2] = [Color::from_rgba8(0, 0, 0, 4.0 / 255.0), Color::TRANSPARENT];
 
+/// What reaches a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// All of it (a route coming in, or the one on top).
+    Input,
+    /// Its frames, which may ask for something of the app's.
+    Frames,
+    /// Its frames, and nothing it asks for is heard.
+    Unheard,
+}
+
 /// See the module docs.
 pub struct Slide<'a, M> {
     content: Element<'a, M>,
@@ -58,8 +72,7 @@ pub struct Slide<'a, M> {
     dy: f32,
     /// The edge shadow's strength, 0 to 1 (none at 0).
     shadow: f32,
-    /// Whether it takes input (a route coming in, or the one on top).
-    interactive: bool,
+    reach: Reach,
 }
 
 /// `content`, taking no input and out of reach of operations (a dialog
@@ -75,7 +88,7 @@ pub fn slide<'a, M>(content: impl Into<Element<'a, M>>, dx: f32) -> Slide<'a, M>
         dx,
         dy: 0.0,
         shadow: 0.0,
-        interactive: true,
+        reach: Reach::Input,
     }
 }
 
@@ -92,9 +105,17 @@ impl<M> Slide<'_, M> {
         self
     }
 
-    /// Takes no input and is out of reach of operations: a page going away.
+    /// Takes no input and is out of reach of operations: a page the one
+    /// coming in covers.
+    pub fn covered(mut self) -> Self {
+        self.reach = Reach::Frames;
+        self
+    }
+
+    /// Takes no input and is out of reach of operations, and asks for
+    /// nothing any more: a page going away.
     pub fn inert(mut self) -> Self {
-        self.interactive = false;
+        self.reach = Reach::Unheard;
         self
     }
 }
@@ -142,17 +163,37 @@ impl<M> Widget<M, Theme, Renderer> for Slide<'_, M> {
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) {
-        if self.interactive {
-            self.content.as_widget_mut().update(
-                &mut tree.children[0],
+        let content = self.content.as_widget_mut();
+        let (tree, page) = (&mut tree.children[0], page(layout));
+        if self.reach == Reach::Input {
+            content.update(
+                tree, event, page, cursor, renderer, clipboard, shell, viewport,
+            );
+        } else if matches!(event, Event::Window(window::Event::RedrawRequested(_))) {
+            let mut messages = Vec::new();
+            let mut frame = Shell::new(&mut messages);
+            let (cursor, mut clipboard) = (mouse::Cursor::Unavailable, clipboard::Null);
+            content.update(
+                tree,
                 event,
-                page(layout),
+                page,
                 cursor,
                 renderer,
-                clipboard,
-                shell,
+                &mut clipboard,
+                &mut frame,
                 viewport,
             );
+            // Not the input method a field in it asks for.
+            shell.request_redraw_at(frame.redraw_request());
+            if frame.is_layout_invalid() {
+                shell.invalidate_layout();
+            }
+            if frame.are_widgets_invalid() {
+                shell.invalidate_widgets();
+            }
+            if self.reach == Reach::Frames {
+                messages.into_iter().for_each(|m| shell.publish(m));
+            }
         }
     }
 
@@ -168,7 +209,7 @@ impl<M> Widget<M, Theme, Renderer> for Slide<'_, M> {
     ) {
         let bounds = layout.bounds();
         let page = page(layout);
-        let cursor = if self.interactive {
+        let cursor = if self.reach == Reach::Input {
             cursor
         } else {
             mouse::Cursor::Unavailable
@@ -203,7 +244,7 @@ impl<M> Widget<M, Theme, Renderer> for Slide<'_, M> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
-        if self.interactive {
+        if self.reach == Reach::Input {
             self.content.as_widget_mut().operate(
                 &mut tree.children[0],
                 page(layout),
@@ -221,7 +262,7 @@ impl<M> Widget<M, Theme, Renderer> for Slide<'_, M> {
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        if !self.interactive {
+        if self.reach != Reach::Input {
             return mouse::Interaction::None;
         }
         self.content.as_widget().mouse_interaction(
@@ -241,7 +282,7 @@ impl<M> Widget<M, Theme, Renderer> for Slide<'_, M> {
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, M, Theme, Renderer>> {
-        if !self.interactive {
+        if self.reach != Reach::Input {
             return None;
         }
         self.content.as_widget_mut().overlay(
@@ -299,7 +340,7 @@ impl<'a, M: 'a> From<Slide<'a, M>> for Element<'a, M> {
 mod tests {
     use crate::ui::core::text;
     use iced::time::Instant;
-    use iced::widget::{button, container, Space};
+    use iced::widget::{button, column, container, sensor, Space};
     use iced::{Point, Size};
 
     use super::*;
@@ -357,18 +398,47 @@ mod tests {
     }
 
     #[test]
-    fn a_page_going_takes_no_input_and_is_out_of_reach() {
-        let view = |inert: bool| {
-            let s = slide(button(text("Open")).on_press(()), 0.0);
-            Element::from(if inert { s.inert() } else { s })
-        };
-        let mut ui = iced_test::simulator(view(false));
+    fn a_page_going_or_covered_takes_no_input_and_is_out_of_reach() {
+        let page = || slide(button(text("Open")).on_press(()), 0.0);
+        let mut ui = iced_test::simulator(page());
         ui.click("Open").expect("found");
         assert_eq!(ui.into_messages().count(), 1);
-        let mut ui = iced_test::simulator(view(true));
-        assert!(ui.find("Open").is_err(), "out of reach");
-        ui.point_at(Point::new(10.0, 10.0));
-        let _ = ui.simulate(iced_test::simulator::click());
-        assert_eq!(ui.into_messages().count(), 0, "no input");
+        for page in [page().inert(), page().covered()] {
+            let mut ui = iced_test::simulator(page);
+            assert!(ui.find("Open").is_err(), "out of reach");
+            ui.point_at(Point::new(10.0, 10.0));
+            let _ = ui.simulate(iced_test::simulator::click());
+            assert_eq!(ui.into_messages().count(), 0, "no input");
+        }
+    }
+
+    // Every button of a page left, or covered, went grey for as long as it
+    // slid.
+    #[test]
+    fn a_page_going_or_covered_keeps_its_look() {
+        let page = || {
+            let open = button(text("Open")).on_press(());
+            slide(column![open, button(text("Off"))], 0.0)
+        };
+        let mut window = Frames::new(Size::new(100.0, 80.0));
+        window.frame(page(), &[], Instant::now());
+        let shown = window.pixels().to_vec();
+        for page in [page().inert(), page().covered()] {
+            window.frame(page, &[], Instant::now());
+            assert!(window.pixels() == shown);
+        }
+    }
+
+    // A covered page is there still, and what it asks for after a frame it
+    // asks for once; one that is gone has nobody to ask.
+    #[test]
+    fn what_a_page_asks_for_after_a_frame_is_heard_until_it_is_gone() {
+        let page = || slide(sensor(text("Open")).on_show(|_| ()), 0.0);
+        let mut window = Frames::new(Size::new(100.0, 40.0));
+        for (page, heard) in [(page().covered(), 1), (page().inert(), 0)] {
+            window.frame::<()>(Space::new(), &[], Instant::now());
+            let (_, messages) = window.frame_messages(page, &[], Instant::now());
+            assert_eq!(messages.len(), heard);
+        }
     }
 }

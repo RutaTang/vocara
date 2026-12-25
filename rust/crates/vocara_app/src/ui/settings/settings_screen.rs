@@ -1317,7 +1317,7 @@ impl Screen for SettingsScreen {
         let page: Element<'_, Message> = match (&self.licenses, &self.closed_licenses, route) {
             // Sliding in over Settings, which slides a third of the way out.
             (Some(licenses), _, Some((moving, covered, shadow))) => stack![
-                slide(settings(), covered).inert(),
+                slide(settings(), covered).covered(),
                 slide(licenses.view().map(Message::Licenses), moving).shadow(shadow),
             ]
             .into(),

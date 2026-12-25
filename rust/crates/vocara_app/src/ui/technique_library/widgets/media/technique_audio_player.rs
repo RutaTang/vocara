@@ -12,7 +12,7 @@
 //!
 //! The Dart file also held what the video player shares: the player seam
 //! (`createExamplePlayer`, here a [`MediaPlayerFactory`] the host passes
-//! in), [`pause_while_play_blocked`] and [`UNAVAILABLE_CLIP_MESSAGE`]; the
+//! in), [`pause_while_play_blocked`] and [`Unplayable`]; the
 //! playback state both players poll (`Transport`) lives here too.
 //!
 //! # From streams to polling
@@ -35,6 +35,7 @@
 //! - `pauseSignal` → [`TechniqueAudioPlayer::pause_signal`].
 //! - `playBlocked` → the `play_blocked` argument of `update` and `view`.
 
+use std::path::Path as FilePath;
 use std::time::{Duration, Instant};
 
 use iced::alignment::{Horizontal, Vertical};
@@ -46,8 +47,7 @@ use iced::{
     Theme,
 };
 use vocara_services::media_player::{
-    MediaKind, MediaPlayer, MediaPlayerError, MediaPlayerFactory, PlayerState, VideoFrame,
-    FULL_VOLUME,
+    MediaKind, MediaPlayer, MediaPlayerFactory, PlayerState, VideoFrame, FULL_VOLUME,
 };
 use vocara_store::db::asset_store::AssetStore;
 
@@ -61,9 +61,37 @@ use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::wrap::Wrap;
 
-/// What an example whose file is missing on this device says instead of
-/// playing (shared by the audio and video players).
-pub const UNAVAILABLE_CLIP_MESSAGE: &str = "This clip\u{2019}s file isn\u{2019}t on this device.";
+/// Why an example's clip has no player, which is said in its place (shared
+/// by the audio and video players). Any clip said that its file was not on
+/// this device, or, one that the player opened and then could not read, a
+/// bar at 0:00 whose Play did nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unplayable {
+    /// Its file is not on this device.
+    Missing,
+    /// Its file is there, but nothing here plays it.
+    Refused,
+}
+
+impl Unplayable {
+    /// Why the clip at `path`, which could not be played, has no player.
+    fn of(path: &str) -> Unplayable {
+        // A folder that cannot be read may well hold it.
+        if is_unavailable_path(path) || matches!(FilePath::new(path).try_exists(), Ok(false)) {
+            Unplayable::Missing
+        } else {
+            Unplayable::Refused
+        }
+    }
+
+    /// What it is told.
+    pub fn message(self) -> &'static str {
+        match self {
+            Unplayable::Missing => "This clip\u{2019}s file is missing.",
+            Unplayable::Refused => "This clip\u{2019}s file can\u{2019}t be played.",
+        }
+    }
+}
 
 /// How often an audio player is polled while it needs it: the playhead and
 /// the analysis it drives move at 30 Hz.
@@ -73,7 +101,7 @@ pub const AUDIO_POLL_INTERVAL: Duration = Duration::from_millis(33);
 /// applies some of them asynchronously, and only a poll sees it. ~0.5 s.
 const SETTLE_TICKS: u8 = 15;
 
-/// The player row's height (the live and the unavailable row alike).
+/// The player row's height (the live row and the one that says why alike).
 pub const HEIGHT: f32 = 32.0;
 
 /// The readout's column at the bar's right end.
@@ -129,7 +157,10 @@ pub enum Message {
 /// runs on it too, and reads what its controls listened to besides
 /// (`completed`, `buffering`, `buffer`, `volume`).
 pub(super) struct Transport {
+    path: String,
     player: Option<Box<dyn MediaPlayer>>,
+    /// Why it has no player and gets none.
+    unplayable: Option<Unplayable>,
     playing: bool,
     position: Duration,
     duration: Duration,
@@ -149,10 +180,13 @@ pub(super) struct Transport {
 }
 
 impl Transport {
-    pub(super) fn new(player: Option<Box<dyn MediaPlayer>>) -> Transport {
-        let loading = player.is_some();
+    /// For the clip at `path`, with no player yet, and none ever where its
+    /// file is missing.
+    pub(super) fn new(path: &str) -> Transport {
         Transport {
-            player,
+            path: path.to_string(),
+            player: None,
+            unplayable: is_unavailable_path(path).then_some(Unplayable::Missing),
             playing: false,
             position: Duration::ZERO,
             duration: Duration::ZERO,
@@ -163,9 +197,40 @@ impl Transport {
             dragging: false,
             drag_value: 0.0,
             reported: Duration::ZERO,
-            loading,
+            loading: false,
             settle: 0,
         }
+    }
+
+    /// Builds the player and opens the clip, playing at once if `play`: once,
+    /// and never for one that cannot be played. A failure drops the player.
+    pub(super) fn open(&mut self, kind: MediaKind, play: bool, players: &dyn MediaPlayerFactory) {
+        if self.player.is_some() || self.unplayable.is_some() {
+            return;
+        }
+        let opened = players.create(kind).and_then(|mut player| {
+            player.open(&self.path, play)?;
+            Ok(player)
+        });
+        match opened {
+            Ok(player) => {
+                self.player = Some(player);
+                self.loading = true;
+            }
+            Err(_) => self.fail(),
+        }
+    }
+
+    /// Lets go of the player: the clip cannot be played.
+    fn fail(&mut self) {
+        self.player = None;
+        self.playing = false;
+        self.unplayable = Some(Unplayable::of(&self.path));
+    }
+
+    /// Why the clip has no player, once it is known that it gets none.
+    pub(super) fn unplayable(&self) -> Option<Unplayable> {
+        self.unplayable
     }
 
     pub(super) fn has_player(&self) -> bool {
@@ -187,6 +252,12 @@ impl Transport {
         let mut state = player.state();
         if pause_while_play_blocked(player.as_mut(), &state, play_blocked) {
             state = player.state();
+        }
+        // A file that is missing or of no kind it knows opens all the same,
+        // and fails as it loads.
+        if state.error.is_some() {
+            self.fail();
+            return None;
         }
         self.playing = state.playing;
         self.duration = state.duration;
@@ -417,51 +488,23 @@ impl std::fmt::Debug for Transport {
 #[derive(Debug)]
 pub struct TechniqueAudioPlayer {
     transport: Transport,
-    /// The clip's bytes are not here (or this build plays nothing): the
-    /// unavailable row, with nothing to press.
-    unavailable: bool,
 }
 
 impl TechniqueAudioPlayer {
     /// `initState`: builds the player and opens the clip at `path` paused,
-    /// unless the clip is not on this device. A clip that fails to open
-    /// drops (disposes) the player it built and leaves a static 0:00
-    /// readout, as Dart's catch did; a build with no playback at all shows
-    /// the clip unavailable.
+    /// so the duration loads up front and a scrub can seek before the first
+    /// play. One that cannot be played says why instead, with nothing to
+    /// press.
     pub fn new(path: &str, players: &dyn MediaPlayerFactory) -> TechniqueAudioPlayer {
-        if is_unavailable_path(path) {
-            return TechniqueAudioPlayer {
-                transport: Transport::new(None),
-                unavailable: true,
-            };
-        }
-        let opened = players.create(MediaKind::Audio).and_then(|mut player| {
-            // Open paused so the duration loads up front and a scrub can
-            // seek before the first play. A failure drops the player here.
-            player.open(path, false)?;
-            Ok(player)
-        });
-        let mut audio = match opened {
-            Ok(player) => TechniqueAudioPlayer {
-                transport: Transport::new(Some(player)),
-                unavailable: false,
-            },
-            Err(MediaPlayerError::Unavailable) => TechniqueAudioPlayer {
-                transport: Transport::new(None),
-                unavailable: true,
-            },
-            Err(_) => TechniqueAudioPlayer {
-                transport: Transport::new(None),
-                unavailable: false,
-            },
-        };
-        let _ = audio.transport.poll(false);
-        audio
+        let mut transport = Transport::new(path);
+        transport.open(MediaKind::Audio, false, players);
+        let _ = transport.poll(false);
+        TechniqueAudioPlayer { transport }
     }
 
-    /// Whether the clip shows as unavailable.
-    pub fn is_unavailable(&self) -> bool {
-        self.unavailable
+    /// Why the clip cannot be played, if it can't.
+    pub fn unplayable(&self) -> Option<Unplayable> {
+        self.transport.unplayable()
     }
 
     /// Whether it holds a player.
@@ -515,8 +558,8 @@ impl TechniqueAudioPlayer {
     }
 
     pub fn view(&self, play_blocked: bool) -> Element<'_, Message> {
-        if self.unavailable {
-            return unavailable_clip();
+        if let Some(why) = self.unplayable() {
+            return unplayable_clip(why);
         }
         container(self.transport.bar(play_blocked))
             .width(Length::Fill)
@@ -543,14 +586,14 @@ fn player_well(_: &Theme) -> iced::widget::container::Style {
     )
 }
 
-/// The player row for a clip whose file is not on this device: same
+/// The player row for a clip that cannot be played, for `why`: same
 /// footprint as the live player, with nothing to press.
-pub fn unavailable_clip<'a, M: 'a>() -> Element<'a, M> {
+fn unplayable_clip<'a, M: 'a>(why: Unplayable) -> Element<'a, M> {
     container(
         row![
             icons::icon(Icon::FileX, 13.0, Studio::TEXT_FAINT),
             Space::new().width(8),
-            studio_text(UNAVAILABLE_CLIP_MESSAGE)
+            studio_text(why.message())
                 .size(type_scale::BODY)
                 .line_height(iced::Pixels(type_scale::LINE))
                 .color(Studio::TEXT_FAINT)

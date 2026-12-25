@@ -904,13 +904,24 @@ impl<'a> ClipMask<'a> {
     }
 
     /// What draws on `drawn` goes through, inside `clip` (whole pixels);
-    /// `None` where it lies all inside.
+    /// `None` where it lies all inside, or past the window's own edges
+    /// alone, where nothing is drawn: a mask makes a fill take twice as
+    /// long, and much of a page that slides out lies past them.
     pub fn cutting(
         &mut self,
         drawn: Rectangle,
         clip: Rectangle,
     ) -> Option<&tiny_skia::Mask> {
-        if drawn.is_within(&clip) {
+        let (width, height) =
+            (self.mask.width() as f32, self.mask.height() as f32);
+
+        if (clip.x <= 0.0 || drawn.x >= clip.x)
+            && (clip.y <= 0.0 || drawn.y >= clip.y)
+            && (clip.x + clip.width >= width
+                || drawn.x + drawn.width <= clip.x + clip.width)
+            && (clip.y + clip.height >= height
+                || drawn.y + drawn.height <= clip.y + clip.height)
+        {
             return None;
         }
 

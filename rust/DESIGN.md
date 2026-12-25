@@ -228,7 +228,8 @@ Line height 16 px for 11–12 px text unless noted.
   library card has a 76 px `#0F0F12` band with the project's waveform in its
   colour (or "No recordings yet") and its length (10 px `TEXT_SECONDARY` on
   a badge of the band's colour at 85 %, which it can be read on over the
-  waveform), then the title (13 px semibold) and a meta row (11 px:
+  waveform; the trash the pointer brings up at the top right is on one
+  too), then the title (13 px semibold) and a meta row (11 px:
   "Backing · 3 takes · 4 notes" in `TEXT_SECONDARY`, a relative date in
   `TEXT_FAINT`: Today, Yesterday, "Nov 24", then "Nov 24, 2025" in another
   year).

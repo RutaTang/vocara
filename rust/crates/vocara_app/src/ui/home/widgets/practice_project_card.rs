@@ -35,7 +35,7 @@ use vocara_model::util::dart_date_time::DateTime;
 use crate::ui::core::icons::Icon;
 use crate::ui::core::theme::{alpha, bare_button, boxed, font, radius, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
-use crate::ui::core::widgets::controls::icon_button;
+use crate::ui::core::widgets::controls::{icon_button, IconButtonSize};
 use crate::ui::core::widgets::material_tooltip::name_tooltip;
 use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -248,9 +248,12 @@ pub fn practice_project_card<'a, M: Clone + 'a>(
         .style(card_look);
     // The trash at the band's top right, over the waveform.
     let trash = container(
-        icon_button(Icon::Trash2, on_delete.clone())
-            .panel()
-            .tooltip("Delete practice"),
+        container(
+            icon_button(Icon::Trash2, on_delete.clone())
+                .panel()
+                .tooltip("Delete practice"),
+        )
+        .style(|_| over_waveform(IconButtonSize::Panel.radius())),
     )
     .padding(6)
     .width(Length::Fill)
@@ -274,6 +277,13 @@ pub fn with_card_menu<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let menu = studio_menu(items, STUDIO_MENU_WIDTH);
     PopupMenu::with_menu(face, menu, |m| m, Opens::AtSecondaryPress).into()
+}
+
+/// What lies over the waveform, on a badge: a take that is loud, or runs to
+/// the end, has its waveform there, and neither the bare digits nor the bare
+/// trash could be read on it.
+fn over_waveform(corner: f32) -> container::Style {
+    boxed(Some(alpha(Studio::WELL, 0.85)), corner, None)
 }
 
 /// The waveform band: the practice's waveform and its length, or "No
@@ -339,8 +349,6 @@ fn band<'a, M: 'a>(
         .map(|p| p.length_ms)
         .filter(|ms| *ms > 0)
     {
-        // On a badge: a take that runs to the end has its waveform there,
-        // and the bare digits could not be read on it.
         let badge = container(
             studio_text(length_label(length))
                 .size(type_scale::AXIS)
@@ -349,7 +357,7 @@ fn band<'a, M: 'a>(
                 .color(Studio::TEXT_SECONDARY),
         )
         .padding([1, 5])
-        .style(|_| boxed(Some(alpha(Studio::WELL, 0.85)), radius::SMALL, None));
+        .style(|_| over_waveform(radius::SMALL));
         layers = layers.push(
             container(badge)
                 .width(Length::Fill)
@@ -426,6 +434,8 @@ impl<M> canvas::Program<M> for Waveform {
 mod tests {
     use super::*;
     use crate::ui::core::icons;
+    use crate::ui::core::widgets::animated::testing::{near, over, Frames, BACKGROUND, MS};
+    use iced::time::Instant;
     use std::borrow::Cow;
 
     /// The app's fonts (Inter, and the Lucide icons). A simulator loads its
@@ -706,8 +716,6 @@ mod tests {
     #[test]
     fn the_card_lifts_over_120_ms_under_the_pointer() {
         use crate::ui::core::motion::Lerp;
-        use crate::ui::core::widgets::animated::testing::{near, Frames, MS};
-        use iced::time::Instant;
 
         let p = summary(2, 1, true);
         let mut window = Frames::new(Size::new(262.0, HEIGHT));
@@ -742,9 +750,7 @@ mod tests {
     // it scrolls in.
     #[test]
     fn a_card_scrolled_under_the_toolbar_draws_no_outline_over_it() {
-        use crate::ui::core::widgets::animated::testing::{near, Frames, BACKGROUND};
         use crate::ui::core::widgets::fading_scrollbar::scrollable;
-        use iced::time::Instant;
         use iced::{mouse, Event};
 
         const BAR: Color = Color::from_rgb8(0x40, 0x10, 0x10);
@@ -790,9 +796,6 @@ mod tests {
 
     #[test]
     fn the_band_draws_the_waveform_in_the_practice_s_colour() {
-        use crate::ui::core::widgets::animated::testing::{near, over, Frames};
-        use iced::time::Instant;
-
         let p = summary(2, 1, true);
         let wave = preview("P1");
         let mut window = Frames::new(Size::new(262.0, HEIGHT));
@@ -815,39 +818,47 @@ mod tests {
         assert!(near(window.pixel(Point::new(100.0, 30.0)), Studio::WELL));
     }
 
-    // A song whose take runs to the end has its waveform under the length.
-    #[test]
-    fn the_length_reads_over_a_waveform_that_runs_to_the_end() {
-        use crate::ui::core::widgets::animated::testing::Frames;
-        use iced::time::Instant;
-
-        let mut loud = preview("P1");
-        loud.peaks = vec![1.0; 128];
-        let size = Size::new(262.0, HEIGHT);
-        let mut window = Frames::new(size);
-        window.frame(card(&summary(2, 1, true), Some(&loud)), &[], Instant::now());
-        let label = iced_test::Simulator::with_size(
-            settings(),
-            size,
-            card(&summary(2, 1, true), Some(&loud)),
-        )
-        .find(length_label(loud.length_ms).as_str())
-        .expect("the length")
-        .bounds();
-        // The digits' brightest pixel against each one around them.
-        let rows = || (0..label.height as usize).map(|y| label.y + y as f32 + 0.5);
-        let columns = || (0..label.width as usize).map(|x| label.x + x as f32 + 0.5);
-        let digits = rows()
+    /// Checks that what lies at `at` on a card whose waveform fills its band
+    /// stands out from it: its brightest pixel, against each one down either
+    /// side of it.
+    #[track_caller]
+    fn reads_over_the_waveform(window: &Frames, at: Rectangle) {
+        let rows = || (0..at.height as usize).map(|y| at.y + y as f32 + 0.5);
+        let columns = || (0..at.width as usize).map(|x| at.x + x as f32 + 0.5);
+        let ink = rows()
             .flat_map(|y| columns().map(move |x| Point::new(x, y)))
             .map(|at| window.pixel(at))
             .max_by(|a, b| a.relative_luminance().total_cmp(&b.relative_luminance()))
             .expect("pixels");
         for y in rows() {
-            for x in [label.x - 2.0, label.x + label.width + 2.0] {
+            for x in [at.x - 2.0, at.x + at.width + 2.0] {
                 let around = window.pixel(Point::new(x, y));
-                assert!(digits.relative_contrast(around) >= 4.5, "at {x}, {y}");
+                assert!(ink.relative_contrast(around) >= 4.5, "at {x}, {y}");
             }
         }
+    }
+
+    // A song whose take runs to the end has its waveform under the length,
+    // and a loud one under the trash: grey on its color.
+    #[test]
+    fn the_length_and_the_trash_read_over_the_waveform() {
+        let mut loud = preview("P1");
+        loud.peaks = vec![1.0; 128];
+        let size = Size::new(262.0, HEIGHT);
+        let view = || card(&summary(2, 1, true), Some(&loud));
+        let mut ui = iced_test::Simulator::with_size(settings(), size, view());
+        let length = length_label(loud.length_ms);
+        let length = ui.find(length.as_str()).expect("the length").bounds();
+        let title = Point::new(100.0, 110.0);
+        ui.point_at(title);
+        let trash = char::from(Icon::Trash2).to_string();
+        let trash = ui.find(trash.as_str()).expect("the trash").bounds();
+
+        let mut window = Frames::new(size);
+        window.point_at(title);
+        window.frame(view(), &[], Instant::now());
+        reads_over_the_waveform(&window, length);
+        reads_over_the_waveform(&window, trash);
     }
 
     #[test]
