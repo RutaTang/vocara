@@ -4708,6 +4708,28 @@ fn of_two_lyrics_files_only_the_last_one_given_is_imported() {
     assert_eq!(words, ["last file"]);
 }
 
+// Two dropped at once, the first is read; the second went without a word.
+#[test]
+fn of_two_lyrics_files_dropped_together_the_one_read_is_named() {
+    use lyrics_panel::LyricsFileVia;
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let file = dir.path().join("first.txt");
+    std::fs::write(&file, "first file").expect("lyrics");
+    let named = "Only \u{201C}first.txt\u{201D} was read. Lyrics come from one file at a time.";
+    for (via, said) in [
+        (LyricsFileVia::Dropped, None),
+        (LyricsFileVia::DroppedWithOthers, Some(named)),
+    ] {
+        let mut h = Harness::open(Setup::default());
+        h.send(Message::Lyrics(
+            lyrics_panel::Message::ImportLyricsFromFile(file.clone(), via),
+        ));
+        h.settle();
+        assert_eq!(h.screen.snack(), said);
+        assert_eq!(h.vm().lyrics().len(), 1);
+    }
+}
+
 // A file of the right type that holds no lyrics asked "Replace the current
 // lyrics?" first, and said only once replaced that there were none in it.
 #[test]
@@ -4737,6 +4759,13 @@ fn a_lyrics_file_without_lyrics_is_turned_away_before_the_question() {
             "picture.txt",
             Some(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x01\0\0\0\x01\0\x08\x06".to_vec()),
             "Couldn\u{2019}t read that file as lyrics.",
+        ),
+        // TextEdit's own format under a text file's name: its codes were the
+        // lyrics.
+        (
+            "rich.txt",
+            Some(br"{\rtf1\ansi\ansicpg1252\cocoartf2822 \f0\fs24 First line\".to_vec()),
+            "That file is rich text. Save it as plain text, then import it again.",
         ),
         (
             "book.txt",

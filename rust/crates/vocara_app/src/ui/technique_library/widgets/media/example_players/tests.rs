@@ -12,7 +12,7 @@ use iced_test::simulator;
 use vocara_services::media_player::{FakeMediaPlayers, FakePlayerHandle};
 
 use crate::ui::core::widgets::wrap::Wrap;
-use crate::ui::technique_library::widgets::media::technique_audio_player::UNAVAILABLE_CLIP_MESSAGE;
+use crate::ui::technique_library::widgets::media::technique_audio_player::Unplayable;
 use crate::ui::technique_library::widgets::media::video_controls::{Command, Shortcut};
 
 const MISSING: &str = "asset://01J00000000000000000000000";
@@ -94,14 +94,14 @@ fn a_clip_whose_file_arrives_in_a_reload_gets_its_player() {
     );
     {
         let mut ui = simulator(examples.view("M1", false).expect("M1"));
-        assert!(ui.find(UNAVAILABLE_CLIP_MESSAGE).is_ok());
+        assert!(ui.find(Unplayable::Missing.message()).is_ok());
     }
     assert_eq!(players.built().len(), 1);
 
     examples.sync(two(), &players); // its bytes arrived
     {
         let mut ui = simulator(examples.view("M1", false).expect("M1"));
-        assert!(ui.find(UNAVAILABLE_CLIP_MESSAGE).is_err());
+        assert!(ui.find(Unplayable::Missing.message()).is_err());
     }
     let built = players.built();
     assert_eq!(built.len(), 2);
@@ -411,4 +411,27 @@ fn a_video_in_fullscreen_is_shown_over_the_window() {
         Some(Report::Window(WindowRequest::ExitFullscreen))
     );
     assert!(examples.overlay().is_none());
+}
+
+// Two videos: the first fails as it plays, in fullscreen. The window leaves
+// it, and the keys are the next one's that is started.
+#[test]
+fn a_video_that_fails_hands_back_the_window_and_the_keys() {
+    let players = FakeMediaPlayers::new();
+    let mut examples = ExamplePlayers::new();
+    examples.sync([video_clip("V1"), video_clip("V2")], &players);
+    to_video(&mut examples, &players, "V1", video::Message::Play);
+    let toggle = video::Message::Controls(Command::ToggleFullscreen);
+    to_video(&mut examples, &players, "V1", toggle);
+    let failing = players.built().pop().expect("a player");
+    failing.set_state(|s| s.error = Some("Cannot Decode".to_string()));
+    let left = examples.update(Message::Tick, &players, false, None);
+    assert_eq!(left, Some(Report::Window(WindowRequest::ExitFullscreen)));
+    assert!(examples.overlay().is_none());
+    to_video(&mut examples, &players, "V2", video::Message::Play);
+    let space = vec![Message::Video(
+        video_key("V2"),
+        video::Message::Key(Shortcut::PlayOrPause),
+    )];
+    assert_eq!(space_through(&examples, Space::new().into(), false), space);
 }

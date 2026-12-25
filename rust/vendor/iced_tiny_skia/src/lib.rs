@@ -36,7 +36,7 @@ use crate::core::renderer;
 use crate::core::{
     Background, Color, Font, Pixels, Point, Rectangle, Size, Transformation,
 };
-use crate::engine::Engine;
+use crate::engine::{ClipMask, Engine}; // vocara: `ClipMask`
 use crate::graphics::Viewport;
 use crate::graphics::compositor;
 use crate::graphics::text::{Editor, Paragraph};
@@ -235,6 +235,10 @@ impl Renderer {
 
         self.layers.flush();
 
+        // vocara: set to the clip of what it cuts, as it is drawn.
+        clip_mask.clear();
+        let mut clip_mask = ClipMask::new(clip_mask);
+
         for &damage_bounds in damage {
             // vocara: out to whole pixels: what lies inside is drawn
             // unmasked, and one it shades in part at the damage's edge was
@@ -283,7 +287,7 @@ impl Renderer {
                 self.layers.as_slice(),
                 scale_factor,
                 pixels,
-                clip_mask,
+                &mut clip_mask,
                 damage_bounds,
             );
         }
@@ -292,20 +296,20 @@ impl Renderer {
     }
 }
 
-/// vocara: draws `layers` inside `clip_bounds` (physical), compositing the
-/// effects' layers: upstream's drawing loop, moved out of `Renderer::draw`
-/// so that a group's layers can be drawn offscreen with it.
+/// vocara: draws `layers` inside `clip_bounds` (physical, whole pixels),
+/// compositing the effects' layers: upstream's drawing loop, moved out of
+/// `Renderer::draw` so that a group's layers can be drawn offscreen with it.
 fn draw_layers(
     engine: &mut Engine,
     layers: &[Layer],
     scale_factor: f32,
     pixels: &mut tiny_skia::PixmapMut<'_>,
-    clip_mask: &mut tiny_skia::Mask,
+    clip_mask: &mut ClipMask<'_>,
     clip_bounds: Rectangle,
 ) {
     for layer in layers {
         let Some(layer_bounds) =
-            clip_bounds.intersection(&(layer.bounds * scale_factor))
+            engine::within(clip_bounds, layer.bounds * scale_factor)
         else {
             continue;
         };
@@ -324,7 +328,7 @@ fn draw_layers(
                         group.layers.as_slice(),
                         scale_factor,
                         &mut offscreen.as_mut(),
-                        &mut mask,
+                        &mut ClipMask::new(&mut mask),
                         layer_bounds,
                     );
 
@@ -372,8 +376,6 @@ fn draw_layers(
             None => {}
         }
 
-        engine::adjust_clip_mask(clip_mask, layer_bounds);
-
         if !layer.quads.is_empty() {
             let render_span = debug::render(debug::Primitive::Quad);
             for (quad, background) in &layer.quads {
@@ -393,14 +395,12 @@ fn draw_layers(
             let render_span = debug::render(debug::Primitive::Triangle);
 
             for group in &layer.primitives {
-                let Some(group_bounds) = (group.clip_bounds()
-                    * scale_factor)
-                    .intersection(&layer_bounds)
-                else {
+                let Some(group_bounds) = engine::within(
+                    layer_bounds,
+                    group.clip_bounds() * scale_factor,
+                ) else {
                     continue;
                 };
-
-                engine::adjust_clip_mask(clip_mask, group_bounds);
 
                 for primitive in group.as_slice() {
                     engine.draw_primitive(
@@ -412,8 +412,6 @@ fn draw_layers(
                         group_bounds,
                     );
                 }
-
-                engine::adjust_clip_mask(clip_mask, layer_bounds);
             }
 
             render_span.finish();

@@ -461,7 +461,7 @@ impl Running {
                     .find(|(_, (id, _))| id == below)
                 {
                     slots[place + 1] = slide(focus_scope(covered.view(id)), secondary)
-                        .inert()
+                        .covered()
                         .into();
                 }
                 slots[depth] = slide(focus_scope(page.view(top)), primary)

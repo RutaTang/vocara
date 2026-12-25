@@ -3,7 +3,9 @@ use crate::core::renderer::Quad;
 use crate::core::{
     Background, Color, Gradient, Rectangle, Transformation, Vector,
 };
+use crate::effect::PixelBox; // vocara
 use crate::graphics::{Image, Text};
+use crate::layer::text_bounds; // vocara
 use crate::text;
 
 #[derive(Debug)]
@@ -33,7 +35,7 @@ impl Engine {
         background: &Background,
         transformation: Transformation,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: &mut tiny_skia::Mask,
+        clip_mask: &mut ClipMask<'_>,
         clip_bounds: Rectangle,
     ) {
         let physical_bounds = quad.bounds * transformation;
@@ -47,8 +49,7 @@ impl Engine {
             return;
         }
 
-        let clip_mask = (!drawn_bounds.is_within(&clip_bounds))
-            .then_some(clip_mask as &_);
+        let clip_mask = clip_mask.cutting(drawn_bounds, clip_bounds);
 
         let transform = into_transform(transformation);
 
@@ -88,6 +89,22 @@ impl Engine {
                 shadow_bounds.y as u32,
                 shadow_bounds.width as u32,
                 shadow_bounds.height as u32,
+            );
+            // vocara: where it shows. Each of its pixels is worked out, and
+            // upstream did so for all of a dialog's when a few were drawn.
+            let (left, top) = (
+                x.max(clip_bounds.x.max(0.0) as u32),
+                y.max(clip_bounds.y.max(0.0) as u32),
+            );
+            let right =
+                (x + width).min((clip_bounds.x + clip_bounds.width) as u32);
+            let bottom =
+                (y + height).min((clip_bounds.y + clip_bounds.height) as u32);
+            let (x, y, width, height) = (
+                left,
+                top,
+                right.saturating_sub(left),
+                bottom.saturating_sub(top),
             );
             let half_width = physical_bounds.width / 2.0;
             let half_height = physical_bounds.height / 2.0;
@@ -327,7 +344,7 @@ impl Engine {
         text: &Text,
         transformation: Transformation,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: &mut tiny_skia::Mask,
+        clip_mask: &mut ClipMask<'_>,
         clip_bounds: Rectangle,
     ) {
         match text {
@@ -339,8 +356,8 @@ impl Engine {
                 transformation: local_transformation,
             } => {
                 let transformation = transformation * *local_transformation;
-                let Some(clip_bounds) = clip_bounds
-                    .intersection(&(*local_clip_bounds * transformation))
+                let Some(clip_bounds) =
+                    within(clip_bounds, *local_clip_bounds * transformation)
                 else {
                     return;
                 };
@@ -359,13 +376,7 @@ impl Engine {
                     return;
                 }
 
-                let clip_mask = match physical_bounds.is_within(&clip_bounds) {
-                    true => None,
-                    false => {
-                        adjust_clip_mask(clip_mask, clip_bounds);
-                        Some(clip_mask as &_)
-                    }
-                };
+                let clip_mask = clip_mask.cutting(physical_bounds, clip_bounds);
 
                 self.text_pipeline.draw_paragraph(
                     paragraph,
@@ -384,8 +395,8 @@ impl Engine {
                 transformation: local_transformation,
             } => {
                 let transformation = transformation * *local_transformation;
-                let Some(clip_bounds) = clip_bounds
-                    .intersection(&(*local_clip_bounds * transformation))
+                let Some(clip_bounds) =
+                    within(clip_bounds, *local_clip_bounds * transformation)
                 else {
                     return;
                 };
@@ -407,13 +418,7 @@ impl Engine {
                     return;
                 }
 
-                let clip_mask = match physical_bounds.is_within(&clip_bounds) {
-                    true => None,
-                    false => {
-                        adjust_clip_mask(clip_mask, clip_bounds);
-                        Some(clip_mask as &_)
-                    }
-                };
+                let clip_mask = clip_mask.cutting(physical_bounds, clip_bounds);
 
                 self.text_pipeline.draw_editor(
                     editor,
@@ -436,19 +441,22 @@ impl Engine {
                 shaping,
                 clip_bounds: local_clip_bounds,
             } => {
-                let physical_bounds = *local_clip_bounds * transformation;
+                // vocara: inside its own clip, as every other text: upstream
+                // drew it across the whole layer, or unmasked, past the part
+                // that is drawn again, where its clip lay within that. And
+                // only where it may be: a canvas's texts have no clip, and
+                // all of them were drawn for any part of the window.
+                let Some(clip_bounds) =
+                    within(clip_bounds, *local_clip_bounds * transformation)
+                else {
+                    return;
+                };
 
-                if !clip_bounds.intersects(&physical_bounds) {
+                if !text_bounds(text).is_some_and(|bounds| {
+                    clip_bounds.intersects(&(bounds * transformation))
+                }) {
                     return;
                 }
-
-                let clip_mask = match physical_bounds.is_within(&clip_bounds) {
-                    true => None,
-                    false => {
-                        adjust_clip_mask(clip_mask, clip_bounds);
-                        Some(clip_mask as &_)
-                    }
-                };
 
                 self.text_pipeline.draw_cached(
                     content,
@@ -462,6 +470,7 @@ impl Engine {
                     *shaping,
                     pixels,
                     clip_mask,
+                    clip_bounds,
                     transformation,
                 );
             }
@@ -478,8 +487,8 @@ impl Engine {
                 // vocara: inside its own clip too, as wgpu draws it:
                 // upstream drew it across the whole layer, so a label
                 // longer than its box ran on past the box's edge.
-                let Some(clip_bounds) = clip_bounds
-                    .intersection(&(raw.clip_bounds * transformation))
+                let Some(clip_bounds) =
+                    within(clip_bounds, raw.clip_bounds * transformation)
                 else {
                     return;
                 };
@@ -499,13 +508,7 @@ impl Engine {
                 // vocara: the mask set to this text's clip, as the other
                 // texts set it; upstream drew through whatever mask the
                 // text before it had left (an editor's, say), dropping it.
-                let clip_mask = match physical_bounds.is_within(&clip_bounds) {
-                    true => None,
-                    false => {
-                        adjust_clip_mask(clip_mask, clip_bounds);
-                        Some(clip_mask as &_)
-                    }
-                };
+                let clip_mask = clip_mask.cutting(physical_bounds, clip_bounds);
 
                 self.text_pipeline.draw_raw(
                     &buffer,
@@ -524,29 +527,22 @@ impl Engine {
         primitive: &Primitive,
         transformation: Transformation,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: &mut tiny_skia::Mask,
+        clip_mask: &mut ClipMask<'_>,
         clip_bounds: Rectangle,
     ) {
+        // vocara: all it may shade. Upstream took a stroke to reach half its
+        // width past its path, which a sharp corner or a square end does by
+        // more: it was left out beside there, or drawn over what was there.
+        let physical_bounds = primitive.visible_bounds() * transformation;
+
+        if !clip_bounds.intersects(&physical_bounds) {
+            return;
+        }
+
+        let clip_mask = clip_mask.cutting(physical_bounds, clip_bounds);
+
         match primitive {
             Primitive::Fill { path, paint, rule } => {
-                let physical_bounds = {
-                    let bounds = path.bounds();
-
-                    Rectangle {
-                        x: bounds.x(),
-                        y: bounds.y(),
-                        width: bounds.width(),
-                        height: bounds.height(),
-                    } * transformation
-                };
-
-                if !clip_bounds.intersects(&physical_bounds) {
-                    return;
-                }
-
-                let clip_mask = (!physical_bounds.is_within(&clip_bounds))
-                    .then_some(clip_mask as &_);
-
                 pixels.fill_path(
                     path,
                     paint,
@@ -560,24 +556,6 @@ impl Engine {
                 paint,
                 stroke,
             } => {
-                let physical_bounds = {
-                    let bounds = path.bounds();
-
-                    Rectangle {
-                        x: bounds.x() - stroke.width / 2.0,
-                        y: bounds.y() - stroke.width / 2.0,
-                        width: bounds.width() + stroke.width,
-                        height: bounds.height() + stroke.width,
-                    } * transformation
-                };
-
-                if !clip_bounds.intersects(&physical_bounds) {
-                    return;
-                }
-
-                let clip_mask = (!physical_bounds.is_within(&clip_bounds))
-                    .then_some(clip_mask as &_);
-
                 pixels.stroke_path(
                     path,
                     paint,
@@ -594,20 +572,25 @@ impl Engine {
         image: &Image,
         _transformation: Transformation,
         _pixels: &mut tiny_skia::PixmapMut<'_>,
-        _clip_mask: &mut tiny_skia::Mask,
+        _clip_mask: &mut ClipMask<'_>,
         _clip_bounds: Rectangle,
     ) {
+        // vocara: turned as it is, and with the pixels its edge cuts:
+        // upstream took it for upright, and its corners were left out of
+        // what was drawn beside it, or drawn over what was there.
+        let _drawn_bounds = image.bounds().expand(1.0) * _transformation;
+
         match image {
             #[cfg(feature = "image")]
             Image::Raster { image, bounds, .. } => {
                 let physical_bounds = *bounds * _transformation;
 
-                if !_clip_bounds.intersects(&physical_bounds) {
+                if !_clip_bounds.intersects(&_drawn_bounds) {
                     return;
                 }
 
-                let clip_mask = (!physical_bounds.is_within(&_clip_bounds))
-                    .then_some(_clip_mask as &_);
+                let clip_mask =
+                    _clip_mask.cutting(_drawn_bounds, _clip_bounds);
 
                 let center = physical_bounds.center();
                 let radians = f32::from(image.rotation);
@@ -632,12 +615,12 @@ impl Engine {
             Image::Vector { svg, bounds, .. } => {
                 let physical_bounds = *bounds * _transformation;
 
-                if !_clip_bounds.intersects(&physical_bounds) {
+                if !_clip_bounds.intersects(&_drawn_bounds) {
                     return;
                 }
 
-                let clip_mask = (!physical_bounds.is_within(&_clip_bounds))
-                    .then_some(_clip_mask as &_);
+                let clip_mask =
+                    _clip_mask.cutting(_drawn_bounds, _clip_bounds);
 
                 let center = physical_bounds.center();
                 let radians = f32::from(svg.rotation);
@@ -886,28 +869,85 @@ pub fn shadowed(quad: &Quad) -> Rectangle {
     }
 }
 
-pub fn adjust_clip_mask(clip_mask: &mut tiny_skia::Mask, bounds: Rectangle) {
-    clip_mask.clear();
+/// vocara: the pixels of `clip`, whole ones, that `bounds` holds the center
+/// of (as wgpu's scissor takes them), or none. A clip that cut some pixel in
+/// two let what lay inside it shade the pixel, and what crossed it not: a
+/// part of the window drawn again came out another way than the whole.
+pub fn within(clip: Rectangle, bounds: Rectangle) -> Option<Rectangle> {
+    // An endless clip has no far edge, and says so with a NaN, which `min`
+    // passes over.
+    let (x, y) = (clip.x.max(bounds.x.round()), clip.y.max(bounds.y.round()));
+    let right = (clip.x + clip.width).min((bounds.x + bounds.width).round());
+    let bottom = (clip.y + clip.height).min((bounds.y + bounds.height).round());
 
-    let path = {
-        let mut builder = tiny_skia::PathBuilder::new();
-        builder.push_rect(
-            tiny_skia::Rect::from_xywh(
-                bounds.x,
-                bounds.y,
-                bounds.width,
-                bounds.height,
-            )
-            .unwrap(),
-        );
+    (x < right && y < bottom).then(|| Rectangle {
+        x,
+        y,
+        width: right - x,
+        height: bottom - y,
+    })
+}
 
-        builder.finish().unwrap()
-    };
+/// vocara: the mask that what a clip cuts is drawn through, set to the clip
+/// only then. Upstream set it for every layer, canvas and text, clearing
+/// all the window's to draw a few pixels of it.
+pub struct ClipMask<'a> {
+    mask: &'a mut tiny_skia::Mask,
+    /// The clip it is set to.
+    clip: Option<Rectangle>,
+}
 
-    clip_mask.fill_path(
-        &path,
-        tiny_skia::FillRule::EvenOdd,
-        false,
-        tiny_skia::Transform::default(),
-    );
+impl<'a> ClipMask<'a> {
+    /// `mask`, which holds nothing yet.
+    pub fn new(mask: &'a mut tiny_skia::Mask) -> Self {
+        Self { mask, clip: None }
+    }
+
+    /// What draws on `drawn` goes through, inside `clip` (whole pixels);
+    /// `None` where it lies all inside, or past the window's own edges
+    /// alone, where nothing is drawn: a mask makes a fill take twice as
+    /// long, and much of a page that slides out lies past them.
+    pub fn cutting(
+        &mut self,
+        drawn: Rectangle,
+        clip: Rectangle,
+    ) -> Option<&tiny_skia::Mask> {
+        let (width, height) =
+            (self.mask.width() as f32, self.mask.height() as f32);
+
+        if (clip.x <= 0.0 || drawn.x >= clip.x)
+            && (clip.y <= 0.0 || drawn.y >= clip.y)
+            && (clip.x + clip.width >= width
+                || drawn.x + drawn.width <= clip.x + clip.width)
+            && (clip.y + clip.height >= height
+                || drawn.y + drawn.height <= clip.y + clip.height)
+        {
+            return None;
+        }
+
+        if self.clip != Some(clip) {
+            if let Some(last) = self.clip.replace(clip) {
+                self.fill(last, 0);
+            }
+
+            self.fill(clip, 255);
+        }
+
+        Some(self.mask)
+    }
+
+    fn fill(&mut self, clip: Rectangle, value: u8) {
+        let (width, height) = (self.mask.width(), self.mask.height());
+        let pixels = PixelBox::around(clip, width, height);
+
+        for row in self
+            .mask
+            .data_mut()
+            .chunks_exact_mut(width as usize)
+            .take(pixels.y1)
+            .skip(pixels.y0)
+        {
+            row[pixels.x0..pixels.x1].fill(value);
+        }
+    }
 }

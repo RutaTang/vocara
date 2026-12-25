@@ -126,8 +126,14 @@ impl LiveUi {
                 None => Vec::new(),
             };
         let mut ui = self.build(view);
-        for mut operation in operations {
-            ui.operate(&self.renderer, operation.as_mut());
+        for operation in operations {
+            let mut next = Some(operation);
+            while let Some(mut operation) = next.take() {
+                ui.operate(&self.renderer, operation.as_mut());
+                if let widget::operation::Outcome::Chain(then) = operation.finish() {
+                    next = Some(then);
+                }
+            }
         }
         self.cache = Some(ui.into_cache());
     }

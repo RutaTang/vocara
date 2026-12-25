@@ -66,7 +66,7 @@ pub struct Group {
 /// vocara: a filter of what lies under a shape (Flutter's
 /// `BackdropFilter`): a Gaussian blur, then a color matrix, drawn over what
 /// was there (source over), inside a hard-edged clip.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Backdrop {
     /// The clip.
     pub clip: HardClip,
@@ -294,44 +294,51 @@ impl Layer {
         ));
     }
 
+    /// Where two frames' layers draw otherwise.
+    ///
+    /// vocara: every part's place is its own, wherever it was before: what
+    /// takes a part's place in its list need not be of its kind. Upstream
+    /// moved the new text by the old one's transformation, so that a chart's
+    /// title in place of a label was drawn again where the chart is not, and
+    /// stayed out; and it took two canvases' texts for the same though one
+    /// had moved.
     pub fn damage(previous: &Self, current: &Self) -> Vec<Rectangle> {
         if previous.bounds != current.bounds {
-            return vec![previous.bounds, current.bounds];
+            return [previous.drawn(), current.drawn()].concat();
         }
 
         // vocara: a subtree composited as before is drawn again where what
-        // it drew has changed; any other effect whole (a backdrop's filter
-        // depends on what lies under the shape).
-        match (&previous.effect, &current.effect) {
-            (None, None) => {}
+        // it drew has changed, and a filter as before not for itself
+        // (`damaged` looks to what lies under it).
+        let mut damage = match (&previous.effect, &current.effect) {
+            (None, None) => Vec::new(),
             (Some(Effect::Group(a)), Some(Effect::Group(b)))
                 if a.opacity == b.opacity =>
             {
-                return Self::damage_all(
-                    a.layers.as_slice(),
-                    b.layers.as_slice(),
-                );
+                Self::damage_all(a.layers.as_slice(), b.layers.as_slice())
             }
-            _ => return vec![previous.bounds, current.bounds],
-        }
+            (Some(Effect::Clip(a)), Some(Effect::Clip(b)))
+                if a.clip == b.clip =>
+            {
+                Self::damage_all(a.layers.as_slice(), b.layers.as_slice())
+            }
+            (Some(Effect::Backdrop(a)), Some(Effect::Backdrop(b)))
+                if a == b =>
+            {
+                Vec::new()
+            }
+            _ => return [previous.drawn(), current.drawn()].concat(),
+        };
 
-        let mut damage = damage::list(
+        damage.extend(changed(
             &previous.quads,
             &current.quads,
             // vocara: with its shadow, which upstream left behind.
-            |(quad, _)| {
-                shadowed(quad)
-                    .expand(1.0)
-                    .intersection(&current.bounds)
-                    .into_iter()
-                    .collect()
-            },
-            |(quad_a, background_a), (quad_b, background_b)| {
-                quad_a == quad_b && background_a == background_b
-            },
-        );
+            |(quad, _)| vec![shadowed(quad).expand(1.0)],
+            PartialEq::eq,
+        ));
 
-        let text = damage::diff(
+        damage.extend(changed(
             &previous.text,
             &current.text,
             |item| {
@@ -342,21 +349,24 @@ impl Layer {
                     .collect()
             },
             |text_a, text_b| {
-                damage::list(
-                    text_a.as_slice(),
-                    text_b.as_slice(),
-                    |text| {
-                        text_bounds(text)
-                            .into_iter()
-                            .map(|bounds| bounds * text_a.transformation())
-                            .collect()
-                    },
-                    same_text,
-                )
-            },
-        );
+                text_a.transformation() == text_b.transformation()
+                    && match (text_a, text_b) {
+                        (Item::Cached(a, ..), Item::Cached(b, ..))
+                            if Arc::ptr_eq(a, b) =>
+                        {
+                            true
+                        }
+                        _ => {
+                            let (a, b) = (text_a.as_slice(), text_b.as_slice());
 
-        let primitives = damage::list(
+                            a.len() == b.len()
+                                && a.iter().zip(b).all(|(a, b)| same_text(a, b))
+                        }
+                    }
+            },
+        ));
+
+        damage.extend(changed(
             &previous.primitives,
             &current.primitives,
             |item| match item {
@@ -395,31 +405,200 @@ impl Layer {
                 }
                 _ => false,
             },
-        );
+        ));
 
-        let images = damage::list(
+        damage.extend(changed(
             &previous.images,
             &current.images,
             |image| vec![image.bounds().expand(1.0)],
             Image::eq,
-        );
+        ));
 
-        damage.extend(text);
-        damage.extend(primitives);
-        damage.extend(images);
+        // vocara: no part draws out of its layer.
         damage
+            .into_iter()
+            .filter_map(|drawn| drawn.intersection(&current.bounds))
+            .collect()
     }
 
     /// vocara: what differs between the frames that drew `previous` and
-    /// `current`.
-    pub fn damage_all(previous: &[Self], current: &[Self]) -> Vec<Rectangle> {
-        damage::diff(
-            previous,
-            current,
-            |layer| vec![layer.bounds],
-            Self::damage,
-        )
+    /// `current`. A layer more or less is what it draws, and not all of its
+    /// bounds: a field's caret, blinking, has one as wide as the field.
+    fn damage_all(previous: &[Self], current: &[Self]) -> Vec<Rectangle> {
+        let (previous, current) =
+            differing(previous, current, |previous, current| {
+                Self::damage(previous, current).is_empty()
+            });
+
+        damage::diff(previous, current, Self::drawn, Self::damage)
     }
+
+    /// vocara: where it draws.
+    fn drawn(&self) -> Vec<Rectangle> {
+        let layers = match &self.effect {
+            Some(Effect::Group(group)) => group.layers.as_slice(),
+            Some(Effect::Clip(clip)) => clip.layers.as_slice(),
+            Some(Effect::Backdrop(_)) => return vec![self.bounds],
+            None => {
+                let empty = Self {
+                    bounds: self.bounds,
+                    ..Self::default()
+                };
+
+                return Self::damage(&empty, self);
+            }
+        };
+
+        layers
+            .iter()
+            .flat_map(Self::drawn)
+            .filter_map(|drawn| drawn.intersection(&self.bounds))
+            .collect()
+    }
+
+    /// vocara: where a window, `bounds`, that shows `previous` is drawn
+    /// again to show `current`: whole points, each region drawn on its own.
+    pub fn damaged(
+        previous: &[Self],
+        current: &[Self],
+        bounds: Rectangle,
+    ) -> Vec<Rectangle> {
+        let mut damage = Vec::new();
+
+        for drawn in Self::damage_all(previous, current) {
+            // Out to whole points, or what the edge of a list shows of a row
+            // may be less than one of them.
+            let (x, y) = (drawn.x.floor(), drawn.y.floor());
+            let whole = Rectangle {
+                x,
+                y,
+                width: (drawn.x + drawn.width).ceil() - x,
+                height: (drawn.y + drawn.height).ceil() - y,
+            };
+
+            if let Some(region) = whole.intersection(&bounds) {
+                add(&mut damage, region);
+            }
+        }
+
+        // All of it at once, where that is no more work.
+        if let Some(all) = damage.iter().copied().reduce(|a, b| a.union(&b))
+            && work(&all) <= damage.iter().map(work).sum::<f32>()
+        {
+            damage = vec![all];
+        }
+
+        let mut read = Vec::new();
+
+        Self::filtered(current, &mut read);
+
+        // What a filter reads is drawn again up to it, in one go with it:
+        // the window holds what lies over it too, and it once more.
+        while let Some(reach) = read.iter().find(|reach| {
+            let mut touched = damage.iter().filter(|r| r.intersects(reach));
+
+            touched
+                .next()
+                .is_some_and(|first| !reach.is_within(first))
+                || touched.next().is_some()
+        }) {
+            let (touched, rest): (Vec<_>, Vec<_>) =
+                damage.into_iter().partition(|r| r.intersects(reach));
+
+            damage = rest;
+            damage.push(touched.iter().fold(*reach, |a, b| a.union(b)));
+        }
+
+        damage
+    }
+
+    /// vocara: adds to `read` where each of the filters in `layers` reads
+    /// what lies under it.
+    fn filtered(layers: &[Self], read: &mut Vec<Rectangle>) {
+        for layer in layers {
+            match &layer.effect {
+                Some(Effect::Group(group)) => {
+                    Self::filtered(group.layers.as_slice(), read);
+                }
+                Some(Effect::Clip(clip)) => {
+                    Self::filtered(clip.layers.as_slice(), read);
+                }
+                Some(Effect::Backdrop(backdrop)) => {
+                    let reach =
+                        3.0 * backdrop.blur_sigma * backdrop.clip.scale(1.0);
+
+                    read.push(layer.bounds.expand(reach + 1.0));
+                }
+                None => {}
+            }
+        }
+    }
+}
+
+/// vocara: how much work a region is to draw again, in points: those in it,
+/// and as many as the search for what lies in it takes the time of.
+fn work(region: &Rectangle) -> f32 {
+    region.area() + 20_000.0
+}
+
+/// vocara: adds `region` to those that are drawn again, in one with each of
+/// them where that is no more work than the two. Upstream's `damage::group`
+/// tries it with one of them alone, the last by its distance from the
+/// corner, so that a page sliding out left some two hundred, most of them
+/// over one another: four windows' worth.
+fn add(damage: &mut Vec<Rectangle>, mut region: Rectangle) {
+    while let Some(at) = damage.iter().position(|other| {
+        work(&region.union(other)) <= work(&region) + work(other)
+    }) {
+        region = region.union(&damage.swap_remove(at));
+    }
+
+    damage.push(region);
+}
+
+/// vocara: what is left of two lists without what both begin with, and what
+/// both end with: a part that comes or goes leaves all after it as it was,
+/// one further on or back.
+fn differing<'a, T>(
+    previous: &'a [T],
+    current: &'a [T],
+    same: impl Fn(&T, &T) -> bool,
+) -> (&'a [T], &'a [T]) {
+    if previous.len() == current.len() {
+        return (previous, current);
+    }
+
+    let start = previous
+        .iter()
+        .zip(current)
+        .take_while(|(a, b)| same(a, b))
+        .count();
+    let (previous, current) = (&previous[start..], &current[start..]);
+    let end = previous
+        .iter()
+        .rev()
+        .zip(current.iter().rev())
+        .take_while(|(a, b)| same(a, b))
+        .count();
+
+    (
+        &previous[..previous.len() - end],
+        &current[..current.len() - end],
+    )
+}
+
+/// vocara: where two lists of parts draw otherwise, each of them on its
+/// `places`: [`damage::list`], but for what one more or less moves along
+/// ([`differing`]).
+fn changed<T>(
+    previous: &[T],
+    current: &[T],
+    places: impl Fn(&T) -> Vec<Rectangle>,
+    same: impl Fn(&T, &T) -> bool,
+) -> Vec<Rectangle> {
+    let (previous, current) = differing(previous, current, &same);
+
+    damage::list(previous, current, places, same)
 }
 
 /// vocara: where `text` may draw, which is where it is drawn again once it
@@ -427,7 +606,7 @@ impl Layer {
 /// letter reaches out of it: what it shaded there was left behind, or drawn
 /// over again, darker each time. A raw text's lacked its transformation,
 /// those of a scrolled one being where it was laid out.
-fn text_bounds(text: &Text) -> Option<Rectangle> {
+pub(crate) fn text_bounds(text: &Text) -> Option<Rectangle> {
     match text {
         // Clipped to their ink as the layer took them.
         Text::Paragraph {
@@ -450,12 +629,20 @@ fn text_bounds(text: &Text) -> Option<Rectangle> {
         Text::Cached {
             bounds,
             size,
+            line_height,
             align_x,
             align_y,
             clip_bounds,
             ..
         } => {
-            let from = bounds.expand(size.0 / 2.0);
+            // Lines go on past its bounds, one that ends below them and at
+            // times another, and a letter may be wider than they are.
+            let from = Rectangle {
+                width: bounds.width.max(size.0),
+                height: bounds.height + 2.0 * line_height.0,
+                ..*bounds
+            }
+            .expand(size.0 / 2.0);
             let (x, width) = match align_x {
                 Alignment::Default
                 | Alignment::Left
@@ -485,7 +672,8 @@ fn text_bounds(text: &Text) -> Option<Rectangle> {
 /// vocara: whether two frames drew the same text. Upstream takes no two raw
 /// texts for equal, and the app's labels are raw texts (`studio_text`): any
 /// frame of anything drew the whole window again. A buffer is never written
-/// to while a frame holds it, so the same one shows the same.
+/// to while a frame holds it, so the same one shows the same. Two of iced's
+/// own texts it takes for equal when they are as large, whatever they say.
 fn same_text(a: &Text, b: &Text) -> bool {
     match (a, b) {
         (
@@ -503,6 +691,34 @@ fn same_text(a: &Text, b: &Text) -> bool {
                 && raw_a.color == raw_b.color
                 && raw_a.clip_bounds == raw_b.clip_bounds
                 && transformation_a == transformation_b
+        }
+        (
+            Text::Paragraph {
+                paragraph: paragraph_a,
+                ..
+            },
+            Text::Paragraph {
+                paragraph: paragraph_b,
+                ..
+            },
+        ) => {
+            a == b
+                && paragraph_a.upgrade().zip(paragraph_b.upgrade()).is_some_and(
+                    |(a, b)| std::ptr::eq(a.buffer(), b.buffer()),
+                )
+        }
+        (
+            Text::Editor {
+                editor: editor_a, ..
+            },
+            Text::Editor {
+                editor: editor_b, ..
+            },
+        ) => {
+            a == b
+                && editor_a.upgrade().zip(editor_b.upgrade()).is_some_and(
+                    |(a, b)| std::ptr::eq(a.buffer(), b.buffer()),
+                )
         }
         _ => a == b,
     }

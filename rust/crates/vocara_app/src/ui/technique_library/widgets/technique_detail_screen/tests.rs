@@ -39,7 +39,7 @@ use crate::ui::technique_library::view_model::technique_detail_view_model::tests
 };
 use crate::ui::technique_library::view_model::technique_detail_view_model::JobKind;
 use crate::ui::technique_library::widgets::media::example_players;
-use crate::ui::technique_library::widgets::media::technique_audio_player::UNAVAILABLE_CLIP_MESSAGE;
+use crate::ui::technique_library::widgets::media::technique_audio_player::Unplayable;
 use crate::ui::technique_library::widgets::media::technique_media_section::{ADD_FIRST, STARTING};
 use crate::ui::technique_library::widgets::media::technique_video_player as video;
 use crate::ui::technique_library::widgets::media::video_controls::Shortcut;
@@ -1600,14 +1600,14 @@ fn a_clip_whose_file_arrives_in_a_reload_gets_its_player() {
     missing.media[1].path = MISSING.into();
     let mut h = Harness::loaded(Setup::new(missing).analysis(Outcome::Nothing));
     h.size = Size::new(1200.0, 900.0);
-    assert!(h.shows(UNAVAILABLE_CLIP_MESSAGE));
+    assert!(h.shows(Unplayable::Missing.message()));
     assert_eq!(h.built().len(), 1);
 
     // Its bytes arrived.
     h.setup.repo.st().technique = Some(technique);
     h.send(Message::RemoteApplied(remote(ID)));
     h.settle();
-    assert!(!h.shows(UNAVAILABLE_CLIP_MESSAGE));
+    assert!(!h.shows(Unplayable::Missing.message()));
     assert_eq!(h.built().len(), 2);
 }
 

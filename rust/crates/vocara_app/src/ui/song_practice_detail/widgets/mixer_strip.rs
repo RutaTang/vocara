@@ -358,15 +358,16 @@ impl<'a> MixerStrip<'a> {
                 self.selected_track_id == Some(t.id.as_str()) && self.selected_bus_id.is_none();
             // Backing tracks stay dry → no output routing.
             let routes: &[Arc<FxBus>] = if t.is_backing() { &[] } else { buses };
+            let strip = gap_after(track_channel(
+                t,
+                track_accent(t),
+                selected,
+                routes,
+                Rc::clone(&told_apart),
+            ));
             desk = desk.push(
                 StripKey::Track(id_key(&t.id)),
-                gap_after(track_channel(
-                    t,
-                    track_accent(t),
-                    selected,
-                    routes,
-                    Rc::clone(&told_apart),
-                )),
+                container(strip).id(strip_id(&t.id)),
             );
         }
         // FX buses (DAW groups). Only meaningful on the native effects
@@ -375,9 +376,10 @@ impl<'a> MixerStrip<'a> {
             desk = desk.push(StripKey::BusRule, divider());
             for b in buses {
                 let selected = self.selected_bus_id == Some(b.id.as_str());
+                let strip = gap_after(bus_channel(b, selected, buses, Rc::clone(&told_apart)));
                 desk = desk.push(
                     StripKey::Bus(id_key(&b.id)),
-                    gap_after(bus_channel(b, selected, buses, Rc::clone(&told_apart))),
+                    container(strip).id(strip_id(&b.id)),
                 );
             }
         }
@@ -405,6 +407,13 @@ impl<'a> MixerStrip<'a> {
         .style(theme::fill(DESK))
         .into()
     }
+}
+
+/// What a new strip is found by, to scroll the desk to it
+/// ([`in_view`](crate::ui::core::widgets::in_view)): the take's or the bus's
+/// with this `id`.
+pub(super) fn strip_id(id: &str) -> iced::widget::Id {
+    format!("strip {id}").into()
 }
 
 /// A strip and the gap after it.

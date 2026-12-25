@@ -2331,3 +2331,57 @@ fn a_clip_held_still_stays_where_it_is_while_the_song_plays_on() {
     assert_eq!(view(&h), 33_000 - 1_150);
     run(&mut h, &mut ui, vec![release()]);
 }
+
+// "+ New bus" under twenty takes added its lane where the list had not
+// scrolled to, and its strip where the mixer had not: nothing showed that
+// there was one. So did "New take", and a bus's Duplicate.
+#[test]
+fn what_is_added_to_the_arrange_scrolls_into_view() {
+    use iced_test::selector;
+    let takes = (1..=20).map(|n| take(&format!("t{n}"), &format!("Take {n}")));
+    let mut h = Harness::open(Setup {
+        practice: practice(takes.collect()),
+        ..Setup::default()
+    });
+    let desk = |m| Message::Dock(bottom_dock::Message::Mixer(m));
+    h.send(Message::Dock(bottom_dock::Message::ShowDockTab(
+        DockTab::Mixer,
+    )));
+    // The lists `name` is all in view in: the lanes over the dock, and the
+    // mixer in it.
+    let shown = |ui: &mut LiveUi, h: &Harness, name: &str| -> (bool, bool) {
+        let dock = h.find("Mixer").expect("the dock's tab").bounds().y;
+        let inspector = h.find("Inspector").expect("the inspector").bounds();
+        let named = ui.find_all(h.screen.view(), name.to_string());
+        // Where each is, scrolled, unless its list cuts it.
+        let whole = |t: &selector::Text| {
+            let seen = t.visible_bounds()?;
+            (seen.size() == t.bounds().size()).then_some(seen)
+        };
+        let at: Vec<iced::Rectangle> = named.iter().filter_map(whole).collect();
+        (
+            at.iter().any(|b| b.y < dock && b.x > inspector.x + 250.0),
+            at.iter().any(|b| b.y > dock),
+        )
+    };
+    for (name, message) in [
+        ("Bus 1", Message::NewBus),
+        ("Take 21", Message::NewTake),
+        ("Bus 2", desk(mixer_strip::Message::CreateBus)),
+        ("Bus 1 copy", Message::BusMenu(BusAction::Duplicate)),
+    ] {
+        if matches!(message, Message::BusMenu(_)) {
+            let first = h.practice().fx_buses[0].id.clone();
+            h.send(Message::OpenBusMenu(first));
+        }
+        let mut step = h.screen.handle(message);
+        let task = std::mem::replace(&mut step.update.task, Task::none());
+        h.absorb(step);
+        // Both lists at their start.
+        let mut ui = LiveUi::new(h.size);
+        assert_eq!(shown(&mut ui, &h, name), (false, false), "{name}, as added");
+        ui.perform(h.screen.view(), task);
+        assert_eq!(shown(&mut ui, &h, name), (true, true), "{name}");
+        h.settle();
+    }
+}

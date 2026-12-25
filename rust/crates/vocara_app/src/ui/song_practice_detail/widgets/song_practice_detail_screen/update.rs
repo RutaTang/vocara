@@ -22,6 +22,7 @@ use crate::router::{Navigation, Route};
 use crate::ui::core::widgets::confirm_dialog::{
     ConfirmDialog, Dialog, DialogMotion, DialogResult, StudioPrompt,
 };
+use crate::ui::core::widgets::in_view;
 use crate::ui::core::widgets::waveform_painter::{mark_time_phrase, time_label_among};
 use crate::ui::home::widgets::new_practice_dialog::rename_practice_dialog;
 use crate::ui::snack::{SnackBar, SnackStyle};
@@ -117,11 +118,13 @@ impl SongPracticeDetailScreen {
             Message::NewTake => {
                 let fx = self.vm.new_take();
                 self.absorb(fx, &mut step);
+                self.show_selected(&mut step);
             }
             Message::OpenInterpretations => self.menu = Some(OpenMenu::Interpretations),
             Message::NewBus => {
                 let fx = self.vm.mixer_do(|m, h| m.create_bus(h, ""));
                 self.absorb(fx, &mut step);
+                self.show_selected(&mut step);
             }
             Message::SelectBus(id) => self.vm.select_bus(Some(&id)),
             Message::RenameBus(id) => self.bus_action_on(id, BusAction::Rename, &mut step),
@@ -1004,7 +1007,11 @@ impl SongPracticeDetailScreen {
                 .vm
                 .mixer_do(|m, h| m.set_bus_output(h, &id, output_bus_id.as_deref())),
             X::BusMenu { id, action } => return self.bus_action_on(id, action, step),
-            X::CreateBus => self.vm.mixer_do(|m, h| m.create_bus(h, "")),
+            X::CreateBus => {
+                let fx = self.vm.mixer_do(|m, h| m.create_bus(h, ""));
+                self.show_selected(step);
+                fx
+            }
             X::SetMasterVolumeLive { gain } => {
                 self.owe(Owed::MasterVolume(Source::Mixer(None)));
                 self.vm.mixer_do(|m, h| m.set_master_volume_live(h, gain))
@@ -1266,6 +1273,20 @@ impl SongPracticeDetailScreen {
                 return self.save_lyrics(ticket, step);
             }
             P::StampNextLyric => self.vm.stamp_next_lyric(),
+            P::StampLyricAt(_) if !self.vm.times_lyrics() => {
+                let original = self.vm.mixer().play_reference();
+                let song = self.vm.practice();
+                let why = if song.is_some_and(|p| p.plays_anything(original)) {
+                    lyrics_panel::SYNC_PLAY_FIRST
+                } else {
+                    lyrics_panel::SYNC_NOTHING_TO_PLAY_HINT
+                };
+                // Once: a click on the next line does not say it anew.
+                if self.snack() != Some(why) {
+                    self.toast(why.to_string());
+                }
+                return;
+            }
             P::StampLyricAt(index) => self.vm.stamp_lyric_at(index),
             P::ClearLyricTimes => return self.clear_lyric_times(step),
             P::SeekToLyric(line) => {
@@ -1933,12 +1954,19 @@ impl SongPracticeDetailScreen {
         via: lyrics_panel::LyricsFileVia,
         step: &mut Step,
     ) {
+        use lyrics_panel::LyricsFileVia as Via;
         if lyrics_file_extension(&path).is_none() {
             let refusal = match via {
-                lyrics_panel::LyricsFileVia::Chosen => CHOOSE_A_LYRICS_FILE,
-                lyrics_panel::LyricsFileVia::Dropped => DROP_A_LYRICS_FILE,
+                Via::Chosen => CHOOSE_A_LYRICS_FILE,
+                Via::Dropped | Via::DroppedWithOthers => DROP_A_LYRICS_FILE,
             };
             return self.toast(refusal.to_string());
+        }
+        if via == Via::DroppedWithOthers {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            self.toast(format!(
+                "Only \u{201C}{name}\u{201D} was read. Lyrics come from one file at a time."
+            ));
         }
         // One file at a time, the last one given: the question names none.
         self.awaiting
@@ -2329,6 +2357,17 @@ impl SongPracticeDetailScreen {
         }
     }
 
+    /// Scrolls to the take or the bus just added, which is selected: the
+    /// lanes to its lane, and the mixer to its strip. Added out of view, it
+    /// left no trace of the click.
+    fn show_selected(&self, step: &mut Step) {
+        let selected = self.vm.selected_bus_id().or(self.vm.selected_track_id());
+        if let Some(id) = selected {
+            step.task(in_view::show(super::view::lane_id(id)));
+            step.task(in_view::show(mixer_strip::strip_id(id)));
+        }
+    }
+
     /// A row of a bus lane's menu.
     fn bus_action(&mut self, action: BusAction, step: &mut Step) {
         let Some(OpenMenu::Bus(id)) = self.menu.take() else {
@@ -2353,7 +2392,11 @@ impl SongPracticeDetailScreen {
                 let prompt = self.rename_bus_prompt(&id, &bus.name);
                 return self.ask(prompt, Asked::RenameBus(id), step);
             }
-            BusAction::Duplicate => self.vm.mixer_do(|m, h| m.duplicate_bus(h, &id)),
+            BusAction::Duplicate => {
+                let fx = self.vm.mixer_do(|m, h| m.duplicate_bus(h, &id));
+                self.show_selected(step);
+                fx
+            }
             BusAction::Delete => {
                 let Some(practice) = self.vm.practice() else {
                     return;

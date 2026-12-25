@@ -269,6 +269,40 @@ impl Frames {
         let _ = self.run_unshot(view, &[], &[], at, false, false);
     }
 
+    /// [`Frames::record`] at each of `at`, `view` built once, as the run
+    /// loop draws the frames that change nothing in the app; `drew` hears of
+    /// each.
+    pub fn record_each<'a, M>(
+        &mut self,
+        view: impl Into<Element<'a, M>>,
+        at: impl IntoIterator<Item = Instant>,
+        mut drew: impl FnMut(&mut Self),
+    ) {
+        let cursor = mouse::Cursor::Available(self.cursor);
+        let cache = std::mem::take(&mut self.cache);
+        let mut ui = UserInterface::build(view, self.size, cache, &mut self.renderer);
+        for at in at {
+            let (renderer, clipboard) = (&mut self.renderer, &mut clipboard::Null);
+            let mut messages = Vec::new();
+            let _ = pass::draw(
+                &mut ui,
+                at,
+                false,
+                cursor,
+                renderer,
+                clipboard,
+                &mut messages,
+            );
+            assert!(messages.is_empty(), "it changes something");
+            let style = core_renderer::Style {
+                text_color: Color::WHITE,
+            };
+            ui.draw(renderer, &app_theme(), &style, cursor);
+            drew(self);
+        }
+        self.cache = ui.into_cache();
+    }
+
     /// Draws all the last frame holds into [`Frames::pixels`].
     pub fn shoot(&mut self) {
         self.pixels = self.renderer.screenshot(

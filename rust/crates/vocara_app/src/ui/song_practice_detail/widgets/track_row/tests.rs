@@ -966,6 +966,35 @@ fn a_clips_name_ends_at_its_clips_edge() {
     assert_eq!(differs(end..WINDOW.width as usize), None);
 }
 
+// On a clip narrower than its name, the name ended in the middle of a letter
+// with nothing to say that there was more of it.
+#[test]
+fn a_name_longer_than_its_clip_is_cut_in_its_middle() {
+    use iced_test::selector::Candidate;
+    let track = clips_take(&[("c1".to_string(), 0), ("c2".to_string(), 5000)]);
+    let name = "Second verse copy";
+    let drawn = |viewport_ms| {
+        let row = track_row(&track, name, viewport_ms, 0, |m: Message| m);
+        LiveUi::new(WINDOW).find_all(row, |candidate: Candidate<'_>| match candidate {
+            Candidate::Text {
+                content, bounds, ..
+            } if bounds.x > TRACK_HEADER_W && content.starts_with("Se") => {
+                Some(content.to_string())
+            }
+            _ => None,
+        })
+    };
+    // 178 px wide, one of them in view, then 59. A text says what it holds,
+    // then what it shows of it.
+    assert_eq!(drawn(3300), [name]);
+    let both = drawn(10_000);
+    let [whole, cut, ..] = &both[..] else {
+        panic!("{both:?}");
+    };
+    assert!(cut.contains('\u{2026}') && cut.ends_with('y'), "{cut}");
+    assert_eq!((both.len(), whole.as_str()), (4, name));
+}
+
 #[test]
 fn a_fader_tick_leaves_the_clips_waveforms_cached() {
     // A fader tick copies the take and its clips; the clip's waveform cache

@@ -389,6 +389,35 @@ fn space_in_sync_plays_the_stopped_song_and_marks_the_lines_as_it_runs() {
     h.settle();
 }
 
+// A line clicked while the song stood at its start got no time and no answer.
+#[test]
+fn a_click_on_a_line_in_sync_says_why_it_times_nothing() {
+    use vocara_model::models::lyric_line::LyricLine;
+    for (takes, why) in [
+        (vec![take("t1", "Take 1")], lyrics_panel::SYNC_PLAY_FIRST),
+        (Vec::new(), lyrics_panel::SYNC_NOTHING_TO_PLAY_HINT),
+    ] {
+        let mut p = practice(takes);
+        p.lyrics = vec![
+            LyricLine::new("First line", None),
+            LyricLine::new("Second line", None),
+        ];
+        let mut h = Harness::open(Setup {
+            practice: p,
+            ..Setup::default()
+        });
+        h.send(Message::Lyrics(lyrics_panel::Message::SetLyricsMode(
+            lyrics_panel::LyricsMode::Sync,
+        )));
+        h.click("First line");
+        assert_eq!(h.screen.snack(), Some(why));
+        let said = h.screen.snack_seq();
+        h.click("Second line");
+        assert_eq!(h.screen.snack_seq(), said, "once");
+        assert!(h.practice().lyrics.iter().all(|l| !l.is_synced()));
+    }
+}
+
 // With every line stamped, Space was still Sync's, and did nothing: the song
 // could not be paused with it. It is the page's again, and the Tap button is
 // dead; a line cleared takes both back.

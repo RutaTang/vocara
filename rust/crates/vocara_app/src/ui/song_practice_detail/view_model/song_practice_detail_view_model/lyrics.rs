@@ -36,6 +36,11 @@ const LYRICS_LINES_CAP: usize = 5000;
 /// What a file past either is told.
 const TOO_LARGE_FOR_LYRICS: &str = "That file is too large to be lyrics.";
 
+/// What a file of rich text is told, whatever its name: it came in as its
+/// codes, `{\rtf1` and all.
+const RICH_TEXT_IS_NO_LYRICS: &str =
+    "That file is rich text. Save it as plain text, then import it again.";
+
 /// What a dropped file that is no lyrics file is told.
 pub const DROP_A_LYRICS_FILE: &str = "Drop a .lrc or .txt lyrics file.";
 
@@ -430,6 +435,10 @@ impl SongPracticeDetailViewModel {
     /// ([`lyrics_file::lyric_lines`]). `None` where it holds no lyrics, which
     /// is said.
     fn lyric_lines(&mut self, content: &str, lrc: bool) -> Option<Vec<LyricLine>> {
+        if lyrics_file::is_rich_text(content) {
+            self.c.toast(RICH_TEXT_IS_NO_LYRICS);
+            return None;
+        }
         let lines = match lyrics_file::lyric_lines(content, lrc) {
             Ok(lines) => lines,
             Err(e) => {

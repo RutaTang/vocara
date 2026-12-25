@@ -40,6 +40,8 @@ pub mod core;
 mod gpu;
 pub mod home;
 #[cfg(test)]
+mod random_pages;
+#[cfg(test)]
 mod redrawn;
 #[cfg(test)]
 mod right_to_left;
