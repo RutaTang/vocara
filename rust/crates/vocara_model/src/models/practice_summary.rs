@@ -1,6 +1,7 @@
 //! What the Home list shows of a practice (port of
 //! `lib/domain/models/practice_summary.dart`).
 
+use super::audio_track::lane_visible_spans;
 use super::song_practice::SongPractice;
 use crate::util::dart_date_time::DateTime;
 
@@ -80,8 +81,9 @@ impl PracticePreview {
     pub const BUCKETS: usize = 240;
 
     /// The preview of practice `id`, `length_ms` long, its waveform drawn
-    /// from `clips` (of `source`'s track): each bucket the highest peak of
-    /// the clips over it, silence where no clip is.
+    /// from `clips` (of `source`'s track, in its order): each bucket the
+    /// highest peak heard over it ([`lane_visible_spans`]: where clips
+    /// overlap, only the one on top), silence where no clip is.
     pub fn compose(
         id: impl Into<String>,
         length_ms: i64,
@@ -100,21 +102,26 @@ impl PracticePreview {
         if source.is_some() {
             peaks = vec![0.0f32; Self::BUCKETS];
             let per_bucket = length as f64 / Self::BUCKETS as f64;
-            for clip in clips
+            let spans: Vec<(i64, i64)> = clips
                 .iter()
-                .filter(|c| c.duration_ms > 0 && !c.peaks.is_empty())
-            {
+                .map(|c| (c.start_ms, c.start_ms + c.duration_ms))
+                .collect();
+            for heard in lane_visible_spans(&spans) {
+                let clip = &clips[heard.clip];
                 let n = clip.peaks.len();
+                if n == 0 {
+                    continue;
+                }
                 let (start, duration) = (clip.start_ms as f64, clip.duration_ms as f64);
-                let end = start + duration;
-                // Every bucket the clip covers takes the loudest of the
-                // peaks over its stretch of time (one at least, so a clip
+                let (from, to) = (heard.start_ms as f64, heard.end_ms as f64);
+                // Every bucket the clip is heard over takes the loudest of
+                // the peaks over its stretch of time (one at least, so a clip
                 // with fewer peaks than buckets leaves no gaps).
-                let first = (start / per_bucket).floor().max(0.0) as usize;
-                let last = ((end / per_bucket).ceil() as usize).min(Self::BUCKETS);
+                let first = (from / per_bucket).floor().max(0.0) as usize;
+                let last = ((to / per_bucket).ceil() as usize).min(Self::BUCKETS);
                 for (bucket, slot) in peaks.iter_mut().enumerate().take(last).skip(first) {
-                    let t0 = (bucket as f64 * per_bucket).max(start);
-                    let t1 = ((bucket + 1) as f64 * per_bucket).min(end);
+                    let t0 = (bucket as f64 * per_bucket).max(from);
+                    let t1 = ((bucket + 1) as f64 * per_bucket).min(to);
                     if t1 <= t0 {
                         continue;
                     }
@@ -174,6 +181,22 @@ mod tests {
         let half = PracticePreview::BUCKETS / 2;
         assert!(p.peaks[..half - 1].iter().all(|v| *v == 0.0));
         assert!(p.peaks[half + 1..].iter().all(|v| (*v - 0.5).abs() < 1e-6));
+    }
+
+    // A phrase sung again more softly drew as loud as the take beneath it.
+    #[test]
+    fn a_clip_on_top_is_drawn_alone_where_it_covers_another() {
+        let clip = |start_ms, duration_ms, peak| PreviewClip {
+            start_ms,
+            duration_ms,
+            peaks: vec![peak; 100],
+        };
+        let lane = [clip(0, 10_000, 0.75), clip(2_500, 5_000, 0.25)];
+        let p = PracticePreview::compose("P", 10_000, Some(PreviewSource::Take), &lane);
+        let quarter = PracticePreview::BUCKETS / 4;
+        let (before, after) = (&p.peaks[..quarter], &p.peaks[3 * quarter..]);
+        assert!(before.iter().chain(after).all(|v| *v == 0.75));
+        assert!(p.peaks[quarter..3 * quarter].iter().all(|v| *v == 0.25));
     }
 
     #[test]

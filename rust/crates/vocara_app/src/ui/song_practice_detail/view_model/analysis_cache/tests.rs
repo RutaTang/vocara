@@ -2242,6 +2242,28 @@ fn the_eq_column_follows_the_clip_under_the_playhead_and_computes_its_display_sp
     assert!(cache.eq_input_column("lane", &host).0.is_none());
 }
 
+// A phrase sung again over a take is what sounds there: the analyzer drew the
+// spectrum of the take beneath it.
+#[test]
+fn the_eq_column_is_of_the_clip_on_top() {
+    let track = lane(vec![clip("under", 0), clip("over", 500)]);
+    let stub = Stub::new(&["under.wav", "over.wav"], 10);
+    let mut host = Host::with_tracks(&[&track]);
+    let mut cache = cache(&stub);
+    for (at, path) in [(200, "under.wav"), (700, "over.wav")] {
+        host.position = Duration::from_millis(at);
+        let (_, e) = cache.eq_input_column("lane", &host);
+        let asked: Vec<_> = e
+            .iter()
+            .filter_map(|e| match e {
+                AnalysisEffect::Run(job) => job.path(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(asked, [path]);
+    }
+}
+
 // --- The view-model half of spectrogram_wanted_test.dart --------------------------
 
 #[test]

@@ -315,8 +315,8 @@ impl AudioTrack {
         )
     }
 
-    /// The lane's first clip — for file-centric operations that require a
-    /// single-clip lane (byte-level split/merge) or one representative clip.
+    /// The lane's first clip: a backing track's only one, or a take's once it
+    /// is known to have no other (a merged or punched-in take has several).
     /// `None` when the lane is empty. Time/analysis consumers should use the
     /// lane-span fields ([`AudioTrack::start_ms`]/[`AudioTrack::end_ms`]/
     /// [`AudioTrack::duration_ms`]) or iterate [clips].
