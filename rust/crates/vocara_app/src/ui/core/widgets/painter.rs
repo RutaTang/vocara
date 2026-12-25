@@ -5,8 +5,8 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use iced::widget::canvas::{Cache, Frame, Geometry};
-use iced::{Renderer, Size};
+use iced::widget::canvas::{Cache, Frame, Geometry, LineCap, Path, Stroke};
+use iced::{Color, Point, Renderer, Size};
 
 /// A shared buffer compared by identity, not contents: Dart's
 /// `old.peaks != peaks`. Holding the `Arc` keeps the buffer alive while it is
@@ -62,7 +62,119 @@ impl<K: PartialEq> KeyedCache<K> {
     }
 }
 
+/// Draws a round dot of `radius` at each of `centers`, all in `color`.
+///
+/// Each is a stroke of no length with round ends, as Dart's batches of round
+/// points were, not a circle in one fill of them all. The Mac's renderer
+/// cuts a fill into triangles by following every outline that crosses each
+/// line, and a take's dots lie on top of each other by the thousand: the
+/// time grows with nearly the cube of the take's length, to many seconds for
+/// one of four minutes. A stroke is cut dot by dot.
+pub fn draw_dots(
+    frame: &mut Frame,
+    centers: impl IntoIterator<Item = Point>,
+    radius: f32,
+    color: Color,
+) {
+    frame.stroke(
+        &dots_path(centers),
+        Stroke::default()
+            .with_color(color)
+            .with_width(2.0 * radius)
+            .with_line_cap(LineCap::Round),
+    );
+}
+
+/// What [`draw_dots`] strokes: a line from each of `centers` to itself.
+fn dots_path(centers: impl IntoIterator<Item = Point>) -> Path {
+    Path::new(|b| {
+        for center in centers {
+            b.move_to(center);
+            b.line_to(center);
+        }
+    })
+}
+
 /// A color as a comparable key.
-pub fn color_key(c: iced::Color) -> [u32; 4] {
+pub fn color_key(c: Color) -> [u32; 4] {
     [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()]
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::widget::canvas;
+    use iced::{mouse, Element, Rectangle, Theme};
+
+    use super::*;
+    use crate::ui::core::widgets::animated::testing::Frames;
+
+    const RED: Color = Color::from_rgb(1.0, 0.0, 0.0);
+
+    /// Dots of radius 3 in [`RED`].
+    struct Dots(Vec<Point>);
+
+    impl canvas::Program<()> for Dots {
+        type State = ();
+
+        fn draw(
+            &self,
+            _: &(),
+            renderer: &Renderer,
+            _: &Theme,
+            bounds: Rectangle,
+            _: mouse::Cursor,
+        ) -> Vec<Geometry> {
+            let mut frame = Frame::new(renderer, bounds.size());
+            draw_dots(&mut frame, self.0.iter().copied(), 3.0, RED);
+            vec![frame.into_geometry()]
+        }
+    }
+
+    // A path of circles, filled at once, took the Mac's renderer (which has
+    // no part in these tests) longer the more of them lay on top of each
+    // other: minutes for a long take's.
+    #[test]
+    fn dots_are_strokes_of_no_length_not_outlines_to_fill() {
+        let centers = [Point::new(10.0, 10.0), Point::new(11.0, 10.0)];
+        let path = dots_path(centers);
+        let mut events = path.raw().iter();
+        for center in centers {
+            let begun = events.next().expect("a dot").to();
+            assert_eq!((begun.x, begun.y), (center.x, center.y));
+            let line = events.next().expect("its line");
+            assert!(line.is_edge() && line.to() == begun, "{line:?}");
+            let end = events.next().expect("its end");
+            assert!(!end.is_edge() && end.to() == begun, "{end:?}");
+        }
+        assert!(events.next().is_none());
+    }
+
+    #[test]
+    fn a_dot_is_drawn_round_about_its_center_alone_or_among_others() {
+        let alone = vec![Point::new(20.0, 10.0)];
+        let among = vec![Point::new(20.0, 10.0), Point::new(40.0, 15.0)];
+        for dots in [alone, among] {
+            let mut window = Frames::new(Size::new(60.0, 20.0));
+            window.frame(
+                Element::<()>::from(canvas::Canvas::new(Dots(dots.clone())).width(60).height(20)),
+                &[],
+                iced::time::Instant::now(),
+            );
+            for center in dots {
+                let red = |x: f32, y: f32| window.pixel(Point::new(center.x + x, center.y + y)).r;
+                for (x, y) in [(0.0, 0.0), (1.5, 0.5), (-2.5, 0.5), (0.5, 1.5), (0.5, -2.5)] {
+                    assert!(red(x, y) > 0.9, "within the radius: {x}, {y}");
+                }
+                for (x, y) in [
+                    (3.5, 0.5),
+                    (-4.5, 0.5),
+                    (0.5, 3.5),
+                    (2.5, 2.5),
+                    (-3.5, -3.5),
+                ] {
+                    assert!(red(x, y) < 0.6, "outside it, a corner too: {x}, {y}");
+                }
+            }
+        }
+    }
 }

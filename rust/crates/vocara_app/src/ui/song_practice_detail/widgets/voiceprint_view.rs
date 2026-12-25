@@ -88,7 +88,7 @@ use crate::ui::core::widgets::controls::{labelled, meter_color};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::keyed::keyed;
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
-use crate::ui::core::widgets::painter::{KeyedCache, Same};
+use crate::ui::core::widgets::painter::{draw_dots, KeyedCache, Same};
 use crate::ui::core::widgets::spectrogram_painter::{
     FormantTrackPainter, FrequencyGridPainter, LiveFormantPainter, PowerSpectrumPainter,
     RenderRequest, Rendered, SpectrogramImage, VowelSpacePainter, F0_COLOR, FORMANT_COLORS,
@@ -2747,9 +2747,9 @@ pub struct RegisterBatch {
 /// (an F0 and a register score) at its pitch (semitone Y between `lo_semi`
 /// and `hi_semi`) and time, coloured by its register score along the
 /// chest→head gradient — one batch per shade, from chest to head. A batch is
-/// one fill: a 10-minute take is ~56k voiced frames, and one circle each (a
-/// paint and a colour lerp each) every paint of the tab — every frame of a
-/// dock resize — cost tens of ms to record.
+/// drawn at once ([`draw_dots`]): a 10-minute take is ~56k voiced frames, and
+/// one circle each (a paint and a colour lerp each) every paint of the tab —
+/// every frame of a dock resize — cost tens of ms to record.
 pub fn register_batches(
     m: &VoiceMetrics,
     register: &RegisterMap,
@@ -2840,12 +2840,7 @@ impl<M> canvas::Program<M> for RegisterMapPainter {
                 self.duration_ms,
                 size,
             ) {
-                let path = Path::new(|b| {
-                    for &p in &batch.dots {
-                        b.circle(p, 1.4);
-                    }
-                });
-                frame.fill(&path, batch.color);
+                draw_dots(frame, batch.dots, 1.4, batch.color);
             }
         })]
     }
