@@ -99,7 +99,7 @@ use crate::ui::core::widgets::studio_button::studio_button;
 use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::toolbar;
-use crate::ui::core::widgets::trouble_notice::trouble_notice;
+use crate::ui::core::widgets::trouble_notice::{repair_ends, trouble_notice};
 use crate::ui::settings::settings_screen::{settings_changes, SettingsFeed};
 use crate::ui::snack::{SnackEvent, SnackQueue, SnackStyle, SnackTimer};
 use crate::ui::song_practice_detail::view_model::note_owners::NoteOwnerStore;
@@ -214,6 +214,14 @@ impl Timer {
     }
 }
 
+/// Where the notice of what is wrong with the library leads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FromTrouble {
+    Settings,
+    /// The library folder, in Finder.
+    Folder,
+}
+
 /// What the home screen reacts to.
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -279,10 +287,10 @@ pub enum Message {
     /// What is wrong with the library, which is said once a run.
     Trouble(Option<LibraryTrouble>),
     /// That notice closed: whether it was the one kept until it is heard, and
-    /// whether to show the library folder.
+    /// where to go from it, if anywhere.
     TroubleTold {
         kept: bool,
-        show: bool,
+        to: Option<FromTrouble>,
     },
     /// Their notice closed: whether to show the files.
     SetAsideAnswered(bool),
@@ -893,14 +901,17 @@ impl Screen for HomeScreen {
             Message::Trouble(None) => Update::none(),
             Message::Trouble(Some(trouble)) => {
                 let kept = trouble.is_told_once();
-                Update::dialog(trouble_notice(&trouble), move |result| {
-                    Message::TroubleTold {
-                        kept,
-                        show: result.confirmed(),
-                    }
+                let to = match repair_ends(&trouble) {
+                    true => FromTrouble::Settings,
+                    false => FromTrouble::Folder,
+                };
+                let notice = trouble_notice(&trouble, services.library.folder());
+                Update::dialog(notice, move |result| Message::TroubleTold {
+                    kept,
+                    to: result.confirmed().then_some(to),
                 })
             }
-            Message::TroubleTold { kept, show } => {
+            Message::TroubleTold { kept, to } => {
                 let library = Arc::clone(&services.library);
                 let told = match kept {
                     true => Task::future(crate::util::blocking(move || {
@@ -909,11 +920,14 @@ impl Screen for HomeScreen {
                     .discard(),
                     false => Task::none(),
                 };
-                let shown = match show {
-                    true => open_in_finder(services.library.folder().to_path_buf()),
-                    false => Task::none(),
-                };
-                Update::task(Task::batch([told, shown]))
+                match to {
+                    Some(FromTrouble::Settings) => Update::push(Route::Settings).and_task(told),
+                    Some(FromTrouble::Folder) => Update::task(Task::batch([
+                        told,
+                        open_in_finder(services.library.folder().to_path_buf()),
+                    ])),
+                    None => Update::task(told),
+                }
             }
             Message::SetAsideDue => Update::dialog(
                 recovered_notice(

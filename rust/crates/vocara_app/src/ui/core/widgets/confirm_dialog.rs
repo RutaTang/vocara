@@ -107,6 +107,9 @@ pub struct ConfirmDialog {
     /// The files it asks about, which a button of their own shows in Finder,
     /// leaving it open ([`ConfirmDialog::shows`]).
     pub files: Vec<PathBuf>,
+    /// The folder that a button of its own opens in Finder, and what that
+    /// reads, where it asks about no files ([`ConfirmDialog::opens`]).
+    pub folder: Option<(&'static str, PathBuf)>,
 }
 
 /// The same question, asked the same way (an icon is its glyph: the icon
@@ -122,6 +125,7 @@ impl PartialEq for ConfirmDialog {
             && self.for_good == other.for_good
             && self.buttons_only == other.buttons_only
             && self.files == other.files
+            && self.folder == other.folder
     }
 }
 
@@ -137,6 +141,7 @@ impl ConfirmDialog {
             for_good: true,
             buttons_only: false,
             files: Vec::new(),
+            folder: None,
         }
     }
 
@@ -191,6 +196,25 @@ impl ConfirmDialog {
     pub fn shows(mut self, files: Vec<PathBuf>) -> Self {
         self.files = files;
         self
+    }
+
+    /// Offers to open `folder` in Finder before it is answered, by a button
+    /// reading `label`.
+    pub fn opens(mut self, label: &'static str, folder: PathBuf) -> Self {
+        self.folder = Some((label, folder));
+        self
+    }
+
+    /// Its second action, beside its answers: what the button for it reads,
+    /// and what that does.
+    fn aside(&self) -> Option<(&'static str, DialogStep)> {
+        match &self.folder {
+            _ if !self.files.is_empty() => {
+                Some((SHOW_IN_FINDER, DialogStep::Show(self.files.clone())))
+            }
+            Some((label, folder)) => Some((label, DialogStep::OpenFolder(folder.clone()))),
+            None => None,
+        }
     }
 }
 
@@ -392,6 +416,8 @@ pub enum DialogStep {
     OpenUrl(String),
     /// It stays open and asks for these files to be shown in Finder.
     Show(Vec<PathBuf>),
+    /// It stays open and asks for this folder to be opened in Finder.
+    OpenFolder(PathBuf),
     /// It stays open, refusing what was typed in its field `id`, which takes
     /// the keyboard back (the press on the button took it).
     Refocus(widget::Id),
@@ -445,6 +471,7 @@ impl DialogState {
             DialogStep::Stay
             | DialogStep::OpenUrl(_)
             | DialogStep::Show(_)
+            | DialogStep::OpenFolder(_)
             | DialogStep::Refocus(_) => None,
         }
     }
@@ -460,8 +487,8 @@ impl DialogState {
                 Some(DialogOutcome::OpenUrl(url)) => DialogStep::OpenUrl(url),
                 None => DialogStep::Stay,
             },
-            (Message::Secondary, Dialog::Confirm(d)) if !d.files.is_empty() => {
-                DialogStep::Show(d.files.clone())
+            (Message::Secondary, Dialog::Confirm(d)) => {
+                d.aside().map_or(DialogStep::Stay, |(_, step)| step)
             }
             // The others have no second action.
             (Message::Secondary, _) => DialogStep::Stay,
@@ -689,15 +716,11 @@ fn confirm_card(d: &ConfirmDialog) -> Element<'_, Message> {
         Some(Message::Confirm),
         kind,
     );
-    let buttons: Element<'_, Message> = if d.files.is_empty() {
-        answers
-    } else {
-        row![
-            secondary_button(SHOW_IN_FINDER, Some(Message::Secondary)),
-            answers
-        ]
-        .spacing(8)
-        .into()
+    let buttons: Element<'_, Message> = match d.aside() {
+        Some((label, _)) => row![secondary_button(label, Some(Message::Secondary)), answers]
+            .spacing(8)
+            .into(),
+        None => answers,
     };
     tall_card(CARD_WIDTH, heading, says, buttons)
 }
@@ -2389,6 +2412,20 @@ mod tests {
         assert!(ui.find(SHOW_IN_FINDER).is_err());
     }
 
+    #[test]
+    fn a_notice_that_offers_a_folder_opens_it_and_stays() {
+        let folder = PathBuf::from("/library");
+        let notice = ConfirmDialog::new("Your library is damaged").opens("Reveal", folder.clone());
+        let mut state = DialogState::new(notice);
+        let pressed = run(&mut state, |ui| {
+            ui.click("Reveal").expect("its button");
+        });
+        assert_eq!(pressed, [Message::Secondary]);
+        let step = state.step(Message::Secondary);
+        assert_eq!(step, DialogStep::OpenFolder(folder));
+        assert_eq!(state.update(Message::Secondary), None);
+    }
+
     /// A question only its buttons answer: its cancel button is a "no", a
     /// barrier tap or Escape closes it with no answer.
     #[test]
@@ -2528,6 +2565,9 @@ mod tests {
 
     /// Where the confirm dialog's Cancel and Delete are.
     fn buttons(state: &DialogState) -> (Point, Point) {
+        // Or another test loads them between two dialogs, and the same one
+        // is measured in two fonts.
+        crate::ui::core::widgets::studio_text::testing::load_fonts();
         let mut ui = iced_test::simulator(state.view());
         let mut at = |label: &str| ui.find(label).expect(label).bounds().center();
         (at("Cancel"), at("Delete"))

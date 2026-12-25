@@ -83,7 +83,6 @@ use vocara_services::persistence::{RepairOutcome, Repairs};
 use vocara_services::recording_finalizer::RecordingFinalizer;
 use vocara_services::self_update::{Phase, SelfInstall, SelfUpdate};
 use vocara_services::update_check_service::{UpdateCheckService, UpdateStatus};
-use vocara_store::db::hold::Mended;
 
 use super::licenses::{self, LicensesPage};
 use super::repair_words::{self, repair_summary, RepairFailure, REPAIR_FAILED_TITLE};
@@ -444,12 +443,8 @@ pub enum Message {
     /// The repair finished: what it did or asks, or why it failed.
     Repaired(Result<RepairOutcome, RepairFailure>),
     /// The question before a repair removes something closed: what may be, if
-    /// it was confirmed.
-    RemovalAnswered {
-        agreed: Option<Repairs>,
-        /// What mending the library came to before the repair asked.
-        mended: Option<Mended>,
-    },
+    /// it was confirmed, or else what to say.
+    RemovalAnswered(Result<Repairs, String>),
     /// The dialog after a repair closed: whether to show the library folder.
     RepairTold(bool),
     /// "Export diagnostics…": open the save panel.
@@ -839,15 +834,16 @@ impl SettingsScreen {
             Ok(RepairOutcome::Asks { repairs, mended }) => {
                 self.asking_repair = true;
                 let (title, agree) = repair_words::removal_title(&repairs);
+                let refused = repair_words::refused_words(&repairs, mended.as_ref());
                 return Update::dialog(
                     ConfirmDialog::new(title)
                         .body(repair_words::removal_body(&repairs, mended.as_ref()))
                         .confirm_label(agree)
                         .shows(repairs.loose.files.clone())
                         .icon(Icon::Wrench),
-                    move |result| Message::RemovalAnswered {
-                        agreed: result.confirmed().then_some(repairs),
-                        mended,
+                    move |result| {
+                        let agreed = result.confirmed().then_some(repairs);
+                        Message::RemovalAnswered(agreed.ok_or(refused))
                     },
                 );
             }
@@ -1167,13 +1163,15 @@ impl Screen for SettingsScreen {
                 self.repair(None)
             }
             Message::Repaired(outcome) => self.repaired(outcome),
-            Message::RemovalAnswered { agreed, mended } => {
+            Message::RemovalAnswered(answer) => {
                 self.asking_repair = false;
-                if agreed.is_none() {
-                    self.show_toast(repair_words::nothing_removed(mended.as_ref()));
-                    return Update::none();
+                match answer {
+                    Ok(agreed) => self.repair(Some(agreed)),
+                    Err(refused) => {
+                        self.show_toast(refused);
+                        Update::none()
+                    }
                 }
-                self.repair(agreed)
             }
             Message::RepairTold(show) => {
                 if !show {

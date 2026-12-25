@@ -286,12 +286,20 @@ pub fn first_few(named: &[String], of_all: usize) -> String {
     in_a_row(&few.chain(more).collect::<Vec<String>>())
 }
 
-/// What a repair the user kept from removing anything did.
-pub fn nothing_removed(mended: Option<&Mended>) -> String {
-    match mended {
-        Some(mended) => format!("{} Nothing was removed.", mended_words(mended)),
-        None => "Nothing was removed.".to_string(),
-    }
+/// What a repair did that the user kept from making [repairs], once the
+/// library was [mended], if it was.
+pub fn refused_words(repairs: &Repairs, mended: Option<&Mended>) -> String {
+    // What `removal_title` asked.
+    let removes = repairs.removals() + repairs.loose.files.len() > 0;
+    let nothing = match (repairs.changed.is_empty() && removes, mended) {
+        (true, _) => "Nothing was removed.",
+        (false, None) => "Nothing was changed.",
+        // Mending it changed something.
+        (false, Some(_)) => "Nothing else was changed.",
+    };
+    let mended = mended.map(mended_words);
+    let said: Vec<String> = mended.into_iter().chain([nothing.to_string()]).collect();
+    said.join(" ")
 }
 
 /// What mending the library came to. Never that nothing was lost: a page of
@@ -755,11 +763,36 @@ mod tests {
             ..RepairReport::default()
         };
         assert_eq!(repair_summary(&report), list);
+    }
+
+    // Cancel in "Mend the library?" said that nothing was removed.
+    #[test]
+    fn a_question_answered_with_cancel_says_that_what_it_asked_was_not_done() {
+        let mended = Mended::default();
+        let list = mended_words(&mended);
+        let files = Repairs {
+            loose: LooseFiles {
+                files: vec!["/library/assets/a.wav".into()],
+                bytes: 1,
+            },
+            ..Repairs::default()
+        };
+        for repairs in [removes(&[(Removed::Take, 1)], 0, 1), files] {
+            assert_eq!(refused_words(&repairs, None), "Nothing was removed.");
+            assert_eq!(
+                refused_words(&repairs, Some(&mended)),
+                format!("{list} Nothing was removed.")
+            );
+        }
+        let clears = Repairs {
+            unread: 1,
+            ..Repairs::default()
+        };
+        assert_eq!(refused_words(&clears, None), "Nothing was changed.");
         assert_eq!(
-            nothing_removed(Some(&plain)),
-            format!("{list} Nothing was removed.")
+            refused_words(&clears, Some(&mended)),
+            format!("{list} Nothing else was changed.")
         );
-        assert_eq!(nothing_removed(None), "Nothing was removed.");
     }
 
     // Dart: repairSummary "a damaged file is not reported as an all-clear". A

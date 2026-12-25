@@ -52,7 +52,8 @@ pub struct Repairs {
     /// goes whose take is there.
     pub ask_anyway: bool,
     /// What some of the rows are that it takes out, or takes the
-    /// interpretation of, for the user.
+    /// interpretation of, for the user: those with a name, or of something
+    /// with one.
     pub named: Vec<String>,
     /// How many settings it clears that can't be read, whose songs and
     /// techniques don't open. Never unasked.
@@ -497,7 +498,9 @@ impl Persistence {
         const LOOKED_AT: usize = 20;
         if repairs.named.len() < Repairs::NAMED && repairs.rows.len() <= LOOKED_AT {
             let named = self.said(&v.table, &v.id)?;
-            if !repairs.named.contains(&named) {
+            // "A clip" alone says no more than how many of each there are.
+            let tells = named.contains('\u{201c}');
+            if tells && !repairs.named.contains(&named) {
                 repairs.named.push(named);
             }
         }

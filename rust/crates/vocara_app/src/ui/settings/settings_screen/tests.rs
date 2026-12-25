@@ -1422,6 +1422,29 @@ fn a_repair_asks_before_it_removes_more_than_a_few_items_and_says_what_it_remove
     assert!(!told(&page).destructive);
 }
 
+// It said that nothing was removed, of a question about putting names back.
+#[test]
+fn a_library_that_is_not_to_be_mended_is_said_to_be_unchanged() {
+    use vocara_services::persistence::{OpenOptions, Persistence};
+    use vocara_store::repositories::SongPracticeRepository;
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let library = Persistence::open(OpenOptions::new(dir.path())).expect("the library opens");
+    library
+        .song_repo()
+        .create_practice("Better")
+        .expect("saved");
+    // Its first letter, which its index still has.
+    let damage = "UPDATE practices SET title = CAST(x'C26574746572' AS TEXT)";
+    library.db().execute(damage, []).expect("damaged");
+    let asks = library.repair_library(None).expect("asked");
+
+    let mut page = Setup::new().mount();
+    page.send(Message::Repaired(Ok(asks)));
+    assert_eq!(told(&page).title, "Mend the library?");
+    page.answer(DialogResult::Confirmed(false));
+    assert_eq!(page.screen.toast(), Some("Nothing was changed."));
+}
+
 // They could not be listened to first.
 #[test]
 fn a_repair_that_asks_about_audio_files_offers_to_show_them() {
