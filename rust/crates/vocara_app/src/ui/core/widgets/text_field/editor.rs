@@ -2165,8 +2165,10 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 // The press closes the menu (`onTapDown` on macOS), in the
-                // field or out of it.
+                // field or out of it, and the right button down before it
+                // opens none in the selection it begins.
                 state.toolbar = None;
+                state.secondary_press = None;
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta })
                 if self.wheel(

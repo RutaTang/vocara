@@ -465,6 +465,18 @@ mod tests {
         })
     }
 
+    #[test]
+    fn a_held_toolbar_has_the_pointer_alone() {
+        use crate::ui::core::widgets::gesture::testing::assert_held_alone;
+        let size = iced::Size::new(400.0, 200.0);
+        assert_held_alone(size, &[Point::new(200.0, 20.0)], || {
+            let page = column![renamable_title("Song", Msg::Pressed)]
+                .width(Length::Fill)
+                .height(Length::Fill);
+            drag_region(page, Msg::Drag, Msg::Maximize)
+        });
+    }
+
     /// A page: a toolbar with a button at its right, a body under it.
     fn page<'a>() -> Element<'a, Msg> {
         drag_region(

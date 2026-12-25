@@ -697,8 +697,10 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                 let click_position = cursor.position_over(layout.bounds());
 
                 // The press closes the menu (`onTapDown` on macOS), in the
-                // field or out of it.
+                // field or out of it, and the right button down before it
+                // opens none in the selection it begins.
                 state.toolbar = None;
+                state.secondary_press = None;
 
                 if click_position.is_some() {
                     focus(state);

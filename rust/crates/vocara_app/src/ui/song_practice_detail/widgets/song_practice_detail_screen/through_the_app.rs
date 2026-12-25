@@ -1722,3 +1722,69 @@ fn the_question_names_the_text_and_the_backing() {
     }
     assert!(!song(&app).1.view_model().is_separating());
 }
+
+// ------------------------------------------------- one button at a time
+
+// The right button pressed as a clip was dragged opened the clip's menu,
+// whose barrier took the drag's release: the clip followed the pointer with
+// no button held, and the next click on the page stored it wherever that had
+// taken it. A take was saved at the song's start so.
+#[test]
+fn a_right_click_as_a_clip_is_dragged_stores_the_clip_where_it_is_let_go() {
+    use crate::ui::core::widgets::one_button;
+    use crate::ui::song_practice_detail::widgets::live_ui::{move_to, press, release, LiveUi};
+    use iced::mouse::{Button, Event as Mouse};
+    use iced::Event;
+
+    font::install();
+    let right = [
+        Event::Mouse(Mouse::ButtonPressed(Button::Right)),
+        Event::Mouse(Mouse::ButtonReleased(Button::Right)),
+    ];
+    let escape = || {
+        let key = iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape);
+        iced_test::simulator::press_key(key, None)
+    };
+    // Where the clip dragged 60 px to the right is stored: at the drag's
+    // end, and after the pointer has gone back and clicked beside it.
+    let stored = |meanwhile: &[Event]| {
+        one_button::let_go();
+        let (library, id, _dir) = seeded(1);
+        let mut app = boot(library.clone(), Some(&crate::router::song_practice(&id)));
+        app.on_screen();
+        let mut window = LiveUi::new(SIZE);
+        // The take's name in its header, then on its clip.
+        let names = window.find_all(app.view(), "Take 1");
+        let at = names.last().expect("the clip's name").bounds().center();
+        let start = || {
+            let song = library.song_repo.get_practice(&id).expect("stored");
+            song.vocal_tracks[0].clips[0].start_ms
+        };
+        let mut hand = |event: Event| {
+            for message in window.run(app.view(), [event]) {
+                let task = app.update(message);
+                settle(&mut app, task);
+            }
+        };
+        hand(move_to(at.x, at.y));
+        hand(press());
+        hand(move_to(at.x + 30.0, at.y));
+        meanwhile.iter().cloned().for_each(&mut hand);
+        hand(move_to(at.x + 60.0, at.y));
+        hand(release());
+        let dragged = start();
+        for event in [
+            escape(),
+            move_to(at.x + 300.0, at.y),
+            move_to(at.x + 200.0, at.y),
+            press(),
+            release(),
+        ] {
+            hand(event);
+        }
+        (dragged, start())
+    };
+    let alone = stored(&[]);
+    assert!(alone.0 > 0 && alone.0 == alone.1, "{alone:?}");
+    assert_eq!(stored(&right), alone);
+}

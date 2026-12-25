@@ -1666,6 +1666,50 @@ mod tests {
         assert_eq!(picked(on_trigger, settle() + 100 * MS).len(), 1);
     }
 
+    #[test]
+    fn a_held_tap_and_a_held_row_have_the_pointer_alone() {
+        use crate::ui::core::widgets::animated::testing::{Frames, MS};
+        use crate::ui::core::widgets::gesture::testing::assert_held_alone;
+        use crate::ui::core::widgets::held_modifiers::track;
+        use crate::ui::core::widgets::{last_press, one_button};
+        use iced::time::Instant;
+        let size = Size::new(80.0, 24.0);
+        assert_held_alone(size, &[Point::new(40.0, 12.0)], || {
+            tap(Space::new().width(80).height(24), vec!["tapped"], None)
+        });
+        // The trigger's click with another button in it opens the menu, and a
+        // row's picks it: neither closes it, nor picks twice.
+        last_press::forget();
+        one_button::let_go();
+        let view = || {
+            let items = vec![MenuItem::new("Effect", vec!["picked"])];
+            let trigger = container(Space::new()).width(80).height(24);
+            track(PopupMenu::new(trigger, items, 160.0, Opens::BelowOnTap))
+        };
+        let button = |button, down| {
+            Event::Mouse(if down {
+                mouse::Event::ButtonPressed(button)
+            } else {
+                mouse::Event::ButtonReleased(button)
+            })
+        };
+        let click = [
+            button(mouse::Button::Left, true),
+            button(mouse::Button::Right, true),
+            button(mouse::Button::Right, false),
+            button(mouse::Button::Left, false),
+        ];
+        let mut window = Frames::new(Size::new(300.0, 200.0));
+        let t0 = Instant::now();
+        window.point_at(Point::new(40.0, 12.0));
+        let (_, sent) = window.frame_messages(view(), &click, t0);
+        assert_eq!(sent, [""; 0]);
+        window.frame(view(), &[], t0 + 1000 * MS);
+        window.point_at(Point::new(60.0, 48.0));
+        let (_, sent) = window.frame_messages(view(), &click, t0 + 2000 * MS);
+        assert_eq!(sent, ["picked"]);
+    }
+
     /// A menu stayed open as another app came to the front, and its rows
     /// worked once back, where a Mac's menu closes.
     #[test]

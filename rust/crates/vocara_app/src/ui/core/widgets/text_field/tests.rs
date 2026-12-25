@@ -4608,3 +4608,81 @@ fn a_drag_in_a_scrolled_field_selects_to_the_pointer() {
         );
     }
 }
+
+// ------------------------------------------------- a drag and another button
+
+/// Copies the selection of `view`'s field: ⌘C.
+fn copied<'a>(window: &mut Window, view: impl Fn() -> Element<'a, Msg>, at: Point) -> String {
+    let held = |held| Event::Keyboard(keyboard::Event::ModifiersChanged(held));
+    let copy = [
+        held(keyboard::Modifiers::COMMAND),
+        iced_test::simulator::press_key(keyboard::Key::Character("c".into()), None),
+        held(keyboard::Modifiers::default()),
+    ];
+    window.board = Board::default();
+    window.run(view(), at, &copy, Instant::now());
+    window.board.0.clone().unwrap_or_default()
+}
+
+// The right button pressed as text was being selected opened the menu, which
+// selected the word there; let go of with the primary still down, or down
+// before it, it did as much.
+#[test]
+fn another_button_leaves_a_selection_being_dragged_be() {
+    use crate::ui::core::widgets::{held_modifiers, one_button};
+    use mouse::Button::{Left, Right};
+    let value = "alpha beta gamma";
+    let from = Point::new(TEXT_X, MIDDLE);
+    let to = |text: &str| Point::new(TEXT_X + width(text), MIDDLE);
+    let one_line = || held_modifiers::track(field(value));
+    for (first, meanwhile) in [
+        (vec![press(Left)], vec![press(Right), release(Right)]),
+        (vec![press(Left)], vec![press(Right)]),
+        (vec![press(Right), press(Left)], vec![release(Right)]),
+    ] {
+        one_button::let_go();
+        let case = format!("{first:?}, then {meanwhile:?}");
+        let now = Instant::now();
+        let mut window = self::window();
+        window.run(one_line(), from, &first, now);
+        window.run(one_line(), to("alpha"), &meanwhile, now);
+        window.run(one_line(), to("alpha beta"), &[release(Left)], now);
+        window.run(one_line(), to("alpha"), &[release(Right)], now);
+        assert_eq!(copied(&mut window, one_line, from), "alpha beta", "{case}");
+
+        one_button::let_go();
+        let mut window = self::window();
+        let mut content = Content::with_text(value);
+        let mut run = |at: Point, events: &[Event]| {
+            let view = held_modifiers::track(prose(&content, false));
+            let (messages, _) = window.run(view, at, events, tick());
+            for message in messages {
+                if let Msg::Edit(action) = message {
+                    content.perform(action);
+                }
+            }
+            content.selection()
+        };
+        run(from, &first);
+        run(to("alpha"), &meanwhile);
+        run(to("alpha beta"), &[release(Left)]);
+        let selected = run(to("alpha"), &[release(Right)]);
+        assert_eq!(selected.as_deref(), Some("alpha beta"), "{case}");
+    }
+}
+
+#[test]
+fn a_held_item_is_picked_by_its_own_button() {
+    use crate::ui::core::widgets::{held_modifiers, one_button};
+    use mouse::Button::{Left, Right};
+    one_button::let_go();
+    let value = "alpha beta gamma";
+    let view = || held_modifiers::track(field(value));
+    let mut window = window();
+    let anchor = Point::new(TEXT_X + width("alpha be"), MIDDLE);
+    window.run(view(), anchor, &right_click(), Instant::now());
+    let copy = item_point(anchor, 2, 1, window.size);
+    let click = [press(Left), press(Right), release(Right), release(Left)];
+    window.run(view(), copy, &click, Instant::now());
+    assert_eq!(window.board.0.as_deref(), Some("beta"));
+}

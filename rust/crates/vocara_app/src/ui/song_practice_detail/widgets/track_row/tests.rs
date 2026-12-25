@@ -1515,3 +1515,29 @@ fn a_long_header_name_keeps_its_end_and_shows_whole_in_a_tooltip() {
     assert!(shows_tip(window, Point::new(20.0, 7.0), header(name)));
     assert!(!shows_tip(window, Point::new(10.0, 7.0), header("Bus 1")));
 }
+
+// The take's menu opened under the lane being dragged, and its barrier took
+// the release: the lane followed the pointer with no button held.
+#[test]
+fn another_button_leaves_a_dragged_lane_be() {
+    use crate::ui::core::widgets::held_modifiers::track as root;
+    use crate::ui::core::widgets::one_button;
+    one_button::let_go();
+    let track = leaked(clips_take(&[("a".into(), 4000)]));
+    let view = || root(row_of(track).reorderable(true));
+    let mut ui = LiveUi::new(WINDOW);
+    ui.point_at(Point::new(100.0, 20.0));
+    assert!(ui.run(view(), [press()]).is_empty());
+    assert_eq!(hold(&mut ui, view), vec![Message::LaneDragStart]);
+    let right = |down: bool| {
+        Event::Mouse(if down {
+            mouse::Event::ButtonPressed(mouse::Button::Right)
+        } else {
+            mouse::Event::ButtonReleased(mouse::Button::Right)
+        })
+    };
+    let meanwhile = [move_to(110.0, 60.0), right(true), right(false)];
+    assert!(ui.run(view(), meanwhile).is_empty());
+    assert_eq!(ui.run(view(), [release()]), vec![Message::LaneDragEnd]);
+    assert!(ui.run(view(), [move_to(110.0, 20.0)]).is_empty());
+}
