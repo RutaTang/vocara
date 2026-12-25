@@ -1408,6 +1408,7 @@ impl SongPracticeDetailViewModel {
             .map(|c| LaneClip {
                 path: c.audio_file_path.clone(),
                 start_ms: c.start_ms,
+                duration_ms: c.duration_ms,
             })
             .collect();
         // Made of them all, whatever each is.

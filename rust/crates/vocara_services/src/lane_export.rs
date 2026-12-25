@@ -1,7 +1,8 @@
 //! One WAV of what a lane of several clips plays: from the first clip's start
-//! to the last one's end, the clip on top where clips overlap
-//! ([`lane_visible_spans`]), silence where there is none. Of the lane's mixer
-//! settings and effects it has nothing, as a single clip's file has none.
+//! to the last one's end, the clip on top where clips overlap, silence where
+//! there is none, by the rule playback stages the lane by ([`lane_pieces`]).
+//! Of the lane's mixer settings and effects it has nothing, as a single
+//! clip's file has none.
 //!
 //! A clip's samples are copied as they are. What changes them:
 //! - a cut, where a clip stacked above takes over or lets go, fades over the
@@ -9,12 +10,14 @@
 //! - clips of several sample formats are written as float samples, wide
 //!   enough to hold each of them exactly;
 //! - where the clips' sample rates differ, those below the highest are
-//!   converted to it, and mono plays on both of a stereo file's channels.
+//!   converted to it, and mono plays on both of a stereo file's channels;
+//! - a sample that is no number is silent, as it is in playback.
 //!
 //! The clips are read, converted and written in blocks, so a lane of any
 //! length takes little memory. Compressed audio alone is decoded whole, as
 //! its import does.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -22,7 +25,7 @@ use std::path::{Path, PathBuf};
 use vocara_engine::declick::fade_shape;
 use vocara_engine::resample::{frames_after, BlockResampler};
 use vocara_engine::source::CUT_FADE_FRAMES;
-use vocara_model::models::audio_track::lane_visible_spans;
+use vocara_model::models::audio_track::{lane_pieces, LanePiece};
 use vocara_model::util::export_copy::exports;
 use vocara_model::util::id::new_id;
 
@@ -32,12 +35,41 @@ use crate::audio_edit_service::{
 };
 use crate::engine::ENGINE_RATE;
 
-/// One of a lane's clips: its audio file, and where it starts on the
-/// timeline.
+/// One of a lane's clips: its audio file, where it starts on the timeline,
+/// and its length as the song stores it, which is what it covers of the
+/// clips below it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaneClip {
     pub path: String,
     pub start_ms: i64,
+    pub duration_ms: i64,
+}
+
+/// What of `clips` is heard, in timeline order. Those with no file play
+/// nothing.
+fn pieces(clips: &[LaneClip]) -> Vec<LanePiece> {
+    let there: Vec<usize> = (0..clips.len())
+        .filter(|i| !clips[*i].path.is_empty())
+        .collect();
+    let lengths: Vec<(i64, i64)> = there
+        .iter()
+        .map(|i| (clips[*i].start_ms, clips[*i].duration_ms))
+        .collect();
+    let mut pieces = lane_pieces(&lengths);
+    for p in &mut pieces {
+        p.clip = there[p.clip];
+    }
+    pieces.sort_by_key(|p| p.start_ms);
+    pieces
+}
+
+/// The files of those of `clips` that are heard at all. One that others
+/// cover whole is no part of an export: gone or damaged, it does not stop it.
+pub(crate) fn heard_files(clips: &[LaneClip]) -> Vec<&str> {
+    let mut heard: Vec<usize> = pieces(clips).iter().map(|p| p.clip).collect();
+    heard.sort_unstable();
+    heard.dedup();
+    heard.into_iter().map(|i| clips[i].path.as_str()).collect()
 }
 
 /// Decodes the audio file of its first path into a WAV at its second (what
@@ -81,8 +113,23 @@ impl Coding {
         }
     }
 
+    /// Whether every sample of `block` is a number.
+    fn sound(self, block: &[u8]) -> bool {
+        let none = |b: &[u8]| !self.read_raw(b).is_finite();
+        !matches!(self, Coding::F32 | Coding::F64) || !block.chunks_exact(self.bytes()).any(none)
+    }
+
     /// The sample in `b`, full scale at 1.
     fn read(self, b: &[u8]) -> f64 {
+        let v = self.read_raw(b);
+        if v.is_finite() {
+            v
+        } else {
+            0.0
+        }
+    }
+
+    fn read_raw(self, b: &[u8]) -> f64 {
         match self {
             Coding::U8 => (f64::from(b[0]) - 128.0) / 128.0,
             Coding::I16 => f64::from(i16::from_le_bytes([b[0], b[1]])) / 32_768.0,
@@ -226,14 +273,31 @@ fn header(fmt: &[u8], frames: i64) -> io::Result<Vec<u8>> {
     Ok(wav_header(fmt, len))
 }
 
+/// The disk of the files made on the way is full, which is not the one the
+/// export goes to.
+#[derive(Debug, thiserror::Error)]
+#[error("no space for the converted audio")]
+pub(crate) struct NoRoomToConvert;
+
 /// A folder for the files made on the way, gone with them once dropped.
 struct Folder(PathBuf);
 
 impl Folder {
     fn new() -> io::Result<Folder> {
         let path = std::env::temp_dir().join(format!("vocara-export-{}", new_id()));
-        fs::create_dir(&path)?;
+        Folder::made(fs::create_dir(&path))?;
         Ok(Folder(path))
+    }
+
+    /// The outcome of making a file in it, a full disk told from the
+    /// export's own.
+    fn made<T>(outcome: io::Result<T>) -> io::Result<T> {
+        outcome.map_err(|e| match e.kind() {
+            kind @ (io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded) => {
+                io::Error::new(kind, NoRoomToConvert)
+            }
+            _ => e,
+        })
     }
 
     fn file(&self) -> String {
@@ -257,69 +321,64 @@ pub(crate) fn transcode(path: &str, out: &str) -> io::Result<()> {
 }
 
 /// Writes what a lane of `clips` (in the lane's order, each stacked over the
-/// ones before it) plays to `dest`, exact to the sample.
+/// ones before it) plays to `dest`: at the engine's rate, frame for frame
+/// what playback stages.
 ///
-/// Fails with [`io::ErrorKind::InvalidData`] where a clip's file is no audio
-/// it can read, and with [`io::ErrorKind::FileTooLarge`] where the lane is
-/// longer than one WAV holds.
+/// Fails with [`io::ErrorKind::InvalidData`] where the file of a clip that is
+/// heard is no audio it can read, and with [`io::ErrorKind::FileTooLarge`]
+/// where the lane is longer than one WAV holds.
 pub(crate) fn write_lane(clips: &[LaneClip], dest: &Path, decode: &Transcode) -> io::Result<()> {
+    let pieces = pieces(clips);
     let folder = Folder::new()?;
-    let mut sources = Vec::with_capacity(clips.len());
-    for clip in clips {
-        let source = match Source::open(&clip.path) {
+    let mut sources = BTreeMap::new();
+    for clip in pieces.iter().map(|p| p.clip) {
+        if sources.contains_key(&clip) {
+            continue;
+        }
+        let path = &clips[clip].path;
+        let source = match Source::open(path) {
             Err(e) if e.kind() == io::ErrorKind::InvalidData => {
                 let wav = folder.file();
-                decode(&clip.path, &wav)?;
+                Folder::made(decode(path, &wav))?;
                 Source::open(&wav)?
             }
             opened => opened?,
         };
-        sources.push(source);
+        sources.insert(clip, source);
     }
     let rate = sources
-        .iter()
+        .values()
         .map(|s| s.rate)
         .max()
         .ok_or_else(unreadable)?;
     let whole = |s: &Source| s.rate != rate || !matches!(s.coding, Coding::I32 | Coding::F64);
-    let single = sources.iter().all(whole);
-    let sources: Vec<Source> = sources
+    let single = sources.values().all(whole);
+    let sources: BTreeMap<usize, Source> = sources
         .into_iter()
-        .map(|s| match s.rate == rate {
-            true => Ok(s),
-            false => s.at_rate(rate, &folder),
+        .map(|(clip, s)| match s.rate == rate {
+            true => Ok((clip, s)),
+            false => Folder::made(s.at_rate(rate, &folder)).map(|s| (clip, s)),
         })
         .collect::<io::Result<_>>()?;
 
-    let first = &sources[0];
+    let first = sources.values().next().ok_or_else(unreadable)?;
     let alike = sources
-        .iter()
+        .values()
         .all(|s| compatible_for_merge(&first.wav, &s.wav));
     let (fmt, coding, channels) = if alike {
         (first.wav.fmt.clone(), first.coding, first.channels)
     } else {
         // A float holds every integer sample of 24 bits, and of fewer.
         let coding = if single { Coding::F32 } else { Coding::F64 };
-        let channels = sources.iter().map(|s| s.channels).max().unwrap_or(1);
+        let channels = sources.values().map(|s| s.channels).max().unwrap_or(1);
         (float_fmt(channels, rate, coding), coding, channels)
     };
 
-    // In frames from the lane's first one, each clip as long as its file
-    // is: its length in whole milliseconds left a gap, or a few frames of it
-    // under the clip that follows.
-    let heard = || clips.iter().zip(&sources).filter(|(_, s)| s.frames > 0);
-    let origin = heard().map(|(c, _)| c.start_ms).min().unwrap_or(0);
-    let spans: Vec<(i64, i64)> = clips
-        .iter()
-        .zip(&sources)
-        .map(|(c, s)| {
-            let start = frames_at(c.start_ms - origin, i64::from(rate));
-            (start, start + s.frames)
-        })
-        .collect();
-    let mut visible = lane_visible_spans(&spans);
-    visible.sort_by_key(|v| v.start_ms);
-    let total = visible.last().map_or(0, |v| v.end_ms);
+    let placed = place(&pieces, clips, &sources, i64::from(rate));
+    let mut edges: Vec<i64> = placed.iter().flat_map(|p| [p.start, p.end()]).collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let total = edges.last().unwrap_or(&0) - edges.first().unwrap_or(&0);
 
     let mut out = BufWriter::new(File::create(dest)?);
     out.write_all(&header(&fmt, total)?)?;
@@ -330,25 +389,90 @@ pub(crate) fn write_lane(clips: &[LaneClip], dest: &Path, decode: &Transcode) ->
         fade: CUT_FADE_FRAMES * i64::from(rate) / i64::from(ENGINE_RATE),
         out: &mut out,
     };
-    let mut at = 0;
-    for v in visible {
-        let (start, end) = spans[v.clip];
-        writer.silence(v.start_ms - at)?;
-        writer.piece(
-            &sources[v.clip],
-            Piece {
-                from: v.start_ms - start,
-                len: v.end_ms - v.start_ms,
-                fade_in: v.start_ms > start,
-                fade_out: v.end_ms < end,
-            },
-        )?;
-        at = v.end_ms;
+    for edge in edges.windows(2) {
+        let heard: Vec<&Placed> = placed
+            .iter()
+            .filter(|p| (p.start..p.end()).contains(&edge[0]))
+            .collect();
+        writer.stretch(edge[0], edge[1], &heard)?;
     }
     if total * (coding.bytes() * channels) as i64 % 2 == 1 {
         out.write_all(&[0])?;
     }
     out.flush()
+}
+
+/// Lays `pieces` out in frames at `rate`, counted from the first one that
+/// has audio. As the engine does: a cut is at the frame of its millisecond, a
+/// piece with its clip's own end runs to the end of the file, which can be a
+/// part of a millisecond into the next piece or short of it, and one whose
+/// file is shorter than the song has it ends with the file.
+fn place<'a>(
+    pieces: &[LanePiece],
+    clips: &[LaneClip],
+    sources: &'a BTreeMap<usize, Source>,
+    rate: i64,
+) -> Vec<Placed<'a>> {
+    /// How far apart rounding puts the ends of two halves, each some whole
+    /// milliseconds into a file cut more than once.
+    const ROUNDED: i64 = 2;
+    let has_audio = |p: &&LanePiece| sources[&p.clip].frames > 0;
+    let origin = pieces.iter().find(has_audio).map_or(0, |p| p.start_ms);
+    let at = |ms: i64| frames_at(ms - origin, rate);
+    // The frame each clip's file starts at.
+    let mut starts: BTreeMap<usize, i64> = BTreeMap::new();
+    // Where the piece before ended, if its clip did: the time and the frame.
+    let mut ended = None;
+    let mut placed = Vec::new();
+    for p in pieces.iter().filter(has_audio) {
+        let source = &sources[&p.clip];
+        let mut file = at(clips[p.clip].start_ms);
+        // At a rate with no whole number of frames in a millisecond, halves
+        // that touch are a frame apart or one over by rounding alone.
+        if let Some((ms, frame)) = ended.filter(|_| !p.fade_in && rate % 1000 != 0) {
+            let by: i64 = frame - file;
+            if ms == p.start_ms && by.abs() <= ROUNDED {
+                file = frame;
+            }
+        }
+        let file = *starts.entry(p.clip).or_insert(file);
+        let start = if p.fade_in { at(p.start_ms) } else { file };
+        let end_ms = p.start_ms + p.duration_ms;
+        let from = (start - file).clamp(0, source.frames);
+        let left = source.frames - from;
+        let len = match p.fade_out {
+            true => (at(end_ms) - start).clamp(0, left),
+            false => left,
+        };
+        ended = (!p.fade_out).then_some((end_ms, start + len));
+        if len > 0 {
+            let piece = Piece {
+                from,
+                len,
+                fade_in: p.fade_in,
+                fade_out: p.fade_out,
+            };
+            placed.push(Placed {
+                source,
+                start,
+                piece,
+            });
+        }
+    }
+    placed
+}
+
+/// A stretch of a clip, from the lane's frame `start`.
+struct Placed<'a> {
+    source: &'a Source,
+    start: i64,
+    piece: Piece,
+}
+
+impl Placed<'_> {
+    fn end(&self) -> i64 {
+        self.start + self.piece.len
+    }
 }
 
 /// A stretch of a clip: `len` frames from its frame `from`, and which of its
@@ -362,6 +486,11 @@ struct Piece {
 }
 
 impl Piece {
+    /// Whether any of its `n` frames from `at` is in a fade of `fade` frames.
+    fn fades(self, at: i64, n: i64, fade: i64) -> bool {
+        (self.fade_in && at < fade) || (self.fade_out && at + n > self.len - fade)
+    }
+
     /// The gain at its frame `at`, as [`vocara_engine::source::Cut`] has it,
     /// for a fade of `fade` frames.
     fn gain(self, at: i64, fade: i64) -> f64 {
@@ -389,64 +518,63 @@ struct Writer<'a> {
 }
 
 impl Writer<'_> {
-    fn silence(&mut self, frames: i64) -> io::Result<()> {
-        let mut block = Vec::new();
-        let mut left = frames;
-        while left > 0 {
-            let n = left.min(BLOCK);
-            block.clear();
-            for _ in 0..n * self.channels as i64 {
-                self.coding.write(0.0, &mut block);
+    /// Writes the lane's frames `from..to`, in which each of `heard` plays all
+    /// along: one piece, or none, or the end of one a part of a millisecond
+    /// into the next, which add up as they do in playback.
+    fn stretch(&mut self, from: i64, to: i64, heard: &[&Placed]) -> io::Result<()> {
+        let mut files = heard
+            .iter()
+            .map(|p| p.source.at(p.piece.from + from - p.start))
+            .collect::<io::Result<Vec<File>>>()?;
+        let (mut block, mut mixed) = (Vec::new(), Vec::new());
+        let mut at = from;
+        while at < to {
+            let n = BLOCK.min(to - at);
+            mixed.clear();
+            mixed.resize(n as usize * self.channels, 0.0);
+            let mut as_it_is = false;
+            for (p, file) in heard.iter().zip(&mut files) {
+                p.source.read(file, n, &mut block)?;
+                let local = at - p.start;
+                let fades = p.piece.fades(local, n, self.fade);
+                as_it_is = self.raw && heard.len() == 1 && !fades && p.source.coding.sound(&block);
+                if !as_it_is {
+                    self.mix(p, local, &block, &mut mixed);
+                }
+            }
+            if !as_it_is {
+                block.clear();
+                for v in &mixed {
+                    self.coding.write(*v, &mut block);
+                }
             }
             self.out.write_all(&block)?;
-            left -= n;
-        }
-        Ok(())
-    }
-
-    fn piece(&mut self, source: &Source, piece: Piece) -> io::Result<()> {
-        let mut file = source.at(piece.from)?;
-        let (mut block, mut made) = (Vec::new(), Vec::new());
-        let mut at = 0;
-        while at < piece.len {
-            let n = BLOCK.min(piece.len - at);
-            source.read(&mut file, n, &mut block)?;
-            let fades = (piece.fade_in && at < self.fade)
-                || (piece.fade_out && at + n > piece.len - self.fade);
-            if self.raw && !fades {
-                self.out.write_all(&block)?;
-            } else {
-                made.clear();
-                let frames = block.chunks_exact(source.channels * source.coding.bytes());
-                for (i, frame) in frames.enumerate() {
-                    self.frame(
-                        source,
-                        frame,
-                        piece.gain(at + i as i64, self.fade),
-                        &mut made,
-                    );
-                }
-                self.out.write_all(&made)?;
-            }
             at += n;
         }
         Ok(())
     }
 
-    /// Appends one of `source`'s frames to `made`, on the file's channels: a
-    /// mono one on the first two, any other on as many as it has.
-    fn frame(&self, source: &Source, frame: &[u8], gain: f64, made: &mut Vec<u8>) {
-        let bytes = source.coding.bytes();
-        for channel in 0..self.channels {
-            let from = if source.channels == 1 && channel < 2 {
-                0
-            } else {
-                channel
-            };
-            let sample = frame
-                .get(from * bytes..(from + 1) * bytes)
-                .map_or(0.0, |b| source.coding.read(b));
-            self.coding.write(sample * gain, made);
+    /// Adds `block`, the frames of `p` from its frame `local`, to `mixed`, on
+    /// the file's channels: a mono one on the first two, any other on as many
+    /// as it has.
+    fn mix(&self, p: &Placed, local: i64, block: &[u8], mixed: &mut [f64]) {
+        let bytes = p.source.coding.bytes();
+        let frames = block.chunks_exact(p.source.channels * bytes);
+        for (i, (frame, out)) in frames
+            .zip(mixed.chunks_exact_mut(self.channels))
+            .enumerate()
+        {
+            let gain = p.piece.gain(local + i as i64, self.fade);
+            for (channel, out) in out.iter_mut().enumerate() {
+                let from = if p.source.channels == 1 && channel < 2 {
+                    0
+                } else {
+                    channel
+                };
+                if let Some(b) = frame.get(from * bytes..(from + 1) * bytes) {
+                    *out += p.source.coding.read(b) * gain;
+                }
+            }
         }
     }
 }
