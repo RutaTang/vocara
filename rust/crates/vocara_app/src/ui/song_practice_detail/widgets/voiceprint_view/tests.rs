@@ -1880,6 +1880,30 @@ fn rounded_corners_cover_what_a_six_pixel_rounded_clip_left_out() {
     assert!(near(at(20.0, 15.0), red));
 }
 
+// At 0:00 the playhead lay under the well's outline, two crumbs of it in the
+// rounded corners; at the very end, past the last pixel column, nowhere.
+#[test]
+fn the_spectrograms_playhead_shows_at_both_ends() {
+    use crate::ui::core::widgets::animated::testing::{near, Frames};
+    let mut src = analyzed(&sine(48000, 220.0, SR as f64));
+    let state = VoiceprintState::new();
+    // The well: right of the axis, to the tab's padding.
+    let (left, right) = (
+        TAB_PADDING.left + AXIS_WIDTH,
+        DOCK.width - TAB_PADDING.right,
+    );
+    let middle = DOCK.height / 2.0;
+    for (at, x) in [(0, left), (src.duration_ms, right - 1.0)] {
+        src.position = Duration::from_millis(at as u64);
+        let mut window = Frames::new(DOCK);
+        window.frame(spectrogram(&src, &state), &[], iced::time::Instant::now());
+        for y in [middle - 20.0, middle, middle + 20.0] {
+            let drawn = window.pixel(Point::new(x, y));
+            assert!(near(drawn, Studio::PLAYHEAD), "{at} ms, y {y}: {drawn:?}");
+        }
+    }
+}
+
 #[test]
 fn the_live_spectrogram_panel_is_clipped_round() {
     use crate::ui::core::widgets::animated::testing::{near, Frames};

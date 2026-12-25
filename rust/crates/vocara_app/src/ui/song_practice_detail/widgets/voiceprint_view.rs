@@ -496,7 +496,18 @@ pub fn spectrogram_tab<'a>(
             tab_header("Spectrogram", Some(formant_legend())),
             axis_row(
                 spec.max_hz,
-                rounded_well(take_spectro_stack(src, state, &spec, metrics), backdrop),
+                // The playhead over the well's outline, which lies along the
+                // left edge: under it, the line at 0:00 showed as two
+                // crumbs in the rounded corners.
+                stack![
+                    rounded_well(take_spectro_stack(src, state, &spec, metrics), backdrop),
+                    playhead(
+                        src.position(),
+                        src.analysis_duration_ms(),
+                        src.analysis_start_ms(),
+                        true,
+                    ),
+                ],
             ),
         ]
         .padding(TAB_PADDING)
@@ -1025,8 +1036,8 @@ fn toggle_segment<'a>(
 
 // ------------------------------------------------------ the take spectrogram
 
-/// The take spectrogram stack: image + grid + formant overlay + seek +
-/// playhead. The image, the overlay, the seek and the playhead all map the
+/// The take spectrogram stack: image + grid + formant overlay + seek, the
+/// playhead going over the well around it ([`spectrogram_tab`]). The image, the overlay, the seek and the playhead all map the
 /// same subject axis [start, start + span], so a column, its dots, the
 /// moment a tap seeks to and the frame the readouts show agree.
 ///
@@ -1078,7 +1089,6 @@ fn take_spectro_stack<'a>(
         })
         .width(Length::Fill)
         .height(Length::Fill),
-        playhead(src.position(), span_ms, start_ms, true),
     ]
     .width(Length::Fill)
     .height(Length::Fill)
