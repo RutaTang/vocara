@@ -85,9 +85,12 @@
 //!
 //! Every tap the controls' own recognizer wins — on the video, the seek
 //! bar, the strip, the text, not on a button or the slider — compares its
-//! release with the last one (at first, the controls' creation): within the
-//! system's double-click interval (media_kit's was 400 ms, short of a Mac's
-//! default 0.5 s) and near it, it toggles fullscreen.
+//! release with the last one: within the system's double-click interval
+//! (media_kit's was 400 ms, short of a Mac's default 0.5 s) and near it, it
+//! toggles fullscreen. The first has none to compare with (media_kit's
+//! counted from the controls' creation: one click on a video just opened
+//! made it fullscreen). On the seek bar, which seeks to where it is clicked,
+//! near is as on a fader (`gesture::is_reset`), and a drag is no tap.
 //!
 //! # Keyboard (`:526-575`)
 //!
@@ -136,7 +139,7 @@ use crate::ui::core::material_icons::{self, MaterialIcon};
 use crate::ui::core::motion::{Controller, Curve, Implicit};
 use crate::ui::core::theme::{faded, font, Studio};
 use crate::ui::core::widgets::confirm_dialog::settle;
-use crate::ui::core::widgets::gesture::DRIFT_SLOP;
+use crate::ui::core::widgets::gesture::{CLICK_SLOP, DRIFT_SLOP, PRECISE_PAN_SLOP};
 use crate::ui::core::widgets::opacity_layer::Effects as _;
 use crate::ui::core::widgets::pan_zoom::{self, Scroll};
 use crate::ui::core::widgets::studio_hint::arc_at;
@@ -755,6 +758,8 @@ impl Bars {
 #[derive(Debug, Clone, Copy)]
 struct VideoTap {
     at: Point,
+    /// Whether it went down on the seek bar.
+    seeks: bool,
 }
 
 /// `_MaterialDesktopVideoControlsState`, and its column's widgets'.
@@ -772,12 +777,11 @@ struct State {
     hide_at: Option<Instant>,
     /// (Re)start the timer at the next frame.
     restart: bool,
-    /// `last`: the last tap's release (the controls' creation at first), and
-    /// where it went down.
-    last_tap: Option<(Instant, Option<Point>)>,
+    /// `last`: the last tap's release, and where it went down.
+    last_tap: Option<(Instant, Point)>,
     tap: Option<VideoTap>,
-    /// Where a tap let go since the last frame went down.
-    tap_up: Option<Point>,
+    /// The tap let go since the last frame.
+    tap_up: Option<VideoTap>,
     /// The buffering indicator's tween, and when its spinner mounted.
     buffering: Implicit<f32>,
     spinner_since: Option<Instant>,
@@ -943,16 +947,13 @@ impl<M> VideoControls<'_, M> {
     fn frame(&self, state: &mut State, g: &Geometry, now: Instant, shell: &mut Shell<'_, M>) {
         let now = state.now.map_or(now, |was| was.max(now));
         state.now = Some(now);
-        if state.last_tap.is_none() {
-            state.last_tap = Some((now, None));
-        }
-        if let Some(at) = state.tap_up.take() {
+        if let Some(VideoTap { at, seeks }) = state.tap_up.take() {
             // Two quick clicks along the seek bar seek twice.
-            let double = |(up, last): (Instant, Option<Point>)| {
-                now.saturating_duration_since(up) < settle()
-                    && last.is_none_or(|last| last.distance(at) < DRIFT_SLOP)
+            let slop = if seeks { CLICK_SLOP } else { DRIFT_SLOP };
+            let double = |(up, last): (Instant, Point)| {
+                now.saturating_duration_since(up) < settle() && last.distance(at) < slop
             };
-            if state.last_tap.replace((now, Some(at))).is_some_and(double) {
+            if state.last_tap.replace((now, at)).is_some_and(double) {
                 self.publish(shell, Command::ToggleFullscreen);
             }
         }
@@ -1234,7 +1235,12 @@ impl<M> Widget<M, Theme, Renderer> for VideoControls<'_, M> {
                     shell.request_redraw();
                 }
                 if let Some(tap) = state.tap {
-                    if tap.at.distance(p) > TOUCH_SLOP {
+                    let slop = if tap.seeks {
+                        PRECISE_PAN_SLOP
+                    } else {
+                        TOUCH_SLOP
+                    };
+                    if tap.at.distance(p) > slop {
                         state.tap = None;
                     }
                 }
@@ -1299,7 +1305,7 @@ impl<M> Widget<M, Theme, Renderer> for VideoControls<'_, M> {
                         state.restart = false;
                         bars.seek.click = true;
                         if left {
-                            state.tap = Some(VideoTap { at: p });
+                            state.tap = Some(VideoTap { at: p, seeks: true });
                         }
                         shell.capture_event();
                         shell.request_redraw();
@@ -1325,7 +1331,10 @@ impl<M> Widget<M, Theme, Renderer> for VideoControls<'_, M> {
                         shell.request_redraw();
                     }
                     (Some(_), _) if left => {
-                        state.tap = Some(VideoTap { at: p });
+                        state.tap = Some(VideoTap {
+                            at: p,
+                            seeks: false,
+                        });
                         // The recognizer's to win: nothing around the video
                         // takes the press too. The window's title-bar band
                         // did, under the fullscreen view, and the double
@@ -1339,7 +1348,7 @@ impl<M> Widget<M, Theme, Renderer> for VideoControls<'_, M> {
                 state.buttons &= !button_bit(*button);
                 let left = *button == mouse::Button::Left;
                 if let Some(tap) = state.tap.take_if(|_| left) {
-                    state.tap_up = Some(tap.at);
+                    state.tap_up = Some(tap);
                     shell.request_redraw();
                 }
                 let Some(bars) = state.bars.as_mut() else {

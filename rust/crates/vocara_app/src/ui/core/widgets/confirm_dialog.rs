@@ -830,15 +830,31 @@ pub const SETTLE_DEFAULT: Duration = Duration::from_millis(500);
 /// 5 s). Its keys work all the same.
 pub const SETTLE_RANGE: (Duration, Duration) = (DOUBLE_TAP_TIMEOUT, Duration::from_millis(1500));
 
-/// How long a modal must have shown before it takes a press, or a Return
-/// ([`settling`]): in less nobody has taken it in, a person needing 200 to
-/// 250 ms to do anything about something new. A click 50 to 200 ms after its
-/// first frame, on its way to what the window showed before, answered it,
-/// wherever it came down. From the first frame to show any of it, so with
-/// 60 frames a second a click 0.35 s after the one that opened it answers
-/// it: 300 ms, from when its card was half in, lost every answer sooner than
-/// half a second after that click.
+/// How long a modal a click has just asked for must have shown before it
+/// takes a press, or a Return ([`settling`]): in less nobody has taken it in,
+/// a person needing 200 to 250 ms to do anything about something new. A click
+/// 50 to 200 ms after its first frame, on its way to what the window showed
+/// before, answered it, wherever it came down. From when the first frame to
+/// show any of it is on screen, so with 60 frames a second a click 0.35 s
+/// after the one that opened it answers it: 300 ms, from when its card was
+/// half in, lost every answer sooner than half a second after that click.
 pub const READ_TIME: Duration = Duration::from_millis(200);
+
+/// How long one nobody has just asked for must have, from when its card is
+/// clearly in ([`last_press::Read`]): one that came up on its own, long after
+/// the last click (a save's or a job's end), or by a key. The user is about
+/// something else, a click on its way perhaps, and has it to notice first. It
+/// had [`READ_TIME`] too once: an update's download ended over a technique
+/// being edited, "Discard unsaved changes?" came up in the middle of the
+/// window, and a click meant for a field there a quarter of a second later
+/// threw the text away.
+pub const UNASKED_READ_TIME: Duration = Duration::from_millis(300);
+
+/// Those two, as [`last_press::Settle`] takes them.
+pub const READ: last_press::Read = last_press::Read {
+    asked: READ_TIME,
+    unasked: UNASKED_READ_TIME,
+};
 
 /// `modal` (a barrier over the whole window and the card over it), which
 /// takes no press near the one that opened it while that one may still be
@@ -903,7 +919,7 @@ pub const READ_TIME: Duration = Duration::from_millis(200);
 /// been read, run or no run.
 ///
 /// Keys are no double click's, and reach it at once, but for Return, which
-/// may confirm: it waits for the same [`READ_TIME`], and one held since
+/// may confirm: it waits for as long as a press does, and one held since
 /// before then is not the dialog's however long it repeats (a dialog that
 /// came up on its own as Return went down in a field, or that another's
 /// Return opened, was answered unread; a destructive button takes no Return
@@ -918,22 +934,23 @@ pub const READ_TIME: Duration = Duration::from_millis(200);
 /// while busy: those that came before a frame began reach the dialog once
 /// that frame is drawn, and those that came while it was drawn, after the
 /// next. On a slow machine an update that opens a dialog, and each frame,
-/// take a second or so: a double click's second on a clip menu's Delete
-/// clip row, which lies under the dialog's red Delete, came in after the
-/// dialog's first frame and deleted the clip unasked, and one on the
-/// barrier closed the dialog as it came. So it takes no press until the
-/// third frame that shows it clearly (by the second the first was on
-/// screen), and asks for those frames at once; until then the pointer is the
-/// arrow over it (its look shows at once, over what the window still shows),
-/// and nothing in it is given the pointer (a button showed its hover under
-/// the arrow). Nor until it has shown for [`READ_TIME`], from the first
-/// frame that drew anything of it: a click that soon was on its way before
-/// anyone could have taken it in. The root takes in each press all the same.
-/// A press in the title-bar band is the window's then too, and its release
-/// may never come (the window's drag takes it): a button or finger pressed
-/// again was let go, and the dialog waits on no release of its earlier press
-/// (the next click's was taken for it, and the button it pressed stayed
-/// down).
+/// take a second or so: a double click's second on a clip menu's Delete clip
+/// row, which lies under the dialog's red Delete, came in after the dialog's
+/// first frame and deleted the clip unasked, and one on the barrier closed
+/// the dialog as it came. So it takes no press until the third frame that
+/// shows it clearly (by the second the first was on screen), and asks for
+/// those frames at once; until then the pointer is the arrow over it (its
+/// look shows at once, over what the window still shows), and nothing in it
+/// is given the pointer (a button showed its hover under the arrow). Nor
+/// until it has shown for [`READ_TIME`], from when the first frame that drew
+/// anything of it was on screen, or, where no click has just asked for it,
+/// for [`UNASKED_READ_TIME`], from when one that drew it clearly was: a
+/// click that soon was on its way before anyone could have taken it in. The
+/// root takes in each press all the same. A press in the title-bar band is
+/// the window's then too, and its release may never come (the window's drag
+/// takes it): a button or finger pressed again was let go, and the dialog
+/// waits on no release of its earlier press (the next click's was taken for
+/// it, and the button it pressed stayed down).
 ///
 /// A window minimized or behind another may draw a dialog nobody sees, and
 /// the click that brings the window back is taken in with its focus: a
@@ -1164,9 +1181,7 @@ impl<M> Widget<M, Theme, Renderer> for Settling<'_, M> {
                 }
             }
             Event::Window(window::Event::RedrawRequested(at)) => {
-                let next = guard
-                    .settle
-                    .frame(*at, self.settle, READ_TIME, last, self.shown);
+                let next = guard.settle.frame(*at, self.settle, READ, last, self.shown);
                 shell.request_redraw_at(next);
             }
             Event::Window(window::Event::Unfocused) => {
@@ -1522,16 +1537,18 @@ pub(crate) mod testing {
     }
 
     /// When the frames that put a dialog on screen came, from `at`: its
-    /// first, the one at which it has shown for `READ_TIME`, and the next,
+    /// first, the next, by which that was on screen, the one at which it has
+    /// shown for as long as any must (`UNASKED_READ_TIME`), and the next,
     /// before which it takes no press (`settling`; the window draws more
-    /// between the first two).
-    pub fn first_frames(at: Instant) -> [Instant; 3] {
-        let read = at + super::READ_TIME;
-        [at, read, read + std::time::Duration::from_millis(16)]
+    /// between the two in the middle).
+    pub fn first_frames(at: Instant) -> [Instant; 4] {
+        let next = Duration::from_millis(16);
+        let read = at + next + super::UNASKED_READ_TIME;
+        [at, at + next, read, read + next]
     }
 
     /// Those frames ([`first_frames`]).
-    pub fn shown(at: Instant) -> [Event; 3] {
+    pub fn shown(at: Instant) -> [Event; 4] {
         first_frames(at).map(|at| Event::Window(iced::window::Event::RedrawRequested(at)))
     }
 
@@ -2206,6 +2223,8 @@ mod tests {
         // the pointer rests.
         testing::opened_by_a_click(delete, t0);
         let ms = Duration::from_millis;
+        // Its first frame on screen by the second.
+        let read = t0 + ms(16) + READ_TIME;
         assert_eq!(
             testing::frames_ask(
                 state.view(),
@@ -2213,8 +2232,8 @@ mod tests {
                     t0,
                     t0 + ms(16),
                     t0 + ms(32),
-                    t0 + READ_TIME,
-                    t0 + READ_TIME + ms(16),
+                    read,
+                    read + ms(16),
                     t0 + settle,
                     t0 + settle + ms(16),
                     t0 + 2 * settle
@@ -2223,7 +2242,7 @@ mod tests {
             [
                 RedrawRequest::NextFrame,
                 RedrawRequest::NextFrame,
-                RedrawRequest::At(t0 + READ_TIME),
+                RedrawRequest::At(read),
                 RedrawRequest::NextFrame,
                 RedrawRequest::At(t0 + settle),
                 RedrawRequest::NextFrame,
@@ -2284,6 +2303,7 @@ mod tests {
             ui.into_messages().collect::<Vec<_>>()
         };
         let on_screen = [
+            RedrawRequest::NextFrame,
             RedrawRequest::NextFrame,
             RedrawRequest::NextFrame,
             RedrawRequest::Wait,
@@ -2601,7 +2621,7 @@ mod tests {
                     for (opened, first) in [
                         (true, apart.saturating_sub(ms(90))),
                         (false, ms(10)),
-                        (false, READ_TIME - ms(1)),
+                        (false, UNASKED_READ_TIME - ms(1)),
                     ] {
                         let case = format!(
                             "{apart:?} apart from {first:?}, held {held:?}, {speed:?}, {draw:?} \
@@ -2700,7 +2720,7 @@ mod tests {
         let state = DialogState::new(ConfirmDialog::new("Keep it?").destructive(false));
         let mut ui = iced_test::simulator(state.view());
         let cancel = ui.find("Cancel").expect("Cancel").bounds().center();
-        let read = t0 + READ_TIME + ms(40);
+        let read = t0 + UNASKED_READ_TIME + ms(40);
         let too_soon = || {
             let mut window = live(&state, Point::new(5.0, BELOW_BAND), t0, false);
             assert_eq!(window.click(t0 + ms(80)), []);
@@ -2817,14 +2837,15 @@ mod tests {
             let asked = window.step(&[back, click[0].clone(), click[1].clone()]);
             assert_eq!(asked, RedrawRequest::NextFrame);
             assert!(window.messages.is_empty(), "the click that brought it back");
-            let [first, second, third] = testing::shown(t0 + ms(1000));
-            let _ = window.step(&[first]);
-            let _ = window.step(&[second]);
+            let [first, second, third, fourth] = testing::shown(t0 + ms(1000));
+            for frame in [first, second, third] {
+                let _ = window.step(&[frame]);
+                let _ = window.step(&click);
+                assert!(window.messages.is_empty(), "too soon since");
+            }
+            let _ = window.step(&[fourth]);
             let _ = window.step(&click);
-            assert!(window.messages.is_empty(), "two frames since");
-            let _ = window.step(&[third]);
-            let _ = window.step(&click);
-            assert_eq!(window.messages, [Message::Confirm], "three");
+            assert_eq!(window.messages, [Message::Confirm], "read since");
         }
     }
 
@@ -2868,7 +2889,8 @@ mod tests {
                 let _ = window.step(&click);
                 assert!(window.messages.is_empty(), "{:?}", window.messages);
             }
-            for at in [back + READ_TIME, back + READ_TIME + ms(16)] {
+            let read = back + ms(16) + UNASKED_READ_TIME;
+            for at in [read, read + ms(16)] {
                 let _ = window.step(&[frame(at)]);
             }
             let _ = window.step(&click);
@@ -2971,6 +2993,7 @@ mod tests {
             [
                 RedrawRequest::NextFrame,
                 RedrawRequest::NextFrame,
+                RedrawRequest::NextFrame,
                 RedrawRequest::At(first + settle)
             ]
         );
@@ -3033,12 +3056,12 @@ mod tests {
         let mut window = Frames::new(iced::Size::new(1024.0, 768.0));
         // Before it is on screen it takes no press anywhere.
         window.point_at(cancel);
-        for (n, at) in testing::first_frames(t0).into_iter().enumerate().take(2) {
+        for (n, at) in testing::first_frames(t0).into_iter().enumerate().take(3) {
             window.frame(state.view(), &[], at);
             assert_eq!(window.interaction(), Interaction::Idle, "frame {n}");
         }
         window.point_at(delete);
-        window.frame(state.view(), &[], testing::first_frames(t0)[2]);
+        window.frame(state.view(), &[], testing::first_frames(t0)[3]);
         assert_eq!(window.interaction(), Interaction::Idle, "settling");
         assert!(!hovered(&window), "settling");
         window.point_at(cancel);
@@ -3057,10 +3080,65 @@ mod tests {
         assert!(hovered(&window), "settled");
     }
 
+    /// What came before a dialog first shows, and how long it must then show.
+    struct Before {
+        name: &'static str,
+        /// Has the window take it in, the dialog's first frame to come at
+        /// the time given.
+        take_in: fn(iced::time::Instant),
+        /// The system's double-click interval.
+        interval: Duration,
+        read: Duration,
+    }
+
+    /// The window's last click, let go `before` before `t0`, away from where
+    /// a dialog is answered.
+    fn last_clicked(t0: iced::time::Instant, before: Duration) {
+        last_press::forget();
+        testing::opened_by_a_click(Point::new(900.0, 700.0), t0 - before);
+    }
+
+    const ASKED: Before = Before {
+        name: "a click that asked for it",
+        take_in: |t0| last_clicked(t0, Duration::from_millis(30)),
+        interval: SETTLE_DEFAULT,
+        read: READ_TIME,
+    };
+    const NO_CLICK: Before = Before {
+        name: "no click",
+        take_in: |_| last_press::forget(),
+        interval: SETTLE_DEFAULT,
+        read: UNASKED_READ_TIME,
+    };
+    const LONG_BEFORE: Before = Before {
+        name: "a click long before",
+        take_in: |t0| last_clicked(t0, Duration::from_secs(10)),
+        interval: SETTLE_DEFAULT,
+        read: UNASKED_READ_TIME,
+    };
+    /// Within the slowest double click's interval all the same.
+    const A_JOBS_END: Before = Before {
+        name: "a click whose job took longer than anyone waits for",
+        take_in: |t0| last_clicked(t0, Duration::from_millis(600)),
+        interval: Duration::from_millis(5000),
+        read: UNASKED_READ_TIME,
+    };
+    /// To a dialog that came up meanwhile.
+    const BACK: Before = Before {
+        name: "a click that brought the window back",
+        take_in: |t0| {
+            last_press::forget();
+            testing::refocused(t0 - Duration::from_millis(5));
+        },
+        interval: SETTLE_DEFAULT,
+        read: UNASKED_READ_TIME,
+    };
+
     /// A dialog that came up as a click was on its way (50 to 200 ms after
     /// it first showed) took it, wherever it came down, before anyone could
     /// have taken it in. It takes one from [`READ_TIME`] after the first frame
-    /// that showed it.
+    /// that showed it was on screen; one no click has just asked for, from
+    /// [`UNASKED_READ_TIME`] after.
     #[test]
     fn a_dialog_takes_no_click_before_it_could_have_been_read() {
         use iced::mouse::Button;
@@ -3069,26 +3147,75 @@ mod tests {
         let state = DialogState::new(ConfirmDialog::new("Delete?"));
         let (cancel, delete) = buttons(&state);
         let t0 = iced::time::Instant::now();
-        // A click after each frame.
-        for (name, at, answer) in [
-            ("the barrier", Point::new(5.0, BELOW_BAND), Message::Cancel),
-            ("Cancel", cancel, Message::Cancel),
-            ("Delete", delete, Message::Confirm),
-        ] {
-            last_press::forget();
-            let mut window = testing::Steps::new(state.view(), Some(at));
-            for after in [0, 16, 32, 50, 100, 150, 199] {
-                let _ = window.step(&[frame(t0 + ms(after))]);
-                let _ = window.step(&click);
-                assert_eq!(window.messages, [], "{name}, {after} ms after it showed");
+        // Not the window coming back: the whole dialog settles around that,
+        // for longer.
+        for before in [ASKED, NO_CLICK, LONG_BEFORE, A_JOBS_END] {
+            for (name, at, answer) in [
+                ("the barrier", Point::new(5.0, BELOW_BAND), Message::Cancel),
+                ("Cancel", cancel, Message::Cancel),
+                ("Delete", delete, Message::Confirm),
+            ] {
+                (before.take_in)(t0);
+                testing::with_system_interval(before.interval, || {
+                    let mut window = testing::Steps::new(state.view(), Some(at));
+                    // By the second frame the first was on screen. A click
+                    // after each; one after the last may have come while it
+                    // was drawn.
+                    let read = ms(16) + before.read;
+                    for after in [ms(0), ms(16), ms(32), read / 2, read - ms(1), read] {
+                        let _ = window.step(&[frame(t0 + after)]);
+                        let _ = window.step(&click);
+                        let case = format!("{}, {name}, {after:?} after it showed", before.name);
+                        assert_eq!(window.messages, [], "{case}");
+                    }
+                    let _ = window.step(&[frame(t0 + read + ms(16))]);
+                    let _ = window.step(&click);
+                    assert_eq!(window.messages, [answer], "{}, {name}, read", before.name);
+                });
             }
-            // One after this frame may have come while it was drawn.
-            let _ = window.step(&[frame(t0 + READ_TIME)]);
-            let _ = window.step(&click);
-            assert_eq!(window.messages, [], "{name}, as it could be read");
-            let _ = window.step(&[frame(t0 + READ_TIME + ms(16))]);
-            let _ = window.step(&click);
-            assert_eq!(window.messages, [answer], "{name}, once it could");
+        }
+    }
+
+    /// A dialog's first frames draw its card faintly. One a click asked for
+    /// is waited for, and any of it is enough to begin its time; one that
+    /// comes up unasked is noticed once it is clearly there.
+    #[test]
+    fn an_unasked_dialogs_time_to_be_read_begins_once_it_is_clearly_in() {
+        use crate::ui::core::widgets::animated::testing::Frames;
+        use iced::mouse::Button;
+        let ms = Duration::from_millis;
+        let click = [press(Button::Left), release(Button::Left)];
+        let state = DialogState::new(ConfirmDialog::new("Discard unsaved changes?"));
+        let (cancel, _) = buttons(&state);
+        let faint = Fade {
+            barrier: 1.0,
+            card: SHOWN_FROM - 0.1,
+        };
+        let t0 = iced::time::Instant::now();
+        // Its frames, 16 ms apart, clear from the seventh.
+        const CLEAR: u32 = 6;
+        for before in [ASKED, NO_CLICK, LONG_BEFORE] {
+            (before.take_in)(t0);
+            let mut window = Frames::new(iced::Size::new(1024.0, 768.0));
+            window.point_at(cancel);
+            // A click after each frame, handed in with the next: the first
+            // that answers came after the frame before the last began.
+            let answered = (0..60)
+                .find(|&n| {
+                    let fade = if n < CLEAR { faint } else { Fade::SHOWN };
+                    let at = t0 + ms(16) * n;
+                    let (_, messages) = window.frame_messages(state.view_at(fade), &click, at);
+                    !messages.is_empty()
+                })
+                .expect("answered");
+            let after = ms(16) * (answered - 2);
+            let first = if before.name == ASKED.name { 0 } else { CLEAR };
+            let read = ms(16) * (first + 1) + before.read;
+            assert!(
+                (read..read + ms(16)).contains(&after),
+                "{}: {after:?} for {read:?}",
+                before.name
+            );
         }
     }
 
@@ -3102,9 +3229,9 @@ mod tests {
     }
 
     /// What a question whose button takes Return, then a prompt, report of
-    /// `events`, the last frame before them drawn `showed` after the first.
-    fn answers(showed: Duration, events: &[Event]) -> [Vec<Message>; 2] {
-        let t0 = iced::time::Instant::now();
+    /// `events`, the last frame before them drawn `showed` after the first,
+    /// at `t0`.
+    fn answers(t0: iced::time::Instant, showed: Duration, events: &[Event]) -> [Vec<Message>; 2] {
         let ms = Duration::from_millis;
         [
             DialogState::new(ConfirmDialog::new("Repair library?").destructive(false)),
@@ -3122,9 +3249,11 @@ mod tests {
         })
     }
 
-    /// Long enough on screen for the last frame but one to begin once it
-    /// could have been read.
-    const LONG_ENOUGH: Duration = Duration::from_millis(READ_TIME.as_millis() as u64 + 16);
+    /// Long enough on screen, from the second frame, for the last frame but
+    /// one to begin once it could have been read, where that takes `read`.
+    fn long_enough(read: Duration) -> Duration {
+        read + Duration::from_millis(32)
+    }
 
     /// A Return that went down as a dialog came up on its own, or a second
     /// one a moment after the one that opened it, confirmed a question
@@ -3134,13 +3263,26 @@ mod tests {
     fn a_return_before_a_dialog_could_have_been_read_confirms_nothing() {
         let (first, held) = (key(Named::Enter, false), key(Named::Enter, true));
         let none = [vec![], vec![]];
-        let early = LONG_ENOUGH - Duration::from_millis(1);
-        assert_eq!(answers(early, std::slice::from_ref(&first)), none);
-        assert_eq!(answers(early, &[first.clone(), held]), none, "held on");
-        let confirmed = [vec![Message::Confirm], vec![Message::Confirm]];
-        assert_eq!(answers(LONG_ENOUGH, &[first]), confirmed);
-        let cancelled = [vec![Message::Cancel], vec![Message::Cancel]];
-        assert_eq!(answers(early, &[key(Named::Escape, false)]), cancelled);
+        let t0 = iced::time::Instant::now();
+        for before in [ASKED, NO_CLICK, LONG_BEFORE, A_JOBS_END, BACK] {
+            let name = before.name;
+            let answers = |showed, events: &[Event]| {
+                (before.take_in)(t0);
+                testing::with_system_interval(before.interval, || answers(t0, showed, events))
+            };
+            let read = long_enough(before.read);
+            let early = read - Duration::from_millis(1);
+            let soon = answers(early, std::slice::from_ref(&first));
+            assert_eq!(soon, none, "{name}");
+            let soon = answers(early, &[first.clone(), held.clone()]);
+            assert_eq!(soon, none, "{name}, held on");
+            let confirmed = [vec![Message::Confirm], vec![Message::Confirm]];
+            let answered = answers(read, std::slice::from_ref(&first));
+            assert_eq!(answered, confirmed, "{name}");
+            let cancelled = [vec![Message::Cancel], vec![Message::Cancel]];
+            let escaped = answers(early, &[key(Named::Escape, false)]);
+            assert_eq!(escaped, cancelled, "{name}");
+        }
     }
 
     /// A Return held since before the dialog came up (in the field it came
@@ -3149,10 +3291,11 @@ mod tests {
     #[test]
     fn a_return_held_since_before_a_dialog_came_up_confirms_nothing() {
         let (first, held) = (key(Named::Enter, false), key(Named::Enter, true));
+        let (t0, read) = (iced::time::Instant::now(), long_enough(UNASKED_READ_TIME));
         let since = [held.clone(), held.clone()];
-        assert_eq!(answers(LONG_ENOUGH, &since), [vec![], vec![]]);
+        assert_eq!(answers(t0, read, &since), [vec![], vec![]]);
         assert_eq!(
-            answers(LONG_ENOUGH, &[held, first]),
+            answers(t0, read, &[held, first]),
             [vec![Message::Confirm], vec![Message::Confirm]],
             "pressed anew"
         );
@@ -3162,8 +3305,9 @@ mod tests {
     /// uncovered or opened too.
     #[test]
     fn a_held_escape_closes_no_dialog() {
+        let (t0, read) = (iced::time::Instant::now(), long_enough(UNASKED_READ_TIME));
         let held = [key(Named::Escape, true)];
-        assert_eq!(answers(LONG_ENOUGH, &held), [vec![], vec![]]);
+        assert_eq!(answers(t0, read, &held), [vec![], vec![]]);
     }
 
     /// Escape and Return are no double click's second press: a dialog
@@ -3352,9 +3496,11 @@ mod tests {
             };
             for interval in [80, 250, 450, 1000, 1500].map(ms) {
                 // Handed in as it came, before the first frame; after it
-                // (taken off the queue as it began); or after the second
-                // (had it come as the first was drawn).
-                for (handed_in, when) in [t0 + interval, frames[1], frames[2]].iter().enumerate() {
+                // (taken off the queue as it began); after the second (had
+                // it come as the first was drawn); or after the third (had
+                // it come as the second was, the first just on screen).
+                let came = [t0 + interval, frames[1], frames[2], frames[3]];
+                for (handed_in, when) in came.iter().enumerate() {
                     let mut ui = iced_test::simulator(state.view());
                     opened(&mut ui);
                     for (n, at) in frames.into_iter().enumerate() {
@@ -3370,14 +3516,14 @@ mod tests {
                     assert_eq!(messages, [], "{case}");
                 }
             }
-            // From its third frame it was on screen when a press came: one
-            // away from that click is taken, and one there once it has
-            // settled (as it had then, a second after the first).
+            // From its fourth frame it had been on screen for a second when
+            // a press came: one away from that click is taken, and one there
+            // once it has settled (as it had then).
             for (at, answer) in [(cancel, Message::Cancel), (row, answer)] {
                 let mut ui = iced_test::simulator(state.view());
                 opened(&mut ui);
-                for at in &frames[..3] {
-                    frame_at(&mut ui, *at);
+                for at in frames {
+                    frame_at(&mut ui, at);
                 }
                 ui.point_at(at);
                 let _ = ui.simulate(click.clone());
@@ -3411,7 +3557,7 @@ mod tests {
             Seen::Drag,
             Seen::Zoom,
         ));
-        let [first, second, third] = testing::shown(t0);
+        let [first, second, third, fourth] = testing::shown(t0);
         let _ = ui.simulate([first]);
         // Pressed in the band and dragged: the window moves, and the
         // system keeps the release.
@@ -3422,7 +3568,7 @@ mod tests {
         let _ = ui.simulate([mouse(iced::mouse::Event::CursorMoved {
             position: Point::new(340.0, 5.0),
         })]);
-        let _ = ui.simulate([second, third]);
+        let _ = ui.simulate([second, third, fourth]);
         ui.point_at(cancel);
         let _ = ui.simulate([press(Button::Left), release(Button::Left)]);
         assert_eq!(
@@ -3457,7 +3603,7 @@ mod tests {
         window.point_at(delete);
         for (n, at) in testing::first_frames(t0).into_iter().enumerate() {
             window.frame(state.view(), &[], at);
-            let hover = if n < 2 {
+            let hover = if n < 3 {
                 button::Status::Active
             } else {
                 button::Status::Hovered

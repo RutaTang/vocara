@@ -1899,6 +1899,15 @@ impl App {
         }
     }
 
+    /// How far in the dialog on top is drawn, as of the app's last frame.
+    pub(crate) fn dialog_fade(&self) -> Option<confirm_dialog::Fade> {
+        let State::Running(running) = &self.state else {
+            return None;
+        };
+        let top = running.dialogs.last()?;
+        Some(top.motion.fade(running.now))
+    }
+
     /// Pushes `page` as a push navigation would (a test's page, over its
     /// fakes); `opening` makes its first task once it has its id.
     pub(crate) fn push_page(

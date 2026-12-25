@@ -773,6 +773,46 @@ fn a_double_click_resets_the_take_offset_to_zero() {
     assert!(page.shows("0 ms"));
 }
 
+/// A click on the take offset's knob, then a drag of it, put it at no offset
+/// before it moved it.
+#[test]
+fn a_click_on_the_take_offsets_knob_then_a_drag_moves_it_from_where_it_is() {
+    use crate::ui::core::widgets::controls::{thin_slider_knob_x, KNOB};
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick, unhurried_tick};
+    use iced::mouse::{Button, Event as Mouse};
+    let mut page = Setup::new().mount();
+    page.send(Message::Choose(Choice::RecordingOffset(100.0)));
+    page.send(Message::OffsetReleased);
+    let mut ui = page.ui();
+    let slider = ui.find(OFFSET_SLIDER).expect("the slider").bounds();
+    // 100 ms of 250 either way.
+    let knob = iced::Point::new(
+        slider.x + thin_slider_knob_x(0.7, slider.width, KNOB),
+        slider.center_y(),
+    );
+    ui.point_at(knob);
+    let _ = handled_at(tick(), || ui.simulate(iced_test::simulator::click()));
+    let position = iced::Point::new(knob.x + 10.0, knob.y);
+    let _ = handled_at(unhurried_tick(), || {
+        ui.simulate([
+            iced::Event::Mouse(Mouse::ButtonPressed(Button::Left)),
+            iced::Event::Mouse(Mouse::CursorMoved { position }),
+            iced::Event::Mouse(Mouse::ButtonReleased(Button::Left)),
+        ])
+    });
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(
+            messages[..],
+            [
+                Message::Choose(Choice::RecordingOffset(ms)),
+                Message::OffsetReleased,
+            ] if ms > 100.0
+        ),
+        "{messages:?}"
+    );
+}
+
 /// The take offset is bipolar: its fill runs from no offset (the middle)
 /// to the knob, either way, not from the left end.
 #[test]

@@ -878,6 +878,19 @@ fn a_double_click_on_the_name_renames_the_take() {
         ui.into_messages().collect::<Vec<_>>(),
         vec![Message::Select, Message::Rename]
     );
+    // As the second is let go: a click on it, then a press that is dragged
+    // off, renames nothing.
+    let mut ui = sim(row_of(&track));
+    ui.point_at(name.center());
+    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+    let off = Point::new(name.center_x() + 30.0, name.center_y());
+    let _ = handled_at(unhurried_tick(), || ui.simulate([press()]));
+    ui.point_at(off);
+    let _ = ui.simulate([move_to(off.x, off.y), release()]);
+    assert_eq!(
+        ui.into_messages().collect::<Vec<_>>(),
+        vec![Message::Select]
+    );
     // Elsewhere on the header, a double click is two taps.
     let mut ui = sim(row_of(&track));
     ui.point_at(Point::new(100.0, TRACK_ROW_HEIGHT - 8.0));
