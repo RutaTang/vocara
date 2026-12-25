@@ -40,7 +40,7 @@ use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use vocara_model::models::voice_metrics::{
-    finalize_ltas, register_score, Ltas, RegisterOptions, SteadyStream,
+    finalize_ltas, register_score, Ltas, Register, RegisterOptions, SteadyStream,
 };
 use vocara_model::util::dart_num::{clamp_f64, compare_f64, floor_to_i64, pow_f64};
 
@@ -591,12 +591,10 @@ impl MonitorState {
                 // thresholds as the take.
                 if f.h1h2.is_finite() {
                     let s = register_score(f.h1h2, RegisterOptions::default());
-                    if s < 0.4 {
-                        self.reg_chest += 1;
-                    } else if s < 0.6 {
-                        self.reg_mix += 1;
-                    } else {
-                        self.reg_head += 1;
+                    match Register::of(s) {
+                        Register::Chest => self.reg_chest += 1,
+                        Register::Mix => self.reg_mix += 1,
+                        Register::Head => self.reg_head += 1,
                     }
                 }
             }

@@ -268,7 +268,7 @@ fn the_register_map_draws_its_dots_in_batches_not_one_by_one() {
         Size::new(1358.0, 200.0),
     );
     assert!(!batches.is_empty());
-    assert!(batches.len() <= REGISTER_SHADES, "one fill per shade");
+    assert!(batches.len() <= Register::ALL.len(), "one per register");
     let dots: usize = batches.iter().map(|b| b.dots.len()).sum();
     assert_eq!(dots, voiced, "every voiced frame, once");
     // Chest to head.
@@ -279,6 +279,76 @@ fn the_register_map_draws_its_dots_in_batches_not_one_by_one() {
     simulator(register, &src, &state, DOCK)
         .snapshot(&app_theme())
         .expect("the register tab draws");
+}
+
+/// A 1 s take of A3 whose H1−H2 gives the register `score` says at each
+/// frame.
+fn scored(score: impl Fn(usize) -> f64) -> Source {
+    let mut src = analyzed(&sine(48000, 220.0, SR as f64));
+    let RegisterOptions {
+        center_db,
+        scale_db,
+    } = RegisterOptions::default();
+    let mut m = (**src.metrics.as_ref().unwrap()).clone();
+    for (i, h1h2) in m.h1h2.iter_mut().enumerate() {
+        let s = score(i);
+        *h1h2 = (center_db + scale_db * (s / (1.0 - s)).ln()) as f32;
+    }
+    src.register = Some(Arc::new(analyze_register(&m, RegisterOptions::default())));
+    src.metrics = Some(Arc::new(m));
+    src
+}
+
+// The curve ran along a gradient of the score, the legend and its shares went
+// by the three registers: a take whose legend read "Head 100%" was drawn in
+// all but mix's colour.
+#[test]
+fn the_register_curve_the_legend_and_the_shares_agree() {
+    use crate::ui::core::widgets::animated::testing::{near, Frames};
+    let all_of = |src: &Source| {
+        let (m, reg) = (src.metrics.clone().unwrap(), src.register.clone().unwrap());
+        let range = pitch_range_of(&m);
+        let size = Size::new(1358.0, 200.0);
+        let batches = register_batches(&m, &reg, range.lo, range.hi, src.duration_ms, size);
+        let share =
+            |b: &RegisterBatch| b.dots.len() as f64 * 100.0 / reg.voiced_frames.max(1) as f64;
+        batches
+            .iter()
+            .map(|b| (b.color, share(b).round()))
+            .collect::<Vec<_>>()
+    };
+    let [chest, mix, head] = Register::ALL.map(register_color);
+
+    let src = scored(|_| 0.62);
+    assert_eq!(all_of(&src), [(head, 100.0)]);
+    let state = VoiceprintState::new();
+    let shown = texts(&mut simulator(register, &src, &state, DOCK));
+    for share in ["Chest 0%", "Mix 0%", "Head 100%"] {
+        assert!(shown.iter().any(|t| t == share), "{shown:?}");
+    }
+    let mut window = Frames::new(DOCK);
+    window.frame(register(&src, &state), &[], iced::time::Instant::now());
+    // Below the header, and the legend in it.
+    let drawn = |color: Color| {
+        (60..DOCK.height as u32).any(|y| {
+            (0..DOCK.width as u32)
+                .any(|x| near(window.pixel(Point::new(x as f32, y as f32)), color))
+        })
+    };
+    assert!(drawn(head) && !drawn(mix) && !drawn(chest));
+
+    // Scores on either side of each step.
+    let src = scored(|i| [0.05, 0.39, 0.41, 0.59, 0.61][i % 5]);
+    let reg = src.register.clone().unwrap();
+    assert_eq!(
+        all_of(&src),
+        [
+            (chest, reg.chest_pct.round()),
+            (mix, reg.mix_pct.round()),
+            (head, reg.head_pct.round()),
+        ]
+    );
+    assert!(reg.chest_pct > 30.0 && reg.mix_pct > 30.0 && reg.head_pct > 10.0);
 }
 
 #[test]
@@ -1648,6 +1718,28 @@ fn the_timbre_readouts_read_a_dash_where_there_is_no_voice() {
     let state = VoiceprintState::new();
     let shown = texts(&mut simulator(timbre, &src, &state, DOCK));
     assert!(!shown.iter().any(|t| t.contains("100.8")), "{shown:?}");
+}
+
+// The live bar ran from chest's colour to head's, and the label over it was
+// tinted along the way: "Head" at 0.62 read in all but mix's.
+#[test]
+fn the_live_meter_shows_where_each_register_begins() {
+    use crate::ui::core::widgets::animated::testing::{near, Frames};
+    let mut window = Frames::new(Size::new(280.0, 40.0));
+    window.frame(register_meter(f64::NAN), &[], iced::time::Instant::now());
+    let y = METER_OVERHANG + METER_BAR / 2.0;
+    for (score, register) in [
+        (0.05, Register::Chest),
+        (0.38, Register::Chest),
+        (0.42, Register::Mix),
+        (0.58, Register::Mix),
+        (0.62, Register::Head),
+        (0.95, Register::Head),
+    ] {
+        let at = window.pixel(Point::new(score * 280.0, y));
+        assert!(near(at, register_color(register)), "{score}: {at:?}");
+        assert_eq!(Register::of(f64::from(score)), register);
+    }
 }
 
 #[test]
