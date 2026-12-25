@@ -5,7 +5,9 @@
 use super::*;
 use crate::ui::song_practice_detail::view_model::analysis_cache::AnalysisLane;
 use crate::ui::song_practice_detail::widgets::left_panel;
-use crate::ui::song_practice_detail::widgets::track_context_menu::{DELETE_NOTE, EDIT_NOTE};
+use crate::ui::song_practice_detail::widgets::track_context_menu::{
+    DELETE_NOTE, EDIT_NOTE, OPEN_IN_LIBRARY, REMOVE_MARKER,
+};
 
 /// The colour of `name`'s header stripe, as drawn.
 fn stripe(h: &Harness, name: &str) -> [u8; 4] {
@@ -1147,6 +1149,75 @@ fn a_right_click_on_a_note_opens_its_menu_which_opens_or_deletes_it() {
     h.answer(DialogResult::Confirmed(true));
     h.settle();
     assert!(!note(&h.track("t1")), "deleted");
+}
+
+// A technique marker has a menu on its lane, and its card in the right
+// panel's Techniques tab took no right-click; nor did a note's in Notes.
+#[test]
+fn a_right_click_on_a_marks_card_opens_the_menu_it_has_on_its_lane() {
+    use lyrics_panel::RightTab;
+    let mut h = crowded_take();
+    let mut ui = LiveUi::new(h.size);
+    let tab = |h: &mut Harness, tab: RightTab| {
+        h.send(Message::Lyrics(lyrics_panel::Message::SetRightTab(tab)));
+    };
+    // The card reading `text`, the rightmost: a marker's lane reads it too.
+    let mut right_click = |h: &mut Harness, text: &str| {
+        let card = (0..h.count(text))
+            .filter_map(|n| h.ui().find(nth(text, n)).ok())
+            .map(|t| t.bounds().center())
+            .max_by(|a, b| a.x.total_cmp(&b.x))
+            .expect("a card");
+        ui.point_at(card);
+        let messages = ui.run(h.screen.view(), live_ui::right_click());
+        h.feed(messages);
+        // At the pointer, and once: not on the lane as well.
+        let row = if text == "Twang" {
+            REMOVE_MARKER
+        } else {
+            EDIT_NOTE
+        };
+        let rows = ui.find_all(h.screen.view(), nth(row, 0));
+        assert_eq!(rows.len(), 1, "{row}");
+        let at = rows[0].bounds().center();
+        assert!(at.distance(card) < 240.0, "{at:?}, clicked at {card:?}");
+    };
+
+    tab(&mut h, RightTab::Techniques);
+    right_click(&mut h, "Twang");
+    assert_eq!(
+        h.screen.open_menu(),
+        Some(&OpenMenu::Marker {
+            track_id: "t1".into(),
+            marker_id: "m1".into(),
+            listed: true,
+        })
+    );
+    assert!(h.shows(OPEN_IN_LIBRARY));
+    h.click(REMOVE_MARKER);
+    assert!(h.screen.open_menu().is_none());
+    h.answer(DialogResult::Confirmed(true));
+    h.settle();
+    assert!(h.track("t1").technique_markers.is_empty(), "removed");
+
+    tab(&mut h, RightTab::Notes);
+    right_click(&mut h, "Jaw");
+    h.click(DELETE_NOTE);
+    h.answer(DialogResult::Confirmed(true));
+    h.settle();
+    assert!(h.track("t1").notes.iter().all(|n| n.id != "second"));
+
+    // The panel lists the card no more: no menu is left open over it.
+    right_click(&mut h, "Breath before the phrase");
+    tab(&mut h, RightTab::Techniques);
+    assert_eq!(h.screen.open_menu(), None);
+    // One on the lane stays.
+    h.send(Message::Row {
+        track_id: "t1".into(),
+        message: track_row::Message::NoteContextMenu("early".into()),
+    });
+    tab(&mut h, RightTab::Notes);
+    assert!(h.screen.open_menu().is_some());
 }
 
 // A menu row ends in "…" exactly when a dialog follows it (a name, a

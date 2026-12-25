@@ -407,6 +407,11 @@ pub enum Message {
     AddTechnique(String),
     /// A technique tile's remove button: `onEditTechnique(trackId, marker)`.
     EditTechnique { track_id: String, marker_id: String },
+    /// A technique tile right-clicked: its marker's menu, which the marker
+    /// has on its lane.
+    MarkerMenu { track_id: String, marker_id: String },
+    /// A note tile right-clicked: its note's menu, likewise.
+    NoteMenu { track_id: String, note_id: String },
     /// The Focus view says why it took no drop: `onToast(message)`.
     Toast(String),
     /// A reveal found its line: scroll its list there
@@ -1974,6 +1979,10 @@ fn notes_view<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
                             note_id: n.id.clone(),
                         },
                     ],
+                    Message::NoteMenu {
+                        track_id: track.id.clone(),
+                        note_id: n.id.clone(),
+                    },
                 ));
             }
         }
@@ -1991,6 +2000,10 @@ fn notes_view<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
                     Message::SelectTrack(r.track_id.clone()),
                     seek(r.note.position_ms),
                 ],
+                Message::NoteMenu {
+                    track_id: r.track_id.clone(),
+                    note_id: r.note.id.clone(),
+                },
             ));
         }
     }
@@ -2066,19 +2079,25 @@ fn tile<'a>(content: Element<'a, Message>, padding: Padding) -> Element<'a, Mess
 /// pointer it lifts as the app's other clickable rows and cards show
 /// hover: a touch lighter ([`TILE_HOVER`] over it, about `HOVER`) with a
 /// `BORDER_STRONG` outline. It showed nothing, though a tap opens or seeks.
+/// A right-click reports `on_menu`.
 fn tap_tile<'a>(
     content: Element<'a, Message>,
     padding: Padding,
     on_tap: Vec<Message>,
+    on_menu: Message,
 ) -> Element<'a, Message> {
     let lift = container(Space::new().width(Length::Fill).height(Length::Fill))
         .style(|_| boxed(Some(TILE_HOVER), radius::CARD, Some(Studio::BORDER_STRONG)));
-    container(tap_area(hover(tile(content, padding), lift), on_tap))
-        .padding(Padding {
-            bottom: 6.0,
-            ..Padding::ZERO
-        })
-        .into()
+    container(tap_area(
+        hover(tile(content, padding), lift),
+        on_tap,
+        on_menu,
+    ))
+    .padding(Padding {
+        bottom: 6.0,
+        ..Padding::ZERO
+    })
+    .into()
 }
 
 /// What a hovered card draws over itself: `SURFACE` under it reads about
@@ -2099,6 +2118,7 @@ fn note_tile<'a>(
     note: &'a PracticeNote,
     subtitle: Option<&'a str>,
     on_tap: Vec<Message>,
+    on_menu: Message,
 ) -> Element<'a, Message> {
     let content = text_tooltip(
         studio_text(note.content.as_str())
@@ -2124,7 +2144,7 @@ fn note_tile<'a>(
         Space::new().width(8),
         words
     ];
-    tap_tile(content.into(), Padding::from([9, 10]), on_tap)
+    tap_tile(content.into(), Padding::from([9, 10]), on_tap, on_menu)
 }
 
 /// `_TechniquesView`: the selected take's technique markers, mirroring the
@@ -2157,6 +2177,10 @@ fn techniques_view<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
                     track_id: track.id.clone(),
                     marker_id: m.id.clone(),
                 },
+                Message::MarkerMenu {
+                    track_id: track.id.clone(),
+                    marker_id: m.id.clone(),
+                },
             ));
         }
     }
@@ -2177,6 +2201,7 @@ fn technique_tile<'a>(
     name: MarkerName<'a>,
     on_tap: Message,
     on_remove: Message,
+    on_menu: Message,
 ) -> Element<'a, Message> {
     let remove = icon_button(panel_glyphs::TRASH, on_remove)
         .panel()
@@ -2221,13 +2246,22 @@ fn technique_tile<'a>(
         remove,
     ]
     .align_y(Vertical::Center);
-    tap_tile(content.into(), ltrb(10.0, 5.0, 5.0, 5.0), vec![on_tap])
+    tap_tile(
+        content.into(),
+        ltrb(10.0, 5.0, 5.0, 5.0),
+        vec![on_tap],
+        on_menu,
+    )
 }
 
 /// A tap target (`GestureDetector(onTap)` under a click cursor): a press and
 /// release over `content` that nothing inside it took (a button within)
-/// reports `messages`, in order.
-fn tap_area<'a>(content: Element<'a, Message>, messages: Vec<Message>) -> Element<'a, Message> {
+/// reports `messages`, in order; a right press, `on_menu`.
+fn tap_area<'a>(
+    content: Element<'a, Message>,
+    messages: Vec<Message>,
+    on_menu: Message,
+) -> Element<'a, Message> {
     Wrap::<Message, bool>::new(
         content,
         Box::new(move |pressed, event, bounds, cursor, shell| match event {
@@ -2235,6 +2269,11 @@ fn tap_area<'a>(content: Element<'a, Message>, messages: Vec<Message>) -> Elemen
                 if cursor.is_over(bounds) && !shell.is_event_captured() {
                     *pressed = true;
                     shell.capture_event();
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                if cursor.is_over(bounds) && !shell.is_event_captured() {
+                    shell.publish(on_menu.clone());
                 }
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if *pressed => {

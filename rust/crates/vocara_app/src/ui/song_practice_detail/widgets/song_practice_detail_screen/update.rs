@@ -597,7 +597,11 @@ impl SongPracticeDetailScreen {
                 return self.edit_note(track_id, &note_id, step)
             }
             track_row::Message::NoteContextMenu(note_id) => {
-                self.menu = Some(OpenMenu::Note { track_id, note_id });
+                self.menu = Some(OpenMenu::Note {
+                    track_id,
+                    note_id,
+                    listed: false,
+                });
                 return;
             }
             track_row::Message::AddNote => {
@@ -662,7 +666,11 @@ impl SongPracticeDetailScreen {
                 return self.edit_note(track_id, &note_id, step)
             }
             analysis_lanes::Message::NoteMenu(note_id) => {
-                self.menu = Some(OpenMenu::Note { track_id, note_id });
+                self.menu = Some(OpenMenu::Note {
+                    track_id,
+                    note_id,
+                    listed: false,
+                });
                 return;
             }
             analysis_lanes::Message::AddTechnique { start_ms, end_ms } => {
@@ -673,6 +681,7 @@ impl SongPracticeDetailScreen {
                 self.menu = Some(OpenMenu::Marker {
                     track_id,
                     marker_id,
+                    listed: false,
                 });
                 return;
             }
@@ -740,10 +749,18 @@ impl SongPracticeDetailScreen {
             return true;
         };
         match &self.menu {
-            Some(OpenMenu::Marker { marker_id, .. }) => {
-                !take.technique_markers.iter().any(|m| m.id == *marker_id)
+            Some(OpenMenu::Marker {
+                marker_id, listed, ..
+            }) => {
+                *listed && !self.panel_lists(RightTab::Techniques, track_id)
+                    || !take.technique_markers.iter().any(|m| m.id == *marker_id)
             }
-            Some(OpenMenu::Note { note_id, .. }) => !take.notes.iter().any(|n| n.id == *note_id),
+            Some(OpenMenu::Note {
+                note_id, listed, ..
+            }) => {
+                *listed && !self.panel_lists(RightTab::Notes, track_id)
+                    || !take.notes.iter().any(|n| n.id == *note_id)
+            }
             Some(OpenMenu::NoteCluster { ids, .. }) => {
                 !take.notes.iter().any(|n| ids.contains(&n.id))
             }
@@ -752,6 +769,19 @@ impl SongPracticeDetailScreen {
             }
             _ => false,
         }
+    }
+
+    /// Whether the right panel lists, on its `tab`, the marks of the take
+    /// `track_id`: the selected one's, or with none selected every take's
+    /// notes.
+    fn panel_lists(&self, tab: RightTab, track_id: &str) -> bool {
+        let selected = self
+            .vm
+            .practice()
+            .and_then(|p| super::selected_track_ref(&self.vm, p));
+        self.vm.lyrics_open()
+            && self.vm.right_tab() == tab
+            && selected.map_or(tab == RightTab::Notes, |t| t.id == track_id)
     }
 
     /// The inspector's messages, and the dock summary's (`source` says
@@ -1241,6 +1271,25 @@ impl SongPracticeDetailScreen {
                 track_id,
                 marker_id,
             } => return self.edit_technique(track_id, &marker_id, step),
+            P::MarkerMenu {
+                track_id,
+                marker_id,
+            } => {
+                self.menu = Some(OpenMenu::Marker {
+                    track_id,
+                    marker_id,
+                    listed: true,
+                });
+                return;
+            }
+            P::NoteMenu { track_id, note_id } => {
+                self.menu = Some(OpenMenu::Note {
+                    track_id,
+                    note_id,
+                    listed: true,
+                });
+                return;
+            }
             P::Toast(text) => {
                 self.toast(text);
                 return;
@@ -2208,6 +2257,7 @@ impl SongPracticeDetailScreen {
                 self.menu = Some(OpenMenu::Marker {
                     track_id,
                     marker_id,
+                    listed: false,
                 });
             }
             MarkerAction::OpenTechnique(id) => {

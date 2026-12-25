@@ -252,10 +252,19 @@ pub enum OpenMenu {
     NoteCluster { track_id: String, ids: Vec<String> },
     /// The list of a cluster of technique markers on a take's lane.
     MarkerCluster { track_id: String, ids: Vec<String> },
-    /// A technique marker's menu.
-    Marker { track_id: String, marker_id: String },
-    /// A note's menu.
-    Note { track_id: String, note_id: String },
+    /// A technique marker's menu: on its lane, or, `listed`, on its card in
+    /// the right panel.
+    Marker {
+        track_id: String,
+        marker_id: String,
+        listed: bool,
+    },
+    /// A note's menu, on its lane or its card as a marker's.
+    Note {
+        track_id: String,
+        note_id: String,
+        listed: bool,
+    },
 }
 
 /// A row of the interpretation dropdown.

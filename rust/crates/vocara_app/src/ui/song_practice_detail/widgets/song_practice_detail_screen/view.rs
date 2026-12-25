@@ -439,7 +439,29 @@ impl SongPracticeDetailScreen {
 
     fn right_panel_view(&self) -> Element<'_, Message> {
         let data = panel_data(&self.vm, &self.shown, &NO_TEXT, self.under_dialog());
-        right_panel(&self.lyrics, data).map(Message::Lyrics)
+        let panel = right_panel(&self.lyrics, data).map(Message::Lyrics);
+        let menu = match &self.menu {
+            Some(
+                OpenMenu::Marker {
+                    track_id,
+                    listed: true,
+                    ..
+                }
+                | OpenMenu::Note {
+                    track_id,
+                    listed: true,
+                    ..
+                },
+            ) => self
+                .vm
+                .track_by_id(track_id)
+                .and_then(|track| self.marker_menu(&track))
+                .map(|menu| menu.map(Message::MarkerMenu)),
+            _ => None,
+        };
+        menu_host(panel, menu, Message::DismissMenu)
+            .showing(&self.menu)
+            .into()
     }
 
     /// `BottomDock`, at most `max_height` tall.
@@ -765,8 +787,16 @@ impl SongPracticeDetailScreen {
             Some(
                 OpenMenu::NoteCluster { track_id, .. }
                 | OpenMenu::MarkerCluster { track_id, .. }
-                | OpenMenu::Marker { track_id, .. }
-                | OpenMenu::Note { track_id, .. },
+                | OpenMenu::Marker {
+                    track_id,
+                    listed: false,
+                    ..
+                }
+                | OpenMenu::Note {
+                    track_id,
+                    listed: false,
+                    ..
+                },
             ) if *track_id == track.id => {
                 self.marker_menu(track).map(|m| m.map(Message::MarkerMenu))
             }
@@ -777,7 +807,7 @@ impl SongPracticeDetailScreen {
             .into()
     }
 
-    /// The open marker lane menu of `track`, if its marks are still there:
+    /// The open menu of `track`'s marks, if they are still there:
     /// a cluster's list (each entry its time and the start of its text), a
     /// note's menu or a technique marker's.
     fn marker_menu<'a>(&self, track: &AudioTrack) -> Option<Element<'a, MarkerAction>> {
