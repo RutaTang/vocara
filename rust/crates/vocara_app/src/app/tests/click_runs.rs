@@ -4,7 +4,9 @@
 //! held, and however late a busy app takes them in, they delete nothing. And
 //! that a click which is meant still is one. Then double clicks on each button
 //! that opens a menu, which leave it open as a click does. Each both where the
-//! platform tells when a button went down (macOS) and where it does not.
+//! platform tells when a button went down (macOS) and where it does not, and
+//! what lies in a view that scrolls both scrolled and not: a widget there is
+//! given the pointer in the coordinates of what scrolls.
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -30,13 +32,16 @@ use crate::ui::core::widgets::animated::testing::{move_to, Frames, MS};
 use crate::ui::core::widgets::last_press::{self, pressed, RUN_PAUSE};
 use crate::ui::core::widgets::pan_zoom::testing::handled_at;
 use crate::ui::home::testing::{run_task, run_task_on};
+use crate::ui::song_practice_detail::view_model::analysis_cache::AnalysisLane;
+use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::SongPracticeDetailViewModel;
+use crate::ui::song_practice_detail::widgets::analysis_lanes::lane_label;
 use crate::ui::song_practice_detail::widgets::song_practice_detail_screen::{
     DELETE_INTERPRETATION, NEW_INTERPRETATION,
 };
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
     DELETE_CLIP, DELETE_NOTE, DELETE_TAKE, MERGE_DOWN,
 };
-use crate::ui::song_practice_detail::widgets::track_row::TRACK_MENU;
+use crate::ui::song_practice_detail::widgets::track_row::{SHOW_LANES, TRACK_MENU};
 
 /// A window to line a menu's row up in, wide enough for lanes under it.
 pub(super) const WIDTH: f32 = 1200.0;
@@ -57,6 +62,9 @@ const PACES: [(u32, u32); 12] = [
     (700, 300),
     (900, 950),
 ];
+
+/// A few of them, for what is run in more than one place.
+const SOME_PACES: [(u32, u32); 4] = [(40, 160), (40, 360), (40, 960), (600, 400)];
 
 /// Whether the platform tells when a button went down.
 const TOLD: [bool; 2] = [true, false];
@@ -253,6 +261,16 @@ impl Screen {
         }
     }
 
+    /// Turns the wheel at `over`, by which the view there is scrolled by `by`.
+    fn scroll(&mut self, over: Point, by: Vector) {
+        self.move_to(over, self.now + 16 * MS);
+        let (x, y) = (-by.x, -by.y);
+        let delta = mouse::ScrollDelta::Pixels { x, y };
+        let wheel = Event::Mouse(mouse::Event::WheelScrolled { delta });
+        self.feed_in(&[wheel], self.now + 16 * MS);
+        self.drawn(self.now + 100 * MS);
+    }
+
     /// Clicks `button` at `to` at `at`, held for `held` ms.
     fn click_held(&mut self, button: Button, to: Point, at: Instant, held: u32) {
         self.move_to(to, at - MS);
@@ -326,16 +344,17 @@ pub(super) struct Opened {
 
 /// Runs of clicks at `at` on what `open` opens in a window of `size`, whose
 /// first asks to delete something: `ready` has it on screen, from the time
-/// given, for a click at the time it says. None of eight clicks, at any
-/// pace, answers the question. One after a pause deletes: the runs were on
+/// given, for a click at the time it says. None of eight clicks, at any of
+/// `apart`, answers the question. One after a pause deletes: the runs were on
 /// its Delete.
 fn runs(
     open: impl Fn() -> Opened,
     size: Size,
     at: Point,
+    apart: &[(u32, u32)],
     ready: impl Fn(&mut Screen, Instant) -> Instant,
 ) {
-    for (told, (held, gap)) in paces() {
+    for (told, (held, gap)) in paces(apart) {
         let pace = format!("held {held} ms, then let go for {gap}, told: {told}");
         let Opened { app, left } = open();
         let all_of_it = left();
@@ -355,11 +374,11 @@ fn runs(
     }
 }
 
-/// Each of [`PACES`], where the platform tells when a button went down and
+/// Each of `paces`, where the platform tells when a button went down and
 /// where it does not.
-fn paces() -> impl Iterator<Item = (bool, (u32, u32))> {
+fn paces(paces: &[(u32, u32)]) -> impl Iterator<Item = (bool, (u32, u32))> + use<'_> {
     TOLD.into_iter()
-        .flat_map(|told| PACES.map(|pace| (told, pace)))
+        .flat_map(|told| paces.iter().map(move |pace| (told, *pace)))
 }
 
 fn day() -> DateTime {
@@ -419,21 +438,31 @@ fn delete_of(mut app: App, label: &str) -> Rectangle {
     from_centre(&app, "Delete")
 }
 
-/// Runs of clicks on a card's trash.
+/// Runs of clicks on a card's trash, the cards scrolled down and not.
 fn runs_on_a_trash(open: fn() -> Opened) {
     let delete = delete_of(open().app, &trash());
-    let (size, at) = over_a_trash(open, delete);
-    runs(open, size, at, |_, now| now);
+    for (down, apart) in [(0.0, &PACES[..]), (60.0, &SOME_PACES)] {
+        let (size, at) = over_a_trash(open, delete, down);
+        runs(open, size, at, apart, |screen, now| {
+            if down > 0.0 {
+                screen.scroll(at, Vector::new(0.0, down));
+            }
+            let mut cards = screen.all(&trash()).into_iter();
+            assert!(cards.any(|trash| trash.center().distance(at) < 1.0));
+            now.max(screen.now + 16 * MS)
+        });
+    }
 }
 
 /// The window in which a card's trash lies under its question's Delete, at
-/// `delete` ([`delete_of`]), and where it does.
-fn over_a_trash(open: fn() -> Opened, delete: Rectangle) -> (Size, Point) {
+/// `delete` ([`delete_of`]), once the cards are scrolled by `down`, and where
+/// it does.
+fn over_a_trash(open: fn() -> Opened, delete: Rectangle, down: f32) -> (Size, Point) {
     let app = open().app;
     lined_up(delete, |size| {
         all(&app, size, &trash())
             .iter()
-            .map(Rectangle::center)
+            .map(|trash| trash.center() - Vector::new(0.0, down))
             .collect()
     })
 }
@@ -451,7 +480,7 @@ fn no_run_of_clicks_on_a_cards_trash_deletes_the_practice() {
 /// came down, they were a run each, and one deleted the practice.
 #[test]
 fn no_run_of_clicks_that_waited_for_the_app_deletes_the_practice() {
-    let (size, at) = over_a_trash(home, delete_of(home().app, &trash()));
+    let (size, at) = over_a_trash(home, delete_of(home().app, &trash()), 0.0);
     for told in TOLD {
         for busy in [500, 1000, 1100, 1500, 2500].map(|ms| ms * MS) {
             for pace in [(40, 330), (40, 360), (40, 460), (40, 660), (40, 910)] {
@@ -470,7 +499,7 @@ fn no_run_of_clicks_that_waited_for_the_app_deletes_the_practice() {
 /// losing its focus and getting it back within one. Neither is a pause.
 #[test]
 fn no_run_of_clicks_held_long_or_broken_by_the_focus_deletes_the_practice() {
-    let (size, at) = over_a_trash(home, delete_of(home().app, &trash()));
+    let (size, at) = over_a_trash(home, delete_of(home().app, &trash()), 0.0);
     for told in TOLD {
         for (held, gap, flickers) in [
             (600, 400, false),
@@ -513,7 +542,7 @@ fn no_run_of_clicks_on_a_techniques_trash_deletes_it() {
 #[test]
 fn no_run_of_clicks_on_save_asks_to_delete_the_technique() {
     let size = Size::new(WIDTH, 800.0);
-    for (told, (held, gap)) in paces() {
+    for (told, (held, gap)) in paces(&PACES) {
         let pace = format!("held {held} ms, then let go for {gap}, told: {told}");
         let Opened { app, left } = techniques(crate::router::technique_detail);
         let mut screen = Screen::new(app, size, told);
@@ -628,7 +657,7 @@ fn runs_on_a_row(label: &str, confirm: &str, open: impl Fn() -> Opened) {
             button.contains(row).then_some((size, on, row))
         })
         .expect("a window that lines them up");
-    runs(&open, size, row, |screen, now| {
+    runs(&open, size, row, &PACES, |screen, now| {
         screen.click_with(Button::Right, on, now);
         now + 400 * MS
     });
@@ -648,23 +677,90 @@ fn no_run_of_clicks_on_delete_take_deletes_it() {
     });
 }
 
+/// Has `take`, the `n`th, with a note every 100 ms from its first second on.
+fn noted(n: i64, take: &mut AudioTrack) {
+    take.notes = (10..95)
+        .map(|at| PracticeNote {
+            id: id("note", n * 1000 + at),
+            position_ms: at * 100,
+            end_ms: None,
+            content: "Breath".into(),
+            created_at: day(),
+            updated_at: day(),
+        })
+        .collect();
+}
+
+/// How many notes `song` has.
+fn notes(song: &SongPractice) -> usize {
+    song.vocal_tracks.iter().map(|t| t.notes.len()).sum()
+}
+
 #[test]
 fn no_run_of_clicks_on_delete_note_deletes_it() {
-    // A note every 100 ms of the second half.
-    let noted = |n: i64, take: &mut AudioTrack| {
-        take.notes = (50..95)
-            .map(|at| PracticeNote {
-                id: id("note", n * 1000 + at),
-                position_ms: at * 100,
-                end_ms: None,
-                content: "Breath".into(),
-                created_at: day(),
-                updated_at: day(),
-            })
-            .collect();
-    };
-    let notes = |song: &SongPractice| song.vocal_tracks.iter().map(|t| t.notes.len()).sum();
     runs_on_a_menus(DELETE_NOTE, || song(10_000, noted, notes));
+}
+
+/// A click on a note in its lane opens its editor, whose Delete may come up
+/// right there: no run of them asks to delete the note. One after a pause
+/// does. The takes scrolled down, and not.
+#[test]
+fn no_run_of_clicks_on_a_note_asks_to_delete_it() {
+    // Its Delete, left of the window's centre, over the lanes.
+    const WIDE: f32 = 1600.0;
+    let editing = |screen: &Screen| match screen.app.top() {
+        Some((_, Page::Song(song))) => song.note_editor().is_some(),
+        _ => false,
+    };
+    // The window of `height`, the takes scrolled by `down`, clicked at `at`.
+    let clicked = |height: f32, down: f32, at: Point, told: bool| {
+        let app = song(10_000, noted, notes).app;
+        let mut screen = Screen::new(app, Size::new(WIDE, height), told);
+        if down > 0.0 {
+            screen.scroll(at, Vector::new(0.0, down));
+        }
+        let first = screen.now + 16 * MS;
+        (screen, first)
+    };
+    // Where the Delete of the editor a click there opens comes up.
+    let delete = |height: f32, down: f32, at: Point| {
+        let (mut screen, first) = clicked(height, down, at, true);
+        screen.click(at, first);
+        editing(&screen).then(|| screen.all("Delete").pop())?
+    };
+    let height = 700.0;
+    let shown = (120..600)
+        .step_by(4)
+        .find_map(|y| delete(height, 0.0, Point::new(680.0, y as f32)))
+        .expect("a click that opens it");
+    // Against the window's centre.
+    let shown = shown.center() - Point::new(WIDE / 2.0, height / 2.0);
+    for down in [0.0, 60.0] {
+        // The window in which it comes up over a note.
+        let (height, at) = (600..1000)
+            .step_by(4)
+            .find_map(|height| {
+                let height = height as f32;
+                let at = Point::new(WIDE / 2.0, height / 2.0) + shown;
+                let over = delete(height, down, at)?.expand(1.0).contains(at);
+                over.then_some((height, at))
+            })
+            .expect("a window that lines them up");
+        for (told, (held, gap)) in paces(&SOME_PACES) {
+            let pace = format!("held {held} ms, then let go for {gap}, told: {told}, {down} down");
+            let (mut screen, mut next) = clicked(height, down, at, told);
+            for n in 1..=6 {
+                // Held long, a press on a note picks its clip up.
+                let held = if n == 1 { 40 } else { held };
+                screen.click_held(Button::Left, at, next, held);
+                next += (held + gap) * MS;
+                let after = (editing(&screen), screen.app.dialogs());
+                assert_eq!(after, (true, 0), "click {n}, {pace}");
+            }
+            screen.click(at, screen.now + RUN_PAUSE + 40 * MS);
+            assert_eq!(screen.app.dialogs(), 1, "after a pause, {pace}");
+        }
+    }
 }
 
 /// Merge is no red button (no clip goes), but it cannot be undone: the third
@@ -710,7 +806,7 @@ fn no_run_of_clicks_on_delete_interpretation_deletes_it() {
         from_centre(&screen.app, "Delete")
     };
     let (size, at) = lined_up(delete, shown);
-    runs(open, size, at, menu);
+    runs(open, size, at, &PACES, menu);
 }
 
 /// A click that is meant still is one: three practices deleted in a row,
@@ -741,34 +837,60 @@ fn practices_deleted_one_after_another_all_go() {
 }
 
 /// Something that opens a menu: a click of `with` on the first text reading
-/// `label` of what `open` opens, on which a text reading `row` comes up.
+/// `label` of what `open` opens, on which a text reading `row` comes up. The
+/// first that shows once the view around it is `scrolled`, if it is.
 struct Menu {
     open: fn() -> Opened,
     label: &'static str,
     with: Button,
     row: &'static str,
+    scrolled: bool,
+}
+
+impl Menu {
+    /// Its button in a window of its own, and that window.
+    fn window(&self, told: bool) -> (Screen, Rectangle) {
+        let height = if self.scrolled { 640.0 } else { 900.0 };
+        let size = Size::new(WIDTH, height);
+        let mut screen = Screen::new((self.open)().app, size, told);
+        let before = screen.all(self.label);
+        if !self.scrolled {
+            return (screen, before[0]);
+        }
+        screen.scroll(Point::new(600.0, 300.0), Vector::new(0.0, 70.0));
+        let shown = screen.all(self.label);
+        // Clear of the view's top edge.
+        let button = shown.into_iter().find(|b| b.y > 150.0).expect(self.label);
+        assert!(!before.contains(&button), "{}: scrolled", self.label);
+        (screen, button)
+    }
 }
 
 /// A menu of each kind the app has: at the pointer, below its button (the
-/// takes', the inspector's), a control's own, the tag filter's, a card's.
-fn menus() -> [Menu; 6] {
+/// takes', the inspector's), a control's own, the tag filter's, a card's;
+/// then those of the kinds that open in a view that scrolls, scrolled.
+fn menus() -> Vec<Menu> {
     let (left, right) = (Button::Left, Button::Right);
     let song = || song(10_000, as_it_is, |s| s.vocal_tracks.len());
     let library = || techniques(|_| crate::router::TECHNIQUE_LIBRARY.to_string());
     [
-        (song as fn() -> Opened, TRACK_MENU, left, DELETE_TAKE),
-        (song, "Interpretation 1", left, NEW_INTERPRETATION),
-        (song, "Master", left, "Master"),
-        (song, "Flat", left, "Warm Lead"),
-        (library, "All tags", left, "Untagged"),
-        (home, "Practice 16", right, "Rename\u{2026}"),
+        (song as fn() -> Opened, TRACK_MENU, left, DELETE_TAKE, false),
+        (song, "Interpretation 1", left, NEW_INTERPRETATION, false),
+        (song, "Master", left, "Master", false),
+        (song, "Flat", left, "Warm Lead", false),
+        (library, "All tags", left, "Untagged", false),
+        (home, "Practice 16", right, "Rename\u{2026}", false),
+        (song, TRACK_MENU, left, DELETE_TAKE, true),
+        (home, "Practice 8", right, "Rename\u{2026}", true),
     ]
-    .map(|(open, label, with, row)| Menu {
+    .map(|(open, label, with, row, scrolled)| Menu {
         open,
         label,
         with,
         row,
+        scrolled,
     })
+    .into()
 }
 
 /// A double click on a take's "\u{2026}" closed the menu it had opened when its
@@ -782,13 +904,13 @@ fn a_double_click_on_a_menus_button_leaves_the_menu_open() {
         .map(|(x, y)| Vector::new(x as f32, y as f32));
     for (told, menu) in TOLD
         .into_iter()
-        .flat_map(|told| menus().map(|menu| (told, menu)))
+        .flat_map(|told| menus().into_iter().map(move |menu| (told, menu)))
     {
         let Menu {
             label, with, row, ..
         } = menu;
-        let mut screen = Screen::new((menu.open)().app, Size::new(WIDTH, 900.0), told);
-        let button = screen.all(label)[0].center();
+        let (mut screen, button) = menu.window(told);
+        let button = button.center();
         let closed = screen.all(row).len();
         let open = |screen: &mut Screen| screen.all(row).len() > closed;
         let mut at = screen.now;
@@ -810,7 +932,8 @@ fn a_double_click_on_a_menus_button_leaves_the_menu_open() {
         // opened it.
         let beside = button - Vector::new(2.0, 2.0);
         let elsewhere = (with == Button::Right).then_some(beside);
-        for to in elsewhere.into_iter().chain([Point::new(600.0, 850.0)]) {
+        let foot = Point::new(600.0, screen.size.height - 50.0);
+        for to in elsewhere.into_iter().chain([foot]) {
             at += 2000 * MS;
             screen.click_with(with, button, at);
             assert!(open(&mut screen), "{label}: opened");
@@ -826,10 +949,9 @@ fn a_double_click_on_a_menus_button_leaves_the_menu_open() {
 fn a_run_of_quick_clicks_on_a_menus_button_leaves_the_menu_open() {
     for (told, menu) in TOLD
         .into_iter()
-        .flat_map(|told| menus().map(|menu| (told, menu)))
+        .flat_map(|told| menus().into_iter().map(move |menu| (told, menu)))
     {
-        let mut screen = Screen::new((menu.open)().app, Size::new(WIDTH, 900.0), told);
-        let button = screen.all(menu.label)[0];
+        let (mut screen, button) = menu.window(told);
         let foot = Point::new(button.center_x(), button.y + button.height - 1.0);
         let closed = screen.all(menu.row).len();
         let first = screen.now + 16 * MS;
@@ -839,5 +961,74 @@ fn a_run_of_quick_clicks_on_a_menus_button_leaves_the_menu_open() {
             let open = screen.all(menu.row).len() > closed;
             assert!(open, "{}: click {}, told: {told}", menu.label, n + 1);
         }
+    }
+}
+
+/// The song page's view model.
+fn practice(screen: &Screen) -> &SongPracticeDetailViewModel {
+    match screen.app.top() {
+        Some((_, Page::Song(song))) => song.view_model(),
+        _ => panic!("the song page"),
+    }
+}
+
+/// Scrolled down, the takes' arrows took both clicks of a double click: it
+/// opened a take's analysis and closed it again. Nor does one on a tab of
+/// its lanes, their strip scrolled sideways too, switch the lane back. A
+/// later click does.
+#[test]
+fn a_double_click_among_scrolled_takes_leaves_what_its_first_click_did() {
+    let list = Point::new(600.0, 300.0);
+    let size = Size::new(MIN_WINDOW_SIZE.width, 640.0);
+    let lane = AnalysisLane::Technique;
+    for (told, down) in TOLD
+        .into_iter()
+        .flat_map(|told| [(told, 0.0), (told, 70.0)])
+    {
+        let case = format!("told: {told}, scrolled {down}");
+        let app = song(10_000, as_it_is, |s| s.vocal_tracks.len()).app;
+        let mut screen = Screen::new(app, size, told);
+        if down > 0.0 {
+            let before = screen.all(SHOW_LANES);
+            screen.scroll(list, Vector::new(0.0, down));
+            assert_ne!(screen.all(SHOW_LANES), before);
+        }
+        let mut arrows = screen.all(SHOW_LANES).into_iter();
+        let arrow = arrows.find(|b| b.y > 150.0).expect("an arrow").center();
+        // Clicks at `spot`, then again `apart`, then once more much later:
+        // whether what they switch, which `on` tells, is on after each.
+        let switched = |screen: &mut Screen, spot: Point, on: &dyn Fn(&Screen) -> bool| {
+            [60, 250, 450].map(|apart| {
+                let first = screen.now + 2000 * MS;
+                [first, first + apart * MS, first + 2000 * MS].map(|at| {
+                    screen.click(spot, at);
+                    on(screen)
+                })
+            })
+        };
+        let open = |screen: &Screen| {
+            let vm = practice(screen);
+            (1..=8).any(|n| vm.analysis().is_track_expanded(&id("take", n)))
+        };
+        let left_on = [[true, true, false]; 3];
+        assert_eq!(switched(&mut screen, arrow, &open), left_on, "{case}");
+
+        screen.click(arrow, screen.now + 2000 * MS);
+        let label = lane_label(lane);
+        let strip = screen.all(lane_label(AnalysisLane::Loudness));
+        let strip = strip.first().expect("the lanes' tabs").center();
+        let tab = |screen: &mut Screen| {
+            let mut tabs = screen.all(label).into_iter();
+            tabs.find(|tab| (tab.center_y() - strip.y).abs() < 1.0)
+        };
+        let before = tab(&mut screen);
+        screen.scroll(strip, Vector::new(200.0, 0.0));
+        let tab = tab(&mut screen).expect("a tab").center();
+        assert_ne!(before.map(|tab| tab.center()), Some(tab), "scrolled");
+        let shows = |screen: &Screen| {
+            let vm = practice(screen);
+            (1..=8).any(|n| vm.analysis().lanes_for(&id("take", n)).contains(&lane))
+        };
+        assert_eq!(switched(&mut screen, tab, &shows), left_on, "{case}: a tab");
     }
 }

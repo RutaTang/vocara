@@ -211,11 +211,18 @@ impl State {
     /// a dialog's) is not its, nor is one beside it (a control that was
     /// there all along).
     fn holds(&self, cursor: mouse::Cursor, bounds: Rectangle, kind: Kind) -> bool {
-        cursor.position_over(bounds).is_some_and(|at| match kind {
-            Kind::Menu => self.settle.holds_in_menu(at, bounds, self.replaced),
-            Kind::Control => self.settle.holds(Some(at)),
-            Kind::Destroys => self.in_run(kind) || self.settle.holds(Some(at)),
-        })
+        let over = cursor.position_over(bounds);
+        // Where the click it settles around came down in the window: this may
+        // lie in a view that is scrolled.
+        over.zip(last_press::in_window(cursor))
+            .is_some_and(|(here, at)| match kind {
+                Kind::Menu => {
+                    let bounds = bounds + (at - here);
+                    self.settle.holds_in_menu(at, bounds, self.replaced)
+                }
+                Kind::Control => self.settle.holds(Some(at)),
+                Kind::Destroys => self.in_run(kind) || self.settle.holds(Some(at)),
+            })
     }
 
     /// Whether it keeps a press it gets now where it [`holds`](Self::holds)
@@ -227,7 +234,7 @@ impl State {
     /// Whether a press it gets now, the pointer at `cursor` and not over it,
     /// may be of the run of quick clicks that opened it, a menu.
     fn keeps_beside(&self, cursor: mouse::Cursor) -> bool {
-        self.settle.holds(cursor.position()) && !self.settle.settled_at_press()
+        self.settle.holds(last_press::in_window(cursor)) && !self.settle.settled_at_press()
     }
 }
 
@@ -465,13 +472,13 @@ mod tests {
         Edit,
     }
 
-    /// The window: a bar of two buttons at its top right, Edit then Delete
-    /// in the read view, Delete where Save was; each 80 by 30.
-    fn bar<'a>(editing: bool) -> Element<'a, Msg> {
+    /// Two buttons, Edit then Delete in the read view, Delete where Save
+    /// was; each 80 by 30.
+    fn buttons<'a>(editing: bool) -> Element<'a, Msg> {
         let pressable = |label: &'static str, message: Msg| {
             button(text(label)).width(80).height(30).on_press(message)
         };
-        let buttons: Element<'a, Msg> = if editing {
+        if editing {
             row![pressable("Edit", Msg::Edit), pressable("Save", Msg::Save)].into()
         } else {
             row![
@@ -479,9 +486,13 @@ mod tests {
                 just_placed("delete", pressable("Delete", Msg::Delete)),
             ]
             .into()
-        };
+        }
+    }
+
+    /// The window: a bar with [`buttons`] at its top right.
+    fn bar<'a>(editing: bool) -> Element<'a, Msg> {
         track(column![
-            row![Space::new().width(Length::Fill), buttons],
+            row![Space::new().width(Length::Fill), buttons(editing)],
             container(Space::new()).height(Length::Fill),
         ])
     }
@@ -687,6 +698,51 @@ mod tests {
         }
         // Edit, which took Delete's neighbour's place.
         assert_eq!(second_click(Point::new(280.0, 15.0), 100 * MS), [Msg::Edit]);
+    }
+
+    /// A view that scrolls gives what it holds the pointer in the coordinates
+    /// of what scrolls: scrolled, the double click's second lay that far from
+    /// its first, and asked to delete what that one had saved; and a click on
+    /// the button as far beside it as the view was scrolled was kept.
+    #[test]
+    fn a_double_click_is_told_in_a_scrolled_view_as_in_any() {
+        use iced::widget::scrollable::{Direction, Scrollbar};
+        // The buttons at the window's top left, however far it is scrolled.
+        let page = |editing: bool, by: Vector| -> Element<'static, Msg> {
+            let room = iced::Padding::from(400.0).left(by.x).top(by.y);
+            let both = Direction::Both {
+                vertical: Scrollbar::new(),
+                horizontal: Scrollbar::new(),
+            };
+            let page = container(buttons(editing)).padding(room);
+            let page = iced::widget::scrollable(page).direction(both);
+            track(page.width(SIZE.width).height(SIZE.height))
+        };
+        // On Delete, where Save was, and on Edit beside it.
+        let (delete, edit) = (Point::new(120.0, 15.0), Point::new(40.0, 15.0));
+        for by in [(0, 0), (0, 40), (0, 390), (80, 0), (390, 390)] {
+            let by = Vector::new(by.0 as f32, by.1 as f32);
+            for (at, sent) in [(delete, vec![]), (edit, vec![Msg::Edit])] {
+                last_press::forget();
+                let mut window = Frames::new(SIZE);
+                window.point_at(delete);
+                let t0 = Instant::now();
+                let delta = mouse::ScrollDelta::Pixels { x: -by.x, y: -by.y };
+                let wheel = Event::Mouse(mouse::Event::WheelScrolled { delta });
+                let _ = window.frame(page(true, by), &[wheel], t0 - 100 * MS);
+                let click = [press(), release()];
+                let (_, saved) =
+                    handled_at(t0, || window.frame_messages(page(true, by), &click, t0));
+                assert_eq!(saved, [Msg::Save], "scrolled {by:?}");
+                let second = t0 + 200 * MS;
+                let _ = window.drawn(|| page(false, by), t0 + 30 * MS, second - MS);
+                window.point_at(at);
+                let (_, messages) = handled_at(second, || {
+                    window.frame_messages(page(false, by), &click, second)
+                });
+                assert_eq!(messages, sent, "at {at}, scrolled {by:?}");
+            }
+        }
     }
 
     /// A press it kept is no click, however late its release: it reaches
