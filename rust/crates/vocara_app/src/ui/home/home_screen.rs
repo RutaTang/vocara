@@ -498,7 +498,10 @@ impl HomeScreen {
     /// command settles (mirrors the detail screen's SnackBar pattern).
     /// Without this, a failed mutation is silently dropped and the UI
     /// diverges from SQLite.
-    fn on_mutation_result(&mut self) -> Vec<Option<Effect>> {
+    ///
+    /// A rename that failed is the user's edit lost: it is also `failed`, for
+    /// the app to say before it quits.
+    fn on_mutation_result(&mut self, failed: &mut Vec<String>) -> Vec<Option<Effect>> {
         let mut effects = Vec::new();
         if self.vm.create_project().error() {
             self.show_error(CREATE_FAILED);
@@ -510,6 +513,7 @@ impl HomeScreen {
         }
         if self.vm.rename_failed() {
             self.show_error(RENAME_FAILED);
+            failed.push(RENAME_FAILED.to_string());
             effects.push(self.vm.clear_rename_result());
         }
         effects
@@ -583,8 +587,9 @@ impl HomeScreen {
         }
         let mut effects: Vec<Option<Effect>> =
             self.vm.land(landing).into_iter().map(Some).collect();
+        let mut failed = Vec::new();
         if mutation {
-            effects.extend(self.on_mutation_result());
+            effects.extend(self.on_mutation_result(&mut failed));
         }
         // One delete at a time: the next one confirmed meanwhile runs once
         // this one is done.
@@ -602,7 +607,10 @@ impl HomeScreen {
         if listed {
             task = Task::batch([task, self.load_previews()]);
         }
-        Update::task(task)
+        Update {
+            failed,
+            ..Update::task(task)
+        }
     }
 
     /// The page's toolbar (`DESIGN.md`, the library): the app's name, then

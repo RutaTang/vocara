@@ -642,6 +642,13 @@ pub struct MixerController {
     /// Turns the envelope cache off (every read folds afresh): the oracle
     /// for tests that check the cache returns what a fresh fold would.
     no_envelope_cache: bool,
+
+    /// The chains and reverbs of the user's own that an effects menu
+    /// replaced, oldest first, by take or bus id, for as long as the page is
+    /// open: what the menus go back to. (There is no undo, and what is
+    /// chosen is saved.)
+    kept_chains: HashMap<String, Vec<TrackFx>>,
+    kept_spaces: HashMap<String, Vec<ReverbSettings>>,
 }
 
 impl fmt::Debug for MixerController {
@@ -663,6 +670,8 @@ impl MixerController {
             revision: 0,
             envelopes: Mutex::new(HashMap::new()),
             no_envelope_cache: false,
+            kept_chains: HashMap::new(),
+            kept_spaces: HashMap::new(),
         }
     }
 
@@ -940,6 +949,37 @@ impl MixerController {
             }
         }
         self.notify();
+    }
+
+    /// Keeps `fx`, the chain of take or bus `id` a preset is about to
+    /// replace, to go back to.
+    pub fn keep_chain(&mut self, id: &str, fx: TrackFx) {
+        let kept = self.kept_chains.entry(id.to_string()).or_default();
+        // A second pick before the page is drawn again still names it.
+        if kept.last() != Some(&fx) {
+            kept.push(fx);
+        }
+    }
+
+    /// Keeps `reverb`, that of take or bus `id` a space is about to
+    /// replace, to go back to.
+    pub fn keep_space(&mut self, id: &str, reverb: ReverbSettings) {
+        let kept = self.kept_spaces.entry(id.to_string()).or_default();
+        if kept.last() != Some(&reverb) {
+            kept.push(reverb);
+        }
+    }
+
+    /// The chains [`MixerController::keep_chain`] kept for `id`, oldest
+    /// first.
+    pub fn kept_chains(&self, id: &str) -> &[TrackFx] {
+        self.kept_chains.get(id).map_or(&[], Vec::as_slice)
+    }
+
+    /// The reverbs [`MixerController::keep_space`] kept for `id`, oldest
+    /// first.
+    pub fn kept_spaces(&self, id: &str) -> &[ReverbSettings] {
+        self.kept_spaces.get(id).map_or(&[], Vec::as_slice)
     }
 
     pub fn commit_fx(&self) -> SaveRequest {

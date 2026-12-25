@@ -38,7 +38,8 @@
 //! dock's layout and the notes' clips still waiting to be, then exits —
 //! once, however many requests arrive meanwhile. Over text typed and not
 //! saved yet it asks first, as a navigation that would drop it does (the
-//! `leaving` module). An installed update quits
+//! `leaving` module), and it does not exit without a word over work the
+//! guard could not save (`App::guard_done`). An installed update quits
 //! the same way: once the self-update has staged it and started the helper
 //! that swaps the bundle when this process is gone
 //! ([`vocara_services::self_update`], `Phase::Relaunching`), the app runs
@@ -231,8 +232,12 @@ pub enum Message {
     /// The app menu's Preferences… (⌘,): show Settings
     /// ([`vocara_services::app_menu::PreferencesRequests`]).
     PreferencesRequested,
-    /// The quit guard finished its work: exit.
+    /// The quit guard finished its work: exit, once what it could not save
+    /// is said.
     QuitGuardDone,
+    /// Time to see whether what the quit guard stopped waiting for has
+    /// landed after all, while the app asks about it.
+    StillSavingTick,
     /// The self-update moved (its download's progress, its install, its
     /// failure): redraw, and quit once it waits for the app to go.
     UpdaterChanged,
@@ -242,6 +247,7 @@ pub enum Message {
     /// The screenshot hook: time to capture, and the capture.
     ScreenshotDue,
     Screenshot(window::Screenshot),
+    ScreenshotWritten,
     /// Nothing to do (a finished side effect).
     Done,
 }
@@ -304,6 +310,9 @@ struct Running {
     /// once it has installed, without asking again. An update that fails
     /// (or is cancelled) after all takes it back: the text is still there.
     relaunch_agreed: bool,
+    /// The quit's last question ([`Leaving::Unfinished`]) is about work that
+    /// may still land: the app quits by itself once it has.
+    still_saving: bool,
     /// The last frame's time, what the drawing reads.
     now: Instant,
 }
@@ -334,6 +343,14 @@ impl Running {
     /// is up.
     fn leaving(&self) -> Option<&Leaving> {
         self.dialogs.iter().find_map(|d| d.leaving.as_ref())
+    }
+
+    /// Takes the quit's last question down unanswered, if it is up.
+    fn take_unfinished(&mut self) {
+        let up = |d: &OpenDialog| d.leaving == Some(Leaving::Unfinished);
+        if let Some(depth) = self.dialogs.iter().position(up) {
+            self.take_dialog(depth);
+        }
     }
 
     /// The dialogs fading at `depth`, over the open dialogs under it and
@@ -456,6 +473,16 @@ impl Running {
     }
 }
 
+/// How often the app looks whether what a quit stopped waiting for has landed
+/// ([`Message::StillSavingTick`]).
+const STILL_SAVING_PERIOD: Duration = Duration::from_millis(250);
+
+/// How many times one quit runs its guard at most (see [`App::guard_done`]):
+/// a control moved without a pause, or a recording still at the microphone
+/// prompt, gives every run something more to wait for, and the app quits all
+/// the same.
+pub(crate) const GUARD_RUNS: u8 = 3;
+
 /// How long a page takes to come in or go.
 pub use crate::ui::core::widgets::slide::PAGE_TRANSITION as ROUTE_TRANSITION;
 
@@ -514,6 +541,14 @@ pub struct App {
     /// every close click asks again, and a second run must not race a second
     /// exit or re-run the finalizers while the first save is in flight.
     closing: bool,
+    /// What the pages said was lost since the quit began, for the app to say
+    /// before it exits.
+    failed: Vec<String>,
+    /// How many times the guard has run for this quit (see
+    /// [`App::guard_done`]).
+    guard_runs: u8,
+    /// Whether the quit began over unsaved text the user agreed to lose.
+    drops_text: bool,
     state: State,
 }
 
@@ -542,6 +577,9 @@ impl App {
             boot,
             window: None,
             closing: false,
+            failed: Vec::new(),
+            guard_runs: 0,
+            drops_text: false,
             state: State::Opening,
         };
         (app, task)
@@ -671,11 +709,17 @@ impl App {
                 self.quit()
             }
             Message::QuitRequested => self.quit(),
-            Message::QuitGuardDone => {
-                if let Some(after) = self.boot.exit_watchdog {
-                    exit_watchdog(after);
+            Message::QuitGuardDone => self.guard_done(),
+            Message::StillSavingTick => {
+                // Done after all: the quit goes on by itself, with a new
+                // question if some of it was lost.
+                match &mut self.state {
+                    State::Running(running) if !self.boot.quit_hooks.cut_off() => {
+                        running.take_unfinished();
+                        self.guard_done()
+                    }
+                    _ => Task::none(),
                 }
-                iced::exit()
             }
             Message::UpdaterChanged => match &self.state {
                 // The helper swaps the bundle once this process is gone:
@@ -701,9 +745,10 @@ impl App {
                 // Exits whether or not the write worked, as Dart did.
                 Task::perform(
                     crate::util::blocking(move || write_png(&shot, &path)),
-                    |_| Message::QuitGuardDone,
+                    |_| Message::ScreenshotWritten,
                 )
             }
+            Message::ScreenshotWritten => self.exit(),
             Message::Done => Task::none(),
             Message::Navigate(navigation) => match &mut self.state {
                 State::Running(running) => navigate(running, navigation),
@@ -775,7 +820,8 @@ impl App {
     /// Delivers a screen message to page `id` — dropped when the page has
     /// left the stack (a late result for a screen that is gone), unless the
     /// page lingers for work still landing: then it gets the message, and
-    /// what it asks besides its tasks (a navigation, a dialog) is dropped.
+    /// what it asks besides its tasks (a navigation, a dialog) is dropped,
+    /// but what it failed to finish is said over the page on top.
     fn page(
         &mut self,
         id: PageId,
@@ -788,20 +834,33 @@ impl App {
             services,
             router,
             lingering,
+            messenger,
             ..
         } = running.as_mut();
         if let Some(page) = router.get_mut(id) {
             return match update(page, services) {
-                Some(u) => apply(running, u),
+                Some(mut u) => {
+                    if self.closing {
+                        self.failed.append(&mut u.failed);
+                    }
+                    apply(running, u)
+                }
                 None => Task::none(),
             };
         }
         let Some((_, page)) = lingering.iter_mut().find(|(p, _)| *p == id) else {
             return Task::none();
         };
-        let task = update(page, services).map_or_else(Task::none, |u| u.task);
+        let update = update(page, services);
         lingering.retain(|(_, p)| p.lingers());
-        task
+        let Some(mut update) = update else {
+            return Task::none();
+        };
+        messenger.failed(&update.failed, Instant::now());
+        if self.closing {
+            self.failed.append(&mut update.failed);
+        }
+        update.task
     }
 
     /// How many pages gone from the stack still linger.
@@ -844,6 +903,7 @@ impl App {
                             closing: Vec::new(),
                             route: None,
                             relaunch_agreed: false,
+                            still_saving: false,
                             now: Instant::now(),
                         }));
                         task
@@ -890,7 +950,12 @@ impl App {
     /// user has let go of the text not saved yet, if any page holds some.
     fn quit(&mut self) -> Task<Message> {
         if self.closing {
-            return Task::none();
+            // Asked again over what the first one could not save: the user
+            // means it, and nothing may keep the app from quitting.
+            return match &self.state {
+                State::Running(r) if r.leaving() == Some(&Leaving::Unfinished) => self.exit(),
+                _ => Task::none(),
+            };
         }
         let asks = matches!(&self.state, State::Running(running)
             if !running.relaunch_agreed && !running.unsaved(|_| true).is_empty());
@@ -951,6 +1016,13 @@ impl App {
     /// The question over unsaved text was answered: `leaving` goes on, or,
     /// the text kept, it does not, and its editor is shown.
     fn answered(&mut self, leaving: Leaving, discard: bool) -> Task<Message> {
+        if leaving == Leaving::Unfinished {
+            if discard {
+                return self.exit();
+            }
+            self.closing = false;
+            return Task::none();
+        }
         let State::Running(running) = &mut self.state else {
             return Task::none();
         };
@@ -975,6 +1047,7 @@ impl App {
                 running.services.self_update.set_unsaved_edits(false);
                 Task::none()
             }
+            Leaving::Unfinished => Task::none(),
         }
     }
 
@@ -990,11 +1063,42 @@ impl App {
             return Task::none();
         }
         self.closing = true;
+        self.failed.clear();
+        self.guard_runs = 0;
+        self.drops_text = self.unsaved_text();
         let hooks = Arc::clone(&self.boot.quit_hooks);
         let _ = crate::util::run_caught::<_, ()>(|| {
             hooks.kill_separation_sidecars();
             Ok(())
         });
+        let held = self.save_what_is_held();
+        Task::batch([held, self.run_guard()])
+    }
+
+    /// Whether any page holds text not saved yet.
+    fn unsaved_text(&self) -> bool {
+        matches!(&self.state, State::Running(r) if !r.unsaved(|_| true).is_empty())
+    }
+
+    /// Has every page save what the user still holds
+    /// ([`crate::ui::Screen::before_quit`]).
+    fn save_what_is_held(&mut self) -> Task<Message> {
+        let State::Running(running) = &self.state else {
+            return Task::none();
+        };
+        let pages: Vec<PageId> = running.router.pages().map(|(id, _)| id).collect();
+        let saves: Vec<_> = pages
+            .into_iter()
+            .map(|id| self.page(id, |page, services| page.before_quit(id, services)))
+            .collect();
+        Task::batch(saves)
+    }
+
+    /// Finalizes the recordings and writes the documents still waiting to be,
+    /// off the UI thread: [`Message::QuitGuardDone`] once that is done.
+    fn run_guard(&mut self) -> Task<Message> {
+        self.guard_runs += 1;
+        let hooks = Arc::clone(&self.boot.quit_hooks);
         let kept = match &self.state {
             State::Running(running) => Some((
                 Arc::clone(&running.services.dock_layout),
@@ -1020,6 +1124,61 @@ impl App {
             }),
             |_| Message::QuitGuardDone,
         )
+    }
+
+    /// The quit guard has run: the app exits, unless something was lost, or
+    /// is still being saved past the guard's wait. Then it says so first
+    /// ([`leaving::unfinished`]): "Quit anyway", or a second quit, exits,
+    /// "Don't quit" stays, and work that lands meanwhile lets the app exit by
+    /// itself ([`Message::StillSavingTick`]).
+    ///
+    /// The pages take edits while the guard waits, and it waits only for what
+    /// it found: it runs again for one made since, up to [`GUARD_RUNS`] times
+    /// in all. Text typed since is asked about as at any quit.
+    fn guard_done(&mut self) -> Task<Message> {
+        if !self.closing {
+            // The user stayed.
+            return Task::none();
+        }
+        let held = self.save_what_is_held();
+        let cut_off = self.boot.quit_hooks.cut_off();
+        if !cut_off && self.guard_runs < GUARD_RUNS && self.boot.quit_hooks.pending() {
+            return Task::batch([held, self.run_guard()]);
+        }
+        let asks_nothing = self.failed.is_empty() && !cut_off;
+        if asks_nothing && !self.drops_text && self.unsaved_text() {
+            self.closing = false;
+            return Task::batch([held, self.quit()]);
+        }
+        let State::Running(running) = &mut self.state else {
+            return self.exit();
+        };
+        if asks_nothing {
+            return self.exit();
+        }
+        for text in &self.failed {
+            DiagnosticsLog::instance().log("quit", &format!("not saved: {text}"));
+        }
+        // The quit is the user's to answer now: the next one asks the app.
+        QuitRequests::global().answered();
+        let page = running.router.top().0;
+        let state = DialogState::new(leaving::unfinished(&self.failed, cut_off));
+        running.still_saving = cut_off;
+        let asked = running.open(
+            page,
+            state,
+            Box::new(|_| Message::Done),
+            Some(Leaving::Unfinished),
+        );
+        Task::batch([held, asked])
+    }
+
+    /// Ends the app.
+    fn exit(&self) -> Task<Message> {
+        if let Some(after) = self.boot.exit_watchdog {
+            exit_watchdog(after);
+        }
+        iced::exit()
     }
 
     fn dialog(&mut self, message: confirm_dialog::Message) -> Task<Message> {
@@ -1184,6 +1343,10 @@ impl App {
                 subscriptions.push(page.subscription(id, id == top && !covered));
             }
             subscriptions.push(running.messenger.subscription());
+            if self.closing && running.still_saving {
+                subscriptions
+                    .push(iced::time::every(STILL_SAVING_PERIOD).map(|_| Message::StillSavingTick));
+            }
             // Until a frame at or past the end is handled (see
             // `SnackQueue::subscription`): a closing page is let go, a
             // dialog's fade ends, only at such a frame.

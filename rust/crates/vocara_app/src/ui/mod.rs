@@ -100,6 +100,13 @@ pub trait Screen {
         Update::none()
     }
 
+    /// The app is quitting, and nothing leaves the stack for that: the page
+    /// saves what the user has set and not let go of yet (a fader still held),
+    /// whose release may never come.
+    fn before_quit(&mut self, _services: &Services) -> Update<Self::Message> {
+        Update::none()
+    }
+
     /// The page left the stack (popped, or dropped by a go).
     fn dispose(&mut self, _services: &Services) {}
 
@@ -150,6 +157,10 @@ pub struct Update<M> {
     /// A studio dialog to show over the window (`showConfirmDialog` /
     /// `showStudioPrompt`); its result comes back as `on_result(result)`.
     pub dialog: Option<DialogRequest<M>>,
+    /// Work of the user's that was lost, or part of it, as the page says it.
+    /// The page shows it too while it is open; the app does once it is
+    /// closed, where nothing of the page is seen, and before it quits.
+    pub failed: Vec<String>,
 }
 
 impl<M> Update<M> {
@@ -159,6 +170,7 @@ impl<M> Update<M> {
             task: Task::none(),
             navigation: None,
             dialog: None,
+            failed: Vec::new(),
         }
     }
 

@@ -215,6 +215,8 @@ pub(super) struct FakeRepo {
 pub(super) struct RepoState {
     pub stored: Option<SongPractice>,
     pub fail_saves: bool,
+    /// The practice was deleted: every save of it is refused.
+    pub deleted: bool,
     /// Fails only the NEXT save, then heals.
     pub fail_next_save: bool,
     pub save_no: usize,
@@ -335,6 +337,9 @@ impl SongPracticeRepository for FakeRepo {
         s.in_flight -= 1;
         s.save_no += 1;
         let no = s.save_no;
+        if s.deleted {
+            return Err(vocara_store::Error::Deleted("deleted".into()));
+        }
         if s.fail_saves || s.fail_next_save || s.fail_at.contains(&no) {
             s.fail_next_save = false;
             guard(&self.events).push("save-failed".into());
@@ -490,6 +495,8 @@ pub(super) struct FakeEdits {
     pub transcode_to: Mutex<Option<String>>,
     /// The transcode fails.
     pub fail_transcode: Mutex<bool>,
+    /// The files of a merge are of different formats.
+    pub formats_differ: Mutex<bool>,
     dups: AtomicUsize,
     /// When set, the duplicate call at this 0-based index fails.
     pub fail_duplicate_at: Mutex<Option<usize>>,
@@ -508,6 +515,10 @@ impl AudioEdits for FakeEdits {
             first_path: "/edit/first.wav".into(),
             second_path: "/edit/second.wav".into(),
         })
+    }
+
+    fn splices(&self, _first: &str, _second: &str) -> bool {
+        !*guard(&self.formats_differ)
     }
 
     fn concat_wav(
@@ -746,12 +757,13 @@ pub(super) fn seed_practice(vocal_tracks: Option<Vec<AudioTrack>>) -> SongPracti
     p
 }
 
-/// Two adjacent single-clip takes, so merging 'top' down is legal.
+/// Two adjacent single-clip takes, the lower one's clip starting where the
+/// upper one's ends, as a split leaves its halves: merging 'top' down joins
+/// their files.
 pub(super) fn mergeable_takes() -> Vec<AudioTrack> {
-    vec![
-        take("top", "Top", "/pool/top.wav"),
-        take("bottom", "Bottom", "/pool/bottom.wav"),
-    ]
+    let mut bottom = take("bottom", "Bottom", "/pool/bottom.wav");
+    bottom.clips[0].start_ms = 1000;
+    vec![take("top", "Top", "/pool/top.wav"), bottom]
 }
 
 pub(super) fn version(id: &str, name: &str) -> Arc<TakeVersion> {
@@ -770,6 +782,7 @@ enum Msg {
     RecordingJob(recording_controller::JobDone),
     Finalized(RecordingOp, BusyOutcome<String>),
     FinalizeRetry(RecordingOp),
+    SaveRetry,
     /// A quit asks something of the recording (the quit waker fired).
     QuitAsked,
 }
@@ -781,6 +794,9 @@ pub(super) struct Screen {
     rx: mpsc::Receiver<Msg>,
     in_flight: usize,
     pub toasts: Vec<String>,
+    /// What was lost, said on whichever page is open (each is among the
+    /// toasts too).
+    pub failures: Vec<String>,
     pub replies: Vec<Reply>,
     pub leaves: usize,
 }
@@ -799,6 +815,7 @@ impl Screen {
             rx,
             in_flight: 0,
             toasts: Vec::new(),
+            failures: Vec::new(),
             replies: Vec::new(),
             leaves: 0,
         };
@@ -848,7 +865,13 @@ impl Screen {
                 Effect::InterpretationsCleanUp(op, run) => {
                     self.spawn(move || Msg::CleanedUp(op, run.run()));
                 }
+                // No wait: the timing is the screen's timer's.
+                Effect::SaveRetry { .. } => self.spawn(|| Msg::SaveRetry),
                 Effect::Toast(m) => self.toasts.push(m),
+                Effect::Failed(m) => {
+                    self.toasts.push(m.clone());
+                    self.failures.push(m);
+                }
                 Effect::Leave => self.leaves += 1,
                 Effect::Reply(r) => self.replies.push(r),
             }
@@ -870,6 +893,7 @@ impl Screen {
             Msg::RecordingJob(done) => self.vm.recording_job_done(done),
             Msg::Finalized(op, outcome) => self.vm.finalize_ran(op, outcome),
             Msg::FinalizeRetry(op) => self.vm.finalize_retry_due(op),
+            Msg::SaveRetry => self.vm.save_retry_due(),
             Msg::QuitAsked => self.vm.serve_quit_requests(),
         };
         self.run(fx);
@@ -925,8 +949,10 @@ impl Screen {
     pub(super) fn reply(&self, call: Call) -> Option<&Reply> {
         self.replies.iter().find(|r| match r {
             Reply::Done(c) => *c == call,
-            Reply::ClipAdded { call: c, .. }
+            Reply::Imported { call: c, .. }
+            | Reply::ClipAdded { call: c, .. }
             | Reply::LyricsSaved { call: c, .. }
+            | Reply::NoteSaved { call: c, .. }
             | Reply::Techniques { call: c, .. }
             | Reply::TechniqueNames { call: c, .. } => *c == call,
         })

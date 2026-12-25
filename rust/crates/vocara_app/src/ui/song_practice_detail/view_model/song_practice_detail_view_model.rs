@@ -35,9 +35,11 @@
 //! | [`Effect::RecordingWork`] | [`RecordingJob::run`] on a worker | [`SongPracticeDetailViewModel::recording_job_done`] |
 //! | [`Effect::FinalizeTake`] | [`BusyRun::into_task`] | [`SongPracticeDetailViewModel::finalize_ran`] |
 //! | [`Effect::FinalizeRetry`] | a timer | [`SongPracticeDetailViewModel::finalize_retry_due`] |
+//! | [`Effect::SaveRetry`] | a timer | [`SongPracticeDetailViewModel::save_retry_due`] |
 //! | [`Effect::MonitorMicPermission`] | `mic_permission::request` on a worker | [`SongPracticeDetailViewModel::monitor_permission_answered`] |
 //! | [`Effect::InterpretationsCleanUp`] | [`BusyRun::into_task`] | [`SongPracticeDetailViewModel::interpretations_cleaned_up`] |
 //! | [`Effect::Toast`] | show it (Dart's `toasts` stream) | — |
+//! | [`Effect::Failed`] | show it, on whichever page is open by now | — |
 //! | [`Effect::Leave`] | pop the page (the answer to [`SongPracticeDetailViewModel::stop_before_leaving`]) | — |
 //! | [`Effect::Reply`] | the answer to a call the screen awaits (see [`Reply`]) | — |
 //!
@@ -81,16 +83,17 @@
 //! `export_track_audio`, `export_clip_audio`, `new_take`, `delete_track`,
 //! `delete_clip`, `commit_track_move`, `move_vocal_track_to_lane_of`,
 //! `rename_track`, `set_track_color`, `duplicate_track`,
-//! `split_track_at_playhead`, `merge_track_down`, `reanalyze_track`,
-//! `add_note`, `add_note_at_playhead`, `update_note_content`, `delete_note`,
-//! `add_technique`, `delete_technique_marker`, `stop_recording`,
+//! `split_track_at_playhead`, `merge_track_down`, `merge_asked` (after what
+//! `merge_question` had to ask), `reanalyze_track`,
+//! `delete_note`, `add_technique`, `delete_technique_marker`, `stop_recording`,
 //! `stop_before_leaving`, `commit_fx`, `on_remote_applied`,
 //! `refuse_structural_edit` (`(refused, effects)`), and the controller
 //! actions `playback_do`, `mixer_do`, `analysis_do`, `recording_do`,
 //! `versions_do`. Returning a [`Started`]: `add_accompaniment`,
 //! `add_reference`, `add_vocal_take`, `add_clip_to_take`,
 //! `import_lyrics_from_file`, `set_lyrics_text`, `import_lyrics`,
-//! `apply_edited_lyrics`, `available_techniques`. Plain: `select_bus`,
+//! `apply_edited_lyrics`, `add_note`, `add_note_at_playhead`,
+//! `update_note_content`, `available_techniques`. Plain: `select_bus`,
 //! `toggle_lyrics_panel`, `set_right_tab`, `set_lyrics_mode`,
 //! `set_lyrics_draft`, `set_lyrics_focus`, `seek`, `seek_to_lyric`,
 //! `move_clip_start_live`, `cancel_separation`, `dispose`.
@@ -98,7 +101,8 @@
 //! A call whose Dart future the screen awaits for its value returns a
 //! [`Started`]: its [`Call`] comes back in a [`Reply`] when it is done (the
 //! imports, so a multi-file drop runs one file after the other; the lyrics
-//! writes, whose editor stays open unless they landed; the technique list).
+//! and the notes' writes, whose editors stay open unless they landed; the
+//! technique list).
 //!
 //! # The controllers
 //!
@@ -136,6 +140,7 @@
 //! dispose are dropped.
 
 mod edits;
+pub use edits::MergeQuestion;
 mod hosts;
 mod jobs;
 mod lyrics;
@@ -177,7 +182,7 @@ use vocara_services::engine::media::{probe_media_duration, MediaError};
 use vocara_services::mic_recording_controller::MicRecorder;
 use vocara_services::monitor_service::MonitorService;
 use vocara_services::playback_engine_factory::create_playback_engine;
-use vocara_services::recording_finalizer::{Landing, RecordingFinalizer};
+use vocara_services::recording_finalizer::{Hold, Landing, RecordingFinalizer};
 use vocara_services::source_separation_service::SourceSeparationService;
 use vocara_services::spectrogram_service::SpectrogramAnalyses;
 use vocara_services::vocal_tract::VocalTractTrack;
@@ -321,6 +326,17 @@ pub fn clip_heard_at(clips: &[AudioClip], ms: i64) -> Option<usize> {
         .into_iter()
         .find(|v| ms >= v.start_ms && ms < v.end_ms)
         .map(|v| v.clip)
+}
+
+/// Where a clip of `a` and one of `b` first lie at the same time, `None`
+/// where none do (one that starts as another ends only touches it).
+pub fn clips_overlap_at(a: &[AudioClip], b: &[AudioClip]) -> Option<i64> {
+    a.iter()
+        .flat_map(|x| b.iter().map(move |y| (x, y)))
+        .map(|(x, y)| (x.start_ms.max(y.start_ms), x.end_ms().min(y.end_ms())))
+        .filter(|(start, end)| start < end)
+        .map(|(start, _)| start)
+        .min()
 }
 
 /// A note's or technique marker's take and id.
@@ -515,15 +531,26 @@ impl ClipOwners {
     /// clip it was made from, its id). Nothing new is heard over a mark,
     /// so a mark in silence stays in silence: decided again, a clip dragged
     /// over it and then split adopted it, as the part made from the clip
-    /// was new to the lane. A mark on a clip is decided again by where it
-    /// lies, on the part made from its clip. The old entries stay until
+    /// was new to the lane. A mark that moved with its clip is the part's
+    /// made from it there; any other on a clip that is gone is decided again
+    /// by where it lies. The old entries stay until
     /// the marks are gone, so a failed save's revert finds them again.
     fn carry(&mut self, moved: &[(MarkKey, MarkKey)], made: &[(String, String, String)]) {
         for map in [&mut self.notes, &mut self.markers] {
             for (old, new) in moved {
-                if let Some(owner) = map.get(old).cloned() {
-                    map.insert(new.clone(), owner);
-                }
+                let owner = match map.get(old) {
+                    // The part made from its clip on the mark's new take. A
+                    // merge moves clips as they are, one laid over another
+                    // included, and by where it lies the mark would go to
+                    // the one on top.
+                    Some(Owner::Clip(id)) => {
+                        let part = made.iter().find(|(on, from, _)| *on == new.0 && from == id);
+                        Owner::Clip(part.map_or(id, |(_, _, to)| to).clone())
+                    }
+                    Some(silence) => silence.clone(),
+                    None => continue,
+                };
+                map.insert(new.clone(), owner);
             }
             for ((take, _), owner) in map.iter_mut() {
                 let Owner::Silence(ids) = owner else {
@@ -727,11 +754,14 @@ pub struct Started {
 /// The answer to a call the screen awaits (Dart's future completing).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reply {
-    /// The call ([`SongPracticeDetailViewModel::add_accompaniment`],
-    /// [`SongPracticeDetailViewModel::add_reference`],
-    /// [`SongPracticeDetailViewModel::add_vocal_take`],
-    /// [`SongPracticeDetailViewModel::import_lyrics_from_file`]) is done.
+    /// The call ([`SongPracticeDetailViewModel::import_lyrics_from_file`])
+    /// is done.
     Done(Call),
+    /// An import ([`SongPracticeDetailViewModel::add_accompaniment`],
+    /// [`SongPracticeDetailViewModel::add_reference`],
+    /// [`SongPracticeDetailViewModel::add_vocal_take`]) is done: whether the
+    /// file is in the practice, and saved.
+    Imported { call: Call, landed: bool },
     /// [`SongPracticeDetailViewModel::add_clip_to_take`] is done: where the
     /// placed clip ends, `None` when nothing was added.
     ClipAdded { call: Call, end_ms: Option<i64> },
@@ -740,6 +770,15 @@ pub enum Reply {
     /// [`SongPracticeDetailViewModel::apply_edited_lyrics`]) is done:
     /// whether it landed (the editor keeps its draft if not).
     LyricsSaved { call: Call, landed: bool },
+    /// A note's write ([`SongPracticeDetailViewModel::add_note`],
+    /// [`SongPracticeDetailViewModel::update_note_content`]) is done: whether
+    /// it landed (the editor stays open if not). `kept` is the take and the
+    /// note where the page still shows it all the same.
+    NoteSaved {
+        call: Call,
+        landed: bool,
+        kept: Option<(String, String)>,
+    },
     /// [`SongPracticeDetailViewModel::available_techniques`]: the library,
     /// or `None` when it could not be read.
     Techniques {
@@ -754,19 +793,44 @@ pub enum Reply {
     },
 }
 
+/// Keeps a run of imports going ([`SongPracticeDetailViewModel::hold_imports`])
+/// until it is dropped.
+pub struct ImportHold {
+    _landing: Landing,
+    _hold: Hold,
+}
+
+impl fmt::Debug for ImportHold {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ImportHold")
+    }
+}
+
 /// Work the screen does for the view model (see the module doc).
 pub enum Effect {
     Run(Job),
     Analysis(AnalysisJob),
     AnalysisMicPermission,
-    LaneHealRetry { after: Duration },
+    LaneHealRetry {
+        after: Duration,
+    },
     StartRecording(StartJob),
     RecordingWork(RecordingJob),
     FinalizeTake(RecordingOp, BusyRun<String>),
-    FinalizeRetry { op: RecordingOp, after: Duration },
+    FinalizeRetry {
+        op: RecordingOp,
+        after: Duration,
+    },
+    SaveRetry {
+        after: Duration,
+    },
     MonitorMicPermission,
     InterpretationsCleanUp(VersionsOp, BusyRun<String>),
     Toast(String),
+    /// Work the user asked for was lost, or part of it. Unlike a toast it
+    /// also comes once the page is closed, where nothing else would tell
+    /// them.
+    Failed(String),
     Leave,
     Reply(Reply),
 }
@@ -789,11 +853,15 @@ impl fmt::Debug for Effect {
                 .field("op", op)
                 .field("after", after)
                 .finish(),
+            Effect::SaveRetry { after } => {
+                f.debug_struct("SaveRetry").field("after", after).finish()
+            }
             Effect::MonitorMicPermission => f.write_str("MonitorMicPermission"),
             Effect::InterpretationsCleanUp(op, _) => {
                 f.debug_tuple("InterpretationsCleanUp").field(op).finish()
             }
             Effect::Toast(m) => f.debug_tuple("Toast").field(m).finish(),
+            Effect::Failed(m) => f.debug_tuple("Failed").field(m).finish(),
             Effect::Leave => f.write_str("Leave"),
             Effect::Reply(r) => f.debug_tuple("Reply").field(r).finish(),
         }
@@ -915,6 +983,14 @@ pub(super) struct Core {
     /// meanwhile catches up on it. Listed only at its closing save, the
     /// reopen missed it and later saved over it.
     gate_landing: Option<Landing>,
+    /// Holds the quit for the guarded edit holding the gate, from its start:
+    /// an import copies, converts and analyzes its file for seconds before
+    /// its save, which alone held the quit, and a quit in those seconds
+    /// dropped it without a word.
+    gate_hold: Option<Hold>,
+    /// Whether a save of this page, closed by then, found its practice
+    /// deleted.
+    deleted: bool,
     /// The gate is the catch-up's, which is not listed: it waits for
     /// everything landing on this practice, itself included if it were.
     gate_unlisted: bool,
@@ -1019,6 +1095,9 @@ pub(super) struct Core {
     /// names the old pair, and its edit found nothing there and was lost
     /// without a word. An edit whose save fails drops its entries again.
     moved_marks: HashMap<(String, String), (String, String)>,
+    /// The take each take a merge took in went to, by its old id: a note or a
+    /// technique added from an editor opened before the merge goes there.
+    moved_takes: HashMap<String, String>,
 
     save_queue: VecDeque<QueuedSave>,
     running_save: Option<RunningSave>,
@@ -1044,6 +1123,15 @@ impl Core {
     fn toast(&mut self, message: &str) {
         if !self.disposed {
             self.out.push(Effect::Toast(message.to_string()));
+        }
+    }
+
+    /// Says that work the user asked for was lost, or part of it (see
+    /// [`Effect::Failed`]). Of a practice they have deleted since, nothing is
+    /// missed.
+    fn failed(&mut self, message: &str) {
+        if !self.deleted {
+            self.out.push(Effect::Failed(message.to_string()));
         }
     }
 
@@ -1443,6 +1531,7 @@ impl Core {
             }
         } else {
             self.gate_landing = None;
+            self.gate_hold = None;
             self.gate_unlisted = false;
         }
     }
@@ -1452,6 +1541,7 @@ impl Core {
     fn take_gate(&mut self) -> bool {
         let taken = self.gate.run(|| Ok(())).is_some();
         if taken {
+            self.gate_hold = Some(self.finalizer.begin_hold());
             self.sync_gate_landing();
             self.notify();
         }
@@ -1461,6 +1551,24 @@ impl Core {
     /// Hands the gate back as a guarded edit ends: a failure is kept as the
     /// gate's error and said (Dart's `onError`).
     fn finish_gate(&mut self, outcome: Result<(), Failure>) {
+        let Some(f) = self.end_gate(outcome) else {
+            return;
+        };
+        match (&f, self.practice.as_ref().filter(|_| self.disposed)) {
+            // Said on another page, where "Something went wrong." would be
+            // about anything.
+            (Failure::Other(_), Some(practice)) => {
+                let title = &practice.title;
+                self.failed(&format!(
+                    "Couldn\u{2019}t make your last change to \u{201C}{title}\u{201D}."
+                ));
+            }
+            _ => self.failed(&f.friendly()),
+        }
+    }
+
+    /// [`Core::finish_gate`], the failure left to the caller to say.
+    fn end_gate(&mut self, outcome: Result<(), Failure>) -> Option<Failure> {
         let error = self.gate.finish(
             outcome
                 .as_ref()
@@ -1469,11 +1577,7 @@ impl Core {
         );
         self.sync_gate_landing();
         self.notify();
-        if error.is_some() {
-            if let Err(f) = outcome {
-                self.toast(&f.friendly());
-            }
-        }
+        error.and(outcome.err())
     }
 }
 
@@ -1688,6 +1792,8 @@ impl SongPracticeDetailViewModel {
             next_id: 0,
             gate: BusyGate::new(),
             gate_landing: None,
+            gate_hold: None,
+            deleted: false,
             gate_unlisted: false,
             practice: None,
             persisted: None,
@@ -1726,6 +1832,7 @@ impl SongPracticeDetailViewModel {
             clip_riders: None,
             clip_owners: ClipOwners::default(),
             moved_marks: HashMap::new(),
+            moved_takes: HashMap::new(),
             save_queue: VecDeque::new(),
             running_save: None,
             save_kick: false,
@@ -2289,7 +2396,7 @@ impl SongPracticeDetailViewModel {
                         ActionError::Failed(message) => message,
                         ActionError::Panicked(_) => jobs::SOMETHING_WENT_WRONG.to_string(),
                     };
-                    self.c.toast(&friendly);
+                    self.c.failed(&friendly);
                 }
                 RecordingEffect::RequestMicPermission => {
                     self.c.out.push(Effect::MonitorMicPermission);

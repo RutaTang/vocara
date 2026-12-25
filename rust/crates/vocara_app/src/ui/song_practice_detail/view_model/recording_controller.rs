@@ -148,6 +148,12 @@ pub trait RecordingHost {
 
     fn toast(&mut self, message: &str);
 
+    /// Says that a stopped take was lost, or part of it: also once the page
+    /// is closed (Stop, then Back), as it is the only word of it.
+    fn failed(&mut self, message: &str) {
+        self.toast(message);
+    }
+
     /// The user-facing text of an error (the view model's `_friendlyError`).
     fn friendly_error(&self, error: &str) -> String;
 }
@@ -2109,16 +2115,16 @@ impl RecordingController {
         let analysis = match read {
             Some(TakeRead::Clean(analysis)) => analysis,
             Some(TakeRead::Partial(analysis)) => {
-                host.toast("Recording hit a disk error. The take may be incomplete.");
+                host.failed("Recording hit a disk error. The take may be incomplete.");
                 analysis
             }
             Some(TakeRead::Unreadable) => {
-                host.toast("Recording failed. The take couldn\u{2019}t be saved.");
+                host.failed("Recording failed. The take couldn\u{2019}t be saved.");
                 self.end_finalize(Ok(()), host);
                 return self.finish();
             }
             Some(TakeRead::Held) => {
-                host.toast(
+                host.failed(
                     "Recording hit a disk error, and the take couldn\u{2019}t be read yet. \
                      It was kept, and Vocara will try to recover it the next time it opens.",
                 );
@@ -2139,7 +2145,7 @@ impl RecordingController {
         // present it as gapless.
         if stopped_clean && dropped_frames > 0 {
             let dropped_ms = dropped_frames * 1000 / 48000;
-            host.toast(&format!(
+            host.failed(&format!(
                 "Recording dropped about {dropped_ms} ms of audio while the disk \
                  was busy. The take has small gaps."
             ));
@@ -2312,7 +2318,7 @@ impl RecordingController {
 
     fn save_verdict(&mut self, ok: bool, host: &mut dyn RecordingHost) {
         if !ok || !self.kept(host) {
-            host.toast(
+            host.failed(
                 "Couldn\u{2019}t save the take. It will be recovered the next time \
                  Vocara opens.",
             );

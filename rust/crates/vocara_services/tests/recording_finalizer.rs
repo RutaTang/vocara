@@ -929,6 +929,24 @@ fn a_held_save_keeps_the_quit_waiting_until_it_settles_and_only_that_long() {
     assert!(!f.has_active());
 }
 
+// The app asks before it exits over this work, and quits by itself once it is
+// done.
+#[test]
+fn a_quit_that_gave_up_waiting_has_cut_off_what_is_still_running() {
+    let _serial = serial();
+    let finalizer = Arc::new(
+        RecordingFinalizer::for_testing()
+            .with_per_finalizer_budget(ms(20))
+            .with_total_budget(ms(20)),
+    );
+    let save = finalizer.begin_hold();
+    assert!(!finalizer.cut_off(), "no quit has waited for it");
+    finalizer.finalize_all();
+    assert!(finalizer.cut_off());
+    drop(save);
+    assert!(!finalizer.cut_off(), "it has landed since");
+}
+
 #[test]
 fn a_failed_held_save_reaches_its_caller_never_the_quit() {
     let _serial = serial();

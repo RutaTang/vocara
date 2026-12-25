@@ -543,6 +543,27 @@ fn a_valid_bits_or_channel_mask_mismatch_is_not_byte_spliceable() {
 }
 
 #[test]
+fn only_wavs_of_one_format_splice() {
+    // What a merge asks before it joins two files: any other pair would be
+    // re-encoded, so the page leaves them two clips.
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, bytes: &[u8]| {
+        let path = path_of(dir.path(), name);
+        fs::write(&path, bytes).unwrap();
+        path
+    };
+    let a = write("a.wav", &write_wav_mono(&[0.1f64; 100], 48000));
+    let b = write("b.wav", &write_wav_mono(&[0.2f64; 100], 48000));
+    let slower = write("slower.wav", &write_wav_mono(&[0.2f64; 100], 44100));
+    let song = write("song.mp3", b"ID3 not a wav");
+    let gone = path_of(dir.path(), "gone.wav");
+    assert!(AudioEditService::splices(&a, &b));
+    assert!(!AudioEditService::splices(&a, &slower));
+    assert!(!AudioEditService::splices(&a, &song));
+    assert!(!AudioEditService::splices(&gone, &a));
+}
+
+#[test]
 fn ensure_streamable_wav_passes_an_engine_rate_canonical_wav_through_untouched() {
     // No re-encode, no copy.
     let dir = tempfile::tempdir().unwrap();

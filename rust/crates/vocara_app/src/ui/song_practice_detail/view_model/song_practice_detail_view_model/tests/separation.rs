@@ -92,7 +92,7 @@ fn a_rename_and_a_note_landing_during_a_separation_survive_it() {
     s.act(|vm| vm.separate_backing("ref")); // parked on the stems
     s.act(|vm| vm.rename_track("ref", "Original renamed"));
     edit_landed(&mut s);
-    s.act(|vm| vm.add_note("ref", 100, None, "note during separation"));
+    s.call(|vm| vm.add_note("ref", 100, None, "note during separation"));
     edit_landed(&mut s);
     gate.open();
     s.settle();

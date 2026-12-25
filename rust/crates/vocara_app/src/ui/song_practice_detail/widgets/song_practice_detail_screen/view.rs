@@ -419,6 +419,8 @@ impl SongPracticeDetailScreen {
                 }),
                 gain_reduction_db: shown.gain_reduction_db,
                 list_bar,
+                kept_chains: vm.mixer().kept_chains(target.id()),
+                kept_spaces: vm.mixer().kept_spaces(target.id()),
             }
             .view()
             .map(Message::Fx)

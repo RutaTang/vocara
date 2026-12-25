@@ -19,6 +19,9 @@
 //! got ([`crate::ui::snack`]); one swiped away goes at once, and the next
 //! enters (`removeCurrentSnackBar(reason: SnackBarClosedReason.swipe)`).
 //!
+//! What a page failed to finish after it was closed (its save, a take it had
+//! stopped) is the app's to say too ([`Messenger::failed`]).
+//!
 //! # Differences from Flutter
 //!
 //! The app draws its snack bar over the whole page, so above what a page
@@ -30,14 +33,18 @@
 //! as its page stops being on top is let go: the app draws it at rest, its
 //! slide being the page's widget's.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use iced::{Element, Subscription};
 
 use super::{Message, Page};
 use crate::router::Router;
-use crate::ui::snack::{SnackEvent, SnackQueue, SnackTimer};
+use crate::ui::snack::{floating_bar, SnackEvent, SnackQueue, SnackStyle, SnackTimer};
 use crate::ui::SnackBar;
+
+/// How long the app shows what went wrong with a closed page's work: long
+/// enough to be noticed, and read, on a page that has nothing to do with it.
+const FAILURE_DURATION: Duration = Duration::from_secs(5);
 
 /// The app's snack bars: the first shows, the rest wait their turn.
 #[derive(Debug, Default)]
@@ -61,6 +68,22 @@ impl Messenger {
     /// behind.
     pub fn adopt(&mut self, bars: Vec<SnackBar>, now: Instant) {
         self.queue.adopt(bars, now);
+    }
+
+    /// Shows what a page that is closed `failed` to finish: nothing of the
+    /// page is seen any more, and the user believes the work done. One after
+    /// another, whatever the pages toast meanwhile.
+    pub fn failed(&mut self, failed: &[String], now: Instant) {
+        self.adopt(
+            failed
+                .iter()
+                .map(|text| {
+                    let style = SnackStyle::Floating;
+                    SnackBar::new(text, FAILURE_DURATION, false, style, floating_bar).kept()
+                })
+                .collect(),
+            now,
+        );
     }
 
     /// Takes over the snack bars of every page that is not on top, and of

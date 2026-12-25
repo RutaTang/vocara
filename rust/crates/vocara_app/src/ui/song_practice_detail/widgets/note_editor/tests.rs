@@ -96,13 +96,7 @@ fn a_note_with_no_text_cannot_be_added_or_saved() {
     let steps = drive(&mut editor, |ui| {
         ui.click("Save").expect("the save button");
     });
-    assert_eq!(
-        steps,
-        vec![Step::Closed(Some(NoteEditorResult {
-            content: Some("sharp".into()),
-            deleted: false,
-        }))]
-    );
+    assert_eq!(steps, vec![Step::Save("sharp".into())]);
 }
 
 #[test]
@@ -163,26 +157,14 @@ fn a_new_note_is_added_and_an_existing_one_saved_or_deleted() {
     let steps = drive(&mut adding, |ui| {
         ui.click("Add").expect("the add button");
     });
-    assert_eq!(
-        steps,
-        vec![Step::Closed(Some(NoteEditorResult {
-            content: Some("breath runs out".into()),
-            deleted: false,
-        }))]
-    );
+    assert_eq!(steps, vec![Step::Save("breath runs out".into())]);
 
     let existing = note(0, None, "breath");
     let mut editing = NoteEditor::new(Some(&existing), Duration::ZERO, None, normalize);
     let steps = drive(&mut editing, |ui| {
         ui.click("Delete").expect("the delete button");
     });
-    assert_eq!(
-        steps,
-        vec![Step::Closed(Some(NoteEditorResult {
-            content: None,
-            deleted: true,
-        }))]
-    );
+    assert_eq!(steps, vec![Step::Delete]);
 }
 
 #[test]
@@ -196,7 +178,7 @@ fn cancel_escape_and_the_barrier_close_it_with_nothing() {
         ui.point_at(iced::Point::new(5.0, 100.0));
         let _ = ui.simulate(iced_test::simulator::click());
     });
-    assert_eq!(steps, vec![Step::Closed(None); 3]);
+    assert_eq!(steps, vec![Step::Closed; 3]);
 }
 
 /// A click on the barrier, below the title-bar band.
@@ -254,7 +236,7 @@ fn it_takes_no_click_while_it_settles() {
         let _ = ui.simulate([frame(t0 + settle), frame(t0 + settle + next)]);
         ui.click("Cancel").expect("the cancel button");
     });
-    assert_eq!(steps, [Step::Closed(None)]);
+    assert_eq!(steps, [Step::Closed]);
 }
 
 /// A click in the title-bar band over the editor moves the window, and it
@@ -314,7 +296,7 @@ fn cancel_escape_and_the_barrier_ask_first_over_unsaved_text() {
     for leave in leaves {
         let mut editing = NoteEditor::new(Some(&existing), Duration::ZERO, None, normalize);
         enter_text(&mut editing, "breath ");
-        assert_eq!(drive(&mut editing, leave), vec![Step::Closed(None)]);
+        assert_eq!(drive(&mut editing, leave), vec![Step::Closed]);
     }
 }
 
@@ -385,10 +367,7 @@ fn command_return_saves_without_breaking_the_line() {
     });
     assert_eq!(
         steps.last(),
-        Some(&Step::Closed(Some(NoteEditorResult {
-            content: Some("pitchflat".into()),
-            deleted: false,
-        }))),
+        Some(&Step::Save("pitchflat".into())),
         "{steps:?}"
     );
     // With nothing to save it does nothing, as the dead Add button.
@@ -433,11 +412,44 @@ fn an_existing_note_opens_with_the_caret_at_its_end() {
     assert_eq!(editor.text(), "breath\nruns outX");
 }
 
+// Its text on its way to the disk, the editor takes nothing that would change
+// or drop it, a second Add included; what was not saved is as it was.
+#[test]
+fn a_note_being_saved_takes_nothing_until_it_is_known_to_have_landed() {
+    let mut editor = NoteEditor::new(None, Duration::ZERO, None, normalize);
+    enter_text(&mut editor, "breath runs out");
+    assert!(editor.unsaved());
+    assert_eq!(
+        editor.update(Message::Save),
+        Step::Save("breath runs out".into())
+    );
+    assert!(!editor.unsaved() && !editor.can_save());
+    let steps = drive(&mut editor, |ui| {
+        ui.click("Add").expect("the add button");
+        let _ = ui.simulate([command_return()]);
+        click_cancel(ui);
+        tap_escape(ui);
+        click_barrier(ui);
+    });
+    assert!(steps.iter().all(|s| *s == Step::Stay), "{steps:?}");
+    for ignored in [
+        Message::Save,
+        Message::Edit(text_editor::Action::Edit(text_editor::Edit::Insert('X'))),
+    ] {
+        assert_eq!(editor.update(ignored), Step::Stay);
+    }
+    assert_eq!(editor.text(), "breath runs out");
+
+    editor.save_failed();
+    assert!(editor.unsaved() && editor.can_save());
+    assert_eq!(editor.update(Message::Cancel), Step::AskDiscard);
+}
+
 #[test]
 fn a_save_with_nothing_to_save_closes_with_nothing() {
     // `_save`: the button is dead then, but the path pops null.
     let mut editor = NoteEditor::new(None, Duration::ZERO, None, normalize);
-    assert_eq!(editor.update(Message::Save), Step::Closed(None));
+    assert_eq!(editor.update(Message::Save), Step::Closed);
 }
 
 #[test]

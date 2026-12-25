@@ -8,8 +8,12 @@
 //! holds a [`NoteEditor`] while it is open, draws its
 //! [`view`](NoteEditor::view) over the window, runs
 //! [`focus`](NoteEditor::focus) when it opens (`autofocus`), and feeds it
-//! the messages until [`update`](NoteEditor::update) says it closed, with
-//! Dart's result: `None` (cancelled), the new text, or deleted.
+//! the messages until [`update`](NoteEditor::update) says it closed.
+//!
+//! Dart's closed with the new text as its result, before that was saved: a
+//! save that failed took the note back, and the text was gone. Here it stays
+//! open, its text as it is, until the text is on disk ([`Step::Save`]), as
+//! the lyrics editor does.
 //!
 //! Like `showDialog`'s route: Escape cancels, and nothing beneath sees a key
 //! while it is open. A tap on the barrier cancels too. Over text the user
@@ -89,14 +93,6 @@ fn field_line() -> f32 {
     text::line_box(font::REGULAR, FIELD_SIZE, FIELD_LINE_HEIGHT.into()).height
 }
 
-/// Outcome of the note editor: either saved `content`, or `deleted`
-/// (`NoteEditorResult`).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct NoteEditorResult {
-    pub content: Option<String>,
-    pub deleted: bool,
-}
-
 /// What the user did in the editor.
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -124,9 +120,15 @@ pub enum Step {
     /// ([`NoteEditor::discard_dialog`]), closing it on Discard and handing
     /// it the keyboard back on Keep editing.
     AskDiscard,
-    /// It closed with Dart's result: `None` when cancelled (or saved with
-    /// nothing to save), else the text to keep or the delete.
-    Closed(Option<NoteEditorResult>),
+    /// It stays open while this text is saved, taking nothing more: the host
+    /// saves it, and closes the editor once it has landed
+    /// ([`NoteEditor::save_failed`] if it did not).
+    Save(String),
+    /// It stays open, but the user asked to delete the note: the host asks
+    /// whether to.
+    Delete,
+    /// It closed: cancelled, or saved with nothing to save.
+    Closed,
 }
 
 /// The range a note is kept at, as the view model normalizes it
@@ -159,6 +161,8 @@ pub struct NoteEditor {
     initial: String,
     content: text_editor::Content,
     input: widget::Id,
+    /// Whether its text is being saved ([`Step::Save`]).
+    saving: bool,
 }
 
 impl fmt::Debug for NoteEditor {
@@ -201,6 +205,7 @@ impl NoteEditor {
             initial: initial.to_string(),
             content,
             input: widget::Id::unique(),
+            saving: false,
         }
     }
 
@@ -238,9 +243,22 @@ impl NoteEditor {
     }
 
     /// Whether Add / Save is live: not with nothing to save (it closed as if
-    /// it had saved, the note keeping its old text).
+    /// it had saved, the note keeping its old text), nor while it is being
+    /// saved.
     pub fn can_save(&self) -> bool {
-        self.trimmed().is_some()
+        !self.saving && self.trimmed().is_some()
+    }
+
+    /// Whether it holds text that would go with it: changed, and not being
+    /// saved (the page, or the quit, waits for that).
+    pub fn unsaved(&self) -> bool {
+        !self.saving && self.changed()
+    }
+
+    /// The text it handed over did not reach the disk: it is the user's
+    /// again, to save once more or to let go of.
+    pub fn save_failed(&mut self) {
+        self.saving = false;
     }
 
     /// Whether the text differs from what the editor opened on.
@@ -268,27 +286,30 @@ impl NoteEditor {
             .destructive(true)
     }
 
-    /// Handles `message`: whether the editor stays open or closes, and with
-    /// what.
+    /// Handles `message`: whether the editor stays open or closes, and what
+    /// the host has to do.
     pub fn update(&mut self, message: Message) -> Step {
         match message {
+            // The text being saved is the text the editor closes on.
+            Message::Edit(text_editor::Action::Edit(_)) if self.saving => Step::Stay,
             Message::Edit(action) => {
                 self.content.perform(action);
                 Step::Stay
             }
+            _ if self.saving => Step::Stay,
             Message::Cancel | Message::Dismiss if self.changed() => Step::AskDiscard,
-            Message::Cancel | Message::Dismiss => Step::Closed(None),
+            Message::Cancel | Message::Dismiss => Step::Closed,
             Message::Submit if !self.can_save() => Step::Stay,
             Message::Submit => self.update(Message::Save),
-            Message::Delete => Step::Closed(Some(NoteEditorResult {
-                content: None,
-                deleted: true,
-            })),
+            Message::Delete => Step::Delete,
             // `_save`: the trimmed text, or nothing when it is blank.
-            Message::Save => Step::Closed(self.trimmed().map(|content| NoteEditorResult {
-                content: Some(content),
-                deleted: false,
-            })),
+            Message::Save => match self.trimmed() {
+                Some(content) => {
+                    self.saving = true;
+                    Step::Save(content)
+                }
+                None => Step::Closed,
+            },
         }
     }
 

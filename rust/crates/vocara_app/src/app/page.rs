@@ -209,6 +209,16 @@ impl Page {
         )
     }
 
+    /// Tells the page the app is quitting (see [`Screen::before_quit`]).
+    pub fn before_quit(&mut self, id: PageId, services: &Services) -> Option<PageUpdate> {
+        with_screen!(
+            self,
+            screen,
+            wrap => Some(erase(screen.before_quit(services), id, wrap)),
+            None
+        )
+    }
+
     /// Tells the page it left the stack; the work its teardown started
     /// (its messages tagged with its id, for the page lingering on).
     pub fn dispose(&mut self, id: PageId, services: &Services) -> Task<Message> {
@@ -238,6 +248,7 @@ pub struct PageUpdate {
     pub task: Task<Message>,
     pub navigation: Option<Navigation>,
     pub dialog: Option<super::PendingDialog>,
+    pub failed: Vec<String>,
 }
 
 /// Tags a screen's [`Update`] with its page.
@@ -254,6 +265,7 @@ pub fn erase<M: Send + 'static>(
             dialog: d.dialog,
             on_result: Box::new(move |r| wrap(id, (d.on_result)(r))),
         }),
+        failed: update.failed,
     }
 }
 

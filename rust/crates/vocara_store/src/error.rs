@@ -30,6 +30,11 @@ pub enum Error {
     #[error("bad state: {0}")]
     State(String),
 
+    /// A save of something that has been deleted meanwhile (Dart:
+    /// `StateError`).
+    #[error("bad state: {0}")]
+    Deleted(String),
+
     /// Text that does not parse (Dart: `FormatException`).
     #[error("format error: {0}")]
     Format(String),

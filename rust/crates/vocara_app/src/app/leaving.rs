@@ -31,6 +31,9 @@ pub(super) enum Leaving {
     Quit,
     /// The relaunch a downloaded update ends with.
     Relaunch,
+    /// The end of a quit that could not save everything
+    /// ([`unfinished`]).
+    Unfinished,
 }
 
 /// The question over what is `unsaved` (something): the editor's own when
@@ -54,6 +57,32 @@ pub(super) fn question(mut unsaved: Vec<Unsaved>, leaving: &Leaving) -> ConfirmD
         })
         .confirm_label("Discard")
         .cancel_label("Keep editing")
+}
+
+/// What a quit asks before the app exits without everything saved: what
+/// `failed`, as its page said it, and whether more is `still_saving` past the
+/// quit's wait. Once the app is gone nothing would say so, and until then the
+/// user can stay and make it good.
+pub(super) fn unfinished(failed: &[String], still_saving: bool) -> ConfirmDialog {
+    let mut said: Vec<&str> = Vec::new();
+    for text in failed {
+        if !said.contains(&text.as_str()) {
+            said.push(text);
+        }
+    }
+    let title = if still_saving {
+        said.push(
+            "Vocara is still saving or importing. It quits by itself once that is done. \
+             If you quit now, what is not saved yet may be lost.",
+        );
+        "Quit before everything is saved?"
+    } else {
+        "Quit without saving everything?"
+    };
+    ConfirmDialog::new(title)
+        .body(said.join("\n"))
+        .confirm_label("Quit anyway")
+        .cancel_label("Don\u{2019}t quit")
 }
 
 /// Whether `dialog` is an editor's own question over its unsaved text (its

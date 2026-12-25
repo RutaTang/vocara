@@ -527,7 +527,7 @@ fn error_kind(e: &Error) -> &'static str {
         Error::Io(_) => "FileSystemException",
         Error::InvalidData(_) => "InvalidDataException",
         Error::InvalidArgument(_) => "ArgumentError",
-        Error::State(_) => "StateError",
+        Error::State(_) | Error::Deleted(_) => "StateError",
         Error::Format(_) => "FormatException",
         Error::Migration { .. } => "MigrationException",
         Error::HlcDrift(_) => "HlcDriftException",

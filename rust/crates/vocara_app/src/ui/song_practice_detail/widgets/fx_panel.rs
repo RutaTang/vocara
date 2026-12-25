@@ -31,6 +31,7 @@
 //! | [`Message::CommitFx`] | `vm.commitFx()` |
 //! | [`Message::ReorderTrackInserts`] | `vm.mixer.reorderTrackInserts(track.id, order)` |
 //! | [`Message::ReorderBusInserts`] | `vm.mixer.reorderBusInserts(bus.id, order)` |
+//! | [`Message::KeepChain`], [`Message::KeepSpace`] | none: a preset replaced the chain for good |
 //!
 //! A committed edit (a power button, a preset) reports its live edit and
 //! then `CommitFx`, as `_setFx(fx, commit: true)` called both; a slider or
@@ -184,6 +185,11 @@ pub struct FxPanel<'a> {
     /// The insert chain, where it scrolls, shows its scroll bar: not in a
     /// strip that scrolls as well, whose own runs down the same edge.
     pub list_bar: bool,
+    /// The target's chains and reverbs of the user's own that a preset or a
+    /// space replaced (`vm.mixer.keptChains(id)`, `keptSpaces(id)`): the
+    /// menus go back to them.
+    pub kept_chains: &'a [TrackFx],
+    pub kept_spaces: &'a [ReverbSettings],
 }
 
 /// What the panel reports: the view-model calls the Dart panel made (see
@@ -200,6 +206,10 @@ pub enum Message {
     ReorderTrackInserts { id: String, order: Vec<FxKind> },
     /// `vm.mixer.reorderBusInserts(id, order)`.
     ReorderBusInserts { id: String, order: Vec<FxKind> },
+    /// A menu is about to replace `fx`, the target's own chain: keep it.
+    KeepChain { id: String, fx: TrackFx },
+    /// A menu is about to replace `reverb`, the target's own: keep it.
+    KeepSpace { id: String, reverb: ReverbSettings },
 }
 
 /// `_setFx`'s two routes: the live edit for this target.
@@ -313,6 +323,8 @@ impl<'a> FxPanel<'a> {
             eq_input: None,
             gain_reduction_db: 0.0,
             list_bar: true,
+            kept_chains: &[],
+            kept_spaces: &[],
         }
     }
 
@@ -364,7 +376,7 @@ impl<'a> FxPanel<'a> {
                 .height(Length::Fill)
                 .into()
         };
-        let panel = column![preset_row(&fx, &set), list]
+        let panel = column![preset_row(&fx, &set, self.kept_chains), list]
             .width(Length::Fill)
             .height(Length::Fill);
         keyed_row()
@@ -762,33 +774,7 @@ impl<'a> FxPanel<'a> {
                     ..fx.clone()
                 }),
                 vec![
-                    {
-                        let (label, placeholder) = space_label(&f.reverb);
-                        let current = current_space(&f.reverb);
-                        parameter_row(
-                            "Space",
-                            dropdown(
-                                label,
-                                placeholder,
-                                Length::Fill,
-                                DROPDOWN_MENU_WIDTH,
-                                FxPresets::reverb()
-                                    .into_iter()
-                                    .map(|p| {
-                                        MenuItem::new(
-                                            p.name,
-                                            set.committed(TrackFx {
-                                                reverb: p.reverb,
-                                                ..f.clone()
-                                            }),
-                                        )
-                                        .selected(current == Some(p.name))
-                                    })
-                                    .collect(),
-                            ),
-                            "",
-                        )
-                    },
+                    space_row(f, set, self.kept_spaces),
                     slider(
                         "Size",
                         f.reverb.room_size,
@@ -836,22 +822,44 @@ impl<'a> FxPanel<'a> {
 /// Its pop-up reads the preset the chain is, else [`CUSTOM`], and its menu
 /// checks that preset, as the Output and Interpretation menus check theirs;
 /// a hairline closes the inspector's identity block under it.
-fn preset_row<'a>(fx: &TrackFx, set: &Setter) -> Element<'a, Message> {
-    let current = current_preset(fx);
-    let items = FxPresets::vocal()
-        .into_iter()
-        .map(|p| {
-            MenuItem::new(
-                p.name,
-                set.committed(TrackFx {
-                    order: fx.order.clone(),
-                    ..p.fx
-                }),
-            )
-            .subtitle(Some(p.description.to_string()))
-            .selected(current == Some(p.name))
+///
+/// A chain of the user's own is kept as it is replaced, and is an item of
+/// the menu from then on (`kept`, before the presets): a preset took the
+/// place of a chain tuned by hand for good, one click on a menu to look
+/// through.
+fn preset_row<'a>(fx: &TrackFx, set: &Setter, kept: &[TrackFx]) -> Element<'a, Message> {
+    let preset = current_preset(fx);
+    let own = kept.iter().position(|k| same_chain(k, fx));
+    // A chain nothing else brings back goes with whatever is picked.
+    let keep = (preset.is_none() && own.is_none()).then(|| Message::KeepChain {
+        id: set.id.clone(),
+        fx: fx.clone(),
+    });
+    let pick = |fx: TrackFx| keep.iter().cloned().chain(set.committed(fx)).collect();
+    let mut items: Vec<MenuItem<Message>> = kept
+        .iter()
+        .enumerate()
+        .map(|(i, k)| {
+            MenuItem::new(custom_name(i), pick(k.clone()))
+                .subtitle(Some(KEPT_CHAIN.to_string()))
+                .selected(own == Some(i))
         })
         .collect();
+    items.extend(FxPresets::vocal().into_iter().enumerate().map(|(i, p)| {
+        let fx = TrackFx {
+            order: fx.order.clone(),
+            ..p.fx
+        };
+        let mut item = MenuItem::new(p.name, pick(fx))
+            .subtitle(Some(p.description.to_string()))
+            .selected(preset == Some(p.name));
+        item.divider = i == 0 && !kept.is_empty();
+        item
+    }));
+    let label = match preset {
+        Some(name) => name.to_string(),
+        None => custom_name(own.unwrap_or(kept.len())),
+    };
     let row = row![
         studio_text("Preset")
             .size(type_scale::LABEL)
@@ -859,8 +867,8 @@ fn preset_row<'a>(fx: &TrackFx, set: &Setter) -> Element<'a, Message> {
             .color(Studio::TEXT_SECONDARY),
         Space::new().width(Length::Fill),
         dropdown(
-            current.unwrap_or(CUSTOM),
-            current.is_none(),
+            &label,
+            preset.is_none() && own.is_none(),
             Length::Fixed(PRESET_POPUP_WIDTH),
             PRESET_MENU_WIDTH,
             items,
@@ -882,10 +890,72 @@ fn preset_row<'a>(fx: &TrackFx, set: &Setter) -> Element<'a, Message> {
     .into()
 }
 
+/// Whether two chains sound the same but for their plugin order, which is
+/// the user's whatever the chain ([`preset_row`]).
+pub fn same_chain(a: &TrackFx, b: &TrackFx) -> bool {
+    *a == TrackFx {
+        order: a.order.clone(),
+        ..b.clone()
+    }
+}
+
 /// The preset pop-up's text for a chain no preset is, and the Space
 /// pop-up's for a reverb no space is. (The preset's read "None", which is
 /// no item of its menu, as soon as an effect was switched on.)
 pub const CUSTOM: &str = "Custom";
+
+/// The name of the `i`-th (0 first) of the settings of the user's own a
+/// menu goes back to: "Custom", "Custom 2"….
+fn custom_name(i: usize) -> String {
+    match i {
+        0 => CUSTOM.to_string(),
+        i => format!("{CUSTOM} {}", i + 1),
+    }
+}
+
+/// What the menu says of a chain it goes back to.
+const KEPT_CHAIN: &str = "Your own settings, kept until you leave this song.";
+
+/// The reverb's "Space" row: like [`preset_row`], with the reverbs of the
+/// user's own a space replaced (`kept`) before the spaces.
+fn space_row<'a>(fx: &TrackFx, set: &Setter, kept: &[ReverbSettings]) -> Element<'a, Message> {
+    let space = current_space(&fx.reverb);
+    let own = kept.iter().position(|k| *k == fx.reverb);
+    let (label, placeholder) = space_label(&fx.reverb, kept);
+    // The untouched defaults are nobody's work.
+    let keep = (label != NO_SPACE && placeholder).then(|| Message::KeepSpace {
+        id: set.id.clone(),
+        reverb: fx.reverb,
+    });
+    let pick = |reverb: ReverbSettings| {
+        let fx = TrackFx {
+            reverb,
+            ..fx.clone()
+        };
+        keep.iter().cloned().chain(set.committed(fx)).collect()
+    };
+    let mut items: Vec<MenuItem<Message>> = kept
+        .iter()
+        .enumerate()
+        .map(|(i, k)| MenuItem::new(custom_name(i), pick(*k)).selected(own == Some(i)))
+        .collect();
+    items.extend(FxPresets::reverb().into_iter().enumerate().map(|(i, p)| {
+        let mut item = MenuItem::new(p.name, pick(p.reverb)).selected(space == Some(p.name));
+        item.divider = i == 0 && !kept.is_empty();
+        item
+    }));
+    parameter_row(
+        "Space",
+        dropdown(
+            &label,
+            placeholder,
+            Length::Fill,
+            DROPDOWN_MENU_WIDTH,
+            items,
+        ),
+        "",
+    )
+}
 
 /// The Space pop-up's text before any space is chosen.
 pub const NO_SPACE: &str = "Space…";
@@ -900,13 +970,16 @@ pub fn current_space(reverb: &ReverbSettings) -> Option<&'static str> {
 
 /// The Space pop-up's text and whether it is a placeholder: the space the
 /// reverb is; [`NO_SPACE`] while it holds its untouched defaults (no space
-/// chosen yet); else [`CUSTOM`], its values edited off every space. (It read
-/// "Space…" whatever was chosen.)
-pub fn space_label(reverb: &ReverbSettings) -> (&'static str, bool) {
-    match current_space(reverb) {
-        Some(name) => (name, false),
-        None if *reverb == ReverbSettings::DEFAULT => (NO_SPACE, true),
-        None => (CUSTOM, true),
+/// chosen yet); else [`CUSTOM`], its values edited off every space, or the
+/// one of the `kept` ones it is. (It read "Space…" whatever was chosen.)
+pub fn space_label(reverb: &ReverbSettings, kept: &[ReverbSettings]) -> (String, bool) {
+    if let Some(name) = current_space(reverb) {
+        return (name.to_string(), false);
+    }
+    match kept.iter().position(|k| k == reverb) {
+        Some(i) => (custom_name(i), false),
+        None if *reverb == ReverbSettings::DEFAULT => (NO_SPACE.to_string(), true),
+        None => (custom_name(kept.len()), true),
     }
 }
 
@@ -920,14 +993,14 @@ const DROPDOWN_MENU_WIDTH: f32 = 184.0;
 /// `_Dropdown`: a pop-up button reading `label` (a placeholder in
 /// `TEXT_SECONDARY`), opening a studio menu of `items` just below it.
 fn dropdown<'a>(
-    label: &'static str,
+    label: &str,
     placeholder: bool,
     width: Length,
     menu_width: f32,
     items: Vec<MenuItem<Message>>,
 ) -> Element<'a, Message> {
     PopupMenu::new(
-        popup_face(label, placeholder, width),
+        popup_face(label.to_string(), placeholder, width),
         items,
         menu_width,
         Opens::BelowOnTap,

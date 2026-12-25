@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use vocara_model::models::audio_fx::TrackSend;
 use vocara_model::models::audio_track::{AudioTrack, AudioTrackKind};
+use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::practice_note::PracticeNote;
 use vocara_model::models::song_practice::{timeline_for, SongPractice};
 use vocara_model::models::technique_marker::TechniqueMarker;
@@ -70,29 +72,81 @@ fn paths(p: &SongPractice) -> Vec<String> {
 
 // --- Imports kept consistent ---------------------------------------------------------
 
+// Back during a drop of several files left the ones still to come out
+// without a word. A page reopened on the song waits for them now, as for any
+// save.
 #[test]
-fn a_screen_already_gone_imports_nothing_more() {
-    // A drop of several files carried on importing after Back.
+fn a_screen_already_gone_still_imports_what_it_was_given() {
     let (f, mut s) = Fixture::open(Setup::default());
     let before = f.repo.stored().vocal_tracks.len();
     s.vm.dispose();
-    let a = s.call(|vm| vm.add_vocal_take("/src/late.wav"));
-    let b = s.call(|vm| vm.add_accompaniment("/src/late.wav"));
-    let c = s.call(|vm| vm.add_reference("/src/late.wav"));
-    let d = s.call(|vm| vm.add_clip_to_take("single", "/src/late.wav", None));
+    let take = s.call(|vm| vm.add_vocal_take("/src/late.wav"));
     s.settle();
-    for call in [a, b, c] {
-        assert_eq!(s.reply(call), Some(&Reply::Done(call)));
+    let backing = s.call(|vm| vm.add_accompaniment("/src/late.wav"));
+    s.settle();
+    let original = s.call(|vm| vm.add_reference("/src/late.wav"));
+    s.settle();
+    for call in [take, backing, original] {
+        assert_eq!(s.reply(call), Some(&Reply::Imported { call, landed: true }));
     }
+    let clip = s.call(|vm| vm.add_clip_to_take("single", "/src/late.wav", Some(4000)));
+    s.settle();
     assert_eq!(
-        s.reply(d),
+        s.reply(clip),
         Some(&Reply::ClipAdded {
-            call: d,
-            end_ms: None
+            call: clip,
+            end_ms: Some(5000)
         })
     );
-    assert_eq!(f.files.imports.load(Ordering::SeqCst), 0);
-    assert_eq!(f.repo.stored().vocal_tracks.len(), before);
+    let stored = f.repo.stored();
+    assert_eq!(stored.vocal_tracks.len(), before + 1);
+    assert_eq!(stored.vocal_tracks[0].clips.len(), 2);
+    assert!(stored.accompaniment.is_some() && stored.reference.is_some());
+    assert!(!f.finalizer.has_active());
+}
+
+// The song deleted on Home while the page it was closed on still imports: no
+// more files go into it, and nobody is told of a loss they asked for.
+#[test]
+fn a_closed_page_of_a_deleted_song_stops_without_a_word() {
+    let (f, mut s) = Fixture::open(Setup::default());
+    s.vm.dispose();
+    f.repo.s().deleted = true;
+    let first = s.call(|vm| vm.add_vocal_take("/src/a.wav"));
+    s.settle();
+    assert_eq!(
+        s.reply(first),
+        Some(&Reply::Imported {
+            call: first,
+            landed: false
+        })
+    );
+    assert!(s.vm.deleted());
+    assert_eq!(f.repo.s().saves_started, 1, "not tried again");
+    let _ = s.call(|vm| vm.add_vocal_take("/src/b.wav"));
+    s.settle();
+    assert_eq!(f.files.imports.load(Ordering::SeqCst), 1);
+    assert_eq!(s.failures, Vec::<String>::new());
+    assert!(!s.vm.has_work_in_flight());
+}
+
+// A quit waited for an import's save alone: in the seconds before it, while
+// the file was copied, converted and analyzed, the app exited and the file
+// was not in the song.
+#[test]
+fn a_quit_waits_for_an_import_from_its_start() {
+    let gate = Gate::new();
+    let (f, mut s) = Fixture::open(Setup {
+        analyze: gated_analyze(&gate),
+        ..Setup::default()
+    });
+    assert!(!f.finalizer.has_active());
+    let call = s.call(|vm| vm.add_vocal_take("/src/guide.wav"));
+    assert!(f.finalizer.has_active());
+    gate.open();
+    s.await_reply(call);
+    s.settle();
+    assert!(!f.finalizer.has_active());
 }
 
 #[test]
@@ -493,7 +547,7 @@ fn an_editor_still_edits_and_deletes_the_moved_note_after_a_merge() {
     });
     s.act(|vm| vm.merge_track_down("top"));
     s.settle();
-    s.act(|vm| vm.update_note_content("bottom", "n1", "sharp here"));
+    s.call(|vm| vm.update_note_content("bottom", "n1", "sharp here"));
     s.act(|vm| vm.delete_note("bottom", "n2"));
     s.act(|vm| vm.delete_technique_marker("bottom", "m1"));
     s.settle();
@@ -503,6 +557,54 @@ fn an_editor_still_edits_and_deletes_the_moved_note_after_a_merge() {
     let contents: Vec<&str> = merged.notes.iter().map(|n| n.content.as_str()).collect();
     assert_eq!(contents, ["sharp here"]);
     assert!(merged.technique_markers.is_empty());
+}
+
+// The note editor or the technique picker opened on the lower take, which was
+// then merged into the one above: what they added went to a take that was
+// gone, and so nowhere, without a word.
+#[test]
+fn what_an_editor_adds_after_a_merge_goes_to_the_merged_take() {
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(mergeable_takes())),
+        ..Setup::default()
+    });
+    s.act(|vm| vm.merge_track_down("top"));
+    s.settle();
+    s.call(|vm| vm.add_note("bottom", 1200, None, "breathe"));
+    s.act(|vm| vm.add_technique("bottom", "tq1", "Vibrato", 1300, None));
+    s.settle();
+    let stored = f.repo.stored();
+    assert_eq!(stored.vocal_tracks.len(), 1);
+    let top = &stored.vocal_tracks[0];
+    assert_eq!(top.id, "top");
+    let notes: Vec<_> = top
+        .notes
+        .iter()
+        .map(|n| (n.position_ms, n.content.as_str()))
+        .collect();
+    assert_eq!(notes, [(1200, "breathe")]);
+    assert_eq!(top.technique_markers.len(), 1);
+    assert_eq!(top.technique_markers[0].position_ms, 1300);
+}
+
+// A merge whose save failed gives the lower take back: what is added to it
+// stays with it.
+#[test]
+fn what_an_editor_adds_after_a_failed_merge_stays_on_its_take() {
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(mergeable_takes())),
+        ..Setup::default()
+    });
+    f.repo.s().fail_saves = true;
+    s.act(|vm| vm.merge_track_down("top"));
+    s.settle();
+    f.repo.s().fail_saves = false;
+    s.call(|vm| vm.add_note("bottom", 1200, None, "breathe"));
+    s.settle();
+    let stored = f.repo.stored();
+    assert_eq!(stored.vocal_tracks.len(), 2);
+    assert!(stored.vocal_tracks[0].notes.is_empty());
+    assert_eq!(stored.vocal_tracks[1].notes[0].content, "breathe");
 }
 
 #[test]
@@ -516,8 +618,8 @@ fn an_editor_still_edits_the_moved_note_after_a_split() {
     set_position(&mut s, 500);
     s.act(|vm| vm.split_track_at_playhead("single"));
     s.settle();
-    s.act(|vm| vm.update_note_content("single", "n2", "sharp here"));
-    s.act(|vm| vm.update_note_content("single", "n1", "held"));
+    s.call(|vm| vm.update_note_content("single", "n2", "sharp here"));
+    s.call(|vm| vm.update_note_content("single", "n1", "held"));
     s.settle();
     let stored = f.repo.stored();
     assert_eq!(stored.vocal_tracks.len(), 2);
@@ -607,7 +709,7 @@ fn a_note_in_silence_a_clip_was_dropped_over_stays_when_the_clip_goes_back() {
         practice: seed_practice(Some(vec![lane])),
         ..Setup::default()
     });
-    s.act(|vm| vm.add_note("lane", 2000, None, "after"));
+    s.call(|vm| vm.add_note("lane", 2000, None, "after"));
     s.settle();
     let after_id = s.track("lane").notes[1].id.clone();
     drag(&mut s, "lane", "c", 1500);
@@ -1098,7 +1200,7 @@ fn content_reaching_into_the_tail_grows_the_timeline_by_a_tail() {
         ..Setup::default()
     });
     assert_eq!(s.practice().timeline_duration_ms, 8000);
-    s.act(|vm| vm.add_note("lane", 7900, None, "at the end"));
+    s.call(|vm| vm.add_note("lane", 7900, None, "at the end"));
     s.settle();
     assert_eq!(s.practice().timeline_duration_ms, 7900 + 2000);
     assert_eq!(
@@ -2117,27 +2219,297 @@ fn split_puts_the_surviving_half_in_a_new_clip_row_selection_following() {
 }
 
 #[test]
-fn the_bottom_takes_notes_follow_its_audio_in_the_joined_file() {
-    // The shift was the top clip's stored length, which a clip measured by an
-    // earlier build holds up to 10 ms short of its audio.
+fn halves_an_earlier_build_measured_short_are_joined_with_their_notes_where_they_were() {
+    // An earlier build stored a clip up to 10 ms short of its audio, so its
+    // split's halves read as 4 ms apart here: still one take, cut in two.
     let dir = tempfile::tempdir().expect("a temp dir");
     let top_wav = dir.path().join("top.wav");
     let silence = vec![0.0f64; 59232]; // 1234 ms at 48 kHz
     std::fs::write(&top_wav, write_wav_mono(&silence, 48000)).expect("the top take");
-    let mut takes = mergeable_takes();
-    takes[0].clips[0].audio_file_path = top_wav.to_string_lossy().into_owned();
-    takes[0].clips[0].duration_ms = 1230;
-    takes[1].notes = vec![note("n", 100, None)];
-    let (_f, mut s) = Fixture::open(Setup {
-        practice: seed_practice(Some(takes)),
+    for (apart, clips) in [(1234, 1), (1235, 2)] {
+        let mut takes = mergeable_takes();
+        takes[0].clips[0].audio_file_path = top_wav.to_string_lossy().into_owned();
+        takes[0].clips[0].duration_ms = 1230;
+        takes[1].clips[0].start_ms = apart;
+        takes[1].notes = vec![note("n", 1334, None)];
+        let (_f, mut s) = Fixture::open(Setup {
+            practice: seed_practice(Some(takes)),
+            ..Setup::default()
+        });
+        s.act(|vm| vm.merge_track_down("top"));
+        s.settle();
+        let merged = &s.practice().vocal_tracks;
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].clips.len(), clips, "{apart}");
+        assert_eq!(merged[0].notes.len(), 1);
+        assert_eq!(merged[0].notes[0].position_ms, 1334, "{apart}");
+    }
+}
+
+#[test]
+fn a_merge_keeps_every_clip_and_mark_at_its_time() {
+    // Two takes over the same backing, a phrase apart: their files were
+    // joined end to end, so the second sounded after the first instead of
+    // where it was sung, and the originals were given up.
+    let mut top = take("top", "Top", "/pool/top.wav");
+    top.notes = vec![note("t", 600, None)];
+    let mut bottom = take("bottom", "Bottom", "/pool/bottom.wav");
+    bottom.clips[0].start_ms = 5000;
+    bottom.clips[0].waveform_peaks = vec![0.25, 0.5];
+    bottom.notes = vec![note("b", 5200, Some(5900)), note("early", 300, None)];
+    bottom.technique_markers = vec![marker("m", 5500)];
+    let third = take("third", "Third", "/pool/third.wav");
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![top, bottom, third])),
         ..Setup::default()
     });
     s.act(|vm| vm.merge_track_down("top"));
     s.settle();
-    let merged = &s.practice().vocal_tracks;
-    assert_eq!(merged.len(), 1);
-    assert_eq!(merged[0].notes.len(), 1);
-    assert_eq!(merged[0].notes[0].position_ms, 1334);
+    assert_eq!(f.events(), ["save"], "no file made, none deleted");
+    assert_eq!(s.toasts, ["Takes merged."]);
+    assert!(!s.vm.busy());
+    let stored = f.repo.stored();
+    let ids: Vec<&str> = stored.vocal_tracks.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids, ["top", "third"]);
+    let merged = &stored.vocal_tracks[0];
+    let placed: Vec<(&str, i64, i64)> = merged
+        .clips
+        .iter()
+        .map(|c| (c.audio_file_path.as_str(), c.start_ms, c.duration_ms))
+        .collect();
+    assert_eq!(
+        placed,
+        [("/pool/top.wav", 0, 1000), ("/pool/bottom.wav", 5000, 1000)]
+    );
+    assert_eq!(merged.clips[1].waveform_peaks, [0.25, 0.5]);
+    assert_ne!(merged.clips[1].id, "bottom-c0", "a row of its own");
+    let notes: Vec<(&str, i64, Option<i64>)> = merged
+        .notes
+        .iter()
+        .map(|n| (n.content.as_str(), n.position_ms, n.end_ms))
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            ("early", 300, None),
+            ("t", 600, None),
+            ("b", 5200, Some(5900))
+        ]
+    );
+    assert_eq!(merged.technique_markers.len(), 1);
+    assert_eq!(merged.technique_markers[0].position_ms, 5500);
+    // And it plays both.
+    let playing = guard(&f.engine.last_paths).clone();
+    assert_eq!(
+        playing,
+        ["/pool/top.wav", "/pool/bottom.wav", "/pool/third.wav"]
+    );
+}
+
+#[test]
+fn takes_of_several_clips_merge_and_each_mark_stays_its_clips() {
+    // The phrase sung again over the lower take (`punch`, over `orig`): its
+    // notes and the original's stay apart in the merged lane.
+    let bottom = AudioTrack {
+        clips: vec![
+            clip("orig", "/pool/o.wav", 2000, 3000),
+            clip("punch", "/pool/p.wav", 3000, 1000),
+        ],
+        notes: vec![note("under", 3500, None), note("on-punch", 3700, None)],
+        ..AudioTrack::new("bottom", AudioTrackKind::Vocal, "Take 2", at())
+    };
+    let top = AudioTrack {
+        clips: vec![
+            clip("a", "/pool/a.wav", 0, 900),
+            clip("z", "/pool/z.wav", 6000, 900),
+        ],
+        ..AudioTrack::new("top", AudioTrackKind::Vocal, "Take 1", at())
+    };
+    let owners = Arc::new(NoteOwnerStore::new(Arc::new(MemoryStorage::default())));
+    let kept = serde_json::json!({
+        "notes": [{"track": "bottom", "mark": "under", "clip": "orig"}],
+        "markers": [],
+    });
+    let serde_json::Value::Object(kept) = kept else {
+        unreachable!()
+    };
+    owners.keep("p1", kept);
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(vec![top, bottom])),
+        note_owners: Some(owners),
+        ..Setup::default()
+    });
+    s.act(|vm| vm.merge_track_down("top"));
+    s.settle();
+    let merged = s.track("top");
+    let paths: Vec<&str> = merged
+        .clips
+        .iter()
+        .map(|c| c.audio_file_path.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        ["/pool/a.wav", "/pool/z.wav", "/pool/o.wav", "/pool/p.wav"],
+        "the phrase still over the take it was sung over"
+    );
+    let punch = merged.clips[3].id.clone();
+    s.act(|vm| vm.delete_clip("top", &punch));
+    s.settle();
+    let stored = f.repo.stored();
+    let left: Vec<&str> = stored.vocal_tracks[0]
+        .notes
+        .iter()
+        .map(|n| n.content.as_str())
+        .collect();
+    assert_eq!(left, ["under"], "the original's note, not the phrase's");
+}
+
+#[test]
+fn takes_that_overlap_are_not_merged_and_it_says_why() {
+    // At once, or by a millisecond on either side.
+    for start in [1000, 1999, 1] {
+        let mut takes = mergeable_takes();
+        takes[0].clips[0].start_ms = 1000;
+        takes[1].clips[0].start_ms = start;
+        let (f, mut s) = Fixture::open(Setup {
+            practice: seed_practice(Some(takes)),
+            ..Setup::default()
+        });
+        let before = f.repo.stored();
+        s.act(|vm| vm.merge_track_down("top"));
+        s.settle();
+        assert_eq!(
+            s.toasts,
+            [
+                "These takes overlap at 00:01, and a lane plays only one clip at a time. Move or \
+                 delete a clip so that they no longer overlap, then merge them."
+            ]
+        );
+        assert!(f.events().is_empty(), "nothing saved, nothing deleted");
+        assert_eq!(s.practice().vocal_tracks, before.vocal_tracks);
+        assert!(!s.vm.busy());
+    }
+}
+
+#[test]
+fn touching_takes_of_two_formats_stay_two_clips_not_re_encoded() {
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(mergeable_takes())),
+        ..Setup::default()
+    });
+    *guard(&f.edits.formats_differ) = true;
+    s.act(|vm| vm.merge_track_down("top"));
+    s.settle();
+    assert_eq!(f.events(), ["save"]);
+    assert_eq!(
+        paths(&f.repo.stored()),
+        ["/pool/top.wav", "/pool/bottom.wav"]
+    );
+    assert_eq!(s.practice().vocal_tracks.len(), 1);
+}
+
+#[test]
+fn a_merge_whose_save_fails_leaves_both_takes_and_the_selection_as_they_were() {
+    let mut takes = mergeable_takes();
+    takes[1].clips[0].start_ms = 3000;
+    takes[1].notes = vec![note("n", 3100, None)];
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(takes)),
+        ..Setup::default()
+    });
+    s.act(|vm| vm.select_clip("bottom", "bottom-c0"));
+    f.repo.s().fail_saves = true;
+    s.act(|vm| vm.merge_track_down("top"));
+    s.settle();
+    f.repo.s().fail_saves = false;
+    assert_eq!(f.events(), ["save-failed"], "no file goes");
+    assert_eq!(s.practice().vocal_tracks.len(), 2);
+    assert_eq!(s.vm.selected_track_id(), Some("bottom"));
+    assert_eq!(s.vm.selected_clip_id(), Some("bottom-c0"));
+    // The note is found where it is again.
+    s.call(|vm| vm.update_note_content("bottom", "n", "sharp here"));
+    s.settle();
+    assert_eq!(
+        f.repo.stored().vocal_tracks[1].notes[0].content,
+        "sharp here"
+    );
+}
+
+#[test]
+fn a_merge_asks_first_only_where_the_lower_takes_mix_would_go() {
+    let open = |change: &dyn Fn(&mut AudioTrack)| {
+        let mut takes = mergeable_takes();
+        change(&mut takes[1]);
+        let practice = SongPractice {
+            fx_buses: vec![Arc::new(FxBus::new("verb", "Verb", TrackFx::flat()))],
+            ..seed_practice(Some(takes))
+        };
+        Fixture::open(Setup {
+            practice,
+            ..Setup::default()
+        })
+        .1
+    };
+    let tuned = TrackFx {
+        comp_on: true,
+        ..TrackFx::flat()
+    };
+    // The same mix, however it is written: a flat chain is no chain, and an
+    // output or a send to a bus that is gone is none.
+    let same: [&dyn Fn(&mut AudioTrack); 4] = [
+        &|_| {},
+        &|t| t.fx = Some(TrackFx::flat()),
+        &|t| t.bus_id = Some("gone".into()),
+        &|t| t.sends = vec![TrackSend::new("gone", -3.0)],
+    ];
+    for change in same {
+        assert_eq!(open(change).vm.merge_question("top"), None);
+    }
+    let differs: [&dyn Fn(&mut AudioTrack); 7] = [
+        &|t| t.volume = 0.5,
+        &|t| t.pan = -0.2,
+        &|t| t.muted = true,
+        &|t| t.soloed = true,
+        &|t| t.fx = Some(tuned.clone()),
+        &|t| t.bus_id = Some("verb".into()),
+        &|t| t.sends = vec![TrackSend::new("verb", -3.0)],
+    ];
+    for change in differs {
+        let question = open(change).vm.merge_question("top").expect("asked");
+        assert_eq!(
+            (question.bottom_name.as_str(), question.top_name.as_str()),
+            ("Bottom", "Top")
+        );
+    }
+    // Refused anyway, it is not asked.
+    let s = open(&|t| {
+        t.volume = 0.5;
+        t.clips[0].start_ms = 500;
+    });
+    assert_eq!(s.vm.merge_question("top"), None);
+}
+
+#[test]
+fn a_merge_asked_about_two_takes_does_not_take_a_third() {
+    let mut takes = mergeable_takes();
+    takes[1].volume = 0.5;
+    let mut third = take("third", "Third", "/pool/third.wav");
+    third.clips[0].start_ms = 4000;
+    takes.push(third);
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(takes)),
+        ..Setup::default()
+    });
+    let asked = s.vm.merge_question("top").expect("asked");
+    s.act(|vm| vm.delete_track("bottom"));
+    s.settle();
+    s.act(|vm| vm.merge_asked(&asked));
+    s.settle();
+    assert_eq!(
+        s.toasts,
+        ["The takes have changed since. Nothing was merged."]
+    );
+    assert_eq!(f.repo.stored().vocal_tracks.len(), 2);
 }
 
 #[test]
@@ -2166,7 +2538,7 @@ fn a_rename_and_a_note_landing_during_a_split_survive_it() {
     set_position(&mut s, 500);
     s.act(|vm| vm.split_track_at_playhead("single"));
     s.act(|vm| vm.rename_track("single", "Renamed"));
-    s.act(|vm| vm.add_note("single", 100, None, "mid-split"));
+    s.call(|vm| vm.add_note("single", 100, None, "mid-split"));
     s.pump_until(|_| f.repo.s().save_no >= 2);
     gate.open();
     s.settle();
@@ -2179,7 +2551,7 @@ fn a_rename_and_a_note_landing_during_a_split_survive_it() {
 #[test]
 fn a_notes_text_saved_from_the_copy_its_editor_opened_with_keeps_the_clamp_a_split_gave_it() {
     let (_f, mut s) = Fixture::open(Setup::default());
-    s.act(|vm| vm.add_note("single", 100, Some(900), "range"));
+    s.call(|vm| vm.add_note("single", 100, Some(900), "range"));
     s.settle();
     let opened = s.track("single").notes[0].clone(); // what the editor holds
     set_position(&mut s, 500);
@@ -2190,7 +2562,7 @@ fn a_notes_text_saved_from_the_copy_its_editor_opened_with_keeps_the_clamp_a_spl
     let clamped = notes[0].clone();
     assert_ne!(clamped.end_ms, Some(900), "precondition: split clamped");
 
-    s.act(|vm| vm.update_note_content("single", &opened.id, "edited"));
+    s.call(|vm| vm.update_note_content("single", &opened.id, "edited"));
     s.settle();
     let notes = s.track("single").notes.clone();
     assert_eq!(notes.len(), 1);
@@ -2209,7 +2581,7 @@ fn a_rename_and_a_note_landing_during_a_merge_survive_it() {
     });
     s.act(|vm| vm.merge_track_down("top"));
     s.act(|vm| vm.rename_track("top", "Renamed"));
-    s.act(|vm| vm.add_note("bottom", 100, None, "on the bottom"));
+    s.call(|vm| vm.add_note("bottom", 1100, None, "on the bottom"));
     s.pump_until(|_| f.repo.s().save_no >= 2);
     gate.open();
     s.settle();
@@ -2217,10 +2589,7 @@ fn a_rename_and_a_note_landing_during_a_merge_survive_it() {
     assert_eq!(merged.display_name, "Renamed");
     assert_eq!(merged.notes.len(), 1);
     assert_eq!(merged.notes[0].content, "on the bottom");
-    assert_eq!(
-        merged.notes[0].position_ms, 1100,
-        "shifted onto the joined audio"
-    );
+    assert_eq!(merged.notes[0].position_ms, 1100, "at its time");
 }
 
 // --- Duplicates and imports on failed saves -----------------------------------------

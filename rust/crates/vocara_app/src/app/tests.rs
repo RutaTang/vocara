@@ -274,6 +274,7 @@ fn open_confirm(app: &mut App, title: &str) {
         PageUpdate {
             task: Task::none(),
             navigation: None,
+            failed: Vec::new(),
             dialog: Some(PendingDialog {
                 page,
                 dialog: ConfirmDialog::new(title).into(),
@@ -687,6 +688,7 @@ fn open_prompt(app: &mut App) -> Task<Message> {
         PageUpdate {
             task: Task::none(),
             navigation: None,
+            failed: Vec::new(),
             dialog: Some(PendingDialog {
                 page,
                 dialog: StudioPrompt::new("Rename take").initial("Take 3").into(),
@@ -814,6 +816,7 @@ fn ask_noted(
         PageUpdate {
             task: Task::none(),
             navigation: None,
+            failed: Vec::new(),
             dialog: Some(PendingDialog {
                 page,
                 dialog: dialog.into(),

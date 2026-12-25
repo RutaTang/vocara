@@ -489,7 +489,7 @@ impl SongPracticeRepositoryDrift {
         // journaled for a save that then failed.
         if let Some(parent) = self.db.find::<PracticeRow>(&practice.id)? {
             if parent.deleted_at.is_some() {
-                return Err(Error::State(format!(
+                return Err(Error::Deleted(format!(
                     "practice {} is deleted; refusing to save over it",
                     practice.id
                 )));
@@ -638,7 +638,7 @@ impl SongPracticeRepositoryDrift {
             // (the transaction rolls back, no children are written) so the
             // caller surfaces an error, like the pre-upsert-revive PK
             // failure.
-            return Err(Error::State(format!(
+            return Err(Error::Deleted(format!(
                 "practice {} is deleted; refusing to save over it",
                 p.id
             )));

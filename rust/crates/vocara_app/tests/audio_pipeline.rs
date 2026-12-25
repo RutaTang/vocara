@@ -123,7 +123,7 @@ impl Rig {
                 Effect::AnalysisMicPermission => self.vm.analysis_mic_permission_answered(false),
                 Effect::MonitorMicPermission => self.vm.monitor_permission_answered(false),
                 Effect::LaneHealRetry { .. } => Vec::new(),
-                Effect::Toast(message) => {
+                Effect::Toast(message) | Effect::Failed(message) => {
                     self.toasts.push(message);
                     Vec::new()
                 }
@@ -136,8 +136,11 @@ impl Rig {
                 | Effect::RecordingWork(_)
                 | Effect::FinalizeTake(..)
                 | Effect::FinalizeRetry { .. }
+                | Effect::SaveRetry { .. }
                 | Effect::InterpretationsCleanUp(..) => {
-                    panic!("the pipeline records nothing and edits no interpretation")
+                    panic!(
+                        "the pipeline records nothing, edits no interpretation and leaves no page"
+                    )
                 }
             };
             self.queue.extend(next);
@@ -151,15 +154,11 @@ impl Rig {
     }
 }
 
-#[test]
-fn import_waveform_analysis_and_multi_track_playback_pipeline() {
-    let tmp = tempfile::tempdir().unwrap();
-    let wav_path = write_sine_wav(&tmp.path().join("tone.wav"), 1);
-
-    let storage = Arc::new(LocalStorageService::with_root(tmp.path().join("app")));
-    let persistence = Persistence::memory().unwrap();
+/// The song screen's view model on a new practice in `persistence`'s store,
+/// its files under `root`, loaded.
+fn open(persistence: &Persistence, root: &Path) -> (Rig, String) {
+    let storage = Arc::new(LocalStorageService::with_root(root.join("app")));
     let repo = persistence.song_repo().clone();
-
     let practice_id = repo.create_practice("Pipeline test").unwrap().id;
 
     // Fire-and-forget load, matching the production wiring (the view model
@@ -168,7 +167,7 @@ fn import_waveform_analysis_and_multi_track_playback_pipeline() {
     app_settings.load();
 
     let deps = Deps {
-        repository: repo.clone() as Arc<dyn SongPracticeRepository>,
+        repository: repo as Arc<dyn SongPracticeRepository>,
         technique_repository: persistence.tech_repo().clone(),
         audio_files: Arc::new(AudioFileService::new(storage.clone())),
         spectrograms: Arc::new(SpectrogramService::new()),
@@ -187,6 +186,16 @@ fn import_waveform_analysis_and_multi_track_playback_pipeline() {
     // Let the initial load settle.
     rig.settle();
     assert!(rig.vm.practice().is_some());
+    (rig, practice_id)
+}
+
+#[test]
+fn import_waveform_analysis_and_multi_track_playback_pipeline() {
+    let tmp = tempfile::tempdir().unwrap();
+    let wav_path = write_sine_wav(&tmp.path().join("tone.wav"), 1);
+    let persistence = Persistence::memory().unwrap();
+    let repo = persistence.song_repo().clone();
+    let (mut rig, practice_id) = open(&persistence, tmp.path());
 
     // Import the generated tone as the accompaniment.
     let started = rig.vm.add_accompaniment(&wav_path.to_string_lossy());
@@ -194,7 +203,10 @@ fn import_waveform_analysis_and_multi_track_playback_pipeline() {
     rig.settle();
     assert!(!rig.vm.busy());
     assert!(
-        rig.replies.contains(&Reply::Done(started.call)),
+        rig.replies.contains(&Reply::Imported {
+            call: started.call,
+            landed: true
+        }),
         "the import answered its caller"
     );
 
@@ -234,7 +246,10 @@ fn import_waveform_analysis_and_multi_track_playback_pipeline() {
     rig.vm.drain_engine_events();
 
     // Pin a note at the playhead on the accompaniment track.
-    rig.call(|vm| vm.add_note_at_playhead(&accompaniment.id, "test note"));
+    rig.call(|vm| {
+        vm.add_note_at_playhead(&accompaniment.id, "test note")
+            .effects
+    });
     let notes = &rig
         .vm
         .practice()
@@ -251,5 +266,92 @@ fn import_waveform_analysis_and_multi_track_playback_pipeline() {
     rig.vm.dispose();
     rig.settle();
     assert!(!rig.vm.has_work_in_flight());
+    let _ = std::fs::remove_dir_all(persistence.assets().root());
+}
+
+/// The samples of a WAV in the canonical layout ([`write_sine_wav`]'s, and
+/// the app's own).
+fn samples(path: &str) -> Vec<u8> {
+    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let data = bytes
+        .windows(4)
+        .position(|w| w == b"data")
+        .expect("a data chunk");
+    bytes[data + 8..].to_vec()
+}
+
+// Over the real files and store: "Merge with take below" gives a split back
+// whole, and puts two takes on one lane without touching their audio.
+#[test]
+fn a_split_merges_back_whole_and_takes_merge_where_they_lie() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sung = write_sine_wav(&tmp.path().join("sung.wav"), 3);
+    let again = write_sine_wav(&tmp.path().join("again.wav"), 2);
+    let persistence = Persistence::memory().unwrap();
+    let repo = persistence.song_repo().clone();
+    let (mut rig, practice_id) = open(&persistence, tmp.path());
+    for path in [&sung, &again] {
+        let started = rig.vm.add_vocal_take(&path.to_string_lossy());
+        rig.take(started.effects);
+        rig.settle();
+    }
+    let practice = repo.get_practice(&practice_id).unwrap();
+    let [first, second] = &practice.vocal_tracks[..] else {
+        panic!("two takes ({:?})", rig.toasts);
+    };
+    let (first, second) = (Arc::clone(first), Arc::clone(second));
+    let whole = first.clips[0].clone();
+    rig.call(|vm| vm.add_note(&first.id, 2_000, None, "after the cut").effects);
+
+    // Split at 1.234 s, then merged: the take as it was, sample for sample.
+    rig.call(|vm| vm.playback_do(|p, _| p.set_position(std::time::Duration::from_millis(1234))));
+    rig.call(|vm| vm.split_track_at_playhead(&first.id));
+    assert_eq!(rig.vm.practice().unwrap().vocal_tracks.len(), 3);
+    rig.call(|vm| vm.merge_track_down(&first.id));
+    let practice = repo.get_practice(&practice_id).unwrap();
+    assert_eq!(practice.vocal_tracks.len(), 2, "{:?}", rig.toasts);
+    let merged = &practice.vocal_tracks[0];
+    assert_eq!(merged.clips.len(), 1);
+    assert_eq!(merged.clips[0].start_ms, whole.start_ms);
+    assert_eq!(merged.clips[0].duration_ms, whole.duration_ms);
+    assert_eq!(merged.clips[0].waveform_peaks, whole.waveform_peaks);
+    assert_eq!(
+        samples(&merged.clips[0].audio_file_path),
+        samples(&whole.audio_file_path)
+    );
+    assert_eq!(merged.notes[0].position_ms, 2_000);
+
+    // The second take, moved to 10 s, merged into the first: both clips
+    // where they were, playing the files they played.
+    let second_clip = second.clips[0].clone();
+    rig.vm
+        .move_clip_start_live(&second.id, &second_clip.id, 10_000);
+    rig.call(|vm| vm.commit_track_move());
+    rig.call(|vm| vm.merge_track_down(&first.id));
+    let practice = repo.get_practice(&practice_id).unwrap();
+    assert_eq!(practice.vocal_tracks.len(), 1, "{:?}", rig.toasts);
+    let lane = &practice.vocal_tracks[0];
+    assert_eq!(lane.clips.len(), 2);
+    assert_eq!(lane.clips[1].start_ms, 10_000);
+    assert_eq!(lane.clips[1].audio_file_path, second_clip.audio_file_path);
+    assert_eq!(lane.clips[1].waveform_peaks, second_clip.waveform_peaks);
+    assert_eq!(
+        samples(&lane.clips[1].audio_file_path),
+        samples(&again.to_string_lossy())
+    );
+    // Home's card draws the lane as the page does: sound at both, nothing
+    // between them.
+    let previews = repo.list_practice_previews().unwrap();
+    let card = previews.iter().find(|p| p.id == practice_id).unwrap();
+    assert_eq!(card.length_ms, practice.opening_timeline_ms());
+    let at = |ms: i64| {
+        let i = ms * i64::try_from(card.peaks.len()).unwrap() / card.length_ms;
+        card.peaks[usize::try_from(i).unwrap()]
+    };
+    assert!(at(1_500) > 0.0 && at(11_000) > 0.0, "both clips drawn");
+    assert_eq!(at(6_500), 0.0, "silent between them");
+
+    rig.vm.dispose();
+    rig.settle();
     let _ = std::fs::remove_dir_all(persistence.assets().root());
 }

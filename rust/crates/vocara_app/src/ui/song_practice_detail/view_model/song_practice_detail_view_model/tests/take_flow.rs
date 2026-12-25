@@ -1380,6 +1380,29 @@ fn a_take_whose_save_fails_twice_says_it_will_be_recovered_at_the_next_launch() 
     );
 }
 
+// Stop, then Back while the take is still landing: the only word of what
+// went wrong with it was dropped with the page, and the user left believing
+// the take safe.
+#[test]
+fn a_take_whose_save_fails_after_back_is_said_all_the_same() {
+    let w = World::new(seed(false));
+    let mic = FakeMic::new(&w.finalizer);
+    let mut s = w.pump_vm(Open::graph(&Graph::new(), &mic));
+    s.select("take1");
+    s.record();
+    w.repo.s().fail_saves = usize::MAX;
+    let gate = w.waveforms.hold(); // the take is being analyzed
+    s.stop();
+    s.vm.dispose();
+    gate.open();
+    s.settle();
+    assert_eq!(
+        s.failures,
+        ["Couldn\u{2019}t save the take. It will be recovered the next time Vocara opens."]
+    );
+    assert!(!w.finalizer.has_active());
+}
+
 #[test]
 fn a_take_whose_save_fails_beside_an_edit_whose_save_fails_too_still_lands_on_its_lane() {
     // The take's save failed while an edit made during it queued a save of
@@ -2015,15 +2038,42 @@ fn split_both_halves_follow_the_dragged_clip() {
     assert_eq!(second.clips[0].start_ms, 800);
 }
 
+/// Two takes whose clips touch, as a split leaves them: `top` at 0–1 s and
+/// `bottom` at 1–2 s.
+fn halves() -> Vec<AudioTrack> {
+    let mut bottom = v1_take("bottom", "Bottom", "/pool/bottom.wav");
+    bottom.clips[0].start_ms = 1000;
+    vec![v1_take("top", "Top", "/pool/top.wav"), bottom]
+}
+
 #[test]
-fn merge_the_merged_clip_sits_where_the_top_clip_was_dragged() {
-    let w = World::new(with_takes(
-        false,
-        vec![
-            v1_take("top", "Top", "/pool/top.wav"),
-            v1_take("bottom", "Bottom", "/pool/bottom.wav"),
-        ],
-    ));
+fn a_merge_puts_a_clip_dragged_meanwhile_where_it_is_now() {
+    // Their files were being joined as the clip moved off: they stay two
+    // clips, and the joined file goes.
+    let w = World::new(with_takes(false, halves()));
+    let mut s = w.pump_vm(Open::default());
+    drag_during(
+        &mut s,
+        &w,
+        |vm| vm.merge_track_down("top"),
+        "bottom",
+        "bottom-c0",
+        3000,
+    );
+    let stored = w.repo.stored();
+    assert_eq!(ids(&stored), ["top"]);
+    let placed: Vec<(&str, i64)> = stored.vocal_tracks[0]
+        .clips
+        .iter()
+        .map(|c| (c.audio_file_path.as_str(), c.start_ms))
+        .collect();
+    assert_eq!(placed, [("/pool/top.wav", 0), ("/pool/bottom.wav", 3000)]);
+    assert!(!s.vm.busy());
+}
+
+#[test]
+fn a_merge_whose_clips_were_dragged_onto_each_other_meanwhile_is_refused() {
+    let w = World::new(with_takes(false, halves()));
     let mut s = w.pump_vm(Open::default());
     drag_during(
         &mut s,
@@ -2034,9 +2084,13 @@ fn merge_the_merged_clip_sits_where_the_top_clip_was_dragged() {
         300,
     );
     let stored = w.repo.stored();
-    assert_eq!(ids(&stored), ["top"]);
-    assert_eq!(stored.vocal_tracks[0].clips.len(), 1);
+    assert_eq!(ids(&stored), ["top", "bottom"], "both as they were");
     assert_eq!(stored.vocal_tracks[0].clips[0].start_ms, 300);
+    assert!(s
+        .toasts
+        .iter()
+        .any(|t| t.starts_with("These takes overlap")));
+    assert!(!s.vm.busy());
 }
 
 #[test]

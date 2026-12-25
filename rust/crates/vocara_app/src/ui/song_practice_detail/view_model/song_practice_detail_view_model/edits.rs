@@ -11,27 +11,37 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
+use vocara_model::models::audio_fx::TrackFx;
 use vocara_model::models::audio_track::{AudioClip, AudioTrack, AudioTrackKind};
 use vocara_model::models::practice_note::PracticeNote;
 use vocara_model::models::song_practice::SongPractice;
 use vocara_model::models::technique_marker::TechniqueMarker;
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::dart_path;
+use vocara_model::util::format::format_clock_ms;
 use vocara_model::util::id::new_id;
 use vocara_model::util::name;
 use vocara_services::audio_exporter::AudioExporter;
+use vocara_services::engine::media::MAX_PLAYBACK_DURATION;
 use vocara_services::source_separation_service::SeparationError;
 use vocara_services::waveform_service::{exact_duration_ms, WaveformResult};
 
 use super::super::playback_controller::PlaybackController;
 use super::super::recording_controller::RecordingOp;
-use super::jobs::{self, Failure, Output, ProgressCell};
+use super::jobs::{self, Failure, JoinedFile, Output, ProgressCell};
 use super::persist::{Pending, SaveKind, SaveThen};
 use super::{
-    clamp_marker_end, clamp_note_end, normalize_marker_range, techniques_marked_at,
-    uncovered_spans, Call, ClipRiders, Effect, JobKind, Reply, SelectionBefore,
-    SongPracticeDetailViewModel, Started,
+    clamp_marker_end, clamp_note_end, clips_overlap_at, normalize_marker_range,
+    techniques_marked_at, uncovered_spans, Call, ClipRiders, Effect, ImportHold, JobKind, Reply,
+    SelectionBefore, SongPracticeDetailViewModel, Started,
 };
+
+/// Said over the note editor when there is nothing left to save its text to.
+const NOTE_GONE: &str = "This note\u{2019}s take, or the note itself, has been deleted.";
+
+/// How much shorter than its audio a clip measured by an earlier build can
+/// be stored ([`exact_duration_ms`]).
+const LENGTH_SLACK_MS: i64 = 20;
 
 // --- Step state -------------------------------------------------------------------
 
@@ -157,17 +167,30 @@ pub(super) struct Split {
 
 /// A merge in flight.
 pub(super) struct Merge {
-    track_id: String,
     top_id: String,
     bottom_id: String,
-    top_clip: AudioClip,
-    bottom_clip: AudioClip,
-    merged: String,
-    merged_clip_id: String,
+    /// The two clips one file is made of, the earlier first; `None` where
+    /// every clip stays a clip of its own.
+    join: Option<(AudioClip, AudioClip)>,
+    /// That file, once written.
+    joined: Option<String>,
+    /// The lower take was selected.
     moved_track: bool,
-    moved_clip: bool,
-    prior_clip: Option<String>,
+    /// The clip selected before, and the one selected in its place where the
+    /// merge gave it a new id.
+    moved_clip: Option<(String, String)>,
     moved_keys: Vec<(String, String)>,
+}
+
+/// What merging a take with the one below it asks first, the two takes'
+/// mixer settings differing (see
+/// [`SongPracticeDetailViewModel::merge_question`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergeQuestion {
+    pub top_id: String,
+    pub top_name: String,
+    pub bottom_id: String,
+    pub bottom_name: String,
 }
 
 /// How a run of deletes treats a failure.
@@ -309,6 +332,40 @@ fn same_audio(source: &AudioTrack, t: &AudioTrack) -> bool {
                 && (a.audio_file_path == b.audio_file_path
                     || (!a.waveform_peaks.is_empty() && a.waveform_peaks == b.waveform_peaks))
         })
+}
+
+/// Whether `b`'s audio would sound different through `a`'s mixer settings:
+/// its volume, pan, mute, solo, effects, output or sends are not `a`'s. A
+/// take with no chain is one with a flat chain, and an output or send to a
+/// bus that is gone is none.
+fn mix_differs(p: &SongPractice, a: &AudioTrack, b: &AudioTrack) -> bool {
+    let live = |id: &str| p.bus_by_id(Some(id)).is_some();
+    let output = |t: &AudioTrack| t.bus_id.clone().filter(|id| live(id));
+    let chain = |t: &AudioTrack| t.fx.clone().unwrap_or_else(TrackFx::flat);
+    let sends = |t: &AudioTrack| {
+        let mut sends = t.sends.clone();
+        sends.retain(|s| live(&s.bus_id));
+        sends.sort_by(|x, y| x.bus_id.cmp(&y.bus_id));
+        sends
+    };
+    (a.volume, a.pan, a.muted, a.soloed) != (b.volume, b.pan, b.muted, b.soloed)
+        || output(a) != output(b)
+        || chain(a) != chain(b)
+        || sends(a) != sends(b)
+}
+
+/// Why the clips of `top` and `bottom` cannot go on one lane as they lie, if
+/// they cannot.
+fn merge_refusal(top: &AudioTrack, bottom: &AudioTrack) -> Option<String> {
+    if top.clips.is_empty() || bottom.clips.is_empty() {
+        return Some("An empty take has no audio to merge.".into());
+    }
+    let at = clips_overlap_at(&top.clips, &bottom.clips)?;
+    Some(format!(
+        "These takes overlap at {}, and a lane plays only one clip at a time. Move or delete a \
+         clip so that they no longer overlap, then merge them.",
+        format_clock_ms(at)
+    ))
 }
 
 fn failure_of(output: &Output) -> Option<Failure> {
@@ -543,13 +600,11 @@ impl SongPracticeDetailViewModel {
             EditStep::MergeSourcesDeleted(merge) => match result {
                 Ok(()) => {
                     self.c.toast("Takes merged.");
-                    self.merge_finished(&merge.track_id, Ok(()));
+                    self.merge_finished(&merge.top_id, Ok(()));
                 }
-                Err(f) => self.merge_finished(&merge.track_id, Err(f)),
+                Err(f) => self.merge_finished(&merge.top_id, Err(f)),
             },
-            EditStep::MergeDiscarded(merge, outcome) => {
-                self.merge_finished(&merge.track_id, outcome)
-            }
+            EditStep::MergeDiscarded(merge, outcome) => self.merge_finished(&merge.top_id, outcome),
             // Anything else ends the edit with what it got.
             _ => self.c.finish_gate(result),
         }
@@ -557,19 +612,33 @@ impl SongPracticeDetailViewModel {
 
     // --- Importing audio ---------------------------------------------------------------
 
-    /// The pre-guard every import shares: `None` to go on, or the reason it
-    /// stops (already said). Not for a screen already gone: a drop of
-    /// several files carried on importing after Back, each file a write a
-    /// reopened screen did not wait for. (One in flight still lands.) No
-    /// concurrent structural edit: a take in flight is part of EVERY
-    /// structural pre-guard: the gate must be free when the stop finalize
-    /// needs it, or the finalize waits behind the edit — and the edit may
-    /// delete or move the very lane the take is landing on.
-    fn import_refused(&mut self) -> bool {
-        if self.c.disposed || self.c.practice.is_none() {
-            return true;
+    /// The pre-guard every import shares. No concurrent structural edit: a
+    /// take in flight is part of EVERY structural pre-guard: the gate must be
+    /// free when the stop finalize needs it, or the finalize waits behind the
+    /// edit — and the edit may delete or move the very lane the take is
+    /// landing on.
+    fn import_refused(&self) -> bool {
+        self.c.practice.is_none()
+            || self.c.deleted
+            || self.busy()
+            || self.is_separating()
+            || self.take_in_flight()
+    }
+
+    /// Whether the practice was deleted under this page, which has closed:
+    /// nothing it does is saved, or missed, any more.
+    pub fn deleted(&self) -> bool {
+        self.c.deleted
+    }
+
+    /// Holds the quit, and lists the practice as landing, for a run of
+    /// imports: from the first to the last, whether the page is still open or
+    /// not.
+    pub fn hold_imports(&self) -> ImportHold {
+        ImportHold {
+            _landing: self.c.finalizer.begin_landing(&self.c.practice_id),
+            _hold: self.c.finalizer.begin_hold(),
         }
-        self.busy() || self.is_separating() || self.take_in_flight()
     }
 
     /// Imports `source_path` as the accompaniment (replacing any existing
@@ -615,14 +684,10 @@ impl SongPracticeDetailViewModel {
     ) -> Started {
         let call = self.next_call();
         let target = self.c.track_by_id(track_id);
-        let refused = self.c.disposed
-            || self.c.practice.is_none()
+        let refused = self.import_refused()
             || target
                 .as_ref()
-                .is_none_or(|t| t.kind != AudioTrackKind::Vocal)
-            || self.busy()
-            || self.is_separating()
-            || self.take_in_flight();
+                .is_none_or(|t| t.kind != AudioTrackKind::Vocal);
         if refused {
             self.c.reply(Reply::ClipAdded { call, end_ms: None });
             return self.started(call);
@@ -648,7 +713,7 @@ impl SongPracticeDetailViewModel {
     fn import(&mut self, kind: ImportKind, source_path: &str) -> Started {
         let call = self.next_call();
         if self.import_refused() {
-            self.c.reply(Reply::Done(call));
+            self.import_reply(&kind, call, None);
             return self.started(call);
         }
         self.start_import(kind, source_path, call);
@@ -706,7 +771,10 @@ impl SongPracticeDetailViewModel {
     fn import_reply(&mut self, kind: &ImportKind, call: Call, end_ms: Option<i64>) {
         match kind {
             ImportKind::Clip { .. } => self.c.reply(Reply::ClipAdded { call, end_ms }),
-            _ => self.c.reply(Reply::Done(call)),
+            _ => self.c.reply(Reply::Imported {
+                call,
+                landed: end_ms.is_some(),
+            }),
         }
     }
 
@@ -834,6 +902,11 @@ impl SongPracticeDetailViewModel {
             Ok(saved) => saved,
             Err(f) => return self.import_clean_up(import, Err(f)),
         };
+        let start_ms = match import.kind {
+            ImportKind::Clip { start_ms, .. } => start_ms,
+            _ => 0,
+        };
+        import.end_ms = saved.then_some(start_ms + import.duration_ms);
         match &import.kind {
             ImportKind::Accompaniment | ImportKind::Reference => {
                 if !saved {
@@ -864,18 +937,13 @@ impl SongPracticeDetailViewModel {
                     self.import_clean_up(import, Ok(()));
                 }
             }
-            ImportKind::Clip {
-                target_id,
-                start_ms,
-            } => {
+            ImportKind::Clip { target_id, .. } => {
                 // After the save, which re-reads the clip at its pooled path —
                 // the key the analysis caches use (see the recording's
                 // finalize).
                 let target_id = target_id.clone();
-                let start_ms = *start_ms;
                 self.analysis_call(|a, h| a.on_track_audio_changed(&target_id, h));
                 if saved {
-                    import.end_ms = Some(start_ms + import.duration_ms);
                     self.import_finished(import, Ok(()));
                 } else {
                     self.import_clean_up(import, Ok(()));
@@ -968,6 +1036,8 @@ impl SongPracticeDetailViewModel {
         if !self.c.take_gate() {
             return self.finish();
         }
+        // It runs for minutes, and a quit kills it rather than wait.
+        self.c.gate_hold = None;
         let cell = Arc::new(ProgressCell::default());
         self.c.separation_cell = Some(Arc::clone(&cell));
         let separation = Arc::clone(&self.c.separation);
@@ -1200,7 +1270,7 @@ impl SongPracticeDetailViewModel {
         }
         self.ensure_selection_analyzed();
         self.c.notify();
-        self.c.toast("Couldn\u{2019}t save the separated track.");
+        self.c.failed("Couldn\u{2019}t save the separated track.");
         self.separation_clean_up(sep, Ok(()));
     }
 
@@ -1226,7 +1296,12 @@ impl SongPracticeDetailViewModel {
         self.c.separation_cell = None;
         self.c.separation_committing = false;
         self.c.notify();
-        self.c.finish_gate(outcome);
+        // A toast, not a failure that outlives the page: leaving the page (or
+        // the app) is what stops a separation, and there is nothing to say of
+        // it then.
+        if let Some(f) = self.c.end_gate(outcome) {
+            self.c.toast(&f.friendly());
+        }
     }
 
     /// Aborts an in-flight separation (best-effort).
@@ -2354,160 +2429,260 @@ impl SongPracticeDetailViewModel {
         self.analysis_call(|a, h| a.on_track_audio_changed(track_id, h));
     }
 
-    /// Merges a vocal take with the take in the lane below it: their audio is
-    /// concatenated (inverse of split) and the result sits at the upper
-    /// clip's position. The lower take's notes shift to follow the joined
-    /// audio.
+    /// The take "Merge with take below" merges `track_id` with: the next one
+    /// in the VISIBLE (active-interpretation) order, the list the menu's row
+    /// is gated on. The next take in the FULL list could belong to a
+    /// DIFFERENT interpretation.
+    fn take_below(&self, track_id: &str) -> Option<Arc<AudioTrack>> {
+        let visible = self.c.practice.as_deref()?.active_vocal_tracks();
+        let at = visible.iter().position(|t| t.id == track_id)?;
+        visible.get(at + 1).cloned()
+    }
+
+    /// What merging `track_id` with the take below it asks first: the merged
+    /// lane has one mix, the upper take's, so where the lower take's differs
+    /// its audio would sound different, and its settings are gone. `None`
+    /// where they are the same, and where the merge is refused anyway
+    /// ([`SongPracticeDetailViewModel::merge_track_down`] says why).
+    pub fn merge_question(&self, track_id: &str) -> Option<MergeQuestion> {
+        let practice = self.c.practice.as_deref()?;
+        let top = self.c.track_by_id(track_id)?;
+        let bottom = self.take_below(track_id)?;
+        if merge_refusal(&top, &bottom).is_some() || !mix_differs(practice, &top, &bottom) {
+            return None;
+        }
+        Some(MergeQuestion {
+            top_id: top.id.clone(),
+            top_name: top.display_name.clone(),
+            bottom_id: bottom.id.clone(),
+            bottom_name: bottom.display_name.clone(),
+        })
+    }
+
+    /// Merges the two takes `asked` named, once the user said yes. Another
+    /// take can lie below by then (a sync): not asked about, it is not
+    /// merged.
     #[must_use]
-    pub fn merge_track_down(&mut self, track_id: &str) -> Vec<Effect> {
-        let Some(practice) = self.c.practice.clone() else {
-            return self.finish();
-        };
-        // No concurrent structural edit; said, not silently ignored (the menu
-        // offers it either way).
-        if self.refuses_structural_edit() {
+    pub fn merge_asked(&mut self, asked: &MergeQuestion) -> Vec<Effect> {
+        if self.take_below(&asked.top_id).map(|t| t.id.clone()) != Some(asked.bottom_id.clone()) {
+            self.c
+                .toast("The takes have changed since. Nothing was merged.");
             return self.finish();
         }
-        // Pick the partner from the VISIBLE (active-interpretation) order —
-        // the same list the UI's "Merge down" affordance is gated on. Using
-        // the next take in the FULL list could grab (and then delete) a take
-        // belonging to a DIFFERENT interpretation.
-        let visible = practice.active_vocal_tracks();
-        let v_idx = visible.iter().position(|t| t.id == track_id);
-        let Some(v_idx) = v_idx.filter(|i| i + 1 < visible.len()) else {
+        self.merge_track_down(&asked.top_id)
+    }
+
+    /// Merges a vocal take with the take in the lane below it: every clip of
+    /// both goes on the upper take's lane, at the time it has, with the lower
+    /// take's notes and technique markers. No audio is moved or rewritten, so
+    /// what plays where stays as it was. (Their two files were joined end to
+    /// end whatever their places: two takes over the same backing came out
+    /// one after the other, the second out of time with the song.) Clips of
+    /// the two that overlap are refused: of overlapping clips a lane plays
+    /// only the top one (`lane_visible_spans`), so one performance would
+    /// fall silent under the other.
+    ///
+    /// Two clips that touch, a split's halves, become one clip again: the
+    /// inverse of split.
+    ///
+    /// The merged lane has the upper take's mixer settings; where the lower
+    /// take's differ, the screen asks first
+    /// ([`SongPracticeDetailViewModel::merge_question`]).
+    #[must_use]
+    pub fn merge_track_down(&mut self, track_id: &str) -> Vec<Effect> {
+        // No concurrent structural edit; said, not silently ignored (the menu
+        // offers it either way).
+        if self.c.practice.is_none() || self.refuses_structural_edit() {
+            return self.finish();
+        }
+        let (Some(top), Some(bottom)) = (self.c.track_by_id(track_id), self.take_below(track_id))
+        else {
             self.c.toast("No take below to merge with.");
             return self.finish();
         };
-        let top = Arc::clone(&visible[v_idx]);
-        let bottom = Arc::clone(&visible[v_idx + 1]);
-        // Byte-concatenation joins exactly TWO files into one clip: a
-        // multi-clip lane has several independent files (and its lane span
-        // covers gaps no file byte maps to) — refuse rather than orphan the
-        // other clips' audio.
-        if top.clips.len() > 1 || bottom.clips.len() > 1 {
-            self.c
-                .toast("These takes have multiple clips and can\u{2019}t be merged into one lane.");
+        if let Some(why) = merge_refusal(&top, &bottom) {
+            self.c.toast(&why);
             return self.finish();
         }
-        // Single-clip lanes: each lane's clip IS the lane (same span).
-        let (Some(top_clip), Some(bottom_clip)) =
-            (top.primary_clip().cloned(), bottom.primary_clip().cloned())
-        else {
-            self.c.toast("An empty take has no audio to merge.");
-            return self.finish();
-        };
         if !self.c.take_gate() {
             return self.finish();
+        }
+        let merge = Merge {
+            top_id: top.id.clone(),
+            bottom_id: bottom.id.clone(),
+            join: None,
+            joined: None,
+            moved_track: false,
+            moved_clip: None,
+            moved_keys: Vec::new(),
+        };
+        match (&top.clips[..], &bottom.clips[..]) {
+            ([a], [b]) => {
+                let (first, second) = if a.start_ms <= b.start_ms {
+                    (a.clone(), b.clone())
+                } else {
+                    (b.clone(), a.clone())
+                };
+                self.join_halves(merge, first, second);
+            }
+            _ => self.merge_placed(merge, None),
+        }
+        self.finish()
+    }
+
+    /// Joins `first` and `second` into one file where they touch, as a
+    /// split's halves do; else each stays a clip of its own. Only files whose
+    /// bytes join as they are: nothing is re-encoded, and none longer than
+    /// the player takes is made.
+    fn join_halves(&mut self, merge: Merge, first: AudioClip, second: AudioClip) {
+        let gap = second.start_ms - first.end_ms();
+        let limit = i64::try_from(MAX_PLAYBACK_DURATION.as_millis()).unwrap_or(i64::MAX);
+        if gap > LENGTH_SLACK_MS || first.duration_ms + second.duration_ms > limit {
+            return self.merge_placed(merge, None);
         }
         let edits = Arc::clone(&self.c.edits);
         let analyze = Arc::clone(&self.c.analyze);
         let practice_id = self.c.practice_id.clone();
-        let first = top_clip.audio_file_path.clone();
-        let second = bottom_clip.audio_file_path.clone();
-        let top_duration = top_clip.duration_ms;
+        let (a, b) = (
+            first.audio_file_path.clone(),
+            second.audio_file_path.clone(),
+        );
+        let first_ms = first.duration_ms;
         let merge = Merge {
-            track_id: track_id.to_string(),
-            top_id: top.id.clone(),
-            bottom_id: bottom.id.clone(),
-            top_clip,
-            bottom_clip,
-            merged: String::new(),
-            merged_clip_id: String::new(),
-            moved_track: false,
-            moved_clip: false,
-            prior_clip: None,
-            moved_keys: Vec::new(),
+            join: Some((first, second)),
+            ..merge
         };
         self.c.job(
             JobKind::Merge,
             Pending::Edit(Box::new(EditStep::MergeJoined(Box::new(merge)))),
             move || {
-                let merged = edits
-                    .concat_wav(&practice_id, &first, &second)
-                    .map_err(|e| Failure::from_edit(&e));
-                let analysis = merged.as_ref().ok().map(|path| {
-                    // Where the bottom audio now starts in the joined file:
-                    // the top's true length, which a clip measured by an
-                    // earlier build stores up to 10 ms short (its notes then
-                    // landed that much early).
-                    jobs::analyze_said(&*analyze, path)
-                        .map(|w| (w, exact_duration_ms(&first, top_duration)))
-                });
-                Output::Merged(merged, analysis)
+                // The first clip's true length: one measured by an earlier
+                // build is stored up to 10 ms short, and its split's halves
+                // read as apart by that much.
+                let touch = gap == exact_duration_ms(&a, first_ms) - first_ms;
+                if !touch || !edits.splices(&a, &b) {
+                    return Output::Merged(Ok(None));
+                }
+                Output::Merged(
+                    edits
+                        .concat_wav(&practice_id, &a, &b)
+                        .map(|path| {
+                            let analysis = jobs::analyze_said(&*analyze, &path);
+                            Some(JoinedFile { path, analysis })
+                        })
+                        .map_err(|e| Failure::from_edit(&e)),
+                )
             },
         );
-        self.finish()
     }
 
+    /// Ends a merge, first discarding the file it made of the two clips (if
+    /// it made one the model does not play).
     fn merge_discard(&mut self, merge: Merge, outcome: Result<(), Failure>) {
-        let paths = vec![merge.merged.clone()];
+        let paths = merge.joined.iter().cloned().collect();
         self.discard_quietly(paths, EditStep::MergeDiscarded(Box::new(merge), outcome));
     }
 
     fn merge_joined(&mut self, mut merge: Merge, output: Output) {
-        let (merged, analysis) = match output {
-            Output::Merged(Ok(path), analysis) => (path, analysis),
-            Output::Merged(Err(f), _) => return self.merge_finished(&merge.track_id, Err(f)),
+        let made = match output {
+            Output::Merged(Ok(made)) => made,
+            Output::Merged(Err(f)) => return self.merge_finished(&merge.top_id, Err(f)),
             other => {
                 let f = failure_of(&other)
                     .unwrap_or_else(|| Failure::Other("unexpected job output".into()));
-                return self.merge_finished(&merge.track_id, Err(f));
+                return self.merge_finished(&merge.top_id, Err(f));
             }
         };
-        merge.merged = merged;
+        let Some(JoinedFile { path, analysis }) = made else {
+            merge.join = None;
+            return self.merge_placed(merge, None);
+        };
         // Until the model takes the new file, every way out discards it.
-        let (analysis, top_ms) = match analysis {
-            Some(Ok(pair)) => pair,
-            Some(Err(f)) => return self.merge_discard(merge, Err(f)),
-            None => {
-                return self.merge_discard(merge, Err(Failure::Other("no analysis".into())));
-            }
+        merge.joined = Some(path.clone());
+        let analysis = match analysis {
+            Ok(analysis) => analysis,
+            Err(f) => return self.merge_discard(merge, Err(f)),
         };
-        // Re-read the LIVE practice and re-find the indices after the
-        // concat/analyze awaits (they shift if a take was added meanwhile)
-        // so the merge never rebuilds from a stale snapshot and drops a
-        // concurrent take.
+        let clip = AudioClip {
+            id: new_id(),
+            audio_file_path: path,
+            duration_ms: analysis.duration_ms,
+            start_ms: 0,
+            waveform_peaks: analysis.peaks,
+        };
+        self.merge_placed(merge, Some(clip));
+    }
+
+    /// Puts both takes' audio on the upper one's lane, as they are in the
+    /// LIVE model: `joined` in place of the two clips it was made of, or each
+    /// clip as it is.
+    fn merge_placed(&mut self, mut merge: Merge, joined: Option<AudioClip>) {
+        // Re-read the LIVE practice after the join's wait, so the merge never
+        // rebuilds from a stale snapshot and drops a take recorded or
+        // imported meanwhile. Renames, note and marker edits and clip drags
+        // are NOT busy-gated either: folding the pre-await lanes in would
+        // overwrite one that landed during the wait (and a note added
+        // meanwhile, absent from the desired list, is tombstoned by the
+        // save).
         let Some(cur) = self.c.practice.clone() else {
             return self.merge_discard(merge, Ok(()));
         };
-        let mut new_list = cur.vocal_tracks.clone();
-        let idx = new_list.iter().position(|t| t.id == merge.top_id);
-        let bottom_idx = new_list.iter().position(|t| t.id == merge.bottom_id);
+        let mut list = cur.vocal_tracks.clone();
+        let idx = list.iter().position(|t| t.id == merge.top_id);
+        let bottom_idx = list.iter().position(|t| t.id == merge.bottom_id);
         let (Some(idx), Some(bottom_idx)) = (idx, bottom_idx) else {
             return self.merge_discard(merge, Ok(()));
         };
-        // Both lanes are re-read LIVE for the rebuild below: renames and
-        // note/marker edits are NOT busy-gated, so folding the pre-await
-        // snapshots in would overwrite one that landed during those awaits
-        // (and a note added meanwhile, absent from the desired list, is
-        // tombstoned by the save).
-        let live_top = Arc::clone(&new_list[idx]);
-        let live_bottom = Arc::clone(&new_list[bottom_idx]);
-        if live_top.primary_clip().map(|c| c.id.as_str()) != Some(merge.top_clip.id.as_str())
-            || live_bottom.primary_clip().map(|c| c.id.as_str())
-                != Some(merge.bottom_clip.id.as_str())
-            || live_top.clips.len() != 1
-            || live_bottom.clips.len() != 1
-        {
-            // A lane's audio changed underneath (no gated path does this
-            // today): abandon the merge rather than publish a file cut from
-            // stale inputs.
+        let (top, bottom) = (Arc::clone(&list[idx]), Arc::clone(&list[bottom_idx]));
+        // A drag during the wait can have put one clip over the other.
+        if let Some(why) = merge_refusal(&top, &bottom) {
+            self.c.toast(&why);
             return self.merge_discard(merge, Ok(()));
         }
-        // The clips themselves are re-read live as well: a drag (not gated)
-        // moves a clip without changing its file, and the merged clip must
-        // sit where the top clip is NOW, not where it was before the awaits.
-        let live_top_clip = live_top.clips[0].clone();
-        let live_bottom_clip = live_bottom.clips[0].clone();
-        // Shift the bottom take's markers onto the merged timeline; range
-        // markers shift their end by the same delta so the span is preserved.
-        let delta = live_top_clip.start_ms + top_ms - live_bottom_clip.start_ms;
-        // Fresh ids for the bottom take's notes/markers: the bottom track is
-        // tombstoned but its child rows keep these ids, so reusing them on the
-        // merged (top) track would collide on insert and roll the save back.
+        // One dragged off the other leaves them two clips, where they are
+        // now; both files must still be the ones joined (no gated path
+        // changes a lane's audio today).
+        let joined = joined.and_then(|clip| {
+            let (first, second) = merge.join.as_ref()?;
+            let live = |c: &AudioClip| top.clip_by_id(&c.id).or_else(|| bottom.clip_by_id(&c.id));
+            let (a, b) = (live(first)?, live(second)?);
+            let as_joined = (top.clips.len(), bottom.clips.len()) == (1, 1)
+                && a.audio_file_path == first.audio_file_path
+                && b.audio_file_path == second.audio_file_path
+                && b.start_ms - a.start_ms == second.start_ms - first.start_ms;
+            as_joined.then_some(AudioClip {
+                start_ms: a.start_ms,
+                ..clip
+            })
+        });
+        // The new clips, each with the clip its audio is from. A clip that
+        // changes lanes gets a fresh id, as its notes do below: the lower
+        // take is tombstoned, but its rows keep their ids, so reusing them
+        // would collide on insert and roll the save back. The joined clip is
+        // a NEW row too, never the top clip's id re-pointed at another file
+        // (see split: the original recording would lose its last reference
+        // and come back at the next boot as a "(recovered)" take).
+        let mut made: Vec<(String, String, String)> = Vec::new();
+        let clips = match joined {
+            Some(clip) => {
+                for c in top.clips.iter().chain(&bottom.clips) {
+                    made.push((merge.top_id.clone(), c.id.clone(), clip.id.clone()));
+                }
+                vec![clip]
+            }
+            None => {
+                merge.join = None;
+                let mut clips = top.clips.clone();
+                for c in &bottom.clips {
+                    let id = new_id();
+                    made.push((merge.top_id.clone(), c.id.clone(), id.clone()));
+                    clips.push(AudioClip { id, ..c.clone() });
+                }
+                clips
+            }
+        };
         let mut moved_keys = Vec::new();
-        let bottom_id = merge.bottom_id.clone();
-        let top_id = merge.top_id.clone();
+        let (bottom_id, top_id) = (merge.bottom_id.clone(), merge.top_id.clone());
         let mut move_to = |vm: &mut Self, old_id: &str| -> String {
             let fresh = new_id();
             moved_keys.push((bottom_id.clone(), old_id.to_string()));
@@ -2517,51 +2692,31 @@ impl SongPracticeDetailViewModel {
             );
             fresh
         };
-        let mut notes = live_top.notes.clone();
-        for n in &live_bottom.notes {
+        // The audio stays at its times, so its notes and markers do.
+        let mut notes = top.notes.clone();
+        for n in &bottom.notes {
             let id = move_to(self, &n.id);
-            notes.push(PracticeNote {
-                id,
-                position_ms: n.position_ms + delta,
-                end_ms: n.end_ms.map(|e| e + delta),
-                ..n.clone()
-            });
+            notes.push(PracticeNote { id, ..n.clone() });
         }
         notes.sort_by_key(|n| n.position_ms);
-        let mut markers = live_top.technique_markers.clone();
-        for m in &live_bottom.technique_markers {
+        let mut markers = top.technique_markers.clone();
+        for m in &bottom.technique_markers {
             let id = move_to(self, &m.id);
-            markers.push(TechniqueMarker {
-                id,
-                position_ms: m.position_ms + delta,
-                end_ms: m.end_ms.map(|e| e + delta),
-                ..m.clone()
-            });
+            markers.push(TechniqueMarker { id, ..m.clone() });
         }
         markers.sort_by_key(|m| m.position_ms);
-        // The merged take keeps the top lane, but its clip is a NEW row —
-        // never the top clip's id re-pointed at the merged file (see split:
-        // the original recording would lose its last reference and come back
-        // at the next boot as a "(recovered)" take).
-        let merged_clip_id = new_id();
-        let merged_track = AudioTrack {
-            clips: vec![AudioClip {
-                id: merged_clip_id.clone(),
-                audio_file_path: merge.merged.clone(),
-                duration_ms: analysis.duration_ms,
-                waveform_peaks: analysis.peaks.clone(),
-                ..live_top_clip
-            }],
+        list[idx] = Arc::new(AudioTrack {
+            clips,
             notes,
             technique_markers: markers,
-            ..(*live_top).clone()
-        };
-        new_list[idx] = Arc::new(merged_track);
-        new_list.remove(bottom_idx);
+            ..(*top).clone()
+        });
+        list.remove(bottom_idx);
         self.c.set_practice(SongPractice {
-            vocal_tracks: new_list,
+            vocal_tracks: list,
             ..(*cur).clone()
         });
+        self.c.moved_takes.insert(bottom_id, top_id);
         // The selection follows the audio into the merged lane: a selected
         // bottom lane (the take armed to record into, say) is the top one
         // now. Left on the absorbed lane, it fell back to the first lane, the
@@ -2570,31 +2725,15 @@ impl SongPracticeDetailViewModel {
         if merge.moved_track {
             self.c.selected_track_id = Some(merge.top_id.clone());
         }
-        merge.prior_clip = self.c.selected_clip_id.clone();
-        merge.moved_clip = merge.prior_clip.as_deref() == Some(merge.top_clip.id.as_str())
-            || merge.prior_clip.as_deref() == Some(merge.bottom_clip.id.as_str());
-        if merge.moved_clip {
-            self.c.selected_clip_id = Some(merged_clip_id.clone());
+        merge.moved_clip = self.c.selected_clip_id.as_ref().and_then(|selected| {
+            let (_, _, now) = made.iter().find(|(_, from, _)| from == selected)?;
+            Some((selected.clone(), now.clone()))
+        });
+        if let Some((_, now)) = &merge.moved_clip {
+            self.c.selected_clip_id = Some(now.clone());
         }
-        // The merged clip is both takes' audio: the lower one's moves with
-        // its marks, as a drag would move it.
         let moved = self.c.moved_pairs(&moved_keys);
-        self.c.carry_clip_owners(
-            &moved,
-            &[
-                (
-                    top_id.clone(),
-                    merge.top_clip.id.clone(),
-                    merged_clip_id.clone(),
-                ),
-                (
-                    top_id.clone(),
-                    merge.bottom_clip.id.clone(),
-                    merged_clip_id.clone(),
-                ),
-            ],
-        );
-        merge.merged_clip_id = merged_clip_id;
+        self.c.carry_clip_owners(&moved, &made);
         merge.moved_keys = moved_keys;
         // Persist BEFORE deleting any old audio, so a failed save can't leave
         // the model pointing at files that are already gone.
@@ -2603,41 +2742,49 @@ impl SongPracticeDetailViewModel {
         )))));
     }
 
-    fn merge_saved(&mut self, merge: Merge, result: Result<bool, Failure>) {
+    fn merge_saved(&mut self, mut merge: Merge, result: Result<bool, Failure>) {
         match result {
-            Err(f) => self.merge_finished(&merge.track_id, Err(f)),
+            Err(f) => self.merge_finished(&merge.top_id, Err(f)),
             Ok(true) => {
                 self.analysis.drop_lane_state(&merge.bottom_id); // the absorbed take is gone
-                let top = merge.top_clip.audio_file_path.clone();
-                let bottom = merge.bottom_clip.audio_file_path.clone();
-                self.evict_unused(&top);
-                self.evict_unused(&bottom);
+                let mut queue = VecDeque::new();
+                if let Some((first, second)) = merge.join.take() {
+                    // Joined into one file, which the lane plays now.
+                    for path in [first.audio_file_path, second.audio_file_path] {
+                        self.evict_unused(&path);
+                        queue.push_back(Doomed::plain(path));
+                    }
+                } else if let Some(path) = merge.joined.take() {
+                    queue.push_back(Doomed::unless_held(path)); // joined, then not used
+                }
                 self.run_deletes(
-                    VecDeque::from([Doomed::plain(top), Doomed::plain(bottom)]),
+                    queue,
                     DeleteMode::Propagate,
                     EditStep::MergeSourcesDeleted(Box::new(merge)),
                 );
             }
             Ok(false) => {
                 // The failed save reverted the model to the two original
-                // takes, so the merged output is an orphan — clean it up
-                // instead. The selection goes back with the takes, unless the
-                // user moved it meanwhile. The revert's repair has already let
-                // go of the merged clip, which it no longer finds.
+                // takes, so a joined file is an orphan: clean it up instead.
+                // The selection goes back with the takes, unless the user
+                // moved it meanwhile. The revert's repair has already let go
+                // of a clip only the merge made, which it no longer finds.
+                let now = merge.moved_clip.as_ref().map(|(_, now)| now.as_str());
                 let ours = self.c.selected_track_id.as_deref() == Some(merge.top_id.as_str())
-                    && (self.c.selected_clip_id.as_deref() == Some(merge.merged_clip_id.as_str())
-                        || self.c.selected_clip_id.is_none());
-                if ours && (merge.moved_track || merge.moved_clip) {
+                    && (self.c.selected_clip_id.is_none()
+                        || self.c.selected_clip_id.as_deref() == now);
+                if ours {
                     if merge.moved_track {
                         self.c.selected_track_id = Some(merge.bottom_id.clone());
                     }
-                    if merge.moved_clip {
-                        self.c.selected_clip_id = merge.prior_clip.clone();
+                    if let Some((before, _)) = merge.moved_clip.take() {
+                        self.c.selected_clip_id = Some(before);
                     }
                 }
                 for key in &merge.moved_keys {
                     self.c.moved_marks.remove(key);
                 }
+                self.c.moved_takes.remove(&merge.bottom_id);
                 self.merge_discard(merge, Ok(()));
             }
         }
@@ -2645,7 +2792,7 @@ impl SongPracticeDetailViewModel {
 
     fn merge_finished(&mut self, track_id: &str, outcome: Result<(), Failure>) {
         self.c.finish_gate(outcome);
-        // The merged take keeps the top take's id but now plays a new file.
+        // The merged take keeps the top take's id but now holds other clips.
         self.analysis_call(|a, h| a.on_track_audio_changed(track_id, h));
     }
 
@@ -2736,14 +2883,13 @@ impl SongPracticeDetailViewModel {
 
     /// Adds a note at `start_ms` (a point), or across `start_ms..end_ms` when
     /// `end_ms` is given and the span is long enough.
-    #[must_use]
     pub fn add_note(
         &mut self,
         track_id: &str,
         start_ms: i64,
         end_ms: Option<i64>,
         content: &str,
-    ) -> Vec<Effect> {
+    ) -> Started {
         let now = DateTime::now();
         let (s, e) = normalize_marker_range(start_ms, end_ms);
         let note = PracticeNote {
@@ -2754,7 +2900,8 @@ impl SongPracticeDetailViewModel {
             created_at: now,
             updated_at: now,
         };
-        self.c.update_track(track_id, &|t| {
+        let track_id = self.take_now(track_id);
+        self.c.update_track(&track_id, &|t| {
             let mut notes = t.notes.clone();
             notes.push(note.clone());
             notes.sort_by_key(|n| n.position_ms);
@@ -2762,12 +2909,10 @@ impl SongPracticeDetailViewModel {
         });
         // It belongs to the clip heard where it starts, from now on.
         self.c.settle_clip_owners();
-        self.save(SaveThen::Nothing);
-        self.finish()
+        self.save_note((track_id, note.id))
     }
 
-    #[must_use]
-    pub fn add_note_at_playhead(&mut self, track_id: &str, content: &str) -> Vec<Effect> {
+    pub fn add_note_at_playhead(&mut self, track_id: &str, content: &str) -> Started {
         let at = i64::try_from(self.position().as_millis()).unwrap_or(i64::MAX);
         self.add_note(track_id, at, None, content)
     }
@@ -2776,13 +2921,7 @@ impl SongPracticeDetailViewModel {
     /// not from the copy the editor opened with: a split landing while the
     /// editor was up (or a sync) can have clamped its end since, and writing
     /// the copy back undid that.
-    #[must_use]
-    pub fn update_note_content(
-        &mut self,
-        track_id: &str,
-        note_id: &str,
-        content: &str,
-    ) -> Vec<Effect> {
+    pub fn update_note_content(&mut self, track_id: &str, note_id: &str, content: &str) -> Started {
         let (track_id, note_id) = self.mark_now(track_id, note_id);
         let now = DateTime::now();
         self.c.update_track(&track_id, &|t| AudioTrack {
@@ -2803,8 +2942,37 @@ impl SongPracticeDetailViewModel {
                 .collect(),
             ..t.clone()
         });
-        self.save(SaveThen::Nothing);
-        self.finish()
+        self.save_note((track_id, note_id))
+    }
+
+    /// Saves the text just given to `note` (its take and itself), for the
+    /// editor to wait on. Not of one another device has deleted meanwhile
+    /// (or its take): that would have closed the editor on text kept nowhere.
+    fn save_note(&mut self, note: (String, String)) -> Started {
+        let call = self.next_call();
+        if self.holds_mark(&note) {
+            self.save(SaveThen::Note(call, note));
+        } else {
+            self.c.toast(NOTE_GONE);
+            self.note_reply(call, note, false);
+        }
+        self.started(call)
+    }
+
+    /// A note's save is done. One that failed ahead of another queued behind
+    /// it has not lost the text yet: that one sends it too, and tells.
+    pub(super) fn note_saved(&mut self, call: Call, note: (String, String), landed: bool) {
+        let carried = !landed && self.c.running_save.is_some();
+        if carried && self.holds_mark(&self.mark_now(&note.0, &note.1)) {
+            return self.save(SaveThen::Note(call, note));
+        }
+        self.note_reply(call, note, landed);
+    }
+
+    fn note_reply(&mut self, call: Call, note: (String, String), landed: bool) {
+        let now = self.mark_now(&note.0, &note.1);
+        let kept = self.holds_mark(&now).then_some(now);
+        self.c.reply(Reply::NoteSaved { call, landed, kept });
     }
 
     #[must_use]
@@ -2864,12 +3032,13 @@ impl SongPracticeDetailViewModel {
         start_ms: i64,
         end_ms: Option<i64>,
     ) -> Vec<Effect> {
+        let track_id = self.take_now(track_id);
         let now = DateTime::now();
         let (s, e) = normalize_marker_range(start_ms, end_ms);
         // The same technique twice at the same time stacked two markers
         // that drew as one and listed twice: the second is not added (the
         // picker shows it as added).
-        let marked = self.c.track_by_id(track_id).is_some_and(|t| {
+        let marked = self.c.track_by_id(&track_id).is_some_and(|t| {
             techniques_marked_at(&t.technique_markers, s, e)
                 .iter()
                 .any(|id| id == technique_id)
@@ -2886,7 +3055,7 @@ impl SongPracticeDetailViewModel {
             created_at: now,
             updated_at: now,
         };
-        self.c.update_track(track_id, &|t| {
+        self.c.update_track(&track_id, &|t| {
             let mut markers = t.technique_markers.clone();
             markers.push(marker.clone());
             markers.sort_by_key(|m| m.position_ms);
@@ -2917,6 +3086,20 @@ impl SongPracticeDetailViewModel {
         self.fit_timeline_after_mark_delete(reach);
         self.save(SaveThen::Nothing);
         self.finish()
+    }
+
+    /// The take to add a note or marker to: the one given while it is still
+    /// there, else the one it was merged into. Added to one that was gone,
+    /// the note went nowhere, without a word.
+    fn take_now(&self, track_id: &str) -> String {
+        let mut at = track_id;
+        while self.c.track_by_id(at).is_none() {
+            match self.c.moved_takes.get(at) {
+                Some(next) => at = next,
+                None => break,
+            }
+        }
+        at.to_string()
     }
 
     /// The (take, id) of a note or marker as the model holds it now: the pair

@@ -14,7 +14,7 @@ use vocara_model::util::name::same_name;
 use super::{
     backing_set_toast, is_audio_path, ms, panel_data, Asked, Awaited, DropRun, DropZone,
     InterpretationAction, Message, NoteTarget, OpenMenu, OpenPicker, Owed, Render, RunKind,
-    SongPracticeDetailScreen, Source, Step, CHOOSE_A_LYRICS_FILE, NO_AUDIO_IN_DROP,
+    SongPracticeDetailScreen, Source, Step, CHOOSE_A_LYRICS_FILE, NO_AUDIO_IN_DROP, ONLY_AUDIO,
     RECORD_AFTER_THE_UPDATE,
 };
 use crate::router::{Navigation, Route};
@@ -273,6 +273,7 @@ impl SongPracticeDetailScreen {
             Message::RecordingJob(done) => self.vm.recording_job_done(done),
             Message::Finalized(op, outcome) => self.vm.finalize_ran(op, outcome),
             Message::FinalizeRetry(op) => self.vm.finalize_retry_due(op),
+            Message::SaveRetry => self.vm.save_retry_due(),
             Message::MonitorPermission(granted) => self.vm.monitor_permission_answered(granted),
             Message::CleanedUp(op, outcome) => self.vm.interpretations_cleaned_up(op, outcome),
             _ => return,
@@ -286,6 +287,15 @@ impl SongPracticeDetailScreen {
         for effect in effects {
             match effect {
                 Effect::Toast(text) => self.toast(text),
+                Effect::Failed(text) => match self.runs.last_mut() {
+                    // One of several files: said with how many there are in
+                    // the end.
+                    Some(run) if run.files > 1 => {
+                        run.why = Some(text.clone());
+                        self.toast(text);
+                    }
+                    _ => self.failed(text, step),
+                },
                 Effect::Leave => {
                     if !self.disposed {
                         step.update.navigation = Some(Navigation::PopOrGo(Route::Home));
@@ -314,33 +324,38 @@ impl SongPracticeDetailScreen {
     fn reply(&mut self, reply: Reply, step: &mut Step) {
         let call = match &reply {
             Reply::Done(call)
+            | Reply::Imported { call, .. }
             | Reply::ClipAdded { call, .. }
             | Reply::LyricsSaved { call, .. }
+            | Reply::NoteSaved { call, .. }
             | Reply::Techniques { call, .. }
             | Reply::TechniqueNames { call, .. } => *call,
         };
         let Some(awaited) = self.awaiting.remove(&call) else {
             return;
         };
-        if self.disposed {
+        if self.disposed && !matches!(awaited, Awaited::Drop(_)) {
             return;
         }
         match (awaited, reply) {
-            (Awaited::Drop(run), reply) => {
-                if let Reply::ClipAdded {
-                    end_ms: Some(end), ..
-                } = reply
-                {
-                    if let Some(RunKind::Clip { at_ms, .. }) = self
-                        .runs
-                        .iter_mut()
-                        .find(|r| r.id == run)
-                        .map(|r| &mut r.kind)
-                    {
-                        *at_ms = end;
-                    }
+            (Awaited::Drop(id), reply) => {
+                if let Some(run) = self.runs.iter_mut().find(|r| r.id == id) {
+                    let landed = match (reply, &mut run.kind) {
+                        (Reply::Imported { landed, .. }, _) => landed,
+                        (
+                            Reply::ClipAdded {
+                                end_ms: Some(end), ..
+                            },
+                            RunKind::Clip { at_ms, .. },
+                        ) => {
+                            *at_ms = end;
+                            true
+                        }
+                        _ => false,
+                    };
+                    run.landed += usize::from(landed);
                 }
-                self.continue_run(run, step);
+                self.continue_run(id, step);
             }
             (Awaited::Techniques(seq), Reply::Techniques { techniques, .. }) => {
                 // Not taken for the names: the list leaves out the deleted
@@ -383,6 +398,22 @@ impl SongPracticeDetailScreen {
                     self.vm.set_lyrics_mode(LyricsMode::Read);
                 }
             }
+            (Awaited::NoteSave(field), Reply::NoteSaved { landed, kept, .. }) => {
+                let editor = self.note_editor.as_mut();
+                let Some((editor, target)) = editor.filter(|(e, _)| e.input_id() == field) else {
+                    return;
+                };
+                if landed {
+                    self.close_note_editor();
+                    return;
+                }
+                editor.save_failed();
+                // On the page all the same: saved again, a new note was
+                // added twice.
+                if let Some((track_id, note_id)) = kept {
+                    *target = NoteTarget::Edit { track_id, note_id };
+                }
+            }
             _ => {}
         }
     }
@@ -402,6 +433,13 @@ impl SongPracticeDetailScreen {
             super::view::snack_bar,
         );
         self.snacks.show(bar, Instant::now());
+    }
+
+    /// Says that work the user asked for was lost, or part of it: here, and,
+    /// the page closed or the app quitting, by the app.
+    fn failed(&mut self, text: String, step: &mut Step) {
+        self.toast(text.clone());
+        step.update.failed.push(text);
     }
 
     /// `vm.refuseStructuralEdit()`: whether an import or a structural edit
@@ -830,6 +868,12 @@ impl SongPracticeDetailScreen {
             fx_panel::Message::ReorderBusInserts { id, order } => self
                 .vm
                 .mixer_do(|m, h| m.reorder_bus_inserts(h, &id, order)),
+            fx_panel::Message::KeepChain { id, fx } => {
+                self.vm.mixer_do(|m, _| m.keep_chain(&id, fx))
+            }
+            fx_panel::Message::KeepSpace { id, reverb } => {
+                self.vm.mixer_do(|m, _| m.keep_space(&id, reverb))
+            }
         };
         self.absorb(fx, step);
     }
@@ -1227,7 +1271,7 @@ impl SongPracticeDetailScreen {
         }
         let id = self.next_run;
         self.next_run += 1;
-        let files = audio.len();
+        let not_all = audio.len() < paths.len();
         let kind = match zone {
             // The first file fills the empty backing slot (per the
             // Accompaniment / Original toggle); any remaining files become
@@ -1242,12 +1286,13 @@ impl SongPracticeDetailScreen {
                         p.accompaniment.is_none()
                     }
                 });
+                let slot = if reference {
+                    "Original"
+                } else {
+                    "Accompaniment"
+                };
                 RunKind::Backing {
-                    filled_slot: empty,
-                    files,
-                    counted: false,
-                    slot: "",
-                    before: 0,
+                    taken: (!empty).then_some(slot),
                 }
             }
             DropZone::NewTake => RunKind::NewTake,
@@ -1268,11 +1313,12 @@ impl SongPracticeDetailScreen {
             id,
             kind,
             queue: audio,
+            files: paths.len(),
+            landed: 0,
+            why: not_all.then(|| ONLY_AUDIO.to_string()),
+            _hold: self.vm.hold_imports(),
         };
-        if let RunKind::Backing {
-            filled_slot: true, ..
-        } = run.kind
-        {
+        if let RunKind::Backing { taken: None } = run.kind {
             let Some(first) = run.queue.pop_front() else {
                 return;
             };
@@ -1294,45 +1340,29 @@ impl SongPracticeDetailScreen {
         let Some(i) = self.runs.iter().position(|r| r.id == id) else {
             return;
         };
-        let vocal_count = self.vm.practice().map_or(0, |p| p.vocal_tracks.len());
-        let reference = self.vm.mixer().play_reference();
-        let run = &mut self.runs[i];
-        if let RunKind::Backing {
-            counted,
-            slot,
-            before,
-            ..
-        } = &mut run.kind
-        {
-            // Read once the backing (if any) landed, as Dart read them after
-            // its first await.
-            if !*counted {
-                *counted = true;
-                *slot = if reference {
-                    "Original"
-                } else {
-                    "Accompaniment"
-                };
-                *before = vocal_count;
-            }
+        if self.vm.deleted() {
+            // Nobody misses the files of a song deleted after Back.
+            self.runs.remove(i);
+            return;
         }
+        let run = &mut self.runs[i];
         let Some(path) = run.queue.pop_front() else {
             let run = self.runs.remove(i);
-            // The lane lit up as the target, and the files then landed as
-            // takes with nothing said. Said once they have all landed: said
-            // first, an import's own toast replaced it, and a failed import
-            // made it untrue (that import's toast says so instead).
-            if let RunKind::Backing {
-                filled_slot: false,
-                files,
-                slot,
-                before,
-                ..
-            } = run.kind
-            {
-                if vocal_count.saturating_sub(before) == files {
-                    self.toast(backing_set_toast(slot));
+            if run.landed < run.files {
+                // One file's own failure has said all there is.
+                if run.files > 1 {
+                    let song = self.vm.practice().filter(|_| self.disposed);
+                    let said = imported_some(&run, song.map(|p| p.title.as_str()));
+                    self.failed(said, step);
                 }
+            } else if let Some(why) = run.why {
+                // Not about a file, then: another edit of the user's.
+                self.failed(why, step);
+            } else if let RunKind::Backing { taken: Some(slot) } = run.kind {
+                // The lane lit up as the target, and the files then landed as
+                // takes with nothing said. Said once they have all landed:
+                // said first, an import's own toast replaced it.
+                self.toast(backing_set_toast(slot));
             }
             return;
         };
@@ -1404,54 +1434,44 @@ impl SongPracticeDetailScreen {
     }
 
     fn note_editor_message(&mut self, m: note_editor::Message, step: &mut Step) {
-        let Some((editor, _)) = self.note_editor.as_mut() else {
+        let Some((editor, target)) = self.note_editor.as_mut() else {
             return;
         };
-        let result = match editor.update(m) {
-            note_editor::Step::Stay => return,
+        match editor.update(m) {
+            note_editor::Step::Stay => {}
             // Cancel, Escape or a tap outside over unsaved text: asked
             // over the editor, as the lyrics editor's Cancel asks. Kept, the
             // editor takes the keyboard back, which the dialog (and the
             // press outside, as any press outside a field) took.
             note_editor::Step::AskDiscard => {
                 let dialog = editor.discard_dialog();
-                return self.ask(dialog, Asked::DiscardNote, step);
+                self.ask(dialog, Asked::DiscardNote, step);
             }
-            note_editor::Step::Closed(result) => result,
-        };
-        // Delete is asked first, as removing a technique marker is (the
-        // note went at once, with nothing to go back to), over the editor:
-        // cancelled, the editor is as it was, its unsaved text with it.
-        // Closed first, a cancel lost the text typed into it.
-        if let (
-            Some(note_editor::NoteEditorResult { deleted: true, .. }),
-            Some((_, NoteTarget::Edit { track_id, note_id })),
-        ) = (&result, &self.note_editor)
-        {
-            let (track_id, note_id) = (track_id.clone(), note_id.clone());
-            return self.ask_delete_note(track_id, note_id, step);
+            // Delete is asked first, as removing a technique marker is (the
+            // note went at once, with nothing to go back to), over the
+            // editor: cancelled, the editor is as it was, its unsaved text
+            // with it. Closed first, a cancel lost the text typed into it.
+            note_editor::Step::Delete => {
+                if let NoteTarget::Edit { track_id, note_id } = target.clone() {
+                    self.ask_delete_note(track_id, note_id, step);
+                }
+            }
+            note_editor::Step::Save(content) => {
+                let saving = Awaited::NoteSave(editor.input_id());
+                let started = match target.clone() {
+                    NoteTarget::Add {
+                        track_id,
+                        start_ms,
+                        end_ms,
+                    } => self.vm.add_note(&track_id, start_ms, end_ms, &content),
+                    NoteTarget::Edit { track_id, note_id } => {
+                        self.vm.update_note_content(&track_id, &note_id, &content)
+                    }
+                };
+                self.await_call(started, saving, step);
+            }
+            note_editor::Step::Closed => self.close_note_editor(),
         }
-        let Some(target) = self.close_note_editor() else {
-            return;
-        };
-        let Some(result) = result else {
-            return;
-        };
-        let fx = match target {
-            NoteTarget::Add {
-                track_id,
-                start_ms,
-                end_ms,
-            } => match result.content {
-                Some(content) => self.vm.add_note(&track_id, start_ms, end_ms, &content),
-                None => return,
-            },
-            NoteTarget::Edit { track_id, note_id } => match result.content {
-                Some(content) => self.vm.update_note_content(&track_id, &note_id, &content),
-                None => return,
-            },
-        };
-        self.absorb(fx, step);
     }
 
     /// The note editor's Delete, and its menu's.
@@ -1461,13 +1481,13 @@ impl SongPracticeDetailScreen {
         self.ask(dialog, Asked::DeleteNote { track_id, note_id }, step);
     }
 
-    /// The note editor closes, fading out where it was: what it edited.
-    fn close_note_editor(&mut self) -> Option<NoteTarget> {
-        let (editor, target) = self.note_editor.take()?;
-        let mut motion = self.editor_motion.clone();
-        motion.close(Instant::now());
-        self.closing_editor = Some(Box::new((editor, motion)));
-        Some(target)
+    /// The note editor closes, fading out where it was.
+    fn close_note_editor(&mut self) {
+        if let Some((editor, _)) = self.note_editor.take() {
+            let mut motion = self.editor_motion.clone();
+            motion.close(Instant::now());
+            self.closing_editor = Some(Box::new((editor, motion)));
+        }
     }
 
     /// `_addTechniqueAt`: the picker, titled as the technique will be kept
@@ -1700,6 +1720,30 @@ impl SongPracticeDetailScreen {
         self.ask(prompt, Asked::RenameTrack(track.id.clone()), step);
     }
 
+    /// "Merge with take below": asked first only where the lower take's mixer
+    /// settings are not the upper one's, which the merged lane keeps.
+    fn merge_down(&mut self, track_id: &str, step: &mut Step) {
+        // Not asked, then refused.
+        if self.refused(step) {
+            return;
+        }
+        let Some(takes) = self.vm.merge_question(track_id) else {
+            let fx = self.vm.merge_track_down(track_id);
+            return self.absorb(fx, step);
+        };
+        let dialog = ConfirmDialog::new(format!(
+            "Merge \u{201c}{}\u{201d} into \u{201c}{}\u{201d}?",
+            takes.bottom_name, takes.top_name
+        ))
+        .body(format!(
+            "Its clips keep their place and take on the mixer settings and effects of \
+             \u{201c}{}\u{201d}. This cannot be undone.",
+            takes.top_name
+        ))
+        .confirm_label("Merge");
+        self.ask(dialog, Asked::Merge(takes), step);
+    }
+
     /// `_separateBacking`.
     fn separate(&mut self, track_id: &str, step: &mut Step) {
         if self.refused(step) {
@@ -1836,7 +1880,7 @@ impl SongPracticeDetailScreen {
     /// panel or the Focus view, and takes it.
     pub(super) fn show_unsaved(&mut self) -> Step {
         let mut step = Step::new();
-        if let Some((editor, _)) = self.note_editor.as_ref().filter(|(e, _)| e.changed()) {
+        if let Some((editor, _)) = self.note_editor.as_ref().filter(|(e, _)| e.unsaved()) {
             step.task(editor.focus());
         } else if self.unsaved_lyrics() {
             self.vm.set_lyrics_focus(false);
@@ -1961,6 +2005,7 @@ impl SongPracticeDetailScreen {
                 Some(name) => self.vm.rename_track(&id, &name),
                 None => return,
             },
+            Asked::Merge(takes) if confirmed => self.vm.merge_asked(&takes),
             Asked::RenamePractice => match result.text() {
                 Some(title) => self.vm.rename_practice(&title),
                 None => return,
@@ -2067,7 +2112,7 @@ impl SongPracticeDetailScreen {
             }
             TrackAction::Duplicate => self.vm.duplicate_track(&id),
             TrackAction::Split => self.vm.split_track_at_playhead(&id),
-            TrackAction::MergeDown => self.vm.merge_track_down(&id),
+            TrackAction::MergeDown => return self.merge_down(&id, step),
             TrackAction::Reanalyze => self.vm.reanalyze_track(&id),
             TrackAction::Delete => return self.delete_track(&id, step),
         };
@@ -2445,7 +2490,7 @@ impl SongPracticeDetailScreen {
     }
 
     /// Commits a live edit whose control left the screen mid-gesture (`all`:
-    /// the page itself is leaving), as Dart's controls committed from their
+    /// the page itself is leaving, or the app quits), as Dart's controls committed from their
     /// `dispose`; and a clip move-drag whose take is no longer shown.
     pub(super) fn settle_owed(&mut self, all: bool, step: &mut Step) {
         let owed = std::mem::take(&mut self.owed);
@@ -2519,6 +2564,22 @@ impl SongPracticeDetailScreen {
             }
         }
     }
+}
+
+/// What is said of a drop's `run` that could not import every file; on
+/// another page, of which `song`.
+fn imported_some(run: &DropRun, song: Option<&str>) -> String {
+    let files = run.files;
+    let count = match run.landed {
+        0 => format!("None of the {files} files were imported"),
+        landed => format!("Imported {landed} of {files} files"),
+    };
+    let song = song.map_or_else(String::new, |s| format!(" into \u{201C}{s}\u{201D}"));
+    let why = run
+        .why
+        .as_ref()
+        .map_or_else(String::new, |w| format!(" {w}"));
+    format!("{count}{song}.{why}")
 }
 
 /// Asked before the lyrics editor's unsaved text goes: by its Cancel and

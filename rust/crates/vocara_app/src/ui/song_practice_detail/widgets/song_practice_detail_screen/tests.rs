@@ -134,7 +134,7 @@ fn at() -> DateTime {
 
 /// A Dart completer the test completes: [`Gate::wait`] returns once opened.
 #[derive(Default)]
-struct Gate {
+pub(super) struct Gate {
     open: Mutex<bool>,
     changed: Condvar,
 }
@@ -144,7 +144,7 @@ impl Gate {
         Arc::new(Gate::default())
     }
 
-    fn open(&self) {
+    pub(super) fn open(&self) {
         *guard(&self.open) = true;
         self.changed.notify_all();
     }
@@ -159,7 +159,7 @@ impl Gate {
 
 /// The in-memory store: `stored` plays the on-disk aggregate.
 #[derive(Default)]
-struct MemRepo {
+pub(super) struct MemRepo {
     s: Mutex<RepoState>,
 }
 
@@ -169,6 +169,8 @@ struct RepoState {
     saves: usize,
     /// When set, saves park on it.
     save_gate: Option<Arc<Gate>>,
+    /// Every save fails.
+    fail_saves: bool,
     /// Every load fails.
     unreadable: bool,
 }
@@ -184,8 +186,20 @@ impl MemRepo {
         guard(&self.s)
     }
 
-    fn stored(&self) -> SongPractice {
+    pub(super) fn stored(&self) -> SongPractice {
         self.s().stored.clone().expect("stored")
+    }
+
+    /// Whether every save fails from now on.
+    pub(super) fn fail_saves(&self, fail: bool) {
+        self.s().fail_saves = fail;
+    }
+
+    /// Parks every save on the gate it returns.
+    pub(super) fn hold_saves(&self) -> Arc<Gate> {
+        let gate = Gate::new();
+        self.s().save_gate = Some(Arc::clone(&gate));
+        gate
     }
 }
 
@@ -237,6 +251,9 @@ impl SongPracticeRepository for MemRepo {
         }
         let mut s = self.s();
         s.saves += 1;
+        if s.fail_saves {
+            return Err(store_error("disk full"));
+        }
         s.stored = Some(practice.clone());
         Ok(Loaded::new(practice.clone(), IndexMap::new()))
     }
@@ -356,6 +373,10 @@ impl AudioEdits for FakeEdits {
             first_path: "/edit/first.wav".into(),
             second_path: "/edit/second.wav".into(),
         })
+    }
+
+    fn splices(&self, _: &str, _: &str) -> bool {
+        true
     }
 
     fn concat_wav(&self, _: &str, _: &str, _: &str) -> Result<String, AudioEditError> {
@@ -1108,6 +1129,8 @@ struct Harness {
     renders: VecDeque<(Render, RenderRequest)>,
     picks: Vec<(DropZone, Option<i64>)>,
     navigations: Vec<Navigation>,
+    /// What was lost, for the app to say where the page cannot.
+    failures: Vec<String>,
     dialog: Option<DialogRequest<Message>>,
     size: Size,
     /// The technique library the page reads.
@@ -1178,6 +1201,7 @@ impl Harness {
             renders: VecDeque::new(),
             picks: Vec::new(),
             navigations: Vec::new(),
+            failures: Vec::new(),
             dialog: None,
             size: Size::new(1440.0, 1000.0),
             techniques,
@@ -1227,6 +1251,7 @@ impl Harness {
         }
         self.renders.extend(step.renders);
         self.picks.extend(step.picks);
+        self.failures.extend(step.update.failed);
         if let Some(navigation) = step.update.navigation {
             self.navigations.push(navigation);
         }
@@ -1260,6 +1285,8 @@ impl Harness {
                 thread::sleep(after);
                 Message::FinalizeRetry(op)
             }),
+            // No wait: the timing is the screen's timer's.
+            Effect::SaveRetry { .. } => self.spawn(|| Message::SaveRetry),
             Effect::MonitorMicPermission => self.spawn(|| Message::MonitorPermission(true)),
             Effect::InterpretationsCleanUp(op, run) => {
                 self.spawn(move || Message::CleanedUp(op, run.run()));
@@ -2468,6 +2495,113 @@ fn a_drop_on_a_set_backing_says_it_became_takes_once_they_have_landed() {
     assert!(h.shows(&notice), "the snack bar shows it");
 }
 
+/// An analysis that cannot read the files `bad` names.
+fn unreadable(bad: &'static [&'static str]) -> TakeAnalyzer {
+    Arc::new(move |path: &str| {
+        if bad.iter().any(|b| path.contains(b)) {
+            return Err("This audio file couldn\u{2019}t be read.".into());
+        }
+        Ok(WaveformResult {
+            peaks: Vec::new(),
+            duration_ms: 1000,
+        })
+    })
+}
+
+const FIVE: [&str; 5] = [
+    "/src/a.wav",
+    "/src/b.wav",
+    "/src/c.wav",
+    "/src/d.wav",
+    "/src/e.wav",
+];
+
+// Five files dropped, then Back: the one being imported was the last, and
+// nothing said that four were missing.
+#[test]
+fn a_drop_goes_on_after_back_until_its_last_file() {
+    let analyze = GatedAnalyze::new();
+    let mut h = Harness::open(Setup {
+        analyze: analyze.analyzer(),
+        ..Setup::default()
+    });
+    h.at_ms(5000);
+    let lane = lane_at(&h, "Take 1");
+    h.drop_at(lane, &FIVE);
+    h.pump_until(|_| analyze.parked() == 1);
+    h.screen.dispose(&h.services);
+    for file in 2..=5 {
+        assert!(h.finalizer.has_active(), "a quit waits for the rest");
+        assert!(h.finalizer.is_landing("p1"), "and so does a reopened page");
+        assert!(h.screen.lingers());
+        analyze.release_last();
+        h.pump_until(|_| analyze.parked() == file);
+    }
+    analyze.release_last();
+    h.settle();
+    let stored = h.repo.stored();
+    let starts: Vec<i64> = stored.vocal_tracks[0].clips[1..]
+        .iter()
+        .map(|c| c.start_ms)
+        .collect();
+    assert_eq!(starts, [5000, 6000, 7000, 8000, 9000]);
+    assert_eq!(h.failures, Vec::<String>::new());
+    assert!(!h.screen.lingers());
+    assert!(!h.finalizer.has_active());
+}
+
+// Each file's own failure was all there was, and the next import's toast
+// replaced it.
+#[test]
+fn a_drop_that_could_not_import_every_file_says_how_many_it_did() {
+    // The fake names its imports by number.
+    let two_bad = || Setup {
+        analyze: unreadable(&["/1.wav", "/3.wav"]),
+        ..Setup::default()
+    };
+    let why = "This audio file couldn\u{2019}t be read.";
+    let mut h = Harness::open(two_bad());
+    let lane = lane_at(&h, "Take 1");
+    h.drop_at(lane, &FIVE);
+    h.settle();
+    assert_eq!(h.track("t1").clips.len(), 1 + 3);
+    let said = format!("Imported 3 of 5 files. {why}");
+    assert_eq!(h.screen.snack(), Some(said.as_str()));
+    assert_eq!(h.failures, [said], "for a quit to say, once");
+
+    // The page closed, the app says it of the song.
+    let mut h = Harness::open(two_bad());
+    h.drop_at(lane, &FIVE);
+    h.screen.dispose(&h.services);
+    h.settle();
+    assert_eq!(
+        h.failures,
+        [format!(
+            "Imported 3 of 5 files into \u{201C}Song\u{201D}. {why}"
+        )]
+    );
+    assert!(!h.screen.lingers());
+
+    // Files of another kind among them count too.
+    let mut h = Harness::open(Setup::default());
+    h.drop_at(lane, &["/src/a.wav", "/src/cover.png"]);
+    h.settle();
+    assert_eq!(
+        h.screen.snack(),
+        Some("Imported 1 of 2 files. Only supported audio files can be imported.")
+    );
+
+    // One file alone has said all there is.
+    let mut h = Harness::open(Setup {
+        analyze: unreadable(&["/0.wav"]),
+        ..Setup::default()
+    });
+    h.drop_at(lane, &["/src/a.wav"]);
+    h.settle();
+    assert_eq!(h.screen.snack(), Some(why));
+    assert_eq!(h.failures, [why]);
+}
+
 // song_practice_placement_test: 'a clip picked from the take menu lands where
 // the playhead was at the tap' — "Add audio clip at playhead…" read the
 // playhead only once the open panel closed, seconds of playback later.
@@ -2678,8 +2812,8 @@ fn adding_a_note_via_the_take_header_saves_it_on_the_take() {
         ))),
     )));
     h.click("Add");
-    assert!(h.screen.note_editor().is_none(), "confirming closes it");
     h.settle();
+    assert!(h.screen.note_editor().is_none(), "confirming closes it");
     let notes: Vec<String> = h
         .repo
         .stored()
@@ -2734,6 +2868,66 @@ fn deleting_a_note_asks_first() {
     assert!(h.screen.note_editor().is_none(), "it goes with the note");
 }
 
+// "Merge with take below" dropped the lower take's volume, pan, effects,
+// output and sends without a word. Where they are the upper take's, there is
+// nothing to say, and it merges at once.
+#[test]
+fn merging_takes_of_two_mixes_asks_first() {
+    let takes = |volume: f64| {
+        let mut below = take("t2", "Take 2");
+        below.clips[0].start_ms = 5_000;
+        below.volume = volume;
+        practice(vec![take("t1", "Take 1"), below])
+    };
+    let merge = |h: &mut Harness| {
+        h.screen.menu = Some(OpenMenu::Track("t1".into()));
+        h.send(Message::TrackMenu(TrackAction::MergeDown));
+        h.settle();
+    };
+    let mut h = Harness::open(Setup {
+        practice: takes(0.4),
+        ..Setup::default()
+    });
+    merge(&mut h);
+    let Dialog::Confirm(confirm) = h.dialog() else {
+        panic!("a confirmation");
+    };
+    assert_eq!(
+        confirm.title,
+        "Merge \u{201c}Take 2\u{201d} into \u{201c}Take 1\u{201d}?"
+    );
+    assert_eq!(
+        confirm.body.as_deref(),
+        Some(
+            "Its clips keep their place and take on the mixer settings and effects of \
+             \u{201c}Take 1\u{201d}. This cannot be undone."
+        )
+    );
+    assert_eq!(confirm.confirm_label, "Merge");
+    h.answer(DialogResult::Confirmed(false));
+    h.settle();
+    assert_eq!(h.practice().vocal_tracks.len(), 2, "cancelled");
+    merge(&mut h);
+    h.answer(DialogResult::Confirmed(true));
+    h.settle();
+    let stored = h.repo.stored();
+    assert_eq!(stored.vocal_tracks.len(), 1);
+    let starts: Vec<i64> = stored.vocal_tracks[0]
+        .clips
+        .iter()
+        .map(|c| c.start_ms)
+        .collect();
+    assert_eq!(starts, [0, 5_000]);
+
+    let mut h = Harness::open(Setup {
+        practice: takes(1.0),
+        ..Setup::default()
+    });
+    merge(&mut h);
+    assert!(h.dialog.is_none(), "nothing to ask");
+    assert_eq!(h.repo.stored().vocal_tracks.len(), 1);
+}
+
 // Cancelling "Delete this note?" (its button or Escape) closed the note
 // editor too, the text typed into it lost: the question was asked after
 // the editor closed. It is asked over the editor, which takes the keyboard
@@ -2782,6 +2976,72 @@ fn cancelling_a_notes_delete_goes_back_to_its_editor_with_its_edits() {
         h.repo.stored().vocal_tracks[0].notes[0].content,
         "flat here extra"
     );
+}
+
+/// Opens the note editor on "Take 1" with `text` typed into it.
+fn type_a_note(h: &mut Harness, text: &str) {
+    h.click(track_row::ADD_NOTE);
+    h.send(Message::NoteEditor(note_editor::Message::Edit(
+        iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(Arc::new(
+            text.into(),
+        ))),
+    )));
+}
+
+// The editor closed on Add, its note not on disk yet: a save that failed
+// took the note back off the page, and what was typed was gone.
+#[test]
+fn the_note_editor_stays_open_until_its_note_is_saved() {
+    let mut h = Harness::open(Setup::default());
+    type_a_note(&mut h, "breath runs out");
+    assert_eq!(h.screen.unsaved().len(), 1);
+    let gate = h.repo.hold_saves();
+    h.click("Add");
+    assert!(h.screen.note_editor().is_some(), "until it has landed");
+    assert!(
+        h.screen.unsaved().is_empty(),
+        "a Back or a quit asks nothing"
+    );
+    h.click("Add");
+    h.send(Message::NoteEditor(note_editor::Message::Cancel));
+    assert!(h.dialog.is_none(), "nor does its Cancel");
+    assert!(h.screen.note_editor().is_some());
+    gate.open();
+    h.settle();
+    assert!(h.screen.note_editor().is_none(), "landed");
+    assert_eq!(h.repo.stored().vocal_tracks[0].notes.len(), 1);
+}
+
+#[test]
+fn a_note_that_could_not_be_saved_is_still_in_its_editor() {
+    // Taken back off the page, and, the store unreadable too, still on it:
+    // saved again, it is there once.
+    for unreadable in [false, true] {
+        let mut h = Harness::open(Setup::default());
+        type_a_note(&mut h, "breath runs out");
+        h.repo.fail_saves(true);
+        h.repo.s().unreadable = unreadable;
+        h.click("Add");
+        h.settle();
+        let editor = h.screen.note_editor().expect("still open");
+        assert_eq!(editor.text(), "breath runs out");
+        assert_eq!(h.screen.unsaved().len(), 1, "it counts as unsaved again");
+        let said = "Couldn\u{2019}t save your changes.";
+        assert_eq!(h.screen.snack(), Some(said));
+
+        h.repo.fail_saves(false);
+        h.repo.s().unreadable = false;
+        h.click("Add");
+        h.settle();
+        assert!(h.screen.note_editor().is_none(), "unreadable: {unreadable}");
+        let stored = h.repo.stored();
+        let notes: Vec<&str> = stored.vocal_tracks[0]
+            .notes
+            .iter()
+            .map(|n| n.content.as_str())
+            .collect();
+        assert_eq!(notes, ["breath runs out"], "unreadable: {unreadable}");
+    }
 }
 
 // Escape (the note editor's Cancel) threw a note's typed text away without
@@ -3022,6 +3282,7 @@ fn a_double_click_on_the_note_editors_add_leaves_what_it_uncovers_alone() {
             window.frame_messages(track(h.screen.view()), &click, t0)
         });
         h.feed(messages);
+        h.settle();
         assert!(h.screen.note_editor().is_none(), "added");
         let second = t0 + after;
         match frames {
@@ -4726,6 +4987,23 @@ pub(super) fn take_flow_page(
     page
 }
 
+/// A page holding "Take 1" over the app's `services`, for the app to host
+/// (`through_the_app`), its first task, and the store its edits go to;
+/// `finalizer` is what a quit waits on for them.
+pub(super) fn hosted_page(
+    services: &Services,
+    finalizer: &Arc<RecordingFinalizer>,
+) -> (SongPracticeDetailScreen, Task<Message>, Arc<MemRepo>) {
+    let setup = Setup {
+        finalizer: Some(Arc::clone(finalizer)),
+        ..Setup::default()
+    };
+    let fakes = Fakes::new(setup, services);
+    let (page, opening) =
+        SongPracticeDetailScreen::with_options("p1".into(), services, fakes.deps, fakes.options);
+    (page, opening, fakes.repo)
+}
+
 fn take_ids(p: &SongPractice) -> Vec<String> {
     p.vocal_tracks.iter().map(|t| t.id.clone()).collect()
 }
@@ -5021,6 +5299,35 @@ fn a_wheel_q_edit_still_commits_when_the_page_goes_inside_the_debounce() {
     h.settle();
     assert_eq!(h.repo.s().saves, 1, "flushed, not dropped");
     assert_eq!(h.repo.stored().vocal_tracks[0].fx.as_ref(), Some(&edited));
+}
+
+// A preset took a take's own effects for good: chosen to hear it, it was
+// saved over them, and there is no undo. For as long as the song is open the
+// menu goes back to them, for each take and bus its own.
+#[test]
+fn a_preset_can_be_taken_back_while_the_song_is_open() {
+    let own = TrackFx {
+        comp_on: true,
+        send_db: -12.0,
+        ..TrackFx::flat()
+    };
+    let mut h = inspecting(own.clone());
+    let pick = |h: &mut Harness, popup: &str, item: &str| {
+        let messages: Vec<Message> = {
+            let mut ui = h.ui();
+            ui.click(nth(popup, 0)).expect("the preset pop-up");
+            ui.click(nth(item, 0)).expect("its item");
+            ui.into_messages().collect()
+        };
+        h.feed(messages);
+        h.settle();
+    };
+    let stored = |h: &Harness| h.repo.stored().vocal_tracks[0].fx.clone();
+    pick(&mut h, "Custom", "Flat");
+    assert_eq!(stored(&h), Some(TrackFx::flat()));
+    pick(&mut h, "Flat", "Custom");
+    assert_eq!(stored(&h), Some(own));
+    assert!(h.vm().mixer().kept_chains("acc").is_empty(), "its own only");
 }
 
 // mixer_strip_test: 'a strip fader scrolled away mid-drag still saves its
