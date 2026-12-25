@@ -39,6 +39,7 @@
 //! under the caret as the user types.
 
 use crate::ui::core::text;
+use crate::ui::core::text::isolated;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Operation, Tree};
 use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
@@ -535,6 +536,18 @@ fn technique_row(t: &Technique, highlighted: bool, added: bool) -> Element<'_, M
         .into()
 }
 
+/// `tags` on one line, one after the other from the left, whichever way
+/// each of them reads.
+fn in_order(tags: &[String]) -> String {
+    match tags {
+        [tag] => tag.clone(),
+        tags => {
+            let tags: Vec<_> = tags.iter().map(|tag| isolated(tag)).collect();
+            tags.join(" · ")
+        }
+    }
+}
+
 /// A row's line of a technique's `tags`: the first [`MAX_CHIPS`] joined by
 /// " · ", then how many more ("Belt · Twang · Cry +19"), as a library card
 /// shows them; every tag in a tooltip where the line leaves some out. Tags
@@ -551,8 +564,8 @@ fn tag_line(tags: &[String]) -> Element<'_, Message> {
             .font(font::REGULAR)
             .color(Studio::TEXT_FAINT)
     };
-    let whole = tags.join(" · ");
-    let first = tags[..tags.len().min(MAX_CHIPS)].join(" · ");
+    let whole = in_order(tags);
+    let first = in_order(&tags[..tags.len().min(MAX_CHIPS)]);
     let first = if tags.len() == 1 {
         line(first).ellipsis_middle()
     } else {

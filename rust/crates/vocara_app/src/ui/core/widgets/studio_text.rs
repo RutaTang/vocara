@@ -39,6 +39,8 @@
 //!   names something ("Delete “Long … copy”?"), over a few lines, which cuts
 //!   that name in its middle by the same rule: the words around the name
 //!   are the question, and always show whole.
+//! - **Quoted names** read as they do alone, whichever way the letters in
+//!   them do ([`text::with_names_isolated`]).
 //! - **Lines**: SkParagraph's, as every text's (the vendored cosmic-text
 //!   lays the buffer out so: [`crate::ui::core::text`]): each a whole
 //!   pixel tall, its baseline a whole pixel below its top, at the style's
@@ -71,6 +73,8 @@ use iced::advanced::{renderer, Widget};
 use iced::alignment::Vertical;
 use iced::widget::canvas::Text;
 use iced::{mouse, Color, Element, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Theme};
+
+use crate::ui::core::text;
 
 /// The ellipsis SkParagraph appends (`ParagraphStyle`'s default, U+2026).
 pub const ELLIPSIS: &str = "\u{2026}";
@@ -722,7 +726,8 @@ pub(crate) fn lay_out_middle(font_system: &mut FontSystem, spec: &Spec<'_>, boun
 pub(crate) fn quoted(text: &str) -> Option<Range<usize>> {
     let start = text.find('\u{201c}')? + '\u{201c}'.len_utf8();
     let end = text.rfind('\u{201d}')?;
-    (start < end).then_some(start..end)
+    let name = text::inside_isolates(text.get(start..end)?);
+    (!name.is_empty()).then_some(start + name.start..start + name.end)
 }
 
 /// [`lay_out`] for a quoted ellipsis: whole when it fits its lines, else
@@ -1098,7 +1103,12 @@ impl<M> Widget<M, Theme, Renderer> for StudioText<'_> {
         limits: &layout::Limits,
     ) -> layout::Node {
         let state = tree.state.downcast_mut::<State>();
-        let spec = self.spec(renderer);
+        // Only as it is drawn: what it says stays as it was written.
+        let content = text::with_names_isolated(Cow::Borrowed(&self.content));
+        let spec = Spec {
+            content: &content,
+            ..self.spec(renderer)
+        };
         layout::sized(limits, self.width, self.height, |limits| {
             let bounds = limits.max();
             let mut font_system = font_system().write().expect("Write font system");
@@ -1131,7 +1141,10 @@ impl<M> Widget<M, Theme, Renderer> for StudioText<'_> {
                     key: Some(key),
                     buffer: Some(Arc::new(laid.buffer)),
                     min_bounds: laid.min_bounds,
-                    shown: laid.shown,
+                    shown: match &content {
+                        Cow::Borrowed(_) => laid.shown,
+                        Cow::Owned(_) => laid.shown.map(|shown| text::without_isolates(&shown)),
+                    },
                 };
             }
             state.laid.min_bounds

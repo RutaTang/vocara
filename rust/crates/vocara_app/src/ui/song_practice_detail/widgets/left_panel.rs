@@ -48,6 +48,7 @@
 use std::sync::Arc;
 
 use crate::ui::core::text;
+use crate::ui::core::text::isolated;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
@@ -477,7 +478,7 @@ pub fn take_subtitle(track: &AudioTrack, interpretation: Option<&str>) -> String
     if sub.is_empty() {
         rest
     } else {
-        format!("{sub} · {rest}")
+        format!("{} · {rest}", isolated(sub))
     }
 }
 
