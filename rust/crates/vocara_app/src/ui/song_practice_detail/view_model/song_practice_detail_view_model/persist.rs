@@ -108,6 +108,9 @@ pub(in super::super) enum SaveThen {
 pub(in super::super) struct QueuedSave {
     kind: SaveKind,
     then: SaveThen,
+    /// The edits whose own save failed ahead of this one, which sends them
+    /// too: what they hear is what becomes of this one.
+    handed: Vec<EditStep>,
     landing: Landing,
     hold: Hold,
 }
@@ -134,6 +137,9 @@ enum Stage {
 pub(in super::super) struct RunningSave {
     kind: SaveKind,
     then: SaveThen,
+    handed: Vec<EditStep>,
+    /// It failed, and the save queued behind it holds the same model.
+    carried: bool,
     landing: Landing,
     hold: Hold,
     sent: Arc<SongPractice>,
@@ -144,6 +150,17 @@ pub(in super::super) struct RunningSave {
     ok: bool,
     /// How often its write was made again (see [`SAVE_RETRIES`]).
     retries: usize,
+}
+
+impl RunningSave {
+    /// Whether its caller, an edit, is to hear of the save queued behind it
+    /// instead. Not a separation, which is taken back out of the model the
+    /// next save sends.
+    fn hands_on(&self) -> bool {
+        self.carried
+            && matches!(self.kind, SaveKind::Practice)
+            && matches!(self.then, SaveThen::Edit(_))
+    }
 }
 
 /// How long after a failed write of a closed page the next one is made, for
@@ -842,6 +859,7 @@ impl SongPracticeDetailViewModel {
         self.c.save_queue.push_back(QueuedSave {
             kind,
             then,
+            handed: Vec::new(),
             landing,
             hold,
         });
@@ -867,6 +885,9 @@ impl SongPracticeDetailViewModel {
             drop(q.hold);
             drop(q.landing);
             self.start_next_save();
+            for step in q.handed {
+                self.edit_saved(step, Ok(false));
+            }
             self.save_then(q.then, Ok(false));
             return;
         };
@@ -879,6 +900,8 @@ impl SongPracticeDetailViewModel {
         self.c.running_save = Some(RunningSave {
             kind: q.kind,
             then: q.then,
+            handed: q.handed,
+            carried: false,
             landing: q.landing,
             hold: q.hold,
             sent,
@@ -949,12 +972,16 @@ impl SongPracticeDetailViewModel {
     /// Says that the running save failed; `carried`: the save queued behind it
     /// holds the same edit, so it is not lost yet.
     fn save_failed(&mut self, carried: bool) {
+        let Some(running) = self.c.running_save.as_mut() else {
+            return;
+        };
+        running.carried = carried;
+        if running.hands_on() {
+            return; // The save it is handed to says how it went.
+        }
         // A take's save is made again by the recording, which says itself
         // when the take is lost.
-        let takes = matches!(
-            self.c.running_save.as_ref().map(|r| &r.then),
-            Some(SaveThen::Recording(_))
-        );
+        let takes = matches!(running.then, SaveThen::Recording(_));
         if carried || takes {
             return self.c.toast(NOT_SAVED);
         }
@@ -1134,6 +1161,9 @@ impl SongPracticeDetailViewModel {
         // finalizing a recording), the write above still committed — the take
         // is safe — but the playback/selection resync below must not touch
         // what the page owned.
+        if let (Ok(_), Some(r)) = (&result, self.c.running_save.as_mut()) {
+            r.ok = true;
+        }
         if self.c.disposed {
             return match result {
                 Ok(saved) => {
@@ -1150,9 +1180,6 @@ impl SongPracticeDetailViewModel {
             // always describe the model).
             return self.save_reread(Stage::Reverting);
         };
-        if let Some(r) = self.c.running_save.as_mut() {
-            r.ok = true;
-        }
         // Saved with nothing newer behind it: no stamp is pending any more.
         let current = self.c.is_current(sent);
         if current {
@@ -1232,10 +1259,26 @@ impl SongPracticeDetailViewModel {
     /// the separation's take-back inside the save, the next queued save's
     /// start, then its caller.
     fn save_finished(&mut self, result: Result<bool, Failure>) {
-        let Some(running) = self.c.running_save.take() else {
+        let Some(mut running) = self.c.running_save.take() else {
             return;
         };
         self.c.saving = false;
+        // What the edits handed to it hear: whether it stored them, whatever
+        // its own caller asked besides.
+        let stored = result.clone().map(|_| running.ok);
+        let mut handed = std::mem::take(&mut running.handed);
+        if running.hands_on() {
+            // Told that it failed, an import was imported again, though the
+            // next save stored it: twice in the song.
+            if let SaveThen::Edit(step) = std::mem::replace(&mut running.then, SaveThen::Nothing) {
+                handed.push(*step);
+            }
+        }
+        if running.carried {
+            if let Some(next) = self.c.save_queue.front_mut() {
+                next.handed.append(&mut handed);
+            }
+        }
         let result = match (&running.kind, result) {
             // `await _writeLyrics() && _reverts == reverts`: landed only if
             // no revert came first. A queued write sends the model as it is
@@ -1267,6 +1310,9 @@ impl SongPracticeDetailViewModel {
         // The next queued save starts before this one's caller resumes, as
         // Dart's chained `then` ran it.
         self.start_next_save();
+        for step in handed {
+            self.edit_saved(step, stored.clone());
+        }
         self.save_then(running.then, result);
     }
 

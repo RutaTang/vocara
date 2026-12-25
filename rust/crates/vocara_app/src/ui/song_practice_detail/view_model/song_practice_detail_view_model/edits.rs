@@ -2528,6 +2528,11 @@ impl SongPracticeDetailViewModel {
                     EditStep::SplitOriginalDeleted(Box::new(split)),
                 );
             }
+            // Nothing could be read to revert to: the take stays split, for
+            // the next save to store.
+            Ok(false) if self.c.track_by_id(&split.second_id).is_some() => {
+                self.split_discard(split, Ok(()));
+            }
             Ok(false) => {
                 // The failed save reverted the model to the original take, so
                 // the parts are orphans — clean them up instead. The
@@ -2896,6 +2901,11 @@ impl SongPracticeDetailViewModel {
                     EditStep::MergeSourcesDeleted(Box::new(merge)),
                 );
             }
+            // Nothing could be read to revert to: the takes stay merged, for
+            // the next save to store.
+            Ok(false) if self.c.track_by_id(&merge.bottom_id).is_none() => {
+                self.merge_discard(merge, Ok(()));
+            }
             Ok(false) => {
                 // The failed save reverted the model to the two original
                 // takes, so the joined files are orphans: clean them up instead.
@@ -3166,6 +3176,12 @@ impl SongPracticeDetailViewModel {
         end_ms: Option<i64>,
     ) -> Vec<Effect> {
         let track_id = self.take_now(track_id);
+        if self.c.track_by_id(&track_id).is_none() {
+            // Deleted on another device, its picker still open.
+            self.c
+                .toast("This take has been deleted, so the technique wasn\u{2019}t added.");
+            return self.finish();
+        }
         let now = DateTime::now();
         let (s, e) = normalize_marker_range(start_ms, end_ms);
         // The same technique twice at the same time stacked two markers
