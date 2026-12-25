@@ -84,7 +84,7 @@ use crate::audio_file_service::{
     dart_int_try_parse, probe_wav, recording_placement_of, write_aligned_start_to, WavProbe,
 };
 use crate::local_storage_service::application_support_dir;
-use crate::set_aside::{self, SetAside};
+use crate::set_aside::{self, Recorded, SetAside};
 use crate::waveform_service::{self, WaveformError, WaveformResult, DEFAULT_TARGET_BUCKETS};
 
 /// The audio analyzer used to rebuild a recovered take's waveform peaks and
@@ -549,9 +549,9 @@ impl Persistence {
     }
 
     /// The recordings this boot's recovery, or an earlier one's whose user
-    /// never heard of it, kept in [`set_aside::RECOVERED_DIR`] because nothing
-    /// in the library could take them. Handed out once a run: for the app to tell
-    /// the user, then [`set_aside::acknowledge`].
+    /// never heard of it, kept in [`set_aside::RECOVERED_DIR`] because they
+    /// could not go back to where they were made. Handed out once a run: for
+    /// the app to tell the user, then [`set_aside::acknowledge`].
     pub fn take_set_aside(&self) -> Vec<SetAside> {
         std::mem::take(&mut lock(&self.set_aside))
     }
@@ -1219,10 +1219,11 @@ impl Persistence {
                     // Out of the sweep's reach already.
                     Ok(RecoveryOutcome::SetAside) => {}
                     Ok(RecoveryOutcome::Failed) => {
-                        self.hold_back_for_retry(f, "the store reported a failure")
+                        self.hold_back_for_retry(f, made_for, "the store reported a failure")
                     }
                     Err(e) => {
-                        self.hold_back_for_retry(f, &format!("the attempt threw ({})", e.kind()))
+                        let why = format!("the attempt threw ({})", e.kind());
+                        self.hold_back_for_retry(f, made_for, &why)
                     }
                 }
             }
@@ -1287,8 +1288,8 @@ impl Persistence {
         }
     }
 
-    /// Exempts [f] from this boot's staging sweep so the next boot's
-    /// recovery tries again.
+    /// Exempts [f], [made_for] that, from this boot's staging sweep so the
+    /// next boot's recovery tries again.
     ///
     /// A failed recovery never blocks the other orphans or the launch, but a
     /// failure is an environmental symptom (decode error, disk error, a
@@ -1297,16 +1298,37 @@ impl Persistence {
     /// boot, with staging empty next boot so recovery never retries.
     /// Bounded: a file that has kept failing for over 7 days since its first
     /// failed attempt, and on at least
-    /// [`Persistence::RECOVERY_RETRY_MIN_ATTEMPTS`] boots, goes to the sweep
-    /// after all (the trash then still holds it for 30 days).
-    fn hold_back_for_retry(&self, f: &Path, why: &str) {
-        if still_retrying(f) {
+    /// [`Persistence::RECOVERY_RETRY_MIN_ATTEMPTS`] boots, is given up
+    /// (`give_up`).
+    fn hold_back_for_retry(&self, f: &Path, made_for: &MadeFor, why: &str) {
+        log(&format!("one staged recording failed to recover ({why})"));
+        // One that cannot be moved either is as good where it is.
+        if still_retrying(f) || self.give_up(f, made_for).is_err() {
             lock(&self.recovery_retry_paths).insert(f.to_string_lossy().into_owned());
         }
-        log(&format!(
-            "one staged recording failed to recover ({why}); exempted from this boot's sweep if \
-             it has not kept failing too long"
-        ));
+    }
+
+    /// Sets aside for the user ([`Persistence::take_set_aside`]) the
+    /// recording [f], which kept failing to recover: it holds what they sang,
+    /// and another app may read what this one could not. It went to the
+    /// trash, which empties itself, with a line in the log. A take whose
+    /// practice was deleted still does, like every take of it.
+    fn give_up(&self, f: &Path, made_for: &MadeFor) -> Result<(), AttemptError> {
+        let (made_as, title, homeless) = match made_for {
+            MadeFor::Practice(id) => match self.db.find::<PracticeRow>(id)? {
+                Some(row) if row.deleted_at.is_none() => (Recorded::Take, Some(row.title), false),
+                _ => return Ok(()),
+            },
+            MadeFor::Technique(id) => {
+                let row = self.db.find::<TechniqueRow>(id)?;
+                let live = row.as_ref().is_some_and(|t| t.deleted_at.is_none());
+                (Recorded::Example, row.map(|t| t.name), !live)
+            }
+        };
+        let root = self.assets.root();
+        set_aside::set_aside(root, f, made_as, title.as_deref(), homeless)?;
+        log("one staged recording kept failing to recover; set aside for the user");
+        Ok(())
     }
 
     /// Recovers one staged WAV as a new vocal take of the practice, or a new
@@ -1431,7 +1453,8 @@ impl Persistence {
         let row = self.db.find::<TechniqueRow>(technique_id)?;
         if !row.as_ref().is_some_and(|t| t.deleted_at.is_none()) {
             let name = row.as_ref().map(|t| t.name.as_str());
-            set_aside::set_aside(self.assets.root(), file, name)?;
+            let root = self.assets.root();
+            set_aside::set_aside(root, file, Recorded::Example, name, true)?;
             return Ok(RecoveryOutcome::SetAside);
         }
         let Ok(loaded) = self.tech_repo.load_technique(technique_id) else {

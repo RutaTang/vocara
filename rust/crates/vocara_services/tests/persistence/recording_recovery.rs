@@ -23,15 +23,18 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use vocara_model::models::audio_track::{AudioClip, AudioTrack, AudioTrackKind, TAKE_COLORS};
 use vocara_model::models::song_practice::SongPractice;
 use vocara_model::models::take_version::TakeVersion;
+use vocara_model::models::technique::Technique;
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::dart_path;
-use vocara_model::util::id::new_id;
+use vocara_model::util::id::{minted_at_ms, new_id};
 use vocara_services::audio_file_service::{write_aligned_start_to, AudioFileService, AudioFiles};
 use vocara_services::local_storage_service::LocalStorageService;
 use vocara_services::persistence::{Persistence, WavAnalyzer};
+use vocara_services::set_aside::Recorded;
+use vocara_services::technique_media_service::TechniqueMediaService;
 use vocara_services::waveform_service::WaveformResult;
 use vocara_store::db::AssetStore;
-use vocara_store::repositories::SongPracticeRepository;
+use vocara_store::repositories::{SongPracticeRepository, TechniqueRepository};
 
 use crate::support::*;
 
@@ -900,23 +903,74 @@ fn now_ms() -> i64 {
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 #[test]
-fn a_staged_file_that_has_kept_failing_for_over_7_days_is_released_to_the_sweep_after_all() {
+fn a_take_that_has_kept_failing_for_over_7_days_is_set_aside_for_the_user() {
+    // It went to the trash, which empties itself after 30 days, with only a
+    // line in the log to say so.
     let m = Memory::new();
     let practice = create_practice(&m);
-    let stale = stage_orphan(&m.root, &practice.id, &mono_wav(4800), None);
+    let bytes = mono_wav(4800);
+    let stale = stage_orphan(&m.root, &practice.id, &bytes, None);
     let stamp = PathBuf::from(format!("{}.retry", text(&stale)));
     let first_failure = now_ms() - 8 * DAY_MS;
     // Two boots failed it already; this is the third.
     fs::write(&stamp, format!("{first_failure} 2")).unwrap();
 
     assert_eq!(recover(&m, &broken_analyze()), 0);
-    // Too old to keep protecting: the exemption lapses and the sweep takes
-    // it (the trash still holds it for its own retention window).
+    // Too old to try again, and out of the sweep's reach.
     assert!(m.recovery_retry_paths().is_empty());
     m.assets()
         .sweep_staging(&m.recovery_retry_paths(), &HashSet::new());
     assert!(!stale.exists());
     assert!(!stamp.exists());
+    let kept = m.take_set_aside();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].made_as, Recorded::Take);
+    assert_eq!(kept[0].title.as_deref(), Some("Song"));
+    assert!(!kept[0].homeless);
+    let started = minted_at_ms(&stale.file_name().unwrap().to_string_lossy()[..26]);
+    assert_eq!(Some(kept[0].recorded_at.millis_since_epoch()), started);
+    assert_eq!(fs::read(&kept[0].path).unwrap(), bytes);
+}
+
+#[test]
+fn an_example_that_has_kept_failing_is_set_aside_and_one_that_cannot_be_moved_stays() {
+    let m = Memory::new();
+    let now = DateTime::now();
+    let twang = Technique::new(new_id(), "Twang", now, now);
+    m.tech_repo().save_technique(&twang).unwrap();
+    let files = LocalStorageService::with_root(&m.root);
+    let staged = TechniqueMediaService::new(Arc::new(files))
+        .new_recording_path(&twang.id)
+        .unwrap();
+    let staged = PathBuf::from(staged);
+    fs::write(&staged, mono_wav(4800)).unwrap();
+    let failed_long_ago = || {
+        let first_failure = now_ms() - 8 * DAY_MS;
+        fs::write(
+            format!("{}.retry", text(&staged)),
+            format!("{first_failure} 2"),
+        )
+        .unwrap();
+    };
+    // No pool to import into: the save fails. And no folder to move it to.
+    let blockers = ["assets", "recovered"].map(|name| m.root.join(name));
+    for blocker in &blockers {
+        fs::write(blocker, "not a directory").unwrap();
+    }
+    failed_long_ago();
+    assert_eq!(recover(&m, &fake_analyze()), 0);
+    assert!(staged.exists(), "not trashed for want of a place");
+    assert_eq!(m.recovery_retry_paths(), set(&[&staged]));
+
+    fs::remove_file(&blockers[1]).unwrap();
+    failed_long_ago();
+    assert_eq!(recover(&m, &fake_analyze()), 0);
+    assert!(!staged.exists());
+    let kept = m.take_set_aside();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].made_as, Recorded::Example);
+    assert_eq!(kept[0].title.as_deref(), Some("Twang"));
+    assert!(!kept[0].homeless, "its technique is there");
 }
 
 #[test]

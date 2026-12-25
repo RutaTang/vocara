@@ -3,7 +3,7 @@
 //! file is.
 
 use vocara_model::util::dart_date_time::DateTime;
-use vocara_services::set_aside::SetAside;
+use vocara_services::set_aside::{Recorded, SetAside};
 
 use super::practice_project_card::relative_date;
 use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
@@ -36,31 +36,34 @@ pub fn recovered_notice(kept: &[SetAside], now: &DateTime) -> ConfirmDialog {
 
 fn told_alone(one: &SetAside, now: &DateTime) -> String {
     let when = when(&one.recorded_at, now);
-    let (what, gone) = match &one.title {
-        Some(title) => (
-            format!("the example you recorded for \u{201c}{title}\u{201d} ({when})"),
-            "that technique is no longer in your library",
-        ),
-        None => (
-            format!("an example you recorded ({when})"),
-            "its technique isn\u{2019}t in your library",
-        ),
+    let what = match (one.made_as, &one.title) {
+        (Recorded::Take, Some(song)) => format!("the take you recorded in \u{201c}{song}\u{201d}"),
+        (Recorded::Take, None) => "a take you recorded".to_string(),
+        (Recorded::Example, Some(technique)) => {
+            format!("the example you recorded for \u{201c}{technique}\u{201d}")
+        }
+        (Recorded::Example, None) => "an example you recorded".to_string(),
+    };
+    let why = match (one.homeless, &one.title) {
+        (false, _) => "couldn\u{2019}t recover it afterward",
+        (true, Some(_)) => "that technique is no longer in your library",
+        (true, None) => "its technique isn\u{2019}t in your library",
     };
     format!(
-        "Vocara closed before {what} was saved, and {gone}. The recording is kept in \
+        "Vocara closed before {what} ({when}) was saved, and {why}. The recording is kept in \
          Vocara\u{2019}s library folder."
     )
 }
 
 fn told_together(kept: &[SetAside], now: &DateTime) -> String {
-    let mut body = "Vocara closed before these examples were saved, and their techniques are no \
-                    longer in your library. The recordings are kept in Vocara\u{2019}s library \
-                    folder:"
+    let mut body = "Vocara closed before these recordings were saved, and they couldn\u{2019}t \
+                    be put back. They are kept in Vocara\u{2019}s library folder:"
         .to_string();
     for one in kept.iter().take(NAMED) {
-        let title = match &one.title {
-            Some(title) => format!("\u{201c}{title}\u{201d}"),
-            None => "Unknown technique".to_string(),
+        let title = match (&one.title, one.made_as) {
+            (Some(title), _) => format!("\u{201c}{title}\u{201d}"),
+            (None, Recorded::Take) => "Unknown song".to_string(),
+            (None, Recorded::Example) => "Unknown technique".to_string(),
         };
         body += &format!("\n{title}, {}", when(&one.recorded_at, now));
     }
@@ -85,10 +88,12 @@ fn when(at: &DateTime, now: &DateTime) -> String {
 mod tests {
     use super::*;
 
-    fn kept(title: Option<&str>, day: i64) -> SetAside {
+    fn kept(made_as: Recorded, title: Option<&str>, homeless: bool, day: i64) -> SetAside {
         SetAside {
             path: format!("/l/recovered/{day}.wav").into(),
+            made_as,
             title: title.map(str::to_string),
+            homeless,
             recorded_at: DateTime::local(2026, 11, day, 9, 5, 0, 0, 0).expect("a time"),
         }
     }
@@ -98,32 +103,48 @@ mod tests {
     }
 
     #[test]
-    fn one_recording_is_named_with_its_technique_and_its_time() {
-        let notice = recovered_notice(&[kept(Some("Twang"), 24)], &now());
+    fn one_recording_is_named_with_where_it_was_made_and_when() {
+        let take = kept(Recorded::Take, Some("Halo"), false, 24);
+        let notice = recovered_notice(&[take], &now());
         assert_eq!(notice.title, "A recording couldn’t be put back");
         assert_eq!(
             notice.body.as_deref(),
             Some(
-                "Vocara closed before the example you recorded for “Twang” (Nov 24, 9:05) was \
-                 saved, and that technique is no longer in your library. The recording is kept \
-                 in Vocara’s library folder."
+                "Vocara closed before the take you recorded in “Halo” (Nov 24, 9:05) was saved, \
+                 and couldn’t recover it afterward. The recording is kept in Vocara’s library folder."
             )
         );
-        let nameless = recovered_notice(&[kept(None, 24)], &now()).body;
-        assert!(nameless.is_some_and(|b| b.contains("an example you recorded (Nov 24, 9:05)")));
+        for (example, says) in [
+            (
+                kept(Recorded::Example, Some("Twang"), true, 24),
+                "the example you recorded for “Twang” (Nov 24, 9:05) was saved, and that \
+                 technique is no longer in your library.",
+            ),
+            (
+                kept(Recorded::Example, None, true, 24),
+                "an example you recorded (Nov 24, 9:05) was saved, and its technique isn’t in \
+                 your library.",
+            ),
+        ] {
+            let body = recovered_notice(&[example], &now()).body.expect("a body");
+            assert!(body.contains(says), "{body}");
+        }
     }
 
     #[test]
     fn several_are_listed_and_a_long_list_is_cut() {
-        let two = recovered_notice(&[kept(Some("Twang"), 1), kept(None, 2)], &now());
+        let example = kept(Recorded::Example, None, true, 2);
+        let two = [kept(Recorded::Take, Some("Halo"), false, 1), example];
+        let two = recovered_notice(&two, &now());
         assert_eq!(two.title, "2 recordings couldn’t be put back");
         let body = two.body.expect("a body");
-        assert!(body.ends_with("\n“Twang”, Nov 1, 9:05\nUnknown technique, Nov 2, 9:05"));
+        assert!(body.ends_with("\n“Halo”, Nov 1, 9:05\nUnknown technique, Nov 2, 9:05"));
 
-        let many: Vec<SetAside> = (1..=8).map(|day| kept(Some("Twang"), day)).collect();
-        let body = recovered_notice(&many, &now()).body.expect("a body");
+        let many = (1..=8).map(|day| kept(Recorded::Take, Some("Halo"), false, day));
+        let body = recovered_notice(&many.collect::<Vec<_>>(), &now()).body;
+        let body = body.expect("a body");
         assert!(
-            body.ends_with("\n“Twang”, Nov 5, 9:05\nand 3 more"),
+            body.ends_with("\n“Halo”, Nov 5, 9:05\nand 3 more"),
             "{body}"
         );
     }

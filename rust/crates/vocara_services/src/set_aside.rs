@@ -1,7 +1,8 @@
-//! Recordings a crash left behind with nowhere to go back to: boot recovery
-//! ([`crate::persistence`]) moves each into the library's `recovered` folder,
-//! under a name that says what it is, and the app tells the user, who can get
-//! at the file.
+//! Recordings a crash left behind that boot recovery ([`crate::persistence`])
+//! cannot bring back: an example with no technique to go to, and a take or an
+//! example that failed to come back launch after launch. It moves each into
+//! the library's `recovered` folder, under a name that says what it is, and
+//! the app tells the user, who can get at the file.
 //!
 //! Nothing in Vocara clears that folder: what is in it is the only copy of a
 //! recording. A note beside each file (`.<file name>.json`) says that the user
@@ -23,26 +24,48 @@ use crate::audio_exporter::AudioExporter;
 /// The folder's name inside the library directory.
 pub const RECOVERED_DIR: &str = "recovered";
 
+/// What a recording was made as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recorded {
+    /// A take of a song.
+    Take,
+    /// An example of a technique.
+    Example,
+}
+
 /// A recording kept in [`RECOVERED_DIR`] that the user has not been told of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetAside {
     /// Where the file is.
     pub path: PathBuf,
-    /// The technique it was recorded for; `None` when the library holds none.
+    pub made_as: Recorded,
+    /// The song or the technique it was recorded for; `None` when the library
+    /// never held it.
     pub title: Option<String>,
+    /// Whether that is gone from the library, rather than the recording
+    /// having failed to come back.
+    pub homeless: bool,
     /// When its recording started.
     pub recorded_at: DateTime,
 }
 
-/// Moves the staged recording [file] of [title] into [root]'s
-/// [`RECOVERED_DIR`]. On an error it is where it was.
-pub(crate) fn set_aside(root: &Path, file: &Path, title: Option<&str>) -> io::Result<SetAside> {
+/// Moves the staged recording [file] into [root]'s [`RECOVERED_DIR`]; the
+/// rest is as in [`SetAside`]. On an error it is where it was.
+pub(crate) fn set_aside(
+    root: &Path,
+    file: &Path,
+    made_as: Recorded,
+    title: Option<&str>,
+    homeless: bool,
+) -> io::Result<()> {
     let dir = root.join(RECOVERED_DIR);
     fs::create_dir_all(&dir)?;
     let recorded_at = recorded_at(file);
     let kept = SetAside {
-        path: free_name(&dir, file, title, &recorded_at),
+        path: free_name(&dir, file, title.unwrap_or(made_as.unnamed()), &recorded_at),
+        made_as,
         title: title.map(str::to_string),
+        homeless,
         recorded_at,
     };
     let note = note_of(&kept.path);
@@ -52,7 +75,17 @@ pub(crate) fn set_aside(root: &Path, file: &Path, title: Option<&str>) -> io::Re
         return Err(e);
     }
     durable_fs::fsync_dir(&dir);
-    Ok(kept)
+    Ok(())
+}
+
+impl Recorded {
+    /// How a file is named whose song or technique has no name to give.
+    fn unnamed(self) -> &'static str {
+        match self {
+            Recorded::Take => "Song",
+            Recorded::Example => "Technique",
+        }
+    }
 }
 
 /// The recordings in [root]'s [`RECOVERED_DIR`] the user has not been told
@@ -98,7 +131,9 @@ fn note_of(path: &Path) -> PathBuf {
 
 fn write_note(note: &Path, kept: &SetAside) -> io::Result<()> {
     let body = json!({
+        "take": kept.made_as == Recorded::Take,
         "title": kept.title,
+        "homeless": kept.homeless,
         "recordedAt": kept.recorded_at.to_utc().to_iso8601_string(),
     });
     let mut out = File::create(note)?;
@@ -114,8 +149,15 @@ fn read_note(note: &Path, path: PathBuf) -> SetAside {
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
     let recorded_at = body["recordedAt"].as_str().and_then(DateTime::try_parse);
+    let is = |key: &str| body[key].as_bool().unwrap_or_default();
     SetAside {
+        made_as: if is("take") {
+            Recorded::Take
+        } else {
+            Recorded::Example
+        },
         title: body["title"].as_str().map(str::to_string),
+        homeless: is("homeless"),
         recorded_at: recorded_at.map_or_else(|| modified_at(&path), |at| at.to_local()),
         path,
     }
@@ -142,7 +184,7 @@ fn modified_at(file: &Path) -> DateTime {
 
 /// "Twang - Recording 2026-12-24 10.42.wav", or the first of "... (2)",
 /// "... (3)" that is free.
-fn free_name(dir: &Path, file: &Path, title: Option<&str>, at: &DateTime) -> PathBuf {
+fn free_name(dir: &Path, file: &Path, title: &str, at: &DateTime) -> PathBuf {
     let item = format!(
         "Recording {:04}-{:02}-{:02} {:02}.{:02}",
         at.year(),
@@ -155,7 +197,7 @@ fn free_name(dir: &Path, file: &Path, title: Option<&str>, at: &DateTime) -> Pat
     let mut suffix = String::new();
     let mut n = 1;
     loop {
-        let name = AudioExporter::file_name(title.unwrap_or("Technique"), &item, &source, &suffix);
+        let name = AudioExporter::file_name(title, &item, &source, &suffix);
         let path = dir.join(name);
         if fs::symlink_metadata(&path).is_err() {
             return path;

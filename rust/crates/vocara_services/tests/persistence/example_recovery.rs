@@ -14,7 +14,7 @@ use vocara_model::util::dart_path;
 use vocara_model::util::id::{minted_at_ms, new_id};
 use vocara_services::local_storage_service::LocalStorageService;
 use vocara_services::persistence::Persistence;
-use vocara_services::set_aside::{self, RECOVERED_DIR};
+use vocara_services::set_aside::{self, Recorded, RECOVERED_DIR};
 use vocara_services::technique_media_service::TechniqueMediaService;
 use vocara_store::repositories::TechniqueRepository;
 
@@ -206,6 +206,9 @@ fn an_example_whose_technique_is_gone_is_kept_and_told_of_until_the_user_has_hea
     assert_eq!(kept[0].title.as_deref(), Some("Twang"));
     assert_eq!(kept[0].recorded_at.millis_since_epoch(), started);
     assert_eq!(kept[1].title, None);
+    for one in &kept {
+        assert_eq!((one.made_as, one.homeless), (Recorded::Example, true));
+    }
     for (one, bytes) in kept.iter().zip([&first, &second]) {
         assert_eq!(one.path.parent().unwrap(), root.join(RECOVERED_DIR));
         assert_eq!(&fs::read(&one.path).unwrap(), bytes);
