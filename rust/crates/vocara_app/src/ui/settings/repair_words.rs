@@ -194,8 +194,10 @@ const IF_YOU_MISS: &str = "If you miss anything in Vocara, choose Cancel, make a
 
 /// What a repair does about the rows that damage [changed].
 fn changed_words(changed: &[Changed]) -> Vec<String> {
-    let (back, kept): (Vec<&Changed>, Vec<&Changed>) =
+    let (back, others): (Vec<&Changed>, Vec<&Changed>) =
         changed.iter().partition(|row| row.can_be_put_back());
+    let (letters, kept): (Vec<&Changed>, Vec<&Changed>) =
+        others.iter().partition(|row| row.lacks_letters());
     let names = |rows: &[&Changed]| {
         let named: Vec<String> = rows.iter().map(|row| row.said.clone()).collect();
         first_few(&named, named.len())
@@ -203,9 +205,16 @@ fn changed_words(changed: &[Changed]) -> Vec<String> {
     let mut said = Vec::new();
     if !back.is_empty() {
         said.push(format!(
-            "Damage to the library\u{2019}s file has changed {}. Vocara still has what was there \
-             before, and can put it back.",
+            "Damage to the library\u{2019}s file has changed {}. Vocara can tell what was there \
+             before, and put it back.",
             names(&back)
+        ));
+    }
+    if !letters.is_empty() {
+        said.push(format!(
+            "Damage to the library\u{2019}s file has changed letters of {}, and Vocara can\u{2019}t \
+             tell all of them. You will see \u{201c}\u{fffd}\u{201d} in their place.",
+            names(&letters)
         ));
     }
     if !kept.is_empty() {
@@ -431,6 +440,33 @@ mod tests {
 
     fn names(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()
+    }
+
+    // A title that was "Better", and one that was "Caf\u{e9}" or "CafC)".
+    #[test]
+    fn the_question_tells_what_is_put_back_from_letters_nobody_can_tell() {
+        use vocara_services::persistence::{OpenOptions, Persistence, RepairOutcome};
+        use vocara_store::repositories::SongPracticeRepository;
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let library = Persistence::open(OpenOptions::new(dir.path())).expect("the library opens");
+        for (title, damaged) in [("Better", "C26574746572"), ("Caf\u{e9}", "43616643A9")] {
+            library.song_repo().create_practice(title).expect("saved");
+            let sql =
+                format!("UPDATE practices SET title = CAST(x'{damaged}' AS TEXT) WHERE title = ?");
+            library.db().execute(&sql, [title]).expect("damaged");
+        }
+        let RepairOutcome::Asks { repairs, mended } = library.repair_library(None).expect("asked")
+        else {
+            panic!("no question");
+        };
+        assert_eq!(removal_title(&repairs).0, "Mend the library?");
+        let body = removal_body(&repairs, mended.as_ref());
+        let expected = "Damage to the library\u{2019}s file has changed the song \
+                        \u{201c}Better\u{201d}. Vocara can tell what was there before, and put it \
+                        back.\n\nDamage to the library\u{2019}s file has changed letters of the \
+                        song \u{201c}CafC\u{fffd}\u{201d}, and Vocara can\u{2019}t tell all of \
+                        them. You will see \u{201c}\u{fffd}\u{201d} in their place.\n\nBefore";
+        assert!(body.starts_with(expected), "{body}");
     }
 
     // It counted "41 issues", which told nobody what was gone.

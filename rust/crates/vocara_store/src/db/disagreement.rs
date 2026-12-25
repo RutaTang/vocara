@@ -7,8 +7,8 @@
 //! row read as deleted was still listed, until the launch mended the index.
 //!
 //! What no index has, a row can tell itself: one flipped bit has SQLite read
-//! "none" as 0, where Vocara never writes one, or a text as bytes. A clip
-//! deleted at 0 was gone, and its take silent.
+//! "none" as 0, where Vocara never writes one, or a text as bytes, or makes it
+//! no UTF-8. A clip deleted at 0 was gone, and its take silent.
 //!
 //! The log of changes has what neither does: each row's last write. Four takes
 //! were deleted, that was undone, and the drive lost the page their clips were
@@ -20,9 +20,10 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::types::Value;
+use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, OptionalExtension};
 
+use super::rows::{text, text_in, value, Column};
 use super::schema::{ALL_TABLES, SYNCED_TABLES};
 use crate::error::{Error, Result};
 use crate::sync::sync_state_store::SyncStateStore;
@@ -45,7 +46,12 @@ pub struct Changed {
 impl Changed {
     /// Whether a repair puts back what was there.
     pub fn can_be_put_back(&self) -> bool {
-        self.was.is_some()
+        self.was.is_some() && !self.lacks_letters()
+    }
+
+    /// Whether it puts back a text of which not every letter can be read.
+    pub fn lacks_letters(&self) -> bool {
+        matches!(&self.was, Some(Value::Text(text)) if text.contains(char::REPLACEMENT_CHARACTER))
     }
 }
 
@@ -145,18 +151,9 @@ pub(super) fn disagreement(conn: &Connection) -> Result<Disagreement> {
 /// log of changes aren't of the same writes: what SQLite's own check finds
 /// nothing wrong with.
 pub(super) fn look_at_the_rows(conn: &Connection) -> Result<()> {
-    for table in there(conn)? {
-        let texts = texts_of(conn, table)?.into_iter();
-        let as_bytes = texts.map(|column| format!(" OR typeof(\"{column}\") = 'blob'"));
-        let misread = format!(
-            "SELECT EXISTS (SELECT 1 FROM \"{table}\" NOT INDEXED WHERE +deleted_at = 0{})",
-            as_bytes.collect::<String>()
-        );
-        if conn.query_row(&misread, [], |r| r.get(0))? {
-            return Err(Error::Damaged(format!(
-                "{table}: a row can't be as it reads"
-            )));
-        }
+    if let Some(row) = misread(conn)?.first() {
+        let found = format!("{}: a row can't be as it reads", row.table);
+        return Err(Error::Damaged(found));
     }
     if !deleted_in_a_slot(conn)?.is_empty() {
         let deleted = "tracks: the index of the backing tracks has a deleted one";
@@ -190,11 +187,14 @@ fn deleted_in_a_slot(conn: &Connection) -> Result<Vec<String>> {
          WHERE deleted_at IS NULL AND kind IN ('accompaniment', 'reference')",
     )?;
     let slots = slots.query_map([], |r| r.get(0))?;
-    let row = "SELECT CAST(id AS TEXT) FROM tracks WHERE rowid = ? AND deleted_at IS NOT NULL";
+    let row = "SELECT id FROM tracks WHERE rowid = ? AND deleted_at IS NOT NULL";
     let mut row = conn.prepare(row)?;
     let mut deleted = Vec::new();
     for rowid in slots.collect::<rusqlite::Result<Vec<i64>>>()? {
-        deleted.extend(row.query_row([rowid], |r| r.get(0)).optional()?);
+        deleted.extend(
+            row.query_row([rowid], |r| Column::read(r, "id"))
+                .optional()?,
+        );
     }
     Ok(deleted)
 }
@@ -211,46 +211,41 @@ fn there(conn: &Connection) -> Result<Vec<&'static str>> {
     Ok(there)
 }
 
-/// The columns of [table] with a text in them.
-fn texts_of(conn: &Connection, table: &str) -> Result<Vec<String>> {
-    let texts = "SELECT name FROM pragma_table_info(?) WHERE type = 'TEXT'";
-    let mut texts = conn.prepare(texts)?;
-    let texts = texts.query_map([table], |r| r.get(0))?;
-    Ok(texts.collect::<rusqlite::Result<_>>()?)
-}
-
 /// The rows of what the user made with a value that one flipped bit made of
-/// another. Bytes were a text. A 0 was "none", for a text and for the end of a
-/// note, where SQLite's own check finds it, and for the time of a deletion:
-/// no Vocara wrote a 0 there, whatever the clock was. (It wrote times before
-/// the row was made, as the clock can have been set back since.)
+/// another. Bytes, and what is no UTF-8, were a text. A 0 was "none", for a
+/// text and for the end of a note, where SQLite's own check finds it, and for
+/// the time of a deletion: no Vocara wrote a 0 there, whatever the clock was.
+/// (It wrote times before the row was made, as the clock can have been set
+/// back since.)
 fn misread(conn: &Connection) -> Result<Vec<Changed>> {
     let mut changed = Vec::new();
     for table in there(conn)? {
-        let mut with_none = conn.prepare(
-            "SELECT name FROM pragma_table_info(?) WHERE \"notnull\" = 0 \
-             AND (type = 'TEXT' OR name IN ('deleted_at', 'end_ms'))",
+        let mut columns = conn.prepare(
+            "SELECT name, type = 'TEXT', \"notnull\" = 0 FROM pragma_table_info(?) \
+             WHERE type = 'TEXT' OR name IN ('deleted_at', 'end_ms')",
         )?;
-        let with_none = with_none.query_map([table], |r| r.get(0))?;
-        let with_none = with_none.collect::<rusqlite::Result<Vec<String>>>()?;
-        let zeros = with_none.into_iter().map(|column| {
-            let zero = format!("typeof(\"{column}\") = 'integer' AND +\"{column}\" = 0");
-            (column, zero, "NULL".to_string())
-        });
-        let bytes = texts_of(conn, table)?.into_iter().map(|column| {
-            let bytes = format!("typeof(\"{column}\") = 'blob'");
-            let text = format!("CAST(\"{column}\" AS TEXT)");
-            (column, bytes, text)
-        });
-        for (column, wrong, was) in zeros.chain(bytes) {
-            let mut rows = conn.prepare(&format!(
-                "SELECT rowid, CAST(id AS TEXT), {was} FROM \"{table}\" NOT INDEXED WHERE {wrong}"
-            ))?;
-            let rows = rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-            for (rowid, id, was) in rows.collect::<rusqlite::Result<Vec<(i64, String, Value)>>>()? {
+        let columns = columns.query_map([table], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let columns = columns.collect::<rusqlite::Result<Vec<(String, bool, bool)>>>()?;
+        let names: Vec<&str> = columns.iter().map(|(name, ..)| &**name).collect();
+        let mut rows = conn.prepare(&format!(
+            "SELECT rowid, \"{}\" FROM \"{table}\" NOT INDEXED",
+            names.join("\", \"")
+        ))?;
+        let mut rows = rows.query([])?;
+        while let Some(row) = rows.next()? {
+            for (i, (column, is_text, can_be_none)) in columns.iter().enumerate() {
+                let was = match row.get_ref(i + 1)? {
+                    ValueRef::Integer(0) if *can_be_none => Value::Null,
+                    ValueRef::Text(text) if std::str::from_utf8(text).is_ok() => continue,
+                    ValueRef::Text(text) | ValueRef::Blob(text) if *is_text => {
+                        Value::Text(text_in(column, text).into_owned())
+                    }
+                    _ => continue,
+                };
+                let rowid = row.get(0)?;
                 changed.push(Changed {
                     table: table.to_string(),
-                    id,
+                    id: id_of(conn, table, rowid)?,
                     column: column.clone(),
                     was: Some(was),
                     said: said_of(conn, table, rowid)?,
@@ -311,17 +306,19 @@ pub(super) fn lost_writes(conn: &Connection) -> Result<Lost> {
             };
             let seq = entry.get(0)?;
             last_seq = last_seq.max(seq);
-            let text = |i| entry.get_ref(i).ok().and_then(|text| text.as_str().ok());
-            let (Some(table), Some(id), Some(stamp), Some(op)) =
-                (text(1), text(2), text(3), text(4))
-            else {
+            let (Some(table), Some(id), Some(stamp), Some(op)) = (
+                text(entry, "entity_table")?,
+                text(entry, "entity_id")?,
+                text(entry, "hlc_packed")?,
+                text(entry, "op")?,
+            ) else {
                 continue;
             };
-            if !last.contains_key(table) {
+            if !last.contains_key(&*table) {
                 last.insert(table.to_string(), HashMap::new());
             }
-            let of_the_table = last.get_mut(table).expect("just inserted");
-            if of_the_table.get(id).is_none_or(|(held, ..)| *held < seq) {
+            let of_the_table = last.get_mut(&*table).expect("just inserted");
+            if of_the_table.get(&*id).is_none_or(|(held, ..)| *held < seq) {
                 let is_last = (seq, stamp.to_string(), op.to_string());
                 of_the_table.insert(id.to_string(), is_last);
             }
@@ -343,25 +340,25 @@ pub(super) fn lost_writes(conn: &Connection) -> Result<Lost> {
             continue;
         };
         let mut rows = conn.prepare(&format!(
-            "SELECT CAST(id AS TEXT), CAST(hlc_packed AS TEXT), rowid, deleted_at IS NOT NULL \
-             FROM \"{table}\" NOT INDEXED"
+            "SELECT id, hlc_packed, rowid, deleted_at IS NOT NULL FROM \"{table}\" NOT INDEXED"
         ))?;
         let mut rows = rows.query([])?;
         // Those there that their last entry isn't of, with the number of one
         // that is behind it and reads as deleted.
         let mut others = HashMap::new();
         while let Some(row) = rows.next()? {
-            let id = row.get_ref(0)?.as_str().unwrap_or_default();
-            let Some((_, stamp, _)) = last.get(id) else {
+            let id = text(row, "id")?.unwrap_or_default();
+            let Some((_, stamp, _)) = last.get(&*id) else {
                 continue;
             };
-            match row.get_ref(1)?.as_str().unwrap_or_default().cmp(stamp) {
+            let of_the_row = text(row, "hlc_packed")?.unwrap_or_default();
+            match (*of_the_row).cmp(&**stamp) {
                 // Its entry may be among those that can't be read.
                 Ordering::Greater if is_whole => {
                     others.insert(id.to_string(), None);
                 }
                 Ordering::Greater | Ordering::Equal => {
-                    last.remove(id);
+                    last.remove(&*id);
                 }
                 Ordering::Less => {
                     let deleted: bool = row.get(3)?;
@@ -459,7 +456,7 @@ fn entries(
 }
 
 fn read(r: &rusqlite::Row<'_>, columns: usize) -> rusqlite::Result<(i64, Row)> {
-    let values = (1..=columns).map(|i| r.get(i));
+    let values = (1..=columns).map(|i| value(r, i));
     Ok((r.get(0)?, values.collect::<rusqlite::Result<_>>()?))
 }
 
@@ -512,7 +509,9 @@ impl<'a> Judge<'a> {
                     _ => "content_hash",
                 };
                 let sql = format!("SELECT \"{other}\" FROM \"{table}\" WHERE rowid = ?");
-                let other: Option<String> = self.conn.query_row(&sql, [rowid], |r| r.get(0))?;
+                let other: Option<String> = self
+                    .conn
+                    .query_row(&sql, [rowid], |r| Column::read(r, other))?;
                 let fits = |value: &Value| match (value, &other) {
                     (Value::Text(value), Some(other)) => {
                         value.contains(other.as_str()) || other.contains(value.as_str())
@@ -551,7 +550,7 @@ impl<'a> Judge<'a> {
             let logged = "SELECT entity_id FROM oplog NOT INDEXED WHERE +entity_table = ?";
             let mut logged = self.conn.prepare(logged)?;
             // As far as it can be read: it is made again if it can't.
-            let logged = logged.query_map([table], |r| r.get(0))?;
+            let logged = logged.query_map([table], |r| Column::read(r, "entity_id"))?;
             let mut named: HashSet<String> = logged.map_while(|id| id.ok()).collect();
             for child in ALL_TABLES {
                 for (column, parent) in references(self.conn, child)? {
@@ -583,9 +582,10 @@ fn is_in(all: &HashSet<String>, value: &Value) -> bool {
 /// Every text in the [column] of [table], read past its indexes.
 fn texts(conn: &Connection, table: &str, column: &str) -> Result<HashSet<String>> {
     let mut all = conn.prepare(&format!(
-        "SELECT +\"{column}\" FROM \"{table}\" NOT INDEXED WHERE typeof(+\"{column}\") = 'text'"
+        "SELECT +\"{column}\" AS \"{column}\" FROM \"{table}\" NOT INDEXED \
+         WHERE typeof(+\"{column}\") = 'text'"
     ))?;
-    let all = all.query_map([], |r| r.get(0))?;
+    let all = all.query_map([], |r| Column::read(r, column))?;
     Ok(all.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -604,8 +604,8 @@ fn parent_of(conn: &Connection, table: &str, column: &str) -> Result<Option<Stri
 }
 
 fn id_of(conn: &Connection, table: &str, rowid: i64) -> Result<String> {
-    let sql = format!("SELECT CAST(id AS TEXT) FROM \"{table}\" WHERE rowid = ?");
-    Ok(conn.query_row(&sql, [rowid], |r| r.get(0))?)
+    let sql = format!("SELECT id FROM \"{table}\" WHERE rowid = ?");
+    Ok(conn.query_row(&sql, [rowid], |r| Column::read(r, "id"))?)
 }
 
 /// What the row [id] of [table] is, and of what, for the user: "a clip of
@@ -616,7 +616,7 @@ pub fn describe(conn: &Connection, table: &str, id: &str) -> Result<String> {
 }
 
 /// What the row [rowid] of [table] is, and of what, for the user: "the take
-/// “Take 2” of “Song”". Its texts can read as bytes.
+/// “Take 2” of “Song”".
 pub(super) fn said_of(conn: &Connection, table: &str, rowid: i64) -> Result<String> {
     let song = "SELECT title FROM practices NOT INDEXED WHERE +id = r.practice_id";
     let take = "SELECT t.display_name, p.title FROM tracks t NOT INDEXED LEFT JOIN \
@@ -637,25 +637,21 @@ pub(super) fn said_of(conn: &Connection, table: &str, rowid: i64) -> Result<Stri
         "technique_media" => ("an example", none, technique, none),
         _ => return Ok("an audio file".to_string()),
     };
-    let sub = |sql: &str| match sql {
-        "NULL" => sql.to_string(),
-        select => format!("CAST(({select}) AS TEXT)"),
-    };
     let names = format!(
-        "SELECT CAST({name} AS TEXT), {}, {} FROM \"{table}\" r NOT INDEXED WHERE rowid = ?",
-        sub(owner),
-        sub(its_owner)
+        "SELECT {name} AS name, ({owner}) AS owner, ({its_owner}) AS its_owner \
+         FROM \"{table}\" r NOT INDEXED WHERE rowid = ?"
     );
     let names = conn.query_row(&names, [rowid], |r| {
-        Ok([r.get(0)?, r.get(1)?, r.get::<_, Option<String>>(2)?])
+        let name = |column| <Option<String>>::read(r, column);
+        Ok([name("name")?, name("owner")?, name("its_owner")?])
     });
     let [name, owner, its_owner] = names.optional()?.unwrap_or_default();
     let kind = match table {
         "tracks" => conn
             .query_row(
-                "SELECT CAST(kind AS TEXT) FROM tracks NOT INDEXED WHERE rowid = ?",
+                "SELECT kind FROM tracks NOT INDEXED WHERE rowid = ?",
                 [rowid],
-                |r| r.get(0),
+                |r| Column::read(r, "kind"),
             )
             .optional()?,
         _ => None::<String>,

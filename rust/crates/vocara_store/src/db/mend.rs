@@ -22,6 +22,7 @@ use super::backup::{as_before, back_up, copy_pages, let_old_ones_go, CopyOf};
 use super::disagreement::{disagreement, lost_writes, said_of, Changed, Disagreement};
 use super::hold::{self, Mended};
 use super::library_check::look_through;
+use super::rows::{value, Column};
 use super::schema::SYNCED_TABLES;
 use crate::error::{Error, Result};
 use crate::sync::sync_state_store::SyncStateStore;
@@ -74,7 +75,7 @@ pub(super) fn mend(library: &Path, agreed: bool) -> Result<Mended> {
     let said = older.iter().filter_map(|row| row.said.clone());
     let mended = Mended {
         // Where every page is in one file, whatever the library's -wal has.
-        may_lack: may_lack || astray.held_rows(&copy),
+        may_lack: may_lack || changed.iter().any(Changed::lacks_letters) || astray.held_rows(&copy),
         older_versions: said.collect(),
         put_back: put_back.map(|row| row.said.clone()).collect(),
         copy: name.map(|name| name.into_owned()),
@@ -140,12 +141,18 @@ fn put_back(conn: &Connection, changed: &[Changed]) -> Result<()> {
     for row in others.into_iter().chain(ids) {
         if let Some(was) = &row.was {
             let Changed { table, column, .. } = row;
-            // An id can read as bytes.
-            let sql =
-                format!("UPDATE main.\"{table}\" SET \"{column}\" = ? WHERE CAST(id AS TEXT) = ?");
-            if conn.execute(&sql, (was, &row.id))? != 1 {
+            // Its id may be what can't be read as it is.
+            let mut ids = conn.prepare(&format!(
+                "SELECT rowid, id FROM main.\"{table}\" NOT INDEXED"
+            ))?;
+            let ids = ids.query_map([], |r| Ok((r.get(0)?, String::read(r, "id")?)))?;
+            let ids = ids.collect::<rusqlite::Result<Vec<(i64, String)>>>()?;
+            let mut rows = ids.iter().filter(|(_, id)| *id == row.id);
+            let (Some((rowid, _)), None) = (rows.next(), rows.next()) else {
                 return Err(Error::Damaged(format!("{table}: no one row to put back")));
-            }
+            };
+            let sql = format!("UPDATE main.\"{table}\" SET \"{column}\" = ? WHERE rowid = ?");
+            conn.execute(&sql, (was, rowid))?;
         }
     }
     Ok(())
@@ -283,10 +290,11 @@ fn older_versions(conn: &Connection) -> Result<Vec<OlderVersion>> {
     for &table in SYNCED_TABLES {
         // The table alone, whatever its indexes have: a `+` keeps SQLite from
         // looking the id up in one.
-        let twice =
-            format!("SELECT +id FROM \"{table}\" NOT INDEXED GROUP BY +id HAVING COUNT(*) > 1");
+        let twice = format!(
+            "SELECT +id AS id FROM \"{table}\" NOT INDEXED GROUP BY +id HAVING COUNT(*) > 1"
+        );
         let mut twice = conn.prepare(&twice)?;
-        let ids = twice.query_map([], |r| r.get(0))?;
+        let ids = twice.query_map([], |r| Column::read(r, "id"))?;
         for id in ids.collect::<rusqlite::Result<Vec<String>>>()? {
             let versions = format!(
                 "SELECT rowid, hlc_packed, * FROM \"{table}\" NOT INDEXED WHERE +id = ? \
@@ -295,8 +303,9 @@ fn older_versions(conn: &Connection) -> Result<Vec<OlderVersion>> {
             let mut versions = conn.prepare(&versions)?;
             let columns = 2..versions.column_count();
             let versions = versions.query_map([&id], |r| {
-                let all = columns.clone().map(|i| r.get(i));
-                Ok((r.get(0)?, r.get(1)?, all.collect::<rusqlite::Result<_>>()?))
+                let all = columns.clone().map(|i| value(r, i));
+                let all = all.collect::<rusqlite::Result<_>>()?;
+                Ok((r.get(0)?, Column::read(r, "hlc_packed")?, all))
             })?;
             let versions =
                 versions.collect::<rusqlite::Result<Vec<(i64, String, Vec<Value>)>>>()?;
@@ -449,7 +458,7 @@ fn copy_what_can_be_read(damaged: &Connection, new: &Connection, name: &str) -> 
     ))?;
     for row in rows {
         let values = read.query_row([row], |r| {
-            let values = (0..columns).map(|i| r.get(i));
+            let values = (0..columns).map(|i| value(r, i));
             values.collect::<rusqlite::Result<Vec<Value>>>()
         });
         let copied = values.and_then(|values| write.execute(params_from_iter(values)));

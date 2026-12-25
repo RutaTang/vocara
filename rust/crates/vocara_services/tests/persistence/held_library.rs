@@ -18,7 +18,7 @@ use vocara_store::db::disagreement::Changed;
 use vocara_store::db::hold;
 use vocara_store::db::library_check::{set_debug_at_step, LibraryCheck};
 use vocara_store::db::schema::SYNCED_TABLES;
-use vocara_store::repositories::SongPracticeRepository;
+use vocara_store::repositories::{SongPracticeRepository, TechniqueRepository};
 use vocara_store::Error;
 
 use crate::damaged_library::*;
@@ -271,6 +271,38 @@ fn takes_whose_undone_deletion_a_lost_write_did_again_are_put_back() {
     // Each take, and its clip.
     assert!(put_back >= 8 && mended >= 10, "{put_back} {mended}");
 
+    // With the takes deleted again, a repair took their markers for those of
+    // deleted takes, and removed them unasked.
+    let marked = "SELECT COUNT(*) FROM technique_markers WHERE deleted_at IS NULL";
+    let markers = library.read(&marked.replace("COUNT(*)", "CAST(COUNT(*) AS TEXT)"));
+    let of_takes = ["tracks", "ix_tracks_practice", "sqlite_autoindex_tracks_1"];
+    let log = library.found(
+        "SELECT name FROM sqlite_schema WHERE rootpage AND tbl_name IN ('oplog', 'sqlite_sequence')",
+    );
+    for with in [Vec::new(), log] {
+        let btrees = of_takes.into_iter().chain(with.iter().map(String::as_str));
+        let file = with_old_pages(&library, &old, &btrees.collect::<Vec<_>>());
+        library.replace(&file);
+        for launch in 1..=2 {
+            let p = boot(library.root());
+            let trouble = p.take_trouble();
+            assert!(
+                moved(&library).is_empty(),
+                "{with:?}, {launch}: {trouble:?}"
+            );
+            assert!(trouble.is_some() && library.is_held(), "{with:?}, {launch}");
+        }
+        let p = boot(library.root());
+        let repairs = asked(&p);
+        assert_eq!(count(&p, marked, &[]).to_string(), markers, "{with:?}");
+        if with.is_empty() {
+            assert_eq!(repairs.changed.len(), 4, "{repairs:?}");
+            p.repair_library(Some(&repairs)).unwrap();
+            assert_eq!(count(&p, marked, &[]).to_string(), markers);
+            assert_eq!(listed(&p), songs);
+        }
+    }
+
     // The other way round: with only these written, the clips are as old as the
     // log, and that is older than the takes, or has fewer entries than SQLite
     // counted.
@@ -297,6 +329,62 @@ fn takes_whose_undone_deletion_a_lost_write_did_again_are_put_back() {
         assert_eq!(repairs.loose.files.len(), 4, "{btree}: {repairs:?}");
         assert!(moved(&library).is_empty(), "{btree}");
     }
+}
+
+// What its log has can be read from its end as well.
+#[test]
+fn a_damaged_log_still_tells_of_a_write_that_was_lost() {
+    let mut library = Library::of_everything();
+    let p = boot(library.root());
+    let song = main_song(&p);
+    let whole = reload(&p, &song);
+    let mut without = whole.clone();
+    without.vocal_tracks.drain(10..14);
+    p.song_repo().save_practice(&without).unwrap();
+    let settled = "PRAGMA wal_checkpoint(TRUNCATE)";
+    p.db().query_row(settled, [], |_| Ok(())).unwrap();
+    let old = library.file();
+    p.song_repo().save_practice(&whole).unwrap();
+    // As many as fill some pages after it.
+    for n in 0..60 {
+        let named = "INSERT INTO oplog (entity_table, entity_id, op, hlc_packed, payload_hash, \
+                     created_at) SELECT 'practices', id, 'update', hlc_packed, ?, 1 FROM practices";
+        p.db().execute(named, [format!("{n:0200}")]).unwrap();
+    }
+    p.close().unwrap();
+    library.healthy = library.file();
+    let mut file = with_old_pages(&library, &old, &["clips"]);
+    let first = library.pages("oplog")[1];
+    file[first..first + library.page_size].fill(0);
+    library.replace(&file);
+    let p = boot(library.root());
+    let trouble = p.take_trouble();
+    assert!(
+        matches!(&trouble, Some(LibraryTrouble::Changed(rows)) if rows.len() == 4),
+        "{trouble:?}"
+    );
+}
+
+// The rows that they were of are gone as well, so none is logged again.
+#[test]
+fn entries_that_the_log_lost_are_told_of_once() {
+    let library = Library::of_everything();
+    let log = SYNCED_TABLES.iter().map(|table| {
+        format!(
+            "INSERT INTO oplog (entity_table, entity_id, op, hlc_packed, payload_hash, created_at) \
+             SELECT '{table}', id, 'update', hlc_packed, '', 1 FROM {table} \
+             WHERE id NOT IN (SELECT entity_id FROM oplog); "
+        )
+    });
+    let lost = "UPDATE sqlite_sequence SET seq = seq + 5 WHERE name = 'oplog'";
+    library.change(&(log.collect::<String>() + lost));
+    let p = boot(library.root());
+    assert!(told(&p).may_lack);
+    p.trouble_told();
+    drop(p);
+    let p = boot(library.root());
+    assert_eq!(p.take_trouble(), None);
+    assert!(library.is_held() && moved(&library).is_empty());
 }
 
 // Of a checkpoint cut short with the rest lost, there was no other sign than
@@ -467,9 +555,13 @@ fn whatever_an_index_still_has_of_a_damaged_row_is_put_back() {
         let back = repairs.changed.iter().all(|row| row.can_be_put_back());
         assert!(back, "{what}: {:?}", repairs.changed);
         // What it asks next is about files at most.
-        while let RepairOutcome::Asks { repairs: more, .. } =
-            p.repair_library(Some(&repairs)).unwrap()
+        while let RepairOutcome::Asks {
+            repairs: more,
+            mended,
+        } = p.repair_library(Some(&repairs)).unwrap()
         {
+            let lacks = mended.is_some_and(|mended| mended.may_lack);
+            assert!(!lacks, "{what}: put back, and called missing");
             assert_eq!((more.removals(), more.cleared), (0, 0), "{what}: {more:?}");
             repairs = more;
         }
@@ -690,6 +782,158 @@ fn a_value_that_one_flipped_bit_made_of_another_is_put_back() {
         );
         assert_eq!(all_rows(&p), rows, "{what}");
         assert!(moved(&library).is_empty(), "{what}");
+    }
+}
+
+/// Flips the top bit of the first letter in the [column] of the row [rowid] of
+/// [table].
+fn misspell(library: &Library, table: &str, column: &str, rowid: i64) {
+    let text = format!("SELECT CAST({column} AS TEXT) FROM {table} WHERE rowid = {rowid}");
+    let mut text = library.read(&text).into_bytes();
+    let was = text.clone();
+    text[0] ^= 0x80;
+    let hex: String = text.iter().map(|byte| format!("{byte:02X}")).collect();
+    let is = format!(
+        "SELECT COUNT(*) FROM {table} NOT INDEXED \
+         WHERE rowid = {rowid} AND CAST({column} AS BLOB) = x'{hex}'"
+    );
+    for at in library.pages(table) {
+        let page = &library.healthy[at..at + library.page_size];
+        let rows = page.windows(was.len()).enumerate();
+        for (letter, _) in rows.filter(|(_, held)| *held == was) {
+            library.damage(at + letter, &text[..1]);
+            let db = Connection::open(db_path(library.root())).unwrap();
+            let is = db.query_row(&is, [], |r| r.get::<_, i64>(0));
+            drop(db);
+            if is.is_ok_and(|is| is == 1) {
+                library.damage(at + letter, &text[..1]);
+                return;
+            }
+        }
+    }
+    panic!("no such letter in {table}.{column}");
+}
+
+// The title was no UTF-8 any more, and Home listed no song at all. A repair
+// found nothing wrong.
+#[test]
+fn one_wrong_letter_hides_no_song_and_is_put_right() {
+    let mut library = Library::of_everything();
+    library.change(
+        "UPDATE practices SET lyrics_json = '[]'; UPDATE techniques SET tags_json = '[\"A\"]'",
+    );
+    library.healthy = library.file();
+    let whole = boot(library.root());
+    let (rows, songs) = (all_rows(&whole), listed(&whole));
+    let titles = |p: &Persistence| {
+        let songs = p.song_repo().list_practice_summaries().unwrap();
+        songs.into_iter().map(|s| s.title).collect::<Vec<_>>()
+    };
+    let (named, techniques) = (titles(&whole), whole.tech_repo().list_techniques());
+    let techniques = techniques.unwrap().len();
+    drop(whole);
+    let db = Connection::open(db_path(library.root())).unwrap();
+    let mut texts = Vec::new();
+    for table in SYNCED_TABLES {
+        let columns = "SELECT name FROM pragma_table_info(?) WHERE type = 'TEXT'";
+        let mut columns = db.prepare(columns).unwrap();
+        let columns = columns.query_map([table], |r| r.get(0)).unwrap();
+        for column in columns {
+            let column: String = column.unwrap();
+            let row = format!("SELECT MIN(rowid) FROM {table} WHERE {column} <> ''");
+            let row: Option<i64> = db.query_row(&row, [], |r| r.get(0)).unwrap();
+            texts.extend(row.map(|row| (*table, column, row)));
+        }
+    }
+    drop(db);
+    assert!(texts.len() >= 40, "{texts:?}");
+    for (table, column, row) in texts {
+        library.replace(&library.healthy);
+        misspell(&library, table, &column, row);
+        let p = boot(library.root());
+        let trouble = p.take_trouble();
+        let what = format!("{table}.{column}: {trouble:?}");
+        assert!(
+            matches!(trouble, Some(LibraryTrouble::Changed(_))),
+            "{what}"
+        );
+        assert_eq!(titles(&p), named, "{what}");
+        p.song_repo().list_practice_previews().unwrap();
+        let shown = p.tech_repo().list_techniques().unwrap().len();
+        assert_eq!(shown, techniques, "{what}");
+        p.tech_repo().technique_names().unwrap();
+        let agreed = p.repair_library(Some(&asked(&p))).unwrap();
+        assert!(
+            matches!(agreed, RepairOutcome::Finished(_)),
+            "{what}: {agreed:?}"
+        );
+        assert_eq!((all_rows(&p), listed(&p)), (rows.clone(), songs.clone()));
+        assert!(moved(&library).is_empty() && !library.is_held(), "{what}");
+    }
+}
+
+// It stopped the mend of an index as well: "restore a backup", for a letter.
+#[test]
+fn a_wrong_letter_stops_neither_a_mend_nor_a_migration() {
+    let mut library = Library::of_everything();
+    let row = library.read(&format!("SELECT CAST(({}) AS TEXT)", a_row("practices")));
+    library.change(&format!(
+        "UPDATE practices SET title = 'Caf\u{e9}' WHERE rowid = {row}"
+    ));
+    // Which has the deleted take's audio swept.
+    boot(library.root()).close().unwrap();
+    library.healthy = library.file();
+    let title = |p: &Persistence| p.song_repo().get_practice(&main_song(p)).unwrap().title;
+    // It can have been a letter with an accent, or a "C" and a bracket.
+    let wrong = library.pages("practices").into_iter().find_map(|at| {
+        let page = &library.healthy[at..at + library.page_size];
+        let found = page
+            .windows(5)
+            .position(|held| held == "Caf\u{e9}".as_bytes());
+        found.map(|letter| at + letter + 3)
+    });
+    let wrong = wrong.unwrap();
+    let (index, page) = {
+        let mut indexes = library.damaged_indexes().into_iter();
+        let (_, at, page) = indexes.find(|(what, ..)| what.starts_with("ones")).unwrap();
+        (at, page)
+    };
+    let mut file = library.healthy.clone();
+    file[wrong] ^= 0x80;
+    let letter = file.clone();
+    file[index..index + library.page_size].copy_from_slice(&page);
+    for (what, file, is_old) in [("mend", &file, false), ("migration", &letter, true)] {
+        library.replace(file);
+        if is_old {
+            library.as_of_version_1();
+        }
+        for _ in 0..2 {
+            let p = boot(library.root());
+            let trouble = p.take_trouble();
+            let Some(LibraryTrouble::Changed(rows)) = &trouble else {
+                panic!("{what}: {trouble:?}");
+            };
+            assert_eq!(
+                rows[..],
+                ["the song \u{201c}CafC\u{fffd}\u{201d}"],
+                "{what}"
+            );
+        }
+        let p = boot(library.root());
+        assert_eq!(title(&p), "CafC\u{fffd}", "{what}");
+        let repairs = asked(&p);
+        assert!(repairs.changed[0].lacks_letters(), "{what}: {repairs:?}");
+        let agreed = p.repair_library(Some(&repairs)).unwrap();
+        let RepairOutcome::Finished(report) = agreed else {
+            panic!("{what}: {agreed:?}");
+        };
+        let mended = report.mended.unwrap();
+        assert!(mended.may_lack && mended.put_back.is_empty(), "{mended:?}");
+        assert_eq!(title(&p), "CafC\u{fffd}", "{what}");
+        drop(p);
+        let p = boot(library.root());
+        assert_eq!(p.take_trouble(), None, "{what}");
+        assert!(moved(&library).is_empty() && !library.is_held(), "{what}");
     }
 }
 
@@ -1111,6 +1355,40 @@ fn no_launch_pushes_out_the_copy_that_a_repair_told_of() {
     assert_eq!(fs::read(&copy).unwrap(), content);
 }
 
+#[test]
+fn the_copy_of_which_the_user_is_still_to_be_told_stays_until_then() {
+    let library = Library::of_everything();
+    let index = library.damaged_indexes();
+    let damages = index.iter().filter(|(what, ..)| what.starts_with("ones"));
+    let mut first = None;
+    for (_, at, page) in damages.take(6) {
+        let mut file = library.healthy.clone();
+        file[*at..at + page.len()].copy_from_slice(page);
+        // On hold as before.
+        library.restore(&file);
+        let copy = told(&boot(library.root())).copy.unwrap();
+        let first = first.get_or_insert(copy.clone());
+        assert_eq!(copy, *first);
+        assert!(library.root().join("backups").join(copy).is_file());
+    }
+}
+
+// Nothing in it is damaged, and the user can go on with it as it is.
+#[test]
+fn a_library_that_lacks_a_row_tells_of_it_once() {
+    let library = Library::of_everything();
+    library.change("DELETE FROM practices WHERE id IN (SELECT practice_id FROM tracks)");
+    let p = boot(library.root());
+    assert!(told(&p).may_lack);
+    p.trouble_told();
+    drop(p);
+    for _ in 1..=2 {
+        let p = boot(library.root());
+        assert_eq!(p.take_trouble(), None);
+        assert!(library.is_held() && moved(&library).is_empty());
+    }
+}
+
 // It said that nothing was changed, with the rows gone, and named no copy.
 #[test]
 fn what_fails_once_the_rows_are_removed_is_no_failure_of_the_repair() {
@@ -1243,6 +1521,8 @@ fn what_is_saved_while_a_library_is_put_together_anew_is_not_lost() {
     assert!(saved.take() > 0);
     assert_eq!(p.take_trouble(), Some(LibraryTrouble::InUse));
     assert!(library.backups().is_empty() && library.is_held());
+    // Nor is the user to be told of a mend, with a copy that isn't there.
+    assert_eq!(hold::untold(library.root()), None);
     drop(p);
     let p = boot(library.root());
     let mended = told(&p);
