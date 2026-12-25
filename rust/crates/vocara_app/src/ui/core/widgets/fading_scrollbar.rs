@@ -29,7 +29,9 @@
 //!   clamped to its range (a move against an end shows the bar, as the
 //!   overscroll notification did); with others, nothing moves until one is
 //!   past `kTouchSlop` (18 px, the trackpad's hit slop) along its axis,
-//!   the innermost first on a tie, and the move that takes the view's past
+//!   the innermost first on a tie (but for one at its end that way, which
+//!   leaves the swipe to a view around it, as on the Mac: Flutter's kept
+//!   it, and nothing moved), and the move that takes the view's past
 //!   starts its drag without moving it (`DragStartBehavior.start`). When
 //!   the fingers lift, the drag's velocity
 //!   (`MacOSScrollViewFlingVelocityTracker`, a fling past 18 px and
@@ -47,7 +49,13 @@
 //!   `pointerAxisModifiers`, a signal being a mouse's), at once and within
 //!   the range (`pointerScroll`: a line 40 px, as the embedder sent it, a
 //!   precise device's point a pixel); one that would not move the view
-//!   goes on to what lies around it.
+//!   goes on to what lies around it. A wheel's scroll has no start or end
+//!   as a swipe has, only its signals: those that follow one another within
+//!   [`SAME_SCROLL`], the pointer resting, are one scroll, and one that
+//!   moved the view stays the view's, whatever its content brings under the
+//!   pointer, as on the Mac. Flutter asked anew at each signal: the page
+//!   stopped at the first text field that slid under the pointer, whose
+//!   text then scrolled to its end.
 //! - **An inertia cancel** (a finger touching the trackpad less than 50 ms
 //!   after macOS's momentum last moved, once per momentum: `pan_zoom`)
 //!   where the pointer is over the view stops what moves it where its last
@@ -224,6 +232,11 @@ const MIN_OVERSCROLL_LENGTH: f32 = 18.0;
 /// The square around the thumb's centre that brings a hidden bar in under
 /// the pointer (`_kMinInteractiveSize`).
 const MIN_INTERACTIVE_SIZE: f32 = 48.0;
+
+/// The longest between two signals of one wheel's scroll, and how far the
+/// pointer may move from where it began (Chromium's latching of a wheel).
+pub const SAME_SCROLL: Duration = Duration::from_millis(500);
+const SAME_SCROLL_SLOP: f32 = 10.0;
 
 /// Less overflow than this is nothing to scroll (`precisionErrorTolerance`,
 /// widened to absorb f32 layout noise).
@@ -836,6 +849,14 @@ struct Pan {
     drag: Option<PanDrag>,
 }
 
+/// A wheel's scroll that moves the view: its last signal's time, and where
+/// the pointer was as it began.
+#[derive(Debug, Clone, Copy)]
+struct Turning {
+    last: Instant,
+    from: Point,
+}
+
 /// Where the view's drag recognizer is on a gesture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
@@ -918,6 +939,8 @@ struct State {
     asked: u64,
     /// The pan-zoom gesture last started over the view.
     pan: Option<Pan>,
+    /// The wheel's scroll that last moved the view.
+    turning: Option<Turning>,
 }
 
 /// `controller` is heading in or in (`isForwardOrCompleted`).
@@ -963,6 +986,7 @@ impl State {
             modifiers: keyboard::Modifiers::default(),
             asked: show_on_screen::asked(),
             pan: None,
+            turning: None,
         }
     }
 
@@ -1126,6 +1150,22 @@ impl State {
         Some(to)
     }
 
+    /// Whether a scroll signal with the pointer at `at` goes on with the
+    /// wheel's scroll that moved the view (see the module docs).
+    fn turns_on(&mut self, at: Point, now: Instant) -> bool {
+        let Some(turning) = &mut self.turning else {
+            return false;
+        };
+        let goes_on = now.saturating_duration_since(turning.last) <= SAME_SCROLL
+            && at.distance(turning.from) < SAME_SCROLL_SLOP;
+        if goes_on {
+            turning.last = now;
+        } else {
+            self.turning = None;
+        }
+        goes_on
+    }
+
     /// `goIdle`, as an inertia cancel's `pointerScroll(0)` (`goBallistic(0)`
     /// within the range) and the bar's `jumpTo(pixels)` went: what drove
     /// the position stops where its last frame left it, a run that was
@@ -1167,9 +1207,22 @@ impl State {
 
     /// A move of `gesture` by `along` on the axis at `time`, if the view's
     /// drag recognizer holds it (`handleEvent` for a
-    /// `PointerPanZoomUpdateEvent`): the move the view's drag makes, if
-    /// any (`Some(None)`: held, nothing moves).
-    fn pan_update(&mut self, gesture: u64, along: f32, time: Instant) -> Option<Option<f32>> {
+    /// `PointerPanZoomUpdateEvent`): the move the view's drag makes in
+    /// `0..=range`, if any (`Some(None)`: held, nothing moves).
+    fn pan_update(
+        &mut self,
+        gesture: u64,
+        along: f32,
+        time: Instant,
+        range: f32,
+    ) -> Option<Option<f32>> {
+        // Not at its end the way the move goes.
+        let pixels = self.pixels.unwrap_or(0.0);
+        let moves_on = if along > 0.0 {
+            pixels > 0.0
+        } else {
+            pixels < range
+        };
         let drag = self
             .pan_drag(gesture)
             .filter(|drag| drag.stage != Stage::Done)?;
@@ -1182,8 +1235,9 @@ impl State {
                 Some(true) => (Stage::Dragging, true),
                 // Another won: `rejectGesture`, its hold let go.
                 Some(false) => (Stage::Done, false),
-                // Past its slop it accepts; the drag starts from here.
-                None if drag.pan.abs() > TOUCH_SLOP as f32 => {
+                // Past its slop it accepts; the drag starts from here. At
+                // its end it waits, for a view around it to.
+                None if drag.pan.abs() > TOUCH_SLOP as f32 && moves_on => {
                     if drag.entry.accept() {
                         (Stage::Dragging, false)
                     } else {
@@ -1681,7 +1735,24 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
                     _ => started.map_or(track.is_some(), |(on_track, _)| on_track),
                 };
                 let held = started.is_some_and(|(on_track, dragged)| on_track || dragged);
+                let shift = state.modifiers.shift();
+                let signal = axis.signal(pan_zoom::scroll_delta(*delta, shift), shift);
                 match (scroll_event, track) {
+                    // The wheel's scroll that moves the view goes on: the
+                    // content sees none of it, though the view is at its
+                    // end.
+                    (Scroll::Signal, None)
+                        if signal != 0.0
+                            && cursor
+                                .position_over(bounds)
+                                .is_some_and(|at| state.turns_on(at, pan_zoom::event_time())) =>
+                    {
+                        pass = false;
+                        if let Some(to) = state.pointer_scroll(signal, range) {
+                            scroll(scrollable, child, to);
+                            shell.capture_event();
+                        }
+                    }
                     (Scroll::Signal, Some(bar)) => {
                         // The shown track's: the content under it never
                         // sees the wheel. Held by a drag, the bar's own
@@ -1763,7 +1834,8 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
             // What the event scrolled.
             state.observe(read(scrollable, child, layout, renderer, axis), range);
             if let Some((scroll_event, delta)) = wheel {
-                let over = cursor.position_over(bounds).is_some();
+                let at = cursor.position_over(bounds);
+                let over = at.is_some();
                 let pixels = state.pixels.unwrap_or(0.0);
                 // `setCanDrag`, `shouldAcceptUserOffset`.
                 let can_drag = range > PRECISION || pixels != 0.0;
@@ -1774,6 +1846,10 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
                         let along = axis.signal(delta, state.modifiers.shift());
                         if let Some(to) = state.pointer_scroll(along, range) {
                             scroll(scrollable, child, to);
+                            state.turning = at.map(|from| Turning {
+                                last: pan_zoom::event_time(),
+                                from,
+                            });
                             held = true;
                         }
                     }
@@ -1786,7 +1862,8 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
                         delta,
                         time,
                     } => {
-                        if let Some(moves) = state.pan_update(gesture, axis.of(delta), time) {
+                        let along = axis.of(delta);
+                        if let Some(moves) = state.pan_update(gesture, along, time, range) {
                             held = true;
                             if let Some(to) =
                                 moves.and_then(|along| state.apply_user_offset(along, range))
