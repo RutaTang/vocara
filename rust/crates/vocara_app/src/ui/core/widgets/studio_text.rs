@@ -569,8 +569,10 @@ fn word_cut(text: &str, clusters: &[(usize, usize, f32)], room: f32) -> Option<(
         .map(|(_, cut)| cut)
 }
 
-/// The cut at a letter: the head takes half the room and the tail what the
-/// head leaves, the spaces either side of the "…" dropped. Whole clusters
+/// The cut at a letter: the head takes half the room, or its first letter
+/// where that has room at all (one letter of a name is its first; with room
+/// for the last alone, none is kept), and the tail what the head leaves, the spaces either side of the
+/// "…" dropped. Whole clusters
 /// only, so a glyph is never split; no number is cut, which would read as
 /// another ("Take 1…" of "Take 12"), unless it is all there is on its side.
 /// Between two whole words the head gives up a letter, so the cut does not
@@ -581,7 +583,10 @@ fn letter_cut(text: &str, clusters: &[(usize, usize, f32)], room: f32) -> (usize
     let after = |at: usize| text.get(at..).and_then(|t| t.chars().next());
     let in_number = |at: usize| is(char::is_numeric, before(at)) && is(char::is_numeric, after(at));
 
-    let mut head = fitting_prefix(clusters, room / 2.0);
+    let Some(&(_, first, _)) = clusters.first().filter(|c| c.2 <= room + EPSILON) else {
+        return (0, clusters.last().map_or(0, |c| c.1));
+    };
+    let mut head = fitting_prefix(clusters, room / 2.0).max(first);
     if in_number(head) {
         let start = text[..head].trim_end_matches(char::is_numeric).len();
         if start > 0 {

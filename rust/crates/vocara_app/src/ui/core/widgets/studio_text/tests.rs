@@ -529,6 +529,22 @@ fn a_middle_cut_keeps_whole_words_and_numbers_where_it_can() {
     assert_eq!(cut("Bus one two", 7), "Bu\u{2026}two");
 }
 
+// "Émission claire" with room for a letter read "…e", its É wider than half
+// of it, beside a note's "Lif…".
+#[test]
+fn a_middle_cut_with_little_room_keeps_the_first_letter() {
+    let widths = [7.0, 5.0, 5.0, 4.0];
+    let clusters: Vec<_> = widths
+        .into_iter()
+        .enumerate()
+        .map(|(i, width)| (i, i + 1, width))
+        .collect();
+    let cut = |room: f32| middle_cut("Elle", &clusters, room);
+    assert_eq!(cut(6.0), (0, 4), "none of it");
+    assert_eq!(cut(10.0), (1, 4));
+    assert_eq!(cut(11.0), (1, 3));
+}
+
 // Inter has no sharp, and what font it came from was the luck of the weight:
 // a note's name in Medium ("F ♯ 3", spread out) took it from a monospaced
 // font, the only one on the machine with a Medium that has one.
