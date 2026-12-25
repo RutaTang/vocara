@@ -38,6 +38,7 @@ use std::sync::Arc;
 
 use iced::advanced::clipboard::{self, Clipboard};
 use iced::advanced::graphics::text::cosmic_text::{self, Affinity, Buffer, LayoutLine, LineBox};
+use iced::advanced::graphics::text::letters;
 use iced::advanced::input_method::{self, InputMethod};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::mouse;
@@ -939,13 +940,15 @@ fn line_box(buffer: &Buffer, line: &LayoutLine) -> LineBox {
 fn visual_line(layout: &[LayoutLine], column: usize) -> usize {
     layout
         .iter()
-        .rposition(|line| line.glyphs.first().map_or(0, |g| g.start) <= column)
+        .rposition(|line| letters::bytes(&line.glyphs).start <= column)
         .unwrap_or(0)
 }
 
-/// The width of the visual line of `editor` its caret lies on
-/// ([`visual_line`]); 0 where it is not laid out, and has no caret.
-fn caret_line_width(editor: &RendererEditor) -> f32 {
+/// The right end of the letters of the visual line of `editor` its caret
+/// lies on ([`visual_line`]): its width, or, on a line read from the right,
+/// the right end of what the text wraps in. 0 where the line is not laid
+/// out, and has no caret.
+fn caret_line_end(editor: &RendererEditor) -> f32 {
     let position = editor.cursor().position;
     editor
         .buffer()
@@ -953,7 +956,10 @@ fn caret_line_width(editor: &RendererEditor) -> f32 {
         .get(position.line)
         .and_then(cosmic_text::BufferLine::layout_opt)
         .and_then(|layout| layout.get(visual_line(layout, position.column)))
-        .map_or(0.0, |line| line.w)
+        .map_or(0.0, |line| {
+            let ends = line.glyphs.iter().map(|glyph| glyph.x + glyph.w);
+            ends.fold(line.w, f32::max)
+        })
 }
 
 /// The top (from the text box's) and the height of the visual line of
@@ -1306,6 +1312,16 @@ impl Content {
         } else {
             motion
         }
+    }
+
+    /// Whether its caret is on a line read from the right (Arabic,
+    /// Hebrew).
+    fn reads_from_the_right(&self) -> bool {
+        let internal = self.0.borrow();
+        let line = internal.editor.cursor().position.line;
+        let line = internal.editor.buffer().lines.get(line);
+        line.and_then(cosmic_text::BufferLine::shape_opt)
+            .is_some_and(|shape| shape.rtl)
     }
 
     /// Its first line's ending.
@@ -2185,8 +2201,10 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
             _ => {}
         }
 
+        let from_the_right = self.content.reads_from_the_right();
+        let bounds = layout.bounds();
         if let Some(update) =
-            Update::from_event(event, state, layout.bounds(), self.padding, cursor)
+            Update::from_event(event, state, bounds, self.padding, cursor, from_the_right)
         {
             match update {
                 Update::Click(click) => {
@@ -2629,7 +2647,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                 {
                     caret = Some(caret::rect(
                         position.x,
-                        caret_line_width(&internal.editor),
+                        caret_line_end(&internal.editor),
                         position.y,
                         self.line_height_px(renderer),
                         text_bounds.width - caret::MARGIN,
@@ -2764,15 +2782,24 @@ impl<'a, Message: 'a> From<TextEditor<'a, Message>> for Element<'a, Message> {
 }
 
 /// ⌘↑ and ⌘↓ (`command` held) as a macOS text view takes them: to the
-/// start and the end of the text, where iced's editor moved a line.
-pub(super) fn command_motion(key: &keyboard::Key, command: bool) -> Option<Motion> {
-    match key {
-        keyboard::Key::Named(keyboard::key::Named::ArrowUp) if command => {
-            Some(Motion::DocumentStart)
-        }
-        keyboard::Key::Named(keyboard::key::Named::ArrowDown) if command => {
-            Some(Motion::DocumentEnd)
-        }
+/// start and the end of the text, where iced's editor moved a line. And ⌘←
+/// and ⌘→ on a line read `from_the_right`: to the end they point to, its
+/// left one being the line's last; iced's takes ⌘← for its start.
+pub(super) fn command_motion(
+    key: &keyboard::Key,
+    command: bool,
+    from_the_right: bool,
+) -> Option<Motion> {
+    use keyboard::key::Named;
+    let keyboard::Key::Named(named) = key else {
+        return None;
+    };
+    match named {
+        _ if !command => None,
+        Named::ArrowUp => Some(Motion::DocumentStart),
+        Named::ArrowDown => Some(Motion::DocumentEnd),
+        Named::ArrowLeft if from_the_right => Some(Motion::End),
+        Named::ArrowRight if from_the_right => Some(Motion::Home),
         _ => None,
     }
 }
@@ -2805,6 +2832,7 @@ impl<Message> Update<Message> {
         bounds: Rectangle,
         padding: Padding,
         cursor: mouse::Cursor,
+        from_the_right: bool,
     ) -> Option<Self> {
         let binding = |binding| Some(Update::Binding(binding));
 
@@ -2883,7 +2911,8 @@ impl<Message> Update<Message> {
                     if let Some(redo) = undo::undo_key(key.to_latin(*physical_key), *modifiers) {
                         return Some(Self::History(redo));
                     }
-                    if let Some(motion) = command_motion(key, modifiers.macos_command()) {
+                    let command = modifiers.macos_command();
+                    if let Some(motion) = command_motion(key, command, from_the_right) {
                         return binding(if modifiers.shift() {
                             Binding::Select(motion)
                         } else {

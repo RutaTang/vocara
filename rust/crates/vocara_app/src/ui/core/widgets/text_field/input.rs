@@ -21,6 +21,7 @@ pub mod scroll;
 
 use iced::advanced::clipboard::{self, Clipboard};
 use iced::advanced::graphics::text::cosmic_text::{Affinity, LayoutRun};
+use iced::advanced::graphics::text::letters;
 use iced::advanced::input_method::{self, InputMethod};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::mouse::{self, click};
@@ -717,17 +718,11 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
 
                     match click.kind() {
                         click::Kind::Single => {
-                            let position = if target > 0.0 {
-                                find_cursor_position(
-                                    text_layout.bounds(),
-                                    &self.value,
-                                    state,
-                                    target,
-                                )
-                            } else {
-                                None
-                            }
-                            .unwrap_or(0);
+                            // Left of the text too, which is where a name
+                            // read from the right ends.
+                            let text = text_layout.bounds();
+                            let position =
+                                find_cursor_position(text, &self.value, state, target).unwrap_or(0);
 
                             if state.keyboard_modifiers.shift() {
                                 state
@@ -1918,11 +1913,7 @@ fn glyph_x(state: &State, index: usize) -> f32 {
             .grapheme_position(0, index)
             .map_or(0.0, |position| position.x);
     };
-    match index.checked_sub(1) {
-        Some(before) => letters(&run).take(before + 1).last().map(|(_, end)| end),
-        None => letters(&run).next().map(|(start, _)| start),
-    }
-    .unwrap_or(0.0)
+    letters::edge(run.text, run.glyphs, byte_of(run.text, index))
 }
 
 /// The stretches of the line, left and right edge, that the letters from
@@ -1935,20 +1926,8 @@ fn selected(state: &State, start: usize, end: usize) -> Vec<(f32, f32)> {
     if !turns(&run) {
         return vec![(glyph_x(state, start), glyph_x(state, end))];
     }
-    let mut taken: Vec<(f32, f32)> = letters(&run)
-        .skip(start)
-        .take(end - start)
-        .map(|(from, to)| (from.min(to), from.max(to)))
-        .collect();
-    taken.sort_by(|a, b| a.0.total_cmp(&b.0));
-    taken.dedup_by(|next, last| {
-        let touches = next.0 <= last.1 + 0.1; // rounding, no letter is as thin
-        if touches {
-            last.1 = last.1.max(next.1);
-        }
-        touches
-    });
-    taken
+    let bytes = byte_of(run.text, start)..byte_of(run.text, end);
+    letters::selected(run.text, run.glyphs, bytes)
 }
 
 /// Whether some of the line reads from the right (Arabic, Hebrew). iced's
@@ -1957,31 +1936,15 @@ fn selected(state: &State, start: usize, end: usize) -> Vec<(f32, f32)> {
 /// side of its letter, and a selection's end left of its start, which drew
 /// nothing.
 fn turns(run: &LayoutRun<'_>) -> bool {
-    run.glyphs.iter().any(|glyph| glyph.level.is_rtl())
+    letters::turns(run.glyphs)
 }
 
-/// The line's letters (graphemes) in the text's order: the edge each starts
-/// at and the one it ends at, its left one in a word read from the right.
-/// Letters drawn as one glyph share its width evenly.
-fn letters<'a>(run: &'a LayoutRun<'a>) -> impl Iterator<Item = (f32, f32)> + 'a {
-    run.text.grapheme_indices(true).filter_map(|(at, _)| {
-        let mut drawn = run
-            .glyphs
-            .iter()
-            .filter(|glyph| (glyph.start..glyph.end).contains(&at));
-        let first = drawn.next()?;
-        let (left, right) = drawn.fold((first.x, first.x + first.w), |(left, right), glyph| {
-            (left.min(glyph.x), right.max(glyph.x + glyph.w))
-        });
-        let shared = &run.text[first.start..first.end];
-        let each = (right - left) / shared.graphemes(true).count().max(1) as f32;
-        let before = shared[..at - first.start].graphemes(true).count() as f32 * each;
-        Some(if first.level.is_rtl() {
-            (right - before, right - before - each)
-        } else {
-            (left + before, left + before + each)
-        })
-    })
+/// The byte of `text` its letter (grapheme) `index` starts at; past the
+/// last, its length.
+fn byte_of(text: &str, index: usize) -> usize {
+    text.grapheme_indices(true)
+        .nth(index)
+        .map_or(text.len(), |(byte, _)| byte)
 }
 
 /// The arrow key the other way: ← in a name read from the right goes
