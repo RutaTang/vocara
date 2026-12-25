@@ -668,13 +668,18 @@ fn lay_out_title_row<M>(
             .as_widget_mut()
             .layout(&mut trees[i], renderer, &limits)
     };
-    let mut nodes: Vec<_> = (0..count).map(|i| lay_out(i, max)).collect();
-    let whole = lay_out(title, Size::new(f32::INFINITY, max.height));
+    // No more than twice each: a text keeps its last two layouts, and one
+    // laid out anew is drawn anew ([`crate::ui::redrawn`]).
+    let own = |i: usize| match i {
+        i if i == title => Size::new(f32::INFINITY, max.height),
+        _ => max,
+    };
+    let mut nodes: Vec<_> = (0..count).map(|i| lay_out(i, own(i))).collect();
     let width = |nodes: &[layout::Node], but: usize| -> f32 {
         let others = nodes.iter().enumerate().filter(|(i, _)| *i != but);
         others.map(|(_, n)| n.size().width).sum()
     };
-    if width(&nodes, title) + whole.size().width > max.width {
+    if width(&nodes, title) + nodes[title].size().width > max.width {
         nodes[spare] = lay_out(spare, Size::ZERO);
     }
     let room = (max.width - width(&nodes, title)).max(0.0);
