@@ -776,7 +776,11 @@ fn work_task(effect: Effect) -> Task<Message> {
             run.into_task(move |o| Message::CleanedUp(op, o))
         }
         // Handled where they come up.
-        Effect::Toast(_) | Effect::Failed(_) | Effect::Leave | Effect::Reply(_) => Task::none(),
+        Effect::TakeAdded(_)
+        | Effect::Toast(_)
+        | Effect::Failed(_)
+        | Effect::Leave
+        | Effect::Reply(_) => Task::none(),
     }
 }
 

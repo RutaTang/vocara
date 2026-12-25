@@ -1593,6 +1593,7 @@ impl SongPracticeDetailViewModel {
         let mut next = (*practice).clone();
         next.vocal_tracks.push(Arc::new(track));
         self.c.set_practice(next);
+        self.c.out.push(Effect::TakeAdded(track_id.clone()));
         let before = SelectionBefore {
             token: self.c.id(),
             // Not one the selection fell to, which it falls to again.
