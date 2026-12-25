@@ -568,8 +568,9 @@ fn the_zoom_slider_sets_the_zoom_live_and_commits_on_release() {
     ui.point_at(Point::new(at(0.25), y));
     let _ = ui.simulate([
         Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        // A click's 4 px do not count.
         Event::Mouse(mouse::Event::CursorMoved {
-            position: Point::new(at(0.75), y),
+            position: Point::new(at(0.75) + 4.0, y),
         }),
         Event::Mouse(mouse::Event::CursorMoved {
             position: Point::new(left + 500.0, y),

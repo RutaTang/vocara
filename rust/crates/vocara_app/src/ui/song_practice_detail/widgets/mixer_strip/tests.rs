@@ -473,10 +473,10 @@ fn a_press_on_the_cap_holds_it_where_it_was_grabbed() {
     let cap = vertical_fader_y(0.5, fader.height);
     assert_eq!(cap_grab(cap + 4.0, 0.5, fader.height), Some(4.0));
     assert_eq!(cap_grab(cap + 30.0, 0.5, fader.height), None);
-    // Pressed 4 px below the cap's centre: the level stays; 20 px up from
-    // there, it reads the cap 20 px up.
+    // Pressed 4 px below the cap's centre: the level stays; 24 px up from
+    // there, 20 past a click's 4, it reads the cap 20 px up.
     let at = on_column(fader, cap + 4.0);
-    drive(&mut ui, &drag_steps(at, &[Point::new(at.x, at.y - 20.0)]));
+    drive(&mut ui, &drag_steps(at, &[Point::new(at.x, at.y - 24.0)]));
     let messages: Vec<_> = ui.into_messages().collect();
     let v = volumes(&messages);
     assert_eq!(v.len(), 1, "the press alone moved nothing: {v:?}");
@@ -496,6 +496,55 @@ fn a_press_on_the_cap_holds_it_where_it_was_grabbed() {
     let v = volumes(&messages);
     assert!((v[0].1 - vertical_fader_value(cap + 40.0, fader.height)).abs() < 1e-3);
     assert_eq!(count_of(&messages, &Message::CommitTrackVolume), 1);
+}
+
+// A slow drag did nothing for the 4 px of a click and then jumped by them:
+// a fader went from -20 to -22.4 dB, and 1 dB down took going past it and
+// back.
+#[test]
+fn a_slow_drag_goes_on_from_where_the_fader_and_the_monitor_knob_stand() {
+    use crate::ui::core::widgets::gesture::testing::assert_goes_on;
+    let along = |at: Point, path: &[iced::Vector]| {
+        let path: Vec<_> = path.iter().map(|&by| at + by).collect();
+        drag_steps(at, &path)
+    };
+    for (value, far) in [(0.2, 30), (0.5, 100), (0.8, 30)] {
+        let tracks = take_at(value);
+        let mut ui = simulator(STRIP, desk(&tracks, &[], false).view());
+        let fader = bus_fader(&mut ui, 0, &strip_db(value));
+        let (at, on) = (vertical_fader_y(value, fader.height), 3.0);
+        let per_px =
+            vertical_fader_value(at - 1.0, fader.height) - vertical_fader_value(at, fader.height);
+        let up = iced::Vector::new(0.0, -1.0);
+        assert_goes_on(value, up, per_px, far, |path| {
+            let mut ui = simulator(STRIP, desk(&tracks, &[], false).view());
+            drive(&mut ui, &along(on_column(fader, at + on), path));
+            let messages: Vec<_> = ui.into_messages().collect();
+            volumes(&messages).into_iter().map(|(_, v)| v).collect()
+        });
+    }
+    let tracks = one_take();
+    for (value, reading) in [(0.3, "30%"), (0.5, "50%"), (0.7, "70%")] {
+        let desk = MixerStrip {
+            mic: MicInput {
+                monitor_gain: value,
+                ..MicInput::default()
+            },
+            ..desk(&tracks, &[], true)
+        };
+        let across = iced::Vector::new(1.0, 0.0);
+        assert_goes_on(value, across, 1.0 / LEVEL_DRAG_PIXELS, 50, |path| {
+            let mut ui = simulator(STRIP, desk.view());
+            let at = monitor_knob(&mut ui, reading);
+            drive(&mut ui, &along(at, path));
+            ui.into_messages()
+                .filter_map(|m| match m {
+                    Message::SetMonitorGainLive { gain } => Some(gain),
+                    _ => None,
+                })
+                .collect()
+        });
+    }
 }
 
 #[test]
@@ -571,7 +620,7 @@ fn two_clicks_apart_on_a_fader_or_a_click_then_a_drag_reset_nothing() {
     let mut ui = simulator(STRIP, strip.view());
     ui.point_at(at);
     let _ = handled_at(tick(), || ui.simulate([press(), release()]));
-    let second = drag_steps(at, &[Point::new(at.x, at.y + 20.0)]);
+    let second = drag_steps(at, &[Point::new(at.x, at.y + 24.0)]);
     handled_at(unhurried_tick(), || drive(&mut ui, &second));
     let messages: Vec<_> = ui.into_messages().collect();
     let v = volumes(&messages);
@@ -1650,7 +1699,7 @@ fn the_monitor_knob_sets_how_loud_you_hear_yourself() {
         &mut ui,
         &drag_steps(
             at,
-            &[Point::new(at.x + 20.0, at.y), Point::new(at.x + 40.0, at.y)],
+            &[Point::new(at.x + 20.0, at.y), Point::new(at.x + 44.0, at.y)],
         ),
     );
     let messages: Vec<_> = ui.into_messages().collect();
@@ -1662,7 +1711,8 @@ fn the_monitor_knob_sets_how_loud_you_hear_yourself() {
         })
         .collect();
     assert!(!gains.is_empty(), "{messages:?}");
-    // Right is louder: 40 px of 160 is a quarter of the range.
+    // Right is louder: 40 px of 160, past a click's 4, is a quarter of the
+    // range.
     assert!((gains.last().unwrap() - level_after_drag(0.5, 40.0)).abs() < 1e-9);
     assert_eq!(level_after_drag(0.5, 40.0), 0.75);
     assert_eq!(level_after_drag(0.9, 80.0), 1.0);
@@ -1713,7 +1763,7 @@ fn a_double_click_puts_the_monitor_knob_back_off() {
     let mut ui = simulator(STRIP, view().view());
     ui.point_at(at);
     let _ = handled_at(tick(), || ui.simulate([press(), release()]));
-    let second = drag_steps(at, &[Point::new(at.x + 40.0, at.y)]);
+    let second = drag_steps(at, &[Point::new(at.x + 44.0, at.y)]);
     handled_at(unhurried_tick(), || drive(&mut ui, &second));
     let messages: Vec<_> = ui.into_messages().collect();
     let gain = level_after_drag(0.5, 40.0);

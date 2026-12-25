@@ -19,6 +19,7 @@ use vocara_model::models::fx_presets::FxPresets;
 use super::chain::{reorder_target, reordered};
 use super::eq::*;
 use super::*;
+use crate::ui::core::widgets::gesture::testing::assert_goes_on;
 use crate::ui::core::widgets::pan_zoom::testing as pan_zoom;
 use crate::ui::song_practice_detail::widgets::mixer_shared::testing::*;
 
@@ -832,6 +833,24 @@ fn an_fx_slider_reads_the_value_its_knob_is_drawn_at() {
     }
 }
 
+// It did nothing for a click's 4 px and then jumped by them, from -34 to
+// -31.4 dB: 1 dB up took going past it and back.
+#[test]
+fn a_slow_drag_of_the_threshold_goes_on_from_where_it_stands() {
+    let fx = with(|fx| {
+        fx.comp_on = true;
+        fx.comp.threshold_db = -34.0;
+    });
+    let mut ui = simulator(SIZE, view(track(Some(&fx))));
+    let knob = knob_at(&mut ui, "Threshold", 14.0 / 48.0);
+    let width = slider_at(&mut ui, "Threshold", 1.0).x - slider_at(&mut ui, "Threshold", 0.0).x;
+    let across = iced::Vector::new(1.0, 0.0);
+    assert_goes_on(-34.0, across, 48.0 / f64::from(width - KNOB), 30, |path| {
+        let edits = dragged(&fx, knob, path);
+        edits.iter().map(|fx| fx.comp.threshold_db).collect()
+    });
+}
+
 // A press 3 px either side of the Threshold knob's centre jumped the value
 // (-34 -> -31 -> -34 dB), and a double click set -33 dB.
 #[test]
@@ -849,12 +868,13 @@ fn a_press_on_an_fx_sliders_knob_holds_it_and_a_double_click_resets_it() {
         let _ = ui.simulate([press(), release()]);
         assert!(ui.into_messages().next().is_none(), "{dx}: a click holds");
     }
-    // A drag from it moves the value by the pointer's travel alone.
+    // A drag from it moves the value by the pointer's travel alone, past a
+    // click's 4 px.
     let mut ui = simulator(SIZE, view(track(Some(&fx))));
     let knob = knob_at(&mut ui, "Threshold", fraction);
     let width = slider_at(&mut ui, "Threshold", 1.0).x - slider_at(&mut ui, "Threshold", 0.0).x;
     let grabbed = Point::new(knob.x + 3.0, knob.y);
-    let to = Point::new(grabbed.x + 10.0, grabbed.y);
+    let to = Point::new(grabbed.x + 14.0, grabbed.y);
     drive(&mut ui, &[(grabbed, press()), (to, move_to(to))]);
     ui.point_at(to);
     let _ = ui.simulate([release()]);
@@ -903,7 +923,7 @@ fn a_press_on_an_fx_sliders_knob_holds_it_and_a_double_click_resets_it() {
     let mut ui = simulator(SIZE, view(track(Some(&fx))));
     ui.point_at(knob);
     let _ = handled_at(tick(), || ui.simulate([press(), release()]));
-    let to = Point::new(knob.x + 10.0, knob.y);
+    let to = Point::new(knob.x + 14.0, knob.y);
     let _ = handled_at(tick(), || ui.simulate([press(), move_to(to), release()]));
     let messages: Vec<_> = ui.into_messages().collect();
     let edits = track_edits(&messages);
@@ -973,31 +993,77 @@ fn an_eq_band_drag_edits_live_and_commits_on_release() {
     let mut ui = simulator(SIZE, view(track(Some(&fx))));
     let b = eq_box(&mut ui);
     let c = b.center();
-    // In one movement, 40 px, as a quick drag is: it moved nothing, and
+    // In one movement, 50 px, as a quick drag is: it moved nothing, and
     // where there were more, they moved the band the first had got to.
-    let to = Point::new(c.x + 40.0, c.y - 15.0);
+    let to = Point::new(c.x + 40.0, c.y - 30.0);
     drive(&mut ui, &drag_steps(c, &[to]));
     let messages: Vec<_> = ui.into_messages().collect();
     let edits = track_edits(&messages);
     assert_eq!(edits.len(), 1);
-    // The band nearest the press (x = 117 of 235: the 700 Hz peak), moved
-    // to the pointer: freq from x, gain from y.
-    let local = Point::new(to.x - b.x, to.y - b.y);
+    // The band nearest the press (x = 117 of 235: the 700 Hz peak), its dot
+    // moved as the pointer was past a click's 4 px, 46 px of the 50: freq
+    // from x, gain from y.
+    let (w, h) = (f64::from(b.width), plot_height(f64::from(EQ_HEIGHT)));
+    let dot = band_dot(&fx.eq[2], w, h);
     let band = edits[0].eq[2];
     assert!(band.enabled);
-    assert!((band.freq - x_to_freq(f64::from(local.x), f64::from(b.width))).abs() < 1e-6);
-    assert!(
-        (band.gain_db - y_to_db(f64::from(local.y), plot_height(f64::from(EQ_HEIGHT)))).abs()
-            < 1e-6
-    );
+    let freq = x_to_freq(dot.x + 40.0 * 0.92, w);
+    assert!((band.freq - freq).abs() < 0.01, "{band:?} vs {freq}");
+    let gain = y_to_db(dot.y - 30.0 * 0.92, h);
+    assert!((band.gain_db - gain).abs() < 1e-4, "{band:?} vs {gain}");
     assert!(band.gain_db > 0.0);
     assert!(edits[0].eq_on);
     assert_eq!(messages.last(), Some(&Message::CommitFx));
     assert_eq!(commits(&messages), 1);
 }
 
-// The band nearest across goes to the pointer, however far above or below it:
-// a click near the top with 3 px of wobble put one 10 dB up, and saved it.
+/// The edits a drag from `at` along `path` makes to `fx`.
+fn dragged(fx: &TrackFx, at: Point, path: &[iced::Vector]) -> Vec<TrackFx> {
+    let mut ui = simulator(SIZE, view(track(Some(fx))));
+    let path: Vec<_> = path.iter().map(|&by| at + by).collect();
+    drive(&mut ui, &drag_steps(at, &path));
+    track_edits(&ui.into_messages().collect::<Vec<_>>())
+}
+
+// A band went to the pointer, however far above or below its dot it was
+// pressed: from 12 px under it, a drag straight across cut it by 4.8 dB. And a
+// slow drag jumped by a click's 4 px as it began.
+#[test]
+fn a_band_is_held_where_it_was_taken_and_goes_on_from_there() {
+    let (across, up) = (iced::Vector::new(1.0, 0.0), iced::Vector::new(0.0, -1.0));
+    for gain_db in [0.0, 3.0, -4.0] {
+        // The 700 Hz peak, taken on its dot, and well above, below and beside
+        // it.
+        let fx = with(|fx| {
+            fx.eq_on = true;
+            fx.eq[2].gain_db = gain_db;
+        });
+        let mut ui = simulator(SIZE, view(track(Some(&fx))));
+        let b = eq_box(&mut ui);
+        let (w, h) = (f64::from(b.width), plot_height(f64::from(EQ_HEIGHT)));
+        let dot = band_dot(&fx.eq[2], w, h);
+        for (dx, dy) in [(0.0, 0.0), (3.0, 12.0), (-8.0, -20.0)] {
+            let at = Point::new(b.x + dot.x as f32 + dx, b.y + dot.y as f32 + dy);
+            assert_goes_on(gain_db, up, 2.0 * EQ_MAX_DB / h, 25, |path| {
+                let edits = dragged(&fx, at, path);
+                for fx in &edits {
+                    assert!((fx.eq[2].freq - 700.0).abs() < 1e-3, "{:?}", fx.eq[2]);
+                }
+                edits.iter().map(|fx| fx.eq[2].gain_db).collect()
+            });
+            assert_goes_on(dot.x, across, 1.0, 100, |path| {
+                let edits = dragged(&fx, at, path);
+                for fx in &edits {
+                    assert!((fx.eq[2].gain_db - gain_db).abs() < 1e-3, "{:?}", fx.eq[2]);
+                }
+                edits.iter().map(|fx| freq_to_x(fx.eq[2].freq, w)).collect()
+            });
+        }
+    }
+}
+
+// Taken for a drag, a click near the top with 3 px of wobble put the nearest
+// band 10 dB up, and saved it.
 #[test]
 fn a_click_on_the_eq_that_wobbles_moves_no_band() {
     let fx = with(|fx| fx.eq_on = true);

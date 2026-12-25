@@ -687,6 +687,9 @@ struct SliderPress {
     dragging: bool,
     /// Horizontal travel before the drag won.
     travel: f32,
+    /// How far the drag's value keeps behind the pointer: the travel that
+    /// won it ([`DRAG_SLOP`]), right or left.
+    behind: f32,
     last_x: f32,
     /// The value last reported in this interaction.
     reported: Option<f64>,
@@ -1262,14 +1265,18 @@ impl<M> Widget<M, Theme, Renderer> for VideoControls<'_, M> {
                     let dx = p.x - press.last_x;
                     press.last_x = p.x;
                     press.travel += dx;
-                    // The value is where the pointer is, from the movement
-                    // that won the drag on: swallowed after a tap-down
-                    // (`DragStartBehavior.start`), a slow start left the
-                    // value short of the pointer.
-                    press.dragging |= press.travel.abs() > DRAG_SLOP;
+                    // The value goes on from the press, as every slider's
+                    // does (`gesture::drag_from`), its first movement
+                    // counted past the click's pixels: swallowed after a
+                    // tap-down (`DragStartBehavior.start`), a quick drag's
+                    // was lost.
+                    if !press.dragging && press.travel.abs() > DRAG_SLOP {
+                        press.dragging = true;
+                        press.behind = DRAG_SLOP.copysign(press.travel);
+                    }
                     if press.dragging {
                         press.active = true;
-                        slide_to = Some(p.x);
+                        slide_to = Some(p.x - press.behind);
                     }
                 }
                 if let Some(x) = slide_to {
@@ -1309,6 +1316,7 @@ impl<M> Widget<M, Theme, Renderer> for VideoControls<'_, M> {
                             active: false,
                             dragging: false,
                             travel: 0.0,
+                            behind: 0.0,
                             last_x: p.x,
                             reported: None,
                         });
