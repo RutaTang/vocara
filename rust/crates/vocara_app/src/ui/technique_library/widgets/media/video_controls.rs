@@ -139,7 +139,7 @@ use crate::ui::core::material_icons::{self, MaterialIcon};
 use crate::ui::core::motion::{Controller, Curve, Implicit};
 use crate::ui::core::theme::{faded, font, Studio};
 use crate::ui::core::widgets::confirm_dialog::settle;
-use crate::ui::core::widgets::gesture::{CLICK_SLOP, DRAG_SLOP, DRIFT_SLOP};
+use crate::ui::core::widgets::gesture::{pointer, CLICK_SLOP, DRAG_SLOP, DRIFT_SLOP};
 use crate::ui::core::widgets::opacity_layer::Effects as _;
 use crate::ui::core::widgets::pan_zoom::{self, Scroll};
 use crate::ui::core::widgets::studio_hint::arc_at;
@@ -1218,11 +1218,10 @@ impl<M> Widget<M, Theme, Renderer> for VideoControls<'_, M> {
             return;
         };
         match mouse_event {
-            mouse::Event::CursorMoved { position } => {
-                // Where the pointer is in the layout's coordinates (a
-                // scrollable around translates the cursor, not the event),
-                // even over a layer above (a drag goes on there).
-                let p = cursor.land().position().unwrap_or(*position);
+            mouse::Event::CursorMoved { .. } => {
+                let Some(p) = pointer(cursor) else {
+                    return;
+                };
                 // A pointer event only when it moved (a hover or a move
                 // event: Flutter sent none for a pointer standing still).
                 if state.cursor == Some(p) {

@@ -45,7 +45,7 @@ use iced::{
 use crate::ui::core::motion::{cubic_curve, Curve, Lerp};
 use crate::ui::core::theme::{alpha, Zinc};
 
-use super::gesture::DRAG_SLOP;
+use super::gesture::{pointer, DRAG_SLOP};
 
 /// How long a toggle takes (`_SwitchConfigM3.toggleDuration`).
 pub const TOGGLE: Duration = Duration::from_millis(300);
@@ -612,9 +612,8 @@ impl<M: Clone> Widget<M, Theme, Renderer> for MaterialSwitch<M> {
                     shell.request_redraw();
                 }
             }
-            Event::Mouse(mouse::Event::CursorMoved { position: at }) => {
-                if let Some(press) = &mut state.press {
-                    let at = *at;
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                if let (Some(press), Some(at)) = (&mut state.press, pointer(cursor)) {
                     let dx = at.x - press.last_x;
                     press.last_x = at.x;
                     if press.dragging {

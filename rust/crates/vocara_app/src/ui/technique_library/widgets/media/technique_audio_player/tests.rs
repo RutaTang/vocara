@@ -54,7 +54,7 @@ fn messages(
 ) -> Vec<Message> {
     let mut ui = simulator(audio.view(play_blocked));
     ui.point_at(at);
-    let _ = ui.simulate(events);
+    let _ = crate::ui::core::widgets::gesture::testing::hand_in(&mut ui, events);
     ui.into_messages().collect()
 }
 
@@ -400,4 +400,20 @@ fn the_unavailable_row_keeps_the_players_footprint() {
     let message = ui.find(UNAVAILABLE_CLIP_MESSAGE).expect("shown").bounds();
     // The second row starts a row (HEIGHT) down and is as tall.
     assert!(message.y > HEIGHT && message.y + message.height < 2.0 * HEIGHT);
+}
+
+// Down a scrolled technique, a click on the bar that wobbled by a pixel was no
+// click.
+#[test]
+fn a_scrolled_bar_seeks_as_at_rest() {
+    use crate::ui::core::widgets::gesture::testing::assert_same_when_scrolled;
+    let (audio, _, _) = loaded();
+    let at = [Point::new(SCRUB_LEFT + SCRUB_WIDTH / 2.0, ROW_MID)];
+    let size = iced::Size::new(1024.0, 2.0 * ROW_MID);
+    let sent = assert_same_when_scrolled(size, &at, || audio.view(false));
+    assert!(
+        sent.iter()
+            .any(|m| matches!(m, Message::ChangeEnd(Some(_)))),
+        "a click: {sent:?}"
+    );
 }

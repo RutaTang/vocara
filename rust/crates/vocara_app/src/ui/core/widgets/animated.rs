@@ -26,6 +26,7 @@ use iced::{
     Shadow, Size, Theme, Vector,
 };
 
+use super::gesture::pointer;
 use crate::ui::core::motion::{Controller, Curve, Implicit, Lerp};
 
 /// What an [`AnimatedContainer`] paints behind its child: a
@@ -368,12 +369,10 @@ impl<M> Widget<M, Theme, Renderer> for InkPress<'_, M> {
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 state.down = None;
             }
-            Event::Mouse(mouse::Event::CursorMoved { position }) => {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 // Wandered off: the tap is cancelled.
-                if state
-                    .down
-                    .is_some_and(|at| at.distance(*position) > TOUCH_SLOP)
-                {
+                let to = state.down.zip(pointer(cursor));
+                if to.is_some_and(|(at, p)| at.distance(p) > TOUCH_SLOP) {
                     state.down = None;
                 }
             }

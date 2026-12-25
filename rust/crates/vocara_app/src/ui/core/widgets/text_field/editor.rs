@@ -63,7 +63,7 @@ pub use iced::widget::text_editor::{
     Action, Cursor, Edit, Line, LineEnding, Motion, Position, Selection,
 };
 
-use super::super::gesture::Click;
+use super::super::gesture::{pointer, Click};
 use super::super::held_modifiers;
 use super::super::keyboard_back::LetGo;
 use super::super::pan_zoom::{self, Scroll, TOUCH_SLOP};
@@ -2832,7 +2832,7 @@ impl<Message> Update<Message> {
                 // never scrolled up and stopped scrolling down. A double
                 // or a triple click's drag goes on by words or lines.
                 mouse::Event::CursorMoved { .. } if state.drag_click.is_some() => {
-                    let cursor_position = cursor.position()?
+                    let cursor_position = pointer(cursor)?
                         - (bounds.position() - Point::ORIGIN)
                         - Vector::new(padding.left, padding.top);
 

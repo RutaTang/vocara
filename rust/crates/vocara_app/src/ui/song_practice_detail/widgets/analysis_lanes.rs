@@ -77,7 +77,7 @@ use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::controls::{tab, tab_strip, view_toggle, TabSize};
 use crate::ui::core::widgets::fading_scrollbar::{self, scrollable};
-use crate::ui::core::widgets::gesture::DRAG_SLOP;
+use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, Glyph};
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::painter::{KeyedCache, Same};
@@ -3127,7 +3127,7 @@ impl canvas::Program<Message> for MarkerGestures {
                 let (down, pressed) = state.down?;
                 // The pointer is the drag's wherever it goes (over a marker
                 // too, which takes no drag).
-                let at = cursor.land().position_from(bounds.position())?;
+                let at = pointer(cursor)? - (bounds.position() - Point::ORIGIN);
                 if let Some((start, _)) = state.range {
                     state.range = Some((start, self.ms_at(at.x, bounds.width)));
                     return Some(canvas::Action::request_redraw().and_capture());
@@ -3151,7 +3151,7 @@ impl canvas::Program<Message> for MarkerGestures {
             // in this frame. It followed at the next move only.
             canvas::Event::Window(iced::window::Event::RedrawRequested(_)) => {
                 let (start, _) = state.range?;
-                let at = cursor.land().position_from(bounds.position())?;
+                let at = pointer(cursor)? - (bounds.position() - Point::ORIGIN);
                 state.range = Some((start, self.ms_at(at.x, bounds.width)));
                 None
             }

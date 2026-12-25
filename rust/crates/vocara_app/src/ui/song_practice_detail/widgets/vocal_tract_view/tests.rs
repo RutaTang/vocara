@@ -391,6 +391,16 @@ fn view_of(st: &VocalTractState, live: bool) -> Element<'_, Message> {
     })
 }
 
+// The first move turned the head by the whole of the scroll.
+#[test]
+fn a_scrolled_3d_view_turns_as_at_rest() {
+    use crate::ui::core::widgets::gesture::testing::assert_same_when_scrolled;
+    let mut st = fed(1.0, 1.2);
+    st.update(Message::SetView(TractView::ThreeD), Instant::now());
+    let size = Size::new(1400.0, 340.0);
+    assert_same_when_scrolled(size, &[Point::new(400.0, 200.0)], || view_of(&st, true));
+}
+
 #[test]
 fn dragging_the_3d_view_turns_the_head() {
     let mut st = fed(1.0, 2.0);

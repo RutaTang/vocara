@@ -556,6 +556,7 @@ fn the_time_display_keeps_its_width_as_the_clock_runs() {
 
 #[test]
 fn the_zoom_slider_sets_the_zoom_live_and_commits_on_release() {
+    use crate::ui::core::widgets::gesture::testing::hand_in;
     let p = practice(&["t1"], "Hai Kuo");
     let mut ui = pump(bar(&p));
     let zoom_in = bounds_of(&mut ui, "Zoom in");
@@ -566,17 +567,20 @@ fn the_zoom_slider_sets_the_zoom_live_and_commits_on_release() {
     // The knob's centre runs from its radius in at either end.
     let at = |v: f32| left + ZOOM_KNOB / 2.0 + v * (ZOOM_SLIDER_WIDTH - ZOOM_KNOB);
     ui.point_at(Point::new(at(0.25), y));
-    let _ = ui.simulate([
-        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-        // A click's 4 px do not count.
-        Event::Mouse(mouse::Event::CursorMoved {
-            position: Point::new(at(0.75) + 4.0, y),
-        }),
-        Event::Mouse(mouse::Event::CursorMoved {
-            position: Point::new(left + 500.0, y),
-        }),
-        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-    ]);
+    let _ = hand_in(
+        &mut ui,
+        [
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            // A click's 4 px do not count.
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: Point::new(at(0.75) + 4.0, y),
+            }),
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: Point::new(left + 500.0, y),
+            }),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
     let messages: Vec<Message> = ui.into_messages().collect();
     let live: Vec<f64> = messages
         .iter()

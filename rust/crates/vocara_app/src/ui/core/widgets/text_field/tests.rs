@@ -4572,3 +4572,39 @@ fn the_system_ui_font_is_reachable_by_its_family_name() {
         .expect("a face of the family");
     assert_eq!(path(&found.source), path(&sf.source), "{family}");
 }
+
+// Selecting by a drag took the pointer's place in the window for its place in
+// the field: in a view scrolled sideways, the selection ended elsewhere.
+#[test]
+fn a_drag_in_a_scrolled_field_selects_to_the_pointer() {
+    use crate::ui::core::widgets::gesture::testing::{hand_in, scrolled};
+    let text = "one two three";
+    fn drag(view: Element<'_, Msg>, scroll: [f32; 2]) -> iced_test::Simulator<'_, Msg> {
+        let (mut ui, origin) = scrolled(Size::new(280.0, 60.0), view, scroll.into());
+        let at = |x: f32| origin + iced::Vector::new(TEXT_X + x, MIDDLE);
+        let to = |x: f32| Event::Mouse(mouse::Event::CursorMoved { position: at(x) });
+        let end = width("one two") + 1.0;
+        let (press, release) = (press(mouse::Button::Left), release(mouse::Button::Left));
+        let _ = hand_in(&mut ui, [to(0.0), press, to(10.0), to(end), release]);
+        ui
+    }
+    for scroll in [[0.0, 0.0], [150.0, 90.0]] {
+        let mut ui = drag(field(text), scroll);
+        let _ = ui.typewrite("X");
+        let sent: Vec<_> = ui.into_messages().collect();
+        assert_eq!(sent, [Msg::Input("X three".into())], "{scroll:?}");
+        let mut content = Content::with_text(text);
+        let sent: Vec<_> = drag(prose(&content, false), scroll)
+            .into_messages()
+            .collect();
+        for message in sent {
+            let Msg::Edit(action) = message else { continue };
+            content.perform(action);
+        }
+        assert_eq!(
+            content.selection().as_deref(),
+            Some("one two"),
+            "{scroll:?}"
+        );
+    }
+}

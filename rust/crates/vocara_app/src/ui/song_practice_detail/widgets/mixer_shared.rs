@@ -40,7 +40,7 @@ use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{self, font, height, radius, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable};
-use crate::ui::core::widgets::gesture::barrier_holds;
+use crate::ui::core::widgets::gesture::{barrier_holds, pointer};
 use crate::ui::core::widgets::handed_on;
 use crate::ui::core::widgets::just_placed::menu_just_placed;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon_stroked};
@@ -134,7 +134,7 @@ pub fn tap<'a, M: Clone + 'a>(
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                if let (Some(from), Some(p)) = (*down, at.position()) {
+                if let (Some(from), Some(p)) = (*down, pointer(at)) {
                     if from.distance(p) > TAP_SLOP {
                         *down = None;
                     }
@@ -775,7 +775,7 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for PopupMenu<'a, M> {
                 }
             }
             (Opens::BelowOnTap, Event::Mouse(mouse::Event::CursorMoved { .. })) => {
-                if let (Some(from), Some(p)) = (state.down, cursor.position()) {
+                if let (Some(from), Some(p)) = (state.down, pointer(cursor)) {
                     if from.distance(p) > TAP_SLOP {
                         state.down = None;
                     }
@@ -1013,8 +1013,10 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for MenuOverlay<'_, '_, M> {
         if let Event::Window(window::Event::Unfocused) = event {
             self.close(shell);
         }
-        let at = cursor.position();
-        let (tapped, taken) = self.state.barrier.event(event, menu.bounds(), at, shell);
+        let (tapped, taken) = self
+            .state
+            .barrier
+            .event(event, menu.bounds(), cursor, shell);
         if tapped {
             self.close(shell);
         }

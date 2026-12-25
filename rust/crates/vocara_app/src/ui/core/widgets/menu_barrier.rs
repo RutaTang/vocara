@@ -24,7 +24,7 @@
 //! click on its button, the hand not having moved, did nothing.
 
 use iced::advanced::Shell;
-use iced::{window, Event, Point, Rectangle};
+use iced::{mouse, window, Event, Point, Rectangle};
 use iced_winit::occlusion;
 
 use super::confirm_dialog::settle;
@@ -61,7 +61,7 @@ impl MenuBarrier {
         &mut self,
         event: &Event,
         menu: Rectangle,
-        cursor: Option<Point>,
+        cursor: mouse::Cursor,
         shell: &mut Shell<'_, M>,
     ) -> (bool, bool) {
         let last = last_press::last_click();

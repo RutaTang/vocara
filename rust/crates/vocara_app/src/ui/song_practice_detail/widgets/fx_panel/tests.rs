@@ -19,7 +19,10 @@ use vocara_model::models::fx_presets::FxPresets;
 use super::chain::{reorder_target, reordered};
 use super::eq::*;
 use super::*;
-use crate::ui::core::widgets::gesture::testing::assert_goes_on;
+use crate::ui::core::widgets::animated::testing as anim;
+use crate::ui::core::widgets::gesture::testing::{
+    assert_goes_on, assert_same_when_scrolled, hand_in,
+};
 use crate::ui::core::widgets::pan_zoom::testing as pan_zoom;
 use crate::ui::song_practice_detail::widgets::mixer_shared::testing::*;
 
@@ -109,16 +112,98 @@ fn bus_edits(messages: &[Message]) -> Vec<(String, TrackFx)> {
 #[test]
 fn small_rates_and_times_keep_a_decimal_in_their_readout() {
     // The doubler's 0.6 Hz default read "1 Hz"; a 0.2 ms attack "0 ms".
-    assert_eq!(fx_value_label(0.6, "Hz"), "0.6 Hz");
+    assert_eq!(fx_value_label(0.6, "Hz"), "0.60 Hz");
+    assert_eq!(fx_value_label(4.0, "Hz"), "4.0 Hz");
     assert_eq!(fx_value_label(0.2, "ms"), "0.2 ms");
     assert_eq!(fx_value_label(120.0, "Hz"), "120 Hz");
     assert_eq!(fx_value_label(2500.0, "Hz"), "2.5 kHz");
     assert_eq!(fx_value_label(40.0, "ms"), "40 ms");
     // The other units, with a true minus sign.
     assert_eq!(fx_value_label(4.0, ":1"), "4.0 : 1");
-    assert_eq!(fx_value_label(-18.4, "dB"), "\u{2212}18 dB");
-    assert_eq!(fx_value_label(-0.4, "dB"), "0 dB");
+    assert_eq!(fx_value_label(-18.4, "dB"), "\u{2212}18.4 dB");
+    assert_eq!(fx_value_label(-0.04, "dB"), "0.0 dB");
     assert_eq!(fx_value_label(0.255, ""), "26%");
+}
+
+// The limiter's ceiling read "0 dB" at its default of -0.3 dB, and the
+// doubler's slowest rate, 0.05 Hz, "0.1 Hz".
+#[test]
+fn every_effect_reads_its_defaults_its_presets_and_its_sliders_ends_as_they_are() {
+    // Each slider's label, value, unit and ends, as the panel gives them.
+    let sliders = |fx: &TrackFx| {
+        let (c, d, g) = (fx.comp, fx.de_esser, fx.gate);
+        let (e, s, o, l, r) = (fx.delay, fx.saturation, fx.doubler, fx.limiter, fx.reverb);
+        [
+            ("Threshold", c.threshold_db, "dB", -48.0, 0.0),
+            ("Ratio", c.ratio, ":1", 1.0, 12.0),
+            ("Makeup", c.makeup_db, "dB", 0.0, 18.0),
+            ("Frequency", d.freq, "Hz", 2000.0, 16000.0),
+            ("Threshold", d.threshold_db, "dB", -60.0, 0.0),
+            ("Range", d.range_db, "dB", 0.0, 24.0),
+            ("Threshold", g.threshold_db, "dB", -80.0, 0.0),
+            ("Range", g.range_db, "dB", 0.0, 80.0),
+            ("Attack", g.attack_ms, "ms", 0.1, 50.0),
+            ("Release", g.release_ms, "ms", 10.0, 500.0),
+            ("Time", e.time_ms, "ms", 1.0, 1500.0),
+            ("Feedback", e.feedback, "", 0.0, 0.95),
+            ("Mix", e.mix, "", 0.0, 1.0),
+            ("Drive", s.drive_db, "dB", 0.0, 36.0),
+            ("Mix", s.mix, "", 0.0, 1.0),
+            ("Delay", o.delay_ms, "ms", 1.0, 50.0),
+            ("Depth", o.depth_ms, "ms", 0.0, 20.0),
+            ("Rate", o.rate_hz, "Hz", 0.05, 8.0),
+            ("Mix", o.mix, "", 0.0, 1.0),
+            ("Ceiling", l.ceiling_db, "dB", -12.0, 0.0),
+            ("Release", l.release_ms, "ms", 1.0, 500.0),
+            ("Size", r.room_size, "", 0.0, 1.0),
+            ("Damping", r.damping, "", 0.0, 1.0),
+            ("Mix", r.wet, "", 0.0, 1.0),
+        ]
+    };
+    // The number a readout says.
+    let said = |readout: &str| -> f64 {
+        let number: String = readout
+            .replace('\u{2212}', "-")
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || "-.".contains(*c))
+            .collect();
+        let n: f64 = number.parse().expect(readout);
+        match readout {
+            r if r.contains("kHz") => n * 1000.0,
+            r if r.ends_with('%') => n / 100.0,
+            _ => n,
+        }
+    };
+    let vocal = FxPresets::vocal().into_iter().map(|p| (p.name, p.fx));
+    let reverb = FxPresets::reverb()
+        .into_iter()
+        .map(|p| (p.name, with(|fx| fx.reverb = p.reverb)));
+    for (name, fx) in [("Flat", TrackFx::flat())]
+        .into_iter()
+        .chain(vocal)
+        .chain(reverb)
+    {
+        for (label, value, unit, min, max) in sliders(&fx) {
+            for v in [value, min, max] {
+                let readout = fx_value_label(v, unit);
+                assert!(
+                    (said(&readout) - v).abs() < 1e-9,
+                    "{name}, {label} at {v}: {readout}"
+                );
+            }
+        }
+    }
+    // The widest fit their column.
+    let fx = with(|fx| {
+        fx.gate_on = true;
+        fx.gate.threshold_db = -58.8;
+    });
+    let mut ui = simulator(SIZE, view(track(Some(&fx))));
+    let readout = text_at(&mut ui, "\u{2212}58.8 dB", 0).expect("its readout");
+    assert!(
+        readout.height < 20.0 && readout.width <= 54.0,
+        "{readout:?}"
+    );
 }
 
 #[test]
@@ -441,7 +526,7 @@ fn every_insert_editor_renders_with_its_plugin_on() {
     }
     // The defaults' readouts, in their units.
     assert!(
-        text_at(&mut ui, "0.6 Hz", 0).is_some(),
+        text_at(&mut ui, "0.60 Hz", 0).is_some(),
         "the doubler's rate"
     );
 }
@@ -833,6 +918,28 @@ fn an_fx_slider_reads_the_value_its_knob_is_drawn_at() {
     }
 }
 
+// In a scrolled inspector the threshold moved from the first pixel, and a
+// double click that wobbled reset nothing.
+#[test]
+fn a_scrolled_panel_answers_as_at_rest() {
+    let fx = with(|fx| {
+        fx.eq_on = true;
+        fx.eq[2].gain_db = 6.0;
+        fx.comp_on = true;
+        fx.comp.threshold_db = -34.0;
+    });
+    let mut ui = simulator(SIZE, view(track(Some(&fx))));
+    let well = eq_box(&mut ui);
+    let presses = [
+        knob_at(&mut ui, "Threshold", 14.0 / 48.0),
+        slider_at(&mut ui, "Ratio", 0.5),
+        Point::new(well.center_x(), well.y + 30.0),
+    ];
+    // As tall as what is pressed.
+    let size = Size::new(W, 600.0);
+    assert_same_when_scrolled(size, &presses, || track(Some(&fx)).view());
+}
+
 // It did nothing for a click's 4 px and then jumped by them, from -34 to
 // -31.4 dB: 1 dB up took going past it and back.
 #[test]
@@ -924,7 +1031,9 @@ fn a_press_on_an_fx_sliders_knob_holds_it_and_a_double_click_resets_it() {
     ui.point_at(knob);
     let _ = handled_at(tick(), || ui.simulate([press(), release()]));
     let to = Point::new(knob.x + 14.0, knob.y);
-    let _ = handled_at(tick(), || ui.simulate([press(), move_to(to), release()]));
+    let _ = handled_at(tick(), || {
+        hand_in(&mut ui, [press(), move_to(to), release()])
+    });
     let messages: Vec<_> = ui.into_messages().collect();
     let edits = track_edits(&messages);
     assert_eq!(edits.len(), 1, "{messages:?}");
@@ -1044,7 +1153,8 @@ fn a_band_is_held_where_it_was_taken_and_goes_on_from_there() {
         let dot = band_dot(&fx.eq[2], w, h);
         for (dx, dy) in [(0.0, 0.0), (3.0, 12.0), (-8.0, -20.0)] {
             let at = Point::new(b.x + dot.x as f32 + dx, b.y + dot.y as f32 + dy);
-            assert_goes_on(gain_db, up, 2.0 * EQ_MAX_DB / h, 25, |path| {
+            let per_px = y_to_db(dot.y - 1.0, h) - gain_db;
+            assert_goes_on(gain_db, up, per_px, 25, |path| {
                 let edits = dragged(&fx, at, path);
                 for fx in &edits {
                     assert!((fx.eq[2].freq - 700.0).abs() < 1e-3, "{:?}", fx.eq[2]);
@@ -1059,6 +1169,116 @@ fn a_band_is_held_where_it_was_taken_and_goes_on_from_there() {
                 edits.iter().map(|fx| freq_to_x(fx.eq[2].freq, w)).collect()
             });
         }
+    }
+}
+
+// Every other control goes back to its default on a double click; on a band
+// it did nothing.
+#[test]
+fn a_double_click_on_an_eq_band_puts_its_gain_back() {
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick, unhurried_tick};
+    let fx = with(|fx| {
+        fx.eq_on = true;
+        fx.eq[1].gain_db = 6.0;
+        fx.eq[2] = EqBand {
+            freq: 900.0,
+            gain_db: -4.0,
+            q: 2.5,
+            ..fx.eq[2]
+        };
+    });
+    let mut ui = simulator(SIZE, view(track(Some(&fx))));
+    let b = eq_box(&mut ui);
+    let (w, h) = (f64::from(b.width), plot_height(f64::from(EQ_HEIGHT)));
+    let dot = band_dot(&fx.eq[2], w, h);
+    let at = Point::new(b.x + dot.x as f32 + 2.0, b.y + dot.y as f32 - 3.0);
+    let clicks = |second: Point| {
+        let mut ui = simulator(SIZE, view(track(Some(&fx))));
+        ui.point_at(at);
+        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+        ui.point_at(second);
+        let _ = handled_at(unhurried_tick(), || ui.simulate([press(), release()]));
+        ui.into_messages().collect::<Vec<_>>()
+    };
+    // The nearest band's gain alone, saved.
+    let messages = clicks(at);
+    let mut reset = fx.clone();
+    reset.eq[2].gain_db = 0.0;
+    assert_eq!(track_edits(&messages), [reset]);
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert_eq!(messages.last(), Some(&Message::CommitFx));
+    // Two clicks apart are no double click.
+    assert_eq!(clicks(Point::new(at.x + 10.0, at.y)), []);
+    // Its tooltip says so, as every other's does.
+    use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
+    assert!(EQ_TIP.ends_with("Double-click it to reset its gain"));
+    assert!(tip_reads(SIZE, at, view(track(Some(&fx))), EQ_TIP));
+}
+
+/// The EQ's well at `fx`, where band `i`'s dot is drawn, and the panel at
+/// rest and with a press held on that dot and dragged, the band not moved
+/// for it.
+fn band_held(fx: &TrackFx, i: usize) -> (Rectangle, Point, [anim::Frames; 2]) {
+    let well = eq_box(&mut simulator(SIZE, view(track(Some(fx)))));
+    let plot = plot_height(f64::from(EQ_HEIGHT));
+    let dot = band_dot(&fx.eq[i], f64::from(well.width), plot);
+    let x = (dot.x as f32).clamp(DOT_ROOM, well.width - DOT_ROOM);
+    let at = Point::new(well.x + x, well.y + dot.y as f32);
+    let start = Instant::now();
+    let windows = [false, true].map(|held| {
+        let mut window = anim::Frames::new(SIZE);
+        window.point_at(at);
+        window.frame(view(track(Some(fx))), &[], start);
+        if held {
+            window.frame(view(track(Some(fx))), &[press()], start + anim::MS);
+            window.point_at(at + iced::Vector::new(0.0, 5.0));
+            window.frame(view(track(Some(fx))), &[], start + 2 * anim::MS);
+        }
+        window
+    });
+    (well, at, windows)
+}
+
+// Its reading was drawn over the band being dragged: 20 to 250 Hz, 4 to 14 dB
+// up. And a band all the way up was cut in half by the well's top.
+#[test]
+fn a_bands_reading_keeps_off_the_band_and_its_dot_is_whole() {
+    let node = Studio::TEXT_PRIMARY;
+    for (freq, gain_db) in [
+        (20.0, 9.0),
+        (60.0, 9.0),
+        (250.0, 15.0),
+        (595.0, 12.0),
+        (605.0, 12.0),
+        (18000.0, 15.0),
+    ] {
+        let case = format!("{freq} Hz, {gain_db} dB");
+        let fx = with(|fx| {
+            fx.eq_on = true;
+            fx.eq[3].freq = freq;
+            fx.eq[3].gain_db = gain_db;
+        });
+        let (well, dot, [still, held]) = band_held(&fx, 3);
+        for (dx, dy) in [(0.0, 0.0), (0.0, -1.5), (0.0, 1.0), (-1.5, 0.0), (1.0, 0.0)] {
+            let at = Point::new(dot.x + dx, dot.y + dy);
+            assert!(anim::near(held.pixel(at), node), "{case}: {at:?}");
+        }
+        // Inside the well's outline, its ring too.
+        assert!(dot.y - 4.25 >= well.y + 1.0, "{case}");
+        // What the reading covers.
+        let covered: Vec<Point> = (well.y as usize + 1..(well.y + well.height) as usize)
+            .flat_map(|y| {
+                (well.x as usize..(well.x + well.width) as usize)
+                    .map(move |x| Point::new(x as f32, y as f32))
+            })
+            .filter(|&p| still.pixel(p) != held.pixel(p))
+            .collect();
+        assert!(covered.len() > 500, "{case}: a reading is shown");
+        let nearest = covered
+            .iter()
+            .map(|p| (p.x - dot.x).abs())
+            .fold(f32::MAX, f32::min);
+        assert!(nearest > 4.25, "{case}: {nearest} px off");
     }
 }
 
@@ -1187,9 +1407,12 @@ fn the_graph_maps_log_frequency_and_db() {
     // Past the box, the frequency holds at its ends.
     assert_eq!(x_to_freq(-10.0, 300.0), 20.0);
     assert!((x_to_freq(400.0, 300.0) - 18000.0).abs() < 1e-6);
-    assert_eq!(db_to_y(0.0, 120.0), 60.0);
-    assert_eq!(db_to_y(15.0, 120.0), 0.0);
-    assert_eq!(y_to_db(0.0, 120.0), 15.0);
+    // The gain's scale starts a dot's room under the top.
+    let top = f64::from(DOT_ROOM);
+    assert_eq!(db_to_y(0.0, 120.0), (top + 120.0) / 2.0);
+    assert_eq!(db_to_y(15.0, 120.0), top);
+    assert_eq!(db_to_y(-15.0, 120.0), 120.0);
+    assert_eq!(y_to_db(top, 120.0), 15.0);
     assert_eq!(y_to_db(120.0, 120.0), -15.0);
     assert_eq!(y_to_db(-50.0, 120.0), 15.0);
     // A drag keeps the band inside the engine's range and turns it on.
@@ -1197,7 +1420,8 @@ fn the_graph_maps_log_frequency_and_db() {
         enabled: false,
         ..EqBand::new(vocara_model::models::audio_fx::EqBandKind::Peaking, 500.0)
     };
-    let moved = band_dragged_to(&off, 600.0, plot_height(f64::from(EQ_HEIGHT)) / 4.0, 300.0);
+    let y = db_to_y(7.5, plot_height(f64::from(EQ_HEIGHT)));
+    let moved = band_dragged_to(&off, 600.0, y, 300.0);
     assert!(moved.enabled);
     assert!((moved.freq - 18000.0).abs() < 1e-6);
     assert!((moved.gain_db - 7.5).abs() < 1e-12);
@@ -1251,7 +1475,6 @@ fn the_spectrum_keeps_above_the_axis_labels() {
 // height again would have passed it.)
 #[test]
 fn a_loud_spectrum_drawn_leaves_the_axis_labels_strip_as_it_was() {
-    use crate::ui::core::widgets::animated::testing as anim;
     fn panel<'a>(fx: &'a TrackFx, col: Option<&'a [f32]>) -> FxPanel<'a> {
         FxPanel {
             eq_input: col.map(|col| EqInput {

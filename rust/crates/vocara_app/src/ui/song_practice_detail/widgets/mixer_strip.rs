@@ -97,7 +97,7 @@ use crate::ui::core::widgets::controls::{
 };
 use crate::ui::core::widgets::each::each;
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
-use crate::ui::core::widgets::gesture::{drag_from, is_reset, tap_time};
+use crate::ui::core::widgets::gesture::{drag_from, is_reset, pointer, tap_time};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
@@ -389,11 +389,14 @@ impl<'a> MixerStrip<'a> {
         if self.supports_effects {
             desk = desk.push(StripKey::AddBus, add_bus_tile());
         }
-        // The horizontal `ListView`: Material's scroll behavior gave a
-        // horizontal scrollable no scrollbar.
+        // The horizontal `ListView`, under a bar that is up whenever the
+        // strips go on out of sight: Dart's had none, and with a dozen takes
+        // nothing said that the buses and the master were there.
         container(
             scrollable(desk)
                 .horizontal()
+                .fading()
+                .always_shown()
                 .width(Length::Fill)
                 .height(Length::Fill),
         )
@@ -1330,10 +1333,11 @@ impl canvas::Program<Vec<Message>> for LevelKnob {
                 };
                 Some(canvas::Action::capture())
             }
-            canvas::Event::Mouse(mouse::Event::CursorMoved { position }) => {
+            canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let (mut x, from) = state.from?;
+                let p = pointer(cursor)?;
                 if !state.dragged {
-                    let Some(start) = drag_from(state.at?, *position) else {
+                    let Some(start) = drag_from(state.at?, p) else {
                         // Still a click.
                         return Some(canvas::Action::capture());
                     };
@@ -1342,9 +1346,13 @@ impl canvas::Program<Vec<Message>> for LevelKnob {
                     state.dragged = true;
                 }
                 state.moved = true;
-                let gain = level_after_drag(from, f64::from(position.x - x));
+                let gain = level_after_drag(from, f64::from(p.x - x));
                 let set = vec![Message::SetMonitorGainLive { gain }];
                 Some(canvas::Action::publish(set).and_capture())
+            }
+            // The mixer stands still while it is held, as for a pan knob.
+            canvas::Event::Mouse(mouse::Event::WheelScrolled { .. }) => {
+                state.from.map(|_| canvas::Action::capture())
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 state.from.take()?;
@@ -1578,10 +1586,7 @@ impl canvas::Program<Vec<Message>> for VerticalFader<'_> {
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let held = state.held.as_mut()?;
-                let p = match cursor {
-                    mouse::Cursor::Available(p) | mouse::Cursor::Levitating(p) => p,
-                    mouse::Cursor::Unavailable => return None,
-                };
+                let p = pointer(cursor)?;
                 if !held.dragged {
                     let Some(start) = drag_from(held.at, p) else {
                         // Still a click.

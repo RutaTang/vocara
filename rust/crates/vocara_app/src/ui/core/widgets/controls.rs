@@ -42,7 +42,7 @@ use iced::{
 };
 
 use super::each::each;
-use super::gesture::{drag_from, is_reset, tap_time};
+use super::gesture::{drag_from, is_reset, pointer, tap_time};
 use super::just_placed::{just_placed, just_placed_to_destroy, key_of};
 use super::line_icon::{glyphs, line_icon_inherit, line_icon_stroked, Glyph};
 use super::material_tooltip::{material_tooltip, told_apart_tooltip};
@@ -1449,8 +1449,9 @@ impl<M: Clone> canvas::Program<Vec<M>> for ThinSlider<'_, M> {
                 );
                 Some(pressed.map_or_else(canvas::Action::capture, set))
             }
-            canvas::Event::Mouse(mouse::Event::CursorMoved { position }) if state.is_held() => {
-                let moved = state.moved(*position, position.x - bounds.x);
+            canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) if state.is_held() => {
+                let p = pointer(cursor)?;
+                let moved = state.moved(p, p.x - bounds.x);
                 Some(moved.map_or_else(canvas::Action::capture, set))
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
@@ -1984,6 +1985,7 @@ mod tests {
     use crate::ui::core::widgets::animated::testing::{near, Frames, BACKGROUND};
     use crate::ui::core::widgets::confirm_dialog::settle;
     use crate::ui::core::widgets::gesture::testing::assert_goes_on;
+    use crate::ui::core::widgets::gesture::testing::hand_in;
     use crate::ui::core::widgets::held_modifiers::track;
     use crate::ui::core::widgets::last_press;
     use crate::ui::core::widgets::pan_zoom::testing::handled_at;
@@ -2473,11 +2475,26 @@ mod tests {
         };
         let mut ui = iced_test::simulator(view());
         ui.point_at(Point::new(55.0, 6.0));
-        let _ = ui.simulate([press(), move_to(109.0, 6.0), release()]);
+        let _ = hand_in(&mut ui, [press(), move_to(109.0, 6.0), release()]);
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             vec![Msg::Level(0.5), Msg::Level(1.0), Msg::Done]
         );
+    }
+
+    // Down a scrolled page, a slider moved from the first pixel and a double
+    // click that wobbled reset nothing.
+    #[test]
+    fn a_scrolled_thin_slider_answers_as_at_rest() {
+        use crate::ui::core::widgets::gesture::testing::assert_same_when_scrolled;
+        let size = Size::new(110.0, SLIDER_HEIGHT);
+        let presses = [Point::new(56.0, 6.0), Point::new(20.0, 6.0)];
+        let sent = assert_same_when_scrolled(size, &presses, || {
+            thin_slider(0.5, Msg::Level, Msg::Done)
+                .reset_to(0.25)
+                .into()
+        });
+        assert!(sent.contains(&Msg::Level(0.25)), "{sent:?}");
     }
 
     // A slow drag did nothing for the 4 px of a click and then jumped by
@@ -2491,7 +2508,10 @@ mod tests {
             let mut ui = iced_test::simulator(view);
             ui.point_at(Point::new(at, 6.0));
             let moves = path.iter().map(|by| move_to(at + by.x, 6.0 + by.y));
-            let _ = ui.simulate([press()].into_iter().chain(moves).chain([release()]));
+            let _ = hand_in(
+                &mut ui,
+                [press()].into_iter().chain(moves).chain([release()]),
+            );
             let mut sent: Vec<_> = ui.into_messages().collect();
             assert_eq!(sent.pop(), Some(Msg::Done));
             sent.into_iter()
@@ -2566,7 +2586,7 @@ mod tests {
         };
         let mut ui = iced_test::simulator(view(true));
         ui.point_at(Point::new(33.0, 6.0));
-        let _ = ui.simulate([press(), move_to(47.0, 6.0), release()]);
+        let _ = hand_in(&mut ui, [press(), move_to(47.0, 6.0), release()]);
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             vec![Msg::Level(0.35), Msg::Done],
@@ -2574,7 +2594,7 @@ mod tests {
         );
         let mut ui = iced_test::simulator(view(true));
         ui.point_at(Point::new(27.0, 6.0));
-        let _ = ui.simulate([press(), move_to(30.0, 6.0), release()]);
+        let _ = hand_in(&mut ui, [press(), move_to(30.0, 6.0), release()]);
         let sent: Vec<_> = ui.into_messages().collect();
         assert!(sent.is_empty(), "a click on it holds, wobble and all");
         // The clicks 400 ms apart on the clock the slider times them by: a
@@ -2597,7 +2617,7 @@ mod tests {
         ui.point_at(Point::new(33.0, 6.0));
         let _ = handled_at(tick(), || ui.simulate([press(), release()]));
         let _ = handled_at(unhurried_tick(), || {
-            ui.simulate([press(), move_to(47.0, 6.0), release()])
+            hand_in(&mut ui, [press(), move_to(47.0, 6.0), release()])
         });
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),

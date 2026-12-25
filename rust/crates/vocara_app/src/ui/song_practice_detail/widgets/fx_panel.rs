@@ -106,6 +106,7 @@ use crate::ui::core::widgets::controls::{
 };
 use crate::ui::core::widgets::each::each;
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable, Fading};
+use crate::ui::core::widgets::gesture::pointer;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
@@ -1192,10 +1193,13 @@ fn power_toggle<'a>(on: bool, on_tap: Vec<Message>) -> Element<'a, Message> {
     tap(face, on_tap, Some(mouse::Interaction::Pointer))
 }
 
-/// An FX parameter's readout, with a true minus sign. Below 10 Hz or 10 ms
-/// it keeps a decimal: the doubler's rate (0.05–8 Hz) read its 0.6 Hz
-/// default as "1 Hz", and anything under 0.5 as "0 Hz"; the gate's attack
-/// (from 0.1 ms) likewise "0 ms".
+/// An FX parameter's readout, with a true minus sign, never rounded into a
+/// value it is not. Levels read to a tenth of a dB, as the mixer's do: the
+/// limiter's ceiling, -0.3 dB by default, read "0 dB", and the threshold the
+/// same over two steps of its slider. Below 10 Hz or 10 ms it keeps a
+/// decimal, and two below 1 Hz: the doubler's rate (0.05–8 Hz) read its
+/// 0.6 Hz default as "1 Hz", then its 0.05 Hz end as "0.1 Hz"; the gate's
+/// attack (from 0.1 ms) read "0 ms".
 pub fn fx_value_label(v: f64, unit: &str) -> String {
     let fine = |x: f64| {
         if x < 10.0 {
@@ -1206,10 +1210,16 @@ pub fn fx_value_label(v: f64, unit: &str) -> String {
     };
     let label = match unit {
         ":1" => format!("{} : 1", to_string_as_fixed(v, 1)),
-        "dB" => format!("{} dB", v.round() as i64),
+        // Just under zero is zero, not "−0.0".
+        "dB" => format!(
+            "{} dB",
+            to_string_as_fixed((v * 10.0).round() / 10.0 + 0.0, 1)
+        ),
         "Hz" => {
             if v >= 1000.0 {
                 format!("{} kHz", to_string_as_fixed(v / 1000.0, 1))
+            } else if v < 1.0 {
+                format!("{} Hz", to_string_as_fixed(v, 2))
             } else {
                 format!("{} Hz", fine(v))
             }
@@ -1349,10 +1359,9 @@ impl canvas::Program<Vec<Message>> for FxSlider<'_> {
                 );
                 Some(pressed.map_or_else(canvas::Action::capture, set))
             }
-            canvas::Event::Mouse(mouse::Event::CursorMoved { position })
-                if state.grip.is_held() =>
-            {
-                let moved = state.grip.moved(*position, position.x - bounds.x);
+            canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) if state.grip.is_held() => {
+                let p = pointer(cursor)?;
+                let moved = state.grip.moved(p, p.x - bounds.x);
                 Some(moved.map_or_else(canvas::Action::capture, set))
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
@@ -1407,15 +1416,19 @@ fn eq_graph<'a>(
     input: Option<EqInput<'a>>,
     on_changed: impl Fn(usize, EqBand) -> Message + 'a,
 ) -> Element<'a, Message> {
-    canvas_widget(OwnedEq {
+    let graph = canvas_widget(OwnedEq {
         fx,
         input,
         on_changed: Box::new(on_changed),
     })
     .width(Length::Fill)
-    .height(EQ_HEIGHT)
-    .into()
+    .height(EQ_HEIGHT);
+    material_tooltip(each(graph), EQ_TIP, 6.0).into()
 }
+
+/// The EQ graph's tooltip: what a drag does there and, as on every control
+/// that has one, a double click.
+pub const EQ_TIP: &str = "Drag a band to move it\nDouble-click it to reset its gain";
 
 /// The EQ graph over a chain the panel owns for this view.
 struct OwnedEq<'a> {
@@ -1436,7 +1449,7 @@ impl OwnedEq<'_> {
     }
 }
 
-impl canvas::Program<Message> for OwnedEq<'_> {
+impl canvas::Program<Vec<Message>> for OwnedEq<'_> {
     type State = eq::EqState;
 
     fn update(
@@ -1445,7 +1458,7 @@ impl canvas::Program<Message> for OwnedEq<'_> {
         event: &canvas::Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
-    ) -> Option<canvas::Action<Message>> {
+    ) -> Option<canvas::Action<Vec<Message>>> {
         self.graph().update(state, event, bounds, cursor)
     }
 

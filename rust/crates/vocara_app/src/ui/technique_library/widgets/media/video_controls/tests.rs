@@ -1084,3 +1084,11 @@ fn a_shortcuts_seek_lands_where_mpv_put_it() {
     );
     assert_eq!(seek_target(s(5), 2_000, Duration::ZERO), Some(s(7)));
 }
+
+#[test]
+fn scrolled_controls_seek_as_at_rest() {
+    use crate::ui::core::widgets::gesture::testing::assert_same_when_scrolled;
+    assert_same_when_scrolled(Size::new(W, H), &[on_seek_bar(0.5)], || {
+        video_controls(halfway(), |c| c).into()
+    });
+}

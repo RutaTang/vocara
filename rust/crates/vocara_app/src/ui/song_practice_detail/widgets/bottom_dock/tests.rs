@@ -251,3 +251,13 @@ fn the_mixer_tab_says_what_it_opens_in_a_tooltip() {
         .center();
     assert!(shows_tip(size, at, view));
 }
+
+#[test]
+fn a_scrolled_dock_answers_as_at_rest() {
+    use crate::ui::core::widgets::gesture::testing::assert_same_when_scrolled;
+    let size = Size::new(800.0, 300.0);
+    let grip = [iced::Point::new(400.0, 6.0)];
+    assert_same_when_scrolled(size, &grip, || {
+        bottom_dock(dock(true, DockTab::Mixer, false))
+    });
+}

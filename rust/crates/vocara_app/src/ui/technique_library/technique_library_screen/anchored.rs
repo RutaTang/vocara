@@ -393,8 +393,7 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for Menu<'_, '_, M> {
         if let Event::Window(window::Event::Unfocused) = event {
             shell.publish(self.on_dismiss.clone());
         }
-        let at = cursor.position();
-        let (tapped, taken) = self.barrier.event(event, menu.bounds(), at, shell);
+        let (tapped, taken) = self.barrier.event(event, menu.bounds(), cursor, shell);
         if tapped {
             shell.publish(self.on_dismiss.clone());
         }

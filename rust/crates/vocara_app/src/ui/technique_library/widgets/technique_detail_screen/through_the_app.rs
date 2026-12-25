@@ -749,17 +749,21 @@ fn a_library_snack_bar_waits_behind_it() {
 /// new, and those would take its press, at the last drag's spot an instant
 /// after it, for the second of a double click (`just_placed`).
 fn drag_the_bar(app: &App) -> Vec<app::Message> {
+    use crate::ui::core::widgets::gesture::testing::hand_in;
     use iced::mouse;
     crate::ui::core::widgets::last_press::forget();
     let mut ui = ui(app);
     ui.point_at(iced::Point::new(600.0, 10.0));
-    let _ = ui.simulate([
-        IcedEvent::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-        IcedEvent::Mouse(mouse::Event::CursorMoved {
-            position: iced::Point::new(640.0, 12.0),
-        }),
-        IcedEvent::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-    ]);
+    let _ = hand_in(
+        &mut ui,
+        [
+            IcedEvent::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            IcedEvent::Mouse(mouse::Event::CursorMoved {
+                position: iced::Point::new(640.0, 12.0),
+            }),
+            IcedEvent::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
     ui.into_messages().collect()
 }
 

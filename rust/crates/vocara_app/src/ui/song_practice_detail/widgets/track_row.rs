@@ -107,7 +107,7 @@ use super::track_context_menu::argb;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, clip, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::controls::{icon_button, labelled, msr_button, view_toggle, MsrKind};
-use crate::ui::core::widgets::gesture::{is_double, tap_time, DRAG_SLOP};
+use crate::ui::core::widgets::gesture::{is_double, pointer, tap_time, DRAG_SLOP};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
 use crate::ui::core::widgets::opacity_layer::{opacity_layer, Effects as _};
@@ -918,7 +918,7 @@ impl TapState {
                 None
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                if let (Some(down), Some(p)) = (self.down, cursor.position()) {
+                if let (Some(down), Some(p)) = (self.down, pointer(cursor)) {
                     if down.distance(p) > TAP_SLOP {
                         self.down = None;
                     }
@@ -1173,14 +1173,14 @@ impl LaneState {
             }
             // The timeline may have scrolled under a pointer that rests.
             Event::Window(window::Event::RedrawRequested(_)) => {
-                if let (Some(drag), Some(p)) = (&mut self.drag, cursor.position()) {
+                if let (Some(drag), Some(p)) = (&mut self.drag, pointer(cursor)) {
                     if let Some(to_ms) = g.time_at(local(p).x, bounds.width) {
                         drag.follow(to_ms, shell);
                     }
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                let Some(p) = cursor.position().map(local) else {
+                let Some(p) = pointer(cursor).map(local) else {
                     return;
                 };
                 let to_ms = g.time_at(p.x, bounds.width);
@@ -1792,9 +1792,7 @@ impl Widget<Message, Theme, Renderer> for LaneDrag<'_> {
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 if let Some((at, _)) = state.press {
                     // Moved off the spot, or a clip drag took the pointer.
-                    let drifted = cursor
-                        .position()
-                        .is_none_or(|p| p.distance(at) > LONG_PRESS_SLOP);
+                    let drifted = pointer(cursor).is_none_or(|p| p.distance(at) > LONG_PRESS_SLOP);
                     if captured || drifted {
                         state.press = None;
                     }

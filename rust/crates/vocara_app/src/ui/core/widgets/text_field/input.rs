@@ -48,7 +48,7 @@ pub use cursor::Cursor;
 use editor::Editor;
 use scroll::{Geometry, Reveal, Scroll};
 
-use super::super::gesture::Click;
+use super::super::gesture::{pointer, Click};
 use super::super::held_modifiers;
 use super::super::keyboard_back::LetGo;
 use super::super::pan_zoom::{self, Scroll as Wheel, TOUCH_SLOP};
@@ -803,11 +803,11 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
             | Event::Touch(touch::Event::FingerLost { .. }) => {
                 state(tree).is_dragging = None;
             }
-            Event::Mouse(mouse::Event::CursorMoved { position })
-            | Event::Touch(touch::Event::FingerMoved { position, .. }) => {
+            Event::Mouse(mouse::Event::CursorMoved { .. })
+            | Event::Touch(touch::Event::FingerMoved { .. }) => {
                 let state = state(tree);
 
-                if let Some(is_dragging) = state.is_dragging {
+                if let Some((is_dragging, position)) = state.is_dragging.zip(pointer(cursor)) {
                     let text_layout = layout.children().next().unwrap();
 
                     let position_x = position.x;

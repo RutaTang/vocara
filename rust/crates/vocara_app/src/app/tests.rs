@@ -1028,6 +1028,7 @@ fn a_page_that_leaves_takes_its_dialog_with_it() {
 /// 100 ms after the last (`tick`): 60 ms apart on the wall clock, a busy
 /// machine could put the taps past the double tap's 300 ms.
 fn moves_from_the_band(app: &App) -> (bool, bool, Vec<Message>) {
+    use crate::ui::core::widgets::gesture::testing::hand_in;
     use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
     use iced::{mouse, Event, Point};
     let at = Point::new(420.0, 20.0);
@@ -1036,13 +1037,8 @@ fn moves_from_the_band(app: &App) -> (bool, bool, Vec<Message>) {
     let mut ui = iced_test::simulator(app.view());
     ui.point_at(at);
     let moved = Point::new(at.x + 10.0, at.y);
-    let _ = handled_at(tick(), || {
-        ui.simulate([
-            press(),
-            Event::Mouse(mouse::Event::CursorMoved { position: moved }),
-            release(),
-        ])
-    });
+    let moved = Event::Mouse(mouse::Event::CursorMoved { position: moved });
+    let _ = handled_at(tick(), || hand_in(&mut ui, [press(), moved, release()]));
     ui.point_at(at);
     let _ = handled_at(tick(), || ui.simulate([press(), release()]));
     let _ = handled_at(tick(), || ui.simulate([press(), release()]));

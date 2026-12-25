@@ -1575,10 +1575,8 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for MenuHost<'a, M> {
         // button's tap-down): the last one opened the menu.
         let bounds = layout.bounds();
         let pressed = match event {
-            Event::Mouse(mouse::Event::ButtonPressed(_)) => cursor.position_over(bounds),
-            Event::Touch(touch::Event::FingerPressed { position, .. }) => {
-                bounds.contains(*position).then_some(*position)
-            }
+            Event::Mouse(mouse::Event::ButtonPressed(_))
+            | Event::Touch(touch::Event::FingerPressed { .. }) => cursor.position_over(bounds),
             _ => None,
         };
         if let Some(p) = pressed {
@@ -1785,8 +1783,7 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for OpenMenu<'_, '_, M> {
             _ => {
                 // The barrier: a tap outside the menu, of any button, on its
                 // release within the tap slop.
-                let at = cursor.position();
-                let (tapped, taken) = self.barrier.event(event, menu.bounds(), at, shell);
+                let (tapped, taken) = self.barrier.event(event, menu.bounds(), cursor, shell);
                 if tapped {
                     shell.publish(self.on_dismiss.clone());
                 }
