@@ -1274,6 +1274,9 @@ fn the_caveat_shows_whole_beside_the_vowel_map_whatever_the_status() {
         Status::Unavailable(None),
         Status::Unavailable(Some(NoAnalysis::Missing)),
         Status::Unavailable(Some(NoAnalysis::TooLong)),
+        Status::Unavailable(Some(NoAnalysis::SampleRate)),
+        Status::Unavailable(Some(NoAnalysis::Unreadable)),
+        Status::Unavailable(Some(NoAnalysis::Failed)),
         Status::Voiced {
             fit: Fit::Good,
             formants: [640.0, 1190.0, 2620.0],

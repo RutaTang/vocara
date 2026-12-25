@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use vocara_model::models::spectrogram::{
-    code_level, level_code, longest_span_frames, merge_spectrograms, AnalysisFraming, Spectrogram,
-    SpectrogramPart, MAX_SPECTROGRAM_COLUMNS,
+    code_level, lane_is_too_long, level_code, merge_spectrograms, AnalysisFraming, Spectrogram,
+    SpectrogramPart, LONGEST_ANALYZED, MAX_SPECTROGRAM_COLUMNS,
 };
 use vocara_model::models::voice_metrics::{
     merge_voice_metrics, note_changes, steady_average, steady_frames, steady_frames_between,
@@ -942,7 +942,7 @@ fn a_lane_span_past_the_budget_is_refused_by_both_merges() {
     // FIRST, so a corrupt or hostile offset used to size that allocation
     // behind a release-stripped assert while the sibling merge's cap never
     // got a say.
-    let offset_ms = (longest_span_frames(SR, HOP) + 10) * 1000 * HOP / SR; // past the budget
+    let offset_ms = LONGEST_ANALYZED.as_millis() as i64 + 1000;
     let part = m(&[1.0, 2.0], &[1, 1]).build();
     assert!(merge_voice_metrics(&[m_at(0, &part), m_at(offset_ms, &part)]).is_none());
     let s = spec(&[0.0, 0.0, 0.0, 0.0], 2, -60.0, 0.0, 2);
@@ -952,11 +952,49 @@ fn a_lane_span_past_the_budget_is_refused_by_both_merges() {
 #[test]
 fn a_span_exactly_at_the_budget_still_merges() {
     // The bound is inclusive, so the admissible lane is not one frame
-    // shorter than the constant advertises.
-    let offset_ms = (longest_span_frames(SR, HOP) - 2) * 1000 * HOP / SR;
+    // shorter than the constant advertises: its last frame begins at it.
+    let longest = LONGEST_ANALYZED.as_millis() as i64;
+    let offset_ms = longest - HOP * 1000 / SR;
     let part = m(&[1.0, 2.0], &[1, 1]).build();
-    let merged = merge_voice_metrics(&[m_at(0, &part), m_at(offset_ms, &part)]).unwrap();
-    assert_eq!(merged.frames as i64, longest_span_frames(SR, HOP));
+    let s = spec(&[0.0, 0.0, 0.0, 0.0], 2, -60.0, 0.0, 2);
+    let metrics = |at: i64| merge_voice_metrics(&[m_at(0, &part), m_at(at, &part)]);
+    let columns = |at: i64| merge_spectrograms(&[s_at(0, &s), s_at(at, &s)]);
+    let merged = metrics(offset_ms).unwrap();
+    assert_eq!(merged.frames as i64, longest * SR / 1000 / HOP + 1);
+    assert!(columns(offset_ms).is_some());
+    assert!(metrics(offset_ms + 1).is_none());
+    assert!(columns(offset_ms + 1).is_none());
+}
+
+/// A long clip's spectrogram has a frame where its curves have two or three:
+/// where the lane is too long by theirs, it is.
+#[test]
+fn a_lane_is_too_long_by_whichever_of_its_analyses_ends_last() {
+    let framed = |frames: usize, hop: i64, sample_rate: i64| Spectrogram {
+        frames,
+        hop,
+        sample_rate,
+        ..Spectrogram::clone(&spec(&[], 1, 0.0, 0.0, 1))
+    };
+    let longest = LONGEST_ANALYZED.as_millis() as i64;
+    // Ten seconds, by curves of a frame each tenth of a second and by a
+    // spectrogram of one each 0.7 s, which ends 0.1 s sooner.
+    let (curves, columns) = (framed(100, HOP, SR), framed(15, 7 * HOP, SR));
+    let too_long = |at_ms: i64, parts: &[&Spectrogram]| {
+        lane_is_too_long(parts.iter().map(|&part| (at_ms, part as _)))
+    };
+    let at = longest - 9_850;
+    assert!(too_long(at, &[&curves]));
+    assert!(!too_long(at, &[&columns]));
+    assert!(too_long(at, &[&columns, &curves]));
+    assert!(!too_long(longest - 9_900, &[&columns, &curves]));
+    // Nothing, and what no time can be told of.
+    assert!(!too_long(
+        i64::MAX,
+        &[&framed(0, HOP, SR), &framed(2, HOP, 0)]
+    ));
+    assert!(too_long(i64::MAX, &[&curves]));
+    assert!(!too_long(0, &[]));
 }
 
 /// A lane of more frames than a spectrogram keeps columns gets every second,

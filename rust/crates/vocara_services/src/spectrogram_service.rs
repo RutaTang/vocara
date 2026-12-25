@@ -12,7 +12,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, RangeInclusive};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -66,9 +66,23 @@ pub enum NoAnalysis {
     Missing,
     /// The audio is longer than [`LONGEST_ANALYZED`].
     TooLong,
+    /// A WAV of a sample rate outside [`ANALYZED_RATES`].
+    SampleRate,
     /// Not an uncompressed WAV the analysis reads, or one with nothing in it.
     Unsupported,
+    /// The file could not be read, or holds less than its header says.
+    Unreadable,
+    /// The analysis of audio that was read gave nothing.
+    Failed,
 }
+
+/// The sample rates that are analyzed. The upper bound is the ANALYSIS
+/// envelope, not a header-sanity one: above [`MAX_ANALYSIS_SAMPLE_RATE`] the
+/// YIN frame can no longer hold the fmin search lag, so every voice metric
+/// comes back empty while the spectrogram still renders (see the constant's
+/// doc). Admitting was the worse failure — a healthy-looking take whose
+/// analyses are silently blank.
+pub const ANALYZED_RATES: RangeInclusive<i64> = 8000..=MAX_ANALYSIS_SAMPLE_RATE;
 
 /// File bytes per decode chunk of [`read_wav_mono_chunked`] (4 MiB).
 const CHUNK_BUDGET: usize = 4 << 20;
@@ -161,14 +175,14 @@ pub fn admit_for_analysis(path: &Path) -> Option<WavAdmission> {
 }
 
 /// Why the file at [path] is not analyzed: what [`admit_for_analysis`] refused
-/// it for. One it admits has no frame that could be read.
+/// it for. One it admits, or whose header it cannot read, could not be read.
 pub fn why_not_admitted(path: &Path) -> NoAnalysis {
     if !is_file(path) {
         return NoAnalysis::Missing;
     }
     match admit(path) {
         Ok(Err(why)) => why,
-        _ => NoAnalysis::Unsupported,
+        Ok(Ok(_)) | Err(_) => NoAnalysis::Unreadable,
     }
 }
 
@@ -229,19 +243,14 @@ fn admit(path: &Path) -> io::Result<Result<WavAdmission, NoAnalysis>> {
                 3 => bits == 32 || bits == 64,
                 _ => false,
             };
-            // The rate ceiling is the ANALYSIS envelope, not a header-sanity
-            // bound: above MAX_ANALYSIS_SAMPLE_RATE the YIN frame can no
-            // longer hold the fmin search lag, so every voice metric comes
-            // back empty while the spectrogram still renders (see the
-            // constant's doc). Admitting was the worse failure — a
-            // healthy-looking take whose analyses are silently blank.
             if !(1..=8).contains(&channels)
                 || !legal_format
-                || sample_rate < 8000
-                || i64::from(sample_rate) > MAX_ANALYSIS_SAMPLE_RATE
                 || u32::from(block_align) != u32::from(channels) * u32::from(bits.div_ceil(8))
             {
                 return Ok(UNSUPPORTED);
+            }
+            if !ANALYZED_RATES.contains(&i64::from(sample_rate)) {
+                return Ok(Err(NoAnalysis::SampleRate));
             }
         } else if id == b"data" {
             if sample_rate == 0 || block_align == 0 || format == 0 {
@@ -264,15 +273,21 @@ fn admit(path: &Path) -> io::Result<Result<WavAdmission, NoAnalysis>> {
             // its result however the header was forged, as the rate and the
             // frame's bytes are bounded above; the size in bytes alone costs
             // no memory, since the file is read a chunk at a time.
-            let declared_frames = size / u64::from(block_align);
-            if declared_frames > cap_frames(LONGEST_ANALYZED, sample_rate) {
-                return Ok(Err(NoAnalysis::TooLong));
+            let longest = cap_frames(LONGEST_ANALYZED, sample_rate);
+            let file_len = raf.metadata()?.len();
+            let data_start = offset + 8;
+            if size / u64::from(block_align) > longest {
+                // Told apart, as the refusal is for both: one that holds less
+                // than it declares is damaged, not long.
+                let held = file_len.saturating_sub(data_start) / u64::from(block_align);
+                return Ok(Err(match held > longest {
+                    true => NoAnalysis::TooLong,
+                    false => NoAnalysis::Unreadable,
+                }));
             }
             // Only THEN clamp to what the file physically holds (a
             // hard-killed or lying header must not make the reader wait on
             // missing bytes).
-            let file_len = raf.metadata()?.len();
-            let data_start = offset + 8;
             if file_len <= data_start {
                 return Ok(UNSUPPORTED);
             }
@@ -970,8 +985,21 @@ mod tests {
             why_not_admitted(&dir.path().join("gone.wav")),
             NoAnalysis::Missing
         );
-        let (_dir, long) = write(&wav_header(44100, 2, OVER_CAP, false, false));
+        let header = |rate, bytes| wav_header(rate, 2, bytes, false, false);
+        let (_dir, long) = sparse(&header(44100, OVER_CAP), OVER_CAP);
         assert_eq!(why_not_admitted(&long), NoAnalysis::TooLong);
+        // Only its header says so.
+        let (_dir, cut_off) = sparse(&header(44100, OVER_CAP), UNDER_CAP);
+        assert_eq!(admit_for_analysis(&cut_off), None);
+        assert_eq!(why_not_admitted(&cut_off), NoAnalysis::Unreadable);
+        for rate in [192_000, 176_400, 7_999] {
+            let (_dir, f) = sparse(&header(rate, 9_000), 9_000);
+            assert_eq!(why_not_admitted(&f), NoAnalysis::SampleRate, "{rate}");
+        }
+        // Nothing is wrong with it but that it gave no analysis.
+        let (_dir, failed) = sparse(&header(44100, 9_000), 9_000);
+        assert!(admit_for_analysis(&failed).is_some());
+        assert_eq!(why_not_admitted(&failed), NoAnalysis::Unreadable);
         let (_dir, other) = write(&[7; 4096]);
         assert_eq!(why_not_admitted(&other), NoAnalysis::Unsupported);
         let (_dir, empty) = write(&wav_header(44100, 2, 0, false, false));
@@ -1758,13 +1786,14 @@ mod tests {
                 cpu() - started.1,
                 started.0.elapsed().as_secs_f64(),
                 (peak - baseline) / 1_000_000,
-                spec.db.len() * 4 / 1_000_000,
+                spec.bytes() / 1_000_000,
                 spec.frames,
                 metrics.frames * VoiceMetrics::BYTES_PER_FRAME / 1_000_000,
             );
             drop((spec, metrics));
             let params = AnalysisParams {
                 max_hz: 18000.0,
+                pictured: false,
                 ..AnalysisParams::default()
             };
             let started = cpu();
@@ -1775,7 +1804,7 @@ mod tests {
                 "{minutes} min, the EQ\u{2019}s: {:.1} s of processor time, grew {} MB for {} MB",
                 cpu() - started,
                 (peak - baseline) / 1_000_000,
-                spec.unwrap().unwrap().db.len() * 4 / 1_000_000,
+                spec.unwrap().unwrap().bytes() / 1_000_000,
             );
         }
     }
