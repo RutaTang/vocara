@@ -20,6 +20,7 @@ use super::*;
 use crate::app::library::Library;
 use crate::router::Navigation;
 use crate::ui::core::widgets::confirm_dialog::{Dialog, DialogResult};
+use crate::ui::core::widgets::trouble_notice::OPEN_SETTINGS;
 use crate::ui::home::testing::{remote_applied, run_task, spawn_task, summary, FakePractices};
 use crate::ui::home::widgets::update_notice::testing as update_testing;
 use crate::ui::technique_library::view_model::technique_detail_view_model::tests::support::write_take;
@@ -733,6 +734,33 @@ fn a_library_that_can_not_be_written_to_is_said_to_be_at_launch_and_with_what_fa
     assert!(home.titles().contains(&"New".to_string()));
     home.send(Message::NewPractice);
     assert!(home.asks_for_a_title(None), "there is one of that title");
+}
+
+// The notice that told the user to run Repair library in Settings had them
+// find the way, and led to the library folder.
+#[test]
+fn the_notice_of_what_a_repair_ends_leads_to_settings_and_any_other_to_the_folder() {
+    let changed = LibraryTrouble::Changed(vec!["the song \u{201c}A\u{201d}".into()]);
+    for (trouble, to, went, opened) in [
+        (changed, OPEN_SETTINGS, Some(Route::Settings), 0),
+        (LibraryTrouble::Damaged, REVEAL_LIBRARY, None, 1),
+    ] {
+        let mut home = Home::over(FakePractices::with(Vec::new()));
+        for agreed in [false, true] {
+            home.send(Message::Trouble(Some(trouble.clone())));
+            let notice = home.dialog.take().expect("a notice");
+            match &notice.dialog {
+                Dialog::Confirm(said) => assert_eq!(said.confirm_label, to),
+                other => panic!("{other:?}"),
+            }
+            assert!(home.navigations.is_empty());
+            let answer = (notice.on_result)(DialogResult::Confirmed(agreed));
+            let units = home.send_held(answer).units();
+            assert_eq!(units, if agreed { opened } else { 0 }, "{trouble:?}");
+        }
+        let went: Vec<_> = went.into_iter().map(Navigation::Push).collect();
+        assert_eq!(home.navigations, went, "{trouble:?}");
+    }
 }
 
 // -------------------------------------------------------------- open

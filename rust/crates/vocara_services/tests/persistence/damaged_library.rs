@@ -824,6 +824,8 @@ fn a_repair_asks_before_it_removes_one_note_whose_take_the_library_lost() {
     let repairs = asked(&p);
     assert_eq!((repairs.removals(), repairs.bereft), (1, 1));
     assert_eq!(repairs.with_audio, 0);
+    // It is of nothing that has a name: it was asked about as "a note".
+    assert!(repairs.named.is_empty(), "{:?}", repairs.named);
     let report = repair_agreed(&p, &repairs);
     assert_eq!(report.repairs.removed[&Removed::Note], 1);
 }
