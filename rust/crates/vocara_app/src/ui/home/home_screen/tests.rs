@@ -1500,7 +1500,11 @@ fn settings_reset_from_a_damaged_file_are_told_of_once() {
     };
     assert_eq!(notice.title, SETTINGS_RESET_TITLE);
     assert_eq!(notice.confirm_label, SHOW_IN_FINDER);
+    // Not before it is answered: a quit over it leaves it to the next launch.
+    let untold = folder.join("audio_reset.json");
+    assert!(untold.exists());
     home.answer(DialogResult::Confirmed(false));
+    assert!(!untold.exists());
     home.send(Message::SettingsChanged);
     assert!(home.dialog.is_none(), "once");
 

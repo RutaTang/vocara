@@ -933,6 +933,29 @@ fn a_choice_still_waiting_when_the_page_leaves_is_applied_after_the_one_in_fligh
     assert_eq!(page.settings().monitor_reverb_wet(), 0.8);
 }
 
+// Cmd+Q with a slider still held: only a page that closes saved what waited,
+// and the app was gone before the value in flight was written.
+#[test]
+fn a_quit_waits_for_the_choice_in_flight_and_the_ones_behind_it() {
+    let mut page = Setup::new().mount();
+    page.screen.finalizer = Arc::new(RecordingFinalizer::for_testing());
+    let finalizer = Arc::clone(&page.screen.finalizer);
+    let in_flight = page.send_held(Message::Choose(Choice::MonitorReverb(0.3)));
+    assert!(finalizer.has_active(), "the first one is held for");
+    let waiting = page.send_held(Message::Choose(Choice::MonitorReverb(0.8)));
+    assert!(run_task(waiting).is_empty());
+    let _ = page.screen.before_quit(&page.services);
+
+    let quit = std::thread::spawn(move || finalizer.finalize_all());
+    until_parked_in_line(&page.services.app_settings, 1);
+    run_task(in_flight);
+    quit.join().expect("the quit guard ran");
+    assert!(!page.screen.finalizer.cut_off());
+    let stored = page.services.local_storage.read("settings", "audio");
+    let stored = stored.expect("read").expect("written");
+    assert_eq!(stored["monitorReverbWet"], 0.8);
+}
+
 // A page's flush whose thread could not start gives its turn up: the turns
 // after it (every later choice on every Settings page, the line being
 // shared) go on, where they waited for it for the rest of the run.

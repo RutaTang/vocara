@@ -836,11 +836,16 @@ impl Screen for HomeScreen {
                 None => Update::none(),
             },
             Message::SettingsResetAnswered { file, show } => {
-                if show {
-                    Update::task(show_in_finder(vec![file]))
+                let settings = Arc::clone(&self.settings);
+                let heard =
+                    Task::future(crate::util::blocking(move || settings.acknowledge_reset()))
+                        .discard();
+                let shown = if show {
+                    show_in_finder(vec![file])
                 } else {
-                    Update::none()
-                }
+                    Task::none()
+                };
+                Update::task(Task::batch([heard, shown]))
             }
             Message::SetAsideDue => Update::dialog(
                 recovered_notice(&self.set_aside, &DateTime::now()),
