@@ -118,6 +118,38 @@ fn a_takes_menu_offers_the_split_while_the_playhead_is_inside_it() {
         h.at_ms(at);
         assert!(!offered(&h), "at {at}");
     }
+
+    // The open menu's row, in the one tree the running page draws: what a
+    // click on it sends as the playhead leaves the take and comes back.
+    h.at_ms(end / 2);
+    h.send(Message::Row {
+        track_id: "t1".into(),
+        message: track_row::Message::ContextMenu,
+    });
+    let row = h
+        .find("Split at playhead")
+        .expect("the menu's row")
+        .bounds();
+    let mut ui = LiveUi::new(h.size);
+    let mut splits = |h: &Harness| {
+        let sent = ui.run(
+            h.screen.view(),
+            [
+                live_ui::redraw(),
+                live_ui::move_to(row.center_x(), row.center_y()),
+                live_ui::press(),
+                live_ui::release(),
+            ],
+        );
+        sent.iter()
+            .filter(|m| matches!(m, Message::TrackMenu(TrackAction::Split)))
+            .count()
+    };
+    assert_eq!(splits(&h), 1, "inside the take");
+    h.at_ms(end);
+    assert_eq!(splits(&h), 0, "past it, the menu still open");
+    h.at_ms(end / 2);
+    assert_eq!(splits(&h), 1, "and back inside");
 }
 
 // The question read the clip's start to the second: a clip dragged to
