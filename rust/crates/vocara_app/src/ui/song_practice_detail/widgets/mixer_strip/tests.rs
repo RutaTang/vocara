@@ -268,6 +268,39 @@ fn the_effects_engine_adds_the_mic_strip_the_buses_and_plus_bus() {
     assert!(text_at(&mut ui, ADD_BUS_LABEL, 0).is_some());
 }
 
+// An empty song's desk had two dividers side by side, the takes' group
+// between them empty.
+#[test]
+fn one_divider_stands_between_two_groups_whichever_are_there() {
+    use crate::ui::song_practice_detail::widgets::live_ui::LiveUi;
+    let takes = takes(1..3);
+    let buses = vec![fx_bus("b1", "Verb"), fx_bus("b2", "Echo")];
+    let size = Size::new(1400.0, 400.0);
+    let rgba = |color: Color| color.into_rgba8();
+    let dividers = |tracks: &[Arc<AudioTrack>], buses: &[Arc<FxBus>]| {
+        let frame = LiveUi::new(size).snapshot(desk(tracks, buses, true).view());
+        // A 1 px line of the divider's colour on the desk, down the strips'
+        // whole height.
+        (1..size.width as usize - 1)
+            .filter(|&x| {
+                [40, 150, 300, 370].iter().all(|&y| {
+                    frame.pixel(x, y) == rgba(Studio::BORDER)
+                        && frame.pixel(x - 1, y) == rgba(DESK)
+                        && frame.pixel(x + 1, y) == rgba(DESK)
+                })
+            })
+            .count()
+    };
+    assert_eq!(
+        dividers(&takes, &buses),
+        3,
+        "input | takes | buses | master"
+    );
+    assert_eq!(dividers(&takes, &[]), 2, "input | takes | master");
+    assert_eq!(dividers(&[], &buses), 2, "input | buses | master");
+    assert_eq!(dividers(&[], &[]), 1, "input | master");
+}
+
 // ------------------------------------------------------------ the faders
 
 fn one_take() -> Vec<Arc<AudioTrack>> {
