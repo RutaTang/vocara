@@ -1750,8 +1750,10 @@ impl SongPracticeDetailScreen {
             return; // as _deleteTrack
         }
         let reseparate = self.vm.can_reseparate();
-        // A backing the user imported is replaced too (with its notes and
-        // mix), and the first-extraction copy did not say so.
+        // A backing the user imported is replaced too, and the
+        // first-extraction copy did not say so. Either way the new one comes
+        // as an import does: what the old one's lane was set to goes with
+        // it. (No notes: a backing has none.)
         let replaces_import = !reseparate
             && self
                 .vm
@@ -1763,14 +1765,15 @@ impl SongPracticeDetailScreen {
             "Extract the backing?"
         })
         .icon(crate::ui::core::icons::Icon::WandSparkles)
-        .destructive(replaces_import)
+        .destructive(reseparate || replaces_import)
         .body(if reseparate {
-            "Runs separation on the original again. The instrumental in the Accompaniment slot is \
-             replaced. This takes a minute or two."
+            "Runs separation on the original again. This takes a minute or two. The instrumental \
+             in the Accompaniment slot is replaced by the new one, and its name, color, level and \
+             pan go with it. This cannot be undone."
         } else if replaces_import {
-            "Pulls the instrumental out of the song into the Accompaniment slot, replacing the \
-             backing track there, with its notes. This cannot be undone. The Original stays put. \
-             This takes a minute or two."
+            "Pulls the instrumental out of the song into the Accompaniment slot. The Original \
+             stays put. This takes a minute or two. The backing track there now is replaced, and \
+             its audio file, name, color, level and pan go with it. This cannot be undone."
         } else {
             "Pulls the instrumental out of the song into the Accompaniment slot to sing over. The \
              Original stays put. This takes a minute or two."

@@ -24,6 +24,7 @@
 use iced::widget::{column, container, Space};
 use iced::{widget, Background, Border, Element, Length, Padding, Pixels, Theme};
 use vocara_model::util::dart_string;
+use vocara_model::util::name::name_key;
 
 use crate::ui::core::theme::{self, font, radius, type_scale, Studio};
 use crate::ui::core::widgets::material_tooltip::name_tooltip;
@@ -331,17 +332,19 @@ impl<'a, M: Clone + 'a> From<StudioField<'a, M>> for Element<'a, M> {
     }
 }
 
-/// Parses a comma-separated input ("Twang, Edge") into a trimmed,
-/// de-duplicated list, dropping blanks. Used for the aliases and tags fields.
+/// Parses a comma-separated input ("Twang, Edge") into a trimmed list,
+/// dropping blanks and what is there already ([`name_key`]: a tag typed
+/// with an "é" of two characters read as a second one beside the first).
+/// Used for the aliases and tags fields.
 pub fn parse_comma_list(raw: &str) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for part in raw.split(',') {
-        let t = dart_string::trim(part);
-        if t.is_empty() || !seen.insert(t.to_lowercase()) {
+        let key = name_key(part);
+        if key.is_empty() || !seen.insert(key) {
             continue;
         }
-        out.push(t.to_string());
+        out.push(dart_string::trim(part).to_string());
     }
     out
 }
@@ -373,6 +376,11 @@ mod tests {
         assert_eq!(
             parse_comma_list(" EVT ,, evt, Voice quality ,  ,Resonance,RESONANCE"),
             vec!["EVT", "Voice quality", "Resonance"]
+        );
+        // One tag, however it is typed.
+        assert_eq!(
+            parse_comma_list("D\u{e9}tente, De\u{301}tente, d\u{e9}tente\u{200E}, \u{200F}"),
+            vec!["D\u{e9}tente"]
         );
         assert!(parse_comma_list("").is_empty());
         assert!(parse_comma_list(" , ,").is_empty());

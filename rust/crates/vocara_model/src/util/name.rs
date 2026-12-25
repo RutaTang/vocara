@@ -57,13 +57,28 @@ pub fn is_blank(name: &str) -> bool {
 }
 
 /// Whether `c` shows nothing of its own and changes no word: the text and
-/// emoji presentation selectors, the zero-width space and the word joiner,
-/// which come with pasted text. "Take ❤" with a selector after its heart
-/// was a second name that looked like the first. Not U+200C and U+200D,
-/// the zero-width non-joiner and joiner: one changes how a Persian word is
-/// spelled, the other makes one emoji of several.
+/// emoji presentation selectors, the zero-width space, the word joiner, the
+/// soft hyphen (a hyphen only where a line breaks at it) and the marks of a
+/// text's direction (U+200E, U+200F and U+061C, the embeddings and the
+/// isolates), which come with pasted text. "Take ❤" with a selector after its heart was a second name
+/// that looked like the first. Not U+200C and U+200D, the zero-width
+/// non-joiner and joiner: one changes how a Persian word is spelled, the
+/// other makes one emoji of several. Nor the overrides U+202D and U+202E,
+/// which show the letters after them in another order.
 fn is_unseen(c: char) -> bool {
-    matches!(c, '\u{FE0E}' | '\u{FE0F}' | '\u{200B}' | '\u{2060}')
+    matches!(
+        c,
+        '\u{FE0E}'
+            | '\u{FE0F}'
+            | '\u{200B}'
+            | '\u{2060}'
+            | '\u{AD}'
+            | '\u{61C}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{202A}'..='\u{202C}'
+            | '\u{2066}'..='\u{2069}'
+    )
 }
 
 /// `text` with its case folded, by Unicode's full case folding: "Straße"
@@ -347,6 +362,12 @@ mod tests {
             ("Lead\u{200B} vox\u{2060}", "Lead vox"),
             ("Lead \u{200B} vox", "Lead vox"),
             ("Cafe\u{200B}\u{301}", "Caf\u{E9}"),
+            ("War\u{AD}mup", "Warmup"),
+            // A text's direction, marked.
+            ("Lead vox\u{200E}", "Lead vox"),
+            ("\u{200F}שיר\u{61C}", "שיר"),
+            ("\u{202A}Lead\u{202C} vox", "Lead vox"),
+            ("\u{2068}Lead vox\u{2069}", "Lead vox"),
         ] {
             assert!(same_name(a, b), "{a:?} and {b:?}");
             assert!(same_name(b, a), "{b:?} and {a:?}");
@@ -364,6 +385,8 @@ mod tests {
             // A non-joiner spells a Persian word, a joiner makes one emoji.
             ("نامه\u{200C}ای", "نامهای"),
             ("👩\u{200D}🎤", "👩🎤"),
+            // An override shows "xov".
+            ("\u{202E}vox", "vox"),
         ] {
             assert!(!same_name(a, b), "{a:?} and {b:?}");
         }
@@ -377,6 +400,7 @@ mod tests {
             "\u{200B}",
             "\u{FE0E}\u{FE0F}\u{2060}",
             " \u{200B} \u{2060}",
+            "\u{200E}\u{200F}\u{AD} \u{2068}\u{2069}",
         ] {
             assert!(is_blank(blank), "{blank:?}");
             assert_eq!(one_line(blank), "", "{blank:?}");

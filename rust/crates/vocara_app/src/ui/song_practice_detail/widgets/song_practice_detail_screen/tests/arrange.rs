@@ -229,12 +229,15 @@ fn a_takes_rename_and_delete_say_take_and_the_backings_say_track() {
     );
 }
 
-// Extracting over an imported backing deletes it: its question says that
-// this cannot be undone, as a delete's does; a first extraction, which
-// replaces nothing, says no such thing.
+// Extracting over an imported backing deletes it, and extracting again
+// drops what the instrumental's lane was set to: the question names what
+// goes (no notes, which a backing has none of) and says that this cannot be
+// undone, as a delete's does. A first extraction, which replaces nothing,
+// says no such thing.
 #[test]
-fn extracting_over_an_imported_backing_says_it_cannot_be_undone() {
-    for imported in [false, true] {
+fn extracting_over_a_backing_says_what_goes_and_that_it_cannot_be_undone() {
+    const SET: &str = "name, color, level and pan go with it.";
+    for (imported, extracted) in [(false, false), (true, false), (true, true)] {
         let mut p = practice(vec![]);
         p.reference = Some(Arc::new(AudioTrack {
             id: "ref".into(),
@@ -242,6 +245,7 @@ fn extracting_over_an_imported_backing_says_it_cannot_be_undone() {
             ..backing()
         }));
         p.accompaniment = imported.then(|| Arc::new(backing()));
+        p.separation_source = extracted.then(|| "/song.wav".into());
         let mut h = Harness::open(Setup {
             practice: p,
             ..Setup::default()
@@ -249,8 +253,16 @@ fn extracting_over_an_imported_backing_says_it_cannot_be_undone() {
         let Dialog::Confirm(extract) = asked(&mut h, "ref", TrackAction::Separate) else {
             panic!("a confirmation");
         };
-        assert_eq!(extract.title, "Extract the backing?");
-        assert_eq!(super::says_no_undo(&extract), imported);
+        let title = if extracted {
+            "Re-extract the backing?"
+        } else {
+            "Extract the backing?"
+        };
+        assert_eq!(extract.title, title);
+        assert_eq!(super::says_no_undo(&extract), imported, "{title}");
+        let body = extract.body.expect("a body");
+        assert_eq!(body.contains(SET), imported, "{body}");
+        assert!(!body.contains("notes"), "{body}");
     }
 }
 
@@ -869,6 +881,34 @@ fn a_cluster_of_notes_lists_them_by_time_and_first_words_and_opens_each() {
     assert!(h.screen.open_menu().is_none(), "the list closed");
     let editor = h.screen.note_editor().expect("the note opened");
     assert_eq!(editor.text(), "Jaw");
+}
+
+// A note without spaces is one word to its menu row, cut at 32 characters:
+// counted in code points, the cut fell inside an emoji of several, or left
+// a letter without its mark.
+#[test]
+fn a_notes_first_words_are_cut_between_characters() {
+    use super::super::view::first_words;
+    for whole in [
+        "👩\u{200D}🎤", // One emoji of three code points.
+        "🇯🇵",           // A flag of two.
+        "か\u{3099}",   // A letter and its voicing mark.
+        "e\u{301}",
+    ] {
+        for before in 30..33 {
+            let start = "あ".repeat(before);
+            let kept = if before < 32 { whole } else { "" };
+            let more = "い".repeat(31_usize.saturating_sub(before));
+            assert_eq!(
+                first_words(&format!("{start}{whole}{}", "い".repeat(9))),
+                format!("{start}{kept}{more}\u{2026}"),
+                "{whole} after {before}"
+            );
+        }
+    }
+    // Of 32 such, nothing is cut.
+    let flags = "🇯🇵".repeat(32);
+    assert_eq!(first_words(&flags), flags);
 }
 
 // A click on a technique marker went straight to "Remove …?": there was no

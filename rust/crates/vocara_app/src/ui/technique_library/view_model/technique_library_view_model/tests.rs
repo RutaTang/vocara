@@ -308,6 +308,28 @@ fn a_tag_facet_reads_as_its_most_common_spelling() {
     );
 }
 
+/// "Détente" with an "é" of one character and of two, or with a mark no one
+/// sees, read as two tags alike in the filter, each finding its own.
+#[test]
+fn tags_that_read_alike_are_one_tag() {
+    let spelled = ["D\u{e9}tente", "De\u{301}tente", "D\u{e9}tente\u{200E}"];
+    let repo = FakeRepo::with(vec![
+        technique("1", "Twang", &spelled[..1]),
+        technique("2", "Curbing", &spelled[1..2]),
+        technique("3", "Mixed voice", &spelled[2..]),
+        technique("4", "Edge", &["Detente"]),
+    ]);
+    let (mut vm, load) = vm_over(&repo);
+    settle(&mut vm, load);
+    let counts: Vec<usize> = vm.tag_facets().iter().map(|f| f.count).collect();
+    assert_eq!(counts, [1, 3], "an accent apart is another tag");
+    for tag in spelled {
+        vm.set_tag(Some(tag.into()));
+        assert_eq!(vm.filtered().len(), 3, "{tag:?}");
+        assert!(spelled.iter().all(|t| vm.is_tag_active(t)), "{tag:?}");
+    }
+}
+
 #[test]
 fn the_filter_matches_tags_case_insensitively_and_untagged_alone() {
     let repo = FakeRepo::with(vec![

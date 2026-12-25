@@ -325,7 +325,7 @@ fn the_discard_question_says_what_goes() {
         (
             NoteEditor::new(None, Duration::ZERO, None, normalize),
             "Discard this note?",
-            "It hasn\u{2019}t been added yet.",
+            "It hasn\u{2019}t been added yet. This cannot be undone.",
         ),
     ] {
         let dialog = editor.discard_dialog();
