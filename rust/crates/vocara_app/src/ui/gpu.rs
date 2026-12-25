@@ -24,6 +24,7 @@ use super::redrawn::apart;
 use crate::ui::core::theme::app_theme;
 use crate::ui::core::widgets::animated::testing::Frames;
 use crate::ui::core::widgets::painter::{draw_dots, KeyedCache};
+use crate::ui::core::widgets::studio_hint::studio_hint;
 
 const SIZE: Size = Size::new(400.0, 300.0);
 
@@ -304,6 +305,23 @@ fn dots_cut_once_for_all_look_as_those_cut_one_by_one() {
             frame.stroke(&path, stroke);
         },
     ]);
+}
+
+// A hint in place of a shorter one with a spinner, as `ui::redrawn` has it.
+#[test]
+fn a_hint_in_place_of_a_shorter_one_shows_all_of_itself() {
+    let size = Size::new(400.0, 300.0);
+    let Some(mut window) = Kept::new(size) else {
+        return;
+    };
+    let analyzing: Element<()> = studio_hint("Analyzing…").spinner(true).into();
+    window.frames.resize(size, 1.0);
+    window.frames.record(analyzing, Instant::now());
+    window.frames.shoot();
+    let long = "Analysis is available for recorded takes (WAV).\nSwitch to Live.";
+    window.shows_what_a_fresh_window_does(long, On(size, 1.0), || {
+        Element::<()>::from(studio_hint(long))
+    });
 }
 
 // What the software renderer is held to (`ui::redrawn`): whatever a window

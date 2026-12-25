@@ -463,23 +463,31 @@ impl Layer {
         current: &[Self],
         bounds: Rectangle,
     ) -> Vec<Rectangle> {
-        // Out to whole points: `group` passes over what is less than one
-        // across, as what a list's edge shows of a row may be.
-        let whole = Self::damage_all(previous, current)
-            .into_iter()
-            .filter_map(|drawn| drawn.intersection(&bounds))
-            .map(|drawn| {
-                let (x, y) = (drawn.x.floor(), drawn.y.floor());
+        let mut damage = Vec::new();
 
-                Rectangle {
-                    x,
-                    y,
-                    width: (drawn.x + drawn.width).ceil() - x,
-                    height: (drawn.y + drawn.height).ceil() - y,
-                }
-            })
-            .collect();
-        let mut damage = damage::group(whole, bounds);
+        for drawn in Self::damage_all(previous, current) {
+            // Out to whole points, or what the edge of a list shows of a row
+            // may be less than one of them.
+            let (x, y) = (drawn.x.floor(), drawn.y.floor());
+            let whole = Rectangle {
+                x,
+                y,
+                width: (drawn.x + drawn.width).ceil() - x,
+                height: (drawn.y + drawn.height).ceil() - y,
+            };
+
+            if let Some(region) = whole.intersection(&bounds) {
+                add(&mut damage, region);
+            }
+        }
+
+        // All of it at once, where that is no more work.
+        if let Some(all) = damage.iter().copied().reduce(|a, b| a.union(&b))
+            && work(&all) <= damage.iter().map(work).sum::<f32>()
+        {
+            damage = vec![all];
+        }
+
         let mut read = Vec::new();
 
         Self::filtered(current, &mut read);
@@ -525,6 +533,27 @@ impl Layer {
             }
         }
     }
+}
+
+/// vocara: how much work a region is to draw again, in points: those in it,
+/// and as many as the search for what lies in it takes the time of.
+fn work(region: &Rectangle) -> f32 {
+    region.area() + 20_000.0
+}
+
+/// vocara: adds `region` to those that are drawn again, in one with each of
+/// them where that is no more work than the two. Upstream's `damage::group`
+/// tries it with one of them alone, the last by its distance from the
+/// corner, so that a page sliding out left some two hundred, most of them
+/// over one another: four windows' worth.
+fn add(damage: &mut Vec<Rectangle>, mut region: Rectangle) {
+    while let Some(at) = damage.iter().position(|other| {
+        work(&region.union(other)) <= work(&region) + work(other)
+    }) {
+        region = region.union(&damage.swap_remove(at));
+    }
+
+    damage.push(region);
 }
 
 /// vocara: what is left of two lists without what both begin with, and what

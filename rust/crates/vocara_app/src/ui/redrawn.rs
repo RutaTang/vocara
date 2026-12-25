@@ -154,7 +154,7 @@ mod tests {
     use crate::ui::core::theme::{type_scale, Studio};
     use crate::ui::core::widgets::animated::testing::MS;
     use crate::ui::core::widgets::opacity_layer::opacity_layer;
-    use crate::ui::core::widgets::studio_hint::spinner;
+    use crate::ui::core::widgets::studio_hint::{spinner, studio_hint};
     use crate::ui::core::widgets::studio_text::studio_text;
     use crate::ui::core::widgets::text_field::{self, text_input, Content};
     use crate::ui::random_pages::{self, Page, Random};
@@ -401,6 +401,36 @@ mod tests {
         }
     }
 
+    // Each of the parts of a page that slides was painted where it had been
+    // and where it was, those beside them with them: the window four times
+    // over, a second for a frame of a song's page.
+    #[test]
+    fn a_page_that_slides_is_not_drawn_many_times_over() {
+        const WINDOW: Size = Size::new(1200.0, 800.0);
+        let page = |across: f32| -> Element<'_, ()> {
+            let rows = (0..24).map(|i| {
+                let cells = (0..6).map(|j| {
+                    let cell = container(studio_text(format!("Cell {i}, {j}")));
+                    let cell = cell.width(150).height(24).padding(4);
+                    cell.style(container::bordered_box).into()
+                });
+                row(cells).spacing(24).into()
+            });
+            row![Space::new().width(across), column(rows).spacing(8)].into()
+        };
+        let mut frames = Frames::in_software(WINDOW);
+        let mut surface = Surface::new(WINDOW);
+        for across in [0.0, 25.0, 60.0, 110.0] {
+            frames.record(page(across), Instant::now());
+            let drew = surface.draw(&mut frames);
+            let windows =
+                drew.iter().map(Rectangle::area).sum::<f32>() / WINDOW.width / WINDOW.height;
+            assert!(windows <= 1.0, "{windows} windows, {across} across");
+            frames.shoot();
+            assert_eq!(surface.unlike(frames.pixels()), None, "{across} across");
+        }
+    }
+
     // Where a label's place in the list was taken by a chart's title, the
     // title was drawn again where the label's own place would have it, not
     // on its chart: it stayed out until something there was drawn again.
@@ -420,6 +450,23 @@ mod tests {
         shows_each_as_drawn_whole(
             "a label, a chart, a label",
             [label(), chart(), label()].map(|shown| page(shown).into()),
+        );
+    }
+
+    // Likewise a hint that took a shorter one's place, and the place in the
+    // list of its spinner, a canvas without a text: its middle alone was
+    // drawn, as wide as the shorter one had been.
+    #[test]
+    fn a_hint_in_place_of_a_shorter_one_shows_all_of_itself() {
+        let hint = |text: &str, spinner| studio_hint(text).spinner(spinner).into();
+        let long = "Analysis is available for recorded takes (WAV).\nSwitch to Live.";
+        shows_each_as_drawn_whole(
+            "a hint, a longer one, the first",
+            [
+                hint("Analyzing…", true),
+                hint(long, false),
+                hint("Analyzing…", true),
+            ],
         );
     }
 
