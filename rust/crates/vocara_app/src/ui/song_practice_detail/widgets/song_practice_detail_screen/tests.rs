@@ -986,6 +986,17 @@ fn backing() -> AudioTrack {
     )
 }
 
+/// The engine played on to `ms`, and what the page does about it.
+fn plays_to(h: &mut Harness, ms: u64) {
+    h.vm().playback().engine().seek(Duration::from_millis(ms));
+    let fx = h.screen.vm.playback_do(|p, host| {
+        p.drain_engine_events(host);
+    });
+    let mut step = Step::new();
+    h.screen.absorb(fx, &mut step);
+    h.absorb(step);
+}
+
 /// A practice of `tracks` in one interpretation, "Interpretation 1".
 fn practice(tracks: Vec<AudioTrack>) -> SongPractice {
     SongPractice {
@@ -2974,6 +2985,9 @@ fn merging_takes_of_two_mixes_asks_first() {
         )
     );
     assert_eq!(confirm.confirm_label, "Merge");
+    // The default button, which Return presses: red, as a delete's, it took
+    // no Return, though a merge deletes nothing.
+    assert!(!confirm.destructive);
     h.answer(DialogResult::Confirmed(false));
     h.settle();
     assert_eq!(h.practice().vocal_tracks.len(), 2, "cancelled");

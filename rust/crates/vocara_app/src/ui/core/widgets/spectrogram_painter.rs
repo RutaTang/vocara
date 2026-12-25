@@ -20,7 +20,7 @@ use iced::{
     mouse, Color, Element, Length, Pixels, Point, Rectangle, Renderer, Size, Task, Theme, Vector,
 };
 
-use super::painter::{KeyedCache, Same};
+use super::painter::{draw_dots, KeyedCache, Same};
 use crate::ui::core::theme::{alpha, Studio};
 
 // ------------------------------------------------------------- model seam
@@ -1073,23 +1073,13 @@ pub fn formant_dots(
     dots
 }
 
-/// Fills `dots` one batch per colour run (a 10-minute take is ~56k frames
-/// per track; one path per track, as Dart drew one point batch per track).
-fn fill_dots(frame: &mut Frame, dots: &[Dot]) {
-    let mut start = 0;
-    while start < dots.len() {
-        let color = dots[start].2;
-        let mut end = start;
-        while end < dots.len() && dots[end].2 == color {
-            end += 1;
-        }
-        let path = Path::new(|b| {
-            for &(c, r, _) in &dots[start..end] {
-                b.circle(c, r);
-            }
-        });
-        frame.fill(&path, color);
-        start = end;
+/// Draws `overlay` one batch per run of dots alike (a 10-minute take is ~56k
+/// frames per track; one batch per track, as Dart drew one point batch per
+/// track).
+fn draw_overlay_dots(frame: &mut Frame, overlay: &[Dot]) {
+    for alike in overlay.chunk_by(|a, b| (a.1, a.2) == (b.1, b.2)) {
+        let (_, radius, color) = alike[0];
+        draw_dots(frame, alike.iter().map(|dot| dot.0), radius, color);
     }
 }
 
@@ -1126,7 +1116,7 @@ impl<M> canvas::Program<M> for FormantTrackPainter {
                 self.timeline_duration_ms,
                 bounds.size(),
             );
-            fill_dots(frame, &dots);
+            draw_overlay_dots(frame, &dots);
         })]
     }
 }
@@ -1194,7 +1184,7 @@ impl<M> canvas::Program<M> for LiveFormantPainter {
             self.max_hz,
             bounds.size(),
         );
-        fill_dots(&mut frame, &dots);
+        draw_overlay_dots(&mut frame, &dots);
         vec![frame.into_geometry()]
     }
 }

@@ -322,6 +322,7 @@ impl Vm {
             current_lyric_index: self.current_lyric_index(),
             position_ms: self.position_ms,
             running: self.running,
+            ended_until: None,
             playable: self.playable,
             selected_track: self.track.as_ref(),
             selected_track_notes: self.track.as_ref().map_or(&[], |t| &t.notes),

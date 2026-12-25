@@ -289,6 +289,51 @@ fn the_recording_clock_follows_the_cursor_too() {
     assert_eq!(c.position(), ms(span - 1));
 }
 
+// What is held on the timeline stays under the pointer, so a view that paged
+// on took a clip held still a page along, and its release saved it there.
+#[test]
+fn the_view_waits_while_the_timeline_is_held_and_then_catches_up_once() {
+    let (mut c, engine, h) = controller(300_000);
+    c.zoom_timeline(&h, 0.1);
+    let span = span_of(&c, &h);
+    c.hold_view(&h, true);
+    engine.emit_position(ms(span - 1));
+    c.drain_engine_events(&h);
+    engine.emit_position(ms(span * 2));
+    c.drain_engine_events(&h);
+    assert_eq!(c.view_start_ms(&h), 0, "held");
+    assert_eq!(c.position(), ms(span * 2), "the playhead plays on");
+    let layouts = c.viewport_revision();
+    c.hold_view(&h, false);
+    let page = i64::try_from(span * 2 - span / 10).unwrap();
+    assert_eq!(c.view_start_ms(&h), page, "caught up");
+    assert_eq!(c.viewport_revision(), layouts + 1);
+
+    // The user's own scroll moves it, and no page is owed for that.
+    c.hold_view(&h, true);
+    c.pan_view(&h, -5_000);
+    let panned = c.view_start_ms(&h);
+    assert_eq!(panned, page - 5_000);
+    c.hold_view(&h, false);
+    assert_eq!(c.view_start_ms(&h), panned);
+}
+
+// A fit-all view steps out ahead of a take that runs past the timeline's end,
+// which moves what is held under the pointer as a page does.
+#[test]
+fn a_take_running_past_the_timeline_end_waits_for_what_is_held_too() {
+    let (mut c, _engine, mut h) = controller(20_000);
+    h.recording = true;
+    c.set_recording_position(&h, ms(19_000));
+    c.hold_view(&h, true);
+    c.set_recording_position(&h, ms(26_000));
+    assert_eq!(c.view_span_ms(&h), 20_000, "held");
+    let layouts = c.viewport_revision();
+    c.hold_view(&h, false);
+    assert_eq!(c.view_span_ms(&h), 30_000);
+    assert_eq!(c.viewport_revision(), layouts + 1);
+}
+
 #[test]
 fn a_recording_that_stays_inside_the_window_does_not_scroll_it() {
     let (mut c, _engine, mut h) = controller(300_000);
@@ -757,7 +802,8 @@ fn playback_ends_at_the_songs_end() {
     assert_eq!(*engine.calls(), ["pause", "seek:60000"]);
     assert_eq!(c.position(), ms(60_000));
 
-    // Play from there plays the song over.
+    // Play from there, a moment later, plays the song over.
+    c.set_ended_until(Instant::now());
     engine.calls().clear();
     c.toggle_play(&mut h);
     assert_eq!(*engine.calls(), ["seek:0", "play"]);
@@ -771,17 +817,124 @@ fn playback_ends_at_the_songs_end() {
     assert_eq!(*engine.calls(), ["play"]);
 }
 
+// A press meant to pause at the last note comes a moment late as often as
+// early, and started the song over.
+#[test]
+fn a_press_just_after_playback_ended_by_itself_does_not_play_the_song_over() {
+    let (mut c, engine, mut h) = playing(None);
+    let ends = |c: &mut PlaybackController| {
+        let before = Instant::now();
+        runs_to(c, &engine, &h, 60_100);
+        assert_eq!(c.ended_until(), None, "not yet");
+        runs_to(c, &engine, &h, 60_300);
+        runs_to(c, &engine, &h, 60_000);
+        let until = c.ended_until().expect("ended");
+        assert!(until >= before + PRESS_AFTER_THE_END);
+        assert!(until <= Instant::now() + PRESS_AFTER_THE_END);
+        // However long the test takes.
+        c.set_ended_until(Instant::now() + Duration::from_secs(3600));
+        engine.calls().clear();
+    };
+    ends(&mut c);
+    c.toggle_play(&mut h);
+    c.toggle_play(&mut h);
+    assert!(engine.calls().is_empty(), "{:?}", engine.calls());
+    // Moved meanwhile, it plays from there.
+    c.seek(&h, ms(30_000));
+    runs_to(&mut c, &engine, &h, 30_000);
+    c.toggle_play(&mut h);
+    assert_eq!(*engine.calls(), ["seek:30000", "play"]);
+
+    // The user's own pause at the end is no end by itself.
+    runs_to(&mut c, &engine, &h, 60_100);
+    c.toggle_play(&mut h);
+    runs_to(&mut c, &engine, &h, 60_000);
+    engine.calls().clear();
+    c.toggle_play(&mut h);
+    assert_eq!(*engine.calls(), ["seek:0", "play"]);
+}
+
+// Paused while the effects ring, the engine stayed where it had run on to,
+// and Play went on from there: over the start of a clip added at the song's
+// end meanwhile.
+#[test]
+fn a_pause_while_the_effects_ring_takes_the_engine_back_to_the_playhead() {
+    let mut fx = TrackFx::flat();
+    fx.reverb_on = true;
+    let (mut c, engine, mut h) = playing(Some(fx));
+    runs_to(&mut c, &engine, &h, 61_000);
+    assert!(engine.calls().is_empty(), "it rings");
+    c.toggle_play(&mut h);
+    assert_eq!(*engine.calls(), ["pause", "seek:60000"]);
+    runs_to(&mut c, &engine, &h, 60_000);
+    assert_eq!(c.position(), ms(60_000));
+    // Before the end a pause leaves it where it is.
+    c.toggle_play(&mut h);
+    runs_to(&mut c, &engine, &h, 0);
+    runs_to(&mut c, &engine, &h, 30_000);
+    engine.calls().clear();
+    c.toggle_play(&mut h);
+    assert_eq!(*engine.calls(), ["pause"]);
+}
+
+// A position read before the user's click had moved the engine, and handled
+// after it, ended playback and took the playhead back to the song's end.
+#[test]
+fn a_position_from_before_a_click_does_not_end_playback() {
+    let (mut c, engine, h) = playing(None);
+    runs_to(&mut c, &engine, &h, 60_200);
+    engine.emit_position(ms(60_300));
+    c.seek(&h, ms(10_000));
+    runs_to(&mut c, &engine, &h, 10_000);
+    assert_eq!(*engine.calls(), ["seek:10000"]);
+    assert_eq!(c.position(), ms(10_000));
+    runs_to(&mut c, &engine, &h, 10_016);
+    assert_eq!(c.position(), ms(10_016), "and plays on");
+}
+
 #[test]
 fn the_effects_ring_out_before_playback_ends() {
     let mut fx = TrackFx::flat();
     fx.reverb_on = true;
+    fx.reverb.room_size = 0.5;
     let tail = u64::try_from(fx.reverb.tail_ms() as i64).unwrap();
     assert!(tail > 1000, "a medium room: {tail} ms");
-    let (mut c, engine, h) = playing(Some(fx));
+    let (mut c, engine, h) = playing(Some(fx.clone()));
     runs_to(&mut c, &engine, &h, 60_000 + tail);
     assert_eq!(c.position(), ms(60_000), "it rests at the end meanwhile");
     assert!(engine.calls().is_empty(), "the room still rings");
     runs_to(&mut c, &engine, &h, 60_000 + tail + 300);
+    assert_eq!(*engine.calls(), ["pause", "seek:60000"]);
+
+    // A room made larger while it rings is not cut at what it was.
+    let (mut c, engine, mut h) = playing(Some(fx.clone()));
+    runs_to(&mut c, &engine, &h, 60_100);
+    fx.reverb.room_size = 0.8;
+    let larger = u64::try_from(fx.reverb.tail_ms() as i64).unwrap();
+    assert!(larger > tail + 1000, "{larger} ms");
+    let mut take = (*h.practice.vocal_tracks[0]).clone();
+    take.fx = Some(fx);
+    h.practice.vocal_tracks = vec![Arc::new(take)];
+    runs_to(&mut c, &engine, &h, 60_000 + tail + 300);
+    assert!(engine.calls().is_empty(), "the larger room still rings");
+    runs_to(&mut c, &engine, &h, 60_000 + larger + 300);
+    assert_eq!(*engine.calls(), ["pause", "seek:60000"]);
+}
+
+// A delay at its limits kept the playhead still and the button on Pause for
+// 204 s after the song's end.
+#[test]
+fn playback_waits_only_so_long_for_the_effects() {
+    let mut fx = TrackFx::flat();
+    fx.delay_on = true;
+    fx.delay.time_ms = 1500.0;
+    fx.delay.feedback = 0.95;
+    fx.delay.mix = 0.5;
+    assert!(fx.delay.tail_ms() > 200_000.0);
+    let (mut c, engine, h) = playing(Some(fx));
+    runs_to(&mut c, &engine, &h, 69_900);
+    assert!(engine.calls().is_empty(), "its first echoes are heard");
+    runs_to(&mut c, &engine, &h, 70_000);
     assert_eq!(*engine.calls(), ["pause", "seek:60000"]);
 }
 
@@ -839,6 +992,21 @@ fn a_loop_a_take_and_a_clip_of_unknown_length_do_not_end_at_the_songs_end() {
     runs_to(&mut c, &engine, &h, 80_000);
     assert_eq!(c.position(), ms(80_000));
     assert!(engine.calls().is_empty());
+    // And Play goes on from a pause in it, past the end of the other clips:
+    // it played the song over.
+    let at = DateTime::local_ymd(2026, 1, 1);
+    h.practice.vocal_tracks.push(Arc::new(
+        AudioTrack::new("t2", AudioTrackKind::Vocal, "Take 2", at).with_audio(
+            "/pool/b.wav",
+            0,
+            10_000,
+            Vec::new(),
+        ),
+    ));
+    c.toggle_play(&mut h);
+    engine.calls().clear();
+    c.toggle_play(&mut h);
+    assert_eq!(*engine.calls(), ["play"]);
 }
 
 // A playhead put past the end goes there: a take is recorded from it, and
@@ -850,14 +1018,20 @@ fn a_playhead_put_past_the_songs_end_goes_there() {
     c.seek(&h, ms(65_000));
     runs_to(&mut c, &engine, &h, 65_000);
     assert_eq!(c.position(), ms(65_000));
-    // Put there while it plays, with nothing to hear: it stops there.
+    // Put there while it plays, with nothing to hear (a seek empties the
+    // effects): it stops there, whatever could ring.
+    let mut take = (*h.practice.vocal_tracks[0]).clone();
+    let mut fx = TrackFx::flat();
+    fx.reverb_on = true;
+    take.fx = Some(fx);
+    h.practice.vocal_tracks = vec![Arc::new(take)];
     c.seek(&h, ms(30_000));
     runs_to(&mut c, &engine, &h, 30_000);
     c.toggle_play(&mut h);
     c.seek(&h, ms(65_000));
     engine.calls().clear();
     runs_to(&mut c, &engine, &h, 65_000);
-    runs_to(&mut c, &engine, &h, 65_400);
+    runs_to(&mut c, &engine, &h, 65_000);
     assert_eq!(*engine.calls(), ["pause", "seek:65000"]);
     assert_eq!(c.position(), ms(65_000));
 }
