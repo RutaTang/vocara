@@ -860,6 +860,7 @@ impl SongPracticeDetailScreen {
         TrackMenu {
             is_vocal: !track.is_backing(),
             can_merge_down: idx.is_some_and(|i| i + 1 < vocals.len()),
+            can_split: vm.offers_split(track),
             // Only the Original (reference) can be separated — the
             // Accompaniment is already the backing. The item is HIDDEN when
             // the engine is unusable (the view model probes availability once

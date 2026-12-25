@@ -1947,6 +1947,46 @@ fn delete_track_on_a_failed_save_keeps_every_clip_file() {
     assert!(s.vm.track_by_id("multi").is_some());
 }
 
+// The menu offered the split at a take's edge, and past it, and a toast then
+// refused it ("The take spans only its highlighted region.").
+#[test]
+fn a_split_is_offered_just_where_it_is_done() {
+    let (f, mut s) = Fixture::open(Setup::default());
+    let single = s.vm.track_by_id("single").expect("the take");
+    let end = single.end_ms();
+    let edge = PlaybackController::MIN_LOOP_MS;
+    let outside = [0, edge, end - edge, end, end + 1000];
+    for (n, at) in outside.into_iter().enumerate() {
+        set_position(&mut s, at.unsigned_abs());
+        assert!(!s.vm.offers_split(&single), "at {at}");
+        // Reached another way, or with the playhead moved under the menu,
+        // it says what to do.
+        s.act(|vm| vm.split_track_at_playhead("single"));
+        s.settle();
+        assert_eq!(s.toasts.len(), n + 1);
+        assert_eq!(
+            s.toasts[n],
+            "Move the playhead inside the take, away from its ends, to split it."
+        );
+    }
+    assert!(f.events().is_empty(), "nothing was cut");
+    for at in [edge + 1, end - edge - 1] {
+        set_position(&mut s, at.unsigned_abs());
+        assert!(s.vm.offers_split(&single), "at {at}");
+    }
+    // An empty take has nothing to split; one of several clips is told so.
+    let empty = AudioTrack {
+        clips: Vec::new(),
+        ..(*single).clone()
+    };
+    assert!(!s.vm.offers_split(&empty));
+    let multi = s.vm.track_by_id("multi").expect("the take of two clips");
+    assert!(s.vm.offers_split(&multi));
+    s.act(|vm| vm.split_track_at_playhead("single"));
+    s.settle();
+    assert_eq!(s.toasts.last().map(String::as_str), Some("Take split."));
+}
+
 #[test]
 fn split_saves_first_then_deletes_only_the_original_file() {
     let (f, mut s) = Fixture::open(Setup::default());

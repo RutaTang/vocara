@@ -102,6 +102,23 @@ fn a_takes_colour_menu_rings_its_colour_and_offers_no_auto() {
     );
 }
 
+// The track menu's split follows the playhead, open or not.
+#[test]
+fn a_takes_menu_offers_the_split_while_the_playhead_is_inside_it() {
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![take("t1", "Take 1")]),
+        ..Setup::default()
+    });
+    let offered = |h: &Harness| h.screen.track_menu(&h.track("t1"), h.practice()).can_split;
+    let end = h.track("t1").end_ms().unsigned_abs();
+    h.at_ms(end / 2);
+    assert!(offered(&h));
+    for at in [0, end] {
+        h.at_ms(at);
+        assert!(!offered(&h), "at {at}");
+    }
+}
+
 // The question read the clip's start to the second: a clip dragged to
 // 0:00.9 read "0:00", and two clips starting in one second read alike.
 #[test]

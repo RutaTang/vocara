@@ -1996,6 +1996,27 @@ impl SongPracticeDetailViewModel {
         })));
     }
 
+    /// The playhead's time, where it stands far enough inside `clip` to cut
+    /// it in two.
+    fn split_point(&self, clip: &AudioClip) -> Option<i64> {
+        let at_ms = i64::try_from(self.position().as_millis()).unwrap_or(i64::MAX);
+        (at_ms > clip.start_ms + PlaybackController::MIN_LOOP_MS
+            && at_ms < clip.end_ms() - PlaybackController::MIN_LOOP_MS)
+            .then_some(at_ms)
+    }
+
+    /// Whether [`Self::split_track_at_playhead`] is worth offering for
+    /// `track` now: not with the playhead off its audio or at an edge of it,
+    /// nor for an empty take. A take of several clips keeps the offer, whose
+    /// refusal says what to do instead.
+    pub fn offers_split(&self, track: &AudioTrack) -> bool {
+        match track.clips.as_slice() {
+            [] => false,
+            [clip] => self.split_point(clip).is_some(),
+            _ => true,
+        }
+    }
+
     /// Splits a vocal take at the playhead into two takes; the second is
     /// offset to the cut. Notes follow whichever side they fall on.
     #[must_use]
@@ -2028,16 +2049,11 @@ impl SongPracticeDetailViewModel {
             self.c.toast("An empty take has no audio to split.");
             return self.finish();
         };
-        let at_ms = i64::try_from(self.position().as_millis()).unwrap_or(i64::MAX);
-        if at_ms <= clip.start_ms + PlaybackController::MIN_LOOP_MS
-            || at_ms >= clip.end_ms() - PlaybackController::MIN_LOOP_MS
-        {
-            self.c.toast(
-                "Move the playhead onto this take to split it. The take spans only its \
-                 highlighted region.",
-            );
+        let Some(at_ms) = self.split_point(&clip) else {
+            self.c
+                .toast("Move the playhead inside the take, away from its ends, to split it.");
             return self.finish();
-        }
+        };
         if !self.c.take_gate() {
             return self.finish();
         }
