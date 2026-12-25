@@ -898,10 +898,10 @@ impl SongPracticeDetailViewModel {
         // (synced-in) changes; the returned fresh base replaces ours for the
         // next save.
         self.c.job(JobKind::Save, Pending::Save, move || {
-            Output::Saved(
-                repo.save_practice_with_base(&practice, &base)
-                    .map_err(|e| e.to_string()),
-            )
+            match repo.save_practice_with_base(&practice, &base) {
+                Err(vocara_store::Error::Deleted(why)) => Output::SaveRefused(why),
+                saved => Output::Saved(saved.map_err(|e| e.to_string())),
+            }
         });
     }
 
@@ -1004,6 +1004,13 @@ impl SongPracticeDetailViewModel {
             Stage::Writing => {
                 let result = match output {
                     Output::Saved(r) => r,
+                    // Deleted on Home once this page was closed: nothing is
+                    // lost that the user did not mean to lose.
+                    Output::SaveRefused(_) if self.c.disposed => {
+                        self.c.deleted = true;
+                        return self.save_finished(Ok(false));
+                    }
+                    Output::SaveRefused(why) => Err(why),
                     // The repository threw: the save throws out of its
                     // `finally`, nothing adopted, nothing reverted. With the
                     // page closed it is a write that failed like any other.

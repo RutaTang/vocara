@@ -215,6 +215,8 @@ pub(super) struct FakeRepo {
 pub(super) struct RepoState {
     pub stored: Option<SongPractice>,
     pub fail_saves: bool,
+    /// The practice was deleted: every save of it is refused.
+    pub deleted: bool,
     /// Fails only the NEXT save, then heals.
     pub fail_next_save: bool,
     pub save_no: usize,
@@ -335,6 +337,9 @@ impl SongPracticeRepository for FakeRepo {
         s.in_flight -= 1;
         s.save_no += 1;
         let no = s.save_no;
+        if s.deleted {
+            return Err(vocara_store::Error::Deleted("deleted".into()));
+        }
         if s.fail_saves || s.fail_next_save || s.fail_at.contains(&no) {
             s.fail_next_save = false;
             guard(&self.events).push("save-failed".into());
@@ -944,7 +949,8 @@ impl Screen {
     pub(super) fn reply(&self, call: Call) -> Option<&Reply> {
         self.replies.iter().find(|r| match r {
             Reply::Done(c) => *c == call,
-            Reply::ClipAdded { call: c, .. }
+            Reply::Imported { call: c, .. }
+            | Reply::ClipAdded { call: c, .. }
             | Reply::LyricsSaved { call: c, .. }
             | Reply::Techniques { call: c, .. }
             | Reply::TechniqueNames { call: c, .. } => *c == call,

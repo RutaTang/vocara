@@ -72,29 +72,81 @@ fn paths(p: &SongPractice) -> Vec<String> {
 
 // --- Imports kept consistent ---------------------------------------------------------
 
+// Back during a drop of several files left the ones still to come out
+// without a word. A page reopened on the song waits for them now, as for any
+// save.
 #[test]
-fn a_screen_already_gone_imports_nothing_more() {
-    // A drop of several files carried on importing after Back.
+fn a_screen_already_gone_still_imports_what_it_was_given() {
     let (f, mut s) = Fixture::open(Setup::default());
     let before = f.repo.stored().vocal_tracks.len();
     s.vm.dispose();
-    let a = s.call(|vm| vm.add_vocal_take("/src/late.wav"));
-    let b = s.call(|vm| vm.add_accompaniment("/src/late.wav"));
-    let c = s.call(|vm| vm.add_reference("/src/late.wav"));
-    let d = s.call(|vm| vm.add_clip_to_take("single", "/src/late.wav", None));
+    let take = s.call(|vm| vm.add_vocal_take("/src/late.wav"));
     s.settle();
-    for call in [a, b, c] {
-        assert_eq!(s.reply(call), Some(&Reply::Done(call)));
+    let backing = s.call(|vm| vm.add_accompaniment("/src/late.wav"));
+    s.settle();
+    let original = s.call(|vm| vm.add_reference("/src/late.wav"));
+    s.settle();
+    for call in [take, backing, original] {
+        assert_eq!(s.reply(call), Some(&Reply::Imported { call, landed: true }));
     }
+    let clip = s.call(|vm| vm.add_clip_to_take("single", "/src/late.wav", Some(4000)));
+    s.settle();
     assert_eq!(
-        s.reply(d),
+        s.reply(clip),
         Some(&Reply::ClipAdded {
-            call: d,
-            end_ms: None
+            call: clip,
+            end_ms: Some(5000)
         })
     );
-    assert_eq!(f.files.imports.load(Ordering::SeqCst), 0);
-    assert_eq!(f.repo.stored().vocal_tracks.len(), before);
+    let stored = f.repo.stored();
+    assert_eq!(stored.vocal_tracks.len(), before + 1);
+    assert_eq!(stored.vocal_tracks[0].clips.len(), 2);
+    assert!(stored.accompaniment.is_some() && stored.reference.is_some());
+    assert!(!f.finalizer.has_active());
+}
+
+// The song deleted on Home while the page it was closed on still imports: no
+// more files go into it, and nobody is told of a loss they asked for.
+#[test]
+fn a_closed_page_of_a_deleted_song_stops_without_a_word() {
+    let (f, mut s) = Fixture::open(Setup::default());
+    s.vm.dispose();
+    f.repo.s().deleted = true;
+    let first = s.call(|vm| vm.add_vocal_take("/src/a.wav"));
+    s.settle();
+    assert_eq!(
+        s.reply(first),
+        Some(&Reply::Imported {
+            call: first,
+            landed: false
+        })
+    );
+    assert!(s.vm.deleted());
+    assert_eq!(f.repo.s().saves_started, 1, "not tried again");
+    let _ = s.call(|vm| vm.add_vocal_take("/src/b.wav"));
+    s.settle();
+    assert_eq!(f.files.imports.load(Ordering::SeqCst), 1);
+    assert_eq!(s.failures, Vec::<String>::new());
+    assert!(!s.vm.has_work_in_flight());
+}
+
+// A quit waited for an import's save alone: in the seconds before it, while
+// the file was copied, converted and analyzed, the app exited and the file
+// was not in the song.
+#[test]
+fn a_quit_waits_for_an_import_from_its_start() {
+    let gate = Gate::new();
+    let (f, mut s) = Fixture::open(Setup {
+        analyze: gated_analyze(&gate),
+        ..Setup::default()
+    });
+    assert!(!f.finalizer.has_active());
+    let call = s.call(|vm| vm.add_vocal_take("/src/guide.wav"));
+    assert!(f.finalizer.has_active());
+    gate.open();
+    s.await_reply(call);
+    s.settle();
+    assert!(!f.finalizer.has_active());
 }
 
 #[test]

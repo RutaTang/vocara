@@ -1119,6 +1119,8 @@ struct Harness {
     renders: VecDeque<(Render, RenderRequest)>,
     picks: Vec<(DropZone, Option<i64>)>,
     navigations: Vec<Navigation>,
+    /// What was lost, for the app to say where the page cannot.
+    failures: Vec<String>,
     dialog: Option<DialogRequest<Message>>,
     size: Size,
     /// The technique library the page reads.
@@ -1189,6 +1191,7 @@ impl Harness {
             renders: VecDeque::new(),
             picks: Vec::new(),
             navigations: Vec::new(),
+            failures: Vec::new(),
             dialog: None,
             size: Size::new(1440.0, 1000.0),
             techniques,
@@ -1238,6 +1241,7 @@ impl Harness {
         }
         self.renders.extend(step.renders);
         self.picks.extend(step.picks);
+        self.failures.extend(step.update.failed);
         if let Some(navigation) = step.update.navigation {
             self.navigations.push(navigation);
         }
@@ -2479,6 +2483,113 @@ fn a_drop_on_a_set_backing_says_it_became_takes_once_they_have_landed() {
     assert_eq!(h.practice().vocal_tracks.len(), 3);
     assert_eq!(h.screen.snack(), Some(notice.as_str()));
     assert!(h.shows(&notice), "the snack bar shows it");
+}
+
+/// An analysis that cannot read the files `bad` names.
+fn unreadable(bad: &'static [&'static str]) -> TakeAnalyzer {
+    Arc::new(move |path: &str| {
+        if bad.iter().any(|b| path.contains(b)) {
+            return Err("This audio file couldn\u{2019}t be read.".into());
+        }
+        Ok(WaveformResult {
+            peaks: Vec::new(),
+            duration_ms: 1000,
+        })
+    })
+}
+
+const FIVE: [&str; 5] = [
+    "/src/a.wav",
+    "/src/b.wav",
+    "/src/c.wav",
+    "/src/d.wav",
+    "/src/e.wav",
+];
+
+// Five files dropped, then Back: the one being imported was the last, and
+// nothing said that four were missing.
+#[test]
+fn a_drop_goes_on_after_back_until_its_last_file() {
+    let analyze = GatedAnalyze::new();
+    let mut h = Harness::open(Setup {
+        analyze: analyze.analyzer(),
+        ..Setup::default()
+    });
+    h.at_ms(5000);
+    let lane = lane_at(&h, "Take 1");
+    h.drop_at(lane, &FIVE);
+    h.pump_until(|_| analyze.parked() == 1);
+    h.screen.dispose(&h.services);
+    for file in 2..=5 {
+        assert!(h.finalizer.has_active(), "a quit waits for the rest");
+        assert!(h.finalizer.is_landing("p1"), "and so does a reopened page");
+        assert!(h.screen.lingers());
+        analyze.release_last();
+        h.pump_until(|_| analyze.parked() == file);
+    }
+    analyze.release_last();
+    h.settle();
+    let stored = h.repo.stored();
+    let starts: Vec<i64> = stored.vocal_tracks[0].clips[1..]
+        .iter()
+        .map(|c| c.start_ms)
+        .collect();
+    assert_eq!(starts, [5000, 6000, 7000, 8000, 9000]);
+    assert_eq!(h.failures, Vec::<String>::new());
+    assert!(!h.screen.lingers());
+    assert!(!h.finalizer.has_active());
+}
+
+// Each file's own failure was all there was, and the next import's toast
+// replaced it.
+#[test]
+fn a_drop_that_could_not_import_every_file_says_how_many_it_did() {
+    // The fake names its imports by number.
+    let two_bad = || Setup {
+        analyze: unreadable(&["/1.wav", "/3.wav"]),
+        ..Setup::default()
+    };
+    let why = "This audio file couldn\u{2019}t be read.";
+    let mut h = Harness::open(two_bad());
+    let lane = lane_at(&h, "Take 1");
+    h.drop_at(lane, &FIVE);
+    h.settle();
+    assert_eq!(h.track("t1").clips.len(), 1 + 3);
+    let said = format!("Imported 3 of 5 files. {why}");
+    assert_eq!(h.screen.snack(), Some(said.as_str()));
+    assert_eq!(h.failures, [said], "for a quit to say, once");
+
+    // The page closed, the app says it of the song.
+    let mut h = Harness::open(two_bad());
+    h.drop_at(lane, &FIVE);
+    h.screen.dispose(&h.services);
+    h.settle();
+    assert_eq!(
+        h.failures,
+        [format!(
+            "Imported 3 of 5 files into \u{201C}Song\u{201D}. {why}"
+        )]
+    );
+    assert!(!h.screen.lingers());
+
+    // Files of another kind among them count too.
+    let mut h = Harness::open(Setup::default());
+    h.drop_at(lane, &["/src/a.wav", "/src/cover.png"]);
+    h.settle();
+    assert_eq!(
+        h.screen.snack(),
+        Some("Imported 1 of 2 files. Only supported audio files can be imported.")
+    );
+
+    // One file alone has said all there is.
+    let mut h = Harness::open(Setup {
+        analyze: unreadable(&["/0.wav"]),
+        ..Setup::default()
+    });
+    h.drop_at(lane, &["/src/a.wav"]);
+    h.settle();
+    assert_eq!(h.screen.snack(), Some(why));
+    assert_eq!(h.failures, [why]);
 }
 
 // song_practice_placement_test: 'a clip picked from the take menu lands where

@@ -32,7 +32,7 @@ use super::jobs::{self, Failure, JoinedFile, Output, ProgressCell};
 use super::persist::{Pending, SaveKind, SaveThen};
 use super::{
     clamp_marker_end, clamp_note_end, clips_overlap_at, normalize_marker_range,
-    techniques_marked_at, uncovered_spans, Call, ClipRiders, Effect, JobKind, Reply,
+    techniques_marked_at, uncovered_spans, Call, ClipRiders, Effect, ImportHold, JobKind, Reply,
     SelectionBefore, SongPracticeDetailViewModel, Started,
 };
 
@@ -597,19 +597,33 @@ impl SongPracticeDetailViewModel {
 
     // --- Importing audio ---------------------------------------------------------------
 
-    /// The pre-guard every import shares: `None` to go on, or the reason it
-    /// stops (already said). Not for a screen already gone: a drop of
-    /// several files carried on importing after Back, each file a write a
-    /// reopened screen did not wait for. (One in flight still lands.) No
-    /// concurrent structural edit: a take in flight is part of EVERY
-    /// structural pre-guard: the gate must be free when the stop finalize
-    /// needs it, or the finalize waits behind the edit — and the edit may
-    /// delete or move the very lane the take is landing on.
-    fn import_refused(&mut self) -> bool {
-        if self.c.disposed || self.c.practice.is_none() {
-            return true;
+    /// The pre-guard every import shares. No concurrent structural edit: a
+    /// take in flight is part of EVERY structural pre-guard: the gate must be
+    /// free when the stop finalize needs it, or the finalize waits behind the
+    /// edit — and the edit may delete or move the very lane the take is
+    /// landing on.
+    fn import_refused(&self) -> bool {
+        self.c.practice.is_none()
+            || self.c.deleted
+            || self.busy()
+            || self.is_separating()
+            || self.take_in_flight()
+    }
+
+    /// Whether the practice was deleted under this page, which has closed:
+    /// nothing it does is saved, or missed, any more.
+    pub fn deleted(&self) -> bool {
+        self.c.deleted
+    }
+
+    /// Holds the quit, and lists the practice as landing, for a run of
+    /// imports: from the first to the last, whether the page is still open or
+    /// not.
+    pub fn hold_imports(&self) -> ImportHold {
+        ImportHold {
+            _landing: self.c.finalizer.begin_landing(&self.c.practice_id),
+            _hold: self.c.finalizer.begin_hold(),
         }
-        self.busy() || self.is_separating() || self.take_in_flight()
     }
 
     /// Imports `source_path` as the accompaniment (replacing any existing
@@ -655,14 +669,10 @@ impl SongPracticeDetailViewModel {
     ) -> Started {
         let call = self.next_call();
         let target = self.c.track_by_id(track_id);
-        let refused = self.c.disposed
-            || self.c.practice.is_none()
+        let refused = self.import_refused()
             || target
                 .as_ref()
-                .is_none_or(|t| t.kind != AudioTrackKind::Vocal)
-            || self.busy()
-            || self.is_separating()
-            || self.take_in_flight();
+                .is_none_or(|t| t.kind != AudioTrackKind::Vocal);
         if refused {
             self.c.reply(Reply::ClipAdded { call, end_ms: None });
             return self.started(call);
@@ -688,7 +698,7 @@ impl SongPracticeDetailViewModel {
     fn import(&mut self, kind: ImportKind, source_path: &str) -> Started {
         let call = self.next_call();
         if self.import_refused() {
-            self.c.reply(Reply::Done(call));
+            self.import_reply(&kind, call, None);
             return self.started(call);
         }
         self.start_import(kind, source_path, call);
@@ -746,7 +756,10 @@ impl SongPracticeDetailViewModel {
     fn import_reply(&mut self, kind: &ImportKind, call: Call, end_ms: Option<i64>) {
         match kind {
             ImportKind::Clip { .. } => self.c.reply(Reply::ClipAdded { call, end_ms }),
-            _ => self.c.reply(Reply::Done(call)),
+            _ => self.c.reply(Reply::Imported {
+                call,
+                landed: end_ms.is_some(),
+            }),
         }
     }
 
@@ -874,6 +887,11 @@ impl SongPracticeDetailViewModel {
             Ok(saved) => saved,
             Err(f) => return self.import_clean_up(import, Err(f)),
         };
+        let start_ms = match import.kind {
+            ImportKind::Clip { start_ms, .. } => start_ms,
+            _ => 0,
+        };
+        import.end_ms = saved.then_some(start_ms + import.duration_ms);
         match &import.kind {
             ImportKind::Accompaniment | ImportKind::Reference => {
                 if !saved {
@@ -904,18 +922,13 @@ impl SongPracticeDetailViewModel {
                     self.import_clean_up(import, Ok(()));
                 }
             }
-            ImportKind::Clip {
-                target_id,
-                start_ms,
-            } => {
+            ImportKind::Clip { target_id, .. } => {
                 // After the save, which re-reads the clip at its pooled path —
                 // the key the analysis caches use (see the recording's
                 // finalize).
                 let target_id = target_id.clone();
-                let start_ms = *start_ms;
                 self.analysis_call(|a, h| a.on_track_audio_changed(&target_id, h));
                 if saved {
-                    import.end_ms = Some(start_ms + import.duration_ms);
                     self.import_finished(import, Ok(()));
                 } else {
                     self.import_clean_up(import, Ok(()));
@@ -1008,6 +1021,8 @@ impl SongPracticeDetailViewModel {
         if !self.c.take_gate() {
             return self.finish();
         }
+        // It runs for minutes, and a quit kills it rather than wait.
+        self.c.gate_hold = None;
         let cell = Arc::new(ProgressCell::default());
         self.c.separation_cell = Some(Arc::clone(&cell));
         let separation = Arc::clone(&self.c.separation);

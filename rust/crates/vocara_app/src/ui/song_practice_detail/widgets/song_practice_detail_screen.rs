@@ -142,7 +142,7 @@ use crate::ui::song_practice_detail::view_model::recording_controller::{
     self, RecordingController, RecordingOp, StartDone, StartJob, StartOutcome, TakeSetupRequest,
 };
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
-    Call, Deps, Effect, JobDone, MergeQuestion, Options, SongPracticeDetailViewModel,
+    Call, Deps, Effect, ImportHold, JobDone, MergeQuestion, Options, SongPracticeDetailViewModel,
     TechniqueNames,
 };
 use crate::ui::{Screen, SnackBar, Unsaved, Update};
@@ -178,6 +178,9 @@ pub const NOT_LOADED: &str = "Couldn\u{2019}t load this practice.";
 
 /// A drop with nothing the engine can play.
 pub const NO_AUDIO_IN_DROP: &str = "No supported audio files in the drop.";
+
+/// Why some files of a drop were not imported: they are of another kind.
+const ONLY_AUDIO: &str = "Only supported audio files can be imported.";
 
 /// A file of another type chosen in the lyrics import's open panel (a
 /// dropped one is told `DROP_A_LYRICS_FILE`).
@@ -521,21 +524,21 @@ struct DropRun {
     id: u64,
     kind: RunKind,
     queue: std::collections::VecDeque<String>,
+    /// How many files it was given, and how many of them are in the song.
+    files: usize,
+    landed: usize,
+    /// What the page said last of one that is not.
+    why: Option<String>,
+    /// The files were all dropped at once: a quit, and a page reopened on the
+    /// song, wait for the last one.
+    _hold: ImportHold,
 }
 
 #[derive(Debug)]
 enum RunKind {
-    /// `_dropBacking`: the first file filled the empty backing slot unless
-    /// `filled_slot` is false (the slot was set: every file is a take).
-    Backing {
-        filled_slot: bool,
-        files: usize,
-        /// Whether the slot's name and the take count were read: once the
-        /// backing (if any) landed, as Dart read them after its first await.
-        counted: bool,
-        slot: &'static str,
-        before: usize,
-    },
+    /// `_dropBacking`: the first file fills the empty backing slot, or, the
+    /// slot `taken` (its name), every file becomes a take.
+    Backing { taken: Option<&'static str> },
     /// `_dropNewTake`.
     NewTake,
     /// `_dropClipToTake`: where the next clip lands.
@@ -1004,7 +1007,7 @@ impl SongPracticeDetailScreen {
     /// Whether the page, gone from the stack, must be kept: its view model
     /// still has work in flight that outlives it (see the module docs).
     pub fn lingers(&self) -> bool {
-        self.disposed && self.vm.has_work_in_flight()
+        self.disposed && (self.vm.has_work_in_flight() || !self.runs.is_empty())
     }
 
     /// The work [`Screen::dispose`] started (a drag's commit owed by a
@@ -1129,7 +1132,8 @@ impl Screen for SongPracticeDetailScreen {
     /// committed, the view model disposed (recording first, an in-flight
     /// separation cancelled, the engine detached and disposed), and the
     /// cached spectrogram images let go. What the view model still has in
-    /// flight keeps the page lingering.
+    /// flight, and the files of a drop still to import, keep the page
+    /// lingering.
     fn dispose(&mut self, _services: &Services) {
         if self.disposed {
             return;
@@ -1143,8 +1147,7 @@ impl Screen for SongPracticeDetailScreen {
         self.picker = None;
         self.closing_editor = None;
         self.closing_picker = None;
-        self.runs.clear();
-        self.awaiting.clear();
+        self.awaiting.retain(|_, a| matches!(a, Awaited::Drop(_)));
         self.snacks = SnackQueue::new();
         self.voiceprint.clear();
         self.vocal_tract.clear();

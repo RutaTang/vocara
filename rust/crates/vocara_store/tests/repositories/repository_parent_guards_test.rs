@@ -108,7 +108,12 @@ fn a_save_over_a_deleted_parent_imports_nothing() {
         },
         &t0.base_hashes,
     );
-    assert!(practice_save.is_err());
+    // Told apart from a write that failed: nothing of a deleted practice is
+    // lost, and its page says so of a write.
+    assert!(matches!(
+        practice_save,
+        Err(vocara_store::Error::Deleted(_))
+    ));
     assert!(technique_save.is_err());
     assert_eq!(f.ops(), before);
 }

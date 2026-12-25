@@ -139,6 +139,8 @@ pub(super) enum Output {
         Option<serde_json::Map<String, serde_json::Value>>,
     ),
     Saved(Result<Loaded<SongPractice>, String>),
+    /// The save was refused: the practice has been deleted.
+    SaveRefused(String),
     Synced(Result<(), SyncError>),
     /// Whether nothing was landing by the time the wait ended.
     Settled(bool),

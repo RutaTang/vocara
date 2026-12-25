@@ -13,7 +13,7 @@ use vocara_model::config::app_config::AppConfig;
 use super::{
     backing_set_toast, is_audio_path, ms, panel_data, Asked, Awaited, DropRun, DropZone,
     InterpretationAction, Message, NoteTarget, OpenMenu, OpenPicker, Owed, Render, RunKind,
-    SongPracticeDetailScreen, Source, Step, CHOOSE_A_LYRICS_FILE, NO_AUDIO_IN_DROP,
+    SongPracticeDetailScreen, Source, Step, CHOOSE_A_LYRICS_FILE, NO_AUDIO_IN_DROP, ONLY_AUDIO,
     RECORD_AFTER_THE_UPDATE,
 };
 use crate::router::{Navigation, Route};
@@ -286,10 +286,15 @@ impl SongPracticeDetailScreen {
         for effect in effects {
             match effect {
                 Effect::Toast(text) => self.toast(text),
-                Effect::Failed(text) => {
-                    self.toast(text.clone());
-                    step.update.failed.push(text);
-                }
+                Effect::Failed(text) => match self.runs.last_mut() {
+                    // One of several files: said with how many there are in
+                    // the end.
+                    Some(run) if run.files > 1 => {
+                        run.why = Some(text.clone());
+                        self.toast(text);
+                    }
+                    _ => self.failed(text, step),
+                },
                 Effect::Leave => {
                     if !self.disposed {
                         step.update.navigation = Some(Navigation::PopOrGo(Route::Home));
@@ -318,6 +323,7 @@ impl SongPracticeDetailScreen {
     fn reply(&mut self, reply: Reply, step: &mut Step) {
         let call = match &reply {
             Reply::Done(call)
+            | Reply::Imported { call, .. }
             | Reply::ClipAdded { call, .. }
             | Reply::LyricsSaved { call, .. }
             | Reply::Techniques { call, .. }
@@ -326,25 +332,28 @@ impl SongPracticeDetailScreen {
         let Some(awaited) = self.awaiting.remove(&call) else {
             return;
         };
-        if self.disposed {
+        if self.disposed && !matches!(awaited, Awaited::Drop(_)) {
             return;
         }
         match (awaited, reply) {
-            (Awaited::Drop(run), reply) => {
-                if let Reply::ClipAdded {
-                    end_ms: Some(end), ..
-                } = reply
-                {
-                    if let Some(RunKind::Clip { at_ms, .. }) = self
-                        .runs
-                        .iter_mut()
-                        .find(|r| r.id == run)
-                        .map(|r| &mut r.kind)
-                    {
-                        *at_ms = end;
-                    }
+            (Awaited::Drop(id), reply) => {
+                if let Some(run) = self.runs.iter_mut().find(|r| r.id == id) {
+                    let landed = match (reply, &mut run.kind) {
+                        (Reply::Imported { landed, .. }, _) => landed,
+                        (
+                            Reply::ClipAdded {
+                                end_ms: Some(end), ..
+                            },
+                            RunKind::Clip { at_ms, .. },
+                        ) => {
+                            *at_ms = end;
+                            true
+                        }
+                        _ => false,
+                    };
+                    run.landed += usize::from(landed);
                 }
-                self.continue_run(run, step);
+                self.continue_run(id, step);
             }
             (Awaited::Techniques(seq), Reply::Techniques { techniques, .. }) => {
                 // Not taken for the names: the list leaves out the deleted
@@ -406,6 +415,13 @@ impl SongPracticeDetailScreen {
             super::view::snack_bar,
         );
         self.snacks.show(bar, Instant::now());
+    }
+
+    /// Says that work the user asked for was lost, or part of it: here, and,
+    /// the page closed or the app quitting, by the app.
+    fn failed(&mut self, text: String, step: &mut Step) {
+        self.toast(text.clone());
+        step.update.failed.push(text);
     }
 
     /// `vm.refuseStructuralEdit()`: whether an import or a structural edit
@@ -1236,7 +1252,7 @@ impl SongPracticeDetailScreen {
         }
         let id = self.next_run;
         self.next_run += 1;
-        let files = audio.len();
+        let not_all = audio.len() < paths.len();
         let kind = match zone {
             // The first file fills the empty backing slot (per the
             // Accompaniment / Original toggle); any remaining files become
@@ -1251,12 +1267,13 @@ impl SongPracticeDetailScreen {
                         p.accompaniment.is_none()
                     }
                 });
+                let slot = if reference {
+                    "Original"
+                } else {
+                    "Accompaniment"
+                };
                 RunKind::Backing {
-                    filled_slot: empty,
-                    files,
-                    counted: false,
-                    slot: "",
-                    before: 0,
+                    taken: (!empty).then_some(slot),
                 }
             }
             DropZone::NewTake => RunKind::NewTake,
@@ -1277,11 +1294,12 @@ impl SongPracticeDetailScreen {
             id,
             kind,
             queue: audio,
+            files: paths.len(),
+            landed: 0,
+            why: not_all.then(|| ONLY_AUDIO.to_string()),
+            _hold: self.vm.hold_imports(),
         };
-        if let RunKind::Backing {
-            filled_slot: true, ..
-        } = run.kind
-        {
+        if let RunKind::Backing { taken: None } = run.kind {
             let Some(first) = run.queue.pop_front() else {
                 return;
             };
@@ -1303,45 +1321,29 @@ impl SongPracticeDetailScreen {
         let Some(i) = self.runs.iter().position(|r| r.id == id) else {
             return;
         };
-        let vocal_count = self.vm.practice().map_or(0, |p| p.vocal_tracks.len());
-        let reference = self.vm.mixer().play_reference();
-        let run = &mut self.runs[i];
-        if let RunKind::Backing {
-            counted,
-            slot,
-            before,
-            ..
-        } = &mut run.kind
-        {
-            // Read once the backing (if any) landed, as Dart read them after
-            // its first await.
-            if !*counted {
-                *counted = true;
-                *slot = if reference {
-                    "Original"
-                } else {
-                    "Accompaniment"
-                };
-                *before = vocal_count;
-            }
+        if self.vm.deleted() {
+            // Nobody misses the files of a song deleted after Back.
+            self.runs.remove(i);
+            return;
         }
+        let run = &mut self.runs[i];
         let Some(path) = run.queue.pop_front() else {
             let run = self.runs.remove(i);
-            // The lane lit up as the target, and the files then landed as
-            // takes with nothing said. Said once they have all landed: said
-            // first, an import's own toast replaced it, and a failed import
-            // made it untrue (that import's toast says so instead).
-            if let RunKind::Backing {
-                filled_slot: false,
-                files,
-                slot,
-                before,
-                ..
-            } = run.kind
-            {
-                if vocal_count.saturating_sub(before) == files {
-                    self.toast(backing_set_toast(slot));
+            if run.landed < run.files {
+                // One file's own failure has said all there is.
+                if run.files > 1 {
+                    let song = self.vm.practice().filter(|_| self.disposed);
+                    let said = imported_some(&run, song.map(|p| p.title.as_str()));
+                    self.failed(said, step);
                 }
+            } else if let Some(why) = run.why {
+                // Not about a file, then: another edit of the user's.
+                self.failed(why, step);
+            } else if let RunKind::Backing { taken: Some(slot) } = run.kind {
+                // The lane lit up as the target, and the files then landed as
+                // takes with nothing said. Said once they have all landed:
+                // said first, an import's own toast replaced it.
+                self.toast(backing_set_toast(slot));
             }
             return;
         };
@@ -2548,6 +2550,22 @@ impl SongPracticeDetailScreen {
             }
         }
     }
+}
+
+/// What is said of a drop's `run` that could not import every file; on
+/// another page, of which `song`.
+fn imported_some(run: &DropRun, song: Option<&str>) -> String {
+    let files = run.files;
+    let count = match run.landed {
+        0 => format!("None of the {files} files were imported"),
+        landed => format!("Imported {landed} of {files} files"),
+    };
+    let song = song.map_or_else(String::new, |s| format!(" into \u{201C}{s}\u{201D}"));
+    let why = run
+        .why
+        .as_ref()
+        .map_or_else(String::new, |w| format!(" {w}"));
+    format!("{count}{song}.{why}")
 }
 
 /// Asked before the lyrics editor's unsaved text goes: by its Cancel and

@@ -181,7 +181,7 @@ use vocara_services::engine::media::{probe_media_duration, MediaError};
 use vocara_services::mic_recording_controller::MicRecorder;
 use vocara_services::monitor_service::MonitorService;
 use vocara_services::playback_engine_factory::create_playback_engine;
-use vocara_services::recording_finalizer::{Landing, RecordingFinalizer};
+use vocara_services::recording_finalizer::{Hold, Landing, RecordingFinalizer};
 use vocara_services::source_separation_service::SourceSeparationService;
 use vocara_services::spectrogram_service::SpectrogramAnalyses;
 use vocara_services::vocal_tract::VocalTractTrack;
@@ -753,11 +753,14 @@ pub struct Started {
 /// The answer to a call the screen awaits (Dart's future completing).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reply {
-    /// The call ([`SongPracticeDetailViewModel::add_accompaniment`],
-    /// [`SongPracticeDetailViewModel::add_reference`],
-    /// [`SongPracticeDetailViewModel::add_vocal_take`],
-    /// [`SongPracticeDetailViewModel::import_lyrics_from_file`]) is done.
+    /// The call ([`SongPracticeDetailViewModel::import_lyrics_from_file`])
+    /// is done.
     Done(Call),
+    /// An import ([`SongPracticeDetailViewModel::add_accompaniment`],
+    /// [`SongPracticeDetailViewModel::add_reference`],
+    /// [`SongPracticeDetailViewModel::add_vocal_take`]) is done: whether the
+    /// file is in the practice, and saved.
+    Imported { call: Call, landed: bool },
     /// [`SongPracticeDetailViewModel::add_clip_to_take`] is done: where the
     /// placed clip ends, `None` when nothing was added.
     ClipAdded { call: Call, end_ms: Option<i64> },
@@ -778,6 +781,19 @@ pub enum Reply {
         call: Call,
         names: Option<HashMap<String, TechniqueName>>,
     },
+}
+
+/// Keeps a run of imports going ([`SongPracticeDetailViewModel::hold_imports`])
+/// until it is dropped.
+pub struct ImportHold {
+    _landing: Landing,
+    _hold: Hold,
+}
+
+impl fmt::Debug for ImportHold {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ImportHold")
+    }
 }
 
 /// Work the screen does for the view model (see the module doc).
@@ -957,6 +973,14 @@ pub(super) struct Core {
     /// meanwhile catches up on it. Listed only at its closing save, the
     /// reopen missed it and later saved over it.
     gate_landing: Option<Landing>,
+    /// Holds the quit for the guarded edit holding the gate, from its start:
+    /// an import copies, converts and analyzes its file for seconds before
+    /// its save, which alone held the quit, and a quit in those seconds
+    /// dropped it without a word.
+    gate_hold: Option<Hold>,
+    /// Whether a save of this page, closed by then, found its practice
+    /// deleted.
+    deleted: bool,
     /// The gate is the catch-up's, which is not listed: it waits for
     /// everything landing on this practice, itself included if it were.
     gate_unlisted: bool,
@@ -1090,9 +1114,12 @@ impl Core {
     }
 
     /// Says that work the user asked for was lost, or part of it (see
-    /// [`Effect::Failed`]).
+    /// [`Effect::Failed`]). Of a practice they have deleted since, nothing is
+    /// missed.
     fn failed(&mut self, message: &str) {
-        self.out.push(Effect::Failed(message.to_string()));
+        if !self.deleted {
+            self.out.push(Effect::Failed(message.to_string()));
+        }
     }
 
     fn reply(&mut self, reply: Reply) {
@@ -1492,6 +1519,7 @@ impl Core {
             }
         } else {
             self.gate_landing = None;
+            self.gate_hold = None;
             self.gate_unlisted = false;
         }
     }
@@ -1501,6 +1529,7 @@ impl Core {
     fn take_gate(&mut self) -> bool {
         let taken = self.gate.run(|| Ok(())).is_some();
         if taken {
+            self.gate_hold = Some(self.finalizer.begin_hold());
             self.sync_gate_landing();
             self.notify();
         }
@@ -1751,6 +1780,8 @@ impl SongPracticeDetailViewModel {
             next_id: 0,
             gate: BusyGate::new(),
             gate_landing: None,
+            gate_hold: None,
+            deleted: false,
             gate_unlisted: false,
             practice: None,
             persisted: None,

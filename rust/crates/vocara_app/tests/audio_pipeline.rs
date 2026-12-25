@@ -203,7 +203,10 @@ fn import_waveform_analysis_and_multi_track_playback_pipeline() {
     rig.settle();
     assert!(!rig.vm.busy());
     assert!(
-        rig.replies.contains(&Reply::Done(started.call)),
+        rig.replies.contains(&Reply::Imported {
+            call: started.call,
+            landed: true
+        }),
         "the import answered its caller"
     );
 
