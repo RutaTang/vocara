@@ -365,6 +365,7 @@ impl SongPracticeRepository for FakeRepo {
                 base_hashes: base,
                 sent_hashes: Some(sent),
                 reread: true,
+                lyrics_unread: false,
             });
         }
         if let Some(other) = s.fold_in_on_next_save.take() {

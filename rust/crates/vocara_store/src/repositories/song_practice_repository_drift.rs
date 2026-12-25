@@ -38,8 +38,8 @@ use super::common::{
 use super::{DebugLoadHook, SongPracticeRepository};
 use crate::dart;
 use crate::db::rows::{
-    AssetRow, ClipRow, FxBusRow, InterpretationRow, PracticeNoteRow, PracticeRow, SyncedRow,
-    TechniqueMarkerRow, TrackRow, WaveformCacheRow,
+    AssetRow, ClipRow, Column, FxBusRow, InterpretationRow, PracticeNoteRow, PracticeRow,
+    SyncedRow, TechniqueMarkerRow, TrackRow, WaveformCacheRow,
 };
 use crate::db::{AppDatabase, AssetStore};
 use crate::error::{Error, Result};
@@ -377,6 +377,9 @@ fn json_list(json: &str, what: &str) -> Result<Vec<Value>> {
     }
 }
 
+/// The lyrics a stored column holds: an error when it can't be read (one bit
+/// of the library's file is enough). The practice is read without them then,
+/// or its takes could not be reached either.
 fn lyrics_from(json: Option<&str>) -> Result<Vec<LyricLine>> {
     let Some(json) = json else {
         return Ok(Vec::new());
@@ -586,6 +589,7 @@ impl SongPracticeRepositoryDrift {
                 base_hashes: reloaded.base_hashes,
                 sent_hashes: Some(sent),
                 reread: true,
+                lyrics_unread: reloaded.lyrics_unread,
             }),
             Err(e) => {
                 // Committed all the same. Reported as a failed write, the
@@ -606,6 +610,7 @@ impl SongPracticeRepositoryDrift {
                     base_hashes: sent.clone(),
                     sent_hashes: Some(sent),
                     reread: false,
+                    lyrics_unread: false,
                 })
             }
         }
@@ -667,8 +672,18 @@ impl SongPracticeRepositoryDrift {
                 .journal("practices", &p.id, op::INSERT, &s.hlc, &hash, None)?;
             return Ok(true);
         };
+        // Lyrics that can't be read were read as none (see [`lyrics_from`]).
+        // None sent back is no change of them: they stay as they are stored.
+        let unread = existing
+            .lyrics_json
+            .as_deref()
+            .filter(|stored| p.lyrics.is_empty() && lyrics_from(Some(*stored)).is_err());
+        let written_hash = match unread {
+            None => hash.clone(),
+            Some(stored) => practice_hash(p, json.separation_asset_id, json.reverb_json, stored)?,
+        };
         let existing_hash = practice_row_hash(&existing)?;
-        if existing_hash == hash {
+        if existing_hash == written_hash {
             return Ok(false);
         }
         // Three-way merge on the parent row itself (same rules as
@@ -696,26 +711,21 @@ impl SongPracticeRepositoryDrift {
         // written with a fresh HLC, so it also wins entity-level LWW
         // downstream.
         let s = self.writer.stamp_for("practices", &p.id)?;
-        update(
-            &self.db,
-            "practices",
-            &p.id,
-            stamped(
-                vec![
-                    col("title", p.title.as_str()),
-                    col("timeline_duration_ms", p.timeline_duration_ms),
-                    col("master_volume", p.master_volume),
-                    col("active_interpretation_id", p.active_version_id.as_deref()),
-                    col("separation_asset_id", json.separation_asset_id),
-                    col("reverb_json", json.reverb_json),
-                    col("lyrics_json", json.lyrics_json),
-                    col("updated_at", now),
-                ],
-                &s,
-            ),
-        )?;
+        let mut columns = vec![
+            col("title", p.title.as_str()),
+            col("timeline_duration_ms", p.timeline_duration_ms),
+            col("master_volume", p.master_volume),
+            col("active_interpretation_id", p.active_version_id.as_deref()),
+            col("separation_asset_id", json.separation_asset_id),
+            col("reverb_json", json.reverb_json),
+            col("updated_at", now),
+        ];
+        if unread.is_none() {
+            columns.push(col("lyrics_json", json.lyrics_json));
+        }
+        update(&self.db, "practices", &p.id, stamped(columns, &s))?;
         self.writer
-            .journal("practices", &p.id, op::UPDATE, &s.hlc, &hash, None)?;
+            .journal("practices", &p.id, op::UPDATE, &s.hlc, &written_hash, None)?;
         Ok(true)
     }
 
@@ -1522,7 +1532,7 @@ impl SongPracticeRepositoryDrift {
             vocal_tracks: vocals,
             versions,
             active_version_id: row.active_interpretation_id.clone(),
-            lyrics: lyrics_from(row.lyrics_json.as_deref())?,
+            lyrics: lyrics_from(row.lyrics_json.as_deref()).unwrap_or_default(),
             timeline_duration_ms: row.timeline_duration_ms,
             separation_source,
             reverb,
@@ -1735,7 +1745,7 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
         let counts: HashMap<String, (i64, i64, i64, i64)> = self
             .db
             .query(
-                "SELECT t.practice_id AS pid, \
+                "SELECT t.practice_id, \
                  SUM(t.kind NOT IN ('accompaniment', 'reference')) AS takes, \
                  MAX(t.kind = 'accompaniment') AS backing, \
                  MAX(t.kind = 'reference') AS original, \
@@ -1745,7 +1755,7 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
                 [],
                 |r| {
                     Ok((
-                        r.get::<_, String>("pid")?,
+                        String::read(r, "practice_id")?,
                         (
                             r.get::<_, Option<i64>>("takes")?.unwrap_or(0),
                             r.get::<_, Option<i64>>("backing")?.unwrap_or(0),
@@ -1782,7 +1792,10 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
         let practices: Vec<(String, Option<String>)> = self.db.query(
             "SELECT id, active_interpretation_id FROM practices WHERE deleted_at IS NULL",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| {
+                let version = Column::read(r, "active_interpretation_id")?;
+                Ok((Column::read(r, "id")?, version))
+            },
         )?;
         // Each practice's interpretations, in their order.
         let mut versions: HashMap<String, Vec<String>> = HashMap::new();
@@ -1790,7 +1803,7 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
             "SELECT practice_id, id FROM interpretations WHERE deleted_at IS NULL \
              ORDER BY practice_id, order_index, id",
             [],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            |r| Ok((String::read(r, "practice_id")?, String::read(r, "id")?)),
         )? {
             versions.entry(practice).or_default().push(version);
         }
@@ -1809,12 +1822,12 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
             [],
             |r| {
                 let track = PreviewTrack {
-                    id: r.get(1)?,
-                    kind: r.get(2)?,
-                    version: r.get(3)?,
-                    tint: r.get(4)?,
+                    id: Column::read(r, "id")?,
+                    kind: Column::read(r, "kind")?,
+                    version: Column::read(r, "interpretation_id")?,
+                    tint: Column::read(r, "color_value")?,
                 };
-                Ok((r.get::<_, String>(0)?, track))
+                Ok((String::read(r, "practice_id")?, track))
             },
         )? {
             tracks.entry(practice).or_default().push(track);
@@ -1828,10 +1841,10 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
             [],
             |r| {
                 Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, String>(3)?,
+                    String::read(r, "track_id")?,
+                    i64::read(r, "start_ms")?,
+                    i64::read(r, "duration_ms")?,
+                    String::read(r, "content_hash")?,
                 ))
             },
         )? {
@@ -1981,7 +1994,10 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
         // shown.
         let mut hashes = Hashes::new();
         let practice = self.hydrate(&row, Some(&mut hashes))?;
-        Ok(Loaded::new(practice, hashes))
+        Ok(Loaded {
+            lyrics_unread: lyrics_from(row.lyrics_json.as_deref()).is_err(),
+            ..Loaded::new(practice, hashes)
+        })
     }
 
     fn create_practice(&self, title: &str) -> Result<SongPractice> {

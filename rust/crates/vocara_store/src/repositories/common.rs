@@ -55,11 +55,15 @@ pub(crate) fn model_error(e: vocara_model::Error) -> Error {
 /// user text).
 pub(crate) fn dart_type_name(e: &Error) -> &'static str {
     match e {
-        Error::Sqlite(_) | Error::Damaged(_) => "SqliteException",
+        Error::Sqlite(_)
+        | Error::Damaged(_)
+        | Error::Disagrees(_)
+        | Error::NotBackedUp { .. }
+        | Error::InUse => "SqliteException",
         Error::Io(_) => "FileSystemException",
         Error::InvalidData(_) => "InvalidDataException",
         Error::InvalidArgument(_) => "ArgumentError",
-        Error::State(_) | Error::Deleted(_) => "StateError",
+        Error::State(_) | Error::Deleted(_) | Error::Held => "StateError",
         Error::Format(_) => "FormatException",
         Error::Migration { .. } => "MigrationException",
         Error::HlcDrift(_) => "HlcDriftException",
@@ -125,7 +129,9 @@ pub(crate) fn upsert(
 }
 
 /// drift's `(update(table)..where(id)).write(XCompanion(...))`: sets exactly
-/// [columns] of the row [id].
+/// [columns] of the row [id]. Fails when there is none: the save has read it,
+/// so an index that finds it was damaged since, and what the user changed
+/// would be lost with nothing said.
 pub(crate) fn update(
     db: &AppDatabase,
     table: &str,
@@ -133,8 +139,10 @@ pub(crate) fn update(
     columns: Vec<Column<'_>>,
 ) -> Result<()> {
     let sets: Vec<(&str, &dyn ToSql)> = columns.iter().map(|(c, v)| (*c, v.as_ref())).collect();
-    db.update_by_id(table, id, &sets)?;
-    Ok(())
+    match db.update_by_id(table, id, &sets)? {
+        0 => Err(Error::Damaged(format!("{table}: a row is not found"))),
+        _ => Ok(()),
+    }
 }
 
 /// [columns] followed by the SyncCols [s] stamps.

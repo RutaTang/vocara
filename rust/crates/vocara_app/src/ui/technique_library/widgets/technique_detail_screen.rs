@@ -107,7 +107,7 @@ use super::studio_field::{
     parse_comma_list, studio_field, studio_prose_field, PROSE_LINE, PROSE_SIZE,
 };
 use super::technique_analysis_section as analysis;
-use crate::app::library::RemoteAppliedBroadcast;
+use crate::app::library::{Library, RemoteAppliedBroadcast};
 use crate::router::{Navigation, Route};
 use crate::services::Services;
 use crate::ui::core::icons::Icon;
@@ -149,7 +149,9 @@ pub const NOT_LOADED: &str = "This technique couldn\u{2019}t be loaded.";
 /// The snack bar for a Save with the name cleared.
 pub const NAME_REQUIRED: &str = "Give the technique a name.";
 /// The snack bar after a save that did not persist.
-pub const SAVE_FAILED: &str = "Couldn\u{2019}t save. Please try again.";
+/// With why, or [`SAVE_AGAIN`] (`Library::not_saved`).
+pub const SAVE_FAILED: &str = "Couldn\u{2019}t save.";
+pub const SAVE_AGAIN: &str = "Please try again.";
 /// The dialog after a save that did not persist an example recorded in the
 /// edit, which a full disk is the likely reason for.
 pub const RECORDING_UNSAVED_TITLE: &str = "Couldn\u{2019}t save this technique";
@@ -544,6 +546,7 @@ pub struct TechniqueDetailScreen {
     voiceprint: VoiceprintState,
     /// What the sync engine announces after applying remote rows.
     remote_applied: Arc<RemoteAppliedBroadcast>,
+    library: Arc<Library>,
     /// Whether the page shows the edit form (`_editing`).
     editing: bool,
     /// Opened to edit ([`Self::edit_once_loaded`]), its technique still
@@ -612,6 +615,7 @@ impl TechniqueDetailScreen {
             media: MediaSectionState::new(),
             voiceprint: VoiceprintState::new(),
             remote_applied: services.library.remote_applied.clone(),
+            library: Arc::clone(&services.library),
             editing: false,
             edit_awaits_load: false,
             counting: false,
@@ -911,7 +915,8 @@ impl TechniqueDetailScreen {
                     step.update.navigation = Some(Navigation::PopOrGo(Route::Techniques));
                 } else {
                     self.deleting = false;
-                    self.snack_into(DELETE_FAILED);
+                    let said = self.library.not_saved(DELETE_FAILED, "");
+                    self.snack_into(&said);
                 }
             }
             Answer::MarkersCounted(markers) => {
@@ -967,7 +972,8 @@ impl TechniqueDetailScreen {
     fn save_failed(&mut self, step: &mut Step) {
         let recordings = self.vm.unsaved_recordings().len();
         if recordings == 0 {
-            self.snack_into(SAVE_FAILED);
+            let said = self.library.not_saved(SAVE_FAILED, SAVE_AGAIN);
+            self.snack_into(&said);
             return;
         }
         let kept = if recordings == 1 {

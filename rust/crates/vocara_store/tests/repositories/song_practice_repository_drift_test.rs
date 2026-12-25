@@ -363,7 +363,7 @@ fn the_summary_read_reports_what_summarizing_the_full_list_would() {
     // deleted from Home), where the hydrated list drops it.
     let corrupt = f.create("Corrupt");
     f.raw(
-        "UPDATE practices SET lyrics_json = '{not json' WHERE id = ?",
+        "UPDATE practices SET reverb_json = '{not json' WHERE id = ?",
         [&corrupt.id],
     );
     let listed: Vec<String> = f
@@ -1383,6 +1383,76 @@ mod json_read_differently {
             encode(&edited.reverb.unwrap().to_json())
         );
         assert_eq!(f.ops_for("practices", &pr.id), before + 1);
+    }
+
+    // One damaged bit in the lyrics' JSON kept the whole song from opening.
+    #[test]
+    fn lyrics_that_cant_be_read_open_no_lyrics_and_stay_until_there_are_others() {
+        for damaged in [
+            // A quote, a bracket and a key's value, each one bit off.
+            r#"[{"text":"la","timeMs":10},{"text"2"li"}]"#,
+            r#"{{"text":"la","timeMs":10},{"text":"li"}]"#,
+            r#"[{"text":"la","timeMs":1p},{"text":"li"}]"#,
+            // JSON, but no lyrics.
+            r#"[{"text":7}]"#,
+            "{}",
+        ] {
+            let f = Fixture::new();
+            let base = f.create("S");
+            let pr = f.save(&SongPractice {
+                lyrics: vec![LyricLine::new("la", Some(10)), LyricLine::new("li", None)],
+                ..with_takes(&base, vec![take("Take 1", Some(&base.versions[0].id))])
+            });
+            let stored = || f.column::<String>("practices", "lyrics_json", &pr.id);
+            assert!(!f.load(&pr.id).lyrics_unread);
+            f.raw(
+                "UPDATE practices SET lyrics_json = ? WHERE id = ?",
+                [damaged, pr.id.as_str()],
+            );
+            let loaded = f.load(&pr.id);
+            assert!(loaded.lyrics_unread, "{damaged}");
+            assert!(loaded.aggregate.lyrics.is_empty());
+            assert_eq!(loaded.aggregate.vocal_tracks.len(), 1);
+            assert_eq!(f.songs.list_practices().unwrap().len(), 1);
+
+            // Saved as it was read, by an editor or not: nothing to write.
+            let before = f.ops_for("practices", &pr.id);
+            f.save_with_base(&loaded.aggregate, &loaded.base_hashes)
+                .unwrap();
+            f.save(&loaded.aggregate);
+            assert_eq!(f.ops_for("practices", &pr.id), before);
+            assert_eq!(stored(), damaged);
+
+            // Another change of the row leaves them as they are.
+            let renamed = f
+                .save_with_base(
+                    &SongPractice {
+                        title: "Renamed".into(),
+                        ..loaded.aggregate.clone()
+                    },
+                    &loaded.base_hashes,
+                )
+                .unwrap();
+            assert!(renamed.lyrics_unread);
+            assert_eq!(f.ops_for("practices", &pr.id), before + 1);
+            assert_eq!(f.column::<String>("practices", "title", &pr.id), "Renamed");
+            assert_eq!(stored(), damaged);
+
+            // New ones replace them, and can then be deleted again.
+            let sung = SongPractice {
+                lyrics: vec![LyricLine::new("lo", None)],
+                ..renamed.aggregate.clone()
+            };
+            let sung = f.save_with_base(&sung, &renamed.base_hashes).unwrap();
+            assert!(!sung.lyrics_unread);
+            assert_eq!(sung.aggregate.lyrics, [LyricLine::new("lo", None)]);
+            let none = SongPractice {
+                lyrics: Vec::new(),
+                ..sung.aggregate.clone()
+            };
+            f.save_with_base(&none, &sung.base_hashes).unwrap();
+            assert_eq!(stored(), "[]");
+        }
     }
 
     #[test]

@@ -12,8 +12,8 @@ use encoding_rs::{Encoding, MACINTOSH, UTF_16BE, UTF_16LE, WINDOWS_1252};
 
 use super::dart_string;
 use super::lyrics_format::{
-    is_lrc_document, is_meta_tag, looks_like_lrc, parse_lrc, parse_plain_lyrics, split_lines,
-    time_mark_at,
+    is_lrc_document, is_meta_tag, looks_like_lrc, parse_lrc_keeping, parse_plain_lyrics,
+    split_lines, time_mark_at,
 };
 use super::name::is_line_break;
 use crate::models::lyric_line::LyricLine;
@@ -206,21 +206,32 @@ pub fn is_lrc(text: &str) -> bool {
     is_lrc_document(&rest.join("\n"))
 }
 
-/// The lines of an LRC document's `text` ([`parse_lrc`]), the times of its
-/// words left out.
+/// The lines of an LRC document's `text`, the times of its words left out.
+///
+/// [`parse_lrc`] drops what has no time, and with it the words of a second
+/// voice (`[bg: <00:02.00>ooh]`), a heading ("[Verse 1: Drake]") or a line its
+/// maker left untimed. Only the tags about the song are no words of it: any
+/// other line is kept, timed by its first word where that has a time.
+///
+/// [`parse_lrc`]: super::lyrics_format::parse_lrc
 pub fn lrc_lines(text: &str) -> Result<Vec<LyricLine>> {
-    let lines: Vec<String> = split_lines(text)
-        .into_iter()
-        .map(without_word_times)
-        .collect();
-    parse_lrc(&lines.join("\n"))
+    let timed = |line| {
+        let words = without_word_times(line);
+        let of_a_word =
+            |at| time_mark_at(line, at, b'<', b'>').map(|mark| &line[at + 1..mark.end - 1]);
+        match (0..line.len()).find_map(of_a_word) {
+            Some(time) if !looks_like_lrc(&words) => format!("[{time}]{words}"),
+            _ => words,
+        }
+    };
+    let lines: Vec<String> = split_lines(text).into_iter().map(timed).collect();
+    parse_lrc_keeping(&lines.join("\n"), |line| !is_song_tag(line))
 }
 
 /// The lyrics in the `text` of a file; no line where it holds none, only
 /// tags about the song. A file named `.lrc` (`lrc`) is LRC wherever its time
-/// tags are; a text file only when every line is timed ([`is_lrc`]):
-/// [`parse_lrc`] drops untimed lines, so one "Guitar solo [2:30]" kept that
-/// line of a `.txt` alone.
+/// tags are; a text file only when every line is timed ([`is_lrc`]): one
+/// "Guitar solo [2:30]" is part of a `.txt`'s words, not its time.
 pub fn lyric_lines(text: &str, lrc: bool) -> Result<Vec<LyricLine>> {
     // The line ends of a text editor or a word processor too.
     let text = text.replace("\r\n", "\n").replace(is_line_break, "\n");
@@ -251,10 +262,52 @@ pub fn lyric_lines(text: &str, lrc: bool) -> Result<Vec<LyricLine>> {
 
 /// What the tags about a song are called: the `.lrc` format's own, and those
 /// its editors and the sites that offer such files add.
-const SONG_TAGS: [&str; 27] = [
-    "al", "album", "ar", "artist", "au", "author", "by", "encoding", "hash", "id", "kana", "la",
-    "lang", "language", "length", "lr", "offset", "qq", "re", "sign", "ti", "title", "tool",
-    "total", "ve", "version", "#",
+const SONG_TAGS: [&str; 45] = [
+    "al",
+    "album",
+    "ar",
+    "artist",
+    "au",
+    "author",
+    "by",
+    "comment",
+    "composer",
+    "copyright",
+    "date",
+    "disc",
+    "duration",
+    "encoding",
+    "genre",
+    "hash",
+    "id",
+    "isrc",
+    "kana",
+    "la",
+    "label",
+    "lang",
+    "language",
+    "length",
+    "lr",
+    "ly",
+    "lyricist",
+    "mu",
+    "offset",
+    "qq",
+    "re",
+    "sign",
+    "source",
+    "ti",
+    "title",
+    "tool",
+    "total",
+    "track",
+    "url",
+    "ve",
+    "version",
+    "website",
+    "writer",
+    "year",
+    "#",
 ];
 
 /// A whole line of tags about the song (`[ti:Halo]`, `[ar:…][al:…]`), by
@@ -437,7 +490,50 @@ mod tests {
     fn a_text_file_with_a_time_in_one_line_keeps_the_others() {
         let text = "Guitar solo [2:30]\nfirst";
         assert_eq!(read(text, false), ["Guitar solo [2:30]", "first"]);
-        assert_eq!(read(text, true), ["[150000] Guitar solo"]);
+        assert_eq!(read(text, true), ["[150000] Guitar solo", "first"]);
+    }
+
+    // Each line without a time of its own was dropped without a word: the
+    // second voice's, a heading, or one its maker had not timed.
+    #[test]
+    fn a_line_without_a_time_stays_after_the_one_it_follows() {
+        for (text, lines) in [
+            (
+                "[00:01.00]v1: <00:01.00>Dance <00:01.50>with me\n[bg: <00:02.00>ooh]\n\
+                 [00:04.00]v2: Hello",
+                vec![
+                    "[1000] v1: Dance with me",
+                    "[2000] [bg: ooh]",
+                    "[4000] v2: Hello",
+                ],
+            ),
+            (
+                "[ti:Song]\n[Verse 1: Drake]\n[00:03]one\n[bg: ooh]\n[00:05]two\n[by: me]",
+                vec!["[Verse 1: Drake]", "[3000] one", "[bg: ooh]", "[5000] two"],
+            ),
+            // The line it follows is sung twice, and stands out of order.
+            (
+                "[00:20][00:40]chorus\n[bg: la]\n[00:10]verse",
+                vec![
+                    "[10000] verse",
+                    "[20000] chorus",
+                    "[bg: la]",
+                    "[40000] chorus",
+                ],
+            ),
+            (
+                "[offset:500]\n[00:01]a\n[bg: <00:02.00>b]",
+                vec!["[500] a", "[1500] [bg: b]"],
+            ),
+        ] {
+            for lrc in [true, false] {
+                assert_eq!(read(text, lrc), lines, "{text:?}");
+            }
+        }
+        assert_eq!(
+            read("[00:01]a\nno time yet\n\n[00:05]b", true),
+            ["[1000] a", "no time yet", "[5000] b"]
+        );
     }
 
     /// `text` in `encoding`.

@@ -76,6 +76,10 @@ pub struct Loaded<T> {
     /// so rows the merge kept from another writer are in neither. The caller
     /// reads the store again to show them.
     pub reread: bool,
+
+    /// Whether the stored lyrics of a practice can't be read: it opens
+    /// without them. A save keeps them as they are until it brings others.
+    pub lyrics_unread: bool,
 }
 
 impl<T> Loaded<T> {
@@ -86,6 +90,7 @@ impl<T> Loaded<T> {
             base_hashes,
             sent_hashes: None,
             reread: true,
+            lyrics_unread: false,
         }
     }
 }

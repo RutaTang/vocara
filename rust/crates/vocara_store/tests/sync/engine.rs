@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 use rusqlite::Connection;
+use vocara_store::db::library_check::LibraryCheck;
 use vocara_store::db::rows::{AssetRow, AssetSyncRow, PracticeRow};
 use vocara_store::db::AppDatabase;
 use vocara_store::error::{Error, Result};
@@ -86,6 +87,10 @@ fn fake_timers() -> (SyncTimerFactory, Arc<Mutex<Vec<Arc<FakeTimer>>>>) {
 struct DyingChecker;
 
 impl IntegrityRepair for DyingChecker {
+    fn check(&self) -> Result<Vec<IntegrityViolation>> {
+        Ok(Vec::new())
+    }
+
     fn repair(&self) -> Result<Vec<IntegrityViolation>> {
         Err(Error::State("process killed before the repair".into()))
     }
@@ -1129,6 +1134,66 @@ fn a_run_that_dies_before_its_repair_leaves_nothing_broken_after_a_restart() {
         env.checker().check().unwrap().is_empty(),
         "the first successful run after boot repairs regardless"
     );
+}
+
+// A track whose song the library lost is not one of a deleted song, which is
+// repaired, and deleted on every other device after that.
+#[test]
+fn a_pull_deletes_no_row_whose_parent_the_library_lost() {
+    let env = Env::new();
+    for song in ["P", "Q"] {
+        env.cloud
+            .accept(remote_practice(song, song, &remote_hlc(T0 - 5000), None));
+        env.cloud
+            .accept(remote_track(song, song, &remote_hlc(T0 - 4000), None));
+    }
+    assert!(!env.engine.pump_pull().failed());
+    let lose = format!("DELETE FROM practices WHERE id = '{}'", id("P"));
+    let lose = format!("PRAGMA foreign_keys = OFF; {lose}; PRAGMA foreign_keys = ON");
+    env.db.execute_batch(&lose).unwrap();
+
+    let deleted = remote_practice("Q", "deleted", &remote_hlc(T0 - 1000), Some(T0 - 1000));
+    env.cloud.accept(deleted);
+    assert!(env.engine.pump_pull().failed());
+    let live = "SELECT COUNT(*) FROM tracks WHERE deleted_at IS NULL";
+    let live = || -> i64 { env.db.query_row(live, [], |r| r.get(0)).unwrap() };
+    assert_eq!((live(), env.oplog_count()), (2, 0));
+
+    // With the song back, only the deleted one's goes.
+    env.cloud
+        .accept(remote_practice("P", "again", &remote_hlc(T0 - 500), None));
+    assert!(!env.engine.pump_pull().failed());
+    assert_eq!((live(), env.oplog_count()), (1, 1));
+}
+
+// What a pull finds amiss in a library that was damaged, or put back from a
+// copy, waits for the repair that the user runs, and is made up for after it.
+#[test]
+fn a_pull_repairs_nothing_in_a_library_on_hold() {
+    let env = Env::new();
+    env.cloud
+        .accept(remote_practice("P", "song", &remote_hlc(T0 - 5000), None));
+    env.cloud
+        .accept(remote_track("P", "P", &remote_hlc(T0 - 4000), None));
+    assert!(!env.engine.pump_pull().failed());
+    // As a copy is.
+    env.db
+        .execute_batch(&format!("PRAGMA application_id = {}", 0x566F_6348))
+        .unwrap();
+    env.cloud.accept(remote_practice(
+        "P",
+        "deleted",
+        &remote_hlc(T0 - 1000),
+        Some(T0 - 1000),
+    ));
+    let live = "SELECT COUNT(*) FROM tracks WHERE deleted_at IS NULL";
+    let live = || -> i64 { env.db.query_row(live, [], |r| r.get(0)).unwrap() };
+    assert!(!env.engine.pump_pull().failed());
+    assert_eq!((live(), env.oplog_count()), (1, 0));
+
+    LibraryCheck::new(&env.db).lift().unwrap();
+    assert!(!env.engine.pump_pull().failed());
+    assert_eq!((live(), env.oplog_count()), (0, 1));
 }
 
 #[test]

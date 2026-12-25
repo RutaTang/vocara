@@ -51,6 +51,7 @@ use vocara_services::audio_file_service::AudioFileService;
 use vocara_services::local_storage_service::LocalStorageService;
 use vocara_services::persistence::Persistence;
 use vocara_services::waveform_service::{WaveformResult, DEFAULT_TARGET_BUCKETS};
+use vocara_store::db::library_check::LibraryCheck;
 use vocara_store::db::rows::AssetRow;
 use vocara_store::db::AssetStore;
 use vocara_store::repositories::SongPracticeRepository;
@@ -655,11 +656,18 @@ fn content_addressed_assets_dedup_identical_bytes_and_the_sweep_frees_only_unref
     let orphan_path = assets.resolve(&orphan_id).unwrap().unwrap();
     assert!(Path::new(&orphan_path).exists());
 
-    // Sweep reclaims the orphan only; the referenced asset survives.
+    // No row says that the orphan was deleted, so it can be a recording whose
+    // take the library lost: only a repair that asked reclaims it. The
+    // referenced asset survives that, too.
     // min_age zero because everything here was created milliseconds ago —
     // the production default holds a young unreferenced row back, on the
     // grounds that it is far more likely an in-flight save than garbage.
-    assert_eq!(assets.sweep_unreferenced(Duration::ZERO).unwrap(), 1);
+    assert_eq!(assets.sweep_unreferenced(Duration::ZERO).unwrap(), 0);
+    assert!(Path::new(&orphan_path).exists());
+    let folder = assets.root().to_path_buf();
+    let agreed = LibraryCheck::for_a_repair(persistence.db(), &folder);
+    let swept = assets.sweep_unreferenced_in(&agreed, Duration::ZERO, None);
+    assert_eq!(swept.unwrap(), 1);
     assert_eq!(assets.resolve(&orphan_id).unwrap(), None);
     assert!(!Path::new(&orphan_path).exists());
     assert!(
@@ -668,8 +676,8 @@ fn content_addressed_assets_dedup_identical_bytes_and_the_sweep_frees_only_unref
     );
     assert!(Path::new(&kept_path).exists());
 
-    // Drop the take (save without it) -> its asset is now unreferenced -> a
-    // later sweep frees its bytes too.
+    // Drop the take (save without it) -> its asset is now unreferenced, and a
+    // deleted row names it -> a later sweep frees its bytes, unasked.
     repo.save_practice(&bare).unwrap();
     assert_eq!(assets.sweep_unreferenced(Duration::ZERO).unwrap(), 1);
     assert_eq!(assets.resolve(&id_a).unwrap(), None);

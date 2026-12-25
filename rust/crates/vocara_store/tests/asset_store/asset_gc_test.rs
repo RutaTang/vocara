@@ -11,6 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
+use vocara_store::db::library_check::LibraryCheck;
 use vocara_store::db::rows::{AssetRow, ClipRow, OplogRow, PracticeRow, TrackRow};
 use vocara_store::db::schema::ALL_TABLES;
 use vocara_store::db::AssetStore;
@@ -29,6 +30,10 @@ const ZERO: std::time::Duration = std::time::Duration::ZERO;
 /// mechanics drain the ledger first; the pending-journal guard has its own
 /// test below.
 fn ack_journal(f: &Fixture) {
+    // Which a push has marked by then.
+    SyncStateStore::new(f.db.clone())
+        .mark_transport_seen()
+        .unwrap();
     f.db.execute("DELETE FROM oplog", []).unwrap();
 }
 
@@ -95,6 +100,8 @@ fn a_clock_once_set_ahead_does_not_keep_unreferenced_assets_forever() {
         ..Default::default()
     })
     .unwrap();
+    f.let_go(&id);
+    f.let_go(&pad_id("LEGACY"));
     ack_journal(&f);
     // A grace window of a minute: the fresh import is in flight, the row
     // stamped a year ahead is not.
@@ -113,7 +120,7 @@ fn a_clock_once_set_ahead_does_not_keep_unreferenced_assets_forever() {
 fn sweep_tombstones_and_deletes_a_wholly_unreferenced_asset() {
     let _g = shared();
     let f = Fixture::new();
-    let id = f.import(&f.make_src("lone.wav", &[1, 2, 3]));
+    let id = f.import_let_go(&f.make_src("lone.wav", &[1, 2, 3]));
     let path = f.resolve(&id).unwrap();
     assert!(Path::new(&path).exists());
     ack_journal(&f);
@@ -130,7 +137,7 @@ fn sweep_skips_assets_younger_than_the_age_grace_window() {
     let _g = shared();
     // A transiently-unreferenced row is in flight, not garbage.
     let f = Fixture::new();
-    let id = f.import(&f.make_src("young.wav", &[1, 2]));
+    let id = f.import_let_go(&f.make_src("young.wav", &[1, 2]));
     ack_journal(&f);
     // Default grace: a brand-new unreferenced row survives the sweep (its
     // referencing clip/media rows may simply not have committed yet, and a
@@ -158,7 +165,7 @@ fn sweep_treats_assets_referenced_by_quarantined_payloads_as_reachable() {
     let _g = shared();
     // A parked page must not become a tombstone.
     let f = Fixture::new();
-    let id = f.import(&f.make_src("parked.wav", &[3, 4, 5]));
+    let id = f.import_let_go(&f.make_src("parked.wav", &[3, 4, 5]));
     ack_journal(&f);
     let clip_id = "CLIPCLIPCLIPCLIPCLIPCLIP01";
     // A rejected remote clip referencing the asset, parked for review: until
@@ -203,9 +210,9 @@ fn sweep_never_touches_an_asset_that_has_ever_been_synced() {
     // one whose RECORD crossed the wire, one whose BYTES did, one fully
     // local.
     let f = Fixture::new();
-    let synced_record = f.import(&f.make_src("synced_record.wav", &[1, 1]));
-    let synced_bytes = f.import(&f.make_src("synced_bytes.wav", &[2, 2]));
-    let local_only = f.import(&f.make_src("local_only.wav", &[3, 3]));
+    let synced_record = f.import_let_go(&f.make_src("synced_record.wav", &[1, 1]));
+    let synced_bytes = f.import_let_go(&f.make_src("synced_bytes.wav", &[2, 2]));
+    let local_only = f.import_let_go(&f.make_src("local_only.wav", &[3, 3]));
     f.db.execute(
         "UPDATE assets SET record_sync_state = 'synced' WHERE id = ?",
         [&synced_record],
@@ -239,7 +246,7 @@ fn sweep_holds_back_an_asset_whose_journal_entry_is_still_pending() {
     SyncStateStore::new(f.db.clone())
         .mark_transport_seen()
         .unwrap();
-    let id = f.import(&f.make_src("inflight.wav", &[8, 8]));
+    let id = f.import_let_go(&f.make_src("inflight.wav", &[8, 8]));
     // Aged past the grace window, unreferenced, both sync states
     // 'localOnly' — sweepable on every other guard. But the import's journal
     // entry is still pending, and a crash between the server durably
@@ -266,7 +273,7 @@ fn re_verification_a_first_push_between_scan_and_tombstone_aborts_the_tombstone(
     // The transport marker + a pending journal entry appear between the
     // candidate scan and the tombstone: nothing journaled, bytes kept.
     let f = Fixture::new();
-    let id = f.import(&f.make_src("race.wav", &[6, 6]));
+    let id = f.import_let_go(&f.make_src("race.wav", &[6, 6]));
     ack_journal(&f); // scan-time state: clean and sweepable
     f.age(&id);
     let path = f.resolve(&id).unwrap();
@@ -286,12 +293,14 @@ fn re_verification_a_first_push_between_scan_and_tombstone_aborts_the_tombstone(
         SyncStateStore::new(db.clone())
             .mark_transport_seen()
             .unwrap();
+        let stamp = "SELECT hlc_packed FROM assets WHERE id = ?";
+        let stamp: String = db.query_row(stamp, [asset_id], |r| r.get(0)).unwrap();
         db.with_conn(|c| {
             OplogRow {
                 entity_table: "assets".to_string(),
                 entity_id: asset_id.to_string(),
                 op: "insert".to_string(),
-                hlc_packed: "x".to_string(),
+                hlc_packed: stamp,
                 payload_hash: String::new(),
                 created_at: 1,
                 ..Default::default()
@@ -321,7 +330,7 @@ fn re_verification_record_sync_state_advancing_after_the_scan_aborts_the_tombsto
     let _g = shared();
     // A concurrent push ack marking the record synced.
     let f = Fixture::new();
-    let id = f.import(&f.make_src("marked.wav", &[4, 2]));
+    let id = f.import_let_go(&f.make_src("marked.wav", &[4, 2]));
     ack_journal(&f);
     f.age(&id);
 
@@ -350,7 +359,7 @@ fn re_verification_changes_nothing_when_no_race_occurs() {
     let _g = shared();
     // A clean candidate still tombstones, journals and reclaims.
     let f = Fixture::new();
-    let id = f.import(&f.make_src("clean.wav", &[5, 5]));
+    let id = f.import_let_go(&f.make_src("clean.wav", &[5, 5]));
     ack_journal(&f);
     f.age(&id);
     let path = f.resolve(&id).unwrap();
@@ -373,7 +382,7 @@ fn with_no_transport_ever_seen_the_pending_journal_guard_stands_down() {
     // and nothing ever acks, so the guard would otherwise hold everything
     // forever).
     let f = Fixture::new();
-    let id = f.import(&f.make_src("offline.wav", &[7, 7]));
+    let id = f.import_let_go(&f.make_src("offline.wav", &[7, 7]));
     f.age(&id);
     // The journal entry is deliberately NOT acked — today's production
     // shape.
@@ -389,7 +398,7 @@ fn a_wire_arrived_asset_row_marked_record_synced_is_skipped_by_the_sweep() {
     // the row is written here as the applier leaves it.)
     let f = Fixture::new();
     // Local, never-synced garbage for contrast — aged past the grace window.
-    let local_id = f.import(&f.make_src("local.wav", &[9]));
+    let local_id = f.import_let_go(&f.make_src("local.wav", &[9]));
     f.age(&local_id);
     ack_journal(&f);
 
@@ -415,6 +424,8 @@ fn a_wire_arrived_asset_row_marked_record_synced_is_skipped_by_the_sweep() {
         ..Default::default()
     })
     .unwrap();
+
+    f.let_go(remote_id);
 
     // Only the local never-synced asset is swept; the wire-arrived row is
     // protected by its record_sync_state.
@@ -480,6 +491,174 @@ fn orphan_sweep_fuse_an_empty_database_with_a_populated_pool_touches_nothing() {
     assert!(!f.store.trash_dir().exists()); // nothing trashed
 }
 
+// A file no row names, live or deleted, went to the trash at the next launch.
+// That is what every take looks like that was made after the library was
+// copied which was put back in this one's place, and what one looks like
+// whose row is lost.
+#[test]
+fn a_file_that_no_row_names_is_reclaimed_by_a_repair_alone() {
+    let _g = shared();
+    let f = Fixture::new();
+    f.import(&f.make_src("live.wav", &[1]));
+    let unnamed = hash_file(&f, 'c', "wav");
+    fs::write(&unnamed, [2, 2]).unwrap();
+    // An asset that nothing names, or ever did, whatever became of its clip.
+    let unused = f.import(&f.make_src("unused.wav", &[3, 3, 3]));
+    let unused = PathBuf::from(f.resolve(&unused).unwrap());
+    let done_with = f.import_let_go(&f.make_src("deleted.wav", &[4]));
+    let done_with = PathBuf::from(f.resolve(&done_with).unwrap());
+    f.db.execute("UPDATE assets SET created_at = 1, updated_at = 1", [])
+        .unwrap();
+    let live = f.import(&f.make_src("young.wav", &[5]));
+    let day = AssetStore::DEFAULT_SWEEP_MIN_AGE;
+
+    let folder = f.root().to_path_buf();
+    let repair = LibraryCheck::for_a_repair(&f.db, &folder);
+    let mut asked_about = [
+        unnamed.clone(),
+        unused.clone(),
+        // The first one, which is as unused.
+        PathBuf::from(f.resolve(&f.live_assets()[0].id).unwrap()),
+    ];
+    asked_about.sort();
+    let loose = f.store.loose_files(&repair, day).unwrap();
+    assert_eq!((&loose.files[..], loose.bytes), (&asked_about[..], 6));
+
+    assert_eq!(f.store.sweep_unreferenced(day).unwrap(), 1);
+    assert_eq!(f.store.sweep_orphan_pool_files().unwrap(), 0);
+    assert!(!done_with.exists());
+    assert!(asked_about.iter().all(|file| file.exists()));
+
+    assert_eq!(
+        f.store.sweep_unreferenced_in(&repair, day, None).unwrap(),
+        2
+    );
+    assert_eq!(f.store.sweep_orphan_pool_files_in(&repair).unwrap(), 1);
+    assert!(!asked_about.iter().any(|file| file.exists()));
+    assert!(f.resolve(&live).is_some());
+}
+
+// The clock can have been set back since, but nothing says that it was.
+#[test]
+fn a_row_deleted_before_it_was_made_gives_up_no_audio() {
+    let _g = shared();
+    let f = Fixture::new();
+    let by_a_row = f.import_let_go(&f.make_src("row.wav", &[1]));
+    f.db.execute("UPDATE practices SET deleted_at = 1", [])
+        .unwrap();
+    // Whatever another row that named it says, which was deleted in order.
+    f.let_go(&by_a_row);
+    let by_itself = f.import(&f.make_src("asset.wav", &[2]));
+    let path = |id: &str| PathBuf::from(f.resolve(id).unwrap());
+    let kept = [path(&by_a_row), path(&by_itself)];
+    f.db.execute_batch(&format!(
+        "UPDATE assets SET created_at = 2, updated_at = 2; \
+         UPDATE assets SET deleted_at = 1 WHERE id = '{by_itself}'"
+    ))
+    .unwrap();
+    // Nor does it count as damage.
+    LibraryCheck::new(&f.db).passed().unwrap();
+    let day = AssetStore::DEFAULT_SWEEP_MIN_AGE;
+    assert_eq!(f.store.sweep_unreferenced(day).unwrap(), 0);
+    assert_eq!(f.store.sweep_orphan_pool_files().unwrap(), 0);
+    assert!(kept.iter().all(|file| file.exists()));
+    let folder = f.root().to_path_buf();
+    let repair = LibraryCheck::for_a_repair(&f.db, &folder);
+    let asked_about = f.store.loose_files(&repair, day).unwrap();
+    assert_eq!(asked_about.files.len(), 2);
+}
+
+// Two copies of an older Vocara had a clock each, so the last write can have
+// the lower stamp. A sync writes newer rows, and logs none.
+#[test]
+fn a_row_written_by_two_clocks_or_by_a_sync_is_no_damage() {
+    let _g = shared();
+    let f = Fixture::new();
+    f.import(&f.make_src("take.wav", &[1]));
+    let log = |stamp: &str| {
+        let sql = "INSERT INTO oplog (entity_table, entity_id, op, hlc_packed, payload_hash, \
+                   created_at) SELECT 'assets', id, 'update', ?, '', 1 FROM assets";
+        f.db.execute(sql, [stamp]).unwrap();
+    };
+    let look = || LibraryCheck::new(&f.db).passed();
+    log("0000000000005-000000-A");
+    log("0000000000003-000000-B");
+    f.db.execute(
+        "UPDATE assets SET hlc_packed = '0000000000003-000000-B'",
+        [],
+    )
+    .unwrap();
+    look().unwrap();
+    f.db.execute(
+        "UPDATE assets SET hlc_packed = '0000000000007-000000-C'",
+        [],
+    )
+    .unwrap();
+    assert!(look().is_err());
+    SyncStateStore::new(f.db.clone())
+        .mark_transport_seen()
+        .unwrap();
+    look().unwrap();
+}
+
+// One bit of an asset's row read as deleted, and the audio of a take that is
+// there went to the trash.
+#[test]
+fn the_audio_of_a_live_row_stays_whatever_says_that_its_asset_is_deleted() {
+    let _g = shared();
+    let f = Fixture::new();
+    f.import(&f.make_src("other.wav", &[1]));
+    let id = f.import_let_go(&f.make_src("song.wav", &[2]));
+    let path = PathBuf::from(f.resolve(&id).unwrap());
+    f.db.execute("UPDATE practices SET deleted_at = NULL", [])
+        .unwrap();
+    f.tombstone(&id);
+    assert_eq!(f.store.sweep_orphan_pool_files().unwrap(), 0);
+    assert!(path.exists());
+
+    // And it comes back from the trash, but over no file that is there.
+    let entry = |days: i64| {
+        let name = path.file_name().unwrap().to_string_lossy();
+        f.store
+            .trash_dir()
+            .join(format!("{}-{name}", now_ms() - days * DAY))
+    };
+    fs::create_dir_all(f.store.trash_dir()).unwrap();
+    fs::rename(&path, entry(40)).unwrap();
+    prune(&f);
+    assert_eq!(fs::read(&path).unwrap(), [2]);
+    fs::write(entry(1), [2]).unwrap();
+    fs::write(&path, [9, 9]).unwrap();
+    prune(&f);
+    assert_eq!(fs::read(&path).unwrap(), [9, 9]);
+}
+
+#[test]
+fn an_import_leaves_no_mark_and_one_cut_short_is_cleared_away() {
+    let _g = shared();
+    let f = Fixture::new();
+    let id = f.import(&f.make_src("take.wav", &[1, 2]));
+    let staging = f.root().join("assets").join(".staging");
+    assert_eq!(names_in(&staging), Vec::<String>::new());
+
+    // A row that can't be written: the file is in the pool by then.
+    f.db.execute_batch(
+        "CREATE TRIGGER full BEFORE INSERT ON assets BEGIN SELECT RAISE(ABORT, 'full'); END",
+    )
+    .unwrap();
+    let src = f.make_src("cut.wav", &[3, 4]);
+    f.store
+        .import_file(&src, AssetStore::DEFAULT_KIND)
+        .unwrap_err();
+    let pooled = AssetStore::sha256_of_file(Path::new(&src)).unwrap();
+    let pooled = AssetStore::rel_path_for(&pooled, "wav").unwrap();
+    let pooled = f.root().join(pooled);
+    assert!(pooled.exists() && names_in(&staging).len() == 1);
+    assert_eq!(f.store.sweep_orphan_pool_files().unwrap(), 1);
+    assert!(!pooled.exists() && names_in(&staging).is_empty());
+    assert!(f.resolve(&id).is_some());
+}
+
 fn fuse_tripped_at(f: &Fixture) -> Option<String> {
     f.db.query_opt(
         "SELECT value FROM sync_state WHERE \"key\" = ?",
@@ -504,10 +683,10 @@ fn the_fuse_holds_the_lost_librarys_bytes_after_the_new_ones_first_take() {
     assert_eq!(f.store.sweep_orphan_pool_files().unwrap(), 0); // boot 1: the fuse trips
     f.import(&f.make_src("new.wav", &[1, 2, 3])); // a take
 
-    // A crash leftover of the new library: written after the fuse tripped.
+    // A crash leftover of the new library: an import that never got its row.
     let leftover = hash_file(&f, 'b', "wav");
     fs::write(&leftover, [7]).unwrap();
-    set_mtime_from_now(&leftover, 60_000);
+    f.mark_import(&leftover);
 
     assert_eq!(f.store.sweep_orphan_pool_files().unwrap(), 1); // boot 2
     assert!(old.exists(), "the lost library is kept");
@@ -557,11 +736,8 @@ fn a_tripped_fuse_still_lets_this_library_reclaim_its_own_leftovers_from_before_
     f.tombstone(&id);
     set_mtime_from_now(&own, -3_600_000);
 
-    assert_eq!(f.store.sweep_orphan_pool_files().unwrap(), 0); // the lost file trips it
-    assert!(fuse_tripped_at(&f).is_some());
-    f.import(&f.make_src("take.wav", &[3, 3, 3])); // a take
-
     assert_eq!(f.store.sweep_orphan_pool_files().unwrap(), 1);
+    assert!(fuse_tripped_at(&f).is_some(), "by the lost file");
     assert!(!own.exists());
     assert!(lost.exists(), "the lost library is kept");
 }
@@ -570,7 +746,7 @@ fn a_tripped_fuse_still_lets_this_library_reclaim_its_own_leftovers_from_before_
 fn a_gc_reclaimed_pool_file_lands_in_the_trash_and_is_recoverable() {
     let _g = shared();
     let f = Fixture::new();
-    let id = f.import(&f.make_src("gone.wav", &[1, 2, 3]));
+    let id = f.import_let_go(&f.make_src("gone.wav", &[1, 2, 3]));
     let path = PathBuf::from(f.resolve(&id).unwrap());
     ack_journal(&f);
 
@@ -711,6 +887,21 @@ fn the_trash_of_a_lost_library_is_kept() {
     )
     .unwrap();
 
+    // What the end of a hold dates anew is not what stays for good.
+    let copies = tempfile::tempdir().unwrap();
+    for entry in [&own_entry, &after] {
+        let copy = copies.path().join(entry.file_name().unwrap());
+        fs::copy(entry, copy).unwrap();
+    }
+    f.store.keep_trash_longer().unwrap();
+    assert!(before.exists());
+    assert!(!after.exists() && !own_entry.exists());
+    assert_eq!(prune(&f), 0);
+    for copy in fs::read_dir(copies.path()).unwrap() {
+        let copy = copy.unwrap();
+        fs::copy(copy.path(), f.store.trash_dir().join(copy.file_name())).unwrap();
+    }
+
     assert_eq!(prune(&f), 2);
     assert!(before.exists());
     assert!(!after.exists() && !own_entry.exists());
@@ -755,7 +946,7 @@ fn sweep_deletes_every_pooled_file_for_a_hash() {
     let _g = shared();
     // Same bytes, two extensions.
     let f = Fixture::new();
-    let id = f.import(&f.make_src("dup.wav", &[7, 7, 7]));
+    let id = f.import_let_go(&f.make_src("dup.wav", &[7, 7, 7]));
     let wav = f.resolve(&id).unwrap();
     // Simulate identical bytes pooled under a different extension by another
     // device (same hash, `<hash>.wav` AND `<hash>.mp3`).
@@ -832,7 +1023,7 @@ fn a_referenced_asset_survives_sweep_then_is_collectable_once_unused() {
     .unwrap();
 
     // One referenced asset + one standalone unreferenced asset.
-    f.import(&f.make_src("orphan.wav", &[4, 4]));
+    f.import_let_go(&f.make_src("orphan.wav", &[4, 4]));
     assert_eq!(f.assets().len(), 2);
     ack_journal(&f);
 

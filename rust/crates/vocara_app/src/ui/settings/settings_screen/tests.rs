@@ -28,6 +28,7 @@ use vocara_model::diagnostics::{DiagnosticsLog, DiagnosticsOptions};
 use vocara_model::models::audio_device::{AudioDevice, AudioTransport};
 use vocara_services::app_settings_service::{DeviceQueries, SettingsStorage};
 use vocara_services::local_storage_service::LocalStorageService;
+use vocara_services::persistence::RepairReport;
 use vocara_services::update_check_service::FetchError;
 
 use super::*;
@@ -1318,10 +1319,9 @@ fn repair_library_confirms_runs_the_repair_and_toasts_the_report() {
         panic!("the repair confirmation")
     };
     assert_eq!(confirm.title, "Repair library?");
-    assert!(confirm
-        .body
-        .as_deref()
-        .is_some_and(|b| b.contains("whose practice, take or audio is gone is removed.")));
+    assert!(confirm.body.as_deref().is_some_and(
+        |b| b.contains("whose practice, take or audio is gone is removed. You are asked first")
+    ));
     assert_eq!(confirm.confirm_label, "Repair");
     assert!(!confirm.destructive);
     assert!(matches!(confirm.icon, Some(Icon::Wrench)));
@@ -1364,79 +1364,101 @@ fn repair_library_cancel_runs_nothing() {
     assert!(page.dialog.is_some());
 }
 
+/// A page whose library still has six interpretations of deleted practices.
+fn with_leftovers() -> Page {
+    let page = Setup::new().mount();
+    let songs = &page.services.library.song_repo;
+    for n in 0..6 {
+        songs.create_practice(&format!("Song {n}")).unwrap();
+    }
+    let db = page.services.library.persistence().db().clone();
+    db.execute("UPDATE practices SET deleted_at = 1", [])
+        .unwrap();
+    page
+}
+
+fn interpretations(page: &Page) -> i64 {
+    let live = "SELECT COUNT(*) FROM interpretations WHERE deleted_at IS NULL";
+    let db = page.services.library.persistence().db();
+    db.query_row(live, [], |r| r.get(0)).unwrap()
+}
+
+/// The open dialog, which stays open.
+fn told(page: &Page) -> &ConfirmDialog {
+    match &page.dialog.as_ref().expect("a dialog is open").dialog {
+        Dialog::Confirm(told) => told,
+        _ => panic!("a plain dialog"),
+    }
+}
+
+// It removed 41 items without a word, and counted them as issues repaired.
+#[test]
+fn a_repair_asks_before_it_removes_more_than_a_few_items_and_says_what_it_removed() {
+    let mut page = with_leftovers();
+    page.click("Repair library…");
+    page.answer(DialogResult::Confirmed(true));
+    assert_eq!(told(&page).title, "Remove 6 items from the library?");
+    let body = told(&page).body.clone().unwrap();
+    assert!(body.starts_with("6 interpretations belong to something that was deleted."));
+    assert_eq!(told(&page).confirm_label, "Remove");
+    assert!(told(&page).destructive);
+    // One question at a time.
+    let again = page.send_held(Message::RepairLibrary);
+    assert!(run_task(again).is_empty());
+
+    page.answer(DialogResult::Confirmed(false));
+    assert_eq!(page.screen.toast(), Some("Nothing was removed."));
+    assert_eq!(interpretations(&page), 6);
+
+    page.click("Repair library…");
+    page.answer(DialogResult::Confirmed(true));
+    page.answer(DialogResult::Confirmed(true));
+    assert_eq!(interpretations(&page), 0);
+    assert_eq!(told(&page).title, "Repair finished");
+    let body = told(&page).body.clone().unwrap();
+    assert!(body.starts_with("Removed 6 interpretations"), "{body}");
+    assert!(body.contains("\u{201c}backups\u{201d}"), "{body}");
+    assert_eq!(told(&page).confirm_label, REVEAL_LIBRARY);
+    assert!(!told(&page).destructive);
+}
+
+// They could not be listened to first.
+#[test]
+fn a_repair_that_asks_about_audio_files_offers_to_show_them() {
+    let mut page = Setup::new().mount();
+    let mut repairs = Repairs::default();
+    repairs.loose.files = vec!["/library/assets/a.wav".into()];
+    let mended = None;
+    page.send(Message::Repaired(Ok(RepairOutcome::Asks {
+        repairs: repairs.clone(),
+        mended,
+    })));
+    assert_eq!(told(&page).title, "Move 1 audio file to the trash?");
+    assert_eq!(told(&page).files, repairs.loose.files);
+    page.answer(DialogResult::Confirmed(false));
+    assert!(!page.screen.repairing());
+    assert_eq!(page.screen.toast(), Some("Nothing was removed."));
+}
+
 // It said "It is safe to try again later.", which nothing had told it, in a
 // toast, and left the user there.
 #[test]
 fn a_repair_that_fails_says_what_may_help_and_offers_the_library_folder() {
     let mut page = Setup::new().mount();
-    page.send(Message::Repaired(Err("SqliteException(11)".into())));
-    let request = page.dialog.take().expect("the failure");
-    let Dialog::Confirm(told) = &request.dialog else {
-        panic!("a plain dialog")
-    };
-    assert_eq!(told.title, REPAIR_FAILED_TITLE);
-    let body = told.body.as_deref().expect("why, and what next");
+    page.send(Message::Repaired(Err(RepairFailure::Damaged)));
+    assert_eq!(told(&page).title, REPAIR_FAILED_TITLE);
+    let body = told(&page).body.as_deref().expect("why, and what next");
     assert!(body.contains("couldn\u{2019}t be read") && body.contains("backup"));
     assert!(!body.contains("safe"), "{body}");
-    assert_eq!(told.confirm_label, REVEAL_LIBRARY);
-    assert!(!told.destructive);
+    assert_eq!(told(&page).confirm_label, REVEAL_LIBRARY);
+    assert!(!told(&page).destructive);
     // The folder is shown only when asked for.
-    let on_result = request.on_result;
+    let on_result = page.dialog.take().expect("the failure").on_result;
     let units = |page: &mut Page, message: Message| page.send_held(message).units();
     let closed = on_result(DialogResult::Confirmed(false));
     assert_eq!(units(&mut page, closed), 0);
-    assert_eq!(units(&mut page, Message::RepairFailureTold(true)), 1);
+    assert_eq!(units(&mut page, Message::RepairTold(true)), 1);
     assert!(!page.screen.repairing(), "it can be tried again");
-}
-
-fn report(found: usize, repaired: usize, swept: usize, corrupt: usize) -> RepairReport {
-    RepairReport {
-        violations_found: found,
-        violations_repaired: repaired,
-        assets_swept: swept,
-        corrupt_pool_files: corrupt,
-    }
-}
-
-// Dart: repairSummary "a damaged file is not reported as an all-clear". A
-// clean database can still hold a bit-rotted pool file: the integrity check
-// and verify_pool_integrity are independent, so this triple is reachable —
-// and used to read "Everything looks consistent. 1 audio file looks
-// damaged", which contradicts itself.
-#[test]
-fn a_damaged_file_is_not_reported_as_an_all_clear() {
-    let s = repair_summary(&report(0, 0, 0, 1));
-    assert!(!s.contains("Everything looks consistent"));
-    assert!(s.contains("Nothing needed fixing."));
-    assert!(s.contains("1 audio file looks damaged"));
-}
-
-// Dart: "the all-clear survives when nothing is damaged".
-#[test]
-fn the_all_clear_survives_when_nothing_is_damaged() {
-    assert_eq!(
-        repair_summary(&report(0, 0, 0, 0)),
-        "Repair finished. Everything looks consistent."
-    );
-}
-
-// Dart: "more than one damaged file reads as plural".
-#[test]
-fn more_than_one_damaged_file_reads_as_plural() {
-    assert!(repair_summary(&report(0, 0, 0, 2)).contains("2 audio files look damaged"));
-}
-
-#[test]
-fn a_repair_that_did_something_counts_it() {
-    assert_eq!(
-        repair_summary(&report(3, 2, 1, 0)),
-        "Repair finished: found 3 issues, repaired 2, reclaimed 1 unused file."
-    );
-    assert_eq!(
-        repair_summary(&report(0, 0, 4, 1)),
-        "Repair finished: found 0 issues, reclaimed 4 unused files. 1 audio file looks damaged \
-         and may not play correctly; nothing was changed."
-    );
 }
 
 // ------------------------------------------------------ the diagnostics
@@ -1718,7 +1740,8 @@ fn export_diagnostics_does_nothing_when_the_save_panel_is_cancelled() {
 #[test]
 fn a_toast_stays_its_time_and_a_new_one_replaces_it() {
     let mut page = Setup::new().mount();
-    page.send(Message::Repaired(Ok(report(0, 0, 0, 0))));
+    let nothing_to_do = RepairOutcome::Finished(RepairReport::default());
+    page.send(Message::Repaired(Ok(nothing_to_do)));
     let first = page.screen.toast_seq().expect("a toast");
     page.send(Message::Exported(Exported::Saved));
     assert_eq!(page.screen.toast(), Some(DIAGNOSTICS_SAVED));

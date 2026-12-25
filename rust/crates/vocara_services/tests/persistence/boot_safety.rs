@@ -17,6 +17,7 @@
 //! the Persistence case of `database_durability_test.dart` and the
 //! compaction half of `oplog_drain_test.dart`'s query-plan case.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,7 +30,7 @@ use vocara_model::models::song_practice::SongPractice;
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::id::new_id;
 use vocara_services::persistence::{
-    AttachSyncOptions, OpenError, Persistence, WavAnalyzer, NODE_FILE_NAME,
+    AttachSyncOptions, OpenError, Persistence, Removed, WavAnalyzer, NODE_FILE_NAME,
 };
 use vocara_services::waveform_service::{WaveformResult, SCRATCH_DIR_NAME};
 use vocara_store::db::{AssetStore, CURRENT_SCHEMA_VERSION};
@@ -229,12 +230,18 @@ fn repair_library_repairs_cross_row_violations_and_reports_counts() {
     // hard-deletes): the sweep holds back any asset whose entry is still
     // pending, since a pushed-but-unacked row may already be server-side.
     m.db()
+        .execute("INSERT INTO sync_state VALUES ('transport_seen', '1')", [])
+        .unwrap();
+    m.db()
         .execute("DELETE FROM oplog WHERE entity_table = 'assets'", [])
         .unwrap();
 
-    let report = m.repair_library().unwrap();
-    assert!(report.violations_found > 0);
-    assert_eq!(report.violations_repaired, report.violations_found);
+    // It asks about the audio first, which no row names.
+    let (repairs, report) = repair_answered(&m);
+    assert_eq!(repairs.loose.files.len(), 1);
+    let interpretation = BTreeMap::from([(Removed::Interpretation, 1)]);
+    assert_eq!(report.repairs.removed, interpretation);
+    assert_eq!(report.unrepaired, 0);
     assert!(report.assets_swept >= 1);
 
     // Atomicity floor: every repair journals in the SAME transaction as its
@@ -263,9 +270,8 @@ fn repair_library_repairs_cross_row_violations_and_reports_counts() {
     }
 
     // A second pass finds a clean library.
-    let again = m.repair_library().unwrap();
-    assert_eq!(again.violations_found, 0);
-    assert_eq!(again.violations_repaired, 0);
+    let again = repair(&m);
+    assert_eq!(again.repairs.removals(), 0);
 }
 
 #[test]
@@ -389,7 +395,7 @@ fn repair_library_started_during_an_in_flight_save_waits_for_it() {
 
         let (repaired_tx, repaired) = mpsc::channel();
         let repair = scope.spawn(move || {
-            let report = m.repair_library();
+            let report = m.repair_library(None);
             events.lock().unwrap().push("repair-done");
             let _ = repaired_tx.send(());
             report
@@ -608,7 +614,7 @@ fn repair_library_started_between_two_pages_of_a_pull_run_waits_for_the_run() {
         let between_pages = interp_deleted_at();
 
         let repair = scope.spawn(|| {
-            let report = m.repair_library();
+            let report = m.repair_library(None);
             events.lock().unwrap().push("repair-done");
             let _ = repaired_tx.send(());
             report
@@ -668,7 +674,7 @@ fn a_repair_waiting_for_a_pull_run_does_not_hold_up_saves_meanwhile() {
     let (queued, saved_meanwhile, pull_failed, report) = std::thread::scope(|scope| {
         let pull = scope.spawn(|| engine.pump_pull());
         paused.recv().unwrap();
-        let repair = scope.spawn(|| m.repair_library());
+        let repair = scope.spawn(|| m.repair_library(None));
         // The save starts only once the repair is in line: started earlier,
         // it could land before the repair held anything, and prove nothing.
         let queued = queueing.recv_timeout(PATIENCE);

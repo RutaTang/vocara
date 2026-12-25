@@ -10,6 +10,7 @@ use vocara_model::models::audio_track::AudioClip;
 use vocara_model::models::song_practice::SongPractice;
 use vocara_services::graph_audio_playback_service::SyncError;
 use vocara_services::recording_finalizer::{Hold, Importing, Landing};
+use vocara_store::error::Unwritable;
 use vocara_store::sync::sync_hashes::Loaded;
 
 use super::super::interpretations_controller::VersionsOp;
@@ -18,6 +19,7 @@ use super::edits::{EditStep, EmptyTake, TakeBack};
 use super::jobs::{Failure, Output};
 use super::lyrics::LyricsThen;
 use super::{Call, Effect, JobKind, SongPracticeDetailViewModel};
+use crate::ui::core::widgets::trouble_notice::reason;
 
 /// How long a reopen waits for what the last screen on this practice left
 /// landing before it opens on the store as it is (see `start_load`).
@@ -150,6 +152,8 @@ pub(in super::super) struct RunningSave {
     wire: Arc<SongPractice>,
     stage: Stage,
     ok: bool,
+    /// Why its write failed, when nothing can be written to the library.
+    unwritable: Option<Unwritable>,
     /// How often its write was made again (see [`SAVE_RETRIES`]).
     retries: usize,
 }
@@ -479,6 +483,7 @@ impl SongPracticeDetailViewModel {
             }
         };
         let vocal_tracks = loaded.aggregate.vocal_tracks.clone();
+        self.c.lyrics_unread = loaded.lyrics_unread;
         self.adopt_loaded(loaded);
         self.catch_up_adopted();
         // Render the workspace as soon as the project DATA is ready (tracks +
@@ -930,6 +935,7 @@ impl SongPracticeDetailViewModel {
             wire,
             stage: Stage::Writing,
             ok: false,
+            unwritable: None,
             retries: 0,
         });
         self.write_save();
@@ -950,7 +956,10 @@ impl SongPracticeDetailViewModel {
         self.c.job(JobKind::Save, Pending::Save, move || {
             match repo.save_practice_with_base(&practice, &base) {
                 Err(vocara_store::Error::Deleted(why)) => Output::SaveRefused(why),
-                saved => Output::Saved(saved.map_err(|e| e.to_string())),
+                saved => match saved.as_ref().err().and_then(|e| e.unwritable()) {
+                    Some(why) => Output::Unwritable(why),
+                    None => Output::Saved(saved.map_err(|e| e.to_string())),
+                },
             }
         });
     }
@@ -1004,8 +1013,13 @@ impl SongPracticeDetailViewModel {
         // A take's save is made again by the recording, which says itself
         // when the take is lost.
         let takes = matches!(running.then, SaveThen::Recording(_));
+        let why = running.unwritable.map(reason);
+        let because = |said: &str| match why {
+            Some(why) => format!("{said} {why}"),
+            None => said.to_string(),
+        };
         if carried || takes {
-            return self.c.toast(NOT_SAVED);
+            return self.c.toast(&because(NOT_SAVED));
         }
         let closed = self.c.practice.as_ref().filter(|_| self.c.disposed);
         // Said on another page: of which song.
@@ -1015,7 +1029,8 @@ impl SongPracticeDetailViewModel {
                 p.title
             )
         });
-        self.c.failed(said.as_deref().unwrap_or(NOT_SAVED));
+        self.c
+            .failed(&because(said.as_deref().unwrap_or(NOT_SAVED)));
     }
 
     fn set_stage(&mut self, stage: Stage) {
@@ -1054,6 +1069,12 @@ impl SongPracticeDetailViewModel {
         let sent = Arc::clone(&running.sent);
         let lyrics = matches!(running.kind, SaveKind::Lyrics { .. });
         let stage = std::mem::replace(&mut running.stage, Stage::Writing);
+        if matches!(stage, Stage::Writing) {
+            running.unwritable = match output {
+                Output::Unwritable(why) => Some(why),
+                _ => None,
+            };
+        }
         match stage {
             Stage::Writing => {
                 let result = match output {
@@ -1065,6 +1086,7 @@ impl SongPracticeDetailViewModel {
                         return self.save_finished(Ok(false));
                     }
                     Output::SaveRefused(why) => Err(why),
+                    Output::Unwritable(why) => Err(reason(why).to_string()),
                     // The repository threw: the save throws out of its
                     // `finally`, nothing adopted, nothing reverted. With the
                     // page closed it is a write that failed like any other.

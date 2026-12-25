@@ -62,11 +62,17 @@ impl NewTechniqueDialog {
         self
     }
 
+    /// The dialog over `name`, typed before a create that failed.
+    pub fn named(mut self, name: &str) -> Self {
+        self.name = name.to_string();
+        self
+    }
+
     /// The dialog again over `name`, which the create refused as another
     /// technique's (one the list it was checked against did not have yet):
     /// taken now, the field marked with why.
     pub fn refused(mut self, name: &str) -> Self {
-        self.name = name.to_string();
+        self = self.named(name);
         if !self.taken.iter().any(|t| same_name(t, name)) {
             self.taken.push(name.to_string());
         }
