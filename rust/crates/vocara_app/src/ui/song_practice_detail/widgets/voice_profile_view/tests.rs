@@ -202,6 +202,23 @@ fn both_views_render_a_normal_take() {
     }
 }
 
+/// A take read "A3 – G4" here and in the Summary, and "G3 – A4" in its Pitch
+/// lane.
+#[test]
+fn the_range_says_that_it_is_of_most_of_the_singing_not_of_every_note() {
+    use crate::ui::song_practice_detail::widgets::pitch_lane::{pitch_notes_of, pitch_summary};
+    let mut sung = sine(SR as usize * 10, 220.0, SR as f64);
+    sung.extend(sine(SR as usize * 3 / 10, 440.0, SR as f64));
+    let src = analyzed(&sung);
+    let shown = texts(&mut simulator(range, &src));
+    for label in ["A3 – A3", "0 semitones \u{00b7} 90% of singing"] {
+        assert!(shown.iter().any(|t| t == label), "{label} in {shown:?}");
+    }
+    let notes = pitch_notes_of(src.metrics.as_ref().expect("metrics"));
+    let lane = pitch_summary(&notes).expect("sung");
+    assert!(lane.starts_with("A3 – A4 \u{00b7} avg"), "{lane}");
+}
+
 // Softest and Loudest (below full scale, so negative) were labelled
 // "-12 dBFS" with a hyphen under the "−12" they showed.
 #[test]
@@ -798,7 +815,7 @@ fn the_range_view_marks_the_passaggio() {
     let shown = texts(&mut ui);
     for label in [
         "A3 – E5",
-        "19 semitones",
+        "19 semitones · 90% of singing",
         "C4 – A♯4",
         "comfortable zone",
         "Passaggio",

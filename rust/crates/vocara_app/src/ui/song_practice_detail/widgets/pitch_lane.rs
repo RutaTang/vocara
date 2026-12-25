@@ -351,9 +351,10 @@ pub fn pitch_in_tune_percent(notes: &[PitchNote]) -> f64 {
     }
 }
 
-/// The header's summary of `notes`: the range sung and the average
-/// deviation, weighted by each note's length — `C4 – D5 · avg +3¢`; `None`
-/// with nothing sung.
+/// The header's summary of `notes`: the lowest and the highest of them,
+/// however short (the Range tab's leaves some out, `RANGE_SHARE`), and the
+/// average deviation, weighted by each note's length — `C4 – D5 · avg +3¢`;
+/// `None` with nothing sung.
 pub fn pitch_summary(notes: &[PitchNote]) -> Option<String> {
     let lo = notes.iter().map(|n| n.semitone).min()?;
     let hi = notes.iter().map(|n| n.semitone).max()?;

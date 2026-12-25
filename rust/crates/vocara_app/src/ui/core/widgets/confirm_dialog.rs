@@ -56,13 +56,15 @@ use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{center, column, container, opaque, row, stack, Space};
 use iced::{
-    keyboard, mouse, widget, window, Background, Color, Element, Event, Length, Pixels, Rectangle,
-    Renderer, Size, Theme, Vector,
+    keyboard, mouse, widget, window, Background, Color, Element, Event, Length, Padding, Pixels,
+    Rectangle, Renderer, Size, Theme, Vector,
 };
 use iced_winit::occlusion;
 use vocara_model::util::name::{is_blank, same_name};
 
 use super::controls::{dialog_button, secondary_button, DialogButton};
+use super::ends_in_view::ends_in_view;
+use super::fading_scrollbar::{scrollable, Fading};
 use super::focus_traversal::focus_scope;
 use super::gesture::{any_tap_event, tap_time, AnyTap, DOUBLE_TAP_TIMEOUT};
 use super::last_press::{self, pressed, Pointer, Settle, Shown};
@@ -105,6 +107,9 @@ pub struct ConfirmDialog {
     /// The files it asks about, which a button of their own shows in Finder,
     /// leaving it open ([`ConfirmDialog::shows`]).
     pub files: Vec<PathBuf>,
+    /// The folder that a button of its own opens in Finder, and what that
+    /// reads, where it asks about no files ([`ConfirmDialog::opens`]).
+    pub folder: Option<(&'static str, PathBuf)>,
 }
 
 /// The same question, asked the same way (an icon is its glyph: the icon
@@ -120,6 +125,7 @@ impl PartialEq for ConfirmDialog {
             && self.for_good == other.for_good
             && self.buttons_only == other.buttons_only
             && self.files == other.files
+            && self.folder == other.folder
     }
 }
 
@@ -135,6 +141,7 @@ impl ConfirmDialog {
             for_good: true,
             buttons_only: false,
             files: Vec::new(),
+            folder: None,
         }
     }
 
@@ -189,6 +196,25 @@ impl ConfirmDialog {
     pub fn shows(mut self, files: Vec<PathBuf>) -> Self {
         self.files = files;
         self
+    }
+
+    /// Offers to open `folder` in Finder before it is answered, by a button
+    /// reading `label`.
+    pub fn opens(mut self, label: &'static str, folder: PathBuf) -> Self {
+        self.folder = Some((label, folder));
+        self
+    }
+
+    /// Its second action, beside its answers: what the button for it reads,
+    /// and what that does.
+    fn aside(&self) -> Option<(&'static str, DialogStep)> {
+        match &self.folder {
+            _ if !self.files.is_empty() => {
+                Some((SHOW_IN_FINDER, DialogStep::Show(self.files.clone())))
+            }
+            Some((label, folder)) => Some((label, DialogStep::OpenFolder(folder.clone()))),
+            None => None,
+        }
     }
 }
 
@@ -390,6 +416,8 @@ pub enum DialogStep {
     OpenUrl(String),
     /// It stays open and asks for these files to be shown in Finder.
     Show(Vec<PathBuf>),
+    /// It stays open and asks for this folder to be opened in Finder.
+    OpenFolder(PathBuf),
     /// It stays open, refusing what was typed in its field `id`, which takes
     /// the keyboard back (the press on the button took it).
     Refocus(widget::Id),
@@ -443,6 +471,7 @@ impl DialogState {
             DialogStep::Stay
             | DialogStep::OpenUrl(_)
             | DialogStep::Show(_)
+            | DialogStep::OpenFolder(_)
             | DialogStep::Refocus(_) => None,
         }
     }
@@ -458,8 +487,8 @@ impl DialogState {
                 Some(DialogOutcome::OpenUrl(url)) => DialogStep::OpenUrl(url),
                 None => DialogStep::Stay,
             },
-            (Message::Secondary, Dialog::Confirm(d)) if !d.files.is_empty() => {
-                DialogStep::Show(d.files.clone())
+            (Message::Secondary, Dialog::Confirm(d)) => {
+                d.aside().map_or(DialogStep::Stay, |(_, step)| step)
             }
             // The others have no second action.
             (Message::Secondary, _) => DialogStep::Stay,
@@ -562,6 +591,38 @@ pub fn card<'a, M: 'a>(content: Element<'a, M>) -> Element<'a, M> {
     .into()
 }
 
+/// [`card`] of a dialog that has more to say than a window may be tall, `width`
+/// wide: its `title` and its `buttons` are in view in any window, and what it
+/// `says` between them scrolls where there is no room for all of it. A question
+/// about many files was taller than the smallest window, and its buttons, last
+/// on the card, had no room at all. The scrollbar, up for as long as there is
+/// something to scroll, stands in the card's padding, beside the words.
+pub fn tall_card<'a, M: 'a>(
+    width: f32,
+    title: impl Into<Element<'a, M>>,
+    says: impl Into<Element<'a, M>>,
+    buttons: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
+    let inset = |top, bottom| Padding {
+        top,
+        bottom,
+        left: CARD_PADDING,
+        right: CARD_PADDING,
+    };
+    let says = container(says).width(Length::Fill).padding(inset(0.0, 0.0));
+    container(
+        container(ends_in_view(
+            container(title).padding(inset(CARD_PADDING, 0.0)),
+            scrollable(says).fading().always_shown().width(Length::Fill),
+            container(buttons).padding(inset(20.0, CARD_PADDING)),
+        ))
+        .width(width)
+        .style(theme::dialog_card),
+    )
+    .padding(24)
+    .into()
+}
+
 /// A dialog's title: 13 px semibold `TEXT_PRIMARY`, two lines at most. The
 /// name it quotes ("Delete “Verse two”?") is cut in its middle where it is
 /// too long for them, and then reads whole in a tooltip, as every long name
@@ -626,15 +687,18 @@ fn confirm_card(d: &ConfirmDialog) -> Element<'_, Message> {
         heading = heading.push(Space::new().width(12));
     }
     heading = heading.push(title(d.title.as_str()));
-    let mut content = column![heading];
-    if let Some(body) = &d.body {
-        content = content.push(Space::new().height(8)).push(
+    let mut heading = column![heading];
+    let says: Element<'_, Message> = match &d.body {
+        Some(body) => {
+            heading = heading.push(Space::new().height(8));
             text(body.as_str())
                 .size(type_scale::BODY)
                 .line_height(Pixels(18.0))
-                .color(Studio::TEXT_SECONDARY),
-        );
-    }
+                .color(Studio::TEXT_SECONDARY)
+                .into()
+        }
+        None => Space::new().into(),
+    };
     let kind = match (d.destructive, d.for_good) {
         (true, _) => DialogButton::Destructive,
         (false, true) => DialogButton::ForGood,
@@ -652,18 +716,13 @@ fn confirm_card(d: &ConfirmDialog) -> Element<'_, Message> {
         Some(Message::Confirm),
         kind,
     );
-    let buttons = if d.files.is_empty() {
-        answers
-    } else {
-        row![
-            secondary_button(SHOW_IN_FINDER, Some(Message::Secondary)),
-            answers
-        ]
-        .spacing(8)
-        .into()
+    let buttons: Element<'_, Message> = match d.aside() {
+        Some((label, _)) => row![secondary_button(label, Some(Message::Secondary)), answers]
+            .spacing(8)
+            .into(),
+        None => answers,
     };
-    content = content.push(Space::new().height(20)).push(buttons);
-    card(content.into())
+    tall_card(CARD_WIDTH, heading, says, buttons)
 }
 
 fn prompt_card<'a>(p: &'a StudioPrompt, value: &str, input: widget::Id) -> Element<'a, Message> {
@@ -1553,6 +1612,21 @@ pub(crate) mod testing {
         messages
     }
 
+    /// Fails where one of `labels` (a dialog's title, its buttons) is not in
+    /// view, whole, in the smallest window `view` may be shown in.
+    pub fn is_answered_in_the_smallest_window<M>(view: Element<'_, M>, labels: &[&str]) {
+        let size = crate::app::MIN_WINDOW_SIZE;
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, view);
+        for label in labels {
+            let found = ui.find(*label).expect(label);
+            let line = crate::ui::core::theme::type_scale::LINE;
+            assert!(found.bounds().height >= line, "{label}: {found:?}");
+            let seen = found.visible_bounds().unwrap_or_default();
+            let cut = found.bounds().size() - seen.size();
+            assert!(cut.width.max(cut.height) < 0.01, "{label}: {found:?}");
+        }
+    }
+
     fn headless() -> iced::Renderer {
         use iced::advanced::renderer::Headless;
         iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
@@ -2066,6 +2140,172 @@ mod tests {
         );
     }
 
+    /// What a repair of a library a page of which was lost asks: some of its
+    /// rows, a few audio files, and two songs of which there were two
+    /// versions, by names as long as many are.
+    fn repair_question() -> ConfirmDialog {
+        use crate::ui::settings::repair_words::{removal_body, removal_title};
+        use vocara_services::persistence::{Removed, Repairs};
+        use vocara_store::db::hold::Mended;
+
+        let songs = (1..=3).map(|n| {
+            format!("a clip of “Take {n}, second verse” of “Somewhere Over the Rainbow (piano)”")
+        });
+        let mut repairs = Repairs {
+            removed: [(Removed::Take, 3), (Removed::Clip, 5)].into(),
+            with_audio: 5,
+            bereft: 8,
+            named: songs.collect(),
+            ..Repairs::default()
+        };
+        repairs.loose.bytes = 41 << 20;
+        let file = |n: usize| PathBuf::from(format!("/library/assets/{n}.wav"));
+        repairs.loose.files = (0..8).map(file).collect();
+        let mended = Mended {
+            may_lack: true,
+            copy: Some("vocara-2026-12-25T10-00-00.db".into()),
+            older_versions: repairs.named.clone(),
+            put_back: repairs.named.clone(),
+        };
+        let (title, agree) = removal_title(&repairs);
+        ConfirmDialog::new(title)
+            .body(removal_body(&repairs, Some(&mended)))
+            .confirm_label(agree)
+            .shows(repairs.loose.files)
+            .icon(icons::Icon::Wrench)
+    }
+
+    /// The buttons of a question taller than the window had no room at all,
+    /// and only Escape answered it.
+    #[test]
+    fn a_dialog_is_answered_in_the_smallest_window_however_much_it_says() {
+        use testing::is_answered_in_the_smallest_window as answered;
+        let long = "Verse two, soft, from the evening it rained ".repeat(40);
+        let taken = [(long.clone(), format!("“{long}” is another’s"))];
+        let mut prompt = DialogState::new(StudioPrompt::new("Rename take").taken(taken));
+        prompt.update(Message::Input(long.clone()));
+        let mut technique = DialogState::new(NewTechniqueDialog::new().taken([long.clone()]));
+        technique.update(Message::Input(long.clone()));
+        let repair = repair_question();
+        let (title, agree) = (repair.title.clone(), repair.confirm_label.clone());
+        for (state, labels) in [
+            (
+                DialogState::new(repair),
+                vec![title.as_str(), SHOW_IN_FINDER, "Cancel", agree.as_str()],
+            ),
+            (
+                DialogState::new(ConfirmDialog::new("Delete?").body(long.repeat(9))),
+                vec!["Delete?", "Cancel", "Delete"],
+            ),
+            (prompt, vec!["Rename take", "Cancel", "Create"]),
+            (technique, vec!["New technique", "Cancel", "Create"]),
+            (
+                DialogState::new(RenameExampleDialog::new(&long)),
+                vec!["Rename example", "Cancel", "Save"],
+            ),
+        ] {
+            answered(state.view(), &labels);
+        }
+        let named = DialogState::new(ConfirmDialog::new(format!("Delete “{long}”?")).body(&long));
+        answered(named.view(), &["Cancel", "Delete"]);
+    }
+
+    #[test]
+    fn what_a_dialog_has_no_room_for_scrolls_between_its_title_and_its_buttons() {
+        use iced_test::selector::{Candidate, Target};
+
+        let size = crate::app::MIN_WINDOW_SIZE;
+        let question = repair_question();
+        let (title, agree) = (question.title.clone(), question.confirm_label.clone());
+        let state = DialogState::new(question);
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, state.view());
+        testing::show(&mut ui);
+        let says = |ui: &mut iced_test::Simulator<'_, Message>| {
+            let view = |candidate: Candidate<'_>| {
+                matches!(candidate, Candidate::Scrollable { .. }).then(|| Target::from(candidate))
+            };
+            match ui.find(view).expect("a scroll view") {
+                Target::Scrollable {
+                    bounds,
+                    content_bounds,
+                    translation,
+                    ..
+                } => (bounds, content_bounds.height, translation.y),
+                other => panic!("{other:?}"),
+            }
+        };
+        let (view, tall, at) = says(&mut ui);
+        assert!(at == 0.0 && tall > view.height, "{view:?} of {tall}");
+        let named = ui.find(title.as_str()).expect("the title").bounds();
+        let agreeing = ui.find(agree.as_str()).expect("the button").bounds();
+        // Under the title and the icon beside it.
+        assert_eq!(view.y, named.y + 28.0 + 8.0);
+        assert!(view.y + view.height + 20.0 <= agreeing.y, "{view:?}");
+        // As much of the window as there is, less the card's margin.
+        let lowest = agreeing.y + agreeing.height;
+        assert!(lowest > size.height - 24.0 - 20.0 - 16.0, "{lowest}");
+
+        ui.point_at(view.center());
+        let _ = ui.simulate([Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y: -100.0 },
+        })]);
+        let (_, _, at) = says(&mut ui);
+        assert_eq!(at, tall - view.height, "to its end");
+        ui.click(agree.as_str()).expect("the button");
+        assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Message::Confirm]);
+    }
+
+    /// One that fits is drawn as it was as a plain column on its card.
+    #[test]
+    fn a_dialog_that_fits_has_nothing_to_scroll() {
+        use crate::ui::core::widgets::animated::testing::Frames;
+        use iced::time::Instant;
+
+        let question = ConfirmDialog::new("Delete “Verse two”?")
+            .icon(icons::Icon::Wrench)
+            .body("It is deleted for good.\n\nIts notes go with it. ".repeat(9));
+        let plain = {
+            let says = text(question.body.clone().unwrap_or_default())
+                .size(type_scale::BODY)
+                .line_height(Pixels(18.0))
+                .color(Studio::TEXT_SECONDARY);
+            let badge = container(icons::icon(
+                icons::Icon::Wrench,
+                14.0,
+                Studio::ACCENT_BRIGHT,
+            ))
+            .center_x(28)
+            .center_y(28)
+            .style(|_| {
+                let fill = theme::alpha(Studio::ACCENT, 0.14);
+                theme::boxed(Some(fill), theme::radius::WELL, None)
+            });
+            let answers = super::buttons(
+                "Cancel",
+                Message::Cancel,
+                "Delete",
+                Some(Message::Confirm),
+                DialogButton::Destructive,
+            );
+            let content = iced::widget::column![
+                row![badge, Space::new().width(12), super::title(&question.title)]
+                    .align_y(Vertical::Top),
+                Space::new().height(8),
+                says,
+                Space::new().height(20),
+                answers,
+            ];
+            modal(card(content.into()), Fade::SHOWN, None)
+        };
+        let drawn = |view: Element<'_, Message>| {
+            let mut window = Frames::new(Size::new(960.0, 640.0));
+            window.frame(view, &[], Instant::now());
+            window.pixels().to_vec()
+        };
+        let as_it_was = drawn(plain);
+        assert!(drawn(DialogState::new(question.clone()).view()) == as_it_was);
+    }
+
     /// A height on the barrier below the window's title-bar band, whose
     /// primary presses are the window's (see [`barrier`]).
     const BELOW_BAND: f32 = crate::ui::core::widgets::toolbar::HEIGHT + 5.0;
@@ -2170,6 +2410,20 @@ mod tests {
         let state = DialogState::new(ask().shows(Vec::new()));
         let mut ui = iced_test::simulator(state.view());
         assert!(ui.find(SHOW_IN_FINDER).is_err());
+    }
+
+    #[test]
+    fn a_notice_that_offers_a_folder_opens_it_and_stays() {
+        let folder = PathBuf::from("/library");
+        let notice = ConfirmDialog::new("Your library is damaged").opens("Reveal", folder.clone());
+        let mut state = DialogState::new(notice);
+        let pressed = run(&mut state, |ui| {
+            ui.click("Reveal").expect("its button");
+        });
+        assert_eq!(pressed, [Message::Secondary]);
+        let step = state.step(Message::Secondary);
+        assert_eq!(step, DialogStep::OpenFolder(folder));
+        assert_eq!(state.update(Message::Secondary), None);
     }
 
     /// A question only its buttons answer: its cancel button is a "no", a
@@ -2311,6 +2565,9 @@ mod tests {
 
     /// Where the confirm dialog's Cancel and Delete are.
     fn buttons(state: &DialogState) -> (Point, Point) {
+        // Or another test loads them between two dialogs, and the same one
+        // is measured in two fonts.
+        crate::ui::core::widgets::studio_text::testing::load_fonts();
         let mut ui = iced_test::simulator(state.view());
         let mut at = |label: &str| ui.find(label).expect(label).bounds().center();
         (at("Cancel"), at("Delete"))

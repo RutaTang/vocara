@@ -1476,6 +1476,7 @@ fn an_in_tune_straight_take_reads_as_such() {
         "A3 – E5",
         "19 st",
         "Range",
+        "90% of singing",
         "In tune",
         "100%",
         "Register",

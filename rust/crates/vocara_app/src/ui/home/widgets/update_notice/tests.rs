@@ -317,6 +317,25 @@ fn the_fallback_says_why_this_copy_cannot_update_itself() {
     assert!(dialog_shows(&dialog, "Open download page"));
 }
 
+/// Its notes scroll in a box of their own, and what else it says where a long
+/// reason leaves no room for it.
+#[test]
+fn it_is_answered_in_the_smallest_window_however_much_it_says() {
+    use crate::ui::core::widgets::confirm_dialog::testing::is_answered_in_the_smallest_window;
+    let mut info = release(Some(&image()));
+    info.notes = "Takes are saved sooner.\n".repeat(90);
+    let title = format!("Vocara {} is available", info.version);
+    let fake = updates(false);
+    fake.updater.prepare();
+    let reason = "the image can\u{2019}t be opened ".repeat(60);
+    *fake.installer.fails_with.lock().unwrap() = Some(reason);
+    let mut dialog = UpdateDownloadDialog::new(info, fake.updater.clone());
+    dialog.update(DialogMessage::Confirm);
+    fake.settle();
+    let labels = [&title, "Later", "Open download page", "Try again"];
+    is_answered_in_the_smallest_window(dialog.view(), &labels);
+}
+
 #[test]
 fn the_url_wraps_in_its_well_inside_the_card() {
     // The 480-wide card centred in the 1024-wide window, 20 inside its

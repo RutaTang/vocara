@@ -235,6 +235,10 @@ comments) and the files named below; `LICENSE` is the upstream project's
   space or the last break between two words of a run before it: upstream
   wraps only between the words of one run, so that word stuck out of its
   line by all of its length.
+  And a word longer than its line, broken inside, keeps all of its letters
+  where its run reads the other way than its paragraph and has a word before
+  it (a link in a Hebrew note, after its first word): upstream leaves out
+  its first line's worth of letters (`src/shape.rs`, marked).
 
 Moving to a new cosmic-text release: carry the marked lines over (or drop
 the patch if upstream comes to take a face's variation coordinates and to

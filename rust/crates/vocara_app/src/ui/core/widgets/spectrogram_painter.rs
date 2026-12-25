@@ -22,6 +22,7 @@ use iced::{
 };
 
 use super::painter::{draw_dots, merged_dots, Dot, KeyedCache, Same};
+use crate::ui::core::scale_factor::scale_factor;
 use crate::ui::core::theme::{alpha, Studio};
 
 // ------------------------------------------------------------- model seam
@@ -278,24 +279,137 @@ pub fn decode_rgba_image(pixels: Vec<u8>, width: usize, height: usize) -> Handle
     Handle::from_rgba(width as u32, height as u32, pixels)
 }
 
+/// The frames of `s` a pixel of the screen may stand for without a sound
+/// being skipped. A renderer reads the two columns nearest to each pixel, and
+/// one as short as a click is loud in two frames in a row at least (their
+/// windows overlap by three quarters); in a long take's, each the loudest of
+/// several, it may be in one alone.
+fn frames_per_pixel(s: &dyn SpectrogramData) -> usize {
+    if s.loudest().is_empty() {
+        2
+    } else {
+        1
+    }
+}
+
+/// The bytes from which on `iced_wgpu` takes a few frames to have an image
+/// (`MAX_SYNC_SIZE` in its `image/cache.rs`); a smaller one it has at once.
+const LOADED_LATER: usize = 2 * 1024 * 1024;
+
+/// An image of a spectrogram's frames, and the same at ever smaller widths,
+/// for where it is drawn smaller than it is. Of an image several times as
+/// wide as its place a renderer skips most columns, and a 30 ms sound in a
+/// ten-minute take came and went with the width of the window. A column of a
+/// narrower image is the loudest of those it stands for, so one with no more
+/// columns than the pixels it is drawn on shows them all.
+#[derive(Debug, Clone)]
+pub struct ImageWidths {
+    /// The pixels of the screen from which on the full image skips nothing.
+    enough: usize,
+    /// The images and the columns of each: the full one, then of half as
+    /// many, and half of those, to a single one.
+    images: Arc<[(usize, Handle)]>,
+    /// The bytes of a column.
+    column: usize,
+}
+
+impl ImageWidths {
+    /// `px`, of `frames` frames of `s`, and what is narrower. The widths that
+    /// would do only where the full one does are left out.
+    fn new(px: Pixels8, frames: usize, s: &dyn SpectrogramData) -> Self {
+        let enough = frames.div_ceil(frames_per_pixel(s));
+        let column = px.height * 4;
+        let mut widths = vec![px];
+        let mut width = widths[0].width / 2;
+        while width > 0 && column > 0 {
+            if width + 1 < enough {
+                // Of one with a whole number of columns to each of its own,
+                // which holds the same shares: the narrowest is the quickest.
+                let whole = widths.iter().rfind(|px| px.width.is_multiple_of(width));
+                widths.push(narrowed(whole.unwrap_or(&widths[0]), width));
+            }
+            width /= 2;
+        }
+        let decode = |px: Pixels8| (px.width, decode_rgba_image(px.pixels, px.width, px.height));
+        Self {
+            enough,
+            images: widths.into_iter().map(decode).collect(),
+            column,
+        }
+    }
+
+    /// The image with all the columns there are.
+    pub fn full(&self) -> &Handle {
+        &self.images[0].1
+    }
+
+    /// Which of the images to draw on `across` pixels of the screen: the
+    /// widest that has none of its columns skipped there.
+    fn fitting(&self, across: f64) -> usize {
+        if across >= self.enough as f64 {
+            return 0;
+        }
+        self.images
+            .iter()
+            .position(|(columns, _)| *columns as f64 <= across)
+            .unwrap_or(self.images.len() - 1)
+    }
+
+    /// What to draw under the image `fitting`, the lowest first, until the
+    /// renderer has it: the next narrower one, which it has from just before
+    /// where the image grows, and one it has at once.
+    fn meanwhile(&self, fitting: usize) -> impl Iterator<Item = usize> {
+        let later = |i: usize| self.images[i].0 * self.column >= LOADED_LATER;
+        let at_once = (fitting..self.images.len()).find(|&i| !later(i));
+        let next = (later(fitting) && fitting + 1 < self.images.len()).then_some(fitting + 1);
+        let at_once = at_once.filter(|&i| i != fitting && Some(i) != next);
+        at_once.into_iter().chain(next)
+    }
+}
+
+/// `px` at `width` columns, fewer than it has: each the brightest of an equal
+/// share of them, row by row. Of two colours of the heat map the one with more
+/// red is the louder one's, and of two with as much red the one with more
+/// green.
+fn narrowed(px: &Pixels8, width: usize) -> Pixels8 {
+    let mut pixels = Vec::with_capacity(width * px.height * 4);
+    for row in px.pixels.as_chunks::<4>().0.chunks_exact(px.width) {
+        for c in 0..width {
+            let share = &row[c * px.width / width..(c + 1) * px.width / width];
+            let brightest = share.iter().map(|rgba| u32::from_be_bytes(*rgba)).max();
+            pixels.extend(brightest.unwrap_or(0).to_be_bytes());
+        }
+    }
+    Pixels8 {
+        pixels,
+        width,
+        height: px.height,
+    }
+}
+
 /// Renders a spectrogram to an image (low frequency at the bottom),
 /// auto-scaled to a 72 dB window below the peak, at most
-/// [`MAX_SPECTROGRAM_IMAGE_COLUMNS`] wide. An empty spectrogram (a
-/// not-yet-analysed or silent take) renders a 1 × 1 transparent placeholder.
-/// A colour lookup per bin per frame — ~12M for a 10-minute take — so call
-/// it off the UI thread.
-pub fn render_spectrogram_image(s: &dyn SpectrogramData) -> Handle {
-    if s.frames() == 0 || s.bins() == 0 {
-        return decode_rgba_image(Vec::new(), 0, 0);
-    }
-    let px = spectrogram_pixels(s, 72.0, MAX_SPECTROGRAM_IMAGE_COLUMNS);
-    decode_rgba_image(px.pixels, px.width, px.height)
+/// [`MAX_SPECTROGRAM_IMAGE_COLUMNS`] wide, and to the narrower ones it is
+/// drawn small from. An empty spectrogram (a not-yet-analysed or silent
+/// take) renders a 1 × 1 transparent placeholder. A colour lookup per bin per
+/// frame — ~12M for a 10-minute take — so call it off the UI thread.
+pub fn render_spectrogram_image(s: &dyn SpectrogramData) -> ImageWidths {
+    let px = if s.frames() == 0 || s.bins() == 0 {
+        Pixels8 {
+            pixels: Vec::new(),
+            width: 0,
+            height: 0,
+        }
+    } else {
+        spectrogram_pixels(s, 72.0, MAX_SPECTROGRAM_IMAGE_COLUMNS)
+    };
+    ImageWidths::new(px, s.frames(), s)
 }
 
 /// How many rendered take images the cache keeps its own handle on.
 const SPECTROGRAM_IMAGE_CACHE_SIZE: usize = 4;
 
-type SharedRender = Arc<OnceLock<Handle>>;
+type SharedRender = Arc<OnceLock<ImageWidths>>;
 
 /// The most recently requested renders, oldest first, keyed WEAKLY by
 /// spectrogram identity: the analysis cache owns a spectrogram's lifetime
@@ -305,22 +419,21 @@ type SharedRender = Arc<OnceLock<Handle>>;
 static RECENT_IMAGES: Mutex<Vec<(Weak<dyn SpectrogramData>, SharedRender)>> =
     Mutex::new(Vec::new());
 
-/// A handle on `s`'s rendered image (see [`render_spectrogram_image`]),
-/// shared with every other caller for the same spectrogram (analyses are
-/// never mutated; a new one is a new `Arc`): the dock tab and the take's
-/// inline lane show the same one, and switching tabs or folding a lane open
-/// does not render it again. Blocks while rendering, so call it off the UI
+/// `s`'s rendered image (see [`render_spectrogram_image`]), shared with every
+/// other caller for the same spectrogram (analyses are never mutated; a new
+/// one is a new `Arc`): the dock tab and the take's inline lane show the same
+/// one, and switching tabs or folding a lane open does not render it again. Blocks while rendering, so call it off the UI
 /// thread; concurrent callers for the same spectrogram wait for the one
 /// render. Handles already given out stay valid after the cache lets its own
 /// go.
-pub fn spectrogram_image_for<S: SpectrogramData + 'static>(s: &Arc<S>) -> Handle {
+pub fn spectrogram_image_for<S: SpectrogramData + 'static>(s: &Arc<S>) -> ImageWidths {
     let s: Arc<dyn SpectrogramData> = s.clone();
     cached_image(&s)
 }
 
 /// [`spectrogram_image_for`] on a type-erased spectrogram (the same
 /// allocation, so the same identity).
-fn cached_image(s: &Arc<dyn SpectrogramData>) -> Handle {
+fn cached_image(s: &Arc<dyn SpectrogramData>) -> ImageWidths {
     let shared = {
         let mut recent = RECENT_IMAGES.lock().unwrap_or_else(|e| e.into_inner());
         // A dead key cannot match: its address may be a new spectrogram's.
@@ -407,7 +520,7 @@ fn part_rect(
 #[derive(Default)]
 pub struct SpectrogramImage {
     spectrogram: Option<Arc<dyn SpectrogramData>>,
-    image: Option<Handle>,
+    image: Option<ImageWidths>,
     /// The parts drawn a column to each frame over the image, the newest
     /// last. The one before stays under it: a renderer may take a few frames
     /// to have the new one, and the part would blur for as long.
@@ -421,7 +534,7 @@ pub struct SpectrogramImage {
 struct Part {
     frames: Range<usize>,
     /// `None` where its render failed.
-    image: Option<Handle>,
+    image: Option<ImageWidths>,
 }
 
 /// A render [`SpectrogramImage::show`] or [`SpectrogramImage::show_part`]
@@ -439,7 +552,7 @@ pub struct RenderRequest {
 pub struct Rendered {
     generation: u64,
     part: Option<Range<usize>>,
-    image: Option<Handle>,
+    image: Option<ImageWidths>,
 }
 
 impl RenderRequest {
@@ -450,7 +563,7 @@ impl RenderRequest {
                 None => cached_image(&self.spectrogram),
                 Some(part) => {
                     let px = part_pixels(self.spectrogram.as_ref(), part.clone(), 72.0, usize::MAX);
-                    decode_rgba_image(px.pixels, px.width, px.height)
+                    ImageWidths::new(px, part.len(), self.spectrogram.as_ref())
                 }
             })
         })
@@ -577,7 +690,7 @@ impl SpectrogramImage {
 
     /// The image on screen, if its render has landed.
     pub fn image(&self) -> Option<&Handle> {
-        self.image.as_ref()
+        self.image.as_ref().map(ImageWidths::full)
     }
 
     /// The frames of the newest part that has a column to each.
@@ -611,8 +724,9 @@ impl SpectrogramImage {
 }
 
 struct SpectrogramImagePainter {
-    /// The images and the frames each is of, one over the other.
-    images: Vec<(Range<usize>, Handle)>,
+    /// The images and the frames each is of, one over the other: the whole,
+    /// then its parts.
+    images: Vec<(Range<usize>, ImageWidths)>,
     spectrogram: Arc<dyn SpectrogramData>,
     timeline_duration_ms: i64,
 }
@@ -629,13 +743,20 @@ impl<M> canvas::Program<M> for SpectrogramImagePainter {
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        for (part, image) in &self.images {
-            if let Some(dst) = part_rect(
+        for (i, (part, image)) in self.images.iter().enumerate() {
+            let Some(dst) = part_rect(
                 self.spectrogram.as_ref(),
                 part,
                 self.timeline_duration_ms,
                 bounds.size(),
-            ) {
+            ) else {
+                continue;
+            };
+            let fitting = image.fitting(f64::from(dst.width) * f64::from(scale_factor()));
+            // Under a part there is the whole.
+            let meanwhile = (i == 0).then(|| image.meanwhile(fitting));
+            for width in meanwhile.into_iter().flatten().chain([fitting]) {
+                let (_, image) = &image.images[width];
                 frame.draw_image(
                     dst,
                     canvas::Image::new(image.clone()).filter_method(FilterMethod::Linear),

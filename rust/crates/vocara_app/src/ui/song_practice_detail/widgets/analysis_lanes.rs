@@ -76,7 +76,7 @@ use super::pitch_lane::{lane_visible_frames, pitch_lane, LANE_MARGIN_PX, PITCH_L
 use super::track_row::TRACK_HEADER_W;
 use super::voiceprint_view::no_analysis_hint;
 use crate::ui::core::icons::{self, Icon};
-use crate::ui::core::theme::{alpha, boxed, fill, font, type_scale, Studio};
+use crate::ui::core::theme::{alpha, boxed, faded, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::controls::{tab, tab_strip, view_toggle, TabSize};
 use crate::ui::core::widgets::fading_scrollbar::{self, scrollable};
 use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};
@@ -1984,9 +1984,9 @@ impl MarkerStyle {
     /// library, which is not the technique a newer one of its name is.
     pub fn faint(self) -> MarkerStyle {
         MarkerStyle {
-            icon_color: alpha(self.icon_color, 0.45),
-            fill: alpha(self.fill, 0.45),
-            border: alpha(self.border, 0.45),
+            icon_color: faded(self.icon_color, 0.45),
+            fill: faded(self.fill, 0.45),
+            border: faded(self.border, 0.45),
             label_color: Studio::TEXT_FAINT,
             ..self
         }

@@ -1,6 +1,8 @@
 //! What is said where something is wrong with the library: at launch, and with
 //! what couldn't be saved.
 
+use std::path::Path;
+
 use vocara_services::persistence::LibraryTrouble;
 use vocara_store::error::Unwritable;
 
@@ -9,8 +11,24 @@ use super::fatal_open_screen::REVEAL_LIBRARY;
 use crate::ui::home::widgets::update_notice::human_size;
 use crate::ui::settings::repair_words::{first_few, mended_words, TO_GO_BACK};
 
-/// The notice at launch over a library that opened with [trouble].
-pub fn trouble_notice(trouble: &LibraryTrouble) -> ConfirmDialog {
+/// Whether what ends [trouble] is "Repair library", in Settings.
+pub fn repair_ends(trouble: &LibraryTrouble) -> bool {
+    match trouble {
+        LibraryTrouble::Changed(_) | LibraryTrouble::Held | LibraryTrouble::WasDamaged(_) => true,
+        LibraryTrouble::Unwritable(_)
+        | LibraryTrouble::Damaged
+        | LibraryTrouble::NoRoomToMend { .. }
+        | LibraryTrouble::InUse => false,
+    }
+}
+
+/// The way there.
+pub const OPEN_SETTINGS: &str = "Open Settings";
+
+/// The notice at launch over the library in [folder], which opened with
+/// [trouble]. What it advises is its confirm button: Settings, where
+/// [`repair_ends`] it, or the folder.
+pub fn trouble_notice(trouble: &LibraryTrouble, folder: &Path) -> ConfirmDialog {
     let (title, body) = match trouble {
         LibraryTrouble::Unwritable(why) => (
             "Vocara can\u{2019}t save anything",
@@ -92,11 +110,16 @@ pub fn trouble_notice(trouble: &LibraryTrouble) -> ConfirmDialog {
             )
         }
     };
-    ConfirmDialog::new(title)
+    let notice = ConfirmDialog::new(title)
         .body(body)
-        .confirm_label(REVEAL_LIBRARY)
         .cancel_label("Close")
-        .harmless()
+        .harmless();
+    match repair_ends(trouble) {
+        true => notice
+            .confirm_label(OPEN_SETTINGS)
+            .opens(REVEAL_LIBRARY, folder.to_path_buf()),
+        false => notice.confirm_label(REVEAL_LIBRARY),
+    }
 }
 
 /// Why, as one sentence.
@@ -124,10 +147,37 @@ mod tests {
     use super::*;
 
     fn said(trouble: &LibraryTrouble) -> (String, String) {
-        let notice = trouble_notice(trouble);
-        assert_eq!(notice.confirm_label, REVEAL_LIBRARY);
+        let folder = Path::new("/library");
+        let notice = trouble_notice(trouble, folder);
         assert!(!notice.destructive);
-        (notice.title, notice.body.expect("what is wrong"))
+        let body = notice.body.expect("what is wrong");
+        // The folder was the one way it offered, whatever it advised.
+        let (advised, aside) = match body.contains("Repair library in Settings") {
+            true => (OPEN_SETTINGS, Some((REVEAL_LIBRARY, folder.to_path_buf()))),
+            false => (REVEAL_LIBRARY, None),
+        };
+        assert_eq!((&*notice.confirm_label, notice.folder), (advised, aside));
+        (notice.title, body)
+    }
+
+    /// Its three buttons are on one line inside the card, none cut.
+    #[test]
+    fn a_notice_that_leads_to_settings_has_room_for_the_folder_too() {
+        use crate::ui::core::widgets::confirm_dialog::{DialogState, CARD_WIDTH};
+        crate::ui::core::widgets::studio_text::testing::load_fonts();
+        let notice = trouble_notice(&LibraryTrouble::Held, Path::new("/library"));
+        let state = DialogState::new(notice);
+        let size = crate::app::MIN_WINDOW_SIZE;
+        let settings = iced::Settings::default();
+        let mut ui = iced_test::Simulator::with_size(settings, size, state.view());
+        let mut right = (size.width - CARD_WIDTH) / 2.0 + 20.0;
+        for label in [REVEAL_LIBRARY, "Close", OPEN_SETTINGS] {
+            let bounds = ui.find(label).expect(label).bounds();
+            assert!(bounds.x >= right + 12.0, "{label} at {bounds:?} of {right}");
+            assert_eq!(bounds.height, 16.0, "{label}");
+            right = bounds.x + bounds.width + 12.0;
+        }
+        assert!(right <= (size.width + CARD_WIDTH) / 2.0 - 20.0, "{right}");
     }
 
     // Whoever restores a backup over the library loses what they made since.

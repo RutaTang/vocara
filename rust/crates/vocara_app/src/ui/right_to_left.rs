@@ -16,6 +16,7 @@ use iced::widget::canvas::Program;
 use iced::widget::{canvas, container, Space};
 use iced::{mouse, Color, Element, Length, Pixels, Point, Rectangle, Renderer, Size, Theme};
 
+use super::random_pages::Random;
 use crate::ui::core::text;
 use crate::ui::core::text::{isolated, with_names_isolated, without_isolates};
 use crate::ui::core::theme::font;
@@ -352,6 +353,181 @@ fn a_line_of_both_directions_wraps_between_its_words_inside_its_room() {
             }
         }
     }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// A word longer than its room is broken inside, wherever it stands: after
+/// another word of its own direction in a paragraph of the other one, such as
+/// a link's after its first in a Hebrew note, its first line was left out.
+#[test]
+fn a_long_word_among_words_of_the_other_direction_loses_no_letter() {
+    use crate::ui::core::widgets::studio_text::{lay_out, Spec};
+    use iced::advanced::graphics::text::cosmic_text::Buffer;
+    use iced::advanced::graphics::text::{font_system, Editor};
+    use iced::advanced::text::editor::Editor as _;
+    use iced::advanced::text::highlighter::PlainText;
+    use iced::advanced::text::Wrapping;
+
+    const NOTES: [&str; 6] = [
+        "Words: https://docs.google.com/document/d/1A2b3C4d5E6f7G8h9I0jKlMnOpQrStUvWx/edit",
+        "מילים: https://docs.google.com/document/d/1A2b3C4d5E6f7G8h9I0jKlMnOpQrStUvWx/edit",
+        "كلمات https://docs.google.com/document/d/1A2b3C4d5E6f7G8h9I0jKlMnOpQrStUvWx/edit",
+        "לשמוע takes/Take-12-second-verse-soft-with-reverb-and-delay.wav לפני השיעור",
+        "كلمات my long_name_of_a_recording_that_never_ends_anywhere الليلة",
+        "Hum אהבה-ארוכה-מאוד-על-הלילה-והים-והעיר-הישנה-שלנו-ושלהם",
+    ];
+    /// What is wrong with the lines of `content` in a room `width` wide.
+    fn wrong(content: &str, buffer: &Buffer, width: f32) -> Option<String> {
+        // The space a line ends in may have no room, and moves the line along
+        // by as much where the paragraph reads from the right.
+        const SPACE: f32 = 4.0;
+        let mut laid = vec![0; content.len()];
+        let mut outside = String::new();
+        for run in buffer.layout_runs() {
+            for glyph in run.glyphs {
+                let letters = &content[glyph.start..glyph.end];
+                let within = glyph.x > -0.01 && glyph.x + glyph.w < width + SPACE;
+                if !within && !letters.trim().is_empty() {
+                    outside.push_str(letters);
+                }
+                laid[glyph.start..glyph.end]
+                    .iter_mut()
+                    .for_each(|n| *n += 1);
+            }
+        }
+        let missing: String = content
+            .char_indices()
+            .filter(|(at, letter)| laid[*at] != 1 && !letter.is_whitespace())
+            .map(|(_, letter)| letter)
+            .collect();
+        (!outside.is_empty() || !missing.is_empty())
+            .then(|| format!("{content:?} in {width}: without {missing:?}, {outside:?} outside"))
+    }
+
+    // The app's fonts.
+    let _ = Frames::in_software(WINDOW);
+    let mut found = Vec::new();
+    for content in NOTES {
+        for width in 100..=440 {
+            let width = width as f32;
+            // On its card.
+            for wrapping in [Wrapping::WordOrGlyph, Wrapping::Glyph] {
+                let spec = Spec {
+                    content,
+                    size: 12.0,
+                    line_height: 18.0,
+                    font: font::REGULAR,
+                    align_x: Alignment::Default,
+                    wrapping,
+                    letter_spacing: 0.0,
+                    tabular: false,
+                    max_lines: None,
+                };
+                let mut fonts = font_system().write().expect("the font system");
+                let laid = lay_out(fonts.raw(), &spec, Size::new(width, 900.0));
+                found.extend(wrong(content, &laid.buffer, width));
+            }
+            // In the note editor's field.
+            let mut editor = Editor::with_text(content);
+            editor.update(
+                Size::new(width, 900.0),
+                font::REGULAR,
+                Pixels(12.0),
+                Pixels(18.0).into(),
+                Wrapping::WordOrGlyph,
+                &mut PlainText,
+            );
+            found.extend(wrong(content, editor.buffer(), width));
+        }
+    }
+    assert!(found.is_empty(), "{}\n{}", found.len(), found.join("\n"));
+}
+
+/// Random words, spaces and signs of both directions, wrapped at random
+/// widths in every way there is: each letter is laid out, and the lines
+/// follow one another in the text.
+#[test]
+fn random_lines_of_both_directions_wrap_whole() {
+    use iced::advanced::graphics::text::cosmic_text::{
+        Attrs, Buffer, Family, Metrics, Shaping, Wrap,
+    };
+    use iced::advanced::graphics::text::font_system;
+
+    const PARTS: [&str; 28] = [
+        "Take",
+        "two",
+        " ",
+        " ",
+        " ",
+        "  ",
+        "שיר",
+        "א",
+        "מרחבא",
+        "مرحبا",
+        "(",
+        ")",
+        "“",
+        "”",
+        "12",
+        "3.5",
+        ",",
+        ".",
+        "-",
+        "—",
+        "🎵",
+        "\t",
+        "\u{200f}",
+        "a",
+        "supercalifragilistic",
+        "été",
+        "/",
+        ":",
+    ];
+    // The app's fonts.
+    let _ = Frames::in_software(WINDOW);
+    let mut held = font_system().write().expect("the font system");
+    let fonts = held.raw();
+    let mut random = Random::new(19);
+    let mut wrong = Vec::new();
+    for _ in 0..5_000 {
+        let text: String = (0..=random.below(12))
+            .map(|_| PARTS[random.below(PARTS.len())])
+            .collect();
+        let wrap = [Wrap::Word, Wrap::WordOrGlyph, Wrap::Glyph][random.below(3)];
+        let width = 5.0 + random.below(260) as f32;
+        let size = 11.0 + random.below(6) as f32;
+        let mut buffer = Buffer::new(fonts, Metrics::new(size, size * 1.4));
+        buffer.set_wrap(fonts, wrap);
+        buffer.set_size(fonts, Some(width), None);
+        let attrs = Attrs::new().family(Family::Name("Inter"));
+        buffer.set_text(fonts, &text, &attrs, Shaping::Advanced, None);
+        buffer.shape_until_scroll(fonts, false);
+        let mut laid = vec![false; text.len()];
+        let mut end = 0;
+        let mut in_order = true;
+        for run in buffer.layout_runs() {
+            for glyph in run.glyphs {
+                laid[glyph.start..glyph.end].fill(true);
+            }
+            let from = run.glyphs.iter().map(|glyph| glyph.start).min();
+            in_order &= from.is_none_or(|from| from >= end);
+            end = run
+                .glyphs
+                .iter()
+                .map(|glyph| glyph.end)
+                .fold(end, usize::max);
+        }
+        let blank = |letter: char| letter.is_whitespace() || letter == '\u{200f}';
+        let lost: String = text
+            .char_indices()
+            .filter(|(at, letter)| !laid[*at] && !blank(*letter))
+            .map(|(_, letter)| letter)
+            .collect();
+        if !lost.is_empty() || !in_order {
+            wrong.push(format!("{wrap:?} in {width}: {text:?} without {lost:?}"));
+        }
+    }
+    drop(held);
     assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
 }
 
