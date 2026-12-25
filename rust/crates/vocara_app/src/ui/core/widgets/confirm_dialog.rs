@@ -65,7 +65,7 @@ use super::focus_traversal::focus_scope;
 use super::gesture::{any_tap_event, tap_time, AnyTap, DOUBLE_TAP_TIMEOUT};
 use super::last_press::{self, pressed, Pointer, Settle, Shown};
 use super::material_tooltip::name_tooltip;
-use super::studio_text::studio_text;
+use super::studio_text::{quoted, studio_text};
 use super::toolbar::{is_band_press, let_band_press_through, window_backdrop};
 use super::wrap::Wrap;
 use crate::ui::core::icons::{self, Icon};
@@ -79,7 +79,8 @@ use crate::ui::technique_library::widgets::technique_dialogs::NewTechniqueDialog
 /// `showConfirmDialog(title: ..., body: ..., ...)`. Defaults as in Dart:
 /// "Delete" / "Cancel", destructive (a red confirm button), no icon. The
 /// title is held to two lines so a long song name can't blow up the
-/// dialog; an optional icon renders in an accent-tinted badge before it.
+/// dialog, cut inside the name so the question stays whole ([`title`]); an
+/// optional icon renders in an accent-tinted badge before it.
 /// Drawn as `DESIGN.md`'s dialogs: a 13 px semibold title, a 12 px
 /// `TEXT_SECONDARY` body, the buttons right-aligned (secondary, then the
 /// primary or destructive one).
@@ -514,16 +515,23 @@ pub fn card<'a, M: 'a>(content: Element<'a, M>) -> Element<'a, M> {
     .into()
 }
 
-/// A dialog's title: 13 px semibold `TEXT_PRIMARY`.
+/// A dialog's title: 13 px semibold `TEXT_PRIMARY`, two lines at most. The
+/// name it quotes ("Delete “Verse two”?") is cut in its middle where it is
+/// too long for them, and then reads whole in a tooltip, as every long name
+/// does: cut at its end, the question lost its "?", the name its number, and
+/// a marker's removal its time.
 pub fn title<'a, M: 'a>(text: &'a str) -> Element<'a, M> {
-    studio_text(text)
+    let title = studio_text(text)
         .size(type_scale::TITLE)
         .font(font::SEMIBOLD)
         .line_height(Pixels(18.0))
         .color(Studio::TEXT_PRIMARY)
         .width(Length::Fill)
-        .ellipsis(2)
-        .into()
+        .ellipsis_quoted(2);
+    match quoted(text) {
+        Some(name) => name_tooltip(title, &text[name]),
+        None => title.into(),
+    }
 }
 
 /// A field's label: sentence case, 11 px `TEXT_SECONDARY`.
@@ -570,7 +578,6 @@ fn confirm_card(d: &ConfirmDialog) -> Element<'_, Message> {
         );
         heading = heading.push(Space::new().width(12));
     }
-    // Two lines at most, the second ellipsized past them.
     heading = heading.push(title(d.title.as_str()));
     let mut content = column![heading];
     if let Some(body) = &d.body {
@@ -3590,37 +3597,61 @@ mod tests {
         );
     }
 
+    /// Cut at its end, a title with a long name lost the name's number, its
+    /// closing quote and the "?", and a marker's removal its time.
     #[test]
-    fn a_long_title_wraps_to_two_lines_the_second_ellipsized() {
+    fn a_long_name_is_cut_inside_a_titles_quotes_and_the_question_stays_whole() {
         use iced_test::selector::Candidate;
 
         crate::ui::core::widgets::studio_text::testing::load_fonts();
-        let title = "Delete the take “Verse two, third pass, with the harmony \
-                     line, the ad-libs, the breath before the bridge and the \
-                     long held note at its end” and every clip recorded into it?";
-        let state = DialogState::new(ConfirmDialog::new(title).body("This cannot be undone."));
+        let words = "Verse two, third pass, with the harmony line, the ad-libs, the breath \
+                     before the bridge and the held note, take 12";
+        let word = "Verse".repeat(30);
+        let characters = "\u{60c5}\u{6b4c}".repeat(60);
+        for (before, name, after) in [
+            ("Delete ", words, "?"),
+            ("Remove ", words, " from 0:12 to 1:15?"),
+            ("Delete ", word.as_str(), "?"),
+            ("Delete ", characters.as_str(), "?"),
+        ] {
+            let title = format!("{before}\u{201c}{name}\u{201d}{after}");
+            let state = DialogState::new(ConfirmDialog::new(title.as_str()));
+            let mut ui = iced_test::simulator(state.view());
+            // Found by its full text, as a Flutter finder reads
+            // `Text.data`: two lines (13 px on an 18 px line, a pixel or so
+            // more where a line has another script's font).
+            let full = ui.find(title.as_str()).expect("the title").bounds();
+            assert!((36.0..45.0).contains(&full.height), "{full:?}");
+            let shown = ui
+                .find(|candidate: Candidate<'_>| match candidate {
+                    Candidate::Text { content, .. } if content.contains('\u{2026}') => {
+                        Some(content.to_string())
+                    }
+                    _ => None,
+                })
+                .expect("the cut title");
+            let (head, tail) = shown.split_once('\u{2026}').expect("cut once");
+            let opening = format!(
+                "{before}\u{201c}{}",
+                &name[..name.char_indices().nth(5).unwrap().0]
+            );
+            assert!(head.starts_with(&opening), "{shown}");
+            assert!(tail.ends_with(&format!("\u{201d}{after}")), "{shown}");
+            assert!(title.starts_with(head) && title.ends_with(tail), "{shown}");
+            if name == words {
+                assert!(
+                    tail.ends_with(&format!("take 12\u{201d}{after}")),
+                    "{shown}"
+                );
+            }
+            // Both lines are used: more of the name than one would hold.
+            assert!(shown.len() > title.len() / 3, "{shown}");
+        }
+        // A name that fits shows whole, on one line.
+        let state = DialogState::new(ConfirmDialog::new("Delete \u{201c}Verse\u{201d}?"));
         let mut ui = iced_test::simulator(state.view());
-        // Found by its full text, as a Flutter finder reads `Text.data`...
-        let full = ui.find(title).expect("the title").bounds();
-        // ...it shows two lines (13 px on an 18 px line), the second
-        // ending in "…".
-        assert!((full.height - 2.0 * 18.0).abs() < 0.01, "{full:?}");
-        let shown = ui
-            .find(|candidate: Candidate<'_>| match candidate {
-                Candidate::Text { content, .. } if content.ends_with('\u{2026}') => {
-                    Some(content.to_string())
-                }
-                _ => None,
-            })
-            .expect("the cut title");
-        let lines: Vec<&str> = shown.lines().collect();
-        assert_eq!(lines.len(), 2, "{shown:?}");
-        assert!(title.starts_with(lines[0]));
-        // The short title of the other tests shows whole, on one line.
-        let state = DialogState::new(ConfirmDialog::new("Delete?"));
-        let mut ui = iced_test::simulator(state.view());
-        let short = ui.find("Delete?").expect("the title").bounds();
-        assert!((short.height - 18.0).abs() < 0.01, "{short:?}");
+        let short = ui.find("Delete \u{201c}Verse\u{201d}?").expect("the title");
+        assert!((short.bounds().height - 18.0).abs() < 0.01, "{short:?}");
     }
 
     #[test]

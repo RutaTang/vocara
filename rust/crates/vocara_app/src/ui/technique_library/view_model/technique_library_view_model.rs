@@ -28,7 +28,7 @@ use vocara_model::models::technique::Technique;
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::dart_string;
 use vocara_model::util::id::new_id;
-use vocara_model::util::name::{one_line, same_name, NameOrder};
+use vocara_model::util::name::{one_line, same_name, NameOrder, Search};
 use vocara_services::audio_file_service::AudioFileError;
 use vocara_services::technique_media_service::TechniqueMediaFiles;
 use vocara_store::repositories::TechniqueRepository;
@@ -481,9 +481,10 @@ impl TechniqueLibraryViewModel {
         self.all.iter().filter(|t| t.tags.is_empty()).count()
     }
 
-    /// Techniques matching the active tag filter and search query.
+    /// Techniques matching the active tag filter and search query
+    /// ([`Search`]: their name, summary, an alias or a tag).
     pub fn filtered(&self) -> Vec<&Technique> {
-        let q = fold(dart_string::trim(&self.query));
+        let search = Search::of(&self.query);
         let active_lower = self.active_tag.as_deref().map(fold);
         let matches_tag = |t: &Technique| match self.active_tag.as_deref() {
             None => true,
@@ -491,11 +492,10 @@ impl TechniqueLibraryViewModel {
             Some(_) => t.tags.iter().any(|tag| Some(fold(tag)) == active_lower),
         };
         let matches_query = |t: &Technique| {
-            q.is_empty()
-                || fold(&t.name).contains(&q)
-                || fold(&t.summary).contains(&q)
-                || t.aliases.iter().any(|a| fold(a).contains(&q))
-                || t.tags.iter().any(|tag| fold(tag).contains(&q))
+            search.finds(&t.name)
+                || search.finds(&t.summary)
+                || t.aliases.iter().any(|a| search.finds(a))
+                || t.tags.iter().any(|tag| search.finds(tag))
         };
         self.all
             .iter()

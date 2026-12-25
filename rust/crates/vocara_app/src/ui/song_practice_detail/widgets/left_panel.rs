@@ -770,7 +770,7 @@ pub fn quality_warning(m: &VoiceMetrics) -> Option<String> {
         ))
     } else if m.is_low_snr() {
         Some(format!(
-            "Low SNR ({} dB) — record closer to the mic / quieter.",
+            "Low SNR ({} dB) — record closer to the mic or in a quieter room.",
             minus_sign(round_to_i64(m.snr_db).to_string())
         ))
     } else {

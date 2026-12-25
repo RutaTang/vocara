@@ -1180,8 +1180,8 @@ fn snack_message(event: SnackEvent) -> Message {
 }
 
 /// The failure toast: the shared floating snack bar
-/// (`snack::floating_bar`, set 16 in from the page's edges at its bottom by
-/// the queue). (The app draws it too, once the page has handed it over.)
+/// (`snack::floating_bar`, centred at the page's bottom by the queue).
+/// (The app draws it too, once the page has handed it over.)
 fn snack_bar(message: &str) -> Element<'_, Infallible> {
     crate::ui::snack::floating_bar(message)
 }

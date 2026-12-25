@@ -1353,12 +1353,16 @@ impl MixerController {
         }
         // Another bus's name, refused: the output and send menus list buses
         // by name alone (the rename dialog refuses it too; another device
-        // may have brought it since).
-        if let Some(other) = practice
+        // may have brought it since). A name kept is not checked: two
+        // devices can each have made one of it.
+        let kept = practice
+            .bus_by_id(Some(bus_id))
+            .is_some_and(|b| same_name(&b.name, &trimmed));
+        let other = practice
             .fx_buses
             .iter()
-            .find(|b| b.id != bus_id && same_name(&b.name, &trimmed))
-        {
+            .find(|b| b.id != bus_id && same_name(&b.name, &trimmed));
+        if let Some(other) = other.filter(|_| !kept) {
             let message = bus_name_taken(&other.name);
             host.toast(&message);
             return None;

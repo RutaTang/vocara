@@ -197,6 +197,27 @@ fn the_library_opens_a_technique_and_back_returns_to_it() {
     assert_eq!(technique(&app).1.technique_id, id);
 }
 
+// A card menu's Edit… opens the technique on its edit form, as its page's
+// Edit would, its Cancel leaving the page read; one that is gone has
+// nothing to edit.
+#[test]
+fn a_technique_opened_to_edit_shows_its_form_once_loaded() {
+    let (library, id) = seeded();
+    let edit = Route::TechniqueEdit { id: id.clone() };
+    let mut app = boot(library.clone(), &edit.location());
+    assert_eq!(app.routes(), [Some(Route::Technique { id: id.clone() })]);
+    assert!(technique(&app).1.editing());
+    assert!(shows(&app, EDIT_TITLE) && shows(&app, "Save"));
+    click(&mut app, "Cancel");
+    assert!(!technique(&app).1.editing());
+    assert!(shows(&app, "Edit") && shows(&app, "Twang"));
+
+    let gone = Route::TechniqueEdit { id: "gone".into() };
+    let app = boot(library, &gone.location());
+    assert!(!technique(&app).1.editing());
+    assert!(shows(&app, NOT_LOADED));
+}
+
 // A deep link (`VOCARA_START=/techniques/<id>`) opens the technique as the
 // root of the stack; its back chevron lands on the library
 // (deep_link_back_test: 'a deep-linked technique: the back chevron lands on
@@ -542,6 +563,15 @@ fn a_dropped_wav_example_is_saved_with_the_technique() {
     // Once imported, the add zone goes dense — the clip is staged.
     assert!(shows(&app, ADD_ANOTHER), "the dropped clip is staged");
     assert!(shows(&app, "example"), "named after its file");
+    // Removing it now is final: Cancel would not bring it back.
+    click(&mut app, &char::from(Icon::Trash2).to_string());
+    assert!(shows(
+        &app,
+        "This removes the example, which hasn\u{2019}t been saved yet. This cannot be undone."
+    ));
+    // The dialog's, after the edit form's own.
+    click_nth(&mut app, "Cancel", 1);
+    assert!(shows(&app, "example"), "kept");
 
     click(&mut app, "Save");
     assert!(shows(&app, "Edit"), "save returns to view mode");

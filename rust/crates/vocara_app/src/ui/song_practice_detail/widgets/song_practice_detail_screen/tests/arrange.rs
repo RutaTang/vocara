@@ -172,7 +172,7 @@ fn a_takes_rename_and_delete_say_take_and_the_backings_say_track() {
     };
     assert_eq!(
         delete.body.as_deref(),
-        Some("This removes the take and its audio.")
+        Some("This removes the take and its audio. This cannot be undone.")
     );
     let Dialog::Prompt(rename) = asked(&mut h, "acc", TrackAction::Rename) else {
         panic!("a prompt");
@@ -187,8 +187,33 @@ fn a_takes_rename_and_delete_say_take_and_the_backings_say_track() {
     // A backing has no notes to lose.
     assert_eq!(
         delete.body.as_deref(),
-        Some("This removes the track and its audio file.")
+        Some("This removes the track and its audio file. This cannot be undone.")
     );
+}
+
+// Extracting over an imported backing deletes it: its question says that
+// this cannot be undone, as a delete's does; a first extraction, which
+// replaces nothing, says no such thing.
+#[test]
+fn extracting_over_an_imported_backing_says_it_cannot_be_undone() {
+    for imported in [false, true] {
+        let mut p = practice(vec![]);
+        p.reference = Some(Arc::new(AudioTrack {
+            id: "ref".into(),
+            kind: AudioTrackKind::Reference,
+            ..backing()
+        }));
+        p.accompaniment = imported.then(|| Arc::new(backing()));
+        let mut h = Harness::open(Setup {
+            practice: p,
+            ..Setup::default()
+        });
+        let Dialog::Confirm(extract) = asked(&mut h, "ref", TrackAction::Separate) else {
+            panic!("a confirmation");
+        };
+        assert_eq!(extract.title, "Extract the backing?");
+        assert_eq!(super::says_no_undo(&extract), imported);
+    }
 }
 
 // The interpretation pop-up opened at the press: clicked at the button's
@@ -546,6 +571,82 @@ fn a_name_dialog_refuses_another_interpretations_or_buss_name() {
         panic!("a prompt");
     };
     assert_eq!(rename.refusal("Take 1"), None, "takes may share a name");
+}
+
+// Another device can bring an interpretation, or a bus, of a name one here
+// has. Renaming either opened its dialog refusing the name it had, in red,
+// before anything was typed. It opens with nothing to say, its name may
+// stay, and any other's is still refused.
+#[test]
+fn renaming_one_of_two_named_alike_opens_with_nothing_to_say() {
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.versions = vec![
+        Arc::new(TakeVersion::new("v1", "Soft", at())),
+        Arc::new(TakeVersion::new("v2", "Belted", at())),
+        Arc::new(TakeVersion::new("v3", "Soft", at())),
+    ];
+    let bus = |id: &str, name: &str| Arc::new(FxBus::new(id, name, TrackFx::flat()));
+    p.fx_buses = vec![bus("a", "Verb"), bus("b", "Hall"), bus("c", "verb")];
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    let prompt = |h: &Harness| {
+        let Dialog::Prompt(prompt) = h.dialog() else {
+            panic!("a prompt");
+        };
+        prompt.clone()
+    };
+    h.click("Soft");
+    h.send(Message::InterpretationMenu(InterpretationAction::Rename));
+    assert_eq!(prompt(&h).initial.as_deref(), Some("Soft"));
+    assert_eq!(prompt(&h).refusal("Soft"), None, "the name it has");
+    assert!(prompt(&h).refusal("Belted").is_some());
+    // Renamed to the name it has: nothing to say then either.
+    h.answer(DialogResult::Text(Some("Soft".into())));
+    h.settle();
+    assert!(h.dialog.is_none(), "not asked again");
+    assert_eq!(h.screen.snack(), None);
+
+    h.send(Message::RenameBus("c".into()));
+    assert_eq!(prompt(&h).refusal("verb"), None, "the name it has");
+    assert!(prompt(&h).refusal("Hall").is_some());
+}
+
+// Closed, the button read "Soft" whichever of the two was on: its tooltip
+// says which, as the menu does. One of a name of its own has no tip.
+#[test]
+fn the_button_of_an_interpretation_another_is_named_as_says_which_it_is() {
+    use crate::ui::core::widgets::material_tooltip::testing::{shows_tip, tip_reads};
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.versions = vec![
+        Arc::new(TakeVersion::new("v1", "Soft", at())),
+        Arc::new(TakeVersion::new("v2", "Belted", at())),
+        Arc::new(TakeVersion::new("v3", "Soft", at())),
+    ];
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    let date =
+        crate::ui::home::widgets::practice_project_card::relative_date(&at(), &DateTime::now());
+    for (on, takes) in [("v1", "1 take"), ("v3", "No takes")] {
+        h.click(&h.practice().active_version().expect("one").name.clone());
+        h.send(Message::InterpretationMenu(
+            InterpretationAction::SetActive(on.into()),
+        ));
+        h.settle();
+        let button = h.find("Soft").expect("the button").bounds().center();
+        let tip = format!("Soft \u{b7} {takes} \u{b7} {date}, 12:00 AM");
+        assert!(tip_reads(h.size, button, h.screen.view(), &tip), "{tip}");
+    }
+    h.click("Soft");
+    h.send(Message::InterpretationMenu(
+        InterpretationAction::SetActive("v2".into()),
+    ));
+    h.settle();
+    let button = h.find("Belted").expect("the button").bounds().center();
+    assert!(!shows_tip(h.size, button, || h.screen.view()));
 }
 
 // A name dialog holds the names taken as it opens. One another device brings
@@ -1201,11 +1302,14 @@ fn the_delete_clip_question_counts_the_notes_and_markers_the_clip_owns() {
     };
     let a = asked("a");
     assert!(
-        a.ends_with(", its audio file, its 1 note and 1 technique marker."),
+        a.ends_with(", its audio file, its 1 note and 1 technique marker. This cannot be undone."),
         "{a}"
     );
     let b = asked("b");
-    assert!(b.ends_with(", its audio file and its 2 notes."), "{b}");
+    assert!(
+        b.ends_with(", its audio file and its 2 notes. This cannot be undone."),
+        "{b}"
+    );
 }
 
 // A delete's question listed what goes with two "and"s: "…, its audio file
@@ -1270,7 +1374,7 @@ fn a_delete_question_lists_what_goes_with_one_and() {
     for (audio, notes, markers, listed) in cases {
         assert_eq!(
             removes(clip, audio, notes, markers),
-            format!("This removes {listed}."),
+            format!("This removes {listed}. This cannot be undone."),
             "{audio:?} {notes} {markers}"
         );
     }
@@ -1315,7 +1419,10 @@ fn the_delete_take_question_counts_the_notes_and_markers_that_go() {
     };
     assert_eq!(
         delete.body.as_deref(),
-        Some("This removes the take, its audio, its 33 notes and 5 technique markers.")
+        Some(
+            "This removes the take, its audio, its 33 notes and 5 technique markers. This \
+             cannot be undone."
+        )
     );
     // A take with no clip has no audio to lose.
     let Dialog::Confirm(delete) = asked(&mut h, "t2", TrackAction::Delete) else {
@@ -1323,7 +1430,7 @@ fn the_delete_take_question_counts_the_notes_and_markers_that_go() {
     };
     assert_eq!(
         delete.body.as_deref(),
-        Some("This removes the take and its 1 technique marker.")
+        Some("This removes the take and its 1 technique marker. This cannot be undone.")
     );
 }
 

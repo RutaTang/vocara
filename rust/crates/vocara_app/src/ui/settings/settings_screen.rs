@@ -1419,7 +1419,7 @@ impl SettingsScreen {
             .push(group(vec![
                 action_row(
                     Icon::Wrench,
-                    "Repair library",
+                    "Repair library…",
                     if self.repairing {
                         "Repairing…"
                     } else {
@@ -2079,9 +2079,8 @@ fn toast_message(event: SnackEvent) -> Message {
 }
 
 /// The result toast: the shared floating snack bar
-/// (`snack::floating_bar`, set 16 in from the page's edges at its bottom
-/// by the queue, `snack::FLOATING_MARGIN`), as Home's. (The app draws it
-/// too, once the page has handed it over.)
+/// (`snack::floating_bar`, centred at the page's bottom by the queue), as
+/// Home's. (The app draws it too, once the page has handed it over.)
 fn toast_bar(message: &str) -> Element<'_, Infallible> {
     crate::ui::snack::floating_bar(message)
 }

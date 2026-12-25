@@ -1918,7 +1918,7 @@ fn with_no_lyrics_the_tab_offers_paste_and_import() {
         vec![Message::PasteLyrics]
     );
     assert_eq!(
-        tap_label(&mut ui, &state, &vm, "Import lyrics file"),
+        tap_label(&mut ui, &state, &vm, IMPORT_TIP),
         vec![Message::BrowseImport]
     );
 }
@@ -1930,7 +1930,7 @@ fn with_no_lyrics_a_short_panel_still_shows_both_buttons_whole() {
     let vm = Vm::reading(Vec::new());
     let state = LyricsPanelState::new();
     let mut ui = PanelUi::new(Size::new(300.0, 130.0));
-    for label in ["Import lyrics file", "Paste lyrics"] {
+    for label in [IMPORT_TIP, "Paste lyrics"] {
         let label_box = bounds_of(&mut ui, &state, &vm, label).expect(label);
         let shown = label_box.visible_bounds().expect("in view");
         let whole = label_box.bounds();

@@ -31,7 +31,7 @@ use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
 use iced::time::Instant;
 use iced::widget::container;
 use iced::{
-    mouse, window, Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector,
+    mouse, window, Element, Event, Length, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector,
 };
 
 use crate::ui::core::motion::{Controller, Curve, Status};
@@ -204,14 +204,19 @@ impl<'a, M: 'a> From<MaterialTooltip<'a, M>> for Element<'a, M> {
     fn from(tooltip: MaterialTooltip<'a, M>) -> Self {
         let (max_width, max_lines) = (tooltip.max_width, tooltip.max_lines);
         let tip = |says: String| -> Element<'a, M> {
+            // On the design's lines for its size (16 px): on iced's own
+            // (1.3 of it, 14.3 px), a tip of several read tight.
+            let line = Pixels(theme::type_scale::LINE);
             let says: Element<'a, M> = match max_lines {
-                // Laid out on the line the tip's text has unclamped.
                 Some(lines) => studio_text::studio_text(says)
                     .size(theme::TOOLTIP_TEXT_SIZE)
-                    .line_height(text::LineHeight::default())
+                    .line_height(line)
                     .ellipsis(lines)
                     .into(),
-                None => text(says).size(theme::TOOLTIP_TEXT_SIZE).into(),
+                None => text(says)
+                    .size(theme::TOOLTIP_TEXT_SIZE)
+                    .line_height(line)
+                    .into(),
             };
             let mut tip = container(says)
                 .padding(theme::TOOLTIP_PADDING)
@@ -1159,6 +1164,42 @@ mod tests {
         window.point_at(Point::new(30.0, 12.0));
         window.frame(view(), &[], t0 + 1700 * MS);
         assert!(near(on_tip(&window), tip_at(1.0)), "kept");
+    }
+
+    // A tip of several lines stood on iced's own lines, 14.3 px for 11 px
+    // text, tighter than any other text of its size in the app.
+    #[test]
+    fn a_tips_lines_are_the_designs_whether_it_is_clamped_or_not() {
+        // How many rows show the tip's fill.
+        let height = |says: &'static str, clamped: bool| {
+            let view = || -> Element<'_, ()> {
+                let tip = material_tooltip(Space::new().width(40).height(20), says, 10.0);
+                container(if clamped { tip.max_lines(9) } else { tip })
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+            };
+            let mut window = Frames::new(Size::new(200.0, 160.0));
+            let t0 = Instant::now();
+            window.point_at(Point::new(20.0, 10.0));
+            window.frame(view(), &[], t0);
+            window.frame(view(), &[], t0 + 150 * MS);
+            (0..160)
+                .filter(|&y| {
+                    (0..200).any(|x| {
+                        let at = Point::new(x as f32 + 0.5, y as f32 + 0.5);
+                        near(window.pixel(at), tip_at(1.0))
+                    })
+                })
+                .count()
+        };
+        for clamped in [false, true] {
+            let one = height("One line", clamped);
+            // The line, the 4 px above and below it, less the 1 px borders.
+            assert_eq!(one, 16 + 2 * 4 - 2, "clamped: {clamped}");
+            let three = height("One\ntwo\nthree", clamped);
+            assert_eq!(three - one, 2 * 16, "clamped: {clamped}");
+        }
     }
 
     // A tip that waits started its wait again at every move over its target,

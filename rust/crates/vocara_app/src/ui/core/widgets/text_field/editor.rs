@@ -933,6 +933,19 @@ fn visual_line(layout: &[LayoutLine], column: usize) -> usize {
         .unwrap_or(0)
 }
 
+/// The width of the visual line of `editor` its caret lies on
+/// ([`visual_line`]); 0 where it is not laid out, and has no caret.
+fn caret_line_width(editor: &RendererEditor) -> f32 {
+    let position = editor.cursor().position;
+    editor
+        .buffer()
+        .lines
+        .get(position.line)
+        .and_then(cosmic_text::BufferLine::layout_opt)
+        .and_then(|layout| layout.get(visual_line(layout, position.column)))
+        .map_or(0.0, |line| line.w)
+}
+
 /// The top (from the text box's) and the height of the visual line of
 /// `editor` that `position` lies on ([`visual_line`]), where the buffer
 /// lays it out, as [`selection`] puts iced's lines: `None` when its line
@@ -2581,6 +2594,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                 {
                     caret = Some(caret::rect(
                         position.x,
+                        caret_line_width(&internal.editor),
                         position.y,
                         self.line_height_px(renderer),
                         text_bounds.width - caret::MARGIN,
@@ -2629,7 +2643,11 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                 renderer,
                 rect + translation,
                 self.caret_color,
-                if overflows { text_bounds } else { *viewport },
+                if overflows {
+                    caret::clip(text_bounds)
+                } else {
+                    *viewport
+                },
             );
         }
     }

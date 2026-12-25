@@ -98,6 +98,7 @@ impl Geometry {
     fn caret_left(&self, x: f32) -> f32 {
         caret::rect(
             x,
+            self.text_width,
             0.0,
             0.0,
             self.text_width.max(self.bounds.width - caret::MARGIN),
@@ -405,14 +406,15 @@ mod tests {
         // In view: nothing.
         assert_eq!(at(0.0).reveal_target(&g, 50.0), 0.0);
         // Past the right edge: its right edge on the box's (the caret 2
-        // device pixels, here 2 px, left of the glyph edge, 2 wide).
-        assert_eq!(at(0.0).reveal_target(&g, 150.0), 50.0);
+        // wide, centred on the glyph edge).
+        assert_eq!(at(0.0).reveal_target(&g, 150.0), 51.0);
         // Left of the box: its left edge on the box's.
-        assert_eq!(at(100.0).reveal_target(&g, 60.0), 58.0);
+        assert_eq!(at(100.0).reveal_target(&g, 60.0), 59.0);
         // At the start: never left of the text.
         assert_eq!(at(100.0).reveal_target(&g, 0.0), 0.0);
-        // At the end: within the range, the caret's room past the text.
-        assert_eq!(at(0.0).reveal_target(&g, 300.0), 200.0);
+        // At the end, after the last letter: within the range, the caret's
+        // room past the text.
+        assert_eq!(at(0.0).reveal_target(&g, 300.0), 202.0);
         assert_eq!(g.max(), 203.0);
     }
 
@@ -429,10 +431,10 @@ mod tests {
         assert!(s.frame(t0 + 16 * MS, &g, 150.0));
         assert_eq!(s.pixels(), 0.0);
         assert!(s.frame(t0 + 66 * MS, &g, 150.0));
-        let half = 50.0 * CARET_CURVE.transform(0.5);
+        let half = 51.0 * CARET_CURVE.transform(0.5);
         assert!((s.pixels() - half).abs() < 1e-3, "{}", s.pixels());
         assert!(!s.frame(t0 + 116 * MS, &g, 150.0));
-        assert_eq!(s.pixels(), 50.0);
+        assert_eq!(s.pixels(), 51.0);
     }
 
     #[test]
@@ -442,11 +444,11 @@ mod tests {
         let mut g = geometry(300.0);
         g.bounds.x = 20.3;
         let mut s = at(49.0);
-        assert!((s.reveal_target(&g, 150.0) - 49.7).abs() < 1e-4);
+        assert!((s.reveal_target(&g, 149.0) - 49.7).abs() < 1e-4);
         s.schedule(Reveal::Animate);
         let t0 = Instant::now();
-        s.frame(t0, &g, 150.0);
-        assert!(!s.frame(t0 + 16 * MS, &g, 150.0), "no run");
+        s.frame(t0, &g, 149.0);
+        assert!(!s.frame(t0 + 16 * MS, &g, 149.0), "no run");
         assert!((s.pixels() - 49.7).abs() < 1e-4);
     }
 

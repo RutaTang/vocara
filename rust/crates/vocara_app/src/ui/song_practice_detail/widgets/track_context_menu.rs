@@ -441,6 +441,7 @@ pub fn confirm_delete_bus(practice: &SongPractice, bus: &FxBus) -> ConfirmDialog
             count_of(sends, "send", "sends")
         ));
     }
+    body.push_str(" This cannot be undone.");
     ConfirmDialog::new(format!("Delete \u{201c}{}\u{201d}?", bus.name)).body(body)
 }
 

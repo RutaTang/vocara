@@ -184,6 +184,9 @@ pub const SECTION_GAP: f32 = 28.0;
 pub const PROSE_GAP: f32 = 24.0;
 /// The space between two fields of the edit form.
 pub const FIELD_GAP: f32 = 16.0;
+/// The space under the Name field's line for why its name is refused, which
+/// is part of the space between the two fields: less, as in a prompt.
+const NAME_GAP: f32 = FIELD_GAP - 8.0;
 /// The aliases' and tags' label column.
 pub const PROPERTY_LABEL_WIDTH: f32 = 88.0;
 /// A tag's height (an alias or a tag).
@@ -521,6 +524,9 @@ pub struct TechniqueDetailScreen {
     remote_applied: Arc<RemoteAppliedBroadcast>,
     /// Whether the page shows the edit form (`_editing`).
     editing: bool,
+    /// Opened to edit ([`Self::edit_once_loaded`]), its technique still
+    /// loading.
+    edit_awaits_load: bool,
     /// A Delete's marker count is in flight, or a confirmed delete runs.
     /// The question waits for the count, so it no longer covered the trash
     /// button at once: a second press stacked a second question, and both
@@ -585,6 +591,7 @@ impl TechniqueDetailScreen {
             voiceprint: VoiceprintState::new(),
             remote_applied: services.library.remote_applied.clone(),
             editing: false,
+            edit_awaits_load: false,
             counting: false,
             deleting: false,
             form: None,
@@ -596,6 +603,13 @@ impl TechniqueDetailScreen {
         screen.absorb(next, &mut step);
         screen.refresh(&mut step);
         (screen, step)
+    }
+
+    /// The page opened on its edit form (a card's Edit…), as soon as its
+    /// technique has loaded, as its Edit button opens it.
+    pub fn edit_once_loaded(mut self) -> Self {
+        self.edit_awaits_load = true;
+        self
     }
 
     /// The view model.
@@ -781,6 +795,11 @@ impl TechniqueDetailScreen {
             Message::Landed(done) => {
                 let next = self.vm.land(done);
                 self.absorb(next, &mut step);
+                // One that could not be read has nothing to edit.
+                if self.edit_awaits_load && !self.vm.load().running() {
+                    self.edit_awaits_load = false;
+                    self.enter_edit(&mut step);
+                }
             }
             Message::Tick => {
                 let next = self.vm.tick();
@@ -1062,7 +1081,8 @@ impl TechniqueDetailScreen {
                 // `_removeMedia`. One added in this edit goes at once: Cancel
                 // would not bring it back (and discards it anyway).
                 let body = if self.vm.is_unsaved_media(&id) {
-                    "This example hasn\u{2019}t been saved yet. Removing it deletes it."
+                    "This removes the example, which hasn\u{2019}t been saved yet. This cannot be \
+                     undone."
                 } else {
                     "It\u{2019}s removed from this technique when you save. Cancel the edit to keep it."
                 };
@@ -1248,18 +1268,15 @@ impl TechniqueDetailScreen {
     fn edit_form<'a>(&'a self, form: &'a EditForm) -> Element<'a, Message> {
         let enabled = !self.vm.saving();
         let line = |label: &str, value: &'a str, hint: &str, field: LineField| {
-            let error = match field {
-                LineField::Name => form.name_error.clone(),
-                LineField::Aliases | LineField::Tags => None,
-            };
-            Element::from(
-                studio_field(label, value)
-                    .hint(hint)
-                    .on_input(move |v| Message::Field(field, v))
-                    .id(field.id())
-                    .enabled(enabled)
-                    .error(error),
-            )
+            let input = studio_field(label, value)
+                .hint(hint)
+                .on_input(move |v| Message::Field(field, v))
+                .id(field.id())
+                .enabled(enabled);
+            Element::from(match field {
+                LineField::Name => input.error(form.name_error.clone()),
+                LineField::Aliases | LineField::Tags => input,
+            })
         };
         let prose = |label: &str,
                      content: &'a text_editor::Content,
@@ -1276,7 +1293,7 @@ impl TechniqueDetailScreen {
         };
         let page: Column<'a, Message> = column![
             line("Name", &form.name, "e.g. Twang", LineField::Name),
-            Space::new().height(FIELD_GAP),
+            Space::new().height(NAME_GAP),
             line(
                 ALIASES_LABEL,
                 &form.aliases,

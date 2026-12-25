@@ -443,12 +443,71 @@ fn events_at(at: Instant) {
     crate::ui::core::widgets::dismissible::testing::set_event_time(Some(at));
 }
 
+/// A toast ran the page's width: it is as wide as its text, in the middle,
+/// and wraps a longer one past [`FLOATING_MAX_WIDTH`]; beside it, the
+/// pointer is the page's.
+#[test]
+fn a_floating_snack_bar_is_as_wide_as_its_text_in_the_middle() {
+    let size = Size::new(960.0, 200.0);
+    let t0 = Instant::now();
+    // Its card's left and right edges, and its height, along its middle.
+    let card = |text: &'static str| -> (f32, f32, f32) {
+        let mut q = SnackQueue::new();
+        q.show(
+            SnackBar::new(
+                text,
+                DURATION,
+                false,
+                SnackStyle::Floating,
+                super::floating_bar,
+            ),
+            t0 - TRANSITION,
+        );
+        q.frame(t0);
+        let mut settings = crate::app::settings();
+        settings.fonts = crate::ui::core::theme::font::FACES
+            .iter()
+            .copied()
+            .map(std::borrow::Cow::Borrowed)
+            .collect();
+        let mut ui = iced_test::Simulator::with_size(settings, size, q.view().expect("drawn"));
+        let text = ui.find(text).expect("its text").bounds();
+        let (left, right) = (text.x - 16.0, text.x + text.width + 16.0);
+        let bottom = text.y + text.height + 14.0;
+        assert!((size.height - 48.0 - bottom).abs() < 0.5, "{bottom}");
+        for (x, over) in [
+            (left - 4.0, false),
+            (left + 4.0, true),
+            (right + 4.0, false),
+        ] {
+            let mut window = Frames::new(size);
+            window.point_at(Point::new(x, bottom - 10.0));
+            window.frame(q.view().expect("drawn"), &[], t0);
+            let taken = window.interaction() != mouse::Interaction::None;
+            assert_eq!(taken, over, "at {x}");
+        }
+        (left, right, text.height)
+    };
+    let (left, right, line) = card("Saved.");
+    assert!(right - left < 100.0, "{left} to {right}");
+    assert!((left + right - size.width).abs() < 1.0, "in the middle");
+    let (left, right, lines) = card(
+        "This audio could not be read. Choose a WAV, AIFF, MP3, M4A or FLAC file, or convert it \
+         to one of those first, and then try to import it again.",
+    );
+    assert!(
+        right - left <= FLOATING_MAX_WIDTH + 0.5,
+        "{left} to {right}"
+    );
+    assert!(left >= 264.0 && lines > line * 1.5, "wrapped");
+}
+
 #[test]
 fn a_floating_snack_bar_follows_a_drag_down_on_its_material_and_slides_back() {
-    // A 200 × 100 window: the bar's box is its 40 px Material in a 16 px
-    // margin, 72 tall at the bottom (y 28 to 100), the Material at y 44 to
-    // 84, x 16 to 184.
-    let mut window = Frames::new(Size::new(200.0, 100.0));
+    // A 200 × 132 window: the bar's box is its 40 px Material in its
+    // margin (16 px, 48 below), 104 tall at the bottom (y 28 to 132), the
+    // Material at y 44 to 84, x 16 to 184.
+    let mut window = Frames::new(Size::new(200.0, 132.0));
     let t0 = Instant::now();
     let mut q = shown(SnackStyle::Floating, t0);
     let white = |w: &Frames, y: f32| near(w.pixel(Point::new(100.0, y)), iced::Color::WHITE);
@@ -461,7 +520,7 @@ fn a_floating_snack_bar_follows_a_drag_down_on_its_material_and_slides_back() {
     window.frame(q.view().expect("drawn"), &[], t0);
     assert_eq!(window.interaction(), mouse::Interaction::Idle);
 
-    // Down 20 px, slowly: it follows, clipped at the page's bottom.
+    // Down 20 px, slowly: it follows.
     let t1 = t0 + 100 * MS;
     events_at(t1);
     window.frame(q.view().expect("drawn"), &[left_press()], t1);
@@ -473,10 +532,10 @@ fn a_floating_snack_bar_follows_a_drag_down_on_its_material_and_slides_back() {
         window.frame(q.view().expect("drawn"), &[], t);
     }
     assert!(!white(&window, 60.0) && white(&window, 66.0), "20 px down");
-    assert!(white(&window, 99.0), "its bottom under the page's edge");
+    assert!(white(&window, 102.0) && !white(&window, 106.0), "all of it");
 
-    // Let go 20 / 72 of the way down: it slides back over that share of
-    // 200 ms (56 ms), and nothing is reported.
+    // Let go 20 / 104 of the way down: it slides back over that share of
+    // 200 ms (38 ms), and nothing is reported.
     let up = t1 + 300 * MS;
     events_at(up);
     let (more, messages) = window.frame_messages(q.view().expect("drawn"), &[left_release()], up);

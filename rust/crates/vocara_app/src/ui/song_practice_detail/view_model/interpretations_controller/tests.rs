@@ -688,6 +688,24 @@ fn rename_renames_exactly_the_target_trimmed_and_saves() {
     assert_eq!(host.saves, 1);
 }
 
+// Two devices can each make one of a name. Kept, the name was refused as
+// another's.
+#[test]
+fn one_of_two_named_alike_may_keep_its_name_but_take_no_others() {
+    let mut p = two("v1");
+    p.versions
+        .push(Arc::new(TakeVersion::new("v3", "Two", DateTime::now())));
+    let (mut host, mut c) = Host::new(p);
+    let e = c.rename("v3", "two", &mut host);
+    drive(&mut c, &mut host, e);
+    let e = c.rename("v3", "One", &mut host);
+    drive(&mut c, &mut host, e);
+    let versions = &host.live().versions;
+    let names: Vec<&str> = versions.iter().map(|v| v.name.as_str()).collect();
+    assert_eq!(names, ["One", "Two", "two"]);
+    assert_eq!(host.toasts, [name_taken_message("One")]);
+}
+
 #[test]
 fn rename_with_a_blank_name_is_a_no_op() {
     let (mut host, mut c) = Host::new(one());

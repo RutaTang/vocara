@@ -164,7 +164,7 @@ fn a_reverb_drag_changes_its_percentage_readout() {
 #[test]
 fn the_repair_confirmation_covers_the_window_and_the_report_toasts() {
     let mut app = boot(Some("/settings"), Services::detached);
-    click(&mut app, "Repair library");
+    click(&mut app, "Repair library…");
     assert_eq!(app.dialogs(), 1);
     assert!(shows(&app, "Repair library?"));
     click(&mut app, "Repair");
@@ -180,7 +180,7 @@ fn the_repair_confirmation_covers_the_window_and_the_report_toasts() {
 fn a_toast_up_as_settings_leaves_stays_up_on_home_until_its_time_is_up() {
     const REPORT: &str = "Repair finished. Everything looks consistent.";
     let mut app = boot(Some("/settings"), Services::detached);
-    click(&mut app, "Repair library");
+    click(&mut app, "Repair library…");
     click(&mut app, "Repair");
     assert_eq!(settings_page(&app).1.toast(), Some(REPORT));
 
