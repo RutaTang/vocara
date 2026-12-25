@@ -22,7 +22,7 @@ use vocara_store::db::hold;
 use vocara_store::db::safe_migrator::SafeMigrator;
 use vocara_store::db::schema::SYNCED_TABLES;
 use vocara_store::error::Unwritable;
-use vocara_store::repositories::SongPracticeRepository;
+use vocara_store::repositories::{SongPracticeRepository, TechniqueRepository};
 use vocara_store::Error;
 
 use crate::support::*;
@@ -401,6 +401,12 @@ pub fn asked(p: &Persistence) -> Repairs {
 pub fn listed(p: &Persistence) -> Vec<(String, usize)> {
     let songs = p.song_repo().list_practice_summaries().unwrap();
     songs.into_iter().map(|s| (s.id, s.take_count)).collect()
+}
+
+/// The song with the most takes.
+pub fn main_song(p: &Persistence) -> String {
+    let songs = listed(p).into_iter();
+    songs.max_by_key(|(_, takes)| *takes).unwrap().0
 }
 
 #[test]
@@ -946,4 +952,114 @@ fn a_library_that_can_not_be_written_to_says_why() {
     let opened = open().map(|p| p.why_unwritable());
     allow(library.root(), 0o755);
     assert_eq!(opened.unwrap(), Some(Unwritable::ReadOnly));
+}
+
+// "Everything looks consistent", of a song that nothing would open again.
+#[test]
+fn a_repair_asks_before_it_clears_a_setting_that_cant_be_read() {
+    let library = Library::of_everything();
+    let take = "the take \u{201c}Take\u{201d} of \u{201c}Song\u{201d}";
+    let bus = "the bus \u{201c}Bus\u{201d} of \u{201c}Song\u{201d}";
+    let song = "(SELECT practice_id FROM clips c JOIN tracks t ON t.id = c.track_id)";
+    for (table, column, named) in [
+        (
+            "practices",
+            "reverb_json",
+            "the reverb of the song \u{201c}Song\u{201d}".to_string(),
+        ),
+        ("tracks", "fx_json", format!("the effects of {take}")),
+        ("tracks", "sends_json", format!("the sends of {take}")),
+        ("fx_buses", "fx_json", format!("the effects of {bus}")),
+        ("fx_buses", "sends_json", format!("the sends of {bus}")),
+        (
+            "techniques",
+            "aliases_json",
+            "the aliases of the technique \u{201c}Belt\u{201d}".to_string(),
+        ),
+        (
+            "techniques",
+            "tags_json",
+            "the tags of the technique \u{201c}Belt\u{201d}".to_string(),
+        ),
+    ] {
+        let of_the_song = match table {
+            "practices" => format!("id = {song}"),
+            "tracks" => format!("kind = 'vocal' AND practice_id = {song}"),
+            "fx_buses" => format!("practice_id = {song}"),
+            _ => "true".to_string(),
+        };
+        let row =
+            format!("(SELECT MIN(id) FROM {table} WHERE deleted_at IS NULL AND {of_the_song})");
+        let id = library.read(&format!("SELECT {row}"));
+        library.change(&format!(
+            "UPDATE {table} SET {column} = '{{\"a\"2}}' WHERE id = '{id}'"
+        ));
+        let p = boot(library.root());
+        let song = main_song(&p);
+        let opens = || match table {
+            "techniques" => p.tech_repo().get_technique(&id).is_ok(),
+            _ => p.song_repo().get_practice(&song).is_ok(),
+        };
+        assert!(!opens(), "{table}.{column}");
+
+        // Until it is agreed to, it changes nothing.
+        let before = all_rows(&p);
+        let repairs = asked(&p);
+        assert_eq!(
+            (repairs.unread, repairs.removals(), repairs.cleared),
+            (1, 0, 0)
+        );
+        assert_eq!(repairs.unread_named, [named]);
+        assert_eq!(all_rows(&p), before);
+        assert!(!opens() && library.backups().is_empty());
+
+        let report = repair_agreed(&p, &repairs);
+        assert_eq!((report.repairs, report.unrepaired), (repairs, 0));
+        assert_eq!(report.backup, library.backups().pop());
+        assert!(opens(), "{table}.{column}");
+        let after = all_rows(&p);
+        let changed = before.iter().zip(&after).filter(|(old, new)| old != new);
+        let changed: Vec<_> = changed.map(|(old, _)| old).collect();
+        assert_eq!((changed.len(), after.len()), (1, before.len()));
+        assert!(changed[0].starts_with(table) && changed[0].contains(&id));
+        assert_eq!(repair(&p).repairs, Repairs::default());
+        assert!(library.has_all_its_audio());
+        drop(p);
+        fs::remove_dir_all(library.root().join("backups")).unwrap();
+    }
+}
+
+// It opens without them (and says so), and they are the user's to replace.
+#[test]
+fn a_repair_names_the_song_whose_lyrics_cant_be_read_and_leaves_them() {
+    let library = Library::new();
+    library.change("UPDATE practices SET lyrics_json = '[{\"text\"2}]'");
+    let p = boot(library.root());
+    let before = all_rows(&p);
+    let report = repair(&p);
+    assert_eq!(report.lyrics_unread, ["the song \u{201c}Song\u{201d}"]);
+    assert_eq!((report.repairs, report.backup), (Repairs::default(), None));
+    assert_eq!(all_rows(&p), before);
+}
+
+// Nothing is lost by it, and so nothing is asked.
+#[test]
+fn a_repair_puts_back_a_number_that_kept_a_song_from_opening() {
+    let library = Library::new();
+    let a_take = "id = (SELECT MIN(id) FROM tracks WHERE deleted_at IS NULL)";
+    library.change(&format!("UPDATE tracks SET volume = '' WHERE {a_take}"));
+    let p = boot(library.root());
+    let song = main_song(&p);
+    assert!(p.song_repo().get_practice(&song).is_err());
+    let report = repair(&p);
+    assert_eq!((report.repairs.put_back, report.unrepaired), (1, 0));
+    assert_eq!(report.backup, library.backups().pop());
+    assert_eq!(reload(&p, &song).vocal_tracks.len(), TAKES);
+    assert_eq!(repair(&p).repairs, Repairs::default());
+    drop(p);
+
+    // Not what could have been anything.
+    library.change(&format!("UPDATE tracks SET volume = '2x' WHERE {a_take}"));
+    let report = repair(&boot(library.root()));
+    assert_eq!((report.repairs, report.unrepaired), (Repairs::default(), 1));
 }

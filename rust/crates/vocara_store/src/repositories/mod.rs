@@ -11,7 +11,7 @@
 //! Dart's `Result<T>` is the crate's [`Result`](crate::Result): a data-layer
 //! failure of any kind comes back as an `Err`, never a panic.
 
-mod common;
+pub(crate) mod common;
 pub mod song_practice_repository;
 pub mod song_practice_repository_drift;
 pub mod technique_repository;

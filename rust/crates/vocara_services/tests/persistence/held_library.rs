@@ -27,12 +27,6 @@ use vocara_store::Error;
 use crate::damaged_library::*;
 use crate::support::*;
 
-/// The song with the most takes.
-fn main_song(p: &Persistence) -> String {
-    let songs = listed(p).into_iter();
-    songs.max_by_key(|(_, takes)| *takes).unwrap().0
-}
-
 /// Records takes of so many [samples] each, one save after the other, and
 /// returns their audio in the pool.
 fn record(p: &Persistence, samples: &[usize]) -> Vec<PathBuf> {

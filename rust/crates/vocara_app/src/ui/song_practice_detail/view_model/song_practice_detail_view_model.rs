@@ -691,6 +691,12 @@ pub fn clamp_marker_end(m: &TechniqueMarker, boundary_ms: i64) -> TechniqueMarke
 const LYRICS_UNREAD: &str =
     "This song’s lyrics are damaged and can’t be read. Paste them again to replace them.";
 
+/// Over a load that failed because something in a row of the practice can't be
+/// read, a reverb or a chain of effects, say. A repair finds those.
+pub const SETTINGS_UNREAD: &str =
+    "This song can’t be opened, as some of its settings are damaged. Run Repair library in \
+     Settings. It asks you before it clears any.";
+
 /// What a technique marker whose technique was deleted from the library
 /// says under the pointer.
 pub const DELETED_TECHNIQUE: &str =
@@ -2130,7 +2136,8 @@ impl SongPracticeDetailViewModel {
         self.c.load_running
     }
 
-    /// Why the load failed, once it has (Dart's `load.error`).
+    /// Why the load failed, once it has (Dart's `load.error`):
+    /// [`SETTINGS_UNREAD`], or what the store says of it.
     pub fn load_error(&self) -> Option<&str> {
         self.c.load_error.as_deref()
     }

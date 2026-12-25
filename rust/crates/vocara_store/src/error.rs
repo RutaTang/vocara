@@ -134,6 +134,17 @@ impl Error {
         }
     }
 
+    /// Whether something in a row can't be read as what it should be, which a
+    /// repair looks for. A value that is missing isn't, as nothing can tell it.
+    pub fn unread(&self) -> bool {
+        use rusqlite::types::Type;
+        match self {
+            Error::Format(_) => true,
+            Error::Sqlite(rusqlite::Error::InvalidColumnType(_, _, found)) => *found != Type::Null,
+            _ => false,
+        }
+    }
+
     /// Whether another program has the library locked.
     pub fn in_use(&self) -> bool {
         use rusqlite::ErrorCode;
