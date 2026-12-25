@@ -219,6 +219,30 @@ fn a_clearing_snack_bar_sends_the_one_up_away_from_where_it_got() {
 }
 
 #[test]
+fn a_snack_bar_withdrawn_leaves_and_does_not_come_up_again() {
+    let t0 = Instant::now();
+    let mut q = SnackQueue::new();
+    for text in ["wrong", "also so", "wrong", "last"] {
+        q.show(bar(text, false, SnackStyle::Fixed), t0);
+    }
+    let entered = t0 + TRANSITION;
+    q.withdraw("wrong", entered);
+    assert_eq!(leaving(&q).value(entered), 1.0, "it slides out");
+    assert!(q.texts().eq(["also so", "last"]));
+    // The next one enters once it has.
+    assert!(about(
+        q.timer().unwrap().deadline,
+        entered + TRANSITION * 2 + DURATION
+    ));
+
+    // One that waits leaves the one showing as it is.
+    let timer = q.timer();
+    q.withdraw("last", entered);
+    assert!(q.texts().eq(["also so"]));
+    assert_eq!(q.timer(), timer);
+}
+
+#[test]
 fn one_not_yet_in_sight_is_cleared_at_once() {
     let mut q = SnackQueue::new();
     let t0 = Instant::now();

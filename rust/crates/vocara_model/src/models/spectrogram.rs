@@ -100,6 +100,22 @@ pub struct Spectrogram {
     pub max_db: f64,
 }
 
+/// What the analysis makes of silence, in every bin (dB): the least it gives
+/// (`20·log10(0 + 1e-9)`).
+pub const SILENCE_DB: f64 = -180.0;
+
+/// The level (dB) a spectrum has to rise over for anything to be in it. The
+/// noise a 16-bit file is dithered with stays under it (some -57 dB at its
+/// peaks), and what the quietest room and microphone give is over it.
+const HEARD_DB: f64 = -50.0;
+
+/// Whether there is nothing in `spectrum` (dB per bin). One drawn up to its
+/// own peak has to ask: silence, every bin of it as loud as the next, filled
+/// the plot to the top, as if every frequency were at full level.
+pub fn is_silent(spectrum: &[f32]) -> bool {
+    !spectrum.iter().any(|&db| f64::from(db) > HEARD_DB)
+}
+
 /// A level of [`Spectrogram::loudest`] in a byte: two thirds of a dB to a
 /// step, from -40 dB. A picture's darkest colour is -24 dB at the least, its
 /// brightest some 54 dB for a full-scale tone; so an hour's levels take a
@@ -352,9 +368,9 @@ pub struct SpectrogramPart {
 /// frames are placed at that offset, so frame f of the result's window always
 /// starts f·hop/sample_rate seconds after the lane start — its time_of_frame
 /// is lane-relative exactly as each part's is clip-relative. Gaps between
-/// clips become floor (merged min_db) columns, which the heat renderer draws
-/// as silence; where clips overlap, the clip stacked
-/// above wins (the lane's later one, see `audio_track::lane_stack_order`).
+/// clips become the columns of a silence ([`SILENCE_DB`]); where clips
+/// overlap, the clip stacked above wins (the lane's later one, see
+/// `audio_track::lane_stack_order`).
 ///
 /// The result is framed as the first part that has frames. A part framed
 /// otherwise (a file of another sample rate) is laid on that grid by time
@@ -432,11 +448,10 @@ pub fn merge_spectrograms(parts: &[SpectrogramPart]) -> Option<Arc<Spectrogram>>
             max_db = p.max_db;
         }
     }
-    let floor_db = if min_db.is_finite() { min_db } else { 0.0 };
-
-    // Pre-fill with the merged floor so gap columns read as silence (the darkest
-    // level any clip carries) instead of a default of 0 dB, which the
-    // auto-scaled heat map would render as bright noise.
+    // The gaps are silence, whatever the least level of the clips: a noisy
+    // one's was drawn as a sound of every frequency by what scales a column to
+    // its own peak.
+    let floor_db = SILENCE_DB;
     let cells = total as usize * bins;
     let mut db = vec![floor_db as f32; cells];
     let thinned = stride > 1 || kept.iter().any(|(_, p)| !p.loudest.is_empty());
@@ -492,7 +507,7 @@ pub fn merge_spectrograms(parts: &[SpectrogramPart]) -> Option<Arc<Spectrogram>>
         hop: grid.hop,
         db,
         loudest,
-        min_db: floor_db,
+        min_db: if min_db.is_finite() { min_db } else { 0.0 },
         max_db: if max_db.is_finite() { max_db } else { 0.0 },
     }))
 }

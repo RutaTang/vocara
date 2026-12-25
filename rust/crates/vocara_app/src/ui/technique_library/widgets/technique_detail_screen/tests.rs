@@ -1034,7 +1034,40 @@ fn saving_with_the_name_cleared_marks_the_name_field_and_focuses_it() {
     assert_eq!(h.setup.repo.st().base_saves, 0);
     h.send(Message::Field(LineField::Name, "Twang".into()));
     assert!(h.screen.form().expect("the form").name_error.is_none());
-    assert_eq!(h.count(NAME_REQUIRED), 1, "the snack bar's alone");
+    assert_eq!(h.screen.snack(), None);
+}
+
+// Saved with no name, then with one that another technique has, the snack
+// bar still said to give it a name, and after it had one.
+#[test]
+fn the_snack_bar_says_what_is_wrong_with_the_name_now() {
+    let setup = Setup::new(twang(ID, vec![]));
+    setup.repo.st().others = vec![Technique {
+        name: "Belt".into(),
+        ..twang("other", vec![])
+    }];
+    let mut h = Harness::loaded(setup);
+    h.edit();
+    let refused = |h: &mut Harness, name: &str, why: &str| {
+        h.send(Message::Field(LineField::Name, name.into()));
+        assert_eq!(h.screen.snack(), None, "of the last name");
+        // However often it is pressed.
+        for _ in 0..3 {
+            let _ = refused_save(h);
+            assert_eq!(h.screen.snacks.texts().collect::<Vec<_>>(), [why]);
+        }
+    };
+    let taken = "A technique named \u{201c}Belt\u{201d} already exists.";
+    refused(&mut h, " ", NAME_REQUIRED);
+    refused(&mut h, "belt", taken);
+    refused(&mut h, "", NAME_REQUIRED);
+
+    // Nor does it outlast the form.
+    h.click("Cancel");
+    h.settle();
+    h.answer(DialogResult::Confirmed(true));
+    assert!(!h.screen.editing());
+    assert_eq!(h.screen.snack(), None);
 }
 
 // Renamed to another technique's name ("twang voice " against "Twang

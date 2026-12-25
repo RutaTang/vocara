@@ -1,0 +1,200 @@
+//! The finished analyses, for as long as the app runs.
+//!
+//! They were the song page's own and went with it: a long take, analyzed for
+//! a minute, was analyzed again each time the song was opened. One store,
+//! which the services hold, keeps what every page finishes, within the byte
+//! budget the app has for analyses. Whatever was used longest ago goes first,
+//! so a song that was left makes room for the one that is open.
+//!
+//! A clip's analysis is kept by the path of its file, and a lane's by the
+//! starts and paths of its clips. Neither means anything else in another
+//! song: a file is named by its contents or by an id of its own, never one
+//! written over another. But one can still change under its name while no page
+//! is open to say so (a repair, or a sync that brings back what was damaged).
+//! So each is known by its length and time too, which are asked again as a
+//! page opens ([`FinishedAnalyses::drop_changed`]).
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+use vocara_model::models::spectrogram::Spectrogram;
+use vocara_model::models::voice_metrics::VoiceMetrics;
+use vocara_model::util::lru_bytes_cache::{LruBytesBudget, LruBytesCache};
+
+use super::{agg_bytes, lock, metrics_bytes, spec_bytes, AnalysisCache, Derived, TakeAnalysis};
+
+/// A file that was analyzed.
+struct Analyzed {
+    /// The practices whose pages analyzed it, or merged it into a lane.
+    practices: Vec<String>,
+    /// What the file was then.
+    file: Option<(u64, SystemTime)>,
+    /// Whether it gave less than an analysis: its lanes have a hole for it.
+    failed: bool,
+}
+
+/// What tells that the file at `path` is another than before: its length and
+/// when it was written. `None` with no file there.
+fn file_at(path: &str) -> Option<(u64, SystemTime)> {
+    let of = std::fs::metadata(path).ok()?;
+    Some((of.len(), of.modified().ok()?))
+}
+
+/// See the module docs.
+pub struct FinishedAnalyses {
+    pub(super) spectrograms: LruBytesCache<Arc<Spectrogram>>,
+    pub(super) metrics: LruBytesCache<Arc<VoiceMetrics>>,
+    /// Of whole takes of several clips ([`AnalysisCache::aggregate_key_for`]).
+    pub(super) lanes: LruBytesCache<TakeAnalysis>,
+    /// Up to 18 kHz, for the EQ's display.
+    pub(super) eq_spectrograms: LruBytesCache<Arc<Spectrogram>>,
+    pub(super) derived: Arc<Mutex<Derived>>,
+    /// The files the analyses are of, by path.
+    files: Mutex<HashMap<String, Analyzed>>,
+}
+
+impl FinishedAnalyses {
+    /// A store that charges what it holds to `budget`.
+    pub fn new(budget: &LruBytesBudget) -> Self {
+        let lanes = LruBytesCache::shared(budget, agg_bytes);
+        let spectrograms = LruBytesCache::shared(budget, |s: &Arc<Spectrogram>| spec_bytes(s));
+        let metrics = LruBytesCache::shared(budget, |m: &Arc<VoiceMetrics>| metrics_bytes(m));
+        let eq_spectrograms = LruBytesCache::shared(budget, |s: &Arc<Spectrogram>| spec_bytes(s));
+        let derived = Arc::new(Mutex::new(Derived::default()));
+        // Derived results are memoized under the SAME key as the entry they
+        // came from, so the budget dropping a source leaves them with no
+        // owner: the hooks drop them with it.
+        {
+            let d = Arc::clone(&derived);
+            spectrograms.set_on_evict(Some(move |key: &str| lock(&d).drop_derived(key)));
+        }
+        {
+            let d = Arc::clone(&derived);
+            metrics.set_on_evict(Some(move |key: &str| {
+                let mut d = lock(&d);
+                d.drop_derived(key);
+                d.drop_tract(key);
+            }));
+        }
+        // A clip's two halves are one analysis: neither insert evicts the
+        // other. Not the EQ display: it follows the clip under the playhead,
+        // not the selected one, and pinned with a selected clip's halves it
+        // outlived the display on screen.
+        metrics.partner_with(&spectrograms);
+        {
+            let d = Arc::clone(&derived);
+            lanes.set_on_evict(Some(move |key: &str| lock(&d).drop_agg_derived(key)));
+        }
+        FinishedAnalyses {
+            spectrograms,
+            metrics,
+            lanes,
+            eq_spectrograms,
+            derived,
+            files: Mutex::default(),
+        }
+    }
+
+    /// The bytes it charges to the budget (tests/diagnostics).
+    pub fn bytes(&self) -> usize {
+        self.spectrograms.bytes()
+            + self.metrics.bytes()
+            + self.lanes.bytes()
+            + self.eq_spectrograms.bytes()
+    }
+
+    /// Notes that `practice`'s page is about to analyze the file at `path`, or
+    /// to merge it into a lane: before it is read, so that a change of the
+    /// file meanwhile shows. What is kept of another file there goes.
+    pub(super) fn analyzing(&self, path: &str, practice: &str) {
+        let file = file_at(path);
+        let noted = lock(&self.files).get(path).map(|of| of.file);
+        if noted.is_some_and(|noted| noted != file) {
+            self.forget(path);
+        }
+        let mut files = lock(&self.files);
+        let of = files.entry(path.to_string()).or_insert_with(|| Analyzed {
+            practices: Vec::new(),
+            file,
+            failed: false,
+        });
+        if !of.practices.iter().any(|p| p == practice) {
+            of.practices.push(practice.to_string());
+        }
+    }
+
+    /// Notes that the file at `path` could not be analyzed, or not all of it:
+    /// the next page tries again, as each did with nothing kept.
+    pub(super) fn failed(&self, path: &str) {
+        if let Some(of) = lock(&self.files).get_mut(path) {
+            of.failed = true;
+        }
+    }
+
+    /// Whether anything is kept of the file at `path`.
+    fn holds(&self, path: &str) -> bool {
+        self.spectrograms.contains_key(path)
+            || self.metrics.contains_key(path)
+            || self.eq_spectrograms.contains_key(path)
+            || self.lanes_folding(path).next().is_some()
+    }
+
+    fn lanes_folding<'a>(&self, path: &'a str) -> impl Iterator<Item = String> + 'a {
+        let keys = self.lanes.keys().into_iter();
+        keys.filter(move |key| AnalysisCache::aggregate_folds(key, path))
+    }
+
+    /// Drops everything of the file at `path`, and the lanes that play it.
+    /// `remove` fires the eviction hook, which drops the derived memos.
+    pub fn forget(&self, path: &str) {
+        self.spectrograms.remove(path);
+        self.metrics.remove(path);
+        self.eq_spectrograms.remove(path);
+        self.forget_lanes(path);
+        lock(&self.files).remove(path);
+    }
+
+    fn forget_lanes(&self, path: &str) {
+        for key in self.lanes_folding(path) {
+            self.lanes.remove(&key);
+        }
+    }
+
+    /// Drops what only `practice`'s page analyzed: it was deleted. A file
+    /// that another song's page analyzed too stays, but for its lanes, which
+    /// do not say whose they are and are merged again in a moment.
+    pub fn forget_practice(&self, practice: &str) {
+        let mut its = Vec::new();
+        for (path, of) in lock(&self.files).iter_mut() {
+            let before = of.practices.len();
+            of.practices.retain(|p| p != practice);
+            if of.practices.len() < before {
+                its.push((path.clone(), of.practices.is_empty()));
+            }
+        }
+        for (path, alone) in its {
+            if alone {
+                self.forget(&path);
+            } else {
+                self.forget_lanes(&path);
+            }
+        }
+    }
+
+    /// Drops what is of a file that has changed since, or is gone, or that
+    /// could not be analyzed.
+    pub fn drop_changed(&self) {
+        let mut changed = Vec::new();
+        // Of the others, the budget let everything go.
+        lock(&self.files).retain(|path, _| self.holds(path));
+        for (path, of) in lock(&self.files).iter() {
+            if of.failed || file_at(path) != of.file {
+                changed.push(path.clone());
+            }
+        }
+        for path in changed {
+            self.forget(&path);
+        }
+    }
+}

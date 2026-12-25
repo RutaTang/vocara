@@ -23,7 +23,11 @@ use iced::{Settings, Size};
 use iced_test::selector::Candidate;
 use vocara_model::models::audio_fx::TrackFx;
 use vocara_model::models::audio_track::AudioTrackKind;
+use vocara_model::models::voice_metrics::{
+    analyze_voice_profile, compute_ltas, VoiceProfileOptions,
+};
 use vocara_model::util::dart_num::pow_f64;
+use vocara_services::audio_dsp::{compute_voice_metrics_and_spectrogram, AnalysisParams};
 
 use super::*;
 use crate::ui::core::theme;
@@ -1409,6 +1413,34 @@ fn the_summary_says_why_it_shows_nothing() {
     assert!(summary_texts(summary(&empty)).contains(&"No audio in this take yet.".to_string()));
 }
 
+/// The six cards of what the real analysis makes of `samples`, what each
+/// reads and where on its bar.
+fn cards_of(samples: &[f32]) -> Vec<(String, Option<f32>)> {
+    let params = AnalysisParams::default();
+    let got = compute_voice_metrics_and_spectrogram(samples, SR, params);
+    let m = Arc::new(got.metrics);
+    let profile = analyze_voice_profile(&m, VoiceProfileOptions::default());
+    let ltas = compute_ltas(&got.spectrogram, Some(&m));
+    let cells = summary_cells(&m, &profile, Some(&ltas));
+    cells.into_iter().map(|c| (c.value, c.level)).collect()
+}
+
+/// Of a take of nothing (macOS with the microphone not allowed) the singer's
+/// formant and the brightness read 0 dB, with full bars, and its vibrato
+/// "straight".
+#[test]
+fn a_silent_takes_cards_read_nothing() {
+    let nothing = ("—".to_string(), None);
+    assert_eq!(cards_of(&vec![0.0; SR as usize * 3]), vec![nothing; 6]);
+    // Not so one sung as quietly as can be heard, at -60 dBFS.
+    let quiet: Vec<f32> = (0..SR * 3)
+        .map(|i| 0.001 * (2.0 * PI * 220.0 * i as f64 / SR as f64).sin() as f32)
+        .collect();
+    let cards = cards_of(&quiet);
+    assert_eq!(cards[1].0, "straight");
+    assert!(cards[3].1.is_some() && cards[5].1.is_some(), "{cards:?}");
+}
+
 #[test]
 fn an_in_tune_straight_take_reads_as_such() {
     let take = vocal("t1");
@@ -1620,7 +1652,7 @@ fn a_take_with_no_notes_or_dynamics_reads_dashes() {
     let cells = summary_cells(&m, &p, Some(&nan_ltas));
     assert_eq!(cells[0].value, "—");
     assert_eq!(cells[0].dot, None);
-    assert_eq!(cells[1].value, "straight");
+    assert_eq!(cells[1].value, "—");
     assert_eq!(cells[3].value, "—", "a non-finite reading is no reading");
     assert_eq!(cells[4].value, "—");
     assert_eq!(cells[5].value, "—");

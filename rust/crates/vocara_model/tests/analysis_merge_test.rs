@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use vocara_model::models::spectrogram::{
-    code_level, lane_is_too_long, level_code, merge_spectrograms, AnalysisFraming, Spectrogram,
-    SpectrogramPart, LONGEST_ANALYZED, MAX_SPECTROGRAM_COLUMNS,
+    code_level, is_silent, lane_is_too_long, level_code, merge_spectrograms, AnalysisFraming,
+    Spectrogram, SpectrogramPart, LONGEST_ANALYZED, MAX_SPECTROGRAM_COLUMNS, SILENCE_DB,
 };
 use vocara_model::models::voice_metrics::{
     merge_voice_metrics, note_changes, steady_average, steady_frames, steady_frames_between,
@@ -707,7 +707,9 @@ fn a_clip_of_a_low_rate_covers_the_one_under_it_to_the_top() {
     let row = |f: usize| (s.value_at(f, 0), s.value_at(f, 1), s.value_at(f, 2));
     let covered: Vec<usize> = (0..s.frames).filter(|&f| row(f).0 == 5.0).collect();
     // Two of its bins reach as far as one of the lane's.
-    assert!(covered.iter().all(|&f| row(f) == (5.0, 0.0, 0.0)));
+    assert!(covered
+        .iter()
+        .all(|&f| row(f) == (5.0, SILENCE_DB, SILENCE_DB)));
     assert_eq!(covered.len(), 8, "four frames of twice the length");
     assert_eq!(row(covered[0] - 1), (9.0, 9.0, 9.0), "the one under it");
 }
@@ -819,13 +821,21 @@ fn back_to_back_clips_concatenate_rows_and_span_min_max() {
 }
 
 #[test]
-fn a_gap_between_clips_becomes_floor_columns() {
+fn a_gap_between_clips_is_silent_however_noisy_they_are() {
     let a = spec(&[1.0, 2.0, 3.0, 4.0], 2, 0.0, 5.0, 2);
     let b = spec(&[5.0, 6.0], 1, -1.0, 7.0, 2);
     // a covers frames 0–1; b starts at 400 ms → frame 4; 2–3 are the gap.
     let s = merge_spectrograms(&[s_at(0, &a), s_at(400, &b)]).unwrap();
     assert_eq!(s.frames, 5);
-    assert_eq!(s.db, [1.0, 2.0, 3.0, 4.0, -1.0, -1.0, -1.0, -1.0, 5.0, 6.0]);
+    // Not the least level of the clips: over the gap, the Power tab drew it
+    // as one block to the top.
+    let gap = [SILENCE_DB as f32; 4];
+    assert_eq!(
+        s.db,
+        [&[1.0, 2.0, 3.0, 4.0][..], &gap, &[5.0, 6.0]].concat()
+    );
+    assert!(is_silent(s.column_at_time(s.time_of_frame(3))));
+    assert!(!is_silent(s.column_at_time(s.time_of_frame(4))));
     assert_eq!(s.min_db, -1.0);
     assert_eq!(s.max_db, 7.0);
 }
@@ -848,7 +858,8 @@ fn a_lone_spectrogram_off_the_lane_origin_is_padded_with_a_leading_gap() {
     let one = spec(&[5.0, 6.0], 1, -2.0, 6.0, 2);
     let s = merge_spectrograms(&[s_at(200, &one)]).unwrap();
     assert_eq!(s.frames, 3);
-    assert_eq!(s.db, [-2.0, -2.0, -2.0, -2.0, 5.0, 6.0]);
+    let gap = [SILENCE_DB as f32; 4];
+    assert_eq!(s.db, [&gap[..], &[5.0, 6.0]].concat());
 }
 
 // As the metrics' (`a_clip_of_another_sample_rate_is_placed_by_time`), and by
@@ -1021,8 +1032,8 @@ fn a_long_lane_keeps_every_nth_column_where_it_sounds() {
     let level = |seconds: f64| merged.column_at_time(seconds)[0];
     assert_eq!(level(1.1), -10.0);
     assert_eq!(level(10.9), -10.0);
-    assert_eq!(level(11.2), -60.0);
-    assert_eq!(level(1200.9), -60.0);
+    assert_eq!(level(11.2), SILENCE_DB as f32);
+    assert_eq!(level(1200.9), SILENCE_DB as f32);
     assert_eq!(level(1201.1), -20.0);
     assert_eq!(level(1210.9), -20.0);
 }
@@ -1065,9 +1076,9 @@ fn a_long_lane_keeps_the_loudest_of_all_its_clips_frames() {
             }
         }
         assert!(got.len() <= 10, "and nothing else: {got:?}");
-        // In between, the floor of the clips.
+        // In between, silence.
         let gap = merged.frame_at_time(700.0);
-        assert_eq!(merged.loudest[gap], level_code(-20.0));
+        assert_eq!(merged.loudest[gap], level_code(SILENCE_DB as f32));
     }
 
     // A long clip, which has its own, beside a short one: the lane is framed

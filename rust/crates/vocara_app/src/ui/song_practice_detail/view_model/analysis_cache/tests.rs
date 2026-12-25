@@ -759,12 +759,12 @@ fn a_clip_evicted_while_a_later_clip_computes_is_not_baked_into_the_lane_as_sile
     // The per-clip caches are byte-budgeted, so analyzing clip N can evict
     // clip 1 before the merge reads it back — and the merge treats a missing
     // part as SILENCE, under a key only a clip-set change can invalidate. A
-    // budget that fits ONE clip's pair (10 frames: 410 B of metrics + 80 B
+    // budget that fits ONE clip's pair (10 frames: 810 B of metrics + 80 B
     // of spectrogram) makes c2's analysis push c1 out at exactly that point.
     let stub = Stub::new(&["c1.wav", "c2.wav"], 10);
     let track = lane(vec![clip("c1", 1000), clip("c2", 5000)]);
     let host = Host::selecting(&track);
-    let mut cache = cache_with(&stub, budget(490));
+    let mut cache = cache_with(&stub, budget(890));
     let mut d = Driver::default();
 
     let e = cache.ensure_selected_spectrogram(&host);
@@ -2054,8 +2054,6 @@ fn a_lane_merge_still_queued_when_the_screen_goes_away_gives_its_slot_to_the_nex
     let e = cache.job_done(done, &host);
     assert!(e.is_empty());
     assert_eq!(cache.budget_bytes(), shown);
-    cache.let_go();
-    assert_eq!(cache.budget_bytes(), 0);
 }
 
 // --- aggregate pair cache ---------------------------------------------------------
@@ -2419,32 +2417,199 @@ fn a_clip_pairs_ltas_and_profile_are_served_from_the_analysis_compute() {
     assert_eq!(cache.derived_entries(), 0);
 }
 
+// --- the finished analyses outlive the page ---------------------------------------
+
+/// Practice `id`'s page over `store`, which the pages share.
+fn page_of(id: &str, stub: &Arc<Stub>, store: &Arc<FinishedAnalyses>) -> AnalysisCache {
+    let options = AnalysisCacheOptions {
+        finished: Some(Arc::clone(store)),
+        practice_id: id.to_string(),
+        ..AnalysisCacheOptions::default()
+    };
+    cache_with(stub, options)
+}
+
+fn store_of(bytes: usize) -> Arc<FinishedAnalyses> {
+    Arc::new(FinishedAnalyses::new(&LruBytesBudget::new(bytes)))
+}
+
+/// Opens practice `id`, shows what `host` selects, analyzed, and leaves.
+fn visit(id: &str, stub: &Arc<Stub>, store: &Arc<FinishedAnalyses>, host: &Host) {
+    let mut cache = page_of(id, stub, store);
+    let mut d = Driver::default();
+    let e = cache.ensure_selected_spectrogram(host);
+    d.go(&mut cache, host, e);
+    let e = cache.ensure_vocal_tract(host);
+    d.go(&mut cache, host, e);
+    assert!(cache.selected_metrics(host).is_some());
+    assert!(cache.selected_spectrogram(host).is_some());
+    cache.dispose();
+}
+
 #[test]
-fn a_screen_gone_stops_charging_the_shared_budget_once_it_has_slid_out() {
-    // The budget outlives any one screen, so a cache that does not leave it
-    // keeps that screen's whole payload resident for the process's life. The
-    // screen is drawn for as long as it slides out, with what it had.
-    let shared = LruBytesBudget::new(1 << 30);
-    let (_, stub, host) = single();
-    let mut cache = cache_with(
-        &stub,
-        AnalysisCacheOptions {
-            cache_budget: Some(shared.clone()),
-            ..AnalysisCacheOptions::default()
-        },
+fn a_song_opened_again_has_what_was_analyzed_of_it_before() {
+    // The caches went with the page: a take of an hour was analyzed from the
+    // start each time its song was opened.
+    let take = lane(vec![clip("c1", 0)]);
+    let of_two = lane_with(vec![clip("a1", 0), clip("a2", 2000)], "of two");
+    for track in [take, of_two] {
+        let stub = Stub::new(&["c1.wav", "a1.wav", "a2.wav"], 10);
+        let store = store_of(1 << 30);
+        let host = Host::selecting(&track);
+        visit("song", &stub, &store, &host);
+        let (decodes, bytes) = (stub.decodes(), store.bytes());
+
+        let mut cache = page_of("song", &stub, &store);
+        assert!(cache.selected_metrics(&host).is_some());
+        assert!(cache.selected_spectrogram(&host).is_some());
+        assert!(cache.selected_vocal_tract(&host).is_some());
+        let e = cache.ensure_selected_spectrogram(&host);
+        assert!(e.is_empty(), "nothing is left to analyze");
+        assert!(!cache.spectrogram_loading(&host) && !cache.metrics_loading(&host));
+        assert_eq!((stub.decodes(), store.bytes()), (decodes, bytes));
+    }
+}
+
+#[test]
+fn the_songs_left_make_room_in_the_one_budget_for_the_song_that_is_open() {
+    let stub = Stub::new(&["c1.wav", "c2.wav"], 10);
+    let host = |id: &str| Host::selecting(&lane_with(vec![clip(id, 0)], id));
+    let room = store_of(1 << 30);
+    visit("one", &stub, &room, &host("c1"));
+    let one_song = room.bytes();
+
+    let budget = LruBytesBudget::new(one_song);
+    let store = Arc::new(FinishedAnalyses::new(&budget));
+    let members = budget.member_count();
+    visit("one", &stub, &store, &host("c1"));
+    visit("two", &stub, &store, &host("c2"));
+    assert_eq!(budget.bytes(), one_song);
+    assert_eq!(
+        budget.member_count(),
+        members,
+        "a page adds none of its own"
     );
+    let left = page_of("one", &stub, &store);
+    assert!(left.selected_metrics(&host("c1")).is_none());
+    let open = page_of("two", &stub, &store);
+    assert!(open.selected_metrics(&host("c2")).is_some());
+}
+
+#[test]
+fn a_file_changed_or_gone_as_no_page_was_open_is_not_what_was_analyzed() {
+    // A repair or a sync puts another file under the same name.
+    let dir = tempfile::tempdir().expect("a folder");
+    let file = |name: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, name).expect("written");
+        path.to_string_lossy().into_owned()
+    };
+    let [changed, gone, same] = ["changed", "gone", "same"].map(file);
+    let clip = |id: &str, path: &String, start_ms| AudioClip {
+        start_ms,
+        ..AudioClip::new(id, path.clone(), 1000)
+    };
+    let of = |path: &String| Host::selecting(&lane_with(vec![clip("c", path, 0)], path));
+    let two = |path: &String| {
+        let clips = vec![clip("c", path, 0), clip("d", &same, 2000)];
+        Host::selecting(&lane_with(clips, "two"))
+    };
+    let stub = Stub::new(&[&changed, &gone, &same], 10);
+    let store = store_of(1 << 30);
+    for host in [
+        of(&changed),
+        of(&gone),
+        of(&same),
+        two(&changed),
+        two(&gone),
+    ] {
+        visit("song", &stub, &store, &host);
+    }
+
+    std::fs::write(&changed, "something else").expect("written");
+    std::fs::remove_file(&gone).expect("removed");
+    let cache = page_of("song", &stub, &store);
+    for host in [of(&changed), of(&gone), two(&changed), two(&gone)] {
+        assert!(cache.selected_metrics(&host).is_none());
+        assert!(cache.selected_spectrogram(&host).is_none());
+    }
+    assert!(cache.selected_metrics(&of(&same)).is_some());
+}
+
+#[test]
+fn a_file_changed_under_an_open_page_is_analyzed_whole_again() {
+    // Half of the old file's analysis beside half of the new one's.
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("take");
+    std::fs::write(&path, "before").expect("written");
+    let name = path.to_string_lossy().into_owned();
+    let stub = Stub::new(&[&name], 10);
+    let host = Host::selecting(&lane(vec![AudioClip::new("c", name.clone(), 1000)]));
+    let store = store_of(1 << 30);
+    let mut cache = page_of("song", &stub, &store);
     let mut d = Driver::default();
     let e = cache.ensure_selected_spectrogram(&host);
     d.go(&mut cache, &host, e);
-    let held = shared.bytes();
-    assert!(held > 0);
+    let before = cache.selected_spectrogram(&host).expect("analyzed");
 
-    cache.dispose();
-    assert_eq!(shared.bytes(), held);
+    std::fs::write(&path, "after it").expect("written");
+    stub.s().specs_by_path.insert(name.clone(), spec(10, 2));
+    cache.debug_drop_half(&name, true);
+    for _ in 0..2 {
+        let e = cache.ensure_selected_spectrogram(&host);
+        d.go(&mut cache, &host, e);
+    }
+    let after = cache.selected_spectrogram(&host).expect("analyzed");
+    assert!(!Arc::ptr_eq(&before, &after));
+    assert!(cache.selected_metrics(&host).is_some());
+}
 
-    cache.let_go();
-    assert_eq!(shared.bytes(), 0);
-    assert_eq!(shared.member_count(), 0);
+#[test]
+fn a_deleted_songs_analyses_go_and_what_another_song_plays_too_stays() {
+    let stub = Stub::new(&["c1.wav", "c2.wav"], 10);
+    let store = store_of(1 << 30);
+    let own = Host::selecting(&lane(vec![clip("c1", 0)]));
+    let shared = Host::selecting(&lane(vec![clip("c2", 0)]));
+    let both = |id: &str| Host::selecting(&lane_with(vec![clip("c1", 0), clip("c2", 2000)], id));
+    visit("doomed", &stub, &store, &own);
+    visit("doomed", &stub, &store, &shared);
+    let alone = store.bytes();
+    visit("doomed", &stub, &store, &both("doomed's"));
+    let twice = Host::selecting(&lane_with(vec![clip("c2", 0), clip("c2", 2000)], "kept's"));
+    visit("kept", &stub, &store, &twice);
+
+    store.forget_practice("doomed");
+    let cache = page_of("kept", &stub, &store);
+    assert!(cache.selected_metrics(&own).is_none());
+    assert!(cache.selected_metrics(&both("doomed's")).is_none());
+    assert!(cache.selected_metrics(&shared).is_some());
+    assert_eq!(2 * store.bytes(), alone, "the shared clip's alone");
+
+    store.forget_practice("kept");
+    assert_eq!(store.bytes(), 0);
+    assert_eq!(cache.derived_entries(), 0);
+}
+
+#[test]
+fn a_file_that_could_not_be_read_is_tried_again_by_the_next_page() {
+    // It was, with nothing kept, and its take's lane was merged anew: else a
+    // disk away for a moment would leave a hole in it until the app quits.
+    let track = lane(vec![clip("c1", 0), clip("c2", 2000)]);
+    let host = Host::selecting(&track);
+    let stub = Stub::new(&["c1.wav", "c2.wav"], 10);
+    stub.s().unread.insert("c2.wav".into());
+    let store = store_of(1 << 30);
+    visit("song", &stub, &store, &host);
+
+    stub.s().unread.clear();
+    let mut cache = page_of("song", &stub, &store);
+    assert!(cache.selected_metrics(&host).is_none());
+    let mut d = Driver::default();
+    let e = cache.ensure_selected_spectrogram(&host);
+    d.go(&mut cache, &host, e);
+    let lane = cache.selected_metrics(&host).expect("merged");
+    assert!(lane.active[20..30].iter().all(|&a| a != 0), "whole");
+    assert_eq!(stub.s().both_calls, 3, "the clip that was read is kept");
 }
 
 // --- dispose abandons in-flight analysis ------------------------------------------
@@ -2827,7 +2992,7 @@ fn the_vocal_tract_track_follows_the_subjects_metrics() {
 
     // the spectrogram aged out under the budget: the track, computed from
     // the metrics alone, stays
-    cache.spectrogram_cache.remove("c1.wav");
+    cache.finished.spectrograms.remove("c1.wav");
     assert!(cache.selected_vocal_tract(&host).is_some());
 
     // the source goes, the track with it

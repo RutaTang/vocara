@@ -138,6 +138,16 @@ fn averages_in_power_a_loud_bin_dominates_the_mean() {
     assert!(f64::from(ltas.db[peak]) > -6.0);
 }
 
+/// Silence has an average spectrum too: every bin as loud as the next, and
+/// so 0 dB for both of its measures.
+#[test]
+fn the_average_of_silence_is_no_data() {
+    let average = |db: f64| compute_ltas(&spec(100, LTAS_BINS, |_| db), None);
+    assert!(!average(-180.0).has_data());
+    // The peak of a tone at -60 dBFS.
+    assert!(average(-6.0).has_data());
+}
+
 /// A long take's spectrogram keeps every second, third… of the frames the
 /// metrics have, and each column is gated by the frame it was kept of: read by
 /// its own number, the average took in columns no one sings in and left out
@@ -204,6 +214,7 @@ fn a_straight_tone_has_no_vibrato() {
     let n = f0.len() as i64;
     let v = analyze_vibrato(&vm(Some(f0), None, 0), 0, n - 1, VibratoOptions::default());
     assert!(!v.present);
+    assert!(v.measured(), "not a note too short to judge");
 }
 
 #[test]
@@ -214,7 +225,7 @@ fn a_too_short_note_reports_nothing() {
         100,
         VibratoOptions::default(),
     );
-    assert!(!v.present);
+    assert!(!v.present && !v.measured());
 }
 
 #[test]
@@ -283,6 +294,18 @@ fn classifies_chest_low_h1h2_vs_head_high_h1h2() {
     assert!(r.head_pct > 40.0);
     assert!(r.score[10] < 0.4); // chest end
     assert!(r.score[90] > 0.6); // head end
+}
+
+/// A take of 50 ms had no range ("No pitch detected") and a register of 100%
+/// head voice.
+#[test]
+fn a_take_too_short_for_a_range_has_no_registers() {
+    for (frames, enough) in [(7, false), (8, true)] {
+        let m = vm(Some(vec![220.0; frames]), Some(vec![12.0; frames]), 0);
+        let profile = analyze_voice_profile(&m, VoiceProfileOptions::default());
+        let register = analyze_register(&m, RegisterOptions::default());
+        assert_eq!((profile.has_range(), register.has_data()), (enough, enough));
+    }
 }
 
 #[test]
