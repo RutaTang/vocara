@@ -18,7 +18,7 @@ use super::super::recording_controller::RecordingOp;
 use super::edits::{EditStep, EmptyTake, TakeBack};
 use super::jobs::{Failure, Output};
 use super::lyrics::LyricsThen;
-use super::{Call, Effect, JobKind, SongPracticeDetailViewModel};
+use super::{Call, Effect, JobKind, SongPracticeDetailViewModel, SETTINGS_UNREAD};
 use crate::ui::core::widgets::trouble_notice::reason;
 
 /// How long a reopen waits for what the last screen on this practice left
@@ -468,7 +468,10 @@ impl SongPracticeDetailViewModel {
         let owners = Arc::clone(&self.c.note_owners);
         let id = self.c.practice_id.clone();
         self.c.job(JobKind::Load, Pending::LoadRead, move || {
-            let loaded = repo.load_practice(&id).map_err(|e| e.to_string());
+            let loaded = repo.load_practice(&id).map_err(|e| match e.unread() {
+                true => SETTINGS_UNREAD.to_string(),
+                false => e.to_string(),
+            });
             Output::Opened(loaded, owners.read(&id), owners.read_view(&id))
         });
     }

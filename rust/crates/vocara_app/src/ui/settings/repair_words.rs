@@ -98,7 +98,7 @@ pub fn removal_title(repairs: &Repairs) -> (String, &'static str) {
     let files = count(repairs.loose.files.len(), "audio file", "audio files");
     match (repairs.removals(), repairs.loose.files.len()) {
         (0, 0) => {
-            let settings = count(repairs.cleared, "setting", "settings");
+            let settings = count(repairs.cleared + repairs.unread, "setting", "settings");
             (format!("Clear {settings} in the library?"), "Clear")
         }
         (0, _) => (format!("Move {files} to the trash?"), "Move to trash"),
@@ -160,6 +160,31 @@ pub fn removal_body(repairs: &Repairs, mended: Option<&Mended>) -> String {
         let named = first_few(&repairs.named, rows);
         said.push(format!("This is about {named}."));
     }
+    if repairs.unread > 0 {
+        let settings = count(
+            repairs.unread,
+            "setting can\u{2019}t be read, which keeps its song or technique from opening",
+            "settings can\u{2019}t be read, which keeps their songs or techniques from opening",
+        );
+        let named = first_few(&repairs.unread_named, repairs.unread);
+        let cleared = match repairs.unread {
+            1 => {
+                "It will be cleared, as if you had never set it. This changes nothing else in the \
+                 song or technique."
+            }
+            _ => {
+                "They will be cleared, as if you had never set them. This changes nothing else in \
+                 the songs or techniques."
+            }
+        };
+        said.push(format!("{settings}: {named}. {cleared}"));
+    }
+    if repairs.put_back > 0 {
+        said.push(format!(
+            "Damage has changed {}. Vocara can tell what was there before, and puts it back.",
+            count(repairs.put_back, "number", "numbers")
+        ));
+    }
     let files = repairs.loose.files.len();
     if files > 0 {
         let (belong, may) = match files {
@@ -192,7 +217,7 @@ pub fn removal_body(repairs: &Repairs, mended: Option<&Mended>) -> String {
     }
     let kept = match (
         repairs.with_audio + files,
-        repairs.removals() + repairs.cleared,
+        repairs.removals() + repairs.cleared + repairs.unread + repairs.put_back,
     ) {
         (0, _) => "Before anything is changed, a copy of the library is kept.",
         (_, 0) => "The audio stays in the library\u{2019}s trash for 30 days.",
@@ -337,6 +362,28 @@ pub fn repair_summary(report: &RepairReport) -> String {
             ),
         });
     }
+    if repairs.unread > 0 {
+        said.push(match repairs.unread {
+            1 => "Cleared 1 setting that couldn\u{2019}t be read. Its song or technique can \
+                  be opened again."
+                .to_string(),
+            n => format!(
+                "Cleared {n} settings that couldn\u{2019}t be read. Their songs or techniques \
+                 can be opened again."
+            ),
+        });
+    }
+    if repairs.put_back > 0 {
+        said.push(match repairs.put_back {
+            1 => "Put back 1 number that damage had changed. Its song or technique can be opened \
+                  again."
+                .to_string(),
+            n => format!(
+                "Put back {n} numbers that damage had changed. Their songs or techniques can be \
+                 opened again."
+            ),
+        });
+    }
     if report.assets_swept > 0 {
         let files = count(report.assets_swept, "unused file", "unused files");
         said.push(format!(
@@ -365,6 +412,12 @@ pub fn repair_summary(report: &RepairReport) -> String {
     if report.unrepaired > 0 {
         let problems = count(report.unrepaired, "problem", "problems");
         said.push(format!("{problems} couldn\u{2019}t be repaired."));
+    }
+    if !report.lyrics_unread.is_empty() {
+        let songs = first_few(&report.lyrics_unread, report.lyrics_unread.len());
+        said.push(format!(
+            "The lyrics of {songs} can\u{2019}t be read. Paste them again to replace them."
+        ));
     }
     if said.is_empty() {
         // Nothing to fix and a damaged file are both true at once, and the
@@ -598,6 +651,72 @@ mod tests {
                         \u{201c}B\u{201d} and 59 more.\n\n";
         assert!(body.starts_with(expected), "{body}");
         assert!(body.ends_with("a copy of the library is kept."), "{body}");
+    }
+
+    // Without them, the song could not be opened again.
+    #[test]
+    fn a_question_about_settings_that_cant_be_read_names_them() {
+        let repairs = Repairs {
+            unread: 4,
+            unread_named: names(&["the reverb of the song \u{201c}A\u{201d}", "b", "c"]),
+            ..Repairs::default()
+        };
+        let title = "Clear 4 settings in the library?".to_string();
+        assert_eq!(removal_title(&repairs), (title, "Clear"));
+        let body = removal_body(&repairs, None);
+        let expected = "4 settings can\u{2019}t be read, which keeps their songs or techniques \
+                        from opening: the reverb of the song \u{201c}A\u{201d}, b, c and 1 more. \
+                        They will be cleared, as if you had never set them. This changes nothing \
+                        else in the songs or techniques.\n\n";
+        assert!(body.starts_with(expected), "{body}");
+        assert!(body.ends_with("a copy of the library is kept."), "{body}");
+        let report = RepairReport {
+            repairs,
+            ..RepairReport::default()
+        };
+        assert_eq!(
+            repair_summary(&report),
+            "Cleared 4 settings that couldn\u{2019}t be read. Their songs or techniques can be \
+             opened again."
+        );
+    }
+
+    #[test]
+    fn a_number_put_back_is_told_and_not_asked_about_alone() {
+        let report = |put_back| {
+            repair_summary(&RepairReport {
+                repairs: Repairs {
+                    put_back,
+                    ..Repairs::default()
+                },
+                ..RepairReport::default()
+            })
+        };
+        let one = "Put back 1 number that damage had changed. Its song or technique can be opened \
+                   again.";
+        assert_eq!(report(1), one);
+        assert!(report(2).starts_with("Put back 2 numbers that damage had changed. Their songs"));
+        let beside = Repairs {
+            put_back: 1,
+            ..removes(&[(Removed::Note, 9)], 0, 0)
+        };
+        let body = removal_body(&beside, None);
+        let said = "\n\nDamage has changed 1 number. Vocara can tell what was there before, and \
+                    puts it back.\n\n";
+        assert!(body.contains(said), "{body}");
+    }
+
+    #[test]
+    fn lyrics_that_cant_be_read_are_no_all_clear() {
+        let report = RepairReport {
+            lyrics_unread: names(&["the song \u{201c}A\u{201d}", "the song \u{201c}B\u{201d}"]),
+            ..RepairReport::default()
+        };
+        assert_eq!(
+            repair_summary(&report),
+            "The lyrics of the song \u{201c}A\u{201d} and the song \u{201c}B\u{201d} can\u{2019}t \
+             be read. Paste them again to replace them."
+        );
     }
 
     // Whatever the library's indexes knew more than its tables may be gone.

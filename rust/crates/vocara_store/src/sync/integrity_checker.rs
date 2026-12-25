@@ -4,10 +4,16 @@
 use std::fmt;
 use std::sync::Arc;
 
+use rusqlite::types::ToSql;
+use vocara_model::models::audio_fx::TrackFx;
+
+use crate::db::rows::text;
 use crate::db::AppDatabase;
 use crate::error::Result;
+use crate::repositories::common::{col, json_decode, json_text, stamped, update};
 use crate::sync::hlc::{Hlc, HlcClock};
 use crate::sync::quarantine_store::QuarantineStore;
+use crate::sync::sync_row::{json_column_decoder, synced_table_registry, ColumnType};
 use crate::sync::sync_writer::{op, SyncStamp, SyncWriter};
 
 /// One detected integrity violation.
@@ -18,7 +24,8 @@ pub struct IntegrityViolation {
     pub table: String,
     pub id: String,
     pub detail: String,
-    /// Whether its repair deletes the row; any other clears a pointer in it.
+    /// Whether its repair deletes the row; any other clears a pointer in it,
+    /// or a setting ([`UNREAD`]), or puts a number back ([`MISREAD`]).
     pub deletes: bool,
     /// Whether the row names one the library doesn't have at all, not one
     /// that was deleted.
@@ -37,6 +44,16 @@ impl IntegrityViolation {
         }
     }
 }
+
+/// What the invariant of a setting that can't be read starts with; its column
+/// follows.
+pub const UNREAD: &str = "unread-";
+
+/// The same of a number that damage made something else.
+pub const MISREAD: &str = "misread-";
+
+/// The column of the lyrics, the one a song opens without.
+const LYRICS: &str = "lyrics_json";
 
 /// What one repair did.
 #[derive(Debug, Clone, Default)]
@@ -206,9 +223,133 @@ impl IntegrityChecker {
         Ok(self.repairs(max_passes)?.left)
     }
 
-    /// [`IntegrityChecker::repair`], telling what it did.
+    /// [`IntegrityChecker::repair`] for the user, telling what it did. It takes
+    /// care, too, of what in a row can't be read, which keeps its song or
+    /// technique from opening: it puts a number back where it is clear which
+    /// that was, and clears a setting. No other pass does, as the user is asked
+    /// before a setting goes.
     pub fn repair_telling(&self) -> Result<Repaired> {
-        self.repairs(Self::DEFAULT_MAX_PASSES)
+        let mut repaired = self.repairs(Self::DEFAULT_MAX_PASSES)?;
+        for table in synced_table_registry().values() {
+            for column in table.columns {
+                match column.ty {
+                    ColumnType::Text if column.name.ends_with("_json") => {
+                        let cleared = self.clear_unread(table.name, column.name)?;
+                        repaired.done.extend(cleared);
+                    }
+                    ColumnType::Text | ColumnType::Blob => {}
+                    ty => self.put_back(table.name, column.name, ty, &mut repaired)?,
+                }
+            }
+        }
+        Ok(repaired)
+    }
+
+    /// The ids of the songs whose lyrics can't be read. Nothing clears those:
+    /// the song opens without them, and they stay until there are others.
+    pub fn unread_lyrics(&self) -> Result<Vec<String>> {
+        let unread = self.unread("practices", LYRICS)?;
+        Ok(unread.into_iter().map(|(id, _)| id).collect())
+    }
+
+    /// Clears the setting in [column] of every live row of [table] where it
+    /// can't be read.
+    fn clear_unread(&self, table: &str, column: &str) -> Result<Vec<IntegrityViolation>> {
+        // As a new song, take, bus or technique has it.
+        let new = match (table, column) {
+            (_, LYRICS) => return Ok(Vec::new()),
+            (_, "reverb_json") | ("tracks", "fx_json") => None,
+            (_, "fx_json") => Some(json_text(&TrackFx::flat().to_json())?),
+            _ => Some("[]".to_string()),
+        };
+        let mut cleared = Vec::new();
+        for (id, h) in self.unread(table, column)? {
+            self.set_column(table, column, &id, &h, new.as_deref())?;
+            let invariant = format!("{UNREAD}{column}");
+            let detail = format!("{column} can't be read");
+            cleared.push(IntegrityViolation::new(&invariant, table, id, detail));
+        }
+        Ok(cleared)
+    }
+
+    /// (id, hlc_packed) of every live row of [table] whose [column] can't be
+    /// read, by the decoders that a song or a technique is opened with.
+    fn unread(&self, table: &str, column: &str) -> Result<Vec<(String, String)>> {
+        let sql = format!(
+            "SELECT id, hlc_packed AS h, {column} FROM {table} \
+             WHERE deleted_at IS NULL AND {column} IS NOT NULL"
+        );
+        let decode = json_column_decoder(column);
+        let reads = |json: &str| {
+            let body = json_decode(json);
+            body.is_ok_and(|body| decode.is_none_or(|decode| decode(&body).is_ok()))
+        };
+        let rows = self.db.query(&sql, [], |r| {
+            let read = text(r, column)?.is_none_or(|json| reads(&json));
+            let row = (r.get("id")?, r.get("h")?);
+            Ok((!read).then_some(row))
+        })?;
+        Ok(rows.into_iter().flatten().collect())
+    }
+
+    /// Puts back the 0 or 1 in [column] of every live row of [table] that one
+    /// flipped bit made of another kind: SQLite keeps those two in a value's
+    /// kind alone, where empty bytes are next to 0 and an empty text to 1. Any
+    /// other value that is no number, as a row is read, is left.
+    fn put_back(
+        &self,
+        table: &str,
+        column: &str,
+        ty: ColumnType,
+        repaired: &mut Repaired,
+    ) -> Result<()> {
+        let numbers = match ty {
+            ColumnType::Double => "'integer', 'real'",
+            _ => "'integer'",
+        };
+        let sql = format!(
+            "SELECT id, hlc_packed AS h, typeof({column}) || length({column}) AS found \
+             FROM {table} WHERE deleted_at IS NULL \
+             AND typeof({column}) NOT IN ('null', {numbers})"
+        );
+        let rows: Vec<(String, String, String)> = self.db.query(&sql, [], |r| {
+            Ok((r.get("id")?, r.get("h")?, r.get("found")?))
+        })?;
+        for (id, h, found) in rows {
+            let was = match &*found {
+                "blob0" => Some(0),
+                "text0" => Some(1),
+                _ => None,
+            };
+            let invariant = format!("{MISREAD}{column}");
+            let detail = format!("{column} is no number");
+            let violation = IntegrityViolation::new(&invariant, table, id, detail);
+            match was {
+                Some(was) => {
+                    self.set_column(table, column, &violation.id, &h, was)?;
+                    repaired.done.push(violation);
+                }
+                None => repaired.left.push(violation),
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets one column of one row as a repair, journaled like any other. Not
+    /// when the row was changed, which the lists go by.
+    fn set_column(
+        &self,
+        table: &str,
+        column: &str,
+        id: &str,
+        row_hlc_packed: &str,
+        value: impl ToSql,
+    ) -> Result<()> {
+        let s = self.repair_stamp(row_hlc_packed)?;
+        update(&self.db, table, id, stamped(vec![col(column, value)], &s))?;
+        let hash = format!("integrity:{column}");
+        self.writer
+            .journal(table, id, op::UPDATE, &s.hlc, &hash, None)
     }
 
     fn repairs(&self, max_passes: usize) -> Result<Repaired> {

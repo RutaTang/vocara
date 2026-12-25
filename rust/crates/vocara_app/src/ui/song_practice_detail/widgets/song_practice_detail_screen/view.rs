@@ -68,7 +68,7 @@ use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource
 use crate::ui::song_practice_detail::view_model::interpretations_controller::InterpretationsController;
 use crate::ui::song_practice_detail::view_model::mixer_controller::SoloResolution;
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
-    LyricsMode, RightTab, SongPracticeDetailViewModel,
+    LyricsMode, RightTab, SongPracticeDetailViewModel, SETTINGS_UNREAD,
 };
 use crate::ui::song_practice_detail::widgets::analysis_lanes::{analysis_lanes, LaneImage};
 use crate::ui::song_practice_detail::widgets::bottom_dock::{self, bottom_dock, BottomDock};
@@ -235,11 +235,20 @@ impl SongPracticeDetailScreen {
             return no_workspace(spinner(24.0, 2.0, Studio::TEXT_SECONDARY));
         }
         let Some(practice) = vm.practice() else {
+            let why = match vm.load_error() {
+                Some(why @ SETTINGS_UNREAD) => why,
+                _ => NOT_LOADED,
+            };
             return no_workspace(
-                text(NOT_LOADED)
-                    .size(theme::type_scale::TITLE)
-                    .color(Studio::TEXT_SECONDARY)
-                    .into(),
+                container(
+                    text(why)
+                        .size(theme::type_scale::TITLE)
+                        .line_height(iced::Pixels(20.0))
+                        .color(Studio::TEXT_SECONDARY)
+                        .align_x(Horizontal::Center),
+                )
+                .max_width(460)
+                .into(),
             );
         };
         let workspace = responsive(move |size| {
