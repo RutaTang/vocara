@@ -1466,6 +1466,59 @@ fn a_go_slides_the_new_page_over_the_ones_it_replaced() {
     assert!(close(primary, 1.0) && close(secondary, 0.0));
 }
 
+// A library of many thousands of takes is checked for seconds at launch, over
+// a window with nothing in it.
+#[test]
+fn an_open_that_takes_long_says_what_it_does() {
+    use iced::futures::StreamExt;
+
+    use std::sync::{Condvar, Mutex};
+
+    static RELEASED: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+    fn slow_open(_: &mut dyn FnMut()) -> LibraryOpen {
+        let released = RELEASED.0.lock().unwrap();
+        drop(RELEASED.1.wait_while(released, |released| !*released));
+        super::library::open_library_stub(&mut || {})
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("runtime");
+    let _on_it = runtime.enter();
+    let mut events = Box::pin(library_events(Duration::ZERO, slow_open));
+    // Its clock goes on by itself while nothing but the open is waited for.
+    let limit = tokio::time::timeout(SLOW_OPEN * 2, events.next());
+    let slow = runtime.block_on(limit).expect("within it");
+    let slow = slow.expect("an event");
+    assert!(matches!(slow, LibraryEvent::Slow), "{slow:?}");
+    let (mut app, _) = App::new(Boot::new(AppEnvironment::Dev));
+    let _ = app.update(Message::Library(slow));
+    assert_eq!(app.fatal(), Some(&FatalOpenScreen::opening_library()));
+
+    *RELEASED.0.lock().unwrap() = true;
+    RELEASED.1.notify_all();
+    let opened = runtime.block_on(events.next()).expect("an event");
+    assert!(matches!(
+        opened,
+        LibraryEvent::Finished(LibraryOpen::Opened(_))
+    ));
+    let _ = app.update(Message::Library(opened));
+    assert!(app.fatal().is_none() && app.top().is_some());
+
+    // Another Vocara's boot is what it waits for, whichever is known first.
+    for events in [
+        [LibraryEvent::Slow, LibraryEvent::Waiting],
+        [LibraryEvent::Waiting, LibraryEvent::Slow],
+    ] {
+        let (mut app, _) = App::new(Boot::new(AppEnvironment::Dev));
+        for event in events {
+            let _ = app.update(Message::Library(event));
+        }
+        assert_eq!(app.fatal(), Some(&FatalOpenScreen::waiting_for_library()));
+    }
+}
+
 #[test]
 fn a_library_open_that_panics_fails_the_boot() {
     fn panicking_open(_: &mut dyn FnMut()) -> LibraryOpen {

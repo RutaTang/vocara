@@ -124,6 +124,20 @@ impl FatalOpenScreen {
         }
     }
 
+    /// The open takes longer than a moment: a library of many thousands of
+    /// takes is read through for damage first.
+    pub fn opening_library() -> Self {
+        Self {
+            title: "Opening your library\u{2026}".into(),
+            message: "Vocara checks it for damage first. With a large library, this can take a \
+                      few seconds."
+                .into(),
+            detail: None,
+            reveal_library: false,
+            other: None,
+        }
+    }
+
     /// Any other fatal open failure: say what helps, as far as it is known
     /// what was wrong, show the error and offer the library folder (for
     /// backups or support) plus quit.
