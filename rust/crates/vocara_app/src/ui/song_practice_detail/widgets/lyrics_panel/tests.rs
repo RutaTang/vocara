@@ -2142,10 +2142,9 @@ fn the_sync_list_stamps_the_line_tapped_and_shows_its_times() {
     sync(&mut ui, &mut state, &vm);
     assert!(bounds_of(&mut ui, &state, &vm, "1:01.23").is_some());
     assert!(bounds_of(&mut ui, &state, &vm, "—").is_some());
-    // Stopped at the start: no line is sung there.
-    for label in ["line 3", "Tap"] {
-        assert!(tap_label(&mut ui, &state, &vm, label).is_empty(), "{label}");
-    }
+    // Stopped at the start: no line is sung there (the page tells a click on
+    // a line).
+    assert!(tap_label(&mut ui, &state, &vm, "Tap").is_empty());
     vm.running = true;
     assert_eq!(
         tap_label(&mut ui, &state, &vm, "line 3"),

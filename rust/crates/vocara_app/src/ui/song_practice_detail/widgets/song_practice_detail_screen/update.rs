@@ -1271,6 +1271,20 @@ impl SongPracticeDetailScreen {
                 return self.save_lyrics(ticket, step);
             }
             P::StampNextLyric => self.vm.stamp_next_lyric(),
+            P::StampLyricAt(_) if !self.vm.times_lyrics() => {
+                let original = self.vm.mixer().play_reference();
+                let song = self.vm.practice();
+                let why = if song.is_some_and(|p| p.plays_anything(original)) {
+                    lyrics_panel::SYNC_PLAY_FIRST
+                } else {
+                    lyrics_panel::SYNC_NOTHING_TO_PLAY_HINT
+                };
+                // Once: a click on the next line does not say it anew.
+                if self.snack() != Some(why) {
+                    self.toast(why.to_string());
+                }
+                return;
+            }
             P::StampLyricAt(index) => self.vm.stamp_lyric_at(index),
             P::ClearLyricTimes => return self.clear_lyric_times(step),
             P::SeekToLyric(line) => {

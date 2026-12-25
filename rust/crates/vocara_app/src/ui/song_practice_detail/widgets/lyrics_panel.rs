@@ -265,6 +265,11 @@ pub const SYNC_ALL_TIMED_HINT: &str = "Every line has its time. Click a line as 
 pub const SYNC_NOTHING_TO_PLAY_HINT: &str = "There is nothing to play yet. Add a backing track or \
                                              record a take, then time each line as you reach it.";
 
+/// The answer to a click on a line in Sync while the song stands at its start
+/// or its end, where the line would get no time.
+pub const SYNC_PLAY_FIRST: &str =
+    "Play the song to time a line: it gets the playhead\u{2019}s time.";
+
 /// The Focus view's answer to a drop while the panel's editor is open.
 pub const EXIT_FOCUS_TO_IMPORT: &str = "Exit focus view to import into the lyrics you are editing.";
 
@@ -1830,8 +1835,8 @@ fn line_left(data: &RightPanelData<'_>) -> bool {
 
 /// `_LyricsSync`: the lines with their times, the next one to stamp
 /// outlined; Tap, or Space while the song plays, stamps it, a click re-times
-/// a line. Neither Tap nor a click does anything where the playhead marks no
-/// place in the song (`times_lyrics`).
+/// a line. Where the playhead marks no place in the song (`times_lyrics`),
+/// Tap is off, and a click is told why.
 fn lyrics_sync<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Element<'a, Message> {
     let line_left = line_left(&data);
     let view = responsive(move |size| {
@@ -2006,7 +2011,7 @@ fn sync_line<'a>(
         .padding(0)
         .width(Length::Fill)
         .style(theme::bare_button)
-        .on_press_maybe(data.times_lyrics.then_some(Message::StampLyricAt(i)));
+        .on_press(Message::StampLyricAt(i));
     container(line).width(Length::Fill).id(id).into()
 }
 
