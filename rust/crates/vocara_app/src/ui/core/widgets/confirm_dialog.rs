@@ -2153,8 +2153,6 @@ mod tests {
         }
     }
 
-    /// A question only its buttons answer: its cancel button is a "no", a
-    /// barrier tap or Escape closes it with no answer.
     #[test]
     fn a_question_about_files_shows_them_and_stays() {
         let ask = || ConfirmDialog::new("Move 1 audio file to the trash?");
@@ -2174,6 +2172,8 @@ mod tests {
         assert!(ui.find(SHOW_IN_FINDER).is_err());
     }
 
+    /// A question only its buttons answer: its cancel button is a "no", a
+    /// barrier tap or Escape closes it with no answer.
     #[test]
     fn a_dialog_answered_by_its_buttons_alone_takes_no_dismissal_as_a_no() {
         let question = || {
