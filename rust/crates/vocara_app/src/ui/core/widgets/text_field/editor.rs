@@ -1314,6 +1314,16 @@ impl Content {
         }
     }
 
+    /// Whether its caret is on a line read from the right (Arabic,
+    /// Hebrew).
+    fn reads_from_the_right(&self) -> bool {
+        let internal = self.0.borrow();
+        let line = internal.editor.cursor().position.line;
+        let line = internal.editor.buffer().lines.get(line);
+        line.and_then(cosmic_text::BufferLine::shape_opt)
+            .is_some_and(|shape| shape.rtl)
+    }
+
     /// Its first line's ending.
     pub fn line_ending(&self) -> Option<LineEnding> {
         Some(self.line(0)?.ending)
@@ -2191,8 +2201,10 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
             _ => {}
         }
 
+        let from_the_right = self.content.reads_from_the_right();
+        let bounds = layout.bounds();
         if let Some(update) =
-            Update::from_event(event, state, layout.bounds(), self.padding, cursor)
+            Update::from_event(event, state, bounds, self.padding, cursor, from_the_right)
         {
             match update {
                 Update::Click(click) => {
@@ -2770,15 +2782,24 @@ impl<'a, Message: 'a> From<TextEditor<'a, Message>> for Element<'a, Message> {
 }
 
 /// ⌘↑ and ⌘↓ (`command` held) as a macOS text view takes them: to the
-/// start and the end of the text, where iced's editor moved a line.
-pub(super) fn command_motion(key: &keyboard::Key, command: bool) -> Option<Motion> {
-    match key {
-        keyboard::Key::Named(keyboard::key::Named::ArrowUp) if command => {
-            Some(Motion::DocumentStart)
-        }
-        keyboard::Key::Named(keyboard::key::Named::ArrowDown) if command => {
-            Some(Motion::DocumentEnd)
-        }
+/// start and the end of the text, where iced's editor moved a line. And ⌘←
+/// and ⌘→ on a line read `from_the_right`: to the end they point to, its
+/// left one being the line's last; iced's takes ⌘← for its start.
+pub(super) fn command_motion(
+    key: &keyboard::Key,
+    command: bool,
+    from_the_right: bool,
+) -> Option<Motion> {
+    use keyboard::key::Named;
+    let keyboard::Key::Named(named) = key else {
+        return None;
+    };
+    match named {
+        _ if !command => None,
+        Named::ArrowUp => Some(Motion::DocumentStart),
+        Named::ArrowDown => Some(Motion::DocumentEnd),
+        Named::ArrowLeft if from_the_right => Some(Motion::End),
+        Named::ArrowRight if from_the_right => Some(Motion::Home),
         _ => None,
     }
 }
@@ -2811,6 +2832,7 @@ impl<Message> Update<Message> {
         bounds: Rectangle,
         padding: Padding,
         cursor: mouse::Cursor,
+        from_the_right: bool,
     ) -> Option<Self> {
         let binding = |binding| Some(Update::Binding(binding));
 
@@ -2889,7 +2911,8 @@ impl<Message> Update<Message> {
                     if let Some(redo) = undo::undo_key(key.to_latin(*physical_key), *modifiers) {
                         return Some(Self::History(redo));
                     }
-                    if let Some(motion) = command_motion(key, modifiers.macos_command()) {
+                    let command = modifiers.macos_command();
+                    if let Some(motion) = command_motion(key, command, from_the_right) {
                         return binding(if modifiers.shift() {
                             Binding::Select(motion)
                         } else {

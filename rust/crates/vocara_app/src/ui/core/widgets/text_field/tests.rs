@@ -939,6 +939,145 @@ fn the_caret_of_a_field_of_several_lines_stands_at_the_letters_read_from_the_rig
     }
 }
 
+/// The key `named` pressed, with ⇧ held or not.
+fn with_shift(named: Named, shift: bool) -> Vec<Event> {
+    let mut pressed = key(named);
+    if let Event::Keyboard(keyboard::Event::KeyPressed { modifiers, .. }) = &mut pressed {
+        modifiers.set(keyboard::Modifiers::SHIFT, shift);
+    }
+    vec![pressed]
+}
+
+// ↘ (End) in "Hello שיר" went into the last word, and what was typed there
+// stood inside it; ↖ (Home) in "12 שיר" went after the "1". A click past
+// either end of the line did the same.
+#[test]
+fn the_ends_of_a_line_with_words_of_both_directions_are_its_first_and_its_last_letter() {
+    let (mut window, mut content) = both_ways();
+    let whole = |line: usize| BOTH_WAYS[line];
+    for line in 0..BOTH_WAYS.len() {
+        let y = LINE_TOP + LINE * line as f32 + LINE / 2.0;
+        let count = whole(line).chars().count();
+        let (start, end) = (both_ways_position(line, 0), both_ways_position(line, count));
+        let letters = both_ways_letters(line);
+        let right = letters.iter().fold(0.0, |x: f32, l| x.max(l.0).max(l.1));
+        let left = letters.iter().fold(BOX, |x: f32, l| x.min(l.0).min(l.1));
+        let from_the_right = right > BOX / 2.0;
+        // Past the line's left end and past its right one, in the field.
+        let past = [left - 3.0, right + 2.0].map(|x| Point::new(TEXT_X + x, y));
+        let [past_the_start, past_the_end] = if from_the_right {
+            [past[1], past[0]]
+        } else {
+            past
+        };
+        let middle = Point::new(TEXT_X + (left + right) / 2.0, y);
+        let clicked = |window: &mut Window, content: &mut Content, at| {
+            edit_prose(window, content, at, &click());
+            content.cursor()
+        };
+        let at = |position| Cursor {
+            position,
+            selection: None,
+        };
+        let name = whole(line);
+        assert_eq!(
+            clicked(&mut window, &mut content, past_the_end),
+            at(end),
+            "{name}"
+        );
+        assert_eq!(
+            clicked(&mut window, &mut content, past_the_start),
+            at(start),
+            "{name}"
+        );
+        for (key, to, letters) in [(Named::End, end, count), (Named::Home, start, 0)] {
+            clicked(&mut window, &mut content, middle);
+            let from = content.cursor().position;
+            let nowhere = Point::ORIGIN;
+            edit_prose(&mut window, &mut content, nowhere, &with_shift(key, true));
+            let selected = Cursor {
+                position: to,
+                selection: Some(from),
+            };
+            assert_eq!(content.cursor(), selected, "{name}: ⇧ {key:?}");
+            clicked(&mut window, &mut content, middle);
+            edit_prose(&mut window, &mut content, nowhere, &with_shift(key, false));
+            assert_eq!(content.cursor(), at(to), "{name}: {key:?}");
+            assert_caret_after(&window, line, letters, "at the end of the line");
+        }
+        // Below the last line, at its end.
+        let mut last = Content::with_text(name);
+        edit_prose(&mut window, &mut last, Point::ORIGIN, &[]);
+        last.perform(Action::Click(Point::new(middle.x - TEXT_X, LINE * 3.0)));
+        let column = last.cursor().position.column;
+        assert_eq!(column, name.len(), "{name}: below it");
+    }
+}
+
+// The same in a field of one line, clicked past the ends of its text, and
+// ↖ and ↘, which were right there.
+#[test]
+fn the_ends_of_a_name_with_words_of_both_directions_are_its_first_and_its_last_letter() {
+    for (name, from_the_right) in [
+        ("Hello שיר", false),
+        ("Take שיר ok", false),
+        ("12 שיר ok", true),
+        ("שיר 12", true),
+    ] {
+        let line = width(name);
+        let (left, right) = (TEXT_X - 4.0, TEXT_X + line + 20.0);
+        let (before, after) = if from_the_right {
+            (right, left)
+        } else {
+            (left, right)
+        };
+        let typed_after = |events: &[Event], at: f32| {
+            let mut window = window();
+            let at = Point::new(at, MIDDLE);
+            window.run(field(name), at, &click(), tick());
+            window.run(field(name), at, events, tick());
+            let (messages, _) = window.run(field(name), at, &[typed("x")], tick());
+            input_of(messages).expect("typed")
+        };
+        let (first, last) = (format!("x{name}"), format!("{name}x"));
+        assert_eq!(typed_after(&[], before), first, "clicked before {name}");
+        assert_eq!(typed_after(&[], after), last, "clicked after {name}");
+        let middle = TEXT_X + line / 2.0;
+        assert_eq!(
+            typed_after(&[key(Named::Home)], middle),
+            first,
+            "↖ in {name}"
+        );
+        assert_eq!(typed_after(&[key(Named::End)], middle), last, "↘ in {name}");
+    }
+}
+
+// ← lets go of letters marked in a line read from the right at their left
+// end, which is their last; it was their first.
+#[test]
+fn an_arrow_leaves_letters_marked_at_the_end_it_points_to() {
+    let (mut window, mut content) = both_ways();
+    for (line, from_the_right) in [(0, false), (1, true), (2, false), (3, true), (4, true)] {
+        let [start, end] = [1, 3].map(|letters| both_ways_position(line, letters));
+        for (arrow, forward) in [
+            (Named::ArrowLeft, from_the_right),
+            (Named::ArrowRight, !from_the_right),
+        ] {
+            content.move_to(Cursor {
+                position: end,
+                selection: Some(start),
+            });
+            edit_prose(&mut window, &mut content, Point::ORIGIN, &[key(arrow)]);
+            let to = if forward { end } else { start };
+            let left = Cursor {
+                position: to,
+                selection: None,
+            };
+            assert_eq!(content.cursor(), left, "{}: {arrow:?}", BOTH_WAYS[line]);
+        }
+    }
+}
+
 // A paragraph over several rows goes on at the right end of the next one.
 #[test]
 fn the_caret_goes_down_the_rows_of_a_paragraph_read_from_the_right() {
@@ -4476,22 +4615,26 @@ fn a_modifier_let_go_under_a_menu_is_let_go_for_a_field_afterwards() {
 }
 
 /// ⌘↑ and ⌘↓ go to the start and the end of the text, as a macOS text
-/// view's do; iced's editor moved a line. (Only macOS holds ⌘ for them:
+/// view's do; iced's editor moved a line. ⌘← and ⌘→ go to the end of the
+/// line they point to: in a line read from the right, the other way than in
+/// the rest, which iced's editor sees to. (Only macOS holds ⌘ for them:
 /// the mapping is checked here with it held.)
 #[test]
-fn command_up_and_down_go_to_a_multi_line_fields_start_and_end() {
+fn command_and_an_arrow_go_to_a_multi_line_fields_ends_and_to_a_lines() {
     use editor::{command_motion, Motion};
-    let named = |named| keyboard::Key::Named(named);
-    assert_eq!(
-        command_motion(&named(Named::ArrowUp), true),
-        Some(Motion::DocumentStart)
-    );
-    assert_eq!(
-        command_motion(&named(Named::ArrowDown), true),
-        Some(Motion::DocumentEnd)
-    );
-    assert_eq!(command_motion(&named(Named::ArrowDown), false), None);
-    assert_eq!(command_motion(&named(Named::ArrowLeft), true), None);
+    for (key, on_any, from_the_right) in [
+        (Named::ArrowUp, Some(Motion::DocumentStart), None),
+        (Named::ArrowDown, Some(Motion::DocumentEnd), None),
+        (Named::ArrowLeft, None, Some(Motion::End)),
+        (Named::ArrowRight, None, Some(Motion::Home)),
+        (Named::Home, None, None),
+    ] {
+        let key = keyboard::Key::Named(key);
+        let motion = |command, right| command_motion(&key, command, right);
+        assert_eq!(motion(true, false), on_any, "{key:?}");
+        assert_eq!(motion(true, true), on_any.or(from_the_right), "{key:?}");
+        assert_eq!(motion(false, true), None, "{key:?}, ⌘ not held");
+    }
 }
 
 #[test]

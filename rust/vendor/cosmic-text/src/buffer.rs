@@ -94,6 +94,17 @@ impl LayoutRun<'_> {
     }
 }
 
+/// vocara: the index of the first letter that `glyphs`, a row of a line,
+/// show, and the one after their last. Upstream took the row to start with
+/// its first glyph and to end with its last, which holds no more once words
+/// read from the left and from the right stand in it: `End` in "Hello שיר"
+/// went after the first letter of the last word, the last to be seen.
+fn ends(glyphs: &[LayoutGlyph]) -> (usize, usize) {
+    let first = glyphs.iter().map(|glyph| glyph.start).min();
+    let last = glyphs.iter().map(|glyph| glyph.end).max();
+    (first.unwrap_or(0), last.unwrap_or(0))
+}
+
 /// An iterator of visible text lines, see [`LayoutRun`]
 #[derive(Debug)]
 pub struct LayoutRunIter<'b> {
@@ -944,6 +955,9 @@ impl Buffer {
             } else if y >= line_top && y < line_top + line_height {
                 let mut new_cursor_glyph = run.glyphs.len();
                 let mut new_cursor_char = 0;
+                // vocara: whether it is before the glyphs, on the side the
+                // line starts at.
+                let mut before_the_first = false;
                 let mut new_cursor_affinity = Affinity::After;
 
                 let mut first_glyph = true;
@@ -954,10 +968,12 @@ impl Buffer {
                         if (run.rtl && x > glyph.x) || (!run.rtl && x < 0.0) {
                             new_cursor_glyph = 0;
                             new_cursor_char = 0;
+                            before_the_first = true;
                         }
                     }
                     if x >= glyph.x && x <= glyph.x + glyph.w {
                         new_cursor_glyph = glyph_i;
+                        before_the_first = false;
 
                         let cluster = &run.text[glyph.start..glyph.end];
                         let total = cluster.grapheme_indices(true).count();
@@ -990,16 +1006,21 @@ impl Buffer {
 
                 let mut new_cursor = Cursor::new(run.line_i, 0);
 
+                let (first, last) = ends(run.glyphs);
                 match run.glyphs.get(new_cursor_glyph) {
+                    Some(_) if before_the_first => {
+                        new_cursor.index = first;
+                        new_cursor.affinity = new_cursor_affinity;
+                    }
                     Some(glyph) => {
                         // Position at glyph
                         new_cursor.index = glyph.start + new_cursor_char;
                         new_cursor.affinity = new_cursor_affinity;
                     }
                     None => {
-                        if let Some(glyph) = run.glyphs.last() {
+                        if !run.glyphs.is_empty() {
                             // Position at end of line
-                            new_cursor.index = glyph.end;
+                            new_cursor.index = last;
                             new_cursor.affinity = Affinity::Before;
                         }
                     }
@@ -1009,11 +1030,9 @@ impl Buffer {
 
                 break;
             } else if runs.peek().is_none() && y > run.line_y {
-                let mut new_cursor = Cursor::new(run.line_i, 0);
-                if let Some(glyph) = run.glyphs.last() {
-                    new_cursor = run.cursor_from_glyph_right(glyph);
-                }
-                new_cursor_opt = Some(new_cursor);
+                // vocara: after its last letter, as past its end.
+                let (_, last) = ends(run.glyphs);
+                new_cursor_opt = Some(Cursor::new(run.line_i, last));
             }
         }
 
@@ -1045,16 +1064,15 @@ impl Buffer {
                     },
                 };
 
-                let (new_index, new_affinity) =
-                    layout_line.glyphs.get(layout_cursor.glyph).map_or_else(
-                        || {
-                            layout_line
-                                .glyphs
-                                .last()
-                                .map_or((0, Affinity::After), |glyph| (glyph.end, Affinity::Before))
-                        },
-                        |glyph| (glyph.start, Affinity::After),
-                    );
+                // vocara: before the first and after the last letter of the
+                // row (`Home`, `End`), whichever glyphs show them.
+                let (first, last) = ends(&layout_line.glyphs);
+                let (new_index, new_affinity) = match layout_line.glyphs.get(layout_cursor.glyph) {
+                    _ if layout_line.glyphs.is_empty() => (0, Affinity::After),
+                    Some(_) if layout_cursor.glyph == 0 => (first, Affinity::After),
+                    Some(glyph) => (glyph.start, Affinity::After),
+                    None => (last, Affinity::Before),
+                };
 
                 if cursor.line != layout_cursor.line
                     || cursor.index != new_index

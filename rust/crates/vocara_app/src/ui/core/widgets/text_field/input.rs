@@ -718,17 +718,11 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
 
                     match click.kind() {
                         click::Kind::Single => {
-                            let position = if target > 0.0 {
-                                find_cursor_position(
-                                    text_layout.bounds(),
-                                    &self.value,
-                                    state,
-                                    target,
-                                )
-                            } else {
-                                None
-                            }
-                            .unwrap_or(0);
+                            // Left of the text too, which is where a name
+                            // read from the right ends.
+                            let text = text_layout.bounds();
+                            let position =
+                                find_cursor_position(text, &self.value, state, target).unwrap_or(0);
 
                             if state.keyboard_modifiers.shift() {
                                 state

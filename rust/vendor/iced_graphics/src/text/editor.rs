@@ -348,10 +348,31 @@ impl editor::Editor for Editor {
                                 );
                             }
                             // Other motions simply move the cursor to one end of the selection
-                            _ => editor.set_cursor(match motion.direction() {
-                                Direction::Left => start,
-                                Direction::Right => end,
-                            }),
+                            _ => {
+                                // vocara: across, to the end the arrow
+                                // points to: the selection's last letter is
+                                // the left one in a line read from the
+                                // right.
+                                let turned = matches!(
+                                    motion,
+                                    Motion::Left
+                                        | Motion::Right
+                                        | Motion::WordLeft
+                                        | Motion::WordRight
+                                ) && buffer_from_editor(editor)
+                                    .lines
+                                    .get(editor.cursor().line)
+                                    .and_then(|line| line.shape_opt())
+                                    .is_some_and(|shape| shape.rtl);
+                                let forward =
+                                    motion.direction() == Direction::Right;
+
+                                editor.set_cursor(if forward != turned {
+                                    end
+                                } else {
+                                    start
+                                });
+                            }
                         }
                     } else {
                         editor.action(
