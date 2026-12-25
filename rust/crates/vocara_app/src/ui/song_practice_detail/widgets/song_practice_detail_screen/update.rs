@@ -349,7 +349,7 @@ impl SongPracticeDetailScreen {
         let Some(awaited) = self.awaiting.remove(&call) else {
             return;
         };
-        if self.disposed && !matches!(awaited, Awaited::Drop(_) | Awaited::LyricsFile) {
+        if self.disposed && !matches!(awaited, Awaited::Drop(_) | Awaited::LyricsFile(_)) {
             return;
         }
         match (awaited, reply) {
@@ -408,8 +408,8 @@ impl SongPracticeDetailScreen {
                     self.shown.technique_names = TechniqueNames::new(names);
                 }
             }
-            (Awaited::LyricsFile, Reply::LyricsRead { lines, .. }) => match lines {
-                Some(lines) => self.lyrics_file_read(lines, step),
+            (Awaited::LyricsFile(only), Reply::LyricsRead { lines, .. }) => match lines {
+                Some(lines) => self.lyrics_file_read(lines, only, step),
                 // The page has said what is wrong with it, or is closed.
                 None if self.disposed => self.lyrics_file_lost("", step),
                 None => {}
@@ -1961,22 +1961,21 @@ impl SongPracticeDetailScreen {
             };
             return self.toast(refusal.to_string());
         }
-        if via == Via::DroppedWithOthers {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            self.toast(format!(
-                "Only \u{201C}{name}\u{201D} was read. Lyrics come from one file at a time."
-            ));
-        }
-        // One file at a time, the last one given: the question names none.
+        let only = (via == Via::DroppedWithOthers)
+            .then(|| path.file_name().unwrap_or_default().to_string_lossy());
+        let only = only.map(|name| format!("Only \u{201C}{name}\u{201D} was read."));
+        // One file at a time, the last one given.
         self.awaiting
-            .retain(|_, awaited| !matches!(awaited, Awaited::LyricsFile));
+            .retain(|_, awaited| !matches!(awaited, Awaited::LyricsFile(_)));
         let started = self.vm.read_lyrics_file(&path.to_string_lossy());
-        self.await_call(started, Awaited::LyricsFile, step);
+        self.await_call(started, Awaited::LyricsFile(only), step);
     }
 
     /// The `lines` of a lyrics file, read: they replace the lyrics, asked
-    /// first where there are any.
-    fn lyrics_file_read(&mut self, lines: Vec<LyricLine>, step: &mut Step) {
+    /// first where there are any. `only` says that this one was read of
+    /// several dropped together. The question says so itself: a snack bar
+    /// behind it is too dim to read, and gone before the answer.
+    fn lyrics_file_read(&mut self, lines: Vec<LyricLine>, only: Option<String>, step: &mut Step) {
         let lyrics = self.vm.lyrics().iter().any(|l| !l.is_blank());
         // Closed since: nobody is left to answer, and the lyrics stay.
         if self.disposed && lyrics {
@@ -1985,11 +1984,17 @@ impl SongPracticeDetailScreen {
         // Lyrics typed into the editor and not saved yet are lost too (closed,
         // the page has asked about them).
         if lyrics || !self.disposed && self.unsaved_lyrics() {
+            let whose = only.map_or("The file\u{2019}s".into(), |only| format!("{only} Its"));
             let dialog = ConfirmDialog::new("Replace the current lyrics?")
-                .body("The file\u{2019}s lyrics replace every line here, and their times. This cannot be \
-                     undone.")
+                .body(format!(
+                    "{whose} lyrics replace every line here, and their times. This cannot be \
+                     undone."
+                ))
                 .confirm_label("Replace");
             return self.ask(dialog, Asked::ImportLyrics(lines), step);
+        }
+        if let Some(only) = only {
+            self.toast(format!("{only} Lyrics come from one file at a time."));
         }
         self.import_lyrics_now(lines, step);
     }

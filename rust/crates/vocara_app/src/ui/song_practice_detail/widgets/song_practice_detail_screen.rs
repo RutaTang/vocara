@@ -545,8 +545,9 @@ enum Awaited {
     Techniques(u64),
     /// The names the markers read, from the `read`th read.
     TechniqueNames(u64),
-    /// A lyrics file's lines, to ask about, or to import.
-    LyricsFile,
+    /// A lyrics file's lines, to ask about, or to import, and what is said of
+    /// it where others were dropped with it.
+    LyricsFile(Option<String>),
     /// The import of a lyrics file's lines (`_importDrop`).
     LyricsImport(lyrics_panel::ImportTicket),
     /// The lyrics editor's Save.
@@ -1211,7 +1212,7 @@ impl Screen for SongPracticeDetailScreen {
         self.closing_editor = None;
         self.closing_picker = None;
         self.awaiting
-            .retain(|_, a| matches!(a, Awaited::Drop(_) | Awaited::LyricsFile));
+            .retain(|_, a| matches!(a, Awaited::Drop(_) | Awaited::LyricsFile(_)));
         self.snacks = SnackQueue::new();
         // The commits' saves land on the lingering page.
         self.teardown = step.work;

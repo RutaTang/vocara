@@ -4645,9 +4645,11 @@ fn of_two_lyrics_files_only_the_last_one_given_is_imported() {
 }
 
 // Two dropped at once, the first is read; the second went without a word.
+// The question names it where there is one: a snack bar waited behind it.
 #[test]
 fn of_two_lyrics_files_dropped_together_the_one_read_is_named() {
     use lyrics_panel::LyricsFileVia;
+    use vocara_model::models::lyric_line::LyricLine;
     let dir = tempfile::tempdir().expect("a temp dir");
     let file = dir.path().join("first.txt");
     std::fs::write(&file, "first file").expect("lyrics");
@@ -4663,6 +4665,30 @@ fn of_two_lyrics_files_dropped_together_the_one_read_is_named() {
         h.settle();
         assert_eq!(h.screen.snack(), said);
         assert_eq!(h.vm().lyrics().len(), 1);
+
+        let mut p = practice(vec![take("t1", "Take 1")]);
+        p.lyrics = vec![LyricLine::new("First line", Some(1200))];
+        let mut h = Harness::open(Setup {
+            practice: p,
+            ..Setup::default()
+        });
+        h.send(Message::Lyrics(
+            lyrics_panel::Message::ImportLyricsFromFile(file.clone(), via),
+        ));
+        h.settle();
+        let Dialog::Confirm(asked) = h.dialog() else {
+            panic!("a confirmation");
+        };
+        let whose = said.map_or("The file\u{2019}s", |_| {
+            "Only \u{201C}first.txt\u{201D} was read. Its"
+        });
+        assert_eq!(
+            asked.body.as_deref(),
+            Some(&*format!(
+                "{whose} lyrics replace every line here, and their times. This cannot be undone."
+            ))
+        );
+        assert_eq!(h.screen.snack(), None);
     }
 }
 
