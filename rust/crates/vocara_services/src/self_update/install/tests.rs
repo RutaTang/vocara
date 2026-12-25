@@ -521,8 +521,8 @@ fn the_swap_script_pins_its_tools_and_quotes_every_path() {
         &format!("if [ \"$i\" -ge {EXIT_WAIT_TICKS} ]; then\n"),
         "fail \"Vocara did not quit, so the update was not applied\"\n",
         "BACKUP=\"$TARGET.bak-$$\"\n",
-        "if \"$COPIER\" \"$STAGED\" \"$TARGET\" 2>>\"$LOG\"; then\n",
-        "fail \"couldn\u{2019}t copy the new version into place; the previous version was restored\"\n",
+        "if ! \"$COPIER\" \"$STAGED\" \"$NEW\" 2>>\"$LOG\"; then\n",
+        "fail \"couldn\u{2019}t copy the new version into place; nothing was changed\"\n",
     ] {
         assert!(script.contains(line), "missing {line:?} in\n{script}");
     }
@@ -663,12 +663,15 @@ impl SwapFixture {
         std::fs::read_to_string(self.root.join("update.log")).unwrap_or_default()
     }
 
-    pub(super) fn backups(&self) -> usize {
+    /// What the swap left beside the app: a backup, or a copy of the new
+    /// version.
+    pub(super) fn leftovers(&self) -> Vec<PathBuf> {
         std::fs::read_dir(self.target.parent().unwrap())
             .unwrap()
             .flatten()
-            .filter(|e| e.file_name().to_string_lossy().contains(".bak-"))
-            .count()
+            .map(|e| e.path())
+            .filter(|path| *path != self.target)
+            .collect()
     }
 }
 
@@ -690,7 +693,10 @@ fn the_swap_script_installs_the_staged_copy_and_relaunches_it() {
     assert!(fx.run(None, 50).success(), "{}", fx.log());
     assert_eq!(fx.version().as_deref(), Some("new"));
     assert!(!fx.staging.exists(), "the staging directory must be pruned");
-    assert_eq!(fx.backups(), 0, "the backup must be removed");
+    assert!(
+        fx.leftovers().is_empty(),
+        "the backup and the copy must be gone"
+    );
     assert_eq!(fx.failure(), None);
     assert_eq!(fx.opened(), format!("{}\n", fx.target.display()));
     assert!(fx.log().contains("installed"), "{}", fx.log());
@@ -706,7 +712,7 @@ fn paths_with_quotes_and_shell_characters_swap_as_named() {
     assert!(fx.run(None, 50).success(), "{}", fx.log());
     assert_eq!(fx.version().as_deref(), Some("new"));
     assert!(!fx.staging.exists());
-    assert_eq!(fx.backups(), 0);
+    assert!(fx.leftovers().is_empty());
     assert_eq!(fx.failure(), None);
     assert_eq!(
         fx.opened(),
@@ -715,24 +721,21 @@ fn paths_with_quotes_and_shell_characters_swap_as_named() {
     );
 }
 
-/// The copy fails after the old app was moved aside: the old app must come
-/// back, be RELAUNCHED (Vocara already quit for this), and the reason must
-/// be left for it to report.
+/// The copy fails: the old app stays where it is, is RELAUNCHED (Vocara
+/// already quit for this), and the reason is left for it to report.
 #[test]
-fn a_failed_copy_restores_and_relaunches_the_previous_version() {
+fn a_failed_copy_keeps_and_relaunches_the_previous_version() {
     let fx = SwapFixture::new("copy");
     std::fs::remove_dir_all(&fx.staged).unwrap(); // nothing to copy
     assert!(!fx.run(None, 50).success());
     assert_eq!(fx.version().as_deref(), Some("old"));
-    assert_eq!(fx.backups(), 0);
+    assert!(fx.leftovers().is_empty());
     assert!(!fx.staging.exists());
     assert_eq!(fx.opened(), format!("{}\n", fx.target.display()));
     // As Home's banner shows it, the curly apostrophe through the shell.
     assert_eq!(
         fx.failure().as_deref(),
-        Some(
-            "couldn\u{2019}t copy the new version into place; the previous version was restored\n"
-        )
+        Some("couldn\u{2019}t copy the new version into place; nothing was changed\n")
     );
     // The log says why: the copier's own complaint about the missing source.
     let log = fx.log();
@@ -743,12 +746,25 @@ fn a_failed_copy_restores_and_relaunches_the_previous_version() {
     );
 }
 
-/// The copy fails halfway and leaves a half copy `rm` cannot fully remove
-/// (a folder it may not write): the half is moved aside, not restored INTO
-/// — `mv` onto a directory that still exists moves inside it, which used to
-/// bury the previous version in the half copy and report it restored.
+/// The helper is cut short in the middle of the copy (a power cut, a
+/// log-out): the installed app still opens. It was moved aside before the
+/// copy, so all there was under its name was half of the new one.
 #[test]
-fn a_half_copy_that_cannot_be_removed_is_moved_aside_before_the_restore() {
+fn a_swap_cut_short_in_the_copy_leaves_the_installed_app_whole() {
+    let mut fx = SwapFixture::new("cut");
+    let copier = fx.root.join("cut-ditto.sh");
+    write_script(&copier, "/bin/mkdir -p \"$2/Contents\"\nkill -9 $PPID");
+    fx.copier = copier;
+    assert!(!fx.run(None, 50).success());
+    assert_eq!(fx.version().as_deref(), Some("old"));
+    assert_eq!(fx.opened(), "", "the helper is gone");
+}
+
+/// The copy fails halfway and leaves a half copy `rm` cannot fully remove
+/// (a folder it may not write): it stays beside the app, and the log says
+/// where.
+#[test]
+fn a_half_copy_that_cannot_be_removed_stays_out_of_the_apps_way() {
     use std::os::unix::fs::PermissionsExt;
     if root() {
         eprintln!("skipped: root removes what a read-only folder holds");
@@ -763,13 +779,7 @@ fn a_half_copy_that_cannot_be_removed_is_moved_aside_before_the_restore() {
     );
     fx.copier = copier;
     assert!(!fx.run(None, 50).success());
-    let apps = fx.target.parent().unwrap().to_path_buf();
-    let halves: Vec<PathBuf> = std::fs::read_dir(&apps)
-        .unwrap()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.to_string_lossy().contains(".incomplete-"))
-        .collect();
+    let halves = fx.leftovers();
     for half in &halves {
         let _ = std::fs::set_permissions(
             half.join("Contents/locked"),
@@ -778,38 +788,36 @@ fn a_half_copy_that_cannot_be_removed_is_moved_aside_before_the_restore() {
     }
     assert_eq!(fx.version().as_deref(), Some("old"), "{}", fx.log());
     assert!(!fx.target.join("Contents/locked").exists());
-    assert_eq!(fx.backups(), 0);
-    assert_eq!(halves.len(), 1, "the half copy is set aside: {halves:?}");
+    assert_eq!(halves.len(), 1, "the half copy alone: {halves:?}");
     assert!(!fx.staging.exists());
     assert_eq!(fx.opened(), format!("{}\n", fx.target.display()));
     assert!(
         fx.failure()
-            .is_some_and(|f| f.contains("previous version was restored")),
+            .is_some_and(|f| f.contains("nothing was changed")),
         "{:?}",
         fx.failure()
     );
-    assert!(
-        fx.log().contains("left the incomplete copy at"),
-        "{}",
-        fx.log()
-    );
+    let left = format!("left the incomplete copy at {}", halves[0].display());
+    assert!(fx.log().contains(&left), "{}", fx.log());
 }
 
 /// The installed app cannot even be moved aside: nothing changes, the old
 /// app is relaunched and the reason is recorded.
 #[test]
 fn an_unmovable_install_is_left_alone_and_relaunched() {
-    use std::os::unix::fs::PermissionsExt;
     if root() {
         eprintln!("skipped: root may move out of a read-only folder");
         return;
     }
-    let fx = SwapFixture::new("mv");
-    std::fs::set_permissions(
-        fx.target.parent().unwrap(),
-        std::fs::Permissions::from_mode(0o555),
-    )
-    .unwrap();
+    let mut fx = SwapFixture::new("mv");
+    // The folder closes once the copy is in it, so that the move is what
+    // fails.
+    let copier = fx.root.join("closing-ditto.sh");
+    write_script(
+        &copier,
+        "/bin/cp -R \"$1\" \"$2\" && /bin/chmod 555 \"$(dirname \"$2\")\"",
+    );
+    fx.copier = copier;
     assert!(!fx.run(None, 50).success());
     assert_eq!(fx.version().as_deref(), Some("old"));
     assert!(!fx.staging.exists());
