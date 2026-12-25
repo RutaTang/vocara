@@ -9,8 +9,8 @@
 //!   else on a snack bar recognizes a gesture, and the snack bar takes the
 //!   hit before the page beneath), so the arena hands it the pointer as it
 //!   closes, before any movement (`DragStartBehavior.start`, nothing
-//!   swallowed). Another button pressed meanwhile changes the pointer's
-//!   buttons, which ends the drag.
+//!   swallowed). Another button pressed meanwhile is nothing to it, as to
+//!   any drag (`one_button`).
 //! - Dragged, the content follows the pointer down, and only down: a move
 //!   that would take the drag above where it started is dropped
 //!   (`_handleDragUpdate`). How far down, over the widget's height, is the
@@ -622,8 +622,7 @@ impl Dismiss {
         }
     }
 
-    /// The mouse went up (or its buttons changed) at `now`: whether that
-    /// dismissed it.
+    /// The mouse went up at `now`: whether that dismissed it.
     pub fn release(&mut self, now: Instant) -> bool {
         self.end(Device::Mouse, PRECISE_HIT_SLOP, now)
     }
@@ -920,8 +919,8 @@ impl<M: Clone> Widget<M, Theme, Renderer> for Dismissible<'_, M> {
                 // A slide that ended since the last frame has ended.
                 dismissed = dismiss.frame(now);
                 if dismiss.is_mouse_dragging() {
-                    // Another button: the pointer's buttons changed, which
-                    // ends the drag.
+                    // The primary button again (another's press is kept
+                    // from a drag, `one_button`): its release never came.
                     dismissed |= dismiss.release(now);
                     shell.request_redraw();
                 } else if let Some(at) = cursor.position() {

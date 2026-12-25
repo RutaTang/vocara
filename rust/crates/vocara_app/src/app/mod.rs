@@ -85,9 +85,9 @@ use crate::ui::core::widgets::held_modifiers;
 use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::keyboard_back::{self, Asked};
 use crate::ui::core::widgets::keyed::keyed;
-use crate::ui::core::widgets::last_press;
 use crate::ui::core::widgets::slide::{cupertino, inert, slide};
 use crate::ui::core::widgets::toolbar;
+use crate::ui::core::widgets::{last_press, one_button};
 use crate::ui::home::widgets::update_notice::open_url_task;
 use crate::ui::snack::SnackEvent;
 use crate::ui::{home, settings, song_practice_detail, technique_library};
@@ -595,6 +595,7 @@ impl App {
         // own settles around, which kept the first click on a deep-linked
         // page's Back where the last app's Back had been clicked.
         last_press::forget();
+        one_button::let_go();
         let app = App {
             boot,
             window: None,
@@ -754,7 +755,11 @@ impl App {
                 }
                 _ => Task::none(),
             },
-            Message::DragWindow => self.window.map_or_else(Task::none, window::drag),
+            Message::DragWindow => {
+                // The drag takes the button's release (`one_button`).
+                one_button::let_go();
+                self.window.map_or_else(Task::none, window::drag)
+            }
             Message::ToggleMaximize => self.window.map_or_else(Task::none, window::toggle_maximize),
             Message::ScreenshotDue => match self.window {
                 Some(id) => window::screenshot(id).map(Message::Screenshot),

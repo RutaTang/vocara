@@ -412,10 +412,20 @@ pub fn any_tap_event(
 /// which what lies beneath must still have when the barrier goes: a text
 /// field's ⇧ let go under a menu stayed held for it, and a plain click
 /// there afterwards grew its selection.
+///
+/// Nor the release of a button or a finger that neither the menu nor its
+/// barrier took: what it went down on before the menu opened is still held
+/// until it has it. A fader dragged as a menu opened went on after the
+/// pointer with no button down, and a scroll view, which never saw the right
+/// button that opened the menu let go, gave its bar no press any more.
 pub fn barrier_holds(event: &iced::Event) -> bool {
-    use iced::{keyboard, Event};
+    use iced::{keyboard, touch, Event};
     match event {
-        Event::Keyboard(keyboard::Event::ModifiersChanged(_)) => false,
+        Event::Keyboard(keyboard::Event::ModifiersChanged(_))
+        | Event::Mouse(mouse::Event::ButtonReleased(_))
+        | Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. }) => {
+            false
+        }
         Event::Mouse(_) | Event::Touch(_) | Event::Keyboard(_) | Event::InputMethod(_) => true,
         Event::Window(_) => false,
     }
@@ -486,16 +496,241 @@ pub mod testing {
         (ui, Point::new(ROUND, ROUND) - scroll)
     }
 
+    /// What comes between a press and its release ([`assert_held_alone`]).
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Meanwhile {
+        Nothing,
+        /// Another button goes down, and up again before the first is let
+        /// go, or after.
+        Second(mouse::Button, Then),
+        /// A menu opens over it by itself, whose barrier has the pointer
+        /// from then on.
+        Menu,
+        /// So does a dialog.
+        Dialog,
+        /// The window loses the keyboard, its application's to another.
+        Unfocused,
+        /// The pointer leaves the window, and the button is let go out
+        /// there.
+        Leaves,
+        Escape,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Then {
+        UpFirst,
+        UpLast,
+    }
+
+    /// What the window of [`assert_held_alone`] sends.
+    #[derive(Debug, Clone, PartialEq)]
+    enum Sent {
+        /// The control's.
+        Own(String),
+        /// The menu of what it lies on, which a second button opens.
+        Menu,
+        Closed,
+    }
+
+    /// Checks that a press on `control`, `size` large, has the pointer from
+    /// where it went down, at each of `presses`, to its release: a second
+    /// button changes nothing it sends and opens no menu, and whatever opens,
+    /// covers it or takes the keyboard meanwhile, the release ends it, with
+    /// all it sends then (a value's commit), and nothing follows the pointer
+    /// afterwards. In the window's root (`held_modifiers::track`), on
+    /// something with a menu of its own, as every control of the app lies.
+    pub fn assert_held_alone<'a, M: Debug + 'a>(
+        size: Size,
+        presses: &[Point],
+        control: impl Fn() -> Element<'a, M>,
+    ) {
+        use iced::keyboard::key::Named;
+        use iced::widget::{mouse_area, stack};
+        use iced::window;
+
+        use super::super::confirm_dialog::{modal, Fade};
+        use super::super::held_modifiers::track;
+        use super::super::{last_press, one_button};
+        use crate::ui::song_practice_detail::widgets::live_ui::{
+            move_to, press, redraw, release, LiveUi,
+        };
+        use crate::ui::song_practice_detail::widgets::track_context_menu::{
+            menu_host, studio_menu, StudioMenuItem,
+        };
+
+        const ROUND: f32 = 200.0;
+        /// How far the pointer goes before what comes between, and in all.
+        const BEFORE: usize = 3;
+        const ALL: usize = 6;
+
+        let window = Size::new(size.width + 2.0 * ROUND, size.height + 2.0 * ROUND);
+        let view = |menu: bool, dialog: bool| {
+            let own = control().map(|message| Sent::Own(format!("{message:?}")));
+            let laid =
+                container(container(own).width(size.width).height(size.height)).padding(ROUND);
+            let around = mouse_area(laid)
+                .on_right_press(Sent::Menu)
+                .on_middle_press(Sent::Menu);
+            let menu =
+                menu.then(|| studio_menu(vec![StudioMenuItem::new("Rename", Sent::Closed)], 180.0));
+            let page = menu_host(around, menu, Sent::Closed);
+            let mut layers = stack![page];
+            if dialog {
+                let asks = container("Quit?").padding(40);
+                let dialog = modal(asks.into(), Fade::SHOWN, None);
+                layers = layers.push(dialog.map(|_| Sent::Closed));
+            }
+            track(layers)
+        };
+        // What the control sent while held, all until it was let go of (and
+        // the frame after, where a switch's drag ends), and what since.
+        let run = |at: Point, step: Vector, steps: usize, meanwhile: Meanwhile| {
+            one_button::let_go();
+            last_press::forget();
+            let mut ui = LiveUi::new(window);
+            let (mut menu, mut dialog) = (false, false);
+            let mut own = Vec::new();
+            let mut hand = |own: &mut Vec<String>, open: (&mut bool, &mut bool), event: Event| {
+                let (menu, dialog) = open;
+                for sent in ui.run(view(*menu, *dialog), [event]) {
+                    match sent {
+                        Sent::Own(message) => own.push(message),
+                        Sent::Menu => *menu = true,
+                        Sent::Closed => (*menu, *dialog) = (false, false),
+                    }
+                }
+            };
+            let to = |by: f32| {
+                let to = at + step * by;
+                move_to(to.x, to.y)
+            };
+            let button = |button, down| {
+                Event::Mouse(if down {
+                    mouse::Event::ButtonPressed(button)
+                } else {
+                    mouse::Event::ButtonReleased(button)
+                })
+            };
+            hand(&mut own, (&mut menu, &mut dialog), to(0.0));
+            hand(&mut own, (&mut menu, &mut dialog), press());
+            for step in 1..=steps {
+                hand(&mut own, (&mut menu, &mut dialog), to(step as f32));
+                hand(&mut own, (&mut menu, &mut dialog), redraw());
+                if step != BEFORE {
+                    continue;
+                }
+                match meanwhile {
+                    Meanwhile::Nothing => {}
+                    Meanwhile::Second(other, then) => {
+                        hand(&mut own, (&mut menu, &mut dialog), button(other, true));
+                        if then == Then::UpFirst {
+                            hand(&mut own, (&mut menu, &mut dialog), button(other, false));
+                        }
+                    }
+                    Meanwhile::Menu => menu = true,
+                    Meanwhile::Dialog => dialog = true,
+                    Meanwhile::Unfocused => {
+                        let lost = Event::Window(window::Event::Unfocused);
+                        hand(&mut own, (&mut menu, &mut dialog), lost);
+                    }
+                    Meanwhile::Leaves => {
+                        let left = Event::Mouse(mouse::Event::CursorLeft);
+                        hand(&mut own, (&mut menu, &mut dialog), left);
+                    }
+                    Meanwhile::Escape => {
+                        let key = iced::keyboard::Key::Named(Named::Escape);
+                        let escape = iced_test::simulator::press_key(key, None);
+                        hand(&mut own, (&mut menu, &mut dialog), escape);
+                    }
+                }
+                hand(&mut own, (&mut menu, &mut dialog), redraw());
+            }
+            let held = own.len();
+            hand(&mut own, (&mut menu, &mut dialog), release());
+            hand(&mut own, (&mut menu, &mut dialog), redraw());
+            let mut after = Vec::new();
+            if let Meanwhile::Second(other, Then::UpLast) = meanwhile {
+                hand(&mut after, (&mut menu, &mut dialog), button(other, false));
+            }
+            // What opened by itself goes; a menu a second button opened, too.
+            assert!(
+                !menu || meanwhile == Meanwhile::Menu,
+                "a menu opened over the press at {at:?}: {meanwhile:?}"
+            );
+            (menu, dialog) = (false, false);
+            for by in [12.0, -6.0, 0.5] {
+                hand(&mut after, (&mut menu, &mut dialog), to(by));
+                hand(&mut after, (&mut menu, &mut dialog), redraw());
+            }
+            (held, own, after)
+        };
+        // Drags, along each axis, and a click that wobbles.
+        let steps = [[7.0, 0.0], [0.0, 7.0], [0.0, -7.0], [0.5, 0.0]];
+        for &press in presses {
+            let at = Point::new(ROUND, ROUND) + (press - Point::ORIGIN);
+            let mut answers = 0;
+            for way in steps.map(Vector::from) {
+                let (_, whole, after) = run(at, way, ALL, Meanwhile::Nothing);
+                let (held, short, _) = run(at, way, BEFORE, Meanwhile::Nothing);
+                assert_eq!(after, [""; 0], "after a drag from {press:?}, {way:?}");
+                answers += whole.len();
+                let cases = [
+                    (
+                        Meanwhile::Second(mouse::Button::Right, Then::UpFirst),
+                        ALL,
+                        &whole,
+                    ),
+                    (
+                        Meanwhile::Second(mouse::Button::Right, Then::UpLast),
+                        ALL,
+                        &whole,
+                    ),
+                    (
+                        Meanwhile::Second(mouse::Button::Middle, Then::UpFirst),
+                        ALL,
+                        &whole,
+                    ),
+                    (Meanwhile::Menu, ALL, &short),
+                    (Meanwhile::Dialog, ALL, &whole),
+                    (Meanwhile::Unfocused, ALL, &whole),
+                    (Meanwhile::Leaves, BEFORE, &short),
+                ];
+                for (meanwhile, steps, expected) in cases {
+                    let (_, own, after) = run(at, way, steps, meanwhile);
+                    let case = format!("{meanwhile:?} in a drag from {press:?}, {way:?}");
+                    // Let go of under a menu or a dialog, or out of the
+                    // window, a click is none: it had done nothing yet for
+                    // its release to end.
+                    let away = matches!(
+                        meanwhile,
+                        Meanwhile::Menu | Meanwhile::Dialog | Meanwhile::Leaves
+                    );
+                    let no_click = away && held == 0 && own.is_empty();
+                    assert!(
+                        no_click || own == *expected,
+                        "{case}: {own:?}, not {expected:?}"
+                    );
+                    assert_eq!(after, [""; 0], "{case}: it goes on");
+                }
+                let (.., after) = run(at, way, ALL, Meanwhile::Escape);
+                assert_eq!(after, [""; 0], "Escape in a drag from {press:?}, {way:?}");
+            }
+            assert!(answers > 0, "nothing to press at {press:?}");
+        }
+    }
+
     /// Checks that `control`, `size` large, answers the pointer in a view
     /// scrolled both ways as it does at rest ([`pointer`]): pressed at each
     /// of `presses` (from its top left) with a wobbling click, a wobbling
-    /// double click, and drags, slow and quick, along both axes. What it
-    /// sent, the same both times, is given back.
+    /// double click, and drags, slow and quick, along both axes; and that it
+    /// is held alone ([`assert_held_alone`]). What it sent, the same both
+    /// times, is given back.
     pub fn assert_same_when_scrolled<'a, M: Debug + 'a>(
         size: Size,
         presses: &[Point],
         control: impl Fn() -> Element<'a, M>,
     ) -> Vec<M> {
+        assert_held_alone(size, presses, &control);
         // Where the pointer goes, from the press, while a button is held.
         let mut paths: Vec<Vec<Vec<Vector>>> = Vec::new();
         for way in [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]] {
@@ -605,6 +840,53 @@ mod tests {
         assert_eq!(g.release(t), Some(Gesture::PanEnd));
     }
 
+    /// The files that hold nothing but tests, by how their names end.
+    const TESTS_ALONE: [&str; 4] = ["tests.rs", "testing.rs", "live_ui.rs", "through_the_app.rs"];
+
+    /// The app's sources.
+    fn src() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
+    }
+
+    /// Every source file of the app, but the tests'.
+    fn all_sources() -> Vec<std::path::PathBuf> {
+        let mut files = Vec::new();
+        sources(&src(), &mut files);
+        assert!(files.len() > 100, "{} files", files.len());
+        files
+    }
+
+    /// Every source file under `dir`, but the tests'.
+    fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("the sources") {
+            let path = entry.expect("an entry").path();
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if path.is_dir() {
+                if name != "tests" {
+                    sources(&path, found);
+                }
+            } else if !TESTS_ALONE.iter().any(|tests| name.ends_with(tests)) {
+                found.push(path);
+            }
+        }
+    }
+
+    /// `source` without its comments, its tests and its spaces.
+    fn code(source: &str) -> String {
+        let mut lines = source.lines().peekable();
+        let mut code = String::new();
+        while let Some(line) = lines.next() {
+            if line == "#[cfg(test)]" && lines.peek().is_some_and(|l| l.ends_with('{')) {
+                // To the item's own closing brace.
+                let _ = lines.by_ref().find(|line| *line == "}");
+            } else {
+                let line = line.split("//").next().unwrap_or_default();
+                code.extend(line.split_whitespace());
+            }
+        }
+        code
+    }
+
     // The one rule for where the pointer is ([`pointer`]), kept: the place in
     // an event is the window's, and in a scrolled view the first move came
     // with all of its scroll. It went unseen for as long as nobody dragged a
@@ -613,38 +895,6 @@ mod tests {
     fn no_widget_reads_where_the_pointer_went_off_the_event() {
         // Handed every event at the window's root, where the two are one.
         const AT_THE_ROOT: [&str; 1] = ["last_press.rs"];
-        const TESTS_ALONE: [&str; 4] =
-            ["tests.rs", "testing.rs", "live_ui.rs", "through_the_app.rs"];
-
-        /// Every source file under `dir`, but the tests'.
-        fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
-            for entry in std::fs::read_dir(dir).expect("the sources") {
-                let path = entry.expect("an entry").path();
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                if path.is_dir() {
-                    if name != "tests" {
-                        sources(&path, found);
-                    }
-                } else if !TESTS_ALONE.iter().any(|tests| name.ends_with(tests)) {
-                    found.push(path);
-                }
-            }
-        }
-        /// `source` without its comments, its tests and its spaces.
-        fn code(source: &str) -> String {
-            let mut lines = source.lines().peekable();
-            let mut code = String::new();
-            while let Some(line) = lines.next() {
-                if line == "#[cfg(test)]" && lines.peek().is_some_and(|l| l.ends_with('{')) {
-                    // To the item's own closing brace.
-                    let _ = lines.by_ref().find(|line| *line == "}");
-                } else {
-                    let line = line.split("//").next().unwrap_or_default();
-                    code.extend(line.split_whitespace());
-                }
-            }
-            code
-        }
         /// The events in `code` whose position it takes.
         fn read(code: &str) -> Vec<&str> {
             [
@@ -663,12 +913,8 @@ mod tests {
         assert_eq!(read(&code(taken)), ["CursorMoved{position}"]);
         assert!(read(&code("Event::CursorMoved { .. } => at(position),")).is_empty());
 
-        let mut files = Vec::new();
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        sources(&src, &mut files);
-        assert!(files.len() > 100, "{} files", files.len());
         let mut moves = 0;
-        for path in files {
+        for path in all_sources() {
             let code = code(&std::fs::read_to_string(&path).expect("a source file"));
             moves += code.matches("CursorMoved{").count();
             let read = read(&code);
@@ -680,6 +926,135 @@ mod tests {
             );
         }
         assert!(moves > 20, "{moves} moves handled");
+    }
+
+    /// Every control that waits for the primary button to come up: its file,
+    /// how many times that handles the release, and the test that presses
+    /// another button, or opens something over it, meanwhile
+    /// ([`testing::assert_held_alone`], but where a control answers with
+    /// nothing it could compare).
+    const HELD: [(&str, usize, &str); 26] = [
+        // A press's highlight, which sends nothing.
+        ("animated", 1, "a_held_highlight_goes_as_its_press_does"),
+        ("controls", 1, "a_scrolled_thin_slider_answers_as_at_rest"),
+        (
+            "dismissible",
+            1,
+            "another_button_leaves_a_dragged_snack_bar_be",
+        ),
+        ("fading_scrollbar", 1, "a_held_thumb_has_the_pointer_alone"),
+        ("material_slider", 1, "a_held_slider_has_the_pointer_alone"),
+        ("material_switch", 1, "a_scrolled_switch_toggles_as_at_rest"),
+        (
+            "studio_controls",
+            2,
+            "a_scrolled_knob_and_fader_answer_as_at_rest",
+        ),
+        (
+            "text_field/editor",
+            2,
+            "another_button_leaves_a_selection_being_dragged_be",
+        ),
+        (
+            "text_field/input",
+            2,
+            "another_button_leaves_a_selection_being_dragged_be",
+        ),
+        // A menu's item, whose menu another button's press closes.
+        (
+            "text_field/toolbar",
+            1,
+            "a_held_item_is_picked_by_its_own_button",
+        ),
+        ("toolbar", 2, "a_held_toolbar_has_the_pointer_alone"),
+        (
+            "analysis_lanes",
+            1,
+            "a_scrolled_notes_lane_answers_as_at_rest",
+        ),
+        ("bottom_dock", 1, "a_scrolled_dock_answers_as_at_rest"),
+        ("fx_panel", 1, "a_scrolled_panel_answers_as_at_rest"),
+        (
+            "fx_panel/chain",
+            1,
+            "a_scrolled_chain_is_reordered_as_at_rest",
+        ),
+        ("fx_panel/eq", 1, "a_scrolled_panel_answers_as_at_rest"),
+        ("lyrics_panel", 1, "a_held_card_has_the_pointer_alone"),
+        (
+            "mixer_shared",
+            3,
+            "a_held_tap_and_a_held_row_have_the_pointer_alone",
+        ),
+        ("mixer_strip", 2, "a_scrolled_strip_answers_as_at_rest"),
+        ("ruler_bar", 1, "a_scrolled_ruler_answers_as_at_rest"),
+        (
+            "song_practice_detail_screen/view",
+            2,
+            "the_timelines_scroll_bar_keeps_its_thumb_under_the_pointer",
+        ),
+        ("track_row", 5, "another_button_leaves_a_dragged_lane_be"),
+        ("vocal_tract_view", 1, "a_scrolled_3d_view_turns_as_at_rest"),
+        (
+            "voiceprint_view",
+            1,
+            "a_scrolled_spectrogram_seeks_as_at_rest",
+        ),
+        (
+            "technique_audio_player",
+            1,
+            "a_scrolled_bar_seeks_as_at_rest",
+        ),
+        ("video_controls", 1, "scrolled_controls_seek_as_at_rest"),
+    ];
+
+    // A right click during a drag of a fader opened a menu, whose barrier
+    // kept the release from the fader: the next click anywhere stored what
+    // the pointer had taken it to since. The window's root keeps the other
+    // buttons from every control (`one_button`); that each lets go at its
+    // release, whatever has come between, is its own.
+    #[test]
+    fn every_control_that_is_held_is_tried_with_another_button() {
+        /// Handed every button, whatever is held.
+        const NOT_HELD: [&str; 3] = ["gesture", "last_press", "one_button"];
+        /// Every file under `dir`, the tests' too.
+        fn all(dir: &std::path::Path, text: &mut String) {
+            for entry in std::fs::read_dir(dir).expect("the sources") {
+                let path = entry.expect("an entry").path();
+                if path.is_dir() {
+                    all(&path, text);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    text.push_str(&std::fs::read_to_string(&path).expect("a source file"));
+                }
+            }
+        }
+        let mut found = Vec::new();
+        for path in all_sources() {
+            let code = code(&std::fs::read_to_string(&path).expect("a source file"));
+            let releases = code.matches("ButtonReleased(").count();
+            let path = path.with_extension("");
+            if releases > 0 && !NOT_HELD.iter().any(|name| path.ends_with(name)) {
+                let known = HELD.iter().find(|(file, count, _)| {
+                    // `toolbar` is a file of its own and a text field's.
+                    let same = path.ends_with(file)
+                        && (file.contains('/') || !path.ends_with(format!("text_field/{file}")));
+                    same && *count == releases
+                });
+                assert!(
+                    known.is_some(),
+                    "{}: {releases} releases handled: try each control there with \
+                     `assert_held_alone`, then count it in `HELD`",
+                    path.display()
+                );
+                found.push(path);
+            }
+        }
+        assert_eq!(found.len(), HELD.len(), "{found:?}");
+        let mut text = String::new();
+        all(&src(), &mut text);
+        for (file, _, test) in HELD {
+            assert!(text.contains(&format!("fn {test}(")), "{file}: no {test}");
+        }
     }
 
     // Counted from the press, a slow drag did nothing for 4 px and then

@@ -24,4 +24,4 @@ pub mod voice_profile_view;
 pub mod voiceprint_view;
 
 #[cfg(test)]
-mod live_ui;
+pub(crate) mod live_ui;

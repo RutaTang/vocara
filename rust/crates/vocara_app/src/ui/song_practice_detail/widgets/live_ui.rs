@@ -77,10 +77,16 @@ impl LiveUi {
         let mut ui = self.build(view);
         let mut messages = Vec::new();
         // One event at a time, each with the cursor where it is then: a
-        // move puts it where it went.
+        // move puts it where it went, and out of the window it is nowhere.
         for (event, wheel) in sent {
-            if let Event::Mouse(mouse::Event::CursorMoved { position }) = event {
-                self.cursor = mouse::Cursor::Available(position);
+            match event {
+                Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                    self.cursor = mouse::Cursor::Available(position);
+                }
+                Event::Mouse(mouse::Event::CursorLeft) => {
+                    self.cursor = mouse::Cursor::Unavailable;
+                }
+                _ => {}
             }
             gesture::with(wheel, || {
                 let _ = ui.update(

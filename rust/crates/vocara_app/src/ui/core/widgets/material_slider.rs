@@ -570,6 +570,19 @@ mod tests {
         assert!(near(window.pixel(ring), BACKGROUND));
     }
 
+    #[test]
+    fn a_held_slider_has_the_pointer_alone() {
+        use crate::ui::core::widgets::gesture::testing::assert_held_alone;
+        assert_held_alone(Size::new(200.0, 24.0), &[Point::new(100.0, 12.0)], || {
+            let slider = slider(0.0..=1.0, 0.5, |to: f32| to)
+                .step(0.001_f32)
+                .on_release(-1.0)
+                .height(24)
+                .style(clear_style(LOOK.thumb_radius));
+            material_slider(slider, 0.5, LOOK)
+        });
+    }
+
     fn paint_at(value: f32, t: f32) -> Paint {
         let o = MaterialSlider::<()> {
             slider: Space::new().into(),

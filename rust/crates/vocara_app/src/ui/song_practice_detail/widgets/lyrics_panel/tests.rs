@@ -2350,3 +2350,19 @@ fn the_readers_ease_out_over_320_ms_and_the_sync_list_eases_over_200() {
         Some(PanelRequest::Reveal { motion, .. }) if motion == ScrollMotion::READER
     ));
 }
+
+// Pressed with the other button down too, a card opened its menu under the
+// click it was taking.
+#[test]
+fn a_held_card_has_the_pointer_alone() {
+    use crate::ui::core::widgets::gesture::testing::assert_held_alone;
+    assert_held_alone(Size::new(300.0, 40.0), &[Point::new(150.0, 12.0)], || {
+        let menu = Message::SetLyricsFocus(true);
+        tap_tile(
+            text("A note").into(),
+            ltrb(10.0, 5.0, 5.0, 5.0),
+            vec![Message::TogglePlay],
+            menu,
+        )
+    });
+}

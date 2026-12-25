@@ -721,3 +721,38 @@ fn a_kept_snack_bar_has_its_turn_whatever_clears_the_others() {
     q.expired(q.current_seq().expect("a seq"), t0 + DURATION);
     assert_eq!(q.timer().map(|t| t.seq), q.current_seq(), "it enters");
 }
+
+// Another button pressed as a toast was pushed down let go of it, and the
+// rest of the drag was lost.
+#[test]
+fn another_button_leaves_a_dragged_snack_bar_be() {
+    use crate::ui::core::widgets::held_modifiers::track;
+    use crate::ui::core::widgets::one_button;
+    one_button::let_go();
+    let mut window = Frames::new(Size::new(200.0, 100.0));
+    let t0 = Instant::now();
+    let q = shown(SnackStyle::Fixed, t0);
+    let view = || track(q.view().expect("drawn"));
+    let white = |w: &Frames, y: f32| near(w.pixel(Point::new(5.0, y)), iced::Color::WHITE);
+    window.point_at(Point::new(5.0, 62.0));
+    events_at(t0);
+    window.frame(view(), &[left_press()], t0);
+    let right = [
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Right)),
+    ];
+    for (i, y) in [67.0, 72.0].into_iter().enumerate() {
+        let t = t0 + 50 * MS * (i as u32 + 1);
+        events_at(t);
+        window.point_at(Point::new(5.0, y));
+        window.frame(view(), &right, t);
+    }
+    events_at(t0 + 400 * MS);
+    window.frame(view(), &[], t0 + 400 * MS);
+    assert!(!white(&window, 68.0) && white(&window, 72.0), "10 px down");
+    events_at(t0 + 450 * MS);
+    window.frame(view(), &[left_release()], t0 + 450 * MS);
+    window.frame(view(), &[], t0 + 900 * MS);
+    assert!(white(&window, 62.0), "let go of, it goes back");
+    crate::ui::core::widgets::dismissible::testing::set_event_time(None);
+}

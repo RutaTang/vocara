@@ -240,3 +240,41 @@ fn a_container_decoration_moves_by_its_curve() {
     assert!((mid.border_width - 1.0.lerp(2.0, k)).abs() < 1e-3);
     assert_eq!(at(120 * MS), hover, "end");
 }
+
+// The pressed highlight of a button that a menu had opened over stayed as
+// it was, its release the menu's.
+#[test]
+fn a_held_highlight_goes_as_its_press_does() {
+    use crate::ui::core::widgets::one_button;
+    one_button::let_go();
+    let button = |button, down| {
+        Event::Mouse(if down {
+            mouse::Event::ButtonPressed(button)
+        } else {
+            mouse::Event::ButtonReleased(button)
+        })
+    };
+    let view = || -> Element<'_, ()> {
+        let content = Space::new().width(100).height(40);
+        crate::ui::core::widgets::held_modifiers::track(ink_well(
+            content,
+            Color::TRANSPARENT,
+            Color::WHITE,
+            0.0,
+        ))
+    };
+    let mut window = Frames::new(Size::new(100.0, 40.0));
+    let at = Point::new(50.0, 20.0);
+    window.point_at(at);
+    let t0 = Instant::now();
+    window.frame(view(), &[button(mouse::Button::Left, true)], t0);
+    window.frame(view(), &[], t0 + 200 * MS);
+    let other = [true, false].map(|down| button(mouse::Button::Right, down));
+    window.frame(view(), &other, t0 + 210 * MS);
+    window.frame(view(), &[], t0 + 500 * MS);
+    assert!(near(window.pixel(at), Color::WHITE), "still held");
+    let up = button(mouse::Button::Left, false);
+    window.frame(view(), &[up], t0 + 510 * MS);
+    window.frame(view(), &[], t0 + 800 * MS);
+    assert!(near(window.pixel(at), BACKGROUND), "let go");
+}
