@@ -12,7 +12,9 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use vocara_model::models::audio_fx::TrackFx;
-use vocara_model::models::audio_track::{AudioClip, AudioTrack, AudioTrackKind};
+use vocara_model::models::audio_track::{
+    lane_visible_spans, AudioClip, AudioTrack, AudioTrackKind,
+};
 use vocara_model::models::practice_note::PracticeNote;
 use vocara_model::models::song_practice::SongPractice;
 use vocara_model::models::technique_marker::TechniqueMarker;
@@ -26,7 +28,7 @@ use vocara_services::engine::media::MAX_PLAYBACK_DURATION;
 use vocara_services::lane_export::LaneClip;
 use vocara_services::recording_finalizer::Imports;
 use vocara_services::source_separation_service::SeparationError;
-use vocara_services::waveform_service::{exact_duration_ms, WaveformResult};
+use vocara_services::waveform_service::WaveformResult;
 
 use super::super::playback_controller::PlaybackController;
 use super::super::recording_controller::RecordingOp;
@@ -42,8 +44,17 @@ use super::{
 const NOTE_GONE: &str = "This note\u{2019}s take, or the note itself, has been deleted.";
 
 /// How much shorter than its audio a clip measured by an earlier build can
-/// be stored ([`exact_duration_ms`]).
+/// be stored (`waveform_service::exact_duration_ms`).
 const LENGTH_SLACK_MS: i64 = 20;
+
+/// How far a split's cut keeps from where any clip of the lane starts or
+/// ends: twice the 3 ms a clip fades over where another cuts in, for the
+/// fade is shorter in a stretch shorter than that, and one for a length that
+/// is stored rounded.
+const CUT_CLEAR_MS: i64 = 7;
+
+/// How far from the playhead a split cuts at most, to keep that clear.
+const CUT_SHIFT_MS: i64 = 20;
 
 // --- Step state -------------------------------------------------------------------
 
@@ -387,51 +398,127 @@ fn merge_refusal(top: &AudioTrack, bottom: &AudioTrack) -> Option<String> {
     ))
 }
 
+/// Where a lane of `clips` is split with the playhead at `playhead`, and the
+/// clips cut there; `None` where nothing lies on one side, or where the clip
+/// heard is cut nearer to an end of it than the shortest stretch that is any
+/// use. A clip hidden under it can be cut anywhere.
+///
+/// A clip's halves meet as they were, with no fade. So where a clip on top
+/// starts or ends, which fades the one below, the lane is not cut: the lower
+/// clip's end, no longer under the other, clicked. A few milliseconds away
+/// the halves and the fade are as before. That also leaves each half alone at
+/// the cut, for a merge to tell which two were one clip.
+fn split_at(clips: &[AudioClip], playhead: i64) -> Option<(i64, Vec<AudioClip>)> {
+    let is_cut = |c: &AudioClip, at: i64| c.start_ms < at && c.end_ms() > at;
+    let spans: Vec<(i64, i64)> = clips.iter().map(|c| (c.start_ms, c.end_ms())).collect();
+    let heard = lane_visible_spans(&spans);
+    // The stretches up to or over `at` of the clips cut there.
+    let there = |at: i64| {
+        let near = heard
+            .iter()
+            .filter(move |v| v.start_ms <= at && at <= v.end_ms);
+        near.filter(move |v| is_cut(&clips[v.clip], at))
+    };
+    let long = |at: i64, least: i64| {
+        there(at)
+            .map(|v| &clips[v.clip])
+            .all(|c| at - c.start_ms > least && c.end_ms() - at > least)
+    };
+    let shortest = PlaybackController::MIN_LOOP_MS;
+    let sides =
+        |at: i64| clips.iter().any(|c| c.start_ms < at) && clips.iter().any(|c| c.end_ms() > at);
+    if !sides(playhead) || !long(playhead, shortest) {
+        return None;
+    }
+    let clear = |at: i64, from: i64, to: i64| {
+        (from - at).abs() >= CUT_CLEAR_MS && (to - at).abs() >= CUT_CLEAR_MS
+    };
+    // A half below a millisecond is no clip: its length reads as 0.
+    let whole = |c: &AudioClip, at: i64| at - c.start_ms > 1 && c.end_ms() - at > 1;
+    let as_it_sounded = |at: &i64| {
+        sides(*at)
+            && clips
+                .iter()
+                .filter(|c| is_cut(c, *at))
+                .all(|c| whole(c, *at))
+            && long(*at, shortest - CUT_SHIFT_MS)
+            && there(*at).all(|v| clear(*at, v.start_ms, v.end_ms))
+    };
+    let clear_of_all = |at: &i64| {
+        !clips.iter().any(|c| is_cut(c, *at))
+            || clips.iter().all(|c| clear(*at, c.start_ms, c.end_ms()))
+    };
+    let near = (0..=CUT_SHIFT_MS).flat_map(|by| [playhead - by, playhead + by]);
+    let near: Vec<i64> = near.filter(as_it_sounded).collect();
+    // Where two clips meet over a third, that one is not heard: it is cut
+    // there.
+    let at = near.iter().copied().find(clear_of_all);
+    let at = at.or_else(|| near.first().copied())?;
+    let cuts = clips.iter().filter(|c| is_cut(c, at)).cloned().collect();
+    Some((at, cuts))
+}
+
 /// The clips of `top` that touch one of `bottom`, each with it, the earlier
 /// first: a split's halves. Where several end at one time and as many start
 /// there (one stacked over the other when both were cut), the pairs are in
 /// the lanes' order, and no two pairs cross: joined, the clips stay stacked
 /// as they were. Clips it can't pair that way stay two.
 fn split_halves(top: &[AudioClip], bottom: &[AudioClip]) -> VecDeque<(AudioClip, AudioClip)> {
-    // Up to how much shorter an earlier build stored the first one.
-    let touch =
-        |a: &AudioClip, b: &AudioClip| (0..=LENGTH_SLACK_MS).contains(&(b.start_ms - a.end_ms()));
     // As long as the player takes.
     let limit = i64::try_from(MAX_PLAYBACK_DURATION.as_millis()).unwrap_or(i64::MAX);
-    let mut pairs = VecDeque::new();
-    let mut next = 0;
-    for (i, t) in top.iter().enumerate() {
-        for top_first in [true, false] {
-            let meets = |t: &AudioClip, b: &AudioClip| match top_first {
-                true => touch(t, b),
-                false => touch(b, t),
-            };
-            let lower: Vec<usize> = (0..bottom.len())
-                .filter(|n| meets(t, &bottom[*n]))
-                .collect();
-            let Some(&met) = lower.first() else {
-                continue;
-            };
-            let upper: Vec<usize> = (0..top.len())
-                .filter(|n| meets(&top[*n], &bottom[met]))
-                .collect();
-            let nth = upper.iter().position(|n| *n == i).unwrap_or(0);
-            if upper.len() != lower.len() || lower[nth] < next {
-                continue;
+    // Each pair by its places, and whether the upper take's is the earlier.
+    let mut pairs: Vec<(usize, usize, bool)> = Vec::new();
+    // Then those as far apart as an earlier build stored a clip short: looked
+    // for along with the ones that touch, they were in the way of a clip cut
+    // just after another's end.
+    for apart in [0..=0, 1..=LENGTH_SLACK_MS] {
+        for (i, t) in top.iter().enumerate() {
+            for top_first in [true, false] {
+                let free = |n: usize, of: fn(&(usize, usize, bool)) -> usize| {
+                    pairs.iter().all(|p| of(p) != n)
+                };
+                if !free(i, |p| p.0) {
+                    break;
+                }
+                let meets = |t: &AudioClip, b: &AudioClip| {
+                    let (first, second) = if top_first { (t, b) } else { (b, t) };
+                    apart.contains(&(second.start_ms - first.end_ms()))
+                };
+                let lower: Vec<usize> = (0..bottom.len())
+                    .filter(|n| free(*n, |p| p.1) && meets(t, &bottom[*n]))
+                    .collect();
+                let Some(&met) = lower.first() else {
+                    continue;
+                };
+                let upper: Vec<usize> = (0..top.len())
+                    .filter(|n| free(*n, |p| p.0) && meets(&top[*n], &bottom[met]))
+                    .collect();
+                let nth = upper.iter().position(|n| *n == i).unwrap_or(0);
+                if upper.len() != lower.len() {
+                    continue;
+                }
+                let b = lower[nth];
+                let crosses = pairs.iter().any(|p| (p.0 < i) != (p.1 < b));
+                if crosses || t.duration_ms + bottom[b].duration_ms > limit {
+                    continue;
+                }
+                pairs.push((i, b, top_first));
+                break;
             }
-            let b = &bottom[lower[nth]];
-            if t.duration_ms + b.duration_ms > limit {
-                continue;
-            }
-            next = lower[nth] + 1;
-            pairs.push_back(match top_first {
-                true => (t.clone(), b.clone()),
-                false => (b.clone(), t.clone()),
-            });
-            break;
         }
     }
+    pairs.sort_unstable();
     pairs
+        .into_iter()
+        .map(|(i, b, top_first)| {
+            let (t, b) = (top[i].clone(), bottom[b].clone());
+            if top_first {
+                (t, b)
+            } else {
+                (b, t)
+            }
+        })
+        .collect()
 }
 
 fn failure_of(output: &Output) -> Option<Failure> {
@@ -2178,24 +2265,11 @@ impl SongPracticeDetailViewModel {
         })));
     }
 
-    /// The playhead's time and the clips of `track` it stands on, where the
-    /// take can be split there: with audio on both sides, and no clip cut
-    /// nearer to an end of it than the shortest stretch that is any use.
+    /// Where `track` is split with the playhead where it is, and the clips cut
+    /// there (see [`split_at`]).
     fn split_point(&self, track: &AudioTrack) -> Option<(i64, Vec<AudioClip>)> {
-        let at_ms = i64::try_from(self.position().as_millis()).unwrap_or(i64::MAX);
-        let before = |c: &&AudioClip| c.start_ms < at_ms;
-        let after = |c: &&AudioClip| c.end_ms() > at_ms;
-        let clips = track.clips.iter();
-        let cuts: Vec<AudioClip> = clips
-            .clone()
-            .filter(before)
-            .filter(after)
-            .cloned()
-            .collect();
-        let edge = PlaybackController::MIN_LOOP_MS;
-        let whole = |c: &AudioClip| at_ms > c.start_ms + edge && at_ms < c.end_ms() - edge;
-        let sides = clips.clone().any(|c| before(&c)) && clips.clone().any(|c| after(&c));
-        (sides && cuts.iter().all(whole)).then_some((at_ms, cuts))
+        let playhead = i64::try_from(self.position().as_millis()).unwrap_or(i64::MAX);
+        split_at(&track.clips, playhead)
     }
 
     /// Whether [`Self::split_track_at_playhead`] is worth offering for
@@ -2651,12 +2725,16 @@ impl SongPracticeDetailViewModel {
 
     /// Joins the next two clips that touch into one file, then the ones after
     /// them, then places what there is. Only files whose bytes join as they
-    /// are: nothing is re-encoded. The others stay clips of their own.
+    /// are, the first ending just where the second starts: nothing is
+    /// re-encoded, or moved. The others stay clips of their own.
     fn join_halves(&mut self, merge: Merge) {
         let Some((first, second)) = merge.halves.front() else {
             return self.merge_placed(merge);
         };
-        let gap = second.start_ms - first.end_ms();
+        // By the first file's real length: one measured by an earlier build is
+        // stored up to 10 ms short, and its split's halves read as apart by
+        // that much.
+        let apart_ms = second.start_ms - first.start_ms;
         let edits = Arc::clone(&self.c.edits);
         let analyze = Arc::clone(&self.c.analyze);
         let practice_id = self.c.practice_id.clone();
@@ -2664,16 +2742,11 @@ impl SongPracticeDetailViewModel {
             first.audio_file_path.clone(),
             second.audio_file_path.clone(),
         );
-        let first_ms = first.duration_ms;
         self.c.job(
             JobKind::Merge,
             Pending::Edit(Box::new(EditStep::MergeJoined(Box::new(merge)))),
             move || {
-                // The first clip's true length: one measured by an earlier
-                // build is stored up to 10 ms short, and its split's halves
-                // read as apart by that much.
-                let touch = gap == exact_duration_ms(&a, first_ms) - first_ms;
-                if !touch || !edits.splices(&a, &b) {
+                if !edits.splices(&a, &b, apart_ms) {
                     return Output::Merged(Ok(None));
                 }
                 Output::Merged(
