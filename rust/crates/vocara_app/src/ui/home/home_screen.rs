@@ -54,6 +54,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -64,6 +65,7 @@ use iced::widget::{center, column, container, opaque, responsive, row, stack, Sp
 use iced::{Color, Element, Length, Padding, Subscription, Task, Theme};
 use vocara_model::models::practice_summary::{PracticePreview, PracticeSummary};
 use vocara_model::util::dart_date_time::DateTime;
+use vocara_services::app_settings_service::AppSettingsService;
 use vocara_services::recording_finalizer::RecordingFinalizer;
 use vocara_services::self_update::SelfUpdate;
 use vocara_services::set_aside::SetAside;
@@ -74,7 +76,7 @@ use vocara_store::sync::sync_engine::RemoteApplied;
 use super::view_model::{Effect, HomeViewModel, Landing};
 use super::widgets::new_practice_dialog::{new_practice_dialog, rename_practice_dialog};
 use super::widgets::practice_project_card::practice_project_card;
-use super::widgets::recovered_notice::recovered_notice;
+use super::widgets::recovered_notice::{recovered_notice, CLOSE};
 use super::widgets::update_notice::{self, shows_banner, update_notice_banner};
 use crate::app::library::RemoteAppliedBroadcast;
 use crate::router::Route;
@@ -94,10 +96,11 @@ use crate::ui::core::widgets::studio_button::studio_button;
 use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::toolbar;
+use crate::ui::settings::settings_screen::{settings_changes, SettingsFeed};
 use crate::ui::snack::{SnackEvent, SnackQueue, SnackStyle, SnackTimer};
 use crate::ui::song_practice_detail::view_model::note_owners::NoteOwnerStore;
 use crate::ui::{Screen, SnackBar, Update};
-use crate::util::finder::show_in_finder;
+use crate::util::finder::{show_in_finder, SHOW_IN_FINDER};
 
 /// How long after home mounts the once-per-run update auto-check fires: a
 /// beat later, so it never competes with first paint.
@@ -118,6 +121,12 @@ pub const CONSENT_BODY: &str = "Vocara can ask GitHub for a newer release each t
      in Settings at any time.";
 pub const CONSENT_YES: &str = "Check automatically";
 pub const CONSENT_NO: &str = "Don\u{2019}t check";
+
+/// The notice after a launch on default audio settings, their file damaged.
+pub const SETTINGS_RESET_TITLE: &str = "Your audio settings were reset";
+pub const SETTINGS_RESET_BODY: &str = "Their file was damaged, so your devices, levels and other \
+     audio settings are back to their defaults. The damaged file is kept in Vocara\u{2019}s \
+     library folder.";
 
 /// The notice when the launch left a library in an older Vocara's sandbox
 /// folder (`Services::left_behind`).
@@ -245,6 +254,14 @@ pub enum Message {
     /// folder, or not).
     LeftBehindDue,
     LeftBehindAnswered(bool),
+    /// The settings changed, their load at the start of a run included.
+    SettingsChanged,
+    /// The notice over the settings file that turned out damaged closed:
+    /// whether to show it.
+    SettingsResetAnswered {
+        file: PathBuf,
+        show: bool,
+    },
     /// Recordings the launch could not put back are due to be told of.
     SetAsideDue,
     /// Their notice closed: whether to show the files.
@@ -341,6 +358,9 @@ pub struct HomeScreen {
     /// about once a run.
     left_behind: Option<Arc<crate::services::LeftBehind>>,
 
+    /// Asked whether its file turned out damaged as it loaded.
+    settings: Arc<AppSettingsService>,
+
     /// The recordings this launch could not put back, until their notice
     /// closes (this mount's to tell: `Persistence::take_set_aside`).
     set_aside: Vec<SetAside>,
@@ -414,6 +434,7 @@ impl HomeScreen {
             list_id: iced::widget::Id::unique(),
             list_scroll: 0.0,
             left_behind: services.left_behind.clone(),
+            settings: services.app_settings.clone(),
             set_aside: services.library.persistence().take_set_aside(),
             snacks: SnackQueue::new(),
             loading: None,
@@ -792,6 +813,27 @@ impl Screen for HomeScreen {
                 ))
             }
             Message::LeftBehindShown => Update::none(),
+            Message::SettingsChanged => match self.settings.take_reset() {
+                Some(file) => Update::dialog(
+                    ConfirmDialog::new(SETTINGS_RESET_TITLE)
+                        .body(SETTINGS_RESET_BODY)
+                        .confirm_label(SHOW_IN_FINDER)
+                        .cancel_label(CLOSE)
+                        .destructive(false),
+                    |result| Message::SettingsResetAnswered {
+                        file,
+                        show: result.confirmed(),
+                    },
+                ),
+                None => Update::none(),
+            },
+            Message::SettingsResetAnswered { file, show } => {
+                if show {
+                    Update::task(show_in_finder(vec![file]))
+                } else {
+                    Update::none()
+                }
+            }
             Message::SetAsideDue => Update::dialog(
                 recovered_notice(&self.set_aside, &DateTime::now()),
                 |result| Message::SetAsideAnswered(result.confirmed()),
@@ -949,6 +991,10 @@ impl Screen for HomeScreen {
         // Freshness reloads when sync applies remote rows; with no sync
         // configured the stream simply never fires.
         subscriptions.push(
+            Subscription::run_with(SettingsFeed(Arc::clone(&self.settings)), settings_feed)
+                .map(|()| Message::SettingsChanged),
+        );
+        subscriptions.push(
             Subscription::run_with(Feed(Arc::clone(&self.remote_applied)), feed_stream)
                 .map(Message::RemoteApplied),
         );
@@ -1025,6 +1071,12 @@ impl Hash for Feed {
 
 fn feed_stream(feed: &Feed) -> impl Stream<Item = RemoteApplied> {
     feed.0.subscribe()
+}
+
+/// The settings' changes, one at the start for what changed before it: their
+/// load runs on a thread of its own, and may be over by then.
+fn settings_feed(feed: &SettingsFeed) -> impl Stream<Item = ()> {
+    stream::once(std::future::ready(())).chain(settings_changes(feed))
 }
 
 /// How many cards fit across `width` (`SliverGridDelegateWithMax

@@ -1465,3 +1465,35 @@ fn a_recording_the_launch_could_not_put_back_is_told_of_until_it_is_heard() {
     let kept: Vec<_> = kept.map(|e| e.expect("an entry").path()).collect();
     assert_eq!(kept.len(), 1, "the recording stays: {kept:?}");
 }
+
+/// The settings load on a thread of their own, and may be over before Home
+/// listens: it asks as it starts to listen, too.
+#[test]
+fn settings_reset_from_a_damaged_file_are_told_of_once() {
+    let services = Services::detached(Arc::new(Library::in_memory()), AppEnvironment::Dev);
+    let settings = Arc::clone(&services.app_settings);
+    let folder = services.local_storage.asset_dir("settings").expect("made");
+    std::fs::write(folder.join("audio.json"), "{\"recordGainDb\": 3.0,").expect("written");
+    let mut home = Home::mount(services);
+    home.send(Message::SettingsChanged);
+    assert!(home.dialog.is_none(), "not loaded yet");
+
+    settings.load();
+    let mut feed = Box::pin(settings_feed(&SettingsFeed(Arc::clone(&settings))));
+    let first = iced::futures::FutureExt::now_or_never(feed.next());
+    assert_eq!(first, Some(Some(())), "without another change");
+    home.send(Message::SettingsChanged);
+    let Some(DialogRequest {
+        dialog: Dialog::Confirm(notice),
+        ..
+    }) = &home.dialog
+    else {
+        panic!("the notice, through the app's dialog stack")
+    };
+    assert_eq!(notice.title, SETTINGS_RESET_TITLE);
+    assert_eq!(notice.confirm_label, SHOW_IN_FINDER);
+    home.answer(DialogResult::Confirmed(false));
+    home.send(Message::SettingsChanged);
+    assert!(home.dialog.is_none(), "once");
+    std::fs::remove_dir_all(folder.parent().expect("the storage")).expect("removed");
+}
