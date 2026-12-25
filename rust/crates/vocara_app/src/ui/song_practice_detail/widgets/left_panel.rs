@@ -78,6 +78,7 @@ use super::track_context_menu::{
     menu_host, studio_menu, BusSubtitles, MenuAnchor, StudioMenuItem, MENU_ANCHOR_BELOW_DY,
 };
 use super::track_row::{bus_color, take_color};
+use super::voice_profile_view::RANGE_SHARE;
 use super::voiceprint_view;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, fill, font, height, type_scale, Studio};
@@ -1937,7 +1938,14 @@ fn range_card<'a>(p: &'a VoiceProfile) -> Element<'a, Message> {
                 );
             }
             column![
-                card_label("Range"),
+                row![
+                    card_label("Range"),
+                    studio_text(RANGE_SHARE)
+                        .size(studio_theme::type_scale::LABEL)
+                        .line_height(Pixels(studio_theme::type_scale::LINE))
+                        .color(Studio::TEXT_FAINT),
+                ]
+                .spacing(6),
                 Space::new().height(2),
                 value,
                 Space::new().height(8),

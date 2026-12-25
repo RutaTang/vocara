@@ -51,6 +51,12 @@ pub const ANALYZING_HINT: &str = "Analyzing…";
 /// The Range tab on Live.
 pub const RANGE_LIVE_HINT: &str = "Range is computed from a recorded take, not the live mic.";
 
+/// What a take's range holds of it: `analyze_voice_profile` leaves out the
+/// lowest and the highest twentieth of its voiced moments, where the voice
+/// slides or its pitch is misheard. The Pitch lane names the lowest and the
+/// highest note, so the two read apart, and neither said why.
+pub const RANGE_SHARE: &str = "90% of singing";
+
 /// The Range tab with no range to show.
 pub const RANGE_EMPTY_HINT: &str = "Sing a passage to map your range.";
 
@@ -131,7 +137,10 @@ fn range_body<'a, M: 'a>(p: &Arc<VoiceProfile>, low: i64, high: i64) -> Element<
         )
         .whole()
         .swatch(Swatch::Block(RANGE_BAND))
-        .sub(semitones_label(high - low)),
+        .sub(format!(
+            "{} \u{00b7} {RANGE_SHARE}",
+            semitones_label(high - low)
+        )),
     )]
     .spacing(READOUT_GAP);
     if let (Some(lo), Some(hi)) = (p.tess_lo_midi, p.tess_hi_midi) {
