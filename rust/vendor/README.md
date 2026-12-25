@@ -71,7 +71,8 @@ comments) and the files named below; `LICENSE` is the upstream project's
   any frame of the app drew nearly the whole window. Raw texts are
   compared by their buffer, uncached canvases by what they draw, a group
   or a clip layer by its layers (`same_text`, `Layer::damage`), a list
-  that grew or shrank from both its ends (`differing`), and a raw text
+  that grew or shrank from both its ends (`differing`), a layer that came
+  or went by what it draws (`Layer::drawn`: a caret's), and a raw text
   takes up its glyphs' box (`src/text.rs`' `ink_bounds`), inside its own
   clip, which upstream did not hold it to: a label longer than its box ran
   on past it. A paragraph's and an editor's text take up theirs too, where
@@ -89,8 +90,9 @@ comments) and the files named below; `LICENSE` is the upstream project's
     editors as large as each other are not for that the same; a canvas's
     text that ends or is centered at its point is on that side of it too,
     and one in lines goes on below its bounds (`text_bounds`).
-    `Layer::damaged`: what is less than a point across is drawn too, and a
-    backdrop filter in one go with all it reads.
+    `Layer::damaged`: what is less than a point across is drawn too, a
+    backdrop filter in one go with all it reads, and no more than a window's
+    worth however many parts have moved (`add`).
   - `src/engine.rs`: a quad's shadow is drawn inside the clip and counts as
     its place (`shadowed`); a clip holds whole pixels, those whose centers
     it holds, as wgpu's scissor takes them (`within`); what is drawn beside

@@ -148,14 +148,15 @@ mod tests {
     use iced::time::Instant;
     use iced::widget::text_editor::{self, Action, Edit};
     use iced::widget::{canvas, column, container, row, text, Space};
-    use iced::{mouse, Color, Element, Length, Padding, Pixels, Shadow, Theme, Vector};
+    use iced::{mouse, Color, Element, Event, Length, Padding, Pixels, Shadow, Theme, Vector};
 
     use super::*;
     use crate::ui::core::theme::{type_scale, Studio};
     use crate::ui::core::widgets::animated::testing::MS;
     use crate::ui::core::widgets::opacity_layer::opacity_layer;
-    use crate::ui::core::widgets::studio_hint::spinner;
+    use crate::ui::core::widgets::studio_hint::{spinner, studio_hint};
     use crate::ui::core::widgets::studio_text::studio_text;
+    use crate::ui::core::widgets::text_field::{self, text_input, Content};
     use crate::ui::random_pages::{self, Page, Random};
 
     const SIZE: Size = Size::new(400.0, 300.0);
@@ -219,6 +220,55 @@ mod tests {
             for drawn in drew.into_iter().chain(drawn_anew(&mut frames)) {
                 assert!(drawn.is_within(&SPINNER), "{drawn:?}");
             }
+        }
+    }
+
+    // The caret has a layer of its own, which its blink took from the list or
+    // put back: all the layers after it, and all of its field, were painted
+    // again, twice a second for as long as a field had the keyboard.
+    #[test]
+    fn a_carets_blink_draws_the_caret_again_and_no_more() {
+        let content = Content::with_text("one\ntwo");
+        let field = |multi_line: bool| -> Element<'_, ()> {
+            if multi_line {
+                let field = text_field::text_editor(&content).on_action(|_| ());
+                return field.height(60).into();
+            }
+            text_input("Search", "one two").on_input(|_| ()).into()
+        };
+        for multi_line in [false, true] {
+            let view = || {
+                let under = opacity_layer(0.5, studio_text("Half shown"));
+                column![field(multi_line), studio_text("A label"), under]
+            };
+            let mut frames = Frames::in_software(SIZE);
+            let mut surface = Surface::new(SIZE);
+            let button = mouse::Button::Left;
+            let click = [
+                mouse::Event::ButtonPressed(button),
+                mouse::Event::ButtonReleased(button),
+            ];
+            frames.point_at(Point::new(30.0, 14.0));
+            frames.frame(view(), &click.map(Event::Mouse), Instant::now());
+            // Its blink starts at the click.
+            let start = Instant::now();
+            let mut shown = 0;
+            let blinks = (0..5).map(|blink| start + (100 + 500 * blink) * MS);
+            frames.record_each(view(), blinks, |frames| {
+                let drew = surface.draw(frames);
+                shown += 1;
+                if shown == 1 {
+                    return;
+                }
+                let [caret] = drew[..] else {
+                    panic!("one caret, not {drew:?}, multi-line {multi_line}");
+                };
+                // 2 by 19 points, and what is shaded beside it.
+                assert!(caret.width <= 6.0 && caret.height <= 24.0, "{caret:?}");
+                frames.shoot();
+                assert_eq!(surface.unlike(frames.pixels()), None);
+            });
+            assert_eq!(shown, 5);
         }
     }
 
@@ -351,6 +401,36 @@ mod tests {
         }
     }
 
+    // Each of the parts of a page that slides was painted where it had been
+    // and where it was, those beside them with them: the window four times
+    // over, a second for a frame of a song's page.
+    #[test]
+    fn a_page_that_slides_is_not_drawn_many_times_over() {
+        const WINDOW: Size = Size::new(1200.0, 800.0);
+        let page = |across: f32| -> Element<'_, ()> {
+            let rows = (0..24).map(|i| {
+                let cells = (0..6).map(|j| {
+                    let cell = container(studio_text(format!("Cell {i}, {j}")));
+                    let cell = cell.width(150).height(24).padding(4);
+                    cell.style(container::bordered_box).into()
+                });
+                row(cells).spacing(24).into()
+            });
+            row![Space::new().width(across), column(rows).spacing(8)].into()
+        };
+        let mut frames = Frames::in_software(WINDOW);
+        let mut surface = Surface::new(WINDOW);
+        for across in [0.0, 25.0, 60.0, 110.0] {
+            frames.record(page(across), Instant::now());
+            let drew = surface.draw(&mut frames);
+            let windows =
+                drew.iter().map(Rectangle::area).sum::<f32>() / WINDOW.width / WINDOW.height;
+            assert!(windows <= 1.0, "{windows} windows, {across} across");
+            frames.shoot();
+            assert_eq!(surface.unlike(frames.pixels()), None, "{across} across");
+        }
+    }
+
     // Where a label's place in the list was taken by a chart's title, the
     // title was drawn again where the label's own place would have it, not
     // on its chart: it stayed out until something there was drawn again.
@@ -370,6 +450,23 @@ mod tests {
         shows_each_as_drawn_whole(
             "a label, a chart, a label",
             [label(), chart(), label()].map(|shown| page(shown).into()),
+        );
+    }
+
+    // Likewise a hint that took a shorter one's place, and the place in the
+    // list of its spinner, a canvas without a text: its middle alone was
+    // drawn, as wide as the shorter one had been.
+    #[test]
+    fn a_hint_in_place_of_a_shorter_one_shows_all_of_itself() {
+        let hint = |text: &str, spinner| studio_hint(text).spinner(spinner).into();
+        let long = "Analysis is available for recorded takes (WAV).\nSwitch to Live.";
+        shows_each_as_drawn_whole(
+            "a hint, a longer one, the first",
+            [
+                hint("Analyzing…", true),
+                hint(long, false),
+                hint("Analyzing…", true),
+            ],
         );
     }
 
