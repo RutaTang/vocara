@@ -553,6 +553,70 @@ fn an_unsaved_edit_survives_collapsing_the_panel() {
     assert_eq!(editor_text(&state), "user typed draft");
 }
 
+// The editor came back with its caret at the start of the text, scrolled to
+// the top, after a look at another tab.
+#[test]
+fn the_editor_comes_back_to_a_tab_where_its_caret_was() {
+    let words: Vec<String> = (0..80).map(|i| format!("line {i}")).collect();
+    let mut vm = Vm::reading(vec![LyricLine::new("la", None)]);
+    vm.text = words.join("\n");
+    vm.set_lyrics_mode(LyricsMode::Edit);
+    let mut state = LyricsPanelState::new();
+    let mut ui = PanelUi::new(Size::new(300.0, 600.0));
+    sync(&mut ui, &mut state, &vm);
+    let cursor = |state: &LyricsPanelState| state.editor.as_ref().expect("open").content.cursor();
+    let put = text_editor::Cursor {
+        position: text_editor::Position {
+            line: 60,
+            column: 7,
+        },
+        selection: Some(text_editor::Position {
+            line: 60,
+            column: 5,
+        }),
+    };
+    let editor = state.editor.as_mut().expect("open");
+    editor.content.move_to(put);
+    sync(&mut ui, &mut state, &vm);
+    // The panel collapsed is the tab gone as well.
+    for away in [
+        |vm: &mut Vm| vm.tab = RightTab::Notes,
+        |vm: &mut Vm| vm.open = false,
+    ] {
+        away(&mut vm);
+        sync(&mut ui, &mut state, &vm);
+        assert!(state.editor_text().is_none());
+        (vm.tab, vm.open) = (RightTab::Lyrics, true);
+        sync(&mut ui, &mut state, &vm);
+        assert_eq!(cursor(&state), put);
+    }
+    // Scrolled to it too: a click at the editor's top is on a line near it.
+    let _ = state.perform(Action::Click(Point::new(2.0, 2.0)));
+    let top = cursor(&state).position.line;
+    assert!((20..=60).contains(&top), "the top line is {top}");
+
+    // Another text under it (another device's lyrics) opens at its start.
+    vm.tab = RightTab::Notes;
+    sync(&mut ui, &mut state, &vm);
+    vm.text = "other words".into();
+    vm.tab = RightTab::Lyrics;
+    sync(&mut ui, &mut state, &vm);
+    assert_eq!(editor_text(&state), "other words");
+    assert_eq!(cursor(&state).position.column, 0);
+
+    // As does the next edit, once this one is over.
+    let _ = state.perform(Action::Move(text_editor::Motion::End));
+    assert_ne!(cursor(&state).position.column, 0);
+    vm.tab = RightTab::Notes;
+    sync(&mut ui, &mut state, &vm);
+    vm.set_lyrics_mode(LyricsMode::Read);
+    sync(&mut ui, &mut state, &vm);
+    vm.set_lyrics_mode(LyricsMode::Edit);
+    vm.tab = RightTab::Lyrics;
+    sync(&mut ui, &mut state, &vm);
+    assert_eq!(cursor(&state).position.column, 0);
+}
+
 #[test]
 fn an_unsaved_edit_is_dropped_by_cancel() {
     let mut vm = Vm::editing();

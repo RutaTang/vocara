@@ -14,7 +14,8 @@
 //!   data, and runs the task it returns. That is where Dart's lifecycle
 //!   lands: the editor is created (seeded from the unsaved draft, else the
 //!   lyrics; autofocused unless a dialog is over the page) and disposed with
-//!   the tab; the readers latch the line under the playhead (`_onTick`) or
+//!   the tab, its caret and scroll kept for the tab's return while the edit
+//!   goes on; the readers latch the line under the playhead (`_onTick`) or
 //!   re-pick it for new lyrics (`didUpdateWidget`) and scroll it into view;
 //!   the sync list re-centres its target on every notification of the view
 //!   model.
@@ -513,6 +514,11 @@ pub struct LyricsPanelState {
     uid: u64,
     editor: Option<Editor>,
     editors_made: u64,
+    /// What the editor held when a tab switch or a collapse of the panel
+    /// took it, while the edit goes on: its caret, selection and scroll come
+    /// back with it. Made from the text alone, it opened with the caret at
+    /// the start each time.
+    left: Option<text_editor::Content>,
     reader: Option<Reader>,
     focus_reader: Option<Reader>,
     /// The Focus view's lines while it is up over the editor.
@@ -597,6 +603,7 @@ impl LyricsPanelState {
             uid: NEXT_PANEL.fetch_add(1, Ordering::Relaxed),
             editor: None,
             editors_made: 0,
+            left: None,
             reader: None,
             focus_reader: None,
             focus_draft: None,
@@ -696,8 +703,10 @@ impl LyricsPanelState {
                     if !focus_owed {
                         requests.push(PanelRequest::Focus(self.editor_id()));
                     }
+                    let content = text_editor::Content::with_text(&text);
+                    let left = self.left.take().filter(|l| l.text() == content.text());
                     self.editor = Some(Editor {
-                        content: text_editor::Content::with_text(&text),
+                        content: left.unwrap_or(content),
                         instance: self.editors_made,
                         focus_owed,
                     });
@@ -709,8 +718,13 @@ impl LyricsPanelState {
                     }
                 }
             }
+        } else if data.lyrics_mode == LyricsMode::Edit {
+            if let Some(editor) = self.editor.take() {
+                self.left = Some(editor.content);
+            }
         } else {
             self.editor = None;
+            self.left = None;
         }
 
         // The Focus view opened from the editor shows the text being edited
