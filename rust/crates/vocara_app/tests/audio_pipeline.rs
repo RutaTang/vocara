@@ -81,6 +81,7 @@ fn heard(track: &AudioTrack, root: &Path) -> Vec<u8> {
         .map(|c| LaneClip {
             path: c.audio_file_path.clone(),
             start_ms: c.start_ms,
+            duration_ms: c.duration_ms,
         })
         .collect();
     let dest = root.join("heard.wav").to_string_lossy().into_owned();

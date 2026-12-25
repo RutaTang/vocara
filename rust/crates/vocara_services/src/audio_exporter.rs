@@ -27,7 +27,9 @@ use vocara_model::util::export_copy::{export_copy, exports};
 use vocara_store::db::AssetStore;
 
 use crate::audio_file_service::AudioFiles;
-use crate::lane_export::{transcode, write_lane, LaneClip, Transcode};
+use crate::lane_export::{
+    heard_files, transcode, write_lane, LaneClip, NoRoomToConvert, Transcode,
+};
 use crate::recording_finalizer::RecordingFinalizer;
 
 /// Why the save panel could not be shown.
@@ -171,8 +173,7 @@ impl AudioExporter {
     /// what it plays (see [`crate::lane_export`]): [clips] in the lane's
     /// order.
     pub fn export_lane(&self, clips: &[LaneClip], suggested_name: &str, noun: &str) -> Exported {
-        let files: Vec<&str> = clips.iter().map(|c| c.path.as_str()).collect();
-        self.export_files(&files, suggested_name, noun, "audio", |dest| {
+        self.export_files(&heard_files(clips), suggested_name, noun, "audio", |dest| {
             exports().copy_with(dest, |file| write_lane(clips, file, &*self.decode))
         })
     }
@@ -211,7 +212,12 @@ impl AudioExporter {
             return Err(WAIT.into());
         }
         let _claim = Claim(&self.exporting);
-        let missing = format!("The {medium} file for this {noun} is missing.");
+        let missing = match sources {
+            [] | [_] => format!("The {medium} file for this {noun} is missing."),
+            _ => format!(
+                "Some of this {noun}\u{2019}s {medium} is missing, so it can\u{2019}t be exported."
+            ),
+        };
         if !all_there(sources) {
             return Err(missing);
         }
@@ -308,6 +314,12 @@ fn all_there(sources: &[&str]) -> bool {
 /// What is said of an export whose sources are there and which failed with
 /// [e].
 fn refusal(e: &io::Error, noun: &str, medium: &str) -> String {
+    if e.get_ref().is_some_and(|e| e.is::<NoRoomToConvert>()) {
+        return format!(
+            "There isn\u{2019}t enough free space on your startup disk to convert the {medium} for \
+             the export. Free up some space, then try again."
+        );
+    }
     match e.kind() {
         io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => format!(
             "There isn\u{2019}t enough free space to export the {medium}. Free up some space, or \

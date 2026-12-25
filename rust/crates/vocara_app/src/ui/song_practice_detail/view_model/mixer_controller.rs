@@ -47,7 +47,7 @@ use std::time::Duration;
 use vocara_model::models::audio_fx::{
     FxKind, ReverbSettings, TrackFx, TrackSend, MAX_SENDS, SEND_OFF_DB,
 };
-use vocara_model::models::audio_track::{lane_visible_spans, AudioClip, AudioTrack};
+use vocara_model::models::audio_track::{lane_pieces, AudioClip, AudioTrack, LanePiece};
 use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::song_practice::SongPractice;
 use vocara_model::util::dart_num::{clamp_f64, clamp_i64, floor_to_i64, pow_f64};
@@ -57,16 +57,6 @@ use vocara_services::graph_audio_playback_service::{
     GraphAudioPlaybackService, SyncError, SyncHandle,
 };
 use vocara_services::playback_engine::{BusPlayback, PlaybackEngine, TrackPlayback};
-
-/// One stretch of a clip that a lane plays (see `MixerController::heard_pieces`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Piece {
-    start_ms: i64,
-    duration_ms: i64,
-    src_offset_ms: i64,
-    fade_in: bool,
-    fade_out: bool,
-}
 
 /// Whether a track is heard given its mute/solo and whether any track is
 /// soloed. Mute *always* silences a track; solo only isolates which tracks
@@ -2131,58 +2121,20 @@ impl MixerController {
         0.0
     }
 
-    /// What of each of a lane's clips is heard, as the engine stages it: where
-    /// clips overlap only the one stacked on top plays (`lane_visible_spans`,
-    /// the rule the lane's merged analysis follows too), so the one below plays
-    /// as the stretches the one above leaves, each from its offset into the
-    /// file and faded where it is cut. Clips with no file play nothing; a clip
-    /// of unknown length (none recorded) plays whole and covers nothing, as
-    /// every clip did before the rule. Each piece comes with its clip, in the
-    /// lane's order, a clip's pieces in timeline order.
-    fn heard_pieces(t: &AudioTrack) -> Vec<(Piece, &AudioClip)> {
+    /// What of each of a lane's clips is heard, as the engine stages it
+    /// ([`lane_pieces`]). Clips with no file play nothing. Each piece comes
+    /// with its clip, in the lane's order, a clip's pieces in timeline order.
+    fn heard_pieces(t: &AudioTrack) -> Vec<(LanePiece, &AudioClip)> {
         let clips: Vec<&AudioClip> = t
             .clips
             .iter()
             .filter(|c| !c.audio_file_path.is_empty())
             .collect();
-        let spans: Vec<(i64, i64)> = clips
-            .iter()
-            .map(|c| {
-                if c.duration_ms > 0 {
-                    (c.start_ms, c.end_ms())
-                } else {
-                    (0, 0)
-                }
-            })
-            .collect();
-        let mut out: Vec<(Piece, &AudioClip)> = lane_visible_spans(&spans)
+        let lengths: Vec<(i64, i64)> = clips.iter().map(|c| (c.start_ms, c.duration_ms)).collect();
+        lane_pieces(&lengths)
             .into_iter()
-            .map(|v| {
-                let c = clips[v.clip];
-                let piece = Piece {
-                    start_ms: v.start_ms,
-                    duration_ms: v.end_ms - v.start_ms,
-                    src_offset_ms: v.start_ms - c.start_ms,
-                    fade_in: v.start_ms > c.start_ms,
-                    fade_out: v.end_ms < c.end_ms(),
-                };
-                (v.clip, piece)
-            })
-            .map(|(i, p)| (p, clips[i]))
-            .collect();
-        for c in clips.iter().filter(|c| c.duration_ms <= 0) {
-            out.push((
-                Piece {
-                    start_ms: c.start_ms,
-                    duration_ms: c.duration_ms,
-                    src_offset_ms: 0,
-                    fade_in: false,
-                    fade_out: false,
-                },
-                c,
-            ));
-        }
-        out
+            .map(|p| (p, clips[p.clip]))
+            .collect()
     }
 
     // --- Engine graph sync ----------------------------------------------------

@@ -24,6 +24,7 @@ use vocara_model::util::name;
 use vocara_services::audio_exporter::{AudioExporter, Exported};
 use vocara_services::engine::media::MAX_PLAYBACK_DURATION;
 use vocara_services::lane_export::LaneClip;
+use vocara_services::recording_finalizer::Imports;
 use vocara_services::source_separation_service::SeparationError;
 use vocara_services::waveform_service::{exact_duration_ms, WaveformResult};
 
@@ -33,7 +34,7 @@ use super::jobs::{self, Failure, JoinedFile, Output, ProgressCell};
 use super::persist::{Pending, SaveKind, SaveThen};
 use super::{
     clamp_marker_end, clamp_note_end, clips_overlap_at, normalize_marker_range,
-    techniques_marked_at, uncovered_spans, Call, ClipRiders, Effect, ImportHold, JobKind, Reply,
+    techniques_marked_at, uncovered_spans, Call, ClipRiders, Effect, JobKind, Reply,
     SelectionBefore, SongPracticeDetailViewModel, Started,
 };
 
@@ -695,13 +696,10 @@ impl SongPracticeDetailViewModel {
     }
 
     /// Holds the quit, and lists the practice as landing, for a run of
-    /// imports: from the first to the last, whether the page is still open or
-    /// not.
-    pub fn hold_imports(&self) -> ImportHold {
-        ImportHold {
-            _landing: self.c.finalizer.begin_landing(&self.c.practice_id),
-            _hold: self.c.finalizer.begin_hold(),
-        }
+    /// `files` imports: from the first to the last, whether the page is still
+    /// open or not.
+    pub fn begin_imports(&self, files: usize) -> Imports {
+        self.c.finalizer.begin_imports(&self.c.practice_id, files)
     }
 
     /// Imports `source_path` as the accompaniment (replacing any existing
@@ -1410,6 +1408,7 @@ impl SongPracticeDetailViewModel {
             .map(|c| LaneClip {
                 path: c.audio_file_path.clone(),
                 start_ms: c.start_ms,
+                duration_ms: c.duration_ms,
             })
             .collect();
         // Made of them all, whatever each is.

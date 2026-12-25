@@ -8,6 +8,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use vocara_engine::node::{Node, ProcessIo};
+use vocara_engine::source::{BufferSource, Cut};
+use vocara_model::models::audio_track::lane_pieces;
+use vocara_model::util::id::new_id;
+use vocara_services::audio_edit_service::AudioEditService;
 use vocara_services::audio_exporter::AudioExporter;
 use vocara_services::audio_file_service::AudioFileService;
 use vocara_services::lane_export::LaneClip;
@@ -62,6 +67,41 @@ fn floats(len: usize, seed: u32) -> Vec<u8> {
         .collect()
 }
 
+/// `len` samples of `format`, as bytes: any there are, that are numbers.
+fn samples(format: Format, len: usize, seed: u32) -> Vec<u8> {
+    match format {
+        FLOAT32 => floats(len, seed),
+        FLOAT64 => as_floats(&floats(len, seed))
+            .into_iter()
+            .flat_map(|v| f64::from(v).to_le_bytes())
+            .collect(),
+        (_, bits) => noise(len * usize::from(bits / 8), seed),
+    }
+}
+
+/// How long the song stores a clip of the file `bytes`: to the millisecond,
+/// as an import measures it. 10 ms for a file that is no WAV.
+fn stored_ms(bytes: &[u8]) -> i64 {
+    if !bytes.starts_with(b"RIFF") {
+        return 10;
+    }
+    let at = |i: usize| u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
+    let frame = u32::from(u16::from_le_bytes([bytes[32], bytes[33]]));
+    (f64::from(at(40) / frame) * 1_000.0 / f64::from(at(24))).round() as i64
+}
+
+/// Numbers below a bound, the same every run.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+}
+
 fn as_floats(data: &[u8]) -> Vec<f32> {
     let samples = data.as_chunks::<4>().0.iter().copied();
     samples.map(f32::from_le_bytes).collect()
@@ -86,7 +126,11 @@ impl Fixture {
     fn clip(&self, name: &str, start_ms: i64, bytes: &[u8]) -> LaneClip {
         let path = self.path(name);
         fs::write(&path, bytes).expect("a clip");
-        LaneClip { path, start_ms }
+        LaneClip {
+            path,
+            start_ms,
+            duration_ms: stored_ms(bytes),
+        }
     }
 
     /// An exporter whose save panel answers `dest`.
@@ -127,8 +171,8 @@ fn clips_of_one_format_come_out_byte_for_byte_with_silence_between() {
         let f = Fixture::new();
         let frame = usize::from(format.1 / 8 * channels);
         // Longer than one block of the copy.
-        let first = noise((48_000 + 5) * frame, 1);
-        let last = noise(20_001 * frame, 2);
+        let first = samples(format, (48_000 + 5) * usize::from(channels), 1);
+        let last = samples(format, 20_001 * usize::from(channels), 2);
         // Out of order on the lane, and not from the song's start.
         let out = f.export(&[
             f.clip("b.wav", 3_500, &wav(format, channels, 48_000, &last)),
@@ -173,19 +217,147 @@ fn the_clip_on_top_is_heard_and_the_one_below_fades_at_the_cuts() {
     assert!(coming[0] < 0.01 && coming.last().is_some_and(|g| *g > 0.99));
 }
 
-// A clip that runs on a few frames past the millisecond the next one starts
-// at gives way there, as any clip under another.
+// At 44.1 kHz a millisecond is no whole number of frames: the start of the
+// second half and the end of the first, rounded apart, left a frame of
+// silence between them, or had the first fade out for one frame too many.
+// Another clip first, so that the halves are not where nothing is rounded.
 #[test]
 fn halves_that_touch_come_out_as_the_one_file_they_were() {
     let f = Fixture::new();
+    let storage = LocalStorageService::with_root(f.dir.path().join("app"));
+    let edits = AudioEditService::new(Arc::new(AudioFileService::new(Arc::new(storage))));
     let whole = noise(44_100 * 2, 3);
-    // Cut at 333 ms: 14,685 frames at 44.1 kHz.
-    let cut = 14_685 * 2;
+    let source = f.clip("whole.wav", 0, &wav(PCM16, 1, 44_100, &whole));
+    let head = f.clip("head.wav", 0, &wav(PCM16, 1, 44_100, &[1, 0]));
+    for start_ms in 1..=10 {
+        for cut_ms in 330..340 {
+            let halves = edits.split_wav(&new_id(), &source.path, cut_ms);
+            let halves = halves.expect("the halves");
+            let half = |path: &str, start_ms| LaneClip {
+                path: path.to_string(),
+                start_ms,
+                duration_ms: stored_ms(&fs::read(path).expect("a half")),
+            };
+            let out = f.export(&[
+                head.clone(),
+                half(&halves.first_path, start_ms),
+                half(&halves.second_path, start_ms + cut_ms),
+            ]);
+            let from = 44 + (start_ms as f64 * 44.1).round() as usize * 2;
+            assert!(out[from..] == whole[..], "{start_ms} ms, cut at {cut_ms}");
+        }
+    }
+}
+
+/// The lane of `clips` as playback has it at 48 kHz, on one channel: each
+/// piece in the engine's own source, staged as `ve_track_span` stages it.
+fn played(clips: &[LaneClip]) -> Vec<f32> {
+    let lengths: Vec<(i64, i64)> = clips.iter().map(|c| (c.start_ms, c.duration_ms)).collect();
+    let mut mix: Vec<f32> = Vec::new();
+    for p in lane_pieces(&lengths) {
+        let file = fs::read(&clips[p.clip].path).expect("a clip");
+        let mono = as_floats(&file[44..]);
+        let cut = Cut {
+            fade_in: p.fade_in,
+            fade_out: p.fade_out,
+        };
+        let start = p.start_ms * 48;
+        let len = p.fade_out.then_some(p.duration_ms * 48);
+        let mut source =
+            BufferSource::from_mono(&mono, start).with_span(p.src_offset_ms * 48, len, cut);
+        let frames = usize::try_from(source.len_frames()).expect("a length");
+        if frames == 0 {
+            continue; // Past the end of a file shorter than it is stored.
+        }
+        let mut out = vec![0.0f32; frames * 2];
+        source.process(&mut ProcessIo {
+            inputs: &[],
+            outputs: &mut [&mut out[..]],
+            frames,
+            tl: start,
+            sr: 48_000.0,
+        });
+        let at = usize::try_from(start).expect("a start");
+        mix.resize(mix.len().max(at + frames), 0.0);
+        for (i, frame) in out.as_chunks::<2>().0.iter().enumerate() {
+            mix[at + i] += frame[0];
+        }
+    }
+    mix
+}
+
+// Clips of any length, as recordings are, laid anywhere, some stored longer
+// than their file or without a length. The export cut each at its file's
+// last frame where playback cuts at the millisecond stored, so it was a few
+// milliseconds off at most cuts.
+#[test]
+fn any_lane_comes_out_frame_for_frame_as_it_plays() {
+    let mut rng = Rng(0x1234_5678_9abc);
+    for lane in 0..150 {
+        let f = Fixture::new();
+        let mut clips = Vec::new();
+        for i in 0..2 + rng.below(5) {
+            let frames = 48 + rng.below(20_000) as usize;
+            let data = floats(frames, rng.below(1 << 30) as u32);
+            let start_ms = rng.below(800) as i64;
+            let file = wav(FLOAT32, 1, 48_000, &data);
+            let mut clip = f.clip(&format!("{i}.wav"), start_ms, &file);
+            match rng.below(12) {
+                0 => clip.duration_ms = 0,
+                1 => clip.duration_ms += 200,
+                _ => {}
+            }
+            clips.push(clip);
+        }
+        let out = as_floats(&f.export(&clips)[44..]);
+        let origin = clips.iter().map(|c| c.start_ms).min().expect("a clip") * 48;
+        let played = &played(&clips)[origin as usize..];
+        assert_eq!(out.len(), played.len(), "lane {lane}: {clips:?}");
+        let off = out
+            .iter()
+            .zip(played)
+            .position(|(a, b)| (a - b).abs() > 1e-6);
+        assert_eq!(off, None, "lane {lane}: {clips:?}");
+    }
+}
+
+// Covered whole by the clip above, it stopped the export when its file was
+// gone or damaged, and set the rate and the channels.
+#[test]
+fn a_clip_nobody_hears_is_no_part_of_the_export() {
+    let f = Fixture::new();
+    let sung = noise(4_800 * 2, 1);
+    let hidden = f.clip("hidden.wav", 10, &wav(PCM16, 2, 96_000, &noise(960 * 4, 2)));
+    let clips = [
+        hidden.clone(),
+        f.clip("sung.wav", 0, &wav(PCM16, 1, 48_000, &sung)),
+    ];
+    let expected = wav(PCM16, 1, 48_000, &sung);
+    assert!(f.export(&clips) == expected, "at its rate and channels");
+    fs::write(&hidden.path, b"damaged").expect("a clip");
+    assert!(f.export(&clips) == expected, "damaged");
+    fs::remove_file(&hidden.path).expect("a clip");
+    assert!(f.export(&clips) == expected, "gone");
+}
+
+// The engine plays such a sample as silence; copied, it can be anything in
+// another app.
+#[test]
+fn a_sample_that_is_no_number_is_silent() {
+    let f = Fixture::new();
+    let mut sung = as_floats(&floats(4_800, 1));
+    let clean = sung.clone();
+    sung[100] = f32::NAN;
+    sung[200] = f32::INFINITY;
+    let bytes: Vec<u8> = sung.iter().flat_map(|v| v.to_le_bytes()).collect();
     let out = f.export(&[
-        f.clip("a.wav", 1_000, &wav(PCM16, 1, 44_100, &whole[..cut])),
-        f.clip("b.wav", 1_333, &wav(PCM16, 1, 44_100, &whole[cut..])),
+        f.clip("a.wav", 0, &wav(FLOAT32, 1, 48_000, &bytes)),
+        f.clip("b.wav", 100, &wav(FLOAT32, 1, 48_000, &floats(48, 2))),
     ]);
-    assert!(out == wav(PCM16, 1, 44_100, &whole));
+    let out = as_floats(&out[44..]);
+    assert_eq!((out[100], out[200]), (0.0, 0.0));
+    let kept = |i: &usize| *i != 100 && *i != 200;
+    assert!((0..4_800).filter(kept).all(|i| out[i] == clean[i]));
 }
 
 // A mono 16-bit take, a stereo 24-bit one and a float one: a float file
@@ -315,8 +487,12 @@ fn what_cannot_be_exported_says_why_and_leaves_no_file() {
     let gone = LaneClip {
         path: f.path("gone.wav"),
         start_ms: 10,
+        duration_ms: 10,
     };
-    assert_eq!(export(&gone), "The audio file for this take is missing.");
+    assert_eq!(
+        export(&gone),
+        "Some of this take\u{2019}s audio is missing, so it can\u{2019}t be exported."
+    );
     // Ten hours on: past what a WAV's 32-bit sizes hold.
     let far = f.clip(
         "c.wav",
@@ -351,6 +527,20 @@ fn a_full_disk_is_said_so() {
         .with_copy(|_, _| Err(io::Error::from_raw_os_error(28)));
     let said = single.export(&clip.path, "Take.wav", "take", "audio");
     assert_eq!(said, Err(full.to_string()));
+    // The disk the clips are converted on, which is not the one picked.
+    let old = f.clip("b.mp3", 10, b"not a wav");
+    let said = f
+        .exporter(&f.path("out.wav"))
+        .with_decode(|_, _| Err(io::Error::from_raw_os_error(28)))
+        .export_lane(&[clip.clone(), old], "Take.wav", "take");
+    assert_eq!(
+        said,
+        Err(
+            "There isn\u{2019}t enough free space on your startup disk to convert the audio for \
+             the export. Free up some space, then try again."
+                .to_string()
+        )
+    );
     // The kernel's always-full disk.
     #[cfg(target_os = "linux")]
     {

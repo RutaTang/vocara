@@ -171,6 +171,10 @@ struct State {
     /// [`RecordingFinalizer::landing`]): each tail by its token.
     landing: HashMap<String, Vec<u64>>,
 
+    /// The runs of imports going on, each with its practice and the token it
+    /// is landing under (see [`RecordingFinalizer::begin_imports`]).
+    imports: Vec<(String, u64, Importing)>,
+
     /// The token the next landing tail takes.
     next_tail: u64,
 
@@ -437,6 +441,7 @@ impl RecordingFinalizer {
 
     fn end_landing(&self, practice_id: &str, token: u64) {
         let mut s = self.lock();
+        s.imports.retain(|(_, run, _)| *run != token);
         if let Some(tails) = s.landing.get_mut(practice_id) {
             tails.retain(|t| *t != token);
             if tails.is_empty() {
@@ -444,6 +449,42 @@ impl RecordingFinalizer {
             }
         }
         drop(s);
+        self.landing_changed.notify_all();
+    }
+
+    /// Lists a run of [files] being imported into [practice_id] one after the
+    /// other: until the returned guard is dropped, the practice is landing
+    /// and the quit is held. A screen reopened on the practice meanwhile sees
+    /// how far the run is, and can stop it.
+    pub fn begin_imports(self: &Arc<Self>, practice_id: &str, files: usize) -> Imports {
+        let landing = self.begin_landing(practice_id);
+        let run = Importing {
+            file: 0,
+            files,
+            stopping: false,
+        };
+        self.lock()
+            .imports
+            .push((practice_id.to_string(), landing.token, run));
+        Imports {
+            landing,
+            _hold: self.begin_hold(),
+        }
+    }
+
+    /// How far the imports into [practice_id] are, if a run of them is going
+    /// on.
+    pub fn importing(&self, practice_id: &str) -> Option<Importing> {
+        let s = self.lock();
+        let run = s.imports.iter().find(|(id, ..)| id == practice_id);
+        run.map(|(_, _, run)| *run)
+    }
+
+    /// Asks the imports into [practice_id] to stop after the file each is on.
+    pub fn stop_imports(&self, practice_id: &str) {
+        for (id, _, run) in &mut self.lock().imports {
+            run.stopping |= id == practice_id;
+        }
         self.landing_changed.notify_all();
     }
 
@@ -513,6 +554,24 @@ impl RecordingFinalizer {
                 .wait(s)
                 .unwrap_or_else(|e| e.into_inner());
         }
+    }
+
+    /// [`RecordingFinalizer::settled`], returning early, with `false`, once
+    /// the imports into [practice_id] are no longer where the caller saw
+    /// them: a screen that waits says which file it waits for.
+    pub fn settled_or_importing(&self, practice_id: &str, seen: Option<Importing>) -> bool {
+        let mut s = self.lock();
+        while s.landing.contains_key(practice_id) {
+            let run = s.imports.iter().find(|(id, ..)| id == practice_id);
+            if run.map(|(_, _, run)| *run) != seen {
+                return false;
+            }
+            s = self
+                .landing_changed
+                .wait(s)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+        true
     }
 
     /// [`RecordingFinalizer::settled`], given at most [limit] (Dart's
@@ -866,6 +925,42 @@ impl fmt::Debug for Landing {
         f.debug_struct("Landing")
             .field("practice_id", &self.practice_id)
             .finish_non_exhaustive()
+    }
+}
+
+/// How far a run of imports is (see [`RecordingFinalizer::begin_imports`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Importing {
+    /// Which of the `files` is being imported, counted from 1.
+    pub file: usize,
+    pub files: usize,
+    /// Whether the run was asked to stop after that one.
+    pub stopping: bool,
+}
+
+/// A run of imports (see [`RecordingFinalizer::begin_imports`]), over when
+/// dropped.
+#[must_use = "the run is listed only while this guard lives"]
+#[derive(Debug)]
+pub struct Imports {
+    landing: Landing,
+    _hold: Hold,
+}
+
+impl Imports {
+    /// Goes on to the run's next file, unless it was asked to stop: whether
+    /// that file is to be imported.
+    pub fn next_file(&self) -> bool {
+        let finalizer = &self.landing.finalizer;
+        let mut s = finalizer.lock();
+        let run = s.imports.iter_mut().find(|r| r.1 == self.landing.token);
+        let goes_on = run.is_some_and(|(_, _, run)| {
+            run.file += usize::from(!run.stopping);
+            !run.stopping
+        });
+        drop(s);
+        finalizer.landing_changed.notify_all();
+        goes_on
     }
 }
 
