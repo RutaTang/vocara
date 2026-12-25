@@ -1999,6 +1999,69 @@ fn the_notes_tab_counts_the_notes_it_lists() {
     );
 }
 
+/// The notes and the techniques had one scroll position between them: one
+/// scrolled to its end, the other opened at its end. Each is where it was
+/// left, over a look at the lyrics too, and another take's start at the top.
+#[test]
+fn the_notes_and_the_techniques_are_each_found_where_they_were_left() {
+    let many = |id: &str| {
+        let mut take = annotated_take(AudioTrackKind::Vocal);
+        take.id = id.into();
+        take.notes = (0..30)
+            .map(|i| PracticeNote {
+                id: format!("n{i}"),
+                content: format!("note {i}"),
+                ..take.notes[0].clone()
+            })
+            .collect();
+        take.technique_markers = (0..30)
+            .map(|i| TechniqueMarker {
+                id: format!("m{i}"),
+                technique_name: format!("technique {i}"),
+                ..take.technique_markers[0].clone()
+            })
+            .collect();
+        take
+    };
+    let mut vm = Vm::reading(twelve_lines());
+    vm.tab = RightTab::Notes;
+    vm.track = Some(many("t1"));
+    let state = LyricsPanelState::new();
+    let mut ui = PanelUi::new(Size::new(300.0, 600.0));
+    let shows = |ui: &mut PanelUi, vm: &Vm, label: &str| {
+        with_data!(vm, data, { ui.on_screen(right_panel(&state, data), label) })
+    };
+    assert!(shows(&mut ui, &vm, "note 0"));
+    let to_the_end = [
+        Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::new(150.0, 300.0),
+        }),
+        Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Pixels {
+                x: 0.0,
+                y: -100_000.0,
+            },
+        }),
+    ];
+    with_data!(vm, data, {
+        let _ = ui.run(right_panel(&state, data), to_the_end);
+    });
+    assert!(shows(&mut ui, &vm, "note 29") && !shows(&mut ui, &vm, "note 0"));
+
+    vm.tab = RightTab::Techniques;
+    assert!(shows(&mut ui, &vm, "technique 0"), "opened scrolled");
+    vm.tab = RightTab::Lyrics;
+    assert!(shows(&mut ui, &vm, "line 0"));
+    vm.tab = RightTab::Notes;
+    assert!(shows(&mut ui, &vm, "note 29"), "lost its place");
+    vm.tab = RightTab::Techniques;
+    assert!(shows(&mut ui, &vm, "technique 0"), "took the notes\u{2019}");
+
+    vm.tab = RightTab::Notes;
+    vm.track = Some(many("t2"));
+    assert!(shows(&mut ui, &vm, "note 0"), "another take\u{2019}s");
+}
+
 #[test]
 fn the_techniques_tab_counts_the_takes_markers_as_notes_counts_notes() {
     // Notes had a count after its tab; Techniques had none. (No notes, so a

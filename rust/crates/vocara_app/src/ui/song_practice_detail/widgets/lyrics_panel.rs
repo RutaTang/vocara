@@ -100,6 +100,7 @@ use crate::ui::core::widgets::controls::{
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
 use crate::ui::core::widgets::just_placed::just_placed;
+use crate::ui::core::widgets::keyed::{keyed, keyed_in_place};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, Glyph, Part};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip, text_tooltip};
 use crate::ui::core::widgets::on_escape::on_escape_in_field;
@@ -1123,10 +1124,16 @@ pub fn right_panel<'a>(
     if !data.lyrics_open {
         return rail();
     }
+    // The notes and the techniques are each found where they were left: the
+    // two lists had one scroll position between them, and one scrolled to its
+    // end had the other open at its end. Another take's start at their top.
+    let take = data.selected_track.map_or("", |track| track.id.as_str());
     let body = match data.right_tab {
-        RightTab::Notes => notes_view(data),
-        RightTab::Techniques => techniques_view(data),
-        RightTab::Lyrics => lyrics_tab(state, data),
+        RightTab::Notes => keyed_in_place("notes", true, keyed(take, notes_view(data))),
+        RightTab::Techniques => {
+            keyed_in_place("techniques", true, keyed(take, techniques_view(data)))
+        }
+        RightTab::Lyrics => keyed_in_place("lyrics", false, lyrics_tab(state, data)),
     };
     container(row![
         vrule(),

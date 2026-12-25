@@ -804,6 +804,44 @@ fn the_wheel_scrolls_the_page_over_and_past_the_prose_fields() {
     }
 }
 
+/// The page read to its end, Edit opened the form scrolled as far, "Name"
+/// half under the title bar, and Cancel led back to a page near its top. The
+/// form opens at its top, every time, and Cancel and Save lead back to where
+/// the page was read.
+#[test]
+fn edit_opens_at_the_top_and_leads_back_to_where_the_page_was_read() {
+    let mut technique = twang(ID, vec![]);
+    technique.description = ["a line"; 90].join("\n");
+    let mut h = Harness::loaded(Setup::new(technique));
+    h.size = Size::new(1200.0, 640.0);
+    let t0 = iced::time::Instant::now();
+    let mut window = Frames::new(h.size);
+    window.point_at(Point::new(20.0, 400.0));
+    let down = |window: &mut Frames, h: &Harness, by: f32| {
+        let delta = mouse::ScrollDelta::Pixels { x: 0.0, y: -by };
+        let wheel = IcedEvent::Mouse(mouse::Event::WheelScrolled { delta });
+        window.frame(h.screen.view(), &[wheel], t0);
+    };
+    let at = |window: &mut Frames, h: &Harness| {
+        window.frame(h.screen.view(), &[], t0);
+        let mut page = Scrolled::default();
+        window.operate(h.screen.view(), &mut page);
+        page.0
+    };
+    down(&mut window, &h, 1100.0);
+    assert_eq!(at(&mut window, &h), 1100.0);
+    for leave in [Message::Cancel, Message::Save] {
+        h.edit();
+        assert_eq!(at(&mut window, &h), 0.0, "the form, before {leave:?}");
+        down(&mut window, &h, 200.0);
+        assert!(at(&mut window, &h) > 0.0, "the form scrolls");
+        h.send(leave.clone());
+        h.settle();
+        assert!(!h.screen.editing(), "{leave:?}");
+        assert_eq!(at(&mut window, &h), 1100.0, "after {leave:?}");
+    }
+}
+
 // technique_detail_layout_test: 'dropping only unsupported files reports
 // the skip'. Regression guard: the drop zone used to filter unsupported
 // files out BEFORE calling the view model, so a drop of only unsupported
