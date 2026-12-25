@@ -2143,7 +2143,6 @@ mod tests {
             copy: Some("vocara-2026-12-25T10-00-00.db".into()),
             older_versions: repairs.named.clone(),
             put_back: repairs.named.clone(),
-            ..Mended::default()
         };
         let (title, agree) = removal_title(&repairs);
         ConfirmDialog::new(title)
