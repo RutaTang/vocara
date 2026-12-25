@@ -24,8 +24,11 @@ use std::sync::Arc;
 use vocara_app::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
     Deps, Effect, Options, Reply, SongPracticeDetailViewModel,
 };
+use vocara_model::models::audio_track::AudioTrack;
 use vocara_services::app_settings_service::AppSettingsService;
+use vocara_services::audio_exporter::AudioExporter;
 use vocara_services::audio_file_service::AudioFileService;
+use vocara_services::lane_export::LaneClip;
 use vocara_services::local_storage_service::LocalStorageService;
 use vocara_services::persistence::Persistence;
 use vocara_services::recording_finalizer::RecordingFinalizer;
@@ -67,6 +70,29 @@ fn write_sine_wav(path: &Path, seconds: u32) -> PathBuf {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, bytes).unwrap();
     path.to_path_buf()
+}
+
+/// What the lane of `track` plays, as the bytes of the file it is exported
+/// as.
+fn heard(track: &AudioTrack, root: &Path) -> Vec<u8> {
+    let clips: Vec<LaneClip> = track
+        .clips
+        .iter()
+        .map(|c| LaneClip {
+            path: c.audio_file_path.clone(),
+            start_ms: c.start_ms,
+        })
+        .collect();
+    let dest = root.join("heard.wav").to_string_lossy().into_owned();
+    let app = Arc::new(LocalStorageService::with_root(root.join("app")));
+    let pick = dest.clone();
+    let exporter = AudioExporter::new(Arc::new(AudioFileService::new(app)), move |_| {
+        Ok(Some(pick.clone()))
+    })
+    .with_finalizer(Arc::new(RecordingFinalizer::for_testing()));
+    let said = exporter.export_lane(&clips, "Heard.wav", "take");
+    assert_eq!(said, Some(format!("Exported to {dest}")));
+    std::fs::read(&dest).unwrap()
 }
 
 /// The view model's options: the app's defaults (the native engine, the
@@ -282,6 +308,55 @@ fn samples(path: &str) -> Vec<u8> {
 
 // Over the real files and store: "Merge with take below" gives a split back
 // whole, and puts two takes on one lane without touching their audio.
+#[test]
+fn a_take_of_several_clips_splits_and_merges_back_as_it_sounded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sung = write_sine_wav(&tmp.path().join("sung.wav"), 3);
+    let again = write_sine_wav(&tmp.path().join("again.wav"), 2);
+    let persistence = Persistence::memory().unwrap();
+    let repo = persistence.song_repo().clone();
+    let (mut rig, practice_id) = open(&persistence, tmp.path());
+    let started = rig.vm.add_vocal_take(&sung.to_string_lossy());
+    rig.take(started.effects);
+    rig.settle();
+    let id = repo.get_practice(&practice_id).unwrap().vocal_tracks[0]
+        .id
+        .clone();
+    // Sung again over its middle (out of phase with it), and once more later.
+    for at in [1_001, 5_000] {
+        let path = again.to_string_lossy();
+        rig.call(|vm| vm.add_clip_to_take(&id, &path, Some(at)).effects);
+    }
+    let whole = repo.get_practice(&practice_id).unwrap();
+    let whole = Arc::clone(&whole.vocal_tracks[0]);
+    assert_eq!(whole.clips.len(), 3, "{:?}", rig.toasts);
+    let sound = heard(&whole, tmp.path());
+
+    // Through the two that overlap, then between the clips.
+    for at in [1_777, 4_000] {
+        let to = std::time::Duration::from_millis(at);
+        rig.call(|vm| vm.playback_do(|p, _| p.set_position(to)));
+        rig.call(|vm| vm.split_track_at_playhead(&id));
+        let split = repo.get_practice(&practice_id).unwrap();
+        assert_eq!(split.vocal_tracks.len(), 2, "{:?}", rig.toasts);
+        assert!(heard(&split.vocal_tracks[0], tmp.path()).len() < sound.len());
+        rig.call(|vm| vm.merge_track_down(&id));
+        let merged = repo.get_practice(&practice_id).unwrap();
+        assert_eq!(merged.vocal_tracks.len(), 1, "{:?}", rig.toasts);
+        let merged = &merged.vocal_tracks[0];
+        let clips = |t: &AudioTrack| -> Vec<(i64, i64)> {
+            let clips = t.clips.iter();
+            clips.map(|c| (c.start_ms, c.duration_ms)).collect()
+        };
+        assert_eq!(clips(merged), clips(&whole), "split at {at}");
+        assert!(heard(merged, tmp.path()) == sound, "split at {at}");
+    }
+
+    rig.vm.dispose();
+    rig.settle();
+    let _ = std::fs::remove_dir_all(persistence.assets().root());
+}
+
 #[test]
 fn a_split_merges_back_whole_and_takes_merge_where_they_lie() {
     let tmp = tempfile::tempdir().unwrap();
