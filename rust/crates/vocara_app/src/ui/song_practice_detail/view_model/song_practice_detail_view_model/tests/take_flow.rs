@@ -2368,6 +2368,59 @@ fn a_take_picked_after_a_delete_is_recorded_into() {
     assert_eq!(sing(&mut s), kept[0]);
 }
 
+// The dot went to the take clicked while the microphone opened, then back to
+// the one being recorded into.
+#[test]
+fn the_dot_stays_on_the_take_a_recording_goes_into_as_it_starts() {
+    let (w, mic, mut s) = sung(false, false);
+    let takes = ids(s.practice());
+    s.select(&takes[0]);
+    let ready = mic.hold_ready();
+    s.rec();
+    s.pump_until(|s| s.vm.recording().holds_start_position());
+    s.select(&takes[1]);
+    assert_eq!(s.vm.record_target_id().as_ref(), Some(&takes[0]));
+    ready.open();
+    s.await_start();
+    assert_eq!(s.vm.record_target_id().as_ref(), Some(&takes[0]));
+    let into = |s: &Screen, id: &str| clips_of(s.practice(), id);
+    let before = into(&s, &takes[0]);
+    s.stop();
+    s.settle();
+    assert_eq!(into(&s, &takes[0]), before + 1);
+    assert_eq!(into(&s, &takes[1]), 1);
+
+    // Called off, the dot is the picked take's.
+    let ready = mic.hold_ready();
+    s.rec();
+    s.pump_until(|s| s.vm.recording().holds_start_position());
+    s.select(&takes[2]);
+    s.stop();
+    ready.open();
+    s.await_start();
+    s.settle();
+    assert_eq!(s.vm.record_target_id().as_ref(), Some(&takes[2]));
+
+    // Into a take of its own, while that is being saved: no take it had.
+    delete_the_middle_take(&mut s);
+    let kept = ids(s.practice());
+    assert_eq!(s.vm.record_target_id(), None);
+    let saved = Gate::new();
+    w.repo.s().save_gate = Some(Arc::clone(&saved));
+    s.rec();
+    s.pump_until(|s| ids(s.practice()).len() > kept.len());
+    s.select(&kept[1]);
+    assert_eq!(s.vm.record_target_id(), None);
+    w.repo.s().save_gate = None;
+    saved.open();
+    s.await_start();
+    let own = s.vm.record_target_id().expect("its own");
+    assert!(!kept.contains(&own));
+    s.stop();
+    s.settle();
+    assert_eq!(into(&s, &own), 1);
+}
+
 // Each gave back the selection there was before it, as if it had been
 // picked.
 #[test]

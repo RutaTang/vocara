@@ -1314,10 +1314,16 @@ impl RecordingController {
     /// The take REC will record into: the lane the user picked if it's a
     /// recordable vocal take in the active interpretation, else `None` (→ REC
     /// creates a new take). Drives the "armed" record-dot; frozen while a
-    /// recording is in flight.
+    /// recording is in flight, from its take setup on: the microphone may be
+    /// seconds in coming, and the dot went to a take selected meanwhile, then
+    /// back.
     pub fn record_target_id(&self, host: &dyn RecordingHost) -> Option<String> {
-        if self.mic.is_recording() {
+        if self.mic.is_recording() || self.start_position_held {
             return self.recording_target_id.clone();
+        }
+        // The take is still being created, which no lane but its own is.
+        if self.starts.iter().any(|start| start.setup.is_some()) {
+            return None;
         }
         let id = host.picked_track_id()?;
         let t = host.track_by_id(id)?;
