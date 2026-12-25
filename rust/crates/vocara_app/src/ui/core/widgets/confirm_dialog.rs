@@ -46,6 +46,7 @@
 //! parts overlap (a field on its well, a label on its button) the topmost
 //! shows at the fade's opacity; the barrier's color fades on its own.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::ui::core::text;
@@ -76,6 +77,7 @@ use crate::ui::core::widgets::opacity_layer::opacity_layer;
 use crate::ui::home::widgets::update_notice::{DialogOutcome, UpdateDownloadDialog};
 use crate::ui::technique_library::widgets::media::technique_media_section::RenameExampleDialog;
 use crate::ui::technique_library::widgets::technique_dialogs::NewTechniqueDialog;
+use crate::util::finder::SHOW_IN_FINDER;
 
 /// `showConfirmDialog(title: ..., body: ..., ...)`. Defaults as in Dart:
 /// "Delete" / "Cancel", destructive (a red confirm button), no icon. The
@@ -100,6 +102,9 @@ pub struct ConfirmDialog {
     pub for_good: bool,
     /// Only its buttons answer it ([`ConfirmDialog::answered_by_buttons`]).
     pub buttons_only: bool,
+    /// The files it asks about, which a button of their own shows in Finder,
+    /// leaving it open ([`ConfirmDialog::shows`]).
+    pub files: Vec<PathBuf>,
 }
 
 /// The same question, asked the same way (an icon is its glyph: the icon
@@ -114,6 +119,7 @@ impl PartialEq for ConfirmDialog {
             && self.destructive == other.destructive
             && self.for_good == other.for_good
             && self.buttons_only == other.buttons_only
+            && self.files == other.files
     }
 }
 
@@ -128,6 +134,7 @@ impl ConfirmDialog {
             destructive: true,
             for_good: true,
             buttons_only: false,
+            files: Vec::new(),
         }
     }
 
@@ -175,6 +182,12 @@ impl ConfirmDialog {
     /// not answer (the first launch's update check).
     pub fn answered_by_buttons(mut self) -> Self {
         self.buttons_only = true;
+        self
+    }
+
+    /// Offers to show `files`, if any, in Finder before it is answered.
+    pub fn shows(mut self, files: Vec<PathBuf>) -> Self {
+        self.files = files;
         self
     }
 }
@@ -361,7 +374,8 @@ pub enum Message {
     /// open: the update dialog's Cancel while its download runs, and its
     /// Open download page after an update failed. (Its Later, a barrier tap
     /// and Escape are [`Message::Cancel`], which close it and leave the
-    /// download running.) The other dialogs have none.
+    /// download running.) And the Show in Finder of a
+    /// [`ConfirmDialog::shows`]. The other dialogs have none.
     Secondary,
 }
 
@@ -374,6 +388,8 @@ pub enum DialogStep {
     /// update dialog's "Open download page": it stays open on purpose, so
     /// the URL it shows is the fallback if the launch fails).
     OpenUrl(String),
+    /// It stays open and asks for these files to be shown in Finder.
+    Show(Vec<PathBuf>),
     /// It stays open, refusing what was typed in its field `id`, which takes
     /// the keyboard back (the press on the button took it).
     Refocus(widget::Id),
@@ -424,7 +440,10 @@ impl DialogState {
     pub fn update(&mut self, message: Message) -> Option<DialogResult> {
         match self.step(message) {
             DialogStep::Closed(result) => Some(result),
-            DialogStep::Stay | DialogStep::OpenUrl(_) | DialogStep::Refocus(_) => None,
+            DialogStep::Stay
+            | DialogStep::OpenUrl(_)
+            | DialogStep::Show(_)
+            | DialogStep::Refocus(_) => None,
         }
     }
 
@@ -439,7 +458,10 @@ impl DialogState {
                 Some(DialogOutcome::OpenUrl(url)) => DialogStep::OpenUrl(url),
                 None => DialogStep::Stay,
             },
-            // Only the update dialog has a second action.
+            (Message::Secondary, Dialog::Confirm(d)) if !d.files.is_empty() => {
+                DialogStep::Show(d.files.clone())
+            }
+            // The others have no second action.
             (Message::Secondary, _) => DialogStep::Stay,
             (message, Dialog::NewTechnique(d)) => {
                 let confirm = message == Message::Confirm;
@@ -623,13 +645,24 @@ fn confirm_card(d: &ConfirmDialog) -> Element<'_, Message> {
     } else {
         Message::Cancel
     };
-    content = content.push(Space::new().height(20)).push(buttons(
+    let answers = buttons(
         &d.cancel_label,
         on_cancel,
         &d.confirm_label,
         Some(Message::Confirm),
         kind,
-    ));
+    );
+    let buttons = if d.files.is_empty() {
+        answers
+    } else {
+        row![
+            secondary_button(SHOW_IN_FINDER, Some(Message::Secondary)),
+            answers
+        ]
+        .spacing(8)
+        .into()
+    };
+    content = content.push(Space::new().height(20)).push(buttons);
     card(content.into())
 }
 
@@ -2122,6 +2155,25 @@ mod tests {
 
     /// A question only its buttons answer: its cancel button is a "no", a
     /// barrier tap or Escape closes it with no answer.
+    #[test]
+    fn a_question_about_files_shows_them_and_stays() {
+        let ask = || ConfirmDialog::new("Move 1 audio file to the trash?");
+        let files = vec![PathBuf::from("/library/assets/a.wav")];
+        let mut state = DialogState::new(ask().shows(files.clone()));
+        let pressed = run(&mut state, |ui| {
+            ui.click(SHOW_IN_FINDER).expect("its button");
+        });
+        assert_eq!(pressed, [Message::Secondary]);
+        assert_eq!(state.step(Message::Secondary), DialogStep::Show(files));
+        assert_eq!(state.update(Message::Secondary), None);
+        let answer = state.update(Message::Cancel);
+        assert_eq!(answer, Some(DialogResult::Confirmed(false)));
+        // One about none has no such button.
+        let state = DialogState::new(ask().shows(Vec::new()));
+        let mut ui = iced_test::simulator(state.view());
+        assert!(ui.find(SHOW_IN_FINDER).is_err());
+    }
+
     #[test]
     fn a_dialog_answered_by_its_buttons_alone_takes_no_dismissal_as_a_no() {
         let question = || {

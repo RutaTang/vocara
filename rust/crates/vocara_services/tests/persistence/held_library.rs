@@ -13,6 +13,9 @@ use rusqlite::Connection;
 use vocara_model::models::audio_track::{AudioTrack, AudioTrackKind};
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::id::new_id;
+use vocara_services::audio_edit_service::AudioEditService;
+use vocara_services::audio_file_service::AudioFileService;
+use vocara_services::local_storage_service::LocalStorageService;
 use vocara_services::persistence::{LibraryTrouble, Persistence, RepairOutcome, Repairs};
 use vocara_store::db::disagreement::Changed;
 use vocara_store::db::hold;
@@ -1233,6 +1236,82 @@ fn a_copy_put_back_keeps_the_takes_made_since_and_has_the_audio_of_what_was_remo
             .passed()
             .unwrap();
         assert!(LibraryCheck::new(p.db()).passed().is_err());
+    }
+}
+
+// The question about them has them shown in Finder, where one can be listened
+// to and dragged onto a take.
+#[test]
+fn audio_of_no_take_can_be_imported_from_where_it_is() {
+    let (library, old) = evolved();
+    library.replace(&old);
+    let p = boot(library.root());
+    let mut loose = asked(&p).loose.files;
+    let [.., lost, kept] = &library.in_use[..] else {
+        panic!("too few takes")
+    };
+    assert!(loose.contains(kept) && loose.contains(lost), "{loose:?}");
+    let storage = LocalStorageService::with_root(library.root());
+    let files = Arc::new(AudioFileService::new(Arc::new(storage)));
+    let edits = AudioEditService::new(files.clone());
+    let song = main_song(&p);
+    // As the app imports one, and what its take then plays.
+    let import = |from: &Path| {
+        let copy = files.import_audio(&song, &text(from)).unwrap();
+        assert_eq!(edits.ensure_streamable_wav(&song, &copy).unwrap(), copy);
+        let take = AudioTrack::new(new_id(), AudioTrackKind::Vocal, "Kept", DateTime::now());
+        let mut changed = reload(&p, &song);
+        let take = take.with_audio(copy, 0, 100, Vec::new());
+        changed.vocal_tracks.push(Arc::new(take));
+        p.song_repo().save_practice(&changed).unwrap();
+        let take = reload(&p, &song).vocal_tracks.pop().unwrap();
+        PathBuf::from(&take.primary_clip().unwrap().audio_file_path)
+    };
+    let audio = [kept, lost].map(|f| fs::read(f).unwrap());
+    assert_eq!(import(kept), *kept);
+    assert_eq!(fs::read(kept).unwrap(), audio[0]);
+
+    // The others are asked about as before, and stay until the answer.
+    loose.retain(|f| f != kept);
+    let repairs = asked(&p);
+    assert_eq!(repairs.loose.files, loose);
+    assert!(moved(&library).is_empty());
+    repair_agreed(&p, &repairs);
+    let gone: Vec<&PathBuf> = loose.iter().filter(|f| !f.exists()).collect();
+    assert_eq!(gone.len(), loose.len());
+    assert!(kept.exists());
+
+    // From the trash too, where they are together.
+    let name = format!("-{}", text(Path::new(lost.file_name().unwrap())));
+    let trash = fs::read_dir(library.root().join("trash")).unwrap();
+    let mut trash = trash.map(|e| e.unwrap().path());
+    let thrown_away = trash.find(|f| text(f).ends_with(&name)).unwrap();
+    assert_eq!(import(&thrown_away), *lost);
+    for file in [lost, &thrown_away] {
+        assert_eq!(fs::read(file).unwrap(), audio[1]);
+    }
+}
+
+// It kept the library as it was, and nobody knew why the trash never emptied.
+#[test]
+fn a_hold_whose_file_says_nothing_is_told_of_once_and_ends_with_a_repair() {
+    let library = Library::new();
+    for said in ["", "{\"mayLack\": tr"] {
+        library.replace(&library.healthy);
+        write(&library.root().join(hold::FILE_NAME), said.as_bytes());
+        let p = boot(library.root());
+        assert_eq!(p.take_trouble(), Some(LibraryTrouble::Held));
+        p.trouble_told();
+        drop(p);
+        let p = boot(library.root());
+        assert_eq!(p.take_trouble(), None);
+        assert!(library.is_held() && library.deleted.exists(), "{said:?}");
+        assert_eq!(asked(&p).loose.files, [library.deleted.as_path()]);
+        repair_answered(&p);
+        assert!(!library.is_held() && moved(&library).is_empty());
+        drop(p);
+        assert_eq!(boot(library.root()).take_trouble(), None);
+        library.put_back();
     }
 }
 

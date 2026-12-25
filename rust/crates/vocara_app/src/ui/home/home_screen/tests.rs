@@ -1616,6 +1616,15 @@ fn a_library_mended_at_launch_is_told_of_until_it_was_heard() {
     assert_eq!(title(&mount()), "Your library was damaged");
     mount().answer(DialogResult::Confirmed(false));
     assert!(mount().dialog.is_none(), "heard");
+
+    // A hold that nothing explains, the same way: nothing told of it.
+    let hold = dir.path().join(vocara_store::db::hold::FILE_NAME);
+    std::fs::write(hold, "").expect("emptied");
+    for _ in 1..=2 {
+        assert_eq!(title(&mount()), "Your library is on hold");
+    }
+    mount().answer(DialogResult::Confirmed(false));
+    assert!(mount().dialog.is_none(), "heard");
 }
 
 /// The settings load on a thread of their own, and may be over before Home

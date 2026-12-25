@@ -843,6 +843,7 @@ impl SettingsScreen {
                     ConfirmDialog::new(title)
                         .body(repair_words::removal_body(&repairs, mended.as_ref()))
                         .confirm_label(agree)
+                        .shows(repairs.loose.files.clone())
                         .icon(Icon::Wrench),
                     move |result| Message::RemovalAnswered {
                         agreed: result.confirmed().then_some(repairs),

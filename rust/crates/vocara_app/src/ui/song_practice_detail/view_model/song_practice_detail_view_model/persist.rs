@@ -483,6 +483,7 @@ impl SongPracticeDetailViewModel {
             }
         };
         let vocal_tracks = loaded.aggregate.vocal_tracks.clone();
+        self.c.lyrics_unread = loaded.lyrics_unread;
         self.adopt_loaded(loaded);
         self.catch_up_adopted();
         // Render the workspace as soon as the project DATA is ready (tracks +

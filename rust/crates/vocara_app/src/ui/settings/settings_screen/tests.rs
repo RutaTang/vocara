@@ -1422,6 +1422,24 @@ fn a_repair_asks_before_it_removes_more_than_a_few_items_and_says_what_it_remove
     assert!(!told(&page).destructive);
 }
 
+// They could not be listened to first.
+#[test]
+fn a_repair_that_asks_about_audio_files_offers_to_show_them() {
+    let mut page = Setup::new().mount();
+    let mut repairs = Repairs::default();
+    repairs.loose.files = vec!["/library/assets/a.wav".into()];
+    let mended = None;
+    page.send(Message::Repaired(Ok(RepairOutcome::Asks {
+        repairs: repairs.clone(),
+        mended,
+    })));
+    assert_eq!(told(&page).title, "Move 1 audio file to the trash?");
+    assert_eq!(told(&page).files, repairs.loose.files);
+    page.answer(DialogResult::Confirmed(false));
+    assert!(!page.screen.repairing());
+    assert_eq!(page.screen.toast(), Some("Nothing was removed."));
+}
+
 // It said "It is safe to try again later.", which nothing had told it, in a
 // toast, and left the user there.
 #[test]

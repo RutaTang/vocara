@@ -892,7 +892,7 @@ impl Screen for HomeScreen {
             }
             Message::Trouble(None) => Update::none(),
             Message::Trouble(Some(trouble)) => {
-                let kept = matches!(trouble, LibraryTrouble::WasDamaged(_));
+                let kept = trouble.is_told_once();
                 Update::dialog(trouble_notice(&trouble), move |result| {
                     Message::TroubleTold {
                         kept,

@@ -176,6 +176,16 @@ pub enum LibraryTrouble {
     /// It was damaged, and is mended, or rows of it are gone. Told once:
     /// [`Persistence::trouble_told`].
     WasDamaged(Mended),
+    /// It is on hold, and nothing tells why. Told once, as well.
+    Held,
+}
+
+impl LibraryTrouble {
+    /// Whether it is told at each launch until the user has read it
+    /// ([`Persistence::trouble_told`]), and at no other.
+    pub fn is_told_once(&self) -> bool {
+        matches!(self, Self::WasDamaged(_) | Self::Held)
+    }
 }
 
 impl OpenError {
@@ -645,9 +655,11 @@ impl Persistence {
         unwritable
             .or_else(|| lock(&self.trouble).take())
             .or_else(|| hold::untold(self.assets.root()).map(LibraryTrouble::WasDamaged))
+            .or_else(|| hold::unexplained(self.assets.root()).then_some(LibraryTrouble::Held))
     }
 
-    /// The user has read [`LibraryTrouble::WasDamaged`].
+    /// The user has read what is told once
+    /// ([`LibraryTrouble::is_told_once`]).
     pub fn trouble_told(&self) {
         if let Err(e) = hold::set_told(self.assets.root()) {
             log(&format!(

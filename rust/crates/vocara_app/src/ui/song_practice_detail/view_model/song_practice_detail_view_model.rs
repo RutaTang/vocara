@@ -685,6 +685,12 @@ pub fn clamp_marker_end(m: &TechniqueMarker, boundary_ms: i64) -> TechniqueMarke
     }
 }
 
+/// Said when a practice opens without its lyrics, as damage to the library's
+/// file left them unreadable. Once: the next opening knows
+/// (`SongPracticeDetailViewModel::view_state`).
+const LYRICS_UNREAD: &str =
+    "This song’s lyrics are damaged and can’t be read. Paste them again to replace them.";
+
 /// What a technique marker whose technique was deleted from the library
 /// says under the pointer.
 pub const DELETED_TECHNIQUE: &str =
@@ -1014,6 +1020,9 @@ pub(super) struct Core {
 
     load_running: bool,
     load_error: Option<String>,
+    /// Whether the practice was opened without its lyrics, as they can't be
+    /// read (`Loaded::lyrics_unread`).
+    lyrics_unread: bool,
     /// A remote change a reload skipped because the load was still reading;
     /// replayed once the load is done.
     missed_remote: bool,
@@ -1814,6 +1823,7 @@ impl SongPracticeDetailViewModel {
             base_hashes: IndexMap::new(),
             load_running: false,
             load_error: None,
+            lyrics_unread: false,
             missed_remote: false,
             saving: false,
             reload_epoch: 0,
@@ -1882,7 +1892,8 @@ impl SongPracticeDetailViewModel {
     /// (`NoteOwnerStore::keep_view`): `{"expanded": [<take id>], "lanes":
     /// {<take id>: [<lane>]}, "loop": {"on", "start", "end", "follows"},
     /// "selected": <track or bus id, or null>, "tab": "lyrics" | "notes" |
-    /// "techniques"}`. A "timeline" an earlier build kept is passed over.
+    /// "techniques", "lyricsUnread": <said that they can't be read>}`. A
+    /// "timeline" an earlier build kept is passed over.
     fn view_state(&self) -> serde_json::Map<String, serde_json::Value> {
         use serde_json::{json, Map, Value};
         let (expanded, lanes) = self.analysis.fold_out();
@@ -1902,6 +1913,8 @@ impl SongPracticeDetailViewModel {
             "selected": self.c.selected_bus_id.as_deref().or(self.c.picked_track_id()),
             // The right panel's tab: it reopened on Lyrics.
             "tab": right_tab_key(self.c.right_tab),
+            // So that it is said at one opening, not at each.
+            "lyricsUnread": self.c.lyrics_unread,
         }) else {
             unreachable!("an object")
         };
@@ -1973,7 +1986,17 @@ impl SongPracticeDetailViewModel {
                 self.set_right_tab(tab);
             }
         }
-        self.view_kept = Some(self.view_state());
+        let now = self.view_state();
+        let told = doc.and_then(|d| d.get("lyricsUnread")?.as_bool()) == Some(true);
+        if told != self.c.lyrics_unread {
+            if self.c.lyrics_unread {
+                self.c.toast(LYRICS_UNREAD);
+            }
+            self.c
+                .note_owners
+                .keep_view(&self.c.practice_id, now.clone());
+        }
+        self.view_kept = Some(now);
     }
 
     /// Selects `track_id`, the track (or bus) selected when the practice was
