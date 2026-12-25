@@ -190,6 +190,8 @@ pub const MENU_MARGIN: f32 = 8.0;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TrackMenu {
     pub is_vocal: bool,
+    /// Whether the lane is the original's, not the backing track's.
+    pub is_original: bool,
     pub can_merge_down: bool,
     /// Whether the playhead stands where the take can be split; "Split at
     /// playhead" is greyed where it does not (at a take's edge the row was
@@ -198,7 +200,7 @@ pub struct TrackMenu {
     /// Whether to offer "Separate into backing + vocal" (only for a
     /// full-song backing/reference track).
     pub can_separate: bool,
-    /// Whether to offer "Export take…" / "Export track…" (the lane has audio).
+    /// Whether to offer the lane's export (it has audio).
     pub can_export: bool,
     /// When true the backing was already separated, so the action
     /// re-separates the kept original (different label).
@@ -242,19 +244,21 @@ pub enum TrackAction {
 /// names what goes, and each export what it writes out: the clip menu's
 /// "Delete clip" on a backing lane deleted the whole backing, the lanes'
 /// "Delete" did not say which, and a backing's "Export audio…" stood over
-/// its "Delete track…".
+/// its "Delete track…", which did not say which of the two it was.
 pub const RENAME: &str = "Rename\u{2026}";
 pub const ADD_NOTE_AT_PLAYHEAD: &str = "Add note at playhead\u{2026}";
 pub const ADD_TECHNIQUE_AT_PLAYHEAD: &str = "Add technique at playhead\u{2026}";
-pub const EXTRACT_BACKING: &str = "Extract backing\u{2026}";
-pub const REEXTRACT_BACKING: &str = "Re-extract backing\u{2026}";
+pub const EXTRACT_BACKING: &str = "Extract backing track\u{2026}";
+pub const REEXTRACT_BACKING: &str = "Re-extract backing track\u{2026}";
+/// A lane's export and delete name it as the app does everywhere
+/// (`lane_names`), and as the dialogs that follow do.
 pub const EXPORT_TAKE: &str = "Export take\u{2026}";
-/// A backing lane's export and delete: the dialogs that follow call it "the
-/// track", as its rename prompt does.
-pub const EXPORT_TRACK: &str = "Export track\u{2026}";
-pub const DELETE_TRACK: &str = "Delete track\u{2026}";
-pub const EXPORT_CLIP: &str = "Export clip\u{2026}";
+pub const EXPORT_BACKING: &str = "Export backing track\u{2026}";
+pub const EXPORT_ORIGINAL: &str = "Export original\u{2026}";
 pub const DELETE_TAKE: &str = "Delete take\u{2026}";
+pub const DELETE_BACKING: &str = "Delete backing track\u{2026}";
+pub const DELETE_ORIGINAL: &str = "Delete original\u{2026}";
+pub const EXPORT_CLIP: &str = "Export clip\u{2026}";
 /// The row that merges a take with the next lane's.
 pub const MERGE_DOWN: &str = "Merge with take below";
 pub const DELETE_BUS: &str = "Delete bus\u{2026}";
@@ -325,10 +329,10 @@ pub fn track_context_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
     if menu.can_export {
         rows = rows.push(menu_row(
             Some(Icon::Download),
-            if menu.is_vocal {
-                EXPORT_TAKE
-            } else {
-                EXPORT_TRACK
+            match (menu.is_vocal, menu.is_original) {
+                (true, _) => EXPORT_TAKE,
+                (false, true) => EXPORT_ORIGINAL,
+                (false, false) => EXPORT_BACKING,
             },
             TrackAction::Export,
         ));
@@ -340,18 +344,20 @@ pub fn track_context_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
             TrackAction::Reanalyze,
         ))
         .push(menu_divider())
-        .push(delete_track_row(menu.is_vocal));
+        .push(delete_track_row(menu));
     menu_card(rows, MENU_WIDTH)
 }
 
-/// A lane's delete row, by what it deletes: a take, or a backing track.
-fn delete_track_row(is_vocal: bool) -> MenuRow<TrackAction> {
-    MenuRow::new(
-        if is_vocal { DELETE_TAKE } else { DELETE_TRACK },
-        TrackAction::Delete,
-    )
-    .icon(Icon::Trash2)
-    .danger(true)
+/// A lane's delete row, by what it deletes.
+fn delete_track_row(menu: &TrackMenu) -> MenuRow<TrackAction> {
+    let label = match (menu.is_vocal, menu.is_original) {
+        (true, _) => DELETE_TAKE,
+        (false, true) => DELETE_ORIGINAL,
+        (false, false) => DELETE_BACKING,
+    };
+    MenuRow::new(label, TrackAction::Delete)
+        .icon(Icon::Trash2)
+        .danger(true)
 }
 
 /// A mixer strip's take menu: the lane menu's colour grid, Rename,
@@ -375,9 +381,7 @@ pub fn strip_track_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
             TrackAction::Duplicate,
         ));
     }
-    rows = rows
-        .push(menu_divider())
-        .push(delete_track_row(menu.is_vocal));
+    rows = rows.push(menu_divider()).push(delete_track_row(menu));
     menu_card(rows, MENU_WIDTH)
 }
 
@@ -990,8 +994,9 @@ fn studio_rows<'a, M: Clone + 'a>(items: Vec<StudioMenuItem<M>>) -> Column<'a, M
 
 /// `showRenameDialog`: the modal text prompt used to name/rename something —
 /// "Rename track" / "Track name" / "Rename", prefilled with `current`.
-/// Callers retitle it through [`StudioPrompt`]'s fields and builders (the
-/// bus's "Rename bus" / "Bus name", the interpretations' prompts).
+/// Callers retitle it through [`StudioPrompt`]'s fields and builders (a
+/// lane's by what it is called, the bus's "Rename bus" / "Bus name", the
+/// interpretations' prompts).
 /// Confirm/cancel prompts use the shared [`ConfirmDialog`].
 pub fn rename_dialog(current: &str) -> StudioPrompt {
     StudioPrompt::new("Rename track")

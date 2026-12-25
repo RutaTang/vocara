@@ -91,6 +91,7 @@ use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_controls::{fader_db, minus_sign, studio_pan_knob, FADER_TIP};
 use crate::ui::core::widgets::studio_hint::{spinner, studio_hint};
 use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::song_practice_detail::lane_names;
 use crate::ui::song_practice_detail::view_model::analysis_cache::DockTab;
 use crate::ui::song_practice_detail::view_model::mixer_controller::bus_route_would_cycle;
 use crate::util::to_string_as_fixed;
@@ -459,20 +460,13 @@ pub fn take_dot_color(track: &AudioTrack) -> Color {
 }
 
 /// The line under a take's name ("Interpretation 1 · 0:39 · Nov 21"): what
-/// it is (its interpretation; "Original" / "Accompaniment" for a backing),
+/// it is (its interpretation; what lane it is for a backing, [`lane_names`]),
 /// its length and its date. Not a number: it read "Take N" by the take's
 /// place in the list, which a reorder made "Take 3" under a take named
 /// "Take 2" (the name above it is the take's own).
 pub fn take_subtitle(track: &AudioTrack, interpretation: Option<&str>) -> String {
-    let sub = if track.is_backing() {
-        if track.is_reference() {
-            "Original".to_string()
-        } else {
-            "Accompaniment".to_string()
-        }
-    } else {
-        interpretation.unwrap_or_default().to_string()
-    };
+    let sub = lane_names::backing_label(track).or(interpretation);
+    let sub = sub.unwrap_or_default();
     let rest = format!(
         "{} · {}",
         short_clock(track.duration_ms()),

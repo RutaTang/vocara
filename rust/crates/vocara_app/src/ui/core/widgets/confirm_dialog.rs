@@ -33,7 +33,7 @@
 //! technique dialog ([`Dialog::NewTechnique`], the technique library) and
 //! the example rename ([`Dialog::RenameExample`], a technique page). They
 //! speak the same [`Message`]s; [`DialogState::step`] says what a message did
-//! — the update dialog's "Open Download Page" keeps it open and asks the app
+//! — the update dialog's "Open download page" keeps it open and asks the app
 //! to open the browser ([`DialogStep::OpenUrl`]).
 //!
 //! A dialog comes in and goes as `DialogRoute` did, over 150 ms each way
@@ -359,7 +359,7 @@ pub enum Message {
     Input(String),
     /// A dialog's second action beside its confirm button, which keeps it
     /// open: the update dialog's Cancel while its download runs, and its
-    /// Open Download Page after an update failed. (Its Later, a barrier tap
+    /// Open download page after an update failed. (Its Later, a barrier tap
     /// and Escape are [`Message::Cancel`], which close it and leave the
     /// download running.) The other dialogs have none.
     Secondary,
@@ -371,7 +371,7 @@ pub enum DialogStep {
     /// It stays open, as it is (or with its text edited).
     Stay,
     /// It stays open and asks for `url` to be opened in the browser (the
-    /// update dialog's "Open Download Page": it stays open on purpose, so
+    /// update dialog's "Open download page": it stays open on purpose, so
     /// the URL it shows is the fallback if the launch fails).
     OpenUrl(String),
     /// It stays open, refusing what was typed in its field `id`, which takes
@@ -4281,7 +4281,7 @@ mod tests {
         let mut state = update_dialog();
         let messages = run(&mut state, |ui| {
             assert!(ui.find("Vocara 9.9.9 is available").is_ok());
-            ui.click("Open Download Page").expect("the open button");
+            ui.click("Open download page").expect("the open button");
             ui.click("Later").expect("the later button");
         });
         assert_eq!(messages, vec![Message::Confirm, Message::Cancel]);

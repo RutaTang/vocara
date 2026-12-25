@@ -9,7 +9,7 @@
 //! 76 px waveform band (`Studio::WELL`) over a 1 px line, holding the
 //! practice's waveform in its colour (or "No recordings yet" when it has no
 //! take, no backing and no Original) and its length at the bottom right; then the title
-//! (13 px semibold, one line, ellipsized) and a meta row ("Backing · 3 takes
+//! (13 px semibold, one line, ellipsized) and a meta row ("Backing track · 3 takes
 //! · 4 notes" in `TEXT_SECONDARY`, the relative date in `TEXT_FAINT`).
 //! Under the pointer it lifts: `#1C1C21` with a `#3A3A43` outline and a soft
 //! shadow, over 120 ms, linear (the Dart card's `AnimatedContainer`
@@ -39,6 +39,7 @@ use crate::ui::core::widgets::controls::icon_button;
 use crate::ui::core::widgets::material_tooltip::name_tooltip;
 use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::song_practice_detail::lane_names;
 use crate::ui::song_practice_detail::widgets::mixer_shared::{Opens, PopupMenu};
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
     studio_menu, StudioMenuItem, STUDIO_MENU_WIDTH,
@@ -76,7 +77,7 @@ pub fn card_look(hovered: bool) -> Decoration {
     }
 }
 
-/// "Backing · 3 takes · 4 notes": the backing ("Original" where that is the
+/// "Backing track · 3 takes · 4 notes": the backing ("Original" where that is the
 /// only one), the takes, the notes (a count of none left out), the first
 /// word capitalized. With nothing at all, "No takes yet".
 pub fn meta(p: &PracticeSummary) -> String {
@@ -93,9 +94,9 @@ pub fn meta(p: &PracticeSummary) -> String {
     }
     let mut parts = Vec::new();
     if p.has_accompaniment {
-        parts.push("Backing".to_string());
+        parts.push(lane_names::BACKING_TRACK.to_string());
     } else if p.has_reference {
-        parts.push("Original".to_string());
+        parts.push(lane_names::ORIGINAL.to_string());
     }
     parts.push(if p.take_count == 0 {
         "no takes".to_string()
@@ -495,9 +496,12 @@ mod tests {
 
     #[test]
     fn the_meta_row_reads_backing_takes_and_notes() {
-        assert_eq!(meta(&summary(3, 4, true)), "Backing · 3 takes · 4 notes");
-        assert_eq!(meta(&summary(1, 0, true)), "Backing · 1 take");
-        assert_eq!(meta(&summary(0, 0, true)), "Backing · no takes");
+        assert_eq!(
+            meta(&summary(3, 4, true)),
+            "Backing track · 3 takes · 4 notes"
+        );
+        assert_eq!(meta(&summary(1, 0, true)), "Backing track · 1 take");
+        assert_eq!(meta(&summary(0, 0, true)), "Backing track · no takes");
         assert_eq!(meta(&summary(6, 1, false)), "6 takes · 1 note");
         assert_eq!(meta(&summary(0, 0, false)), "No takes yet");
         assert_eq!(meta(&summary(0, 2, false)), "No takes · 2 notes");
@@ -563,7 +567,7 @@ mod tests {
         let p = summary(2, 1, true);
         let mut ui = iced_test::simulator(card(&p, Some(&preview("P1"))));
         assert!(ui.find("Bohemian Rhapsody").is_ok());
-        assert!(ui.find("Backing · 2 takes · 1 note").is_ok());
+        assert!(ui.find("Backing track · 2 takes · 1 note").is_ok());
         assert!(ui.find("Today").is_ok());
         assert!(ui.find("0:48").is_ok());
         // Before its preview: no length, no "No recordings yet".
@@ -618,7 +622,7 @@ mod tests {
             has_accompaniment: true,
             ..p
         };
-        assert_eq!(meta(&both), "Backing · no takes");
+        assert_eq!(meta(&both), "Backing track · no takes");
     }
 
     // Cut at its end, "Scales, warm-up, day 1" and "…, day 2" read alike:

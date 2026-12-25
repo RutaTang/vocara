@@ -234,7 +234,7 @@ pub enum Message {
     /// logout: `NSApplication.terminate:`, see
     /// [`vocara_services::quit_request`]).
     QuitRequested,
-    /// The app menu's Preferences… (⌘,): show Settings
+    /// The app menu's Settings… (⌘,): show Settings
     /// ([`vocara_services::app_menu::PreferencesRequests`]).
     PreferencesRequested,
     /// The quit guard finished its work: exit, once what it could not save
@@ -1490,7 +1490,7 @@ fn quit_requests() -> impl iced::futures::Stream<Item = ()> {
     })
 }
 
-/// The app menu's Preferences… (⌘,), which the menu's app target hands to
+/// The app menu's Settings… (⌘,), which the menu's app target hands to
 /// [`PreferencesRequests::global`], as a quit comes.
 fn preferences_requests() -> impl iced::futures::Stream<Item = ()> {
     iced::futures::stream::unfold(
@@ -1499,7 +1499,7 @@ fn preferences_requests() -> impl iced::futures::Stream<Item = ()> {
     )
 }
 
-/// Whether Preferences… opens Settings now, as Home's gear does: not while
+/// Whether Settings… opens Settings now, as Home's gear does: not while
 /// a dialog is up (nothing beneath one takes a click), nor over a page that
 /// holds the window (a video's fullscreen, the song page while a take is
 /// recorded or saved), nor a second time over Settings.

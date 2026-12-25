@@ -99,6 +99,7 @@ use crate::router::{Navigation, Route};
 use crate::ui::core::icons;
 use crate::ui::core::theme::font;
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, Dialog, DialogResult};
+use crate::ui::song_practice_detail::lane_names::{slot_noun, BACKING_TRACK};
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
 use crate::ui::song_practice_detail::view_model::mixer_controller::EngineHandle;
 use crate::ui::song_practice_detail::view_model::recording_controller::TakeAnalyzer;
@@ -1771,7 +1772,7 @@ fn a_rows_loop_band_draws_over_what_the_row_draws_in_layers() {
 }
 
 // The playhead and the loop's edges ran through a section row's controls
-// ("Accompaniment | Original", "New take", the interpretation pop-up):
+// ("Backing track | Original", "New take", the interpretation pop-up):
 // they now pass under the row, clear of its controls.
 #[test]
 fn a_section_rows_lines_stay_clear_of_its_controls() {
@@ -2560,7 +2561,7 @@ fn a_drop_on_a_set_backing_says_it_became_takes_once_they_have_landed() {
     let lane = lane_at(&h, "Backing");
     h.drop_at(lane, &["/src/a.wav", "/src/b.wav"]);
     h.pump_until(|_| analyze.parked() == 1);
-    let notice = backing_set_toast("Accompaniment");
+    let notice = backing_set_toast(slot_noun(false));
     assert_ne!(h.screen.snack(), Some(notice.as_str()));
     analyze.release_last();
     h.pump_until(|_| analyze.parked() == 2);
@@ -2668,12 +2669,12 @@ fn an_accompaniment_dropped_beside_the_original_leaves_a_picked_or_playing_lane_
     assert_ne!(h.screen.snack(), Some(said));
     // Picked since: the Original again, or the other, which shows it.
     let h = landed(&one, |h| {
-        h.click("Accompaniment");
+        h.click(BACKING_TRACK);
         h.click("Original");
     });
     assert!(on_original(&h));
     assert_eq!(h.screen.snack(), Some(said));
-    let h = landed(&one, |h| h.click("Accompaniment"));
+    let h = landed(&one, |h| h.click(BACKING_TRACK));
     assert!(!on_original(&h));
     assert_ne!(h.screen.snack(), Some(said));
     // Playing: what is heard stays, and it says where the files went.
@@ -5010,7 +5011,7 @@ fn paste_lyrics_opens_the_editor_on_the_clipboards_text() {
 // offered neither its colour nor its name; it is the lane's own.
 #[test]
 fn a_right_click_on_the_backings_clip_opens_the_lanes_menu() {
-    use crate::ui::song_practice_detail::widgets::track_context_menu::DELETE_TRACK;
+    use crate::ui::song_practice_detail::widgets::track_context_menu::DELETE_BACKING;
     let mut p = practice(vec![take("t1", "Take 1")]);
     p.accompaniment = Some(Arc::new(backing()));
     let mut h = Harness::open(Setup {
@@ -5029,7 +5030,7 @@ fn a_right_click_on_the_backings_clip_opens_the_lanes_menu() {
     assert_eq!(h.screen.open_menu(), Some(&OpenMenu::Track("acc".into())));
     assert_eq!(h.vm().selected_clip_id(), Some(clip.as_str()), "selected");
     assert!(!h.shows(DELETE_CLIP));
-    h.click(DELETE_TRACK);
+    h.click(DELETE_BACKING);
     let Dialog::Confirm(confirm) = h.dialog() else {
         panic!("a confirmation");
     };

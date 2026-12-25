@@ -63,6 +63,7 @@ use crate::ui::core::widgets::waveform_painter::{
 };
 use crate::ui::core::widgets::wrap::Wrap;
 use crate::ui::home::widgets::practice_project_card::relative_time;
+use crate::ui::song_practice_detail::lane_names::slot_label;
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
 use crate::ui::song_practice_detail::view_model::interpretations_controller::InterpretationsController;
 use crate::ui::song_practice_detail::view_model::mixer_controller::SoloResolution;
@@ -898,10 +899,11 @@ impl SongPracticeDetailScreen {
         let (current_color_value, auto_color) = colour_menu(track);
         TrackMenu {
             is_vocal: !track.is_backing(),
+            is_original: track.is_reference(),
             can_merge_down: idx.is_some_and(|i| i + 1 < vocals.len()),
             can_split: vm.offers_split(track),
             // Only the Original (reference) can be separated — the
-            // Accompaniment is already the backing. The item is HIDDEN when
+            // backing track is one already. The item is HIDDEN when
             // the engine is unusable (the view model probes availability once
             // at construction, so it is resolved long before a menu opens) —
             // a dead action must not be offered.
@@ -1423,7 +1425,7 @@ fn separation_overlay<'a>(progress: Option<f64>, can_cancel: bool) -> Element<'a
         row![
             badge,
             Space::new().width(12),
-            container(confirm_dialog::title("Extracting the backing")).width(Length::Fill),
+            container(confirm_dialog::title("Extracting the backing track")).width(Length::Fill),
             studio_text(format!("{pct}%"))
                 .size(theme::type_scale::TITLE)
                 .font(font::MEDIUM)
@@ -1487,7 +1489,7 @@ pub(super) struct SectionPlayhead {
     pub(super) loop_range: Option<(i64, i64)>,
 }
 
-/// A section label of the lane list ("Accompaniment", "Vocal takes", "FX
+/// A section label of the lane list ("Backing track", "Vocal takes", "FX
 /// buses", "Master"): 11 px semibold `TEXT_SECONDARY`, sentence case.
 fn section_label<'a>(label: &'static str) -> Element<'a, Message> {
     studio_text(label)
@@ -1537,21 +1539,17 @@ fn section_row<'a>(
     .into()
 }
 
-/// `_BackingHeader`: the section row with the Accompaniment ⇄ Original
+/// `_BackingHeader`: the section row with the Backing track ⇄ Original
 /// segmented control that one-click switches which backing plays (and is
 /// shown). Switching is seamless — the playhead doesn't move.
 fn backing_header<'a>(reference: bool, playhead: SectionPlayhead) -> Element<'a, Message> {
     let toggle = segmented(
-        &[(false, "Accompaniment"), (true, "Original")],
+        &[false, true].map(|original| (original, slot_label(original))),
         reference,
         Message::SetPlayReference,
     );
     section_row(
-        section_label(if reference {
-            "Reference · original"
-        } else {
-            "Accompaniment"
-        }),
+        section_label(slot_label(reference)),
         toggle.into(),
         playhead,
     )
@@ -2271,7 +2269,7 @@ pub(super) fn band_pieces(band: Rectangle, holes: &[Rectangle]) -> Vec<Rectangle
 /// A section row's content with the playhead and the loop (its tint and
 /// edges) across its timeline part, under the content and clear of its
 /// controls (the last of its row): drawn over them, the lines ran through
-/// "Accompaniment | Original", "New take" and the interpretation pop-up.
+/// "Backing track | Original", "New take" and the interpretation pop-up.
 struct SectionLines<'a> {
     content: Element<'a, Message>,
     lines: SectionPlayhead,

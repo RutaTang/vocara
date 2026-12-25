@@ -224,44 +224,47 @@ fn asked(h: &mut Harness, track: &str, action: TrackAction) -> Dialog {
 }
 
 // A take's lane menu spoke of a "track" where the rest of the page says
-// take: "Rename track", "This removes the track…".
+// take ("Rename track", "This removes the track…"), and the backing track's
+// and the original's of a "track", which did not say which.
 #[test]
-fn a_takes_rename_and_delete_say_take_and_the_backings_say_track() {
+fn a_lanes_rename_and_delete_call_it_what_it_is() {
     let mut p = practice(vec![take("t1", "Take 1")]);
     p.accompaniment = Some(Arc::new(backing()));
+    p.reference = Some(Arc::new(AudioTrack {
+        id: "ref".into(),
+        kind: AudioTrackKind::Reference,
+        ..backing()
+    }));
     let mut h = Harness::open(Setup {
         practice: p,
         ..Setup::default()
     });
-    let Dialog::Prompt(rename) = asked(&mut h, "t1", TrackAction::Rename) else {
-        panic!("a prompt");
-    };
-    assert_eq!(
-        (rename.title.as_str(), rename.hint.as_str()),
-        ("Rename take", "Take name")
-    );
-    let Dialog::Confirm(delete) = asked(&mut h, "t1", TrackAction::Delete) else {
-        panic!("a confirmation");
-    };
-    assert_eq!(
-        delete.body.as_deref(),
-        Some("This removes the take and its audio. This cannot be undone.")
-    );
-    let Dialog::Prompt(rename) = asked(&mut h, "acc", TrackAction::Rename) else {
-        panic!("a prompt");
-    };
-    assert_eq!(
-        (rename.title.as_str(), rename.hint.as_str()),
-        ("Rename track", "Track name")
-    );
-    let Dialog::Confirm(delete) = asked(&mut h, "acc", TrackAction::Delete) else {
-        panic!("a confirmation");
-    };
     // A backing has no notes to lose.
-    assert_eq!(
-        delete.body.as_deref(),
-        Some("This removes the track and its audio file. This cannot be undone.")
-    );
+    for (id, title, hint, goes) in [
+        ("t1", "Rename take", "Take name", "the take and its audio"),
+        (
+            "acc",
+            "Rename backing track",
+            "Name",
+            "the backing track and its audio file",
+        ),
+        (
+            "ref",
+            "Rename original",
+            "Name",
+            "the original and its audio file",
+        ),
+    ] {
+        let Dialog::Prompt(rename) = asked(&mut h, id, TrackAction::Rename) else {
+            panic!("a prompt");
+        };
+        assert_eq!((rename.title.as_str(), rename.hint.as_str()), (title, hint));
+        let Dialog::Confirm(delete) = asked(&mut h, id, TrackAction::Delete) else {
+            panic!("a confirmation");
+        };
+        let body = format!("This removes {goes}. This cannot be undone.");
+        assert_eq!(delete.body, Some(body));
+    }
 }
 
 // Extracting over an imported backing deletes it, and extracting again
@@ -289,9 +292,9 @@ fn extracting_over_a_backing_says_what_goes_and_that_it_cannot_be_undone() {
             panic!("a confirmation");
         };
         let title = if extracted {
-            "Re-extract the backing?"
+            "Re-extract the backing track?"
         } else {
-            "Extract the backing?"
+            "Extract the backing track?"
         };
         assert_eq!(extract.title, title);
         assert_eq!(super::says_no_undo(&extract), imported, "{title}");

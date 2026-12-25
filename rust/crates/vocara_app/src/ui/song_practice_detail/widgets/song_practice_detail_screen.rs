@@ -221,13 +221,13 @@ pub fn is_audio_path(path: &str) -> bool {
     AUDIO_EXTENSIONS.contains(&ext.as_str())
 }
 
-/// The toast after a drop of `files` beside the Original gave the song its
-/// Accompaniment, the lane left on the Original.
+/// The toast after a drop of `files` beside the original gave the song its
+/// backing track, the lane left on the original.
 pub fn beside_original_toast(files: usize) -> &'static str {
     if files > 1 {
-        "The drop was added as the Accompaniment and vocal takes."
+        "The drop was added as the backing track and vocal takes."
     } else {
-        "The drop was added as the Accompaniment."
+        "The drop was added as the backing track."
     }
 }
 

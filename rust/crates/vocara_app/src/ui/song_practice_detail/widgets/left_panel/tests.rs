@@ -1705,7 +1705,7 @@ fn a_takes_subtitle_is_its_interpretation_length_and_date_with_no_number() {
         "Original · 0:05 · Jan 1"
     );
     original.kind = AudioTrackKind::Accompaniment;
-    assert!(take_subtitle(&original, None).starts_with("Accompaniment · "));
+    assert!(take_subtitle(&original, None).starts_with("Backing track · "));
     let mut take = vocal("t1");
     take.display_name = "Take 2".into();
     assert_eq!(

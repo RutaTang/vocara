@@ -15,14 +15,14 @@
 //!   replace itself (not an installed app, a read-only volume, a translocated
 //!   copy, no Developer ID signature) or the release names no image, the
 //!   offer is "Download", and the dialog says why and offers the release
-//!   page ("Open Download Page"), as before the self-update.
+//!   page ("Open download page"), as before the self-update.
 //! - **Downloading**: the bytes so far of the image's size, a progress bar,
 //!   and Cancel.
 //! - **Installing**: "Installing Vocara 0.4.0… Vocara will relaunch." — the
 //!   image is checked and staged, and then the app quits through its quit
 //!   guard and the helper relaunches it.
 //! - **Failed**: "Update failed: <why>", with "Try again" (and the dialog's
-//!   "Open Download Page"), whether it failed now or in the swap after the
+//!   "Open download page"), whether it failed now or in the swap after the
 //!   last quit (the relaunched Vocara reports that once).
 //!
 //! The dialog is a modal like the studio dialogs and speaks their
@@ -401,7 +401,7 @@ pub fn progress_bar<'a, M: 'a>(done: u64, total: u64, width: Length) -> Element<
 pub enum DialogOutcome {
     /// "Later", a barrier tap or Escape: close it.
     Close,
-    /// "Open Download Page": open this URL in the browser, and stay open.
+    /// "Open download page": open this URL in the browser, and stay open.
     OpenUrl(String),
 }
 
@@ -428,7 +428,7 @@ enum Mode {
 /// the download's progress with Cancel, the install, a failure with "Try
 /// again" — or, where Vocara cannot replace itself, why, and the release
 /// page URL as selectable text (so it stays reachable even when opening the
-/// browser fails) with an "Open Download Page" button.
+/// browser fails) with an "Open download page" button.
 #[derive(Clone)]
 pub struct UpdateDownloadDialog {
     info: UpdateInfo,
@@ -552,7 +552,7 @@ impl UpdateDownloadDialog {
                     .push(note(blocked_line(&reason)))
                     .push(Space::new().height(12))
                     .push(self.url_well());
-                (None, "Open Download Page", on)
+                (None, "Open download page", on)
             }
             Mode::Downloading { done, total } => {
                 content = content
@@ -599,7 +599,7 @@ impl UpdateDownloadDialog {
                     ]
                     .align_y(Vertical::Top),
                 );
-                (Some("Open Download Page"), "Try again", on)
+                (Some("Open download page"), "Try again", on)
             }
         };
         let buttons = buttons("Later", second, (primary, on_primary.clone()));

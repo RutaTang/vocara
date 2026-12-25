@@ -419,8 +419,8 @@ fn the_page_lays_out_its_sections_under_the_header() {
     assert!(page.shows("Reverb"));
     assert!(page.shows("20%"));
     assert!(page.shows(
-        "The engine runs at 48.0 kHz; devices are resampled to/from this rate automatically. \
-         The input device is used for recording and live monitoring."
+        "Vocara plays and records at 48 kHz. A device set to another rate works too: its sound \
+         is converted. The input device is used for recording and live monitoring."
     ));
     // That footnote sits with the device lists it is about, above
     // Recording, not under the reverb.
@@ -1299,7 +1299,7 @@ fn a_release_vocara_can_install_itself_is_offered_as_an_update() {
     let state = DialogState::new(Dialog::UpdateDownload(dialog.clone()));
     let mut ui = Simulator::with_size(fonts(), TALL, state.view());
     assert!(ui.find("Update now").is_ok());
-    assert!(ui.find("Open Download Page").is_err());
+    assert!(ui.find("Open download page").is_err());
 }
 
 // ----------------------------------------------------------- the repair

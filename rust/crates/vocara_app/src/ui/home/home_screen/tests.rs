@@ -232,7 +232,7 @@ fn an_empty_library_offers_a_new_practice_button_under_its_line() {
     else {
         panic!("the new practice prompt")
     };
-    assert_eq!(prompt.title, "New song practice");
+    assert_eq!(prompt.title, NEW_PRACTICE);
 }
 
 #[test]
@@ -515,7 +515,7 @@ fn a_created_practice_opens_after_the_loading_dialog() {
     else {
         panic!("the new practice prompt")
     };
-    assert_eq!(prompt.title, "New song practice");
+    assert_eq!(prompt.title, NEW_PRACTICE);
     home.answer(DialogResult::Text(Some("Bohemian Rhapsody".into())));
 
     // The card is on the list at once, and the open begins.

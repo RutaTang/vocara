@@ -1886,7 +1886,7 @@ pub const REVERB_TIP: &str = "Monitor reverb";
 pub const OFFSET_TIP: &str = "Take offset";
 
 /// What the recording offset is for, under its row.
-pub const OFFSET_FOOTNOTE: &str = "Takes are lined up with the backing by the delay the app \
+pub const OFFSET_FOOTNOTE: &str = "Takes are lined up with the backing track by the delay the app \
      measures. If yours still land late, move this right; if early, left.";
 
 /// The recording offset row: "Take offset", the thin slider over
@@ -1940,13 +1940,14 @@ fn offset_row<'a>(ms: f64) -> Element<'a, Message> {
     .into()
 }
 
-/// The footnote under the device lists: the engine's rate (in kHz, one
-/// decimal), and what the input device is for.
+/// The footnote under the device lists: the engine's rate, that a device
+/// needn't share it (it said that "devices are resampled to/from this rate",
+/// which tells a singer nothing), and what the input device is for.
 pub fn engine_footnote(sample_rate: f64) -> String {
     format!(
-        "The engine runs at {} kHz; devices are resampled to/from this rate \
-         automatically. The input device is used for recording and live monitoring.",
-        to_string_as_fixed(sample_rate / 1000.0, 1)
+        "Vocara plays and records at {} kHz. A device set to another rate works too: its sound \
+         is converted. The input device is used for recording and live monitoring.",
+        sample_rate / 1000.0
     )
 }
 

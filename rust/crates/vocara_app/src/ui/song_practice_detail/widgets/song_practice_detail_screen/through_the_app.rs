@@ -1640,9 +1640,9 @@ fn extracting() -> (
     (app, hooks, run, dir)
 }
 
-const STOP_TITLE: &str = "Stop extracting the backing?";
-const STOP_BODY: &str = "The backing is still being extracted from the song. If you go on, that \
-                         stops and has to start over.";
+const STOP_TITLE: &str = "Stop extracting the backing track?";
+const STOP_BODY: &str = "The backing track is still being extracted from the original. If you go \
+                         on, that stops and has to start over.";
 
 // Leaving the page, or the app, stopped a run of minutes without a word.
 #[test]
