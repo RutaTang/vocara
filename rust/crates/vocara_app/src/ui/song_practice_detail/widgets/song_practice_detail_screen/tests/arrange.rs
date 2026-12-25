@@ -496,6 +496,31 @@ fn a_right_press_selects_the_clip_or_take_before_its_menu_opens() {
     assert_eq!(h.vm().selected_clip_id(), Some("c2"));
 }
 
+// The first take of a song without a backing is selected as the page opens,
+// or as the selected one is deleted: REC makes a take of its own then, and
+// no lane shows the dot. A click or a right press on that take picks it.
+#[test]
+fn a_press_on_the_take_the_selection_fell_to_lights_its_record_dot() {
+    let row = |message| Message::Row {
+        track_id: "t1".into(),
+        message,
+    };
+    let strip = mixer_strip::Message::SelectTrackForMenu { id: "t1".into() };
+    for press in [
+        row(track_row::Message::Select),
+        row(track_row::Message::ContextMenu),
+        Message::Dock(bottom_dock::Message::Mixer(strip)),
+    ] {
+        let mut h = two_takes();
+        assert_eq!(h.vm().selected_track_id(), Some("t1"));
+        assert!(!h.shows(track_row::ARMED));
+        h.send(press.clone());
+        h.send(Message::DismissMenu);
+        assert!(h.shows(track_row::ARMED), "{press:?}");
+        assert_eq!(h.vm().record_target_id().as_deref(), Some("t1"));
+    }
+}
+
 // A bus's lane ignored clicks: only its header answered, where a take's
 // empty lane selects the take and opens its menu.
 #[test]

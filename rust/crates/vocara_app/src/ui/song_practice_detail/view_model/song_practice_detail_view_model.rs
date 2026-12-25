@@ -64,8 +64,9 @@
 //! `practice`, `app_settings`, `monitor`, `load_running`, `load_error`,
 //! `busy`, `error_message`, `catching_up`, `separation_progress`,
 //! `is_separating`, `separation_available`, `can_cancel_separation`,
-//! `can_reseparate`, `selected_track_id`, `selected_clip_id`,
-//! `selected_bus_id`, `selected_bus`, `selected_track`, `track_by_id`,
+//! `can_reseparate`, `selected_track_id`, `picked_track_id`,
+//! `selected_clip_id`, `selected_bus_id`, `selected_bus`, `selected_track`,
+//! `track_by_id`,
 //! `selected_track_notes`, `selected_track_techniques`, `all_notes`,
 //! `active_backing`, `lyrics_open`, `inspector_open`, `right_tab`, `lyrics`,
 //! `has_lyrics`, `lyrics_mode`, `lyrics_edit_session`, `lyrics_draft`,
@@ -1040,6 +1041,11 @@ pub(super) struct Core {
     separation_cancelled: bool,
 
     selected_track_id: Option<String>,
+    /// Whether the selection only fell to its lane
+    /// ([`Core::ensure_selection`]): the one it was on is gone, or none was
+    /// picked yet. REC records into the selected take, but not into one it
+    /// fell to ([`Core::picked_track_id`]).
+    selection_fell: bool,
     /// The selected clip within the selected lane (for per-clip actions
     /// like delete). `None` when the lane is selected via its header.
     selected_clip_id: Option<String>,
@@ -1323,6 +1329,7 @@ impl Core {
     /// leaves the clip selection untouched, matching the pre-controller flow.
     fn select_recorded_clip(&mut self, track_id: &str, clip_id: Option<&str>) {
         self.selected_track_id = Some(track_id.to_string());
+        self.selection_fell = false;
         if let Some(clip) = clip_id {
             self.selected_clip_id = Some(clip.to_string());
         }
@@ -1330,6 +1337,15 @@ impl Core {
         // selected from before the take kept owning the inspector, beside a
         // second highlighted lane.
         self.selected_bus_id = None;
+    }
+
+    /// The selected lane, unless the selection only fell to it: a poor take
+    /// thrown out and sung again went into the first take of a song without
+    /// a backing, over what that one held.
+    fn picked_track_id(&self) -> Option<&str> {
+        self.selected_track_id
+            .as_deref()
+            .filter(|_| !self.selection_fell)
     }
 
     /// Selects a just-created/duplicated bus. Bus and track selection are
@@ -1509,12 +1525,12 @@ impl Core {
                 return false;
             }
         }
-        // Not the take beside a deleted one: REC records into the selected
-        // take, and a poor take thrown out and sung again would land on a
-        // good one. With the backing selected it makes a take of its own.
+        // The backing, or the first take of a song without one, which REC
+        // then doesn't record into.
         let next = ids.first().cloned();
         let moved = next != self.selected_track_id;
         self.selected_track_id = next;
+        self.selection_fell = true;
         self.selected_clip_id = None;
         moved
     }
@@ -1809,6 +1825,7 @@ impl SongPracticeDetailViewModel {
             separation_committing: false,
             separation_cancelled: false,
             selected_track_id: None,
+            selection_fell: false,
             selected_clip_id: None,
             selected_bus_id: None,
             user_selections: 0,
@@ -1880,8 +1897,9 @@ impl SongPracticeDetailViewModel {
             "lanes": by_take,
             "loop": {"on": on, "start": start, "end": end, "follows": follows},
             // A bus selected is kept as a take or the backing is: it
-            // reopened on the backing.
-            "selected": self.c.selected_bus_id.as_ref().or(self.c.selected_track_id.as_ref()),
+            // reopened on the backing. A lane the selection fell to is not:
+            // the opening's falls again, and REC still makes a take.
+            "selected": self.c.selected_bus_id.as_deref().or(self.c.picked_track_id()),
             // The right panel's tab: it reopened on Lyrics.
             "tab": right_tab_key(self.c.right_tab),
         }) else {
@@ -1964,8 +1982,7 @@ impl SongPracticeDetailViewModel {
     /// the right panel saying the backing has no voice analysis, so the
     /// take had to be selected again on every visit.
     fn restore_kept_selection(&mut self, track_id: &str) {
-        if self.c.selected_bus_id.is_some() || self.c.selected_track_id.as_deref() == Some(track_id)
-        {
+        if self.c.selected_bus_id.is_some() || self.c.picked_track_id() == Some(track_id) {
             return;
         }
         // A bus the practice still holds is selected again, as a take is.
@@ -1984,12 +2001,17 @@ impl SongPracticeDetailViewModel {
         let opening = (
             self.c.selected_track_id.replace(track_id.to_string()),
             self.c.selected_clip_id.take(),
+            std::mem::take(&mut self.c.selection_fell),
         );
         // Kept only on a lane that exists and is on screen.
         let play_reference = self.mixer.play_reference();
         self.c.ensure_selection(play_reference);
         if self.c.selected_track_id.as_deref() != Some(track_id) {
-            (self.c.selected_track_id, self.c.selected_clip_id) = opening;
+            (
+                self.c.selected_track_id,
+                self.c.selected_clip_id,
+                self.c.selection_fell,
+            ) = opening;
             return;
         }
         self.c.notify();
@@ -2640,6 +2662,12 @@ impl SongPracticeDetailViewModel {
         self.c.selected_track_id.as_deref()
     }
 
+    /// The selected lane, where the user picked it (or it holds what they
+    /// last recorded, made or imported): the one REC records into, if a take.
+    pub fn picked_track_id(&self) -> Option<&str> {
+        self.c.picked_track_id()
+    }
+
     pub fn selected_clip_id(&self) -> Option<&str> {
         self.c.selected_clip_id.as_deref()
     }
@@ -2678,13 +2706,14 @@ impl SongPracticeDetailViewModel {
 
     fn select_track_inner(&mut self, track_id: &str) {
         self.user_selected();
-        if self.c.selected_track_id.as_deref() == Some(track_id)
+        if self.c.picked_track_id() == Some(track_id)
             && self.c.selected_clip_id.is_none()
             && self.c.selected_bus_id.is_none()
         {
             return;
         }
         self.c.selected_track_id = Some(track_id.to_string());
+        self.c.selection_fell = false;
         self.c.selected_clip_id = None;
         self.c.selected_bus_id = None;
         self.c.notify();
@@ -2699,13 +2728,14 @@ impl SongPracticeDetailViewModel {
     #[must_use]
     pub fn select_clip(&mut self, track_id: &str, clip_id: &str) -> Vec<Effect> {
         self.user_selected();
-        if self.c.selected_track_id.as_deref() == Some(track_id)
+        if self.c.picked_track_id() == Some(track_id)
             && self.c.selected_clip_id.as_deref() == Some(clip_id)
             && self.c.selected_bus_id.is_none()
         {
             return self.finish();
         }
         self.c.selected_track_id = Some(track_id.to_string());
+        self.c.selection_fell = false;
         self.c.selected_clip_id = Some(clip_id.to_string());
         self.c.selected_bus_id = None;
         self.c.notify();
@@ -3091,8 +3121,8 @@ impl RecordingHost for ReadRecordingHost<'_> {
         self.0.practice.as_deref()
     }
 
-    fn selected_track_id(&self) -> Option<&str> {
-        self.0.selected_track_id.as_deref()
+    fn picked_track_id(&self) -> Option<&str> {
+        self.0.picked_track_id()
     }
 
     fn track_by_id(&self, id: &str) -> Option<Arc<AudioTrack>> {
