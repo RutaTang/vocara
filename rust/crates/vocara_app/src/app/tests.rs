@@ -11,6 +11,8 @@ use crate::app::library::Library;
 use crate::ui::core::motion::Curve;
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, DialogState};
 
+mod click_runs;
+
 fn boot(start: Option<&str>) -> App {
     let mut b = Boot::new(AppEnvironment::Dev);
     b.start = start.map(str::to_string);
@@ -665,46 +667,54 @@ fn a_double_click_in_one_batch_answers_one_dialog() {
     assert_eq!(running_mut(&mut app).dialogs.len(), 1);
 }
 
-/// Clicks in quick succession on a dialog's Delete answer that dialog and
-/// not the one beneath it, whose Delete lies in the same place, however many
-/// there are: the fourth, half a second after the first, deleted what the
-/// other asked about.
+/// Clicks one after another on a dialog's Delete answer that dialog and not
+/// the one beneath it, whose Delete lies in the same place, however many
+/// there are: the fourth of a quick run, half a second after the first,
+/// deleted what the other asked about, and so did the third of a slower one,
+/// 0.4 s apart. A click after a pause does.
 #[test]
-fn a_run_of_quick_clicks_answers_one_dialog() {
+fn a_run_of_clicks_answers_one_dialog() {
     use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::last_press::RUN_PAUSE;
     use crate::ui::core::widgets::pan_zoom::testing::handled_at;
     use iced::{mouse, Event};
-    let mut app = boot(None);
-    open_confirm(&mut app, "Delete “Take 2”?");
-    open_confirm(&mut app, "Delete “Take 3”?");
-    app.on_screen();
-    let delete = iced_test::simulator(app.view())
-        .find("Delete")
-        .expect("Delete")
-        .bounds()
-        .center();
-    let mut window = Frames::new(Size::new(1024.0, 768.0));
-    window.point_at(delete);
-    let click = [
-        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-    ];
-    let t0 = Instant::now();
-    // A frame each 16 ms, a click with every twelfth from when it was read.
-    let mut left = Vec::new();
-    for k in 0..170 {
-        let at = t0 + k * 16 * MS;
-        let clicks = k >= 24 && k % 12 == 0;
-        let events: &[Event] = if clicks { &click } else { &[] };
-        let (messages, _) = handled_at(at, || window.pass(app.view(), events, at));
-        for message in messages {
-            let _ = app.update(message);
+    // A frame each 16 ms, a click with every so many of them.
+    for every in [12, 27, 40, 59] {
+        let mut app = boot(None);
+        open_confirm(&mut app, "Delete “Take 2”?");
+        open_confirm(&mut app, "Delete “Take 3”?");
+        app.on_screen();
+        let delete = iced_test::simulator(app.view())
+            .find("Delete")
+            .expect("Delete")
+            .bounds()
+            .center();
+        let mut window = Frames::new(Size::new(1024.0, 768.0));
+        window.point_at(delete);
+        let click = [
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ];
+        let t0 = Instant::now();
+        // From when it was read, then one after a pause.
+        let mut clicks: Vec<u32> = (0..8).map(|n| 24 + n * every).collect();
+        let pause = (RUN_PAUSE.as_millis() / 16) as u32 + 3;
+        clicks.push(clicks[7] + pause);
+        let mut left = Vec::new();
+        for k in 0..=clicks[8] {
+            let at = t0 + k * 16 * MS;
+            let clicked = clicks.contains(&k);
+            let events: &[Event] = if clicked { &click } else { &[] };
+            let (messages, _) = handled_at(at, || window.pass(app.view(), events, at));
+            for message in messages {
+                let _ = app.update(message);
+            }
+            if clicked {
+                left.push(running_mut(&mut app).dialogs.len());
+            }
         }
-        if clicks {
-            left.push(running_mut(&mut app).dialogs.len());
-        }
+        assert_eq!(left, [1, 1, 1, 1, 1, 1, 1, 1, 0], "every {every} frames");
     }
-    assert_eq!(left, [1; 13]);
 }
 
 /// Escape, then a click, in one slow frame's batch: the click went to the

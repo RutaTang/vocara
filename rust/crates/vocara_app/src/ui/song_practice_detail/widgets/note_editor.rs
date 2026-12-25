@@ -55,6 +55,7 @@ use crate::ui::core::theme::{self, font, Studio};
 use crate::ui::core::widgets::confirm_dialog::{self, barrier, settling, ConfirmDialog, Fade};
 use crate::ui::core::widgets::controls::{dialog_button_colors, DialogButton};
 use crate::ui::core::widgets::focus_traversal::focus_scope;
+use crate::ui::core::widgets::just_placed::just_placed_to_destroy;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::text_field::editor::{self as text_editor, text_editor};
 use crate::ui::core::widgets::wrap::Wrap;
@@ -343,7 +344,9 @@ impl NoteEditor {
 
         let mut actions = row![].spacing(8).align_y(Vertical::Center);
         if self.editing {
-            actions = actions.push(delete_button());
+            // Under the pointer, maybe, of the clicks that opened the editor
+            // (on the note in its lane).
+            actions = actions.push(just_placed_to_destroy("delete", delete_button()));
         }
         actions = actions.push(confirm_dialog::buttons(
             "Cancel",

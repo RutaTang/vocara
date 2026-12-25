@@ -58,18 +58,25 @@
 //! and for the one at which it settles, so the hover comes back with no
 //! move of the pointer.
 //!
+//! What destroys, or leads to what does ([`just_placed_to_destroy`]), waits
+//! out slower clicks too, for as long as the run of them that put it there
+//! goes on on that spot (`last_press` says when it is over). It keeps them
+//! as it keeps a double click's second, and looks the same meanwhile.
+//!
 //! What is new is told by its `key` and its place in the tree: iced keeps a
 //! widget's state for as long as its place holds a widget of the same kind,
 //! so the key says when the same place holds something else (the trash where
 //! Save was), and that starts it afresh.
 
 use std::hash::{Hash, Hasher};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
+use iced::window::RedrawRequest;
 use iced::{mouse, window, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
+use iced_winit::occlusion;
 
 use super::confirm_dialog::{settle, READ};
 use super::last_press::{self, pressed, Pointer, Settle, Shown};
@@ -81,12 +88,18 @@ pub fn just_placed<'a, M: 'a>(
     key: impl Hash,
     content: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
-    Element::new(JustPlaced {
-        key: key_of(key),
-        content: content.into(),
-        settle: settle(),
-        menu: false,
-    })
+    of_kind(Kind::Control, key, content)
+}
+
+/// [`just_placed`], for a button that destroys or leads to one that does (a
+/// dialog's red button, which `controls::dialog_button` wraps in it; a trash
+/// that took another button's place): nor does it take any press of the run
+/// of clicks that put it there, however slow (`last_press`).
+pub fn just_placed_to_destroy<'a, M: 'a>(
+    key: impl Hash,
+    content: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
+    of_kind(Kind::Destroys, key, content)
 }
 
 /// [`just_placed`], for a menu a click opened, `key` which it is of those
@@ -99,11 +112,19 @@ pub fn menu_just_placed<'a, M: 'a>(
     key: impl Hash,
     content: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
+    of_kind(Kind::Menu, key, content)
+}
+
+fn of_kind<'a, M: 'a>(
+    kind: Kind,
+    key: impl Hash,
+    content: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
     Element::new(JustPlaced {
         key: key_of(key),
         content: content.into(),
         settle: settle(),
-        menu: true,
+        kind,
     })
 }
 
@@ -114,13 +135,23 @@ pub fn key_of(key: impl Hash) -> u64 {
     hasher.finish()
 }
 
+/// What it is that came into place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// See [`just_placed`].
+    Control,
+    /// See [`menu_just_placed`].
+    Menu,
+    /// See [`just_placed_to_destroy`].
+    Destroys,
+}
+
 struct JustPlaced<'a, M> {
     key: u64,
     content: Element<'a, M>,
     /// How long it settles from the click that put it in place.
     settle: Duration,
-    /// Whether it is a menu ([`menu_just_placed`]).
-    menu: bool,
+    kind: Kind,
 }
 
 /// A [`just_placed`] widget's state.
@@ -139,6 +170,9 @@ struct State {
     before: Option<Pointer>,
     /// Whether it is a menu that took the place of another.
     replaced: bool,
+    /// The run of clicks it came up in, if one went on
+    /// (`last_press::run`).
+    run: Option<u64>,
 }
 
 impl State {
@@ -152,21 +186,37 @@ impl State {
             kept: Vec::new(),
             before: last.and_then(|click| click.held_second(settle)),
             replaced: false,
+            run: last_press::run(),
+        }
+    }
+
+    /// When the run of clicks that put it there is over if no press comes,
+    /// if it goes on and is to be waited out.
+    fn run_ends(&self, kind: Kind) -> Option<Instant> {
+        match kind {
+            Kind::Destroys => last_press::run_ends(self.run),
+            Kind::Control | Kind::Menu => None,
         }
     }
 
     /// Whether the pointer, at `cursor`, is over it (`bounds`) where a
-    /// press may still be a double click's second. A pointer over
-    /// something above it (an overlay's, a dialog's) is not its, nor is one
-    /// beside it (a control that was there all along).
-    fn holds(&self, cursor: mouse::Cursor, bounds: Rectangle, menu: bool) -> bool {
-        cursor.position_over(bounds).is_some_and(|at| {
-            if menu {
-                self.settle.holds_in_menu(at, bounds, self.replaced)
-            } else {
-                self.settle.holds(Some(at))
-            }
+    /// press may still be a double click's second, or one of the run of
+    /// clicks it waits out. A pointer over something above it (an overlay's,
+    /// a dialog's) is not its, nor is one beside it (a control that was
+    /// there all along).
+    fn holds(&self, cursor: mouse::Cursor, bounds: Rectangle, kind: Kind) -> bool {
+        cursor.position_over(bounds).is_some_and(|at| match kind {
+            Kind::Menu => self.settle.holds_in_menu(at, bounds, self.replaced),
+            Kind::Control => self.settle.holds(Some(at)),
+            Kind::Destroys => self.run_ends(kind).is_some() || self.settle.holds(Some(at)),
         })
+    }
+
+    /// Whether it keeps a press it gets now where it [`holds`](Self::holds)
+    /// it: not one that, the platform says, came once it had settled.
+    fn keeps(&self, cursor: mouse::Cursor, bounds: Rectangle, kind: Kind) -> bool {
+        self.holds(cursor, bounds, kind)
+            && (self.run_ends(kind).is_some() || !self.settle.settled_at_press())
     }
 }
 
@@ -195,7 +245,7 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
         let state = tree.state.downcast_mut::<State>();
         if state.key != self.key {
             *state = State {
-                replaced: self.menu,
+                replaced: self.kind == Kind::Menu,
                 ..State::new(self.key, self.settle)
             };
         }
@@ -226,7 +276,7 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
         let cursor = if tree
             .state
             .downcast_ref::<State>()
-            .holds(cursor, layout.bounds(), self.menu)
+            .holds(cursor, layout.bounds(), self.kind)
         {
             mouse::Cursor::Unavailable
         } else {
@@ -278,7 +328,19 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
             let next = state
                 .settle
                 .frame(*at, self.settle, read, last, Shown::Clearly);
-            shell.request_redraw_at(next);
+            // The first frame by which a press is none of the run began once
+            // it was over, and is on screen by the next.
+            let run_over = state.run_ends(self.kind).map(|ends| {
+                if *at < ends {
+                    RedrawRequest::At(ends)
+                } else {
+                    RedrawRequest::NextFrame
+                }
+            });
+            // A window nobody can see is drawn again as it is uncovered.
+            if !occlusion::covered() {
+                shell.request_redraw_at(run_over.map_or(next, |over| next.min(over)));
+            }
         } else if let Some(settles) = state.settle.took_in(last) {
             // The click it settles around let go since it came.
             shell.request_redraw_at(settles);
@@ -302,10 +364,7 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
             // Perhaps a double click's second, or one of a run of quick
             // clicks, which none of it takes: a run on a dialog's Delete
             // got through to the dialog beneath, and answered that.
-            Some((pointer, true))
-                if state.holds(cursor, layout.bounds(), self.menu)
-                    && !state.settle.settled_at_press() =>
-            {
+            Some((pointer, true)) if state.keeps(cursor, layout.bounds(), self.kind) => {
                 state.kept.push(pointer);
                 state.settle.kept(last, self.settle);
                 shell.capture_event();
@@ -316,7 +375,7 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
             // pointer scrolls.
             None if matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. })) => {}
             // Nothing is hovered where nothing takes a press.
-            None if state.holds(cursor, layout.bounds(), self.menu) => {
+            None if state.holds(cursor, layout.bounds(), self.kind) => {
                 given = mouse::Cursor::Unavailable
             }
             None => {}
@@ -344,7 +403,7 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
         if tree
             .state
             .downcast_ref::<State>()
-            .holds(cursor, layout.bounds(), self.menu)
+            .holds(cursor, layout.bounds(), self.kind)
         {
             return mouse::Interaction::Idle;
         }
