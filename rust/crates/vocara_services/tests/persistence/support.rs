@@ -4,8 +4,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use vocara_engine::wav::WavStream;
 use vocara_model::models::song_practice::SongPractice;
 use vocara_services::audio_dsp::write_wav_mono;
+use vocara_services::engine::ENGINE_RATE;
 use vocara_services::persistence::{OpenError, OpenOptions, Persistence, WavAnalyzer};
 use vocara_services::waveform_service::WaveformResult;
 use vocara_store::db::library_lock::LibraryGuard;
@@ -34,7 +36,8 @@ pub fn broken_analyze() -> WavAnalyzer {
 }
 
 /// Mono 16-bit PCM WAV bytes of [samples] ramp samples at [gain] — the exact
-/// shape the recording engine writes.
+/// shape the recording engine of the first releases wrote (today's:
+/// [`recorded`]).
 pub fn mono_wav_gain(samples: usize, gain: f64) -> Vec<u8> {
     let ramp: Vec<f64> = (0..samples)
         .map(|i| gain * (i % 100) as f64 / 100.0)
@@ -45,6 +48,27 @@ pub fn mono_wav_gain(samples: usize, gain: f64) -> Vec<u8> {
 /// [`mono_wav_gain`] at the default gain 0.5.
 pub fn mono_wav(samples: usize) -> Vec<u8> {
     mono_wav_gain(samples, 0.5)
+}
+
+/// The file the recorder leaves of a take of [samples] ramp samples it was
+/// stopped at: its own writer's, header and all.
+pub fn recorded(samples: usize) -> Vec<u8> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("take.wav");
+    let mut w = WavStream::create(&path, 1, ENGINE_RATE).unwrap();
+    for i in 0..samples {
+        assert!(w.write_sample((i % 100) as f32 / 200.0).unwrap());
+    }
+    w.finalize().unwrap();
+    fs::read(path).unwrap()
+}
+
+/// The recording [take] with the header it had when it held [samples]
+/// samples: the last one a crash or a power cut left.
+pub fn with_header_at(mut take: Vec<u8>, samples: usize) -> Vec<u8> {
+    take[4..8].copy_from_slice(&(36 + samples as u32 * 4).to_le_bytes());
+    take[40..44].copy_from_slice(&(samples as u32 * 4).to_le_bytes());
+    take
 }
 
 /// Writes [bytes] to [path], creating its directory.

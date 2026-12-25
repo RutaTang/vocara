@@ -59,8 +59,8 @@
 //!   corners (`ClipRRect`); the controls' gradient rounds its bottom
 //!   corners to the border's inner radius.
 //! - The poster starts the player on its press (Dart's `onTap`, on the
-//!   release): the controls, made then, time their first double press
-//!   from the press.
+//!   release). The controls come up then, and that press is none of theirs:
+//!   the next is no double press's second.
 //! - iced has no focus scope. In Flutter a text field that took the focus
 //!   kept it from the controls for good; here a focused field takes the
 //!   keys it gets, and once none does the controls that hold the keyboard

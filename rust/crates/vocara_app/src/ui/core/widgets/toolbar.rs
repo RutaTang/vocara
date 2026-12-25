@@ -33,7 +33,6 @@
 //! controls ([`super::controls`]) give the buttons.
 
 use std::cell::{Cell, RefCell};
-use std::time::Instant;
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{tree, Operation, Tree};
@@ -143,60 +142,40 @@ pub fn title<'a, M: 'a>(text: impl Into<std::borrow::Cow<'a, str>>) -> Element<'
 }
 
 /// A [`title`] that publishes `on_rename` on a double click, as a
-/// document's title renames it. The second press is the title's own (the
-/// toolbar's band would zoom the window on it); the first is left to the
-/// band, so a press on the title that pans still moves the window.
+/// document's title renames it. Its presses are the toolbar's band's too, so
+/// one on it that pans moves the window, a double click's second as well: a
+/// click on it, to bring the window to the front, then a drag of the window
+/// by it opened the rename prompt instead. So it renames as that second
+/// press is let go where it came down, and that release is its own (the band
+/// would zoom the window on it).
 pub fn renamable_title<'a, M: Clone + 'a>(
     text: impl Into<std::borrow::Cow<'a, str>>,
     on_rename: M,
 ) -> Element<'a, M> {
-    use super::gesture::{is_double, PRECISE_PAN_SLOP};
-
-    /// The press on the title in flight (and whether it panned), and the
-    /// tap before it that a second press would make a double click of.
-    #[derive(Default)]
-    struct Taps {
-        down: Option<(Point, bool)>,
-        tap: Option<(Point, Instant)>,
-    }
-
-    Wrap::<M, Taps>::new(
+    Wrap::<M, PanDoubleTap>::new(
         title(text),
-        Box::new(move |taps, event, bounds, cursor, shell| match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let at = cursor
-                    .position_over(bounds)
-                    .filter(|_| !shell.is_event_captured());
-                let Some(at) = at else {
-                    *taps = Taps::default();
-                    return;
-                };
-                let double = taps
-                    .tap
-                    .take()
-                    .is_some_and(|(p, up)| is_double(p, up, at, tap_time()));
-                if double {
-                    taps.down = None;
-                    shell.capture_event();
-                    shell.publish(on_rename.clone());
-                } else {
-                    taps.down = Some((at, false));
+        Box::new(move |gesture, event, bounds, cursor, shell| {
+            let made = match event {
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                    let at = cursor
+                        .position_over(bounds)
+                        .filter(|_| !shell.is_event_captured());
+                    match at {
+                        Some(at) => gesture.press(at, tap_time()),
+                        None => *gesture = PanDoubleTap::default(),
+                    }
+                    None
                 }
-            }
-            // A press that pans moves the window: no tap.
-            Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                if let Some((at, panned)) = &mut taps.down {
-                    *panned |= at.distance(*position) > PRECISE_PAN_SLOP;
+                Event::Mouse(mouse::Event::CursorMoved { position }) => gesture.moved(*position),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                    gesture.release(tap_time())
                 }
+                _ => None,
+            };
+            if made == Some(Gesture::DoubleTap) {
+                shell.capture_event();
+                shell.publish(on_rename.clone());
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                taps.tap = taps
-                    .down
-                    .take()
-                    .filter(|(_, panned)| !panned)
-                    .map(|(at, _)| (at, tap_time()));
-            }
-            _ => {}
         }),
     )
     .into()
@@ -250,7 +229,8 @@ pub fn is_band_press(event: &Event, cursor: mouse::Cursor) -> bool {
 /// window gestures over its top [`HEIGHT`] px: a press there that nothing
 /// took, or that a [`window_backdrop`] let through, then a pan, publishes
 /// `on_drag` (start a window drag); a double tap publishes
-/// `on_toggle_maximize`. Everything else passes through untouched.
+/// `on_toggle_maximize`, unless something took its release
+/// ([`renamable_title`]). Everything else passes through untouched.
 pub fn drag_region<'a, M: Clone + 'a>(
     content: impl Into<Element<'a, M>>,
     on_drag: M,
@@ -283,7 +263,8 @@ pub fn drag_region<'a, M: Clone + 'a>(
                 }
                 Event::Mouse(mouse::Event::CursorMoved { position }) => gesture.moved(*position),
                 Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                    gesture.release(now)
+                    let taken = shell.is_event_captured();
+                    gesture.release(now).filter(|_| !taken)
                 }
                 _ => None,
             };
@@ -563,6 +544,19 @@ mod tests {
             ui.into_messages().collect::<Vec<_>>(),
             vec![Msg::Pressed],
             "renamed, the window left as it was"
+        );
+        // It renames as the second is let go, not before: a click on it, to
+        // bring the window to the front, then a drag of the window by it.
+        let mut ui = iced_test::simulator(view());
+        ui.point_at(at);
+        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+        let _ = handled_at(unhurried_tick(), || {
+            ui.simulate([press(), move_to(at.x + 10.0, at.y), release()])
+        });
+        assert_eq!(
+            ui.into_messages().collect::<Vec<_>>(),
+            vec![Msg::Drag],
+            "a click, then a drag"
         );
         // A press on it that pans moves the window, and is no first click.
         let mut ui = iced_test::simulator(view());

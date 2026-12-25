@@ -42,21 +42,30 @@
 //! Verification proves something about the bundle on the read-only image,
 //! but what gets installed is the copy made of it, so that copy lands
 //! somewhere only this user can reach (`super::files::create_private_dir`),
-//! is verified again there, and the script that installs it never touches
-//! the filesystem before Vocara is gone ([`swap_script`]).
+//! and is verified again there. From there it is copied in beside the
+//! installed app and flushed to the drive ([`start_swap`]), in a folder whose
+//! other writers could replace that app itself; the script that puts it in
+//! place never touches the filesystem before Vocara is gone
+//! ([`swap_script`]).
 //!
 //! The swap itself cannot happen in-process (a running bundle is not
 //! replaced cleanly from inside it), so a small detached shell helper waits
 //! for this process to exit, swaps the bundle, and relaunches. Everything
 //! that could make that swap fail after Vocara has already quit — a
 //! read-only disk image, App Translocation, a folder this user cannot write
-//! — is checked BEFORE the download ([`replaceable`]), and a swap that fails
+//! — is checked BEFORE the download ([`replaceable`]), the copying, which a
+//! full disk fails, is done before Vocara quits, and a swap that fails
 //! anyway leaves the previous version in place, or puts it back, relaunches
 //! it, and leaves the reason where the relaunched Vocara reports it.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+
+use vocara_store::db::durable_fs::DurableFs;
+
+use super::files::{take_install_failure, SwapPlaces, INSTALL_FAILED_MARKER, INSTALL_LOG};
 
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -130,9 +139,9 @@ pub fn replaceable(bundle: &Path) -> Result<(), String> {
         .ok_or("the app bundle has no parent folder")?;
     // `access(W_OK)` answers for this user, ACLs and read-only mounts
     // included (a mounted disk image reports EROFS). The parent is where the
-    // backup and the new copy are made; the bundle itself is renamed and,
-    // once the new version is in, deleted, which needs write access inside
-    // it too.
+    // new copy is made and the previous version goes; the bundle itself is
+    // renamed and, once the new version has started, deleted, which needs
+    // write access inside it too.
     for (path, what) in [
         (parent, "the folder Vocara is installed in"),
         (bundle, "Vocara\u{2019}s app"),
@@ -510,21 +519,154 @@ fn xml_unescape(text: &str) -> Option<String> {
 /// Relaunches the app after the swap (or the old one after a failed swap).
 pub const OPENER: &str = "/usr/bin/open";
 
-/// Copies the staged app into place, keeping everything a bundle holds
-/// (resource forks, extended attributes, the code signature's files).
+/// Copies the staged app in beside the installed one, keeping everything a
+/// bundle holds (resource forks, extended attributes, the code signature's
+/// files).
 pub const COPIER: &str = "/usr/bin/ditto";
+
+/// A verified update on its way into the installed app's place.
+#[derive(Debug, Clone, Copy)]
+pub struct Swap<'a> {
+    /// The Vocara process to wait for: this one.
+    pub pid: u32,
+    /// The verified copy to install.
+    pub staged_app: &'a Path,
+    /// Its private directory, removed by the helper on every outcome.
+    pub staging: &'a Path,
+    /// The installed bundle to replace.
+    pub target: &'a Path,
+    /// The private directory updates live in.
+    pub updates: &'a Path,
+    /// What relaunches the app: [`OPENER`], or a recorder in tests.
+    pub opener: &'a Path,
+    /// What copies the staged app in: [`COPIER`], or a stand-in where there
+    /// is no `ditto` (the tests off macOS).
+    pub copier: &'a Path,
+}
+
+/// Copies the staged app in beside the installed one and, once
+/// `clear_to_swap` lets it, starts the detached helper that puts it in that
+/// one's place when Vocara has exited ([`swap_script`]). On an error nothing
+/// is left beside the app and no helper runs; the staging directory is the
+/// caller's.
+///
+/// The copy is made, and on the drive, while Vocara still runs. It takes
+/// seconds and can fail or be cut short: made by the helper, it did so with no
+/// Vocara there to say so, nor to keep the user from opening the old one
+/// meanwhile. And unflushed, a power cut soon after the update could leave the
+/// new app without its bytes, with the previous one deleted.
+pub fn start_swap(
+    swap: &Swap<'_>,
+    fs: &dyn DurableFs,
+    clear_to_swap: &dyn Fn() -> bool,
+) -> Result<SwapHelper, String> {
+    let places = SwapPlaces::claim(swap.updates, swap.staging, swap.target, fs)?;
+    let started = copy_beside(swap.staged_app, &places.new, swap.copier, fs).and_then(|()| {
+        // The last moment the update can step back: once the helper runs,
+        // its wait for Vocara to quit has begun. A take or an import started
+        // while this verified and staged is waited for here, and a cancel
+        // meanwhile starts nothing.
+        if !clear_to_swap() {
+            return Err("the update was canceled before the swap".to_string());
+        }
+        spawn_swap_helper(&SwapPlan {
+            pid: swap.pid,
+            staging: swap.staging,
+            places: &places,
+            log: &swap.updates.join(INSTALL_LOG),
+            failed_marker: &swap.updates.join(INSTALL_FAILED_MARKER),
+            opener: swap.opener,
+            wait_ticks: EXIT_WAIT_TICKS,
+        })
+    });
+    match started {
+        Ok(helper) => Ok(SwapHelper {
+            helper,
+            staging: swap.staging.to_path_buf(),
+            updates: swap.updates.to_path_buf(),
+            places,
+        }),
+        Err(e) => {
+            places.clear();
+            Err(e)
+        }
+    }
+}
+
+/// The running swap helper, which waits for Vocara to exit. Dropped, it goes
+/// on.
+#[derive(Debug)]
+pub struct SwapHelper {
+    helper: Child,
+    staging: PathBuf,
+    updates: PathBuf,
+    places: SwapPlaces,
+}
+
+impl SwapHelper {
+    /// Ends the helper before it did anything, which it has not while Vocara
+    /// runs, and deletes what it was to put in place: Vocara stays. Blocking.
+    pub fn call_off(mut self) {
+        // Ended first: only then is nothing left that could rename a copy
+        // that is half deleted.
+        let ended = self.helper.kill().and_then(|()| self.helper.wait());
+        if ended.is_err() {
+            return;
+        }
+        self.places.clear();
+        let _ = std::fs::remove_dir_all(&self.staging);
+        // It may have given up waiting: nobody waits for that any more.
+        let _ = take_install_failure(&self.updates);
+    }
+}
+
+/// Copies `staged_app` to `new` and flushes it: that app's own files, not a
+/// `sync` of the whole machine, which on macOS may return before its writes
+/// are done and leaves them in the drive's cache.
+fn copy_beside(
+    staged_app: &Path,
+    new: &Path,
+    copier: &Path,
+    fs: &dyn DurableFs,
+) -> Result<(), String> {
+    let failed = |e: String| format!("couldn\u{2019}t copy the new version into place: {e}");
+    let copied = Command::new(copier)
+        .arg(staged_app)
+        .arg(new)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| failed(e.to_string()))?;
+    if !copied.status.success() {
+        let why = String::from_utf8_lossy(&copied.stderr);
+        return Err(failed(why.trim().to_string()));
+    }
+    fs.fsync_tree(new).map_err(|e| failed(e.to_string()))
+}
+
+/// Starts the detached helper that performs the swap once Vocara exits
+/// ([`swap_script`], handed to bash through argv). `std::process::Command`
+/// does not kill its child when dropped, so the helper outlives Vocara.
+fn spawn_swap_helper(plan: &SwapPlan<'_>) -> Result<Child, String> {
+    Command::new("/bin/bash")
+        .arg("-c")
+        .arg(swap_script(plan))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("couldn\u{2019}t start the updater helper: {e}"))
+}
 
 /// Everything the swap helper needs, fixed when it is started.
 #[derive(Debug, Clone, Copy)]
 pub struct SwapPlan<'a> {
     /// The Vocara process to wait for.
     pub pid: u32,
-    /// The verified copy to install.
-    pub staged_app: &'a Path,
-    /// Its private directory, removed on every outcome.
+    /// The update's private directory, removed on every outcome, last.
     pub staging: &'a Path,
-    /// The installed bundle to replace.
-    pub target: &'a Path,
+    /// The installed bundle, the new version beside it, and where the
+    /// installed one goes.
+    pub places: &'a SwapPlaces,
     /// Appended with one line per outcome, and each failing step's own
     /// error output.
     pub log: &'a Path,
@@ -533,25 +675,20 @@ pub struct SwapPlan<'a> {
     pub failed_marker: &'a Path,
     /// What relaunches the app: [`OPENER`], or a recorder in tests.
     pub opener: &'a Path,
-    /// What copies the staged app into place: [`COPIER`], or a stand-in
-    /// where there is no `ditto` (the tests off macOS).
-    pub copier: &'a Path,
     /// How long to wait for `pid` to exit, in 0.1 s ticks.
     pub wait_ticks: u32,
 }
 
 /// The helper's body, handed to `bash -c` as one argument: wait for Vocara
-/// to exit (or give up without touching anything), copy the verified app in
-/// beside the installed one, put it in that one's place with two renames,
-/// and relaunch — the NEW version on success, the old one on any failure, so
-/// a failed update never leaves the user with no Vocara and no word of why.
-/// Each outcome is logged, and a failure's reason is also left in the marker
-/// for the relaunched Vocara to show.
+/// to exit (or give up without touching anything), put the new version, which
+/// is beside the installed one already ([`start_swap`]), in that one's place
+/// with two renames, and relaunch — the NEW version on success, the old one
+/// on any failure, so a failed update never leaves the user with no Vocara
+/// and no word of why. Each outcome is logged, and a failure's reason is also
+/// left in the marker for the relaunched Vocara to show.
 ///
-/// The copy comes first because it takes seconds and can be cut short: with
-/// the installed app moved aside before it, a power cut or a log-out
-/// meanwhile left a half copy under the app's name, which does not open, and
-/// the previous version under a name Finder does not take for an app.
+/// The previous version stays beside the new one until that has started
+/// (`files::clear_finished_swaps`), which also flushes the renames first.
 ///
 /// It is an argument, never a file: bash runs whatever is at a file's path
 /// when it opens it, seconds later, after Vocara has exited, and `-c`
@@ -561,22 +698,21 @@ pub struct SwapPlan<'a> {
 /// path is single-quoted as the bytes it is ([`quote`]: a name with quotes,
 /// `$`, backticks or a non-UTF-8 byte is still exactly that name). The error
 /// output of every step that can fail the swap reaches the log, so a failed
-/// update's log says WHY (a full disk, a permission, a locked file): the
-/// helper has no terminal, and Vocara has already quit.
+/// update's log says WHY (a permission, a locked file): the helper has no
+/// terminal, and Vocara has already quit.
 ///
-/// What `rm` cannot remove of a failed copy (a locked file) stays beside the
-/// app, under its own name, and the log says where. If the previous version
-/// cannot go back, the failure says so, and where it is.
+/// If the previous version cannot go back, the failure says so, and where it
+/// is.
 pub fn swap_script(plan: &SwapPlan<'_>) -> OsString {
     let mut script = b"set -u\nPATH=/usr/bin:/bin:/usr/sbin:/sbin\nexport PATH\n".to_vec();
     for (name, path) in [
-        ("TARGET", plan.target),
-        ("STAGED", plan.staged_app),
+        ("TARGET", plan.places.target.as_path()),
+        ("NEW", &plan.places.new),
+        ("PREVIOUS", &plan.places.previous),
         ("STAGING", plan.staging),
         ("LOG", plan.log),
         ("FAILED", plan.failed_marker),
         ("OPENER", plan.opener),
-        ("COPIER", plan.copier),
     ] {
         script.extend_from_slice(name.as_bytes());
         script.push(b'=');
@@ -593,22 +729,13 @@ pub fn swap_script(plan: &SwapPlan<'_>) -> OsString {
              \ti=$((i + 1))\n\
              \tif [ \"$i\" -ge {ticks} ]; then\n\
              \t\tfail \"Vocara did not quit, so the update was not applied\"\n\
+             \t\t/bin/rm -rf \"$NEW\" 2>>\"$LOG\"\n\
              \t\t/bin/rm -rf \"$STAGING\"\n\
              \t\texit 1\n\
              \tfi\n\
              \t/bin/sleep 0.1\n\
              done\n\
-             NEW=\"$TARGET.new-$$\"\n\
-             BACKUP=\"$TARGET.bak-$$\"\n\
-             /bin/rm -rf \"$NEW\" \"$BACKUP\"\n\
-             if ! \"$COPIER\" \"$STAGED\" \"$NEW\" 2>>\"$LOG\"; then\n\
-             \t/bin/rm -rf \"$NEW\" 2>>\"$LOG\" || log \"left the incomplete copy at $NEW\"\n\
-             \tfail \"couldn\u{2019}t copy the new version into place; nothing was changed\"\n\
-             \t/bin/rm -rf \"$STAGING\"\n\
-             \trelaunch\n\
-             \texit 1\n\
-             fi\n\
-             if [ -e \"$TARGET\" ] && ! /bin/mv \"$TARGET\" \"$BACKUP\" 2>>\"$LOG\"; then\n\
+             if [ -e \"$TARGET\" ] && ! /bin/mv \"$TARGET\" \"$PREVIOUS\" 2>>\"$LOG\"; then\n\
              \t/bin/rm -rf \"$NEW\" 2>>\"$LOG\"\n\
              \tfail \"couldn\u{2019}t move the installed app aside; nothing was changed\"\n\
              \t/bin/rm -rf \"$STAGING\"\n\
@@ -616,8 +743,8 @@ pub fn swap_script(plan: &SwapPlan<'_>) -> OsString {
              \texit 1\n\
              fi\n\
              if ! /bin/mv \"$NEW\" \"$TARGET\" 2>>\"$LOG\"; then\n\
-             \tif [ -e \"$BACKUP\" ] && ! /bin/mv \"$BACKUP\" \"$TARGET\" 2>>\"$LOG\"; then\n\
-             \t\tfail \"couldn\u{2019}t install the update, nor restore the previous version (it is at $BACKUP)\"\n\
+             \tif [ -e \"$PREVIOUS\" ] && ! /bin/mv \"$PREVIOUS\" \"$TARGET\" 2>>\"$LOG\"; then\n\
+             \t\tfail \"couldn\u{2019}t install the update, nor restore the previous version (it is at $PREVIOUS)\"\n\
              \t\t/bin/rm -rf \"$STAGING\"\n\
              \t\texit 1\n\
              \tfi\n\
@@ -627,7 +754,6 @@ pub fn swap_script(plan: &SwapPlan<'_>) -> OsString {
              \trelaunch\n\
              \texit 1\n\
              fi\n\
-             /bin/rm -rf \"$BACKUP\"\n\
              log \"installed $TARGET\"\n\
              /bin/rm -rf \"$STAGING\"\n\
              relaunch\n",

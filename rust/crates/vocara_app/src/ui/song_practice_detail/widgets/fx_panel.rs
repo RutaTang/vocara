@@ -104,6 +104,7 @@ use crate::ui::core::widgets::controls::{
     draw_thin_slider, parameter_row, power_colors, thin_slider_knob_x, thin_slider_value,
     with_reset_hint, SliderGrip, KNOB, KNOB_GRAB_SLACK, POWER_SIZE, SLIDER_FILL,
 };
+use crate::ui::core::widgets::each::each;
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable, Fading};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
@@ -1262,14 +1263,16 @@ impl<'a> From<FxSliderRow<'a>> for Element<'a, Message> {
     fn from(row: FxSliderRow<'a>) -> Self {
         let value = fx_value_label(row.slider.value, row.unit);
         let resets = row.slider.reset.is_some();
-        let slider = canvas_widget(row.slider)
-            .width(Length::Fill)
-            .height(SLIDER_HEIGHT);
+        let slider = each(
+            canvas_widget(row.slider)
+                .width(Length::Fill)
+                .height(SLIDER_HEIGHT),
+        );
         // A double click's reset, said as every resettable slider says it.
         let slider: Element<'a, Message> = if resets {
             material_tooltip(slider, with_reset_hint(row.label), 6.0).into()
         } else {
-            slider.into()
+            slider
         };
         parameter_row(row.label, slider, value)
     }
@@ -1291,8 +1294,8 @@ pub fn fx_slider_value(dx: f32, width: f32, min: f64, max: f64) -> f64 {
 /// sliders are (`controls::SliderGrip`): a press on the knob holds it where
 /// it was grabbed and moves nothing; elsewhere it sets the value from the
 /// pointer's x. Every move while held sets it from there; the release
-/// commits once if the press changed it. A double click sets `reset`, when
-/// it has one.
+/// commits once if the press changed it. A double click sets `reset` as it
+/// ends, when it has one, and commits that.
 struct FxSlider<'a> {
     value: f64,
     min: f64,
@@ -1316,7 +1319,7 @@ struct SliderState {
     cache: KeyedCache<(u64, u32, u32)>,
 }
 
-impl canvas::Program<Message> for FxSlider<'_> {
+impl canvas::Program<Vec<Message>> for FxSlider<'_> {
     type State = SliderState;
 
     fn update(
@@ -1325,54 +1328,36 @@ impl canvas::Program<Message> for FxSlider<'_> {
         event: &canvas::Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
-    ) -> Option<canvas::Action<Message>> {
+    ) -> Option<canvas::Action<Vec<Message>>> {
         let width = bounds.width;
         let set = |x: f32| {
-            canvas::Action::publish((self.on_changed)(fx_slider_value(
-                x, width, self.min, self.max,
-            )))
-            .and_capture()
+            let value = fx_slider_value(x, width, self.min, self.max);
+            canvas::Action::publish(vec![(self.on_changed)(value)]).and_capture()
         };
         match event {
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let p = cursor.position_over(bounds)?;
                 let knob_x = thin_slider_knob_x(self.fraction(self.value), width, KNOB);
-                let reset = self
-                    .reset
-                    .map(|r| (r, thin_slider_knob_x(self.fraction(r), width, KNOB)));
                 let pressed = state.grip.press(
                     p,
                     p.x - bounds.x,
                     knob_x,
                     knob_x,
                     KNOB / 2.0 + KNOB_GRAB_SLACK,
-                    reset.map(|(_, x)| x),
                 );
-                Some(match (pressed, reset) {
-                    // The reset sets the module's value itself, not the one
-                    // read back from its pixel.
-                    (Some(x), Some((r, reset_x))) if x == reset_x => {
-                        canvas::Action::publish((self.on_changed)(r)).and_capture()
-                    }
-                    (Some(x), _) => set(x),
-                    (None, _) => canvas::Action::capture(),
-                })
+                Some(pressed.map_or_else(canvas::Action::capture, set))
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { position })
                 if state.grip.is_held() =>
             {
-                Some(match state.grip.moved(*position, position.x - bounds.x) {
-                    Some(x) => set(x),
-                    None => canvas::Action::capture(),
-                })
+                let moved = state.grip.moved(*position, position.x - bounds.x);
+                Some(moved.map_or_else(canvas::Action::capture, set))
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                let changed = state.grip.release()?;
-                Some(if changed {
-                    canvas::Action::publish(self.on_commit.clone()).and_capture()
-                } else {
-                    canvas::Action::capture()
-                })
+                let released = state.grip.release()?;
+                let reset = self.reset.map(&self.on_changed);
+                let messages = released.messages(reset, self.on_commit.clone());
+                Some(canvas::Action::publish(messages).and_capture())
             }
             _ => None,
         }

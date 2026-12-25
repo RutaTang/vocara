@@ -253,11 +253,17 @@ without a login now that the repository is public.
      and newer than the running app's (the running bundle's own version);
    - it is copied with `ditto` into a private staging directory and verified
      again there; the image is detached.
-4. **Swap**: a detached `bash -c` helper (its script an argument, never a
-   file; tools by absolute path) waits up to three minutes for Vocara to
-   exit, copies the staged app in beside the installed one, puts it in that
-   one's place with two renames (so a power cut in the copy leaves the
-   installed app whole), removes the backup and relaunches with `open`. On
+4. **Swap**: Vocara copies the staged app in beside the installed one
+   (`vocara.app.new-<pid>-<n>`) and flushes it to the drive, so a full disk
+   fails the update while Vocara still runs and a power cut never finds a
+   half-written app in the installed one's place. A detached `bash -c` helper
+   (its script an argument, never a file; tools by absolute path) then waits
+   up to three minutes for Vocara to exit, puts the copy in the installed
+   app's place with two renames and relaunches with `open`. The previous
+   version (`vocara.app.bak-<pid>-<n>`) stays until the new one has started,
+   which flushes the renames and then deletes it; a note,
+   `<data root>/updates/swap-<pid>-<n>`, tells it (or any later launch, when
+   an update was interrupted) which two folders are Vocara's to delete. On
    any failure it keeps or restores the previous version, relaunches that,
    and leaves the reason in
    `<data root>/updates/last-update-failed` (and a line in `update.log`

@@ -8,6 +8,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
+use vocara_engine::wav::WavStream;
 use vocara_model::util::id::new_id;
 use vocara_services::audio_file_service::*;
 use vocara_services::local_storage_service::LocalStorageService;
@@ -256,6 +257,29 @@ fn probe_wav_answers_none_for_shapes_that_are_not_the_recorders() {
     wav[40..44].copy_from_slice(&1_000_000u32.to_le_bytes());
     fs::write(&f, &wav).unwrap();
     assert_eq!(probe_wav(&f).unwrap().unwrap().data_bytes, 20);
+}
+
+/// A stop the disk failed deletes what holds no recording: it was the only
+/// copy of a take whose header alone could not be written.
+#[test]
+fn a_recording_is_judged_empty_by_its_audio_and_not_by_its_header() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("take.wav");
+    assert!(holds_no_recording(&f), "gone");
+    let mut w = WavStream::create(&f, 1, 48_000).unwrap();
+    assert!(holds_no_recording(&f), "nothing recorded yet");
+    // Under a second: the header is not patched yet.
+    for _ in 0..20_000 {
+        w.write_sample(0.25).unwrap();
+    }
+    w.sync_header_if_due().unwrap();
+    let on_disk = std::fs::metadata(&f).unwrap().len();
+    assert!(on_disk > 60_000, "{on_disk}");
+    assert_eq!(probe_wav(&f).unwrap().unwrap().data_bytes, 0);
+    assert!(!holds_no_recording(&f));
+
+    std::fs::write(&f, [7u8; 5000]).unwrap();
+    assert!(holds_no_recording(&f), "no recorder's");
 }
 
 #[test]

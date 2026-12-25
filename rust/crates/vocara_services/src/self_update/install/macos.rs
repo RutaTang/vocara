@@ -7,12 +7,13 @@ use std::process::Command;
 
 use super::{
     app_on_image, installed_bundle_of, notarization_gate, parse_attach_plist, parse_info_plist,
-    parse_signing_identity, replaceable, requirement_arg, swap_script, SigningIdentity, SwapPlan,
-    COPIER, EXIT_WAIT_TICKS, OPENER, REQUIRE_NOTARIZATION,
+    parse_signing_identity, replaceable, requirement_arg, start_swap, SigningIdentity, Swap,
+    COPIER, OPENER, REQUIRE_NOTARIZATION,
 };
-use crate::self_update::files::{self, INSTALL_FAILED_MARKER, INSTALL_LOG, STAGING_PREFIX};
+use crate::self_update::files::{self, STAGING_PREFIX};
 use crate::self_update::{check_candidate_version, InstallRequest, Installer};
 use vocara_model::diagnostics::DiagnosticsLog;
+use vocara_store::db::durable_fs::SystemDurableFs;
 
 /// The installer of an installed, Developer-ID-signed Vocara.
 #[derive(Debug, Default, Clone, Copy)]
@@ -152,10 +153,11 @@ fn bundle_short_version(app: &Path) -> Result<String, String> {
     .map_err(|e| format!("the update does not state its version: {e}"))
 }
 
-/// Verifies the downloaded image's app, stages it, then — once
-/// [`InstallRequest::clear_to_swap`] lets it — hands off to a detached
-/// helper that swaps it in and relaunches once this process exits. Returns
-/// as soon as the helper runs; the app then quits. Blocking.
+/// Verifies the downloaded image's app, stages it, copies it in beside the
+/// installed one, then — once [`InstallRequest::clear_to_swap`] lets it —
+/// hands off to a detached helper that swaps it in and relaunches once this
+/// process exits ([`start_swap`]). Returns as soon as the helper runs; the
+/// app then quits. Blocking.
 pub fn install_dmg(request: &InstallRequest<'_>) -> Result<(), String> {
     let target = installed_bundle()
         .ok_or("Vocara is not running from an installed app, so it can\u{2019}t update itself")?;
@@ -181,24 +183,20 @@ pub fn install_dmg(request: &InstallRequest<'_>) -> Result<(), String> {
     // signature check passed.
     let staging = files::create_private_dir(request.updates_dir, STAGING_PREFIX)?;
     let launched = stage_from_image(request, &identity, &staging).and_then(|staged_app| {
-        // The last moment the update can step back: once the helper runs,
-        // its wait for Vocara to quit has begun. A take or an import started
-        // while this verified and staged is waited for here, and a cancel
-        // meanwhile starts nothing.
-        if !(request.clear_to_swap)() {
-            return Err("the update was canceled before the swap".to_string());
-        }
-        spawn_swap_helper(&SwapPlan {
-            pid: std::process::id(),
-            staged_app: &staged_app,
-            staging: &staging,
-            target: &target,
-            log: &request.updates_dir.join(INSTALL_LOG),
-            failed_marker: &request.updates_dir.join(INSTALL_FAILED_MARKER),
-            opener: Path::new(OPENER),
-            copier: Path::new(COPIER),
-            wait_ticks: EXIT_WAIT_TICKS,
-        })
+        start_swap(
+            &Swap {
+                pid: std::process::id(),
+                staged_app: &staged_app,
+                staging: &staging,
+                target: &target,
+                updates: request.updates_dir,
+                opener: Path::new(OPENER),
+                copier: Path::new(COPIER),
+            },
+            &SystemDurableFs,
+            request.clear_to_swap,
+        )
+        .map(drop)
     });
     if launched.is_err() {
         // Only the helper prunes the staging directory, so if it never
@@ -338,21 +336,6 @@ pub(super) fn attached_disk(image: &Path) -> Result<Option<PathBuf>, String> {
     let plist = run(Command::new("/usr/bin/hdiutil").args(["info", "-plist"]))?;
     parse_info_plist(&plist, image)
         .ok_or_else(|| "couldn\u{2019}t read what hdiutil info said".into())
-}
-
-/// Starts the detached helper that performs the swap once Vocara exits
-/// ([`swap_script`], handed to bash through argv). `std::process::Command`
-/// does not kill its child when dropped, so the helper outlives Vocara.
-fn spawn_swap_helper(plan: &SwapPlan<'_>) -> Result<(), String> {
-    Command::new("/bin/bash")
-        .arg("-c")
-        .arg(swap_script(plan))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| format!("couldn\u{2019}t start the updater helper: {e}"))?;
-    Ok(())
 }
 
 #[cfg(test)]

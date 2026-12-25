@@ -17,12 +17,17 @@ use std::fs::File;
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 
+use crate::sample::ENGINE_SR;
+
 /// WAVE format tags.
 const FMT_PCM: u16 = 1;
 const FMT_IEEE_FLOAT: u16 = 3;
 
 /// Bytes per stored sample in the streaming (f32) format.
-const F32_BYTES: u64 = 4;
+pub const F32_BYTES: u64 = 4;
+
+/// The canonical header's length (see [`write_header`]).
+pub const HEADER_BYTES: u64 = 44;
 
 /// The most samples of `bytes_per_sample` bytes a canonical RIFF/WAVE header can
 /// ADDRESS: the `data` size and the 36-byte-larger RIFF size are both u32, and a
@@ -74,6 +79,20 @@ fn write_header<W: Write>(
     w.write_all(b"data")?;
     w.write_all(&data_bytes.to_le_bytes())?;
     Ok(())
+}
+
+/// The header of a file the recorder wrote, once it covers the `samples` in it: the recorder
+/// has the one layout (mono 32-bit float at [`ENGINE_SR`], in every release that names or places
+/// its files as this one does), so its sizes are all that a take's header can have wrong. `None`
+/// past what a header can address, which the recorder never writes.
+pub fn recording_header(samples: u64) -> Option<[u8; HEADER_BYTES as usize]> {
+    let data_bytes = u32::try_from(samples.checked_mul(F32_BYTES)?).ok()?;
+    let mut header = [0; HEADER_BYTES as usize];
+    let mut at = &mut header[..];
+    let rate = ENGINE_SR as u32;
+    (samples <= MAX_F32_SAMPLES).then_some(())?;
+    write_header(&mut at, FMT_IEEE_FLOAT, 32, 1, rate, data_bytes).ok()?;
+    Some(header)
 }
 
 /// A streaming 32-bit float WAV writer: writes a placeholder header on `create`, appends
@@ -258,8 +277,9 @@ impl WavStream {
     /// audio accumulated since the last patch; a cheap counter compare otherwise. Called by the
     /// recording writer thread after each drain batch — never the RT callback — so a TRUE hard
     /// kill (force quit / crash / `kill -9`, where `finalize` never runs) still leaves a valid
-    /// WAV covering the take up to the last patch. `finalize` keeps stamping the exact final
-    /// sizes on every graceful path.
+    /// WAV covering the take up to the last patch (boot recovery covers the rest, see
+    /// [`recording_header`]). `finalize` keeps stamping the exact final sizes on every graceful
+    /// path.
     pub fn sync_header_if_due(&mut self) -> io::Result<()> {
         if self.cursor_lost || self.samples - self.patched_at >= u64::from(self.sample_rate.max(1))
         {

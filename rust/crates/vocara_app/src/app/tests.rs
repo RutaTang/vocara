@@ -421,20 +421,28 @@ fn running_mut(app: &mut App) -> &mut Running {
 /// it went, with nothing of the dialog yet drawn where it landed, was taken
 /// by it (on Delete, it deleted). It takes a press once three frames have
 /// shown it, its card at least half in, and, where they come quickly, once
-/// it has shown, however faintly, for long enough to be taken in.
+/// it has shown for long enough to be taken in: however faintly, if a click
+/// has just asked for it; one that came up on its own, once it is clearly
+/// in, and for longer.
 #[test]
 fn a_dialog_takes_no_press_until_frames_have_shown_it_long_enough_to_read() {
-    // On a slow machine its first two frames drew nothing of it, and three
-    // that do suffice; a 60th of a second apart, the third drew it barely,
-    // and `READ_TIME` is 13 frames on from it.
-    assert_eq!(first_click_taken_after(400), 5);
-    assert_eq!(first_click_taken_after(16), 17);
+    // On a slow machine its first two frames drew nothing of it, and the
+    // third was on screen by the fourth, `READ_TIME` or longer after which
+    // the fifth began; a 60th of a second apart, the third drew it barely,
+    // and `READ_TIME` is 13 frames on from the fourth.
+    assert_eq!(first_click_taken_after(400, true), 6);
+    assert_eq!(first_click_taken_after(16, true), 18);
+    // The sixth drew it more than half in, and `UNASKED_READ_TIME` is 19
+    // frames on from the seventh.
+    assert_eq!(first_click_taken_after(400, false), 6);
+    assert_eq!(first_click_taken_after(16, false), 27);
 }
 
 /// After which of a dialog's frames, `apart` milliseconds one from the
 /// next, the first click it takes is handed in: no sooner than it has shown
-/// for as long as it must.
-fn first_click_taken_after(apart: u32) -> u32 {
+/// for as long as it must, whether a click has just `asked` for it or it
+/// came up on its own.
+fn first_click_taken_after(apart: u32, asked: bool) -> u32 {
     use crate::ui::core::widgets::animated::testing::{Frames, MS};
     use iced::{mouse, Event, Point};
     let mut app = boot(None);
@@ -444,7 +452,16 @@ fn first_click_taken_after(apart: u32) -> u32 {
     running_mut(&mut app).dialogs[0].motion = DialogMotion::opening(t0);
     let frame = |k: u32| t0 + apart * k * MS;
     // No click opened it near where it is clicked.
-    confirm_dialog::testing::opened_by_a_click(Point::new(5.0, 5.0), t0 - Duration::from_secs(10));
+    let before = Duration::from_millis(if asked { 30 } else { 10_000 });
+    confirm_dialog::testing::opened_by_a_click(Point::new(5.0, 5.0), t0 - before);
+    let (least, read_time) = if asked {
+        (0.0, confirm_dialog::READ_TIME)
+    } else {
+        (
+            confirm_dialog::SHOWN_FROM,
+            confirm_dialog::UNASKED_READ_TIME,
+        )
+    };
     // Each click on the other button than the one before: none is a double
     // click's second.
     let buttons = ["Cancel", "Delete"].map(|label| {
@@ -456,9 +473,10 @@ fn first_click_taken_after(apart: u32) -> u32 {
         Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
         Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
     ];
-    // The frames that have shown it, and the first to show any of it.
+    // The frames that have shown it, and when the first from which its time
+    // counts was on screen: as the next began.
     let mut shown = Vec::new();
-    let mut barely = None;
+    let mut noticed = None;
     for k in 1..=40 {
         // Frame `k` drawn at the time of frame `k - 2`.
         if k > 2 {
@@ -474,8 +492,7 @@ fn first_click_taken_after(apart: u32) -> u32 {
         let (_, messages) = window.frame_messages(app.view(), events, frame(k));
         let answered = messages.iter().any(|m| matches!(m, Message::Dialog(_)));
         // It came after the frame before the last began.
-        let read = barely
-            .is_some_and(|first| frame(k) - apart * 2 * MS >= first + confirm_dialog::READ_TIME);
+        let read = noticed.is_some_and(|from| frame(k) - apart * 2 * MS >= from + read_time);
         assert_eq!(
             answered,
             shown.len() >= 3 && read,
@@ -489,8 +506,8 @@ fn first_click_taken_after(apart: u32) -> u32 {
         if card >= confirm_dialog::SHOWN_FROM {
             shown.push(frame(k));
         }
-        if card > 0.0 {
-            barely.get_or_insert(frame(k));
+        if card > 0.0 && card >= least {
+            noticed.get_or_insert(frame(k + 1));
         }
     }
     panic!("no click taken");
@@ -499,8 +516,10 @@ fn first_click_taken_after(apart: u32) -> u32 {
 /// Somebody who knows what a dialog will ask answers it as soon as they see
 /// it: a click on a card's trash, then one on Cancel, elsewhere, less than
 /// half a second on, was lost, and the next went astray. A third of a
-/// second on, it answers, at 60 frames a second; as long after it came up
-/// as nobody could have reacted to it within, it still does not.
+/// second on, it answers, at 60 frames a second. Before it has been on
+/// screen for `READ_TIME`, as nobody could have reacted to it within, it
+/// does not, however slow its frames: at ten a second a click took it a
+/// tenth of a second after it showed.
 #[test]
 fn a_dialog_takes_a_quick_answer_away_from_the_click_that_opened_it() {
     use crate::ui::core::widgets::animated::testing::{Frames, MS};
@@ -549,12 +568,14 @@ fn a_dialog_takes_a_quick_answer_away_from_the_click_that_opened_it() {
         }
         unreachable!()
     };
-    // At 60 frames a second, and at ten.
-    for (draw, from) in [(0, 340), (100, 560)] {
+    // At 60 frames a second, and at ten. Its third frame is the first to
+    // show any of it, and is on screen as the fourth begins.
+    for (draw, from) in [(0, 350), (100, 660)] {
+        let on_screen = 60 + 4 * draw.max(16);
         for after in (from..from + 300).step_by(5) {
             assert!(answers(after, draw), "{after} ms on, {draw} ms a frame");
         }
-        for after in (60..60 + 200).step_by(5) {
+        for after in (60..on_screen + 200).step_by(5) {
             assert!(!answers(after, draw), "{after} ms on, {draw} ms a frame");
         }
     }

@@ -64,9 +64,24 @@ pub const DRIFT_SLOP: f32 = 24.0;
 /// one (`last_press::Settle`). Flutter's fixed 300 ms and 100 px were the
 /// rule once: a double click 400 ms apart, well within a Mac's default
 /// 0.5 s, renamed nothing and reset nothing, and two quick clicks on a
-/// fader, meant for two levels, put it back at its reset.
+/// fader, meant for two levels, put it back at its reset ([`is_reset`]).
 pub fn is_double(first: Point, up: Instant, at: Point, now: Instant) -> bool {
-    now.saturating_duration_since(up) <= settle() && first.distance(at) < DRIFT_SLOP
+    is_double_within(DRIFT_SLOP, first, up, at, now)
+}
+
+/// [`is_double`], on a control that sets a value where it is clicked (a
+/// fader, a slider, a knob), whose double click puts it back at its reset:
+/// within [`CLICK_SLOP`]. A click further off sets another value, and is
+/// meant: a fader clicked low down, then 10 px further along to correct it,
+/// jumped to 0 dB, its loudest. It resets on its release, unless it was
+/// dragged: a click on the knob, then a drag of it, is that drag, from where
+/// the knob is.
+pub fn is_reset(first: Point, up: Instant, at: Point, now: Instant) -> bool {
+    is_double_within(CLICK_SLOP, first, up, at, now)
+}
+
+fn is_double_within(slop: f32, first: Point, up: Instant, at: Point, now: Instant) -> bool {
+    now.saturating_duration_since(up) <= settle() && first.distance(at) < slop
 }
 
 /// `kTouchSlop`: how far a tap may travel from where it went down and still
@@ -110,8 +125,18 @@ pub struct PanDoubleTap {
 impl PanDoubleTap {
     /// The primary button went down at `at`.
     pub fn press(&mut self, at: Point, now: Instant) {
+        self.press_within(DRIFT_SLOP, at, now);
+    }
+
+    /// [`PanDoubleTap::press`], on a control that sets a value there
+    /// ([`is_reset`]).
+    pub fn press_on_value(&mut self, at: Point, now: Instant) {
+        self.press_within(CLICK_SLOP, at, now);
+    }
+
+    fn press_within(&mut self, slop: f32, at: Point, now: Instant) {
         let second_tap = match self.first_tap {
-            Some(first) if is_double(first.at, first.up, at, now) => true,
+            Some(first) if is_double_within(slop, first.at, first.up, at, now) => true,
             _ => {
                 // Timed out or too far: this press starts afresh.
                 self.first_tap = None;
@@ -435,6 +460,24 @@ mod tests {
         // As far on as a hand on a trackpad drifts, and further.
         assert!(is_double(at(0.0), t, at(18.0), t + ms(100)));
         assert!(!is_double(at(0.0), t, at(30.0), t + ms(100)));
+    }
+
+    // Where a click sets a value, one 10 px further on sets another: on a
+    // fader the two made a double click, and put it at its loudest.
+    #[test]
+    fn a_double_click_that_resets_a_value_lands_where_its_first_did() {
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        for (on, double) in [(0.0, true), (5.0, true), (6.0, false), (23.0, false)] {
+            assert_eq!(is_reset(at(0.0), t, at(on), t + ms(400)), double, "{on} px");
+            let mut g = PanDoubleTap::default();
+            g.press_on_value(at(0.0), t);
+            g.release(t);
+            g.press_on_value(at(on), t + ms(400));
+            let second = g.release(t + ms(450));
+            assert_eq!(second == Some(Gesture::DoubleTap), double, "{on} px");
+        }
+        assert!(!is_reset(at(0.0), t, at(0.0), t + settle() + ms(1)));
     }
 
     #[test]

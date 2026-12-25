@@ -7,15 +7,17 @@
 
 use std::collections::VecDeque;
 use std::fs;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use vocara_engine::wav::{recording_header, F32_BYTES, HEADER_BYTES};
 use vocara_model::util::dart_path;
 use vocara_model::util::export_copy::exports_into;
 use vocara_model::util::id::{is_path_component_id, new_id};
 
+use crate::engine::ENGINE_RATE;
 use crate::local_storage_service::LocalStorageService;
 
 /// Why an audio file operation was refused or failed.
@@ -476,41 +478,78 @@ impl ProbeSource for Path {
     }
 }
 
-/// Whether [path] provably holds no recording: it is gone, or not the shape
-/// the recorder writes. Not so for one that could not be read now, which may
-/// be the only copy of a take: boot recovery tries it again.
+/// Whether [path], where the recorder wrote, provably holds no recording: it
+/// is gone, or not the shape the recorder writes. Not so for one that could
+/// not be read now, or whose header alone does not say what follows it, which
+/// may be the only copy of a take: boot recovery tries it again.
 pub fn holds_no_recording(path: &Path) -> bool {
-    matches!(probe_wav(path), Ok(probe) if !probe.is_some_and(|p| p.is_recorder_shaped()))
+    match true_header(path) {
+        Ok(None) => {
+            matches!(probe_wav(path), Ok(probe) if !probe.is_some_and(|p| p.is_recorder_shaped()))
+        }
+        Ok(Some(_)) => false,
+        Err(e) => e.kind() == io::ErrorKind::NotFound,
+    }
 }
 
-/// Stamps the sizes of the recording [path] when its header says it is empty
-/// and over a second of audio follows. The engine writes them about once a
-/// second as it records, so a killed app cannot leave that; a power cut can,
-/// the writes to the header not having reached the disk with the audio's, and
-/// the take then passed for one that never got going. Only for a file the
-/// recorder wrote: anything after the header counts as its audio.
-pub fn restamp_lost_header(path: &Path) -> io::Result<()> {
-    let Some(probe) = probe_wav(path)? else {
-        return Ok(());
-    };
-    let frame_bytes = u64::from(probe.channels * probe.bits_per_sample / 8);
-    let audio = (fs::metadata(path)?.len() - WAV_HEADER_BYTES) / frame_bytes * frame_bytes;
-    if probe.data_bytes > 0 || audio <= u64::from(probe.sample_rate) * frame_bytes {
-        return Ok(());
-    }
-    let Ok(riff) = u32::try_from(audio + 36) else {
-        return Ok(()); // more than the recorder writes
+/// Gives the recording [path] a header that covers its audio, to the last
+/// whole sample; whether it had another. Only for a file the RECORDER wrote:
+/// what follows the header counts as its audio, where an import can have
+/// other chunks there.
+///
+/// The recorder writes the sizes about once a second and flushes nothing to
+/// the drive. A killed app leaves them up to a second behind the audio; a
+/// power cut, by as much as had not reached the drive, or no header at all
+/// (zeros). A recovered take ended where its header did, or, that saying it
+/// was empty, went to the trash.
+pub fn mend_recording_header(path: &Path) -> io::Result<bool> {
+    let Some(header) = true_header(path)? else {
+        return Ok(false);
     };
     let mut f = fs::OpenOptions::new().write(true).open(path)?;
-    // The data size last: until it is there, the file is empty to any reader.
-    f.seek(SeekFrom::Start(4))?;
-    f.write_all(&riff.to_le_bytes())?;
-    f.seek(SeekFrom::Start(40))?;
-    f.write_all(&(riff - 36).to_le_bytes())
+    f.write_all(&header)?;
+    Ok(true)
 }
 
-/// The canonical WAV header's length.
-const WAV_HEADER_BYTES: u64 = 44;
+/// The header the recording [path] ought to have, when it has another: its
+/// own with other sizes, or none (zeros). `None` for any other file, which no
+/// recorder wrote, and for one with no audio.
+fn true_header(path: &Path) -> io::Result<Option<[u8; HEADER_LEN]>> {
+    let samples = path.length()?.saturating_sub(HEADER_BYTES) / F32_BYTES;
+    if samples == 0 {
+        return Ok(None);
+    }
+    let Some(header) = recording_header(samples) else {
+        return Ok(None);
+    };
+    let head = path.read_head(HEADER_LEN)?;
+    let but_sizes = |h: &[u8]| [&h[..4], &h[8..40]].concat();
+    let recorders = head.len() == HEADER_LEN && but_sizes(&head) == but_sizes(&header);
+    Ok(((recorders || is_blank(&head)) && head != header).then_some(header))
+}
+
+/// Whether [path] may hold over a second of a recording that nothing says how
+/// to read: its header is gone (zeros), or calls it empty, or, of a file
+/// [surely] the recorder's, is no recorder's.
+pub fn is_unlabeled_audio(path: &Path, surely: bool) -> io::Result<bool> {
+    // In the smallest format a release recorded in, 16-bit.
+    let second = u64::from(ENGINE_RATE) * 2;
+    if path.length()? <= HEADER_BYTES + second {
+        return Ok(false);
+    }
+    Ok(match probe_wav(path)? {
+        Some(probe) => probe.data_bytes == 0 && probe.channels == 1,
+        None => surely || is_blank(&path.read_head(HEADER_LEN)?),
+    })
+}
+
+/// Whether a header's bytes are the zeros of a block that never reached the
+/// drive.
+fn is_blank(head: &[u8]) -> bool {
+    head.len() == HEADER_LEN && head.iter().all(|&b| b == 0)
+}
+
+const HEADER_LEN: usize = HEADER_BYTES as usize;
 
 /// Parses the header of [path] as a canonical uncompressed-PCM WAV (`RIFF` /
 /// `WAVE` / 16-byte `fmt ` / `data`, the exact layout the recording engine
@@ -530,7 +569,6 @@ pub fn probe_wav(path: &Path) -> io::Result<Option<WavProbe>> {
 
 /// [`probe_wav`] through any [`ProbeSource`].
 pub fn probe_wav_from(file: &(impl ProbeSource + ?Sized)) -> io::Result<Option<WavProbe>> {
-    const HEADER_LEN: usize = WAV_HEADER_BYTES as usize;
     let length = match file.length() {
         Ok(l) => l,
         // Vanished between the directory listing and here: nothing to

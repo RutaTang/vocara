@@ -38,6 +38,7 @@ use iced::{
 
 use super::animated::{animated_container, Decoration};
 use super::controls::with_reset_hint;
+use super::each::each;
 use super::gesture::{tap_time, Gesture, PanDoubleTap};
 use super::material_tooltip::material_tooltip;
 use super::studio_text::{self, studio_text};
@@ -164,7 +165,7 @@ impl<'a, M: Clone + 'a> From<StudioPanKnob<'a, M>> for Element<'a, M> {
                 match event {
                     Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                         if let Some(p) = cursor.position_over(bounds) {
-                            state.gesture.press(p, now);
+                            state.gesture.press_on_value(p, now);
                             shell.capture_event();
                         }
                     }
@@ -330,7 +331,7 @@ pub fn studio_fader<'a, M: Clone + 'a>(
     })
     .width(Length::Fill)
     .height(FADER_HEIGHT);
-    material_tooltip(fader, with_reset_hint(FADER_TIP), 6.0).into()
+    material_tooltip(each(fader), with_reset_hint(FADER_TIP), 6.0).into()
 }
 
 /// A level fader's tooltip's first line (the track headers', the mixer's).
@@ -352,7 +353,7 @@ pub fn fader_knob_x(value: f64, width: f32) -> f32 {
     (value as f32 * width).clamp(knob / 2.0, (width - knob / 2.0).max(knob / 2.0))
 }
 
-impl<M: Clone> canvas::Program<M> for Fader<'_, M> {
+impl<M: Clone> canvas::Program<Vec<M>> for Fader<'_, M> {
     type State = super::controls::SliderGrip;
 
     fn update(
@@ -361,9 +362,10 @@ impl<M: Clone> canvas::Program<M> for Fader<'_, M> {
         event: &canvas::Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
-    ) -> Option<canvas::Action<M>> {
+    ) -> Option<canvas::Action<Vec<M>>> {
         let width = bounds.width;
-        let set = |x: f32| (self.on_changed)(fader_value_at(x, width));
+        let set =
+            |x: f32| canvas::Action::publish(vec![(self.on_changed)(fader_value_at(x, width))]);
         match event {
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let p = cursor.position_over(bounds)?;
@@ -375,24 +377,24 @@ impl<M: Clone> canvas::Program<M> for Fader<'_, M> {
                     fader_knob_x(self.value, width),
                     self.value as f32 * width,
                     super::controls::KNOB_SMALL / 2.0 + super::controls::KNOB_GRAB_SLACK,
-                    Some(FADER_UNITY as f32 * width),
                 );
                 Some(match pressed {
-                    Some(x) => canvas::Action::publish(set(x)).and_capture(),
+                    Some(x) => set(x).and_capture(),
                     None => canvas::Action::capture(),
                 })
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { position }) if state.is_held() => {
-                state
-                    .moved(*position, position.x - bounds.x)
-                    .map(|x| canvas::Action::publish(set(x)))
+                state.moved(*position, position.x - bounds.x).map(set)
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                let changed = state.release()?;
-                Some(if changed {
-                    canvas::Action::publish(self.on_change_end.clone())
-                } else {
+                let reset = (self.on_changed)(FADER_UNITY);
+                let messages = state
+                    .release()?
+                    .messages(Some(reset), self.on_change_end.clone());
+                Some(if messages.is_empty() {
                     canvas::Action::capture()
+                } else {
+                    canvas::Action::publish(messages)
                 })
             }
             _ => None,
@@ -1000,6 +1002,20 @@ mod tests {
         );
     }
 
+    // A double click is on one spot: taps 10 px apart re-center nothing.
+    #[test]
+    fn two_taps_apart_leave_the_knob_alone() {
+        use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick, unhurried_tick};
+        for on in [7.0, 10.0] {
+            let mut ui = simulator(knob_at(0.7));
+            ui.point_at(Point::new(507.0, 384.0));
+            let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+            ui.point_at(Point::new(507.0 + on, 384.0));
+            let _ = handled_at(unhurried_tick(), || ui.simulate([press(), release()]));
+            assert!(ui.into_messages().next().is_none(), "{on} px apart");
+        }
+    }
+
     // On a busy frame both clicks of a double click are handled in one
     // update, at one time: the 40 ms Flutter keeps between a double tap's
     // presses threw it away, and the knob was not re-centred.
@@ -1185,23 +1201,44 @@ mod tests {
     }
 
     /// Two quick clicks along the fader, meant for two levels, put it back
-    /// at 0 dB where they came within 100 px and 300 ms.
+    /// at 0 dB, its loudest, where they came within 100 px and 300 ms, then
+    /// within 24 px and a double click's interval: the second corrects the
+    /// first, close by.
     #[test]
     fn two_quick_clicks_apart_on_the_fader_set_two_levels() {
         use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick, unhurried_tick};
-        for second_at in [tick, unhurried_tick] {
-            let mut ui = simulator(fader());
-            ui.point_at(Point::new(40.0, 8.0));
-            let _ = handled_at(tick(), || ui.simulate([press(), release()]));
-            ui.point_at(Point::new(70.0, 8.0));
-            let _ = handled_at(second_at(), || ui.simulate([press(), release()]));
-            let set: Vec<_> = ui.into_messages().collect();
-            assert!(
-                matches!(set[..], [Msg::Level(a), Msg::End, Msg::Level(b), Msg::End]
-                    if a < b && b < 0.5),
-                "{set:?}"
-            );
+        for on in [7.0, 12.0, 18.0, 23.0, 30.0] {
+            for second_at in [tick, unhurried_tick] {
+                let mut ui = simulator(fader());
+                ui.point_at(Point::new(40.0, 8.0));
+                let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+                ui.point_at(Point::new(40.0 + on, 8.0));
+                let _ = handled_at(second_at(), || ui.simulate([press(), release()]));
+                let set: Vec<_> = ui.into_messages().collect();
+                assert!(
+                    matches!(set[..], [Msg::Level(a), Msg::End, Msg::Level(b), Msg::End]
+                        if a < b && b < 0.5),
+                    "{on} px on: {set:?}"
+                );
+            }
         }
+    }
+
+    /// A click on the fader's knob, then a drag of it, put it at 0 dB and
+    /// went on from there: the drag is from where it is.
+    #[test]
+    fn a_click_on_the_faders_knob_then_a_drag_moves_it_from_where_it_is() {
+        use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick, unhurried_tick};
+        let mut ui = simulator(fader());
+        ui.point_at(Point::new(100.0, 8.0));
+        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+        let _ = handled_at(unhurried_tick(), || {
+            ui.simulate([press(), move_to(80.0, 8.0), release()])
+        });
+        assert_eq!(
+            ui.into_messages().collect::<Vec<_>>(),
+            vec![Msg::Level(0.4), Msg::End]
+        );
     }
 
     #[test]

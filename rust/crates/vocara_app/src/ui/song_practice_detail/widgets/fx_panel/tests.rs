@@ -883,6 +883,33 @@ fn a_press_on_an_fx_sliders_knob_holds_it_and_a_double_click_resets_it() {
         CompSettings::DEFAULT.threshold_db
     );
     assert_eq!(commits(&messages), 1);
+    // Two clicks 10 px apart are two values, and a click then a drag of the
+    // knob is that drag.
+    let mut ui = simulator(SIZE, view(track(Some(&fx))));
+    let double_at = |ui: &mut iced_test::Simulator<'_, Message>, from: Point, to: Point| {
+        ui.point_at(from);
+        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+        ui.point_at(to);
+        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+    };
+    let off = Point::new(knob.x + 30.0, knob.y);
+    double_at(&mut ui, off, Point::new(off.x + 10.0, off.y));
+    let messages: Vec<_> = ui.into_messages().collect();
+    let edits = track_edits(&messages);
+    assert_eq!(edits.len(), 2, "{messages:?}");
+    let apart = edits[1].comp.threshold_db - edits[0].comp.threshold_db;
+    let px = 48.0 / f64::from(width - KNOB);
+    assert!((apart - 10.0 * px).abs() < 1e-3, "{apart}");
+    let mut ui = simulator(SIZE, view(track(Some(&fx))));
+    ui.point_at(knob);
+    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+    let to = Point::new(knob.x + 10.0, knob.y);
+    let _ = handled_at(tick(), || ui.simulate([press(), move_to(to), release()]));
+    let messages: Vec<_> = ui.into_messages().collect();
+    let edits = track_edits(&messages);
+    assert_eq!(edits.len(), 1, "{messages:?}");
+    assert!((edits[0].comp.threshold_db - expected).abs() < 1e-3);
+    assert_eq!(commits(&messages), 1);
 }
 
 #[test]
