@@ -126,6 +126,8 @@ mod font;
 pub use self::layout::*;
 mod layout;
 
+pub mod letters;
+
 pub use self::line_ending::*;
 mod line_ending;
 

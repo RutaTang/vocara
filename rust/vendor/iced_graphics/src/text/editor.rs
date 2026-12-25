@@ -6,9 +6,8 @@ use crate::core::text::highlighter::{self, Highlighter};
 use crate::core::text::{LineHeight, Wrapping};
 use crate::core::{Font, Pixels, Point, Rectangle, Size};
 use crate::text;
-use crate::text::letters;
 
-use cosmic_text::Edit as _;
+use cosmic_text::{Edit as _, letters};
 
 use std::borrow::Cow;
 use std::fmt;
@@ -36,6 +35,23 @@ impl Editor {
     /// Returns the buffer of the [`Editor`].
     pub fn buffer(&self) -> &cosmic_text::Buffer {
         buffer_from_editor(&self.internal().editor)
+    }
+
+    /// vocara: which row of its wrapped line the caret stands on, for what
+    /// the app draws and scrolls itself. [`Cursor`] does not tell the end of
+    /// a row from the start of the next, which can be the same place in the
+    /// text.
+    ///
+    /// [`Cursor`]: editor::Cursor
+    pub fn caret_row(&self) -> usize {
+        let editor = &self.internal().editor;
+        let cursor = editor.cursor();
+
+        buffer_from_editor(editor)
+            .lines
+            .get(cursor.line)
+            .and_then(|line| line.layout_opt())
+            .map_or(0, |layout| letters::row(layout, cursor))
     }
 
     /// Creates a [`Weak`] reference to the [`Editor`].
@@ -215,67 +231,21 @@ impl editor::Editor for Editor {
                 let layout =
                     line.layout_opt().expect("Line layout should be cached");
 
-                let mut lines = layout.iter().enumerate();
-
-                // vocara: the end of a row, which is not at its width
-                // where words read from the right are in it.
-                let row_end = |row: &cosmic_text::LayoutLine| {
+                // vocara: by the same row as the caret goes up and down
+                // from ([`letters::row`]), and where its letters stand in
+                // a row with words read from the right.
+                let visual_line = letters::row(layout, cursor);
+                let offset = layout.get(visual_line).map_or(0.0, |row| {
                     if letters::turns(&row.glyphs) {
-                        letters::edge(line.text(), &row.glyphs, usize::MAX)
+                        letters::edge(line.text(), &row.glyphs, cursor.index)
                     } else {
-                        row.w
+                        row.glyphs
+                            .iter()
+                            .take_while(|glyph| cursor.index > glyph.start)
+                            .map(|glyph| glyph.w)
+                            .sum()
                     }
-                };
-                let text = line.text();
-
-                let (visual_line, offset) = lines
-                    .find_map(|(i, line)| {
-                        let std::ops::Range { start, end } =
-                            letters::bytes(&line.glyphs);
-
-                        let is_cursor_before_start = start > cursor.index;
-
-                        let is_cursor_before_end = match cursor.affinity {
-                            cosmic_text::Affinity::Before => {
-                                cursor.index <= end
-                            }
-                            cosmic_text::Affinity::After => cursor.index < end,
-                        };
-
-                        if is_cursor_before_start {
-                            // Sometimes, the glyph we are looking for is right
-                            // between lines. This can happen when a line wraps
-                            // on a space.
-                            // In that case, we can assume the cursor is at the
-                            // end of the previous line.
-                            // i is guaranteed to be > 0 because `start` is always
-                            // 0 for the first line, so there is no way for the
-                            // cursor to be before it.
-                            Some((i - 1, row_end(&layout[i - 1])))
-                        } else if is_cursor_before_end
-                            && letters::turns(&line.glyphs)
-                        {
-                            let offset =
-                                letters::edge(text, &line.glyphs, cursor.index);
-
-                            Some((i, offset))
-                        } else if is_cursor_before_end {
-                            let offset = line
-                                .glyphs
-                                .iter()
-                                .take_while(|glyph| cursor.index > glyph.start)
-                                .map(|glyph| glyph.w)
-                                .sum();
-
-                            Some((i, offset))
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or((
-                        layout.len().saturating_sub(1),
-                        layout.last().map(row_end).unwrap_or(0.0),
-                    ));
+                });
 
                 Selection::Caret(Point::new(
                     offset,
@@ -340,6 +310,30 @@ impl editor::Editor for Editor {
                             | Motion::End
                             | Motion::DocumentStart
                             | Motion::DocumentEnd => {
+                                editor.action(
+                                    font_system.raw(),
+                                    cosmic_text::Action::Motion(to_motion(
+                                        motion,
+                                    )),
+                                );
+                            }
+                            // vocara: a row up from the selection's start and
+                            // down from its end, as in a macOS text view.
+                            // Put there again, the cursor would forget the
+                            // way up or down it is on.
+                            Motion::Up
+                            | Motion::Down
+                            | Motion::PageUp
+                            | Motion::PageDown => {
+                                let from = match motion.direction() {
+                                    Direction::Left => start,
+                                    Direction::Right => end,
+                                };
+
+                                if editor.cursor() != from {
+                                    editor.set_cursor(from);
+                                }
+
                                 editor.action(
                                     font_system.raw(),
                                     cosmic_text::Action::Motion(to_motion(

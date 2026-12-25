@@ -13,9 +13,9 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::Color;
 
 use crate::{
-    Affinity, Align, Attrs, AttrsList, BidiParagraphs, BorrowedWithFontSystem, BufferLine, Cursor,
-    FontSystem, LayoutCursor, LayoutGlyph, LayoutLine, LineEnding, LineIter, Motion, Scroll,
-    ShapeLine, Shaping, Wrap,
+    letters, Affinity, Align, Attrs, AttrsList, BidiParagraphs, BorrowedWithFontSystem, BufferLine,
+    Cursor, FontSystem, LayoutCursor, LayoutGlyph, LayoutLine, LineEnding, LineIter, Motion,
+    Scroll, ShapeLine, Shaping, Wrap,
 };
 
 /// A line of visible text for rendering
@@ -92,17 +92,6 @@ impl LayoutRun<'_> {
             Cursor::new_with_affinity(self.line_i, glyph.end, Affinity::Before)
         }
     }
-}
-
-/// vocara: the index of the first letter that `glyphs`, a row of a line,
-/// show, and the one after their last. Upstream took the row to start with
-/// its first glyph and to end with its last, which holds no more once words
-/// read from the left and from the right stand in it: `End` in "Hello שיר"
-/// went after the first letter of the last word, the last to be seen.
-fn ends(glyphs: &[LayoutGlyph]) -> (usize, usize) {
-    let first = glyphs.iter().map(|glyph| glyph.start).min();
-    let last = glyphs.iter().map(|glyph| glyph.end).max();
-    (first.unwrap_or(0), last.unwrap_or(0))
 }
 
 /// An iterator of visible text lines, see [`LayoutRun`]
@@ -559,9 +548,27 @@ impl Buffer {
             }
         }
 
-        // Fall back to start of line
-        //TODO: should this be the end of the line?
-        Some(LayoutCursor::new(cursor.line, 0, 0))
+        // vocara: a cursor at no glyph's edge is inside one that shows
+        // several letters (the Arabic "لا"), or between two rows. It fell
+        // to the line's start: `End` went to the end of the first row.
+        let row = letters::row(layout, cursor);
+        let glyph = layout.get(row).and_then(|row| {
+            let mut glyphs = row.glyphs.iter();
+            glyphs.position(|glyph| (glyph.start..glyph.end).contains(&cursor.index))
+        });
+        Some(LayoutCursor::new(cursor.line, row, glyph.unwrap_or(0)))
+    }
+
+    /// vocara: the text of the line `line_i`, its rows, laid out if they
+    /// were not, and whether it reads from the right.
+    fn rows(
+        &mut self,
+        font_system: &mut FontSystem,
+        line_i: usize,
+    ) -> Option<(&str, &[LayoutLine], bool)> {
+        self.line_layout(font_system, line_i)?;
+        let line = self.lines.get(line_i)?;
+        Some((line.text(), line.layout_opt()?, line.shape_opt()?.rtl))
     }
 
     /// Shape the provided line index and return the result
@@ -1006,10 +1013,13 @@ impl Buffer {
 
                 let mut new_cursor = Cursor::new(run.line_i, 0);
 
-                let (first, last) = ends(run.glyphs);
+                // vocara: the row's first and last letter, which its first
+                // and last glyph need not show: it may have words read from
+                // the left and from the right.
+                let ends = letters::bytes(run.glyphs);
                 match run.glyphs.get(new_cursor_glyph) {
                     Some(_) if before_the_first => {
-                        new_cursor.index = first;
+                        new_cursor.index = ends.start;
                         new_cursor.affinity = new_cursor_affinity;
                     }
                     Some(glyph) => {
@@ -1020,7 +1030,7 @@ impl Buffer {
                     None => {
                         if !run.glyphs.is_empty() {
                             // Position at end of line
-                            new_cursor.index = last;
+                            new_cursor.index = ends.end;
                             new_cursor.affinity = Affinity::Before;
                         }
                     }
@@ -1031,7 +1041,7 @@ impl Buffer {
                 break;
             } else if runs.peek().is_none() && y > run.line_y {
                 // vocara: after its last letter, as past its end.
-                let (_, last) = ends(run.glyphs);
+                let last = letters::bytes(run.glyphs).end;
                 new_cursor_opt = Some(Cursor::new(run.line_i, last));
             }
         }
@@ -1047,9 +1057,9 @@ impl Buffer {
         &mut self,
         font_system: &mut FontSystem,
         mut cursor: Cursor,
-        mut cursor_x_opt: Option<i32>,
+        mut cursor_x_opt: Option<f32>,
         motion: Motion,
-    ) -> Option<(Cursor, Option<i32>)> {
+    ) -> Option<(Cursor, Option<f32>)> {
         match motion {
             Motion::LayoutCursor(layout_cursor) => {
                 let layout = self.line_layout(font_system, layout_cursor.line)?;
@@ -1066,12 +1076,12 @@ impl Buffer {
 
                 // vocara: before the first and after the last letter of the
                 // row (`Home`, `End`), whichever glyphs show them.
-                let (first, last) = ends(&layout_line.glyphs);
+                let ends = letters::bytes(&layout_line.glyphs);
                 let (new_index, new_affinity) = match layout_line.glyphs.get(layout_cursor.glyph) {
                     _ if layout_line.glyphs.is_empty() => (0, Affinity::After),
-                    Some(_) if layout_cursor.glyph == 0 => (first, Affinity::After),
+                    Some(_) if layout_cursor.glyph == 0 => (ends.start, Affinity::After),
                     Some(glyph) => (glyph.start, Affinity::After),
-                    None => (last, Affinity::Before),
+                    None => (ends.end, Affinity::Before),
                 };
 
                 if cursor.line != layout_cursor.line
@@ -1158,61 +1168,42 @@ impl Buffer {
                     }
                 }
             }
-            Motion::Up => {
-                let mut layout_cursor = self.layout_cursor(font_system, cursor)?;
-
-                if cursor_x_opt.is_none() {
-                    cursor_x_opt = Some(
-                        layout_cursor.glyph as i32, //TODO: glyph x position
-                    );
-                }
-
-                if layout_cursor.layout > 0 {
-                    layout_cursor.layout -= 1;
-                } else if layout_cursor.line > 0 {
-                    layout_cursor.line -= 1;
-                    layout_cursor.layout = usize::MAX;
-                }
-
-                if let Some(cursor_x) = cursor_x_opt {
-                    layout_cursor.glyph = cursor_x as usize; //TODO: glyph x position
-                }
-
-                (cursor, cursor_x_opt) = self.cursor_motion(
-                    font_system,
-                    cursor,
-                    cursor_x_opt,
-                    Motion::LayoutCursor(layout_cursor),
-                )?;
-            }
-            Motion::Down => {
-                let mut layout_cursor = self.layout_cursor(font_system, cursor)?;
-
-                let layout_len = self.line_layout(font_system, layout_cursor.line)?.len();
-
-                if cursor_x_opt.is_none() {
-                    cursor_x_opt = Some(
-                        layout_cursor.glyph as i32, //TODO: glyph x position
-                    );
-                }
-
-                if layout_cursor.layout + 1 < layout_len {
-                    layout_cursor.layout += 1;
-                } else if layout_cursor.line + 1 < self.lines.len() {
-                    layout_cursor.line += 1;
-                    layout_cursor.layout = 0;
-                }
-
-                if let Some(cursor_x) = cursor_x_opt {
-                    layout_cursor.glyph = cursor_x as usize; //TODO: glyph x position
-                }
-
-                (cursor, cursor_x_opt) = self.cursor_motion(
-                    font_system,
-                    cursor,
-                    cursor_x_opt,
-                    Motion::LayoutCursor(layout_cursor),
-                )?;
+            // vocara: to the place of the row above or below that is
+            // nearest to where the caret stands, or stood as the first of
+            // several such moves began (`cursor_x_opt`), and past the
+            // text's first and last row to its start and its end, as in a
+            // macOS text view. Upstream counted glyphs: below "iiii|" the
+            // caret stood after four letters, in "WWWW" three times as far
+            // to the right.
+            Motion::Up | Motion::Down => {
+                let up = motion == Motion::Up;
+                let last_line = self.lines.len().saturating_sub(1);
+                let (text, rows, _) = self.rows(font_system, cursor.line)?;
+                let row = letters::row(rows, cursor);
+                let x = match cursor_x_opt {
+                    Some(x) => x,
+                    None => letters::edge(text, &rows.get(row)?.glyphs, cursor.index),
+                };
+                let to = if up && row > 0 {
+                    Some((cursor.line, row - 1))
+                } else if up {
+                    cursor.line.checked_sub(1).map(|line| (line, usize::MAX))
+                } else if row + 1 < rows.len() {
+                    Some((cursor.line, row + 1))
+                } else {
+                    (cursor.line < last_line).then_some((cursor.line + 1, 0))
+                };
+                cursor = match to {
+                    Some((line, row)) => {
+                        let (text, rows, rtl) = self.rows(font_system, line)?;
+                        let row = rows.get(row).or_else(|| rows.last())?;
+                        let (index, affinity) = letters::nearest(text, &row.glyphs, rtl, x);
+                        Cursor::new_with_affinity(line, index, affinity)
+                    }
+                    None if up => Cursor::new(cursor.line, 0),
+                    None => Cursor::new(cursor.line, text.len()),
+                };
+                cursor_x_opt = Some(x);
             }
             Motion::Home => {
                 let mut layout_cursor = self.layout_cursor(font_system, cursor)?;
@@ -1546,9 +1537,9 @@ impl BorrowedWithFontSystem<'_, Buffer> {
     pub fn cursor_motion(
         &mut self,
         cursor: Cursor,
-        cursor_x_opt: Option<i32>,
+        cursor_x_opt: Option<f32>,
         motion: Motion,
-    ) -> Option<(Cursor, Option<i32>)> {
+    ) -> Option<(Cursor, Option<f32>)> {
         self.inner
             .cursor_motion(self.font_system, cursor, cursor_x_opt, motion)
     }

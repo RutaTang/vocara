@@ -23,7 +23,7 @@ use crate::{
 pub struct Editor<'buffer> {
     buffer_ref: BufferRef<'buffer>,
     cursor: Cursor,
-    cursor_x_opt: Option<i32>,
+    cursor_x_opt: Option<f32>,
     selection: Selection,
     cursor_moved: bool,
     auto_indent: bool,
@@ -243,6 +243,7 @@ impl<'buffer> Edit<'buffer> for Editor<'buffer> {
     }
 
     fn set_cursor(&mut self, cursor: Cursor) {
+        self.cursor_x_opt = None;
         if self.cursor != cursor {
             self.cursor = cursor;
             self.cursor_moved = true;
@@ -574,6 +575,12 @@ impl<'buffer> Edit<'buffer> for Editor<'buffer> {
 
     fn action(&mut self, font_system: &mut FontSystem, action: Action) {
         let old_cursor = self.cursor;
+
+        // vocara: a click and an edit end a run of moves up and down, as any
+        // other move does ([`Buffer::cursor_motion`]).
+        if !matches!(action, Action::Motion(_) | Action::Scroll { .. }) {
+            self.cursor_x_opt = None;
+        }
 
         match action {
             Action::Motion(motion) => {

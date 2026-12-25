@@ -38,7 +38,6 @@ use std::sync::Arc;
 
 use iced::advanced::clipboard::{self, Clipboard};
 use iced::advanced::graphics::text::cosmic_text::{self, Affinity, Buffer, LayoutLine, LineBox};
-use iced::advanced::graphics::text::letters;
 use iced::advanced::input_method::{self, InputMethod};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::mouse;
@@ -246,9 +245,7 @@ impl<'a, Message> TextEditor<'a, Message> {
             // out a line the selection covers none of, so a selection
             // ending at a line's start was shown by the line above, and
             // one of line breaks alone by the field's first line.
-            Selection::Range(_) => {
-                line_of(&internal.editor, internal.editor.cursor().position).unwrap_or((0.0, line))
-            }
+            Selection::Range(_) => caret_box(&internal.editor).unwrap_or((0.0, line)),
         };
         Some(Rectangle {
             y: text_bounds.y + top,
@@ -934,28 +931,17 @@ fn line_box(buffer: &Buffer, line: &LayoutLine) -> LineBox {
     line.line_box(buffer.metrics().line_height, buffer.is_empty_paragraph())
 }
 
-/// Which of a line's visual lines `layout` the text position `column` (a
-/// byte) lies on: the last that starts at or before it (at a wrap, the
-/// line it starts).
-fn visual_line(layout: &[LayoutLine], column: usize) -> usize {
-    layout
-        .iter()
-        .rposition(|line| letters::bytes(&line.glyphs).start <= column)
-        .unwrap_or(0)
-}
-
 /// The right end of the letters of the visual line of `editor` its caret
-/// lies on ([`visual_line`]): its width, or, on a line read from the right,
-/// the right end of what the text wraps in. 0 where the line is not laid
-/// out, and has no caret.
+/// lies on: its width, or, on a line read from the right, the right end of
+/// what the text wraps in. 0 where the line is not laid out, and has no
+/// caret.
 fn caret_line_end(editor: &RendererEditor) -> f32 {
-    let position = editor.cursor().position;
     editor
         .buffer()
         .lines
-        .get(position.line)
+        .get(editor.cursor().position.line)
         .and_then(cosmic_text::BufferLine::layout_opt)
-        .and_then(|layout| layout.get(visual_line(layout, position.column)))
+        .and_then(|layout| layout.get(editor.caret_row()))
         .map_or(0.0, |line| {
             let ends = line.glyphs.iter().map(|glyph| glyph.x + glyph.w);
             ends.fold(line.w, f32::max)
@@ -963,13 +949,14 @@ fn caret_line_end(editor: &RendererEditor) -> f32 {
 }
 
 /// The top (from the text box's) and the height of the visual line of
-/// `editor` that `position` lies on ([`visual_line`]), where the buffer
-/// lays it out, as [`selection`] puts iced's lines: `None` when its line
-/// is not laid out.
-fn line_of(editor: &RendererEditor, position: Position) -> Option<(f32, f32)> {
+/// `editor` that its caret, or its selection's moving end, lies on, where
+/// the buffer lays it out, as [`selection`] puts iced's lines: `None` when
+/// its line is not laid out.
+fn caret_box(editor: &RendererEditor) -> Option<(f32, f32)> {
     let buffer = editor.buffer();
-    let layout = buffer.lines.get(position.line)?.layout_opt()?;
-    let visual = visual_line(layout, position.column);
+    let line = editor.cursor().position.line;
+    let layout = buffer.lines.get(line)?.layout_opt()?;
+    let visual = editor.caret_row();
     let at = layout.get(visual)?;
     let tall =
         |lines: &[LayoutLine]| -> f32 { lines.iter().map(|v| line_box(buffer, v).height).sum() };
@@ -984,10 +971,10 @@ fn line_of(editor: &RendererEditor, position: Position) -> Option<(f32, f32)> {
     };
     let scroll = buffer.scroll();
     let from = scroll.line.min(buffer.lines.len());
-    let above = if position.line >= from {
-        laid_out(&buffer.lines[from..position.line])
+    let above = if line >= from {
+        laid_out(&buffer.lines[from..line])
     } else {
-        -laid_out(&buffer.lines[position.line..from])
+        -laid_out(&buffer.lines[line..from])
     };
     Some((
         above + tall(&layout[..visual]) - scroll.vertical,
@@ -1278,40 +1265,6 @@ impl Content {
     /// The selected text, if any.
     pub fn selection(&self) -> Option<String> {
         self.0.borrow().editor.copy()
-    }
-
-    /// `motion` from the caret as a macOS text view takes it: Up on the
-    /// first visual line goes to the start of the text and Down on the last
-    /// to its end (cosmic-text's leave the caret on that line). Shift
-    /// extends the selection the same way. Any other motion is itself.
-    fn past_the_edge(&self, motion: Motion) -> Motion {
-        let (up, to) = match motion {
-            Motion::Up => (true, Motion::DocumentStart),
-            Motion::Down => (false, Motion::DocumentEnd),
-            other => return other,
-        };
-        let internal = self.0.borrow();
-        let position = internal.editor.cursor().position;
-        let buffer = internal.editor.buffer();
-        let Some(layout) = buffer
-            .lines
-            .get(position.line)
-            .and_then(cosmic_text::BufferLine::layout_opt)
-        else {
-            return motion;
-        };
-        // The visual line the caret is on.
-        let visual = visual_line(layout, position.column);
-        let at_edge = if up {
-            position.line == 0 && visual == 0
-        } else {
-            position.line + 1 >= buffer.lines.len() && visual + 1 >= layout.len()
-        };
-        if at_edge {
-            to
-        } else {
-            motion
-        }
     }
 
     /// Whether its caret is on a line read from the right (Arabic,
@@ -1619,9 +1572,9 @@ impl State {
         }
     }
 
-    /// Moves the caret or the selection by the action `of` makes of the
-    /// content it acts on: `content`'s, through `sink`; or, while an
-    /// undo's or a redo's text waits, the caret it puts back. Published, a
+    /// Moves the caret or the selection by `action`: `content`'s, through
+    /// `sink`; or, while an undo's or a redo's text waits, the caret it
+    /// puts back. Published, a
     /// ⌘A or a ⌥← in the frame of a ⌘Z moved the owner's caret before the
     /// undo's was put back over it, and was lost.
     ///
@@ -1633,16 +1586,15 @@ impl State {
         &mut self,
         content: &Content,
         lay_out: &dyn Fn(&Content),
-        of: impl FnOnce(&Content) -> Action,
+        action: Action,
         sink: Sink<'_, Message>,
         shell: &mut Shell<'_, Message>,
     ) {
         let Some(mut scratch) = self.waiting() else {
-            self.act(content, of(content), sink, shell);
+            self.act(content, action, sink, shell);
             return;
         };
         lay_out(&scratch);
-        let action = of(&scratch);
         scratch.perform(action);
         if let Some(waiting) = &mut self.restore {
             waiting.cursor = scratch.cursor();
@@ -2471,35 +2423,23 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                             // back, if one waits (`State::select`).
                             Binding::Move(motion) => {
                                 state.schedule(false);
-                                state.select(
-                                    content,
-                                    lay_out,
-                                    |content| Action::Move(content.past_the_edge(motion)),
-                                    sink,
-                                    shell,
-                                );
+                                state.select(content, lay_out, Action::Move(motion), sink, shell);
                             }
                             Binding::Select(motion) => {
                                 state.schedule(false);
-                                state.select(
-                                    content,
-                                    lay_out,
-                                    |content| Action::Select(content.past_the_edge(motion)),
-                                    sink,
-                                    shell,
-                                );
+                                state.select(content, lay_out, Action::Select(motion), sink, shell);
                             }
                             Binding::SelectWord => {
                                 state.schedule(false);
-                                state.select(content, lay_out, |_| Action::SelectWord, sink, shell);
+                                state.select(content, lay_out, Action::SelectWord, sink, shell);
                             }
                             Binding::SelectLine => {
                                 state.schedule(false);
-                                state.select(content, lay_out, |_| Action::SelectLine, sink, shell);
+                                state.select(content, lay_out, Action::SelectLine, sink, shell);
                             }
                             Binding::SelectAll => {
                                 state.schedule(false);
-                                state.select(content, lay_out, |_| Action::SelectAll, sink, shell);
+                                state.select(content, lay_out, Action::SelectAll, sink, shell);
                             }
                             Binding::Insert(c) => {
                                 edit(state, shell, Edit::Insert(c), Kind::Typing);
