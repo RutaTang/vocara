@@ -258,7 +258,7 @@ fn a_damaged_library_empties_no_trash_and_keeps_what_is_staged_until_it_is_resto
     let named_again = root.join("trash").join(format!("2000-{name}"));
     fs::rename(thrown_away, &named_again).unwrap();
     let backup = root.join(SafeMigrator::BAK_NAME);
-    write(&backup, b"backup");
+    write(&backup, &library.healthy);
     let take = root.join("audio").join(song).join("take.wav");
     let deleted = library.deleted.clone();
     let mut files = vec![leftover, trashed, named_again, backup, deleted];
@@ -297,6 +297,42 @@ fn a_damaged_library_takes_nothing_out_of_the_trash() {
     library.replace(&library.healthy);
     drop(boot(library.root()));
     assert!(audio.exists() && !entry.exists());
+}
+
+// A table whose first page is another's empty one reads as empty, and its copy
+// in a migration is sound: with every clip gone, all the audio went.
+#[test]
+fn a_library_migrated_from_a_damaged_one_moves_no_audio() {
+    let library = Library::new();
+    let first_page = |table: &str| {
+        let sql = "SELECT CAST(rootpage AS TEXT) FROM sqlite_schema WHERE name";
+        let number = library.read(&format!("{sql} = '{table}'"));
+        (number.parse::<usize>().unwrap() - 1) * library.page_size
+    };
+    let (of_clips, empty) = (first_page("clips"), first_page("technique_markers"));
+    let as_of_version_1 = || {
+        let db = Connection::open(db_path(library.root())).unwrap();
+        db.execute_batch(
+            "DROP TABLE sync_state; DROP TABLE sync_quarantine; DROP TABLE asset_sync; \
+             PRAGMA user_version = 1",
+        )
+        .unwrap();
+    };
+    library.damage(of_clips, &library.healthy[empty..empty + library.page_size]);
+    as_of_version_1();
+    let backup = library.root().join(SafeMigrator::BAK_NAME);
+    for boot in ["first", "second"] {
+        assert!(library.boot_leaves_everything(), "the {boot} boot");
+        assert!(backup.exists());
+    }
+
+    fs::remove_file(&backup).unwrap();
+    library.replace(&library.healthy);
+    as_of_version_1();
+    drop(boot(library.root()));
+    assert!(!backup.exists());
+    assert!(library.in_use.iter().all(|f| f.exists()));
+    assert!(!library.deleted.exists());
 }
 
 // A repair takes a clip whose track is gone for a leftover, and the audio

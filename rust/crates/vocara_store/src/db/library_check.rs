@@ -1,10 +1,12 @@
 //! Whether the library can be trusted to say which files are in use.
 
 use std::cell::OnceCell;
+use std::path::Path;
 
 use rusqlite::Connection;
 use vocara_model::diagnostics::DiagnosticsLog;
 
+use super::safe_migrator::SafeMigrator;
 use super::schema::{AppDatabase, SYNCED_TABLES};
 use crate::error::{Error, Result};
 
@@ -40,7 +42,8 @@ impl<'a> LibraryCheck<'a> {
         let damage = self.damage.get_or_init(|| {
             let read = self.db.with_conn(|c| {
                 check_tables(c, SYNCED_TABLES)?;
-                check_tables(c, BOOKKEEPING_TABLES)
+                check_tables(c, BOOKKEEPING_TABLES)?;
+                check_origin(c)
             });
             let damage = match read.err()? {
                 Error::Damaged(damage) => damage,
@@ -59,6 +62,25 @@ impl<'a> LibraryCheck<'a> {
     }
 }
 
+/// Fails when the library was migrated from a damaged file. A migration works
+/// on a copy of what can be read: where a damaged table reads as empty, the
+/// copy is sound and without its rows. The file as it was is still there to
+/// tell, as the boot discards it only once this has passed.
+fn check_origin(conn: &Connection) -> Result<()> {
+    let origin = conn.path().map(Path::new);
+    let origin = origin.map(|library| library.with_file_name(SafeMigrator::BAK_NAME));
+    let Some(origin) = origin.filter(|origin| origin.is_file()) else {
+        return Ok(());
+    };
+    // Not read-only, which leaves SQLite's two files beside it.
+    let origin = Connection::open(origin)?;
+    let tables: Vec<String> = origin
+        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    check_tables(&origin, &tables)
+}
+
 /// Fails when one of [tables] is damaged, saying what SQLite found first.
 ///
 /// `integrity_check`, not `quick_check`: only the former holds each row
@@ -66,8 +88,9 @@ impl<'a> LibraryCheck<'a> {
 /// from the sweeps, the latter reported 6 and the former 75; the foreign keys,
 /// which every connection enforces, the other 24, a clip whose asset's id
 /// changed. Nothing reported holds what the user wrote.
-pub(crate) fn check_tables(conn: &Connection, tables: &[&str]) -> Result<()> {
+fn check_tables(conn: &Connection, tables: &[impl AsRef<str>]) -> Result<()> {
     for table in tables {
+        let table = table.as_ref();
         let sql = format!("PRAGMA integrity_check(\"{table}\")");
         let found: String = conn.query_row(&sql, [], |r| r.get(0))?;
         if found != "ok" {
