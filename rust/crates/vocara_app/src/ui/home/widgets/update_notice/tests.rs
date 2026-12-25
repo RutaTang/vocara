@@ -380,6 +380,48 @@ fn open_download_page_opens_the_release_url_and_keeps_the_dialog() {
     );
 }
 
+/// Return presses the dialog's highlighted button, whichever it is, with the
+/// URL's text selected too, and nothing while that button is disabled. Only
+/// clicks did, and the button looked the default all the same.
+#[test]
+fn return_presses_the_dialogs_highlighted_button() {
+    use iced::keyboard::{key::Named, Key};
+    let pressed = |dialog: &UpdateDownloadDialog| {
+        dialog_messages(dialog, |ui| {
+            let _ = ui.tap_key(Key::Named(Named::Enter));
+        })
+    };
+    let page = UpdateDownloadDialog::new(release(None), unavailable());
+    assert_eq!(pressed(&page), [DialogMessage::Confirm], "the page");
+    let selected = dialog_messages(&page, |ui| {
+        ui.click("https://github.com/RutaTang/vocara/releases/tag/v9.9.9")
+            .expect("the URL");
+        let _ = ui.tap_key(Key::Named(Named::Enter));
+    });
+    assert_eq!(selected, [DialogMessage::Confirm], "the URL clicked");
+
+    let fake = updates(true);
+    fake.updater.prepare();
+    let mut dialog = UpdateDownloadDialog::new(release(Some(&image())), fake.updater.clone());
+    assert_eq!(pressed(&dialog), [DialogMessage::Confirm], "Update now");
+    assert_eq!(dialog.update(DialogMessage::Confirm), None);
+    fake.let_through(1);
+    fake.wait_for(&Phase::Downloading {
+        done: 1000,
+        total: 2500,
+    });
+    assert_eq!(pressed(&dialog), [], "downloading");
+    dialog.update(DialogMessage::Secondary);
+
+    let fake = updates(false);
+    fake.updater.prepare();
+    *fake.installer.fails_with.lock().unwrap() = Some("no".into());
+    let mut dialog = UpdateDownloadDialog::new(release(Some(&image())), fake.updater.clone());
+    dialog.update(DialogMessage::Confirm);
+    fake.settle();
+    assert_eq!(pressed(&dialog), [DialogMessage::Confirm], "Try again");
+}
+
 /// The dialog's "Update now" starts the update and stays: it shows the
 /// download, whose Cancel (the dialog's second action) stops it, while
 /// "Later" closes the dialog and leaves the download running.

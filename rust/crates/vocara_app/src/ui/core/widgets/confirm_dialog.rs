@@ -15,11 +15,12 @@
 //! cancels (the barrier is dismissible; its tap is `ModalBarrier`'s — any
 //! button, landing on the release within `kTouchSlop` of the press, see
 //! [`barrier`]); Enter in the prompt's field
-//! submits, as its `onSubmitted` did, once it holds some text. Return in a
-//! confirm dialog presses its confirm button, as a macOS alert's default
-//! button takes Return, unless that button is destructive (Delete,
-//! Discard, Clear, Remove): there Return does nothing, so a stray Return
-//! never deletes. The buttons take no keyboard focus (see
+//! submits, as its `onSubmitted` did, once it holds some text. Return
+//! anywhere in a dialog presses the button drawn as its default, as a macOS
+//! alert takes it, once the dialog could have been read ([`settling`]). A
+//! destructive one (Delete, Discard, Clear, Remove) is not drawn so, and
+//! there Return does nothing: a stray one never deletes. The buttons take no
+//! keyboard focus (see
 //! `focus_traversal`), so Tab moves no focus ring between them. While a
 //! dialog is up it holds the keyboard: nothing beneath sees a key.
 //!
@@ -493,13 +494,17 @@ impl DialogState {
                 confirm_card(d),
                 (!d.destructive).then_some(Message::Confirm),
             ),
-            Dialog::Prompt(p) => (prompt_card(p, &self.text, self.input.clone()), None),
+            // As it does in the field.
+            Dialog::Prompt(p) => (
+                prompt_card(p, &self.text, self.input.clone()),
+                Some(Message::Confirm),
+            ),
             // The custom modals draw their own barrier and card.
             Dialog::UpdateDownload(d) => return d.view_at(fade),
             Dialog::NewTechnique(d) => return d.view_at(fade),
             Dialog::RenameExample(d) => return d.view_at(fade),
         };
-        modal_with_return(card, fade, on_return)
+        modal(card, fade, on_return)
     }
 }
 
@@ -1389,13 +1394,15 @@ pub fn modal_card<'a, M: 'a>(card: impl Into<Element<'a, M>>) -> Element<'a, M> 
 /// settles, see [`settling`]), Escape cancels (a first press of it: held, it
 /// closed the dialog, then whatever dialog that uncovered or opened) and no
 /// key reaches what lies beneath.
-pub fn modal<'a>(content: Element<'a, Message>, fade: Fade) -> Element<'a, Message> {
-    modal_with_return(content, fade, None)
-}
-
-/// [`modal`] whose Return, when no field in it took the key, sends
-/// `on_return` (a confirm dialog's default button), when given.
-fn modal_with_return<'a>(
+///
+/// Return, when no field in it took the key, sends `on_return`: what its
+/// highlighted button sends, as a macOS alert's default button takes it, and
+/// nothing while that button is disabled or where it is a red one. The update
+/// dialog's "Update now" was drawn as the default and took no Return, nor did
+/// a prompt's button once a click on the card had left the field. A first
+/// press only, as Escape's: a dialog that stays (the release page opened)
+/// would do it over and over.
+pub fn modal<'a>(
     content: Element<'a, Message>,
     fade: Fade,
     on_return: Option<Message>,
@@ -1423,7 +1430,7 @@ fn modal_with_return<'a>(
                         keyboard::key::Named::Escape if !repeat => {
                             shell.publish(Message::Cancel);
                         }
-                        keyboard::key::Named::Enter if !shell.is_event_captured() => {
+                        keyboard::key::Named::Enter if !repeat && !shell.is_event_captured() => {
                             if let Some(on_return) = &on_return {
                                 shell.publish(on_return.clone());
                             }
@@ -1970,7 +1977,7 @@ mod tests {
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .style(theme::fill(Color::WHITE)),
-                modal(card(well.into()), fade),
+                modal(card(well.into()), fade, None),
             ]
             .into()
         };
@@ -2079,6 +2086,38 @@ mod tests {
             state.update(Message::Confirm),
             Some(DialogResult::Confirmed(true))
         );
+    }
+
+    /// A dialog with a field takes Return as its button does wherever the
+    /// keyboard is: a click on the card leaves the field, and Return did
+    /// nothing then, the button still drawn as the default. Held, it is one.
+    #[test]
+    fn return_presses_a_dialogs_button_with_its_field_left() {
+        let dialogs = [
+            DialogState::new(StudioPrompt::new("Rename track").initial("Vocals")),
+            DialogState::new(NewTechniqueDialog::new()),
+            DialogState::new(RenameExampleDialog::new("Take 1")),
+        ];
+        for mut state in dialogs {
+            let (title, id) = match state.dialog() {
+                Dialog::NewTechnique(d) => ("New technique", d.input_id()),
+                Dialog::RenameExample(d) => ("Rename example", d.input_id()),
+                _ => ("Rename track", state.input.clone()),
+            };
+            for left in [false, true] {
+                let messages = run(&mut state, |ui| {
+                    ui.click(id.clone()).expect("the field");
+                    if left {
+                        ui.click(title).expect("the title");
+                    }
+                    let _ = ui.simulate([key(Named::Enter, false)]);
+                    if left {
+                        let _ = ui.simulate([key(Named::Enter, true)]);
+                    }
+                });
+                assert_eq!(messages, [Message::Confirm], "{title}, left: {left}");
+            }
+        }
     }
 
     /// A question only its buttons answer: its cancel button is a "no", a
@@ -3480,14 +3519,30 @@ mod tests {
         event
     }
 
-    /// What a question whose button takes Return, then a prompt, report of
-    /// `events`, the last frame before them drawn `showed` after the first,
-    /// at `t0`.
-    fn answers(t0: iced::time::Instant, showed: Duration, events: &[Event]) -> [Vec<Message>; 2] {
+    /// The update dialog of a release with no download for this Mac.
+    fn update_dialog() -> DialogState {
+        use vocara_services::self_update::SelfUpdate;
+        use vocara_services::update_check_service::UpdateInfo;
+        DialogState::new(UpdateDownloadDialog::new(
+            UpdateInfo {
+                version: "9.9.9".into(),
+                url: "https://example.com/download".into(),
+                notes: "Notes.".into(),
+                dmg: None,
+            },
+            std::sync::Arc::new(SelfUpdate::unavailable("not here")),
+        ))
+    }
+
+    /// What a question whose button takes Return, a prompt, then the update
+    /// dialog report of `events`, the last frame before them drawn `showed`
+    /// after the first, at `t0`.
+    fn answers(t0: iced::time::Instant, showed: Duration, events: &[Event]) -> [Vec<Message>; 3] {
         let ms = Duration::from_millis;
         [
             DialogState::new(ConfirmDialog::new("Repair library?").harmless()),
             DialogState::new(StudioPrompt::new("Rename track").initial("Vocals")),
+            update_dialog(),
         ]
         .map(|state| {
             let mut steps = vec![frame(t0), frame(t0 + ms(16))];
@@ -3514,7 +3569,7 @@ mod tests {
     #[test]
     fn a_return_before_a_dialog_could_have_been_read_confirms_nothing() {
         let (first, held) = (key(Named::Enter, false), key(Named::Enter, true));
-        let none = [vec![], vec![]];
+        let none = [vec![], vec![], vec![]];
         let t0 = iced::time::Instant::now();
         for before in [ASKED, NO_CLICK, LONG_BEFORE, A_JOBS_END, BACK] {
             let name = before.name;
@@ -3528,10 +3583,10 @@ mod tests {
             assert_eq!(soon, none, "{name}");
             let soon = answers(early, &[first.clone(), held.clone()]);
             assert_eq!(soon, none, "{name}, held on");
-            let confirmed = [vec![Message::Confirm], vec![Message::Confirm]];
+            let confirmed = [(); 3].map(|()| vec![Message::Confirm]);
             let answered = answers(read, std::slice::from_ref(&first));
             assert_eq!(answered, confirmed, "{name}");
-            let cancelled = [vec![Message::Cancel], vec![Message::Cancel]];
+            let cancelled = [(); 3].map(|()| vec![Message::Cancel]);
             let escaped = answers(early, &[key(Named::Escape, false)]);
             assert_eq!(escaped, cancelled, "{name}");
         }
@@ -3545,10 +3600,10 @@ mod tests {
         let (first, held) = (key(Named::Enter, false), key(Named::Enter, true));
         let (t0, read) = (iced::time::Instant::now(), long_enough(UNASKED_READ_TIME));
         let since = [held.clone(), held.clone()];
-        assert_eq!(answers(t0, read, &since), [vec![], vec![]]);
+        assert_eq!(answers(t0, read, &since), [vec![], vec![], vec![]]);
         assert_eq!(
             answers(t0, read, &[held, first]),
-            [vec![Message::Confirm], vec![Message::Confirm]],
+            [(); 3].map(|()| vec![Message::Confirm]),
             "pressed anew"
         );
     }
@@ -3559,7 +3614,7 @@ mod tests {
     fn a_held_escape_closes_no_dialog() {
         let (t0, read) = (iced::time::Instant::now(), long_enough(UNASKED_READ_TIME));
         let held = [key(Named::Escape, true)];
-        assert_eq!(answers(t0, read, &held), [vec![], vec![]]);
+        assert_eq!(answers(t0, read, &held), [vec![], vec![], vec![]]);
     }
 
     /// Escape and Return are no double click's second press: a dialog
@@ -4210,18 +4265,8 @@ mod tests {
 
     #[test]
     fn the_update_dialog_opens_the_browser_and_stays_and_closes_with_nothing() {
-        use vocara_services::self_update::SelfUpdate;
-        use vocara_services::update_check_service::UpdateInfo;
         // A release from before the self-update (no image): its page.
-        let mut state = DialogState::new(UpdateDownloadDialog::new(
-            UpdateInfo {
-                version: "9.9.9".into(),
-                url: "https://example.com/download".into(),
-                notes: "Notes.".into(),
-                dmg: None,
-            },
-            std::sync::Arc::new(SelfUpdate::unavailable("not here")),
-        ));
+        let mut state = update_dialog();
         let messages = run(&mut state, |ui| {
             assert!(ui.find("Vocara 9.9.9 is available").is_ok());
             ui.click("Open Download Page").expect("the open button");

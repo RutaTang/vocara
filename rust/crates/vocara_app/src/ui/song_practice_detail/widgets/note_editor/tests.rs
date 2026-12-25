@@ -433,6 +433,21 @@ fn typing_goes_through_the_field_and_return_breaks_the_line() {
     assert_eq!(editor.text(), "pitch\nflat");
 }
 
+// Save and Add are drawn as the default button: once a click on the card has
+// left the field, Return presses them.
+#[test]
+fn return_saves_once_the_field_has_been_left() {
+    let mut editor = NoteEditor::new(None, Duration::ZERO, None, normalize);
+    enter_text(&mut editor, "pitch");
+    let (id, title) = (editor.input_id(), editor.title.clone());
+    let steps = drive(&mut editor, |ui| {
+        ui.click(id).expect("the field");
+        ui.click(title.as_str()).expect("the title");
+        let _ = ui.tap_key(keyboard::Key::Named(Named::Enter));
+    });
+    assert_eq!(steps.last(), Some(&Step::Save("pitch".into())), "{steps:?}");
+}
+
 #[test]
 fn an_existing_note_opens_with_the_caret_at_its_end() {
     // At its start, what was typed went in front of the note: "XA note".
