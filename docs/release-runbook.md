@@ -259,9 +259,17 @@ without a login now that the repository is public.
    half-written app in the installed one's place. A detached `bash -c` helper
    (its script an argument, never a file; tools by absolute path) then waits
    up to three minutes for Vocara to exit, puts the copy in the installed
-   app's place with two renames and relaunches with `open`. The previous
+   app's place and relaunches with `open`. The two versions change places in
+   one step (`renamex_np` with `RENAME_SWAP`), so a power cut always leaves an
+   app under Vocara's name. No Mac command makes that call, so the helper runs
+   the installed app's own binary for it (`vocara --exchange-with <copy>`,
+   which does nothing else and exits). Only where that fails, as on a volume
+   that cannot do it (APFS can), two renames follow, and `update.log` says so;
+   a power cut between those two leaves both versions beside the empty place,
+   and the user has to rename one back or install Vocara again. The previous
    version (`vocara.app.bak-<pid>-<n>`) stays until the new one has started,
-   which flushes the renames and then deletes it; a note,
+   which flushes the swap and then deletes it, or keeps it while the drive
+   reports that it can't; a note,
    `<data root>/updates/swap-<pid>-<n>`, tells it (or any later launch, when
    an update was interrupted) which two folders are Vocara's to delete. On
    any failure it keeps or restores the previous version, relaunches that,

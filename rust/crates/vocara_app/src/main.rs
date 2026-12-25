@@ -33,6 +33,13 @@ use std::sync::Arc;
 use vocara_app::app::{self, library, quit, Boot};
 
 fn main() -> iced::Result {
+    // Started by an update's swap helper, once Vocara has quit, only to put
+    // the new version in this one's place: nothing of the app runs, which
+    // would open a library the relaunched Vocara is about to.
+    if let Some(status) = vocara_services::self_update::install::exchange_if_asked() {
+        std::process::exit(status);
+    }
+
     // Where the data lives, before anything resolves it: a library a
     // sandboxed release left in its App Sandbox container moves out of it
     // (or, when it cannot, the app is rooted there for this launch).

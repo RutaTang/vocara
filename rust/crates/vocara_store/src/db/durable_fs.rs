@@ -36,9 +36,20 @@ pub trait DurableFs: Send + Sync {
         fsync_dir(path)
     }
 
-    /// Flush a folder with everything in it. See [`fsync_tree`].
+    /// Flush a directory entry, and say when that failed. See
+    /// [`try_fsync_dir`].
+    fn try_fsync_dir(&self, path: &Path) -> io::Result<()> {
+        try_fsync_dir(path)
+    }
+
+    /// Flush the folder [dir], and every file and folder in it, to permanent
+    /// storage. Each gets a plain `fsync`, which on macOS hands it to the
+    /// drive, and [dir] last the full flush of [`try_fsync_dir`], which
+    /// empties the drive's cache of all of them: one per file costs a drive's
+    /// full flush each. Fails when any of it cannot be flushed.
     fn fsync_tree(&self, dir: &Path) -> io::Result<()> {
-        fsync_tree(dir)
+        fsync_entries(dir)?;
+        self.try_fsync_dir(dir)
     }
 
     /// Atomically replace [dest] with [src] (same filesystem). Rename is
@@ -94,15 +105,59 @@ pub fn fsync_dir(path: &Path) {
     }
 }
 
-/// Flush the folder [dir], and every file and folder in it, to permanent
-/// storage. Each gets a plain `fsync`, which on macOS hands it to the drive,
-/// and [dir] last an `F_FULLFSYNC`, which empties the drive's cache of all of
-/// them: one per file costs a drive's full flush each. Fails when something
-/// in it cannot be flushed.
-pub fn fsync_tree(dir: &Path) -> io::Result<()> {
-    fsync_entries(dir)?;
-    fsync_dir(dir);
-    Ok(())
+/// [`fsync_dir`] for a caller whose next step must not come when the flush
+/// failed, as deleting the only other copy of what was flushed. A file system
+/// without F_FULLFSYNC gets the plain `fsync` here too, but a drive that
+/// reports an error is not asked again in a way that may hide it.
+pub fn try_fsync_dir(path: &Path) -> io::Result<()> {
+    let dir = File::open(path)?;
+    #[cfg(target_os = "macos")]
+    match full_fsync(&dir) {
+        Err(e)
+            if matches!(
+                e.raw_os_error(),
+                Some(libc::ENOTSUP | libc::EINVAL | libc::ENOTTY)
+            ) => {}
+        flushed => return flushed,
+    }
+    plain_fsync(&dir)
+}
+
+/// Exchanges what is at [a] and at [b], two paths on one volume, in one step
+/// of the file system: at no moment, a power cut's included, is there nothing
+/// at either. Fails, with nothing changed, when one of them is missing, and
+/// where the volume cannot do it (`ENOTSUP`; APFS can).
+pub fn atomic_exchange(a: &Path, b: &Path) -> io::Result<()> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes());
+        let (a, b) = (c(a)?, c(b)?);
+        // SAFETY: both are valid NUL-terminated strings for the whole call.
+        #[cfg(target_os = "macos")]
+        let done = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) };
+        // SAFETY: as above.
+        #[cfg(target_os = "linux")]
+        let done = unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                a.as_ptr(),
+                libc::AT_FDCWD,
+                b.as_ptr(),
+                libc::RENAME_EXCHANGE,
+            )
+        };
+        if done == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (a, b);
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 fn fsync_entries(dir: &Path) -> io::Result<()> {
@@ -123,21 +178,29 @@ fn fsync_entries(dir: &Path) -> io::Result<()> {
 /// Returns true only if the flush succeeded; any failure returns false so
 /// the caller can fall back — durability is best-effort, never a crash.
 fn native_flush(file: &File, full_fsync: bool) -> bool {
+    // F_FULLFSYNC refused (unsupported by the filesystem for this file or
+    // directory): fall back to fsync (still flushes the file/dir metadata
+    // through the OS).
     #[cfg(target_os = "macos")]
-    if full_fsync {
-        use std::os::fd::AsRawFd;
-        // SAFETY: `file` owns an open descriptor for the whole call, and
-        // F_FULLFSYNC takes no argument beyond the descriptor.
-        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) } == 0 {
-            return true;
-        }
-        // F_FULLFSYNC refused (unsupported by the filesystem for this file
-        // or directory): fall back to fsync (still flushes the file/dir
-        // metadata through the OS).
+    if full_fsync && self::full_fsync(file).is_ok() {
+        return true;
     }
     #[cfg(not(target_os = "macos"))]
     let _ = full_fsync;
     plain_fsync(file).is_ok()
+}
+
+/// An `F_FULLFSYNC`, which also empties the drive's own cache.
+#[cfg(target_os = "macos")]
+fn full_fsync(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: `file` owns an open descriptor for the whole call, and
+    // F_FULLFSYNC takes no argument beyond the descriptor.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 /// A plain `fsync(2)` (Dart's `RandomAccessFile.flush`), which on macOS,
@@ -195,6 +258,41 @@ mod tests {
         assert!(SystemDurableFs
             .fsync_tree(&dir.path().join("missing"))
             .is_err());
+    }
+
+    /// The last flush is the one that empties the drive's cache: a drive that
+    /// fails it kept none of the files before it for certain.
+    #[test]
+    fn a_failed_flush_of_the_drive_fails_the_whole_folders() {
+        struct FailingDrive;
+        impl DurableFs for FailingDrive {
+            fn try_fsync_dir(&self, _path: &Path) -> io::Result<()> {
+                Err(io::Error::from_raw_os_error(libc::EIO))
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("file"), b"bytes").unwrap();
+        assert!(FailingDrive.fsync_tree(dir.path()).is_err());
+        assert!(SystemDurableFs.try_fsync_dir(dir.path()).is_ok());
+        let missing = dir.path().join("missing");
+        assert!(SystemDurableFs.try_fsync_dir(&missing).is_err());
+    }
+
+    #[test]
+    fn two_folders_are_exchanged_whole_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        for (folder, holds) in [(&a, "one"), (&b, "two")] {
+            std::fs::create_dir_all(folder.join("in")).unwrap();
+            std::fs::write(folder.join("in/file"), holds).unwrap();
+        }
+        let holds = |folder: &Path| std::fs::read_to_string(folder.join("in/file")).unwrap();
+        atomic_exchange(&a, &b).unwrap();
+        assert_eq!((holds(&a), holds(&b)), ("two".into(), "one".into()));
+
+        assert!(atomic_exchange(&a, &dir.path().join("missing")).is_err());
+        assert_eq!(holds(&a), "two");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]
