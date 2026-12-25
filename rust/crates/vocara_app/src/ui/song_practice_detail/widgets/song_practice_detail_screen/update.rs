@@ -603,7 +603,7 @@ impl SongPracticeDetailScreen {
             track_row::Message::Rename => return self.rename_track(id, step),
             track_row::Message::ContextMenu => {
                 // A clip selected on the take stays so.
-                if self.vm.selected_track_id() != Some(id) || self.vm.selected_bus_id().is_some() {
+                if self.vm.picked_track_id() != Some(id) {
                     let fx = self.vm.select_track(id);
                     self.absorb(fx, step);
                 }
@@ -956,9 +956,7 @@ impl SongPracticeDetailScreen {
             X::SelectTrack { id } => self.vm.select_track(&id),
             X::SelectTrackForMenu { id } => {
                 // A clip selected on the take stays so, as on its lane.
-                if self.vm.selected_track_id() == Some(id.as_str())
-                    && self.vm.selected_bus_id().is_none()
-                {
+                if self.vm.picked_track_id() == Some(id.as_str()) {
                     return;
                 }
                 self.vm.select_track(&id)

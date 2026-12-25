@@ -1869,6 +1869,28 @@ fn a_reopen_selects_the_bus_take_or_backing_selected_when_it_was_left() {
     assert_eq!(s.vm.selected_bus_id(), None);
 }
 
+// The lane the selection fell to as a take was deleted reopened as if it
+// had been picked, and REC recorded into it.
+#[test]
+fn a_reopen_arms_the_take_picked_but_not_one_the_selection_fell_to() {
+    let takes = ["t1", "t2", "t3"].map(|id| take(id, id, &format!("/pool/{id}.wav")));
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(takes.to_vec())),
+        ..Setup::default()
+    });
+    s.act(|vm| vm.select_track("t2"));
+    let mut s = reopen(&f, s);
+    assert_eq!(s.vm.record_target_id().as_deref(), Some("t2"));
+    s.act(|vm| vm.delete_track("t2"));
+    s.settle();
+    let mut s = reopen(&f, s);
+    assert_eq!(s.vm.selected_track_id(), Some("t1"));
+    assert_eq!(s.vm.record_target_id(), None);
+    s.act(|vm| vm.select_track("t1"));
+    let s = reopen(&f, s);
+    assert_eq!(s.vm.record_target_id().as_deref(), Some("t1"));
+}
+
 // The right panel reopened on Lyrics whatever tab it was left on.
 #[test]
 fn a_reopen_shows_the_right_panels_tab_it_was_left_on() {

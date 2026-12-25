@@ -118,8 +118,9 @@ pub trait RecordingHost {
     /// The live practice model.
     fn practice(&self) -> Option<&SongPractice>;
 
-    /// The selected lane, if any.
-    fn selected_track_id(&self) -> Option<&str>;
+    /// The selected lane, if any and if the user picked it: not one the
+    /// selection fell to as the lane it was on went.
+    fn picked_track_id(&self) -> Option<&str>;
 
     /// A lane by id, as the model holds it now.
     fn track_by_id(&self, id: &str) -> Option<Arc<AudioTrack>>;
@@ -1310,15 +1311,15 @@ impl RecordingController {
         self.input_monitor_on
     }
 
-    /// The take REC will record into: the selected lane if it's a recordable
-    /// vocal take in the active interpretation, else `None` (→ REC creates a
-    /// new take). Drives the "armed" record-dot; frozen while a recording is
-    /// in flight.
+    /// The take REC will record into: the lane the user picked if it's a
+    /// recordable vocal take in the active interpretation, else `None` (→ REC
+    /// creates a new take). Drives the "armed" record-dot; frozen while a
+    /// recording is in flight.
     pub fn record_target_id(&self, host: &dyn RecordingHost) -> Option<String> {
         if self.mic.is_recording() {
             return self.recording_target_id.clone();
         }
-        let id = host.selected_track_id()?;
+        let id = host.picked_track_id()?;
         let t = host.track_by_id(id)?;
         if t.kind != AudioTrackKind::Vocal {
             return None;

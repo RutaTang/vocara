@@ -800,7 +800,7 @@ impl RecordingHost for Host {
         Some(&self.practice)
     }
 
-    fn selected_track_id(&self) -> Option<&str> {
+    fn picked_track_id(&self) -> Option<&str> {
         self.selected.as_deref()
     }
 
