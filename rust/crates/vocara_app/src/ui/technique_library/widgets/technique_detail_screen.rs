@@ -564,6 +564,9 @@ pub struct TechniqueDetailScreen {
     shown: Shown,
     /// The snack bars: the first shows, the rest wait their turn.
     snacks: SnackQueue,
+    /// What one of them says is wrong with the name in the edit form
+    /// ([`Self::refuse_name`]).
+    name_said: Option<String>,
     /// The app's self-update: Record is refused while it installs (see
     /// `RECORD_AFTER_THE_UPDATE`).
     self_update: Arc<SelfUpdate>,
@@ -623,6 +626,7 @@ impl TechniqueDetailScreen {
             form: None,
             shown: Shown::default(),
             snacks: SnackQueue::new(),
+            name_said: None,
             self_update: Arc::clone(&services.self_update),
         };
         let mut step = Step::new();
@@ -930,6 +934,11 @@ impl TechniqueDetailScreen {
     /// their players, the analysis panel's post-frame analysis and its
     /// Spectrogram image, and the one-shot recording notice.
     fn refresh(&mut self, step: &mut Step) {
+        // Its snack bar goes with the mark on the field.
+        let wrong = self.form.as_deref().and_then(|f| f.name_error.as_ref());
+        if self.name_said.as_ref() != wrong {
+            self.name_said_no_more();
+        }
         self.shown = Shown::of(&self.vm, self.edit_view());
         sync_players(&mut self.players, &self.shown.media, &*self.player_factory);
         self.players.set_play_blocked(self.vm.mic_live());
@@ -1141,7 +1150,17 @@ impl TechniqueDetailScreen {
             form.last_field = NAME_FIELD;
             step.task(widget::operation::focus(NAME_FIELD));
         }
+        self.name_said_no_more();
         self.snack_into(&why);
+        self.name_said = Some(why);
+    }
+
+    /// Takes down what the last refused save said: with the name typed since,
+    /// it was still up, and the next refusal's waited for its time to end.
+    fn name_said_no_more(&mut self) {
+        if let Some(said) = self.name_said.take() {
+            self.snacks.withdraw(&said, Instant::now());
+        }
     }
 
     /// `_delete`: the markers on takes that use the technique counted, then

@@ -269,6 +269,18 @@ impl SnackQueue {
         }
     }
 
+    /// What the snack bars reading `text` say is so no longer at `now`: the
+    /// one showing leaves, as when its time is up, and none waiting comes.
+    pub fn withdraw(&mut self, text: &str, now: Instant) {
+        if self.current().is_some_and(|bar| bar.text == text) {
+            if let Some(showing) = self.queue.pop_front() {
+                self.leave(showing, now);
+            }
+        }
+        self.queue.retain(|e| e.bar.text != text);
+        self.start_first(now);
+    }
+
     /// Snack bar `seq`'s time is up at `now`: it leaves, and the next one
     /// enters once it has. A stale timer takes down nothing.
     pub fn expired(&mut self, seq: u64, now: Instant) {
