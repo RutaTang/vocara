@@ -30,7 +30,7 @@ use crate::ui::core::widgets::pan_zoom::testing::handled_at;
 use crate::ui::home::testing::run_task;
 use crate::ui::song_practice_detail::widgets::song_practice_detail_screen::DELETE_INTERPRETATION;
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
-    DELETE_CLIP, DELETE_NOTE, DELETE_TAKE,
+    DELETE_CLIP, DELETE_NOTE, DELETE_TAKE, MERGE_DOWN,
 };
 
 /// A window to line a menu's row up in, wide enough for lanes under it.
@@ -515,10 +515,14 @@ fn no_run_of_clicks_on_save_asks_to_delete_the_technique() {
 }
 
 /// A practice of eight takes, the last ten seconds long, the others'
-/// `takes_ms`, each with a note every 100 ms of its second half if `noted`;
-/// two interpretations beside the takes' own; and how much of what `count`
-/// counts it holds.
-fn song(takes_ms: i64, noted: bool, count: fn(&SongPractice) -> usize) -> Opened {
+/// `takes_ms`, each as `changed` leaves it, by its number; two
+/// interpretations beside the takes' own; and how much of what `count` counts
+/// it holds.
+fn song(
+    takes_ms: i64,
+    changed: fn(i64, &mut AudioTrack),
+    count: fn(&SongPractice) -> usize,
+) -> Opened {
     let library = Arc::new(Library::in_memory());
     let created = library.song_repo.create_practice("Song").expect("created");
     let dir = tempfile::tempdir().expect("a temp dir");
@@ -536,18 +540,7 @@ fn song(takes_ms: i64, noted: bool, count: fn(&SongPractice) -> usize) -> Opened
             )
             .with_audio(file.to_string_lossy(), 0, ms, Vec::new())
         };
-        if noted {
-            take.notes = (50..95)
-                .map(|at| PracticeNote {
-                    id: id("note", n * 1000 + at),
-                    position_ms: at * 100,
-                    end_ms: None,
-                    content: "Breath".into(),
-                    created_at: day(),
-                    updated_at: day(),
-                })
-                .collect();
-        }
+        changed(n, &mut take);
         Arc::new(take)
     };
     let mut versions = created.versions.clone();
@@ -572,11 +565,19 @@ fn song(takes_ms: i64, noted: bool, count: fn(&SongPractice) -> usize) -> Opened
     }
 }
 
+/// A take of [`song`] as it is.
+fn as_it_is(_: i64, _: &mut AudioTrack) {}
+
 /// Runs of clicks on the row `label`, which asks before it deletes, of the
 /// menu a right click in the lanes of what `open` opens brings up.
 fn runs_on_a_menus(label: &str, open: impl Fn() -> Opened) {
+    runs_on_a_row(label, "Delete", open);
+}
+
+/// [`runs_on_a_menus`], the question answered by its button `confirm`.
+fn runs_on_a_row(label: &str, confirm: &str, open: impl Fn() -> Opened) {
     // Where the row comes up against the right click, and the question's
-    // Delete against the window's centre.
+    // button against the window's centre.
     let menu = |size: Size, at: Point| {
         let mut screen = Screen::new(open().app, size, true);
         screen.click_with(Button::Right, at, screen.now + 16 * MS);
@@ -593,17 +594,17 @@ fn runs_on_a_menus(label: &str, open: impl Fn() -> Opened) {
         .expect("a right click that opens it");
     screen.click(row, screen.now + 500 * MS);
     assert_eq!(screen.app.dialogs(), 1);
-    let delete = from_centre(&screen.app, "Delete");
+    let button = from_centre(&screen.app, confirm);
     // The window in which a right click brings the row up over it.
     let (size, on, row) = (640..1000)
         .step_by(4)
         .find_map(|height| {
             let size = Size::new(WIDTH, height as f32);
             let centre = Point::new(size.width / 2.0, size.height / 2.0);
-            let delete = delete + Vector::new(centre.x, centre.y);
-            let on = delete.center() - (row - on);
+            let button = button + Vector::new(centre.x, centre.y);
+            let on = button.center() - (row - on);
             let (_, row) = menu(size, on)?;
-            delete.contains(row).then_some((size, on, row))
+            button.contains(row).then_some((size, on, row))
         })
         .expect("a window that lines them up");
     runs(&open, size, row, |screen, now| {
@@ -615,24 +616,52 @@ fn runs_on_a_menus(label: &str, open: impl Fn() -> Opened) {
 #[test]
 fn no_run_of_clicks_on_delete_clip_deletes_it() {
     let clips = |song: &SongPractice| song.vocal_tracks.iter().map(|t| t.clips.len()).sum();
-    runs_on_a_menus(DELETE_CLIP, || song(10_000, false, clips));
+    runs_on_a_menus(DELETE_CLIP, || song(10_000, as_it_is, clips));
 }
 
 #[test]
 fn no_run_of_clicks_on_delete_take_deletes_it() {
     // Short of the row, so a right click there is on the lane.
-    runs_on_a_menus(DELETE_TAKE, || song(1000, false, |s| s.vocal_tracks.len()));
+    runs_on_a_menus(DELETE_TAKE, || {
+        song(1000, as_it_is, |s| s.vocal_tracks.len())
+    });
 }
 
 #[test]
 fn no_run_of_clicks_on_delete_note_deletes_it() {
+    // A note every 100 ms of the second half.
+    let noted = |n: i64, take: &mut AudioTrack| {
+        take.notes = (50..95)
+            .map(|at| PracticeNote {
+                id: id("note", n * 1000 + at),
+                position_ms: at * 100,
+                end_ms: None,
+                content: "Breath".into(),
+                created_at: day(),
+                updated_at: day(),
+            })
+            .collect();
+    };
     let notes = |song: &SongPractice| song.vocal_tracks.iter().map(|t| t.notes.len()).sum();
-    runs_on_a_menus(DELETE_NOTE, || song(10_000, true, notes));
+    runs_on_a_menus(DELETE_NOTE, || song(10_000, noted, notes));
+}
+
+/// Merge is no red button (no clip goes), but it cannot be undone: the third
+/// click on the menu's row merged the takes.
+#[test]
+fn no_run_of_clicks_on_merge_merges_the_takes() {
+    // One after another, each mixed its own way: it asks.
+    let apart = |n: i64, take: &mut AudioTrack| {
+        take.clips[0].start_ms = (n - 1) * 1200;
+        take.volume = n as f64 / 10.0;
+    };
+    let open = || song(1000, apart, |s| s.vocal_tracks.len());
+    runs_on_a_row(MERGE_DOWN, "Merge", open);
 }
 
 #[test]
 fn no_run_of_clicks_on_delete_interpretation_deletes_it() {
-    let open = || song(10_000, false, |s| s.versions.len());
+    let open = || song(10_000, as_it_is, |s| s.versions.len());
     // Opens the interpretations' menu at `now`.
     let menu = |screen: &mut Screen, now: Instant| {
         let active = screen.app.top().and_then(|(_, page)| match page {

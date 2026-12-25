@@ -7,14 +7,16 @@
 //! it no longer can be; what a key put there, or what came up on its own,
 //! has no such click to wait out.
 //!
-//! What destroys takes more care, for what it does is not undone: a
-//! dialog's red button (Delete, Discard, Remove, Replace), and a button
-//! that took another's place, or came up with a dialog, and leads to one
-//! (the technique page's trash, where Save was; the note editor's Delete).
-//! Where a click brought it up under the pointer, or closed the dialog it
-//! lay under, it takes no press for as long as the run of clicks there goes
-//! on ([`run_goes_on`]): each less than [`RUN_PAUSE`] after the one before
-//! was let go, the pointer never [`DRIFT_SLOP`] from it (a finger's next tap
+//! What destroys takes more care, for what it does is not undone: the
+//! button that does it in a dialog (Delete, Discard, Merge, red or not:
+//! `confirm_dialog::ConfirmDialog::harmless`), and a button that took
+//! another's place, or came up with a dialog, and destroys or leads to one
+//! that does (the technique page's trash, where Save was; the practice
+//! recorder's Re-record, where Stop was; the note editor's Delete). Where a
+//! click brought it up under the pointer, or closed the dialog it lay under,
+//! it takes no press for as long as the run of clicks there goes on
+//! ([`run_goes_on`]): each less than [`RUN_PAUSE`] after the one before was
+//! let go, the pointer never [`DRIFT_SLOP`] from it (a finger's next tap
 //! within [`DOUBLE_TAP_SLOP`]). A press it keeps goes on with the run. After
 //! a pause that long, or once the pointer has gone elsewhere (and come
 //! back), it takes a click as anything else does, and so it does at once

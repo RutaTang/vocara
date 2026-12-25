@@ -599,6 +599,48 @@ fn a_double_click_on_edit_does_not_reach_the_cancel_that_takes_its_place() {
     );
 }
 
+// Re-record comes up where Stop was: clicks on Stop one after another recorded
+// over the take they had just ended, by the second or the third. One after a
+// pause is meant.
+#[test]
+fn a_run_of_clicks_on_stop_does_not_record_over_the_take() {
+    let ms = Duration::from_millis;
+    // Recording, the first click coming down on Stop: which of four `apart`
+    // began a take again.
+    let recorded = |apart: Duration| {
+        let technique = Technique {
+            description: String::new(),
+            ..two_examples()
+        };
+        let mut h = Harness::loaded(Setup::new(technique).analysis(Outcome::Fresh));
+        h.click(analysis::RECORD_PRACTICE);
+        h.settle();
+        let stop = h.find(analysis::STOP).expect("Stop").center();
+        let mut clicks = PressedAt::new(&h, stop);
+        (1..=4).find(|n| {
+            let at = apart * (n - 1);
+            if *n > 1 {
+                clicks.drawn(&h, at - apart + ms(40), at);
+            }
+            let sent = clicks.click(&h, at);
+            assert!(!sent.is_empty() || *n > 1, "on Stop");
+            h.feed(sent);
+            h.settle();
+            if *n == 1 {
+                let again = h.find(analysis::RE_RECORD).expect("Re-record");
+                assert!(again.expand(8.0).contains(stop), "{again:?}, {stop:?}");
+            }
+            assert!(h.vm().practice_analysis().is_some(), "the take is kept");
+            h.vm().is_recording_practice()
+        })
+    };
+    for apart in [100, 400, 950].map(ms) {
+        assert_eq!(recorded(apart), None, "{apart:?} apart");
+    }
+    let paused = last_press::RUN_PAUSE + ms(40);
+    assert_eq!(recorded(paused), Some(2), "{paused:?} apart");
+}
+
 /// Clicks on the page at one point, on a window that keeps the page's
 /// widget state from frame to frame as the app's does, timed from when the
 /// first came: each press taken in by the app's root (`last_press`).

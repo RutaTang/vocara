@@ -819,6 +819,8 @@ pub fn destructive_button<'a, M: Clone + 'a>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DialogButton {
     Primary,
+    /// A primary one that does what cannot be undone.
+    ForGood,
     Secondary,
     Destructive,
 }
@@ -836,7 +838,7 @@ pub fn dialog_button_colors(
         };
     }
     match kind {
-        DialogButton::Primary => (
+        DialogButton::Primary | DialogButton::ForGood => (
             Some(if hovered {
                 Studio::ACCENT_BRIGHT
             } else {
@@ -862,9 +864,9 @@ pub fn dialog_button_colors(
     }
 }
 
-/// A 28 px dialog button of `kind`. A destructive one takes no press of the
-/// run of clicks that brought it up under the pointer (`last_press`), in
-/// whatever dialog.
+/// A 28 px dialog button of `kind`. A destructive one, or one that does what
+/// cannot be undone, takes no press of the run of clicks that brought it up
+/// under the pointer (`last_press`), in whatever dialog.
 pub fn dialog_button<'a, M: Clone + 'a>(
     label: impl Into<Cow<'a, str>>,
     on_press: Option<M>,
@@ -890,7 +892,7 @@ pub fn dialog_button<'a, M: Clone + 'a>(
             styled(fill, text, radius::WELL, outline)
         });
     match kind {
-        DialogButton::Destructive => just_placed_to_destroy(key, target),
+        DialogButton::Destructive | DialogButton::ForGood => just_placed_to_destroy(key, target),
         DialogButton::Primary | DialogButton::Secondary => target.into(),
     }
 }

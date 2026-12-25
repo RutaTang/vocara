@@ -1752,7 +1752,7 @@ impl SongPracticeDetailScreen {
         .confirm_label("Merge")
         // Not a red button that Return leaves alone, as the deletes' are: no
         // clip, note or marker goes, only the lower take's mix, as the
-        // question says.
+        // question says. That goes for good, so no run of clicks answers it.
         .destructive(false);
         self.ask(dialog, Asked::Merge(takes), step);
     }
@@ -1778,7 +1778,6 @@ impl SongPracticeDetailScreen {
             "Extract the backing?"
         })
         .icon(crate::ui::core::icons::Icon::WandSparkles)
-        .destructive(reseparate || replaces_import)
         .body(if reseparate {
             "Runs separation on the original again. This takes a minute or two. The instrumental \
              in the Accompaniment slot is replaced by the new one, and its name, color, level and \
@@ -1798,6 +1797,11 @@ impl SongPracticeDetailScreen {
         } else {
             "Extract backing"
         });
+        let dialog = if reseparate || replaces_import {
+            dialog
+        } else {
+            dialog.harmless()
+        };
         self.ask(dialog, Asked::Separate(track_id.to_string()), step);
     }
 

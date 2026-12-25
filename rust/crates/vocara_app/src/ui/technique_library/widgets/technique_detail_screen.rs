@@ -949,7 +949,7 @@ impl TechniqueDetailScreen {
                 .body(RECORDING_KEPT_BODY)
                 .confirm_label(SHOW_IN_FINDER)
                 .cancel_label(CLOSE)
-                .destructive(false);
+                .harmless();
             step.update.dialog = Update::dialog(dialog, move |r| Message::RecordingKept {
                 path,
                 show: r.confirmed(),
@@ -978,7 +978,7 @@ impl TechniqueDetailScreen {
             ))
             .confirm_label(TRY_AGAIN)
             .cancel_label(SHOW_IN_FINDER)
-            .destructive(false)
+            .harmless()
             .answered_by_buttons();
         step.update.dialog = Update::dialog(dialog, |r| {
             Message::SaveFailed(match r {

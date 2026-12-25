@@ -45,7 +45,7 @@ use crate::ui::core::widgets::controls::{
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
-use crate::ui::core::widgets::just_placed::just_placed;
+use crate::ui::core::widgets::just_placed::{just_placed, just_placed_to_destroy};
 use crate::ui::core::widgets::line_icon::glyphs;
 use crate::ui::core::widgets::pan_zoom::{self, Held, Scroll};
 use crate::ui::core::widgets::slide::inert;
@@ -1292,11 +1292,12 @@ fn catch_up_guard(
             None => (FINISHING_SAVE.to_string(), WAIT_FOR_SAVE),
             Some(i) => (importing_text(i), WAIT_FOR_IMPORT),
         };
-        // Newly under the pointer, maybe, of the click that opened the page.
+        // Newly under the pointer, maybe, of the clicks that opened the page
+        // (on its card): the files it leaves out are not imported later.
         let stop = imports
             .filter(|i| !i.stopping && i.file < i.files)
             .map(|_| {
-                just_placed(
+                just_placed_to_destroy(
                     (),
                     secondary_button(STOP_IMPORTING, Some(Message::StopImports)),
                 )

@@ -253,6 +253,8 @@ pub const EXPORT_TRACK: &str = "Export track\u{2026}";
 pub const DELETE_TRACK: &str = "Delete track\u{2026}";
 pub const EXPORT_CLIP: &str = "Export clip\u{2026}";
 pub const DELETE_TAKE: &str = "Delete take\u{2026}";
+/// The row that merges a take with the next lane's.
+pub const MERGE_DOWN: &str = "Merge with take below";
 pub const DELETE_BUS: &str = "Delete bus\u{2026}";
 pub const DELETE_CLIP: &str = "Delete clip\u{2026}";
 
@@ -312,7 +314,7 @@ pub fn track_context_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
     if menu.is_vocal && menu.can_merge_down {
         rows = rows.push(menu_row(
             Some(Icon::Combine),
-            "Merge with take below",
+            MERGE_DOWN,
             TrackAction::MergeDown,
         ));
     }
