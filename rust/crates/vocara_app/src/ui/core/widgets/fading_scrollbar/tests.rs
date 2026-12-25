@@ -1089,6 +1089,64 @@ fn a_wheel_scrolls_the_innermost_view_it_would_move_40_px_a_line() {
     assert_eq!(scrolled, []);
 }
 
+// A wheel's next notch went to whatever its scroll had brought under the
+// pointer: down the inspector, to the EQ, where it changed a band's Q.
+#[test]
+fn a_wheels_scroll_is_the_views_to_its_end_whatever_comes_under_the_pointer() {
+    // 160 px down, a view of its own.
+    let view = || -> Element<'_, Scrolled> {
+        scrollable(column![
+            Space::new().height(160),
+            scrollable(column![Space::new().width(100).height(600)])
+                .width(Length::Fill)
+                .height(200)
+                .on_scroll(|v| Scrolled::Inner(v.absolute_offset().y)),
+        ])
+        .width(100)
+        .height(100)
+        .on_scroll(|v| Scrolled::Outer(v.absolute_offset().y))
+        .into()
+    };
+    let at = Point::new(50.0, 50.0);
+    // `notches` a tenth of a second apart, the inner view under the pointer
+    // from the third on; then, `pause` after the last, `between` and a notch.
+    let after = |notches: usize, pause: u32, to: Point, between: &[Event]| {
+        let mut window = window();
+        let mut pad = Trackpad::new();
+        let mut now = Instant::now();
+        window.point_at(at);
+        window.frame(view(), &[], now);
+        for i in 1..=notches {
+            now += 100 * MS;
+            let scrolled = send_scrolled(&mut window, view(), &[pad.lines(0.0, -1.0, now)], now);
+            let expected = Scrolled::Outer((i as f32 * 40.0).min(260.0));
+            if i <= 7 {
+                assert_eq!(scrolled, [expected], "notch {i}");
+            } else {
+                assert_eq!(scrolled, [], "notch {i}, against the end");
+            }
+        }
+        now += pause * MS;
+        window.point_at(to);
+        set_event_time(Some(now));
+        window.frame(view(), between, now);
+        send_scrolled(&mut window, view(), &[pad.lines(0.0, -1.0, now)], now)
+    };
+    // The same scroll, slower and with a hand's tremor.
+    let near = at + Vector::new(3.0, -2.0);
+    assert_eq!(after(4, 1400, near, &[]), [Scrolled::Outer(200.0)]);
+    // Against the end for longer than a pause, too.
+    assert_eq!(after(30, 100, at, &[]), []);
+    // Another: after a pause, elsewhere, with a key held, after a click.
+    let inner = [Scrolled::Inner(40.0)];
+    assert_eq!(after(4, 1600, at, &[]), inner);
+    assert_eq!(after(9, 1600, at, &[]), inner);
+    assert_eq!(after(4, 100, Point::new(50.0, 60.0), &[]), inner);
+    let command = keyboard::Event::ModifiersChanged(keyboard::Modifiers::COMMAND);
+    assert_eq!(after(4, 100, at, &[Event::Keyboard(command)]), inner);
+    assert_eq!(after(4, 100, at, &[press(), release()]), inner);
+}
+
 /// An outer view whose content is, at its top, a 60 px view of `inner` px,
 /// over 300 px of its own.
 fn nested<'a>(inner: f32) -> Element<'a, Scrolled> {
@@ -1324,8 +1382,8 @@ fn a_wheels_scroll_that_began_on_the_page_stays_the_pages() {
     let mut pad = Trackpad::new();
     let mut at = t0;
     // The first notch brings the inner view under the pointer, and the next
-    // ones, half a second apart at the most, go on with the page.
-    for (after, to) in [(0, 40.0), (100, 80.0), (500, 120.0)] {
+    // ones, a second and a half apart at the most, go on with the page.
+    for (after, to) in [(0, 40.0), (100, 80.0), (1500, 120.0)] {
         at += after * MS;
         let scrolled = send_scrolled(&mut window, page(), &[pad.lines(0.0, -1.0, at)], at);
         assert_eq!(scrolled, [Scrolled::Outer(to)], "after {after} ms");
@@ -1335,7 +1393,7 @@ fn a_wheels_scroll_that_began_on_the_page_stays_the_pages() {
     let scrolled = send_scrolled(&mut window, page(), &[pad.lines(0.0, 1.5, at)], at);
     assert_eq!(scrolled, [Scrolled::Outer(60.0)]);
     // Left alone for longer, the next is another scroll: the inner view's.
-    at += 501 * MS;
+    at += 1501 * MS;
     let scrolled = send_scrolled(&mut window, page(), &[pad.lines(0.0, -1.0, at)], at);
     assert_eq!(scrolled, [Scrolled::Inner(40.0)]);
     // At its end that one goes on to the page, which then has it.
@@ -1481,7 +1539,7 @@ fn a_multi_line_field_at_its_texts_end_leaves_the_scroll_to_the_page() {
     };
     // The wheel, a line of the field's a notch: its two lines out of view,
     // then the page.
-    let slow = |n: u32| t0 + 600 * n * MS;
+    let slow = |n: u32| t0 + 1600 * n * MS;
     assert_eq!(sent(pad.lines(0.0, -1.0, slow(1)), slow(1)), (1, None));
     assert_eq!(sent(pad.lines(0.0, -1.0, slow(2)), slow(2)), (1, None));
     let past = sent(pad.lines(0.0, -0.2, slow(3)), slow(3));

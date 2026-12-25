@@ -1079,6 +1079,43 @@ fn a_two_finger_trackpad_swipe_over_the_editors_moves_nothing() {
     assert!(ui.into_messages().next().is_none());
 }
 
+// A scroll down the inspector stopped where it brought the EQ under the
+// pointer, and its next notches widened or narrowed a band, unasked.
+#[test]
+fn a_scroll_that_reaches_the_eq_goes_on_and_changes_no_band() {
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
+    let fx = with(|fx| {
+        fx.eq_on = true;
+        fx.comp_on = true;
+        fx.order = reordered(&fx.order, 0, 3);
+    });
+    const HEIGHT: f32 = 300.0;
+    let panel = container(track(Some(&fx)).view()).width(W).height(HEIGHT);
+    let mut ui = simulator(Size::new(W, HEIGHT), panel);
+    let well = eq_box(&mut ui);
+    let at = Point::new(well.center_x(), 150.0);
+    assert!(well.y > at.y + 40.0, "below the pointer: {well:?}");
+    ui.point_at(at);
+    // To where a 40 px notch more takes the well's top past the pointer.
+    let notches = ((well.y - at.y) / 40.0).ceil();
+    for _ in 0..notches as usize + 1 {
+        let _ = handled_at(tick(), || ui.simulate([wheel(0.0, -1.0)]));
+    }
+    let top = well.y - 40.0 * (notches + 1.0);
+    assert!((at.y - 80.0..at.y - 40.0).contains(&top), "{top}");
+    // One the other way that begins on it is its own: on the first px it has
+    // here, so no notch stopped short.
+    ui.point_at(Point::new(at.x, top + 1.0));
+    let _ = handled_at(tick(), || ui.simulate([wheel(0.0, 1.0)]));
+    let messages: Vec<_> = ui.into_messages().collect();
+    let edits = track_edits(&messages);
+    assert_eq!(messages.len(), 1, "the last notch's alone: {messages:?}");
+    let i = nearest_band(&fx.eq, f64::from(at.x - well.x), f64::from(well.width));
+    let mut narrowed = fx.clone();
+    narrowed.eq[i].q = q_after_wheel(fx.eq[i].q, -40.0);
+    assert_eq!(edits, [narrowed]);
+}
+
 #[test]
 fn a_wheel_over_the_eq_sets_the_nearest_bands_q_and_a_precise_one_too() {
     // `onPointerSignal`: a scroll signal, a mouse wheel's (40 px a line)
