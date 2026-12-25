@@ -621,7 +621,7 @@ fn whole_db(v: f64) -> String {
 }
 
 /// The vibrato of the longest sung note (the first, among equals), or
-/// `None` with no notes.
+/// `None` with no note held long enough to have one.
 fn longest_note_vibrato(m: &Arc<VoiceMetrics>, notes: &[PitchNote]) -> Option<Arc<Vibrato>> {
     let mut longest = notes.first()?;
     for n in notes {
@@ -629,7 +629,7 @@ fn longest_note_vibrato(m: &Arc<VoiceMetrics>, notes: &[PitchNote]) -> Option<Ar
             longest = n;
         }
     }
-    Some(note_vibrato_of(m, longest))
+    Some(note_vibrato_of(m, longest)).filter(|v| v.measured())
 }
 
 /// The scorecard's six cells: in tune, vibrato, clarity, ring, dynamics and
@@ -641,7 +641,8 @@ pub fn summary_cells(
 ) -> [SummaryCell; 6] {
     let notes = pitch_notes_of(m);
     let in_tune = (!notes.is_empty()).then(|| pitch_in_tune_percent(&notes));
-    let vib = longest_note_vibrato(m, &notes).filter(|v| v.present);
+    let held = longest_note_vibrato(m, &notes);
+    let vib = held.as_ref().filter(|v| v.present);
     let ltas = ltas.filter(|l| l.has_data());
     [
         SummaryCell {
@@ -663,24 +664,25 @@ pub fn summary_cells(
         },
         SummaryCell {
             label: "Vibrato",
-            value: vib.as_ref().map_or_else(
-                || "straight".to_string(),
-                |v| format!("{} Hz", to_string_as_fixed(v.rate_hz, 1)),
-            ),
-            sub: vib.as_ref().map_or_else(
-                || "no vibrato".to_string(),
-                |v| format!("±{}¢", round_to_i64(v.extent_cents)),
-            ),
-            dot: vib.as_ref().map(|v| {
+            value: match (vib, &held) {
+                (Some(v), _) => format!("{} Hz", to_string_as_fixed(v.rate_hz, 1)),
+                (None, Some(_)) => "straight".to_string(),
+                // Nothing to judge, not a voice without vibrato.
+                (None, None) => "—".to_string(),
+            },
+            sub: match (vib, &held) {
+                (Some(v), _) => format!("±{}¢", round_to_i64(v.extent_cents)),
+                (None, Some(_)) => "no vibrato".to_string(),
+                (None, None) => voiceprint_view::NO_HELD_NOTE.to_string(),
+            },
+            dot: vib.map(|v| {
                 if (5.0..=7.0).contains(&v.rate_hz) {
                     GOOD
                 } else {
                     WARN
                 }
             }),
-            level: vib
-                .as_ref()
-                .and_then(|v| metric_level(v.rate_hz, METRIC_RANGES[1])),
+            level: vib.and_then(|v| metric_level(v.rate_hz, METRIC_RANGES[1])),
             tab: DockTab::Vibrato,
             tip: None,
         },

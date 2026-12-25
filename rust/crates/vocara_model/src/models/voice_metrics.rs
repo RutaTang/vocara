@@ -11,7 +11,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::f64::consts::{LN_10, LN_2, SQRT_2};
 use std::sync::Arc;
 
-use super::spectrogram::{can_lay_out, lane_is_too_long, AnalysisFraming, PartFrames, Spectrogram};
+use super::spectrogram::{
+    can_lay_out, is_silent, lane_is_too_long, AnalysisFraming, PartFrames, Spectrogram,
+};
 use crate::util::dart_num::{
     ceil_to_i64, clamp_f64, clamp_i64, compare_f64, floor_to_i64, min_f64, pow_f64, round_to_i64,
 };
@@ -2126,6 +2128,9 @@ fn sort_doubles(v: &mut [f64]) {
     v.sort_by(|a, b| compare_f64(*a, *b));
 }
 
+/// The fewest voiced frames a take's range and registers are measured from.
+const MEASURED_FRAMES: usize = 8;
+
 /// The tuning knobs of [`analyze_voice_profile`], at Dart's defaults.
 #[derive(Clone, Copy, Debug)]
 pub struct VoiceProfileOptions {
@@ -2141,7 +2146,7 @@ impl Default for VoiceProfileOptions {
             passaggio_min_frames_per_bin: 8,
             passaggio_min_span_semis: 6,
             passaggio_min_jump_db: 3.0,
-            min_frames: 8,
+            min_frames: MEASURED_FRAMES,
         }
     }
 }
@@ -2284,8 +2289,10 @@ pub struct Ltas {
 }
 
 impl Ltas {
+    /// Whether it is of any sound: a silence's was drawn as one block, and
+    /// its two measures, of nothing over nothing, read 0 dB.
     pub fn has_data(&self) -> bool {
-        self.frame_count > 0 && !self.db.is_empty()
+        self.frame_count > 0 && !is_silent(&self.db)
     }
 }
 
@@ -2433,6 +2440,13 @@ pub struct Vibrato {
     /// Per-(voiced)-frame pitch deviation from the note median (cents) — the
     /// vibrato waveform, for drawing.
     pub deviation_cents: Vec<f32>,
+}
+
+impl Vibrato {
+    /// Whether there was a note held long enough to judge.
+    pub fn measured(&self) -> bool {
+        !self.deviation_cents.is_empty()
+    }
 }
 
 fn no_vibrato() -> Vibrato {
@@ -2701,7 +2715,12 @@ fn vibrato_of(
         }
     }
     if best_norm <= 0.0 {
-        return no_vibrato();
+        // Held, and nothing in it comes round again: a straight tone, which
+        // is measured all the same.
+        return Vibrato {
+            deviation_cents: osc.iter().map(|v| *v as f32).collect(),
+            ..no_vibrato()
+        };
     }
 
     // Subharmonic guard: prefer the shortest lag that is nearly as strong (the
@@ -2815,8 +2834,10 @@ pub struct RegisterMap {
 }
 
 impl RegisterMap {
+    /// Whether there is enough of a voice to share out: as much as for its
+    /// range, or a cough read "No pitch detected" over "head 100".
     pub fn has_data(&self) -> bool {
-        self.voiced_frames > 0
+        self.voiced_frames >= MEASURED_FRAMES
     }
 }
 

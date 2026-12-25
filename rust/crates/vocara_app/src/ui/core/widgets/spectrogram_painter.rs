@@ -28,7 +28,7 @@ use crate::ui::core::theme::{alpha, Studio};
 // ------------------------------------------------------------- model seam
 
 pub use vocara_model::models::spectrogram::AnalysisFraming;
-use vocara_model::models::spectrogram::{code_level, Spectrogram};
+use vocara_model::models::spectrogram::{code_level, is_silent, Spectrogram};
 use vocara_model::models::voice_metrics::VoiceMetrics;
 use vocara_model::util::dart_num::clamp_f64;
 
@@ -1152,11 +1152,12 @@ impl PowerSpectrumPainter {
         }
     }
 
-    /// The geometry in a `width` × `height` box; `None` for an empty column.
+    /// The geometry in a `width` × `height` box; `None` for a column of
+    /// nothing, and an empty one.
     pub fn shape(&self, width: f64, height: f64) -> Option<PowerSpectrumShape> {
         let column = &self.column;
         let n = column.len();
-        if n == 0 {
+        if is_silent(column) {
             return None;
         }
         let mut ceil = -1e9;
