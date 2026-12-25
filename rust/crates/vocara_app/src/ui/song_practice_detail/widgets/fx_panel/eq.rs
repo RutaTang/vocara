@@ -34,6 +34,7 @@ use iced::{
     keyboard, mouse, window, Color, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector,
 };
 use vocara_model::models::audio_fx::{EqBand, EqBandKind};
+use vocara_model::models::spectrogram::is_silent;
 use vocara_model::util::dart_num::{clamp_f64, floor_to_i64, pow_f64};
 
 use super::Message;
@@ -247,7 +248,9 @@ pub const SPECTRUM_POINTS: usize = 168;
 
 /// Lift highs so pink-ish reads flat.
 const TILT_DB_PER_OCT: f64 = 4.5;
-const FLOOR_DB: f64 = -90.0;
+/// The level of nothing, under all the scale can show: at -90 dB, a silence
+/// after a quiet moment stood halfway up the graph.
+const FLOOR_DB: f64 = -200.0;
 /// Spectrum fall speed.
 const RELEASE_DB_PER_SEC: f64 = 34.0;
 const CEIL_FALL_PER_SEC: f64 = 5.0;
@@ -351,6 +354,9 @@ fn spectrum_target(input: Option<EqInput<'_>>) -> [f32; SPECTRUM_POINTS] {
 /// a frame that moved nothing (with time passing) is the settled one, after
 /// which the ticker stops.
 pub fn spectrum_tick(data: &mut SpectrumData, input: Option<EqInput<'_>>, dt: f64) -> bool {
+    // A silence is no input: the scale came down to it, and it filled the
+    // graph.
+    let input = input.filter(|input| !is_silent(input.col));
     let mut changed = false;
     if input.is_some() {
         if !data.has_signal {

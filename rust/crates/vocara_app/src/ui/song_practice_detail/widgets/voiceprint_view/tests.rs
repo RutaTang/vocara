@@ -1607,7 +1607,7 @@ fn the_spectrogram_keys_its_singers_formant_band_as_power_does() {
 fn the_vibrato_tab_says_vibrato_once() {
     // A straight tone read "Vibrato" as the tab's title and again as its
     // readout's label.
-    let src = analyzed(&sine(24000, 220.0, SR as f64));
+    let src = analyzed(&sine(SR as usize * 2, 220.0, SR as f64));
     let state = VoiceprintState::new();
     let shown = texts(&mut simulator(vibrato, &src, &state, DOCK));
     assert_eq!(
@@ -1616,6 +1616,59 @@ fn the_vibrato_tab_says_vibrato_once() {
         "{shown:?}"
     );
     assert!(shown.iter().any(|t| t == "straight tone"), "{shown:?}");
+}
+
+/// A take of nothing (macOS with the microphone not allowed) had numbers: its
+/// LTAS was one block with two readings of 0 dB, and it was a straight tone.
+/// What gives none says what to do, as it does before there is a take.
+#[test]
+fn a_silent_take_has_no_readings_in_any_tab() {
+    let mut src = analyzed(&vec![0.0; SR as usize * 3]);
+    src.position = Duration::from_millis(1500);
+    let state = VoiceprintState::new();
+    for (tab, says) in [
+        (ltas as Tab, "Sing a passage to see your average spectrum."),
+        (register as Tab, "Sing a passage to map your registers."),
+        (vibrato as Tab, NO_HELD_NOTE),
+    ] {
+        let shown = texts(&mut simulator(tab, &src, &state, DOCK));
+        assert!(shown.iter().any(|t| t == says), "{says} in {shown:?}");
+        let reads = |t: &String| t.contains("0 dB") || t.contains('%') || t == "straight tone";
+        assert!(!shown.iter().any(reads), "{shown:?}");
+    }
+    let (spec, m) = (src.spectrogram.unwrap(), src.metrics.unwrap());
+    let (column, formants) = power_readout(src.position, 3000, 0, &spec, Some(&m));
+    assert!(!column.is_empty() && formants.iter().all(|hz| hz.is_nan()));
+    let drawn = PowerSpectrumPainter::new(column, spec.bin_hz(), spec.max_hz).shape(500.0, 100.0);
+    assert_eq!(drawn, None);
+    let (f1, f2) = vowel_formants(src.position, 3000, 0, &m);
+    assert!(f1.is_nan() && f2.is_nan());
+}
+
+/// With the playhead before the take, or on a note too short to have a
+/// vibrato, it read "None, straight tone": a judgement of nothing.
+#[test]
+fn the_vibrato_tab_judges_no_moment_without_a_held_note() {
+    let state = VoiceprintState::new();
+    let long = analyzed(&sine(SR as usize * 2, 220.0, SR as f64));
+    let short = analyzed(&sine(SR as usize / 2, 220.0, SR as f64));
+    for (src, at_ms, judged) in [
+        (&long, 1000, true),
+        (&long, 60_000, false),
+        (&short, 250, false),
+    ] {
+        let src = Source {
+            track: src.track.clone(),
+            metrics: src.metrics.clone(),
+            duration_ms: src.duration_ms,
+            position: Duration::from_millis(at_ms),
+            ..Source::default()
+        };
+        let shown = texts(&mut simulator(vibrato, &src, &state, DOCK));
+        let says = |what: &str| shown.iter().any(|t| t == what);
+        assert_eq!(says("straight tone"), judged, "{at_ms}: {shown:?}");
+        assert_eq!(says(NO_HELD_NOTE), !judged, "{at_ms}: {shown:?}");
+    }
 }
 
 #[test]

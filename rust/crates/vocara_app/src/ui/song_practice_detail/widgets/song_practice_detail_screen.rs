@@ -963,6 +963,8 @@ impl SongPracticeDetailScreen {
         options
             .note_owners
             .get_or_insert_with(|| Arc::clone(&services.note_owners));
+        let finished = &mut options.analysis.finished;
+        finished.get_or_insert_with(|| Arc::clone(&services.finished_analyses));
         let (mut vm, effects) =
             SongPracticeDetailViewModel::new(deps, practice_id.clone(), options);
         let quit_feed = Arc::new(WakeFeed::default());
@@ -1224,9 +1226,9 @@ impl Screen for SongPracticeDetailScreen {
         self.teardown = step.work;
     }
 
-    /// The page has slid out: its analyses and their images go.
+    /// The page has slid out: the images of its analyses go, which are made
+    /// again of them in a moment.
     fn let_go(&mut self) {
-        self.vm.let_go();
         self.voiceprint.clear();
         self.vocal_tract.clear();
         self.lane_images.clear();

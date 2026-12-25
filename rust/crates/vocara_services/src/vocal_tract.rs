@@ -220,6 +220,9 @@ impl AnalysisFraming for VocalTractTrack {
 }
 
 impl VocalTractTrack {
+    /// What it takes in memory per analysis frame.
+    pub const BYTES_PER_FRAME: usize = size_of::<TrackFrame>().div_ceil(TAKE_STRIDE);
+
     /// The track of a take's metrics for `body`: the inversion run over every
     /// [`TAKE_STRIDE`]th frame, in order. A frame is voiced (confidence 1) where the analysis
     /// has its F0, F1 and F2, unvoiced (0) elsewhere. `wanted` is asked between stretches of

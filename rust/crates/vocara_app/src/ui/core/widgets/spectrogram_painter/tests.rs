@@ -887,6 +887,22 @@ fn the_power_spectrum_auto_scales_and_marks_its_formants() {
         .is_none());
 }
 
+/// It is drawn up to its own peak, however quiet: silence, all of it at that
+/// peak, was one block to the top.
+#[test]
+fn the_power_spectrum_of_silence_is_empty_and_a_quiet_ones_is_whole() {
+    let shape = |level: f32| {
+        let column: Vec<f32> = (0..100).map(|b| level - (b % 10) as f32 * 6.0).collect();
+        PowerSpectrumPainter::new(column.into(), 50.0, 5000.0).shape(500.0, 100.0)
+    };
+    // Zeros, and the noise a 16-bit file is dithered with.
+    assert_eq!(shape(-180.0), None);
+    assert_eq!(shape(-57.0), None);
+    // A tone of full scale, and one at -60 dBFS: the same picture.
+    assert!(shape(54.0).is_some());
+    assert_eq!(shape(-6.0), shape(54.0));
+}
+
 #[test]
 fn the_vowel_chart_puts_high_f2_left_and_high_f1_low() {
     let size = Size::new(210.0, 80.0);

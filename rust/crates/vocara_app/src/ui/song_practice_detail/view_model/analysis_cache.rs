@@ -1,7 +1,8 @@
 //! All analysis compute + caches for the song detail screen, and their view
 //! chrome (port of `ui/song_practice_detail/view_model/analysis_cache.dart`):
-//! per-path spectrogram/metrics/profile/LTAS/register caches with
-//! loading/unavailable latches, whole-lane aggregate merging for multi-clip
+//! per-path spectrogram/metrics/profile/LTAS/register caches (which every
+//! page shares, see [`FinishedAnalyses`]) with loading/unavailable latches,
+//! whole-lane aggregate merging for multi-clip
 //! takes, the wide-range EQ display spectrogram, the inline fold-out lanes,
 //! the bottom dock (open/tab/height), and live-vs-take switching (owns the
 //! live-monitor flag and the 30 ms capture pump feeding the monitor). Not
@@ -55,7 +56,7 @@ use vocara_model::models::voice_metrics::{
 };
 use vocara_model::util::analysis_gate::{analysis_gate, AnalysisGate};
 use vocara_model::util::dart_num::clamp_f64;
-use vocara_model::util::lru_bytes_cache::{analysis_cache_budget, LruBytesBudget, LruBytesCache};
+use vocara_model::util::lru_bytes_cache::{analysis_cache_budget, LruBytesBudget};
 use vocara_services::audio_dsp::AnalysisParams;
 use vocara_services::graph_audio_playback_service::GraphAudioPlaybackService;
 use vocara_services::mic_permission;
@@ -68,8 +69,10 @@ use super::analysis_source::AnalysisSource;
 use super::dock_layout::DockLayout;
 use super::song_practice_detail_view_model::clip_heard_at;
 
+mod finished;
 mod job;
 
+pub use finished::FinishedAnalyses;
 pub use job::{AnalysisJob, JobDone, JobKind, MergedLane, WantedProbe};
 use job::{OnScreen, Outcome, ShownIn, Work};
 
@@ -263,7 +266,12 @@ impl fmt::Debug for AnalysisEffect {
 pub struct AnalysisCacheOptions {
     /// The driving half of the monitor (default: the monitor itself).
     pub live_monitor: Option<Arc<dyn LiveMonitor>>,
-    /// The byte budget the caches share (default: the app-wide
+    /// Where the finished analyses are kept, for every page to find (default:
+    /// a store of its own, gone with it; the screen passes the app's).
+    pub finished: Option<Arc<FinishedAnalyses>>,
+    /// The practice whose page this is.
+    pub practice_id: String,
+    /// The byte budget of a store of its own (default: the app-wide
     /// [`analysis_cache_budget`]).
     pub cache_budget: Option<LruBytesBudget>,
     /// The clock the lane-heal intervals read (default: [`Instant::now`]).
@@ -283,14 +291,15 @@ fn spec_bytes(s: &Spectrogram) -> usize {
     s.bytes()
 }
 
-// Budgeted per frame: the metrics payload plus the score curve its memoized
-// RegisterMap keeps alive beside it — that curve outlives eviction in the
-// plain derived map, so a budget that ignored it would understate what an
+// Budgeted per frame: the metrics payload plus what is memoized beside it in
+// the plain derived maps, the score curve of its RegisterMap and its
+// vocal-tract track, so a budget that ignored them would understate what an
 // entry actually costs the process.
 const REGISTER_SCORE_BYTES_PER_FRAME: usize = 4;
 
 fn metrics_bytes(m: &VoiceMetrics) -> usize {
-    m.frames * (VoiceMetrics::BYTES_PER_FRAME + REGISTER_SCORE_BYTES_PER_FRAME)
+    let beside = REGISTER_SCORE_BYTES_PER_FRAME + VocalTractTrack::BYTES_PER_FRAME;
+    m.frames * (VoiceMetrics::BYTES_PER_FRAME + beside)
 }
 
 // Whole-lane aggregate analysis for multi-clip takes: spectrogram and metrics
@@ -554,9 +563,10 @@ pub struct AnalysisCache {
     revision: u64,
 
     // --- Caches ---
-    spectrogram_cache: LruBytesCache<Arc<Spectrogram>>,
-    metrics_cache: LruBytesCache<Arc<VoiceMetrics>>,
-    derived: Arc<Mutex<Derived>>,
+    /// The finished analyses of this practice and the others, which outlive
+    /// the page.
+    finished: Arc<FinishedAnalyses>,
+    practice_id: String,
     spectrogram_loading: HashSet<String>,
     metrics_loading: HashSet<String>,
     // The in-flight compute per path, so a second caller JOINS it instead of
@@ -599,7 +609,6 @@ pub struct AnalysisCache {
     // [`AnalysisCache::aggregate_key_for`] (which embeds the ordered clip
     // ids, so the key self-invalidates when the clip set changes). Only
     // multi-clip takes ever populate these.
-    agg_analysis_cache: LruBytesCache<TakeAnalysis>,
     agg_loading: HashSet<String>,
     /// The merges that gave nothing, and why where it is not its clips'
     /// ([`AnalysisCache::why_lane_has_none`]).
@@ -620,7 +629,6 @@ pub struct AnalysisCache {
     agg_in_flight: HashMap<String, String>,
     agg_queued: HashMap<String, Queued>,
     agg_runs: HashMap<u64, AggRun>,
-    eq_spectro_cache: LruBytesCache<Arc<Spectrogram>>,
     eq_spectro_loading: HashSet<String>,
     eq_spectro_unavailable: HashSet<String>,
     // --- The vocal tract (not Dart's) ---
@@ -790,40 +798,14 @@ impl AnalysisCache {
         graph_engine: Option<Arc<GraphAudioPlaybackService>>,
         options: AnalysisCacheOptions,
     ) -> Self {
-        let budget = options
-            .cache_budget
-            .unwrap_or_else(|| analysis_cache_budget().clone());
-        let agg_analysis_cache = LruBytesCache::shared(&budget, agg_bytes);
-        let spectrogram_cache =
-            LruBytesCache::shared(&budget, |s: &Arc<Spectrogram>| spec_bytes(s));
-        let metrics_cache =
-            LruBytesCache::shared(&budget, |m: &Arc<VoiceMetrics>| metrics_bytes(m));
-        let eq_spectro_cache = LruBytesCache::shared(&budget, |s: &Arc<Spectrogram>| spec_bytes(s));
-        let derived = Arc::new(Mutex::new(Derived::default()));
-        // Derived results are memoized under the SAME key as the entry they
-        // came from, so the budget dropping a source leaves them with no
-        // owner: the hooks drop them with it.
-        {
-            let d = Arc::clone(&derived);
-            spectrogram_cache.set_on_evict(Some(move |key: &str| lock(&d).drop_derived(key)));
-        }
-        {
-            let d = Arc::clone(&derived);
-            metrics_cache.set_on_evict(Some(move |key: &str| {
-                let mut d = lock(&d);
-                d.drop_derived(key);
-                d.drop_tract(key);
-            }));
-        }
-        // A clip's two halves are one analysis: neither insert evicts the
-        // other. Not the EQ display: it follows the clip under the playhead,
-        // not the selected one, and pinned with a selected clip's halves it
-        // outlived the display on screen.
-        metrics_cache.partner_with(&spectrogram_cache);
-        {
-            let d = Arc::clone(&derived);
-            agg_analysis_cache.set_on_evict(Some(move |key: &str| lock(&d).drop_agg_derived(key)));
-        }
+        let finished = options.finished.unwrap_or_else(|| {
+            let budget = options.cache_budget;
+            let budget = budget.unwrap_or_else(|| analysis_cache_budget().clone());
+            Arc::new(FinishedAnalyses::new(&budget))
+        });
+        // What was finished as another page was open, of a file that is not
+        // as it was.
+        finished.drop_changed();
         let live = options
             .live_monitor
             .unwrap_or_else(|| Arc::clone(&monitor) as Arc<dyn LiveMonitor>);
@@ -838,9 +820,8 @@ impl AnalysisCache {
             disposed_flag: Arc::new(AtomicBool::new(false)),
             on_screen: Arc::default(),
             revision: 0,
-            spectrogram_cache,
-            metrics_cache,
-            derived,
+            finished,
+            practice_id: options.practice_id,
             spectrogram_loading: HashSet::new(),
             metrics_loading: HashSet::new(),
             spectrogram_in_flight: HashMap::new(),
@@ -850,14 +831,12 @@ impl AnalysisCache {
             spectrogram_unavailable: HashSet::new(),
             metrics_unavailable: HashSet::new(),
             no_analysis: HashMap::new(),
-            agg_analysis_cache,
             agg_loading: HashSet::new(),
             agg_unavailable: HashMap::new(),
             agg_disowned: HashSet::new(),
             agg_in_flight: HashMap::new(),
             agg_queued: HashMap::new(),
             agg_runs: HashMap::new(),
-            eq_spectro_cache,
             eq_spectro_loading: HashSet::new(),
             eq_spectro_unavailable: HashSet::new(),
             vocal_tract_body: DEFAULT_TRACT_BODY,
@@ -907,32 +886,26 @@ impl AnalysisCache {
 
     // --- Test hooks -----------------------------------------------------------
 
-    /// Bytes this screen's caches currently charge to the shared analysis
-    /// budget, for tests pinning that a disposed screen stops charging it.
+    /// Bytes the finished analyses charge to their budget, for tests pinning
+    /// that a disposed screen adds nothing to it.
     pub fn budget_bytes(&self) -> usize {
-        self.spectrogram_cache.budget().bytes()
-    }
-
-    /// Whether its caches have left the shared budget, for tests pinning
-    /// that a page gone lets them go.
-    pub fn has_let_go(&self) -> bool {
-        self.spectrogram_cache.is_disposed()
+        self.finished.bytes()
     }
 
     /// Drops one half of a clip's analysis, as the shared byte budget does
     /// under pressure (the halves are separate entries). For tests.
     pub fn debug_drop_half(&mut self, path: &str, metrics: bool) {
         if metrics {
-            self.metrics_cache.remove(path);
+            self.finished.metrics.remove(path);
         } else {
-            self.spectrogram_cache.remove(path);
+            self.finished.spectrograms.remove(path);
         }
     }
 
     /// Memoized derived results currently held, for tests pinning that
     /// derived state never outlives its source entry.
     pub fn derived_entries(&self) -> usize {
-        lock(&self.derived).len()
+        lock(&self.finished.derived).len()
     }
 
     // --- Bottom dock (Voiceprint + Mixer) -------------------------------------
@@ -1277,9 +1250,9 @@ impl AnalysisCache {
     pub fn selected_spectrogram(&self, host: &dyn AnalysisHost) -> Option<Arc<Spectrogram>> {
         let s = self.analysis_subject(host)?;
         if s.aggregate {
-            self.agg_analysis_cache.get(&s.key)?.spectrogram
+            self.finished.lanes.get(&s.key)?.spectrogram
         } else {
-            self.spectrogram_cache.get(&s.key)
+            self.finished.spectrograms.get(&s.key)
         }
     }
 
@@ -1288,9 +1261,9 @@ impl AnalysisCache {
     pub fn selected_metrics(&self, host: &dyn AnalysisHost) -> Option<Arc<VoiceMetrics>> {
         let s = self.analysis_subject(host)?;
         if s.aggregate {
-            self.agg_analysis_cache.get(&s.key)?.metrics
+            self.finished.lanes.get(&s.key)?.metrics
         } else {
-            self.metrics_cache.get(&s.key)
+            self.finished.metrics.get(&s.key)
         }
     }
 
@@ -1344,7 +1317,7 @@ impl AnalysisCache {
             }
             return (spectrogram || metrics)
                 && !self.agg_loading.contains(&s.key)
-                && !self.agg_analysis_cache.contains_key(&s.key)
+                && !self.finished.lanes.contains_key(&s.key)
                 && !self.agg_unavailable.contains_key(&s.key);
         }
         if self.spectrogram_loading.contains(&s.key) || self.metrics_loading.contains(&s.key) {
@@ -1362,11 +1335,11 @@ impl AnalysisCache {
     }
 
     fn spectrogram_settled(&self, path: &str) -> bool {
-        self.spectrogram_cache.contains_key(path) || self.spectrogram_unavailable.contains(path)
+        self.finished.spectrograms.contains_key(path) || self.spectrogram_unavailable.contains(path)
     }
 
     fn metrics_settled(&self, path: &str) -> bool {
-        self.metrics_cache.contains_key(path) || self.metrics_unavailable.contains(path)
+        self.finished.metrics.contains_key(path) || self.metrics_unavailable.contains(path)
     }
 
     /// Asks again for what [`AnalysisCache::lacks_analysis`] says the subject
@@ -1406,7 +1379,7 @@ impl AnalysisCache {
         if self.heal_blocked.as_deref() != Some(key) {
             return;
         }
-        if self.agg_analysis_cache.contains_key(key) || self.agg_unavailable.contains_key(key) {
+        if self.finished.lanes.contains_key(key) || self.agg_unavailable.contains_key(key) {
             self.heal_blocked = None;
         }
     }
@@ -1476,11 +1449,11 @@ impl AnalysisCache {
     pub fn selected_profile(&self, host: &dyn AnalysisHost) -> Option<Arc<VoiceProfile>> {
         let s = self.analysis_subject(host)?;
         let m = if s.aggregate {
-            self.agg_analysis_cache.get(&s.key)?.metrics
+            self.finished.lanes.get(&s.key)?.metrics
         } else {
-            self.metrics_cache.get(&s.key)
+            self.finished.metrics.get(&s.key)
         }?;
-        let mut d = lock(&self.derived);
+        let mut d = lock(&self.finished.derived);
         let cache = if s.aggregate {
             &mut d.agg_profile
         } else {
@@ -1500,21 +1473,21 @@ impl AnalysisCache {
         // not come from the same compute — compute_ltas silently drops its
         // voiced-frame gate when the metrics are missing.
         let agg = if s.aggregate {
-            self.agg_analysis_cache.get(&s.key)
+            self.finished.lanes.get(&s.key)
         } else {
             None
         };
         let spec = if s.aggregate {
             agg.as_ref()?.spectrogram.clone()
         } else {
-            self.spectrogram_cache.get(&s.key)
+            self.finished.spectrograms.get(&s.key)
         }?;
         let m = if s.aggregate {
             agg.and_then(|a| a.metrics)
         } else {
-            self.metrics_cache.get(&s.key)
+            self.finished.metrics.get(&s.key)
         };
-        let mut d = lock(&self.derived);
+        let mut d = lock(&self.finished.derived);
         let cache = if s.aggregate {
             &mut d.agg_ltas
         } else {
@@ -1530,11 +1503,11 @@ impl AnalysisCache {
     pub fn selected_register(&self, host: &dyn AnalysisHost) -> Option<Arc<RegisterMap>> {
         let s = self.analysis_subject(host)?;
         let m = if s.aggregate {
-            self.agg_analysis_cache.get(&s.key)?.metrics
+            self.finished.lanes.get(&s.key)?.metrics
         } else {
-            self.metrics_cache.get(&s.key)
+            self.finished.metrics.get(&s.key)
         }?;
-        let mut d = lock(&self.derived);
+        let mut d = lock(&self.finished.derived);
         let cache = if s.aggregate {
             &mut d.agg_register
         } else {
@@ -1614,7 +1587,7 @@ impl AnalysisCache {
     /// subject's, as its metrics' are.
     pub fn selected_vocal_tract(&self, host: &dyn AnalysisHost) -> Option<Arc<VocalTractTrack>> {
         let s = self.analysis_subject(host)?;
-        let d = lock(&self.derived);
+        let d = lock(&self.finished.derived);
         let map = if s.aggregate { &d.agg_tract } else { &d.tract };
         map.get(&s.key)
             .filter(|t| t.body() == self.vocal_tract_body)
@@ -1754,12 +1727,12 @@ impl AnalysisCache {
         match result {
             Ok(Some(track)) => {
                 let current = if t.aggregate {
-                    self.agg_analysis_cache.get(&t.key).and_then(|a| a.metrics)
+                    self.finished.lanes.get(&t.key).and_then(|a| a.metrics)
                 } else {
-                    self.metrics_cache.get(&t.key)
+                    self.finished.metrics.get(&t.key)
                 };
                 if current.is_some_and(|m| Arc::ptr_eq(&m, &t.metrics)) {
-                    let mut d = lock(&self.derived);
+                    let mut d = lock(&self.finished.derived);
                     let map = if t.aggregate {
                         &mut d.agg_tract
                     } else {
@@ -1823,7 +1796,7 @@ impl AnalysisCache {
             },
         };
         host.is_moving_live(track_id)
-            && !self.agg_analysis_cache.contains_key(key)
+            && !self.finished.lanes.contains_key(key)
             && !self.agg_unavailable.contains_key(key)
     }
 
@@ -1841,12 +1814,13 @@ impl AnalysisCache {
         let t = host.track_by_id(track_id)?;
         if t.clips.len() > 1 {
             return self
-                .agg_analysis_cache
+                .finished
+                .lanes
                 .get(&Self::aggregate_key_for(&t))?
                 .metrics;
         }
         let clip = t.primary_clip()?;
-        self.metrics_cache.get(&clip.audio_file_path)
+        self.finished.metrics.get(&clip.audio_file_path)
     }
 
     pub fn metrics_loading_for(&self, track_id: &str, host: &dyn AnalysisHost) -> bool {
@@ -1871,12 +1845,13 @@ impl AnalysisCache {
         let t = host.track_by_id(track_id)?;
         if t.clips.len() > 1 {
             return self
-                .agg_analysis_cache
+                .finished
+                .lanes
                 .get(&Self::aggregate_key_for(&t))?
                 .spectrogram;
         }
         let clip = t.primary_clip()?;
-        self.spectrogram_cache.get(&clip.audio_file_path)
+        self.finished.spectrograms.get(&clip.audio_file_path)
     }
 
     pub fn spectrogram_loading_for(&self, track_id: &str, host: &dyn AnalysisHost) -> bool {
@@ -2034,7 +2009,7 @@ impl AnalysisCache {
         if t.clips.len() > 1 {
             let key = Self::aggregate_key_for(&t);
             return !self.agg_loading.contains(&key)
-                && !self.agg_analysis_cache.contains_key(&key)
+                && !self.finished.lanes.contains_key(&key)
                 && !self.agg_unavailable.contains_key(&key)
                 && !self.lane_heal_blocked.contains(&key);
         }
@@ -2203,10 +2178,10 @@ impl AnalysisCache {
     /// asked for again after every clip edit, and which a tab switch computed
     /// at the cost of the half the new tab shows.
     fn ensure_halves(&mut self, path: &str, spectrogram: bool, metrics: bool, then: Cont) {
-        let spectrogram_absent = !self.spectrogram_cache.contains_key(path)
+        let spectrogram_absent = !self.finished.spectrograms.contains_key(path)
             && !self.spectrogram_loading.contains(path)
             && !self.spectrogram_unavailable.contains(path);
-        let metrics_absent = !self.metrics_cache.contains_key(path)
+        let metrics_absent = !self.finished.metrics.contains_key(path)
             && !self.metrics_loading.contains(path)
             && !self.metrics_unavailable.contains(path);
         if spectrogram_absent && metrics_absent {
@@ -2234,11 +2209,11 @@ impl AnalysisCache {
     fn ensure_half_for_path(&mut self, half: Half, path: &str, then: Cont) {
         let (held, unavailable) = match half {
             Half::Spectrogram => (
-                self.spectrogram_cache.contains_key(path),
+                self.finished.spectrograms.contains_key(path),
                 self.spectrogram_unavailable.contains(path),
             ),
             Half::Metrics => (
-                self.metrics_cache.contains_key(path),
+                self.finished.metrics.contains_key(path),
                 self.metrics_unavailable.contains(path),
             ),
         };
@@ -2298,10 +2273,10 @@ impl AnalysisCache {
             self.complete(then, TakeAnalysis::default());
             return;
         }
-        let need_spec = !self.spectrogram_cache.contains_key(path)
+        let need_spec = !self.finished.spectrograms.contains_key(path)
             && !self.spectrogram_loading.contains(path)
             && !self.spectrogram_unavailable.contains(path);
-        let need_metrics = !self.metrics_cache.contains_key(path)
+        let need_metrics = !self.finished.metrics.contains_key(path)
             && !self.metrics_loading.contains(path)
             && !self.metrics_unavailable.contains(path);
         if !need_spec || !need_metrics {
@@ -2345,8 +2320,8 @@ impl AnalysisCache {
     /// victim.
     fn clip_analysis(&self, path: &str) -> TakeAnalysis {
         TakeAnalysis {
-            spectrogram: self.spectrogram_cache.get(path),
-            metrics: self.metrics_cache.get(path),
+            spectrogram: self.finished.spectrograms.get(path),
+            metrics: self.finished.metrics.get(path),
         }
     }
 
@@ -2369,7 +2344,7 @@ impl AnalysisCache {
         let Some(clip) = clip_heard_at(&track.clips, pos_ms).map(|i| &track.clips[i]) else {
             return (None, self.finish(host));
         };
-        let Some(spec) = self.eq_spectro_cache.get(&clip.audio_file_path) else {
+        let Some(spec) = self.finished.eq_spectrograms.get(&clip.audio_file_path) else {
             let path = clip.audio_file_path.clone();
             self.ensure_eq_spectrogram_for_path(&path);
             return (None, self.finish(host));
@@ -2386,7 +2361,7 @@ impl AnalysisCache {
     fn ensure_eq_spectrogram_for_path(&mut self, path: &str) {
         if self.disposed
             || path.is_empty()
-            || self.eq_spectro_cache.contains_key(path)
+            || self.finished.eq_spectrograms.contains_key(path)
             || self.eq_spectro_loading.contains(path)
             || self.eq_spectro_unavailable.contains(path)
         {
@@ -2428,7 +2403,7 @@ impl AnalysisCache {
     ) {
         let key = Self::aggregate_key_for(&track);
         if self.disposed
-            || self.agg_analysis_cache.contains_key(&key)
+            || self.finished.lanes.contains_key(&key)
             || self.agg_loading.contains(&key)
             || self.agg_unavailable.contains_key(&key)
         {
@@ -2459,6 +2434,10 @@ impl AnalysisCache {
         self.agg_in_flight.insert(track.id.clone(), key.clone());
         self.agg_loading.insert(key.clone());
         self.notify();
+        for clip in &track.clips {
+            let path = &clip.audio_file_path;
+            self.finished.analyzing(path, &self.practice_id);
+        }
         let run = self.id();
         self.agg_runs.insert(
             run,
@@ -2542,10 +2521,10 @@ impl AnalysisCache {
             // byte-budget eviction between the loop and this merge.
             let m = part
                 .and_then(|p| p.metrics.clone())
-                .or_else(|| self.metrics_cache.get(path));
+                .or_else(|| self.finished.metrics.get(path));
             let spec = part
                 .and_then(|p| p.spectrogram.clone())
-                .or_else(|| self.spectrogram_cache.get(path));
+                .or_else(|| self.finished.spectrograms.get(path));
             // Fold a clip in only when BOTH analyses are present and
             // non-empty, kept as a pair — an empty/degenerate clip yields
             // spec.frames=1 but metrics.frames=0, which would desync the two
@@ -2651,7 +2630,7 @@ impl AnalysisCache {
                     // the pitch and timbre views remain worth showing on
                     // their own.
                     if lane.metrics.is_some() || lane.spectrogram.is_some() {
-                        self.agg_analysis_cache.insert(
+                        self.finished.lanes.insert(
                             key.clone(),
                             TakeAnalysis {
                                 spectrogram: lane.spectrogram,
@@ -2662,8 +2641,8 @@ impl AnalysisCache {
                         // hook drops these memos with it, and an entry the
                         // byte budget refused at once must not leave them
                         // behind.
-                        if self.agg_analysis_cache.contains_key(&key) {
-                            let mut d = lock(&self.derived);
+                        if self.finished.lanes.contains_key(&key) {
+                            let mut d = lock(&self.finished.derived);
                             if let Some(ltas) = lane.ltas {
                                 d.agg_ltas.insert(key.clone(), ltas);
                             }
@@ -2738,16 +2717,12 @@ impl AnalysisCache {
         } else {
             self.recompute_on_stale.remove(path);
         }
-        // remove fires the eviction hook, which drops the derived memos with
-        // it.
-        self.spectrogram_cache.remove(path);
-        self.metrics_cache.remove(path);
+        self.finished.forget(path);
         // Clear the "unavailable" latches so the replacement file can
         // re-analyze.
         self.spectrogram_unavailable.remove(path);
         self.metrics_unavailable.remove(path);
         self.no_analysis.remove(path);
-        self.eq_spectro_cache.remove(path);
         self.eq_spectro_unavailable.remove(path);
         self.evict_aggregates_folding(path);
         // the vocal-tract tracks in flight over it describe the old audio
@@ -2762,7 +2737,8 @@ impl AnalysisCache {
             .retain(|k| !(k.ends_with(path) || Self::aggregate_folds(k, path)));
     }
 
-    /// Drops the whole-lane aggregates that folded `path` in. Aggregate keys
+    /// Forgets what is known of the whole-lane aggregates that folded `path`
+    /// in ([`FinishedAnalyses::forget`] dropped them). Aggregate keys
     /// embed the clip files so a changed clip set self-invalidates, but a
     /// file's *content* can change at the same path (re-analyze), so a file
     /// mutation drops the lanes playing it — and ONLY those: clearing every
@@ -2783,13 +2759,6 @@ impl AnalysisCache {
                 }
             }
             self.agg_disowned.insert(key);
-        }
-        // remove fires the eviction hook, which drops the derived memos with
-        // it.
-        for key in self.agg_analysis_cache.keys() {
-            if Self::aggregate_folds(&key, path) {
-                self.agg_analysis_cache.remove(&key);
-            }
         }
         self.agg_unavailable
             .retain(|key, _| !Self::aggregate_folds(key, path));
@@ -2906,8 +2875,9 @@ impl AnalysisCache {
     }
 
     /// Tears the cache down: no further compute is admitted, the capture
-    /// pump and the heal retry stop, and the live capture closes. What it
-    /// holds stays for the page's picture, until [`Self::let_go`].
+    /// pump and the heal retry stop, and the live capture closes. What was
+    /// finished stays, for the page's picture as it leaves and for the next
+    /// page of the practice.
     pub fn dispose(&mut self) {
         self.disposed = true;
         self.disposed_flag.store(true, Ordering::SeqCst);
@@ -2925,17 +2895,6 @@ impl AnalysisCache {
         // disposes it after the controllers.
     }
 
-    /// The disposed screen is drawn no more: the caches leave the shared
-    /// budget. The budget outlives the screen, so a cache that does not
-    /// LEAVE it keeps this practice's whole analysis payload resident for
-    /// the life of the process.
-    pub fn let_go(&mut self) {
-        self.spectrogram_cache.dispose();
-        self.metrics_cache.dispose();
-        self.agg_analysis_cache.dispose();
-        self.eq_spectro_cache.dispose();
-    }
-
     // --- Landing --------------------------------------------------------------
 
     /// A job's result: the rest of the Dart function that awaited it.
@@ -2950,7 +2909,14 @@ impl AnalysisCache {
                         None => self.no_analysis.remove(&c.path),
                     };
                 }
+                let path = c.path.clone();
                 self.compute_landed(c, done.outcome, done.stopped);
+                // Latched for this page alone.
+                if self.spectrogram_unavailable.contains(&path)
+                    || self.metrics_unavailable.contains(&path)
+                {
+                    self.finished.failed(&path);
+                }
             }
             Some(Pending::Merge { run }) => {
                 let result = match done.outcome {
@@ -3027,14 +2993,14 @@ impl AnalysisCache {
             // bytes that are already gone.
             Ok(_) if c.generation != self.generation_of(&path) => stale = true,
             Ok(Some(Landed::Spec(spec))) => {
-                self.spectrogram_cache.insert(path.clone(), spec);
+                self.finished.spectrograms.insert(path.clone(), spec);
             }
             Ok(Some(Landed::Metrics(m))) => {
-                self.metrics_cache.insert(path.clone(), m);
+                self.finished.metrics.insert(path.clone(), m);
                 // An LTAS read while these were computing was built ungated
                 // (see `selected_ltas`); drop it so the next read applies the
                 // voiced gate.
-                lock(&self.derived).ltas.remove(&path);
+                lock(&self.finished.derived).ltas.remove(&path);
             }
             Ok(None) if stopped => {}
             Ok(None) => match half {
@@ -3109,16 +3075,16 @@ impl AnalysisCache {
             Ok(both) => {
                 let both = both.unwrap_or_default();
                 match both.spectrogram {
-                    Some(spec) => self.spectrogram_cache.insert(path.clone(), spec),
+                    Some(spec) => self.finished.spectrograms.insert(path.clone(), spec),
                     None => {
                         self.spectrogram_unavailable.insert(path.clone());
                     }
                 }
                 match both.metrics {
                     Some(m) => {
-                        self.metrics_cache.insert(path.clone(), m);
+                        self.finished.metrics.insert(path.clone(), m);
                         // See half_landed's identical drop.
-                        lock(&self.derived).ltas.remove(&path);
+                        lock(&self.finished.derived).ltas.remove(&path);
                     }
                     None => {
                         self.metrics_unavailable.insert(path.clone());
@@ -3130,9 +3096,9 @@ impl AnalysisCache {
                 // thread. Seeded only while every source is still resident —
                 // an insert above can evict — so a derived memo never
                 // outlives what it was derived from.
-                let spec_held = self.spectrogram_cache.contains_key(&path);
-                let metrics_held = self.metrics_cache.contains_key(&path);
-                let mut d = lock(&self.derived);
+                let spec_held = self.finished.spectrograms.contains_key(&path);
+                let metrics_held = self.finished.metrics.contains_key(&path);
+                let mut d = lock(&self.finished.derived);
                 if let Some(ltas) = both.ltas {
                     if spec_held && metrics_held {
                         d.ltas.insert(path.clone(), ltas);
@@ -3187,7 +3153,7 @@ impl AnalysisCache {
             // starts a fresh compute once the loading flag clears below.
             Ok(_) if self.disposed || c.generation != self.generation_of(&path) => {}
             Ok(None) if stopped => {}
-            Ok(Some(spec)) => self.eq_spectro_cache.insert(path.clone(), spec),
+            Ok(Some(spec)) => self.finished.eq_spectrograms.insert(path.clone(), spec),
             Ok(None) => {
                 self.eq_spectro_unavailable.insert(path.clone());
             }
@@ -3287,6 +3253,7 @@ impl AnalysisCache {
     /// song left with several lanes open, or a take left for another, doesn't
     /// have its analysis run for no one.
     fn start_compute(&mut self, kind: JobKind, path: &str, params: AnalysisParams, c: Compute) {
+        self.finished.analyzing(path, &self.practice_id);
         let shown_in = match kind {
             JobKind::EqSpectrogram => ShownIn::Eq(path.to_string()),
             _ => ShownIn::Clip(path.to_string()),
@@ -3402,7 +3369,7 @@ impl AnalysisCache {
             Cont::HealSelectedAgg { key } => {
                 // A merge stopped as the take was left says nothing.
                 let shown = self.analysis_subject(host).is_some_and(|s| s.key == key);
-                if !self.disposed && shown && !self.agg_analysis_cache.contains_key(&key) {
+                if !self.disposed && shown && !self.finished.lanes.contains_key(&key) {
                     self.heal_blocked = Some(key);
                 }
             }
@@ -3411,7 +3378,7 @@ impl AnalysisCache {
                 let mut shown = self.expanded_tracks.iter().filter_map(live);
                 if !self.disposed
                     && shown.any(|t| Self::aggregate_key_for(&t) == key)
-                    && !self.agg_analysis_cache.contains_key(&key)
+                    && !self.finished.lanes.contains_key(&key)
                     && !self.agg_unavailable.contains_key(&key)
                 {
                     self.lane_heal_blocked.insert(key);

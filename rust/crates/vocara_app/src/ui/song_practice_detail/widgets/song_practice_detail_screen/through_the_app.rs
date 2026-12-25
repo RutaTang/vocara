@@ -41,12 +41,13 @@ use crate::app::quit::{NoQuitHooks, QuitHooks};
 use crate::app::{self, App, Boot, LibraryEvent, Page};
 use crate::router::{Navigation, PageId, Route};
 use crate::services::ServicesFactory;
-use crate::ui::core::icons;
+use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::font;
 use crate::ui::core::widgets::confirm_dialog;
 use crate::ui::home::testing::{run_task, spawn_task, FakePractices};
 use crate::ui::redrawn::Picture;
 use crate::ui::song_practice_detail::view_model::analysis_cache::DockTab;
+use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::SETTINGS_UNREAD;
 
 const SIZE: Size = Size::new(1440.0, 1000.0);
@@ -1380,18 +1381,58 @@ fn a_page_slides_all_the_way_out_though_its_save_lands_meanwhile() {
     assert_ne!(sliding.unlike(&picture(&app)), None, "Home alone");
 }
 
-// The analyses of a long song are most of what the app holds.
+// The images of a long song's takes are most of what its page holds.
 #[test]
-fn a_page_lets_go_of_its_analyses_once_it_has_slid_out_whatever_it_waits_for() {
+fn a_page_lets_go_of_its_images_once_it_has_slid_out_whatever_it_waits_for() {
     let (library, id, _dir) = seeded(1);
     let (mut app, page, _save, at) = left_with_a_save_on_its_way(library, &id);
-    let has_let_go = |app: &App| match app.lingering_page(page) {
-        Some(Page::Song(song)) => song.view_model().analysis().has_let_go(),
+    let shows_one = |app: &App| match app.lingering_page(page) {
+        Some(Page::Song(song)) => song.voiceprint.holds_an_image(),
         other => panic!("the practice, lingering, not {other:?}"),
     };
-    assert!(!has_let_go(&app), "it is still seen");
+    assert!(shows_one(&app), "it is still seen");
     let _ = app.update(slid_out(at));
-    assert!(has_let_go(&app));
+    assert!(!shows_one(&app));
+}
+
+// The analyses went with the page: takes of 12 and of 60 minutes were
+// analyzed from the start each time their song was opened.
+#[test]
+fn a_song_opened_again_has_its_analyses_until_it_is_deleted() {
+    let (library, id, _dir) = seeded(1);
+    let mut app = boot(library, None);
+    let open = |app: &mut App| {
+        let song = Route::Song { id: id.clone() };
+        let task = app.update(app::Message::Navigate(Navigation::Push(song)));
+        settle(app, task);
+        let (_, screen) = self::song(app);
+        let practice = screen.view_model().practice().expect("loaded");
+        practice.vocal_tracks[0].id.clone()
+    };
+    let analysis = |app: &App| song(app).1.view_model().selected_spectrogram();
+    let track_id = open(&mut app);
+    let select = || Message::Row {
+        track_id: track_id.clone(),
+        message: track_row::Message::Select,
+    };
+    send(&mut app, select());
+    let tab = || Message::Dock(bottom_dock::Message::ShowDockTab(DockTab::Spectrogram));
+    send(&mut app, tab());
+    let before = analysis(&app).expect("analyzed");
+
+    back(&mut app);
+    assert_eq!(open(&mut app), track_id);
+    send(&mut app, select());
+    let again = analysis(&app).expect("kept");
+    assert!(Arc::ptr_eq(&before, &again));
+
+    back(&mut app);
+    let kept = Arc::clone(&app.services().finished_analyses);
+    assert!(kept.bytes() > 0);
+    click(&mut app, &char::from(Icon::Trash2).to_string());
+    click(&mut app, "Delete");
+    assert!(shows(&app, "No practices yet"));
+    assert_eq!(kept.bytes(), 0);
 }
 
 // Cmd+Q with a save on its way, which fails: the app exited with the message

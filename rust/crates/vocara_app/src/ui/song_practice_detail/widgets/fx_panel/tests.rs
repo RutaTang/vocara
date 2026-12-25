@@ -1683,8 +1683,39 @@ fn the_eq_analyzer_decays_to_the_floor_before_it_idles() {
     let (frames, _) = settle(&mut data, &mut ticker, None, t, 1000);
     assert!(frames > 100, "the full release is animated ({frames})");
     assert!(frames < 1000);
-    assert!(data.pre.iter().all(|&p| p == -90.0), "at the floor");
+    assert!(data.pre.iter().all(|&p| p == -200.0), "at the floor");
     assert_eq!(data.ceil, ceil, "the scale holds without input");
+}
+
+/// Its scale follows the loudest there is, down to silence: in a pause of a
+/// take, or a gap between two clips, the graph filled up from the bottom.
+#[test]
+fn the_eq_analyzer_shows_nothing_of_a_silence() {
+    fn input(col: &[f32]) -> Option<EqInput<'_>> {
+        let bin_hz = BIN_HZ;
+        Some(EqInput { col, bin_hz })
+    }
+    let h = f64::from(EQ_HEIGHT);
+    let height = |data: &SpectrumData| {
+        let tops = data
+            .pre
+            .iter()
+            .map(|&db| spectrum_y(f64::from(db), data.ceil, h));
+        spectrum_y(-200.0, 0.0, h) - tops.fold(f32::INFINITY, f32::min)
+    };
+    let mut data = SpectrumData::default();
+    spectrum_tick(&mut data, input(&column(|_| -180.0)), 0.016);
+    assert!(!data.has_signal, "blank until there is something");
+
+    // Quiet for a minute, which brings the scale down, then silent.
+    for (level, shown) in [(-45.0, true), (-180.0, false)] {
+        let col = column(|_| level);
+        for _ in 0..60 * 60 {
+            spectrum_tick(&mut data, input(&col), 1.0 / 60.0);
+        }
+        let height = height(&data);
+        assert_eq!(height > 0.0, shown, "{height} px at {level} dB");
+    }
 }
 
 #[test]

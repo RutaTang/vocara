@@ -1789,7 +1789,10 @@ impl SongPracticeDetailViewModel {
             Arc::clone(&deps.spectrograms),
             Arc::clone(&monitor),
             graph.clone(),
-            analysis_options,
+            AnalysisCacheOptions {
+                practice_id: practice_id.clone(),
+                ..analysis_options
+            },
         );
         recording_options.mic = mic.or(recording_options.mic);
         recording_options.analyze = Some(Arc::clone(&analyze));
@@ -3149,11 +3152,6 @@ impl SongPracticeDetailViewModel {
 
     pub fn is_disposed(&self) -> bool {
         self.c.disposed
-    }
-
-    /// The page, disposed, is drawn no more: its analyses go.
-    pub fn let_go(&mut self) {
-        self.analysis.let_go();
     }
 }
 

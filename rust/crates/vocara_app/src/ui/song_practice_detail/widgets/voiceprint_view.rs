@@ -347,6 +347,13 @@ impl VoiceprintState {
         self.shown = None;
     }
 
+    /// Whether there is a take image, for tests pinning that a page gone
+    /// lets it go.
+    #[cfg(test)]
+    pub fn holds_an_image(&self) -> bool {
+        self.shown.is_some()
+    }
+
     /// Whether the image (rendered or rendering) is `spec`'s.
     fn shows(&self, spec: &Arc<Spectrogram>) -> bool {
         self.shown.as_ref().is_some_and(|s| Arc::ptr_eq(s, spec))
@@ -836,11 +843,8 @@ pub fn vibrato_tab<'a>(src: &'a dyn AnalysisSource) -> Element<'a, Message> {
                 VibratoOptions::default(),
             )
         };
-        // Nothing voiced in the window yet: nothing measured, not a
-        // straight tone (it read "None / straight tone" before a note).
-        let v = (!v.deviation_cents.is_empty()).then(|| Arc::new(v));
         return vibrato_body(
-            v,
+            Some(Arc::new(v)),
             true,
             "Hold a sustained note into the mic to measure its vibrato.",
         );
@@ -887,14 +891,19 @@ fn vibrato_body<'a>(v: Option<Arc<Vibrato>>, live: bool, empty_hint: &str) -> El
     .into()
 }
 
+/// What the vibrato reads as where nobody held a note long enough to have one.
+pub const NO_HELD_NOTE: &str = "no held note";
+
 fn vibrato_header<'a>(v: Option<&Vibrato>, live: bool) -> Element<'a, Message> {
-    let v = match v {
+    let v = match v.filter(|v| v.measured()) {
         Some(v) if v.present => v,
-        // Nothing measured yet (no note heard on Live): waiting, not "None".
-        None if live => {
-            return readout(Readout::new("Detected", "\u{2014}".to_string()).sub("no note yet"));
+        // Nothing measured, where nobody sings, or on Live before a note: not
+        // a straight tone.
+        None => {
+            let why = if live { "no note yet" } else { NO_HELD_NOTE };
+            return readout(Readout::new("Detected", "\u{2014}".to_string()).sub(why));
         }
-        _ => {
+        Some(_) => {
             // Not "Vibrato" again under the tab's own title.
             return readout(Readout::new("Detected", "None".to_string()).sub("straight tone"));
         }
