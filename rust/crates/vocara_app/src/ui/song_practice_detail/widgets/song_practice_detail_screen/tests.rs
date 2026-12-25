@@ -2496,23 +2496,26 @@ fn a_drop_on_a_set_backing_says_it_became_takes_once_they_have_landed() {
     assert!(h.shows(&notice), "the snack bar shows it");
 }
 
-// The page of a practice with only the Original opens on it, so an
-// instrumental dropped on the lane found its slot taken, and became a vocal
-// take with the Accompaniment's slot empty.
-#[test]
-fn a_drop_beside_the_original_alone_becomes_the_accompaniment() {
-    let original = || {
-        let mut p = practice(vec![take("t1", "Take 1")]);
-        p.reference = Some(Arc::new(
+/// A practice of Take 1 and the Original alone, "The song".
+fn original() -> SongPractice {
+    SongPractice {
+        reference: Some(Arc::new(
             AudioTrack::new("ref", AudioTrackKind::Reference, "The song", at()).with_audio(
                 "/pool/ref.wav",
                 0,
                 60000,
                 Vec::new(),
             ),
-        ));
-        p
-    };
+        )),
+        ..practice(vec![take("t1", "Take 1")])
+    }
+}
+
+// The page of a practice with only the Original opens on it, so an
+// instrumental dropped on the lane found its slot taken, and became a vocal
+// take with the Accompaniment's slot empty.
+#[test]
+fn a_drop_beside_the_original_alone_becomes_the_accompaniment() {
     let dropped = |practice, analyze, files: &[&str]| {
         let mut h = Harness::open(Setup {
             practice,
@@ -2553,6 +2556,62 @@ fn a_drop_beside_the_original_alone_becomes_the_accompaniment() {
         h.screen.snack(),
         Some(backing_set_toast("Original").as_str())
     );
+}
+
+// Landed, the Accompaniment took the lane, though the user had picked the
+// Original again since the drop, and with the song playing what was heard
+// changed in the middle of it.
+#[test]
+fn an_accompaniment_dropped_beside_the_original_leaves_a_picked_or_playing_lane_alone() {
+    let landed = |files: &[&str], meanwhile: fn(&mut Harness)| {
+        let analyze = GatedAnalyze::new();
+        let mut h = Harness::open(Setup {
+            practice: original(),
+            analyze: analyze.analyzer(),
+            ..Setup::default()
+        });
+        h.send(Message::SetPlayReference(true));
+        let lane = lane_at(&h, "The song");
+        h.drop_at(lane, files);
+        for file in 1..=files.len() {
+            h.pump_until(|_| analyze.parked() == file);
+            if file == 1 {
+                meanwhile(&mut h);
+            }
+            analyze.release_last();
+        }
+        h.settle();
+        assert!(h.practice().accompaniment.is_some());
+        h
+    };
+    let one = ["/src/a.wav"];
+    let on_original = |h: &Harness| h.vm().mixer().play_reference() && h.shows("The song");
+    let said = beside_original_toast(1);
+    // Nothing touched: the lane shows it.
+    let h = landed(&one, |_| {});
+    assert!(!on_original(&h));
+    assert_ne!(h.screen.snack(), Some(said));
+    // Picked since: the Original again, or the other, which shows it.
+    let h = landed(&one, |h| {
+        h.click("Accompaniment");
+        h.click("Original");
+    });
+    assert!(on_original(&h));
+    assert_eq!(h.screen.snack(), Some(said));
+    let h = landed(&one, |h| h.click("Accompaniment"));
+    assert!(!on_original(&h));
+    assert_ne!(h.screen.snack(), Some(said));
+    // Playing: what is heard stays, and it says where the files went.
+    let play = |h: &mut Harness| {
+        h.send(Message::Transport(
+            detail_transport_bar::Message::TogglePlay,
+        ));
+        assert!(h.vm().playback().is_playing());
+    };
+    let h = landed(&["/src/a.wav", "/src/b.wav"], play);
+    assert!(on_original(&h));
+    assert_eq!(h.practice().vocal_tracks.len(), 2);
+    assert_eq!(h.screen.snack(), Some(beside_original_toast(2)));
 }
 
 /// An analysis that cannot read the files `bad` names.

@@ -13,10 +13,10 @@ use vocara_model::models::lyric_line::LyricLine;
 use vocara_model::util::name::same_name;
 
 use super::{
-    backing_set_toast, is_audio_path, ms, panel_data, Asked, Awaited, DropRun, DropZone,
-    InterpretationAction, Message, NoteTarget, OpenMenu, OpenPicker, Owed, Render, RunKind,
-    SongPracticeDetailScreen, Source, Step, CHOOSE_A_LYRICS_FILE, NO_AUDIO_IN_DROP, ONLY_AUDIO,
-    RECORD_AFTER_THE_UPDATE,
+    backing_set_toast, beside_original_toast, is_audio_path, ms, panel_data, Asked, Awaited,
+    DropRun, DropZone, InterpretationAction, Message, NoteTarget, OpenMenu, OpenPicker, Owed,
+    Render, RunKind, SongPracticeDetailScreen, Source, Step, CHOOSE_A_LYRICS_FILE,
+    NO_AUDIO_IN_DROP, ONLY_AUDIO, RECORD_AFTER_THE_UPDATE,
 };
 use crate::router::{Navigation, Route};
 use crate::ui::core::widgets::confirm_dialog::{
@@ -105,6 +105,11 @@ impl SongPracticeDetailScreen {
             Message::Row { track_id, message } => self.row_message(track_id, message, &mut step),
             Message::Lanes { track_id, message } => self.lanes(track_id, message, &mut step),
             Message::SetPlayReference(value) => {
+                for run in &mut self.runs {
+                    if let RunKind::Backing { picked, .. } = &mut run.kind {
+                        *picked = true;
+                    }
+                }
                 let fx = self.vm.set_play_reference(value);
                 self.absorb(fx, &mut step);
             }
@@ -361,16 +366,23 @@ impl SongPracticeDetailScreen {
                     };
                     run.landed += usize::from(landed);
                     // The drop's first file, the Accompaniment now: the lane
-                    // shows what was dropped on it.
-                    let show = match &mut run.kind {
-                        RunKind::Backing {
-                            beside_original, ..
-                        } => std::mem::take(beside_original),
-                        _ => false,
-                    };
-                    if show && landed && !self.disposed {
-                        let fx = self.vm.set_play_reference(false);
-                        self.absorb(fx, step);
+                    // shows what was dropped on it. Not in place of what the
+                    // user has picked since, nor of what is playing: it
+                    // changed what was heard in the middle of the song.
+                    if let RunKind::Backing {
+                        beside_original,
+                        picked,
+                        ..
+                    } = &mut run.kind
+                    {
+                        if std::mem::take(beside_original) && landed && !self.disposed {
+                            if *picked || self.vm.playback().is_playing() {
+                                run.beside_shown = self.vm.mixer().play_reference();
+                            } else {
+                                let fx = self.vm.set_play_reference(false);
+                                self.absorb(fx, step);
+                            }
+                        }
                     }
                 }
                 self.continue_run(id, step);
@@ -1364,6 +1376,7 @@ impl SongPracticeDetailScreen {
                 RunKind::Backing {
                     taken: (!empty && !beside_original).then_some(slot),
                     beside_original,
+                    picked: false,
                 }
             }
             DropZone::NewTake => RunKind::NewTake,
@@ -1388,11 +1401,13 @@ impl SongPracticeDetailScreen {
             files: paths.len(),
             landed: 0,
             why: not_all.then(|| ONLY_AUDIO.to_string()),
+            beside_shown: false,
             imports,
         };
         if let RunKind::Backing {
             taken: None,
             beside_original,
+            ..
         } = run.kind
         {
             let Some(first) = run.queue.pop_front() else {
@@ -1446,6 +1461,8 @@ impl SongPracticeDetailScreen {
                 // takes with nothing said. Said once they have all landed:
                 // said first, an import's own toast replaced it.
                 self.toast(backing_set_toast(slot));
+            } else if run.beside_shown {
+                self.toast(beside_original_toast(run.files).to_string());
             }
             return;
         };
