@@ -9,6 +9,7 @@ use vocara_store::Error;
 
 use crate::ui::core::widgets::trouble_notice::{reason, remedy};
 use crate::ui::home::widgets::update_notice::human_size;
+use crate::util::finder::{selected_in_finder, SHOW_IN_FINDER};
 
 /// Why a repair changed nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,6 +172,23 @@ pub fn removal_body(repairs: &Repairs, mended: Option<&Mended>) -> String {
             count(files, "audio file", "audio files"),
             human_size(repairs.loose.bytes)
         ));
+        let (them, one) = match files {
+            1 => ("it", "it"),
+            _ => ("them", "one"),
+        };
+        said.push(match selected_in_finder(&repairs.loose.files) {
+            true => format!(
+                "To listen to {them} first, choose {SHOW_IN_FINDER}. To keep {one}, choose \
+                 Cancel, then drag it from Finder onto a take."
+            ),
+            // Finder can't select so many, and their names say nothing.
+            false => format!(
+                "{SHOW_IN_FINDER} opens the folder they are in, with the audio that your takes \
+                 use. Once moved, they are together in the folder \u{201c}trash\u{201d} in the \
+                 library folder. You can listen to them there, and drag one you want to keep \
+                 from Finder onto a take."
+            ),
+        });
     }
     let kept = match (
         repairs.with_audio + files,
@@ -538,11 +556,22 @@ mod tests {
         assert_eq!(removal_title(&of(8)), (title, "Move to trash"));
         let body = removal_body(&of(8), None);
         let expected = "8 audio files on the disk (41.2 MB) belong to no song, take or technique. \
-                        They may be of takes you deleted, or that the library has lost.\n\nIf you \
-                        miss anything in Vocara, choose Cancel, make a copy of the library folder,";
+                        They may be of takes you deleted, or that the library has lost.\n\nTo \
+                        listen to them first, choose Show in Finder. To keep one, choose Cancel, \
+                        then drag it from Finder onto a take.\n\nIf you miss anything in Vocara, \
+                        choose Cancel, make a copy of the library folder,";
         assert!(body.starts_with(expected), "{body}");
         assert!(body.ends_with("The audio stays in the library\u{2019}s trash for 30 days."));
-        assert!(removal_body(&of(1), None).contains("1 audio file on the disk (41.2 MB) belongs"));
+        let body = removal_body(&of(1), None);
+        assert!(body.contains("1 audio file on the disk (41.2 MB) belongs"));
+        assert!(body.contains("To listen to it first, choose Show in Finder. To keep it, choose"));
+        // Too many for Finder to select.
+        let mut many = of(0);
+        let file = |n| format!("/library/assets/{n}/a.wav").into();
+        many.loose.files = (0..40).map(file).collect();
+        let body = removal_body(&many, None);
+        assert!(body.contains("\n\nShow in Finder opens the folder they are in,"));
+        assert!(body.contains("the folder \u{201c}trash\u{201d} in the library folder. You can"));
         let both = Repairs {
             loose: of(1).loose,
             ..removes(&[(Removed::Note, 2)], 0, 0)

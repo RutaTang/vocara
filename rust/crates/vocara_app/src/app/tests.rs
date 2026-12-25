@@ -1025,6 +1025,15 @@ fn every_fading_dialog_is_drawn_under_any_opened_since() {
 }
 
 #[test]
+fn a_question_stays_while_the_files_it_asks_about_are_shown() {
+    let mut app = boot(None);
+    let files = vec!["/library/assets/a.wav".into()];
+    let _ = ask(&mut app, ConfirmDialog::new("Move it?").shows(files));
+    let shown = app.update(Message::Dialog(confirm_dialog::Message::Secondary));
+    assert_eq!((shown.units(), app.dialogs()), (1, 1));
+}
+
+#[test]
 fn a_page_that_leaves_takes_its_dialog_with_it() {
     let mut app = boot(Some("/settings"));
     open_dialog(&mut app);

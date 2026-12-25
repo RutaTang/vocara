@@ -93,6 +93,7 @@ use crate::ui::home::widgets::update_notice::open_url_task;
 use crate::ui::snack::SnackEvent;
 use crate::ui::{home, settings, song_practice_detail, technique_library};
 use crate::ui::{Screen, SnackBar, Unsaved};
+use crate::util::finder::show_in_finder;
 pub use vocara_model::config::environment::AppEnvironment;
 
 pub use self::page::Page;
@@ -1319,6 +1320,7 @@ impl App {
             }
             // The update dialog stays open: its URL is the fallback.
             DialogStep::OpenUrl(url) => open_url_task(url),
+            DialogStep::Show(files) => show_in_finder(files),
             DialogStep::Refocus(id) => iced::widget::operation::focus(id),
             DialogStep::Stay => Task::none(),
         }
