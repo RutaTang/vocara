@@ -4372,10 +4372,10 @@ fn the_note_editor_keeps_the_keyboard_as_a_snack_bar_comes_and_goes() {
     h.feed(messages);
     // And its time runs out, and it leaves.
     let seq = h.screen.snack_seq().expect("a snack bar");
+    snack::testing::pass(snack::TRANSITION + SNACK_DURATION);
     h.send(Message::SnackExpired(seq));
-    h.send(Message::SnackFrame(
-        std::time::Instant::now() + crate::ui::snack::TRANSITION,
-    ));
+    snack::testing::pass(snack::TRANSITION);
+    h.send(Message::SnackFrame(snack::now()));
     assert!(h.screen.snack().is_none());
     let messages = ui.run(h.screen.view(), typewrite("c"));
     assert_eq!(typed_in_note(&messages), "c", "the snack bar went");
@@ -4469,10 +4469,10 @@ fn the_technique_picker_keeps_the_keyboard_as_a_snack_bar_goes() {
     assert_eq!(query(&messages).as_deref(), Some("t"));
     h.feed(messages);
     let seq = h.screen.snack_seq().expect("a snack bar");
+    snack::testing::pass(snack::TRANSITION + SNACK_DURATION);
     h.send(Message::SnackExpired(seq));
-    h.send(Message::SnackFrame(
-        std::time::Instant::now() + crate::ui::snack::TRANSITION,
-    ));
+    snack::testing::pass(snack::TRANSITION);
+    h.send(Message::SnackFrame(snack::now()));
     let messages = ui.run(h.screen.view(), typewrite("w"));
     assert_eq!(
         query(&messages).as_deref(),
@@ -4556,7 +4556,7 @@ fn a_toast_takes_no_press_meant_for_what_it_covers() {
     h.screen
         .toast("Wait for the current edit to finish.".into());
     // In, all the way.
-    h.send(Message::SnackFrame(Instant::now() + Duration::from_secs(1)));
+    h.send(Message::SnackFrame(snack::now() + Duration::from_secs(1)));
     let at = h
         .find("Wait for the current edit to finish.")
         .expect("the toast")
@@ -4565,7 +4565,7 @@ fn a_toast_takes_no_press_meant_for_what_it_covers() {
     let over = pressed(&h, at);
     let seq = h.screen.snack_seq().expect("up");
     h.send(Message::SnackExpired(seq));
-    h.send(Message::SnackFrame(Instant::now() + Duration::from_secs(9)));
+    h.send(Message::SnackFrame(snack::now() + Duration::from_secs(9)));
     assert!(h.find("Wait for the current edit to finish.").is_none());
     let without = pressed(&h, at);
     assert!(!without.is_empty(), "something is under it");
@@ -4583,7 +4583,7 @@ fn a_toast_covers_neither_the_inspectors_foot_nor_the_docks_tabs() {
     let said = "No audio device is available. Connect one, then reopen this practice, or go on \
                 without sound.";
     h.screen.toast(said.into());
-    h.send(Message::SnackFrame(Instant::now() + Duration::from_secs(1)));
+    h.send(Message::SnackFrame(snack::now() + Duration::from_secs(1)));
     let text = h.find(said).expect("the toast").bounds();
     // Its card, round the text.
     let card = text.expand(iced::Padding::from([14, 16]));

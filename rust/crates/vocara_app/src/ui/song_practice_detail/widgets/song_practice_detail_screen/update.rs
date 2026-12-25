@@ -25,7 +25,7 @@ use crate::ui::core::widgets::confirm_dialog::{
 use crate::ui::core::widgets::in_view;
 use crate::ui::core::widgets::waveform_painter::{mark_time_phrase, time_label_among};
 use crate::ui::home::widgets::new_practice_dialog::rename_practice_dialog;
-use crate::ui::snack::{SnackBar, SnackStyle};
+use crate::ui::snack::{self, SnackBar, SnackStyle};
 use crate::ui::song_practice_detail::lane_names::{self, noun, slot_noun};
 use crate::ui::song_practice_detail::view_model::interpretations_controller::{
     name_taken_message as interpretation_name_taken, InterpretationsController,
@@ -258,8 +258,8 @@ impl SongPracticeDetailScreen {
                     self.read_technique_names(&mut step);
                 }
             }
-            Message::SnackExpired(seq) => self.snacks.expired(seq, Instant::now()),
-            Message::SnackSwiped(seq) => self.snacks.swiped(seq, Instant::now()),
+            Message::SnackExpired(seq) => self.snacks.expired(seq, snack::now()),
+            Message::SnackSwiped(seq) => self.snacks.swiped(seq, snack::now()),
             Message::Done => {}
             answer => self.answer(answer, &mut step),
         }
@@ -472,7 +472,7 @@ impl SongPracticeDetailScreen {
             SnackStyle::Floating,
             super::view::snack_bar,
         );
-        self.snacks.show(bar, Instant::now());
+        self.snacks.show(bar, snack::now());
     }
 
     /// Says that work the user asked for was lost, or part of it: here, and,

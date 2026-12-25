@@ -656,7 +656,6 @@ fn a_failed_create_says_so_and_opens_nothing() {
     repo.state().uncreatable = true;
     let mut home = Home::over(repo);
     home.click("New practice");
-    let before = std::time::Instant::now();
     home.answer(DialogResult::Text(Some("New".into())));
     let said = try_again(CREATE_FAILED);
     assert_eq!(home.screen.snack(), Some(&*said));
@@ -668,15 +667,14 @@ fn a_failed_create_says_so_and_opens_nothing() {
     assert!(home.screen.vm().create_project().result().is_none());
     // Up 2.8 s from the end of its entrance.
     let timer = home.snack_timer();
-    let up = crate::ui::snack::TRANSITION + Duration::from_millis(2800);
-    assert!(timer.deadline >= before + up);
-    assert!(timer.deadline <= std::time::Instant::now() + up);
+    let up = snack::TRANSITION + Duration::from_millis(2800);
+    assert_eq!(timer.deadline, snack::now() + up);
+    snack::testing::pass(up);
     home.send(Message::SnackExpired(timer.seq));
     assert!(home.screen.snack().is_none());
     assert!(home.shows(&said), "leaving");
-    home.send(Message::SnackFrame(
-        std::time::Instant::now() + crate::ui::snack::TRANSITION,
-    ));
+    snack::testing::pass(snack::TRANSITION);
+    home.send(Message::SnackFrame(snack::now()));
     assert!(!home.shows(&said), "gone");
 
     // The title is not to be typed again, unless the user is done with it.

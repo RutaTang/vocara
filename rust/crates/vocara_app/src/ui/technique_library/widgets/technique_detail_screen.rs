@@ -124,7 +124,7 @@ use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::text_field::editor as text_editor;
 use crate::ui::core::widgets::toolbar;
 use crate::ui::core::widgets::visible_drop_target::unclaimed_drop;
-use crate::ui::snack::{fixed_bar, SnackEvent, SnackQueue, SnackStyle};
+use crate::ui::snack::{self, fixed_bar, SnackEvent, SnackQueue, SnackStyle};
 use crate::ui::song_practice_detail::widgets::song_practice_detail_screen::RECORD_AFTER_THE_UPDATE;
 use crate::ui::song_practice_detail::widgets::voiceprint_view::{
     self as voiceprint, VoiceprintState,
@@ -850,9 +850,9 @@ impl TechniqueDetailScreen {
                 let next = self.vm.on_remote_applied(&event);
                 self.absorb(next, &mut step);
             }
-            Message::SnackExpired(seq) => self.snacks.expired(seq, Instant::now()),
+            Message::SnackExpired(seq) => self.snacks.expired(seq, snack::now()),
             Message::SnackFrame(at) => self.snacks.frame(at),
-            Message::SnackSwiped(seq) => self.snacks.swiped(seq, Instant::now()),
+            Message::SnackSwiped(seq) => self.snacks.swiped(seq, snack::now()),
             // The read view takes no drop.
             Message::DropMissed => {
                 if self.editing {
@@ -1158,7 +1158,7 @@ impl TechniqueDetailScreen {
     /// it was still up, and the next refusal's waited for its time to end.
     fn name_said_no_more(&mut self) {
         if let Some(said) = self.name_said.take() {
-            self.snacks.withdraw(&said, Instant::now());
+            self.snacks.withdraw(&said, snack::now());
         }
     }
 
@@ -1264,7 +1264,7 @@ impl TechniqueDetailScreen {
     /// Shows `text` in a snack bar (now, or after the ones before it).
     fn snack_into(&mut self, text: &str) {
         let bar = SnackBar::new(text, SNACK_DURATION, false, SnackStyle::Fixed, fixed_bar);
-        self.snacks.show(bar, Instant::now());
+        self.snacks.show(bar, snack::now());
     }
 
     // -------------------------------------------------------------- view
@@ -1610,7 +1610,7 @@ impl Screen for TechniqueDetailScreen {
     /// The snack bar showing, for the time it has left, then the ones
     /// waiting, for all of theirs; each queued behind the ones before it.
     fn take_snack_bars(&mut self) -> Vec<SnackBar> {
-        self.snacks.take(Instant::now())
+        self.snacks.take(snack::now())
     }
 }
 

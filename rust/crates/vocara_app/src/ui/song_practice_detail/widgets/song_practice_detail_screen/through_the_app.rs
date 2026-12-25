@@ -554,10 +554,11 @@ fn refusing_creates(library: Arc<Library>, environment: AppEnvironment) -> Servi
 /// Takes down the snack bar the app shows, its time up, and lets it leave.
 fn time_up(app: &mut App) {
     let timer = app.snack_timer().expect("a snack bar's timer runs");
+    snack::testing::pass(timer.deadline - snack::now());
     let task = app.update(app::Message::SnackBarExpired(timer.seq));
     settle(app, task);
-    let left = std::time::Instant::now() + crate::ui::snack::TRANSITION;
-    let task = app.update(app::Message::SnackBarFrame(left));
+    snack::testing::pass(snack::TRANSITION);
+    let task = app.update(app::Message::SnackBarFrame(snack::now()));
     settle(app, task);
 }
 
@@ -570,6 +571,7 @@ fn time_up(app: &mut App) {
 fn a_takes_finalize_toast_at_back_stays_up_on_home_until_its_time_is_up() {
     let mut app = recording_over_home(Services::detached);
     back(&mut app);
+    let up_until = snack::now() + snack::TRANSITION + SNACK_DURATION;
     assert_eq!(app.routes(), [Some(Route::Home)], "the page left");
     assert_eq!(app.lingering(), 0, "its take landed");
     assert!(shows(&app, DROPPED), "Home shows the take's toast");
@@ -577,8 +579,8 @@ fn a_takes_finalize_toast_at_back_stays_up_on_home_until_its_time_is_up() {
 
     let bar = app.snack_bar().expect("the app shows it");
     assert_eq!(bar.text, DROPPED);
-    assert!(bar.left <= SNACK_DURATION, "for the time it had left");
-    assert!(app.snack_timer().is_some(), "its timer runs");
+    let timer = app.snack_timer().expect("its timer runs");
+    assert_eq!(timer.deadline, up_until, "for the time it had left");
 
     time_up(&mut app);
     assert!(!shows(&app, DROPPED), "gone once its time is up");
@@ -592,6 +594,7 @@ fn a_home_toast_replaces_the_takes_toast() {
     let mut app = recording_over_home(refusing_creates);
     back(&mut app);
     assert!(shows(&app, DROPPED));
+    snack::testing::pass(snack::TRANSITION);
 
     click(&mut app, "New practice");
     let task = app.update(app::Message::Dialog(confirm_dialog::Message::Input(
@@ -600,8 +603,9 @@ fn a_home_toast_replaces_the_takes_toast() {
     settle(&mut app, task);
     click(&mut app, "Create");
     // The take's leaves first.
-    let left = std::time::Instant::now() + crate::ui::snack::TRANSITION;
-    let task = app.update(app::Message::SnackBarFrame(left));
+    assert!(shows(&app, DROPPED), "leaving");
+    snack::testing::pass(snack::TRANSITION);
+    let task = app.update(app::Message::SnackBarFrame(snack::now()));
     settle(&mut app, task);
     assert!(shows(&app, CREATE_FAILED), "Home's toast shows");
     assert!(!shows(&app, DROPPED), "in place of the take's");

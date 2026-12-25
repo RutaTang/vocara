@@ -91,7 +91,7 @@ use crate::ui::core::widgets::toolbar;
 use crate::ui::home::widgets::practice_project_card::{
     card_look, with_card_menu, DELETE, FILL_HOVERED,
 };
-use crate::ui::snack::{fixed_bar, SnackEvent, SnackQueue, SnackStyle};
+use crate::ui::snack::{self, fixed_bar, SnackEvent, SnackQueue, SnackStyle};
 use crate::ui::song_practice_detail::widgets::mixer_shared::current_row;
 use crate::ui::song_practice_detail::widgets::track_context_menu::StudioMenuItem;
 use crate::ui::{Screen, SnackBar, Update};
@@ -464,7 +464,7 @@ impl TechniqueLibraryScreen {
             Message::Landed(done) => self.landed(done),
             Message::RemoteApplied(event) => Step::effect(self.vm.on_remote_applied(&event)),
             Message::SnackExpired(seq) => {
-                self.snacks.expired(seq, Instant::now());
+                self.snacks.expired(seq, snack::now());
                 Step::none()
             }
             Message::SnackFrame(at) => {
@@ -472,7 +472,7 @@ impl TechniqueLibraryScreen {
                 Step::none()
             }
             Message::SnackSwiped(seq) => {
-                self.snacks.swiped(seq, Instant::now());
+                self.snacks.swiped(seq, snack::now());
                 Step::none()
             }
         }
@@ -596,7 +596,7 @@ impl TechniqueLibraryScreen {
     /// the ones before it.
     fn show_snack(&mut self, text: &str) {
         let bar = SnackBar::new(text, SNACK_DURATION, false, SnackStyle::Fixed, fixed_bar);
-        self.snacks.show(bar, Instant::now());
+        self.snacks.show(bar, snack::now());
     }
 
     // ---------------------------------------------------------------- view
@@ -859,7 +859,7 @@ impl Screen for TechniqueLibraryScreen {
     /// The snack bar showing, for the time it has left, then the ones
     /// waiting, for all of theirs; each queued behind the ones before it.
     fn take_snack_bars(&mut self) -> Vec<SnackBar> {
-        self.snacks.take(Instant::now())
+        self.snacks.take(snack::now())
     }
 }
 

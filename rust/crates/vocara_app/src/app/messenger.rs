@@ -39,7 +39,7 @@ use iced::{Element, Subscription};
 
 use super::{Message, Page};
 use crate::router::Router;
-use crate::ui::snack::{floating_bar, SnackEvent, SnackQueue, SnackStyle, SnackTimer};
+use crate::ui::snack::{self, floating_bar, SnackEvent, SnackQueue, SnackStyle, SnackTimer};
 use crate::ui::SnackBar;
 
 /// How long the app shows what went wrong with a closed page's work: long
@@ -91,7 +91,7 @@ impl Messenger {
     /// docs).
     pub fn gather(&mut self, router: &mut Router<Page>) {
         let top = router.top().0;
-        let now = Instant::now();
+        let now = snack::now();
         for (id, page) in router.pages_mut() {
             if id != top || !self.queue.is_empty() {
                 let bars = page.take_snack_bars();
@@ -103,9 +103,9 @@ impl Messenger {
     /// What the snack bars' subscription, or one of them, reported.
     pub fn event(&mut self, event: SnackEvent) {
         match event {
-            SnackEvent::Expired(seq) => self.queue.expired(seq, Instant::now()),
+            SnackEvent::Expired(seq) => self.queue.expired(seq, snack::now()),
             SnackEvent::Frame(at) => self.queue.frame(at),
-            SnackEvent::Swiped(seq) => self.queue.swiped(seq, Instant::now()),
+            SnackEvent::Swiped(seq) => self.queue.swiped(seq, snack::now()),
         }
     }
 
@@ -157,7 +157,7 @@ mod tests {
     #[test]
     fn a_clearing_snack_bar_takes_the_place_of_those_up_and_a_queued_one_waits() {
         let mut m = Messenger::default();
-        let t0 = Instant::now();
+        let t0 = snack::now();
         m.adopt(vec![bar("a", 100, false), bar("b", 4000, false)], t0);
         assert_eq!(texts(&m), ["a", "b"]);
         m.adopt(vec![bar("c", 4000, false)], t0);
@@ -176,7 +176,7 @@ mod tests {
     #[test]
     fn only_the_showing_snack_bars_timer_takes_it_down() {
         let mut m = Messenger::default();
-        let t0 = Instant::now();
+        let t0 = snack::now();
         m.adopt(vec![bar("a", 100, false), bar("b", 4000, false)], t0);
         let first = m.timer().expect("a timer");
         m.adopt(vec![bar("c", 4000, false)], t0);
@@ -197,21 +197,21 @@ mod tests {
         let mut m = Messenger::default();
         assert!(into_recipes(m.subscription()).is_empty(), "nothing up");
         // Up long enough to have entered: its timer alone.
-        let long_ago = Instant::now() - Duration::from_secs(1);
+        let long_ago = snack::now() - Duration::from_secs(1);
         m.adopt(vec![bar("a", 60_000, false)], long_ago);
         assert_eq!(into_recipes(m.subscription()).len(), 1);
         // Leaving: the frames too.
         let seq = m.timer().expect("a timer").seq;
         m.event(SnackEvent::Expired(seq));
         assert_eq!(into_recipes(m.subscription()).len(), 1, "frames, no timer");
-        m.event(SnackEvent::Frame(Instant::now() + TRANSITION));
+        m.event(SnackEvent::Frame(snack::now() + TRANSITION));
         assert!(into_recipes(m.subscription()).is_empty(), "idle again");
     }
 
     #[test]
     fn a_snack_bar_swiped_away_goes_and_the_next_one_has_its_turn() {
         let mut m = Messenger::default();
-        let long_ago = Instant::now() - Duration::from_secs(1);
+        let long_ago = snack::now() - Duration::from_secs(1);
         m.adopt(
             vec![bar("a", 60_000, false), bar("b", 4000, false)],
             long_ago,

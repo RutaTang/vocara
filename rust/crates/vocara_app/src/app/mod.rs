@@ -90,7 +90,7 @@ use crate::ui::core::widgets::slide::{cupertino, inert, slide};
 use crate::ui::core::widgets::toolbar;
 use crate::ui::core::widgets::{last_press, one_button};
 use crate::ui::home::widgets::update_notice::open_url_task;
-use crate::ui::snack::SnackEvent;
+use crate::ui::snack::{self, SnackEvent};
 use crate::ui::{home, settings, song_practice_detail, technique_library};
 use crate::ui::{Screen, SnackBar, Unsaved};
 use crate::util::finder::{open_in_finder, show_in_finder};
@@ -900,7 +900,7 @@ impl App {
         let Some(mut update) = update else {
             return Task::none();
         };
-        messenger.failed(&update.failed, Instant::now());
+        messenger.failed(&update.failed, snack::now());
         if self.closing {
             self.failed.append(&mut update.failed);
         }
@@ -1742,7 +1742,7 @@ fn retire(
     }
     running
         .messenger
-        .adopt(page.take_snack_bars(), Instant::now());
+        .adopt(page.take_snack_bars(), snack::now());
     let teardown = page.dispose(gone, &running.services);
     if page.lingers() {
         running.lingering.push((gone, page));
