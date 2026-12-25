@@ -2299,6 +2299,72 @@ fn duplicate_track_gives_the_copy_fresh_clip_note_and_marker_ids() {
     assert_ne!(copy.technique_markers[0].id, "m1");
 }
 
+// A bus's copy was selected and a take's was not: the gain set, or the note
+// added, right after a duplicate went to the source.
+#[test]
+fn a_takes_copy_is_selected_unless_something_else_was_picked_meanwhile() {
+    let (f, mut s) = Fixture::open(Setup::default());
+    s.act(|vm| vm.select_clip("multi", "clip-b"));
+    s.act(|vm| vm.duplicate_track("multi"));
+    s.settle();
+    let copy = s.practice().vocal_tracks.last().cloned().expect("the copy");
+    assert_eq!(copy.display_name, "Take 2 copy");
+    assert_eq!(s.vm.selected_track_id(), Some(copy.id.as_str()));
+    assert_eq!(s.vm.selected_clip_id(), None);
+
+    // A take picked while the files copied stays selected.
+    let gate = Gate::new();
+    *guard(&f.edits.duplicate_gate) = Some(Arc::clone(&gate));
+    s.act(|vm| vm.duplicate_track("multi"));
+    s.act(|vm| vm.select_track("single"));
+    gate.open();
+    s.settle();
+    assert_eq!(s.practice().vocal_tracks.len(), 4);
+    assert_eq!(s.vm.selected_track_id(), Some("single"));
+
+    // One that is not saved takes nothing: the selection stays.
+    s.act(|vm| vm.select_track("multi"));
+    f.repo.s().fail_saves = true;
+    s.act(|vm| vm.duplicate_track("multi"));
+    s.settle();
+    assert_eq!(s.practice().vocal_tracks.len(), 4);
+    assert_eq!(s.vm.selected_track_id(), Some("multi"));
+}
+
+// Another interpretation shown while the files copied has no lane for the
+// copy: selected there, it was a selection nothing on screen wore.
+#[test]
+fn a_copy_that_lands_in_another_interpretation_is_not_selected() {
+    let mut practice = seed_practice(None);
+    practice.versions = vec![version("v1", "First"), version("v2", "Second")];
+    practice.active_version_id = Some("v1".into());
+    for (i, t) in practice.vocal_tracks.iter_mut().enumerate() {
+        Arc::make_mut(t).version_id = Some(if i == 0 { "v1" } else { "v2" }.into());
+    }
+    let (f, mut s) = Fixture::open(Setup {
+        practice,
+        ..Setup::default()
+    });
+    let gate = Gate::new();
+    *guard(&f.edits.duplicate_gate) = Some(Arc::clone(&gate));
+    s.act(|vm| vm.duplicate_track("single"));
+    s.act(|vm| vm.versions_do(|v, h| v.set_active("v2", h)));
+    // The switch is saved, the copy alone still to come: a save behind it
+    // would mend the selection.
+    s.pump_until(|s| s.in_flight == 1);
+    gate.open();
+    s.settle();
+    let listed: Vec<String> = s
+        .practice()
+        .active_vocal_tracks()
+        .iter()
+        .map(|t| t.id.clone())
+        .collect();
+    assert_eq!(listed, ["multi"], "the second's");
+    assert_eq!(s.practice().vocal_tracks.len(), 3, "and the copy");
+    assert_eq!(s.vm.selected_track_id(), Some("multi"));
+}
+
 // Duplicated twice, a take gave two takes named "Take 1 copy": two headers
 // and two mixer strips that could not be told apart. Its copies are
 // numbered as a bus's are, and listed in the order they were made (each

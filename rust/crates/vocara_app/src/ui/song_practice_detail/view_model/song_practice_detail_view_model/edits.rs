@@ -245,9 +245,12 @@ pub(super) enum EditStep {
     DuplicateCopied {
         track_id: String,
         clips: Vec<AudioClip>,
+        picks: u64,
     },
     DuplicateSaved {
         copies: Vec<String>,
+        copy_id: String,
+        picks: u64,
     },
     DuplicateDiscarded(Result<(), Failure>),
     SplitCut(Box<Split>),
@@ -375,8 +378,12 @@ impl SongPracticeDetailViewModel {
             EditStep::ImportPrepared(import) => self.import_prepared(*import, output),
             EditStep::Separated(sep) => self.separated(*sep, output),
             EditStep::SeparationImported(sep) => self.separation_imported(*sep, output),
-            EditStep::DuplicateCopied { track_id, clips } => {
-                self.duplicate_copied(&track_id, &clips, output);
+            EditStep::DuplicateCopied {
+                track_id,
+                clips,
+                picks,
+            } => {
+                self.duplicate_copied(&track_id, &clips, picks, output);
             }
             EditStep::SplitCut(split) => self.split_cut(*split, output),
             EditStep::SplitAnalyzed(split) => self.split_analyzed(*split, output),
@@ -444,8 +451,13 @@ impl SongPracticeDetailViewModel {
                 }
                 Err(f) => self.c.finish_gate(Err(f)),
             },
-            EditStep::DuplicateSaved { copies } => match result {
+            EditStep::DuplicateSaved {
+                copies,
+                copy_id,
+                picks,
+            } => match result {
                 Ok(true) => {
+                    self.select_copy(&copy_id, picks);
                     self.c.toast("Take duplicated.");
                     self.c.finish_gate(Ok(()));
                 }
@@ -1847,13 +1859,35 @@ impl SongPracticeDetailViewModel {
             Pending::Edit(Box::new(EditStep::DuplicateCopied {
                 track_id: track_id.to_string(),
                 clips,
+                picks: self.c.user_selections,
             })),
             move || Output::Duplicated(jobs::duplicate_clips(&*edits, &practice_id, &pairs)),
         );
         self.finish()
     }
 
-    fn duplicate_copied(&mut self, track_id: &str, clips: &[AudioClip], output: Output) {
+    /// Selects a take's saved copy, as a bus's is: the source stayed
+    /// selected, so what was done next went to it. Unless the user picked
+    /// something since they asked (at `picks` selections), or shows another
+    /// interpretation now.
+    fn select_copy(&mut self, copy_id: &str, picks: u64) {
+        let listed = self.c.practice.as_deref().is_some_and(|p| {
+            p.active_vocal_tracks()
+                .iter()
+                .any(|t| t.id.as_str() == copy_id)
+        });
+        if listed && self.c.user_selections == picks {
+            self.select_track_inner(copy_id);
+        }
+    }
+
+    fn duplicate_copied(
+        &mut self,
+        track_id: &str,
+        clips: &[AudioClip],
+        picks: u64,
+        output: Output,
+    ) {
         let duplicated = match output {
             Output::Duplicated(d) => d,
             other => {
@@ -1986,6 +2020,7 @@ impl SongPracticeDetailViewModel {
                 .collect(),
             ..(*live).clone()
         };
+        let copy_id = copy.id.clone();
         list.insert(at, Arc::new(copy));
         self.c.set_practice(SongPractice {
             vocal_tracks: list,
@@ -1993,6 +2028,8 @@ impl SongPracticeDetailViewModel {
         });
         self.save(SaveThen::Edit(Box::new(EditStep::DuplicateSaved {
             copies,
+            copy_id,
+            picks,
         })));
     }
 
