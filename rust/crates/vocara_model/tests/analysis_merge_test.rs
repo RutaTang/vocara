@@ -634,13 +634,49 @@ fn clean_clips_merge_with_no_false_quality_warning() {
 fn skips_parts_whose_framing_differs_from_the_first() {
     let a = m(&[1.0, 2.0], &[1, 1]).build();
     let b = M {
-        sample_rate: 48000,
+        hop: 50,
         ..m(&[9.0], &[1])
     }
     .build();
-    // b is dropped (different sample_rate), so only a survives — unchanged.
+    // b is dropped (a different hop), so only a survives — unchanged.
     let r = merge_voice_metrics(&[m_at(0, &a), m_at(200, &b)]).unwrap();
     assert!(Arc::ptr_eq(&r, &a));
+}
+
+// A lane of a 44.1 kHz file and a 48 kHz recording: the clip not of the first
+// one's rate was left out, and read as silence.
+#[test]
+fn a_clip_of_another_sample_rate_is_laid_on_the_lanes_grid_by_time() {
+    let a = hop_window(&[9.0, 9.0], &[1, 1]).build();
+    // Frames at twice the rate last half as long: eight are 400 ms, four of
+    // the lane's, each centred nearest every other one of them.
+    let ring: Vec<f32> = (0..8).map(|v| v as f32).collect();
+    let b = M {
+        sample_rate: 2 * SR,
+        ..hop_window(&ring, &[0, 1, 0, 1, 0, 1, 0, 1])
+    }
+    .build();
+    let r = merge_voice_metrics(&[m_at(0, &a), m_at(300, &b)]).unwrap();
+    assert_eq!((r.sample_rate, r.frames), (SR, 7));
+    assert_eq!(r.ring[..2], [9.0, 9.0]);
+    assert!(r.ring[2].is_nan(), "the gap");
+    assert_eq!(r.ring[3..], [1.0, 3.0, 5.0, 7.0]);
+    assert_eq!(r.active[3..], [1, 1, 1, 1]);
+
+    // Its bins are twice as wide: the lane's read between them.
+    let window = |rate: i64, s: Arc<Spectrogram>| {
+        Arc::new(Spectrogram {
+            sample_rate: rate,
+            fft_size: HOP,
+            ..(*s).clone()
+        })
+    };
+    let a = window(SR, spec(&[9.0; 6], 2, 0.0, 9.0, 3));
+    let columns = [0.0, 10.0, 1.0, 11.0, 2.0, 12.0, 3.0, 13.0];
+    let b = window(2 * SR, spec(&columns, 4, 0.0, 13.0, 2));
+    let s = merge_spectrograms(&[s_at(0, &a), s_at(300, &b)]).unwrap();
+    assert_eq!((s.sample_rate, s.frames, s.bins), (SR, 5, 3));
+    assert_eq!(s.db[9..], [1.0, 6.0, 11.0, 3.0, 8.0, 13.0]);
 }
 
 #[test]
@@ -684,7 +720,7 @@ fn a_dropped_part_leaves_its_gap_instead_of_shifting_the_survivor() {
     // The clip at the lane origin has a mismatched framing and is dropped;
     // the surviving later clip must keep its offset, not slide back to 0.
     let mismatched = M {
-        sample_rate: 48000,
+        hop: 50,
         ..m(&[9.0], &[1])
     }
     .build();

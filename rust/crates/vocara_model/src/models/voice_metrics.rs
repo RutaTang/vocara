@@ -11,7 +11,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::f64::consts::{LN_10, LN_2, SQRT_2};
 use std::sync::Arc;
 
-use super::spectrogram::{merge_frame_of, merged_span_is_legal, AnalysisFraming, Spectrogram};
+use super::spectrogram::{
+    fits_lane, frame_under, frames_over, merge_frame_of, merged_span_is_legal, AnalysisFraming,
+    Spectrogram,
+};
 use crate::util::dart_num::{
     ceil_to_i64, clamp_f64, clamp_i64, compare_f64, floor_to_i64, min_f64, pow_f64, round_to_i64,
 };
@@ -1833,6 +1836,13 @@ pub struct VoiceMetricsPart {
     pub metrics: Arc<VoiceMetrics>,
 }
 
+/// Fills [dst] with the values of [src] at the indices [from].
+fn lay<T: Copy>(dst: &mut [T], src: &[T], from: &[usize]) {
+    for (d, &f) in dst.iter_mut().zip(from) {
+        *d = src[f];
+    }
+}
+
 /// Merges several clips' [`VoiceMetrics`] into one lane-spanning analysis for a
 /// multi-clip take. Each part carries [offset_ms] — the clip's start relative to
 /// the LANE's span start (clip.start_ms − track.start_ms, so ≥ 0) — and its
@@ -1843,12 +1853,15 @@ pub struct VoiceMetricsPart {
 /// treats as "no voice"; where clips overlap, the clip stacked
 /// above wins (the lane's later one, see `audio_track::lane_stack_order`).
 ///
-/// Parts must share [hop], [fft_size] and [sample_rate] — they do when computed
-/// by the same SpectrogramService defaults; the window length matters because
-/// it places every frame in time — and any part whose framing differs from the
-/// first is skipped, as are frameless parts. Returns `None` when nothing
-/// survives or when two or more parts span past the merged-lane budget, and a
-/// lone survivor starting at the lane origin unchanged (the very same [`Arc`]).
+/// The lane takes the framing of its first part. A clip recorded at another
+/// sample rate has frames that last another time: each of the lane's takes the
+/// one nearest it, as `merge_spectrograms` lays the same clip's columns. Parts
+/// must share [hop] and [fft_size] — they do when computed by the same
+/// SpectrogramService defaults; the window length matters because it places
+/// every frame in time — and any other is skipped, as are frameless parts.
+/// Returns `None` when nothing survives or when two or more parts span past the
+/// merged-lane budget, and a lone survivor starting at the lane origin unchanged
+/// (the very same [`Arc`]).
 /// Each part's steady frames are placed as its curves are ([steady]), and
 /// [ring_avg]/[tilt_avg]/[cpp_avg] are recomputed over them; the
 /// input-quality gate keeps the worst clip's values.
@@ -1858,22 +1871,13 @@ pub fn merge_voice_metrics(parts: &[VoiceMetricsPart]) -> Option<Arc<VoiceMetric
         parts.iter().all(|p| p.offset_ms >= 0),
         "offsets are lane-relative and must be >= 0"
     );
-    let first = &parts.first()?.metrics;
     // Skip frameless parts too: they carry nothing to place, and must not
     // stretch the output span with pure gap.
+    let first = &parts.iter().find(|p| p.metrics.frames > 0)?.metrics;
     let kept: Vec<&VoiceMetricsPart> = parts
         .iter()
-        .filter(|p| {
-            let m = &p.metrics;
-            m.frames > 0
-                && m.hop == first.hop
-                && m.fft_size == first.fft_size
-                && m.sample_rate == first.sample_rate
-        })
+        .filter(|p| fits_lane(&*p.metrics, &**first))
         .collect();
-    if kept.is_empty() {
-        return None;
-    }
     let frame_of = |offset_ms: i64| merge_frame_of(offset_ms, first.sample_rate, first.hop);
     // A lone part at the lane origin IS the whole lane's analysis — unchanged.
     if kept.len() == 1 && frame_of(kept[0].offset_ms) == 0 {
@@ -1886,7 +1890,7 @@ pub fn merge_voice_metrics(parts: &[VoiceMetricsPart]) -> Option<Arc<VoiceMetric
 
     let mut total: i64 = 0;
     for p in &kept {
-        let end = frame_of(p.offset_ms).saturating_add(p.metrics.frames as i64);
+        let end = frame_of(p.offset_ms).saturating_add(frames_over(&*p.metrics, &**first));
         if end > total {
             total = end;
         }
@@ -1927,8 +1931,9 @@ pub fn merge_voice_metrics(parts: &[VoiceMetricsPart]) -> Option<Arc<VoiceMetric
     for i in order {
         let p = &kept[i].metrics;
         let off = frame_of(kept[i].offset_ms) as usize;
-        let n = p.frames;
-        let place = |dst: &mut [f32], src: &[f32]| dst[off..off + n].copy_from_slice(&src[..n]);
+        let n = frames_over(&**p, &**first) as usize;
+        let from: Vec<usize> = (0..n).map(|f| frame_under(&**p, &**first, f)).collect();
+        let place = |dst: &mut [f32], src: &[f32]| lay(&mut dst[off..off + n], src, &from);
         place(&mut ring, &p.ring);
         place(&mut tilt, &p.tilt);
         place(&mut cpp, &p.cpp);
@@ -1938,8 +1943,8 @@ pub fn merge_voice_metrics(parts: &[VoiceMetricsPart]) -> Option<Arc<VoiceMetric
         place(&mut f2, &p.f2);
         place(&mut f3, &p.f3);
         place(&mut h1h2, &p.h1h2);
-        active[off..off + n].copy_from_slice(&p.active[..n]);
-        steady[off..off + n].copy_from_slice(&p.steady_frames()[..n]);
+        lay(&mut active[off..off + n], &p.active, &from);
+        lay(&mut steady[off..off + n], &p.steady_frames(), &from);
     }
 
     // Aggregate the quality gate across clips so a multi-clip take still flags a
