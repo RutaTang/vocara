@@ -193,8 +193,8 @@ pub const NO_ANALYSIS_HINT: &str = "Analysis is available for recorded takes (WA
 /// What a tab that shows the mic too adds under a take's empty state.
 pub const LIVE_HINT: &str = "Switch to Live to watch your voice as you sing.";
 
-/// What a tab says while the backing track is selected: it has no voice
-/// analysis (none is made of it); under it, on a tab that shows the mic too
+/// What a tab says while a backing is selected: it has no voice analysis
+/// (none is made of it); under it, on a tab that shows the mic too
 /// (`live`), that the tab does, as of an empty take. The Summary said "Backing
 /// track has no voice analysis.", the Vocal tract "No take selected", the
 /// others "Select a recorded take to analyze.".
@@ -206,8 +206,9 @@ pub fn backing_selected(live: bool) -> String {
     }
 }
 
-/// What every tab says of the backing track ([`backing_selected`]).
-pub const BACKING_HINT: &str = "The backing track has no voice analysis.";
+/// What every tab says of a backing ([`backing_selected`]): the
+/// accompaniment or the Original.
+pub const BACKING_HINT: &str = "This track has no voice analysis.";
 
 /// What a take-based tab says of a take it has nothing to show for: no
 /// audio in it yet (as its analysis lanes say), or none it could analyze;

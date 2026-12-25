@@ -1013,7 +1013,8 @@ fn take_body<'a, M: Clone + 'a>(
             Middle::Fx(&fx_panel)
         } else {
             Middle::Dry(empty(
-                "Backing track plays dry, with no effects.",
+                // The accompaniment or the Original.
+                "This track plays dry, with no effects.",
                 true,
                 false,
             ))
