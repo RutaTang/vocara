@@ -555,8 +555,10 @@ fn a_delete_that_fits_the_timeline_writes_no_practice_row() {
 // card kept its length, the take's waveform squeezed into the first part of
 // the card. Then it took the timeline's, tail and all: a 24 s song read 0:27.
 #[test]
-fn homes_length_is_where_the_songs_audio_ends() {
+fn homes_length_is_where_what_the_page_plays_ends() {
     let lib = Library::new();
+    // What the page's time display reads, on the backing in use.
+    let on_the_page = |s: &Screen| s.practice().played_end_ms(s.vm.mixer().play_reference());
     let home = |id: &str| {
         lib.repo
             .list_practice_previews()
@@ -572,15 +574,33 @@ fn homes_length_is_where_the_songs_audio_ends() {
     let f = finalizer();
     let (_e, mut s) = lib.open(&p.id, None, &f);
     assert_eq!(home(&p.id), 24_000);
-    assert_eq!(home(&p.id), s.practice().content_end_ms());
+    assert_eq!(home(&p.id), on_the_page(&s));
     let backing = p.accompaniment.as_ref().expect("a backing").id.clone();
     s.act(|vm| vm.delete_track(&backing));
     s.settle();
     assert_eq!(home(&p.id), 16_000, "as on the page");
-    assert_eq!(home(&p.id), s.practice().content_end_ms());
+    assert_eq!(home(&p.id), on_the_page(&s));
     drop(s);
     let (_e, s) = lib.open(&p.id, None, &f);
-    assert_eq!(home(&p.id), s.practice().content_end_ms(), "and reopened");
+    assert_eq!(home(&p.id), on_the_page(&s), "and reopened");
+    drop(s);
+    // The Original alone: the page opens on it, and the card is as long.
+    let mut held = lib.load(&p.id).aggregate;
+    let path = lib.root.join("sources").join("original.wav");
+    std::fs::write(&path, b"original").expect("a source file");
+    let original = AudioTrack::new(new_id(), AudioTrackKind::Reference, "Original", at());
+    held.reference = Some(Arc::new(original.with_audio(
+        path.to_string_lossy(),
+        0,
+        30_000,
+        Vec::new(),
+    )));
+    held.vocal_tracks.clear();
+    lib.repo.save_practice(&held).expect("saved");
+    let (_e, s) = lib.open(&p.id, None, &f);
+    assert!(s.vm.mixer().play_reference());
+    assert_eq!(home(&p.id), 30_000);
+    assert_eq!(home(&p.id), on_the_page(&s), "the Original's");
 }
 
 // Notes added at the timeline's very end got no tail: it grew only once
@@ -688,7 +708,8 @@ fn deleting_an_interpretation_fits_the_page_to_what_is_left() {
     let f = finalizer();
     let (_e, mut s) = lib.open(&p.id, None, &f);
     assert_eq!(s.practice().timeline_duration_ms, 60_000 + 9000);
-    assert_eq!(lib.home_length(&p.id), 60_000);
+    // The song's length is that of the interpretation it opens on.
+    assert_eq!(lib.home_length(&p.id), 20_000);
     let row = lib.practice_row(&p.id);
     s.act(|vm| vm.versions_do(|v, h| v.delete(&alt, h)));
     s.settle();

@@ -52,6 +52,8 @@ impl CoreAccess for &mut Core {
 pub(super) struct PlaybackView<'a, C> {
     pub c: C,
     pub recording: &'a RecordingController,
+    /// Whether the Original is the backing in use (the mixer's).
+    pub original: bool,
 }
 
 impl<C: CoreAccess> PlaybackHost for PlaybackView<'_, C> {
@@ -67,6 +69,10 @@ impl<C: CoreAccess> PlaybackHost for PlaybackView<'_, C> {
 
     fn take_holds_start(&self) -> bool {
         self.recording.holds_start_position()
+    }
+
+    fn plays_original(&self) -> bool {
+        self.original
     }
 
     fn engine_available(&self) -> bool {

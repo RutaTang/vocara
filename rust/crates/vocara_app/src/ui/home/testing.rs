@@ -44,6 +44,7 @@ pub(crate) fn summary(id: &str, title: &str) -> PracticeSummary {
         updated_at: DateTime::local_ymd(2026, 1, 1),
         take_count: 0,
         has_accompaniment: false,
+        has_reference: false,
         note_count: 0,
     }
 }

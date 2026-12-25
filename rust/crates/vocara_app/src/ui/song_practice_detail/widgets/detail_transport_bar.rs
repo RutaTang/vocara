@@ -156,6 +156,9 @@ pub struct TransportBar<'a> {
     /// Accompaniment ⇄ Original toggle), and the model can't know which —
     /// counting both could show more notes than the user can find.
     pub visible_note_count: usize,
+    /// Whether the Original is the backing in use
+    /// (`vm.mixer.playReference`), not the Accompaniment.
+    pub original: bool,
     /// `vm.playback.isPlaying`.
     pub is_playing: bool,
     /// `vm.isRecording`.
@@ -194,8 +197,9 @@ pub struct Controls {
     pub taking: bool,
 }
 
-/// Whether there is anything to play: Play is dead without.
-pub fn has_tracks(p: &SongPractice) -> bool {
+/// Whether the practice has any lane with something of the user's on it:
+/// Stop and Go to start are dead without.
+fn has_tracks(p: &SongPractice) -> bool {
     // The reference (Original) is playable too — when the backing toggle is
     // on "Original" it's the active backing — so it must count toward
     // playability.
@@ -203,8 +207,10 @@ pub fn has_tracks(p: &SongPractice) -> bool {
 }
 
 /// The transport's gating. Every gate protects a state the engine cannot
-/// recover from on its own: play, stop and go to start are dead with
-/// nothing loaded, play and go to start are dead while a take is in flight
+/// recover from on its own: stop and go to start are dead with nothing
+/// loaded and play with nothing to play (a clip on the backing in use or on
+/// a take shown: [`SongPractice::plays_anything`]), play and go to start are
+/// dead while a take is in flight
 /// (starting playback into a live take bleeds the backing into it; jumping
 /// the backing mid-take leaves everything sung after the jump against the
 /// wrong part of the song), and the loop toggle is dead until a loop region
@@ -216,10 +222,13 @@ pub fn controls(bar: &TransportBar<'_>) -> Controls {
     let taking = bar.is_recording || bar.is_starting_take;
     // Dead there too: the backing it started jumped back to the take's start
     // the moment the mic armed.
-    let can_play = has_tracks && !taking;
+    let can_move = has_tracks && !taking;
+    // What plays on while its lane goes (the backing switched to an empty
+    // one) can still be paused.
+    let can_play = bar.is_playing || bar.practice.plays_anything(bar.original);
     Controls {
-        go_to_start: can_play.then_some(Message::GoToStart),
-        play: can_play.then_some(Message::TogglePlay),
+        go_to_start: can_move.then_some(Message::GoToStart),
+        play: (can_play && !taking).then_some(Message::TogglePlay),
         // Mid-take, Stop ends the take (what Stop means in any DAW); the
         // transport stop itself is a no-op while recording.
         stop: if taking {
@@ -271,13 +280,15 @@ pub fn time_text(ms: i64) -> String {
     format!("{minutes:02}:{seconds:02}.{tenth}")
 }
 
-/// The song's length as the time display reads it: where the last take or
-/// backing clip ends ([`SongPractice::content_end_ms`]), as Home's card has
-/// it, and 0 with no audio. Not the timeline's, which runs on past the audio
-/// (a 60 s song read 01:09, an empty one 00:20). A take being recorded past
-/// that end is the song's end as it goes: the playhead is its record head.
+/// The song's length as the time display reads it: where the last clip of
+/// what the page plays ends ([`SongPractice::played_end_ms`]), as Home's card
+/// has it for the page it opens, and 0 with no audio. Not the timeline's,
+/// which runs on past the audio (a 60 s song read 01:09, an empty one 00:20),
+/// nor that of a longer take in another interpretation, neither seen nor
+/// heard. A take being recorded past that end is the song's end as it goes:
+/// the playhead is its record head.
 pub fn song_length_ms(bar: &TransportBar<'_>) -> i64 {
-    let end = bar.practice.content_end_ms();
+    let end = bar.practice.played_end_ms(bar.original);
     if bar.is_recording {
         end.max(i64::try_from(bar.position.as_millis()).unwrap_or(i64::MAX))
     } else {
