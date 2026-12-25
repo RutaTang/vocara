@@ -20,6 +20,7 @@ use iced::{
     keyboard, mouse, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size,
     Theme,
 };
+use unicode_segmentation::UnicodeSegmentation;
 use vocara_model::models::audio_track::AudioTrack;
 use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::song_practice::SongPractice;
@@ -2829,7 +2830,9 @@ fn time_of_day(at: &DateTime, hours24: bool) -> String {
 }
 
 /// The start of a note's text for a menu row: its first words, up to six
-/// and 32 characters, then an ellipsis where it goes on.
+/// and 32 characters as a reader counts them (graphemes), then an ellipsis
+/// where it goes on. A Japanese or Chinese note is one word, and was cut
+/// inside an emoji or between a letter and its mark.
 pub(super) fn first_words(text: &str) -> String {
     const WORDS: usize = 6;
     const CHARS: usize = 32;
@@ -2841,14 +2844,14 @@ pub(super) fn first_words(text: &str) -> String {
         } else {
             format!("{out} {word}")
         };
-        if next.chars().count() > CHARS {
+        if next.graphemes(true).count() > CHARS {
             break;
         }
         out = next;
     }
     if out.is_empty() {
         // One word longer than the room: its start.
-        out = whole.chars().take(CHARS).collect();
+        out = whole.graphemes(true).take(CHARS).collect();
     }
     if out.len() < whole.len() {
         out.push('\u{2026}');
