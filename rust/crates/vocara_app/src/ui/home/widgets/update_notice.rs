@@ -521,11 +521,12 @@ impl UpdateDownloadDialog {
     /// The dialog at `fade` (`confirm_dialog`'s module docs).
     pub fn view_at(&self, fade: Fade) -> Element<'_, DialogMessage> {
         let info = &self.info;
-        let mut content = column![text(format!("Vocara {} is available", info.version))
+        let title = text(format!("Vocara {} is available", info.version))
             .size(type_scale::TITLE)
             .line_height(iced::Pixels(18.0))
             .font(font::SEMIBOLD)
-            .color(Studio::TEXT_PRIMARY)];
+            .color(Studio::TEXT_PRIMARY);
+        let mut content = column![].width(Length::Fill);
         if !info.notes.is_empty() {
             content = content.push(Space::new().height(8)).push(
                 container(
@@ -603,12 +604,8 @@ impl UpdateDownloadDialog {
             }
         };
         let buttons = buttons("Later", second, (primary, on_primary.clone()));
-        content = content.push(Space::new().height(20)).push(buttons);
-        let card = container(content.width(Length::Fill))
-            .width(DIALOG_WIDTH)
-            .padding(confirm_dialog::CARD_PADDING)
-            .style(theme::dialog_card);
-        modal(container(card).padding(24).into(), fade, on_primary)
+        let card = confirm_dialog::tall_card(DIALOG_WIDTH, title, content, buttons);
+        modal(card, fade, on_primary)
     }
 
     /// The release page's URL, selectable so the user can copy the address
