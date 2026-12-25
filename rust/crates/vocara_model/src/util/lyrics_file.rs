@@ -27,15 +27,53 @@ use crate::Result;
 /// (many Chinese, Korean and Russian `.lrc` files are), which nothing in the
 /// file names: `chardetng` tells it by the letters it gives, as Firefox does
 /// for a page that names none.
+///
+/// The zeros some programs leave at the end of a file are not part of it.
 pub fn decode(bytes: &[u8]) -> Option<String> {
+    let end = bytes
+        .iter()
+        .rposition(|&b| b != 0)
+        .map_or(0, |last| last + 1);
     let text = if let Some((encoding, mark)) = Encoding::for_bom(bytes) {
         encoding.decode_without_bom_handling(&bytes[mark..]).0
-    } else if mostly_utf8(bytes) {
-        String::from_utf8_lossy(bytes)
+    } else if let Some((encoding, bytes)) = utf16(bytes, end) {
+        encoding.decode_without_bom_handling_and_without_replacement(bytes)?
+    } else if mostly_utf8(&bytes[..end]) {
+        String::from_utf8_lossy(&bytes[..end])
     } else {
-        told_by_its_bytes(bytes).decode_without_bom_handling_and_without_replacement(bytes)?
+        let bytes = &bytes[..end];
+        told_by_its_letters(bytes).decode_without_bom_handling_and_without_replacement(bytes)?
     };
-    (!text.contains('\0')).then(|| text.into_owned())
+    let text = text.trim_end_matches('\0');
+    (!text.contains('\0')).then(|| text.to_string())
+}
+
+/// `bytes`, which have no mark, up to their `end` without the zeros after it,
+/// and which UTF-16 they are, if they are: the other byte of a plain letter
+/// is 0. At a quarter of the letters that is plain text; and in Chinese, which
+/// has few plain letters, each line's end is one (the last may be a zero that
+/// is no part of the text). Told by any zero, a file of plain text with a
+/// stray one came in as Chinese.
+fn utf16(bytes: &[u8], end: usize) -> Option<(&'static Encoding, &[u8])> {
+    let bytes = &bytes[..end.next_multiple_of(2).min(bytes.len())];
+    let (letters, _) = bytes.as_chunks::<2>();
+    let plain = |other: usize| {
+        let plain = |letter: &&[u8; 2]| letter[other] == 0;
+        let line_end = |letter: &&[u8; 2]| plain(letter) && b"\r\n".contains(&letter[1 - other]);
+        let but_the_last = letters.iter().take(letters.len().saturating_sub(1));
+        (
+            letters.iter().filter(plain).count(),
+            but_the_last.filter(line_end).count(),
+        )
+    };
+    let (little, big) = (plain(1), plain(0));
+    let ((plain, line_ends), encoding) = match little.0.cmp(&big.0) {
+        Ordering::Greater => (little, UTF_16LE),
+        Ordering::Less => (big, UTF_16BE),
+        Ordering::Equal => return None,
+    };
+    let chinese = 64 * line_ends >= letters.len() && !mostly_utf8(bytes);
+    (4 * plain >= letters.len() || chinese).then_some((encoding, bytes))
 }
 
 /// Whether `bytes` are UTF-8, a few of them gone bad at most (a letter cut in
@@ -44,31 +82,15 @@ pub fn decode(bytes: &[u8]) -> Option<String> {
 fn mostly_utf8(bytes: &[u8]) -> bool {
     let (mut letters, mut bad) = (0, 0);
     for chunk in bytes.utf8_chunks() {
-        if chunk.valid().contains('\0') {
-            return false;
-        }
         letters += chunk.valid().chars().filter(|c| !c.is_ascii()).count();
         bad += usize::from(!chunk.invalid().is_empty());
     }
     bad == 0 || letters > 8 * bad
 }
 
-/// The encoding of `bytes`, neither UTF-8 nor marked: UTF-16 where the other
-/// byte of the plain letters is 0, as it is in every time and line end.
-fn told_by_its_bytes(bytes: &[u8]) -> &'static Encoding {
-    let zeros = |from: usize| {
-        bytes
-            .iter()
-            .skip(from)
-            .step_by(2)
-            .filter(|b| **b == 0)
-            .count()
-    };
-    match zeros(1).cmp(&zeros(0)) {
-        Ordering::Greater => return UTF_16LE,
-        Ordering::Less => return UTF_16BE,
-        Ordering::Equal => {}
-    }
+/// The encoding of `bytes`, by how often each gives letters that stand
+/// together.
+fn told_by_its_letters(bytes: &[u8]) -> &'static Encoding {
     let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
     detector.feed(bytes, true);
     detector.guess(None, Utf8Detection::Deny)
@@ -425,6 +447,62 @@ mod tests {
             assert_eq!(cut, Some(format!("{text}\u{FFFD}")));
         }
         assert_eq!(decode(b""), Some(String::new()));
+    }
+
+    // One zero at the end of a plain file made it Chinese ("せ㨰…"), or no
+    // text at all.
+    #[test]
+    fn the_zeros_after_a_text_are_left_out() {
+        use encoding_rs::WINDOWS_1252;
+        let text = "[00:01.00]Hello there\n[00:05.00]Worlds\n";
+        let accents = "[00:01.00]Où est passé l’été\n";
+        for zeros in 0..5 {
+            let ended = |mut bytes: Vec<u8>| {
+                bytes.resize(bytes.len() + zeros, 0);
+                bytes
+            };
+            for text in [text, accents] {
+                let mut files = vec![
+                    text.as_bytes().to_vec(),
+                    format!("\u{FEFF}{text}").into_bytes(),
+                    written(text, WINDOWS_1252),
+                ];
+                if zeros % 2 == 0 {
+                    for (little, mark) in
+                        [(true, true), (true, false), (false, true), (false, false)]
+                    {
+                        files.push(utf16(text, little, mark));
+                    }
+                }
+                for file in files {
+                    let read = decode(&ended(file.clone()));
+                    assert_eq!(read.as_deref(), Some(text), "{zeros} after {file:?}");
+                }
+            }
+        }
+    }
+
+    // A stray zero inside the text is none of UTF-16's either; those of the
+    // line ends alone are, in Chinese without times.
+    #[test]
+    fn utf_16_is_told_by_a_share_of_zeros_not_by_one() {
+        let text = "[00:01.00]Hello there\n[00:05.00]Worlds\n";
+        // Each line's end at an even and at an odd place, in as many bytes.
+        for (first, last) in [("", ""), (" ", ""), ("", " "), (" ", " ")] {
+            let text = format!("{first}{text}{last}");
+            for at in 0..text.len() {
+                let mut bytes = text.clone().into_bytes();
+                bytes.insert(at, 0);
+                assert_eq!(decode(&bytes), None, "a zero at {at}");
+            }
+        }
+        let chinese = "月亮代表我的心\r\n你问我爱你有多深我爱你有几分\r\n";
+        for little in [true, false] {
+            assert_eq!(
+                decode(&utf16(chinese, little, false)).as_deref(),
+                Some(chinese)
+            );
+        }
     }
 
     #[test]
