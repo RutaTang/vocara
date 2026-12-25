@@ -338,6 +338,83 @@ fn spec(content: &str, max_lines: Option<usize>) -> Spec<'_> {
     }
 }
 
+/// A text cut to a few lines shows each of them as the whole text does: a
+/// line of a Hebrew note that began with a Latin word read from the left
+/// once the note was cut, that word at the line's other end.
+#[test]
+fn the_lines_of_a_shortened_text_read_as_those_of_the_whole_do() {
+    // The app's fonts.
+    let _ = Frames::in_software(WINDOW);
+    let mut fonts = font_system().write().expect("the font system");
+    let mut wrong = Vec::new();
+    let mut tried = 0;
+    let texts = [
+        "לשיר כאן בלחש ואז vibrato רחב עד סוף השורה, בלי belting, ולנשום לפני הבית השני 12",
+        "غن هنا بهدوء ثم vibrato واسع حتى نهاية السطر بدون belting وتنفس قبل المقطع 12 الثاني",
+        "Sing שיר אהבה softly, then אהבה ישנה louder, and breathe before the שיר again, slowly",
+        "Verse, soft, then loud, then soft again and out, and once more from the start of it",
+        "Sung: שיר אהבה, אהבה ישנה, ושוב שיר (12), וגשם, of ערב, and בעיר, 9, גדולה, more, still",
+        "Kept “שיר 12 (גרסה 3) final, 4 אהבה (ישנה) take 7 וגשם של ערב 9 again” as it was",
+        "“Take 2 של שיר 12 (גרסה 3) final, 4 אהבה (ישנה) take 7 וגשם” is kept, and “אהבה 5” too",
+        // With marks of the user's own, which reach over several lines.
+        "\u{202b}Verse שיר אהבה, 12\u{202c} then \u{2067}Bridge שיר (3) loud, 4 soft\u{2069} and out, 5 שיר",
+        "\u{202b}\u{202a}Verse one, two and three\u{202c} אהבה, 12, ישנה, 4 גשם\u{202c} then, softer, out",
+        "שורה אחת\nSinging שיר 12 and more of it here, over a few lines at least, שוב ושוב ושוב",
+    ];
+    for text in texts {
+        let text = with_names_isolated(text.into());
+        for width in (110..420).step_by(3) {
+            let room = Size::new(width as f32, 900.0);
+            let whole = lay_out(fonts.raw(), &spec(&text, None), room);
+            let widths = |laid: &Laid| -> Vec<f32> {
+                laid.buffer.layout_runs().map(|run| run.line_w).collect()
+            };
+            let (whole, wide) = (shown_letters(&whole), widths(&whole));
+            for most in 1..5 {
+                if whole.len() <= most {
+                    continue;
+                }
+                tried += 1;
+                let laid = lay_out(fonts.raw(), &spec(&text, Some(most)), room);
+                let says = laid.shown.as_deref().unwrap_or_default();
+                let says_marks = says.contains(['\u{200e}', '\u{202d}', '\u{202e}']);
+                // Nor does what tells a line how to read take room on it.
+                let as_wide = widths(&laid)[..most - 1]
+                    .iter()
+                    .zip(&wide)
+                    .all(|(cut, whole)| (cut - whole).abs() < 0.5);
+                let mut cut = shown_letters(&laid);
+                // Its last line ends in "…" where the whole text's goes on:
+                // what both have on it, but for the letters beside the cut,
+                // which a comma or a number at the end may turn.
+                let last = cut.pop().unwrap_or_default();
+                let end = last.iter().map(|(n, _)| *n).max().unwrap_or(0);
+                let alike = |line: &[(usize, char)]| -> Vec<(usize, char)> {
+                    let first = whole[most - 1].iter().map(|(n, _)| *n);
+                    let (from, to) = (first.clone().min(), first.max());
+                    let kept = |n: usize| Some(n) >= from && Some(n) <= to && n + 4 < end;
+                    line.iter().copied().filter(|(n, _)| kept(*n)).collect()
+                };
+                if cut[..] != whole[..most - 1]
+                    || alike(&last) != alike(&whole[most - 1])
+                    || says_marks
+                    || !as_wide
+                {
+                    wrong.push(format!("{most} lines in {width}: {says:?}"));
+                }
+            }
+        }
+    }
+    drop(fonts);
+    assert!(tried > 1000, "{tried} tried");
+    assert!(
+        wrong.is_empty(),
+        "{} of {tried}\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
 /// Names with words, numbers and brackets of both directions.
 const NAMES: [&str; 6] = [
     "שיר 12 (גרסה 3) final",
