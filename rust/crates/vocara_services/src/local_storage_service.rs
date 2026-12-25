@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::{Map, Value};
 use vocara_model::config::app_support;
+use vocara_model::diagnostics::DiagnosticsLog;
 use vocara_model::util::{dart_json, id::new_id};
 
 /// The application support directory for [bundle_id], where every store of
@@ -58,6 +59,8 @@ pub struct LocalStorageService {
     /// file. One failure does not poison the lock: each caller observes its
     /// own write's result.
     write_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Where the damaged documents found are kept now, by `collection/id`.
+    damaged: Mutex<HashMap<String, PathBuf>>,
 }
 
 impl LocalStorageService {
@@ -74,20 +77,22 @@ impl LocalStorageService {
 
     /// A service rooted at [root] (tests, and callers that already resolved it).
     pub fn with_root(root: impl Into<PathBuf>) -> Self {
-        LocalStorageService {
-            root: Root::Fixed(root.into()),
-            write_locks: Mutex::new(HashMap::new()),
-        }
+        Self::over(Root::Fixed(root.into()))
     }
 
     /// A service whose root comes from [resolve], called once on first use.
     pub fn with_resolver(resolve: Box<dyn Fn() -> io::Result<PathBuf> + Send + Sync>) -> Self {
+        Self::over(Root::Lazy {
+            resolve,
+            cell: OnceLock::new(),
+        })
+    }
+
+    fn over(root: Root) -> Self {
         LocalStorageService {
-            root: Root::Lazy {
-                resolve,
-                cell: OnceLock::new(),
-            },
+            root,
             write_locks: Mutex::new(HashMap::new()),
+            damaged: Mutex::new(HashMap::new()),
         }
     }
 
@@ -112,10 +117,13 @@ impl LocalStorageService {
         Ok(dir)
     }
 
-    /// The document, or `None` when there is none to keep: no file, or one
-    /// that is not a JSON object. Fails when the file is there but could not
-    /// be read: its values still exist, and a caller that took that as "no
-    /// document" wrote its defaults over them.
+    /// The document, or `None` when there is none: no file, or one that is
+    /// not a JSON object (a crash, an edit by hand), which is moved aside
+    /// ([`take_damaged`](Self::take_damaged)): the next write replaced it,
+    /// and what could still be made out in it was gone. Fails when the file
+    /// is there but could not be read, or moved aside: its values still
+    /// exist, and a caller that took that as "no document" wrote its defaults
+    /// over them.
     pub fn read(&self, collection: &str, id: &str) -> io::Result<Option<Map<String, Value>>> {
         let dir = self.collection_dir(collection)?;
         let file = dir.join(format!("{id}.json"));
@@ -125,28 +133,50 @@ impl LocalStorageService {
         // Read, then decode: bytes that are not UTF-8 are a corrupt document,
         // not an unreadable one (taken as unreadable, they blocked every
         // write of a document that is only corrupt).
-        let bytes = fs::read(&file)?;
-        // A truncated / corrupt / non-object file (partial write after a
-        // crash, manual edit) must not crash startup — treat it as "no
-        // value", so the caller falls back to defaults.
-        let Ok(text) = String::from_utf8(bytes) else {
-            return Ok(None);
-        };
-        match serde_json::from_str::<Value>(&text) {
-            Ok(Value::Object(map)) => Ok(Some(map)),
-            _ => Ok(None),
+        if let Some(document) = decode(&fs::read(&file)?) {
+            return Ok(Some(document));
         }
+        // Again with its writes held off: one landing since would be what
+        // got moved.
+        let key = format!("{collection}/{id}");
+        let lock = self.write_lock(&key);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(document) = decode(&fs::read(&file)?) {
+            return Ok(Some(document));
+        }
+        let kept = (1..)
+            .map(|n| match n {
+                1 => dir.join(format!("{id} (damaged).json")),
+                n => dir.join(format!("{id} (damaged {n}).json")),
+            })
+            .find(|kept| fs::symlink_metadata(kept).is_err());
+        if let Some(kept) = kept {
+            fs::rename(&file, &kept)?;
+            DiagnosticsLog::instance().log("storage", &format!("{key} damaged; moved aside"));
+            let mut damaged = self.damaged.lock().unwrap_or_else(|e| e.into_inner());
+            damaged.insert(key, kept);
+        }
+        Ok(None)
+    }
+
+    /// Where the damaged document that [`read`](Self::read) found is kept
+    /// now, once: for the app to tell the user.
+    pub fn take_damaged(&self, collection: &str, id: &str) -> Option<PathBuf> {
+        let mut damaged = self.damaged.lock().unwrap_or_else(|e| e.into_inner());
+        damaged.remove(&format!("{collection}/{id}"))
+    }
+
+    /// The lock the writes of the document [key] (`collection/id`) take.
+    fn write_lock(&self, key: &str) -> Arc<Mutex<()>> {
+        let mut locks = self.write_locks.lock().unwrap_or_else(|e| e.into_inner());
+        locks.entry(key.to_string()).or_default().clone()
     }
 
     /// Writes [json] as the document `<collection>/<id>.json`, serialized
     /// after any in-flight write of the same document, as Dart's `jsonEncode`
     /// would write it (so the Flutter app reads it back unchanged).
     pub fn write(&self, collection: &str, id: &str, json: &Map<String, Value>) -> io::Result<()> {
-        let key = format!("{collection}/{id}");
-        let lock = {
-            let mut locks = self.write_locks.lock().unwrap_or_else(|e| e.into_inner());
-            locks.entry(key).or_default().clone()
-        };
+        let lock = self.write_lock(&format!("{collection}/{id}"));
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         self.write_atomic(collection, id, json)
     }
@@ -155,11 +185,7 @@ impl LocalStorageService {
     /// writes of it; nothing to do when there is none. Never creates the
     /// collection's directory.
     pub fn remove(&self, collection: &str, id: &str) -> io::Result<()> {
-        let key = format!("{collection}/{id}");
-        let lock = {
-            let mut locks = self.write_locks.lock().unwrap_or_else(|e| e.into_inner());
-            locks.entry(key).or_default().clone()
-        };
+        let lock = self.write_lock(&format!("{collection}/{id}"));
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let file = self.root()?.join(collection).join(format!("{id}.json"));
         match fs::remove_file(file) {
@@ -220,6 +246,14 @@ impl LocalStorageService {
     /// The root directory (the app support directory), resolving it if needed.
     pub fn root_dir(&self) -> io::Result<PathBuf> {
         self.root()
+    }
+}
+
+/// The document in [bytes]; `None` when they are not a JSON object.
+fn decode(bytes: &[u8]) -> Option<Map<String, Value>> {
+    match serde_json::from_str::<Value>(std::str::from_utf8(bytes).ok()?) {
+        Ok(Value::Object(map)) => Some(map),
+        _ => None,
     }
 }
 
@@ -296,10 +330,35 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let storage = LocalStorageService::with_root(tmp.path());
         assert_eq!(storage.read("settings", "app").unwrap(), None);
+        assert_eq!(storage.take_damaged("settings", "app"), None);
         write_raw(tmp.path(), b"[1, 2]");
         assert_eq!(storage.read("settings", "app").unwrap(), None);
         write_raw(tmp.path(), b"{\"a\": ");
         assert_eq!(storage.read("settings", "app").unwrap(), None);
+    }
+
+    #[test]
+    fn a_damaged_document_is_kept_under_another_name_and_told_of_once() {
+        // The next write replaced it, and nobody heard of it.
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("settings");
+        for (bytes, kept) in [
+            (&b"{\"volume\": 0.5, \"na"[..], "app (damaged).json"),
+            (&b"[1]"[..], "app (damaged 2).json"),
+        ] {
+            let storage = LocalStorageService::with_root(tmp.path());
+            write_raw(tmp.path(), bytes);
+            assert_eq!(storage.read("settings", "app").unwrap(), None);
+            storage
+                .write("settings", "app", &map(json!({"a": 1})))
+                .unwrap();
+            assert_eq!(fs::read(dir.join(kept)).unwrap(), bytes);
+            let told = storage.take_damaged("settings", "app");
+            assert_eq!(told, Some(dir.join(kept)));
+            assert_eq!(storage.take_damaged("settings", "app"), None);
+            let read = storage.read("settings", "app").unwrap();
+            assert_eq!(read, Some(map(json!({"a": 1}))));
+        }
     }
 
     #[test]

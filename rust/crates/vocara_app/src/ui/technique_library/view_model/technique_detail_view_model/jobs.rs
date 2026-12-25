@@ -39,13 +39,14 @@ pub enum JobKind {
     /// A practice take's analysis; its temp folder is deleted after it.
     AnalyzePractice,
     /// A dirty example take's analysis, which decides whether it is staged
-    /// (its temp folder is deleted when it is not).
+    /// (its file is deleted when it holds no recording).
     ValidateExample,
+    /// A stopped example's flush to the drive.
+    FlushRecording,
     /// A recording start's pending half: the permission prompt, the take's
-    /// temp folder, the mic open and its ready handshake.
+    /// file, the mic open and its ready handshake.
     StartRecording,
-    /// An example clip's copy into the sandbox: a dropped file, or a
-    /// recorded take (whose temp folder goes once it is copied).
+    /// A dropped or picked file's copy into the sandbox.
     Import,
     /// The technique's three-way save.
     Commit,
@@ -58,7 +59,8 @@ pub enum JobKind {
     Export,
     /// An example file's delete, its failure logged.
     DeleteMedia,
-    /// A take's temp folder's delete.
+    /// The delete of a take's file: an example's, or a practice take's temp
+    /// folder.
     DeleteTake,
     /// The page engine's dispose.
     DisposeEngine,
@@ -199,7 +201,7 @@ pub enum Answer {
     /// `startExampleRecording`: the message to toast, or `None`.
     ExampleStart(Option<String>),
     /// `stopExampleRecording`: the clip it staged, or `None` (not recording,
-    /// the take failed, or the draft was abandoned mid-import).
+    /// the take failed, or the draft was abandoned while it was read).
     ExampleStop(Option<TechniqueMedia>),
     /// `save`: whether it persisted (the screen leaves edit mode on `true`,
     /// and says "Couldn't save" on `false`).

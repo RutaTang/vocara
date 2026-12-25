@@ -165,6 +165,10 @@ impl TechniqueMediaFiles for FakeMedia {
         Err(AudioFileError::Format("unused".into()))
     }
 
+    fn new_recording_path(&self, _technique_id: &str) -> Result<String, AudioFileError> {
+        Err(AudioFileError::Format("unused".into()))
+    }
+
     fn delete_media(&self, _path: &str) -> Result<(), AudioFileError> {
         Ok(())
     }

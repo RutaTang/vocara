@@ -380,6 +380,29 @@ fn with_another_running_instance_holding_the_lock_shared_a_launch_is_no_owner() 
     assert!(lock.holds_lock());
 }
 
+/// Vocara opened again right after a quit: the first is still on its way out.
+#[test]
+fn a_launch_beside_a_vocara_that_is_quitting_gets_the_library_once_it_is_gone() {
+    let root = tempfile::tempdir().unwrap();
+    let mut first = OtherProcess::hold(&lock_path(root.path()), true, None, false);
+    let lock = LibraryLock::for_library(root.path());
+    assert!(lock.holds_lock());
+
+    std::thread::scope(|scope| {
+        let claimed =
+            scope.spawn(|| lock.claim_boot_within(HELPER_TIMEOUT * 2, Duration::from_millis(10)));
+        // Refused once, it holds nothing while it asks again.
+        let refused = Instant::now() + HELPER_TIMEOUT;
+        while lock.holds_lock() && Instant::now() < refused {
+            std::thread::yield_now();
+        }
+        first.release();
+        assert_eq!(claimed.join().unwrap(), Ok(()));
+    });
+    lock.release_exclusive();
+    assert!(lock.holds_lock(), "guarded from here on");
+}
+
 #[test]
 fn an_instance_that_started_second_keeps_guarding_the_library_after_the_first_one_quits() {
     let root = tempfile::tempdir().unwrap();

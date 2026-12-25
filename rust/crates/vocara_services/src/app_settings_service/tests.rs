@@ -1112,6 +1112,42 @@ fn an_unread_document_is_left_as_it_is_while_it_still_cannot_be_read() {
     assert_eq!(f.service.monitor_reverb_wet(), 0.7, "the choice is live");
 }
 
+/// A settings file that turned out damaged was replaced by the defaults with
+/// nothing said: the devices and levels just went back.
+#[test]
+fn a_damaged_document_is_reported_once_and_kept_from_the_next_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("settings").join("audio.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let damaged = b"{\"recordGainDb\": 3.0, \"monit";
+    std::fs::write(&file, damaged).unwrap();
+    let service = AppSettingsService::with_queries(
+        Arc::new(LocalStorageService::with_root(tmp.path())),
+        DeviceQueries {
+            enumerate_outputs: Box::new(Vec::new),
+            enumerate_inputs: Box::new(Vec::new),
+            input_channel_count: Box::new(|_| 0),
+        },
+    );
+    let heard = Arc::new(AtomicUsize::new(0));
+    let hears = Arc::clone(&heard);
+    service.add_listener(Box::new(move || {
+        hears.fetch_add(1, Ordering::SeqCst);
+    }));
+    assert_eq!(service.take_reset(), None);
+
+    service.load();
+    assert!(heard.load(Ordering::SeqCst) > 0);
+    service.set_monitor_reverb(0.7);
+    let kept = service.take_reset().expect("reported");
+    assert_eq!(std::fs::read(kept).unwrap(), damaged);
+    assert_eq!(service.take_reset(), None, "once");
+
+    service.load();
+    assert_eq!(service.monitor_reverb_wet(), 0.7);
+    assert_eq!(service.take_reset(), None, "a good document");
+}
+
 // --- load racing a live user choice ------------------------------------------------------
 
 #[test]

@@ -913,9 +913,9 @@ impl App {
                         self.state = State::Fatal(FatalOpenScreen::newer_library());
                         Task::none()
                     }
-                    LibraryOpen::LibraryInUse(e) => {
+                    LibraryOpen::LibraryInUse { log: e, by } => {
                         log.log("boot", &format!("open refused: {e}"));
-                        self.state = State::Fatal(FatalOpenScreen::library_in_use());
+                        self.state = State::Fatal(FatalOpenScreen::library_in_use(by));
                         Task::none()
                     }
                     LibraryOpen::Failed { detail, log: full } => {
@@ -941,6 +941,10 @@ impl App {
                     |_| Message::Done,
                 )
             }
+            Some(fatal_open_screen::Action::ShowOther(pid)) => {
+                vocara_services::other_instance::bring_to_front(pid);
+                self.quit()
+            }
             Some(fatal_open_screen::Action::Quit) => self.quit(),
             None => Task::none(),
         }
@@ -960,7 +964,14 @@ impl App {
         let asks = matches!(&self.state, State::Running(running)
             if !running.relaunch_agreed && !running.unsaved(|_| true).is_empty());
         if !asks {
-            return self.quit_now();
+            // Text discarded for the relaunch this quit ends in goes now, as
+            // on a quit's own Discard: an example recorded in the edit would
+            // come back at the next launch.
+            let discarded = match &mut self.state {
+                State::Running(running) if running.relaunch_agreed => discard_unsaved(running),
+                _ => Task::none(),
+            };
+            return Task::batch([discarded, self.quit_now()]);
         }
         QuitRequests::global().answered();
         if matches!(&self.state, State::Running(r) if r.leaving() == Some(&Leaving::Quit)) {

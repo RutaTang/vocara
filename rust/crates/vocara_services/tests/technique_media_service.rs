@@ -206,3 +206,24 @@ fn delete_technique_media_removes_the_whole_folder() {
     assert!(!tmp.path().join("technique_media").join(TECHNIQUE).exists());
     assert!(tmp.path().join("technique_media").exists());
 }
+
+// --- Recordings -------------------------------------------------------------
+
+#[test]
+fn an_example_records_into_the_librarys_own_folder_for_its_technique() {
+    // Recorded in a temporary folder, it was lost with the app.
+    let tmp = tempfile::tempdir().unwrap();
+    let files = media(tmp.path());
+    let path = files.new_recording_path(TECHNIQUE).unwrap();
+    let folder = Path::new(&path).parent().unwrap();
+    assert_eq!(
+        folder,
+        tmp.path()
+            .join("technique_media")
+            .join(TECHNIQUE)
+            .join("recordings")
+    );
+    assert!(folder.is_dir());
+    assert_ne!(files.new_recording_path(TECHNIQUE).unwrap(), path);
+    assert!(files.new_recording_path("../escape").is_err());
+}

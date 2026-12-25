@@ -35,6 +35,7 @@ mod tests;
 
 use std::collections::HashSet;
 use std::io;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -55,6 +56,12 @@ pub trait SettingsStorage: Send + Sync {
     /// there but could not be read.
     fn read(&self, collection: &str, id: &str) -> io::Result<Option<Map<String, Value>>>;
 
+    /// Where a damaged document that [`read`](Self::read) found is kept now,
+    /// once. A storage that keeps none (the tests' fakes) has none.
+    fn take_damaged(&self, _collection: &str, _id: &str) -> Option<PathBuf> {
+        None
+    }
+
     /// Writes the whole document.
     fn write(&self, collection: &str, id: &str, json: &Map<String, Value>) -> io::Result<()>;
 
@@ -72,6 +79,10 @@ pub trait SettingsStorage: Send + Sync {
 impl SettingsStorage for LocalStorageService {
     fn read(&self, collection: &str, id: &str) -> io::Result<Option<Map<String, Value>>> {
         LocalStorageService::read(self, collection, id)
+    }
+
+    fn take_damaged(&self, collection: &str, id: &str) -> Option<PathBuf> {
+        LocalStorageService::take_damaged(self, collection, id)
     }
 
     fn write(&self, collection: &str, id: &str, json: &Map<String, Value>) -> io::Result<()> {
@@ -233,6 +244,8 @@ struct State {
     persist_deferred: bool,
     /// The document's last read failed: the load ran on defaults.
     read_failed: bool,
+    /// See [`AppSettingsService::take_reset`].
+    reset_from: Option<PathBuf>,
     /// The rendering device when the lists do not know it, read afresh
     /// WITHOUT adopting that read: adopting it would be a device refresh,
     /// whose switches (a persisted device back, the input channel) on the
@@ -287,6 +300,7 @@ impl State {
             loads_in_flight: 0,
             persist_deferred: false,
             read_failed: false,
+            reset_from: None,
             unlisted_output: None,
             unlisted_unreadable: false,
             actual_output_uid: String::new(),
@@ -1262,6 +1276,7 @@ impl AppSettingsService {
         let doc = match read {
             Ok(doc) => {
                 st.read_failed = false;
+                self.note_reset(&mut st);
                 doc
             }
             Err(_) => {
@@ -1292,6 +1307,19 @@ impl AppSettingsService {
         self.settle(st);
         if deferred {
             self.persist();
+        }
+    }
+
+    /// Where the settings file is kept that turned out damaged, so that every
+    /// setting is back at its default; once, for the app to tell the user. A
+    /// change is notified when there is one.
+    pub fn take_reset(&self) -> Option<PathBuf> {
+        self.state().reset_from.take()
+    }
+
+    fn note_reset(&self, st: &mut State) {
+        if let Some(kept) = self.storage.take_damaged(COLLECTION, DOC_ID) {
+            st.reset_from = Some(kept);
         }
     }
 
@@ -1689,6 +1717,7 @@ impl AppSettingsService {
                 Ok(doc) => {
                     if st.read_failed {
                         st.read_failed = false;
+                        self.note_reset(&mut st);
                         st.adopt(doc.as_ref());
                         self.apply_all_to_engine(&mut st);
                         st.notify = true;

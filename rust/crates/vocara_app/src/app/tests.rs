@@ -144,8 +144,11 @@ fn a_refused_or_failed_open_shows_its_fatal_window() {
             FatalOpenScreen::newer_library(),
         ),
         (
-            LibraryOpen::LibraryInUse("in use".into()),
-            FatalOpenScreen::library_in_use(),
+            LibraryOpen::LibraryInUse {
+                log: "in use".into(),
+                by: Some(41),
+            },
+            FatalOpenScreen::library_in_use(Some(41)),
         ),
         (
             LibraryOpen::Failed {
@@ -162,6 +165,20 @@ fn a_refused_or_failed_open_shows_its_fatal_window() {
         assert!(app.routes().is_empty());
         assert!(shows(&app, &screen.title));
     }
+}
+
+/// Going to the Vocara that has the library open ends this one.
+#[test]
+fn a_refused_copy_quits_once_it_has_shown_the_open_one() {
+    let (mut app, _) = App::new(Boot::new(AppEnvironment::Dev));
+    let _ = app.update(Message::Library(LibraryEvent::Finished(
+        LibraryOpen::LibraryInUse {
+            log: "in use".into(),
+            by: Some(u32::MAX), // no process: nothing comes to the front
+        },
+    )));
+    click(&mut app, fatal_open_screen::SHOW_OTHER);
+    assert!(app.closing);
 }
 
 #[test]
@@ -983,7 +1000,10 @@ fn the_window_moves_and_zooms_from_its_top_band_on_every_screen() {
 
     let (mut app, _) = App::new(Boot::new(AppEnvironment::Prod));
     let _ = app.update(Message::Library(LibraryEvent::Finished(
-        LibraryOpen::LibraryInUse("in use".into()),
+        LibraryOpen::LibraryInUse {
+            log: "in use".into(),
+            by: None,
+        },
     )));
     let (dragged, zoomed, _) = moves_from_the_band(&app);
     assert!(dragged && zoomed, "the fatal window");
@@ -1081,7 +1101,10 @@ fn waiting_open(on_waiting: &mut dyn FnMut()) -> LibraryOpen {
     while !*released {
         released = OPEN_RELEASE.wait(released).unwrap();
     }
-    LibraryOpen::LibraryInUse("released".into())
+    LibraryOpen::LibraryInUse {
+        log: "released".into(),
+        by: None,
+    }
 }
 
 fn release_waiting_open() {

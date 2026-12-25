@@ -112,7 +112,7 @@ use crate::router::{Navigation, Route};
 use crate::services::Services;
 use crate::ui::core::icons::Icon;
 use crate::ui::core::theme::{self, boxed, font, radius, type_scale, Studio};
-use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
+use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, DialogResult};
 use crate::ui::core::widgets::controls::{icon_button, primary_button, secondary_button};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::just_placed::just_placed;
@@ -136,6 +136,7 @@ use crate::ui::technique_library::view_model::technique_library_view_model::{
     delete_body, name_taken_message,
 };
 use crate::ui::{Screen, SnackBar, Unsaved, Update};
+use crate::util::finder::{show_in_finder, SHOW_IN_FINDER};
 
 /// The header's title while editing.
 pub const EDIT_TITLE: &str = "Edit technique";
@@ -147,6 +148,18 @@ pub const NOT_LOADED: &str = "This technique couldn\u{2019}t be loaded.";
 pub const NAME_REQUIRED: &str = "Give the technique a name.";
 /// The snack bar after a save that did not persist.
 pub const SAVE_FAILED: &str = "Couldn\u{2019}t save. Please try again.";
+/// The dialog after a save that did not persist an example recorded in the
+/// edit, which a full disk is the likely reason for.
+pub const RECORDING_UNSAVED_TITLE: &str = "Couldn\u{2019}t save this technique";
+/// Its confirm button.
+pub const TRY_AGAIN: &str = "Try again";
+/// The dialog after a take the disk failed under, kept but not staged.
+pub const RECORDING_KEPT_TITLE: &str = "The example couldn\u{2019}t be read";
+pub const RECORDING_KEPT_BODY: &str = "The disk failed while it was recorded, so it isn\u{2019}t \
+     among the examples. The recording is kept in Vocara\u{2019}s library folder, and Vocara \
+     will try to recover it the next time it opens.";
+/// Its other button.
+pub const CLOSE: &str = "Close";
 /// The snack bar after a delete that did not happen.
 pub const DELETE_FAILED: &str = "Couldn\u{2019}t delete the technique.";
 /// The snack bar for a drop in the editor beside the examples' zone: where
@@ -256,6 +269,12 @@ pub enum Message {
     CancelConfirmed(bool),
     /// The header's Save (editing).
     Save,
+    /// The dialog over a save that failed with an example recorded in the
+    /// edit closed: try again, show the recordings, or neither (`None`).
+    SaveFailed(Option<bool>),
+    /// The dialog over a take kept but not staged closed: whether to show
+    /// its file.
+    RecordingKept { path: String, show: bool },
     /// The header's Delete.
     Delete,
     /// The delete confirmation closed.
@@ -649,15 +668,15 @@ impl TechniqueDetailScreen {
     /// about to, or a clip on its way into them, whose import has not landed
     /// yet. Not while its Save commits them.
     ///
-    /// `saving_example` matters because `stop_example_recording` clears
+    /// `saving_example` matters because a stop on a disk error clears
     /// `is_recording_example` and only adds the clip to the media draft AFTER
-    /// its import — so during that window all the other flags read false and
-    /// Cancel would skip the discard confirm, tear down the session, then
-    /// strand the imported file + lose the recording. Prompting keeps the
-    /// session alive until the import lands (so `discard_media_draft` can
-    /// clean it up) or the user keeps editing. A drag-drop/browse import in
-    /// flight is the same: `add_media` only folds the copied files into the
-    /// draft AFTER its copies.
+    /// it could be read — so during that window all the other flags read
+    /// false and Cancel would skip the discard confirm, tear down the
+    /// session, then lose the recording. Prompting keeps the session alive
+    /// until the read lands (so `discard_media_draft` can clean it up) or the
+    /// user keeps editing. A drag-drop/browse import in flight is the same:
+    /// `add_media` only folds the copied files into the draft AFTER its
+    /// copies.
     fn unsaved_edit(&self) -> bool {
         let vm = &self.vm;
         self.edit_view()
@@ -729,6 +748,17 @@ impl TechniqueDetailScreen {
                 }
             }
             Message::Save => self.save(&mut step),
+            Message::SaveFailed(Some(true)) => self.save(&mut step),
+            Message::SaveFailed(Some(false)) => {
+                let files = self.vm.unsaved_recordings();
+                step.task(show_in_finder(files.into_iter().map(Into::into).collect()));
+            }
+            Message::SaveFailed(None) => {}
+            Message::RecordingKept { path, show } => {
+                if show {
+                    step.task(show_in_finder(vec![path.into()]));
+                }
+            }
             Message::Delete => self.delete(&mut step),
             Message::DeleteConfirmed(confirmed) => {
                 if confirmed && !self.deleting {
@@ -857,7 +887,7 @@ impl TechniqueDetailScreen {
                     // would orphan those files.
                     match self.vm.take_refused_name() {
                         Some(name) => self.refuse_name(name_taken_message(&name), step),
-                        None => self.snack_into(SAVE_FAILED),
+                        None => self.save_failed(step),
                     }
                     return;
                 }
@@ -913,6 +943,49 @@ impl TechniqueDetailScreen {
             self.vm.clear_recording_notice();
             self.snack_into(&notice);
         }
+        if let Some(path) = self.vm.take_kept_recording() {
+            let dialog = ConfirmDialog::new(RECORDING_KEPT_TITLE)
+                .body(RECORDING_KEPT_BODY)
+                .confirm_label(SHOW_IN_FINDER)
+                .cancel_label(CLOSE)
+                .destructive(false);
+            step.update.dialog = Update::dialog(dialog, move |r| Message::RecordingKept {
+                path,
+                show: r.confirmed(),
+            })
+            .dialog;
+        }
+    }
+
+    /// A save did not persist. A toast, or, over an example recorded in the
+    /// edit, a dialog: it says that the recording is safe, and where.
+    fn save_failed(&mut self, step: &mut Step) {
+        let recordings = self.vm.unsaved_recordings().len();
+        if recordings == 0 {
+            self.snack_into(SAVE_FAILED);
+            return;
+        }
+        let safe = if recordings == 1 {
+            "The example you recorded is".to_string()
+        } else {
+            format!("The {recordings} examples you recorded are")
+        };
+        let dialog = ConfirmDialog::new(RECORDING_UNSAVED_TITLE)
+            .body(format!(
+                "Your disk may be full. {safe} safe in Vocara\u{2019}s library folder: free up \
+                 some space, then try again."
+            ))
+            .confirm_label(TRY_AGAIN)
+            .cancel_label(SHOW_IN_FINDER)
+            .destructive(false)
+            .answered_by_buttons();
+        step.update.dialog = Update::dialog(dialog, |r| {
+            Message::SaveFailed(match r {
+                DialogResult::Confirmed(again) => Some(again),
+                _ => None,
+            })
+        })
+        .dialog;
     }
 
     /// `_setEditing`: switches the mode. The header's buttons, newly in

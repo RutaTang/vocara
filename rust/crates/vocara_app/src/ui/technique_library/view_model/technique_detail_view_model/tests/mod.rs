@@ -21,6 +21,7 @@ mod practice_failure;
 mod practice_take;
 mod practice_take_generation;
 mod quit_finalize;
+mod recorded_examples;
 mod reference_analysis_queue;
 mod save_selection;
 mod sibling_paths;

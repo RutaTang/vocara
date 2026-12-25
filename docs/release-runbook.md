@@ -255,9 +255,11 @@ without a login now that the repository is public.
      again there; the image is detached.
 4. **Swap**: a detached `bash -c` helper (its script an argument, never a
    file; tools by absolute path) waits up to three minutes for Vocara to
-   exit, moves the installed app aside, copies the staged one into place,
-   removes the backup and relaunches with `open`. On any failure it restores
-   the previous version, relaunches that, and leaves the reason in
+   exit, copies the staged app in beside the installed one, puts it in that
+   one's place with two renames (so a power cut in the copy leaves the
+   installed app whole), removes the backup and relaunches with `open`. On
+   any failure it keeps or restores the previous version, relaunches that,
+   and leaves the reason in
    `<data root>/updates/last-update-failed` (and a line in `update.log`
    there), which the relaunched Vocara shows once ("Update failed: …").
 5. **Quit**: Vocara quits through its normal quit path (the quit guard:

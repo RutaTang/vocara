@@ -7,7 +7,7 @@
 
 use std::collections::VecDeque;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -476,6 +476,42 @@ impl ProbeSource for Path {
     }
 }
 
+/// Whether [path] provably holds no recording: it is gone, or not the shape
+/// the recorder writes. Not so for one that could not be read now, which may
+/// be the only copy of a take: boot recovery tries it again.
+pub fn holds_no_recording(path: &Path) -> bool {
+    matches!(probe_wav(path), Ok(probe) if !probe.is_some_and(|p| p.is_recorder_shaped()))
+}
+
+/// Stamps the sizes of the recording [path] when its header says it is empty
+/// and over a second of audio follows. The engine writes them about once a
+/// second as it records, so a killed app cannot leave that; a power cut can,
+/// the writes to the header not having reached the disk with the audio's, and
+/// the take then passed for one that never got going. Only for a file the
+/// recorder wrote: anything after the header counts as its audio.
+pub fn restamp_lost_header(path: &Path) -> io::Result<()> {
+    let Some(probe) = probe_wav(path)? else {
+        return Ok(());
+    };
+    let frame_bytes = u64::from(probe.channels * probe.bits_per_sample / 8);
+    let audio = (fs::metadata(path)?.len() - WAV_HEADER_BYTES) / frame_bytes * frame_bytes;
+    if probe.data_bytes > 0 || audio <= u64::from(probe.sample_rate) * frame_bytes {
+        return Ok(());
+    }
+    let Ok(riff) = u32::try_from(audio + 36) else {
+        return Ok(()); // more than the recorder writes
+    };
+    let mut f = fs::OpenOptions::new().write(true).open(path)?;
+    // The data size last: until it is there, the file is empty to any reader.
+    f.seek(SeekFrom::Start(4))?;
+    f.write_all(&riff.to_le_bytes())?;
+    f.seek(SeekFrom::Start(40))?;
+    f.write_all(&(riff - 36).to_le_bytes())
+}
+
+/// The canonical WAV header's length.
+const WAV_HEADER_BYTES: u64 = 44;
+
 /// Parses the header of [path] as a canonical uncompressed-PCM WAV (`RIFF` /
 /// `WAVE` / 16-byte `fmt ` / `data`, the exact layout the recording engine
 /// writes). Reads only the header, never the payload, so it is cheap even on
@@ -494,7 +530,7 @@ pub fn probe_wav(path: &Path) -> io::Result<Option<WavProbe>> {
 
 /// [`probe_wav`] through any [`ProbeSource`].
 pub fn probe_wav_from(file: &(impl ProbeSource + ?Sized)) -> io::Result<Option<WavProbe>> {
-    const HEADER_LEN: usize = 44;
+    const HEADER_LEN: usize = WAV_HEADER_BYTES as usize;
     let length = match file.length() {
         Ok(l) => l,
         // Vanished between the directory listing and here: nothing to

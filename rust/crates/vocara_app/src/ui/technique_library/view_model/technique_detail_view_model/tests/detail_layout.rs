@@ -10,7 +10,6 @@
 //! disabled while `saving` (and while an example take Save finalizes is
 //! importing).
 
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -394,19 +393,21 @@ fn a_staged_clip_is_listed_once_while_the_save_commits_and_once_again_after_the_
 #[test]
 fn save_while_an_example_take_records_keeps_the_edit_frozen_until_the_take_and_the_edits_are_committed(
 ) {
-    // Regression: Save stopped the take and waited on its import with Cancel
-    // still live. Cancel → Discard in that window tore the form down, and
-    // the resuming Save then dereferenced the disposed controllers (or, with
-    // the dialog still open when the import landed, committed anyway).
+    // Regression: Save stopped the take and waited on it with Cancel still
+    // live. Cancel → Discard in that window tore the form down, and the
+    // resuming Save then dereferenced the disposed controllers (or, with the
+    // dialog still open when the take landed, committed anyway). It waits now
+    // only for a take the disk failed under, which is read first.
     let s = Setup::new(Technique {
+        // An id, which its folder is named by.
+        id: ID.into(),
         summary: String::new(),
         description: String::new(),
         cues: String::new(),
         ..technique(vec![])
     })
-    .media(FakeMedia::sandbox());
-    // A take that touches no disk.
-    s.recorder.st().mode = StartMode::At("/tmp/vocara_no_such_take_dir/take.wav".into());
+    .analysis(Outcome::Fresh);
+    s.recorder.st().clean = false;
     let mut rig = s.loaded();
     rig.vm.begin_media_draft();
     rig.vm.begin_edit();
@@ -418,11 +419,13 @@ fn save_while_an_example_take_records_keeps_the_edit_frozen_until_the_take_and_t
     assert_eq!(rig.take_answers(), [Answer::ExampleStart(None)]);
     assert!(rig.vm.is_recording_example());
 
-    // Save: the take stops and its import parks.
-    rig.hold(JobKind::Import);
+    let take = s.recorder.st().path.clone().unwrap();
+
+    // Save: the take stops and its read parks.
+    rig.hold(JobKind::ValidateExample);
     rig.call_settled(|vm| vm.save(revised));
     assert!(!rig.vm.is_recording_example(), "Save released the mic");
-    assert!(rig.vm.saving_example(), "the take is still importing");
+    assert!(rig.vm.saving_example(), "the take is still being read");
     assert!(
         rig.vm.saving(),
         "Cancel and the form are frozen: a Discard now would tear the form \
@@ -430,13 +433,12 @@ fn save_while_an_example_take_records_keeps_the_edit_frozen_until_the_take_and_t
     );
     assert!(rig.take_answers().is_empty());
 
-    // The import lands, then the commit: the take AND the typed edit
-    // persist, and the editor closes.
-    rig.release(JobKind::Import);
+    // It is staged, then the commit: the take AND the typed edit persist,
+    // and the editor closes.
+    rig.release(JobKind::ValidateExample);
     assert_eq!(rig.take_answers(), [Answer::Saved(true)]);
     let stored = s.repo.technique();
     assert_eq!(stored.name, "Twang, revised");
     let paths: Vec<&str> = stored.media.iter().map(|m| m.path.as_str()).collect();
-    assert_eq!(paths, ["/sandbox/take.wav"]);
-    assert!(!Path::new("/tmp/vocara_no_such_take_dir").exists());
+    assert_eq!(paths, [take]);
 }

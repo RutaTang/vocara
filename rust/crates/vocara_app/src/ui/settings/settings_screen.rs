@@ -1298,7 +1298,7 @@ impl Screen for SettingsScreen {
 
 /// The settings service as a subscription's identity (the service itself, by
 /// address).
-struct SettingsFeed(Arc<AppSettingsService>);
+pub(crate) struct SettingsFeed(pub(crate) Arc<AppSettingsService>);
 
 impl Hash for SettingsFeed {
     fn hash<H: Hasher>(&self, state: &mut H) {
@@ -1320,7 +1320,7 @@ impl Drop for Listening {
 
 /// One item per notify of the settings, until the stream is dropped (the
 /// page left the stack), which unregisters the listener.
-fn settings_changes(feed: &SettingsFeed) -> impl Stream<Item = ()> {
+pub(crate) fn settings_changes(feed: &SettingsFeed) -> impl Stream<Item = ()> {
     let (sender, receiver) = mpsc::unbounded();
     let id = feed.0.add_listener(Box::new(move || {
         let _ = sender.unbounded_send(());
