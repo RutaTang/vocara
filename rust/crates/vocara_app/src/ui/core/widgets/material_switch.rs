@@ -45,6 +45,8 @@ use iced::{
 use crate::ui::core::motion::{cubic_curve, Curve, Lerp};
 use crate::ui::core::theme::{alpha, Zinc};
 
+use super::gesture::DRAG_SLOP;
+
 /// How long a toggle takes (`_SwitchConfigM3.toggleDuration`).
 pub const TOGGLE: Duration = Duration::from_millis(300);
 
@@ -71,8 +73,6 @@ const ACTIVE_RADIUS: f32 = 12.0;
 const PRESSED_RADIUS: f32 = 14.0;
 const TRANSITIONAL: Size = Size::new(34.0, 22.0);
 const SPLASH_RADIUS: f32 = 20.0;
-/// A mouse's drag slop (`kPrecisePointerHitSlop`).
-const HIT_SLOP: f32 = 1.0;
 /// How far a press may wander and still tap (`kTouchSlop`).
 const TOUCH_SLOP: f32 = 18.0;
 
@@ -625,7 +625,7 @@ impl<M: Clone> Widget<M, Theme, Renderer> for MaterialSwitch<M> {
                         press.travelled += dx;
                         // The drag wins past its slop, or once the tap has
                         // wandered off and left it alone in the arena.
-                        let wins = press.travelled.abs() > HIT_SLOP;
+                        let wins = press.travelled.abs() > DRAG_SLOP;
                         let wandered = press.tap && at.distance(press.origin) > TOUCH_SLOP;
                         if wins || wandered {
                             if press.down_sent {

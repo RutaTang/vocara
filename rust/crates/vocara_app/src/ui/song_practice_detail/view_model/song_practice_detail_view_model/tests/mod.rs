@@ -974,8 +974,8 @@ impl Screen {
     /// The reply to `call`, once it came.
     pub(super) fn reply(&self, call: Call) -> Option<&Reply> {
         self.replies.iter().find(|r| match r {
-            Reply::Done(c) => *c == call,
-            Reply::Imported { call: c, .. }
+            Reply::LyricsRead { call: c, .. }
+            | Reply::Imported { call: c, .. }
             | Reply::ClipAdded { call: c, .. }
             | Reply::LyricsSaved { call: c, .. }
             | Reply::NoteSaved { call: c, .. }
@@ -988,6 +988,18 @@ impl Screen {
     pub(super) fn await_reply(&mut self, call: Call) -> Reply {
         self.pump_until(|s| s.reply(call).is_some());
         self.reply(call).cloned().expect("a reply")
+    }
+
+    /// Reads the lyrics file at `path` and imports what it holds, as the page
+    /// does: whether the write landed, `None` for a file without lyrics.
+    pub(super) fn import_lyrics_file(&mut self, path: &std::path::Path) -> Option<bool> {
+        let call = self.call(|vm| vm.read_lyrics_file(&path.to_string_lossy()));
+        let Reply::LyricsRead { lines, .. } = self.await_reply(call) else {
+            panic!("not a lyrics file's read");
+        };
+        let lines = lines?;
+        let call = self.call(|vm| vm.import_lyric_lines(lines));
+        Some(self.landed(call))
     }
 
     /// Whether a lyrics write landed (settling it first).

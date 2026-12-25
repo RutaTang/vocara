@@ -5,7 +5,9 @@
 use super::*;
 use crate::ui::song_practice_detail::view_model::analysis_cache::AnalysisLane;
 use crate::ui::song_practice_detail::widgets::left_panel;
-use crate::ui::song_practice_detail::widgets::track_context_menu::{DELETE_NOTE, EDIT_NOTE};
+use crate::ui::song_practice_detail::widgets::track_context_menu::{
+    DELETE_NOTE, EDIT_NOTE, OPEN_IN_LIBRARY, REMOVE_MARKER,
+};
 
 /// The colour of `name`'s header stripe, as drawn.
 fn stripe(h: &Harness, name: &str) -> [u8; 4] {
@@ -1149,6 +1151,75 @@ fn a_right_click_on_a_note_opens_its_menu_which_opens_or_deletes_it() {
     assert!(!note(&h.track("t1")), "deleted");
 }
 
+// A technique marker has a menu on its lane, and its card in the right
+// panel's Techniques tab took no right-click; nor did a note's in Notes.
+#[test]
+fn a_right_click_on_a_marks_card_opens_the_menu_it_has_on_its_lane() {
+    use lyrics_panel::RightTab;
+    let mut h = crowded_take();
+    let mut ui = LiveUi::new(h.size);
+    let tab = |h: &mut Harness, tab: RightTab| {
+        h.send(Message::Lyrics(lyrics_panel::Message::SetRightTab(tab)));
+    };
+    // The card reading `text`, the rightmost: a marker's lane reads it too.
+    let mut right_click = |h: &mut Harness, text: &str| {
+        let card = (0..h.count(text))
+            .filter_map(|n| h.ui().find(nth(text, n)).ok())
+            .map(|t| t.bounds().center())
+            .max_by(|a, b| a.x.total_cmp(&b.x))
+            .expect("a card");
+        ui.point_at(card);
+        let messages = ui.run(h.screen.view(), live_ui::right_click());
+        h.feed(messages);
+        // At the pointer, and once: not on the lane as well.
+        let row = if text == "Twang" {
+            REMOVE_MARKER
+        } else {
+            EDIT_NOTE
+        };
+        let rows = ui.find_all(h.screen.view(), nth(row, 0));
+        assert_eq!(rows.len(), 1, "{row}");
+        let at = rows[0].bounds().center();
+        assert!(at.distance(card) < 240.0, "{at:?}, clicked at {card:?}");
+    };
+
+    tab(&mut h, RightTab::Techniques);
+    right_click(&mut h, "Twang");
+    assert_eq!(
+        h.screen.open_menu(),
+        Some(&OpenMenu::Marker {
+            track_id: "t1".into(),
+            marker_id: "m1".into(),
+            listed: true,
+        })
+    );
+    assert!(h.shows(OPEN_IN_LIBRARY));
+    h.click(REMOVE_MARKER);
+    assert!(h.screen.open_menu().is_none());
+    h.answer(DialogResult::Confirmed(true));
+    h.settle();
+    assert!(h.track("t1").technique_markers.is_empty(), "removed");
+
+    tab(&mut h, RightTab::Notes);
+    right_click(&mut h, "Jaw");
+    h.click(DELETE_NOTE);
+    h.answer(DialogResult::Confirmed(true));
+    h.settle();
+    assert!(h.track("t1").notes.iter().all(|n| n.id != "second"));
+
+    // The panel lists the card no more: no menu is left open over it.
+    right_click(&mut h, "Breath before the phrase");
+    tab(&mut h, RightTab::Techniques);
+    assert_eq!(h.screen.open_menu(), None);
+    // One on the lane stays.
+    h.send(Message::Row {
+        track_id: "t1".into(),
+        message: track_row::Message::NoteContextMenu("early".into()),
+    });
+    tab(&mut h, RightTab::Notes);
+    assert!(h.screen.open_menu().is_some());
+}
+
 // A menu row ends in "…" exactly when a dialog follows it (a name, a
 // confirmation, a file, a note's text, a technique), as a macOS menu item
 // that asks for more does. Each row of each menu, picked: the test before
@@ -2220,6 +2291,19 @@ fn a_clip_held_still_stays_where_it_is_while_the_song_plays_on() {
     h.settle();
     assert_eq!(h.repo.stored().vocal_tracks[0].clips[0].start_ms, nudged);
 
+    // Covered while the button is down (Cmd+comma opens Settings over the
+    // page), the timeline is built anew when the page is back, and the
+    // release never came to it: nothing is held any more.
+    let held = |h: &Harness| h.vm().playback().view_held();
+    run(&mut h, &mut ui, vec![press(), redraw()]);
+    assert!(held(&h));
+    plays_to(&mut h, 22_000);
+    ui = LiveUi::new(h.size);
+    ui.point_at(Point::new(x, y));
+    run(&mut h, &mut ui, vec![redraw()]);
+    assert!(!held(&h));
+    assert_eq!(view(&h), 22_000 - 1_150, "it moves on");
+
     // A fader held in a track's header holds no part of the timeline.
     let name = header_label(&h, "Take 1");
     run(
@@ -2227,7 +2311,7 @@ fn a_clip_held_still_stays_where_it_is_while_the_song_plays_on() {
         &mut ui,
         vec![move_to(name.center_x(), name.center_y()), press()],
     );
-    plays_to(&mut h, 20_000);
-    assert_eq!(view(&h), 20_000 - 1_150);
+    plays_to(&mut h, 33_000);
+    assert_eq!(view(&h), 33_000 - 1_150);
     run(&mut h, &mut ui, vec![release()]);
 }

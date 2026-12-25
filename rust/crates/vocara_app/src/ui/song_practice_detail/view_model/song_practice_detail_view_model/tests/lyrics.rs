@@ -212,8 +212,7 @@ fn a_text_file_with_one_bracketed_time_keeps_every_line() {
     let file = dir.path().join("song.txt");
     std::fs::write(&file, "Guitar solo [2:30]\nfirst line\nsecond line").expect("lyrics");
     let (_f, mut s) = Fixture::open(Setup::default());
-    let call = s.call(|vm| vm.import_lyrics_from_file(&file.to_string_lossy()));
-    s.await_reply(call);
+    s.import_lyrics_file(&file).expect("lyrics");
     assert_eq!(
         words(&s),
         ["Guitar solo [2:30]", "first line", "second line"]
@@ -223,8 +222,11 @@ fn a_text_file_with_one_bracketed_time_keeps_every_line() {
 #[test]
 fn a_dropped_file_of_another_kind_is_refused_with_a_word() {
     let (_f, mut s) = Fixture::open(Setup::default());
-    let call = s.call(|vm| vm.import_lyrics_from_file("/somewhere/song.pdf"));
-    assert_eq!(s.reply(call), Some(&Reply::Done(call)));
+    let call = s.call(|vm| vm.read_lyrics_file("/somewhere/song.pdf"));
+    assert_eq!(
+        s.reply(call),
+        Some(&Reply::LyricsRead { call, lines: None })
+    );
     assert_eq!(s.toasts, ["Drop a .lrc or .txt lyrics file."]);
 }
 

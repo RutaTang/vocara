@@ -100,8 +100,9 @@
 //!   iced".
 //!
 //! The look is the design system's (`DESIGN.md`), on Flutter's layout:
-//! the master and the detail card are `Studio::SURFACE` (the card an inset
-//! `BORDER` outline, radius 8 at its top), the package rows a 13 px name
+//! the master and the detail card are `Studio::SURFACE`, a `BORDER` hairline
+//! between them, the card reaching the window's edge (Flutter's was a card
+//! with rounded corners 28 px short of it), the package rows a 13 px name
 //! over its 11 px `TEXT_FAINT` count, the about block a 15 px semibold
 //! name over 12 and 11 px lines, the detail's header a 13 px semibold
 //! package over its count, the licenses 12 px `TEXT_SECONDARY` on 16 px
@@ -125,7 +126,6 @@ use std::time::{Duration, Instant};
 
 use crate::ui::core::text;
 use iced::alignment::Horizontal;
-use iced::border::Radius;
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{button, column, container, row, stack, Column, Space};
 use iced::{
@@ -635,8 +635,6 @@ const TOOLBAR_HEIGHT: f32 = 56.0;
 const MASTER_WIDTH: f32 = 320.0;
 /// The gutter at 720 px wide and up (`_wideGutterSize`).
 const GUTTER: f32 = 24.0;
-/// `_kCardElevation`.
-const CARD_ELEVATION: f32 = 4.0;
 /// The about block's separation between its groups of lines
 /// (`_textVerticalSeparation`'s place).
 const TEXT_SEPARATION: f32 = 12.0;
@@ -918,7 +916,7 @@ impl LicensesPage {
                 container(master(data, selected))
                     .width(MASTER_WIDTH)
                     .height(Length::Fill)
-                    .style(surface(Radius::from(0.0), false))
+                    .style(surface)
                     .into()
             }
         };
@@ -958,14 +956,14 @@ impl LicensesPage {
                 slide(opacity_layer(opacity, sheet(card, 1.0)), 0.0).down(down),
             );
             // The sheet spans the page's height, over the app bar, from the
-            // master's edge less the card's elevation to the gutter.
+            // master's edge to the window's: a strip of the page's
+            // background left right of it, while it touched the toolbar and
+            // the list, read as a pane that stopped short.
             layers = layers.push(
                 container(details)
                     .padding(Padding {
-                        top: 0.0,
-                        right: GUTTER,
-                        bottom: 0.0,
-                        left: MASTER_WIDTH - CARD_ELEVATION,
+                        left: MASTER_WIDTH,
+                        ..Padding::ZERO
                     })
                     .width(Length::Fill)
                     .height(Length::Fill),
@@ -975,18 +973,13 @@ impl LicensesPage {
     }
 }
 
-/// A surface (the master, the detail card): `Studio::SURFACE` with
-/// `radius`, an inset `BORDER` outline when `outlined`, and a soft shadow
-/// (the card's elevation over the master).
-fn surface(radius: Radius, outlined: bool) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
+/// A surface (the master, the detail card): `Studio::SURFACE` and a soft
+/// shadow (the card's elevation over the master).
+fn surface(_: &Theme) -> container::Style {
+    container::Style {
         text_color: Some(Studio::TEXT_PRIMARY),
         background: Some(Background::Color(Studio::SURFACE)),
-        border: Border {
-            radius,
-            color: Studio::BORDER,
-            width: if outlined { 1.0 } else { 0.0 },
-        },
+        border: Border::default(),
         shadow: Shadow {
             color: Color::from_rgba8(0, 0, 0, 0.35),
             offset: Vector::new(0.0, 2.0),
@@ -1167,19 +1160,17 @@ fn detail<'a>(package: &str, licenses: &[&LicenseEntry], loaded: usize) -> Eleme
         .height(Length::Fill)
         .fading(),
     ];
-    container(content)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(surface(
-            Radius {
-                top_left: theme::radius::CARD,
-                top_right: theme::radius::CARD,
-                bottom_right: 0.0,
-                bottom_left: 0.0,
-            },
-            true,
-        ))
-        .into()
+    stack![
+        container(content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(surface),
+        container(Space::new())
+            .width(1)
+            .height(Length::Fill)
+            .style(theme::fill(Studio::BORDER)),
+    ]
+    .into()
 }
 
 /// One paragraph of a license, 12 px on 16 px lines in `color`: a centred

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use iced::Task;
 use vocara_model::config::app_config::AppConfig;
+use vocara_model::models::lyric_line::LyricLine;
 use vocara_model::util::name::same_name;
 
 use super::{
@@ -328,7 +329,7 @@ impl SongPracticeDetailScreen {
 
     fn reply(&mut self, reply: Reply, step: &mut Step) {
         let call = match &reply {
-            Reply::Done(call)
+            Reply::LyricsRead { call, .. }
             | Reply::Imported { call, .. }
             | Reply::ClipAdded { call, .. }
             | Reply::LyricsSaved { call, .. }
@@ -339,7 +340,7 @@ impl SongPracticeDetailScreen {
         let Some(awaited) = self.awaiting.remove(&call) else {
             return;
         };
-        if self.disposed && !matches!(awaited, Awaited::Drop(_)) {
+        if self.disposed && !matches!(awaited, Awaited::Drop(_) | Awaited::LyricsFile) {
             return;
         }
         match (awaited, reply) {
@@ -359,6 +360,18 @@ impl SongPracticeDetailScreen {
                         _ => false,
                     };
                     run.landed += usize::from(landed);
+                    // The drop's first file, the Accompaniment now: the lane
+                    // shows what was dropped on it.
+                    let show = match &mut run.kind {
+                        RunKind::Backing {
+                            beside_original, ..
+                        } => std::mem::take(beside_original),
+                        _ => false,
+                    };
+                    if show && landed && !self.disposed {
+                        let fx = self.vm.set_play_reference(false);
+                        self.absorb(fx, step);
+                    }
                 }
                 self.continue_run(id, step);
             }
@@ -379,6 +392,12 @@ impl SongPracticeDetailScreen {
                     self.shown.technique_names = TechniqueNames::new(names);
                 }
             }
+            (
+                Awaited::LyricsFile,
+                Reply::LyricsRead {
+                    lines: Some(lines), ..
+                },
+            ) => self.lyrics_file_read(lines, step),
             (Awaited::LyricsImport(ticket), _) => {
                 let replaced = {
                     let vm = &*self.vm;
@@ -579,7 +598,11 @@ impl SongPracticeDetailScreen {
                 return self.edit_note(track_id, &note_id, step)
             }
             track_row::Message::NoteContextMenu(note_id) => {
-                self.menu = Some(OpenMenu::Note { track_id, note_id });
+                self.menu = Some(OpenMenu::Note {
+                    track_id,
+                    note_id,
+                    listed: false,
+                });
                 return;
             }
             track_row::Message::AddNote => {
@@ -644,7 +667,11 @@ impl SongPracticeDetailScreen {
                 return self.edit_note(track_id, &note_id, step)
             }
             analysis_lanes::Message::NoteMenu(note_id) => {
-                self.menu = Some(OpenMenu::Note { track_id, note_id });
+                self.menu = Some(OpenMenu::Note {
+                    track_id,
+                    note_id,
+                    listed: false,
+                });
                 return;
             }
             analysis_lanes::Message::AddTechnique { start_ms, end_ms } => {
@@ -655,6 +682,7 @@ impl SongPracticeDetailScreen {
                 self.menu = Some(OpenMenu::Marker {
                     track_id,
                     marker_id,
+                    listed: false,
                 });
                 return;
             }
@@ -703,10 +731,11 @@ impl SongPracticeDetailScreen {
 
     /// Whether the open menu is a marker lane's whose marks are gone: its
     /// take no longer shown, its marker or note deleted, or every note or marker of
-    /// its cluster (a remote delete sync applied). The view draws nothing
-    /// for it then (`marker_menu`), as for a stale inspector menu, and it
-    /// would still hold the page and pop open by itself at its old press if
-    /// the marker came back.
+    /// its cluster (a remote delete sync applied); or a card's in the right
+    /// panel, which lists it no more (a landing changed the selection). The
+    /// view draws nothing for it then (`marker_menu`), as for a stale
+    /// inspector menu, and it would still hold the page and pop open by
+    /// itself at its old press if the marker came back.
     fn marker_menu_stale(&self) -> bool {
         let track_id = match &self.menu {
             Some(
@@ -721,10 +750,18 @@ impl SongPracticeDetailScreen {
             return true;
         };
         match &self.menu {
-            Some(OpenMenu::Marker { marker_id, .. }) => {
-                !take.technique_markers.iter().any(|m| m.id == *marker_id)
+            Some(OpenMenu::Marker {
+                marker_id, listed, ..
+            }) => {
+                *listed && !self.panel_lists(RightTab::Techniques, track_id)
+                    || !take.technique_markers.iter().any(|m| m.id == *marker_id)
             }
-            Some(OpenMenu::Note { note_id, .. }) => !take.notes.iter().any(|n| n.id == *note_id),
+            Some(OpenMenu::Note {
+                note_id, listed, ..
+            }) => {
+                *listed && !self.panel_lists(RightTab::Notes, track_id)
+                    || !take.notes.iter().any(|n| n.id == *note_id)
+            }
             Some(OpenMenu::NoteCluster { ids, .. }) => {
                 !take.notes.iter().any(|n| ids.contains(&n.id))
             }
@@ -733,6 +770,19 @@ impl SongPracticeDetailScreen {
             }
             _ => false,
         }
+    }
+
+    /// Whether the right panel lists, on its `tab`, the marks of the take
+    /// `track_id`: the selected one's, or with none selected every take's
+    /// notes.
+    fn panel_lists(&self, tab: RightTab, track_id: &str) -> bool {
+        let selected = self
+            .vm
+            .practice()
+            .and_then(|p| super::selected_track_ref(&self.vm, p));
+        self.vm.lyrics_open()
+            && self.vm.right_tab() == tab
+            && selected.map_or(tab == RightTab::Notes, |t| t.id == track_id)
     }
 
     /// The inspector's messages, and the dock summary's (`source` says
@@ -1222,6 +1272,25 @@ impl SongPracticeDetailScreen {
                 track_id,
                 marker_id,
             } => return self.edit_technique(track_id, &marker_id, step),
+            P::MarkerMenu {
+                track_id,
+                marker_id,
+            } => {
+                self.menu = Some(OpenMenu::Marker {
+                    track_id,
+                    marker_id,
+                    listed: true,
+                });
+                return;
+            }
+            P::NoteMenu { track_id, note_id } => {
+                self.menu = Some(OpenMenu::Note {
+                    track_id,
+                    note_id,
+                    listed: true,
+                });
+                return;
+            }
             P::Toast(text) => {
                 self.toast(text);
                 return;
@@ -1279,24 +1348,22 @@ impl SongPracticeDetailScreen {
         let kind = match zone {
             // The first file fills the empty backing slot (per the
             // Accompaniment / Original toggle); any remaining files become
-            // new vocal takes.
+            // new vocal takes. With only the Original there, the page opened
+            // on it: the slot the drop is meant for is the Accompaniment's.
             DropZone::Backing => {
                 let reference = self.vm.mixer().play_reference();
                 let practice = self.vm.practice();
-                let empty = practice.is_some_and(|p| {
-                    if reference {
-                        p.reference.is_none()
-                    } else {
-                        p.accompaniment.is_none()
-                    }
-                });
-                let slot = if reference {
-                    "Original"
+                let no_original = practice.is_some_and(|p| p.reference.is_none());
+                let no_accompaniment = practice.is_some_and(|p| p.accompaniment.is_none());
+                let (empty, slot) = if reference {
+                    (no_original, "Original")
                 } else {
-                    "Accompaniment"
+                    (no_accompaniment, "Accompaniment")
                 };
+                let beside_original = reference && !no_original && no_accompaniment;
                 RunKind::Backing {
-                    taken: (!empty).then_some(slot),
+                    taken: (!empty && !beside_original).then_some(slot),
+                    beside_original,
                 }
             }
             DropZone::NewTake => RunKind::NewTake,
@@ -1323,13 +1390,17 @@ impl SongPracticeDetailScreen {
             why: not_all.then(|| ONLY_AUDIO.to_string()),
             imports,
         };
-        if let RunKind::Backing { taken: None } = run.kind {
+        if let RunKind::Backing {
+            taken: None,
+            beside_original,
+        } = run.kind
+        {
             let Some(first) = run.queue.pop_front() else {
                 return;
             };
             run.imports.next_file();
             self.runs.push(run);
-            let started = if self.vm.mixer().play_reference() {
+            let started = if self.vm.mixer().play_reference() && !beside_original {
                 self.vm.add_reference(&first)
             } else {
                 self.vm.add_accompaniment(&first)
@@ -1367,7 +1438,10 @@ impl SongPracticeDetailScreen {
             } else if let Some(why) = run.why {
                 // Not about a file, then: another edit of the user's.
                 self.failed(why, step);
-            } else if let RunKind::Backing { taken: Some(slot) } = run.kind {
+            } else if let RunKind::Backing {
+                taken: Some(slot), ..
+            } = run.kind
+            {
                 // The lane lit up as the target, and the files then landed as
                 // takes with nothing said. Said once they have all landed:
                 // said first, an import's own toast replaced it.
@@ -1819,11 +1893,12 @@ impl SongPracticeDetailScreen {
     /// A lyrics file dropped or picked: asked first over the lyrics there
     /// are, as Clear is. The import took every line and its tap time at
     /// once, saved, with nothing to go back to. With no lyrics there is
-    /// nothing to lose. A file of another type is turned away first, in the
-    /// words of how it came: a song picked in the open panel was asked
-    /// "Replace the current lyrics?", then, replaced, refused with "Drop a
-    /// .lrc or .txt lyrics file." (Whether a lyrics file reads as lyrics is
-    /// known once it is read, off this thread, after the question.)
+    /// nothing to lose. What cannot be imported is turned away before the
+    /// question: a file of another type at once, in the words of how it came
+    /// (a song picked in the open panel was asked "Replace the current
+    /// lyrics?", then, replaced, refused with "Drop a .lrc or .txt lyrics
+    /// file."), and one that holds no lyrics once it is read, off this
+    /// thread.
     fn import_lyrics_file(
         &mut self,
         path: PathBuf,
@@ -1837,15 +1912,29 @@ impl SongPracticeDetailScreen {
             };
             return self.toast(refusal.to_string());
         }
+        // One file at a time, the last one given: the question names none.
+        self.awaiting
+            .retain(|_, awaited| !matches!(awaited, Awaited::LyricsFile));
+        let started = self.vm.read_lyrics_file(&path.to_string_lossy());
+        self.await_call(started, Awaited::LyricsFile, step);
+    }
+
+    /// The `lines` of a lyrics file, read: they replace the lyrics, asked
+    /// first where there are any.
+    fn lyrics_file_read(&mut self, lines: Vec<LyricLine>, step: &mut Step) {
         // Lyrics typed into the editor and not saved yet are lost too.
         if self.vm.lyrics().iter().any(|l| !l.is_blank()) || self.unsaved_lyrics() {
+            // Closed since: nobody is left to answer, and the lyrics stay.
+            if self.disposed {
+                return;
+            }
             let dialog = ConfirmDialog::new("Replace the current lyrics?")
                 .body("The file\u{2019}s lyrics replace every line here, and their times. This cannot be \
                      undone.")
                 .confirm_label("Replace");
-            return self.ask(dialog, Asked::ImportLyrics(path), step);
+            return self.ask(dialog, Asked::ImportLyrics(lines), step);
         }
-        self.import_lyrics_now(path, step);
+        self.import_lyrics_now(lines, step);
     }
 
     /// Lets go of the selected clip, its take staying selected.
@@ -1917,14 +2006,14 @@ impl SongPracticeDetailScreen {
         self.await_call(started, Awaited::LyricsSave(ticket), step);
     }
 
-    fn import_lyrics_now(&mut self, path: PathBuf, step: &mut Step) {
+    fn import_lyrics_now(&mut self, lines: Vec<LyricLine>, step: &mut Step) {
         let ticket = {
             let vm = &*self.vm;
             let as_text = || vm.lyrics_as_text();
             let data = panel_data(vm, &self.shown, &as_text, false);
             self.lyrics.begin_import(&data)
         };
-        let started = self.vm.import_lyrics_from_file(&path.to_string_lossy());
+        let started = self.vm.import_lyric_lines(lines);
         self.await_call(started, Awaited::LyricsImport(ticket), step);
     }
 
@@ -2048,7 +2137,7 @@ impl SongPracticeDetailScreen {
                 self.vm.versions_do(|v, h| v.delete(&id, h))
             }
             Asked::ClearLyricTimes if confirmed => self.vm.clear_lyric_times(),
-            Asked::ImportLyrics(path) if confirmed => return self.import_lyrics_now(path, step),
+            Asked::ImportLyrics(lines) if confirmed => return self.import_lyrics_now(lines, step),
             Asked::SaveEmptyLyrics(ticket) if confirmed => return self.save_lyrics(ticket, step),
             Asked::DiscardLyricsDraft(mode) if confirmed => {
                 // Asked over the editor: left as it was asked, if it is
@@ -2174,6 +2263,7 @@ impl SongPracticeDetailScreen {
                 self.menu = Some(OpenMenu::Marker {
                     track_id,
                     marker_id,
+                    listed: false,
                 });
             }
             MarkerAction::OpenTechnique(id) => {

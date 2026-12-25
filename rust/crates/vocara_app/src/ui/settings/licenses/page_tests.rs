@@ -38,10 +38,9 @@ fn card_top() -> f32 {
     crate::ui::core::widgets::toolbar::HEIGHT
 }
 
-/// The card's left and right edges: from the master's 320 to the gutter
-/// and the card's margin (24 + 4) off the right.
+/// The card's left and right edges: from the master's 320 to the window's.
 const CARD_LEFT: f32 = 320.0;
-const CARD_RIGHT: f32 = 1440.0 - 28.0;
+const CARD_RIGHT: f32 = 1440.0;
 
 /// The about block's height: 24 + 20 + 16 + 12 + 16 + 12 + 16 + 24.
 const ABOUT: f32 = 140.0;
@@ -861,8 +860,9 @@ fn the_details_header_tints_once_its_list_is_scrolled() {
 
 // An empty 56 px row ran under the toolbar, lighter than the page: the
 // detail's card broke it, and it showed as a band on both of its sides. The
-// list and the card start right under the toolbar, with the page's own
-// background right of the card.
+// list and the card start right under the toolbar, and the card goes on to
+// the window's edge: it stopped 28 px short of it, touching the toolbar and
+// the list, and the page's background showed as a strip at its right.
 #[test]
 fn the_list_and_the_card_start_together_right_under_the_toolbar() {
     let mut window = Window::new();
@@ -877,12 +877,12 @@ fn the_list_and_the_card_start_together_right_under_the_toolbar() {
         APP_BAR + 60.0,
         APP_BAR + 200.0,
     ] {
-        // Clear of the card's shadow.
-        let right_of_the_card = window.pixel(Point::new(SIZE.width - 6.0, y));
-        assert!(
-            near(right_of_the_card, Studio::BACKGROUND),
-            "{y}: {right_of_the_card:?}"
-        );
+        for x in [CARD_LEFT + 4.0, CARD_RIGHT - 30.0, CARD_RIGHT - 1.0] {
+            let card = window.pixel(Point::new(x, y));
+            assert!(near(card, Studio::SURFACE), "{x}, {y}: {card:?}");
+        }
+        let edge = window.pixel(Point::new(CARD_LEFT, y));
+        assert!(near(edge, Studio::BORDER), "{y}: {edge:?}");
     }
 }
 

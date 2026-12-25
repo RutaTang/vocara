@@ -106,6 +106,7 @@ use std::time::{Duration, Instant};
 use iced::{Element, Subscription, Task};
 use vocara_model::diagnostics::DiagnosticsLog;
 use vocara_model::models::audio_track::AudioTrack;
+use vocara_model::models::lyric_line::LyricLine;
 use vocara_model::models::practice_note::PracticeNote;
 use vocara_model::models::song_practice::SongPractice;
 use vocara_model::models::technique_marker::TechniqueMarker;
@@ -232,7 +233,8 @@ pub fn backing_set_toast(slot: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DropZone {
     /// The backing region: fill the empty backing slot (per the
-    /// Accompaniment / Original toggle); any extra files become new takes.
+    /// Accompaniment / Original toggle, or the Accompaniment's beside an
+    /// Original); any extra files become new takes.
     Backing,
     /// The (empty) vocal-takes area: each file becomes a new take.
     NewTake,
@@ -257,10 +259,19 @@ pub enum OpenMenu {
     NoteCluster { track_id: String, ids: Vec<String> },
     /// The list of a cluster of technique markers on a take's lane.
     MarkerCluster { track_id: String, ids: Vec<String> },
-    /// A technique marker's menu.
-    Marker { track_id: String, marker_id: String },
-    /// A note's menu.
-    Note { track_id: String, note_id: String },
+    /// A technique marker's menu: on its lane, or, `listed`, on its card in
+    /// the right panel.
+    Marker {
+        track_id: String,
+        marker_id: String,
+        listed: bool,
+    },
+    /// A note's menu, on its lane or its card as a marker's.
+    Note {
+        track_id: String,
+        note_id: String,
+        listed: bool,
+    },
 }
 
 /// A row of the interpretation dropdown.
@@ -308,7 +319,7 @@ pub enum Asked {
     RenameInterpretation(String),
     DeleteInterpretation(String),
     ClearLyricTimes,
-    ImportLyrics(PathBuf),
+    ImportLyrics(Vec<LyricLine>),
     SaveEmptyLyrics(lyrics_panel::SaveTicket),
     /// The lyrics editor left (to this mode) over unsaved text.
     DiscardLyricsDraft(lyrics_panel::LyricsMode),
@@ -524,7 +535,9 @@ enum Awaited {
     Techniques(u64),
     /// The names the markers read, from the `read`th read.
     TechniqueNames(u64),
-    /// A lyrics file's import (`_importDrop`).
+    /// A lyrics file's lines, to ask about, or to import.
+    LyricsFile,
+    /// The import of a lyrics file's lines (`_importDrop`).
     LyricsImport(lyrics_panel::ImportTicket),
     /// The lyrics editor's Save.
     LyricsSave(lyrics_panel::SaveTicket),
@@ -551,8 +564,12 @@ struct DropRun {
 #[derive(Debug)]
 enum RunKind {
     /// `_dropBacking`: the first file fills the empty backing slot, or, the
-    /// slot `taken` (its name), every file becomes a take.
-    Backing { taken: Option<&'static str> },
+    /// slot `taken` (its name), every file becomes a take. `beside_original`:
+    /// the lane shows the Original, and the slot is the Accompaniment's.
+    Backing {
+        taken: Option<&'static str>,
+        beside_original: bool,
+    },
     /// `_dropNewTake`.
     NewTake,
     /// `_dropClipToTake`: where the next clip lands.
@@ -1176,7 +1193,8 @@ impl Screen for SongPracticeDetailScreen {
         self.picker = None;
         self.closing_editor = None;
         self.closing_picker = None;
-        self.awaiting.retain(|_, a| matches!(a, Awaited::Drop(_)));
+        self.awaiting
+            .retain(|_, a| matches!(a, Awaited::Drop(_) | Awaited::LyricsFile));
         self.snacks = SnackQueue::new();
         self.voiceprint.clear();
         self.vocal_tract.clear();

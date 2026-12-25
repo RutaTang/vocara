@@ -180,8 +180,7 @@ fn a_lyrics_file_that_is_a_pipe_or_a_device_is_refused_at_once() {
     let (_f, mut s) = Fixture::open(Setup::default());
     let before = s.vm.lyrics().to_vec();
     for path in [&pipe, &zero] {
-        let call = s.call(|vm| vm.import_lyrics_from_file(&path.to_string_lossy()));
-        s.await_reply(call);
+        assert_eq!(s.import_lyrics_file(path), None);
     }
     assert_eq!(s.toasts.len(), 2);
     assert_eq!(s.vm.lyrics(), before.as_slice());
@@ -355,8 +354,7 @@ fn lyrics_dropped_during_an_edit_are_taken_as_pasted_ones_are() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let file = dir.path().join("song.txt");
     std::fs::write(&file, "first line\nsecond line").expect("lyrics");
-    let call = s.call(|vm| vm.import_lyrics_from_file(&file.to_string_lossy()));
-    s.await_reply(call);
+    s.import_lyrics_file(&file).expect("lyrics");
     let words: Vec<&str> = s.vm.lyrics().iter().map(|l| l.text.as_str()).collect();
     assert_eq!(words, ["first line", "second line"]);
     gate.open();

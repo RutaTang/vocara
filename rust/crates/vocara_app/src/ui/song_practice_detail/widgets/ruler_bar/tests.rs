@@ -341,6 +341,14 @@ fn a_loop_handle_stays_under_the_pointer_from_its_drags_first_move() {
         .map(|px| ms(8000.0, *px) as i64)
         .collect();
     assert_eq!(ends(&messages), expected, "{messages:?}");
+    // A click that wobbles moves no edge: it seeks, as a click there does.
+    let messages = run(
+        ruler(0, TIMELINE_MS, 2000, 8000),
+        end,
+        drag(end, &[2.0, 1.0, -3.0, 2.0]),
+    );
+    assert!(ends(&messages).is_empty(), "{messages:?}");
+    assert_eq!(seeks(&messages).len(), 1, "{messages:?}");
     let start = at(2000.0);
     let messages = run(r, start, drag(start, &[25.0, 25.0]));
     let expected: Vec<i64> = [25.0, 50.0]
