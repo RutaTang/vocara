@@ -55,7 +55,7 @@ use crate::ui::core::theme::{alpha, fill, Studio};
 use crate::ui::core::widgets::gesture::DRAG_SLOP;
 use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::waveform_painter::{
-    crisp, playhead_marker, playhead_x, TimeRulerPainter,
+    crisp, line_runs, playhead_marker, playhead_x, ruler_label_boxes, TimeRulerPainter,
 };
 
 #[cfg(test)]
@@ -286,6 +286,9 @@ pub fn ruler_bar<'a>(ruler: RulerBar) -> Element<'a, Message> {
     .into()
 }
 
+/// How far the song's end line keeps from the ticks' labels.
+const END_CLEARANCE: f32 = 2.0;
+
 /// The song's end and the playhead's marker, over the ticks, taking no
 /// input.
 struct Marker {
@@ -293,11 +296,12 @@ struct Marker {
 }
 
 impl<M> canvas::Program<M> for Marker {
-    type State = KeyedCache<(i64, i64, i64, i64)>;
+    /// The end's line, and the playhead's marker, which moves alone.
+    type State = (KeyedCache<(i64, i64, i64)>, KeyedCache<Option<f32>>);
 
     fn draw(
         &self,
-        cache: &Self::State,
+        (end, marker): &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
@@ -306,26 +310,34 @@ impl<M> canvas::Program<M> for Marker {
         let r = self.ruler;
         let w = f64::from(bounds.width);
         let dur = r.timeline_duration_ms;
-        let position = i64::try_from(r.position.as_millis()).unwrap_or(i64::MAX);
-        let key = (r.song_end_ms, r.view_start_ms, dur, position);
-        vec![cache.draw(renderer, bounds.size(), key, |frame| {
+        let key = (r.song_end_ms, r.view_start_ms, dur);
+        let end = end.draw(renderer, bounds.size(), key, |frame| {
             if r.song_end_ms > 0 {
                 if let Some(x) =
                     playhead_x(r.song_end_ms, r.view_start_ms, dur, w).filter(|&x| x > 0.0 && x < w)
                 {
                     let x = crisp(x as f32);
-                    frame.stroke(
-                        &Path::line(Point::new(x, 0.0), Point::new(x, bounds.height)),
-                        Stroke::default()
-                            .with_color(Studio::TEXT_DISABLED)
-                            .with_width(1.0),
-                    );
+                    // Not through a tick's label ("1:30" at 1:31).
+                    let labels = ruler_label_boxes(dur, r.view_start_ms, w);
+                    for (top, bottom) in line_runs(x, bounds.height, &labels, END_CLEARANCE) {
+                        frame.stroke(
+                            &Path::line(Point::new(x, top), Point::new(x, bottom)),
+                            Stroke::default()
+                                .with_color(Studio::TEXT_DISABLED)
+                                .with_width(1.0),
+                        );
+                    }
                 }
             }
-            if let Some(x) = playhead_x(position, r.view_start_ms, dur, w) {
-                frame.fill(&playhead_marker(crisp(x as f32)), Studio::PLAYHEAD);
+        });
+        let position = i64::try_from(r.position.as_millis()).unwrap_or(i64::MAX);
+        let x = playhead_x(position, r.view_start_ms, dur, w).map(|x| crisp(x as f32));
+        let marker = marker.draw(renderer, bounds.size(), x, |frame| {
+            if let Some(x) = x {
+                frame.fill(&playhead_marker(x), Studio::PLAYHEAD);
             }
-        })]
+        });
+        vec![end, marker]
     }
 }
 

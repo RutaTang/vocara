@@ -856,13 +856,7 @@ impl<M> canvas::Program<M> for TimeRulerPainter {
             for (x, _) in ruler_ticks(self.timeline_duration_ms, self.start_ms, w) {
                 line(frame, x as f32, 0.0, self.tick_color);
             }
-            let font = system_font::font(Weight::Normal);
-            let measure = |label: &str| {
-                let natural = crate::ui::core::text::NATURAL;
-                super::studio_text::line(label, RULER_LABEL_SIZE, natural, font, true)
-                    .1
-                    .width
-            };
+            let measure = |label: &str| ruler_label_size(label).width;
             for (left, content) in
                 ruler_labels(self.timeline_duration_ms, self.start_ms, w, measure)
             {
@@ -872,11 +866,11 @@ impl<M> canvas::Program<M> for TimeRulerPainter {
                     frame,
                     canvas::Text {
                         content,
-                        position: Point::new(left, 7.0),
+                        position: Point::new(left, RULER_LABEL_TOP),
                         color: self.text_color,
                         size: Pixels(RULER_LABEL_SIZE),
                         line_height: crate::ui::core::text::NATURAL,
-                        font,
+                        font: system_font::font(Weight::Normal),
                         align_y: Vertical::Top,
                         ..canvas::Text::default()
                     },
@@ -886,8 +880,30 @@ impl<M> canvas::Program<M> for TimeRulerPainter {
     }
 }
 
-/// A ruler tick label's size.
+/// A ruler tick label's font size, and how far under the ruler's top it is.
 const RULER_LABEL_SIZE: f32 = 10.0;
+const RULER_LABEL_TOP: f32 = 7.0;
+
+/// The box a ruler tick's `label` takes up.
+fn ruler_label_size(label: &str) -> Size {
+    let (natural, font) = (
+        crate::ui::core::text::NATURAL,
+        system_font::font(Weight::Normal),
+    );
+    super::studio_text::line(label, RULER_LABEL_SIZE, natural, font, true).1
+}
+
+/// Where the labels `TimeRulerPainter` draws are in a `width`-wide view, for
+/// a line over the ruler to keep clear of ([`line_runs`]).
+pub fn ruler_label_boxes(timeline_duration_ms: i64, start_ms: i64, width: f64) -> Vec<Rectangle> {
+    let measure = |label: &str| ruler_label_size(label).width;
+    ruler_labels(timeline_duration_ms, start_ms, width, measure)
+        .into_iter()
+        .map(|(left, label)| {
+            Rectangle::new(Point::new(left, RULER_LABEL_TOP), ruler_label_size(&label))
+        })
+        .collect()
+}
 
 /// The labels `TimeRulerPainter` draws in a `width`-wide view: each major
 /// tick's ([`ruler_tick_label`]) from 5 px right of its line, as `(left,
