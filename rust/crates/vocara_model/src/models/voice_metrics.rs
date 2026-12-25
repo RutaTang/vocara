@@ -11,10 +11,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::f64::consts::{LN_10, LN_2, SQRT_2};
 use std::sync::Arc;
 
-use super::spectrogram::{
-    fits_lane, frame_under, frames_over, merge_frame_of, merged_span_is_legal, AnalysisFraming,
-    Spectrogram,
-};
+use super::spectrogram::{merged_span_is_legal, AnalysisFraming, PartFrames, Spectrogram};
 use crate::util::dart_num::{
     ceil_to_i64, clamp_f64, clamp_i64, compare_f64, floor_to_i64, min_f64, pow_f64, round_to_i64,
 };
@@ -1836,13 +1833,6 @@ pub struct VoiceMetricsPart {
     pub metrics: Arc<VoiceMetrics>,
 }
 
-/// Fills [dst] with the values of [src] at the indices [from].
-fn lay<T: Copy>(dst: &mut [T], src: &[T], from: &[usize]) {
-    for (d, &f) in dst.iter_mut().zip(from) {
-        *d = src[f];
-    }
-}
-
 /// Merges several clips' [`VoiceMetrics`] into one lane-spanning analysis for a
 /// multi-clip take. Each part carries [offset_ms] — the clip's start relative to
 /// the LANE's span start (clip.start_ms − track.start_ms, so ≥ 0) — and its
@@ -1853,15 +1843,12 @@ fn lay<T: Copy>(dst: &mut [T], src: &[T], from: &[usize]) {
 /// treats as "no voice"; where clips overlap, the clip stacked
 /// above wins (the lane's later one, see `audio_track::lane_stack_order`).
 ///
-/// The lane takes the framing of its first part. A clip recorded at another
-/// sample rate has frames that last another time: each of the lane's takes the
-/// one nearest it, as `merge_spectrograms` lays the same clip's columns. Parts
-/// must share [hop] and [fft_size] — they do when computed by the same
-/// SpectrogramService defaults; the window length matters because it places
-/// every frame in time — and any other is skipped, as are frameless parts.
-/// Returns `None` when nothing survives or when two or more parts span past the
-/// merged-lane budget, and a lone survivor starting at the lane origin unchanged
-/// (the very same [`Arc`]).
+/// The result is framed as the first part that has frames. A part framed
+/// otherwise (a file of another sample rate) is laid on that grid by time
+/// ([`PartFrames`]): skipped, its clip read as unsung and the averages left it
+/// out. Frameless parts are skipped. Returns `None` when nothing
+/// survives or when two or more parts span past the merged-lane budget, and a
+/// lone survivor starting at the lane origin unchanged (the very same [`Arc`]).
 /// Each part's steady frames are placed as its curves are ([steady]), and
 /// [ring_avg]/[tilt_avg]/[cpp_avg] are recomputed over them; the
 /// input-quality gate keeps the worst clip's values.
@@ -1871,17 +1858,21 @@ pub fn merge_voice_metrics(parts: &[VoiceMetricsPart]) -> Option<Arc<VoiceMetric
         parts.iter().all(|p| p.offset_ms >= 0),
         "offsets are lane-relative and must be >= 0"
     );
-    // Skip frameless parts too: they carry nothing to place, and must not
+    // Skip frameless parts: they carry nothing to place, and must not
     // stretch the output span with pure gap.
     let first = &parts.iter().find(|p| p.metrics.frames > 0)?.metrics;
-    let kept: Vec<&VoiceMetricsPart> = parts
+    let kept: Vec<(PartFrames, &Arc<VoiceMetrics>)> = parts
         .iter()
-        .filter(|p| fits_lane(&*p.metrics, &**first))
+        .filter_map(|p| {
+            let m = &p.metrics;
+            Some((PartFrames::of(p.offset_ms, m.as_ref(), first.as_ref())?, m))
+        })
         .collect();
-    let frame_of = |offset_ms: i64| merge_frame_of(offset_ms, first.sample_rate, first.hop);
     // A lone part at the lane origin IS the whole lane's analysis — unchanged.
-    if kept.len() == 1 && frame_of(kept[0].offset_ms) == 0 {
-        return Some(Arc::clone(&kept[0].metrics));
+    if let [(at, lone)] = kept.as_slice() {
+        if at.from == 0 {
+            return Some(Arc::clone(lone));
+        }
     }
 
     // Place parts as the lane stacks its clips, so a clip stacked above another
@@ -1889,10 +1880,9 @@ pub fn merge_voice_metrics(parts: &[VoiceMetricsPart]) -> Option<Arc<VoiceMetric
     let order = crate::models::audio_track::lane_stack_order(kept.len());
 
     let mut total: i64 = 0;
-    for p in &kept {
-        let end = frame_of(p.offset_ms).saturating_add(frames_over(&*p.metrics, &**first));
-        if end > total {
-            total = end;
+    for (at, _) in &kept {
+        if at.to > total {
+            total = at.to;
         }
     }
 
@@ -1929,11 +1919,14 @@ pub fn merge_voice_metrics(parts: &[VoiceMetricsPart]) -> Option<Arc<VoiceMetric
     let mut steady = vec![false; total];
 
     for i in order {
-        let p = &kept[i].metrics;
-        let off = frame_of(kept[i].offset_ms) as usize;
-        let n = frames_over(&**p, &**first) as usize;
-        let from: Vec<usize> = (0..n).map(|f| frame_under(&**p, &**first, f)).collect();
-        let place = |dst: &mut [f32], src: &[f32]| lay(&mut dst[off..off + n], src, &from);
+        let (at, p) = &kept[i];
+        let frames = at.from..at.to;
+        let source = |frame: i64| at.source(frame, p.as_ref(), first.as_ref());
+        let place = |dst: &mut [f32], src: &[f32]| {
+            for frame in frames.clone() {
+                dst[frame as usize] = src[source(frame)];
+            }
+        };
         place(&mut ring, &p.ring);
         place(&mut tilt, &p.tilt);
         place(&mut cpp, &p.cpp);
@@ -1943,8 +1936,11 @@ pub fn merge_voice_metrics(parts: &[VoiceMetricsPart]) -> Option<Arc<VoiceMetric
         place(&mut f2, &p.f2);
         place(&mut f3, &p.f3);
         place(&mut h1h2, &p.h1h2);
-        lay(&mut active[off..off + n], &p.active, &from);
-        lay(&mut steady[off..off + n], &p.steady_frames(), &from);
+        let part_steady = p.steady_frames();
+        for frame in frames {
+            active[frame as usize] = p.active[source(frame)];
+            steady[frame as usize] = part_steady[source(frame)];
+        }
     }
 
     // Aggregate the quality gate across clips so a multi-clip take still flags a
@@ -1954,8 +1950,7 @@ pub fn merge_voice_metrics(parts: &[VoiceMetricsPart]) -> Option<Arc<VoiceMetric
     let mut peak = f64::NEG_INFINITY;
     let mut worst_clip = 0.0;
     let mut worst_snr = f64::INFINITY;
-    for part in &kept {
-        let p = &part.metrics;
+    for (_, p) in &kept {
         if p.peak_dbfs.is_finite() && p.peak_dbfs > peak {
             peak = p.peak_dbfs;
         }

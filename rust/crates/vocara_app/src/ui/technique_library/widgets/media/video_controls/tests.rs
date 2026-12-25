@@ -633,6 +633,23 @@ fn a_drag_on_the_slider_follows_the_pointer() {
     assert!(sent.is_empty());
 }
 
+// The movement that began a drag was thrown away where the press had been
+// held: the volume trailed the pointer by it, or stayed where it was.
+#[test]
+fn a_drag_on_the_slider_after_a_hold_follows_the_pointer_too() {
+    let t0 = Instant::now();
+    let p = halfway();
+    let (mut window, t) = slider_open(p, t0);
+    window.point_at(on_slider(25.0));
+    window.frame(view(p), &[], t + 10 * MS);
+    window.frame(view(p), &[press()], t + 20 * MS);
+    let (_, sent) = window.frame_messages(view(p), &[], t + 200 * MS);
+    assert_eq!(sent, vec![Command::SetVolume(25.0)], "held");
+    window.point_at(on_slider(75.0));
+    let (_, sent) = window.frame_messages(view(p), &[], t + 210 * MS);
+    assert_eq!(sent, vec![Command::SetVolume(75.0)]);
+}
+
 #[test]
 fn the_wheel_over_the_volume_button_steps_it_by_5() {
     let t0 = Instant::now();

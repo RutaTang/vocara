@@ -2119,12 +2119,7 @@ fn a_dock_taller_than_the_window_leaves_the_timeline_whole() {
         DockTab::Mixer,
     )));
     // As tall as a drag lets it get.
-    for _ in 0..20 {
-        h.send(Message::Dock(bottom_dock::Message::Resize {
-            dy: -100.0,
-            cap: 10_000.0,
-        }));
-    }
+    h.send(Message::Dock(bottom_dock::Message::Resize(10_000.0)));
     h.size = Size::new(1440.0, 560.0);
     let transport = h
         .find("Back")
@@ -2145,8 +2140,7 @@ fn a_dock_taller_than_the_window_leaves_the_timeline_whole() {
 }
 
 // playhead_repaint_test: 'a dock resize counts every move, even several in
-// one frame' — each move sets the height from the height on screen, read
-// when it lands.
+// one frame' — each move takes the edge to where the pointer is.
 #[test]
 fn a_dock_resize_counts_every_move_even_several_in_one_frame() {
     let mut h = Harness::open(Setup::default());
@@ -2154,21 +2148,21 @@ fn a_dock_resize_counts_every_move_even_several_in_one_frame() {
         DockTab::Mixer,
     )));
     let before = h.vm().analysis().dock_height();
-    // Two moves of one batch, built from the same view.
-    for _ in 0..2 {
-        h.send(Message::Dock(bottom_dock::Message::Resize {
-            dy: -10.0,
-            cap: 10_000.0,
-        }));
-    }
-    assert_eq!(h.vm().analysis().dock_height(), before + 20.0);
-    // From a capped dock, a drag down moves it at once: from the height on
-    // screen, not the stored one.
-    h.send(Message::Dock(bottom_dock::Message::Resize {
-        dy: 5.0,
-        cap: 250.0,
-    }));
-    assert_eq!(h.vm().analysis().dock_height(), 245.0);
+    let edge = |h: &mut Harness| {
+        let tabs = h.find("Mixer").expect("the dock's tab strip").bounds();
+        tabs.center_y() - (bottom_dock::TAB_BAR_HEIGHT + bottom_dock::HANDLE_HEIGHT) / 2.0
+    };
+    let from = edge(&mut h);
+    // All of one batch, built from the same view.
+    let moves = [-10.0, -25.0].map(|dy| live_ui::move_to(700.0, from + dy));
+    let mut ui = LiveUi::new(h.size);
+    let mut events = vec![live_ui::move_to(700.0, from), live_ui::press()];
+    events.extend(moves);
+    events.push(live_ui::release());
+    let sent = ui.run(h.screen.view(), events);
+    h.feed(sent);
+    assert_eq!(h.vm().analysis().dock_height(), before + 25.0);
+    assert_eq!(edge(&mut h), from - 25.0, "under the pointer");
 }
 
 // The dock came back closed on every practice opened and after every
@@ -2183,10 +2177,8 @@ fn a_practice_opens_on_the_dock_as_the_last_one_left_it() {
     h.send(Message::Dock(bottom_dock::Message::ShowDockTab(
         DockTab::Mixer,
     )));
-    h.send(Message::Dock(bottom_dock::Message::Resize {
-        dy: -60.0,
-        cap: 10_000.0,
-    }));
+    let taller = h.vm().analysis().dock_height() + 60.0;
+    h.send(Message::Dock(bottom_dock::Message::Resize(taller)));
     let left = h.vm().analysis().dock_layout();
     assert!(left.open && left.tab == DockTab::Mixer && left.height > 300.0);
     assert_eq!(h.services.dock_layout.layout(), Some(left), "kept");
@@ -2232,8 +2224,6 @@ fn the_dock_content_keeps_to_the_room_the_workspace_has() {
         200.0 - bottom_dock::CHROME_HEIGHT
     );
     assert_eq!(bottom_dock::content_height(300.0, 10.0), 0.0);
-    assert_eq!(bottom_dock::resized_height(400.0, 200.0, 10.0), 190.0);
-    assert_eq!(bottom_dock::resized_height(150.0, 200.0, -10.0), 160.0);
 }
 
 // playhead_repaint_test: 'the dock asks again for a spectrogram the cache

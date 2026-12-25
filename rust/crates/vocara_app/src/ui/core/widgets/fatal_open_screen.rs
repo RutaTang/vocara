@@ -17,11 +17,12 @@
 use crate::ui::core::text;
 use iced::alignment::Horizontal;
 use iced::widget::{center, column, container, row, Space};
-use iced::{Element, Length, Pixels};
+use iced::{keyboard, Element, Event, Length, Pixels};
 
 use crate::ui::core::theme::{self, font, radius, type_scale, Studio};
 use crate::ui::core::widgets::controls::{primary_button, secondary_button};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
+use crate::ui::core::widgets::wrap::Wrap;
 
 /// What the user can do on the fatal window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,15 +81,24 @@ impl FatalOpenScreen {
 
     /// Another Vocara, the process [other], has the library open: each would
     /// show, and save over, what it had read before the other's changes.
-    /// Reopening alone can't help while the other is running, so say what
-    /// does.
+    /// The app asks for the library again until it is free, and opens then.
+    /// Until the other quits that cannot help, so say what does, for one that
+    /// cannot be quit too: hung, or stuck on its way out without a window.
+    /// (By its process, when known: macOS lists both copies as "Vocara".)
     pub fn library_in_use(other: Option<u32>) -> Self {
+        let force_quit = match other {
+            Some(pid) => format!(
+                "force it to quit in Activity Monitor, where it is the process with the PID {pid}."
+            ),
+            None => "force it to quit: choose Force Quit from the Apple menu.".to_string(),
+        };
         Self {
             title: "Vocara is already open.".into(),
-            message: "Another copy of Vocara is using your library, and only one can at \
-                      a time. To use this copy instead, quit the other one, then open \
-                      this one again."
-                .into(),
+            message: format!(
+                "Another copy of Vocara is using your library, and only one can at a time. To \
+                 use this copy instead, quit the other one. This window then opens your library \
+                 by itself.\n\nIf the other copy doesn\u{2019}t respond, {force_quit}"
+            ),
             detail: None,
             reveal_library: false,
             other,
@@ -136,7 +146,38 @@ impl FatalOpenScreen {
         }
     }
 
+    /// What the action drawn as the default asks, and Return with it.
+    fn default_action(&self) -> Message {
+        match self.other {
+            Some(_) => Message::ShowOther,
+            None => Message::Quit,
+        }
+    }
+
+    /// Return presses the default button, and Escape quits, as they do in a
+    /// dialog. (Neither held down since before the window came up.)
     pub fn view(&self) -> Element<'_, Message> {
+        Wrap::<Message, ()>::new(
+            self.page(),
+            Box::new(|_, event, _, _, shell| {
+                if let Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(named),
+                    repeat: false,
+                    ..
+                }) = event
+                {
+                    match named {
+                        keyboard::key::Named::Enter => shell.publish(self.default_action()),
+                        keyboard::key::Named::Escape => shell.publish(Message::Quit),
+                        _ => {}
+                    }
+                }
+            }),
+        )
+        .into()
+    }
+
+    fn page(&self) -> Element<'_, Message> {
         let mut content = column![
             text(self.title.as_str())
                 .size(type_scale::HEADING)
@@ -185,13 +226,13 @@ impl FatalOpenScreen {
                 Some(Message::RevealLibrary),
             ));
         }
-        if self.other.is_some() {
-            actions = actions
-                .push(secondary_button(QUIT_THIS, Some(Message::Quit)))
-                .push(primary_button(SHOW_OTHER, Some(Message::ShowOther)));
+        let default = if self.other.is_some() {
+            actions = actions.push(secondary_button(QUIT_THIS, Some(Message::Quit)));
+            SHOW_OTHER
         } else {
-            actions = actions.push(primary_button(QUIT, Some(Message::Quit)));
-        }
+            QUIT
+        };
+        actions = actions.push(primary_button(default, Some(self.default_action())));
         content = content
             .push(Space::new().height(20))
             .push(container(actions.wrap().vertical_spacing(8)).center_x(Length::Fill));
@@ -239,9 +280,11 @@ mod tests {
     #[test]
     fn the_library_in_use_window_says_to_quit_the_other_vocara() {
         // "Quit and reopen" (the generic copy) can't help while the other
-        // copy runs: the window must name the one action that does.
+        // copy runs: the window must name the one action that does, and how
+        // to take it when the other copy does not answer.
         let screen = FatalOpenScreen::library_in_use(None);
         assert!(screen.message.contains("quit the other one"));
+        assert!(screen.message.contains("Force Quit from the Apple menu"));
         let mut ui = iced_test::simulator(screen.view());
         assert!(ui.find("Vocara is already open.").is_ok());
         assert!(ui.find(screen.message.as_str()).is_ok());
@@ -253,6 +296,7 @@ mod tests {
     #[test]
     fn the_library_in_use_window_goes_to_the_vocara_that_has_it_open() {
         let screen = FatalOpenScreen::library_in_use(Some(41));
+        assert!(screen.message.ends_with("the process with the PID 41."));
         assert_eq!(
             clicks(&screen, &[SHOW_OTHER, QUIT_THIS]),
             vec![Message::ShowOther, Message::Quit]
@@ -261,6 +305,37 @@ mod tests {
             screen.update(Message::ShowOther),
             Some(Action::ShowOther(41))
         );
+    }
+
+    // Return did nothing, though one button is drawn as the default.
+    #[test]
+    fn return_presses_the_default_button_and_escape_quits() {
+        use keyboard::key::Named;
+        for (screen, default) in [
+            (
+                FatalOpenScreen::library_in_use(Some(41)),
+                Message::ShowOther,
+            ),
+            (FatalOpenScreen::library_in_use(None), Message::Quit),
+            (FatalOpenScreen::open_failed("x"), Message::Quit),
+        ] {
+            for (key, does) in [(Named::Enter, &default), (Named::Escape, &Message::Quit)] {
+                let mut press = iced_test::simulator::press_key(keyboard::Key::Named(key), None);
+                let mut ui = iced_test::simulator(screen.view());
+                let _ = ui.simulate([press.clone()]);
+                assert_eq!(
+                    ui.into_messages().collect::<Vec<_>>(),
+                    std::slice::from_ref(does)
+                );
+                // Held down since before the window came up.
+                if let Event::Keyboard(keyboard::Event::KeyPressed { repeat, .. }) = &mut press {
+                    *repeat = true;
+                }
+                let mut ui = iced_test::simulator(screen.view());
+                let _ = ui.simulate([press]);
+                assert_eq!(ui.into_messages().count(), 0);
+            }
+        }
     }
 
     #[test]

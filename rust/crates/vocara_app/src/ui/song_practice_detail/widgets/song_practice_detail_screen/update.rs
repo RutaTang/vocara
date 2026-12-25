@@ -33,7 +33,7 @@ use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model
     LyricsMode, Reply, RightTab, Started, TechniqueNames, DROP_A_LYRICS_FILE,
 };
 use crate::ui::song_practice_detail::widgets::analysis_lanes;
-use crate::ui::song_practice_detail::widgets::bottom_dock::{self, resized_height};
+use crate::ui::song_practice_detail::widgets::bottom_dock;
 use crate::ui::song_practice_detail::widgets::detail_transport_bar as transport;
 use crate::ui::song_practice_detail::widgets::fx_panel;
 use crate::ui::song_practice_detail::widgets::left_panel::{self, Inspector};
@@ -981,10 +981,9 @@ impl SongPracticeDetailScreen {
                 self.vm.analysis_do(|a, h| a.show_dock_tab(tab, h))
             }
             bottom_dock::Message::ToggleDock => self.vm.analysis_do(|a, h| a.toggle_dock(h)),
-            bottom_dock::Message::Resize { dy, cap } => self.vm.analysis_do(|a, _| {
-                let height = resized_height(a.dock_height(), cap, dy);
-                a.set_dock_height(height);
-            }),
+            bottom_dock::Message::Resize(height) => {
+                self.vm.analysis_do(|a, _| a.set_dock_height(height))
+            }
             bottom_dock::Message::Voiceprint(m) => match m {
                 voiceprint::Message::Seek(to) => {
                     self.vm.seek(to);

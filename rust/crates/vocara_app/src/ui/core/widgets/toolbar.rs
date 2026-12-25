@@ -269,7 +269,7 @@ pub fn drag_region<'a, M: Clone + 'a>(
                 _ => None,
             };
             match completed {
-                Some(Gesture::PanStart) => shell.publish(on_drag.clone()),
+                Some(Gesture::PanStart { .. }) => shell.publish(on_drag.clone()),
                 Some(Gesture::DoubleTap) => shell.publish(on_toggle_maximize.clone()),
                 _ => {}
             }

@@ -494,6 +494,7 @@ fn script_for(target: &Path) -> OsString {
         pid: 4242,
         staging: &updates.join("stage-1-0"),
         places: &places,
+        exe: &target.join("Contents/MacOS/vocara"),
         log: &updates.join(INSTALL_LOG),
         failed_marker: &updates.join(INSTALL_FAILED_MARKER),
         opener: Path::new(OPENER),
@@ -513,11 +514,13 @@ fn the_swap_script_pins_its_tools_and_quotes_every_path() {
         "TARGET='/Applications/vocara.app'\n",
         "NEW='/Applications/vocara.app.new-1-0'\n",
         "PREVIOUS='/Applications/vocara.app.bak-1-0'\n",
+        "EXE='/Applications/vocara.app/Contents/MacOS/vocara'\n",
         "STAGING='/Users/me/Library/Application Support/com.rutatang.vocara/updates/stage-1-0'\n",
         "OPENER='/usr/bin/open'\n",
         "while kill -0 4242 2>/dev/null; do\n",
         &format!("if [ \"$i\" -ge {EXIT_WAIT_TICKS} ]; then\n"),
         "fail \"Vocara did not quit, so the update was not applied\"\n",
+        "&& \"$EXE\" --exchange-with \"$NEW\" 2>>\"$LOG\"; then\n",
         "if ! /bin/mv \"$NEW\" \"$TARGET\" 2>>\"$LOG\"; then\n",
         "fail \"couldn\u{2019}t put the new version in place; the previous version was restored\"\n",
     ] {
@@ -572,7 +575,9 @@ fn write_script(path: &Path, body: &str) {
 struct Drive {
     flushed: std::sync::Mutex<Vec<(PathBuf, Option<String>)>>,
     target: PathBuf,
+    /// Whether a whole folder's flush fails, and whether an entry's does.
     fails: bool,
+    fails_entries: bool,
 }
 
 impl Drive {
@@ -583,8 +588,12 @@ impl Drive {
 }
 
 impl DurableFs for Drive {
-    fn fsync_dir(&self, path: &Path) {
+    fn try_fsync_dir(&self, path: &Path) -> std::io::Result<()> {
+        if self.fails_entries {
+            return Err(std::io::Error::from_raw_os_error(libc::EIO));
+        }
         self.note(path);
+        Ok(())
     }
 
     fn fsync_tree(&self, dir: &Path) -> std::io::Result<()> {
@@ -612,6 +621,8 @@ pub(super) struct SwapFixture {
     staged: PathBuf,
     opener: PathBuf,
     copier: PathBuf,
+    /// Stands in for the installed app's binary ([`exchange_if_asked`]).
+    exe: PathBuf,
     drive: Drive,
 }
 
@@ -641,6 +652,17 @@ impl SwapFixture {
             write_script(&copier, "exec /bin/cp -R \"$1\" \"$2\"");
             copier
         };
+        // The binary's step in three, noted beside it. (The real binary makes
+        // its own in `vocara_app/tests/update_exchange.rs`.)
+        let exe = root.join("vocara.sh");
+        write_script(
+            &exe,
+            "[ \"$1\" = --exchange-with ] && [ -d \"$2\" ] || exit 2\n\
+             app=${2%.new-1-0}\n\
+             /bin/mv \"$app\" \"$2.x\" 2>/dev/null || exit 1\n\
+             /bin/mv \"$2\" \"$app\" && /bin/mv \"$2.x\" \"$2\" || exit 3\n\
+             printf '%s\\n' \"$2\" >> \"$(dirname \"$0\")/exchanged.txt\"",
+        );
         let drive = Drive {
             target: target.clone(),
             ..Drive::default()
@@ -654,8 +676,21 @@ impl SwapFixture {
             staged,
             opener,
             copier,
+            exe,
             drive,
         }
+    }
+
+    /// The installed app is on a volume that cannot exchange two folders.
+    fn on_a_volume_without_exchange(mut self) -> SwapFixture {
+        self.exe = self.root.join("refused.sh");
+        write_script(&self.exe, "echo 'Operation not supported' >&2\nexit 1");
+        self
+    }
+
+    /// The new versions that were exchanged with the installed app.
+    fn exchanged(&self) -> String {
+        std::fs::read_to_string(self.root.join("exchanged.txt")).unwrap_or_default()
     }
 
     /// Starts the swap for a Vocara of `pid`.
@@ -665,6 +700,7 @@ impl SwapFixture {
             staged_app: &self.staged,
             staging: &self.staging,
             target: &self.target,
+            exe: &self.exe,
             updates: &self.updates,
             opener: &self.opener,
             copier: &self.copier,
@@ -690,6 +726,7 @@ impl SwapFixture {
                 pid,
                 staging: &self.staging,
                 places: &places,
+                exe: &self.exe,
                 log: &self.updates.join(INSTALL_LOG),
                 failed_marker: &self.updates.join(INSTALL_FAILED_MARKER),
                 opener: &self.opener,
@@ -798,6 +835,8 @@ fn a_swap_installs_the_staged_copy_and_relaunches_it() {
     assert_eq!(fx.failure(), None);
     assert_eq!(fx.opened(), format!("{}\n", fx.target.display()));
     assert!(fx.log().contains("installed"), "{}", fx.log());
+    // Asked of the app itself, which makes it in one step.
+    assert_eq!(fx.exchanged(), format!("{}.new-1-0\n", fx.target.display()));
     // Until the new one has started, and so can.
     assert_eq!(fx.beside(), [beside("bak", "old")]);
 
@@ -814,6 +853,73 @@ fn a_swap_installs_the_staged_copy_and_relaunches_it() {
             (fx.root.join("Applications"), Some("new".to_string())),
         ]
     );
+}
+
+/// Where the two versions cannot change places in one step, two renames do
+/// the same.
+#[test]
+fn a_volume_that_cannot_exchange_two_folders_gets_two_renames() {
+    let fx = SwapFixture::new("renames").on_a_volume_without_exchange();
+    assert!(fx.swap().success(), "{}", fx.log());
+    assert_eq!(fx.version().as_deref(), Some("new"));
+    assert_eq!(fx.beside(), [beside("bak", "old")]);
+    assert_eq!(fx.exchanged(), "");
+    assert!(!fx.staging.exists());
+    assert_eq!(fx.failure(), None);
+    assert_eq!(fx.opened(), format!("{}\n", fx.target.display()));
+    let log = fx.log();
+    assert!(log.contains("Operation not supported"), "{log}");
+    assert!(log.contains("two renames"), "{log}");
+}
+
+/// The previous version is the only one on the drive for certain until the
+/// swap is there too: with a drive that fails to flush it, it stays, and goes
+/// at a later launch.
+#[test]
+fn the_previous_version_stays_while_the_drive_fails_to_flush_the_swap() {
+    let mut fx = SwapFixture::new("flush");
+    assert!(fx.swap().success(), "{}", fx.log());
+    fx.drive.fails_entries = true;
+    clear_finished_swaps(&fx.updates, &fx.drive);
+    assert_eq!(fx.beside(), [beside("bak", "old")]);
+    assert!(fx.noted());
+
+    fx.drive.fails_entries = false;
+    clear_finished_swaps(&fx.updates, &fx.drive);
+    assert_eq!((fx.beside(), fx.noted()), (vec![], false));
+}
+
+/// The binary exchanges the app it is in, and only with what a swap put
+/// beside that: it does nothing for any other path it is handed.
+#[test]
+fn the_binary_swaps_only_its_own_app_with_an_update_of_it() {
+    let fx = SwapFixture::new("own");
+    let exe = fx.target.join("Contents/MacOS/vocara");
+    let places = SwapPlaces::claim(&fx.updates, &fx.staging, &fx.target, &fx.drive).unwrap();
+    let beside = |end: &str| fx.root.join(format!("Applications/vocara.app{end}"));
+    for other in [
+        beside(".bak-1-0"),
+        beside(".new-1"),
+        beside("-new-1-0"),
+        beside(".new-1-0/Contents"),
+        fx.root.join("Applications/other.app.new-1-0"),
+        fx.staged.clone(),
+        PathBuf::new(),
+    ] {
+        if !other.as_os_str().is_empty() {
+            std::fs::create_dir_all(&other).unwrap();
+        }
+        let err = exchange_with(&exe, &other).unwrap_err();
+        assert!(err.contains("no update of this app"), "{err}");
+        assert_eq!(fx.version().as_deref(), Some("old"), "{}", other.display());
+    }
+    assert!(exchange_with(Path::new("/usr/bin/vocara"), &places.new).is_err());
+
+    std::fs::create_dir_all(places.new.join("Contents")).unwrap();
+    std::fs::write(places.new.join("Contents/version"), "new").unwrap();
+    exchange_with(&exe, &places.new).unwrap();
+    assert_eq!(fx.version().as_deref(), Some("new"));
+    assert_eq!(version_of(&places.new).as_deref(), Some("old"));
 }
 
 /// Every path reaches the script single-quoted: an install and a staging
@@ -862,6 +968,12 @@ fn a_swap_that_cannot_start_says_why_and_leaves_nothing() {
     assert_eq!((fx.beside(), fx.noted()), (vec![], false));
 
     fx.drive.fails = false;
+    fx.drive.fails_entries = true;
+    let err = fx.start(exited(), true).unwrap_err();
+    assert!(err.contains("prepare the update"), "{err}");
+    assert_eq!((fx.beside(), fx.noted()), (vec![], false));
+
+    fx.drive.fails_entries = false;
     let err = fx.start(exited(), false).unwrap_err();
     assert!(err.contains("canceled"), "{err}");
     assert_eq!((fx.beside(), fx.noted()), (vec![], false));
@@ -890,7 +1002,8 @@ fn a_swap_cut_short_in_the_copy_leaves_the_app_whole_and_no_litter_for_good() {
 
 /// Only what a swap noted goes: an app the user keeps under such a name
 /// stays, and so does everything while no app is in the installed one's
-/// place, which a cut between the two renames leaves so.
+/// place, which a cut between the two renames of a volume that cannot
+/// exchange them leaves so.
 #[test]
 fn only_what_a_swap_put_beside_the_app_is_cleared_away() {
     let fx = SwapFixture::new("theirs");
@@ -930,6 +1043,7 @@ fn a_failed_swap_restores_and_relaunches_the_previous_version() {
         pid: exited(),
         staging: &fx.staging,
         places: &places,
+        exe: &fx.exe,
         log: &fx.updates.join(INSTALL_LOG),
         failed_marker: &fx.updates.join(INSTALL_FAILED_MARKER),
         opener: &fx.opener,
@@ -999,8 +1113,13 @@ fn a_vocara_that_does_not_quit_is_not_swapped() {
 #[test]
 fn a_swap_called_off_ends_its_helper_and_leaves_nothing() {
     let fx = SwapFixture::new("off");
-    // The Vocara it waits for.
-    let mut vocara = Command::new("/bin/sleep").arg("600").spawn().unwrap();
+    // The Vocara it waits for: it goes with the pipe it reads, a failed
+    // test's too.
+    let mut vocara = Command::new("/bin/cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
     let helper = fx.start(vocara.id(), true).unwrap();
     assert_eq!(fx.beside(), [beside("new", "new")]);
     let pid = helper.helper.id();
@@ -1009,7 +1128,7 @@ fn a_swap_called_off_ends_its_helper_and_leaves_nothing() {
     // SAFETY: signal 0 sends nothing; it asks whether the process exists.
     let there = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
     assert!(!there, "nobody waits for Vocara any more");
-    vocara.kill().unwrap();
+    drop(vocara.stdin.take());
     vocara.wait().unwrap();
     assert_eq!(fx.version().as_deref(), Some("old"));
     assert_eq!((fx.beside(), fx.noted()), (vec![], false));

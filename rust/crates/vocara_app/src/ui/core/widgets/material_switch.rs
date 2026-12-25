@@ -24,10 +24,9 @@
 //!   color fading in over 50 ms to the primary at 8 %; it goes at once when
 //!   the pointer leaves.
 //! - A press that moves more than 1 px sideways (a mouse's hit slop) is a
-//!   drag (the movement to there swallowed, `DragStartBehavior.start`): the
-//!   thumb follows the pointer, linearly, and a release past halfway
-//!   toggles, otherwise the thumb goes back. A press that wanders 18 px
-//!   (`kTouchSlop`) is no tap.
+//!   drag: the thumb follows the pointer, linearly, and a release past
+//!   halfway toggles, otherwise the thumb goes back. A press that wanders
+//!   18 px (`kTouchSlop`) is no tap.
 //!
 //! The switch takes no keyboard focus (iced's widgets have none to give it),
 //! so it has no focus ring.
@@ -635,7 +634,11 @@ impl<M: Clone> Widget<M, Theme, Renderer> for MaterialSwitch<M> {
                             }
                             press.tap = false;
                             press.dragging = true;
+                            // By all of it so far: swallowed
+                            // (`DragStartBehavior.start`), a quick drag
+                            // across the switch did not turn it.
                             state.steps.push(Step::DragStart);
+                            state.steps.push(Step::DragUpdate(press.travelled));
                         }
                     }
                     shell.request_redraw();

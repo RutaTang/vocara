@@ -4,9 +4,9 @@
 //!
 //! - A press becomes a PAN once the pointer has travelled more than
 //!   [`PRECISE_PAN_SLOP`] (`kPrecisePointerPanSlop`, a mouse's pan slop). The
-//!   pan then wins the arena, so the press is no longer a tap. With
-//!   `DragStartBehavior.start` (GestureDetector's default) the movement up to
-//!   that point is swallowed: the first update reports only what moves after.
+//!   pan then wins the arena, so the press is no longer a tap. Its start
+//!   reports the movement up to that point: swallowed, as Dart did
+//!   (`DragStartBehavior.start`), all of a quick drag could be lost.
 //! - A press released before that is a TAP. A tap whose press is a double
 //!   click's second after the previous tap ([`is_double`]) completes a
 //!   DOUBLE TAP on release.
@@ -93,7 +93,11 @@ pub const TOUCH_SLOP: f32 = 18.0;
 /// What a pointer event completed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Gesture {
-    PanStart,
+    /// The press at `from` became a pan, the pointer having moved `by` since.
+    PanStart {
+        from: Point,
+        by: Vector,
+    },
     /// The movement since the last pan event.
     PanUpdate(Vector),
     PanEnd,
@@ -166,7 +170,10 @@ impl PanDoubleTap {
             // The pan wins the arena: no tap, and no double tap either.
             down.panning = true;
             self.first_tap = None;
-            return Some(Gesture::PanStart);
+            return Some(Gesture::PanStart {
+                from: down.at,
+                by: to - down.at,
+            });
         }
         None
     }
@@ -380,12 +387,18 @@ mod tests {
     }
 
     #[test]
-    fn a_pan_swallows_the_movement_that_started_it() {
+    fn a_pan_reports_the_movement_that_started_it() {
         let mut g = PanDoubleTap::default();
         let t = Instant::now();
-        g.press(at(0.0), t);
-        assert_eq!(g.moved(at(1.0)), None);
-        assert_eq!(g.moved(at(20.0)), Some(Gesture::PanStart));
+        g.press(at(5.0), t);
+        assert_eq!(g.moved(at(6.0)), None);
+        assert_eq!(
+            g.moved(at(20.0)),
+            Some(Gesture::PanStart {
+                from: at(5.0),
+                by: Vector::new(15.0, 0.0)
+            })
+        );
         assert_eq!(
             g.moved(at(28.0)),
             Some(Gesture::PanUpdate(Vector::new(8.0, 0.0)))
@@ -487,7 +500,7 @@ mod tests {
         g.press(at(0.0), t);
         g.release(t);
         g.press(at(0.0), t + Duration::from_millis(100));
-        assert_eq!(g.moved(at(10.0)), Some(Gesture::PanStart));
+        assert!(matches!(g.moved(at(10.0)), Some(Gesture::PanStart { .. })));
         assert_eq!(
             g.release(t + Duration::from_millis(150)),
             Some(Gesture::PanEnd)

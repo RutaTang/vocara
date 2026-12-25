@@ -104,6 +104,10 @@ pub const START_VAR: &str = "VOCARA_START";
 /// (Dart's `SCREENSHOT` dart-define, a dev-only preview hook).
 pub const SCREENSHOT_VAR: &str = "VOCARA_SCREENSHOT";
 
+/// How long after another Vocara was found to have the library it is asked
+/// for again. (An open itself asks for two seconds before it is refused.)
+const REFUSED_RETRY: Duration = Duration::from_secs(1);
+
 /// How long after the first frame the screenshot is taken.
 const SCREENSHOT_DELAY: Duration = Duration::from_secs(4);
 
@@ -526,7 +530,8 @@ impl RouteTransition {
 enum State {
     /// Opening the library; nothing to show yet.
     Opening,
-    /// Still opening, but waiting for another Vocara: the waiting window.
+    /// Still opening, but waiting for another Vocara to finish starting up,
+    /// or to quit: the window that says which.
     Waiting(FatalOpenScreen),
     /// The library cannot open: the fatal window.
     Fatal(FatalOpenScreen),
@@ -555,17 +560,7 @@ pub struct App {
 impl App {
     /// Boots the app: starts opening the library.
     pub fn new(boot: Boot) -> (App, Task<Message>) {
-        let open = boot.open_library;
-        let task = Task::run(
-            iced::stream::channel(
-                4,
-                async move |mut output: iced::futures::channel::mpsc::Sender<LibraryEvent>| {
-                    let outcome = open_on_own_thread(open, output.clone()).await;
-                    let _ = output.send(LibraryEvent::Finished(outcome)).await;
-                },
-            ),
-            Message::Library,
-        );
+        let task = open_after(Duration::ZERO, boot.open_library);
         // Every page's toolbar ends with the environment's badge.
         toolbar::set_environment_badge(&boot.environment.badge());
         // Its window has had no press yet: none from before it (a test's
@@ -881,7 +876,8 @@ impl App {
                 Task::none()
             }
             LibraryEvent::Finished(outcome) => {
-                if !matches!(self.state, State::Opening | State::Waiting(_)) {
+                // (Nor for a copy that is quitting.)
+                if self.closing || !matches!(self.state, State::Opening | State::Waiting(_)) {
                     return Task::none();
                 }
                 match outcome {
@@ -914,9 +910,13 @@ impl App {
                         Task::none()
                     }
                     LibraryOpen::LibraryInUse { log: e, by } => {
-                        log.log("boot", &format!("open refused: {e}"));
-                        self.state = State::Fatal(FatalOpenScreen::library_in_use(by));
-                        Task::none()
+                        let screen = FatalOpenScreen::library_in_use(by);
+                        // Once: it is asked for again until it is free.
+                        if self.fatal() != Some(&screen) {
+                            log.log("boot", &format!("open refused: {e}"));
+                            self.state = State::Waiting(screen);
+                        }
+                        open_after(REFUSED_RETRY, self.boot.open_library)
                     }
                     LibraryOpen::Failed { detail, log: full } => {
                         log.log("boot", &format!("open failed: {full}"));
@@ -1024,14 +1024,18 @@ impl App {
             .then(|| ask_first(running, unsaved, Leaving::Relaunch))
     }
 
-    /// The question over unsaved text was answered: `leaving` goes on, or,
-    /// the text kept, it does not, and its editor is shown.
+    /// The question over unsaved text, or over what a quit could not save,
+    /// was answered: `leaving` goes on, or, the text kept, it does not, and
+    /// its editor is shown.
     fn answered(&mut self, leaving: Leaving, discard: bool) -> Task<Message> {
         if leaving == Leaving::Unfinished {
             if discard {
                 return self.exit();
             }
             self.closing = false;
+            if let State::Running(running) = &self.state {
+                running.services.self_update.stay();
+            }
             return Task::none();
         }
         let State::Running(running) = &mut self.state else {
@@ -1043,6 +1047,11 @@ impl App {
             // "Update now" starts it afresh.
             if running.services.self_update.waits_for_edits() {
                 running.services.self_update.cancel();
+            }
+            // Asked as the app quit for the relaunch. (A quit already past
+            // its questions goes on whatever this one was about.)
+            if !self.closing {
+                running.services.self_update.stay();
             }
             return show_unsaved(running);
         }
@@ -1704,8 +1713,22 @@ fn exit_watchdog(after: Duration) {
     }
 }
 
-/// Runs the library open (`Persistence.open`) on a thread of its own and
-/// waits for its outcome; `waiting` gets [`LibraryEvent::Waiting`] when the
+/// Opens the library `after` that long, telling the app how it goes.
+fn open_after(after: Duration, open: OpenLibrary) -> Task<Message> {
+    Task::run(
+        iced::stream::channel(
+            4,
+            async move |mut output: iced::futures::channel::mpsc::Sender<LibraryEvent>| {
+                let outcome = open_on_own_thread(after, open, output.clone()).await;
+                let _ = output.send(LibraryEvent::Finished(outcome)).await;
+            },
+        ),
+        Message::Library,
+    )
+}
+
+/// Runs the library open (`Persistence.open`), `after` that long, on a thread
+/// of its own and waits for its outcome; `waiting` gets [`LibraryEvent::Waiting`] when the
 /// open starts waiting on another Vocara's boot. A panic in the open comes
 /// back as a failure.
 ///
@@ -1715,6 +1738,7 @@ fn exit_watchdog(after: Duration) {
 /// finished starting up. Dart's quit ended the process with the open still
 /// pending; a plain thread ends with the process the same way.
 async fn open_on_own_thread(
+    after: Duration,
     open: OpenLibrary,
     mut waiting: iced::futures::channel::mpsc::Sender<LibraryEvent>,
 ) -> LibraryOpen {
@@ -1722,6 +1746,7 @@ async fn open_on_own_thread(
     let spawned = std::thread::Builder::new()
         .name("library-open".into())
         .spawn(move || {
+            std::thread::sleep(after);
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 open(&mut || {
                     let _ = waiting.try_send(LibraryEvent::Waiting);

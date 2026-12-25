@@ -1121,14 +1121,7 @@ fn a_damaged_document_is_reported_once_and_kept_from_the_next_write() {
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     let damaged = b"{\"recordGainDb\": 3.0, \"monit";
     std::fs::write(&file, damaged).unwrap();
-    let service = AppSettingsService::with_queries(
-        Arc::new(LocalStorageService::with_root(tmp.path())),
-        DeviceQueries {
-            enumerate_outputs: Box::new(Vec::new),
-            enumerate_inputs: Box::new(Vec::new),
-            input_channel_count: Box::new(|_| 0),
-        },
-    );
+    let service = stored_in(tmp.path());
     let heard = Arc::new(AtomicUsize::new(0));
     let hears = Arc::clone(&heard);
     service.add_listener(Box::new(move || {
@@ -1146,6 +1139,53 @@ fn a_damaged_document_is_reported_once_and_kept_from_the_next_write() {
     service.load();
     assert_eq!(service.monitor_reverb_wet(), 0.7);
     assert_eq!(service.take_reset(), None, "a good document");
+}
+
+/// The settings kept under `root`, on a machine without devices.
+fn stored_in(root: &std::path::Path) -> AppSettingsService {
+    AppSettingsService::with_queries(
+        Arc::new(LocalStorageService::with_root(root)),
+        DeviceQueries {
+            enumerate_outputs: Box::new(Vec::new),
+            enumerate_inputs: Box::new(Vec::new),
+            input_channel_count: Box::new(|_| 0),
+        },
+    )
+}
+
+/// The app went before Home could say it (a quit at once, a link that opened
+/// a practice first): the next launch ran on the defaults, and never said why.
+#[test]
+fn a_reset_nobody_was_told_of_is_reported_by_the_next_launches_until_they_are() {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("settings");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("audio.json"), "{\"recordGainDb\": 3.0,").unwrap();
+    let kept = Some(folder.join("audio (damaged).json"));
+    let launch = || {
+        let service = stored_in(tmp.path());
+        service.load();
+        let told = service.take_reset();
+        // Once a run, told or not.
+        service.load();
+        assert_eq!(service.take_reset(), None);
+        (service, told)
+    };
+    let (service, told) = launch();
+    assert_eq!(told, kept);
+    // Writing the settings anew does not count as telling.
+    service.set_monitor_reverb(0.7);
+    assert_eq!(launch().1, kept);
+    let (service, told) = launch();
+    assert_eq!(told, kept);
+    service.acknowledge_reset();
+    assert_eq!(launch().1, None);
+
+    // Damaged again, and the user took the file away themselves.
+    std::fs::write(folder.join("audio.json"), "[").unwrap();
+    let kept = launch().1.expect("reported");
+    std::fs::remove_file(kept).unwrap();
+    assert_eq!(launch().1, None);
 }
 
 // --- load racing a live user choice ------------------------------------------------------

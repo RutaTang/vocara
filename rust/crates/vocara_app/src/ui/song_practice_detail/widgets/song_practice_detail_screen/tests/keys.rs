@@ -389,6 +389,79 @@ fn space_in_sync_plays_the_stopped_song_and_marks_the_lines_as_it_runs() {
     h.settle();
 }
 
+// With every line stamped, Space was still Sync's, and did nothing: the song
+// could not be paused with it. It is the page's again, and the Tap button is
+// dead; a line cleared takes both back.
+#[test]
+fn space_in_sync_with_every_line_stamped_plays_and_pauses() {
+    use vocara_model::models::lyric_line::LyricLine;
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.lyrics = vec![
+        LyricLine::new("First line", None),
+        // A blank line at the end is none to stamp.
+        LyricLine::new("", None),
+    ];
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    h.send(Message::Lyrics(lyrics_panel::Message::SetLyricsMode(
+        lyrics_panel::LyricsMode::Sync,
+    )));
+    let mut ui = LiveUi::new(h.size);
+    let stamp = |m: &Message| matches!(m, Message::Lyrics(lyrics_panel::Message::StampNextLyric));
+    assert!(plays(&tap(&mut h, &mut ui, Named::Space)));
+    assert!(tap(&mut h, &mut ui, Named::Space).iter().any(stamp));
+    let times = |h: &Harness| h.practice().lyrics[0].time_ms;
+    let stamped = times(&h);
+    assert!(stamped.is_some());
+
+    for playing in [false, true] {
+        let sent = tap(&mut h, &mut ui, Named::Space);
+        assert!(plays(&sent) && !sent.iter().any(stamp), "{sent:?}");
+        assert_eq!(h.vm().playback().is_playing(), playing);
+    }
+    assert_eq!(times(&h), stamped, "and its time stays");
+    let taps = |h: &Harness| {
+        let mut ui = h.ui();
+        ui.click("Tap").expect("the Tap button");
+        ui.into_messages().filter(stamp).count()
+    };
+    assert_eq!(taps(&h), 0, "nothing for Tap to do");
+    h.send(Message::Lyrics(lyrics_panel::Message::ClearLyricTimes));
+    h.answer(DialogResult::Confirmed(true));
+    h.settle();
+    assert_eq!(taps(&h), 1);
+}
+
+// In a song with no audio Sync said to press Space to play, and Space did
+// nothing. It says what to do first instead.
+#[test]
+fn sync_asks_for_no_space_where_nothing_can_play() {
+    use vocara_model::models::lyric_line::LyricLine;
+    let hints = |takes: Vec<AudioTrack>| {
+        let mut p = practice(takes);
+        p.accompaniment = None;
+        p.lyrics = vec![LyricLine::new("First line", None)];
+        let mut h = Harness::open(Setup {
+            practice: p,
+            ..Setup::default()
+        });
+        h.send(Message::Lyrics(lyrics_panel::Message::SetLyricsMode(
+            lyrics_panel::LyricsMode::Sync,
+        )));
+        let mut ui = LiveUi::new(h.size);
+        let plays = plays(&press(&h, &mut ui, Named::Space));
+        (
+            plays,
+            h.shows(lyrics_panel::SYNC_HINT),
+            h.shows(lyrics_panel::SYNC_NOTHING_TO_PLAY_HINT),
+        )
+    };
+    assert_eq!(hints(vec![]), (false, false, true));
+    assert_eq!(hints(vec![take("t1", "Take 1")]), (true, true, false));
+}
+
 // Escape left the lyrics editor but not Sync: there was no key out of it
 // but a click on Done or on Sync again. It is Sync's Done, a clip selected
 // or not: a take clicked to go back in it is selected, and Escape then only

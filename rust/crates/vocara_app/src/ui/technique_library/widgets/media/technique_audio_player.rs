@@ -691,11 +691,9 @@ fn scrubber<'a>(fraction: f32) -> Element<'a, Message> {
                     let Some(press) = state.press.as_mut() else {
                         return;
                     };
+                    let to = fraction_at(position.x - press.left, press.width);
                     if press.dragging {
-                        shell.publish(Message::Changed(fraction_at(
-                            position.x - press.left,
-                            press.width,
-                        )));
+                        shell.publish(Message::Changed(to));
                         return;
                     }
                     // A press held past the timeout reported its tap-down
@@ -712,10 +710,11 @@ fn scrubber<'a>(fraction: f32) -> Element<'a, Message> {
                         press.tap_cancelled = true;
                     }
                     if press.dx.abs() > DRAG_SLOP {
-                        // The drag wins: with DragStartBehavior.start the
-                        // move that won it only starts it.
+                        // The drag wins, and the move that won it counts:
+                        // a quick drag has no other.
                         press.dragging = true;
                         shell.publish(Message::ChangeStart);
+                        shell.publish(Message::Changed(to));
                     }
                 }
                 Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {

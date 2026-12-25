@@ -36,7 +36,7 @@ mod tests;
 use std::collections::HashSet;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Map, Value};
@@ -132,6 +132,10 @@ type Listener = Arc<dyn Fn() + Send + Sync>;
 // One JSON document under the app-support `settings` collection.
 const COLLECTION: &str = "settings";
 const DOC_ID: &str = "audio";
+
+/// The note that the user has not been told of a settings file found damaged,
+/// and where that is kept ([`AppSettingsService::take_reset`]).
+const RESET_DOC_ID: &str = "audio_reset";
 const K_OUTPUT_UID: &str = "outputDeviceUid";
 const K_INPUT_UID: &str = "inputDeviceUid";
 const K_OUTPUT_NAME: &str = "outputDeviceName";
@@ -193,6 +197,9 @@ pub struct AppSettingsService {
     persist_order: Mutex<()>,
     listeners: Mutex<Vec<(ListenerId, Listener)>>,
     next_listener: AtomicU64,
+    /// Whether this run has looked for a reset an earlier one did not tell
+    /// of.
+    reset_sought: AtomicBool,
 }
 
 /// What the Dart object owned.
@@ -829,6 +836,7 @@ impl AppSettingsService {
             persist_order: Mutex::new(()),
             listeners: Mutex::new(Vec::new()),
             next_listener: AtomicU64::new(0),
+            reset_sought: AtomicBool::new(false),
         }
     }
 
@@ -1272,11 +1280,14 @@ impl AppSettingsService {
     pub fn load(&self) {
         self.state().loads_in_flight += 1;
         let read = self.storage.read(COLLECTION, DOC_ID);
+        let reset = read.as_ref().ok().and_then(|_| self.untold_reset());
         let mut st = self.state();
+        if reset.is_some() {
+            st.reset_from = reset;
+        }
         let doc = match read {
             Ok(doc) => {
                 st.read_failed = false;
-                self.note_reset(&mut st);
                 doc
             }
             Err(_) => {
@@ -1311,16 +1322,45 @@ impl AppSettingsService {
     }
 
     /// Where the settings file is kept that turned out damaged, so that every
-    /// setting is back at its default; once, for the app to tell the user. A
-    /// change is notified when there is one.
+    /// setting is back at its default; once a run, for the app to tell the
+    /// user, until they have been told
+    /// ([`AppSettingsService::acknowledge_reset`]). A change is notified when
+    /// there is one.
     pub fn take_reset(&self) -> Option<PathBuf> {
         self.state().reset_from.take()
     }
 
-    fn note_reset(&self, st: &mut State) {
+    /// The user has been told of the reset: no later launch says it again.
+    /// Blocking.
+    pub fn acknowledge_reset(&self) {
+        let _ = self.storage.remove(COLLECTION, RESET_DOC_ID);
+    }
+
+    /// Where the settings file is kept that the read just made found damaged,
+    /// or that of an earlier run, which ended before it told the user: noted
+    /// on disk until they have been.
+    fn untold_reset(&self) -> Option<PathBuf> {
+        let sought = self.reset_sought.swap(true, Ordering::Relaxed);
         if let Some(kept) = self.storage.take_damaged(COLLECTION, DOC_ID) {
-            st.reset_from = Some(kept);
+            let mut note = Map::new();
+            note.insert("kept".into(), kept.to_string_lossy().into());
+            if let Err(e) = self.storage.write(COLLECTION, RESET_DOC_ID, &note) {
+                DiagnosticsLog::instance()
+                    .log("settings", &format!("reset not noted ({})", error_type(&e)));
+            }
+            return Some(kept);
         }
+        if sought {
+            return None;
+        }
+        let note = self.storage.read(COLLECTION, RESET_DOC_ID).ok()??;
+        let kept = PathBuf::from(note.get("kept")?.as_str()?);
+        if !kept.is_file() {
+            // Whoever moved it knows of it.
+            self.acknowledge_reset();
+            return None;
+        }
+        Some(kept)
     }
 
     /// Re-queries the available output and input devices (static; no engine
@@ -1700,7 +1740,11 @@ impl AppSettingsService {
         if st.read_failed {
             drop(st);
             let read = self.storage.read(COLLECTION, DOC_ID);
+            let reset = read.as_ref().ok().and_then(|_| self.untold_reset());
             st = self.state();
+            if reset.is_some() {
+                st.reset_from = reset;
+            }
             match read {
                 Err(e) => {
                     DiagnosticsLog::instance().log(
@@ -1717,7 +1761,6 @@ impl AppSettingsService {
                 Ok(doc) => {
                     if st.read_failed {
                         st.read_failed = false;
-                        self.note_reset(&mut st);
                         st.adopt(doc.as_ref());
                         self.apply_all_to_engine(&mut st);
                         st.notify = true;

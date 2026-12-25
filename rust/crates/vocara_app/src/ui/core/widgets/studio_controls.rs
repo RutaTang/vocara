@@ -170,18 +170,17 @@ impl<'a, M: Clone + 'a> From<StudioPanKnob<'a, M>> for Element<'a, M> {
                         }
                     }
                     Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                        match state.gesture.moved(*position) {
-                            Some(Gesture::PanStart) => state.drag = Some(value),
-                            Some(Gesture::PanUpdate(delta)) => {
-                                let next = pan_after_drag(
-                                    state.drag.unwrap_or(value),
-                                    f64::from(delta.x),
-                                    f64::from(delta.y),
-                                );
-                                state.drag = Some(next);
-                                shell.publish(on_changed(next));
-                            }
-                            _ => {}
+                        if let Some(
+                            Gesture::PanStart { by: delta, .. } | Gesture::PanUpdate(delta),
+                        ) = state.gesture.moved(*position)
+                        {
+                            let next = pan_after_drag(
+                                state.drag.unwrap_or(value),
+                                f64::from(delta.x),
+                                f64::from(delta.y),
+                            );
+                            state.drag = Some(next);
+                            shell.publish(on_changed(next));
                         }
                     }
                     Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
@@ -912,8 +911,8 @@ mod tests {
         let mut ui = simulator(knob_at(0.0));
         let c = Point::new(512.0, 384.0);
         ui.point_at(c);
-        // Press and move far enough to win the pan (that move only starts it),
-        // then two moves before any rebuild.
+        // Three moves before any rebuild, the one that wins the pan the first:
+        // swallowed, a quick drag's only one left the knob where it was.
         let _ = ui.simulate([
             press(),
             move_to(c.x + 20.0, c.y),
@@ -923,7 +922,7 @@ mod tests {
         ]);
         let messages: Vec<_> = ui.into_messages().collect();
         let p = pans(messages.clone().into_iter());
-        assert!((p.last().unwrap() - 16.0 / 80.0).abs() < 1e-9);
+        assert!((p.last().unwrap() - 36.0 / 80.0).abs() < 1e-9);
         assert_eq!(messages.last(), Some(&Msg::Commit));
     }
 
@@ -939,7 +938,7 @@ mod tests {
             release(),
         ]);
         let first = pans(ui.into_messages());
-        assert!((first.last().unwrap() - 16.0 / 80.0).abs() < 1e-9);
+        assert!((first.last().unwrap() - 36.0 / 80.0).abs() < 1e-9);
 
         // Changed elsewhere between drags (the inspector's knob for the same
         // channel, a sync): the next drag must not resume the last one's pan.
@@ -952,7 +951,7 @@ mod tests {
             release(),
         ]);
         let second = pans(ui.into_messages());
-        assert!((second.last().unwrap() - (-0.5 - 8.0 / 80.0)).abs() < 1e-9);
+        assert!((second.last().unwrap() - (-0.5 - 28.0 / 80.0)).abs() < 1e-9);
     }
 
     #[test]
@@ -960,7 +959,6 @@ mod tests {
         let c = Point::new(512.0, 384.0);
         let mut ui = simulator(knob_at(0.0));
         ui.point_at(c);
-        // The first move only wins the pan; the next 16 px up turn it.
         let _ = ui.simulate([
             press(),
             move_to(c.x, c.y - 20.0),
@@ -968,7 +966,7 @@ mod tests {
             release(),
         ]);
         let up = pans(ui.into_messages());
-        assert!((up.last().unwrap() - 16.0 / 80.0).abs() < 1e-9, "{up:?}");
+        assert!((up.last().unwrap() - 36.0 / 80.0).abs() < 1e-9, "{up:?}");
         let mut ui = simulator(knob_at(0.0));
         ui.point_at(c);
         let _ = ui.simulate([
@@ -979,7 +977,7 @@ mod tests {
         ]);
         let down = pans(ui.into_messages());
         assert!(
-            (down.last().unwrap() + 16.0 / 80.0).abs() < 1e-9,
+            (down.last().unwrap() + 36.0 / 80.0).abs() < 1e-9,
             "{down:?}"
         );
         // Across still turns it as before.

@@ -255,6 +255,11 @@ pub const NO_TECHNIQUES_HINT: &str = "No techniques on this take yet.\nUse + to 
 pub const SYNC_HINT: &str = "Press Space to play, then Space or Tap on each line as you reach it. \
                              Click a line to re-time it.";
 
+/// The sync view's hint in a song with nothing to play, where Space does
+/// nothing.
+pub const SYNC_NOTHING_TO_PLAY_HINT: &str = "There is nothing to play yet. Add a backing track or \
+                                             record a take, then time each line as you reach it.";
+
 /// The Focus view's answer to a drop while the panel's editor is open.
 pub const EXIT_FOCUS_TO_IMPORT: &str = "Exit focus view to import into the lyrics you are editing.";
 
@@ -323,6 +328,8 @@ pub struct RightPanelData<'a> {
     /// The song plays, or a take records: the playhead a line is stamped at
     /// runs.
     pub running: bool,
+    /// The song has something to play.
+    pub playable: bool,
     /// `vm.selectedTrack`.
     pub selected_track: Option<&'a AudioTrack>,
     /// `vm.selectedTrackNotes`.
@@ -1709,9 +1716,14 @@ pub fn sync_time(ms: i64) -> String {
 }
 
 /// The how-to hint: 11 px `TEXT_FAINT`, full width over the lines.
-fn sync_hint<'a>() -> Element<'a, Message> {
+fn sync_hint<'a>(data: &RightPanelData<'_>) -> Element<'a, Message> {
+    let hint = if data.playable || data.running {
+        SYNC_HINT
+    } else {
+        SYNC_NOTHING_TO_PLAY_HINT
+    };
     container(
-        text(SYNC_HINT)
+        text(hint)
             .size(type_scale::LABEL)
             .line_height(iced::Pixels(type_scale::LINE))
             .color(Studio::TEXT_FAINT),
@@ -1725,13 +1737,15 @@ fn sync_hint<'a>() -> Element<'a, Message> {
 /// outlined; Tap, or Space while the song plays, stamps it, a click re-times
 /// a line.
 fn lyrics_sync<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Element<'a, Message> {
+    let next = usize::try_from(data.sync_index).unwrap_or(0);
+    let line_left = data.lyrics.iter().skip(next).any(|l| !l.is_blank());
     let view = responsive(move |size| {
         let pin_hint = size.height >= PINNED_HINT_MIN_HEIGHT;
         let mut items = Column::new();
         if !pin_hint {
             // The hint's slot at the top of the list when it scrolls with
             // the lines, spanning the list's full width as it does pinned.
-            items = items.push(container(sync_hint()).padding(Padding {
+            items = items.push(container(sync_hint(&data)).padding(Padding {
                 bottom: 10.0,
                 ..Padding::ZERO
             }));
@@ -1760,7 +1774,7 @@ fn lyrics_sync<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Ele
         // The hint's pinned slot stays when it goes, so the list keeps its
         // place in the tree.
         let top: Element<'a, Message> = if pin_hint {
-            sync_hint()
+            sync_hint(&data)
         } else {
             Space::new().height(0).into()
         };
@@ -1782,7 +1796,8 @@ fn lyrics_sync<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Ele
                     Space::new().width(Length::Fill),
                     secondary_button("Done", Some(Message::SetLyricsMode(LyricsMode::Read))),
                     Space::new().width(8),
-                    primary_button("Tap", Some(Message::StampNextLyric)),
+                    // Dead with every line stamped, as Clear with none.
+                    primary_button("Tap", line_left.then_some(Message::StampNextLyric)),
                 ])
                 .padding([10, 12]),
             ]
@@ -1790,14 +1805,15 @@ fn lyrics_sync<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Ele
             .height(Length::Fill),
         )
     });
-    space_stamps(view.into(), data.running)
+    space_stamps(view.into(), data.running && line_left)
 }
 
 /// The sync view takes a Space press nothing else took (Dart's autofocused
 /// `Focus(onKeyEvent)`): it stamps the next line, and the key is handled.
-/// Only while the playhead is `running`: stopped, the key is the page's, and
-/// plays the song (it stamped line after line at 0:00).
-fn space_stamps(content: Element<'_, Message>, running: bool) -> Element<'_, Message> {
+/// Only while it `stamps`, the playhead running and a line left: else the key
+/// is the page's, and plays or pauses the song (stopped, it stamped line
+/// after line at 0:00; past the last line, it did nothing).
+fn space_stamps(content: Element<'_, Message>, stamps: bool) -> Element<'_, Message> {
     Wrap::<Message, ()>::new(
         content,
         Box::new(move |_, event, _, _, shell| {
@@ -1807,7 +1823,7 @@ fn space_stamps(content: Element<'_, Message>, running: bool) -> Element<'_, Mes
                 ..
             }) = event
             {
-                if running && !shell.is_event_captured() {
+                if stamps && !shell.is_event_captured() {
                     shell.publish(Message::StampNextLyric);
                     shell.capture_event();
                 }
