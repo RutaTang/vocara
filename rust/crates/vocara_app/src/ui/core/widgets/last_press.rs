@@ -258,14 +258,15 @@ pub fn saw(event: &Event, cursor: mouse::Cursor) {
 ///
 /// It takes in its frames ([`Settle::frame`]): it is on screen ([`seen`])
 /// from the third that shows it clearly, and once it has shown for as long
-/// as it asks to (a dialog, for a user to take it in). The window hands in a
-/// frame before the presses it took while busy: those that came before a frame
-/// began come in once that frame is drawn, and those that came while it was
-/// drawn after the next. So a press it gets after a frame came after the
-/// frame before began, and one it gets after the third that showed it came
-/// after it was on screen. A press's time (`tap_time`) is when it happened only
-/// where the platform tells it (a mouse button's, on macOS); elsewhere it
-/// is when it was handled, as late as the frames were slow.
+/// as it asks to ([`Read`]: a dialog, for a user to take it in). The window
+/// hands in a frame before the presses it took while busy: those that came
+/// before a frame began come in once that frame is drawn, and those that
+/// came while it was drawn after the next. So a press it gets after a frame
+/// came after the frame before began, and one it gets after the third that
+/// showed it came after it was on screen. A press's time (`tap_time`) is
+/// when it happened only where the platform tells it (a mouse button's, on
+/// macOS); elsewhere it is when it was handled, as late as the frames were
+/// slow.
 ///
 /// A click may have put it there if it ended within `settle` (a double
 /// click's interval) before the first frame began ([`opened`]), or is still
@@ -293,14 +294,18 @@ pub struct Settle {
     frames: u8,
     /// When the last of those began.
     shown: Option<Instant>,
-    /// When it has shown for as long as it asks to, from the first frame
-    /// that showed any of it.
+    /// The first frame its time to be read counts ([`Read`]).
+    since: Option<Instant>,
+    /// When it has shown for that long, from the frame after that one, by
+    /// which that one is on screen.
     read: Option<Instant>,
     /// When the last frame that drew it began, and the one before.
     last: Option<Instant>,
     before: Option<Instant>,
     /// The window's last click as its first frame began.
     click: Option<Click>,
+    /// Whether that click asked for it, so somebody expects it ([`Read`]).
+    asked: bool,
     /// When it settles around that click, if that click may have put it
     /// there.
     settles: Option<Instant>,
@@ -314,12 +319,33 @@ pub enum Shown {
     /// None of it: a dialog's first frames, its card not yet begun to come
     /// in.
     Nothing,
-    /// Some, too faint for a user to make out, but enough to catch the eye:
-    /// the time it must show for runs from the first such frame.
+    /// Some, too faint for a user to make out, but enough to catch the eye
+    /// of one waiting for it ([`Read::asked`]).
     Barely,
     /// All, or near enough.
     Clearly,
 }
+
+/// How long what comes up must show before it is taken to be read
+/// ([`Settle::frame`]). It counts from when a frame is on screen, which is
+/// when the next begins: it counted from when that one began once, and where
+/// a frame took a tenth of a second to draw, half the time was gone before
+/// anyone could see a thing.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Read {
+    /// What a click has just asked for, from the first frame that shows any
+    /// of it: the user waits for it, and mostly knows what it will say.
+    pub asked: Duration,
+    /// What no click has just asked for (it came up on its own, or by a
+    /// key), from the first that shows it clearly: the user may be about
+    /// something else, and has it to notice first.
+    pub unasked: Duration,
+}
+
+/// How long after a click ended what it asked for comes up, at most, whatever
+/// the system's double-click interval: what comes later than that (a job's
+/// end, after a save) the user no longer waits for ([`Read::unasked`]).
+pub const ASKED_WITHIN: Duration = Duration::from_millis(500);
 
 /// How long after one press of a run of quick clicks the next may come down,
 /// at most: what the run came down on settles for that long after each
@@ -348,19 +374,16 @@ impl Settle {
     }
 
     /// A frame at `at`, which shows `shown` of it, the window's last click
-    /// `last`, for what settles over `settle` and must show for `read`
-    /// before it is on screen: the frame it asks for next.
+    /// `last`, for what settles over `settle` and must show for as long as
+    /// `read` says before it is on screen: the frame it asks for next.
     pub fn frame(
         &mut self,
         at: Instant,
         settle: Duration,
-        read: Duration,
+        read: Read,
         last: Option<Click>,
         shown: Shown,
     ) -> RedrawRequest {
-        if shown != Shown::Nothing {
-            self.read.get_or_insert(at + read);
-        }
         // The window hands a frame in again when an update it set off
         // changed what it draws.
         if shown == Shown::Clearly && self.shown.is_none_or(|shown| shown < at) {
@@ -378,8 +401,27 @@ impl Settle {
                     .click
                     .filter(|click| opened(click, at, settle))
                     .map(|click| (at + settle).max(click.at + RUN_APART));
+                self.asked = self.settles.is_some()
+                    && self.click.is_some_and(|click| {
+                        // One on a panel may have only brought the window
+                        // back, to what came up while it was away.
+                        click.position.is_some()
+                            && at.saturating_duration_since(click.ended()) < ASKED_WITHIN
+                    });
             }
             self.before = self.last.replace(at);
+        }
+        let (counts, read) = if self.asked {
+            (shown != Shown::Nothing, read.asked)
+        } else {
+            (shown == Shown::Clearly, read.unasked)
+        };
+        match self.since {
+            Some(since) if since < at => {
+                self.read.get_or_insert(at + read);
+            }
+            None if counts => self.since = Some(at),
+            _ => {}
         }
         let _ = self.took_in(last);
         if !self.seen() {
@@ -438,10 +480,12 @@ impl Settle {
 
     /// What it has shown nobody may have seen, and does not count: the
     /// window was covered, or did not have the focus (it may have been
-    /// minimized or behind another).
+    /// minimized or behind another). Nor does anyone wait for it any more.
     pub fn unseen(&mut self) {
         self.frames = 0;
+        self.since = None;
         self.read = None;
+        self.asked = false;
     }
 
     /// Whether a press it gets now came after it was on screen, and had

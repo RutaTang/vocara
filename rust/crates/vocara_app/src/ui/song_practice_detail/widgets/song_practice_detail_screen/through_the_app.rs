@@ -1055,6 +1055,72 @@ fn an_update_ready_to_relaunch_asks_about_unsaved_lyrics_first() {
     assert_eq!(quits.0.load(Ordering::SeqCst), 1);
 }
 
+// The update's question comes up in the middle of the window by itself, as
+// the user clicks about: a click meant for what was there, a quarter of a
+// second later, came down on its Discard, and the lyrics being typed were
+// gone. It takes one once it has been clearly there for long enough to be
+// noticed, and read.
+#[test]
+fn a_click_on_its_way_as_the_updates_question_comes_up_discards_nothing() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+    use iced::mouse::{Button, Event as Mouse};
+    use iced::Event;
+    let (library, id, _dir) = seeded(1);
+    let (mut app, _quits) = counting_quits(library, &id);
+    let fake = updates_waiting_on(false, Default::default());
+    app.set_self_update(fake.updater.clone());
+    type_lyrics(&mut app, "First line");
+    assert!(fake.updater.start(&release(Some(&image()))));
+    until_the_update_waits(&mut app);
+    assert_eq!(app.dialogs(), 1, "asked, by itself");
+    let discard = ui(&app).find("Discard").expect("its Discard").bounds();
+    let click = [
+        Event::Mouse(Mouse::ButtonPressed(Button::Left)),
+        Event::Mouse(Mouse::ButtonReleased(Button::Left)),
+    ];
+    // Whether a click on Discard is taken, `after` milliseconds from when a
+    // frame that drew the card clearly was first on screen (as the next
+    // began), its frames a 60th of a second apart; the last click long ago.
+    let t0 = std::time::Instant::now();
+    let mut discards = |after: u32| {
+        confirm_dialog::testing::opened_by_a_click(
+            iced::Point::new(5.0, 100.0),
+            t0 - std::time::Duration::from_secs(10),
+        );
+        let mut window = Frames::new(SIZE);
+        window.point_at(discard.center());
+        let frame = |k: u32| t0 + 16 * k * MS;
+        let mut noticed = None;
+        for k in 1..80 {
+            // Frame `k` drawn at the time of frame `k - 2`.
+            let _ = app.update(app::Message::Frame(frame(k.max(2) - 2)));
+            let card = app.dialog_fade().expect("a dialog").card;
+            if card >= confirm_dialog::SHOWN_FROM {
+                noticed.get_or_insert(frame(k + 1));
+            }
+            let clicked = noticed.map(|noticed| noticed + after * MS);
+            // It comes before the next frame begins.
+            let due = clicked.filter(|clicked| *clicked < frame(k + 1));
+            let events: &[Event] = if due.is_some() { &click } else { &[] };
+            let (messages, _) = handled_at(due.unwrap_or(frame(k)), || {
+                window.pass(app.view(), events, frame(k))
+            });
+            if due.is_some() {
+                return !messages.is_empty();
+            }
+        }
+        unreachable!()
+    };
+    for after in [0, 50, 100, 150, 200, 250, 299] {
+        assert!(!discards(after), "{after} ms after it was clearly there");
+    }
+    // Two frames on, as any press waits for those from before a frame.
+    assert!(discards(340), "once it was read");
+    fake.updater.cancel();
+    fake.settle();
+}
+
 // A quit asked over the update's question is what the answer is about: the
 // app goes, the update with it.
 #[test]

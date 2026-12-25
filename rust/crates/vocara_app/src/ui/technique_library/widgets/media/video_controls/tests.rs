@@ -722,11 +722,29 @@ fn two_taps_within_a_double_clicks_interval_toggle_fullscreen() {
     window.frame(view(p), &tap, t + 2_100 * MS);
     let (_, sent) = window.frame_messages(view(p), &tap, t + 2_300 * MS);
     assert!(sent.contains(&Command::ToggleFullscreen), "{sent:?}");
-    // Two along it seek twice.
-    window.frame(view(p), &tap, t + 2_900 * MS);
-    window.point_at(on_seek_bar(0.8));
-    let (_, sent) = window.frame_messages(view(p), &tap, t + 3_100 * MS);
-    assert!(!sent.contains(&Command::ToggleFullscreen), "{sent:?}");
+    // Two along it seek twice, however near each other.
+    let bar = on_seek_bar(0.5);
+    for (n, on) in [7.0, 12.0, 23.0, 100.0].into_iter().enumerate() {
+        let at = t + (3_000 + 1_000 * n as u32) * MS;
+        window.point_at(bar);
+        window.frame(view(p), &tap, at);
+        window.point_at(Point::new(bar.x + on, bar.y));
+        let (_, sent) = window.frame_messages(view(p), &tap, at + 200 * MS);
+        assert!(
+            matches!(sent[..], [Command::Seek(_)]),
+            "{on} px on: {sent:?}"
+        );
+    }
+    // A click on it, then a drag from there, is that drag.
+    window.point_at(bar);
+    window.frame(view(p), &tap, t + 7_000 * MS);
+    window.frame(view(p), &[press()], t + 7_100 * MS);
+    window.point_at(Point::new(bar.x + 5.0, bar.y));
+    window.frame(view(p), &[], t + 7_120 * MS);
+    window.frame(view(p), &[release()], t + 7_140 * MS);
+    let (_, sent) = window.frame_messages(view(p), &[], t + 7_160 * MS);
+    assert_eq!(sent, [], "dragged");
+    let t = t + 5_000 * MS;
     window.point_at(PLAY);
     window.frame(view(p), &[], t + 4_000 * MS);
     window.frame(view(p), &tap, t + 4_100 * MS);
@@ -772,16 +790,19 @@ fn a_scrolled_page_moves_the_controls_and_their_taps_with_it() {
 }
 
 #[test]
-fn a_tap_within_a_double_clicks_interval_of_their_creation_toggles_fullscreen() {
-    // `last` starts as the controls are made: a double click whose first
-    // click started the video lands its second on them.
+fn one_tap_on_controls_just_come_up_leaves_the_video_as_it_is() {
+    // The time they came up counted as a first tap: one click on a video
+    // just opened made it fullscreen.
     let p = halfway();
     let mut window = Frames::new(WINDOW);
     window.point_at(MIDDLE);
     let t0 = Instant::now();
     window.frame(view(p), &[], t0);
-    let (_, sent) = window.frame_messages(view(p), &[press(), release()], t0 + 450 * MS);
-    assert_eq!(sent, vec![Command::ToggleFullscreen]);
+    let tap = [press(), release()];
+    let (_, sent) = window.frame_messages(view(p), &tap, t0 + 100 * MS);
+    assert_eq!(sent, []);
+    let (_, sent) = window.frame_messages(view(p), &tap, t0 + 450 * MS);
+    assert_eq!(sent, vec![Command::ToggleFullscreen], "the second");
 }
 
 #[test]

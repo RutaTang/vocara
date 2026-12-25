@@ -215,6 +215,7 @@ fn it_takes_no_click_while_it_settles() {
         [
             RedrawRequest::NextFrame,
             RedrawRequest::NextFrame,
+            RedrawRequest::NextFrame,
             RedrawRequest::At(t0 + settle),
             RedrawRequest::NextFrame,
             RedrawRequest::Wait,
