@@ -529,11 +529,10 @@ impl SongPracticeDetailViewModel {
     /// Applies text saved from the editor: parsed as `.lrc` when the WHOLE
     /// text reads as an LRC document (so pasting LRC just works), otherwise
     /// as plain text (keeping times). The whole-document test matters here
-    /// and not on the import path: `parse_lrc` drops untimed lines by
-    /// design, so routing on a single stray `[04:33]` would delete every
-    /// other line the user typed. Answers whether it persisted — a failed
-    /// write reverts the model to what's on disk, so the editor must stay
-    /// open on false or the draft is lost.
+    /// and not on the import path: a single stray `[04:33]` in words the
+    /// user typed is part of them, not the time of its line. Answers whether
+    /// it persisted — a failed write reverts the model to what's on disk, so
+    /// the editor must stay open on false or the draft is lost.
     pub fn apply_edited_lyrics(&mut self, text: &str) -> Started {
         let call = self.next_call();
         if lyrics_file::is_lrc(text) {
