@@ -1010,6 +1010,8 @@ fn a_menu_row_ends_in_an_ellipsis_exactly_when_a_dialog_follows() {
         // The original's lane, not the (missing) accompaniment's.
         h.send(Message::SetPlayReference(true));
         h.settle();
+        // Where the take can be split, whose row is greyed elsewhere.
+        h.at_ms(h.track("t1").end_ms().unsigned_abs() / 2);
         h
     };
     let row = |track_id: &str, message: track_row::Message| Message::Row {
