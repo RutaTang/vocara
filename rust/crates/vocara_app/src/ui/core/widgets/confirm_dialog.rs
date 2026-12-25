@@ -2440,13 +2440,17 @@ mod tests {
         let from_release = clicked_after(&state, delete, t0 + ms(170), &[t0 + ms(150) + settle]);
         assert_eq!(from_release, [], "timed from the release");
         // Opened on its press (still held as it came up), let go two
-        // seconds after: for an interval from the release, until the frame
-        // after the one at its end.
-        let end = t0 + ms(2000) + settle;
-        for (frames, answer) in [
-            ([end - ms(1), end], vec![]),
-            ([end, end + ms(1)], vec![Message::Confirm]),
+        // seconds after: for an interval from the release, or the pause a
+        // red button waits for, until the frame after the one at its end.
+        let harmless = harmless();
+        for (state, wait, late, answer) in [
+            (&harmless, settle, 0, vec![]),
+            (&harmless, settle, 1, vec![Message::Confirm]),
+            (&state, last_press::RUN_PAUSE, 0, vec![]),
+            (&state, last_press::RUN_PAUSE, 1, vec![Message::Confirm]),
         ] {
+            let end = t0 + ms(2000) + wait;
+            let frames = [end + ms(late) - ms(1), end + ms(late)];
             last_press::forget();
             testing::pressed(delete, t0);
             let mut ui = iced_test::simulator(track(state.view()));
@@ -2570,8 +2574,8 @@ mod tests {
     /// Somebody who clicks a button in a dialog steadily gets an answer in
     /// by the third click, at any pace of 400 ms or more, however long each
     /// is held, and at any double-click speed: whether a click opened the
-    /// dialog there (on a red button, a pace of a second), or it came up on
-    /// its own a moment before the first.
+    /// dialog there (on a red button, a second's pause between them), or it
+    /// came up on its own a moment before the first.
     /// Each click it kept put it off by a whole interval once, and one a
     /// second never answered at the slowest; and in a window with nothing
     /// else to draw it was deaf everywhere, to Return as well: the frame it
@@ -2588,7 +2592,7 @@ mod tests {
                 for apart in [400, 450, 500, 600, 800, 1000, 1250, 1500].map(ms) {
                     // A press handled late may have come two frames before.
                     let late = if timed { ms(0) } else { draw * 2 + ms(32) };
-                    let waited_out = apart < last_press::RUN_PAUSE + late;
+                    let waited_out = |held| apart < held + last_press::RUN_PAUSE + late;
                     // The first click on it: the opening click's pace, or
                     // that long after it came up.
                     let firsts = [(true, apart - ms(90))]
@@ -2597,7 +2601,7 @@ mod tests {
                     for ((opened, first), held) in
                         firsts.flat_map(|first| [60, 150].map(|held| (first, ms(held))))
                     {
-                        let state = if opened && waited_out {
+                        let state = if opened && waited_out(held) {
                             &harmless
                         } else {
                             &red
@@ -2678,7 +2682,7 @@ mod tests {
                         // the time there is.
                         let late = if timed { ms(0) } else { draw * 2 };
                         let pause = if opened {
-                            last_press::RUN_PAUSE + ms(40)
+                            held + last_press::RUN_PAUSE + ms(40)
                         } else {
                             ms(400)
                         };
@@ -2729,8 +2733,8 @@ mod tests {
                     // lets it, however short the run.
                     let settled = t0 + settle() + ms(40) + late;
                     let (mut window, last) = run();
-                    let paused =
-                        window.click(settled.max(last + last_press::RUN_PAUSE + ms(40) + late));
+                    let paused = window
+                        .click(settled.max(last + ms(40) + last_press::RUN_PAUSE + ms(40) + late));
                     assert_eq!(paused, [Message::Confirm], "a pause, {case}");
                     let (mut window, last) = run();
                     window.point_at(other);
@@ -2747,6 +2751,42 @@ mod tests {
                     assert_eq!(back, [Message::Confirm], "away and back, {case}");
                 }
             });
+        }
+    }
+
+    /// A click of the run beside the red button, held until long after the
+    /// others would have ended it, is a pause from its end as well: the
+    /// button asks for the frames by which the run is over, drawn for nothing
+    /// else, and takes the click after them.
+    #[test]
+    fn a_red_button_takes_a_click_once_one_held_beside_it_is_long_over() {
+        let ms = Duration::from_millis;
+        let state = DialogState::new(ConfirmDialog::new("Delete?"));
+        let delete = iced_test::simulator(state.view())
+            .find("Delete")
+            .expect("Delete")
+            .bounds();
+        // Off the button, 12 past its label, and on it.
+        let on = Point::new(delete.x + delete.width + 6.0, delete.center_y());
+        let beside = on + Vector::new(12.0, 0.0);
+        let t0 = iced::time::Instant::now();
+        for timed in [true, false] {
+            let mut window = live(&state, beside, t0, true);
+            window.timed = timed;
+            assert_eq!(window.click_held(t0 + ms(850), ms(1400)), []);
+            window.point_at(on);
+            let moved = Event::Mouse(iced::mouse::Event::CursorMoved { position: on });
+            assert_eq!(window.send(&[moved], t0 + ms(2300)), []);
+            assert_eq!(window.click(t0 + ms(2900)), [], "timed: {timed}");
+            let paused = t0 + ms(2960) + last_press::RUN_PAUSE + ms(40);
+            assert_eq!(window.click(paused), [Message::Confirm], "timed: {timed}");
+            // With no click between.
+            let mut window = live(&state, beside, t0, true);
+            window.timed = timed;
+            assert_eq!(window.click_held(t0 + ms(850), ms(1400)), []);
+            window.point_at(on);
+            let paused = t0 + ms(2250) + last_press::RUN_PAUSE + ms(40);
+            assert_eq!(window.click(paused), [Message::Confirm], "timed: {timed}");
         }
     }
 
@@ -2817,14 +2857,20 @@ mod tests {
         // when a click came.
         for (timed, most) in [(true, 2), (false, 4)] {
             for (opened, busy) in [(true, true), (true, false), (false, true), (false, false)] {
-                // Nor does it tell there that they are a second apart, which
+                // Nor does it tell there that they are a pause apart, which
                 // is no run a red button waits out.
                 let state = if opened && !timed { &harmless } else { &red };
+                // Each held for 60 ms.
+                let apart = if opened && timed {
+                    ms(60) + last_press::RUN_PAUSE
+                } else {
+                    ms(1000)
+                };
                 for first in (0..1000).step_by(25).map(ms) {
                     let mut window = live(state, delete, t0, opened);
                     (window.draw, window.timed, window.busy) = (ms(400), timed, busy);
                     let clicks = (0..10u32)
-                        .find(|n| !window.click(t0 + first + ms(1000) * *n).is_empty())
+                        .find(|n| !window.click(t0 + first + apart * *n).is_empty())
                         .map(|n| n + 1);
                     assert!(
                         clicks.is_some_and(|clicks| clicks <= most),
@@ -3119,7 +3165,7 @@ mod tests {
         panel_closed();
         let first = t0 + ms(20);
         assert_eq!(
-            testing::frames_ask(state.view(), &testing::first_frames(first)),
+            testing::frames_ask(track(state.view()), &testing::first_frames(first)),
             [
                 RedrawRequest::NextFrame,
                 RedrawRequest::NextFrame,

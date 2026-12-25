@@ -1,14 +1,16 @@
 //! Runs of clicks on one spot, on each thing that asks before it deletes, in
 //! a window where the question's red Delete comes up right there: however
-//! slow, up to the pause that ends a run (`last_press`), they delete nothing.
-//! And that a click which is meant still is one.
+//! slow, up to the pause that ends a run (`last_press`), however long each is
+//! held, and however late a busy app takes them in, they delete nothing. And
+//! that a click which is meant still is one. Each both where the platform
+//! tells when a button went down (macOS) and where it does not.
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
 
 use iced::advanced::widget::operation::black_box;
 use iced::mouse::{self, Button};
-use iced::{Event, Point, Rectangle, Vector};
+use iced::{window, Event, Point, Rectangle, Vector};
 use iced_test::selector::{Candidate, Selector};
 use iced_test::Simulator;
 use vocara_model::models::audio_track::{AudioTrack, AudioTrackKind};
@@ -23,7 +25,7 @@ use super::*;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::font;
 use crate::ui::core::widgets::animated::testing::{move_to, Frames, MS};
-use crate::ui::core::widgets::last_press::{self, RUN_PAUSE};
+use crate::ui::core::widgets::last_press::{self, pressed, RUN_PAUSE};
 use crate::ui::core::widgets::pan_zoom::testing::handled_at;
 use crate::ui::home::testing::run_task;
 use crate::ui::song_practice_detail::widgets::song_practice_detail_screen::DELETE_INTERPRETATION;
@@ -34,8 +36,25 @@ use crate::ui::song_practice_detail::widgets::track_context_menu::{
 /// A window to line a menu's row up in, wide enough for lanes under it.
 const WIDTH: f32 = 1200.0;
 
-/// The gaps between the clicks of a run, in milliseconds.
-const PACES: [u32; 8] = [60, 200, 360, 380, 400, 500, 700, 950];
+/// How long each click of a run is held, and let go before the next, in
+/// milliseconds.
+const PACES: [(u32, u32); 12] = [
+    (40, 20),
+    (40, 160),
+    (40, 320),
+    (40, 340),
+    (40, 360),
+    (40, 460),
+    (40, 660),
+    (40, 910),
+    (40, 960),
+    (600, 400),
+    (700, 300),
+    (900, 950),
+];
+
+/// Whether the platform tells when a button went down.
+const TOLD: [bool; 2] = [true, false];
 
 /// Runs `task` and everything it leads to.
 fn settle(app: &mut App, task: Task<Message>) {
@@ -111,10 +130,12 @@ struct Screen {
     pointer: Point,
     /// When it was last drawn.
     now: Instant,
+    /// Whether the platform tells it when a button went down.
+    told: bool,
 }
 
 impl Screen {
-    fn new(app: App, size: Size) -> Self {
+    fn new(app: App, size: Size, told: bool) -> Self {
         // One that has had no press.
         last_press::forget();
         let mut screen = Self {
@@ -123,22 +144,72 @@ impl Screen {
             window: Frames::new(size),
             pointer: Point::ORIGIN,
             now: Instant::now(),
+            told,
         };
         screen.feed_in(&[], screen.now);
         screen
     }
 
-    /// Draws a frame at `at`, then hands in `events`: the app has what comes
-    /// of them.
+    /// Draws a frame at `at`, then hands in `events`, which come then: the
+    /// app has what comes of them.
     fn feed_in(&mut self, events: &[Event], at: Instant) {
-        let messages = handled_at(at, || {
-            let (messages, held) = self.window.pass(self.app.view(), events, at);
-            assert!(held.is_empty(), "one at a time");
-            messages
-        });
+        let events = events.iter().map(|event| (event.clone(), at)).collect();
+        let held = self.turn(events, at);
+        assert!(held.is_empty(), "one at a time");
+    }
+
+    /// Draws a frame at `at`, then hands in `events`, each with when it came,
+    /// as far as the view takes them before it is built anew: the app has
+    /// what comes of them. Those that wait for the next.
+    fn turn(&mut self, events: Vec<(Event, Instant)>, at: Instant) -> Vec<(Event, Instant)> {
+        let came: Vec<Instant> = events.iter().map(|(_, came)| *came).collect();
+        // A button's event is timed by the platform, or as it is handled, as
+        // any other is.
+        let told = self.told && events.iter().any(|(event, _)| pressed(event).is_some());
+        let events = events
+            .into_iter()
+            .map(|(event, came)| (event, told.then_some(came)))
+            .collect();
+        let pass = || self.window.pass_told(self.app.view(), events, at);
+        let (messages, held) = if told { pass() } else { handled_at(at, pass) };
         self.now = at;
         if !messages.is_empty() {
             feed(&mut self.app, messages);
+        }
+        let waits = came.len() - held.len();
+        let held = held.into_iter().map(|(event, _)| event);
+        held.zip(came.into_iter().skip(waits)).collect()
+    }
+
+    /// Clicks at `to`, where the pointer is, at `first` and then at `pace`
+    /// ([`PACES`]), `clicks` in all, the app busy from before the first for
+    /// `busy`: it draws a frame, then has what came meanwhile.
+    fn clicks_while_busy(
+        &mut self,
+        to: Point,
+        first: Instant,
+        (held, gap): (u32, u32),
+        clicks: u32,
+        busy: Duration,
+    ) {
+        self.move_to(to, first - MS);
+        let mut coming: VecDeque<(Event, Instant)> = (0..clicks)
+            .flat_map(|n| {
+                let down = first + n * (held + gap) * MS;
+                [
+                    (mouse::Event::ButtonPressed(Button::Left), down),
+                    (mouse::Event::ButtonReleased(Button::Left), down + held * MS),
+                ]
+            })
+            .map(|(event, at)| (Event::Mouse(event), at))
+            .collect();
+        let (mut waits, mut now) = (Vec::new(), first + busy);
+        while !(coming.is_empty() && waits.is_empty()) {
+            while coming.front().is_some_and(|(_, at)| *at <= now) {
+                waits.extend(coming.pop_front());
+            }
+            waits = self.turn(waits, now);
+            now += 16 * MS;
         }
     }
 
@@ -155,18 +226,29 @@ impl Screen {
         }
     }
 
-    /// Moves the pointer to `to`, if it is not there, and clicks `button` at
-    /// `at`, held 40 ms.
-    fn click_with(&mut self, button: Button, to: Point, at: Instant) {
+    /// Moves the pointer to `to` at `at`, if it is not there.
+    fn move_to(&mut self, to: Point, at: Instant) {
         self.drawn(at);
         if self.pointer != to {
             self.pointer = to;
             self.window.point_at(to);
-            self.feed_in(&[move_to(to)], at - MS);
+            self.feed_in(&[move_to(to)], at);
         }
+    }
+
+    /// Clicks `button` at `to` at `at`, held for `held` ms.
+    fn click_held(&mut self, button: Button, to: Point, at: Instant, held: u32) {
+        self.move_to(to, at - MS);
         self.feed_in(&[Event::Mouse(mouse::Event::ButtonPressed(button))], at);
+        let up = at + held * MS;
+        self.drawn(up);
         let released = Event::Mouse(mouse::Event::ButtonReleased(button));
-        self.feed_in(&[released], at + 40 * MS);
+        self.feed_in(&[released], up);
+    }
+
+    /// [`Screen::click_held`] for 40 ms.
+    fn click_with(&mut self, button: Button, to: Point, at: Instant) {
+        self.click_held(button, to, at, 40);
     }
 
     fn click(&mut self, to: Point, at: Instant) {
@@ -232,23 +314,31 @@ fn runs(
     at: Point,
     ready: impl Fn(&mut Screen, Instant) -> Instant,
 ) {
-    for apart in PACES {
+    for (told, (held, gap)) in paces() {
+        let pace = format!("held {held} ms, then let go for {gap}, told: {told}");
         let Opened { app, left } = open();
         let all_of_it = left();
-        let mut screen = Screen::new(app, size);
+        let mut screen = Screen::new(app, size, told);
         let now = screen.now + 16 * MS;
         let first = ready(&mut screen, now);
         let mut last = first;
         for n in 0..8 {
-            last = first + n * apart * MS;
-            screen.click(at, last);
+            last = first + n * (held + gap) * MS;
+            screen.click_held(Button::Left, at, last, held);
             let after = (screen.app.dialogs(), left());
-            assert_eq!(after, (1, all_of_it), "click {}, {apart} ms apart", n + 1);
+            assert_eq!(after, (1, all_of_it), "click {}, {pace}", n + 1);
         }
-        screen.click(at, last + RUN_PAUSE + 40 * MS);
+        screen.click(at, last + held * MS + RUN_PAUSE + 40 * MS);
         let after = (screen.app.dialogs(), left());
-        assert_eq!(after, (0, all_of_it - 1), "after a pause, {apart} ms apart");
+        assert_eq!(after, (0, all_of_it - 1), "after a pause, {pace}");
     }
+}
+
+/// Each of [`PACES`], where the platform tells when a button went down and
+/// where it does not.
+fn paces() -> impl Iterator<Item = (bool, (u32, u32))> {
+    TOLD.into_iter()
+        .flat_map(|told| PACES.map(|pace| (told, pace)))
 }
 
 fn day() -> DateTime {
@@ -301,7 +391,7 @@ fn techniques(start: impl Fn(&str) -> String) -> Opened {
 fn delete_of(mut app: App, label: &str) -> Rectangle {
     let size = Size::new(1280.0, 800.0);
     let at = all(&app, size, label)[0].center();
-    let mut screen = Screen::new(app, size);
+    let mut screen = Screen::new(app, size, true);
     screen.click(at, screen.now + 16 * MS);
     app = screen.app;
     assert_eq!(app.dialogs(), 1);
@@ -311,14 +401,20 @@ fn delete_of(mut app: App, label: &str) -> Rectangle {
 /// Runs of clicks on a card's trash.
 fn runs_on_a_trash(open: fn() -> Opened) {
     let delete = delete_of(open().app, &trash());
+    let (size, at) = over_a_trash(open, delete);
+    runs(open, size, at, |_, now| now);
+}
+
+/// The window in which a card's trash lies under its question's Delete, at
+/// `delete` ([`delete_of`]), and where it does.
+fn over_a_trash(open: fn() -> Opened, delete: Rectangle) -> (Size, Point) {
     let app = open().app;
-    let (size, at) = lined_up(delete, |size| {
+    lined_up(delete, |size| {
         all(&app, size, &trash())
             .iter()
             .map(Rectangle::center)
             .collect()
-    });
-    runs(open, size, at, |_, now| now);
+    })
 }
 
 /// Clicks on a practice's trash 0.4 s apart or more, in a window where the
@@ -327,6 +423,63 @@ fn runs_on_a_trash(open: fn() -> Opened) {
 #[test]
 fn no_run_of_clicks_on_a_cards_trash_deletes_the_practice() {
     runs_on_a_trash(home);
+}
+
+/// Clicks on a trash while the app is busy for a second or more, handed in
+/// once it no longer is, a frame each: where the platform tells when they
+/// came down, they were a run each, and one deleted the practice.
+#[test]
+fn no_run_of_clicks_that_waited_for_the_app_deletes_the_practice() {
+    let (size, at) = over_a_trash(home, delete_of(home().app, &trash()));
+    for told in TOLD {
+        for busy in [500, 1000, 1100, 1500, 2500].map(|ms| ms * MS) {
+            for pace in [(40, 330), (40, 360), (40, 460), (40, 660), (40, 910)] {
+                let Opened { app, left } = home();
+                let mut screen = Screen::new(app, size, told);
+                let first = screen.now + 1000 * MS;
+                screen.clicks_while_busy(at, first, pace, 12, busy);
+                let after = (screen.app.dialogs(), left());
+                assert_eq!(after, (1, 16), "{pace:?} ms, busy {busy:?}, told: {told}");
+            }
+        }
+    }
+}
+
+/// The first of a run held on, however long the rest take; and the window
+/// losing its focus and getting it back within one. Neither is a pause.
+#[test]
+fn no_run_of_clicks_held_long_or_broken_by_the_focus_deletes_the_practice() {
+    let (size, at) = over_a_trash(home, delete_of(home().app, &trash()));
+    for told in TOLD {
+        for (held, gap, flickers) in [
+            (600, 400, false),
+            (1000, 500, false),
+            (2000, 300, false),
+            (40, 360, true),
+            (40, 460, true),
+            (40, 660, true),
+            (40, 860, true),
+        ] {
+            let case = format!("held {held}, then {gap}, told: {told}");
+            let Opened { app, left } = home();
+            let mut screen = Screen::new(app, size, told);
+            let first = screen.now + 16 * MS;
+            screen.click_held(Button::Left, at, first, held);
+            let up = first + held * MS;
+            if flickers {
+                let back = up + gap / 2 * MS;
+                screen.drawn(back);
+                for event in [window::Event::Unfocused, window::Event::Focused] {
+                    screen.feed_in(&[Event::Window(event)], back);
+                }
+            }
+            for n in 0..6 {
+                screen.click(at, up + (gap + n * (40 + gap)) * MS);
+                let after = (screen.app.dialogs(), left());
+                assert_eq!(after, (1, 16), "click {}, {case}", n + 2);
+            }
+        }
+    }
 }
 
 #[test]
@@ -339,9 +492,10 @@ fn no_run_of_clicks_on_a_techniques_trash_deletes_it() {
 #[test]
 fn no_run_of_clicks_on_save_asks_to_delete_the_technique() {
     let size = Size::new(WIDTH, 800.0);
-    for apart in PACES {
+    for (told, (held, gap)) in paces() {
+        let pace = format!("held {held} ms, then let go for {gap}, told: {told}");
         let Opened { app, left } = techniques(crate::router::technique_detail);
-        let mut screen = Screen::new(app, size);
+        let mut screen = Screen::new(app, size, told);
         let now = screen.now;
         let edit = screen.all("Edit")[0].center();
         screen.click(edit, now + 16 * MS);
@@ -349,13 +503,13 @@ fn no_run_of_clicks_on_save_asks_to_delete_the_technique() {
         let first = now + 2000 * MS;
         let mut last = first;
         for n in 0..8 {
-            last = first + n * apart * MS;
-            screen.click(save, last);
+            last = first + n * (held + gap) * MS;
+            screen.click_held(Button::Left, save, last, held);
             assert!(!screen.all("Edit").is_empty(), "saved");
-            assert_eq!(screen.app.dialogs(), 0, "click {}, {apart} ms", n + 1);
+            assert_eq!(screen.app.dialogs(), 0, "click {}, {pace}", n + 1);
         }
-        screen.click(save, last + RUN_PAUSE + 40 * MS);
-        assert_eq!(screen.app.dialogs(), 1, "after a pause, {apart} ms apart");
+        screen.click(save, last + held * MS + RUN_PAUSE + 40 * MS);
+        assert_eq!(screen.app.dialogs(), 1, "after a pause, {pace}");
         assert_eq!(left(), 30);
     }
 }
@@ -424,7 +578,7 @@ fn runs_on_a_menus(label: &str, open: impl Fn() -> Opened) {
     // Where the row comes up against the right click, and the question's
     // Delete against the window's centre.
     let menu = |size: Size, at: Point| {
-        let mut screen = Screen::new(open().app, size);
+        let mut screen = Screen::new(open().app, size, true);
         screen.click_with(Button::Right, at, screen.now + 16 * MS);
         let row = screen.all(label).last().map(Rectangle::center);
         row.map(|row| (screen, row))
@@ -490,7 +644,7 @@ fn no_run_of_clicks_on_delete_interpretation_deletes_it() {
         screen.click(trigger, now);
         now + 700 * MS
     };
-    let mut screen = Screen::new(open().app, Size::new(WIDTH, 900.0));
+    let mut screen = Screen::new(open().app, Size::new(WIDTH, 900.0), true);
     let now = screen.now + 16 * MS;
     let then = menu(&mut screen, now);
     let shown = |size: Size| -> Vec<Point> {
@@ -499,7 +653,7 @@ fn no_run_of_clicks_on_delete_interpretation_deletes_it() {
     };
     let row = shown(screen.size)[0];
     let delete = {
-        let mut screen = Screen::new(open().app, screen.size);
+        let mut screen = Screen::new(open().app, screen.size, true);
         let _ = menu(&mut screen, now);
         screen.click(row, then);
         assert_eq!(screen.app.dialogs(), 1);
@@ -515,13 +669,16 @@ fn no_run_of_clicks_on_delete_interpretation_deletes_it() {
 #[test]
 fn practices_deleted_one_after_another_all_go() {
     let size = Size::new(1280.0, 800.0);
-    for apart in [500, 600].map(|ms| ms * MS) {
+    for (told, apart) in TOLD
+        .into_iter()
+        .flat_map(|told| [500, 600].map(|ms| (told, ms * MS)))
+    {
         let Opened { app, left } = home();
         let trash = all(&app, size, &trash())[0].center();
         let delete = delete_of(home().app, &self::trash()).center()
             + Vector::new(size.width / 2.0, size.height / 2.0);
         assert!(trash.distance(delete) > 100.0);
-        let mut screen = Screen::new(app, size);
+        let mut screen = Screen::new(app, size, told);
         let mut at = screen.now;
         for n in 1..=3 {
             for spot in [trash, delete] {

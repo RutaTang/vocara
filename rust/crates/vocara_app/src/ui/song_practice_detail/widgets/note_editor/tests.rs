@@ -272,7 +272,7 @@ fn its_delete_takes_no_click_of_the_run_that_opened_it() {
                 n + 1
             );
         }
-        let took = window.click(last + last_press::RUN_PAUSE + ms(40));
+        let took = window.click(last + ms(60) + last_press::RUN_PAUSE + ms(40));
         assert!(matches!(took[..], [Message::Delete]), "{apart:?}: {took:?}");
     }
 }

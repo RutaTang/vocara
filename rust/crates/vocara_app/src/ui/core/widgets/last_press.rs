@@ -13,15 +13,15 @@
 //! (the technique page's trash, where Save was; the note editor's Delete).
 //! Where a click brought it up under the pointer, or closed the dialog it
 //! lay under, it takes no press for as long as the run of clicks there goes
-//! on ([`run`]): each within [`RUN_PAUSE`] of the press before, the pointer
-//! never [`DRIFT_SLOP`] from it (a finger's next tap within
-//! [`DOUBLE_TAP_SLOP`]). A press it keeps goes on with the run. After a
-//! pause that long, or once the pointer has gone elsewhere (and come back),
-//! it takes a click as anything else does, and so it does at once where a
-//! key brought it up. The rule for a double click let slower runs through:
-//! clicks 0.4 s apart on a card's trash, in a window where the dialog's
-//! Delete came up right over it, deleted the practice for good by the
-//! third. What only says no (Cancel) answers such a run as ever.
+//! on ([`run_goes_on`]): each less than [`RUN_PAUSE`] after the one before
+//! was let go, the pointer never [`DRIFT_SLOP`] from it (a finger's next tap
+//! within [`DOUBLE_TAP_SLOP`]). A press it keeps goes on with the run. After
+//! a pause that long, or once the pointer has gone elsewhere (and come
+//! back), it takes a click as anything else does, and so it does at once
+//! where a key brought it up. The rule for a double click let slower runs
+//! through: clicks 0.4 s apart on a card's trash, in a window where the
+//! dialog's Delete came up right over it, deleted the practice for good by
+//! the third. What only says no (Cancel) answers such a run as ever.
 //!
 //! A click on a native panel over the window (an open panel's "Open") is
 //! one the window never sees, but its double click's second press comes
@@ -29,7 +29,10 @@
 //! choice opened may be up by then (the lyrics import's "Replace the
 //! current lyrics?"). The panel took the window's focus and gives it back
 //! as it goes, so the window getting its focus back stands for such a
-//! click, at no place the window knows.
+//! click, at no place the window knows. What else took the focus and gave it
+//! back (a notice of another app) ends no run of clicks: one goes on with
+//! the last the window saw, if it is near that and soon enough after it, as
+//! with the panel's.
 //!
 //! The app's root (`held_modifiers::track`) takes each event in before
 //! anything else has it, an overlay's too (a menu item's, whose click
@@ -150,29 +153,37 @@ fn near(press: Option<Point>, finger: bool, at: Option<Point>) -> bool {
 }
 
 /// The pause that ends a run of clicks on one spot, for what destroys (see
-/// the module docs): from press to press, as the pace of clicking is.
-/// Longer than anybody leaves between two clicks who clicks on because
-/// nothing seems to happen.
+/// the module docs): from when one is let go to the next press, however long
+/// each is held. Longer than anybody leaves between two clicks who clicks on
+/// because nothing seems to happen.
 pub const RUN_PAUSE: Duration = Duration::from_millis(1000);
 
 /// A run of clicks on one spot, for what destroys (see the module docs).
 #[derive(Debug, Clone, Copy)]
 struct Run {
-    /// Which run this is: its first click's serial.
-    serial: u64,
-    /// When its last press came down.
-    at: Instant,
-    /// Where: for a click the window never saw, where the pointer is first
-    /// seen after it.
+    /// Its first click's serial: what came up after that one came up in it.
+    first: u64,
+    /// The button or finger that made its last press.
+    by: Option<Pointer>,
+    /// When that was let go, once it was.
+    ended: Option<Instant>,
+    /// Where it came down: for a click the window never saw, where the
+    /// pointer is first seen after it.
     spot: Option<Point>,
     /// Whether that was a finger's.
     finger: bool,
 }
 
 impl Run {
-    /// When it is over if no press comes.
-    fn ends(&self) -> Instant {
-        self.at + RUN_PAUSE
+    /// When it is over if no press comes: not while its last is held.
+    fn ends(&self) -> Option<Instant> {
+        self.ended.map(|ended| ended + RUN_PAUSE)
+    }
+
+    /// Takes in where the pointer went, a finger if it is `finger`: whether
+    /// it goes on, that being near its spot.
+    fn stays(&mut self, to: Point, finger: bool) -> bool {
+        self.finger != finger || near(Some(*self.spot.get_or_insert(to)), finger, Some(to))
     }
 }
 
@@ -187,9 +198,11 @@ struct Seen {
     clicks: u64,
     /// Whether the window has lost its focus and not had it back.
     unfocused: bool,
-    /// The run its last click is of, until the pointer leaves its spot.
+    /// The run its last press is of, until the pointer leaves its spot.
     run: Option<Run>,
-    /// Which run last closed a dialog ([`uncovered`]).
+    /// The one that a click on a panel over the window began since.
+    panel: Option<Run>,
+    /// The click that last closed a dialog ([`uncovered`]).
     uncovered: Option<u64>,
     /// When the last frame began, and the one before.
     frame: Option<Instant>,
@@ -197,22 +210,31 @@ struct Seen {
 }
 
 impl Seen {
-    /// The run of clicks that goes on: a press now, the pointer where it is,
-    /// may still be one of it. A press comes after the frame before the last
+    /// Whether `run` goes on: a press now, the pointer where it is, may
+    /// still be one of it. A press comes after the frame before the last
     /// began ([`Settle`]), so one after a frame that began once the run was
     /// over is none.
-    fn run(&self) -> Option<Run> {
-        self.run
-            .filter(|run| self.before.is_none_or(|before| before < run.ends()))
+    fn goes_on(&self, run: &Run) -> bool {
+        let over = |ends| self.before.is_some_and(|before| before >= ends);
+        !run.ends().is_some_and(over)
+    }
+
+    /// The runs of clicks that go on ([`Seen::goes_on`]) in which what came
+    /// up after the click `placed` did.
+    fn runs(&self, placed: Option<u64>) -> impl Iterator<Item = Run> + '_ {
+        [self.run, self.panel]
+            .into_iter()
+            .flatten()
+            .filter(|run| self.goes_on(run))
+            .filter(move |run| placed.max(self.uncovered) >= Some(run.first))
     }
 
     /// Takes in where the pointer went, a finger if it is `finger`: away from
     /// the spot of a run, that run is over.
     fn moved(&mut self, to: Point, finger: bool) {
-        if let Some(run) = self.run.as_mut().filter(|run| run.finger == finger) {
-            run.spot.get_or_insert(to);
-            if !near(run.spot, finger, Some(to)) {
-                self.run = None;
+        for run in [&mut self.run, &mut self.panel] {
+            if run.as_mut().is_some_and(|run| !run.stays(to, finger)) {
+                *run = None;
             }
         }
     }
@@ -220,13 +242,21 @@ impl Seen {
     fn click(&mut self, by: Option<Pointer>, position: Option<Point>, released: Option<Instant>) {
         let at = tap_time();
         let finger = matches!(by, Some(Pointer::Finger(_)));
-        // One the window never saw came down on a panel over it, where the
-        // clicks that went before did not.
-        let goes_on = self.run().filter(|run| {
-            // Timed as it was handled, it may have come a slow frame ago.
-            let paused = platform_time().is_some() && at >= run.ends();
-            by.is_some() && !paused && near(run.spot, run.finger, position)
-        });
+        // The runs that this press goes on with. Where the platform tells
+        // when it came down, that says it, however long ago the window took
+        // it in: judged by the frames since, clicks that waited for a stall
+        // of a second to end each began a run of their own, and answered the
+        // dialog that the first had opened.
+        let first = [self.run, self.panel]
+            .into_iter()
+            .flatten()
+            .filter(|run| match platform_time() {
+                Some(at) => run.ends().is_none_or(|ends| at < ends),
+                None => self.goes_on(run),
+            })
+            .filter(|run| near(run.spot, run.finger, position))
+            .map(|run| run.first)
+            .min();
         let follows = self.click.and_then(|last| match last.released {
             // Taken in twice: an overlay it came to did not take it.
             None if last.by == by => last.follows,
@@ -236,12 +266,21 @@ impl Seen {
             _ => None,
         });
         self.clicks += 1;
-        self.run = Some(Run {
-            serial: goes_on.map_or(self.clicks, |run| run.serial),
-            at,
+        let run = |first| Run {
+            first,
+            by,
+            ended: released,
             spot: position,
             finger,
-        });
+        };
+        // One the window never saw came down on a panel over it, where the
+        // clicks before it did not.
+        if by.is_none() {
+            self.panel = Some(run(self.clicks));
+        } else {
+            self.run = Some(run(first.unwrap_or(self.clicks)));
+            self.panel = None;
+        }
         self.click = Some(Click {
             serial: self.clicks,
             at,
@@ -263,6 +302,7 @@ thread_local! {
             clicks: 0,
             unfocused: false,
             run: None,
+            panel: None,
             uncovered: None,
             frame: None,
             before: None,
@@ -273,9 +313,16 @@ thread_local! {
 /// Forgets every press and click taken in: the window has had none (a new
 /// app's). What is taken in is the window's, kept for its thread (the one
 /// the app's updates run on, which has one window), as the widgets that
-/// read it have no other way to the app.
+/// read it have no other way to the app. The next is still another click
+/// than any before ([`Click::serial`]).
 pub fn forget() {
-    SEEN.with(|cell| cell.set(Seen::default()));
+    SEEN.with(|cell| {
+        let clicks = cell.get().clicks;
+        cell.set(Seen {
+            clicks,
+            ..Seen::default()
+        });
+    });
 }
 
 /// The window's last press, if it has had one.
@@ -294,36 +341,47 @@ pub fn last_click() -> Option<Click> {
     SEEN.with(Cell::get).click
 }
 
-/// The run of clicks that what comes up now comes up in, for what destroys
-/// (see the module docs): the one that goes on, unless a key went down since
-/// its last click ended, whose doing it then is.
-pub fn run() -> Option<u64> {
-    let seen = SEEN.with(Cell::get);
-    let keyed = seen.click.is_some_and(|click| click.keyed);
-    seen.run().filter(|_| !keyed).map(|run| run.serial)
+/// The click that what comes up now comes up after, for what destroys (see
+/// the module docs): the window's last, unless a key went down since it
+/// ended, whose doing it then is.
+pub fn placed() -> Option<u64> {
+    let click = last_click().filter(|click| !click.keyed);
+    click.map(|click| click.serial)
 }
 
 /// A dialog goes, and what lay under it comes up as if it were new: for what
-/// destroys there, in the run of clicks that goes on ([`run`]).
+/// destroys there, after the window's last click ([`placed`]).
 pub fn uncovered() {
-    let run = run();
+    let uncovered = placed();
     SEEN.with(|cell| {
         cell.set(Seen {
-            uncovered: run,
+            uncovered,
             ..cell.get()
         });
     });
 }
 
-/// When the run of clicks that goes on is over if no press comes, if what
-/// came up in the run `placed` ([`run`]) came up in that one or was
-/// uncovered in it ([`uncovered`]): until then it takes no press, if it
-/// destroys (see the module docs).
-pub fn run_ends(placed: Option<u64>) -> Option<Instant> {
+/// Whether a run of clicks goes on in which what came up after the click
+/// `placed` ([`placed`]) did, or was uncovered ([`uncovered`]): until it is
+/// over that takes no press, if it destroys (see the module docs).
+pub fn run_goes_on(placed: Option<u64>) -> bool {
+    SEEN.with(Cell::get).runs(placed).next().is_some()
+}
+
+/// The frame that such a run ([`run_goes_on`]) asks for, at `at`: the first
+/// that begins once it is over if no press comes, then the next, by which a
+/// press is none of it. None while its last is held, until that is let go.
+pub fn run_asks(placed: Option<u64>, at: Instant) -> RedrawRequest {
     let seen = SEEN.with(Cell::get);
-    seen.run()
-        .filter(|run| [placed, seen.uncovered].contains(&Some(run.serial)))
-        .map(|run| run.ends())
+    let mut asks = RedrawRequest::Wait;
+    for ends in seen.runs(placed).filter_map(|run| run.ends()) {
+        asks = asks.min(if at < ends {
+            RedrawRequest::At(ends)
+        } else {
+            RedrawRequest::NextFrame
+        });
+    }
+    asks
 }
 
 /// Takes in `event`, the pointer at `cursor`: a press of a button or a
@@ -347,6 +405,9 @@ pub fn saw(event: &Event, cursor: mouse::Cursor) {
             }
             (Some((by, false)), _) => {
                 let now = tap_time();
+                if let Some(run) = seen.run.as_mut().filter(|run| run.by == Some(by)) {
+                    run.ended.get_or_insert(now);
+                }
                 // Since it ended, a key while it was held does not count.
                 if let Some(last) = seen
                     .click
@@ -850,22 +911,32 @@ mod tests {
         Duration::from_millis(n)
     }
 
-    /// The left button pressed at `at` and let go, timed `when` by the
+    /// The left button at `at`, `pressed` or let go, timed `when` by the
     /// platform if it is `told`.
-    fn click(at: Point, when: Instant, told: bool) {
+    fn left(pressed: bool, at: Point, when: Instant, told: bool) {
         use iced_winit::gesture::{arriving, Arrival};
         let cursor = mouse::Cursor::Available(at);
-        let arrival = told.then_some(Arrival {
-            cursor,
-            time: Some(when),
-        });
+        let event = if pressed {
+            mouse::Event::ButtonPressed(mouse::Button::Left)
+        } else {
+            mouse::Event::ButtonReleased(mouse::Button::Left)
+        };
+        let time = told.then_some(when);
+        let arrival = Some(Arrival { cursor, time });
         handled_at(when, || {
-            arriving(arrival, || {
-                for event in [mouse::Event::ButtonPressed, mouse::Event::ButtonReleased] {
-                    saw(&Event::Mouse(event(mouse::Button::Left)), cursor);
-                }
-            });
+            arriving(arrival, || saw(&Event::Mouse(event), cursor));
         });
+    }
+
+    /// Pressed at `at` and let go `held` later ([`left`]).
+    fn click_held(at: Point, when: Instant, held: Duration, told: bool) {
+        left(true, at, when, told);
+        left(false, at, when + held, told);
+    }
+
+    /// [`click_held`], let go at once.
+    fn click(at: Point, when: Instant, told: bool) {
+        click_held(at, when, Duration::ZERO, told);
     }
 
     fn frame(at: Instant) {
@@ -881,46 +952,103 @@ mod tests {
     const SPOT: Point = Point::new(200.0, 100.0);
 
     /// Clicks on one spot are one run for as long as each comes within
-    /// [`RUN_PAUSE`] of the last, and one after a pause that long begins
-    /// another: by its time, where the platform tells it, else once the
-    /// frame before the last began that late (it may have come before the
-    /// last did).
+    /// [`RUN_PAUSE`] of when the last was let go, however long that was held,
+    /// and one after a pause that long begins another: by its time, where the
+    /// platform tells it, else once the frame before the last began that late
+    /// (it may have come before the last did).
     #[test]
     fn a_run_of_clicks_goes_on_until_a_pause() {
         let t0 = Instant::now();
-        for told in [true, false] {
+        for (told, held) in [true, false]
+            .into_iter()
+            .flat_map(|told| [0, 40, 700, 3000].map(|held| (told, ms(held))))
+        {
+            let case = format!("told: {told}, held {held:?}");
             forget();
-            assert_eq!(run(), None, "no click yet");
-            click(SPOT, t0, told);
-            let first = run().expect("a run");
-            assert_eq!(run_ends(Some(first)), Some(t0 + RUN_PAUSE));
+            assert!(!run_goes_on(placed()), "no click yet");
+            click_held(SPOT, t0, held, told);
+            let first = placed();
+            assert!(run_goes_on(first), "{case}");
             // Each some way from the last, as a hand drifts.
-            let mut at = t0;
-            for (n, apart) in [60, 400, 950, 999].map(ms).into_iter().enumerate() {
-                at += apart;
+            let mut ended = t0 + held;
+            for (n, pause) in [60, 400, 950, 999].map(ms).into_iter().enumerate() {
+                let at = ended + pause;
+                assert_eq!(
+                    run_asks(first, at - ms(20)),
+                    RedrawRequest::At(ended + RUN_PAUSE),
+                    "{case}"
+                );
                 frame(at - ms(20));
                 frame(at - ms(4));
-                click(SPOT + iced::Vector::new(15.0 * n as f32, 0.0), at, told);
-                assert_eq!(run(), Some(first), "{apart:?} on, told: {told}");
-                assert_eq!(run_ends(Some(first)), Some(at + RUN_PAUSE));
+                let to = SPOT + iced::Vector::new(15.0 * n as f32, 0.0);
+                click_held(to, at, held, told);
+                assert!(run_goes_on(first), "{pause:?} on, {case}");
+                ended = at + held;
             }
             let there = SPOT + iced::Vector::new(45.0, 0.0);
             // The frame it is over by, and the next: a press after the
             // first of them may have come before it.
-            let over = at + RUN_PAUSE;
+            let over = ended + RUN_PAUSE;
             frame(over - ms(16));
             frame(over);
-            assert_eq!(run(), Some(first), "told: {told}");
+            assert!(run_goes_on(first), "{case}");
+            assert_eq!(run_asks(first, over), RedrawRequest::NextFrame, "{case}");
             if told {
                 click(there, over, told);
-                assert_ne!(run(), Some(first), "as told");
             } else {
                 frame(over + ms(16));
-                assert_eq!((run(), run_ends(Some(first))), (None, None));
+                assert!(!run_goes_on(first), "{case}");
                 click(there, over + ms(20), told);
-                assert_ne!(run(), Some(first));
             }
-            assert_eq!(run_ends(Some(first)), None, "another run");
+            assert!(run_goes_on(placed()), "another run, {case}");
+            assert!(!run_goes_on(first), "another run, {case}");
+        }
+    }
+
+    /// A button still held is no pause, however long: what came up under it
+    /// waits, and asks for no frame until it is let go.
+    #[test]
+    fn a_run_of_clicks_goes_on_while_the_button_is_held() {
+        let t0 = Instant::now();
+        forget();
+        left(true, SPOT, t0, false);
+        let first = placed();
+        for n in 1..=5 {
+            frame(t0 + ms(1000) * n);
+            assert!(run_goes_on(first), "{n} s");
+            assert_eq!(run_asks(first, t0 + ms(1000) * n), RedrawRequest::Wait);
+        }
+        left(false, SPOT, t0 + ms(5010), false);
+        let asks = run_asks(first, t0 + ms(5010));
+        assert_eq!(asks, RedrawRequest::At(t0 + ms(5010) + RUN_PAUSE));
+        frame(t0 + ms(5016));
+        frame(t0 + ms(5032));
+        click(SPOT, t0 + ms(5400), false);
+        assert!(run_goes_on(first));
+    }
+
+    /// Where the platform tells when a button went down, that alone says
+    /// whether it is of the run: clicks that waited for a stall of the app to
+    /// end, handed in a frame each, were a run each once a second had passed.
+    #[test]
+    fn clicks_a_stall_held_back_are_the_run_they_came_as() {
+        let t0 = Instant::now();
+        for apart in [200, 400, 700, 950].map(ms) {
+            forget();
+            click(SPOT, t0, true);
+            let first = placed();
+            for n in 1..8 {
+                // Two frames more, each long after they all came down.
+                for frames in [0, 1] {
+                    frame(t0 + ms(9000) + ms(16) * (2 * n + frames));
+                }
+                let at = t0 + apart * n;
+                left(true, SPOT, at, true);
+                assert!(run_goes_on(first), "click {}, {apart:?} apart", n + 1);
+                left(false, SPOT, at, true);
+            }
+            left(true, SPOT, t0 + apart * 7 + RUN_PAUSE, true);
+            assert!(!run_goes_on(first), "after a pause, {apart:?} apart");
         }
     }
 
@@ -934,10 +1062,10 @@ mod tests {
         let after = |then: &dyn Fn()| {
             forget();
             click(SPOT, t0, false);
-            let first = run();
+            let first = placed();
             then();
             click(SPOT, t0 + ms(300), false);
-            run() == first
+            run_goes_on(first)
         };
         assert!(after(&|| move_to(on(DRIFT_SLOP - 1.0))), "a drift");
         assert!(!after(&|| move_to(on(DRIFT_SLOP))), "away and back");
@@ -956,12 +1084,15 @@ mod tests {
         };
         forget();
         tap(1, SPOT);
-        let first = run();
+        let first = placed();
         move_to(on(300.0));
         tap(2, on(DOUBLE_TAP_SLOP));
-        assert_eq!(run(), first, "a tap as far off as a double tap's second");
+        assert!(
+            run_goes_on(first),
+            "a tap as far off as a double tap's second"
+        );
         tap(3, on(2.0 * DOUBLE_TAP_SLOP + 1.0));
-        assert_ne!(run(), first, "further off");
+        assert!(!run_goes_on(first), "further off");
     }
 
     /// What comes up after a key is the key's doing, and in no run; what a
@@ -978,15 +1109,24 @@ mod tests {
         forget();
         click(SPOT, t0, false);
         key();
-        assert_eq!(run(), None, "a key's doing");
+        assert_eq!(placed(), None, "a key's doing");
         uncovered();
-        assert_eq!(run_ends(None), None, "uncovered by a key");
+        assert!(!run_goes_on(None), "uncovered by a key");
         click(SPOT, t0 + ms(400), false);
-        assert_eq!(run_ends(None), None, "in no run");
+        assert!(!run_goes_on(None), "in no run");
         uncovered();
-        assert_eq!(run_ends(None), Some(t0 + ms(400) + RUN_PAUSE));
+        assert!(run_goes_on(None));
         move_to(Point::ORIGIN);
-        assert_eq!(run_ends(None), None, "the pointer gone");
+        assert!(!run_goes_on(None), "the pointer gone");
+    }
+
+    /// The window loses its focus, and gets it back at `at`.
+    fn refocused(at: Instant) {
+        for event in [window::Event::Unfocused, window::Event::Focused] {
+            handled_at(at, || {
+                saw(&Event::Window(event), mouse::Cursor::Unavailable)
+            });
+        }
     }
 
     /// A panel's click, which the window never saw, begins a run where the
@@ -994,27 +1134,56 @@ mod tests {
     #[test]
     fn a_panels_click_begins_a_run_where_the_pointer_then_is() {
         let t0 = Instant::now();
-        let refocused = |at: Instant| {
-            for event in [window::Event::Unfocused, window::Event::Focused] {
-                handled_at(at, || {
-                    saw(&Event::Window(event), mouse::Cursor::Unavailable)
-                });
-            }
-        };
         forget();
         click(SPOT, t0, false);
-        let opened = run();
+        let opened = placed();
         refocused(t0 + ms(500));
-        let panels = run();
-        assert!(panels.is_some() && panels != opened, "its own");
+        let panels = placed();
+        assert!(panels > opened, "its own");
         let there = Point::new(500.0, 400.0);
         move_to(there);
-        assert_eq!(run(), panels);
+        assert!(run_goes_on(panels) && !run_goes_on(opened));
         click(there, t0 + ms(900), false);
-        assert_eq!(run(), panels, "a second click there");
+        assert!(run_goes_on(panels), "a second click there");
         refocused(t0 + ms(1500));
+        let again = placed();
         move_to(there);
+        assert!(run_goes_on(again) && run_goes_on(panels));
         move_to(SPOT);
-        assert_eq!(run(), None, "gone from there");
+        assert!(!run_goes_on(again), "gone from there");
+    }
+
+    /// The focus lost and got back between two clicks of a run ends it no
+    /// more than it goes on by it, whichever of the two was handled first
+    /// after a stall: what the first of them brought up took the third.
+    #[test]
+    fn the_focus_coming_back_within_a_run_of_clicks_ends_none() {
+        let t0 = Instant::now();
+        for told in [true, false] {
+            forget();
+            click(SPOT, t0, told);
+            let first = placed();
+            refocused(t0 + ms(300));
+            assert!(run_goes_on(first), "told: {told}");
+            for n in 1..4 {
+                click(SPOT, t0 + ms(600) * n, told);
+                assert!(run_goes_on(first), "click {}, told: {told}", n + 1);
+                refocused(t0 + ms(600) * n + ms(300));
+            }
+            // No click, it puts off no end of it.
+            let ends = t0 + ms(1800) + RUN_PAUSE;
+            frame(ends);
+            frame(ends + ms(16));
+            assert!(!run_goes_on(first), "told: {told}");
+        }
+        // Handled a stall later, between two that came before.
+        forget();
+        click(SPOT, t0, true);
+        let first = placed();
+        frame(t0 + ms(3000));
+        frame(t0 + ms(3016));
+        refocused(t0 + ms(3016));
+        left(true, SPOT, t0 + ms(400), true);
+        assert!(run_goes_on(first));
     }
 }
