@@ -160,7 +160,8 @@ impl Rig {
                     self.replies.push(reply);
                     Vec::new()
                 }
-                Effect::Leave => Vec::new(),
+                // Both the screen's to see to.
+                Effect::TakeAdded(_) | Effect::Leave => Vec::new(),
                 Effect::StartRecording(_)
                 | Effect::RecordingWork(_)
                 | Effect::FinalizeTake(..)

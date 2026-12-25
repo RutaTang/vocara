@@ -2357,12 +2357,145 @@ fn a_clip_held_still_stays_where_it_is_while_the_song_plays_on() {
     run(&mut h, &mut ui, vec![release()]);
 }
 
+/// The lists `name` is all in view in: the lanes over the dock, and the
+/// mixer in it.
+fn in_view(ui: &mut LiveUi, h: &Harness, name: &str) -> (bool, bool) {
+    use iced_test::selector;
+    let dock = h.find("Mixer").expect("the dock's tab").bounds().y;
+    let inspector = h.find("Inspector").expect("the inspector").bounds();
+    let named = ui.find_all(h.screen.view(), name.to_string());
+    // Where each is, scrolled, unless its list cuts it.
+    let whole = |t: &selector::Text| {
+        let seen = t.visible_bounds()?;
+        (seen.size() == t.bounds().size()).then_some(seen)
+    };
+    let at: Vec<iced::Rectangle> = named.iter().filter_map(whole).collect();
+    (
+        at.iter().any(|b| b.y < dock && b.x > inspector.x + 250.0),
+        at.iter().any(|b| b.y > dock),
+    )
+}
+
+/// `message` for the page of `ui`, and the scrolls it asks for.
+fn send_in(ui: &mut LiveUi, h: &mut Harness, message: Message) {
+    let mut step = h.screen.handle(message);
+    let task = std::mem::replace(&mut step.update.task, Task::none());
+    h.absorb(step);
+    ui.perform(h.screen.view(), task);
+}
+
+/// Lands work in the page of `ui` until `done`, as [`Harness::pump_until`],
+/// with the scrolls it asks for.
+fn pump_in(ui: &mut LiveUi, h: &mut Harness, done: impl Fn(&Harness) -> bool) {
+    while !done(h) {
+        let landing = h.rx.recv_timeout(Duration::from_secs(20));
+        let landing = landing.expect("work in flight");
+        if landing.counted {
+            h.in_flight -= 1;
+        }
+        send_in(ui, h, landing.message);
+    }
+}
+
+/// A song of twenty takes with the mixer open under them.
+fn twenty_takes(setup: Setup) -> Harness {
+    let takes = (1..=20).map(|n| take(&format!("t{n}"), &format!("Take {n}")));
+    let mut p = practice(takes.collect());
+    p.accompaniment = Some(Arc::new(backing()));
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..setup
+    });
+    h.send(Message::Dock(bottom_dock::Message::ShowDockTab(
+        DockTab::Mixer,
+    )));
+    h
+}
+
+/// The wheel over the lanes, up to their start.
+fn scroll_back(ui: &mut LiveUi, h: &Harness) {
+    let over = h.find("Vocal takes").expect("the header").bounds();
+    let over = live_ui::move_to(over.center_x(), over.center_y());
+    let _ = ui.run(h.screen.view(), vec![over, live_ui::scroll(0.0, 9_000.0)]);
+}
+
+// REC with no take picked makes one, which is below twenty others: it was
+// recorded into with nothing on the page to show it.
+#[test]
+fn the_take_rec_makes_for_itself_scrolls_into_view() {
+    let finalizer = Arc::new(RecordingFinalizer::for_testing());
+    let mic = FakeMic::new(&finalizer, None);
+    let mut h = twenty_takes(Setup {
+        mic: Some(Arc::clone(&mic) as Arc<dyn MicRecorder>),
+        finalizer: Some(finalizer),
+        graph: true,
+        ..Setup::default()
+    });
+    mic.wire_quit(h.vm().recording().quit_hook());
+    let mut ui = LiveUi::new(h.size);
+    assert_eq!(in_view(&mut ui, &h, "Take 1"), (true, true));
+    let transport = Message::Transport;
+    let rec = transport(detail_transport_bar::Message::StartRecording);
+    send_in(&mut ui, &mut h, rec);
+    pump_in(&mut ui, &mut h, |h| h.vm().is_recording());
+    let target = h.vm().record_target_id().expect("a target");
+    assert_eq!(h.track(&target).display_name, "Take 21");
+    assert_eq!(in_view(&mut ui, &h, "Take 21"), (true, true));
+
+    // Once: the lanes stay where the user scrolls them after it.
+    scroll_back(&mut ui, &h);
+    send_in(&mut ui, &mut h, Message::Frame);
+    assert_eq!(in_view(&mut ui, &h, "Take 21"), (false, true));
+    let stop = transport(detail_transport_bar::Message::StopRecording);
+    send_in(&mut ui, &mut h, stop);
+    pump_in(&mut ui, &mut h, |h| h.in_flight == 0);
+    assert!(!h.track(&target).clips.is_empty(), "recorded");
+    assert_eq!(in_view(&mut ui, &h, "Take 21"), (false, true));
+}
+
+// Nothing showed that a file dropped on the takes had become one, below the
+// others.
+#[test]
+fn an_imported_take_scrolls_into_view() {
+    let mut h = twenty_takes(Setup::default());
+    let mut ui = LiveUi::new(h.size);
+    let import = |files: &[&str]| Message::Drop {
+        zone: DropZone::NewTake,
+        paths: files.iter().map(PathBuf::from).collect(),
+    };
+    send_in(&mut ui, &mut h, import(&["/x/one.wav"]));
+    pump_in(&mut ui, &mut h, |h| h.in_flight == 0);
+    assert_eq!(in_view(&mut ui, &h, "one"), (true, true));
+
+    // Of several, the first, which the rest come after.
+    let names = ["two", "three", "four", "five", "six", "seven", "eight"];
+    let files: Vec<String> = names.iter().map(|n| format!("/x/{n}.wav")).collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    scroll_back(&mut ui, &h);
+    send_in(&mut ui, &mut h, import(&files));
+    pump_in(&mut ui, &mut h, |h| h.in_flight == 0);
+    assert_eq!(h.practice().vocal_tracks.len(), 28);
+    assert_eq!(in_view(&mut ui, &h, "two"), (true, true));
+    assert_eq!(in_view(&mut ui, &h, "eight"), (false, false));
+
+    // Not from under the lane in the user's hand.
+    scroll_back(&mut ui, &h);
+    send_in(&mut ui, &mut h, import(&["/x/nine.wav"]));
+    let dragged = Message::Row {
+        track_id: "t1".into(),
+        message: track_row::Message::LaneDragStart,
+    };
+    send_in(&mut ui, &mut h, dragged);
+    pump_in(&mut ui, &mut h, |h| h.in_flight == 0);
+    assert_eq!(h.practice().vocal_tracks.len(), 29);
+    assert_eq!(in_view(&mut ui, &h, "Take 1"), (true, false));
+}
+
 // "+ New bus" under twenty takes added its lane where the list had not
 // scrolled to, and its strip where the mixer had not: nothing showed that
 // there was one. So did "New take", and a bus's Duplicate.
 #[test]
 fn what_is_added_to_the_arrange_scrolls_into_view() {
-    use iced_test::selector;
     let takes = (1..=20).map(|n| take(&format!("t{n}"), &format!("Take {n}")));
     let mut h = Harness::open(Setup {
         practice: practice(takes.collect()),
@@ -2372,23 +2505,6 @@ fn what_is_added_to_the_arrange_scrolls_into_view() {
     h.send(Message::Dock(bottom_dock::Message::ShowDockTab(
         DockTab::Mixer,
     )));
-    // The lists `name` is all in view in: the lanes over the dock, and the
-    // mixer in it.
-    let shown = |ui: &mut LiveUi, h: &Harness, name: &str| -> (bool, bool) {
-        let dock = h.find("Mixer").expect("the dock's tab").bounds().y;
-        let inspector = h.find("Inspector").expect("the inspector").bounds();
-        let named = ui.find_all(h.screen.view(), name.to_string());
-        // Where each is, scrolled, unless its list cuts it.
-        let whole = |t: &selector::Text| {
-            let seen = t.visible_bounds()?;
-            (seen.size() == t.bounds().size()).then_some(seen)
-        };
-        let at: Vec<iced::Rectangle> = named.iter().filter_map(whole).collect();
-        (
-            at.iter().any(|b| b.y < dock && b.x > inspector.x + 250.0),
-            at.iter().any(|b| b.y > dock),
-        )
-    };
     for (name, message) in [
         ("Bus 1", Message::NewBus),
         ("Take 21", Message::NewTake),
@@ -2404,9 +2520,13 @@ fn what_is_added_to_the_arrange_scrolls_into_view() {
         h.absorb(step);
         // Both lists at their start.
         let mut ui = LiveUi::new(h.size);
-        assert_eq!(shown(&mut ui, &h, name), (false, false), "{name}, as added");
+        assert_eq!(
+            in_view(&mut ui, &h, name),
+            (false, false),
+            "{name}, as added"
+        );
         ui.perform(h.screen.view(), task);
-        assert_eq!(shown(&mut ui, &h, name), (true, true), "{name}");
+        assert_eq!(in_view(&mut ui, &h, name), (true, true), "{name}");
         h.settle();
     }
 }

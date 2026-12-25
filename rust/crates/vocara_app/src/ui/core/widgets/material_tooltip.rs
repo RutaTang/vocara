@@ -25,6 +25,7 @@
 use std::time::Duration;
 
 use crate::ui::core::text;
+use crate::ui::core::text::isolated;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
@@ -94,11 +95,17 @@ pub fn told_apart_tooltip<'a, M: 'a>(
 ) -> Element<'a, M> {
     let name = name.into();
     match about {
-        Some(about) => material_tooltip(face, format!("{name} \u{b7} {about}"), 6.0)
+        Some(about) => material_tooltip(face, told_apart(&name, about), 6.0)
             .max_width(NAME_TIP_WIDTH)
             .into(),
         None => name_tooltip(face, name),
     }
+}
+
+/// `name` and what tells it from another of its name, after it whichever
+/// way the name reads.
+fn told_apart(name: &str, about: &str) -> String {
+    format!("{} \u{b7} {about}", isolated(name))
 }
 
 /// `face`, a long text cut to fit its room (a lyric line, a note), with
@@ -990,6 +997,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn what_tells_a_name_apart_stands_after_it_whichever_way_it_reads() {
+        assert_eq!(told_apart("Bus 1", "2 takes"), "Bus 1 · 2 takes");
+        assert_eq!(
+            told_apart("שיר 1", "2 takes"),
+            "\u{2068}שיר 1\u{2069} · 2 takes"
+        );
     }
 
     // A bus and its copy, cut at their end, read alike, with no tooltip.

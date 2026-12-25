@@ -160,6 +160,19 @@ fn close(a: f32, b: f32) -> bool {
     (a - b).abs() <= 1.0
 }
 
+#[test]
+fn tags_stand_in_their_order_whichever_way_they_read() {
+    let tags = |tags: &[&str]| tags.iter().map(ToString::to_string).collect::<Vec<_>>();
+    assert_eq!(in_order(&tags(&["Belting", "Twang"])), "Belting · Twang");
+    assert_eq!(in_order(&tags(&["גרון"])), "גרון");
+    // Two that read from the right were one line that does, its first tag
+    // the last from the left.
+    assert_eq!(
+        in_order(&tags(&["גרון 2", "Twang", "נשימה"])),
+        "\u{2068}גרון 2\u{2069} · Twang · \u{2068}נשימה\u{2069}"
+    );
+}
+
 // Three long tags were cut in the middle, so the start of one and the end
 // of another read as one tag ("Estill Voice Training · Contem…ech-level
 // singing +19"). They are cut at their end, with how many more whole after

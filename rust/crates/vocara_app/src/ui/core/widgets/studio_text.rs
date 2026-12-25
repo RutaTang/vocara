@@ -39,6 +39,8 @@
 //!   names something ("Delete “Long … copy”?"), over a few lines, which cuts
 //!   that name in its middle by the same rule: the words around the name
 //!   are the question, and always show whole.
+//! - **Quoted names** read as they do alone, whichever way the letters in
+//!   them do ([`text::with_names_isolated`]).
 //! - **Lines**: SkParagraph's, as every text's (the vendored cosmic-text
 //!   lays the buffer out so: [`crate::ui::core::text`]): each a whole
 //!   pixel tall, its baseline a whole pixel below its top, at the style's
@@ -62,7 +64,7 @@ use iced::advanced::graphics::text::cosmic_text::{
     self, Attrs, Buffer, FeatureTag, FontFeatures, FontSystem, Metrics, Wrap,
 };
 use iced::advanced::graphics::text::{
-    self as graphics_text, font_system, Raw, Renderer as _, Version,
+    self as graphics_text, font_system, letters, Raw, Renderer as _, Version,
 };
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::text::{Alignment, LineHeight, Renderer as _, Wrapping};
@@ -71,6 +73,8 @@ use iced::advanced::{renderer, Widget};
 use iced::alignment::Vertical;
 use iced::widget::canvas::Text;
 use iced::{mouse, Color, Element, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Theme};
+
+use crate::ui::core::text;
 
 /// The ellipsis SkParagraph appends (`ParagraphStyle`'s default, U+2026).
 pub const ELLIPSIS: &str = "\u{2026}";
@@ -308,6 +312,8 @@ struct Line {
     start: usize,
     end: usize,
     width: f32,
+    /// Whether its paragraph reads from the right.
+    from_the_right: bool,
 }
 
 fn lines(buffer: &Buffer) -> Vec<Line> {
@@ -321,6 +327,7 @@ fn lines(buffer: &Buffer) -> Vec<Line> {
                 start,
                 end,
                 width: run.line_w,
+                from_the_right: run.rtl,
             }
         })
         .collect()
@@ -378,6 +385,66 @@ pub(crate) fn fitting_prefix(clusters: &[(usize, usize, f32)], room: f32) -> usi
     cut
 }
 
+/// The text in `bytes` of the paragraph of `line`, to be laid out as a
+/// paragraph of its own and read as it is in `whole`: what it reads beside
+/// it there sets the way of its first number and its last comma, and one
+/// bracket of a pair the other's, so each word is told its own way, which
+/// `whole` has as levels (UAX #9: a number in a Hebrew word's line, 2, is
+/// in the Hebrew, 1, which is in the Latin, 0). The characters that tell it
+/// show nothing.
+fn read_as_laid_out(whole: &Buffer, line: &Line, bytes: Range<usize>) -> String {
+    /// What starts a word read from the left (U+202D, the left-to-right
+    /// override) and one read from the right (U+202E), and ends it (U+202C).
+    const FROM_THE_LEFT: char = '\u{202D}';
+    const FROM_THE_RIGHT: char = '\u{202E}';
+    const END: char = '\u{202C}';
+
+    let paragraph = whole.lines[line.paragraph].text();
+    let mut levels: Vec<(usize, u8)> = whole
+        .layout_runs()
+        .filter(|run| run.line_i == line.paragraph)
+        .flat_map(|run| run.glyphs.iter().map(|g| (g.start, g.level.number())))
+        .filter(|(at, _)| bytes.contains(at))
+        .collect();
+    levels.sort_unstable();
+    levels.dedup_by_key(|(at, _)| *at);
+    // The left-to-right mark and the right-to-left mark: the paragraph's own
+    // way, whichever its first word is.
+    let (own, mark) = if line.from_the_right {
+        (1, '\u{200F}')
+    } else {
+        (0, '\u{200E}')
+    };
+    let mut told = String::from(mark);
+    let mut level = own;
+    let ends = levels.iter().skip(1).map(|(at, _)| *at).chain([bytes.end]);
+    for (&(at, new), end) in levels.iter().zip(ends) {
+        let new = new.max(own);
+        while level > new {
+            told.push(END);
+            level -= 1;
+        }
+        while level < new {
+            level += 1;
+            told.push(if level % 2 == 0 {
+                FROM_THE_LEFT
+            } else {
+                FROM_THE_RIGHT
+            });
+        }
+        // Any that the text brings along are in the levels already.
+        let tells = |c: char| {
+            matches!(
+                c,
+                '\u{61C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            )
+        };
+        told.extend(paragraph[at..end].chars().filter(|c| !tells(*c)));
+    }
+    told.extend((own..level).map(|_| END));
+    told
+}
+
 /// Lays `spec` out in `bounds` (see the module docs).
 pub(crate) fn lay_out(font_system: &mut FontSystem, spec: &Spec<'_>, bounds: Size) -> Laid {
     let styled = attributes(spec.font, spec.size, spec.letter_spacing, spec.tabular);
@@ -430,22 +497,32 @@ pub(crate) fn lay_out(font_system: &mut FontSystem, spec: &Spec<'_>, bounds: Siz
             .unwrap_or_default()
     };
     // The lines before the last stay as laid out (each ending where it
-    // wrapped); the last runs on with the rest of its paragraph, cut.
+    // wrapped); the last runs on with the rest of its paragraph, cut. Each
+    // is a paragraph of its own as it is drawn, which is told how to read
+    // where words of both directions are in the text: by its own first word
+    // alone, a line of a Hebrew note that began with a Latin one read from
+    // the left, that word at the wrong end.
+    let turns = whole.layout_runs().any(|run| letters::turns(run.glyphs));
+    let alone = |line: &Line, end: usize| {
+        let bytes = line.start..end;
+        if turns {
+            Cow::Owned(read_as_laid_out(&whole, line, bytes))
+        } else {
+            Cow::Borrowed(&paragraph_text(line.paragraph)[bytes])
+        }
+    };
     let mut kept = String::new();
+    let mut drawn = String::new();
     for line in &laid_lines[..max_lines - 1] {
-        let text = paragraph_text(line.paragraph);
-        kept.push_str(
-            text.get(line.start..line.end)
-                .unwrap_or_default()
-                .trim_end(),
-        );
+        let paragraph = paragraph_text(line.paragraph);
+        let text = paragraph[line.start..line.end].trim_end();
+        kept.push_str(text);
         kept.push('\n');
+        drawn.push_str(&alone(line, line.start + text.len()));
+        drawn.push('\n');
     }
     let last = laid_lines[max_lines - 1];
-    let rest = paragraph_text(last.paragraph)
-        .get(last.start..)
-        .unwrap_or_default()
-        .to_string();
+    let rest = &paragraph_text(last.paragraph)[last.start..];
     let solid = attributes(spec.font, spec.size, 0.0, false);
     let ellipsis = buffer(
         font_system,
@@ -460,12 +537,12 @@ pub(crate) fn lay_out(font_system: &mut FontSystem, spec: &Spec<'_>, bounds: Siz
         spec,
         Size::INFINITE,
         Wrap::None,
-        &[(&rest, styled.clone())],
+        &[(rest, styled.clone())],
     );
     let rest_clusters = clusters(&unwrapped);
     let mut cut = fitting_prefix(&rest_clusters, bounds.width - ellipsis_width);
     loop {
-        let head = format!("{kept}{}", &rest[..cut]);
+        let head = format!("{drawn}{}", alone(&last, last.start + cut));
         let shown = buffer(
             font_system,
             spec,
@@ -481,7 +558,10 @@ pub(crate) fn lay_out(font_system: &mut FontSystem, spec: &Spec<'_>, bounds: Siz
         let shorter = rest_clusters.iter().rev().find(|c| c.0 < cut).map(|c| c.0);
         match (too_wide, shorter) {
             (true, Some(shorter)) => cut = shorter,
-            _ => return finish(font_system, shown, Some(format!("{head}{ELLIPSIS}"))),
+            _ => {
+                let says = format!("{kept}{}{ELLIPSIS}", &rest[..cut]);
+                return finish(font_system, shown, Some(says));
+            }
         }
     }
 }
@@ -722,7 +802,8 @@ pub(crate) fn lay_out_middle(font_system: &mut FontSystem, spec: &Spec<'_>, boun
 pub(crate) fn quoted(text: &str) -> Option<Range<usize>> {
     let start = text.find('\u{201c}')? + '\u{201c}'.len_utf8();
     let end = text.rfind('\u{201d}')?;
-    (start < end).then_some(start..end)
+    let name = text::inside_isolates(text.get(start..end)?);
+    (!name.is_empty()).then_some(start + name.start..start + name.end)
 }
 
 /// [`lay_out`] for a quoted ellipsis: whole when it fits its lines, else
@@ -1098,7 +1179,12 @@ impl<M> Widget<M, Theme, Renderer> for StudioText<'_> {
         limits: &layout::Limits,
     ) -> layout::Node {
         let state = tree.state.downcast_mut::<State>();
-        let spec = self.spec(renderer);
+        // Only as it is drawn: what it says stays as it was written.
+        let content = text::with_names_isolated(Cow::Borrowed(&self.content));
+        let spec = Spec {
+            content: &content,
+            ..self.spec(renderer)
+        };
         layout::sized(limits, self.width, self.height, |limits| {
             let bounds = limits.max();
             let mut font_system = font_system().write().expect("Write font system");
@@ -1131,7 +1217,10 @@ impl<M> Widget<M, Theme, Renderer> for StudioText<'_> {
                     key: Some(key),
                     buffer: Some(Arc::new(laid.buffer)),
                     min_bounds: laid.min_bounds,
-                    shown: laid.shown,
+                    shown: match &content {
+                        Cow::Borrowed(_) => laid.shown,
+                        Cow::Owned(_) => laid.shown.map(|shown| text::without_isolates(&shown)),
+                    },
                 };
             }
             state.laid.min_bounds
