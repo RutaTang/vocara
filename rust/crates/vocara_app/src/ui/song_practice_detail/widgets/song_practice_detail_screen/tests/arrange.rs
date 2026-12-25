@@ -2397,11 +2397,16 @@ fn pump_in(ui: &mut LiveUi, h: &mut Harness, done: impl Fn(&Harness) -> bool) {
     }
 }
 
-/// A song of twenty takes with the mixer open under them.
+/// A song of twenty takes over a backing, with the mixer open under them.
 fn twenty_takes(setup: Setup) -> Harness {
+    twenty_takes_over(Some(backing()), setup)
+}
+
+/// [`twenty_takes`] over `accompaniment`, or none.
+fn twenty_takes_over(accompaniment: Option<AudioTrack>, setup: Setup) -> Harness {
     let takes = (1..=20).map(|n| take(&format!("t{n}"), &format!("Take {n}")));
     let mut p = practice(takes.collect());
-    p.accompaniment = Some(Arc::new(backing()));
+    p.accompaniment = accompaniment.map(Arc::new);
     let mut h = Harness::open(Setup {
         practice: p,
         ..setup
@@ -2489,6 +2494,25 @@ fn an_imported_take_scrolls_into_view() {
     pump_in(&mut ui, &mut h, |h| h.in_flight == 0);
     assert_eq!(h.practice().vocal_tracks.len(), 29);
     assert_eq!(in_view(&mut ui, &h, "Take 1"), (true, false));
+}
+
+// The first file dropped on an empty backing lane is the backing, and the
+// rest are takes: that they came of the same drop hid the first of them.
+#[test]
+fn the_first_take_of_files_dropped_on_an_empty_backing_lane_scrolls_into_view() {
+    let mut h = twenty_takes_over(None, Setup::default());
+    let mut ui = LiveUi::new(h.size);
+    let names = ["band", "two", "three", "four", "five", "six", "seven"];
+    let drop = Message::Drop {
+        zone: DropZone::Backing,
+        paths: names.map(|n| PathBuf::from(format!("/x/{n}.wav"))).to_vec(),
+    };
+    send_in(&mut ui, &mut h, drop);
+    pump_in(&mut ui, &mut h, |h| h.in_flight == 0);
+    assert!(h.practice().accompaniment.is_some());
+    assert_eq!(h.practice().vocal_tracks.len(), 26);
+    assert_eq!(in_view(&mut ui, &h, "two"), (true, true));
+    assert_eq!(in_view(&mut ui, &h, "seven"), (false, false));
 }
 
 // "+ New bus" under twenty takes added its lane where the list had not
