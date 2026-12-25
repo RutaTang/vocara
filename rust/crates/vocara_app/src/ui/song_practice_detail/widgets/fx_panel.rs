@@ -183,9 +183,10 @@ pub struct FxPanel<'a> {
     /// `vm.mixer.gainReductionDb(track.id)` for a take,
     /// `vm.mixer.busGainReductionDb(bus.id)` for a bus.
     pub gain_reduction_db: f64,
-    /// The insert chain, where it scrolls, shows its scroll bar: not in a
-    /// strip that scrolls as well, whose own runs down the same edge.
-    pub list_bar: bool,
+    /// The insert chain scrolls by itself, with a bar, in the room the panel
+    /// is given; else the panel is as tall as the whole chain, in a strip
+    /// that scrolls.
+    pub chain_scrolls: bool,
     /// The target's chains and reverbs of the user's own that a preset or a
     /// space replaced (`vm.mixer.keptChains(id)`, `keptSpaces(id)`): the
     /// menus go back to them.
@@ -317,13 +318,13 @@ pub fn gr_badge(gr: f64) -> String {
 
 impl<'a> FxPanel<'a> {
     /// The panel for `target`, with no input spectrum and no gain reduction,
-    /// its chain's scroll bar shown.
+    /// its chain scrolling by itself.
     pub fn new(target: FxTarget<'a>) -> Self {
         Self {
             target,
             eq_input: None,
             gain_reduction_db: 0.0,
-            list_bar: true,
+            chain_scrolls: true,
             kept_chains: &[],
             kept_spaces: &[],
         }
@@ -342,7 +343,10 @@ impl<'a> FxPanel<'a> {
     /// The panel: the preset row (under the inspector's identity block),
     /// then the insert chain in a scroll view. Its bar is up at rest: two of
     /// the eight inserts lay below the fold at 900 px with the dock open, and
-    /// the last one shown looked like the last there was.
+    /// the last one shown looked like the last there was. In a strip that
+    /// scrolls ([`FxPanel::chain_scrolls`]) the chain lies at its full height
+    /// instead: cut to a window of its own in there, what was below it had
+    /// no bar to reach it by, as two bars would share an edge.
     pub fn view(self) -> Element<'a, Message> {
         let fx = Rc::new(self.target.fx());
         let set = Rc::new(Setter {
@@ -362,27 +366,25 @@ impl<'a> FxPanel<'a> {
             Space::new().height(12),
         ]
         .width(Length::Fill);
-        // One widget with its bar or without: the list keeps its place as
-        // the strip's height takes the bar from it.
-        let list: Element<'a, Message> = if self.list_bar {
-            scrollable(chain)
+        // One widget, scrolling or not: the chain keeps its place, and a
+        // slider its drag, as the strip's height changes which it is.
+        let (list, height): (Element<'a, Message>, Length) = if self.chain_scrolls {
+            let list = scrollable(chain)
                 .fading()
                 .always_shown()
                 .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
+                .height(Length::Fill);
+            (list.into(), Length::Fill)
         } else {
-            no_scrollbar(scrollable(chain))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
+            let list = no_scrollbar(scrollable(chain)).width(Length::Fill);
+            (list.into(), Length::Shrink)
         };
         let panel = column![preset_row(&fx, &set, self.kept_chains), list]
             .width(Length::Fill)
-            .height(Length::Fill);
+            .height(height);
         keyed_row()
             .push(target_key(&self.target), panel)
-            .height(Length::Fill)
+            .height(height)
             .into()
     }
 

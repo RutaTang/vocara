@@ -2018,3 +2018,110 @@ fn a_click_that_wobbles_marks_a_point_and_a_drag_a_range() {
         }
     }
 }
+
+/// A scroll view of the inspector: its place, what it holds and how far it
+/// is scrolled.
+#[derive(Debug, Clone, Copy)]
+struct Scrolled {
+    at: iced::Rectangle,
+    content: f32,
+    by: f32,
+}
+
+/// The inspector's scroll views that hold more than they show.
+fn cut_scroll_views(ui: &mut LiveUi, h: &Harness) -> Vec<Scrolled> {
+    let inspector = h.screen.left_panel_view(h.practice());
+    ui.find_all(inspector, |candidate: Candidate<'_>| {
+        let Candidate::Scrollable {
+            bounds,
+            visible_bounds,
+            content_bounds,
+            translation,
+            ..
+        } = candidate
+        else {
+            return None;
+        };
+        (content_bounds.height > bounds.height + 0.5).then(|| {
+            assert_eq!(visible_bounds, Some(bounds), "a view cut by another");
+            Scrolled {
+                at: bounds,
+                content: content_bounds.height,
+                by: translation.y,
+            }
+        })
+    })
+}
+
+// Between 786 and 846 px of window, the dock open, the strip fitted and gave
+// its list of effects no bar, as if it scrolled itself: five of a take's nine
+// effects were out of sight with nothing to say so. With a bus to send to,
+// the strip's bar at its end stopped short of the last five. And four sends
+// left the list 24 px. Whatever is cut has one bar now, which reaches its end.
+#[test]
+fn a_bar_reaches_whatever_the_inspector_cuts_at_any_height() {
+    let bus = |i: usize| {
+        Arc::new(FxBus::new(
+            format!("b{i}"),
+            format!("Room {i}"),
+            TrackFx::flat(),
+        ))
+    };
+    for (what, sends, buses, on_bus) in [
+        ("a take and no bus", 0, 0, false),
+        ("a take and a bus", 0, 1, false),
+        ("a take with four sends", 4, 4, false),
+        ("a bus", 0, 1, true),
+        ("a bus with four sends", 4, 5, true),
+    ] {
+        let send =
+            |to: usize| vocara_model::models::audio_fx::TrackSend::new(format!("b{to}"), 0.0);
+        let mut t1 = take("t1", "Take 1");
+        let mut buses: Vec<_> = (0..buses).map(bus).collect();
+        if on_bus {
+            if let Some(own) = buses.first_mut().map(Arc::make_mut) {
+                own.sends = (1..=sends).map(send).collect();
+            }
+        } else {
+            t1.sends = (0..sends).map(send).collect();
+        }
+        let mut p = practice(vec![t1]);
+        p.fx_buses = buses;
+        let mut h = Harness::open(Setup {
+            practice: p,
+            ..Setup::default()
+        });
+        if on_bus {
+            h.send(Message::SelectBus("b0".into()));
+        }
+        // Every height the panel has in windows of 680 to 1100 px, the dock
+        // open or closed, and some more.
+        for height in (200..=1000).step_by(2) {
+            let place = format!("{what}, {height} px");
+            let mut ui = LiveUi::new(Size::new(left_panel::PANEL_WIDTH, height as f32));
+            let cut = cut_scroll_views(&mut ui, &h);
+            assert!(cut.len() <= 1, "{place}: {cut:?}");
+            let Some(view) = cut.first() else { continue };
+            // Its thumb, dragged down to its end.
+            let x = view.at.x + view.at.width - 6.0;
+            ui.run(
+                h.screen.left_panel_view(h.practice()),
+                [
+                    live_ui::redraw(),
+                    live_ui::move_to(x, view.at.y + 12.0),
+                    live_ui::press(),
+                    live_ui::move_to(x, height as f32),
+                    live_ui::release(),
+                ],
+            );
+            let end = cut_scroll_views(&mut ui, &h);
+            assert_eq!(
+                end.first().map(|v| v.by),
+                Some((view.content - view.at.height).round()),
+                "{place}: {end:?}"
+            );
+            // Room to work in, where the list alone scrolls.
+            assert!(view.at.height > 90.0 || height < 260, "{place}: {view:?}");
+        }
+    }
+}

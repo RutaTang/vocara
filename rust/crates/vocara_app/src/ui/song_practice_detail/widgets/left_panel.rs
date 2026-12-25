@@ -107,22 +107,25 @@ pub const RAIL_WIDTH: f32 = 34.0;
 /// chrome (take header + channel-strip footer) and would overflow; the strip
 /// falls back to scrolling above its footer instead ([`strip_body`]).
 /// Generous on purpose: near this height the FX list has no usable room
-/// anyway (`_kMinPinnedHeight`).
+/// anyway (`_kMinPinnedHeight`). A strip with sends needs more
+/// ([`MIN_FX_HEIGHT`]).
 pub const MIN_PINNED_HEIGHT: f32 = 420.0;
 
-/// Below [`MIN_PINNED_HEIGHT`] the strip above the footer scrolls, the
-/// footer and the "Output" row pinned under it (about 96 px), down to this
-/// body height; below it, too short to leave the scrolling part any room,
+/// The least a strip that does not scroll leaves its FX panel: the preset
+/// row and some three effects. Four sends in a body of 420 px left the list
+/// of effects 24.
+const MIN_FX_HEIGHT: f32 = 180.0;
+
+/// A strip too short for that scrolls, the footer and the "Output" row
+/// pinned under what scrolls (about 96 px), down to this body height; below it, too short to leave the scrolling part any room,
 /// the whole strip scrolls. At 1100 × 720 with the mixer open (a body under
 /// 300 px), and at the smallest window with it open (under 200), all of it
 /// scrolled and the footer lay under the fold, a fading scrollbar the only
 /// sign that it was there.
 pub const MIN_FOOTER_PINNED_HEIGHT: f32 = 150.0;
 
-/// The FX panel's fixed window inside the scrolling column (it needs a
-/// bounded height), and the dry backing's message's.
-const SCROLLED_FX_HEIGHT: f32 = 220.0;
-const SCROLLED_DRY_HEIGHT: f32 = 120.0;
+/// The least room the dry backing's message is centred in.
+const DRY_HEIGHT: f32 = 120.0;
 
 /// A rule's height (`hline`).
 const HAIRLINE_HEIGHT: f32 = 1.0;
@@ -828,8 +831,9 @@ pub const FOOTER_DB_WIDTH: f32 = 46.0;
 
 /// The inspector: the strip [`PANEL_WIDTH`] wide, or the [`RAIL_WIDTH`]
 /// rail when closed. `fx_panel` builds the shown channel's FX panel (see
-/// the module docs), told whether its list has the strip's edge to itself
-/// for a scroll bar (a strip that scrolls has its own there); `on` wraps the inspector's messages in the screen's.
+/// the module docs), told whether its list scrolls by itself, in the room the
+/// panel is given, or lies at its full height, in a strip that scrolls; `on`
+/// wraps the inspector's messages in the screen's.
 pub fn left_panel<'a, M: Clone + 'a>(
     inspector: Inspector<'a>,
     fx_panel: impl Fn(bool) -> Element<'a, M> + 'a,
@@ -1014,15 +1018,13 @@ fn take_body<'a, M: Clone + 'a>(
         };
         let footer = channel_footer(&strip, on);
         let middle = if is_vocal {
-            Middle {
-                content: fx_panel(is_tall(size)),
-                scrolled_height: SCROLLED_FX_HEIGHT,
-            }
+            Middle::Fx(&fx_panel)
         } else {
-            Middle {
-                content: empty("Backing track plays dry, with no effects.", true, false),
-                scrolled_height: SCROLLED_DRY_HEIGHT,
-            }
+            Middle::Dry(empty(
+                "Backing track plays dry, with no effects.",
+                true,
+                false,
+            ))
         };
         let routing = is_vocal.then(|| routing_rows(insp, &strip, &told_apart, on));
         strip_body(size, identity, middle, routing, footer)
@@ -1068,37 +1070,40 @@ fn bus_body<'a, M: Clone + 'a>(
             volume: bus.volume,
         };
         let footer = channel_footer(&strip, on);
-        let fx = Middle {
-            content: fx_panel(is_tall(size)),
-            scrolled_height: SCROLLED_FX_HEIGHT,
-        };
         let routing = routing_rows(insp, &strip, &told_apart, on);
-        strip_body(size, identity, fx, Some(routing), footer)
+        strip_body(size, identity, Middle::Fx(&fx_panel), Some(routing), footer)
     })
     .into()
 }
 
-/// What a strip has between its identity and its routing: the FX panel, or
-/// a backing's line that it has none. It fills a tall strip; it needs a
-/// bounded height, so in one that scrolls it is `scrolled_height` tall, or
-/// as tall as the room there is.
-struct Middle<'a, M> {
-    content: Element<'a, M>,
-    scrolled_height: f32,
+/// What a strip has between its identity and its routing. It fills a tall
+/// strip.
+enum Middle<'a, 'f, M> {
+    /// The FX panel, told whether its list scrolls by itself. In a strip that
+    /// scrolls it is as tall as its list.
+    Fx(&'f dyn Fn(bool) -> Element<'a, M>),
+    /// A backing's line that it has none.
+    Dry(Element<'a, M>),
 }
 
-/// Whether a strip in a body of `size` fits it, its middle taking the room
-/// left: the FX list then scrolls alone.
-fn is_tall(size: Size) -> bool {
-    size.height >= MIN_PINNED_HEIGHT
+/// Whether a strip in a body of `size` fits it, `around` being the height of
+/// all but its middle, which takes the room left: the FX list then scrolls
+/// alone.
+fn is_tall(size: Size, around: f32) -> bool {
+    size.height >= MIN_PINNED_HEIGHT.max(around + MIN_FX_HEIGHT)
 }
 
 /// A take's or a bus's strip in a body of `size`: its `identity`, its
-/// `middle` and its `routing`, over its `footer`. Shorter than
-/// [`MIN_PINNED_HEIGHT`] (a small window with the dock open), it scrolls
+/// `middle` and its `routing`, over its `footer`. Too short for them all
+/// ([`is_tall`]: a small window with the dock open, or sends), it scrolls
 /// above its "Output" row and the footer; pinned, the header and footer
 /// overflowed a short panel and pushed the fader, mute, solo and pan under
 /// the dock. Below [`MIN_FOOTER_PINNED_HEIGHT`] all of it scrolls.
+///
+/// One of the two scrolls at a time, the strip or its FX list, so its bar
+/// reaches all there is: a list that scrolled in a strip that did too had no
+/// bar of its own (they would share an edge), and where the strip itself
+/// fitted there was none at all, five of nine effects out of sight.
 ///
 /// A tall strip is that scroll view too, its content as tall as the view:
 /// in a tree of its own, each layout started its scroll position afresh, so
@@ -1107,33 +1112,27 @@ fn is_tall(size: Size) -> bool {
 fn strip_body<'a, M: 'a>(
     size: Size,
     identity: Element<'a, M>,
-    middle: Middle<'a, M>,
+    middle: Middle<'a, '_, M>,
     routing: Option<RoutingRows<'a, M>>,
     footer: Element<'a, M>,
 ) -> Element<'a, M> {
-    let tall = is_tall(size);
+    let around = IDENTITY_HEIGHT
+        + FOOTER_HEIGHT
+        + routing.as_ref().map_or(IDENTITY_END, RoutingRows::height);
+    let tall = is_tall(size, around);
     let footer_pinned = size.height >= MIN_FOOTER_PINNED_HEIGHT;
-    // The height of all but the middle, in a strip whose footer is pinned.
-    let mut around = IDENTITY_HEIGHT + FOOTER_HEIGHT;
     let mut above_footer = None;
     let mut pinned = Column::new().width(Length::Fill);
     match routing {
-        Some(RoutingRows {
-            sends,
-            sends_height,
-            output,
-        }) if footer_pinned && !tall && !sends.is_empty() => {
+        Some(RoutingRows { sends, output, .. }) if footer_pinned && !tall && !sends.is_empty() => {
             // The hairline between them is in the rows' own gap, so Output
             // stands as far under the sends as in the tall strip.
             let gap = ROUTING_SPACING - HAIRLINE_HEIGHT - OUTPUT_GAP;
-            around += routing_height(sends_height, ROUTING_PADDING, OUTPUT_GAP)
-                + routing_height(height::CONTROL, gap, ROUTING_PADDING);
             above_footer = Some(routing_block(sends, ROUTING_PADDING, OUTPUT_GAP));
             pinned = pinned.push(routing_block([output], gap, ROUTING_PADDING));
         }
         Some(RoutingRows { sends, output, .. }) => {
             // Pinned, it is Output alone: there is no bus to send to.
-            around += routing_height(height::CONTROL, ROUTING_PADDING, ROUTING_PADDING);
             let rows = sends.into_iter().chain([output]);
             let block = routing_block(rows, ROUTING_PADDING, ROUTING_PADDING);
             if footer_pinned && !tall {
@@ -1142,17 +1141,21 @@ fn strip_body<'a, M: 'a>(
                 above_footer = Some(block);
             }
         }
-        None => around += IDENTITY_END,
+        None => {}
     }
-    let middle = container(middle.content)
-        .width(Length::Fill)
-        .height(if tall {
-            Length::Fill
-        } else {
-            // Room to spare over what is pinned goes to it, not to a blank
-            // band under it.
-            Length::Fixed((size.height - around).max(middle.scrolled_height))
-        });
+    let (middle, height) = match middle {
+        Middle::Fx(panel) => (panel(tall), Length::Shrink),
+        // Room to spare over what is pinned goes to it, not to a blank band
+        // under it.
+        Middle::Dry(note) => {
+            let room = (size.height - around).max(DRY_HEIGHT);
+            (note, Length::Fixed(room))
+        }
+    };
+    let middle =
+        container(middle)
+            .width(Length::Fill)
+            .height(if tall { Length::Fill } else { height });
     let mut scrolled = column![identity, middle]
         .push(above_footer)
         .width(Length::Fill);
@@ -1400,10 +1403,16 @@ struct RoutingRows<'a, M> {
     output: Element<'a, M>,
 }
 
-/// The height of a [`routing_block`] whose rows, with the gaps between
-/// them, are `rows` tall.
-fn routing_height(rows: f32, above: f32, below: f32) -> f32 {
-    HAIRLINE_HEIGHT + above + rows + below
+impl<M> RoutingRows<'_, M> {
+    /// The height of all of them in one [`routing_block`], as a tall strip
+    /// has them.
+    fn height(&self) -> f32 {
+        let sends = match self.sends.is_empty() {
+            true => 0.0,
+            false => self.sends_height + ROUTING_SPACING,
+        };
+        HAIRLINE_HEIGHT + ROUTING_PADDING + sends + height::CONTROL + ROUTING_PADDING
+    }
 }
 
 /// `rows` of the routing under a hairline, inset, `above` and `below` them
