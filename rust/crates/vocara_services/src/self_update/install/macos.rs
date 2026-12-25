@@ -11,7 +11,9 @@ use super::{
     COPIER, OPENER, REQUIRE_NOTARIZATION,
 };
 use crate::self_update::files::{self, STAGING_PREFIX};
-use crate::self_update::{check_candidate_version, CallOff, InstallRequest, Installer};
+use crate::self_update::{
+    check_candidate_version, current_version, ensure_upgrade, CallOff, InstallRequest, Installer,
+};
 use vocara_model::diagnostics::DiagnosticsLog;
 use vocara_store::db::durable_fs::SystemDurableFs;
 
@@ -144,6 +146,34 @@ fn verify(app: &Path, identity: &SigningIdentity) -> Result<(), String> {
     Ok(())
 }
 
+/// Verifies that `app` is the update the user was offered ([`verify`]), newer
+/// than the running version. The version comes after the signature check: the
+/// Info.plist is sealed by the signature just checked, so the version read
+/// from it is the signer's.
+fn verify_update(
+    app: &Path,
+    identity: &SigningIdentity,
+    request: &InstallRequest<'_>,
+) -> Result<(), String> {
+    verify(app, identity)?;
+    check_candidate_version(
+        &bundle_short_version(app)?,
+        request.expected,
+        request.running,
+    )
+}
+
+/// Verifies that `new` may take the place of `target`, the app this process
+/// runs from, as an update is verified ([`verify_update`]): against that app's
+/// own signature, and newer than it. For the binary the swap helper starts
+/// (`super::exchange_if_asked`), which was offered no version.
+pub(super) fn verify_new_version(new: &Path, target: &Path) -> Result<(), String> {
+    let identity = signing_identity(target)
+        .map_err(|e| format!("cannot read this app\u{2019}s signing identity: {e}"))?;
+    verify(new, &identity)?;
+    ensure_upgrade(current_version(), &bundle_short_version(new)?).map(|_| ())
+}
+
 /// The `CFBundleShortVersionString` an app bundle declares, as written.
 fn bundle_short_version(app: &Path) -> Result<String, String> {
     run(Command::new("/usr/libexec/PlistBuddy")
@@ -154,7 +184,8 @@ fn bundle_short_version(app: &Path) -> Result<String, String> {
 }
 
 /// Verifies the downloaded image's app, stages it, copies it in beside the
-/// installed one, then — once [`InstallRequest::clear_to_swap`] lets it —
+/// installed one and verifies that copy, then — once
+/// [`InstallRequest::clear_to_swap`] lets it —
 /// hands off to a detached helper that swaps it in and relaunches once this
 /// process exits ([`start_swap`]). Returns as soon as the helper runs; the
 /// app then quits, or calls it off. Blocking.
@@ -196,6 +227,7 @@ pub fn install_dmg(request: &InstallRequest<'_>) -> Result<CallOff, String> {
                 copier: Path::new(COPIER),
             },
             &SystemDurableFs,
+            &|copy| verify_update(copy, &identity, request),
             request.clear_to_swap,
         )
         .map(|helper| Box::new(move || helper.call_off()) as CallOff)
@@ -221,21 +253,11 @@ pub(super) fn stage_from_image(
     // image is always detached, an early error included.
     let staged = (|| -> Result<PathBuf, String> {
         let src_app = app_on_image(&image.mount_point)?;
-        verify(&src_app, identity)?;
-        // After the signature check: the Info.plist is sealed by the
-        // signature just checked, so the version read from it is the
-        // signer's.
-        check_candidate_version(
-            &bundle_short_version(&src_app)?,
-            request.expected,
-            request.running,
-        )?;
+        verify_update(&src_app, identity, request)?;
         let staged_app = staging.join(super::APP_ON_IMAGE);
         run(Command::new(COPIER).arg(&src_app).arg(&staged_app))
             .map_err(|e| format!("couldn\u{2019}t stage the update: {e}"))?;
-        // What gets installed is the copy, so the copy is what is checked:
-        // it sits in this user's private folder, where nothing changes it
-        // between this check and the swap.
+        // What goes on from here is this copy, not the one just checked.
         verify(&staged_app, identity)?;
         Ok(staged_app)
     })();
