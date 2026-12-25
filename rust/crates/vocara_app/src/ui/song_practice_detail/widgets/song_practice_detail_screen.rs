@@ -106,6 +106,7 @@ use std::time::{Duration, Instant};
 use iced::{Element, Subscription, Task};
 use vocara_model::diagnostics::DiagnosticsLog;
 use vocara_model::models::audio_track::AudioTrack;
+use vocara_model::models::lyric_line::LyricLine;
 use vocara_model::models::practice_note::PracticeNote;
 use vocara_model::models::song_practice::SongPractice;
 use vocara_model::models::technique_marker::TechniqueMarker;
@@ -302,7 +303,7 @@ pub enum Asked {
     RenameInterpretation(String),
     DeleteInterpretation(String),
     ClearLyricTimes,
-    ImportLyrics(PathBuf),
+    ImportLyrics(Vec<LyricLine>),
     SaveEmptyLyrics(lyrics_panel::SaveTicket),
     /// The lyrics editor left (to this mode) over unsaved text.
     DiscardLyricsDraft(lyrics_panel::LyricsMode),
@@ -517,7 +518,9 @@ enum Awaited {
     Techniques(u64),
     /// The names the markers read, from the `read`th read.
     TechniqueNames(u64),
-    /// A lyrics file's import (`_importDrop`).
+    /// A lyrics file's lines, to ask about, or to import.
+    LyricsFile,
+    /// The import of a lyrics file's lines (`_importDrop`).
     LyricsImport(lyrics_panel::ImportTicket),
     /// The lyrics editor's Save.
     LyricsSave(lyrics_panel::SaveTicket),
@@ -1164,7 +1167,8 @@ impl Screen for SongPracticeDetailScreen {
         self.picker = None;
         self.closing_editor = None;
         self.closing_picker = None;
-        self.awaiting.retain(|_, a| matches!(a, Awaited::Drop(_)));
+        self.awaiting
+            .retain(|_, a| matches!(a, Awaited::Drop(_) | Awaited::LyricsFile));
         self.snacks = SnackQueue::new();
         self.voiceprint.clear();
         self.vocal_tract.clear();

@@ -21,8 +21,6 @@ pub(super) enum LyricsThen {
     Nothing,
     /// A call awaits whether it landed.
     Reply(Call),
-    /// A dropped file's import awaits its end.
-    FileDone(Call),
 }
 
 /// A dropped lyrics file is read no further than this.
@@ -375,6 +373,15 @@ impl SongPracticeDetailViewModel {
     }
 
     fn import_lyrics_inner(&mut self, content: &str, then: LyricsThen) {
+        match self.lyric_lines(content) {
+            Some(lines) => self.replace_lyrics(lines, then),
+            None => self.lyrics_saved(then, Ok(false)),
+        }
+    }
+
+    /// The lines of `content`: `.lrc` if it has time tags, else plain. `None`
+    /// where it holds no lyrics, which is said.
+    fn lyric_lines(&mut self, content: &str) -> Option<Vec<LyricLine>> {
         let lines = if looks_like_lrc(content) {
             match parse_lrc(content) {
                 Ok(lines) => lines,
@@ -384,21 +391,22 @@ impl SongPracticeDetailViewModel {
                         other => other.to_string(),
                     };
                     self.c.toast(&message);
-                    return self.lyrics_saved(then, Ok(false));
+                    return None;
                 }
             }
         } else {
             parse_plain_lyrics(content)
         };
-        self.import_lyric_lines(lines, then);
+        self.with_words(lines)
     }
 
-    fn import_lyric_lines(&mut self, lines: Vec<LyricLine>, then: LyricsThen) {
+    /// `lines`, or `None`, said, where none of them has a word.
+    fn with_words(&mut self, lines: Vec<LyricLine>) -> Option<Vec<LyricLine>> {
         if lines.iter().all(LyricLine::is_blank) {
             self.c.toast("That file didn\u{2019}t contain any lyrics.");
-            return self.lyrics_saved(then, Ok(false));
+            return None;
         }
-        self.replace_lyrics(lines, then);
+        Some(lines)
     }
 
     /// Persists a NEW text (an import, an edit), shown at once, and re-seeds
@@ -420,21 +428,20 @@ impl SongPracticeDetailViewModel {
         }
     }
 
-    /// Imports lyrics from a dropped (or chosen) file: validates the type +
-    /// size, reads, and replaces the lyrics — with feedback on every failure
-    /// path so the drop never silently does nothing, OOMs on a huge file, or
-    /// overwrites the lyrics with the contents of an unrelated file. (The
-    /// page turns a file of another type away before it asks to replace the
-    /// lyrics, in the words of how the file came: [`lyrics_file_extension`].)
-    pub fn import_lyrics_from_file(&mut self, path: &str) -> Started {
+    /// Reads the lyrics of a dropped (or chosen) file: validates the type +
+    /// size and reads its lines, for the page to hand to
+    /// [`Self::import_lyric_lines`] — with feedback on every failure path so
+    /// the drop never silently does nothing, OOMs on a huge file, or
+    /// overwrites the lyrics with the contents of an unrelated file. (Read
+    /// before the page asks to replace the lyrics: a file that turned out to
+    /// hold none had asked first. The page turns a file of another type away
+    /// by itself, in the words of how the file came:
+    /// [`lyrics_file_extension`].)
+    pub fn read_lyrics_file(&mut self, path: &str) -> Started {
         let call = self.next_call();
-        // No take or edit guard, as for pasted lyrics: the text goes onto the
-        // live model and its write queues behind any other. Refused, the same
-        // lines dropped mid-take were turned away while pasted ones were
-        // taken.
         let Some(ext) = lyrics_file_extension(Path::new(path)) else {
             self.c.toast(DROP_A_LYRICS_FILE);
-            self.c.reply(Reply::Done(call));
+            self.c.reply(Reply::LyricsRead { call, lines: None });
             return self.started(call);
         };
         let path = path.to_string();
@@ -450,27 +457,40 @@ impl SongPracticeDetailViewModel {
     }
 
     pub(super) fn lyrics_file_read(&mut self, call: Call, lrc: bool, output: Output) {
-        match output {
+        let lines = match output {
             Output::Lyrics(LyricsRead::Text(text)) => {
                 // A .lrc file is LRC wherever its time tags are; a text file
                 // only when every line is timed (see is_lrc_document):
                 // parse_lrc drops untimed lines, so one "Guitar solo [2:30]"
                 // kept that line of a .txt alone.
                 if lrc || is_lrc_document(&text) {
-                    self.import_lyrics_inner(&text, LyricsThen::FileDone(call));
+                    self.lyric_lines(&text)
                 } else {
-                    self.import_lyric_lines(parse_plain_lyrics(&text), LyricsThen::FileDone(call));
+                    self.with_words(parse_plain_lyrics(&text))
                 }
             }
             Output::Lyrics(LyricsRead::TooLarge) => {
                 self.c.toast("That file is too large to be lyrics.");
-                self.c.reply(Reply::Done(call));
+                None
             }
             _ => {
                 self.c.toast("Couldn\u{2019}t read that file as lyrics.");
-                self.c.reply(Reply::Done(call));
+                None
             }
-        }
+        };
+        self.c.reply(Reply::LyricsRead { call, lines });
+    }
+
+    /// Replaces the lyrics with a file's `lines`
+    /// ([`Self::read_lyrics_file`]). Answers whether the write landed.
+    pub fn import_lyric_lines(&mut self, lines: Vec<LyricLine>) -> Started {
+        // No take or edit guard, as for pasted lyrics: the text goes onto the
+        // live model and its write queues behind any other. Refused, the same
+        // lines dropped mid-take were turned away while pasted ones were
+        // taken.
+        let call = self.next_call();
+        self.replace_lyrics(lines, LyricsThen::Reply(call));
+        self.started(call)
     }
 
     /// Applies text saved from the editor: parsed as `.lrc` when the WHOLE
@@ -609,7 +629,6 @@ impl SongPracticeDetailViewModel {
         match then {
             LyricsThen::Nothing => {}
             LyricsThen::Reply(call) => self.c.reply(Reply::LyricsSaved { call, landed }),
-            LyricsThen::FileDone(call) => self.c.reply(Reply::Done(call)),
         }
     }
 }

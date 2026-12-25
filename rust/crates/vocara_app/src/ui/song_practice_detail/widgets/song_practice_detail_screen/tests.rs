@@ -4207,7 +4207,7 @@ fn importing_a_lyrics_file_over_lyrics_asks_first() {
         LyricLine::new("Second line", Some(4800)),
     ];
     let mut h = Harness::open(Setup {
-        practice: p,
+        practice: p.clone(),
         ..Setup::default()
     });
     let stored = |h: &Harness| -> Vec<(String, Option<i64>)> {
@@ -4216,6 +4216,7 @@ fn importing_a_lyrics_file_over_lyrics_asks_first() {
     };
     let before = stored(&h);
     h.send(import());
+    h.settle();
     let Dialog::Confirm(confirm) = h.dialog() else {
         panic!("a confirmation");
     };
@@ -4228,6 +4229,7 @@ fn importing_a_lyrics_file_over_lyrics_asks_first() {
     assert_eq!(stored(&h), before, "cancelled");
 
     h.send(import());
+    h.settle();
     h.answer(DialogResult::Confirmed(true));
     h.settle();
     let words: Vec<String> = h.vm().lyrics().iter().map(|l| l.text.clone()).collect();
@@ -4237,9 +4239,74 @@ fn importing_a_lyrics_file_over_lyrics_asks_first() {
     let mut h = Harness::open(Setup::default());
     assert!(h.vm().lyrics().is_empty());
     h.send(import());
-    assert!(h.dialog.is_none());
     h.settle();
+    assert!(h.dialog.is_none());
     assert_eq!(h.vm().lyrics().len(), 2);
+
+    // The page left while the file is read: it lands all the same, except
+    // over lyrics, which nobody is left to be asked about.
+    let mut h = Harness::open(Setup::default());
+    h.send(import());
+    h.screen.dispose(&h.services);
+    h.settle();
+    assert_eq!(h.repo.stored().lyrics.len(), 2);
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    h.send(import());
+    h.screen.dispose(&h.services);
+    h.settle();
+    assert_eq!(stored(&h), before);
+    assert!(h.dialog.is_none());
+}
+
+// A file of the right type that holds no lyrics asked "Replace the current
+// lyrics?" first, and said only once replaced that there were none in it.
+#[test]
+fn a_lyrics_file_without_lyrics_is_turned_away_before_the_question() {
+    use vocara_model::models::lyric_line::LyricLine;
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.lyrics = vec![LyricLine::new("First line", Some(1200))];
+    for (name, holds, said) in [
+        (
+            "blank.txt",
+            Some(b"\n  \n\n".to_vec()),
+            "That file didn\u{2019}t contain any lyrics.",
+        ),
+        (
+            "times.lrc",
+            Some(b"[00:01.00]\n[00:02.50]\n".to_vec()),
+            "That file didn\u{2019}t contain any lyrics.",
+        ),
+        (
+            "book.txt",
+            Some(vec![b'a'; 3 << 20]),
+            "That file is too large to be lyrics.",
+        ),
+        (
+            "gone.txt",
+            None,
+            "Couldn\u{2019}t read that file as lyrics.",
+        ),
+    ] {
+        let file = dir.path().join(name);
+        if let Some(bytes) = holds {
+            std::fs::write(&file, bytes).expect("a file");
+        }
+        let mut h = Harness::open(Setup {
+            practice: p.clone(),
+            ..Setup::default()
+        });
+        h.send(Message::Lyrics(
+            lyrics_panel::Message::ImportLyricsFromFile(file, lyrics_panel::LyricsFileVia::Dropped),
+        ));
+        h.settle();
+        assert!(h.dialog.is_none(), "{name}: nothing asked");
+        assert_eq!(h.screen.snack(), Some(said), "{name}");
+        assert_eq!(h.vm().lyrics(), p.lyrics, "{name}: kept");
+    }
 }
 
 // A song picked in the lyrics import's open panel (or dropped) over lyrics
@@ -4384,6 +4451,7 @@ fn a_cancelled_dialog_from_the_lyrics_editor_gives_it_the_keyboard_back() {
         file.clone(),
         lyrics_panel::LyricsFileVia::Dropped,
     )));
+    h.settle();
     assert!(h.dialog.is_some(), "Replace the current lyrics?");
     assert_eq!(
         h.answer_focusing(DialogResult::Confirmed(false)),

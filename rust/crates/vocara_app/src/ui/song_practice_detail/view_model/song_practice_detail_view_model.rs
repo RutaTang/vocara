@@ -91,7 +91,8 @@
 //! actions `playback_do`, `mixer_do`, `analysis_do`, `recording_do`,
 //! `versions_do`. Returning a [`Started`]: `add_accompaniment`,
 //! `add_reference`, `add_vocal_take`, `add_clip_to_take`,
-//! `import_lyrics_from_file`, `set_lyrics_text`, `import_lyrics`,
+//! `read_lyrics_file`, `import_lyric_lines` (Dart's
+//! `importLyricsFromFile`), `set_lyrics_text`, `import_lyrics`,
 //! `apply_edited_lyrics`, `add_note`, `add_note_at_playhead`,
 //! `update_note_content`, `available_techniques`. Plain: `select_bus`,
 //! `toggle_lyrics_panel`, `set_right_tab`, `set_lyrics_mode`,
@@ -756,9 +757,12 @@ pub struct Started {
 /// The answer to a call the screen awaits (Dart's future completing).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reply {
-    /// The call ([`SongPracticeDetailViewModel::import_lyrics_from_file`])
-    /// is done.
-    Done(Call),
+    /// [`SongPracticeDetailViewModel::read_lyrics_file`]: the file's lines,
+    /// or `None` when it holds no lyrics (which was said).
+    LyricsRead {
+        call: Call,
+        lines: Option<Vec<LyricLine>>,
+    },
     /// An import ([`SongPracticeDetailViewModel::add_accompaniment`],
     /// [`SongPracticeDetailViewModel::add_reference`],
     /// [`SongPracticeDetailViewModel::add_vocal_take`]) is done: whether the
@@ -769,6 +773,7 @@ pub enum Reply {
     ClipAdded { call: Call, end_ms: Option<i64> },
     /// A lyrics write ([`SongPracticeDetailViewModel::set_lyrics_text`],
     /// [`SongPracticeDetailViewModel::import_lyrics`],
+    /// [`SongPracticeDetailViewModel::import_lyric_lines`],
     /// [`SongPracticeDetailViewModel::apply_edited_lyrics`]) is done:
     /// whether it landed (the editor keeps its draft if not).
     LyricsSaved { call: Call, landed: bool },

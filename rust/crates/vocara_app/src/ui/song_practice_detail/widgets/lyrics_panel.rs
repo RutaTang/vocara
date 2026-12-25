@@ -847,7 +847,7 @@ impl LyricsPanelState {
         }
     }
 
-    /// Before `vm.importLyricsFromFile` runs for a drop or a picked file:
+    /// Before `vm.import_lyric_lines` runs for a drop or a picked file:
     /// what the lyrics were, when the editor is open.
     pub fn begin_import(&self, data: &RightPanelData<'_>) -> ImportTicket {
         let editing = data.lyrics_mode == LyricsMode::Edit;
