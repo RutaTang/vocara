@@ -25,8 +25,9 @@
 //!    carry Apple's notarization ticket, and the bundle must declare exactly
 //!    the version offered, newer than the running one. The verified app is
 //!    copied into a private staging directory and from there in beside the
-//!    installed one, and a detached helper is started that waits for Vocara
-//!    to exit, renames the two (or back, on a failure), and relaunches. The
+//!    installed one, each copy verified again, and a detached helper is
+//!    started that waits for Vocara to exit, has the installed app's binary
+//!    verify that copy once more and swap the two, and relaunches. The
 //!    previous version goes once the new one has started
 //!    ([`SelfUpdate::startup`]).
 //! 4. **The quit** ([`Phase::Relaunching`]): the app quits through its normal
