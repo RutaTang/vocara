@@ -11,7 +11,7 @@ use super::{
     COPIER, OPENER, REQUIRE_NOTARIZATION,
 };
 use crate::self_update::files::{self, STAGING_PREFIX};
-use crate::self_update::{check_candidate_version, InstallRequest, Installer};
+use crate::self_update::{check_candidate_version, CallOff, InstallRequest, Installer};
 use vocara_model::diagnostics::DiagnosticsLog;
 use vocara_store::db::durable_fs::SystemDurableFs;
 
@@ -24,7 +24,7 @@ impl Installer for MacInstaller {
         self_install_blocker()
     }
 
-    fn install(&self, request: &InstallRequest<'_>) -> Result<(), String> {
+    fn install(&self, request: &InstallRequest<'_>) -> Result<CallOff, String> {
         let result = install_dmg(request);
         if let Err(e) = &result {
             DiagnosticsLog::instance().log("update", &format!("not installed: {e}"));
@@ -157,8 +157,8 @@ fn bundle_short_version(app: &Path) -> Result<String, String> {
 /// installed one, then — once [`InstallRequest::clear_to_swap`] lets it —
 /// hands off to a detached helper that swaps it in and relaunches once this
 /// process exits ([`start_swap`]). Returns as soon as the helper runs; the
-/// app then quits. Blocking.
-pub fn install_dmg(request: &InstallRequest<'_>) -> Result<(), String> {
+/// app then quits, or calls it off. Blocking.
+pub fn install_dmg(request: &InstallRequest<'_>) -> Result<CallOff, String> {
     let target = installed_bundle()
         .ok_or("Vocara is not running from an installed app, so it can\u{2019}t update itself")?;
     // Re-checked, not taken from the pre-download answer: an install that
@@ -196,7 +196,7 @@ pub fn install_dmg(request: &InstallRequest<'_>) -> Result<(), String> {
             &SystemDurableFs,
             request.clear_to_swap,
         )
-        .map(drop)
+        .map(|helper| Box::new(move || helper.call_off()) as CallOff)
     });
     if launched.is_err() {
         // Only the helper prunes the staging directory, so if it never

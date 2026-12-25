@@ -9,7 +9,9 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use vocara_services::self_update::download::sha256;
-use vocara_services::self_update::{InstallRequest, Installer, Phase, SelfUpdate, Transport};
+use vocara_services::self_update::{
+    CallOff, InstallRequest, Installer, Phase, SelfUpdate, Transport,
+};
 use vocara_services::update_check_service::{DmgAsset, UpdateInfo};
 
 /// Where the fakes' release image is.
@@ -69,6 +71,8 @@ pub(crate) struct FakeInstaller {
     pub(crate) fails_with: Mutex<Option<String>>,
     /// How many images it installed.
     pub(crate) installs: AtomicUsize,
+    /// How many of them were called off.
+    pub(crate) called_off: Arc<AtomicUsize>,
     /// When set, the next install waits here, Installing, until a send (or
     /// the sender's drop) lets it go on.
     pub(crate) held: Mutex<Option<mpsc::Receiver<()>>>,
@@ -79,7 +83,7 @@ impl Installer for FakeInstaller {
         self.blocker.lock().unwrap().clone()
     }
 
-    fn install(&self, request: &InstallRequest<'_>) -> Result<(), String> {
+    fn install(&self, request: &InstallRequest<'_>) -> Result<CallOff, String> {
         if let Some(e) = self.fails_with.lock().unwrap().clone() {
             return Err(e);
         }
@@ -93,7 +97,10 @@ impl Installer for FakeInstaller {
             return Err("the update was canceled before the swap".into());
         }
         self.installs.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        let called_off = Arc::clone(&self.called_off);
+        Ok(Box::new(move || {
+            called_off.fetch_add(1, Ordering::SeqCst);
+        }))
     }
 }
 

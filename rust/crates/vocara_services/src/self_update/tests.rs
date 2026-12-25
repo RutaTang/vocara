@@ -103,6 +103,8 @@ struct FakeInstaller {
     held: Mutex<Option<mpsc::Receiver<()>>>,
     /// How many swap helpers it started: installs that were cleared to swap.
     swaps: AtomicUsize,
+    /// How many of them were called off.
+    called_off: Arc<AtomicUsize>,
 }
 
 impl FakeInstaller {
@@ -124,7 +126,7 @@ impl Installer for FakeInstaller {
         self.blocker.lock().unwrap().clone()
     }
 
-    fn install(&self, request: &InstallRequest<'_>) -> Result<(), String> {
+    fn install(&self, request: &InstallRequest<'_>) -> Result<CallOff, String> {
         assert!(request.dmg.starts_with(request.updates_dir));
         self.installed.lock().unwrap().push((
             std::fs::read(request.dmg).unwrap(),
@@ -142,7 +144,10 @@ impl Installer for FakeInstaller {
             return Err("the update was canceled before the swap".into());
         }
         self.swaps.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        let called_off = Arc::clone(&self.called_off);
+        Ok(Box::new(move || {
+            called_off.fetch_add(1, Ordering::SeqCst);
+        }))
     }
 }
 
@@ -569,6 +574,34 @@ fn a_copy_that_cannot_replace_itself_downloads_nothing() {
         SelfInstall::Blocked("Vocara is not running from an installed app".into())
     );
     assert!(fx.left().is_empty());
+}
+
+/// The user stays in Vocara as it quits for the relaunch: the helper that
+/// waits for that is called off, and nothing is held back for it any more
+/// (REC was, for the rest of the run). "Update now" starts afresh.
+#[test]
+fn staying_through_the_relaunch_calls_the_update_off() {
+    let image = vec![5u8; 100];
+    let fx = fixture(FakeTransport::serving(&image));
+    let called_off = || fx.installer.called_off.load(Ordering::SeqCst);
+    fx.service.stay();
+    assert_eq!(fx.changes.load(Ordering::SeqCst), 0, "none is due");
+    for swaps in 1..=2 {
+        assert!(fx.service.start(&release(&image)));
+        fx.settle();
+        assert_eq!(fx.service.phase(), Phase::Relaunching);
+        assert!(fx.service.unless_installing(|| ()).is_none());
+
+        fx.service.stay();
+        assert_eq!(fx.service.phase(), Phase::Idle, "at once");
+        assert!(!fx.service.wants_quit());
+        assert!(fx.service.unless_installing(|| ()).is_some());
+        fx.settle();
+        assert_eq!((fx.installer.swaps(), called_off()), (swaps, swaps));
+    }
+    fx.service.stay();
+    fx.settle();
+    assert_eq!(called_off(), 2, "once each");
 }
 
 /// Whether this copy can replace itself is found out once, off the UI

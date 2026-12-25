@@ -57,7 +57,7 @@ use crate::ui::core::widgets::waveform_painter::{
     crisp, line_runs, mark_time_label, playhead_x, PlayheadPainter, TimelineGridPainter,
 };
 use crate::ui::core::widgets::wrap::Wrap;
-use crate::ui::home::widgets::practice_project_card::relative_date;
+use crate::ui::home::widgets::practice_project_card::relative_time;
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
 use crate::ui::song_practice_detail::view_model::interpretations_controller::InterpretationsController;
 use crate::ui::song_practice_detail::view_model::mixer_controller::SoloResolution;
@@ -2820,22 +2820,9 @@ pub(super) fn interpretation_subtitles(
             0 => "No takes".to_string(),
             n => count_of(n, "take", "takes"),
         };
-        let date = relative_date(&version.created_at, now);
-        let time = time_of_day(&version.created_at, hours24);
-        format!("{takes} \u{b7} {date}, {time}")
+        let made = relative_time(&version.created_at, now, hours24);
+        format!("{takes} \u{b7} {made}")
     })
-}
-
-/// `at`'s time of day, local: "2:03 PM", or "14:03" with `hours24`.
-fn time_of_day(at: &DateTime, hours24: bool) -> String {
-    let at = at.to_local();
-    let (hour, minute) = (at.hour(), at.minute());
-    if hours24 {
-        return format!("{hour}:{minute:02}");
-    }
-    let meridiem = if hour < 12 { "AM" } else { "PM" };
-    let hour = (hour + 11) % 12 + 1;
-    format!("{hour}:{minute:02} {meridiem}")
 }
 
 /// The start of a note's text for a menu row: its first words, up to six

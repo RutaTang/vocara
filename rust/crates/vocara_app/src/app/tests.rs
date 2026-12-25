@@ -167,6 +167,48 @@ fn a_refused_or_failed_open_shows_its_fatal_window() {
     }
 }
 
+fn refused(by: Option<u32>) -> Message {
+    Message::Library(LibraryEvent::Finished(LibraryOpen::LibraryInUse {
+        log: "in use".into(),
+        by,
+    }))
+}
+
+/// The window said "already open" until it was quit, though the other copy
+/// had been: opening Vocara again only brought that window back.
+#[test]
+fn a_refused_copy_opens_the_library_by_itself_once_it_is_free() {
+    let (mut app, _) = App::new(Boot::new(AppEnvironment::Dev));
+    let _ = app.update(refused(Some(41)));
+    // The copy that had it quit, but another was faster.
+    let asking = app.update(refused(Some(42)));
+    let in_use = FatalOpenScreen::library_in_use(Some(42));
+    assert_eq!(app.fatal(), Some(&in_use));
+    let asked = crate::ui::home::testing::run_task(asking);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    for message in asked {
+        let _ = app.update(message);
+    }
+    assert_eq!(app.fatal(), None);
+    assert_eq!(app.routes(), vec![Some(Route::Home)]);
+}
+
+#[test]
+fn a_refused_copy_that_is_quitting_opens_nothing_any_more() {
+    let (mut app, _) = App::new(Boot::new(AppEnvironment::Dev));
+    let _ = app.update(refused(None));
+    let _ = app.update(Message::QuitRequested);
+    let _ = app.update(Message::Library(LibraryEvent::Finished(
+        LibraryOpen::Opened(Arc::new(Library::stub())),
+    )));
+    assert!(app.closing && app.routes().is_empty());
+    assert_eq!(
+        crate::ui::home::testing::run_task(app.update(refused(None))).len(),
+        0,
+        "nor asks for it again"
+    );
+}
+
 /// Going to the Vocara that has the library open ends this one.
 #[test]
 fn a_refused_copy_quits_once_it_has_shown_the_open_one() {
@@ -1142,7 +1184,7 @@ fn a_library_open_still_waiting_does_not_hold_the_exit() {
 
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let (waiting, mut events) = iced::futures::channel::mpsc::channel(4);
-    let open = runtime.spawn(open_on_own_thread(waiting_open, waiting));
+    let open = runtime.spawn(open_on_own_thread(Duration::ZERO, waiting_open, waiting));
     let first = runtime.block_on(events.next());
     assert!(matches!(first, Some(LibraryEvent::Waiting)), "{first:?}");
 
@@ -1414,7 +1456,7 @@ fn a_library_open_that_panics_fails_the_boot() {
     }
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let (waiting, _events) = iced::futures::channel::mpsc::channel(4);
-    let outcome = runtime.block_on(open_on_own_thread(panicking_open, waiting));
+    let outcome = runtime.block_on(open_on_own_thread(Duration::ZERO, panicking_open, waiting));
     assert!(
         matches!(&outcome, LibraryOpen::Failed { detail, .. } if detail == "the disk is on fire"),
         "{outcome:?}"
