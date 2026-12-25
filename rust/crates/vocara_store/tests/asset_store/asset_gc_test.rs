@@ -30,6 +30,10 @@ const ZERO: std::time::Duration = std::time::Duration::ZERO;
 /// mechanics drain the ledger first; the pending-journal guard has its own
 /// test below.
 fn ack_journal(f: &Fixture) {
+    // Which a push has marked by then.
+    SyncStateStore::new(f.db.clone())
+        .mark_transport_seen()
+        .unwrap();
     f.db.execute("DELETE FROM oplog", []).unwrap();
 }
 
@@ -289,12 +293,14 @@ fn re_verification_a_first_push_between_scan_and_tombstone_aborts_the_tombstone(
         SyncStateStore::new(db.clone())
             .mark_transport_seen()
             .unwrap();
+        let stamp = "SELECT hlc_packed FROM assets WHERE id = ?";
+        let stamp: String = db.query_row(stamp, [asset_id], |r| r.get(0)).unwrap();
         db.with_conn(|c| {
             OplogRow {
                 entity_table: "assets".to_string(),
                 entity_id: asset_id.to_string(),
                 op: "insert".to_string(),
-                hlc_packed: "x".to_string(),
+                hlc_packed: stamp,
                 payload_hash: String::new(),
                 created_at: 1,
                 ..Default::default()
@@ -532,13 +538,13 @@ fn a_file_that_no_row_names_is_reclaimed_by_a_repair_alone() {
     assert!(f.resolve(&live).is_some());
 }
 
-// One flipped bit has a row read as deleted at 0.
+// The clock can have been set back since, but nothing says that it was.
 #[test]
 fn a_row_deleted_before_it_was_made_gives_up_no_audio() {
     let _g = shared();
     let f = Fixture::new();
     let by_a_row = f.import_let_go(&f.make_src("row.wav", &[1]));
-    f.db.execute("UPDATE practices SET deleted_at = 0", [])
+    f.db.execute("UPDATE practices SET deleted_at = 1", [])
         .unwrap();
     // Whatever another row that named it says, which was deleted in order.
     f.let_go(&by_a_row);
@@ -546,10 +552,12 @@ fn a_row_deleted_before_it_was_made_gives_up_no_audio() {
     let path = |id: &str| PathBuf::from(f.resolve(id).unwrap());
     let kept = [path(&by_a_row), path(&by_itself)];
     f.db.execute_batch(&format!(
-        "UPDATE assets SET created_at = 1, updated_at = 1; \
-         UPDATE assets SET deleted_at = 0 WHERE id = '{by_itself}'"
+        "UPDATE assets SET created_at = 2, updated_at = 2; \
+         UPDATE assets SET deleted_at = 1 WHERE id = '{by_itself}'"
     ))
     .unwrap();
+    // Nor does it count as damage.
+    LibraryCheck::new(&f.db).passed().unwrap();
     let day = AssetStore::DEFAULT_SWEEP_MIN_AGE;
     assert_eq!(f.store.sweep_unreferenced(day).unwrap(), 0);
     assert_eq!(f.store.sweep_orphan_pool_files().unwrap(), 0);
@@ -558,6 +566,39 @@ fn a_row_deleted_before_it_was_made_gives_up_no_audio() {
     let repair = LibraryCheck::for_a_repair(&f.db, &folder);
     let asked_about = f.store.loose_files(&repair, day).unwrap();
     assert_eq!(asked_about.files.len(), 2);
+}
+
+// Two copies of an older Vocara had a clock each, so the last write can have
+// the lower stamp. A sync writes newer rows, and logs none.
+#[test]
+fn a_row_written_by_two_clocks_or_by_a_sync_is_no_damage() {
+    let _g = shared();
+    let f = Fixture::new();
+    f.import(&f.make_src("take.wav", &[1]));
+    let log = |stamp: &str| {
+        let sql = "INSERT INTO oplog (entity_table, entity_id, op, hlc_packed, payload_hash, \
+                   created_at) SELECT 'assets', id, 'update', ?, '', 1 FROM assets";
+        f.db.execute(sql, [stamp]).unwrap();
+    };
+    let look = || LibraryCheck::new(&f.db).passed();
+    log("0000000000005-000000-A");
+    log("0000000000003-000000-B");
+    f.db.execute(
+        "UPDATE assets SET hlc_packed = '0000000000003-000000-B'",
+        [],
+    )
+    .unwrap();
+    look().unwrap();
+    f.db.execute(
+        "UPDATE assets SET hlc_packed = '0000000000007-000000-C'",
+        [],
+    )
+    .unwrap();
+    assert!(look().is_err());
+    SyncStateStore::new(f.db.clone())
+        .mark_transport_seen()
+        .unwrap();
+    look().unwrap();
 }
 
 // One bit of an asset's row read as deleted, and the audio of a take that is

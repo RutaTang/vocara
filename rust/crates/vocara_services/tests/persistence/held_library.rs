@@ -14,6 +14,7 @@ use vocara_model::models::audio_track::{AudioTrack, AudioTrackKind};
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::id::new_id;
 use vocara_services::persistence::{LibraryTrouble, Persistence, RepairOutcome, Repairs};
+use vocara_store::db::disagreement::Changed;
 use vocara_store::db::hold;
 use vocara_store::db::library_check::{set_debug_at_step, LibraryCheck};
 use vocara_store::db::schema::SYNCED_TABLES;
@@ -125,9 +126,14 @@ fn takes_lost_from_the_table_and_its_indexes_keep_their_audio_until_the_user_say
         let clips = ["clips", "sqlite_autoindex_clips_1", "ix_clips_track"];
         with_old_pages(&library, &old, &[&clips[..], &[other]].concat())
     };
-    library.change(
-        "DELETE FROM clips WHERE rowid IN (SELECT rowid FROM clips ORDER BY rowid DESC LIMIT 8)",
-    );
+    let newest = "SELECT rowid FROM clips ORDER BY rowid DESC LIMIT 8";
+    let lost = format!("DELETE FROM clips WHERE rowid IN ({newest})");
+    library.change(&lost);
+    let logged = library.file();
+    library.change(&format!(
+        "DELETE FROM oplog WHERE entity_id IN (SELECT id FROM clips WHERE rowid IN ({newest})); \
+         UPDATE sqlite_sequence SET seq = (SELECT MAX(seq) FROM oplog); {lost}"
+    ));
     let without_a_sign = library.file();
     for (other, file, damaged) in [
         (
@@ -136,6 +142,7 @@ fn takes_lost_from_the_table_and_its_indexes_keep_their_audio_until_the_user_say
             true,
         ),
         ("the songs", with_old("practices"), true),
+        ("the log of changes", logged, true),
         ("no sign", without_a_sign, false),
     ] {
         library.replace(&file);
@@ -184,6 +191,112 @@ fn a_row_that_only_the_indexes_still_have_is_said_to_be_missing() {
         }
     }
     assert!(mended >= 5, "{mended}");
+}
+
+// Whether the last thing done to these takes was that they were brought back
+// is in no index. Their clips' page had the row as deleted still.
+#[test]
+fn takes_whose_undone_deletion_a_lost_write_did_again_are_put_back() {
+    let mut library = Library::of_everything();
+    let dated = |p: &Persistence, at: &str| {
+        // Before the sweep's day of grace, or in it.
+        let sql = format!("UPDATE assets SET created_at = {at}, updated_at = {at}");
+        p.db().execute(&sql, []).unwrap();
+    };
+    let p = boot(library.root());
+    let song = main_song(&p);
+    let mut without = reload(&p, &song);
+    let taken: Vec<_> = without.vocal_tracks.drain(10..14).collect();
+    p.song_repo().save_practice(&without).unwrap();
+    dated(&p, "unixepoch() * 1000");
+    p.close().unwrap();
+    let old = library.file();
+    let p = boot(library.root());
+    let mut again = reload(&p, &song);
+    for take in taken {
+        again.vocal_tracks.insert(10, take);
+    }
+    p.song_repo().save_practice(&again).unwrap();
+    dated(&p, "1");
+    let songs = listed(&p);
+    p.close().unwrap();
+    library.healthy = library.file();
+    drop(boot(library.root()));
+    assert!(library.has_all_its_audio() && !library.is_held());
+    library.healthy = library.file();
+
+    // One page at a time, whatever it is of.
+    let (mut put_back, mut mended) = (0, 0);
+    for btree in library.found("SELECT DISTINCT name FROM dbstat") {
+        library.replace(&library.healthy);
+        for at in library.pages(&btree) {
+            let page = at..at + library.page_size;
+            if page.end > old.len() || old[page.clone()] == library.healthy[page.clone()] {
+                continue;
+            }
+            let what = format!("{btree} at {at}");
+            // Of the assets only the dates differ.
+            let is_told = SYNCED_TABLES.contains(&&*btree) && btree != "assets";
+            library.damage(at, &old[page]);
+            for launch in 1..=2 {
+                let p = boot(library.root());
+                let trouble = p.take_trouble();
+                assert!(moved(&library).is_empty(), "{what}, {launch}: {trouble:?}");
+                assert!(library.is_held() || !is_told, "{what}, {launch}");
+                assert!(trouble.is_some() || !is_told, "{what}, {launch}");
+                let damaged = matches!(trouble, Some(LibraryTrouble::Damaged));
+                assert!(!damaged, "{what}, {launch}: {trouble:?}");
+                mended += usize::from(matches!(trouble, Some(LibraryTrouble::WasDamaged(_))));
+            }
+            let p = boot(library.root());
+            let mut answered = p.repair_library(None).unwrap();
+            while let RepairOutcome::Asks { repairs, .. } = answered {
+                put_back += repairs.changed.len();
+                // The date alone is no last write that the log has.
+                let clear = |row: &Changed| row.can_be_put_back() || row.said.contains("song");
+                assert!(repairs.changed.iter().all(clear), "{what}: {repairs:?}");
+                assert_eq!((repairs.removals(), repairs.cleared), (0, 0), "{what}");
+                answered = p.repair_library(Some(&repairs)).unwrap();
+            }
+            assert_eq!(listed(&p), songs, "{what}");
+            let takes = reload(&p, &song).vocal_tracks;
+            assert!(takes.iter().all(|t| !t.clips.is_empty()), "{what}");
+            drop(p);
+            // It has told once.
+            let p = boot(library.root());
+            assert_eq!(p.take_trouble(), None, "{what}");
+            assert!(library.has_all_its_audio() && !library.is_held(), "{what}");
+        }
+    }
+    // Each take, and its clip.
+    assert!(put_back >= 8 && mended >= 10, "{put_back} {mended}");
+
+    // The other way round: with only these written, the clips are as old as the
+    // log, and that is older than the takes, or has fewer entries than SQLite
+    // counted.
+    for btree in ["tracks", "sqlite_sequence"] {
+        library.replace(&library.healthy);
+        let mut file = old.clone();
+        for at in library.pages(btree) {
+            let page = at..at + library.page_size;
+            file[page.clone()].copy_from_slice(&library.healthy[page]);
+        }
+        library.replace(&file);
+        let db = Connection::open(db_path(library.root())).unwrap();
+        db.execute_batch("UPDATE assets SET created_at = 1, updated_at = 1")
+            .unwrap();
+        db.close().unwrap();
+        for launch in 1..=2 {
+            let p = boot(library.root());
+            assert!(moved(&library).is_empty(), "{btree}, {launch}");
+            let lacks = told(&p).may_lack && library.is_held();
+            assert!(lacks, "{btree}, {launch}");
+        }
+        let p = boot(library.root());
+        let repairs = asked(&p);
+        assert_eq!(repairs.loose.files.len(), 4, "{btree}: {repairs:?}");
+        assert!(moved(&library).is_empty(), "{btree}");
+    }
 }
 
 // Of a checkpoint cut short with the rest lost, there was no other sign than
@@ -386,43 +499,222 @@ fn a_repair_that_can_not_tell_which_value_is_right_says_so() {
     LibraryCheck::new(p.db()).passed().unwrap();
 }
 
-// It is in no index: nothing says that it is wrong but the time it has, which
-// is before the row was made.
+// It is in no index, and SQLite finds nothing wrong with it: the take was
+// silent, or gone, and nothing said so.
 #[test]
-fn a_clip_or_its_audio_that_one_flipped_bit_deleted_moves_no_audio_unasked() {
+fn a_row_that_one_flipped_bit_deleted_is_told_of_and_put_back_whatever_it_is() {
     let library = Library::of_everything();
-    for table in ["clips", "assets", "tracks", "practice_notes"] {
-        // Both would keep the audio in use.
-        let without = "UPDATE technique_media SET deleted_at = updated_at; \
-                       UPDATE practices SET separation_asset_id = NULL";
+    let whole = boot(library.root());
+    let rows = all_rows(&whole);
+    drop(whole);
+    for table in SYNCED_TABLES {
         library.replace(&library.healthy);
+        let row = library.read(&format!("SELECT CAST(({}) AS TEXT)", a_row(table)));
         deleted_by_a_bit(&library, table);
-        let db = Connection::open(db_path(library.root())).unwrap();
-        db.execute_batch(without).unwrap();
-        db.close().unwrap();
-        for _ in 1..=2 {
+        for launch in 1..=2 {
             let p = boot(library.root());
-            assert!(moved(&library).is_empty(), "{table}");
-            // It asks, or finds nothing to do.
-            let repaired = p.repair_library(None).unwrap();
-            assert!(moved(&library).is_empty(), "{table}: {repaired:?}");
-            if table != "practice_notes" {
-                let asks = matches!(repaired, RepairOutcome::Asks { .. });
-                assert!(asks, "{table}: {repaired:?}");
-            }
-            if table == "assets" {
-                // Nor does the clip go if its file isn't there now.
-                let away = library.root().join("assets-away");
-                fs::rename(library.root().join("assets"), &away).unwrap();
-                let clips = "SELECT COUNT(*) FROM clips WHERE deleted_at IS NULL";
-                let before = count(&p, clips, &[]);
-                let repairs = asked(&p);
-                assert_eq!((repairs.removals(), repairs.with_audio), (1, 0));
-                assert_eq!(count(&p, clips, &[]), before);
-                fs::rename(&away, library.root().join("assets")).unwrap();
+            let trouble = p.take_trouble();
+            let Some(LibraryTrouble::Changed(what)) = &trouble else {
+                panic!("{table} {launch}: {trouble:?}");
+            };
+            assert_eq!(what.len(), 1, "{table}: {what:?}");
+            // Asked, and answered with Cancel.
+            let repairs = asked(&p);
+            assert!(repairs.changed[0].can_be_put_back(), "{table}: {repairs:?}");
+            assert!(library.is_held() && moved(&library).is_empty(), "{table}");
+        }
+        let p = boot(library.root());
+        let agreed = p.repair_library(Some(&asked(&p))).unwrap();
+        let RepairOutcome::Finished(report) = agreed else {
+            panic!("{table}: {agreed:?}");
+        };
+        assert_eq!(report.mended.unwrap().put_back.len(), 1, "{table}");
+        assert_eq!(all_rows(&p), rows, "{table}");
+        let live =
+            format!("SELECT COUNT(*) FROM {table} WHERE rowid = {row} AND deleted_at IS NULL");
+        assert_eq!(count(&p, &live, &[]), 1, "{table}");
+        drop(p);
+        assert!(!library.is_held() && moved(&library).is_empty(), "{table}");
+        assert_eq!(boot(library.root()).take_trouble(), None, "{table}");
+    }
+}
+
+// The index that gives a song one backing track had it still, and SQLite's
+// check found nothing wrong: no other one could be saved, before a repair or
+// after.
+#[test]
+fn a_backing_track_that_reads_as_deleted_is_in_the_way_of_no_other() {
+    let imports = tempfile::tempdir().unwrap();
+    let file = imports.path().join("backing.wav");
+    write(&file, &mono_wav(700));
+    let library = Library::of_everything();
+    let backing = "SELECT id FROM tracks WHERE kind = 'accompaniment' ORDER BY id LIMIT 1";
+    let id = library.read(backing);
+    let song = library.read(&format!("SELECT practice_id FROM tracks WHERE id = '{id}'"));
+    let entry = |op: &str| {
+        format!(
+            "; INSERT INTO oplog (entity_table, entity_id, op, hlc_packed, payload_hash, created_at) \
+             SELECT 'tracks', id, '{op}', hlc_packed || '1', '', 1 FROM tracks WHERE id = '{id}'"
+        )
+    };
+    for (change, log, can_be_put_back) in [
+        ("deleted_at = 0", String::new(), true),
+        // Only the log of changes tells whether the deletion was the last write.
+        ("deleted_at = updated_at", String::new(), false),
+        ("deleted_at = updated_at", entry("update"), true),
+        ("deleted_at = updated_at", entry("tombstone"), false),
+    ] {
+        let what = format!("{change}{log}");
+        let sql = format!("UPDATE tracks SET {change} WHERE id = '{id}'{log}");
+        library.change(&sql);
+        let file_now = with_old_pages(&library, &library.file(), &["tracks", "oplog"]);
+        library.replace(&file_now);
+        let p = boot(library.root());
+        assert!(library.is_held() && moved(&library).is_empty(), "{what}");
+        match p.take_trouble() {
+            Some(LibraryTrouble::Changed(_)) if can_be_put_back => {}
+            Some(LibraryTrouble::WasDamaged(what)) if what.may_lack && !can_be_put_back => {}
+            other => panic!("{what}: {other:?}"),
+        }
+        let mut asked = 0;
+        let mut answered = p.repair_library(None).unwrap();
+        while let RepairOutcome::Asks { repairs, .. } = answered {
+            asked += repairs.changed.len();
+            answered = p.repair_library(Some(&repairs)).unwrap();
+        }
+        assert_eq!(asked, usize::from(can_be_put_back), "{what}");
+        let mut now = reload(&p, &song);
+        assert_eq!(now.accompaniment.is_some(), can_be_put_back, "{what}");
+        let other = AudioTrack::new(
+            new_id(),
+            AudioTrackKind::Accompaniment,
+            "Another",
+            DateTime::now(),
+        );
+        now.accompaniment = Some(Arc::new(other.with_audio(
+            text(&file),
+            0,
+            100,
+            vec![0.5; 10],
+        )));
+        p.song_repo().save_practice(&now).unwrap();
+    }
+}
+
+// Of a song that got another one, whose own deletion was lost as well. It has
+// one place for them.
+#[test]
+fn a_backing_track_is_not_put_back_in_the_place_of_another() {
+    let library = Library::of_everything();
+    let id = library.read("SELECT id FROM tracks WHERE kind = 'accompaniment' LIMIT 1");
+    let song = library.read(&format!("SELECT practice_id FROM tracks WHERE id = '{id}'"));
+    let stamps = "created_at, updated_at, hlc_wall, hlc_ctr, hlc_node, hlc_packed";
+    let entry = |id: &str, op: &str| {
+        format!(
+            "INSERT INTO oplog (entity_table, entity_id, op, hlc_packed, payload_hash, \
+             created_at) VALUES ('tracks', '{id}', '{op}', '9', '', 1);"
+        )
+    };
+    library.change(&format!(
+        "UPDATE tracks SET deleted_at = updated_at WHERE id = '{id}'; \
+         INSERT INTO tracks (id, {stamps}, practice_id, kind) \
+         SELECT '{id}2', {stamps}, practice_id, kind FROM tracks WHERE id = '{id}'; {} {}",
+        entry(&format!("{id}2"), "tombstone"),
+        entry(&id, "update")
+    ));
+    let p = boot(library.root());
+    assert!(told(&p).may_lack && library.is_held());
+    let mut answered = p.repair_library(None).unwrap();
+    while let RepairOutcome::Asks { repairs, .. } = answered {
+        assert!(repairs.changed.is_empty(), "{repairs:?}");
+        answered = p.repair_library(Some(&repairs)).unwrap();
+    }
+    let backing = reload(&p, &song).accompaniment.clone();
+    assert_eq!(backing.unwrap().id, format!("{id}2"));
+}
+
+// SQLite reads "none" as 0, and a text as bytes: a song whose title was those
+// didn't open.
+#[test]
+fn a_value_that_one_flipped_bit_made_of_another_is_put_back() {
+    let library = Library::of_everything();
+    let whole = boot(library.root());
+    let rows = all_rows(&whole);
+    drop(whole);
+    // Every column with a row that has nothing in it, and every one with a text.
+    let db = Connection::open(db_path(library.root())).unwrap();
+    let mut flips = Vec::new();
+    for table in SYNCED_TABLES {
+        let columns = "SELECT name, type FROM pragma_table_info(?) WHERE \
+                       name NOT IN ('deleted_at', 'color_value')";
+        let mut columns = db.prepare(columns).unwrap();
+        let columns = columns.query_map([table], |r| Ok((r.get(0)?, r.get(1)?)));
+        for column in columns.unwrap() {
+            let (column, kind): (String, String) = column.unwrap();
+            let row = format!("SELECT MIN(rowid) FROM {table} WHERE {column} IS NULL");
+            let row: Option<i64> = db.query_row(&row, [], |r| r.get(0)).unwrap();
+            flips.extend(row.map(|row| (*table, column.clone(), row, (0, 8), "integer")));
+            let row = format!(
+                "SELECT rowid, length(CAST({column} AS BLOB)) FROM {table} \
+                 WHERE {column} <> '' ORDER BY rowid LIMIT 1"
+            );
+            let row = db.query_row(&row, [], |r| Ok((r.get(0)?, r.get::<_, i64>(1)?)));
+            if let (Ok((row, length)), "TEXT") = (row, &*kind) {
+                // The last byte of its number in the header.
+                let is = ((13 + 2 * length) & 0x7F) as u8;
+                flips.push((*table, column, row, (is, is ^ 1), "blob"));
             }
         }
     }
+    drop(db);
+    let of = |kind| flips.iter().filter(|flip| flip.4 == kind).count();
+    assert!(of("integer") >= 10 && of("blob") >= 40, "{flips:?}");
+    for (table, column, row, bits, kind) in flips {
+        let is = format!(
+            "SELECT CASE typeof({column}) WHEN '{kind}' THEN 'yes' END FROM {table} \
+             NOT INDEXED WHERE rowid = {row}"
+        );
+        library.replace(&library.healthy);
+        turn(&library, table, &row.to_string(), bits, &is);
+        let p = boot(library.root());
+        let trouble = p.take_trouble();
+        let what = format!("{table}.{column}: {trouble:?}");
+        assert!(
+            matches!(trouble, Some(LibraryTrouble::Changed(_))),
+            "{what}"
+        );
+        let agreed = p.repair_library(Some(&asked(&p))).unwrap();
+        assert!(
+            matches!(agreed, RepairOutcome::Finished(_)),
+            "{what}: {agreed:?}"
+        );
+        assert_eq!(all_rows(&p), rows, "{what}");
+        assert!(moved(&library).is_empty(), "{what}");
+    }
+}
+
+// Whatever its asset's row says of itself, the clip is in use.
+#[test]
+fn a_clip_whose_audio_reads_as_deleted_is_not_removed_unasked() {
+    let library = Library::of_everything();
+    library.change(
+        "UPDATE technique_media SET deleted_at = updated_at; \
+         UPDATE practices SET separation_asset_id = NULL; \
+         UPDATE assets SET deleted_at = updated_at WHERE id = \
+         (SELECT asset_id FROM clips WHERE deleted_at IS NULL ORDER BY id LIMIT 1)",
+    );
+    let p = boot(library.root());
+    assert!(moved(&library).is_empty());
+    let repairs = asked(&p);
+    assert_eq!((repairs.removals(), repairs.with_audio), (1, 1));
+    // Nor if its file isn't there now.
+    let away = library.root().join("assets-away");
+    fs::rename(library.root().join("assets"), &away).unwrap();
+    let clips = "SELECT COUNT(*) FROM clips WHERE deleted_at IS NULL";
+    let before = count(&p, clips, &[]);
+    let repairs = asked(&p);
+    assert_eq!((repairs.removals(), repairs.with_audio), (1, 0));
+    assert_eq!(count(&p, clips, &[]), before);
 }
 
 // A save that found no row in a damaged index wrote it anew, and no mend

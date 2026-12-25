@@ -116,8 +116,8 @@ struct Unreferenced {
 enum Rows {
     InUse,
     Deleted,
-    /// Deleted before they were made: one flipped bit has "not deleted" read
-    /// as deleted at 0.
+    /// Deleted before they were made: the clock was set back since, or the
+    /// row is damaged.
     InDoubt,
 }
 

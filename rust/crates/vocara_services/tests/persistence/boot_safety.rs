@@ -230,6 +230,9 @@ fn repair_library_repairs_cross_row_violations_and_reports_counts() {
     // hard-deletes): the sweep holds back any asset whose entry is still
     // pending, since a pushed-but-unacked row may already be server-side.
     m.db()
+        .execute("INSERT INTO sync_state VALUES ('transport_seen', '1')", [])
+        .unwrap();
+    m.db()
         .execute("DELETE FROM oplog WHERE entity_table = 'assets'", [])
         .unwrap();
 

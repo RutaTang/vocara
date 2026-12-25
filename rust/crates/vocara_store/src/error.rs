@@ -40,9 +40,9 @@ pub enum Error {
     #[error("the library is damaged: {0}")]
     Damaged(String),
 
-    /// The library's indexes have other values than some of its rows, one of
-    /// which is damaged. Which is right is for the user to say.
-    #[error("{} rows are not what their indexes have", .0.len())]
+    /// Damage changed some of the library's rows: their indexes have other
+    /// values, or they have one that can't be. The user says what to do.
+    #[error("damage changed {} rows", .0.len())]
     Disagrees(Vec<Changed>),
 
     /// The library was not changed, because there was no room for a copy of

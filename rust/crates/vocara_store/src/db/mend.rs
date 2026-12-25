@@ -19,7 +19,7 @@ use rusqlite::{params_from_iter, Connection, ErrorCode, TransactionBehavior};
 
 use super::asset_store::AssetStore;
 use super::backup::{as_before, back_up, copy_pages, let_old_ones_go, CopyOf};
-use super::disagreement::{disagreement, said_of, Changed, Disagreement};
+use super::disagreement::{disagreement, lost_writes, said_of, Changed, Disagreement};
 use super::hold::{self, Mended};
 use super::library_check::look_through;
 use super::schema::SYNCED_TABLES;
@@ -58,10 +58,7 @@ pub(super) fn mend(library: &Path, agreed: bool) -> Result<Mended> {
     // A row may name one that is gone.
     conn.execute_batch("PRAGMA fullfsync = ON; PRAGMA foreign_keys = OFF")?;
     let astray = tables_can_be_read(&conn)?;
-    let Disagreement {
-        rows_are_gone,
-        changed,
-    } = disagreement(&conn)?;
+    let Disagreement { may_lack, changed } = disagreement(&conn)?;
     if !changed.is_empty() && !agreed {
         return Err(Error::Disagrees(changed));
     }
@@ -77,7 +74,7 @@ pub(super) fn mend(library: &Path, agreed: bool) -> Result<Mended> {
     let said = older.iter().filter_map(|row| row.said.clone());
     let mended = Mended {
         // Where every page is in one file, whatever the library's -wal has.
-        may_lack: rows_are_gone || astray.held_rows(&copy),
+        may_lack: may_lack || astray.held_rows(&copy),
         older_versions: said.collect(),
         put_back: put_back.map(|row| row.said.clone()).collect(),
         copy: name.map(|name| name.into_owned()),
@@ -135,8 +132,7 @@ fn make_whole(
     }
 }
 
-/// Gives the rows in [changed] back what their indexes have, where that is
-/// clearly right.
+/// Gives the rows in [changed] back what they had, where that is clear.
 fn put_back(conn: &Connection, changed: &[Changed]) -> Result<()> {
     // The ids last, as each row is found by the one it has.
     let (ids, others): (Vec<&Changed>, Vec<&Changed>) =
@@ -144,7 +140,9 @@ fn put_back(conn: &Connection, changed: &[Changed]) -> Result<()> {
     for row in others.into_iter().chain(ids) {
         if let Some(was) = &row.was {
             let Changed { table, column, .. } = row;
-            let sql = format!("UPDATE main.\"{table}\" SET \"{column}\" = ? WHERE id = ?");
+            // An id can read as bytes.
+            let sql =
+                format!("UPDATE main.\"{table}\" SET \"{column}\" = ? WHERE CAST(id AS TEXT) = ?");
             if conn.execute(&sql, (was, &row.id))? != 1 {
                 return Err(Error::Damaged(format!("{table}: no one row to put back")));
             }
@@ -325,6 +323,7 @@ fn reindex(conn: &mut Connection, changed: &[Changed]) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch("REINDEX")?;
     put_back(&tx, changed)?;
+    log_as_it_is(&tx)?;
     look_through(&tx)?;
     tx.commit()?;
     at_step("written back");
@@ -395,6 +394,7 @@ fn rebuild(
     for (_, sql) in &indexes {
         new.execute_batch(sql)?;
     }
+    log_as_it_is(&new)?;
     if cut_short.contains(&"oplog") {
         log_changes_again(&new)?;
     }
@@ -455,13 +455,32 @@ fn copy_what_can_be_read(damaged: &Connection, new: &Connection, name: &str) -> 
         let copied = values.and_then(|values| write.execute(params_from_iter(values)));
         match copied.map_err(|e| (e.sqlite_error_code(), e)) {
             Ok(_) => {}
-            Err((Some(ErrorCode::DatabaseCorrupt | ErrorCode::ConstraintViolation), _)) => {
-                all = false
-            }
+            // Rows out of order are listed, and not found.
+            Err((Some(ErrorCode::DatabaseCorrupt | ErrorCode::ConstraintViolation), _))
+            | Err((_, rusqlite::Error::QueryReturnedNoRows)) => all = false,
             Err((_, e)) => return Err(e.into()),
         }
     }
     Ok(all)
+}
+
+/// Has the log of changes tell of each row that it has another write of as that
+/// is now, or no more if it is gone. The user is told by then, and would be
+/// again at every launch.
+fn log_as_it_is(new: &Connection) -> Result<()> {
+    let lost = lost_writes(new)?;
+    for row in &lost.rows {
+        let entries = "DELETE FROM main.oplog WHERE entity_table = ? AND entity_id = ?";
+        new.execute(entries, [row.table, &row.id])?;
+    }
+    if lost.entries || !lost.rows.is_empty() {
+        log_changes_again(new)?;
+        // It has no entry of a row that is gone, which may have been its last.
+        let numbered = "UPDATE main.sqlite_sequence SET seq = \
+                        (SELECT COALESCE(MAX(seq), 0) FROM main.oplog) WHERE name = 'oplog'";
+        new.execute(numbered, [])?;
+    }
+    Ok(())
 }
 
 /// Logs every row the log of changes has no entry for as changed, as its save

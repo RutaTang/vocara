@@ -9,6 +9,7 @@ use vocara_model::diagnostics::DiagnosticsLog;
 use super::backup::{
     as_before, back_up, clear_halves, let_old_ones_go, put_among_the_copies, size_of, CopyOf,
 };
+use super::disagreement::look_at_the_rows;
 use super::hold::{self, folder_of, Mended};
 use super::mend::{at_step, clear_half, mend};
 pub use super::mend::{set_debug_at_step, StepHook};
@@ -311,7 +312,7 @@ fn check_origin(conn: &Connection) -> Result<()> {
 }
 
 /// Fails with [`Error::Damaged`] when any part of the library [conn] has open
-/// is, saying what SQLite found first.
+/// is, saying what was found first.
 ///
 /// `integrity_check`, not `quick_check`: only the former holds each row
 /// against its index entries. Of 99 single flipped bits that hid a take in use
@@ -321,7 +322,7 @@ fn check_origin(conn: &Connection) -> Result<()> {
 pub(super) fn look_through(conn: &Connection) -> Result<()> {
     let found: String = conn.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
     if found == "ok" {
-        return Ok(());
+        return look_at_the_rows(conn);
     }
     // One finding to a line, under a heading in stars.
     let first = found.lines().find(|l| !l.starts_with("***"));

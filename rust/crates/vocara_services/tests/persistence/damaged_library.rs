@@ -127,7 +127,9 @@ impl Library {
         );
         let example = "asset_id, technique_id";
         let technique = "asset_id, (SELECT MAX(id) FROM techniques)";
-        from("technique_media", example, 'E', technique, "clips");
+        // Of one take: whatever loses the clips of the others may cost their audio.
+        let a_clip = "(SELECT * FROM clips WHERE deleted_at IS NULL ORDER BY id LIMIT 1)";
+        from("technique_media", example, 'E', technique, a_clip);
         let of_its_song = |id: &str, table: &str| {
             let song = "practice_id = tracks.practice_id AND deleted_at IS NULL";
             format!("{id} = (SELECT MAX(id) FROM {table} WHERE {song})")
