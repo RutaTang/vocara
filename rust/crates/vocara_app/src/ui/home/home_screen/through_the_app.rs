@@ -314,11 +314,12 @@ fn a_toast_up_as_home_opens_a_page_stays_up_over_it_until_its_time_is_up() {
     )));
     settle(&mut app, task);
     click(&mut app, "Create");
-    assert_eq!(home(&app).1.snack(), Some(CREATE_FAILED));
+    let said = format!("{CREATE_FAILED} {TRY_AGAIN}");
+    assert_eq!(home(&app).1.snack(), Some(&*said));
 
     click(&mut app, "Techniques");
     assert_eq!(app.routes(), [Some(Route::Home), Some(Route::Techniques)]);
-    assert!(shows(&app, CREATE_FAILED), "over the page Home opened");
+    assert!(shows(&app, &said), "over the page Home opened");
     let timer = app.snack_timer().expect("its timer runs");
     let latest = Instant::now() + crate::ui::snack::TRANSITION + SNACK_DURATION;
     assert!(timer.deadline <= latest, "for the time it had left");
@@ -326,14 +327,14 @@ fn a_toast_up_as_home_opens_a_page_stays_up_over_it_until_its_time_is_up() {
     let task = app.update(app::Message::SnackBarExpired(timer.seq));
     settle(&mut app, task);
     assert!(app.snack_bar().is_none(), "its time is up");
-    assert!(shows(&app, CREATE_FAILED), "leaving");
+    assert!(shows(&app, &said), "leaving");
     let left = Instant::now() + crate::ui::snack::TRANSITION;
     let task = app.update(app::Message::SnackBarFrame(left));
     settle(&mut app, task);
-    assert!(!shows(&app, CREATE_FAILED), "gone once it has left");
+    assert!(!shows(&app, &said), "gone once it has left");
     back(&mut app);
     assert_eq!(app.routes(), [Some(Route::Home)]);
-    assert!(!shows(&app, CREATE_FAILED), "Home does not show it again");
+    assert!(!shows(&app, &said), "Home does not show it again");
 }
 
 /// Where `label`'s button reads in the delete dialog, against the window's

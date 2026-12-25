@@ -5,6 +5,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced::keyboard;
+use vocara_services::persistence::OpenTrouble;
 
 use super::*;
 use crate::app::library::Library;
@@ -157,8 +158,17 @@ fn a_refused_or_failed_open_shows_its_fatal_window() {
             LibraryOpen::Failed {
                 detail: "SqliteException(11)".into(),
                 log: "SqliteException(11)\n<stack>".into(),
+                trouble: None,
             },
-            FatalOpenScreen::open_failed("SqliteException(11)"),
+            FatalOpenScreen::open_failed("SqliteException(11)", None),
+        ),
+        (
+            LibraryOpen::Failed {
+                detail: "SqliteException(11)".into(),
+                log: "SqliteException(11)\n<stack>".into(),
+                trouble: Some(OpenTrouble::Damaged),
+            },
+            FatalOpenScreen::open_failed("SqliteException(11)", Some(OpenTrouble::Damaged)),
         ),
     ];
     for (outcome, screen) in cases {

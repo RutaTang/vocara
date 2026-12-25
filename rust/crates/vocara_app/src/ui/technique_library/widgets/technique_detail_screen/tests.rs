@@ -1248,7 +1248,8 @@ fn a_save_that_fails_over_a_recorded_example_says_where_it_is_and_tries_again() 
     h.setup.repo.st().fail_next_save = true;
     h.click("Save");
     h.settle();
-    assert_eq!(h.screen.snack(), Some(SAVE_FAILED));
+    let said = format!("{SAVE_FAILED} {SAVE_AGAIN}");
+    assert_eq!(h.screen.snack(), Some(&*said));
     assert!(h.dialog.is_none());
 }
 

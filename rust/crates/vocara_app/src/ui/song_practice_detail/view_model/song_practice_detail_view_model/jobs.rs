@@ -20,6 +20,7 @@ use vocara_services::engine::media::{MediaError, MAX_PLAYBACK_DURATION};
 use vocara_services::graph_audio_playback_service::SyncError;
 use vocara_services::source_separation_service::{SeparationError, SeparationResult};
 use vocara_services::waveform_service::WaveformResult;
+use vocara_store::error::Unwritable;
 use vocara_store::repositories::TechniqueName;
 use vocara_store::sync::sync_hashes::Loaded;
 
@@ -141,6 +142,8 @@ pub(super) enum Output {
         Option<serde_json::Map<String, serde_json::Value>>,
     ),
     Saved(Result<Loaded<SongPractice>, String>),
+    /// The save failed because nothing can be written to the library.
+    Unwritable(Unwritable),
     /// The save was refused: the practice has been deleted.
     SaveRefused(String),
     Synced(Result<(), SyncError>),

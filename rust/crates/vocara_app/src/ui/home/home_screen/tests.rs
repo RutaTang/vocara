@@ -100,6 +100,18 @@ impl Home {
         self.send((dialog.on_result)(result));
     }
 
+    /// Whether the prompt for a new practice is open, over `typed`.
+    fn asks_for_a_title(&self, typed: Option<&str>) -> bool {
+        let prompt = new_practice_dialog();
+        let prompt = match typed {
+            Some(typed) => prompt.initial(typed),
+            None => prompt,
+        };
+        self.dialog
+            .as_ref()
+            .is_some_and(|d| d.dialog.asks_the_same_as(&Dialog::Prompt(prompt)))
+    }
+
     /// Fires `timer`, which must be running.
     fn fire(&mut self, timer: Timer) {
         assert!(
@@ -155,6 +167,11 @@ impl Home {
     fn snack_timer(&self) -> crate::ui::snack::SnackTimer {
         self.screen.snack_timer().expect("a toast up")
     }
+}
+
+/// What is said of a failure whose reason isn't known.
+fn try_again(said: &str) -> String {
+    format!("{said} {TRY_AGAIN}")
 }
 
 fn glyph(icon: Icon) -> String {
@@ -497,8 +514,8 @@ fn a_rename_runs_while_anothers_waits_on_its_landing_and_a_failed_one_says_so() 
         id: b.id.clone(),
         title: Some("Third".into()),
     });
-    assert_eq!(home.screen.snack(), Some(RENAME_FAILED));
-    assert_eq!(home.failed, [RENAME_FAILED]);
+    assert_eq!(home.screen.snack(), Some(&*try_again(RENAME_FAILED)));
+    assert_eq!(home.failed, [try_again(RENAME_FAILED)]);
 }
 
 // ------------------------------------------------------------- create
@@ -639,10 +656,12 @@ fn a_failed_create_says_so_and_opens_nothing() {
     let mut home = Home::over(repo);
     home.click("New practice");
     home.answer(DialogResult::Text(Some("New".into())));
-    assert_eq!(home.screen.snack(), Some(CREATE_FAILED));
-    assert!(home.shows(CREATE_FAILED));
+    let said = try_again(CREATE_FAILED);
+    assert_eq!(home.screen.snack(), Some(&*said));
+    assert!(home.shows(&said));
     assert!(home.screen.opening().is_none());
     assert_eq!(home.titles(), ["Kept"]);
+    assert!(home.dialog.is_none(), "nothing over what it says");
     // The result is cleared once shown.
     assert!(home.screen.vm().create_project().result().is_none());
     // Up 2.8 s from the end of its entrance.
@@ -652,11 +671,67 @@ fn a_failed_create_says_so_and_opens_nothing() {
     assert!(timer.deadline > latest + Duration::from_millis(2500));
     home.send(Message::SnackExpired(timer.seq));
     assert!(home.screen.snack().is_none());
-    assert!(home.shows(CREATE_FAILED), "leaving");
+    assert!(home.shows(&said), "leaving");
     home.send(Message::SnackFrame(
         std::time::Instant::now() + crate::ui::snack::TRANSITION,
     ));
-    assert!(!home.shows(CREATE_FAILED), "gone");
+    assert!(!home.shows(&said), "gone");
+
+    // The title is not to be typed again, unless the user is done with it.
+    home.click("New practice");
+    assert!(home.asks_for_a_title(Some("New")));
+    home.answer(DialogResult::Text(None));
+    home.click("New practice");
+    assert!(home.asks_for_a_title(None));
+}
+
+// Nothing was said at launch, and of a change that it couldn't be saved, not
+// why; the typed title was gone, and so was the answer about updates.
+#[test]
+fn a_library_that_can_not_be_written_to_is_said_to_be_at_launch_and_with_what_fails() {
+    let library = Arc::new(Library::in_memory());
+    let kept = library.song_repo.create_practice("Kept").expect("create");
+    let read_only = |on: bool| {
+        let set = format!("PRAGMA query_only = {on}");
+        library.persistence().db().execute_batch(&set).expect("set");
+    };
+    read_only(true);
+    let services = Services::detached(Arc::clone(&library), AppEnvironment::Dev);
+    let mut home = Home::mount(services.clone());
+    let notice = home.dialog.as_ref().expect("a notice");
+    let why = "Vocara isn\u{2019}t allowed to write to its library folder.";
+    match &notice.dialog {
+        Dialog::Confirm(said) => {
+            assert_eq!(said.title, "Vocara can\u{2019}t save anything");
+            assert!(said.body.as_ref().is_some_and(|body| body.starts_with(why)));
+        }
+        other => panic!("{other:?}"),
+    }
+    home.answer(DialogResult::Confirmed(false));
+
+    home.click("New practice");
+    home.answer(DialogResult::Text(Some("New".into())));
+    assert_eq!(
+        home.screen.snack(),
+        Some(&*format!("{CREATE_FAILED} {why}"))
+    );
+    home.send(Message::Renamed {
+        id: kept.id,
+        title: Some("Changed".into()),
+    });
+    assert_eq!(home.failed, [format!("{RENAME_FAILED} {why}")]);
+    home.send(Message::ConsentSaved(Err("read-only".into())));
+    let said = home.screen.snack().expect("said");
+    assert_eq!(said, format!("{CONSENT_NOT_SAVED} {why} {ASKED_AGAIN}"));
+
+    assert!(Home::mount(services.clone()).dialog.is_none(), "said once");
+    read_only(false);
+    home.click("New practice");
+    assert!(home.asks_for_a_title(Some("New")));
+    home.answer(DialogResult::Text(Some("New".into())));
+    assert!(home.titles().contains(&"New".to_string()));
+    home.send(Message::NewPractice);
+    assert!(home.asks_for_a_title(None), "there is one of that title");
 }
 
 // -------------------------------------------------------------- open
@@ -832,7 +907,7 @@ fn a_failed_delete_says_so_and_keeps_the_card() {
         id: "a".into(),
         confirmed: true,
     });
-    assert_eq!(home.screen.snack(), Some(DELETE_FAILED));
+    assert_eq!(home.screen.snack(), Some(&*try_again(DELETE_FAILED)));
     assert!(home.shows("Kept"));
     assert!(home.screen.vm().delete_project().result().is_none());
 }

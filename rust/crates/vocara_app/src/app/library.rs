@@ -15,10 +15,11 @@ use iced::futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 use vocara_model::config::environment::AppEnvironment;
 use vocara_services::local_storage_service::application_support_dir;
-use vocara_services::persistence::{library_dir, OpenError, OpenOptions, Persistence};
+use vocara_services::persistence::{library_dir, OpenError, OpenOptions, OpenTrouble, Persistence};
 use vocara_store::repositories::{SongPracticeRepository, TechniqueRepository};
 use vocara_store::sync::sync_engine::{RemoteApplied, RemoteAppliedSink};
 
+use crate::ui::core::widgets::unwritable_notice::reason;
 use crate::util::finder::open_folder;
 
 /// The opened library: Dart's `Persistence` (the database, the asset pool,
@@ -134,6 +135,15 @@ impl Library {
         &self.persistence
     }
 
+    /// [said], of something that couldn't be saved, with why when nothing can
+    /// be written to the library, and [otherwise] when that isn't known.
+    pub fn not_saved(&self, said: &str, otherwise: &str) -> String {
+        let why = self.persistence.why_unwritable();
+        format!("{said} {}", why.map(reason).unwrap_or(otherwise))
+            .trim_end()
+            .to_string()
+    }
+
     /// The folder that holds it all, for the pages that offer to show it.
     pub fn folder(&self) -> &Path {
         self.persistence.assets().root()
@@ -162,9 +172,14 @@ pub enum LibraryOpen {
     /// `LibraryInUseException`: another Vocara has it open, as this process
     /// when the system says which.
     LibraryInUse { log: String, by: Option<u32> },
-    /// Any other failure: the error as text (shown as the detail, `'$e'`) and
-    /// whatever else the log should get (Dart logged the stack too).
-    Failed { detail: String, log: String },
+    /// Any other failure: the error as text (shown as the detail, `'$e'`),
+    /// whatever else the log should get (Dart logged the stack too), and what
+    /// was wrong, when that is known.
+    Failed {
+        detail: String,
+        log: String,
+        trouble: Option<OpenTrouble>,
+    },
 }
 
 /// Opens the library. `on_waiting` is called (from the opening thread) when
@@ -182,22 +197,25 @@ pub fn open_library_stub(_on_waiting: &mut dyn FnMut()) -> LibraryOpen {
 /// when another Vocara is still starting up on it.
 pub fn open_library(on_waiting: &mut dyn FnMut()) -> LibraryOpen {
     let env = AppEnvironment::current();
-    let failed = |e: &dyn std::fmt::Display, log: String| LibraryOpen::Failed {
-        detail: e.to_string(),
-        log,
+    let failed = |e: &dyn std::fmt::Display, log: String, trouble: Option<OpenTrouble>| {
+        LibraryOpen::Failed {
+            detail: e.to_string(),
+            log,
+            trouble,
+        }
     };
     let dir = match library_dir(env.bundle_id()) {
         Ok(dir) => dir,
-        Err(e) => return failed(&e, format!("{e:?}")),
+        Err(e) => return failed(&e, format!("{e:?}"), None),
     };
-    match Persistence::open(OpenOptions::new(dir).on_waiting_for_library(on_waiting)) {
+    match Persistence::open(OpenOptions::new(&dir).on_waiting_for_library(on_waiting)) {
         Ok(persistence) => LibraryOpen::Opened(Arc::new(Library::new(persistence))),
         Err(e @ OpenError::NewerLibrary { .. }) => LibraryOpen::NewerLibrary(e.to_string()),
         Err(e @ OpenError::LibraryInUse { holder }) => LibraryOpen::LibraryInUse {
             log: e.to_string(),
             by: holder,
         },
-        Err(e) => failed(&e, format!("{e:?}")),
+        Err(e) => failed(&e, format!("{e:?}"), e.trouble(&dir)),
     }
 }
 

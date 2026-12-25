@@ -967,9 +967,13 @@ impl App {
                         }
                         open_after(REFUSED_RETRY, self.boot.open_library)
                     }
-                    LibraryOpen::Failed { detail, log: full } => {
+                    LibraryOpen::Failed {
+                        detail,
+                        log: full,
+                        trouble,
+                    } => {
                         log.log("boot", &format!("open failed: {full}"));
-                        self.state = State::Fatal(FatalOpenScreen::open_failed(detail));
+                        self.state = State::Fatal(FatalOpenScreen::open_failed(detail, trouble));
                         Task::none()
                     }
                 }
@@ -1813,6 +1817,7 @@ async fn open_on_own_thread(
         return LibraryOpen::Failed {
             detail: e.to_string(),
             log: format!("{e:?}"),
+            trouble: None,
         };
     }
     match outcome.await {
@@ -1820,11 +1825,13 @@ async fn open_on_own_thread(
         Ok(Err(panic)) => LibraryOpen::Failed {
             detail: panic.clone(),
             log: panic,
+            trouble: None,
         },
         // The thread always answers; this is the channel dropping unsent.
         Err(gone) => LibraryOpen::Failed {
             detail: gone.to_string(),
             log: format!("{gone:?}"),
+            trouble: None,
         },
     }
 }

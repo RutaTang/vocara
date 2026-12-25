@@ -141,8 +141,8 @@ pub const DIAGNOSTICS_SAVED: &str =
     "Diagnostics saved. The file holds technical logs only, never your audio.";
 pub const DIAGNOSTICS_FAILED: &str = "Couldn\u{2019}t save the diagnostics file.";
 pub const DEVICES_REFRESHED: &str = "Device lists refreshed.";
-pub const AUTO_CHECK_NOT_SAVED: &str =
-    "Couldn\u{2019}t save the update setting. It applies until Vocara quits.";
+const AUTO_CHECK_NOT_SAVED: &str = "Couldn\u{2019}t save the update setting.";
+const UNTIL_QUIT: &str = "It applies until Vocara quits.";
 
 /// The "Check automatically" row's explanation: what an automatic check
 /// sends, and what it does not.
@@ -1149,7 +1149,8 @@ impl Screen for SettingsScreen {
             Message::SetAutoCheck(enabled) => self.set_auto_check(enabled),
             Message::AutoCheckSaved(saved) => {
                 if saved.is_err() {
-                    self.show_toast(AUTO_CHECK_NOT_SAVED);
+                    let said = self.library.not_saved(AUTO_CHECK_NOT_SAVED, "");
+                    self.show_toast(format!("{said} {UNTIL_QUIT}"));
                 }
                 Update::none()
             }
