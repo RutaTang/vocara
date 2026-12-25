@@ -80,7 +80,8 @@ use vocara_store::Error;
 
 use crate::audio_edit_service::trim_wav_head_in_place;
 use crate::audio_file_service::{
-    dart_int_try_parse, probe_wav, recording_placement_of, write_aligned_start_to, WavProbe,
+    dart_int_try_parse, probe_wav, recording_placement_of, restamp_lost_header,
+    write_aligned_start_to, WavProbe,
 };
 use crate::local_storage_service::application_support_dir;
 use crate::set_aside::{self, Recorded, SetAside};
@@ -1310,7 +1311,8 @@ impl Persistence {
         // above never enters:
         // misreviving one as a "take" would be worse than sweeping it. An
         // empty payload (killed before the first ~1 s header patch) carries
-        // no audio worth keeping.
+        // no audio worth keeping, unless the audio is there and only the
+        // header does not say so.
         //
         // An UNREADABLE file is not junk. `probe_wav` answers None only for
         // shape (too short / wrong layout / not PCM / gone) and FAILS on any
@@ -1320,6 +1322,7 @@ impl Persistence {
         // happened would sweep the only copy of a crashed take into the
         // trash, where the 30-day prune eventually deletes it — and no later
         // boot rescans the trash.
+        restamp_lost_header(file)?;
         if !is_recorder_shaped(probe_wav(file)?) {
             return Ok(RecoveryOutcome::Junk);
         }

@@ -1203,7 +1203,12 @@ fn empty_unparseable_and_non_recording_files_are_never_recovered() {
     let m = Memory::new();
     let practice = create_practice(&m);
     // Killed before the first header patch: valid WAV, zero data bytes.
-    let empty = stage_orphan(&m.root, &practice.id, &mono_wav(0), None);
+    let empty = stage_orphan(
+        &m.root,
+        &practice.id,
+        &with_unpatched_tail(mono_wav(0), 48_000),
+        None,
+    );
     // Not a WAV at all.
     let garbage = stage_orphan(&m.root, &practice.id, &(0..128u8).collect::<Vec<_>>(), None);
     // A stereo file (an import, not something the recorder writes): flip the
@@ -1221,6 +1226,28 @@ fn empty_unparseable_and_non_recording_files_are_never_recovered() {
     for f in [&empty, &garbage, &stereo] {
         assert!(!f.exists());
     }
+}
+
+/// A power cut can lose the header's writes and keep the audio's: the take
+/// went to the trash as one that never got going.
+#[test]
+fn a_take_whose_header_never_reached_the_disk_is_recovered_whole() {
+    let m = Memory::new();
+    let practice = create_practice(&m);
+    let whole = mono_wav(96_000);
+    let mut lost = whole.clone();
+    lost[4..8].copy_from_slice(&36u32.to_le_bytes());
+    lost[40..44].copy_from_slice(&0u32.to_le_bytes());
+    // Cut off inside a sample.
+    lost.push(7);
+    stage_orphan(&m.root, &practice.id, &lost, None);
+
+    assert_eq!(recover(&m, &fake_analyze()), 1);
+
+    let after = reload(&m, &practice.id);
+    let clip = after.vocal_tracks[0].primary_clip().unwrap();
+    let kept = fs::read(&clip.audio_file_path).unwrap();
+    assert_eq!(kept[..whole.len()], whole);
 }
 
 #[test]
