@@ -17,8 +17,8 @@
 //!   two `_LoopHandle`s are one canvas ([`RulerDrag`] is their recognizer
 //!   state), hit-tested as the `Stack` was: the end handle over the start
 //!   handle over the body, inside the ruler. A press becomes a horizontal
-//!   drag once it has travelled more than [`HIT_SLOP`] across (a mouse's
-//!   `kPrecisePointerHitSlop`), which that move already follows: the body
+//!   drag once it is more than [`DRAG_SLOP`] across from where it went
+//!   down, which that move already follows: the body
 //!   seeks to the pointer, and a handle's edge takes the whole travel since
 //!   the press, so it stays under it. A press released before that, within
 //!   [`TAP_SLOP`] of where it went down, is a tap.
@@ -52,6 +52,7 @@ use iced::{mouse, Color, Element, Length, Point, Rectangle, Renderer, Size, Them
 use vocara_model::util::dart_num::{clamp_f64, round_to_i64};
 
 use crate::ui::core::theme::{alpha, fill, Studio};
+use crate::ui::core::widgets::gesture::DRAG_SLOP;
 use crate::ui::core::widgets::waveform_painter::{
     crisp, playhead_marker, playhead_x, TimeRulerPainter,
 };
@@ -73,10 +74,6 @@ pub const LOOP_HANDLE_WIDTH: f32 = 16.0;
 /// the timeline's side inset, matching the lanes below so ticks stay aligned
 /// with the waveforms.
 pub use super::track_row::{TIMELINE_H_MARGIN, TRACK_HEADER_W};
-
-/// How far a mouse press travels across before it is a horizontal drag
-/// (`kPrecisePointerHitSlop`, the drag recognizer's slop for a mouse).
-pub const HIT_SLOP: f64 = 1.0;
 
 /// How far a press may stray from where it went down and still be a tap
 /// (`kTouchSlop`, the tap recognizer's slop).
@@ -522,7 +519,7 @@ impl canvas::Program<Message> for Handles {
                 }
                 press.dx += delta;
                 if !press.dragging {
-                    if press.dx.abs() <= HIT_SLOP {
+                    if press.dx.abs() <= f64::from(DRAG_SLOP) {
                         return None;
                     }
                     // The drag wins here, and this move counts. Swallowed

@@ -257,7 +257,7 @@ fn a_drag_follows_the_pointer_and_seeks_on_release() {
         Point::new(x(0.1), ROW_MID),
         vec![
             press(),
-            move_to(x(0.1) + 3.0, ROW_MID),
+            move_to(x(0.1) + 5.0, ROW_MID),
             move_to(x(0.6), ROW_MID),
             move_to(x(0.75), ROW_MID),
             release(),
@@ -290,6 +290,25 @@ fn a_drag_in_one_movement_seeks_to_where_it_ends() {
     assert_eq!(reports.len(), 1);
     assert!((reports[0].as_millis() as i64 - 7500).abs() <= 15);
     assert_eq!(handle.seeks(), reports);
+}
+
+// It seeks to where it went down, not to where it is let go.
+#[test]
+fn a_click_that_wobbles_seeks_to_where_it_went_down() {
+    let (mut audio, handle, _players) = loaded();
+    let at = SCRUB_LEFT + SCRUB_WIDTH * 0.5;
+    let events = vec![press(), move_to(at + 3.0, ROW_MID), release()];
+    let sent = messages(&audio, false, Point::new(at, ROW_MID), events);
+    assert!(
+        matches!(sent[..], [Message::ChangeStart, Message::Changed(to), Message::ChangeEnd(Some(end))]
+            if to == end && (to - 0.5).abs() < 1e-4),
+        "{sent:?}"
+    );
+    for m in sent {
+        let _ = audio.update(m, false);
+    }
+    assert_eq!(handle.seeks().len(), 1);
+    assert!((handle.seeks()[0].as_millis() as i64 - 5000).abs() <= 1);
 }
 
 #[test]

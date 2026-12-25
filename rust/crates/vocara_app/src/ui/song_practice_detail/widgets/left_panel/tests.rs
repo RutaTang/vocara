@@ -1810,8 +1810,8 @@ fn the_register_bar_splits_by_whole_tenths() {
     };
     assert_eq!(register_widths(&none, 100.0), [0.0; 3]);
     assert_eq!(register_line(&reg), "chest 40 · mix 35 · head 25");
-    let mix = mix_color();
-    assert!((mix.r - (CHEST.r + HEAD.r) / 2.0).abs() < 1e-6);
+    let [chest, mix, head] = Register::ALL.map(register_color);
+    assert!((mix.r - (chest.r + head.r) / 2.0).abs() < 1e-6);
 }
 
 #[test]

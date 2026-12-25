@@ -66,7 +66,7 @@ use vocara_model::models::audio_fx::{TrackSend, MAX_SENDS, SEND_OFF_DB};
 use vocara_model::models::audio_track::AudioTrack;
 use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::voice_metrics::{
-    note_name_for_midi, Ltas, RegisterMap, Vibrato, VoiceMetrics, VoiceProfile,
+    note_name_for_midi, Ltas, Register, RegisterMap, Vibrato, VoiceMetrics, VoiceProfile,
 };
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::dart_num::round_to_i64;
@@ -151,10 +151,6 @@ pub const MASTER: &str = "Master";
 const GOOD: Color = Studio::GOOD;
 const WARN: Color = Studio::WARN;
 const FLAG: Color = Studio::OUT_OF_TUNE;
-
-// Register split colors (warm chest → cool head).
-const CHEST: Color = Studio::REGISTER_CHEST;
-const HEAD: Color = Studio::REGISTER_HEAD;
 
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -2146,9 +2142,18 @@ fn register_card<'a>(reg: &'a RegisterMap) -> Element<'a, Message> {
         .into()
     };
     let legend = row![
-        swatch(CHEST, format!("Chest {}%", round_to_i64(reg.chest_pct))),
-        swatch(mix_color(), format!("Mix {}%", round_to_i64(reg.mix_pct))),
-        swatch(HEAD, format!("Head {}%", round_to_i64(reg.head_pct))),
+        swatch(
+            register_color(Register::Chest),
+            format!("Chest {}%", round_to_i64(reg.chest_pct))
+        ),
+        swatch(
+            register_color(Register::Mix),
+            format!("Mix {}%", round_to_i64(reg.mix_pct))
+        ),
+        swatch(
+            register_color(Register::Head),
+            format!("Head {}%", round_to_i64(reg.head_pct))
+        ),
     ]
     .spacing(14)
     .align_y(Vertical::Center);
@@ -2169,13 +2174,19 @@ fn register_card<'a>(reg: &'a RegisterMap) -> Element<'a, Message> {
     )
 }
 
-/// Mix is the chest and head colors halfway (`Color.lerp(chest, head, 0.5)`).
-pub fn mix_color() -> Color {
-    Color {
-        r: (CHEST.r + HEAD.r) / 2.0,
-        g: (CHEST.g + HEAD.g) / 2.0,
-        b: (CHEST.b + HEAD.b) / 2.0,
-        a: (CHEST.a + HEAD.a) / 2.0,
+/// A register's colour, wherever it is drawn (warm chest → cool head): mix
+/// is the chest and head colors halfway (`Color.lerp(chest, head, 0.5)`).
+pub fn register_color(register: Register) -> Color {
+    let (chest, head) = (Studio::REGISTER_CHEST, Studio::REGISTER_HEAD);
+    match register {
+        Register::Chest => chest,
+        Register::Mix => Color {
+            r: (chest.r + head.r) / 2.0,
+            g: (chest.g + head.g) / 2.0,
+            b: (chest.b + head.b) / 2.0,
+            a: (chest.a + head.a) / 2.0,
+        },
+        Register::Head => head,
     }
 }
 
@@ -2195,37 +2206,42 @@ impl<M> canvas::Program<M> for RegisterSplit<'_> {
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        // A 1 px gap between the shares.
         let widths = register_widths(self.reg, bounds.width);
-        let colors = [CHEST, mix_color(), HEAD];
-        // The bar's rounded ends: the first share rounds the bar's left
-        // corners, the last its right ones.
-        let first = widths.iter().position(|w| *w > 0.0);
-        let last = widths.iter().rposition(|w| *w > 0.0);
-        let r = bounds.height / 2.0;
-        let mut x = 0.0;
-        for (i, (w, color)) in widths.into_iter().zip(colors).enumerate() {
-            if w > 0.0 {
-                let left = if Some(i) == first { r } else { 0.0 };
-                let right = if Some(i) == last { r } else { 0.0 };
-                let gap = if Some(i) == last { 0.0 } else { 1.0 };
-                frame.fill(
-                    &Path::rounded_rectangle(
-                        Point::new(x, 0.0),
-                        Size::new((w - gap).max(1.0), bounds.height),
-                        Radius {
-                            top_left: left,
-                            bottom_left: left,
-                            top_right: right,
-                            bottom_right: right,
-                        },
-                    ),
-                    color,
-                );
-            }
-            x += w;
-        }
+        draw_register_bar(&mut frame, 0.0, bounds.height, widths);
         vec![frame.into_geometry()]
+    }
+}
+
+/// A bar of the three registers' colours from `frame`'s left edge, `top`
+/// down and `height` tall, each as wide as `widths` says, a 1 px gap between
+/// them.
+pub fn draw_register_bar(frame: &mut Frame, top: f32, height: f32, widths: [f32; 3]) {
+    // The bar's rounded ends: the first share rounds the bar's left
+    // corners, the last its right ones.
+    let first = widths.iter().position(|w| *w > 0.0);
+    let last = widths.iter().rposition(|w| *w > 0.0);
+    let r = height / 2.0;
+    let mut x = 0.0;
+    for (i, (w, register)) in widths.into_iter().zip(Register::ALL).enumerate() {
+        if w > 0.0 {
+            let left = if Some(i) == first { r } else { 0.0 };
+            let right = if Some(i) == last { r } else { 0.0 };
+            let gap = if Some(i) == last { 0.0 } else { 1.0 };
+            frame.fill(
+                &Path::rounded_rectangle(
+                    Point::new(x, top),
+                    Size::new((w - gap).max(1.0), height),
+                    Radius {
+                        top_left: left,
+                        bottom_left: left,
+                        top_right: right,
+                        bottom_right: right,
+                    },
+                ),
+                register_color(register),
+            );
+        }
+        x += w;
     }
 }
 

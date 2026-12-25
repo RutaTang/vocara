@@ -210,6 +210,20 @@ fn a_drag_across_in_one_movement_toggles_too() {
     assert_eq!(messages, [Toggle]);
 }
 
+// 2 px of wobble made a click a drag, let go short of halfway: the switch did
+// nothing.
+#[test]
+fn a_click_that_wobbles_toggles() {
+    let mut w = window();
+    let t0 = Instant::now();
+    w.point_at(at(20.0, 20.0));
+    w.frame(view(false), &[press()], t0);
+    w.point_at(at(23.0, 20.0));
+    w.frame(view(false), &[], t0 + 10 * MS);
+    let (_, messages) = w.frame_messages(view(false), &[release()], t0 + 20 * MS);
+    assert_eq!(messages, [Toggle]);
+}
+
 #[test]
 fn a_drag_let_go_short_of_halfway_slides_back_linearly() {
     let mut w = window();

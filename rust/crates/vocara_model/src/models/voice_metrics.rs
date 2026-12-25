@@ -2755,6 +2755,37 @@ fn vibrato_of(
     }
 }
 
+/// The register a frame's score counts as. A take's shares, the live ones,
+/// and every name and colour a register gets go by this one split, so that
+/// a curve, its legend and the numbers beside it agree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Register {
+    Chest,
+    Mix,
+    Head,
+}
+
+impl Register {
+    /// The score from which a frame is mix, and no longer chest.
+    pub const MIX_FROM: f64 = 0.4;
+    /// The score from which a frame is head, and no longer mix.
+    pub const HEAD_FROM: f64 = 0.6;
+
+    /// The three, from chest to head.
+    pub const ALL: [Register; 3] = [Register::Chest, Register::Mix, Register::Head];
+
+    /// The register of a [`register_score`].
+    pub fn of(score: f64) -> Register {
+        if score < Register::MIX_FROM {
+            Register::Chest
+        } else if score < Register::HEAD_FROM {
+            Register::Mix
+        } else {
+            Register::Head
+        }
+    }
+}
+
 /// A per-frame vocal-register estimate from H1−H2: 0 = chest, 1 = head/falsetto
 /// (NaN where unvoiced), plus the chest/mix/head time fractions. An *indicator*,
 /// not a verdict — H1−H2 is individual and also moves with vowel/dynamics.
@@ -2814,12 +2845,10 @@ pub fn analyze_register(m: &VoiceMetrics, opts: RegisterOptions) -> RegisterMap 
         }
         let s = register_score(h, opts);
         *slot = s as f32;
-        if s < 0.4 {
-            chest += 1;
-        } else if s < 0.6 {
-            mix += 1;
-        } else {
-            head += 1;
+        match Register::of(s) {
+            Register::Chest => chest += 1,
+            Register::Mix => mix += 1,
+            Register::Head => head += 1,
         }
     }
     let v = chest + mix + head;

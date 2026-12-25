@@ -139,7 +139,7 @@ use crate::ui::core::material_icons::{self, MaterialIcon};
 use crate::ui::core::motion::{Controller, Curve, Implicit};
 use crate::ui::core::theme::{faded, font, Studio};
 use crate::ui::core::widgets::confirm_dialog::settle;
-use crate::ui::core::widgets::gesture::{CLICK_SLOP, DRIFT_SLOP, PRECISE_PAN_SLOP};
+use crate::ui::core::widgets::gesture::{CLICK_SLOP, DRAG_SLOP, DRIFT_SLOP};
 use crate::ui::core::widgets::opacity_layer::Effects as _;
 use crate::ui::core::widgets::pan_zoom::{self, Scroll};
 use crate::ui::core::widgets::studio_hint::arc_at;
@@ -278,9 +278,6 @@ pub const TOUCH_SLOP: f32 = 18.0;
 
 /// `kPressTimeout`: a press held this long reports its tap-down.
 pub const PRESS_TIMEOUT: Duration = Duration::from_millis(100);
-
-/// A mouse's horizontal-drag slop (`kPrecisePointerHitSlop`).
-pub const DRAG_SLOP: f32 = 1.0;
 
 /// media_kit's full volume.
 pub const FULL_VOLUME: f64 = 100.0;
@@ -1088,13 +1085,17 @@ impl<M> VideoControls<'_, M> {
         let over_seek = target == Some(Target::Seek);
         if over_seek {
             let p = at.expect("over it");
+            // A click that wobbles seeks to where it went down.
+            let p = state.tap.filter(|tap| tap.seeks).map_or(p, |tap| tap.at);
             let slider = fraction(g.seek, p.x);
             changed |= !bars.seek.hover || bars.seek.slider != slider;
             bars.seek.hover = true;
             bars.seek.slider = slider;
         } else if bars.seek.over {
             bars.seek.hover = false;
-            bars.seek.slider = 0.0;
+            if !bars.seek.click {
+                bars.seek.slider = 0.0;
+            }
             changed = true;
         }
         bars.seek.over = over_seek;
@@ -1231,11 +1232,7 @@ impl<M> Widget<M, Theme, Renderer> for VideoControls<'_, M> {
                     shell.request_redraw();
                 }
                 if let Some(tap) = state.tap {
-                    let slop = if tap.seeks {
-                        PRECISE_PAN_SLOP
-                    } else {
-                        TOUCH_SLOP
-                    };
+                    let slop = if tap.seeks { DRAG_SLOP } else { TOUCH_SLOP };
                     if tap.at.distance(p) > slop {
                         state.tap = None;
                     }
@@ -1243,8 +1240,9 @@ impl<M> Widget<M, Theme, Renderer> for VideoControls<'_, M> {
                 let Some(bars) = state.bars.as_mut() else {
                     return;
                 };
-                // The seek bar's Listener: a move while pressed seeks.
-                if bars.seek.click {
+                // The seek bar's Listener: a move while pressed seeks, once
+                // the press is no click.
+                if bars.seek.click && state.tap.is_none() {
                     bars.seek.hover = true;
                     bars.seek.slider = fraction(g.seek, p.x);
                     let to = scale(self.playback.duration, bars.seek.slider);

@@ -60,7 +60,7 @@ use std::time::Duration;
 use crate::ui::core::text;
 use iced::alignment::{Horizontal, Vertical};
 use iced::border::Radius;
-use iced::widget::canvas::{self, gradient, Frame, Geometry, LineCap, Path, Stroke};
+use iced::widget::canvas::{self, Frame, Geometry, LineCap, Path, Stroke};
 use iced::widget::text::Alignment;
 use iced::widget::{
     button, canvas as canvas_widget, center, column, container, responsive, row, stack, Row, Space,
@@ -72,13 +72,13 @@ use iced::{
 use vocara_model::models::audio_track::{AudioClip, AudioTrack};
 use vocara_model::models::spectrogram::{AnalysisFraming, Spectrogram};
 use vocara_model::models::voice_metrics::{
-    analyze_vibrato_live, note_label, note_of, register_score, Ltas, RegisterMap, RegisterOptions,
-    Vibrato, VibratoOptions, VoiceMetrics, LIVE_VIBRATO_WINDOW_SEC,
+    analyze_vibrato_live, note_label, note_of, register_score, Ltas, Register, RegisterMap,
+    RegisterOptions, Vibrato, VibratoOptions, VoiceMetrics, LIVE_VIBRATO_WINDOW_SEC,
 };
 use vocara_model::util::dart_num::{clamp_f64, floor_to_i64, round_to_i64};
 use vocara_services::monitor_service::{MonitorService, MonitorState};
 
-use super::left_panel::split_unit;
+use super::left_panel::{draw_register_bar, register_color, split_unit};
 use super::live_spectrogram::live_spectrogram;
 use super::pitch_lane::{cents_str, note_vibrato_of, pitch_lane, pitch_notes_of, pitch_range_of};
 use super::vocal_tract_view::readouts::quoted_vowel;
@@ -86,6 +86,7 @@ use crate::ui::core::theme::{self, boxed, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::cap_label::cap_label;
 use crate::ui::core::widgets::controls::{labelled, meter_color};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
+use crate::ui::core::widgets::gesture::DRAG_SLOP;
 use crate::ui::core::widgets::keyed::keyed;
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::painter::{draw_dots, KeyedCache, Same};
@@ -164,9 +165,6 @@ pub const SINGERS_FORMANT_TIP: &str = "Singer\u{2019}s formant: how strong the r
 /// app's sentence tips do, with a full stop.
 const H1H2_TIP: &str = "First harmonic over the second: higher = lighter, breathier \
     (toward head voice), lower = fuller (chest).";
-
-const CHEST_COLOR: Color = Studio::REGISTER_CHEST; // warm = chest
-const HEAD_COLOR: Color = Studio::REGISTER_HEAD; // cool = head
 
 /// In-tune color for the live tuner (green); off-pitch ramps toward the
 /// out-of-tune orange.
@@ -498,7 +496,18 @@ pub fn spectrogram_tab<'a>(
             tab_header("Spectrogram", Some(formant_legend())),
             axis_row(
                 spec.max_hz,
-                rounded_well(take_spectro_stack(src, state, &spec, metrics), backdrop),
+                // The playhead over the well's outline, which lies along the
+                // left edge: under it, the line at 0:00 showed as two
+                // crumbs in the rounded corners.
+                stack![
+                    rounded_well(take_spectro_stack(src, state, &spec, metrics), backdrop),
+                    playhead(
+                        src.position(),
+                        src.analysis_duration_ms(),
+                        src.analysis_start_ms(),
+                        true,
+                    ),
+                ],
             ),
         ]
         .padding(TAB_PADDING)
@@ -938,12 +947,18 @@ pub fn register_tab<'a>(src: &'a dyn AnalysisSource) -> Element<'a, Message> {
 /// register colours.
 fn register_legend<'a>(chest: i64, mix: i64, head: i64) -> Element<'a, Message> {
     legend(vec![
-        (Swatch::Dot(CHEST_COLOR), format!("Chest {chest}%")),
         (
-            Swatch::Dot(lerp_color(CHEST_COLOR, HEAD_COLOR, 0.5)),
+            Swatch::Dot(register_color(Register::Chest)),
+            format!("Chest {chest}%"),
+        ),
+        (
+            Swatch::Dot(register_color(Register::Mix)),
             format!("Mix {mix}%"),
         ),
-        (Swatch::Dot(HEAD_COLOR), format!("Head {head}%")),
+        (
+            Swatch::Dot(register_color(Register::Head)),
+            format!("Head {head}%"),
+        ),
     ])
 }
 
@@ -1021,8 +1036,8 @@ fn toggle_segment<'a>(
 
 // ------------------------------------------------------ the take spectrogram
 
-/// The take spectrogram stack: image + grid + formant overlay + seek +
-/// playhead. The image, the overlay, the seek and the playhead all map the
+/// The take spectrogram stack: image + grid + formant overlay + seek, the
+/// playhead going over the well around it ([`spectrogram_tab`]). The image, the overlay, the seek and the playhead all map the
 /// same subject axis [start, start + span], so a column, its dots, the
 /// moment a tap seeks to and the frame the readouts show agree.
 ///
@@ -1074,21 +1089,16 @@ fn take_spectro_stack<'a>(
         })
         .width(Length::Fill)
         .height(Length::Fill),
-        playhead(src.position(), span_ms, start_ms, true),
     ]
     .width(Length::Fill)
     .height(Length::Fill)
     .into()
 }
 
-/// `kPrecisePointerHitSlop`: how far a mouse press travels horizontally
-/// before a horizontal drag recognizer accepts it.
-const PRECISE_HIT_SLOP: f32 = 1.0;
-
 /// The seek gesture over the take spectrogram (Dart's `GestureDetector`,
 /// `HitTestBehavior.opaque`): a press seeks to where it lands (its tap-down;
 /// Flutter sent it after 100 ms or on release, unless a drag won first), and
-/// once the pointer has moved past the hit slop horizontally, every move of
+/// once the pointer is [`DRAG_SLOP`] across from there, every move of
 /// the drag seeks to the pointer — inside the panel or past its edges
 /// (clamped to the span).
 struct SeekArea {
@@ -1137,7 +1147,7 @@ impl canvas::Program<Message> for SeekArea {
                 let down = state.down?;
                 let at = cursor.position_from(bounds.position())?;
                 if !state.dragging {
-                    if (at.x - down.x).abs() <= PRECISE_HIT_SLOP {
+                    if (at.x - down.x).abs() <= DRAG_SLOP {
                         return None;
                     }
                     state.dragging = true;
@@ -1330,14 +1340,12 @@ fn live_register_panel<'a>(m: &MonitorState) -> Element<'a, Message> {
     } else {
         f64::NAN
     };
-    let label = if !has_now {
-        "—"
-    } else if score < 0.4 {
-        "Chest"
-    } else if score < 0.6 {
-        "Mix"
-    } else {
-        "Head"
+    let now = has_now.then(|| Register::of(score));
+    let label = match now {
+        None => "—",
+        Some(Register::Chest) => "Chest",
+        Some(Register::Mix) => "Mix",
+        Some(Register::Head) => "Head",
     };
     if total == 0 && !has_now {
         // Titled and marked Live as it will be, the hint in its well.
@@ -1360,11 +1368,7 @@ fn live_register_panel<'a>(m: &MonitorState) -> Element<'a, Message> {
     ]
     .spacing(14)
     .align_y(Vertical::Center);
-    let label_color = if has_now {
-        lerp_color(CHEST_COLOR, HEAD_COLOR, clamp_f64(score, 0.0, 1.0) as f32)
-    } else {
-        Studio::TEXT_FAINT
-    };
+    let label_color = now.map_or(Studio::TEXT_FAINT, register_color);
     let readout = column![
         studio_text(label)
             .size(type_scale::READOUT + 2.0)
@@ -1405,8 +1409,9 @@ const METER_OVERHANG: f32 = 3.0;
 /// The register meter's bar height.
 const METER_BAR: f32 = 6.0;
 
-/// `_RegisterMeter`: a horizontal chest↔head gradient bar with a marker at
-/// the current `score` (NaN hides the marker), labelled chest / head.
+/// `_RegisterMeter`: a horizontal chest↔head bar with a marker at the
+/// current `score` (NaN hides the marker), labelled chest / head. Dart's was
+/// a gradient; it shows where chest, mix and head begin.
 fn register_meter<'a>(score: f64) -> Element<'a, Message> {
     let end = |label: &'static str| {
         studio_text(label)
@@ -2732,11 +2737,7 @@ impl<M> canvas::Program<M> for VibratoPainter {
     }
 }
 
-/// Colour steps along the chest→head gradient: finer than the eye tells
-/// apart at a 1.4 px dot.
-const REGISTER_SHADES: usize = 32;
-
-/// One batch of the register map: the dots of one shade, in frame order.
+/// One batch of the register map: the dots of one register, in frame order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RegisterBatch {
     pub color: Color,
@@ -2745,11 +2746,13 @@ pub struct RegisterBatch {
 
 /// The dots `_RegisterMapPainter` draws in a `size` box: each voiced frame
 /// (an F0 and a register score) at its pitch (semitone Y between `lo_semi`
-/// and `hi_semi`) and time, coloured by its register score along the
-/// chest→head gradient — one batch per shade, from chest to head. A batch is
-/// drawn at once ([`draw_dots`]): a 10-minute take is ~56k voiced frames, and
-/// one circle each (a paint and a colour lerp each) every paint of the tab —
-/// every frame of a dock resize — cost tens of ms to record.
+/// and `hi_semi`) and time, in the colour of the register it counts as —
+/// one batch per register, from chest to head. Dart coloured it along a
+/// chest→head gradient, while the legend and its shares went by the three: a
+/// take all in head read "Head 100%" under a curve in mix's colour. A batch
+/// is drawn at once ([`draw_dots`]): a 10-minute take is ~56k voiced frames,
+/// and one circle each every paint of the tab — every frame of a dock
+/// resize — cost tens of ms to record.
 pub fn register_batches(
     m: &VoiceMetrics,
     register: &RegisterMap,
@@ -2764,7 +2767,10 @@ pub fn register_batches(
     }
     let span = (hi_semi - lo_semi).clamp(1, 1 << 30) as f64;
     let (w, h) = (f64::from(size.width), f64::from(size.height));
-    let mut by_shade: Vec<Vec<Point>> = vec![Vec::new(); REGISTER_SHADES];
+    let mut batches = Register::ALL.map(|register| RegisterBatch {
+        color: register_color(register),
+        dots: Vec::new(),
+    });
     for fr in 0..frames {
         let hz = value_at(&m.f0, fr);
         let s = value_at(&register.score, fr);
@@ -2781,22 +2787,11 @@ pub fn register_batches(
             1.0,
         ) * w;
         let y = clamp_f64(1.0 - (midi - lo_semi as f64) / span, 0.0, 1.0) * h;
-        let shade = round_to_i64(clamp_f64(s, 0.0, 1.0) * (REGISTER_SHADES - 1) as f64) as usize;
-        by_shade[shade].push(Point::new(x as f32, y as f32));
+        batches[Register::of(s) as usize]
+            .dots
+            .push(Point::new(x as f32, y as f32));
     }
-    by_shade
-        .into_iter()
-        .enumerate()
-        .filter(|(_, dots)| !dots.is_empty())
-        .map(|(shade, dots)| RegisterBatch {
-            color: lerp_color(
-                CHEST_COLOR,
-                HEAD_COLOR,
-                shade as f32 / (REGISTER_SHADES - 1) as f32,
-            ),
-            dots,
-        })
-        .collect()
+    batches.into_iter().filter(|b| !b.dots.is_empty()).collect()
 }
 
 /// `_RegisterMapPainter`: see [`register_batches`]. Each dot is a
@@ -2942,8 +2937,9 @@ pub fn register_marker_left(score: f64, width: f32) -> Option<f32> {
 }
 
 /// The register meter's bar and marker: the bar [`METER_BAR`] tall, its
-/// ends round, a chest→head gradient; the marker 3 px wide, radius 1.5,
-/// `TEXT_PRIMARY`, reaching [`METER_OVERHANG`] above and below the bar.
+/// ends round, each register's stretch of the score in its colour; the
+/// marker 3 px wide, radius 1.5, `TEXT_PRIMARY`, reaching
+/// [`METER_OVERHANG`] above and below the bar.
 struct RegisterMeterPainter {
     score: f64,
 }
@@ -2961,17 +2957,9 @@ impl<M> canvas::Program<M> for RegisterMeterPainter {
     ) -> Vec<Geometry> {
         let size = bounds.size();
         let mut frame = Frame::new(renderer, size);
-        let top = METER_OVERHANG;
-        frame.fill(
-            &Path::rounded_rectangle(
-                Point::new(0.0, top),
-                Size::new(size.width, METER_BAR),
-                Radius::from(METER_BAR / 2.0),
-            ),
-            gradient::Linear::new(Point::new(0.0, top), Point::new(size.width, top))
-                .add_stop(0.0, CHEST_COLOR)
-                .add_stop(1.0, HEAD_COLOR),
-        );
+        let (mix, head) = (Register::MIX_FROM as f32, Register::HEAD_FROM as f32);
+        let widths = [mix, head - mix, 1.0 - head].map(|share| share * size.width);
+        draw_register_bar(&mut frame, METER_OVERHANG, METER_BAR, widths);
         if let Some(left) = register_marker_left(self.score, size.width) {
             frame.fill(
                 &Path::rounded_rectangle(

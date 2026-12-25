@@ -55,6 +55,7 @@ use super::video_controls::Playback;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{boxed, height, radius, type_scale, Studio};
 use crate::ui::core::widgets::controls::{icon_button, labelled, SLIDER_FILL, SLIDER_TRACK};
+use crate::ui::core::widgets::gesture::DRAG_SLOP;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::wrap::Wrap;
@@ -603,9 +604,6 @@ const TRACK: f32 = 2.0;
 /// The hover thumb's diameter.
 const THUMB: f32 = 10.0;
 
-/// A mouse's horizontal-drag slop (`kPrecisePointerHitSlop`): past it, a
-/// press is a drag.
-const DRAG_SLOP: f32 = 1.0;
 /// `kTouchSlop`: a press that wanders further is no tap.
 const TAP_SLOP: f32 = 18.0;
 /// `kPressTimeout`: a press held this long reports its tap-down even if a

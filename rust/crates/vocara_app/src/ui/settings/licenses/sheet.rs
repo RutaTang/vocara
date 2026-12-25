@@ -33,7 +33,6 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::operation::Scrollable as ScrollableState;
 use iced::advanced::widget::{tree, Id, Operation, Tree};
 use iced::advanced::{overlay, renderer, Clipboard, Renderer as _, Shell, Widget};
-use iced::border::Radius;
 use iced::time::Instant;
 use iced::widget::scrollable::AbsoluteOffset;
 use iced::{
@@ -50,12 +49,6 @@ use crate::ui::core::widgets::toolbar;
 
 /// `kToolbarHeight`: the pinned header is this tall.
 const TOOLBAR_HEIGHT: f32 = 56.0;
-
-/// `_kCardElevation`: the card's margin either side of the sheet.
-const CARD_ELEVATION: f32 = 4.0;
-
-/// The card's top corners (`BorderRadius.vertical(top: Radius.circular(3))`).
-const CARD_RADIUS: f32 = 3.0;
 
 /// The surface tint's opacity at Material 3's scrolled-under elevation, 3
 /// (`ElevationOverlay`'s table).
@@ -286,18 +279,17 @@ impl<M> Widget<M, Theme, Renderer> for Sheet<'_, M> {
         state.size = state.size.map(|s| s.clamp(least, 1.0));
         let size = state.size.unwrap_or(least);
         let height = size * area.height;
-        let width = (area.width - 2.0 * CARD_ELEVATION).max(0.0);
-        let card_size = Size::new(width, height);
+        let card_size = Size::new(area.width, height);
         let card = self.card.as_widget_mut().layout(
             &mut tree.children[0],
             renderer,
             &layout::Limits::new(card_size, card_size),
         );
-        // `FractionallySizedBox(alignment: Alignment.bottomCenter)` in the
-        // card's margin.
+        // `FractionallySizedBox(alignment: Alignment.bottomCenter)`, as wide
+        // as the sheet: Flutter's card had 4 px either side of it.
         layout::Node::with_children(
             area,
-            vec![card.move_to(Point::new(CARD_ELEVATION, area.height - height))],
+            vec![card.move_to(Point::new(0.0, area.height - height))],
         )
     }
 
@@ -448,15 +440,7 @@ impl<M> Widget<M, Theme, Renderer> for Sheet<'_, M> {
                         height: TOOLBAR_HEIGHT.min(bounds.height),
                         ..bounds
                     },
-                    border: Border {
-                        radius: Radius {
-                            top_left: CARD_RADIUS,
-                            top_right: CARD_RADIUS,
-                            bottom_right: 0.0,
-                            bottom_left: 0.0,
-                        },
-                        ..Border::default()
-                    },
+                    border: Border::default(),
                     shadow: Shadow::default(),
                     snap: false,
                 },

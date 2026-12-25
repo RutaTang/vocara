@@ -945,7 +945,9 @@ impl<M> canvas::Program<M> for PlayheadPainter {
             self.timeline_duration_ms,
             f64::from(bounds.width),
         ) {
-            let x = crisp(x as f32);
+            // The view's very end lies past its last pixel column, where the
+            // line was clipped away: it is drawn in that column.
+            let x = crisp(x as f32).min(crisp(bounds.width - 1.0));
             frame.stroke(
                 &Path::line(Point::new(x, 0.0), Point::new(x, bounds.height)),
                 Stroke::default().with_color(self.color).with_width(1.0),

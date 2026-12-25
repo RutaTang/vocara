@@ -44,6 +44,7 @@ use crate::ui::core::widgets::controls::{
     ghost_button, msr_button, popup_button, secondary_button, segmented, MsrKind,
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
+use crate::ui::core::widgets::gesture::DRAG_SLOP;
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
 use crate::ui::core::widgets::just_placed::{just_placed, just_placed_to_destroy};
 use crate::ui::core::widgets::line_icon::glyphs;
@@ -442,7 +443,29 @@ impl SongPracticeDetailScreen {
 
     fn right_panel_view(&self) -> Element<'_, Message> {
         let data = panel_data(&self.vm, &self.shown, &NO_TEXT, self.under_dialog());
-        right_panel(&self.lyrics, data).map(Message::Lyrics)
+        let panel = right_panel(&self.lyrics, data).map(Message::Lyrics);
+        let menu = match &self.menu {
+            Some(
+                OpenMenu::Marker {
+                    track_id,
+                    listed: true,
+                    ..
+                }
+                | OpenMenu::Note {
+                    track_id,
+                    listed: true,
+                    ..
+                },
+            ) => self
+                .vm
+                .track_by_id(track_id)
+                .and_then(|track| self.marker_menu(&track))
+                .map(|menu| menu.map(Message::MarkerMenu)),
+            _ => None,
+        };
+        menu_host(panel, menu, Message::DismissMenu)
+            .showing(&self.menu)
+            .into()
     }
 
     /// `BottomDock`, at most `max_height` tall.
@@ -554,7 +577,10 @@ impl SongPracticeDetailScreen {
             .height(Length::Fill)
             .style(fill(Studio::BACKGROUND));
         // The loop band is each row's (see `banded`), as its playhead is.
-        holds_view(column![ruler, lanes, self.scrollbar(practice, dur, view_start)].into())
+        holds_view(
+            column![ruler, lanes, self.scrollbar(practice, dur, view_start)].into(),
+            self.vm.playback().view_held(),
+        )
     }
 
     /// The `ListView` of lanes: the backing, the vocal takes, the FX buses
@@ -768,8 +794,16 @@ impl SongPracticeDetailScreen {
             Some(
                 OpenMenu::NoteCluster { track_id, .. }
                 | OpenMenu::MarkerCluster { track_id, .. }
-                | OpenMenu::Marker { track_id, .. }
-                | OpenMenu::Note { track_id, .. },
+                | OpenMenu::Marker {
+                    track_id,
+                    listed: false,
+                    ..
+                }
+                | OpenMenu::Note {
+                    track_id,
+                    listed: false,
+                    ..
+                },
             ) if *track_id == track.id => {
                 self.marker_menu(track).map(|m| m.map(Message::MarkerMenu))
             }
@@ -780,7 +814,7 @@ impl SongPracticeDetailScreen {
             .into()
     }
 
-    /// The open marker lane menu of `track`, if its marks are still there:
+    /// The open menu of `track`'s marks, if they are still there:
     /// a cluster's list (each entry its time and the start of its text), a
     /// note's menu or a technique marker's.
     fn marker_menu<'a>(&self, track: &AudioTrack) -> Option<Element<'a, MarkerAction>> {
@@ -1831,18 +1865,21 @@ pub(super) fn wheel_pan_ms(x: f32, y: f32, shift: bool, width: f32, span: i64) -
 /// Reports a press on the timeline, right of the track headers, and its
 /// release wherever it is ([`Message::HoldView`]): after what was pressed has
 /// had them, so a clip let go of is where it was held as the view moves on.
-fn holds_view(content: Element<'_, Message>) -> Element<'_, Message> {
+/// The page `holding` its view with nothing pressed here was covered while
+/// the button was down (Settings opened by its keys), and this widget, new
+/// since, never had the release: it lets go at once. It stayed held for good.
+fn holds_view(content: Element<'_, Message>, holding: bool) -> Element<'_, Message> {
     Wrap::<Message, bool>::new(
         content,
-        Box::new(|held, event, bounds, cursor, shell| {
+        Box::new(move |held, event, bounds, cursor, shell| {
             let now = match event {
                 Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => cursor
                     .position_over(bounds)
                     .is_some_and(|p| p.x >= bounds.x + TRACK_HEADER_W + TIMELINE_H_MARGIN),
                 Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => false,
-                _ => return,
+                _ => *held,
             };
-            if std::mem::replace(held, now) != now {
+            if std::mem::replace(held, now) != now || holding && !now {
                 shell.publish(Message::HoldView(now));
             }
         }),
@@ -2682,10 +2719,6 @@ const GROOVE_INSET: (f32, f32) = (4.0, 3.0);
 pub const SCROLL_THUMB: Color = Color::from_rgb8(0x3A, 0x3A, 0x43);
 pub const SCROLL_THUMB_HOT: Color = Color::from_rgb8(0x4A, 0x4A, 0x54);
 
-/// How far a mouse moves horizontally before the thumb's drag wins
-/// (`kPrecisePointerHitSlop`).
-const THUMB_DRAG_SLOP: f32 = 1.0;
-
 /// The timeline scrollbar's groove and thumb, and the thumb's drag.
 #[derive(Debug, Clone, Copy)]
 struct Scrollbar {
@@ -2765,7 +2798,7 @@ impl canvas::Program<Message> for Scrollbar {
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 let press = state.press.as_mut()?;
                 let dx = position.x - bounds.x - press.down;
-                press.dragging |= dx.abs() > THUMB_DRAG_SLOP;
+                press.dragging |= dx.abs() > DRAG_SLOP;
                 if !press.dragging {
                     return None;
                 }
@@ -3122,6 +3155,7 @@ mod animations {
         let by = |dx: f64| round_to_i64(dx * ms_per_px);
         assert_eq!(panned(&[40.0]), by(40.0), "in one move");
         assert_eq!(panned(&[1.0, 40.0]), by(40.0));
+        assert_eq!(panned(&[3.0, -3.0]), 0, "a click that wobbles");
         assert_eq!(panned(&[10.0, 25.0, 40.0]), by(40.0));
         assert_eq!(panned(&[900.0]), 30_000, "to the end");
         assert_eq!(panned(&[900.0, 40.0]), by(40.0), "and back");

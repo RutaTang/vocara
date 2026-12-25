@@ -107,7 +107,7 @@ use super::track_context_menu::argb;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, clip, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::controls::{icon_button, labelled, msr_button, view_toggle, MsrKind};
-use crate::ui::core::widgets::gesture::{is_double, tap_time};
+use crate::ui::core::widgets::gesture::{is_double, tap_time, DRAG_SLOP};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
 use crate::ui::core::widgets::opacity_layer::{opacity_layer, Effects as _};
@@ -161,11 +161,6 @@ pub const LONG_PRESS_TIMEOUT: Duration = Duration::from_millis(500);
 /// How far a mouse press may drift before its long press is off
 /// (`kPrecisePointerHitSlop`).
 const LONG_PRESS_SLOP: f32 = 1.0;
-
-/// How far a mouse moves horizontally before a clip's move-drag wins. Up to
-/// here it is a click that wobbled: the clip follows the whole movement, so
-/// two pixels would already move it (0.2 s, with a minute in view).
-const DRAG_SLOP: f32 = 4.0;
 
 /// `kTouchSlop`: how far a tap may travel before it is no tap.
 const TAP_SLOP: f32 = 18.0;

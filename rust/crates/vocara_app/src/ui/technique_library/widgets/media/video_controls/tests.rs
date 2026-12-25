@@ -389,6 +389,32 @@ fn a_press_on_the_seek_bar_seeks_on_each_move_and_on_release() {
     );
 }
 
+// A click that wobbles seeks once, to where it went down, off the bar's edge
+// and all.
+#[test]
+fn a_click_on_the_seek_bar_that_wobbles_seeks_to_where_it_went_down() {
+    let t0 = Instant::now();
+    let p = halfway();
+    let bar = on_seek_bar(0.5);
+    // The bar takes presses from y 194 on.
+    let edge = Point::new(bar.x, 195.0);
+    for (at, by) in [
+        (bar, iced::Vector::new(3.0, 0.0)),
+        (bar, iced::Vector::new(-3.0, 1.0)),
+        (edge, iced::Vector::new(0.0, -3.0)),
+    ] {
+        let (mut window, t) = shown(p, t0);
+        window.point_at(at);
+        window.frame(view(p), &[], t + 10 * MS);
+        window.frame(view(p), &[press()], t + 20 * MS);
+        window.point_at(at + by);
+        let (_, sent) = window.frame_messages(view(p), &[], t + 30 * MS);
+        assert_eq!(sent, [], "by {by:?}");
+        let (_, sent) = window.frame_messages(view(p), &[release()], t + 40 * MS);
+        assert_eq!(sent, vec![Command::Seek(s(5))], "by {by:?}");
+    }
+}
+
 #[test]
 fn a_drag_past_the_bar_seeks_to_its_end() {
     let t0 = Instant::now();
@@ -645,6 +671,10 @@ fn a_drag_on_the_slider_after_a_hold_follows_the_pointer_too() {
     window.frame(view(p), &[press()], t + 20 * MS);
     let (_, sent) = window.frame_messages(view(p), &[], t + 200 * MS);
     assert_eq!(sent, vec![Command::SetVolume(25.0)], "held");
+    let at = on_slider(25.0);
+    window.point_at(Point::new(at.x + 3.0, at.y));
+    let (_, sent) = window.frame_messages(view(p), &[], t + 205 * MS);
+    assert_eq!(sent, [], "a click that wobbles");
     window.point_at(on_slider(75.0));
     let (_, sent) = window.frame_messages(view(p), &[], t + 210 * MS);
     assert_eq!(sent, vec![Command::SetVolume(75.0)]);

@@ -1,9 +1,9 @@
 //! Flutter's pan and double-tap recognizers, as the studio widgets wire them
 //! (`GestureDetector(onPanStart, onPanUpdate, onPanEnd, onDoubleTap)`), for a
-//! mouse: the thresholds and the arena outcome the Dart widgets got.
+//! mouse: the arena outcome the Dart widgets got.
 //!
-//! - A press becomes a PAN once the pointer has travelled more than
-//!   [`PRECISE_PAN_SLOP`] (`kPrecisePointerPanSlop`, a mouse's pan slop). The
+//! - A press becomes a PAN once the pointer is more than [`DRAG_SLOP`] from
+//!   where it went down, however it went there. The
 //!   pan then wins the arena, so the press is no longer a tap. Its start
 //!   reports the movement up to that point: swallowed, as Dart did
 //!   (`DragStartBehavior.start`), all of a quick drag could be lost.
@@ -32,8 +32,14 @@ use iced::{Point, Vector};
 
 use super::confirm_dialog::settle;
 
-/// `kPrecisePointerPanSlop`: how far a mouse press travels before it pans.
-pub const PRECISE_PAN_SLOP: f32 = 2.0;
+/// How far from where it went down a press is a drag, on every control one
+/// moves something by: up to here it is a click that wobbled, and moves
+/// nothing. The drag then counts from the press, so its first movement is
+/// all of this. Flutter's (`kPrecisePointerPanSlop`, 2 px along the path, and
+/// `kPrecisePointerHitSlop`, 1 px one way) took a click with a wobble of 3 px
+/// for one, and it was saved: an EQ band went 10 dB up, a pan knob 4 % off,
+/// a loop's edge out of its place.
+pub const DRAG_SLOP: f32 = 4.0;
 
 /// `kDoubleTapTimeout`: the shortest a double click's interval is taken to
 /// be, whatever the system's (`confirm_dialog::SETTLE_RANGE`).
@@ -108,7 +114,6 @@ pub enum Gesture {
 struct Down {
     at: Point,
     last: Point,
-    travelled: f32,
     panning: bool,
     second_tap: bool,
 }
@@ -150,7 +155,6 @@ impl PanDoubleTap {
         self.down = Some(Down {
             at,
             last: at,
-            travelled: 0.0,
             panning: false,
             second_tap,
         });
@@ -164,9 +168,8 @@ impl PanDoubleTap {
             down.last = to;
             return Some(Gesture::PanUpdate(delta));
         }
-        down.travelled += down.last.distance(to);
         down.last = to;
-        if down.travelled > PRECISE_PAN_SLOP {
+        if down.at.distance(to) > DRAG_SLOP {
             // The pan wins the arena: no tap, and no double tap either.
             down.panning = true;
             self.first_tap = None;
@@ -404,6 +407,36 @@ mod tests {
             Some(Gesture::PanUpdate(Vector::new(8.0, 0.0)))
         );
         assert_eq!(g.release(t), Some(Gesture::PanEnd));
+    }
+
+    // Two pixels along the path made a drag, whose first movement moves what
+    // is held: a click with a wobble moved a knob, and was no click any more.
+    #[test]
+    fn a_press_that_wobbles_is_a_tap_and_a_pan_counts_from_the_press() {
+        let mut g = PanDoubleTap::default();
+        let t = Instant::now();
+        for press in 0..2 {
+            g.press(at(10.0), t);
+            for x in [13.0, 10.0, 6.0, 14.0, 10.0] {
+                assert_eq!(g.moved(at(x)), None, "press {press}, at {x}");
+            }
+            let double = (press == 1).then_some(Gesture::DoubleTap);
+            assert_eq!(g.release(t), double, "press {press}");
+        }
+        g.press(at(10.0), t);
+        assert_eq!(g.moved(at(13.0)), None);
+        assert_eq!(
+            g.moved(at(15.0)),
+            Some(Gesture::PanStart {
+                from: at(10.0),
+                by: Vector::new(5.0, 0.0)
+            })
+        );
+        // Then however near the press.
+        assert_eq!(
+            g.moved(at(11.0)),
+            Some(Gesture::PanUpdate(Vector::new(-4.0, 0.0)))
+        );
     }
 
     #[test]
