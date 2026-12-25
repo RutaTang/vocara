@@ -328,6 +328,9 @@ pub struct RightPanelData<'a> {
     /// The song plays, or a take records: the playhead a line is stamped at
     /// runs.
     pub running: bool,
+    /// Playback just ended by itself: until when a Space is still meant for
+    /// the line sung last (`PlaybackController::ended_until`).
+    pub ended_until: Option<Instant>,
     /// The song has something to play.
     pub playable: bool,
     /// `vm.selectedTrack`.
@@ -1805,15 +1808,20 @@ fn lyrics_sync<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Ele
             .height(Length::Fill),
         )
     });
-    space_stamps(view.into(), data.running && line_left)
+    space_stamps(view.into(), data, line_left)
 }
 
 /// The sync view takes a Space press nothing else took (Dart's autofocused
 /// `Focus(onKeyEvent)`): it stamps the next line, and the key is handled.
-/// Only while it `stamps`, the playhead running and a line left: else the key
-/// is the page's, and plays or pauses the song (stopped, it stamped line
-/// after line at 0:00; past the last line, it did nothing).
-fn space_stamps(content: Element<'_, Message>, stamps: bool) -> Element<'_, Message> {
+/// Only with a `line_left`, and the playhead running or just come to the
+/// song's end, where the key for its last line lands as often as before it:
+/// else the key is the page's, and plays or pauses the song (stopped, it
+/// stamped line after line at 0:00; past the last line, it did nothing).
+fn space_stamps<'a>(
+    content: Element<'a, Message>,
+    data: RightPanelData<'a>,
+    line_left: bool,
+) -> Element<'a, Message> {
     Wrap::<Message, ()>::new(
         content,
         Box::new(move |_, event, _, _, shell| {
@@ -1823,7 +1831,10 @@ fn space_stamps(content: Element<'_, Message>, stamps: bool) -> Element<'_, Mess
                 ..
             }) = event
             {
-                if stamps && !shell.is_event_captured() {
+                // Asked as the key comes: nothing redraws the page as the
+                // moment past the end runs out.
+                let ended = || data.ended_until.is_some_and(|until| Instant::now() < until);
+                if line_left && !shell.is_event_captured() && (data.running || ended()) {
                     shell.publish(Message::StampNextLyric);
                     shell.capture_event();
                 }

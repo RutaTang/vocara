@@ -2162,17 +2162,6 @@ fn a_bar_reaches_whatever_the_inspector_cuts_at_any_height() {
     }
 }
 
-/// The engine played on to `ms`, and what the page does about it.
-fn plays_to(h: &mut Harness, ms: u64) {
-    h.vm().playback().engine().seek(Duration::from_millis(ms));
-    let fx = h.screen.vm.playback_do(|p, host| {
-        p.drain_engine_events(host);
-    });
-    let mut step = Step::new();
-    h.screen.absorb(fx, &mut step);
-    h.absorb(step);
-}
-
 // Lining a clip up by ear while the song plays: held still, it jumped a page
 // on as the view followed the playhead, and letting go saved it there. The
 // view waits for the release.

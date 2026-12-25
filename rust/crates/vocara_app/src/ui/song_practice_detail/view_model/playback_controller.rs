@@ -41,7 +41,7 @@ mod tests;
 
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::error::TryRecvError;
 use vocara_model::models::song_practice::SongPractice;
@@ -95,6 +95,15 @@ const VIEW_MIN_MS: i64 = 1000;
 /// every few seconds rather than on every record tick.
 const RECORD_REACH_STEP_MS: i64 = 10_000;
 
+/// The longest playback waits past the song's end for the effects to ring
+/// out: a delay at its limits echoes on for minutes, long too faint to hear,
+/// the playhead still and the button on Pause.
+const LONGEST_RING_MS: i64 = 10_000;
+
+/// How long after playback ended by itself a press of Play or Space is still
+/// taken for the one it was meant as, aimed at the song's last moment.
+const PRESS_AFTER_THE_END: Duration = Duration::from_secs(1);
+
 /// A whole-millisecond `Duration` (`Duration(milliseconds: ms)`); the loop
 /// edges it is made from are never negative.
 fn millis(ms: i64) -> Duration {
@@ -113,8 +122,9 @@ fn in_milliseconds(d: Duration) -> i64 {
 struct Ending {
     /// Where the playhead rests: the song's end, or where it was put past it.
     at: Duration,
-    /// The engine's position once nothing more can sound.
-    until: Duration,
+    /// Whether playback ran there, so the effects still hold some of it. A
+    /// seek empties them: put past the end, there is nothing to wait for.
+    ran: bool,
 }
 
 /// The pointer holds something of the timeline (a clip, a note's range, a
@@ -150,6 +160,11 @@ pub struct PlaybackController {
     /// engine reports it: a playhead put past the song's end goes there,
     /// where one that runs there stops at the end.
     put: Option<Duration>,
+
+    /// Set when playback ends by itself, until it plays or is moved: until
+    /// when a press is still meant for the end
+    /// ([`PlaybackController::ended_until`]).
+    ended_until: Option<Instant>,
 
     /// Set in [`PlaybackController::dispose`]. Guards the notifications and
     /// stream deliveries that can race the tear-down.
@@ -237,6 +252,7 @@ impl PlaybackController {
             is_playing: false,
             ending: None,
             put: None,
+            ended_until: None,
             disposed: false,
             revision: 0,
             viewport_revision: 0,
@@ -321,55 +337,63 @@ impl PlaybackController {
             self.notify();
         }
         for d in positions {
-            if !host.is_recording() {
-                self.position = self.run_out(host, d);
+            // Before it, the engine had not made this controller's last seek.
+            let landed = self.put == Some(d);
+            if landed {
+                self.put = None;
+            }
+            if host.is_recording() {
+                self.ending = None;
+            } else {
+                self.position = self.run_out(host, d, landed);
                 self.maybe_follow_cursor(host, in_milliseconds(self.position));
             }
         }
         any
     }
 
-    /// Where the playhead goes for the engine's position `d`, and the end of
-    /// playback: the engine's clock runs on for as long as it plays, and past
+    /// Where the playhead goes for the engine's position `d` (`landed`: where
+    /// a seek of this controller's put it), and the end of playback: the engine's clock runs on for as long as it plays, and past
     /// the song's end nothing stopped it, the time display reading
     /// "01:05.0 / 01:00.0" over silence. Past the end of the last clip played
     /// ([`SongPractice::played_end_ms`]) the playhead rests there while the
-    /// effects ring on ([`SongPractice::played_tail_ms`]), and then playback
-    /// pauses, the engine's clock taken back to where the playhead rests. A
-    /// playhead put past the end, to record or paste there, rests where it
-    /// was put. Not while the loop is on (the engine goes round it) or a take
-    /// arms, nor with a clip whose length is not known.
-    fn run_out(&mut self, host: &dyn PlaybackHost, d: Duration) -> Duration {
-        if self.put.take_if(|put| *put == d).is_some() {
+    /// effects ring on ([`SongPractice::played_tail_ms`], as it is now: a
+    /// reverb can be raised meanwhile), at most [`LONGEST_RING_MS`], and then
+    /// playback pauses, the engine's clock taken back to where the playhead
+    /// rests. A playhead put past the end, to record or paste there, rests
+    /// where it was put. Not while the loop is on (the engine goes round it)
+    /// or a take arms, nor with a clip whose length is not known; nor by a
+    /// position from before a seek still to land, which took the playhead
+    /// back to the end from where the user had just put it.
+    fn run_out(&mut self, host: &dyn PlaybackHost, d: Duration, landed: bool) -> Duration {
+        if landed || self.put.is_some() {
             self.ending = None;
-            return d;
         }
-        let end = Self::song_end(host).filter(|_| !self.loop_enabled && !host.take_holds_start());
-        let Some(end) = end.filter(|end| d > *end) else {
+        let tail = Self::tail(host)
+            .filter(|_| self.put.is_none() && !self.loop_enabled && !host.take_holds_start());
+        let end = Self::song_end(host).filter(|end| d > *end || landed && d == *end);
+        let (Some(tail), Some(end)) = (tail, end) else {
             self.ending = None;
             return d;
         };
-        let ending = match self.ending {
-            Some(ending) => ending,
-            None => {
-                let tail = host
-                    .practice()
-                    .and_then(|p| p.played_tail_ms(host.plays_original()));
-                let Some(tail) = tail else {
-                    return d;
-                };
-                let at = end.max(self.position);
-                *self.ending.insert(Ending {
-                    at,
-                    until: at + millis(tail),
-                })
-            }
-        };
-        if d >= ending.until && self.engine.is_playing() {
+        let at = if landed { d } else { end.max(self.position) };
+        let ending = *self.ending.get_or_insert(Ending { at, ran: !landed });
+        let rings = if ending.ran { tail } else { Duration::ZERO };
+        if d >= ending.at + rings && self.engine.is_playing() {
             self.engine.pause();
             self.engine.seek(ending.at);
+            self.ended_until = Some(Instant::now() + PRESS_AFTER_THE_END);
         }
         ending.at
+    }
+
+    /// How long playback waits past the song's end for the effects; none with
+    /// no practice, or while the end is not known
+    /// ([`SongPractice::played_tail_ms`]).
+    fn tail(host: &dyn PlaybackHost) -> Option<Duration> {
+        host.practice()
+            .and_then(|p| p.played_tail_ms(host.plays_original()))
+            .map(|ms| millis(ms.min(LONGEST_RING_MS)))
     }
 
     /// Where the last clip played ends; none with no practice.
@@ -394,21 +418,51 @@ impl PlaybackController {
         self.transport_moves
     }
 
+    /// Until when a press is still meant for the end playback just came to by
+    /// itself, if it has: a Space for the last line, or to pause, comes a
+    /// moment late as often as early.
+    pub fn ended_until(&self) -> Option<Instant> {
+        self.ended_until
+    }
+
+    /// Puts off the moment [`PlaybackController::ended_until`] gives, for a
+    /// test to be before it or past it however long it takes itself.
+    #[cfg(test)]
+    pub(crate) fn set_ended_until(&mut self, until: Instant) {
+        assert!(self.ended_until.is_some(), "playback has not ended");
+        self.ended_until = Some(until);
+    }
+
+    /// Plays or pauses: the Play button and Space. A press within
+    /// [`PRESS_AFTER_THE_END`] of the end playback came to by itself was
+    /// meant to pause it, and does nothing: it started the song over.
     pub fn toggle_play(&mut self, host: &mut dyn PlaybackHost) {
         self.transport_moves += 1;
         if self.engine.is_playing() {
             self.engine.pause();
+            // Paused while the effects ring, the engine is past where the
+            // playhead rests, and Play went on from there: over the start of
+            // what was put after the song's end meanwhile.
+            if let Some(ending) = self.ending.take() {
+                self.engine.seek(ending.at);
+            }
         } else if !host.engine_available() {
             host.toast(Self::NO_DEVICE_MESSAGE);
         } else {
             // From the song's end (where the last play left it) or past it
-            // there is nothing to hear: play it over, as a player does.
+            // there is nothing to hear: play it over, as a player does. Not
+            // where the end is not known (a clip of unknown length).
             let over = !self.loop_enabled
                 && !Self::take_holds_transport(host)
+                && Self::tail(host).is_some()
                 && Self::song_end(host).is_some_and(|end| !end.is_zero() && self.position >= end);
             if over {
+                if self.ended_until.is_some_and(|until| Instant::now() < until) {
+                    return;
+                }
                 self.put_playhead(Duration::ZERO);
             }
+            self.ended_until = None;
             self.engine.play();
         }
     }
@@ -417,6 +471,7 @@ impl PlaybackController {
     /// place.
     fn put_playhead(&mut self, to: Duration) {
         self.put = Some(to);
+        self.ended_until = None;
         self.engine.seek(to);
     }
 

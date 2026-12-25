@@ -153,6 +153,7 @@ pub(super) fn panel_data<'a>(
         current_lyric_index: vm.current_lyric_index(position_ms).map_or(-1, |i| i as i64),
         position_ms,
         running: vm.playback().is_playing() || vm.is_recording(),
+        ended_until: vm.playback().ended_until(),
         playable: vm
             .practice()
             .is_some_and(|p| p.plays_anything(vm.mixer().play_reference())),
