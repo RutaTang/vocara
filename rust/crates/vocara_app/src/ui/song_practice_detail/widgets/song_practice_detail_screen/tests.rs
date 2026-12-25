@@ -5005,6 +5005,61 @@ fn paste_lyrics_opens_the_editor_on_the_clipboards_text() {
     assert_eq!(h.screen.lyrics.editor_text().as_deref(), Some(""));
 }
 
+// Reported as lost within half a second of a click on M, S or another row,
+// on a busy machine: the menu only showed late there. What keeps a run of
+// clicks from a button that destroys (`last_press`) keeps nothing from it.
+#[test]
+fn a_right_click_on_a_takes_name_opens_its_menu_however_soon_after_a_click() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::held_modifiers::track;
+    use crate::ui::core::widgets::last_press;
+    use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+    use iced::mouse::{Button, Event as Mouse};
+    let click = |button| {
+        [
+            IcedEvent::Mouse(Mouse::ButtonPressed(button)),
+            IcedEvent::Mouse(Mouse::ButtonReleased(button)),
+        ]
+    };
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![take("t1", "Take 1"), take("t2", "Take 2")]),
+        ..Setup::default()
+    });
+    let name = header_label(&h, "Take 2").center();
+    for first in ["M", "S", "Take 1", "Take 2"] {
+        let pressed = match first {
+            "M" | "S" => h.find(first).expect(first).bounds().center(),
+            row => header_label(&h, row).center(),
+        };
+        for gap in [0, 16, 60, 200, 450] {
+            last_press::forget();
+            let mut window = Frames::new(h.size);
+            let t0 = Instant::now();
+            window.point_at(pressed);
+            let _ = window.frame(track(h.screen.view()), &[], t0 - 16 * MS);
+            let left = click(Button::Left);
+            let (_, sent) = handled_at(t0, || {
+                window.frame_messages(track(h.screen.view()), &left, t0)
+            });
+            assert!(!sent.is_empty(), "{first} was not clicked");
+            for message in sent {
+                h.send(message);
+            }
+            let at = t0 + gap * MS;
+            window.point_at(name);
+            let right = click(Button::Right);
+            let (_, sent) = handled_at(at, || {
+                window.frame_messages(track(h.screen.view()), &right, at)
+            });
+            let menu = |m: &Message| {
+                matches!(m, Message::Row { track_id, message: track_row::Message::ContextMenu }
+                    if track_id == "t2")
+            };
+            assert!(sent.iter().any(menu), "{gap} ms after {first}: {sent:?}");
+        }
+    }
+}
+
 // playhead_repaint_test: 'deleting the backing's clip asks to delete the
 // backing' — a backing lane is its one clip, which covers most of it. Its
 // menu had a clip's two rows, so a right-click nearly anywhere on the lane
