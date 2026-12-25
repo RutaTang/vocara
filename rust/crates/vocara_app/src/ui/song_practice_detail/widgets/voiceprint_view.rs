@@ -1246,16 +1246,16 @@ fn live_spectrogram_panel<'a>(
     .into()
 }
 
-/// The spectrogram wells' rounded clip radius (`DESIGN.md`'s wells).
+/// The wells' rounded clip radius (`DESIGN.md`'s wells).
 const LIVE_CLIP_RADIUS: f32 = 6.0;
 
 /// `content` as a rounded well: clipped round ([`RoundedCorners`] in
 /// `backdrop`, what lies around it) and outlined by an inset 1 px
 /// `BORDER_STRONG` line, as `theme::well` draws a well that can clip.
-fn rounded_well<'a>(
-    content: impl Into<Element<'a, Message>>,
+pub(crate) fn rounded_well<'a, M: 'a>(
+    content: impl Into<Element<'a, M>>,
     backdrop: Color,
-) -> Element<'a, Message> {
+) -> Element<'a, M> {
     stack![
         content.into(),
         canvas_widget(RoundedCorners {
@@ -1269,8 +1269,6 @@ fn rounded_well<'a>(
             .height(Length::Fill)
             .style(|_: &Theme| boxed(None, LIVE_CLIP_RADIUS, Some(Studio::BORDER_STRONG))),
     ]
-    .width(Length::Fill)
-    .height(Length::Fill)
     .into()
 }
 
