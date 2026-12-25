@@ -853,9 +853,9 @@ impl App {
                         self.state = State::Fatal(FatalOpenScreen::newer_library());
                         Task::none()
                     }
-                    LibraryOpen::LibraryInUse(e) => {
+                    LibraryOpen::LibraryInUse { log: e, by } => {
                         log.log("boot", &format!("open refused: {e}"));
-                        self.state = State::Fatal(FatalOpenScreen::library_in_use());
+                        self.state = State::Fatal(FatalOpenScreen::library_in_use(by));
                         Task::none()
                     }
                     LibraryOpen::Failed { detail, log: full } => {
@@ -880,6 +880,10 @@ impl App {
                     crate::util::blocking(move || library::reveal_library_folder(env)),
                     |_| Message::Done,
                 )
+            }
+            Some(fatal_open_screen::Action::ShowOther(pid)) => {
+                vocara_services::other_instance::bring_to_front(pid);
+                self.quit()
             }
             Some(fatal_open_screen::Action::Quit) => self.quit(),
             None => Task::none(),

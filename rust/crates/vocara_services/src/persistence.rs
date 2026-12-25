@@ -13,23 +13,22 @@
 //! # Boot order ([`Persistence::open`])
 //!
 //! 1. The single-instance guard ([`LibraryLock`]): wait out another
-//!    launch's boot, then try to own the library exclusively.
-//! 2. Owner: finish or roll back a half-done migration. Non-owner: refuse a
-//!    library whose migration is unfinished.
+//!    launch's boot, then own the library exclusively, or refuse it,
+//!    untouched: another Vocara has it open.
+//! 2. Finish or roll back a half-done migration.
 //! 3. Refuse a library written by a newer Vocara, untouched.
-//! 4. Owner: upgrade a stale schema (copy, migrate, validate, swap).
-//!    Non-owner: refuse one that needs it.
+//! 4. Upgrade a stale schema (copy, migrate, validate, swap).
 //! 5. Open the connection: the clock-timed busy wait, the oplog-insert
 //!    notifier, then the store's own open (schema, pragmas, indexes).
 //! 6. The device node id; the HLC clock seeded from every durable stamp.
 //! 7. Wire the writer, the asset pool and the repositories.
-//! 8. Owner: probe the tables the sweeps read, then recover staged takes;
+//! 8. Probe the tables the sweeps read, then recover staged takes;
 //!    both succeeding opens the sweep gate.
-//! 9. Owner: clear waveform scratch.
+//! 9. Clear waveform scratch.
 //! 10. Gate open: drop the pre-migration backup, then, under the write gate
 //!     held exclusively, sweep staging, unreferenced assets, orphan pool
 //!     files and the trash, and compact the oplog.
-//! 11. Owner: hand the lock back to shared.
+//! 11. Hand the lock back to shared.
 //!
 //! Every call blocks its caller (Dart awaited them); the app runs them off
 //! the UI thread.
@@ -54,7 +53,7 @@ use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::id::new_id;
 use vocara_model::util::{dart_path, dart_string};
 use vocara_store::db::durable_fs::{self, DurableFs, SystemDurableFs};
-use vocara_store::db::library_lock::{FixedGuard, LibraryGuard, LibraryLock};
+use vocara_store::db::library_lock::{FixedGuard, HeldBy, LibraryGuard, LibraryLock};
 use vocara_store::db::rows::{PracticeRow, TechniqueRow};
 use vocara_store::db::safe_migrator::SafeMigrator;
 use vocara_store::db::schema::{ALL_TABLES, SCHEMA_V2_SQL};
@@ -118,13 +117,15 @@ pub enum OpenError {
         /// The schema version this build understands.
         app_version: i64,
     },
-    /// The library needs a schema upgrade (or the recovery of an unfinished
-    /// one) but another Vocara process holds it ([`LibraryLock`]). The
-    /// upgrade swaps the database file, which must never happen under a
-    /// process that has it open, and the store cannot open the stale file
-    /// without it (Dart's `LibraryInUseException`).
-    #[error("LibraryInUseException: the library needs an upgrade but another Vocara is using it")]
-    LibraryInUse,
+    /// Another Vocara process holds the library ([`LibraryLock`]). Dart's
+    /// `LibraryInUseException`, which only a library in need of an upgrade
+    /// raised: any other opened in both, and each showed, and saved over,
+    /// what it had read before the other's changes.
+    #[error("LibraryInUseException: another Vocara is using the library")]
+    LibraryInUse {
+        /// The process that holds it, when the system says which.
+        holder: Option<u32>,
+    },
     /// The store failed (the migrator, the database).
     #[error(transparent)]
     Store(#[from] Error),
@@ -397,7 +398,6 @@ pub struct Persistence {
     assets: Arc<AssetStore>,
     song_repo: Arc<SongPracticeRepositoryDrift>,
     tech_repo: Arc<TechniqueRepositoryDrift>,
-    owns_library: bool,
     guard: Arc<dyn LibraryGuard>,
     oplog_inserts: Arc<OplogInserts>,
     remote_applied: Arc<RemoteAppliedBroadcast>,
@@ -411,7 +411,6 @@ impl fmt::Debug for Persistence {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Persistence")
             .field("root", &self.assets.root())
-            .field("owns_library", &self.owns_library)
             .finish_non_exhaustive()
     }
 }
@@ -487,16 +486,6 @@ impl Persistence {
     /// The technique repository.
     pub fn tech_repo(&self) -> &Arc<TechniqueRepositoryDrift> {
         &self.tech_repo
-    }
-
-    /// Whether this instance booted as the library's owner: it had the
-    /// single-instance lock ([`LibraryLock`]) exclusively, so no other
-    /// Vocara process had the library open. Only then did
-    /// [`Persistence::open`] run boot recovery and the boot sweeps: in a
-    /// library another process has open, its in-flight recordings and
-    /// imports look exactly like the leftovers those passes reclaim.
-    pub fn owns_library(&self) -> bool {
-        self.owns_library
     }
 
     /// The app-wide store write gate: saves/imports run under its shared
@@ -619,11 +608,10 @@ impl Persistence {
     /// doc for the whole boot order.
     ///
     /// Fails with [`OpenError::NewerLibrary`] when the library was written
-    /// by a newer Vocara, and [`OpenError::LibraryInUse`] when it needs an
-    /// upgrade while another Vocara process holds it; any other failure is
-    /// a fatal open. A library another process holds otherwise opens
-    /// normally, minus boot recovery and the boot sweeps (see
-    /// [`Persistence::owns_library`]).
+    /// by a newer Vocara, and [`OpenError::LibraryInUse`] when another Vocara
+    /// process holds it: nothing in it is touched then, as its in-flight
+    /// recordings and imports look exactly like the leftovers that boot
+    /// recovery and the sweeps reclaim. Any other failure is a fatal open.
     pub fn open(options: OpenOptions<'_>) -> Result<Persistence, OpenError> {
         install_schema_version_reader();
         let OpenOptions {
@@ -634,10 +622,9 @@ impl Persistence {
         } = options;
         // The single-instance guard comes first: a half-finished migration's
         // marker may belong to another process that is migrating right now.
-        // This instance holds the lock from here on (see [`LibraryLock`]); it
-        // boots as the owner only if it took the lock exclusive, which no
-        // process can while any other has the library open, and hands it
-        // back to shared when the boot is done.
+        // This instance holds the lock from here on (see [`LibraryLock`]):
+        // exclusive for its boot, which no process gets while any other has
+        // the library open, then shared.
         let guard: Arc<dyn LibraryGuard> = match library_lock {
             Some(make) => make(&dir),
             None => LibraryLock::for_library_with(
@@ -647,7 +634,9 @@ impl Persistence {
                 on_waiting_for_library,
             ),
         };
-        let owns_library = guard.try_exclusive();
+        if let Err(HeldBy(holder)) = guard.claim_boot() {
+            return Err(OpenError::LibraryInUse { holder });
+        }
         /// Hands the boot's exclusive hold back however the boot ends.
         struct Release(Arc<dyn LibraryGuard>);
         impl Drop for Release {
@@ -655,32 +644,18 @@ impl Persistence {
                 self.0.release_exclusive();
             }
         }
-        let _release = owns_library.then(|| Release(guard.clone()));
-        Self::open_owned(&dir, analyze, guard, owns_library)
+        let _release = Release(guard.clone());
+        Self::open_owned(&dir, analyze, guard)
     }
 
     fn open_owned(
         dir: &Path,
         analyze: Option<WavAnalyzer>,
         guard: Arc<dyn LibraryGuard>,
-        owns_library: bool,
     ) -> Result<Persistence, OpenError> {
         let db_path = dir.join(DB_FILE_NAME);
         let migrator = SafeMigrator::new();
-        if owns_library {
-            migrator.recover_if_needed(&db_path)?;
-        } else {
-            // A migration another process left unfinished (it died mid-swap)
-            // is the owner's to recover; opened as it stands, a missing live
-            // file became an empty library.
-            if migrator.migration_pending(&db_path)? {
-                return Err(OpenError::LibraryInUse);
-            }
-            log(
-                "another Vocara process holds this library; skipping migration recovery, boot \
-                 recovery and every boot sweep",
-            );
-        }
+        migrator.recover_if_needed(&db_path)?;
         // Refuse a library from a NEWER Vocara BEFORE building the store:
         // this build cannot understand (let alone migrate) a higher schema,
         // so nothing may touch it — not the store, not the sweeps. A
@@ -699,14 +674,7 @@ impl Persistence {
         // store refuses an in-place upgrade (the copy/validate/swap protocol
         // owns upgrades). A fresh install (no file) is a no-op here — the
         // store's open builds the current schema directly.
-        if owns_library {
-            migrator.upgrade_if_needed(&db_path, CURRENT_SCHEMA_VERSION, None)?;
-        } else if db_path.is_file() {
-            let on_disk = migrator.read_user_version(&db_path)?;
-            if on_disk != 0 && on_disk < CURRENT_SCHEMA_VERSION {
-                return Err(OpenError::LibraryInUse);
-            }
-        }
+        migrator.upgrade_if_needed(&db_path, CURRENT_SCHEMA_VERSION, None)?;
         let mut conn = Connection::open(&db_path).map_err(Error::from)?;
         wait_out_other_writers(&mut conn).map_err(Error::from)?;
         // The notifier must be installed before the connection becomes the
@@ -737,7 +705,6 @@ impl Persistence {
             dir.to_path_buf(),
             &node,
             Some(clock),
-            owns_library,
             guard,
             inserts,
         );
@@ -757,34 +724,22 @@ impl Persistence {
         // would be unrecoverable data loss. Skipping every sweep on a sick
         // boot merely leaks disk until a healthy boot; the sweeps themselves
         // remain best-effort and never block launch.
-        //
-        // And only in the process that holds the library (owns_library): in
-        // another one's library, a staged WAV with no row is its take still
-        // recording, not a crashed one.
         let mut sweep_gate_open = false;
-        if owns_library {
-            let analyze = analyze.unwrap_or_else(default_analyzer);
-            match probe_db_readable(&db)
-                .and_then(|()| persistence.recover_staged_recordings(&analyze))
-            {
-                Ok(_) => sweep_gate_open = true,
-                Err(e) => log(&format!(
-                    "boot health probe / staged-recording recovery failed ({}); skipping all \
-                     destructive sweeps this boot",
-                    store_error_kind(&e)
-                )),
-            }
+        let analyze = analyze.unwrap_or_else(default_analyzer);
+        match probe_db_readable(&db).and_then(|()| persistence.recover_staged_recordings(&analyze))
+        {
+            Ok(_) => sweep_gate_open = true,
+            Err(e) => log(&format!(
+                "boot health probe / staged-recording recovery failed ({}); skipping all \
+                 destructive sweeps this boot",
+                store_error_kind(&e)
+            )),
         }
         // Waveform intermediates an analysis left when the app quit or was
         // killed mid-way. Derived scratch, never a copy of anything, so it
         // needs no gate; but only now, once recovery's own analyses (which
         // write there too) are done, and before any screen can start one.
-        // And only as the owner: in a library another instance has open, a
-        // .wave there is its analysis in flight (a take's stop-and-save among
-        // them).
-        if owns_library {
-            waveform_service::sweep_scratch(dir);
-        }
+        waveform_service::sweep_scratch(dir);
         if sweep_gate_open {
             // A migration's rollback copy has served its purpose once the
             // migrated database has answered real reads and recovery ran on
@@ -872,7 +827,6 @@ impl Persistence {
             dir,
             &new_id(),
             None,
-            true,
             Arc::new(FixedGuard::new(true)),
             inserts,
         ))
@@ -883,7 +837,6 @@ impl Persistence {
         root: PathBuf,
         node: &str,
         clock: Option<HlcClock>,
-        owns_library: bool,
         guard: Arc<dyn LibraryGuard>,
         oplog_inserts: Arc<OplogInserts>,
     ) -> Persistence {
@@ -904,7 +857,6 @@ impl Persistence {
             db,
             writer,
             assets,
-            owns_library,
             guard,
             oplog_inserts,
             remote_applied: Arc::default(),

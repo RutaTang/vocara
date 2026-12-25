@@ -17,6 +17,7 @@ pub mod media_player;
 pub mod mic_permission;
 pub mod mic_recording_controller;
 pub mod monitor_service;
+pub mod other_instance;
 pub mod persistence;
 pub mod playback_engine;
 pub mod playback_engine_factory;

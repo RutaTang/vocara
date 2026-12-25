@@ -4,10 +4,9 @@
 //! The single-instance guard: every running Vocara holds
 //! `<support>/vocara.lock` SHARED for its whole life, and only an instance
 //! that can upgrade it to EXCLUSIVE (no other process has the library open)
-//! runs boot recovery, the boot sweeps, or Repair library's reclaim. In a
-//! library another process has open, a staged WAV with no row is that
-//! process's take still recording, and a pool file with no row is its import
-//! still landing.
+//! opens the library, or runs Repair library's reclaim. In a library another
+//! process has open, a staged WAV with no row is that process's take still
+//! recording, and a pool file with no row is its import still landing.
 //!
 //! POSIX record locks never conflict within one process, so the "other
 //! process" is this test binary re-invoked to run [`lock_helper`] alone (Dart
@@ -283,78 +282,75 @@ fn plant_in_flight_work(root: &Path, practice_id: &str) -> InFlight {
     }
 }
 
-fn expect_untouched(p: &Persistence, practice_id: &str, work: &InFlight) {
+fn expect_untouched(root: &Path, work: &InFlight) {
     assert!(work.take.exists(), "take still recording");
     assert!(work.import.exists(), "import not saved yet");
     assert!(work.pooled.exists(), "import still landing");
     assert!(work.part.exists(), "copy still running");
     assert!(work.wave.exists(), "analysis in flight");
-    let practice = p.song_repo().get_practice(practice_id).unwrap();
-    assert!(
-        practice.vocal_tracks.is_empty(),
-        "the live take was adopted as \"(recovered)\""
-    );
+    let db = Connection::open_with_flags(root.join("vocara.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap();
+    let takes: i64 = db
+        .query_row("SELECT count(*) FROM clips", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(takes, 0, "the live take was adopted as \"(recovered)\"");
 }
 
+/// Two copies on one library each show, and save over, what they read before
+/// the other's changes: the second one opened alongside the first, with only
+/// recovery and the sweeps left out.
 #[test]
-fn a_boot_that_cannot_have_the_library_to_itself_recovers_and_sweeps_nothing() {
-    // And its Repair library reclaims nothing.
+fn a_boot_that_cannot_have_the_library_to_itself_is_refused_and_touches_nothing() {
     let root = tempfile::tempdir().unwrap();
     let practice_id = create_practice_and_close(root.path());
     let work = plant_in_flight_work(root.path(), &practice_id);
 
-    let p = boot_guarded(root.path(), fixed(false));
+    let refused = boot_with(root.path(), fake_analyze(), fixed(false));
 
-    assert!(!p.owns_library());
-    expect_untouched(&p, &practice_id, &work);
-    let report = p.repair_library().unwrap();
-    assert_eq!(report.assets_swept, 0);
-    expect_untouched(&p, &practice_id, &work);
+    assert!(matches!(
+        refused,
+        Err(OpenError::LibraryInUse { holder: None })
+    ));
+    expect_untouched(root.path(), &work);
 }
 
 #[test]
-fn with_another_running_instance_holding_the_lock_shared_boot_leaves_its_work_alone() {
-    // Its in-flight take, imports and pool files.
+fn a_second_copy_is_refused_the_library_and_told_which_process_has_it() {
     let root = tempfile::tempdir().unwrap();
     let practice_id = create_practice_and_close(root.path());
     let work = plant_in_flight_work(root.path(), &practice_id);
-    let _other = OtherProcess::hold_shared(&lock_path(root.path()));
+    let other = OtherProcess::hold_shared(&lock_path(root.path()));
 
-    let p = boot(root.path());
+    let refused = boot_with(root.path(), fake_analyze(), None);
 
-    assert!(!p.owns_library());
-    expect_untouched(&p, &practice_id, &work);
+    let Err(OpenError::LibraryInUse { holder }) = refused else {
+        panic!("opened, or failed otherwise: {refused:?}")
+    };
+    assert_eq!(holder, Some(other.child.id()));
+    expect_untouched(root.path(), &work);
 }
 
+/// The refused copy's window may stay up long after the first one quit.
 #[test]
-fn an_instance_that_started_second_keeps_guarding_the_library_after_the_first_one_quits() {
-    // A new launch cannot own it while it runs.
+fn a_refused_copy_keeps_the_library_from_no_later_launch() {
     let root = tempfile::tempdir().unwrap();
     create_practice_and_close(root.path());
     let path = lock_path(root.path());
     let mut first = OtherProcess::hold_shared(&path);
-
-    let second = boot(root.path());
-    assert!(!second.owns_library());
+    assert!(boot_with(root.path(), fake_analyze(), None).is_err());
 
     first.release();
-    assert!(
-        !OtherProcess::could_take(&path, false),
-        "this instance is still running, but a relaunch could take the library \
-         exclusively and run its boot recovery and sweeps under it"
-    );
-    // A relaunch still opens alongside it, as a non-owner.
-    assert!(OtherProcess::could_take(&path, true));
+    assert!(OtherProcess::could_take(&path, false), "nobody has it");
+    drop(boot(root.path()));
 }
 
 #[test]
 fn an_owner_hands_the_lock_back_to_shared_once_its_boot_is_done() {
     let root = tempfile::tempdir().unwrap();
     let path = lock_path(root.path());
-    let p = boot(root.path());
-    assert!(p.owns_library());
+    let _p = boot(root.path());
 
-    // Another launch can now open alongside it...
+    // An older Vocara can now open alongside it...
     assert!(OtherProcess::could_take(&path, true));
     // ...but never own the library while this instance runs.
     assert!(!OtherProcess::could_take(&path, false));
@@ -362,11 +358,11 @@ fn an_owner_hands_the_lock_back_to_shared_once_its_boot_is_done() {
 
 #[test]
 fn repair_in_the_boot_owner_reclaims_nothing_once_another_instance_has_opened_the_library() {
-    // And reclaims again once it is alone.
+    // As a release before the refusal does. And reclaims again once it is
+    // alone.
     let root = tempfile::tempdir().unwrap();
     let practice_id = create_practice_and_close(root.path());
     let owner = boot(root.path());
-    assert!(owner.owns_library());
 
     // A second instance opens the library and starts an import.
     let mut other = OtherProcess::hold_shared(&lock_path(root.path()));
@@ -395,13 +391,11 @@ fn one_process_opening_its_own_library_twice_owns_it_both_times_and_recovery_sti
     write(&take, &mono_flat(4800));
 
     let first = boot(root.path());
-    assert!(first.owns_library());
     let practice = first.song_repo().get_practice(&practice_id).unwrap();
     assert_eq!(practice.vocal_tracks[0].display_name, "Take 1 (recovered)");
 
     first.close().unwrap();
-    let second = boot(root.path());
-    assert!(second.owns_library());
+    let _second = boot(root.path());
     // Both stores live in this process, which still has the library to
     // itself: its Repair library may reclaim.
     let guard = LibraryLock::for_library(root.path());
@@ -411,15 +405,15 @@ fn one_process_opening_its_own_library_twice_owns_it_both_times_and_recovery_sti
 
 #[test]
 fn a_second_instance_saving_while_the_first_one_writes_waits_its_turn() {
-    // Instead of failing the save. Two running instances share the library
-    // (each holds the lock shared). Each writes through its own SQLite
+    // Instead of failing the save. A release before the refusal still opens
+    // the library alongside this one. Each writes through its own SQLite
     // connection, and with no busy wait a write that met the other's open
     // transaction failed at once with "database is locked": the save
     // reported failed and its edit reverted.
     let root = tempfile::tempdir().unwrap();
     create_practice_and_close(root.path());
     let first = boot_guarded(root.path(), fixed(true));
-    let second = boot_guarded(root.path(), fixed(false));
+    let second = boot_guarded(root.path(), fixed(true));
 
     let (writing_tx, writing) = mpsc::channel();
     thread::scope(|scope| {
@@ -461,7 +455,7 @@ fn a_non_owner_refuses_a_library_whose_owner_died_mid_migration() {
 
     assert!(matches!(
         boot_with(root.path(), fake_analyze(), fixed(false)),
-        Err(OpenError::LibraryInUse)
+        Err(OpenError::LibraryInUse { .. })
     ));
     assert!(!db_path.exists(), "nothing created");
 
@@ -485,7 +479,7 @@ fn a_library_that_needs_an_upgrade_is_not_migrated_under_another_process() {
 
     assert!(matches!(
         boot_with(root.path(), fake_analyze(), fixed(false)),
-        Err(OpenError::LibraryInUse)
+        Err(OpenError::LibraryInUse { .. })
     ));
     let version: i64 = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .unwrap()

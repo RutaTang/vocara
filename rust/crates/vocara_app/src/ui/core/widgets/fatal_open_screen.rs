@@ -12,7 +12,7 @@
 //! semibold, the message 12 px `TEXT_SECONDARY` on 18 px lines, the error
 //! detail in a well (11 px tabular, selectable through Copy details), and
 //! the actions as dialog buttons: the secondary ones outlined, Quit Vocara
-//! the one filled primary action.
+//! (or going to the copy already open) the one filled primary action.
 
 use crate::ui::core::text;
 use iced::alignment::Horizontal;
@@ -31,6 +31,9 @@ pub enum Message {
     CopyDetails,
     /// Open the library folder in Finder (for backups or support).
     RevealLibrary,
+    /// Bring the Vocara that has the library open to the front, and quit
+    /// this one.
+    ShowOther,
     /// Quit Vocara.
     Quit,
 }
@@ -41,6 +44,8 @@ pub enum Action {
     /// Put this text on the clipboard.
     Copy(String),
     RevealLibrary,
+    /// Bring the app with this process id to the front, then quit.
+    ShowOther(u32),
     Quit,
 }
 
@@ -54,6 +59,9 @@ pub struct FatalOpenScreen {
     pub detail: Option<String>,
     /// Whether the Reveal Library Folder action is offered.
     pub reveal_library: bool,
+    /// The process id of the Vocara that has the library open, when that is
+    /// what keeps this one from it and the system says which.
+    pub other: Option<u32>,
 }
 
 impl FatalOpenScreen {
@@ -66,22 +74,24 @@ impl FatalOpenScreen {
             message: "Please update Vocara to open it.".into(),
             detail: None,
             reveal_library: false,
+            other: None,
         }
     }
 
-    /// Another Vocara is running on the library, and this one would have to
-    /// upgrade it to open it: upgrading under a running app could corrupt it.
+    /// Another Vocara, the process [other], has the library open: each would
+    /// show, and save over, what it had read before the other's changes.
     /// Reopening alone can't help while the other is running, so say what
     /// does.
-    pub fn library_in_use() -> Self {
+    pub fn library_in_use(other: Option<u32>) -> Self {
         Self {
-            title: "Another Vocara is using this library.".into(),
-            message: "Quit the other Vocara, then open this one again. It needs to \
-                      update the library, which it can only do while no other copy \
-                      of Vocara is running."
+            title: "Vocara is already open.".into(),
+            message: "Another copy of Vocara is using your library, and only one can at \
+                      a time. To use this copy instead, quit the other one, then open \
+                      this one again."
                 .into(),
             detail: None,
             reveal_library: false,
+            other,
         }
     }
 
@@ -98,6 +108,7 @@ impl FatalOpenScreen {
                 .into(),
             detail: None,
             reveal_library: false,
+            other: None,
         }
     }
 
@@ -111,6 +122,7 @@ impl FatalOpenScreen {
                 .into(),
             detail: Some(detail.into()),
             reveal_library: true,
+            other: None,
         }
     }
 
@@ -119,6 +131,7 @@ impl FatalOpenScreen {
         match message {
             Message::CopyDetails => self.detail.clone().map(Action::Copy),
             Message::RevealLibrary => self.reveal_library.then_some(Action::RevealLibrary),
+            Message::ShowOther => self.other.map(Action::ShowOther),
             Message::Quit => Some(Action::Quit),
         }
     }
@@ -172,7 +185,13 @@ impl FatalOpenScreen {
                 Some(Message::RevealLibrary),
             ));
         }
-        actions = actions.push(primary_button(QUIT, Some(Message::Quit)));
+        if self.other.is_some() {
+            actions = actions
+                .push(secondary_button(QUIT_THIS, Some(Message::Quit)))
+                .push(primary_button(SHOW_OTHER, Some(Message::ShowOther)));
+        } else {
+            actions = actions.push(primary_button(QUIT, Some(Message::Quit)));
+        }
         content = content
             .push(Space::new().height(20))
             .push(container(actions.wrap().vertical_spacing(8)).center_x(Length::Fill));
@@ -188,6 +207,8 @@ impl FatalOpenScreen {
 pub const COPY_DETAILS: &str = "Copy details";
 pub const REVEAL_LIBRARY: &str = "Reveal library folder";
 pub const QUIT: &str = "Quit Vocara";
+pub const QUIT_THIS: &str = "Quit this copy";
+pub const SHOW_OTHER: &str = "Show the open copy";
 
 #[cfg(test)]
 mod tests {
@@ -219,13 +240,27 @@ mod tests {
     fn the_library_in_use_window_says_to_quit_the_other_vocara() {
         // "Quit and reopen" (the generic copy) can't help while the other
         // copy runs: the window must name the one action that does.
-        let screen = FatalOpenScreen::library_in_use();
-        assert!(screen.message.contains("Quit the other Vocara"));
+        let screen = FatalOpenScreen::library_in_use(None);
+        assert!(screen.message.contains("quit the other one"));
         let mut ui = iced_test::simulator(screen.view());
-        assert!(ui.find("Another Vocara is using this library.").is_ok());
+        assert!(ui.find("Vocara is already open.").is_ok());
         assert!(ui.find(screen.message.as_str()).is_ok());
         assert!(ui.find(REVEAL_LIBRARY).is_err());
+        assert!(ui.find(SHOW_OTHER).is_err(), "not known which");
         assert_eq!(clicks(&screen, &[QUIT]), vec![Message::Quit]);
+    }
+
+    #[test]
+    fn the_library_in_use_window_goes_to_the_vocara_that_has_it_open() {
+        let screen = FatalOpenScreen::library_in_use(Some(41));
+        assert_eq!(
+            clicks(&screen, &[SHOW_OTHER, QUIT_THIS]),
+            vec![Message::ShowOther, Message::Quit]
+        );
+        assert_eq!(
+            screen.update(Message::ShowOther),
+            Some(Action::ShowOther(41))
+        );
     }
 
     #[test]
