@@ -1,7 +1,7 @@
 use iced::widget::{button, column, container, mouse_area, row, Column, Row, Space};
 use iced_winit::gesture::Phase;
 
-use super::pan_zoom::testing::{set_event_time, Sent, Trackpad};
+use super::pan_zoom::testing::{handled_at, set_event_time, Sent, Trackpad};
 use super::scroll_fling::ClampingScrollSimulation;
 use super::*;
 use crate::ui::core::theme::{fill, Zinc};
@@ -1438,6 +1438,53 @@ fn a_page_at_its_end_keeps_the_wheels_scroll_from_what_is_in_it() {
         let sent = [pad.lines(0.0, lines, at)];
         assert_eq!(send_scrolled(&mut window, page(), &sent, at), scrolled);
     }
+}
+
+// The bar fades 0.6 s after the scroll: a slow hand's next notch on its track
+// was the inner view's, which lies under it.
+#[test]
+fn a_wheels_scroll_on_the_shown_track_stays_the_views_once_the_bar_has_faded() {
+    // An inner view at the top, under the track too.
+    let view = || -> Element<'_, Scrolled> {
+        fading_scrollbar(
+            scrollable(column![
+                scrollable(column![Space::new().width(100).height(400)])
+                    .width(Length::Fill)
+                    .height(150)
+                    .on_scroll(|v| Scrolled::Inner(v.absolute_offset().y)),
+                Space::new().height(300),
+            ])
+            .width(100)
+            .height(100)
+            .on_scroll(|v| Scrolled::Outer(v.absolute_offset().y)),
+        )
+    };
+    let mut window = window();
+    let mut now = Instant::now();
+    window.point_at(Point::new(94.0, 40.0));
+    window.frame(view(), &[], now);
+    // `down` lines turned `after` the last, the pointer still, the bar `shown`
+    // or not by then.
+    let mut turn = |after: u32, shown: bool, down: f32| {
+        for _ in 0..after / 50 {
+            now += 50 * MS;
+            window.frame_still(view(), &[], now);
+        }
+        let drawn = !near(window.pixel(Point::new(94.0, 40.0)), BACKGROUND);
+        assert_eq!(drawn, shown, "the bar, {after} ms later");
+        handled_at(now, || window.pass(view(), &[lines(down)], now));
+        // The next frame tells of it.
+        window.pass(view(), &[], now).0
+    };
+    assert_eq!(turn(300, true, 1.0), [Scrolled::Outer(40.0)]);
+    assert_eq!(turn(1200, false, 1.0), [Scrolled::Outer(80.0)]);
+    // Against the view's top on the track as well: that notch moves nothing,
+    // and the next is still part of the scroll.
+    assert_eq!(turn(400, true, -2.0), [Scrolled::Outer(0.0)]);
+    assert_eq!(turn(700, true, -1.0), []);
+    assert_eq!(turn(1200, false, 1.0), [Scrolled::Outer(40.0)]);
+    // After a rest it is another: the inner view's.
+    assert_eq!(turn(1600, false, 1.0), [Scrolled::Inner(40.0)]);
 }
 
 // A swipe on a list or a text field at its end moved nothing: its drag won

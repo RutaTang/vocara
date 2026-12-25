@@ -1804,6 +1804,7 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
                         // sees the wheel. Held by a drag, the bar's own
                         // wheel waits.
                         pass = false;
+                        let at = cursor.position_over(bounds);
                         let by = wheel_on_track(*delta, state.modifiers, axis);
                         let to = (pixels + by).clamp(0.0, bar.range);
                         if state.drag.is_none() && by != 0.0 && to != pixels {
@@ -1812,8 +1813,12 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
                             state.stop_runs();
                             scroll(scrollable, child, to);
                             state.moved(to, true);
-                            state.turned(cursor.position_over(bounds));
+                            state.turned(at);
                             shell.capture_event();
+                        } else if let Some(at) = at.filter(|_| by != 0.0) {
+                            // Against its end the wheel's scroll goes on
+                            // too, for when the bar has faded.
+                            state.turns_on(at, pan_zoom::event_time());
                         }
                     }
                     (Scroll::InertiaCancel, Some(_)) => {
