@@ -2,7 +2,8 @@
 //! `lib/data/services/audio_exporter.dart`): the guarantee that the user's
 //! audio is never trapped in the app's private container. Shared by the song
 //! screen (takes, clips, backings) and the technique page (examples), so both
-//! refuse and say the same things.
+//! refuse and say the same things. A take of several clips goes out as one
+//! WAV made of them ([`AudioExporter::export_lane`]).
 //!
 //! One export at a time per exporter; every outcome but a cancelled save
 //! panel comes back as a message to show.
@@ -22,10 +23,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use vocara_model::util::dart_path;
-use vocara_model::util::export_copy::export_copy;
+use vocara_model::util::export_copy::{export_copy, exports};
 use vocara_store::db::AssetStore;
 
 use crate::audio_file_service::AudioFiles;
+use crate::lane_export::{transcode, write_lane, LaneClip, Transcode};
 use crate::recording_finalizer::RecordingFinalizer;
 
 /// Why the save panel could not be shown.
@@ -50,6 +52,9 @@ pub struct AudioExporter {
 
     /// The copy (`export_copy`; a test seam).
     copy: CopyFn,
+
+    /// Decodes a lane's compressed clip (the engine; a test seam).
+    decode: Box<Transcode>,
 
     /// Whether an export (its save panel or its copy) is under way.
     exporting: AtomicBool,
@@ -85,6 +90,7 @@ impl AudioExporter {
             pick_save_location: Box::new(pick_save_location),
             finalizer: RecordingFinalizer::instance(),
             copy: Box::new(export_copy),
+            decode: Box::new(transcode),
             exporting: AtomicBool::new(false),
         }
     }
@@ -102,6 +108,17 @@ impl AudioExporter {
         copy: impl Fn(&Path, &str) -> io::Result<()> + Send + Sync + 'static,
     ) -> Self {
         self.copy = Box::new(copy);
+        self
+    }
+
+    /// Replaces the engine's decode of the compressed file at its first path
+    /// into a WAV at its second with [decode] (a test seam: the engine
+    /// decodes nothing in unit tests).
+    pub fn with_decode(
+        mut self,
+        decode: impl Fn(&str, &str) -> io::Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        self.decode = Box::new(decode);
         self
     }
 
@@ -140,6 +157,35 @@ impl AudioExporter {
         noun: &str,
         medium: &str,
     ) -> Option<String> {
+        self.export_files(&[source_path], suggested_name, noun, medium, |dest| {
+            (self.copy)(Path::new(source_path), dest)
+        })
+    }
+
+    /// [`AudioExporter::export`] of a lane of several clips, as one WAV of
+    /// what it plays (see [`crate::lane_export`]): [clips] in the lane's
+    /// order.
+    pub fn export_lane(
+        &self,
+        clips: &[LaneClip],
+        suggested_name: &str,
+        noun: &str,
+    ) -> Option<String> {
+        let files: Vec<&str> = clips.iter().map(|c| c.path.as_str()).collect();
+        self.export_files(&files, suggested_name, noun, "audio", |dest| {
+            exports().copy_with(dest, |file| write_lane(clips, file, &*self.decode))
+        })
+    }
+
+    /// Has [write] write what [sources] hold where the user picks.
+    fn export_files(
+        &self,
+        sources: &[&str],
+        suggested_name: &str,
+        noun: &str,
+        medium: &str,
+        write: impl FnOnce(&str) -> io::Result<()>,
+    ) -> Option<String> {
         // One at a time: nothing showed a copy running (to a slow drive it runs
         // a while), and a second export to the same chosen name had two copies
         // writing one file, each then saying "Exported".
@@ -149,7 +195,7 @@ impl AudioExporter {
         }
         // Bytes another device holds, not yet here: as edits of it say, not
         // "missing".
-        if AssetStore::asset_id_of(source_path).is_some() {
+        if sources.iter().any(|s| AssetStore::asset_id_of(s).is_some()) {
             return Some(format!(
                 "This {noun}\u{2019}s {medium} isn\u{2019}t on this device yet, so it can\u{2019}t be exported."
             ));
@@ -166,20 +212,21 @@ impl AudioExporter {
         }
         let _claim = Claim(&self.exporting);
         let missing = format!("The {medium} file for this {noun} is missing.");
-        if source_path.is_empty() || !file_exists(source_path) {
+        if !all_there(sources) {
             return Some(missing);
         }
-        self.export_picked(source_path, suggested_name, noun, medium, missing)
+        self.export_picked(sources, suggested_name, noun, medium, missing, write)
     }
 
     /// The save panel and the copy of [`AudioExporter::export`].
     fn export_picked(
         &self,
-        source: &str,
+        sources: &[&str],
         suggested_name: &str,
         noun: &str,
         medium: &str,
         missing: String,
+        write: impl FnOnce(&str) -> io::Result<()>,
     ) -> Option<String> {
         // Any failure to show the panel, a panic in the GUI call included (Dart
         // caught everything it threw).
@@ -194,13 +241,13 @@ impl AudioExporter {
         // Again, after the panel: it can stay open indefinitely, and the file can
         // go meanwhile (a sync removed it, a failed import's revert deleted its
         // copy) — the copy then failed as if the destination had.
-        if !file_exists(source) {
+        if !all_there(sources) {
             return Some(missing);
         }
         // Onto its own file (the save panel can browse into the app's storage
         // and confirm Replace): the copy truncated it to nothing, the audio
         // gone, and said "Exported".
-        if Self::same_file(source, &dest) {
+        if sources.iter().any(|s| Self::same_file(s, &dest)) {
             return Some(format!(
                 "That is the {noun}'s own {medium} file. Export it somewhere else."
             ));
@@ -214,14 +261,10 @@ impl AudioExporter {
         // Overwrite is intentional: the save panel already confirmed replacing.
         // Held: a quit mid-copy exited under it and left the destination cut
         // short, or the old file there not replaced.
-        if self
-            .finalizer
-            .hold(|| (self.copy)(Path::new(source), &dest))
-            .is_err()
-        {
+        if let Err(e) = self.finalizer.hold(|| write(&dest)) {
             // Blamed on the destination only when the source is still there.
-            return Some(if file_exists(source) {
-                format!("Couldn\u{2019}t export the {medium} to that location.")
+            return Some(if all_there(sources) {
+                refusal(&e, noun, medium)
             } else {
                 missing
             });
@@ -255,6 +298,30 @@ fn fit_bytes(s: &str, max_bytes: usize) -> String {
         out.push(c);
     }
     out
+}
+
+/// Whether every one of [sources] is a file that is there.
+fn all_there(sources: &[&str]) -> bool {
+    !sources.is_empty() && sources.iter().all(|s| !s.is_empty() && file_exists(s))
+}
+
+/// What is said of an export whose sources are there and which failed with
+/// [e].
+fn refusal(e: &io::Error, noun: &str, medium: &str) -> String {
+    match e.kind() {
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => format!(
+            "There isn\u{2019}t enough free space to export the {medium}. Free up some space, or \
+             export it to another disk."
+        ),
+        // Said by the lane's writer, never by the system.
+        io::ErrorKind::FileTooLarge if e.raw_os_error().is_none() => {
+            format!("This {noun} is too long for one WAV file. Export its clips one at a time.")
+        }
+        io::ErrorKind::InvalidData => {
+            format!("Some of this {noun}\u{2019}s {medium} can\u{2019}t be read, so it can\u{2019}t be exported.")
+        }
+        _ => format!("Couldn\u{2019}t export the {medium} to that location."),
+    }
 }
 
 /// Dart's `File.exists`: anything but a directory, links followed.

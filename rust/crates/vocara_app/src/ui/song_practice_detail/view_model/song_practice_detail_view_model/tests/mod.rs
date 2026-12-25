@@ -497,11 +497,24 @@ pub(super) struct FakeEdits {
     pub fail_transcode: Mutex<bool>,
     /// The files of a merge are of different formats.
     pub formats_differ: Mutex<bool>,
+    /// When set, the split call at this 0-based index fails.
+    pub fail_split_at: Mutex<Option<usize>>,
+    splits: AtomicUsize,
+    joins: AtomicUsize,
     dups: AtomicUsize,
     /// When set, the duplicate call at this 0-based index fails.
     pub fail_duplicate_at: Mutex<Option<usize>>,
     /// When set, each duplicate parks on it.
     pub duplicate_gate: Mutex<Option<Arc<Gate>>>,
+}
+
+/// The WAV an edit makes at `stem` the `n`th time it is made: "stem.wav",
+/// then "stem1.wav".
+fn numbered(stem: &str, n: usize) -> String {
+    match n {
+        0 => format!("{stem}.wav"),
+        n => format!("{stem}{n}.wav"),
+    }
 }
 
 impl AudioEdits for FakeEdits {
@@ -511,9 +524,15 @@ impl AudioEdits for FakeEdits {
         _source_path: &str,
         _split_file_ms: i64,
     ) -> Result<SplitPaths, AudioEditError> {
+        let n = self.splits.fetch_add(1, Ordering::SeqCst);
+        if *guard(&self.fail_split_at) == Some(n) {
+            return Err(AudioEditError::Io(std::io::Error::other(
+                "injected split failure (disk full)",
+            )));
+        }
         Ok(SplitPaths {
-            first_path: "/edit/first.wav".into(),
-            second_path: "/edit/second.wav".into(),
+            first_path: numbered("/edit/first", n),
+            second_path: numbered("/edit/second", n),
         })
     }
 
@@ -527,7 +546,8 @@ impl AudioEdits for FakeEdits {
         _first: &str,
         _second: &str,
     ) -> Result<String, AudioEditError> {
-        Ok("/edit/merged.wav".into())
+        let n = self.joins.fetch_add(1, Ordering::SeqCst);
+        Ok(numbered("/edit/merged", n))
     }
 
     fn ensure_streamable_wav(

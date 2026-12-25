@@ -33,7 +33,7 @@ device = [
 [dependencies]
 vocara_model.workspace = true
 vocara_store.workspace = true
-vocara_engine.workspace = true
+vocara_engine = { workspace = true, features = ["resample"] }
 # The vocal tract's model and inversion (vocal_tract.rs).
 vocara_tract.workspace = true
 # The library's connection: Persistence opens it (busy wait, oplog hooks)

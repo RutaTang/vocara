@@ -147,8 +147,11 @@ pub(super) enum Output {
     Available(bool),
     Imported(Result<Imported, Failure>),
     Analyzed(Result<WaveformResult, Failure>),
-    Halves(Result<(WaveformResult, WaveformResult), Failure>),
-    Split(Result<(String, String), Failure>),
+    /// The waveforms of the two parts of each clip a split cut.
+    Halves(Result<Vec<(WaveformResult, WaveformResult)>, Failure>),
+    /// The files of the two parts of each clip a split cut, up to the one
+    /// that failed.
+    Split(Vec<(String, String)>, Option<Failure>),
     /// The file a merge made of two clips that touch, if it did not leave
     /// them two.
     Merged(Result<Option<JoinedFile>, Failure>),

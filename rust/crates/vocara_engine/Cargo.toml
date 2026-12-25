@@ -10,15 +10,18 @@ default = []
 # The live OS audio path (cpal output, symphonia decode, VoiceProcessingIO mic+AEC). Gated so
 # the DSP core + graph + transport build and test with zero external crates / no network.
 device = [
+    "resample",
     "dep:cpal",
     "dep:symphonia",
     "dep:objc2-audio-toolbox",
     "dep:objc2-core-audio",
     "dep:objc2-core-audio-types",
     "dep:objc2-core-foundation",
-    "dep:rubato",
     "dep:libc",
 ]
+# The offline rate converter (resample.rs), without the live path: an export of a take whose
+# clips are of several rates converts them on any build.
+resample = ["dep:rubato"]
 
 [[example]]
 # Hardware-in-the-loop verification (real CoreAudio streams, real mic):

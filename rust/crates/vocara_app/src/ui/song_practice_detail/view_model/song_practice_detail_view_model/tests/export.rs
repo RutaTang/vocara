@@ -101,19 +101,48 @@ fn a_cancelled_save_panel_exports_nothing_and_stays_silent() {
     );
 }
 
+/// A mono 16-bit WAV at 48 kHz.
+fn wav(samples: &[i16]) -> Vec<u8> {
+    let len = samples.len() as u32 * 2;
+    let mut out = b"RIFF".to_vec();
+    out.extend((36 + len).to_le_bytes());
+    out.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    out.extend(48_000u32.to_le_bytes());
+    out.extend(96_000u32.to_le_bytes());
+    out.extend(b"\x02\0\x10\0data");
+    out.extend(len.to_le_bytes());
+    out.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
+    out
+}
+
+// A merged take, or one with punch-ins, was refused, to be exported clip by
+// clip.
 #[test]
-fn refuses_a_multi_clip_take_without_opening_the_save_panel() {
+fn a_take_of_several_clips_is_exported_as_the_one_file_it_plays() {
     let files = Files {
         dir: tempfile::tempdir().expect("a temp dir"),
     };
-    let dest = files.path("x.wav");
-    let (_f, mut s, picks) = open(song(&files), Some(dest.clone()));
+    let mut p = song(&files);
+    let multi = Arc::clone(&p.vocal_tracks[1]);
+    p.vocal_tracks[1] = Arc::new(AudioTrack {
+        clips: vec![
+            clip("b", &files.write("b.wav", &wav(&[3, 4])), 12, 0),
+            // A take converted for playback at its import keeps no name of
+            // its own format's.
+            clip("a", &files.write("a.WAVE", &wav(&[1, 2])), 10, 0),
+        ],
+        ..(*multi).clone()
+    });
+    let dest = files.path("exported.wav");
+    let (_f, mut s, picks) = open(p, Some(dest.clone()));
     s.act(|vm| vm.export_track_audio("multi"));
     s.settle();
-    assert!(guard(&picks).is_empty());
-    assert_eq!(s.toasts.len(), 1);
-    assert!(s.toasts[0].contains("multiple clips"));
-    assert!(!std::path::Path::new(&dest).exists());
+    assert_eq!(*guard(&picks), ["My Song - Take 2.wav"]);
+    assert_eq!(s.toasts, [format!("Exported to {dest}")]);
+    let mut samples = vec![1, 2];
+    samples.resize(2 * 48, 0);
+    samples.extend([3, 4]);
+    assert_eq!(std::fs::read(&dest).expect("exported"), wav(&samples));
 }
 
 #[test]
