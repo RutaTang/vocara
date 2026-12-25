@@ -79,7 +79,7 @@ impl<T: Shown> Window<T> {
     pub fn over(shown: T) -> Self {
         Self {
             shown,
-            frames: Frames::new(SIZE),
+            frames: Frames::in_software(SIZE),
             surface: Surface::new(SIZE),
             at: Instant::now(),
         }

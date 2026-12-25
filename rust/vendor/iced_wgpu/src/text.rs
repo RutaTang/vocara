@@ -74,6 +74,7 @@ struct Upload {
     renderer: cryoglyph::TextRenderer,
     buffer_cache: BufferCache,
     transformation: Transformation,
+    bounds: Rectangle, // vocara
     version: usize,
     group_version: usize,
     text: sync::Weak<[Text]>,
@@ -117,6 +118,17 @@ impl Storage {
         new_transformation: Transformation,
         bounds: Rectangle,
     ) {
+        // vocara: cryoglyph leaves out the glyphs outside the bounds and the
+        // target, so what was prepared for others than these may lack some
+        // that are in view now. Upstream did not look, and a kept text half
+        // out of its layer stayed cut once the layer had grown over it.
+        let resolution = viewport.resolution();
+        let target = Rectangle::with_size(Size::new(
+            resolution.width as f32,
+            resolution.height as f32,
+        ));
+        let bounds = bounds.intersection(&target).unwrap_or_default();
+
         let group_count = self.groups.len();
 
         let group = self.groups.entry(cache.group).or_insert_with(|| {
@@ -143,6 +155,7 @@ impl Storage {
                 if upload.version != cache.version
                     || upload.group_version != group.version
                     || upload.transformation != new_transformation
+                    || upload.bounds != bounds
                 {
                     if !cache.text.is_empty() {
                         let _ = prepare(
@@ -167,6 +180,7 @@ impl Storage {
                     upload.version = cache.version;
                     upload.group_version = group.version;
                     upload.transformation = new_transformation;
+                    upload.bounds = bounds;
 
                     upload.buffer_cache.trim();
                 }
@@ -200,6 +214,7 @@ impl Storage {
                     renderer,
                     buffer_cache,
                     transformation: new_transformation,
+                    bounds,
                     version: 0,
                     group_version: group.version,
                     text: Arc::downgrade(&cache.text),

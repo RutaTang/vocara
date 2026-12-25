@@ -38,6 +38,8 @@ pub struct Frames {
     renderer: Renderer,
     cache: user_interface::Cache,
     size: Size,
+    /// The pixels a point is wide.
+    scale: f32,
     cursor: Point,
     /// The last frame, drawn, as RGBA rows.
     pixels: Vec<u8>,
@@ -50,6 +52,30 @@ pub struct Frames {
 impl Frames {
     /// A `size` window with the app's fonts, the pointer outside it.
     pub fn new(size: Size) -> Self {
+        Self::drawn_by(None, size).expect("a headless renderer")
+    }
+
+    /// [`Frames::new`], drawn by the software renderer whatever the machine
+    /// has: only it tells what a frame drew again (`ui::redrawn`).
+    pub fn in_software(size: Size) -> Self {
+        Self::drawn_by(Some("tiny-skia"), size).expect("the software renderer")
+    }
+
+    /// [`Frames::new`], drawn by the renderer a Mac draws with
+    /// (`iced_wgpu`); none, and a line that says so, where nothing here can
+    /// run it.
+    pub fn on_a_gpu(size: Size) -> Option<Self> {
+        let frames = Self::drawn_by(Some("wgpu"), size);
+        if frames.is_none() {
+            eprintln!(
+                "skipped: no GPU here, nor a Vulkan driver in its place \
+                 (lavapipe is one: VK_DRIVER_FILES=<its lvp_icd.json>)"
+            );
+        }
+        frames
+    }
+
+    fn drawn_by(backend: Option<&str>, size: Size) -> Option<Self> {
         static FONTS: Once = Once::new();
         FONTS.call_once(|| {
             font::install();
@@ -59,18 +85,24 @@ impl Frames {
                 .load_font(Cow::Borrowed(icons::FONT_BYTES));
         });
         let renderer = iced_test::futures::futures::executor::block_on(
-            <Renderer as Headless>::new(font::REGULAR, DEFAULT_TEXT_SIZE.into(), None),
-        )
-        .expect("a headless renderer");
-        Self {
+            <Renderer as Headless>::new(font::REGULAR, DEFAULT_TEXT_SIZE.into(), backend),
+        )?;
+        Some(Self {
             renderer,
             cache: user_interface::Cache::default(),
             size,
+            scale: 1.0,
             cursor: Point::new(-100.0, -100.0),
             pixels: Vec::new(),
             interaction: mouse::Interaction::None,
             asked: window::RedrawRequest::Wait,
-        }
+        })
+    }
+
+    /// Makes the window `size`, on a display `scale` pixels to the point.
+    pub fn resize(&mut self, size: Size, scale: f32) {
+        self.size = size;
+        self.scale = scale;
     }
 
     /// Puts the pointer at `at` (moving it there in the next frame's events
@@ -240,8 +272,11 @@ impl Frames {
     /// Draws all the last frame holds into [`Frames::pixels`].
     pub fn shoot(&mut self) {
         self.pixels = self.renderer.screenshot(
-            Size::new(self.size.width as u32, self.size.height as u32),
-            1.0,
+            Size::new(
+                (self.size.width * self.scale) as u32,
+                (self.size.height * self.scale) as u32,
+            ),
+            self.scale,
             BACKGROUND,
         );
     }

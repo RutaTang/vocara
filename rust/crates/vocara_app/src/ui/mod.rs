@@ -36,6 +36,8 @@
 #[cfg(test)]
 mod at_rest;
 pub mod core;
+#[cfg(test)]
+mod gpu;
 pub mod home;
 #[cfg(test)]
 mod redrawn;

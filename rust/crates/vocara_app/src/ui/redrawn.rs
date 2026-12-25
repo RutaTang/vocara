@@ -74,7 +74,7 @@ impl Surface {
 }
 
 /// Where the pixels of two windows, both `size`, `differ`.
-fn apart(
+pub(crate) fn apart(
     a: &[u8],
     b: &[u8],
     size: Size,
@@ -102,7 +102,7 @@ pub(crate) struct Picture {
 
 impl Picture {
     pub fn of<'a, M: 'a>(view: Element<'a, M>, size: Size, at: Instant) -> Self {
-        let mut frames = Frames::new(size);
+        let mut frames = Frames::in_software(size);
         frames.record(view, at);
         frames.shoot();
         Self {
@@ -204,7 +204,7 @@ mod tests {
     // second while a spinner turned.
     #[test]
     fn a_spinners_frame_draws_its_own_box_again_and_no_more() {
-        let mut frames = Frames::new(SIZE);
+        let mut frames = Frames::in_software(SIZE);
         let mut surface = Surface::new(SIZE);
         let start = Instant::now();
         frames.record(window("Card", 0.0), start);
@@ -224,7 +224,7 @@ mod tests {
     // and what is under or beside it is there.
     #[test]
     fn a_window_drawn_where_it_changed_is_the_window_drawn_whole() {
-        let mut frames = Frames::new(SIZE);
+        let mut frames = Frames::in_software(SIZE);
         let mut surface = Surface::new(SIZE);
         let start = Instant::now();
         let changes = [
@@ -245,7 +245,7 @@ mod tests {
     /// Draws each of `views` over the one before it, where they differ, and
     /// checks that the window shows what it would drawn whole.
     fn shows_each_as_drawn_whole<'a>(what: &str, views: impl IntoIterator<Item = Element<'a, ()>>) {
-        let mut frames = Frames::new(SIZE);
+        let mut frames = Frames::in_software(SIZE);
         let mut surface = Surface::new(SIZE);
         let at = Instant::now();
         for (i, view) in views.into_iter().enumerate() {
@@ -327,7 +327,7 @@ mod tests {
     fn a_field_typed_in_is_not_drawn_over_itself() {
         for down in [10.0, 10.25, 10.5, 10.75] {
             let mut content = text_editor::Content::<Renderer>::new();
-            let mut frames = Frames::new(SIZE);
+            let mut frames = Frames::in_software(SIZE);
             let mut surface = Surface::new(SIZE);
             for letter in "gyg jq".chars() {
                 content.perform(Action::Edit(Edit::Insert(letter)));

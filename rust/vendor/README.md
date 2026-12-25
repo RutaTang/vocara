@@ -16,6 +16,18 @@ comments) and the files named below; `LICENSE` is the upstream project's
     (`dots`, `stroke_dots`). Upstream has each dot cut anew: a ten minute
     take's four curves of the Spectrogram tab took some 90 ms at every size
     of the chart, where the same triangles copied take some 30.
+  - `src/text.rs` prepares a kept text again when the bounds it is shown in
+    change (`Upload::bounds`), too. Its glyphs outside them are left out as
+    it is prepared, and upstream did not ask whether they still are: the
+    labels of a kept picture that lay past the edge of a pane were missing
+    once the pane had grown (the equalizer's axis, coming up from under the
+    dock). What else is kept (a canvas's triangles, an image's pixels) is
+    prepared whole, and drawn for the bounds, the scale and the window's
+    size of each frame.
+  - The app's tests of these (`ui/gpu.rs`) run it on the machine's GPU, or
+    where there is none on a Vulkan driver in its place:
+    `VK_DRIVER_FILES=<lavapipe's lvp_icd.json> cargo test -p vocara_app
+    gpu::`. With neither they are skipped, and say so.
   - The effects' layers (see below): `src/effect.rs` and
     `src/shader/effect.wgsl` (new), `src/layer.rs` (`Layer::effect`, an
     effect's layer merging with nothing), `src/lib.rs` (the renderer's
