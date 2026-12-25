@@ -55,7 +55,7 @@ use super::video_controls::Playback;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{boxed, height, radius, type_scale, Studio};
 use crate::ui::core::widgets::controls::{icon_button, labelled, SLIDER_FILL, SLIDER_TRACK};
-use crate::ui::core::widgets::gesture::DRAG_SLOP;
+use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::wrap::Wrap;
@@ -685,11 +685,11 @@ fn scrubber<'a>(fraction: f32) -> Element<'a, Message> {
                         shell.capture_event();
                     }
                 }
-                Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                    let Some(press) = state.press.as_mut() else {
+                Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                    let (Some(press), Some(p)) = (state.press.as_mut(), pointer(cursor)) else {
                         return;
                     };
-                    let to = fraction_at(position.x - press.left, press.width);
+                    let to = fraction_at(p.x - press.left, press.width);
                     if press.dragging {
                         shell.publish(Message::Changed(to));
                         return;
@@ -702,9 +702,9 @@ fn scrubber<'a>(fraction: f32) -> Element<'a, Message> {
                     {
                         tap_down(press, shell);
                     }
-                    press.dx += position.x - press.last_x;
-                    press.last_x = position.x;
-                    if press.at.distance(*position) > TAP_SLOP {
+                    press.dx += p.x - press.last_x;
+                    press.last_x = p.x;
+                    if press.at.distance(p) > TAP_SLOP {
                         press.tap_cancelled = true;
                     }
                     if press.dx.abs() > DRAG_SLOP {

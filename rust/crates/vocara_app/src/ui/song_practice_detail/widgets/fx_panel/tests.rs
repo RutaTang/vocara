@@ -19,7 +19,9 @@ use vocara_model::models::fx_presets::FxPresets;
 use super::chain::{reorder_target, reordered};
 use super::eq::*;
 use super::*;
-use crate::ui::core::widgets::gesture::testing::assert_goes_on;
+use crate::ui::core::widgets::gesture::testing::{
+    assert_goes_on, assert_same_when_scrolled, hand_in,
+};
 use crate::ui::core::widgets::pan_zoom::testing as pan_zoom;
 use crate::ui::song_practice_detail::widgets::mixer_shared::testing::*;
 
@@ -833,6 +835,28 @@ fn an_fx_slider_reads_the_value_its_knob_is_drawn_at() {
     }
 }
 
+// In a scrolled inspector the threshold moved from the first pixel, and a
+// double click that wobbled reset nothing.
+#[test]
+fn a_scrolled_panel_answers_as_at_rest() {
+    let fx = with(|fx| {
+        fx.eq_on = true;
+        fx.eq[2].gain_db = 6.0;
+        fx.comp_on = true;
+        fx.comp.threshold_db = -34.0;
+    });
+    let mut ui = simulator(SIZE, view(track(Some(&fx))));
+    let well = eq_box(&mut ui);
+    let presses = [
+        knob_at(&mut ui, "Threshold", 14.0 / 48.0),
+        slider_at(&mut ui, "Ratio", 0.5),
+        Point::new(well.center_x(), well.y + 30.0),
+    ];
+    // As tall as what is pressed.
+    let size = Size::new(W, 600.0);
+    assert_same_when_scrolled(size, &presses, || track(Some(&fx)).view());
+}
+
 // It did nothing for a click's 4 px and then jumped by them, from -34 to
 // -31.4 dB: 1 dB up took going past it and back.
 #[test]
@@ -924,7 +948,9 @@ fn a_press_on_an_fx_sliders_knob_holds_it_and_a_double_click_resets_it() {
     ui.point_at(knob);
     let _ = handled_at(tick(), || ui.simulate([press(), release()]));
     let to = Point::new(knob.x + 14.0, knob.y);
-    let _ = handled_at(tick(), || ui.simulate([press(), move_to(to), release()]));
+    let _ = handled_at(tick(), || {
+        hand_in(&mut ui, [press(), move_to(to), release()])
+    });
     let messages: Vec<_> = ui.into_messages().collect();
     let edits = track_edits(&messages);
     assert_eq!(edits.len(), 1, "{messages:?}");

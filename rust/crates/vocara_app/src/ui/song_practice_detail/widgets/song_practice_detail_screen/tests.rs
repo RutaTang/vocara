@@ -2857,6 +2857,7 @@ fn a_drop_with_no_supported_audio_says_so() {
 // not be moved while it showed.
 #[test]
 fn the_window_moves_from_the_band_over_the_lyrics_focus_view() {
+    use crate::ui::core::widgets::gesture::testing::hand_in;
     use crate::ui::core::widgets::toolbar;
     use crate::ui::song_practice_detail::widgets::lyrics_panel;
     use iced::mouse::{Button, Event as Mouse};
@@ -2876,11 +2877,14 @@ fn the_window_moves_from_the_band_over_the_lyrics_focus_view() {
     let pan = |ui: &mut Simulator<'_, Window>, at: Point| {
         ui.point_at(at);
         let to = Point::new(at.x - 40.0, at.y);
-        let _ = ui.simulate([
-            IcedEvent::Mouse(Mouse::ButtonPressed(Button::Left)),
-            IcedEvent::Mouse(Mouse::CursorMoved { position: to }),
-            IcedEvent::Mouse(Mouse::ButtonReleased(Button::Left)),
-        ]);
+        let _ = hand_in(
+            ui,
+            [
+                IcedEvent::Mouse(Mouse::ButtonPressed(Button::Left)),
+                IcedEvent::Mouse(Mouse::CursorMoved { position: to }),
+                IcedEvent::Mouse(Mouse::ButtonReleased(Button::Left)),
+            ],
+        );
     };
     let mut ui = window();
     pan(&mut ui, Point::new(420.0, 20.0));
@@ -2897,13 +2901,16 @@ fn the_window_moves_from_the_band_over_the_lyrics_focus_view() {
         .bounds()
         .center();
     ui.point_at(exit);
-    let _ = ui.simulate([
-        IcedEvent::Mouse(Mouse::ButtonPressed(Button::Left)),
-        IcedEvent::Mouse(Mouse::CursorMoved {
-            position: Point::new(exit.x - 2.0, exit.y),
-        }),
-        IcedEvent::Mouse(Mouse::ButtonReleased(Button::Left)),
-    ]);
+    let _ = hand_in(
+        &mut ui,
+        [
+            IcedEvent::Mouse(Mouse::ButtonPressed(Button::Left)),
+            IcedEvent::Mouse(Mouse::CursorMoved {
+                position: Point::new(exit.x - 2.0, exit.y),
+            }),
+            IcedEvent::Mouse(Mouse::ButtonReleased(Button::Left)),
+        ],
+    );
     let messages: Vec<Window> = ui.into_messages().collect();
     assert!(
         matches!(

@@ -778,6 +778,7 @@ fn a_double_click_resets_the_take_offset_to_zero() {
 #[test]
 fn a_click_on_the_take_offsets_knob_then_a_drag_moves_it_from_where_it_is() {
     use crate::ui::core::widgets::controls::{thin_slider_knob_x, KNOB};
+    use crate::ui::core::widgets::gesture::testing::hand_in;
     use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick, unhurried_tick};
     use iced::mouse::{Button, Event as Mouse};
     let mut page = Setup::new().mount();
@@ -794,11 +795,14 @@ fn a_click_on_the_take_offsets_knob_then_a_drag_moves_it_from_where_it_is() {
     let _ = handled_at(tick(), || ui.simulate(iced_test::simulator::click()));
     let position = iced::Point::new(knob.x + 10.0, knob.y);
     let _ = handled_at(unhurried_tick(), || {
-        ui.simulate([
-            iced::Event::Mouse(Mouse::ButtonPressed(Button::Left)),
-            iced::Event::Mouse(Mouse::CursorMoved { position }),
-            iced::Event::Mouse(Mouse::ButtonReleased(Button::Left)),
-        ])
+        hand_in(
+            &mut ui,
+            [
+                iced::Event::Mouse(Mouse::ButtonPressed(Button::Left)),
+                iced::Event::Mouse(Mouse::CursorMoved { position }),
+                iced::Event::Mouse(Mouse::ButtonReleased(Button::Left)),
+            ],
+        )
     });
     let messages: Vec<Message> = ui.into_messages().collect();
     assert!(

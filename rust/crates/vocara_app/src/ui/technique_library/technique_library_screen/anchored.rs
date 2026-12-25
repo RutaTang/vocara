@@ -378,12 +378,7 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for Menu<'_, '_, M> {
             shell.publish(self.on_dismiss.clone());
         }
         let bounds = menu.bounds();
-        let (tapped, taken) = any_tap_event(
-            self.barrier,
-            event,
-            |at| !bounds.contains(at),
-            cursor.position(),
-        );
+        let (tapped, taken) = any_tap_event(self.barrier, event, |at| !bounds.contains(at), cursor);
         if tapped {
             shell.publish(self.on_dismiss.clone());
         }

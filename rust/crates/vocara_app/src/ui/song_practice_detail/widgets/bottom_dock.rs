@@ -60,7 +60,7 @@ use super::voice_profile_view::{dynamics_view, range_view};
 use super::voiceprint_view::{self as voiceprint, VoiceprintState};
 use crate::ui::core::theme::{boxed, fill, Studio};
 use crate::ui::core::widgets::controls::{icon_button, tab, tab_strip, view_toggle, Tab, TabSize};
-use crate::ui::core::widgets::gesture::DRAG_SLOP;
+use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};
 use crate::ui::core::widgets::line_icon::glyphs;
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::wrap::Wrap;
@@ -454,11 +454,11 @@ fn resize_handle<'a>(height: f32, cap: f32) -> Element<'a, Message> {
                     shell.capture_event();
                 }
             }
-            Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                let Some(press) = state.press.as_mut() else {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                let (Some(press), Some(p)) = (state.press.as_mut(), pointer(cursor)) else {
                     return;
                 };
-                let dy = position.y - press.down;
+                let dy = p.y - press.down;
                 press.dragging |= dy.abs() > DRAG_SLOP;
                 if press.dragging {
                     let height = (press.height - dy).min(cap);

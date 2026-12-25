@@ -983,6 +983,16 @@ fn a_drag_on_the_spectrogram_seeks_along_with_the_pointer() {
     assert_eq!(seeks, vec![250, 500, 1000]);
 }
 
+#[test]
+fn a_scrolled_spectrogram_seeks_as_at_rest() {
+    use crate::ui::core::widgets::gesture::testing::assert_same_when_scrolled;
+    let src = analyzed(&sine(48000, 220.0, SR as f64));
+    let state = synced(&src);
+    let size = Size::new(1440.0, 300.0);
+    let at = [Point::new(STACK_LEFT + 400.0, 150.0)];
+    assert_same_when_scrolled(size, &at, || spectrogram(&src, &state));
+}
+
 /// Hand-built metrics on the production framing whose readouts change at a
 /// frame boundary: frames 0..19 sing A3 (F1 300 Hz), frames 20..39 sing C4
 /// (F1 750 Hz). A playhead two hops early or late reads the wrong side.

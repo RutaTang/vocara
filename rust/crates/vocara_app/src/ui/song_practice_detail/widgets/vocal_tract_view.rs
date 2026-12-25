@@ -78,6 +78,7 @@ use self::readouts::{Readouts, Row, Status};
 use self::spring::{PoseSpring, Spring};
 use crate::ui::core::theme::{alpha, boxed, font, type_scale, Studio};
 use crate::ui::core::widgets::controls::{labelled, segmented};
+use crate::ui::core::widgets::gesture::pointer;
 use crate::ui::core::widgets::pan_zoom::{self, Scroll};
 use crate::ui::core::widgets::studio_hint::studio_hint;
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -920,10 +921,11 @@ impl canvas::Program<Message> for Figure3d {
                 state.last = Some(p);
                 Some(canvas::Action::capture())
             }
-            canvas::Event::Mouse(mouse::Event::CursorMoved { position }) => {
+            canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let last = state.last?;
-                state.last = Some(*position);
-                let (dx, dy) = (position.x - last.x, position.y - last.y);
+                let to = pointer(cursor)?;
+                state.last = Some(to);
+                let (dx, dy) = (to.x - last.x, to.y - last.y);
                 (dx != 0.0 || dy != 0.0)
                     .then(|| canvas::Action::publish(Message::Turn { dx, dy }).and_capture())
             }

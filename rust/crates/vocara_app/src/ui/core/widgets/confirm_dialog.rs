@@ -782,8 +782,7 @@ pub fn barrier<'a, M: Clone + 'a>(
                 if !tap.is_pressed() && is_band_press(event, cursor) {
                     return;
                 }
-                let (tapped, taken) =
-                    any_tap_event(tap, event, |at| bounds.contains(at), cursor.position());
+                let (tapped, taken) = any_tap_event(tap, event, |at| bounds.contains(at), cursor);
                 if tapped {
                     shell.publish(on_tap.clone());
                 }
@@ -1850,6 +1849,7 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::core::widgets::gesture::testing::hand_in;
     use crate::ui::core::widgets::gesture::DRIFT_SLOP;
     use crate::ui::core::widgets::held_modifiers::track;
     use iced::keyboard::key::Named;
@@ -2143,18 +2143,24 @@ mod tests {
         // Within `kTouchSlop` (18 px) of the press: still a tap.
         let messages = run(&mut state, |ui| {
             ui.point_at(Point::new(5.0, BELOW_BAND));
-            let _ = ui.simulate([press(Button::Left), moved(23.0), release(Button::Left)]);
+            let _ = hand_in(
+                ui,
+                [press(Button::Left), moved(23.0), release(Button::Left)],
+            );
         });
         assert_eq!(messages, vec![Message::Cancel]);
         // Past it, even if it comes back: no tap.
         let messages = run(&mut state, |ui| {
             ui.point_at(Point::new(5.0, BELOW_BAND));
-            let _ = ui.simulate([
-                press(Button::Left),
-                moved(24.0),
-                moved(5.0),
-                release(Button::Left),
-            ]);
+            let _ = hand_in(
+                ui,
+                [
+                    press(Button::Left),
+                    moved(24.0),
+                    moved(5.0),
+                    release(Button::Left),
+                ],
+            );
         });
         assert!(messages.is_empty(), "{messages:?}");
         // A second button while the first is down rejects it.
@@ -3558,9 +3564,12 @@ mod tests {
         ui.point_at(in_band);
         let _ = ui.simulate(testing::shown(t0));
         let _ = ui.simulate([press(Button::Left)]);
-        let _ = ui.simulate([mouse(iced::mouse::Event::CursorMoved {
-            position: Point::new(340.0, 5.0),
-        })]);
+        let _ = hand_in(
+            &mut ui,
+            [mouse(iced::mouse::Event::CursorMoved {
+                position: Point::new(340.0, 5.0),
+            })],
+        );
         assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Seen::Drag]);
     }
 
@@ -3714,9 +3723,12 @@ mod tests {
         ui.point_at(in_band);
         testing::pressed(in_band, t0 + Duration::from_millis(5));
         let _ = ui.simulate([press(Button::Left)]);
-        let _ = ui.simulate([mouse(iced::mouse::Event::CursorMoved {
-            position: Point::new(340.0, 5.0),
-        })]);
+        let _ = hand_in(
+            &mut ui,
+            [mouse(iced::mouse::Event::CursorMoved {
+                position: Point::new(340.0, 5.0),
+            })],
+        );
         let _ = ui.simulate([second, third, fourth]);
         ui.point_at(cancel);
         let _ = ui.simulate([press(Button::Left), release(Button::Left)]);

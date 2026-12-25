@@ -52,7 +52,7 @@ use iced::{mouse, Color, Element, Length, Point, Rectangle, Renderer, Size, Them
 use vocara_model::util::dart_num::{clamp_f64, round_to_i64};
 
 use crate::ui::core::theme::{alpha, fill, Studio};
-use crate::ui::core::widgets::gesture::DRAG_SLOP;
+use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};
 use crate::ui::core::widgets::waveform_painter::{
     crisp, playhead_marker, playhead_x, TimeRulerPainter,
 };
@@ -509,11 +509,12 @@ impl canvas::Program<Message> for Handles {
                 });
                 Some(canvas::Action::capture())
             }
-            canvas::Event::Mouse(mouse::Event::CursorMoved { position }) => {
+            canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let press = state.press.as_mut()?;
+                let position = pointer(cursor)?;
                 let local = Point::new(position.x - bounds.x, position.y - bounds.y);
                 let delta = f64::from(position.x - press.last.x);
-                press.last = *position;
+                press.last = position;
                 if press.down.distance(local) > TAP_SLOP {
                     press.strayed = true;
                 }

@@ -37,7 +37,7 @@ use vocara_model::util::dart_num::{clamp_f64, floor_to_i64, pow_f64};
 
 use super::Message;
 use crate::ui::core::theme::{alpha, font, Studio};
-use crate::ui::core::widgets::gesture::{tap_time, Gesture, PanDoubleTap};
+use crate::ui::core::widgets::gesture::{pointer, tap_time, Gesture, PanDoubleTap};
 use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::pan_zoom::{self, Scroll};
 use crate::ui::core::widgets::studio_controls::signed_fixed;
@@ -448,15 +448,6 @@ impl EqState {
     #[cfg(test)]
     pub fn ticking(&self) -> bool {
         self.ticker.running()
-    }
-}
-
-/// The cursor's position, even over a layer above (a held drag goes on
-/// under a tooltip).
-fn pointer(cursor: mouse::Cursor) -> Option<Point> {
-    match cursor {
-        mouse::Cursor::Available(p) | mouse::Cursor::Levitating(p) => Some(p),
-        mouse::Cursor::Unavailable => None,
     }
 }
 

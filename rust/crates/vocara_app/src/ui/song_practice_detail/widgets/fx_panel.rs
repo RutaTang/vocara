@@ -106,6 +106,7 @@ use crate::ui::core::widgets::controls::{
 };
 use crate::ui::core::widgets::each::each;
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable, Fading};
+use crate::ui::core::widgets::gesture::pointer;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
@@ -1349,10 +1350,9 @@ impl canvas::Program<Vec<Message>> for FxSlider<'_> {
                 );
                 Some(pressed.map_or_else(canvas::Action::capture, set))
             }
-            canvas::Event::Mouse(mouse::Event::CursorMoved { position })
-                if state.grip.is_held() =>
-            {
-                let moved = state.grip.moved(*position, position.x - bounds.x);
+            canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) if state.grip.is_held() => {
+                let p = pointer(cursor)?;
+                let moved = state.grip.moved(p, p.x - bounds.x);
                 Some(moved.map_or_else(canvas::Action::capture, set))
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {

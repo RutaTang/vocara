@@ -548,6 +548,111 @@ fn a_slow_drag_goes_on_from_where_the_fader_and_the_monitor_knob_stand() {
 }
 
 #[test]
+fn a_scrolled_strip_answers_as_at_rest() {
+    use crate::ui::core::widgets::gesture::testing::assert_same_when_scrolled;
+    let tracks = take_at(0.5);
+    let desk = MixerStrip {
+        mic: MicInput {
+            monitor_gain: 0.5,
+            ..MicInput::default()
+        },
+        ..desk(&tracks, &[], true)
+    };
+    let mut ui = simulator(STRIP, desk.view());
+    let fader = bus_fader(&mut ui, 0, &strip_db(0.5));
+    let on_cap = on_column(fader, vertical_fader_y(0.5, fader.height) + 1.0);
+    let presses = [
+        on_cap,
+        Point::new(on_cap.x, on_cap.y + 60.0),
+        monitor_knob(&mut ui, "50%"),
+        monitor_knob(&mut ui, "C"),
+    ];
+    assert_same_when_scrolled(STRIP, &presses, || desk.view());
+}
+
+// Scrolled one notch, a pan knob went to hard left on 1 px of drag, and it was
+// saved.
+#[test]
+fn a_pan_knob_of_a_desk_scrolled_sideways_goes_on_from_where_it_stands() {
+    let tracks = takes(0..12);
+    for (by, panned) in [
+        (vec![1.0], vec![]),
+        (vec![1.0, 3.0], vec![]),
+        (vec![24.0], vec![0.25]),
+        (vec![8.0, -44.0], vec![0.05, -0.6]),
+    ] {
+        let mut ui = simulator(STRIP, desk(&tracks, &[], false).view());
+        ui.point_at(Point::new(300.0, 200.0));
+        let _ = ui.simulate([swipe(-80.0, 0.0)]);
+        // The third strip's, 80 px to the left of where it was laid out.
+        let label = text_at(&mut ui, "C", 2).expect("the pan label");
+        let over = 2.0 + PAN_KNOB_SIZE / 2.0;
+        let knob = Point::new(label.center_x() - 80.0, label.y - over);
+        let path: Vec<_> = by
+            .iter()
+            .map(|&dx| knob + iced::Vector::new(dx, 0.0))
+            .collect();
+        ui.point_at(knob);
+        let _ = ui.simulate([press()]);
+        for &to in &path {
+            ui.point_at(to);
+            let _ = ui.simulate([move_to(to)]);
+        }
+        let _ = ui.simulate([release()]);
+        let messages: Vec<_> = ui.into_messages().collect();
+        let pans: Vec<_> = messages
+            .iter()
+            .filter_map(|m| match m {
+                Message::SetTrackPanLive { id, pan } if id == "t2" => Some(*pan),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pans.len(), panned.len(), "{by:?}: {messages:?}");
+        for (pan, expected) in pans.iter().zip(&panned) {
+            assert!((pan - expected).abs() < 1e-6, "{by:?}: {pans:?}");
+        }
+    }
+}
+
+// A knob goes by how far the pointer moved over it: a scroll that slid it on
+// under a held pointer would be taken for that.
+#[test]
+fn a_scroll_while_a_knob_is_held_does_not_move_it() {
+    let tracks = takes(0..12);
+    let desk = MixerStrip {
+        mic: MicInput {
+            monitor_gain: 0.5,
+            ..MicInput::default()
+        },
+        ..desk(&tracks, &[], true)
+    };
+    for label in ["C", "50%"] {
+        let mut ui = simulator(STRIP, desk.view());
+        let knob = monitor_knob(&mut ui, label);
+        let to = knob + iced::Vector::new(24.0, 0.0);
+        let steps = [
+            (knob, press()),
+            (to, move_to(to)),
+            (to, swipe(-80.0, 0.0)),
+            (to, move_to(to)),
+            (to, release()),
+        ];
+        drive(&mut ui, &steps);
+        let sent: Vec<_> = ui.into_messages().collect();
+        let values: Vec<_> = sent
+            .iter()
+            .filter_map(|m| match m {
+                Message::SetTrackPanLive { pan, .. } => Some(*pan),
+                Message::SetMonitorGainLive { gain } => Some(*gain),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(values.len(), 2, "{label}: {sent:?}");
+        assert_eq!(values[0], values[1], "{label}");
+    }
+}
+
+#[test]
 fn a_double_click_resets_a_fader_to_0_db() {
     use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick, unhurried_tick};
     let tracks = take_at(0.5);

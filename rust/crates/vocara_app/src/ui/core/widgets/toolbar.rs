@@ -44,7 +44,7 @@ use iced::{
 };
 
 use super::controls::{icon_button, IconButton};
-use super::gesture::{tap_time, Gesture, PanDoubleTap};
+use super::gesture::{pointer, tap_time, Gesture, PanDoubleTap};
 use super::line_icon::glyphs;
 use super::material_tooltip::name_tooltip;
 use super::studio_text::studio_text;
@@ -166,7 +166,9 @@ pub fn renamable_title<'a, M: Clone + 'a>(
                     }
                     None
                 }
-                Event::Mouse(mouse::Event::CursorMoved { position }) => gesture.moved(*position),
+                Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                    pointer(cursor).and_then(|p| gesture.moved(p))
+                }
                 Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                     gesture.release(tap_time())
                 }
@@ -261,7 +263,9 @@ pub fn drag_region<'a, M: Clone + 'a>(
                         }
                     }
                 }
-                Event::Mouse(mouse::Event::CursorMoved { position }) => gesture.moved(*position),
+                Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                    pointer(cursor).and_then(|p| gesture.moved(p))
+                }
                 Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                     let taken = shell.is_event_captured();
                     gesture.release(now).filter(|_| !taken)
@@ -436,6 +440,7 @@ impl<M> Widget<M, Theme, Renderer> for Backdrop<'_, M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::core::widgets::gesture::testing::hand_in;
     use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick, unhurried_tick};
     use iced::widget::{button, column, stack, text};
     use iced::Point;
@@ -507,7 +512,7 @@ mod tests {
         let _ = handled_at(unhurried_tick(), || ui.simulate([press(), release()]));
         // A press that moves starts the drag.
         let _ = handled_at(tick(), || {
-            ui.simulate([press(), move_to(310.0, 20.0), release()])
+            hand_in(&mut ui, [press(), move_to(310.0, 20.0), release()])
         });
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
@@ -551,7 +556,7 @@ mod tests {
         ui.point_at(at);
         let _ = handled_at(tick(), || ui.simulate([press(), release()]));
         let _ = handled_at(unhurried_tick(), || {
-            ui.simulate([press(), move_to(at.x + 10.0, at.y), release()])
+            hand_in(&mut ui, [press(), move_to(at.x + 10.0, at.y), release()])
         });
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
@@ -562,7 +567,7 @@ mod tests {
         let mut ui = iced_test::simulator(view());
         ui.point_at(at);
         let _ = handled_at(tick(), || {
-            ui.simulate([press(), move_to(at.x + 10.0, at.y), release()])
+            hand_in(&mut ui, [press(), move_to(at.x + 10.0, at.y), release()])
         });
         ui.point_at(at);
         let _ = handled_at(tick(), || ui.simulate([press(), release()]));
@@ -571,19 +576,20 @@ mod tests {
 
     #[test]
     fn a_control_in_the_toolbar_and_the_page_below_keep_their_presses() {
-        // The button: pressed, and a drag from it moves nothing.
+        // The button: pressed, and a drag from it and back moves nothing.
         let mut ui = iced_test::simulator(page());
         let go = ui.find("Go").expect("the button").bounds().center();
         ui.point_at(go);
         let _ = handled_at(tick(), || {
-            ui.simulate([press(), move_to(go.x - 40.0, go.y), release()])
+            let (off, back) = (move_to(go.x - 40.0, go.y), move_to(go.x, go.y));
+            hand_in(&mut ui, [press(), off, back, release()])
         });
         assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![Msg::Pressed]);
         // Below the toolbar: a drag there is the page's.
         let mut ui = iced_test::simulator(page());
         ui.point_at(Point::new(300.0, 200.0));
         let _ = handled_at(tick(), || {
-            ui.simulate([press(), move_to(340.0, 200.0), release()])
+            hand_in(&mut ui, [press(), move_to(340.0, 200.0), release()])
         });
         let _ = handled_at(tick(), || {
             ui.simulate([press(), release(), press(), release()])
@@ -606,7 +612,7 @@ mod tests {
     fn pan_then_double_tap(ui: &mut iced_test::Simulator<'_, Msg>, at: Point) {
         ui.point_at(at);
         let _ = handled_at(tick(), || {
-            ui.simulate([press(), move_to(at.x + 10.0, at.y), release()])
+            hand_in(ui, [press(), move_to(at.x + 10.0, at.y), release()])
         });
         ui.point_at(at);
         let _ = handled_at(tick(), || ui.simulate([press(), release()]));
@@ -704,12 +710,13 @@ mod tests {
             ui.into_messages().collect::<Vec<_>>(),
             vec![Msg::Drag, Msg::Maximize]
         );
-        // Its control keeps its press: a drag from it moves nothing.
+        // Its control keeps its press: a drag from it and back moves nothing.
         let mut ui = iced_test::simulator(window());
         let exit = ui.find("Exit").expect("the button").bounds().center();
         ui.point_at(exit);
         let _ = handled_at(tick(), || {
-            ui.simulate([press(), move_to(exit.x - 40.0, exit.y), release()])
+            let (off, back) = (move_to(exit.x - 40.0, exit.y), move_to(exit.x, exit.y));
+            hand_in(&mut ui, [press(), off, back, release()])
         });
         assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![Msg::Pressed]);
         // Below the band, nothing is the window's.

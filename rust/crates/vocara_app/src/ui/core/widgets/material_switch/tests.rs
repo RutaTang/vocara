@@ -270,3 +270,9 @@ fn a_press_outside_it_does_nothing() {
     assert!(messages.is_empty());
     assert!(!more);
 }
+
+#[test]
+fn a_scrolled_switch_toggles_as_at_rest() {
+    use crate::ui::core::widgets::gesture::testing::assert_same_when_scrolled;
+    assert_same_when_scrolled(SIZE, &[at(20.0, 20.0)], || view(false));
+}
