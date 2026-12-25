@@ -294,24 +294,6 @@ impl SafeMigrator {
         Ok(db)
     }
 
-    /// Whether a migration was left unfinished next to [db_path]: a marker
-    /// in any state but 'done', or no live file while the migrated copy or
-    /// the backup is there. Only [`SafeMigrator::recover_if_needed`] may
-    /// touch such a library — opened as it stands, a missing live file
-    /// became a new EMPTY database, and the next recovery then took that for
-    /// the migrated one and dropped the backup.
-    pub fn migration_pending(&self, db_path: &Path) -> Result<bool> {
-        let dir = dir_of(db_path);
-        let marker = dir.join(Self::MARKER_NAME);
-        if marker.is_file() && marker_state(&std::fs::read_to_string(&marker)?) != "done" {
-            return Ok(true);
-        }
-        if db_path.is_file() {
-            return Ok(false);
-        }
-        Ok(dir.join(Self::COPY_NAME).is_file() || dir.join(Self::BAK_NAME).is_file())
-    }
-
     /// Deletes the pre-migration rollback copy next to [db_path]. Returns
     /// whether one was deleted.
     ///
@@ -1009,24 +991,6 @@ mod tests {
         assert!(m.discard_backup(&f.db_path).unwrap());
         assert!(!f.path(SafeMigrator::BAK_NAME).exists());
         assert!(!m.discard_backup(&f.db_path).unwrap(), "nothing left");
-    }
-
-    #[test]
-    fn migration_pending_sees_an_unfinished_marker_or_a_missing_live_file() {
-        let f = fixture();
-        let m = SafeMigrator::new();
-        assert!(!m.migration_pending(&f.db_path).unwrap(), "fresh install");
-        f.seed_v1();
-        assert!(!m.migration_pending(&f.db_path).unwrap());
-        let marker = f.path(SafeMigrator::MARKER_NAME);
-        std::fs::write(&marker, r#"{"state":"swapping","to":99}"#).unwrap();
-        assert!(m.migration_pending(&f.db_path).unwrap());
-        std::fs::write(&marker, r#"{"state":"done","to":2}"#).unwrap();
-        assert!(!m.migration_pending(&f.db_path).unwrap());
-        // The owner died mid-swap after moving the live file away.
-        std::fs::remove_file(&marker).unwrap();
-        std::fs::rename(&f.db_path, f.path(SafeMigrator::BAK_NAME)).unwrap();
-        assert!(m.migration_pending(&f.db_path).unwrap());
     }
 
     #[test]

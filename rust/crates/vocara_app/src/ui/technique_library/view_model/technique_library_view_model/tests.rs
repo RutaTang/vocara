@@ -165,6 +165,10 @@ impl TechniqueMediaFiles for FakeMedia {
         Err(AudioFileError::Format("unused".into()))
     }
 
+    fn new_recording_path(&self, _technique_id: &str) -> Result<String, AudioFileError> {
+        Err(AudioFileError::Format("unused".into()))
+    }
+
     fn delete_media(&self, _path: &str) -> Result<(), AudioFileError> {
         Ok(())
     }
@@ -308,6 +312,28 @@ fn a_tag_facet_reads_as_its_most_common_spelling() {
     );
 }
 
+/// "Détente" with an "é" of one character and of two, or with a mark no one
+/// sees, read as two tags alike in the filter, each finding its own.
+#[test]
+fn tags_that_read_alike_are_one_tag() {
+    let spelled = ["D\u{e9}tente", "De\u{301}tente", "D\u{e9}tente\u{200E}"];
+    let repo = FakeRepo::with(vec![
+        technique("1", "Twang", &spelled[..1]),
+        technique("2", "Curbing", &spelled[1..2]),
+        technique("3", "Mixed voice", &spelled[2..]),
+        technique("4", "Edge", &["Detente"]),
+    ]);
+    let (mut vm, load) = vm_over(&repo);
+    settle(&mut vm, load);
+    let counts: Vec<usize> = vm.tag_facets().iter().map(|f| f.count).collect();
+    assert_eq!(counts, [1, 3], "an accent apart is another tag");
+    for tag in spelled {
+        vm.set_tag(Some(tag.into()));
+        assert_eq!(vm.filtered().len(), 3, "{tag:?}");
+        assert!(spelled.iter().all(|t| vm.is_tag_active(t)), "{tag:?}");
+    }
+}
+
 #[test]
 fn the_filter_matches_tags_case_insensitively_and_untagged_alone() {
     let repo = FakeRepo::with(vec![
@@ -338,16 +364,26 @@ fn the_search_reads_names_summaries_aliases_and_tags_trimmed_and_folded() {
     twang.aliases = vec!["Edge".into()];
     let mut curbing = technique("2", "Curbing", &["CVT"]);
     curbing.summary = "A held-back, rounded sound.".into();
-    let repo = FakeRepo::with(vec![twang, curbing]);
+    // "emis" found nothing for "Émission claire".
+    let mut clear = technique("3", "\u{c9}mission claire", &["D\u{e9}tente"]);
+    clear.aliases = vec!["\u{60c5}\u{6b4c}\u{6c14}\u{58f0}".into()];
+    clear.summary = "Une voix l\u{e9}g\u{e8}re.".into();
+    let repo = FakeRepo::with(vec![twang, curbing, clear]);
     let (mut vm, load) = vm_over(&repo);
     settle(&mut vm, load);
     for (q, want) in [
+        ("emis", vec!["3"]),
+        ("E\u{301}MISSION  claire", vec!["3"]),
+        ("detente", vec!["3"]),
+        ("legere", vec!["3"]),
+        ("\u{6b4c}\u{6c14}", vec!["3"]),
+        ("\u{e9}dge", vec!["1"]),
         ("  twa ", vec!["1"]),
         ("EDGE", vec!["1"]),
         ("qual", vec!["1"]),
         ("rounded", vec!["2"]),
         ("cvt", vec!["2"]),
-        ("   ", vec!["1", "2"]),
+        ("   ", vec!["1", "2", "3"]),
         ("nothing", vec![]),
     ] {
         vm.set_query(q);

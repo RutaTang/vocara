@@ -71,9 +71,23 @@ pub enum SnackStyle {
 /// sets a floating one in its margin ([`FLOATING_MARGIN`]) and fades it.
 pub type SnackLook = for<'a> fn(&'a str) -> Element<'a, Infallible>;
 
-/// A floating snack bar's margin around its `Material`: every Dart
-/// floating snack bar's `margin: EdgeInsets.all(16)`.
-pub const FLOATING_MARGIN: f32 = 16.0;
+/// A floating snack bar's margin around its `Material`. Below it, room for
+/// the song page's dock tabs and the timeline's scrollbar over them (32 and
+/// 10 px, and 6 to spare): 16 px from the bottom, as every Dart floating
+/// snack bar's `margin: EdgeInsets.all(16)` had it, it covered the tabs for
+/// as long as it was up.
+pub const FLOATING_MARGIN: Padding = Padding {
+    top: 16.0,
+    right: 16.0,
+    bottom: 48.0,
+    left: 16.0,
+};
+
+/// The widest a floating snack bar gets; a longer text wraps. Centred, it
+/// leaves the song page's inspector (264 px) clear in the narrowest window
+/// (960 px): as wide as the page, it covered the fader at the inspector's
+/// foot.
+pub const FLOATING_MAX_WIDTH: f32 = 432.0;
 
 /// A floating snack bar's corner radius, where it takes hits: every Dart
 /// floating snack bar's `RoundedRectangleBorder(borderRadius:
@@ -464,9 +478,9 @@ pub fn fixed_bar(message: &str) -> Element<'_, Infallible> {
 }
 
 /// A floating snack bar (a toast) with the text `message`: the toast card
-/// ([`theme::toast`]), 12 px primary text, 14 / 16 of padding. The queue
-/// sets it 16 in from the page's edges at its bottom
-/// ([`FLOATING_MARGIN`]); a page and the app draw it alike.
+/// ([`theme::toast`]), 12 px primary text, 14 / 16 of padding, as wide as
+/// its text up to [`FLOATING_MAX_WIDTH`]. The queue centres it at the
+/// page's bottom ([`FLOATING_MARGIN`]); a page and the app draw it alike.
 pub fn floating_bar(message: &str) -> Element<'_, Infallible> {
     container(
         crate::ui::core::text(message)
@@ -474,7 +488,7 @@ pub fn floating_bar(message: &str) -> Element<'_, Infallible> {
             .line_height(iced::Pixels(theme::type_scale::LINE))
             .color(theme::SNACK_BAR_DEFAULT_TEXT),
     )
-    .width(Length::Fill)
+    .max_width(FLOATING_MAX_WIDTH)
     .padding(Padding::from([14, 16]))
     .style(theme::toast)
     .into()
@@ -507,12 +521,9 @@ fn transition<'a>(
     let (anchor, content, behavior) = match bar.style {
         SnackStyle::Floating => (
             Anchor::Bottom,
-            container(look)
-                .width(Length::Fill)
-                .padding(FLOATING_MARGIN)
-                .into(),
+            container(look).padding(FLOATING_MARGIN).into(),
             Behavior::DeferToChild {
-                inset: Padding::new(FLOATING_MARGIN),
+                inset: FLOATING_MARGIN,
                 radius: FLOATING_RADIUS,
             },
         ),
@@ -523,7 +534,7 @@ fn transition<'a>(
         factor: height,
         anchor,
     })
-    .width(Length::Fill)
+    .center_x(Length::Fill)
     .height(Length::Fill)
     .align_y(Vertical::Bottom)
     .into()

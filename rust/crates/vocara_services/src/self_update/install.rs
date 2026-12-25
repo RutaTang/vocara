@@ -51,8 +51,8 @@
 //! that could make that swap fail after Vocara has already quit — a
 //! read-only disk image, App Translocation, a folder this user cannot write
 //! — is checked BEFORE the download ([`replaceable`]), and a swap that fails
-//! anyway puts the previous version back, relaunches it, and leaves the
-//! reason where the relaunched Vocara reports it.
+//! anyway leaves the previous version in place, or puts it back, relaunches
+//! it, and leaves the reason where the relaunched Vocara reports it.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -541,12 +541,17 @@ pub struct SwapPlan<'a> {
 }
 
 /// The helper's body, handed to `bash -c` as one argument: wait for Vocara
-/// to exit (or give up without touching anything), move the installed app
-/// aside, copy the verified one in, and relaunch — the NEW version on
-/// success, the RESTORED old one on any failure, so a failed update never
-/// leaves the user with no Vocara and no word of why. Each outcome is
-/// logged, and a failure's reason is also left in the marker for the
-/// relaunched Vocara to show.
+/// to exit (or give up without touching anything), copy the verified app in
+/// beside the installed one, put it in that one's place with two renames,
+/// and relaunch — the NEW version on success, the old one on any failure, so
+/// a failed update never leaves the user with no Vocara and no word of why.
+/// Each outcome is logged, and a failure's reason is also left in the marker
+/// for the relaunched Vocara to show.
+///
+/// The copy comes first because it takes seconds and can be cut short: with
+/// the installed app moved aside before it, a power cut or a log-out
+/// meanwhile left a half copy under the app's name, which does not open, and
+/// the previous version under a name Finder does not take for an app.
 ///
 /// It is an argument, never a file: bash runs whatever is at a file's path
 /// when it opens it, seconds later, after Vocara has exited, and `-c`
@@ -559,12 +564,9 @@ pub struct SwapPlan<'a> {
 /// update's log says WHY (a full disk, a permission, a locked file): the
 /// helper has no terminal, and Vocara has already quit.
 ///
-/// A failed copy's half is removed before the backup goes back, and what
-/// `rm` could not remove of it (a locked file) is moved aside first: `mv`
-/// onto a directory that still exists moves INTO it, which put the backup
-/// inside the half copy and reported the previous version restored. If the
-/// half cannot even be moved aside, the swap says the previous version was
-/// not restored, and where it is.
+/// What `rm` cannot remove of a failed copy (a locked file) stays beside the
+/// app, under its own name, and the log says where. If the previous version
+/// cannot go back, the failure says so, and where it is.
 pub fn swap_script(plan: &SwapPlan<'_>) -> OsString {
     let mut script = b"set -u\nPATH=/usr/bin:/bin:/usr/sbin:/sbin\nexport PATH\n".to_vec();
     for (name, path) in [
@@ -596,39 +598,37 @@ pub fn swap_script(plan: &SwapPlan<'_>) -> OsString {
              \tfi\n\
              \t/bin/sleep 0.1\n\
              done\n\
+             NEW=\"$TARGET.new-$$\"\n\
              BACKUP=\"$TARGET.bak-$$\"\n\
-             /bin/rm -rf \"$BACKUP\"\n\
+             /bin/rm -rf \"$NEW\" \"$BACKUP\"\n\
+             if ! \"$COPIER\" \"$STAGED\" \"$NEW\" 2>>\"$LOG\"; then\n\
+             \t/bin/rm -rf \"$NEW\" 2>>\"$LOG\" || log \"left the incomplete copy at $NEW\"\n\
+             \tfail \"couldn\u{2019}t copy the new version into place; nothing was changed\"\n\
+             \t/bin/rm -rf \"$STAGING\"\n\
+             \trelaunch\n\
+             \texit 1\n\
+             fi\n\
              if [ -e \"$TARGET\" ] && ! /bin/mv \"$TARGET\" \"$BACKUP\" 2>>\"$LOG\"; then\n\
+             \t/bin/rm -rf \"$NEW\" 2>>\"$LOG\"\n\
              \tfail \"couldn\u{2019}t move the installed app aside; nothing was changed\"\n\
              \t/bin/rm -rf \"$STAGING\"\n\
              \trelaunch\n\
              \texit 1\n\
              fi\n\
-             if \"$COPIER\" \"$STAGED\" \"$TARGET\" 2>>\"$LOG\"; then\n\
-             \t/bin/rm -rf \"$BACKUP\"\n\
-             \tlog \"installed $TARGET\"\n\
-             else\n\
-             \t/bin/rm -rf \"$TARGET\" 2>>\"$LOG\"\n\
-             \tif [ -e \"$TARGET\" ] || [ -L \"$TARGET\" ]; then\n\
-             \t\tHALF=\"$TARGET.incomplete-$$\"\n\
-             \t\t/bin/rm -rf \"$HALF\"\n\
-             \t\tif ! /bin/mv \"$TARGET\" \"$HALF\" 2>>\"$LOG\"; then\n\
-             \t\t\tfail \"couldn\u{2019}t install the update, nor restore the previous version (it is at $BACKUP)\"\n\
-             \t\t\t/bin/rm -rf \"$STAGING\"\n\
-             \t\t\texit 1\n\
-             \t\tfi\n\
-             \t\tlog \"left the incomplete copy at $HALF\"\n\
-             \tfi\n\
+             if ! /bin/mv \"$NEW\" \"$TARGET\" 2>>\"$LOG\"; then\n\
              \tif [ -e \"$BACKUP\" ] && ! /bin/mv \"$BACKUP\" \"$TARGET\" 2>>\"$LOG\"; then\n\
              \t\tfail \"couldn\u{2019}t install the update, nor restore the previous version (it is at $BACKUP)\"\n\
              \t\t/bin/rm -rf \"$STAGING\"\n\
              \t\texit 1\n\
              \tfi\n\
-             \tfail \"couldn\u{2019}t copy the new version into place; the previous version was restored\"\n\
+             \t/bin/rm -rf \"$NEW\" 2>>\"$LOG\"\n\
+             \tfail \"couldn\u{2019}t put the new version in place; the previous version was restored\"\n\
              \t/bin/rm -rf \"$STAGING\"\n\
              \trelaunch\n\
              \texit 1\n\
              fi\n\
+             /bin/rm -rf \"$BACKUP\"\n\
+             log \"installed $TARGET\"\n\
              /bin/rm -rf \"$STAGING\"\n\
              relaunch\n",
             pid = plan.pid,

@@ -33,6 +33,7 @@ use crate::router::PageId;
 use crate::services::ServicesFactory;
 use crate::ui::core::widgets::confirm_dialog;
 use crate::ui::home::testing::run_task;
+use crate::ui::home::widgets::update_notice::testing::{image, release, updates_waiting_on};
 use crate::ui::technique_library::technique_library_screen::CREATE_FAILED as LIBRARY_CREATE_FAILED;
 use crate::ui::technique_library::view_model::technique_detail_view_model::tests::support::{
     twang, Setup, ID,
@@ -195,6 +196,27 @@ fn the_library_opens_a_technique_and_back_returns_to_it() {
     assert_eq!(app.top().map(|(id, _)| id), Some(grid));
     click(&mut app, "Twang");
     assert_eq!(technique(&app).1.technique_id, id);
+}
+
+// A card menu's Edit… opens the technique on its edit form, as its page's
+// Edit would, its Cancel leaving the page read; one that is gone has
+// nothing to edit.
+#[test]
+fn a_technique_opened_to_edit_shows_its_form_once_loaded() {
+    let (library, id) = seeded();
+    let edit = Route::TechniqueEdit { id: id.clone() };
+    let mut app = boot(library.clone(), &edit.location());
+    assert_eq!(app.routes(), [Some(Route::Technique { id: id.clone() })]);
+    assert!(technique(&app).1.editing());
+    assert!(shows(&app, EDIT_TITLE) && shows(&app, "Save"));
+    click(&mut app, "Cancel");
+    assert!(!technique(&app).1.editing());
+    assert!(shows(&app, "Edit") && shows(&app, "Twang"));
+
+    let gone = Route::TechniqueEdit { id: "gone".into() };
+    let app = boot(library, &gone.location());
+    assert!(!technique(&app).1.editing());
+    assert!(shows(&app, NOT_LOADED));
 }
 
 // A deep link (`VOCARA_START=/techniques/<id>`) opens the technique as the
@@ -495,16 +517,47 @@ fn a_recorded_example_not_saved_is_asked_about_by_all_that_drops_it() {
     assert!(technique(&app).1.view_model().has_media_draft(), "staged");
     asks(&mut app, "staged");
 
+    // Thrown away with a quit, recording or stopped, its file goes too: left
+    // in the library's folder, the next launch brought it back.
+    for stopped in [false, true] {
+        let setup = Setup::new(twang(ID, vec![]));
+        let mut app = recording(&setup);
+        let take = setup.recorder.st().path.clone().expect("its file");
+        if stopped {
+            click(&mut app, STOP);
+        }
+        let task = app.update(app::Message::QuitRequested);
+        settle(&mut app, task);
+        click(&mut app, "Discard");
+        assert!(app.quitting());
+        assert!(!setup.recorder.st().recording, "stopped before the quit");
+        assert!(!std::path::Path::new(&take).exists(), "{stopped}");
+        assert_eq!(setup.repo.st().base_saves, 0, "nothing saved");
+    }
+
+    // And with an update's relaunch, whose quit asks nothing more: kept
+    // until then, for the update may still fail.
     let setup = Setup::new(twang(ID, vec![]));
     let mut app = recording(&setup);
     let take = setup.recorder.st().path.clone().expect("its file");
-    let task = app.update(app::Message::QuitRequested);
+    let fake = updates_waiting_on(false, Default::default());
+    app.set_self_update(fake.updater.clone());
+    click(&mut app, STOP);
+    assert!(fake.updater.start(&release(Some(&image()))));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !fake.updater.waits_for_edits() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let task = app.update(app::Message::UpdaterChanged);
     settle(&mut app, task);
     click(&mut app, "Discard");
+    assert!(std::path::Path::new(&take).exists(), "not yet");
+    fake.settle();
+    let task = app.update(app::Message::UpdaterChanged);
+    settle(&mut app, task);
     assert!(app.quitting());
-    assert!(!setup.recorder.st().recording, "stopped before the quit");
-    assert!(!std::path::Path::new(&take).exists(), "and thrown away");
-    assert_eq!(setup.repo.st().base_saves, 0, "nothing saved");
+    assert!(!std::path::Path::new(&take).exists(), "gone");
 }
 
 // technique_detail_journey_test: 'Edit → drop a WAV example → Save persists
@@ -542,6 +595,15 @@ fn a_dropped_wav_example_is_saved_with_the_technique() {
     // Once imported, the add zone goes dense — the clip is staged.
     assert!(shows(&app, ADD_ANOTHER), "the dropped clip is staged");
     assert!(shows(&app, "example"), "named after its file");
+    // Removing it now is final: Cancel would not bring it back.
+    click(&mut app, &char::from(Icon::Trash2).to_string());
+    assert!(shows(
+        &app,
+        "This removes the example, which hasn\u{2019}t been saved yet. This cannot be undone."
+    ));
+    // The dialog's, after the edit form's own.
+    click_nth(&mut app, "Cancel", 1);
+    assert!(shows(&app, "example"), "kept");
 
     click(&mut app, "Save");
     assert!(shows(&app, "Edit"), "save returns to view mode");

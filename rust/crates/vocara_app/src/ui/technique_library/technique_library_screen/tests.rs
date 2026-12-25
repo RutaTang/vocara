@@ -370,7 +370,8 @@ fn the_grid_keeps_cards_at_most_280_wide() {
 }
 
 // The card's tags sit on one row, but a tag too long for it wrapped inside
-// its chip, and three of them pushed the fixed-height card past its cell.
+// its chip, and the fixed-height card past its cell. Such a tag is cut to
+// the row, and the rest are counted.
 #[test]
 fn long_tags_stay_on_one_line_inside_their_card() {
     for size in [Size::new(1200.0, 800.0), WIDE] {
@@ -386,7 +387,7 @@ fn long_tags_stay_on_one_line_inside_their_card() {
         let card_top = toolbar::HEIGHT + LIBRARY_PADDING.top + HEADING_HEIGHT + HEADING_GAP;
         let card_bottom = card_top + CARD_HEIGHT;
         let (_, card_width) = grid_columns(size.width);
-        for tag in &long {
+        for tag in [long[0].as_str(), "+2"] {
             let bounds = h.find(tag).unwrap_or_else(|| panic!("{tag} shown"));
             assert!(bounds.height <= type_scale::LINE + 0.5, "{tag}: one line");
             assert!(
@@ -398,7 +399,101 @@ fn long_tags_stay_on_one_line_inside_their_card() {
                 "{tag} at {bounds:?} stays inside its card ({size:?})"
             );
         }
+        assert!(!h.shows(&long[1]), "counted, not cut to a sliver");
     }
+}
+
+/// Every text on the card of `tags`, laid out `width` wide, and where:
+/// what a text its ellipsis cut shows comes after the whole of it.
+fn card_texts(tags: &[&str], width: f32) -> Vec<(String, Rectangle)> {
+    use std::sync::Mutex;
+    let mut h = Harness::library(vec![stored("A technique", tags)]);
+    h.settle();
+    let t = &h.screen.vm.all()[0];
+    let card = container(card(t, &h.screen.vm))
+        .width(width)
+        .height(CARD_HEIGHT);
+    let mut ui = Simulator::with_size(settings(), Size::new(width, CARD_HEIGHT), card);
+    let texts = Arc::new(Mutex::new(Vec::new()));
+    let seen = texts.clone();
+    let _ = ui.find(move |candidate: Candidate<'_>| -> Option<Target> {
+        if let Candidate::Text {
+            content, bounds, ..
+        } = &candidate
+        {
+            seen.lock().unwrap().push((content.to_string(), *bounds));
+        }
+        None
+    });
+    let texts = texts.lock().unwrap().clone();
+    texts
+}
+
+// Five long tags: at some widths the "+2" wrapped onto two lines, at others
+// it was missing and the third chip an empty sliver or a lone "…". At every
+// width a card gets, the chips are whole (the first may be cut, between its
+// words), and the count is of all the others, on one line, in the card.
+#[test]
+fn a_card_shows_whole_tags_and_counts_the_rest_at_every_width() {
+    let seeded = [
+        "Estill Voice Training",
+        "Contemporary commercial music",
+        "Speech-level singing",
+        "Power",
+        "Range",
+    ];
+    let long_first = [
+        "Contemporary commercial music and theatre",
+        "Belt",
+        "Estill Voice Training",
+        "Twang",
+    ];
+    let mixed = ["Twang", "Estill Voice Training", "Theatre", "Belt"];
+    let short = ["EVT", "Belt", "Twang"];
+    let mut counts = std::collections::BTreeSet::new();
+    // The narrowest and the widest card in a window of any size.
+    let (narrowest, widest) = (960..=2560)
+        .map(|window| grid_columns(window as f32).1)
+        .fold((f32::MAX, 0.0_f32), |(least, most), width| {
+            (least.min(width), most.max(width))
+        });
+    assert!(
+        narrowest > 200.0 && widest < 300.0,
+        "{narrowest} to {widest}"
+    );
+    for tags in [&seeded[..], &long_first, &mixed, &short] {
+        for width in narrowest.floor() as u32..=widest.ceil() as u32 {
+            let texts = card_texts(tags, width as f32);
+            let at = |label: &str| texts.iter().find(|(text, _)| text == label).map(|t| t.1);
+            let shown: Vec<&str> = tags.iter().copied().filter(|t| at(t).is_some()).collect();
+            assert_eq!(shown, tags[..shown.len()], "the first tags, at {width}");
+            assert!(!shown.is_empty(), "at {width}");
+            let cut: Vec<&String> = texts
+                .iter()
+                .map(|(text, _)| text)
+                .filter(|text| text.contains('\u{2026}'))
+                .collect();
+            if tags == long_first && shown.len() == 1 {
+                assert!(
+                    cut.iter().all(|c| c.contains(" \u{2026} ")),
+                    "cut between words at {width}: {cut:?}"
+                );
+            } else {
+                assert!(cut.is_empty(), "whole at {width}: {cut:?}");
+            }
+            let hidden = tags.len() - shown.len();
+            let count = at(&format!("+{hidden}"));
+            assert_eq!(count.is_some(), hidden > 0, "the rest counted at {width}");
+            let end = count.or_else(|| at(shown[shown.len() - 1])).unwrap();
+            assert!(end.height <= type_scale::LINE + 0.5, "one line at {width}");
+            assert!(
+                end.x + end.width <= width as f32 - 12.0 + 0.01,
+                "{end:?} in the card's padding at {width}"
+            );
+            counts.insert(shown.len());
+        }
+    }
+    assert_eq!(counts.into_iter().collect::<Vec<_>>(), [1, 2, 3]);
 }
 
 #[test]
@@ -659,6 +754,23 @@ fn escape_or_a_tap_outside_closes_the_tag_menu_and_nothing_beneath_sees_it() {
     assert!(h.navigations.is_empty());
 }
 
+/// The tag menu stayed open as another app came to the front, where a Mac's
+/// pop-up menu closes.
+#[test]
+fn the_tag_menu_closes_as_the_window_loses_the_focus() {
+    let mut h = Harness::library(vec![stored("Twang", &["EVT"])]);
+    h.settle();
+    let away = |h: &mut Harness| {
+        h.drive(|ui| {
+            let _ = ui.simulate([iced::Event::Window(iced::window::Event::Unfocused)]);
+        })
+    };
+    h.click("All tags");
+    assert_eq!(away(&mut h), [Message::DismissTagMenu]);
+    assert!(!h.screen.tag_menu_open());
+    assert_eq!(away(&mut h), []);
+}
+
 #[test]
 fn typing_in_the_search_box_filters_the_cards() {
     let mut h = Harness::library(vec![stored("Twang", &["EVT"]), stored("Curbing", &["CVT"])]);
@@ -784,7 +896,7 @@ fn the_new_technique_dialog_refuses_a_name_the_library_has() {
     d.update(DialogMessage::Input("twang".into()));
     assert_eq!(d.update(DialogMessage::Confirm), None, "refused");
     assert_eq!(
-        d.error(),
+        d.error().as_deref(),
         Some("A technique named \u{201c}Twang\u{201d} already exists.")
     );
 }
@@ -829,7 +941,7 @@ fn a_create_refuses_a_name_the_store_has_that_the_list_did_not_yet() {
     };
     assert_eq!(d.name(), "twang");
     assert_eq!(
-        d.error(),
+        d.error().as_deref(),
         Some("A technique named \u{201c}Twang\u{201d} already exists.")
     );
     assert!(h.navigations.is_empty());
@@ -923,6 +1035,105 @@ fn an_open_is_guarded_until_the_technique_page_comes_back() {
     assert!(h.screen.vm.load().running(), "the reload started");
     h.click("Belt");
     assert_eq!(h.navigations.len(), 2);
+}
+
+const RIGHT_CLICK: [iced::Event; 2] = [
+    iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+    iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Right)),
+];
+
+// A practice's card had a menu on its right click, a technique's none.
+#[test]
+fn a_right_click_on_a_card_opens_its_own_menu() {
+    let mut h = Harness::library(vec![
+        stored("Belt", &[]),
+        stored("Twang", &["EVT"]),
+        stored("Zest", &[]),
+    ]);
+    h.settle();
+    let id = h.id_of("Twang");
+    let name = h.find("Twang").expect("the card's name").center();
+    let chip = h.find("EVT").expect("its tag").center();
+    let empty = Point::new(name.x, name.y + 40.0);
+    // What a row of the menu opened there reports, and where the row is.
+    let pick = |h: &Harness, at: Point, row: &str| {
+        let mut ui = h.ui();
+        ui.point_at(at);
+        let _ = ui.simulate(RIGHT_CLICK);
+        assert!(ui.find(OPEN).is_ok(), "open at {at:?}");
+        let row = ui.click(row).expect("the row").bounds().center();
+        (ui.into_messages().collect::<Vec<_>>(), row)
+    };
+    assert!(!h.shows(OPEN), "closed");
+    let delete = Message::Delete {
+        id: id.clone(),
+        name: "Twang".into(),
+    };
+    for at in [name, chip, empty] {
+        assert_eq!(pick(&h, at, OPEN).0, [Message::Open(id.clone())]);
+        assert_eq!(pick(&h, at, EDIT).0, [Message::Edit(id.clone())]);
+        assert_eq!(pick(&h, at, DELETE).0, std::slice::from_ref(&delete));
+    }
+
+    // Edit… opens the technique on its form, once.
+    h.send(Message::Edit(id.clone()));
+    h.send(Message::Open(id.clone()));
+    assert_eq!(
+        h.navigations,
+        [Navigation::Push(Route::TechniqueEdit { id })]
+    );
+}
+
+// A sync that lists another technique where an open menu's card was left
+// the menu open over that one, and its Delete… asked to delete it.
+#[test]
+fn a_cards_menu_never_acts_on_the_card_that_took_its_place() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    let click = [
+        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ];
+    let (belt, twang) = (technique("b", "Belt", &[]), technique("t", "Twang", &[]));
+    for swapped in [false, true] {
+        let repo = FakeRepo::with(vec![belt.clone(), twang.clone()]);
+        let mut h = Harness::fake(&repo);
+        h.settle();
+        let at = h.find("Belt").expect("the first card").center();
+        let row = {
+            let mut ui = h.ui();
+            ui.point_at(at);
+            let _ = ui.simulate(RIGHT_CLICK);
+            ui.find(DELETE).expect("the row").bounds().center()
+        };
+        let t0 = iced::time::Instant::now();
+        let mut window = Frames::new(WIDE);
+        window.point_at(at);
+        window.frame(h.screen.view(), &[], t0);
+        window.frame(h.screen.view(), &RIGHT_CLICK, t0 + 100 * MS);
+        if swapped {
+            repo.set(vec![twang.clone(), belt.clone()]);
+            h.send(Message::RemoteApplied(remote(&[], &[], &["b", "t"])));
+            h.settle();
+            assert_eq!(h.names()[0], "Twang");
+        }
+        window.frame(h.screen.view(), &[], t0 + 1000 * MS);
+        window.point_at(row);
+        window.frame(h.screen.view(), &[], t0 + 2000 * MS);
+        let (_, messages) = window.frame_messages(h.screen.view(), &click, t0 + 3000 * MS);
+        let deletes: Vec<&Message> = messages
+            .iter()
+            .filter(|m| matches!(m, Message::Delete { .. }))
+            .collect();
+        if swapped {
+            assert!(deletes.is_empty(), "the menu went: {deletes:?}");
+        } else {
+            let belt = Message::Delete {
+                id: "b".into(),
+                name: "Belt".into(),
+            };
+            assert_eq!(deletes, [&belt]);
+        }
+    }
 }
 
 #[test]
@@ -1290,17 +1501,18 @@ fn a_cut_tag_in_the_tag_menu_reads_whole_in_a_tooltip() {
 
 // Filtered by its fifth tag, a card showed its first three and "+2": the
 // tag it matched by was hidden, and so was the chip that clears the filter.
-// The tag it is filtered by comes first; and a tag is cut in the middle on
-// a card, as in the filter's button, so the two read alike.
+// The tag it is filtered by comes first, the rest after it where they fit
+// whole; and a tag is cut in the middle on a card, as in the filter's
+// button, so the two read alike.
 #[test]
 fn a_card_filtered_by_a_late_tag_shows_that_tag_first_cut_in_the_middle() {
-    let tags = ["Classical", "EVT", "Voice quality", "Twang", LONG_TAG];
+    let tags = ["Classical", "EVT", "Voice quality", "Twang", "Theatre"];
     let mut h = Harness::library(vec![stored("Belt", &tags)]);
     h.settle();
-    h.send(Message::PickTag(Some(LONG_TAG.into())));
+    h.send(Message::PickTag(Some("Theatre".into())));
     // The filter's button, then the card's chip.
-    assert_eq!(h.count(LONG_TAG), 2);
-    let first = h.ui().find(nth(LONG_TAG, 1)).expect("the card's chip");
+    assert_eq!(h.count("Theatre"), 2);
+    let first = h.ui().find(nth("Theatre", 1)).expect("the card's chip");
     let classical = h.find("Classical").expect("the next chip");
     assert!(
         first.bounds().x < classical.x,
@@ -1310,6 +1522,14 @@ fn a_card_filtered_by_a_late_tag_shows_that_tag_first_cut_in_the_middle() {
     assert!(h.shows("EVT"));
     assert!(!h.shows("Voice quality"), "into the overflow");
     assert!(h.shows("+2"));
+
+    let tags = ["Classical", "EVT", "Voice quality", "Twang", LONG_TAG];
+    let mut h = Harness::library(vec![stored("Belt", &tags)]);
+    h.settle();
+    h.send(Message::PickTag(Some(LONG_TAG.into())));
+    assert_eq!(h.count(LONG_TAG), 2);
+    let first = h.ui().find(nth(LONG_TAG, 1)).expect("the card's chip");
+    assert!(h.shows("+4"), "no room for another chip");
     // The chip's text, cut in the middle as the button's is (the button's
     // first).
     let mut seen = 0;
@@ -1510,6 +1730,8 @@ fn tip_reads(h: &Harness, at: Point, tip: &str) -> bool {
 #[test]
 fn a_cut_active_tag_chip_s_tip_reads_the_tag_whole_and_what_a_tap_does() {
     let mut h = Harness::library(vec![stored("Twang", &[LONG_TAG]), stored("Belt", &["EVT"])]);
+    // The smallest window, whose cards are too narrow for the long tag.
+    h.size = crate::app::MIN_WINDOW_SIZE;
     h.settle();
     let whole = format!("{LONG_TAG}\n{SHOW_ALL_TIP}");
     for tag in [LONG_TAG, "EVT"] {

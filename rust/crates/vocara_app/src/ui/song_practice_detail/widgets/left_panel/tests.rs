@@ -126,7 +126,7 @@ impl Vm {
     }
 
     fn view_with<'a>(&'a self, fx: impl Fn() -> Element<'a, Message> + 'a) -> Element<'a, Message> {
-        let panel = left_panel(self.inspector(), fx, id);
+        let panel = left_panel(self.inspector(), move |_| fx(), id);
         container(panel)
             .height(self.height.map_or(Length::Fill, Length::Fixed))
             .into()
@@ -1194,7 +1194,7 @@ fn the_rail_and_the_header_toggle_the_inspector() {
         open: false,
         ..vm.inspector()
     };
-    let mut sim = iced_test::simulator(left_panel(closed, || Space::new().into(), id));
+    let mut sim = iced_test::simulator(left_panel(closed, |_| Space::new().into(), id));
     sim.point_at(Point::new(17.0, 300.0));
     let _ = sim.simulate(iced_test::simulator::click());
     assert_eq!(
@@ -1611,13 +1611,13 @@ fn a_clipped_or_noisy_take_is_flagged_above_the_summary() {
     m.clipped_fraction = 0.0;
     assert_eq!(
         quality_warning(&m).as_deref(),
-        Some("Low SNR (4 dB) — record closer to the mic / quieter.")
+        Some("Low SNR (4 dB) — record closer to the mic or in a quieter room.")
     );
     // Noise louder than the voice: a true minus, the words' hyphens kept.
     m.snr_db = -3.2;
     assert_eq!(
         quality_warning(&m).as_deref(),
-        Some("Low SNR (\u{2212}3 dB) — record closer to the mic / quieter.")
+        Some("Low SNR (\u{2212}3 dB) — record closer to the mic or in a quieter room.")
     );
     m.snr_db = 30.0;
     assert_eq!(quality_warning(&m), None);
@@ -1632,7 +1632,7 @@ fn a_clipped_or_noisy_take_is_flagged_above_the_summary() {
         ..summary(&take)
     };
     assert!(summary_texts(s)
-        .contains(&"Low SNR (4 dB) — record closer to the mic / quieter.".to_string()));
+        .contains(&"Low SNR (4 dB) — record closer to the mic or in a quieter room.".to_string()));
 }
 
 // ----------------------------------------------------------------- the pure

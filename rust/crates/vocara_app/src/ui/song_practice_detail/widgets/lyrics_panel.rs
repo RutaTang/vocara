@@ -14,7 +14,8 @@
 //!   data, and runs the task it returns. That is where Dart's lifecycle
 //!   lands: the editor is created (seeded from the unsaved draft, else the
 //!   lyrics; autofocused unless a dialog is over the page) and disposed with
-//!   the tab; the readers latch the line under the playhead (`_onTick`) or
+//!   the tab, its caret and scroll kept for the tab's return while the edit
+//!   goes on; the readers latch the line under the playhead (`_onTick`) or
 //!   re-pick it for new lyrics (`didUpdateWidget`) and scroll it into view;
 //!   the sync list re-centres its target on every notification of the view
 //!   model.
@@ -201,7 +202,8 @@ pub mod panel_glyphs {
 }
 
 /// The tools row's buttons' tooltips (and labels).
-pub const IMPORT_TIP: &str = "Import lyrics file";
+/// It opens the file panel, so it ends in "…", as the empty tab's button does.
+pub const IMPORT_TIP: &str = "Import lyrics file\u{2026}";
 pub const EDIT_TIP: &str = "Edit lyrics";
 pub const SYNC_TIP: &str = "Sync lyrics to the song";
 /// Sync's tooltip while it is greyed: nothing saved has lines to sync yet
@@ -250,7 +252,7 @@ pub const NO_TECHNIQUES_HINT: &str = "No techniques on this take yet.\nUse + to 
                                       playhead, or click or drag in the timeline lane.";
 
 /// The sync view's how-to hint.
-pub const SYNC_HINT: &str = "Play, then press Space (or Tap) on each line as you reach it. \
+pub const SYNC_HINT: &str = "Press Space to play, then Space or Tap on each line as you reach it. \
                              Click a line to re-time it.";
 
 /// The Focus view's answer to a drop while the panel's editor is open.
@@ -318,6 +320,9 @@ pub struct RightPanelData<'a> {
     /// The playhead (ms): where the Focus view, opened from the editor,
     /// reads the line it lights in the text being edited.
     pub position_ms: i64,
+    /// The song plays, or a take records: the playhead a line is stamped at
+    /// runs.
+    pub running: bool,
     /// `vm.selectedTrack`.
     pub selected_track: Option<&'a AudioTrack>,
     /// `vm.selectedTrackNotes`.
@@ -510,6 +515,11 @@ pub struct LyricsPanelState {
     uid: u64,
     editor: Option<Editor>,
     editors_made: u64,
+    /// What the editor held when a tab switch or a collapse of the panel
+    /// took it, while the edit goes on: its caret, selection and scroll come
+    /// back with it. Made from the text alone, it opened with the caret at
+    /// the start each time.
+    left: Option<text_editor::Content>,
     reader: Option<Reader>,
     focus_reader: Option<Reader>,
     /// The Focus view's lines while it is up over the editor.
@@ -594,6 +604,7 @@ impl LyricsPanelState {
             uid: NEXT_PANEL.fetch_add(1, Ordering::Relaxed),
             editor: None,
             editors_made: 0,
+            left: None,
             reader: None,
             focus_reader: None,
             focus_draft: None,
@@ -693,8 +704,10 @@ impl LyricsPanelState {
                     if !focus_owed {
                         requests.push(PanelRequest::Focus(self.editor_id()));
                     }
+                    let content = text_editor::Content::with_text(&text);
+                    let left = self.left.take().filter(|l| l.text() == content.text());
                     self.editor = Some(Editor {
-                        content: text_editor::Content::with_text(&text),
+                        content: left.unwrap_or(content),
                         instance: self.editors_made,
                         focus_owed,
                     });
@@ -706,8 +719,13 @@ impl LyricsPanelState {
                     }
                 }
             }
+        } else if data.lyrics_mode == LyricsMode::Edit {
+            if let Some(editor) = self.editor.take() {
+                self.left = Some(editor.content);
+            }
         } else {
             self.editor = None;
+            self.left = None;
         }
 
         // The Focus view opened from the editor shows the text being edited
@@ -1389,7 +1407,7 @@ fn empty_state<'a>() -> Element<'a, Message> {
             .font(font::SEMIBOLD)
             .color(Studio::TEXT_PRIMARY);
         let buttons = row![
-            secondary_button("Import lyrics file", Some(Message::BrowseImport)),
+            secondary_button(IMPORT_TIP, Some(Message::BrowseImport)),
             primary_button("Paste lyrics", Some(Message::PasteLyrics)),
         ]
         .spacing(8);
@@ -1704,7 +1722,8 @@ fn sync_hint<'a>() -> Element<'a, Message> {
 }
 
 /// `_LyricsSync`: the lines with their times, the next one to stamp
-/// outlined; Space or Tap stamps it, a click re-times a line.
+/// outlined; Tap, or Space while the song plays, stamps it, a click re-times
+/// a line.
 fn lyrics_sync<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Element<'a, Message> {
     let view = responsive(move |size| {
         let pin_hint = size.height >= PINNED_HINT_MIN_HEIGHT;
@@ -1763,7 +1782,7 @@ fn lyrics_sync<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Ele
                     Space::new().width(Length::Fill),
                     secondary_button("Done", Some(Message::SetLyricsMode(LyricsMode::Read))),
                     Space::new().width(8),
-                    primary_button("Tap (Space)", Some(Message::StampNextLyric)),
+                    primary_button("Tap", Some(Message::StampNextLyric)),
                 ])
                 .padding([10, 12]),
             ]
@@ -1771,22 +1790,24 @@ fn lyrics_sync<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Ele
             .height(Length::Fill),
         )
     });
-    space_stamps(view.into())
+    space_stamps(view.into(), data.running)
 }
 
 /// The sync view takes a Space press nothing else took (Dart's autofocused
 /// `Focus(onKeyEvent)`): it stamps the next line, and the key is handled.
-fn space_stamps(content: Element<'_, Message>) -> Element<'_, Message> {
+/// Only while the playhead is `running`: stopped, the key is the page's, and
+/// plays the song (it stamped line after line at 0:00).
+fn space_stamps(content: Element<'_, Message>, running: bool) -> Element<'_, Message> {
     Wrap::<Message, ()>::new(
         content,
-        Box::new(|_, event, _, _, shell| {
+        Box::new(move |_, event, _, _, shell| {
             if let Event::Keyboard(keyboard::Event::KeyPressed {
                 key: keyboard::Key::Named(keyboard::key::Named::Space),
                 repeat: false,
                 ..
             }) = event
             {
-                if !shell.is_event_captured() {
+                if running && !shell.is_event_captured() {
                     shell.publish(Message::StampNextLyric);
                     shell.capture_event();
                 }
@@ -1933,7 +1954,7 @@ fn notes_view<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
     }
     items = items.push(notes_header("All notes", None, "Add note at playhead"));
     if data.all_notes.is_empty() {
-        items = items.push(hint("Select a track and pin notes on the timeline."));
+        items = items.push(hint("Select a take and pin notes on the timeline."));
     } else {
         for r in data.all_notes {
             items = items.push(note_tile(

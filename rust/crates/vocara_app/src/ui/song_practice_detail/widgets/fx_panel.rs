@@ -104,7 +104,7 @@ use crate::ui::core::widgets::controls::{
     draw_thin_slider, parameter_row, power_colors, thin_slider_knob_x, thin_slider_value,
     with_reset_hint, SliderGrip, KNOB, KNOB_GRAB_SLACK, POWER_SIZE, SLIDER_FILL,
 };
-use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable};
+use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable, Fading};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
@@ -182,6 +182,9 @@ pub struct FxPanel<'a> {
     /// `vm.mixer.gainReductionDb(track.id)` for a take,
     /// `vm.mixer.busGainReductionDb(bus.id)` for a bus.
     pub gain_reduction_db: f64,
+    /// The insert chain, where it scrolls, shows its scroll bar: not in a
+    /// strip that scrolls as well, whose own runs down the same edge.
+    pub list_bar: bool,
     /// The target's chains and reverbs of the user's own that a preset or a
     /// space replaced (`vm.mixer.keptChains(id)`, `keptSpaces(id)`): the
     /// menus go back to them.
@@ -312,12 +315,14 @@ pub fn gr_badge(gr: f64) -> String {
 }
 
 impl<'a> FxPanel<'a> {
-    /// The panel for `target`, with no input spectrum and no gain reduction.
+    /// The panel for `target`, with no input spectrum and no gain reduction,
+    /// its chain's scroll bar shown.
     pub fn new(target: FxTarget<'a>) -> Self {
         Self {
             target,
             eq_input: None,
             gain_reduction_db: 0.0,
+            list_bar: true,
             kept_chains: &[],
             kept_spaces: &[],
         }
@@ -334,7 +339,9 @@ impl<'a> FxPanel<'a> {
     }
 
     /// The panel: the preset row (under the inspector's identity block),
-    /// then the insert chain in a scroll view with no scrollbar.
+    /// then the insert chain in a scroll view. Its bar is up at rest: two of
+    /// the eight inserts lay below the fold at 900 px with the dock open, and
+    /// the last one shown looked like the last there was.
     pub fn view(self) -> Element<'a, Message> {
         let fx = Rc::new(self.target.fx());
         let set = Rc::new(Setter {
@@ -354,14 +361,24 @@ impl<'a> FxPanel<'a> {
             Space::new().height(12),
         ]
         .width(Length::Fill);
-        let panel = column![
-            preset_row(&fx, &set, self.kept_chains),
+        // One widget with its bar or without: the list keeps its place as
+        // the strip's height takes the bar from it.
+        let list: Element<'a, Message> = if self.list_bar {
+            scrollable(chain)
+                .fading()
+                .always_shown()
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
             no_scrollbar(scrollable(chain))
                 .width(Length::Fill)
-                .height(Length::Fill),
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill);
+                .height(Length::Fill)
+                .into()
+        };
+        let panel = column![preset_row(&fx, &set, self.kept_chains), list]
+            .width(Length::Fill)
+            .height(Length::Fill);
         keyed_row()
             .push(target_key(&self.target), panel)
             .height(Length::Fill)

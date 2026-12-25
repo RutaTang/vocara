@@ -111,6 +111,9 @@ pub struct WavStream {
     /// Test-only: fail the next header patch between its two size writes.
     #[cfg(test)]
     fail_header_patch: bool,
+    /// Test-only: the disk takes no more samples.
+    #[cfg(test)]
+    disk_full: bool,
 }
 
 impl WavStream {
@@ -163,6 +166,8 @@ impl WavStream {
             fail_next_write: false,
             #[cfg(test)]
             fail_header_patch: false,
+            #[cfg(test)]
+            disk_full: false,
         })
     }
 
@@ -264,15 +269,32 @@ impl WavStream {
     }
 
     /// Flush + patch the exact final header sizes and close the file.
-    pub fn finalize(self) -> io::Result<()> {
-        let WavStream { w, samples, .. } = self;
-        let mut f = w.into_inner().map_err(|e| e.into_error())?;
+    ///
+    /// Samples the disk did not take (it is full) fail this, but the sizes then still cover
+    /// every sample it did take: the periodic patch flushes first too, so none succeeded since
+    /// the disk filled, and the take ended up to a second before its audio does.
+    pub fn finalize(mut self) -> io::Result<()> {
+        let flushed = self.flush_samples();
+        let (mut f, _) = self.w.into_parts();
+        let mut samples = self.samples;
+        if flushed.is_err() {
+            samples = samples.min(f.metadata()?.len().saturating_sub(44) / F32_BYTES);
+        }
         let (riff_size, data_size) = Self::header_sizes(samples);
         f.seek(SeekFrom::Start(4))?;
         f.write_all(&riff_size.to_le_bytes())?;
         f.seek(SeekFrom::Start(40))?;
         f.write_all(&data_size.to_le_bytes())?;
-        f.flush()
+        flushed
+    }
+
+    /// Hands the buffered samples to the OS.
+    fn flush_samples(&mut self) -> io::Result<()> {
+        #[cfg(test)]
+        if self.disk_full {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        self.w.flush()
     }
 }
 
@@ -407,5 +429,31 @@ mod tests {
         assert_eq!(sample(n - 1), -0.75 - 47_999.0 * 1e-6);
         let data_size = u32::from_le_bytes(bytes[40..44].try_into().unwrap());
         assert_eq!(data_size as usize, n * 4);
+    }
+
+    #[test]
+    fn a_take_the_disk_filled_up_under_keeps_all_that_reached_it() {
+        // The last patch covered one second; the finalize gave up on the header with the
+        // samples it could not flush, so the half second written since was cut off.
+        let path =
+            std::env::temp_dir().join(format!("vocara_wav_disk_full_{}.wav", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut w = WavStream::create(&path, 1, 48_000).unwrap();
+        for i in 0..72_000 {
+            w.write_sample(i as f32).unwrap();
+            w.sync_header_if_due().unwrap();
+        }
+        w.disk_full = true;
+        assert!(w.finalize().is_err(), "the take is damaged all the same");
+
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap()) as usize;
+        let on_disk = (bytes.len() - 44) / 4;
+        assert!((60_000..72_000).contains(&on_disk), "{on_disk} samples");
+        assert_eq!(u32_at(40), on_disk * 4);
+        assert_eq!(u32_at(4), 36 + on_disk * 4);
+        let last = f32::from_le_bytes(bytes[40 + on_disk * 4..].try_into().unwrap());
+        assert_eq!(last, (on_disk - 1) as f32);
     }
 }

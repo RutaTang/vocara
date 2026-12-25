@@ -21,7 +21,7 @@ use super::list_tile::{two_line, SUBTITLE_SIZE, TITLE_SIZE};
 use super::sheet::SCROLLED_UNDER_TINT;
 use super::*;
 use crate::ui::core::icons;
-use crate::ui::core::theme::{app_theme, font, DEFAULT_TEXT_SIZE};
+use crate::ui::core::theme::{app_theme, font, Zinc, DEFAULT_TEXT_SIZE};
 use crate::ui::core::widgets::animated::testing::{near, over};
 use crate::ui::core::widgets::animated::INK_HIGHLIGHT;
 use crate::ui::core::widgets::pan_zoom::testing::{set_event_time, Sent, Trackpad};
@@ -46,8 +46,8 @@ const CARD_RIGHT: f32 = 1440.0 - 28.0;
 /// The about block's height: 24 + 20 + 16 + 12 + 16 + 12 + 16 + 24.
 const ABOUT: f32 = 140.0;
 
-/// The app bar's height: the page's toolbar and the 56 px action row.
-const APP_BAR: f32 = crate::ui::core::widgets::toolbar::HEIGHT + 56.0;
+/// The app bar's height: the page's toolbar.
+const APP_BAR: f32 = crate::ui::core::widgets::toolbar::HEIGHT;
 
 /// Where the detail header's package name sits under the card's top: its
 /// 18 px line over the 16 px count, centred in the 56 px header.
@@ -859,39 +859,31 @@ fn the_details_header_tints_once_its_list_is_scrolled() {
     );
 }
 
-// The app bar listens to the package list (`ScrollNotificationObserver`):
-// scrolled under, its color takes the surface tint at once.
+// An empty 56 px row ran under the toolbar, lighter than the page: the
+// detail's card broke it, and it showed as a band on both of its sides. The
+// list and the card start right under the toolbar, with the page's own
+// background right of the card.
 #[test]
-fn the_app_bar_tints_once_the_package_list_is_scrolled() {
+fn the_list_and_the_card_start_together_right_under_the_toolbar() {
     let mut window = Window::new();
-    let (mut page, t) = settled(&mut window);
-    let on_bar = Point::new(200.0, 80.0);
-    assert!(near(window.pixel(on_bar), Studio::SURFACE));
-    window.point_at(Point::new(160.0, 600.0));
-    let reported = window.frame(&mut page, &[lines(-1.0)], t);
-    assert!(
-        reported.contains(&Message::MasterScrolled(true)),
-        "{reported:?}"
-    );
-    window.frame(&mut page, &[], t + 16 * MS);
-    assert!(near(window.pixel(on_bar), scrolled_under(Studio::SURFACE)));
-    assert_eq!(
-        scrolled_under(Studio::SURFACE),
-        over(
-            Color {
-                a: SCROLLED_UNDER_TINT,
-                ..Zinc::PRIMARY
-            },
-            Studio::SURFACE
-        )
-    );
-    let reported = window.frame(&mut page, &[lines(5.0)], t + 32 * MS);
-    assert!(
-        reported.contains(&Message::MasterScrolled(false)),
-        "{reported:?}"
-    );
-    window.frame(&mut page, &[], t + 48 * MS);
-    assert!(near(window.pixel(on_bar), Studio::SURFACE));
+    let (page, _) = settled(&mut window);
+    let name = window.find(&page, APPLICATION_NAME, 0);
+    // The about block's 24 px padding, on the list's first pixel.
+    assert!(close(name.y, APP_BAR + 24.0), "{name:?}");
+    assert!(close(card_top(), APP_BAR));
+    for y in [
+        APP_BAR + 2.0,
+        APP_BAR + 30.0,
+        APP_BAR + 60.0,
+        APP_BAR + 200.0,
+    ] {
+        // Clear of the card's shadow.
+        let right_of_the_card = window.pixel(Point::new(SIZE.width - 6.0, y));
+        assert!(
+            near(right_of_the_card, Studio::BACKGROUND),
+            "{y}: {right_of_the_card:?}"
+        );
+    }
 }
 
 // The switcher's children are keyed: the detail going keeps its sheet (and

@@ -64,10 +64,9 @@
 //!   it).
 //! - **The app bar**: the page's unified toolbar (`widgets::toolbar`,
 //!   `DESIGN.md`: the back button and "Licenses" after it, past the
-//!   traffic lights), over the master/detail scaffold's empty 56 px action
-//!   row. Once the package list scrolls under it (its
-//!   `ScrollNotificationObserver`), that row takes the scheme's surface
-//!   tint (8 % of `primary`) at once.
+//!   traffic lights). The list and the detail's card start right under it:
+//!   the empty 56 px action row the master/detail scaffold had there showed
+//!   as a band the card broke, on both of its sides.
 //! - **The package rows** are two-line `ListTile`s at the desktop's compact
 //!   density (`licenses/list_tile.rs`): 64 tall, the title's baseline 32
 //!   down, the subtitle's 48; the selected one on the theme's
@@ -137,7 +136,7 @@ use vocara_model::util::name::NameOrder;
 use vocara_services::update_check_service::UpdateCheckService;
 
 use crate::ui::core::motion::{Controller, Curve};
-use crate::ui::core::theme::{self, font, type_scale, Studio, Zinc};
+use crate::ui::core::theme::{self, font, type_scale, Studio};
 use crate::ui::core::widgets::animated::ink_hover;
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::on_escape::on_escape_back;
@@ -150,7 +149,7 @@ pub mod list_tile;
 pub mod sheet;
 
 use list_tile::two_line_tile;
-use sheet::{keyed_stack, scroll_watch, sheet, SCROLLED_UNDER_TINT};
+use sheet::{keyed_stack, sheet};
 
 #[cfg(test)]
 mod generate;
@@ -692,9 +691,6 @@ pub enum Message {
     /// The registry, gathered off the UI thread ([`LicensesPage::load`]),
     /// or why it could not be.
     Loaded(Result<Registry, String>),
-    /// The package list came off its top (true) or went back to it: the
-    /// app bar is scrolled under.
-    MasterScrolled(bool),
 }
 
 /// The license page: what it lists once gathered, which package is shown
@@ -717,8 +713,6 @@ pub struct LicensesPage {
     key: u64,
     /// The details going, each on its own controller running back.
     leaving: Vec<Going>,
-    /// The package list is scrolled under the app bar.
-    scrolled_under: bool,
     /// The last frame's time, what the drawing reads.
     now: Instant,
 }
@@ -748,7 +742,6 @@ impl LicensesPage {
             entering: None,
             key: 0,
             leaving: Vec::new(),
-            scrolled_under: false,
             now: Instant::now(),
         }
     }
@@ -812,10 +805,6 @@ impl LicensesPage {
             }
             Message::Loaded(gathered) => {
                 self.gathered(gathered.map(|r| r.0), Instant::now());
-                false
-            }
-            Message::MasterScrolled(under) => {
-                self.scrolled_under = under;
                 false
             }
         }
@@ -926,17 +915,14 @@ impl LicensesPage {
             .into(),
             Some(Ok(data)) => {
                 let selected = self.selected.min(data.packages.len().saturating_sub(1));
-                container(scroll_watch(
-                    master(data, selected),
-                    Message::MasterScrolled,
-                ))
-                .width(MASTER_WIDTH)
-                .height(Length::Fill)
-                .style(surface(Radius::from(0.0), false))
-                .into()
+                container(master(data, selected))
+                    .width(MASTER_WIDTH)
+                    .height(Length::Fill)
+                    .style(surface(Radius::from(0.0), false))
+                    .into()
             }
         };
-        let scaffold = column![app_bar(self.scrolled_under), master]
+        let scaffold = column![app_bar(), master]
             .width(Length::Fill)
             .height(Length::Fill);
         let mut layers = stack![container(scaffold)
@@ -1010,45 +996,16 @@ fn surface(radius: Radius, outlined: bool) -> impl Fn(&Theme) -> container::Styl
     }
 }
 
-/// `color` under the scheme's surface tint at Material 3's scrolled-under
-/// elevation (`ElevationOverlay.applySurfaceTint`: `primary` at 8 %
-/// alpha-blended over it).
-pub fn scrolled_under(color: Color) -> Color {
-    let t = SCROLLED_UNDER_TINT;
-    let tint = Zinc::PRIMARY;
-    Color {
-        r: tint.r * t + color.r * (1.0 - t),
-        g: tint.g * t + color.g * (1.0 - t),
-        b: tint.b * t + color.b * (1.0 - t),
-        a: 1.0,
-    }
-}
-
-/// The app bar: the page's toolbar (the back button, then "Licenses"),
-/// over an empty second row (the master/detail scaffold's action row).
-/// Once the package list is scrolled under it, that row's `Studio.surface`
-/// takes the surface tint, at once (the bar's `Material` does not animate
-/// its color).
-fn app_bar<'a>(scrolled: bool) -> Element<'a, Message> {
-    let background = if scrolled {
-        scrolled_under(Studio::SURFACE)
-    } else {
-        Studio::SURFACE
-    };
-    let bar = row![
-        container(toolbar::back_button(Message::Back)).id(BACK),
-        Space::new().width(8),
-        toolbar::title("Licenses"),
-    ]
-    .align_y(iced::alignment::Vertical::Center);
-    column![
-        toolbar::page_toolbar(bar),
-        container(Space::new().height(TOOLBAR_HEIGHT))
-            .width(Length::Fill)
-            .style(theme::fill(background)),
-    ]
-    .width(Length::Fill)
-    .into()
+/// The app bar: the page's toolbar (the back button, then "Licenses").
+fn app_bar<'a>() -> Element<'a, Message> {
+    toolbar::page_toolbar(
+        row![
+            container(toolbar::back_button(Message::Back)).id(BACK),
+            Space::new().width(8),
+            toolbar::title("Licenses"),
+        ]
+        .align_y(iced::alignment::Vertical::Center),
+    )
 }
 
 /// `_AboutProgram`: the name (15 px semibold), the version (12 px

@@ -152,9 +152,9 @@ pub enum LibraryOpen {
     /// `NewerLibraryException`: the library was written by a newer Vocara.
     /// The text is the refusal, for the diagnostics log.
     NewerLibrary(String),
-    /// `LibraryInUseException`: another Vocara runs on it and this one would
-    /// have to upgrade it.
-    LibraryInUse(String),
+    /// `LibraryInUseException`: another Vocara has it open, as this process
+    /// when the system says which.
+    LibraryInUse { log: String, by: Option<u32> },
     /// Any other failure: the error as text (shown as the detail, `'$e'`) and
     /// whatever else the log should get (Dart logged the stack too).
     Failed { detail: String, log: String },
@@ -186,7 +186,10 @@ pub fn open_library(on_waiting: &mut dyn FnMut()) -> LibraryOpen {
     match Persistence::open(OpenOptions::new(dir).on_waiting_for_library(on_waiting)) {
         Ok(persistence) => LibraryOpen::Opened(Arc::new(Library::new(persistence))),
         Err(e @ OpenError::NewerLibrary { .. }) => LibraryOpen::NewerLibrary(e.to_string()),
-        Err(e @ OpenError::LibraryInUse) => LibraryOpen::LibraryInUse(e.to_string()),
+        Err(e @ OpenError::LibraryInUse { holder }) => LibraryOpen::LibraryInUse {
+            log: e.to_string(),
+            by: holder,
+        },
         Err(e) => failed(&e, format!("{e:?}")),
     }
 }

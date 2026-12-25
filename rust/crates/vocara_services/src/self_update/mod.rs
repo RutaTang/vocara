@@ -42,9 +42,9 @@
 //! the user ([`SelfUpdate::waits_for_edits`]): before the helper starts, so
 //! that keeping the text can still call the update off.
 //!
-//! A swap that fails after Vocara quit puts the previous version back,
-//! relaunches it, and leaves the reason in a marker file, which the
-//! relaunched Vocara reports once ([`SelfUpdate::startup`]).
+//! A swap that fails after Vocara quit leaves the previous version in place,
+//! or puts it back, relaunches it, and leaves the reason in a marker file,
+//! which the relaunched Vocara reports once ([`SelfUpdate::startup`]).
 //!
 //! The service holds the one update an app run can have under way: its
 //! [`Phase`], which the Home banner, the update dialog and Settings all draw,

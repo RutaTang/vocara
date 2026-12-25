@@ -22,12 +22,12 @@
 //! turn it into a window position.
 //!
 //! Like the popup route, the open menu is modal with no barrier color: a tap
-//! outside it (any button, released within the tap slop) or Escape reports
-//! the host's `on_dismiss`, and while it is open nothing beneath sees the
-//! pointer or the keyboard. Picking a row reports its action; the screen
-//! closes the menu (`close()`), then runs the action. (Dart ran a color pick
-//! before closing and every other row after; both happen in one update
-//! here.)
+//! outside it (any button, released within the tap slop), Escape or the
+//! window losing the focus reports the host's `on_dismiss`, and while it is
+//! open nothing beneath sees the pointer or the keyboard. Picking a row
+//! reports its action; the screen closes the menu (`close()`), then runs the
+//! action. (Dart ran a color pick before closing and every other row after;
+//! both happen in one update here.)
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -189,6 +189,10 @@ pub const MENU_MARGIN: f32 = 8.0;
 pub struct TrackMenu {
     pub is_vocal: bool,
     pub can_merge_down: bool,
+    /// Whether the playhead stands where the take can be split; "Split at
+    /// playhead" is greyed where it does not (at a take's edge the row was
+    /// offered, then refused).
+    pub can_split: bool,
     /// Whether to offer "Separate into backing + vocal" (only for a
     /// full-song backing/reference track).
     pub can_separate: bool,
@@ -299,11 +303,11 @@ pub fn track_context_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
                 "Duplicate",
                 TrackAction::Duplicate,
             ))
-            .push(menu_row(
-                Some(Icon::Scissors),
-                "Split at playhead",
-                TrackAction::Split,
-            ));
+            .push(
+                MenuRow::new("Split at playhead", TrackAction::Split)
+                    .icon(Icon::Scissors)
+                    .enabled(menu.can_split),
+            );
     }
     if menu.is_vocal && menu.can_merge_down {
         rows = rows.push(menu_row(
@@ -441,6 +445,7 @@ pub fn confirm_delete_bus(practice: &SongPractice, bus: &FxBus) -> ConfirmDialog
             count_of(sends, "send", "sends")
         ));
     }
+    body.push_str(" This cannot be undone.");
     ConfirmDialog::new(format!("Delete \u{201c}{}\u{201d}?", bus.name)).body(body)
 }
 
@@ -1046,11 +1051,13 @@ fn menu_row<'a, M: Clone + 'a>(icon: Option<Icon>, label: &str, on_tap: M) -> El
 /// radius 4), 8 px in: a 14 px `TEXT_SECONDARY` icon 8 px before the 12 px
 /// label (one line), an 11 px `TEXT_FAINT` subtitle under it (two lines at
 /// most), and an `ACCENT_BRIGHT` check at its end when selected. A danger
-/// row's label and icon are `RECORD_TEXT`.
+/// row's label and icon are `RECORD_TEXT`; a row that is not enabled is
+/// `TEXT_DISABLED` and takes no press.
 pub struct MenuRow<M> {
     icon: Option<Icon>,
     label: String,
     on_tap: M,
+    enabled: bool,
     danger: bool,
     selected: bool,
     subtitle: Option<String>,
@@ -1062,6 +1069,7 @@ impl<M> MenuRow<M> {
             icon: None,
             label: label.into(),
             on_tap,
+            enabled: true,
             danger: false,
             selected: false,
             subtitle: None,
@@ -1070,6 +1078,11 @@ impl<M> MenuRow<M> {
 
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
         self
     }
 
@@ -1090,7 +1103,9 @@ impl<M> MenuRow<M> {
 
     /// The row's label color.
     pub fn color(&self) -> Color {
-        if self.danger {
+        if !self.enabled {
+            Studio::TEXT_DISABLED
+        } else if self.danger {
             Studio::RECORD_TEXT
         } else {
             Studio::TEXT_PRIMARY
@@ -1099,7 +1114,9 @@ impl<M> MenuRow<M> {
 
     /// The row's icon color.
     pub fn icon_color(&self) -> Color {
-        if self.danger {
+        if !self.enabled {
+            Studio::TEXT_DISABLED
+        } else if self.danger {
             Studio::RECORD_TEXT
         } else {
             Studio::TEXT_SECONDARY
@@ -1171,7 +1188,7 @@ impl<'a, M: Clone + 'a> From<MenuRow<M>> for Element<'a, M> {
                 ROW_PADDING_X,
             ]))
             .style(menu_row_style)
-            .on_press(r.on_tap);
+            .on_press_maybe(r.enabled.then_some(r.on_tap));
         // The menu opens scrolled to show it (`MenuHost`).
         if r.selected {
             current_row(row)
@@ -1753,6 +1770,10 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for OpenMenu<'_, '_, M> {
                 shell.publish(self.on_dismiss.clone());
                 shell.capture_event();
                 return;
+            }
+            // As a Mac's menu goes with its app's focus.
+            Event::Window(iced::window::Event::Unfocused) => {
+                shell.publish(self.on_dismiss.clone());
             }
             _ => {
                 // The barrier: a tap outside the menu, of any button, on its

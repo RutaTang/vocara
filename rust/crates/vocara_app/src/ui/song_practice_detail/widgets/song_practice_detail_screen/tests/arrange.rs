@@ -3,6 +3,7 @@
 //! colours, and what a lane's menu calls the take.
 
 use super::*;
+use crate::ui::song_practice_detail::widgets::left_panel;
 use crate::ui::song_practice_detail::widgets::track_context_menu::{DELETE_NOTE, EDIT_NOTE};
 
 /// The colour of `name`'s header stripe, as drawn.
@@ -15,6 +16,26 @@ fn stripe(h: &Harness, name: &str) -> [u8; 4] {
     let mut ui = LiveUi::new(h.size);
     ui.snapshot(h.screen.view())
         .pixel(x as usize, label.center_y() as usize)
+}
+
+// The ruler's line at the song's end stood at the end of the timeline, its
+// tail and all (so off the view): it stands where the last clip ends, the end
+// the time display reads.
+#[test]
+fn the_rulers_song_end_is_where_the_last_clip_ends() {
+    let h = Harness::open(Setup {
+        practice: practice(vec![take("t1", "Take 1")]),
+        ..Setup::default()
+    });
+    let p = h.practice();
+    let end = p.vocal_tracks[0].clips[0].duration_ms;
+    let timeline = p.timeline_duration_ms;
+    assert!(end > 0 && timeline > end, "{end} ms on {timeline}");
+    let ruler = h.screen.ruler(p, timeline, 0);
+    assert_eq!(
+        (ruler.song_end_ms, ruler.timeline_duration_ms),
+        (end, timeline)
+    );
 }
 
 // Duplicating Take 1 turned Take 2 from ochre to sage, and a reorder
@@ -79,6 +100,23 @@ fn a_takes_colour_menu_rings_its_colour_and_offers_no_auto() {
         acc.auto_color,
         Some(crate::ui::core::theme::Studio::TRACK_BACKING)
     );
+}
+
+// The track menu's split follows the playhead, open or not.
+#[test]
+fn a_takes_menu_offers_the_split_while_the_playhead_is_inside_it() {
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![take("t1", "Take 1")]),
+        ..Setup::default()
+    });
+    let offered = |h: &Harness| h.screen.track_menu(&h.track("t1"), h.practice()).can_split;
+    let end = h.track("t1").end_ms().unsigned_abs();
+    h.at_ms(end / 2);
+    assert!(offered(&h));
+    for at in [0, end] {
+        h.at_ms(at);
+        assert!(!offered(&h), "at {at}");
+    }
 }
 
 // The question read the clip's start to the second: a clip dragged to
@@ -172,7 +210,7 @@ fn a_takes_rename_and_delete_say_take_and_the_backings_say_track() {
     };
     assert_eq!(
         delete.body.as_deref(),
-        Some("This removes the take and its audio.")
+        Some("This removes the take and its audio. This cannot be undone.")
     );
     let Dialog::Prompt(rename) = asked(&mut h, "acc", TrackAction::Rename) else {
         panic!("a prompt");
@@ -187,8 +225,45 @@ fn a_takes_rename_and_delete_say_take_and_the_backings_say_track() {
     // A backing has no notes to lose.
     assert_eq!(
         delete.body.as_deref(),
-        Some("This removes the track and its audio file.")
+        Some("This removes the track and its audio file. This cannot be undone.")
     );
+}
+
+// Extracting over an imported backing deletes it, and extracting again
+// drops what the instrumental's lane was set to: the question names what
+// goes (no notes, which a backing has none of) and says that this cannot be
+// undone, as a delete's does. A first extraction, which replaces nothing,
+// says no such thing.
+#[test]
+fn extracting_over_a_backing_says_what_goes_and_that_it_cannot_be_undone() {
+    const SET: &str = "name, color, level and pan go with it.";
+    for (imported, extracted) in [(false, false), (true, false), (true, true)] {
+        let mut p = practice(vec![]);
+        p.reference = Some(Arc::new(AudioTrack {
+            id: "ref".into(),
+            kind: AudioTrackKind::Reference,
+            ..backing()
+        }));
+        p.accompaniment = imported.then(|| Arc::new(backing()));
+        p.separation_source = extracted.then(|| "/song.wav".into());
+        let mut h = Harness::open(Setup {
+            practice: p,
+            ..Setup::default()
+        });
+        let Dialog::Confirm(extract) = asked(&mut h, "ref", TrackAction::Separate) else {
+            panic!("a confirmation");
+        };
+        let title = if extracted {
+            "Re-extract the backing?"
+        } else {
+            "Extract the backing?"
+        };
+        assert_eq!(extract.title, title);
+        assert_eq!(super::says_no_undo(&extract), imported, "{title}");
+        let body = extract.body.expect("a body");
+        assert_eq!(body.contains(SET), imported, "{body}");
+        assert!(!body.contains("notes"), "{body}");
+    }
 }
 
 // The interpretation pop-up opened at the press: clicked at the button's
@@ -548,6 +623,82 @@ fn a_name_dialog_refuses_another_interpretations_or_buss_name() {
     assert_eq!(rename.refusal("Take 1"), None, "takes may share a name");
 }
 
+// Another device can bring an interpretation, or a bus, of a name one here
+// has. Renaming either opened its dialog refusing the name it had, in red,
+// before anything was typed. It opens with nothing to say, its name may
+// stay, and any other's is still refused.
+#[test]
+fn renaming_one_of_two_named_alike_opens_with_nothing_to_say() {
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.versions = vec![
+        Arc::new(TakeVersion::new("v1", "Soft", at())),
+        Arc::new(TakeVersion::new("v2", "Belted", at())),
+        Arc::new(TakeVersion::new("v3", "Soft", at())),
+    ];
+    let bus = |id: &str, name: &str| Arc::new(FxBus::new(id, name, TrackFx::flat()));
+    p.fx_buses = vec![bus("a", "Verb"), bus("b", "Hall"), bus("c", "verb")];
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    let prompt = |h: &Harness| {
+        let Dialog::Prompt(prompt) = h.dialog() else {
+            panic!("a prompt");
+        };
+        prompt.clone()
+    };
+    h.click("Soft");
+    h.send(Message::InterpretationMenu(InterpretationAction::Rename));
+    assert_eq!(prompt(&h).initial.as_deref(), Some("Soft"));
+    assert_eq!(prompt(&h).refusal("Soft"), None, "the name it has");
+    assert!(prompt(&h).refusal("Belted").is_some());
+    // Renamed to the name it has: nothing to say then either.
+    h.answer(DialogResult::Text(Some("Soft".into())));
+    h.settle();
+    assert!(h.dialog.is_none(), "not asked again");
+    assert_eq!(h.screen.snack(), None);
+
+    h.send(Message::RenameBus("c".into()));
+    assert_eq!(prompt(&h).refusal("verb"), None, "the name it has");
+    assert!(prompt(&h).refusal("Hall").is_some());
+}
+
+// Closed, the button read "Soft" whichever of the two was on: its tooltip
+// says which, as the menu does. One of a name of its own has no tip.
+#[test]
+fn the_button_of_an_interpretation_another_is_named_as_says_which_it_is() {
+    use crate::ui::core::widgets::material_tooltip::testing::{shows_tip, tip_reads};
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.versions = vec![
+        Arc::new(TakeVersion::new("v1", "Soft", at())),
+        Arc::new(TakeVersion::new("v2", "Belted", at())),
+        Arc::new(TakeVersion::new("v3", "Soft", at())),
+    ];
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    let date =
+        crate::ui::home::widgets::practice_project_card::relative_date(&at(), &DateTime::now());
+    for (on, takes) in [("v1", "1 take"), ("v3", "No takes")] {
+        h.click(&h.practice().active_version().expect("one").name.clone());
+        h.send(Message::InterpretationMenu(
+            InterpretationAction::SetActive(on.into()),
+        ));
+        h.settle();
+        let button = h.find("Soft").expect("the button").bounds().center();
+        let tip = format!("Soft \u{b7} {takes} \u{b7} {date}, 12:00 AM");
+        assert!(tip_reads(h.size, button, h.screen.view(), &tip), "{tip}");
+    }
+    h.click("Soft");
+    h.send(Message::InterpretationMenu(
+        InterpretationAction::SetActive("v2".into()),
+    ));
+    h.settle();
+    let button = h.find("Belted").expect("the button").bounds().center();
+    assert!(!shows_tip(h.size, button, || h.screen.view()));
+}
+
 // A name dialog holds the names taken as it opens. One another device brings
 // meanwhile was refused only once the dialog had closed, in a toast, and
 // the name typed was gone: the dialog opens again over it, saying why.
@@ -730,6 +881,34 @@ fn a_cluster_of_notes_lists_them_by_time_and_first_words_and_opens_each() {
     assert!(h.screen.open_menu().is_none(), "the list closed");
     let editor = h.screen.note_editor().expect("the note opened");
     assert_eq!(editor.text(), "Jaw");
+}
+
+// A note without spaces is one word to its menu row, cut at 32 characters:
+// counted in code points, the cut fell inside an emoji of several, or left
+// a letter without its mark.
+#[test]
+fn a_notes_first_words_are_cut_between_characters() {
+    use super::super::view::first_words;
+    for whole in [
+        "👩\u{200D}🎤", // One emoji of three code points.
+        "🇯🇵",           // A flag of two.
+        "か\u{3099}",   // A letter and its voicing mark.
+        "e\u{301}",
+    ] {
+        for before in 30..33 {
+            let start = "あ".repeat(before);
+            let kept = if before < 32 { whole } else { "" };
+            let more = "い".repeat(31_usize.saturating_sub(before));
+            assert_eq!(
+                first_words(&format!("{start}{whole}{}", "い".repeat(9))),
+                format!("{start}{kept}{more}\u{2026}"),
+                "{whole} after {before}"
+            );
+        }
+    }
+    // Of 32 such, nothing is cut.
+    let flags = "🇯🇵".repeat(32);
+    assert_eq!(first_words(&flags), flags);
 }
 
 // A click on a technique marker went straight to "Remove …?": there was no
@@ -972,6 +1151,8 @@ fn a_menu_row_ends_in_an_ellipsis_exactly_when_a_dialog_follows() {
         // The original's lane, not the (missing) accompaniment's.
         h.send(Message::SetPlayReference(true));
         h.settle();
+        // Where the take can be split, whose row is greyed elsewhere.
+        h.at_ms(h.track("t1").end_ms().unsigned_abs() / 2);
         h
     };
     let row = |track_id: &str, message: track_row::Message| Message::Row {
@@ -1082,6 +1263,42 @@ fn a_double_click_on_the_practice_title_renames_the_practice() {
     assert!(h.shows("Hai Kuo Tian Kong"), "the toolbar reads it");
 }
 
+/// A double click at a Mac's usual speed (350 to 450 ms between its clicks)
+/// on the practice's title or a take's name opened no rename, but a hurried
+/// one did.
+#[test]
+fn a_double_click_at_a_macs_usual_speed_renames_the_practice_and_a_take() {
+    for apart in [120, 350, 450].map(Duration::from_millis) {
+        let mut h = two_takes();
+        let title = h.practice().title.clone();
+        let at = h.find(&title).expect("the title").bounds().center();
+        let (_, second) = double_click_at(&mut h, at, apart);
+        let renames = |sent: &Message| {
+            use detail_transport_bar::Message::RenamePractice;
+            matches!(sent, Message::Transport(RenamePractice))
+        };
+        assert!(second.iter().any(renames), "{apart:?}: {second:?}");
+        let mut h = two_takes();
+        let at = {
+            let mut ui = h.ui();
+            // Its header's: the first is the inspector's.
+            let name = ui.find(nth("Take 1", 1)).expect("the take's name");
+            name.visible_bounds().expect("in sight").center()
+        };
+        let (_, second) = double_click_at(&mut h, at, apart);
+        assert!(
+            second.iter().any(|sent| matches!(
+                sent,
+                Message::Row {
+                    message: track_row::Message::Rename,
+                    ..
+                }
+            )),
+            "{apart:?}: {second:?}"
+        );
+    }
+}
+
 // "Delete this clip?" did not say which, over overlapping clips.
 #[test]
 fn the_delete_clip_question_names_the_clip_by_its_take_and_start() {
@@ -1165,11 +1382,14 @@ fn the_delete_clip_question_counts_the_notes_and_markers_the_clip_owns() {
     };
     let a = asked("a");
     assert!(
-        a.ends_with(", its audio file, its 1 note and 1 technique marker."),
+        a.ends_with(", its audio file, its 1 note and 1 technique marker. This cannot be undone."),
         "{a}"
     );
     let b = asked("b");
-    assert!(b.ends_with(", its audio file and its 2 notes."), "{b}");
+    assert!(
+        b.ends_with(", its audio file and its 2 notes. This cannot be undone."),
+        "{b}"
+    );
 }
 
 // A delete's question listed what goes with two "and"s: "…, its audio file
@@ -1234,7 +1454,7 @@ fn a_delete_question_lists_what_goes_with_one_and() {
     for (audio, notes, markers, listed) in cases {
         assert_eq!(
             removes(clip, audio, notes, markers),
-            format!("This removes {listed}."),
+            format!("This removes {listed}. This cannot be undone."),
             "{audio:?} {notes} {markers}"
         );
     }
@@ -1279,7 +1499,10 @@ fn the_delete_take_question_counts_the_notes_and_markers_that_go() {
     };
     assert_eq!(
         delete.body.as_deref(),
-        Some("This removes the take, its audio, its 33 notes and 5 technique markers.")
+        Some(
+            "This removes the take, its audio, its 33 notes and 5 technique markers. This \
+             cannot be undone."
+        )
     );
     // A take with no clip has no audio to lose.
     let Dialog::Confirm(delete) = asked(&mut h, "t2", TrackAction::Delete) else {
@@ -1287,7 +1510,7 @@ fn the_delete_take_question_counts_the_notes_and_markers_that_go() {
     };
     assert_eq!(
         delete.body.as_deref(),
-        Some("This removes the take and its 1 technique marker.")
+        Some("This removes the take and its 1 technique marker. This cannot be undone.")
     );
 }
 
@@ -1558,11 +1781,8 @@ fn a_bus_lane_of_a_name_two_buses_have_says_which_it_is_in_its_tooltip() {
     }
 }
 
-/// A technique marker picked from its cluster's list has its own menu come
-/// up in the list's place, under the pointer: a double click on the second
-/// of three opened the library, and one on the third asked to remove it.
-#[test]
-fn a_double_click_on_a_clusters_marker_picks_nothing_in_its_menu() {
+/// Three technique markers of one take, drawn as a cluster, and their names.
+fn a_marker_cluster() -> (Harness, [&'static str; 3]) {
     let names = ["Belt", "Growl", "Twang"];
     let mut t1 = take("t1", "Take 1");
     t1.technique_markers = names
@@ -1583,18 +1803,32 @@ fn a_double_click_on_a_clusters_marker_picks_nothing_in_its_menu() {
         .zip(1..)
         .map(|(name, n)| Technique::new(format!("T{n}"), *name, at(), at()))
         .collect();
-    let mut h = Harness::open(Setup {
+    let h = Harness::open(Setup {
         practice: practice(vec![t1]),
         techniques,
         ..Setup::default()
     });
+    (h, names)
+}
+
+/// The list of [`a_marker_cluster`]'s markers, opened.
+fn open_the_cluster(h: &mut Harness) {
+    h.send(Message::Lanes {
+        track_id: "t1".into(),
+        message: analysis_lanes::Message::TechniqueCluster(
+            (1..=3).map(|n| format!("m{n}")).collect(),
+        ),
+    });
+}
+
+/// A technique marker picked from its cluster's list has its own menu come
+/// up in the list's place, under the pointer: a double click on the second
+/// of three opened the library, and one on the third asked to remove it.
+#[test]
+fn a_double_click_on_a_clusters_marker_picks_nothing_in_its_menu() {
+    let (mut h, names) = a_marker_cluster();
     for (name, n) in names.iter().zip(1..) {
-        h.send(Message::Lanes {
-            track_id: "t1".into(),
-            message: analysis_lanes::Message::TechniqueCluster(
-                (1..=3).map(|n| format!("m{n}")).collect(),
-            ),
-        });
+        open_the_cluster(&mut h);
         let entry = h.find(name).expect("listed").bounds().center();
         let (first, second) = double_click_at(&mut h, entry, Duration::from_millis(200));
         assert!(
@@ -1609,4 +1843,82 @@ fn a_double_click_on_a_clusters_marker_picks_nothing_in_its_menu() {
         );
         h.send(Message::DismissMenu);
     }
+}
+
+/// A pick in a marker's menu less than 24 px from the pick in its cluster's
+/// list, 0.4 s after it, was taken for a double click's second that had
+/// drifted, and did nothing. Sooner than anyone could have aimed, it still
+/// is, and so is one right there.
+#[test]
+fn a_quick_pick_beside_the_last_in_the_menu_that_took_its_place_is_taken() {
+    let (mut h, names) = a_marker_cluster();
+    // What a click `down` from one on the second marker listed, `after` it,
+    // sent.
+    let mut picked = |down: f32, after: u64| {
+        open_the_cluster(&mut h);
+        let entry = h.find(names[1]).expect("listed").bounds().center();
+        let on = Vector::new(0.0, down);
+        let (_, second) = two_clicks(&mut h, entry, on, Duration::from_millis(after));
+        h.send(Message::DismissMenu);
+        second
+    };
+    for (down, after) in [(10.0, 400), (20.0, 300)] {
+        let sent = picked(down, after);
+        assert!(
+            matches!(sent[..], [Message::MarkerMenu(_)]),
+            "{down} px on, {after} ms on: {sent:?}"
+        );
+    }
+    for (down, after) in [(20.0, 200), (4.0, 400)] {
+        let sent = picked(down, after);
+        assert!(sent.is_empty(), "{down} px on, {after} ms on: {sent:?}");
+    }
+}
+
+// ------------------------------------------ the inspector's scroll bars
+
+// At 1280 x 800 with the dock open, Output, pinned, cut the inspector's Send
+// row in half, and at 900 the list of effects ended at the sixth of eight,
+// with nothing at rest to say that either scrolls. The strip's bar is up while
+// the strip scrolls, the list's while it scrolls alone (they share an edge),
+// and Output and the footer stay whole under both.
+#[test]
+fn the_inspector_shows_a_scroll_bar_at_rest_wherever_it_cuts_its_content() {
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.fx_buses = vec![Arc::new(FxBus::new("b1", "Reverb", TrackFx::flat()))];
+    let mut h = Harness::open(Setup {
+        practice: p,
+        graph: true,
+        ..Setup::default()
+    });
+    h.send(Message::Dock(bottom_dock::Message::ToggleDock));
+    assert!(h.vm().analysis().dock_open());
+    // The bars at the top of the strip and of its list: a thumb is lighter
+    // than the panel beside it.
+    let bars = |h: &mut Harness, height: f32| {
+        h.size = Size::new(1280.0, height);
+        let name = h.find("Preset").expect("the FX panel").bounds();
+        let list = h.find("Equalizer").expect("the first effect").bounds();
+        let x = left_panel::PANEL_WIDTH as usize - 8;
+        let up = |frame: &live_ui::Frame, y: f32| {
+            frame.pixel(x, y as usize)[0] > frame.pixel(x - 7, y as usize)[0] + 40
+        };
+        let mut ui = LiveUi::new(h.size);
+        let frame = ui.snapshot(h.screen.view());
+        for label in ["Output", "M"] {
+            let whole = h.find(label).expect(label);
+            assert!(whole.bounds().x < left_panel::PANEL_WIDTH, "{label}");
+            let seen = whole.visible_bounds().expect(label);
+            assert_eq!(seen.height, whole.bounds().height, "{label} at {height}");
+        }
+        (up(&frame, name.y - 30.0), up(&frame, list.center_y()))
+    };
+    // The strip's thumb ends over the list's first row here: no second one is
+    // under it.
+    assert_eq!(bars(&mut h, 680.0), (true, false), "the strip's alone");
+    for height in [740.0, 790.0, 800.0] {
+        assert!(bars(&mut h, height).0, "the strip's, at {height}");
+    }
+    assert_eq!(bars(&mut h, 900.0), (false, true), "the list's alone");
+    assert_eq!(bars(&mut h, 1200.0), (false, false), "all of it in sight");
 }

@@ -277,7 +277,10 @@ impl NoteEditor {
                 "Your edits to this note have not been saved yet. This cannot be undone.",
             )
         } else {
-            (DISCARD_NEW_TITLE, "It hasn\u{2019}t been added yet.")
+            (
+                DISCARD_NEW_TITLE,
+                "It hasn\u{2019}t been added yet. This cannot be undone.",
+            )
         };
         ConfirmDialog::new(title)
             .body(body)

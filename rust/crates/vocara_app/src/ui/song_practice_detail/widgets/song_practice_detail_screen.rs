@@ -817,8 +817,8 @@ pub struct SongPracticeDetailScreen {
     no_image: LaneImage,
     menu: Option<OpenMenu>,
     /// Whether the system writes the time with twenty-four hours, asked as
-    /// the interpretations' menu is drawn ([`clock::uses_24_hours`]; a
-    /// test's own answer).
+    /// the interpretations' menu is drawn, or their button while another
+    /// has the name on it ([`clock::uses_24_hours`]; a test's own answer).
     uses_24_hours: fn() -> Option<bool>,
     note_editor: Option<(NoteEditor, NoteTarget)>,
     picker: Option<OpenPicker>,

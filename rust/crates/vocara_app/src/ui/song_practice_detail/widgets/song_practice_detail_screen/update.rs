@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use iced::Task;
 use vocara_model::config::app_config::AppConfig;
+use vocara_model::util::name::same_name;
 
 use super::{
     backing_set_toast, is_audio_path, ms, panel_data, Asked, Awaited, DropRun, DropZone,
@@ -1185,7 +1186,8 @@ impl SongPracticeDetailScreen {
                 if ticket.text().trim().is_empty() && self.vm.lyrics().iter().any(|l| !l.is_blank())
                 {
                     let dialog = ConfirmDialog::new("Delete the lyrics?")
-                        .body("The editor is empty: saving it deletes every line and its time.")
+                        .body("The editor is empty: saving it deletes every line and its time. This cannot \
+                             be undone.")
                         .confirm_label("Delete lyrics");
                     return self.ask(dialog, Asked::SaveEmptyLyrics(ticket), step);
                 }
@@ -1748,8 +1750,10 @@ impl SongPracticeDetailScreen {
             return; // as _deleteTrack
         }
         let reseparate = self.vm.can_reseparate();
-        // A backing the user imported is replaced too (with its notes and
-        // mix), and the first-extraction copy did not say so.
+        // A backing the user imported is replaced too, and the
+        // first-extraction copy did not say so. Either way the new one comes
+        // as an import does: what the old one's lane was set to goes with
+        // it. (No notes: a backing has none.)
         let replaces_import = !reseparate
             && self
                 .vm
@@ -1761,14 +1765,15 @@ impl SongPracticeDetailScreen {
             "Extract the backing?"
         })
         .icon(crate::ui::core::icons::Icon::WandSparkles)
-        .destructive(replaces_import)
+        .destructive(reseparate || replaces_import)
         .body(if reseparate {
-            "Runs separation on the original again. The instrumental in the Accompaniment slot is \
-             replaced. This takes a minute or two."
+            "Runs separation on the original again. This takes a minute or two. The instrumental \
+             in the Accompaniment slot is replaced by the new one, and its name, color, level and \
+             pan go with it. This cannot be undone."
         } else if replaces_import {
-            "Pulls the instrumental out of the song into the Accompaniment slot, replacing the \
-             backing track there, with its notes. The Original stays put. This takes a minute or \
-             two."
+            "Pulls the instrumental out of the song into the Accompaniment slot. The Original \
+             stays put. This takes a minute or two. The backing track there now is replaced, and \
+             its audio file, name, color, level and pan go with it. This cannot be undone."
         } else {
             "Pulls the instrumental out of the song into the Accompaniment slot to sing over. The \
              Original stays put. This takes a minute or two."
@@ -1792,7 +1797,8 @@ impl SongPracticeDetailScreen {
             return self.absorb(fx, step);
         }
         let dialog = ConfirmDialog::new("Clear all line times?")
-            .body("Every line loses its time, and you tap the lines again from the first.")
+            .body("Every line loses its time, and you tap the lines again from the first. This cannot \
+                 be undone.")
             .confirm_label("Clear times");
         self.ask(dialog, Asked::ClearLyricTimes, step);
     }
@@ -1821,7 +1827,8 @@ impl SongPracticeDetailScreen {
         // Lyrics typed into the editor and not saved yet are lost too.
         if self.vm.lyrics().iter().any(|l| !l.is_blank()) || self.unsaved_lyrics() {
             let dialog = ConfirmDialog::new("Replace the current lyrics?")
-                .body("The file\u{2019}s lyrics replace every line here, and their times.")
+                .body("The file\u{2019}s lyrics replace every line here, and their times. This cannot be \
+                     undone.")
                 .confirm_label("Replace");
             return self.ask(dialog, Asked::ImportLyrics(path), step);
         }
@@ -1918,13 +1925,16 @@ impl SongPracticeDetailScreen {
     }
 
     /// Asks for a bus's new name, over `current`: not another bus's, which
-    /// the output and send menus list buses by alone.
+    /// the output and send menus list buses by alone. The name it has may
+    /// stay, though another has it too (another device can bring one): the
+    /// dialog opened refusing it before anything was typed.
     fn rename_bus_prompt(&self, bus_id: &str, current: &str) -> StudioPrompt {
-        let others = self.vm.practice().map(|p| p.fx_buses.iter());
-        let taken = others
+        let practice = self.vm.practice();
+        let own = practice.and_then(|p| p.bus_by_id(Some(bus_id)));
+        let taken = practice
             .into_iter()
-            .flatten()
-            .filter(|b| b.id != bus_id)
+            .flat_map(|p| p.fx_buses.iter())
+            .filter(|b| own.is_none_or(|own| !same_name(&b.name, &own.name)))
             .map(|b| (b.name.clone(), bus_name_taken(&b.name)));
         let mut prompt = rename_dialog(current).taken(taken.collect::<Vec<_>>());
         prompt.title = "Rename bus".to_string();
@@ -2212,14 +2222,14 @@ impl SongPracticeDetailScreen {
     }
 
     /// The names a create or a rename of an interpretation may not take:
-    /// every other interpretation's (all of them but `except`), each with
-    /// why. The menu lists them by name alone.
-    fn interpretation_names(&self, except: Option<&str>) -> Vec<(String, String)> {
-        let versions = self.vm.practice().map(|p| p.versions.iter());
-        versions
-            .into_iter()
-            .flatten()
-            .filter(|v| Some(v.id.as_str()) != except)
+    /// every other interpretation's, each with why. The menu lists them by
+    /// name alone. The name of the one `renamed` may stay, though another
+    /// has it too ([`Self::rename_bus_prompt`]).
+    fn interpretation_names(&self, renamed: Option<&str>) -> Vec<(String, String)> {
+        let versions = || self.vm.practice().into_iter().flat_map(|p| &p.versions);
+        let own = versions().find(|v| Some(v.id.as_str()) == renamed);
+        versions()
+            .filter(|v| own.is_none_or(|own| !same_name(&v.name, &own.name)))
             .map(|v| (v.name.clone(), interpretation_name_taken(&v.name)))
             .collect()
     }
@@ -2288,8 +2298,8 @@ impl SongPracticeDetailScreen {
                         ),
                     ],
                 );
-                let dialog = ConfirmDialog::new(format!("Delete \u{201c}{}\u{201d}?", a.name))
-                    .body(format!("{body} This cannot be undone."));
+                let dialog =
+                    ConfirmDialog::new(format!("Delete \u{201c}{}\u{201d}?", a.name)).body(body);
                 self.ask(dialog, Asked::DeleteInterpretation(a.id.clone()), step);
             }
         }
@@ -2591,10 +2601,11 @@ fn millis(ms: i64) -> Duration {
 }
 
 /// A delete's question body, what goes counted and listed as English lists
-/// it: "This removes `what`, `audio`, its 2 notes and 1 technique marker.",
-/// "This removes `what` and `audio`." when no note or marker goes with it,
-/// and no `audio` where there is none (a take with no clip). It read
-/// "`audio` and its 31 notes and 3 technique markers", two "and"s.
+/// it: "This removes `what`, `audio`, its 2 notes and 1 technique marker.
+/// This cannot be undone.", "This removes `what` and `audio`." when no note
+/// or marker goes with it, and no `audio` where there is none (a take with
+/// no clip). It read "`audio` and its 31 notes and 3 technique markers",
+/// two "and"s.
 pub(super) fn removes(what: &str, audio: Option<&str>, notes: usize, markers: usize) -> String {
     removes_counted(
         &[Some(what), audio],
@@ -2609,7 +2620,9 @@ pub(super) fn removes(what: &str, audio: Option<&str>, notes: usize, markers: us
 /// `counts` of what goes with them (how many, the noun for one and for
 /// more), those it has none of left out: "This removes the
 /// interpretation, its 2 takes, 3 notes and 1 technique marker.", "This
-/// removes the interpretation."
+/// removes the interpretation.", then that it cannot be undone, as every
+/// delete's question says: nothing in the app brings one back. A take's and
+/// a clip's did not say so.
 pub(super) fn removes_counted(named: &[Option<&str>], counts: &[(usize, &str, &str)]) -> String {
     let mut marks: Vec<String> = counts
         .iter()
@@ -2626,7 +2639,7 @@ pub(super) fn removes_counted(named: &[Option<&str>], counts: &[(usize, &str, &s
         .map(|s| s.to_string())
         .chain(marks)
         .collect();
-    format!("This removes {}.", and_list(&items))
+    format!("This removes {}. This cannot be undone.", and_list(&items))
 }
 
 /// Where a clip starting at `start_ms` starts, beside the other clips of

@@ -20,6 +20,7 @@ use iced::{
     keyboard, mouse, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size,
     Theme,
 };
+use unicode_segmentation::UnicodeSegmentation;
 use vocara_model::models::audio_track::AudioTrack;
 use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::song_practice::SongPractice;
@@ -151,6 +152,7 @@ pub(super) fn panel_data<'a>(
         sync_index: vm.sync_index() as i64,
         current_lyric_index: vm.current_lyric_index(position_ms).map_or(-1, |i| i as i64),
         position_ms,
+        running: vm.playback().is_playing() || vm.is_recording(),
         selected_track: vm
             .practice()
             .and_then(|p| selected_track_ref(vm, p))
@@ -315,10 +317,9 @@ impl SongPracticeDetailScreen {
             // second click of its double click either.
             just_placed(vm.lyrics_focus(), slot(focus)),
             slot(separation),
-            // A toast spans the page's bottom, over the inspector's last
-            // row, the lyrics' Save or Tap and the dock's tabs, for seconds:
-            // presses on it go to those controls rather than to it (it is
-            // not swiped away here).
+            // A toast lies over the lanes, or the open dock, at the page's
+            // bottom for seconds: presses on it go to what it covers rather
+            // than to it (it is not swiped away here).
             slot(
                 self.snacks
                     .view()
@@ -398,7 +399,7 @@ impl SongPracticeDetailScreen {
             },
         };
         let shown = &self.shown;
-        let fx_panel = move || -> Element<'a, Message> {
+        let fx_panel = move |list_bar: bool| -> Element<'a, Message> {
             let target = match (selected_bus, selected_track) {
                 (Some(bus), _) => FxTarget::Bus {
                     id: &bus.id,
@@ -417,6 +418,7 @@ impl SongPracticeDetailScreen {
                     bin_hz: c.bin_hz(),
                 }),
                 gain_reduction_db: shown.gain_reduction_db,
+                list_bar,
                 kept_chains: vm.mixer().kept_chains(target.id()),
                 kept_spaces: vm.mixer().kept_spaces(target.id()),
             }
@@ -497,26 +499,30 @@ impl SongPracticeDetailScreen {
 
     // ------------------------------------------------------- the arrange
 
+    /// What the ruler shows of the timeline's `dur` from `view_start` on.
+    pub(super) fn ruler(&self, practice: &SongPractice, dur: i64, view_start: i64) -> RulerBar {
+        let playback = self.vm.playback();
+        RulerBar {
+            timeline_duration_ms: dur,
+            view_start_ms: view_start,
+            position: self.vm.position(),
+            loop_start_ms: playback.loop_start_ms(),
+            loop_end_ms: playback.loop_end_ms(),
+            loop_enabled: playback.loop_enabled(),
+            song_end_ms: practice.content_end_ms(),
+        }
+    }
+
     /// `_Center`: the ruler over the lane list and the timeline scrollbar;
     /// the rows draw the loop band across the timeline while looping.
     fn center<'a>(&'a self, practice: &'a SongPractice) -> Element<'a, Message> {
         let vm = &*self.vm;
-        let playback = vm.playback();
         // The visible timeline span (zoomable down to a 1-second window) and
         // the absolute time at the left edge; the ruler, grid, lanes, loop
         // band and master all scale to this viewport.
         let dur = vm.with_playback(|p, h| p.view_span_ms(h));
         let view_start = vm.with_playback(|p, h| p.view_start_ms(h));
-        let ruler = ruler_bar(RulerBar {
-            timeline_duration_ms: dur,
-            view_start_ms: view_start,
-            position: vm.position(),
-            loop_start_ms: playback.loop_start_ms(),
-            loop_end_ms: playback.loop_end_ms(),
-            loop_enabled: playback.loop_enabled(),
-            song_end_ms: practice.timeline_duration_ms,
-        })
-        .map(Message::Ruler);
+        let ruler = ruler_bar(self.ruler(practice, dur, view_start)).map(Message::Ruler);
         let taken = Rc::new(Cell::new(false));
         let list = scrollable(
             container(wheel_taken(
@@ -856,6 +862,7 @@ impl SongPracticeDetailScreen {
         TrackMenu {
             is_vocal: !track.is_backing(),
             can_merge_down: idx.is_some_and(|i| i + 1 < vocals.len()),
+            can_split: vm.offers_split(track),
             // Only the Original (reference) can be separated — the
             // Accompaniment is already the backing. The item is HIDDEN when
             // the engine is unusable (the view model probes availability once
@@ -920,7 +927,8 @@ impl SongPracticeDetailScreen {
 
     /// `TakesHeader`: the "Vocal takes" section row, with the "New take"
     /// ghost button and the pop-up of the song's interpretations (its menu
-    /// switches between them).
+    /// switches between them). Where another has the name on it, its
+    /// tooltip says which this is, as the menu does.
     fn takes_header<'a>(
         &'a self,
         practice: &'a SongPractice,
@@ -928,10 +936,22 @@ impl SongPracticeDetailScreen {
     ) -> Element<'a, Message> {
         let active = practice.active_version();
         let name = active.map_or("Interpretation", |v| v.name.as_str());
+        // Told apart only where another has the name: this is drawn at
+        // every frame of a playback, and asks the system how it writes a
+        // time.
+        let about = active
+            .filter(|v| {
+                InterpretationsController::named_like(practice, name, Some(&v.id)).is_some()
+            })
+            .and_then(|v| {
+                let at = practice.versions.iter().position(|of| of.id == v.id)?;
+                self.told_apart(practice).swap_remove(at)
+            });
         // On a narrow centre pane a long name gives way (ellipsized) rather
         // than pushing the chevron off the row.
         let dropdown = popup_button(name, Some(Message::OpenInterpretations))
-            .max_width(INTERPRETATION_MAX_WIDTH);
+            .max_width(INTERPRETATION_MAX_WIDTH)
+            .about(about);
         let menu = (self.menu == Some(OpenMenu::Interpretations))
             .then(|| self.interpretations_menu(practice));
         // Under its button, as the inspector's pop-ups open: at the press it
@@ -946,22 +966,27 @@ impl SongPracticeDetailScreen {
         )
     }
 
+    /// What tells the interpretations of `practice` apart, now
+    /// ([`interpretation_subtitles`]).
+    fn told_apart(&self, practice: &SongPractice) -> Vec<Option<String>> {
+        interpretation_subtitles(
+            practice,
+            &DateTime::now(),
+            (self.uses_24_hours)().unwrap_or(false),
+        )
+    }
+
     /// The interpretation dropdown's menu: one row per interpretation, then
     /// new / rename / delete (delete only while there is more than one).
     /// Two of one name (another device can bring one: a create and a rename
     /// refuse another's name here) are told apart under their names
-    /// ([`interpretation_subtitles`]).
+    /// ([`Self::told_apart`]).
     fn interpretations_menu<'a>(&'a self, practice: &'a SongPractice) -> Element<'a, Message> {
         let active = practice.active_version().map(|v| v.id.as_str());
-        let subtitles = interpretation_subtitles(
-            practice,
-            &DateTime::now(),
-            (self.uses_24_hours)().unwrap_or(false),
-        );
         let items: Vec<StudioMenuItem<InterpretationAction>> = practice
             .versions
             .iter()
-            .zip(subtitles)
+            .zip(self.told_apart(practice))
             .map(|(v, subtitle)| {
                 StudioMenuItem::new(
                     v.name.clone(),
@@ -1346,9 +1371,9 @@ fn separation_overlay<'a>(progress: Option<f64>, can_cancel: bool) -> Element<'a
     )
 }
 
-/// The toast: the shared floating snack bar (`snack::floating_bar`, set 16
-/// in from the page's edges at its bottom by the queue). (The app draws it
-/// too, once the page has handed it over.)
+/// The toast: the shared floating snack bar (`snack::floating_bar`, centred
+/// at the page's bottom by the queue, clear of the inspector and the dock's
+/// tabs). (The app draws it too, once the page has handed it over.)
 pub(super) fn snack_bar(message: &str) -> Element<'_, Infallible> {
     crate::ui::snack::floating_bar(message)
 }
@@ -2814,7 +2839,9 @@ fn time_of_day(at: &DateTime, hours24: bool) -> String {
 }
 
 /// The start of a note's text for a menu row: its first words, up to six
-/// and 32 characters, then an ellipsis where it goes on.
+/// and 32 characters as a reader counts them (graphemes), then an ellipsis
+/// where it goes on. A Japanese or Chinese note is one word, and was cut
+/// inside an emoji or between a letter and its mark.
 pub(super) fn first_words(text: &str) -> String {
     const WORDS: usize = 6;
     const CHARS: usize = 32;
@@ -2826,14 +2853,14 @@ pub(super) fn first_words(text: &str) -> String {
         } else {
             format!("{out} {word}")
         };
-        if next.chars().count() > CHARS {
+        if next.graphemes(true).count() > CHARS {
             break;
         }
         out = next;
     }
     if out.is_empty() {
         // One word longer than the room: its start.
-        out = whole.chars().take(CHARS).collect();
+        out = whole.graphemes(true).take(CHARS).collect();
     }
     if out.len() < whole.len() {
         out.push('\u{2026}');

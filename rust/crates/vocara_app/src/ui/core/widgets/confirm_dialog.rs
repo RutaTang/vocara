@@ -63,9 +63,9 @@ use vocara_model::util::name::{is_blank, same_name};
 use super::controls::{dialog_button, secondary_button, DialogButton};
 use super::focus_traversal::focus_scope;
 use super::gesture::{any_tap_event, tap_time, AnyTap, DOUBLE_TAP_TIMEOUT};
-use super::last_press::{self, pressed, Pointer, Settle};
+use super::last_press::{self, pressed, Pointer, Settle, Shown};
 use super::material_tooltip::name_tooltip;
-use super::studio_text::studio_text;
+use super::studio_text::{quoted, studio_text};
 use super::toolbar::{is_band_press, let_band_press_through, window_backdrop};
 use super::wrap::Wrap;
 use crate::ui::core::icons::{self, Icon};
@@ -79,7 +79,8 @@ use crate::ui::technique_library::widgets::technique_dialogs::NewTechniqueDialog
 /// `showConfirmDialog(title: ..., body: ..., ...)`. Defaults as in Dart:
 /// "Delete" / "Cancel", destructive (a red confirm button), no icon. The
 /// title is held to two lines so a long song name can't blow up the
-/// dialog; an optional icon renders in an accent-tinted badge before it.
+/// dialog, cut inside the name so the question stays whole ([`title`]); an
+/// optional icon renders in an accent-tinted badge before it.
 /// Drawn as `DESIGN.md`'s dialogs: a 13 px semibold title, a 12 px
 /// `TEXT_SECONDARY` body, the buttons right-aligned (secondary, then the
 /// primary or destructive one).
@@ -514,16 +515,23 @@ pub fn card<'a, M: 'a>(content: Element<'a, M>) -> Element<'a, M> {
     .into()
 }
 
-/// A dialog's title: 13 px semibold `TEXT_PRIMARY`.
+/// A dialog's title: 13 px semibold `TEXT_PRIMARY`, two lines at most. The
+/// name it quotes ("Delete “Verse two”?") is cut in its middle where it is
+/// too long for them, and then reads whole in a tooltip, as every long name
+/// does: cut at its end, the question lost its "?", the name its number, and
+/// a marker's removal its time.
 pub fn title<'a, M: 'a>(text: &'a str) -> Element<'a, M> {
-    studio_text(text)
+    let title = studio_text(text)
         .size(type_scale::TITLE)
         .font(font::SEMIBOLD)
         .line_height(Pixels(18.0))
         .color(Studio::TEXT_PRIMARY)
         .width(Length::Fill)
-        .ellipsis(2)
-        .into()
+        .ellipsis_quoted(2);
+    match quoted(text) {
+        Some(name) => name_tooltip(title, &text[name]),
+        None => title.into(),
+    }
 }
 
 /// A field's label: sentence case, 11 px `TEXT_SECONDARY`.
@@ -570,7 +578,6 @@ fn confirm_card(d: &ConfirmDialog) -> Element<'_, Message> {
         );
         heading = heading.push(Space::new().width(12));
     }
-    // Two lines at most, the second ellipsized past them.
     heading = heading.push(title(d.title.as_str()));
     let mut content = column![heading];
     if let Some(body) = &d.body {
@@ -817,17 +824,21 @@ pub fn settle_for(system: Option<Duration>) -> Duration {
 /// interval.
 pub const SETTLE_DEFAULT: Duration = Duration::from_millis(500);
 
-/// What the system's interval is held to: never shorter than the app's own
+/// What the system's interval is held to: never shorter than Flutter's
 /// double tap, nor longer than 1.5 s, past which a dialog deaf to the
 /// pointer where it was clicked reads as hung (System Settings goes up to
 /// 5 s). Its keys work all the same.
 pub const SETTLE_RANGE: (Duration, Duration) = (DOUBLE_TAP_TIMEOUT, Duration::from_millis(1500));
 
 /// How long a modal must have shown before it takes a press, or a Return
-/// ([`settling`]): in less nobody has read it. A click 50 to 250 ms after
-/// its first frame, on its way to what the window showed before, answered
-/// it, wherever it came down.
-pub const READ_TIME: Duration = Duration::from_millis(300);
+/// ([`settling`]): in less nobody has taken it in, a person needing 200 to
+/// 250 ms to do anything about something new. A click 50 to 200 ms after its
+/// first frame, on its way to what the window showed before, answered it,
+/// wherever it came down. From the first frame to show any of it, so with
+/// 60 frames a second a click 0.35 s after the one that opened it answers
+/// it: 300 ms, from when its card was half in, lost every answer sooner than
+/// half a second after that click.
+pub const READ_TIME: Duration = Duration::from_millis(200);
 
 /// `modal` (a barrier over the whole window and the card over it), which
 /// takes no press near the one that opened it while that one may still be
@@ -911,17 +922,18 @@ pub const READ_TIME: Duration = Duration::from_millis(300);
 /// clip row, which lies under the dialog's red Delete, came in after the
 /// dialog's first frame and deleted the clip unasked, and one on the
 /// barrier closed the dialog as it came. So it takes no press until the
-/// third frame that shows it (by the second the first was on screen), and
-/// asks for those frames at once; until then the pointer is the arrow over
-/// it (its look shows at once, over what the window still shows), and
-/// nothing in it is given the pointer (a button showed its hover under the
-/// arrow). Nor until it has shown for [`READ_TIME`], from the first of those
-/// frames: a click that soon was on its way before anyone could have read
-/// it. The root takes in each press all the same. A press in the
-/// title-bar band is the window's then too, and its release may never come
-/// (the window's drag takes it): a button or finger pressed again was let
-/// go, and the dialog waits on no release of its earlier press (the next
-/// click's was taken for it, and the button it pressed stayed down).
+/// third frame that shows it clearly (by the second the first was on
+/// screen), and asks for those frames at once; until then the pointer is the
+/// arrow over it (its look shows at once, over what the window still shows),
+/// and nothing in it is given the pointer (a button showed its hover under
+/// the arrow). Nor until it has shown for [`READ_TIME`], from the first
+/// frame that drew anything of it: a click that soon was on its way before
+/// anyone could have taken it in. The root takes in each press all the same.
+/// A press in the title-bar band is the window's then too, and its release
+/// may never come (the window's drag takes it): a button or finger pressed
+/// again was let go, and the dialog waits on no release of its earlier press
+/// (the next click's was taken for it, and the button it pressed stayed
+/// down).
 ///
 /// A window minimized or behind another may draw a dialog nobody sees, and
 /// the click that brings the window back is taken in with its focus: a
@@ -939,11 +951,11 @@ pub const READ_TIME: Duration = Duration::from_millis(300);
 /// Return after ⌘-Tab. On macOS that is so of the first press in a window
 /// without the focus too, should it come in before the focus does.
 ///
-/// A frame shows it when it draws its card at least half in (`fade`, as its
-/// host draws it, [`SHOWN_FROM`]). Its host's clock is the frames the app
-/// has handled, and the app handles a frame's time after the next frame is
-/// drawn: its first two frames drew it at nothing, its third barely, and on
-/// a slow machine a click a second after the menu went, where nothing new
+/// A frame shows it clearly when it draws its card at least half in (`fade`,
+/// as its host draws it, [`SHOWN_FROM`]). Its host's clock is the frames the
+/// app has handled, and the app handles a frame's time after the next frame
+/// is drawn: its first two frames drew it at nothing, its third barely, and
+/// on a slow machine a click a second after the menu went, where nothing new
 /// had been drawn yet, was taken by a dialog drawn at nothing (at Delete's
 /// spot it deleted the clip).
 ///
@@ -961,11 +973,17 @@ pub fn settling<'a, M: 'a>(modal: impl Into<Element<'a, M>>, fade: Fade) -> Elem
     Element::new(Settling {
         content: modal.into(),
         settle: settle(),
-        shown: fade.card >= SHOWN_FROM,
+        shown: if fade.card >= SHOWN_FROM {
+            Shown::Clearly
+        } else if fade.card > 0.0 {
+            Shown::Barely
+        } else {
+            Shown::Nothing
+        },
     })
 }
 
-/// How far in a modal's card must be drawn for a frame to show it
+/// How far in a modal's card must be drawn for a frame to show it clearly
 /// ([`settling`]): drawn fainter, as at its fade's start, nothing in it
 /// could be made out.
 pub const SHOWN_FROM: f32 = 0.5;
@@ -974,8 +992,8 @@ struct Settling<'a, M> {
     content: Element<'a, M>,
     /// How long it settles, from the click that opened it ([`settle`]).
     settle: Duration,
-    /// Whether a frame of it shows it ([`SHOWN_FROM`]).
-    shown: bool,
+    /// How much of it a frame shows.
+    shown: Shown,
 }
 
 /// A [`settling`] modal's state.
@@ -1641,6 +1659,8 @@ pub(crate) mod testing {
         pub covered: bool,
         /// How long it takes to draw a frame.
         pub draw: Duration,
+        /// Whether something else keeps it drawing, one frame after another.
+        pub busy: bool,
         /// Whether the platform tells when a button went down (macOS), or an
         /// event is timed as it is handled.
         pub timed: bool,
@@ -1658,6 +1678,7 @@ pub(crate) mod testing {
                 redraw_at: None,
                 covered: false,
                 draw: Duration::ZERO,
+                busy: false,
                 timed: false,
             }
         }
@@ -1681,6 +1702,9 @@ pub(crate) mod testing {
             iced_winit::occlusion::with(covered, || self.hand_in(&[frame], at, false));
             self.now = at + self.draw;
             self.drew = true;
+            if self.busy {
+                self.next = Some(self.now);
+            }
             true
         }
 
@@ -2577,7 +2601,7 @@ mod tests {
                     for (opened, first) in [
                         (true, apart.saturating_sub(ms(90))),
                         (false, ms(10)),
-                        (false, ms(200)),
+                        (false, READ_TIME - ms(1)),
                     ] {
                         let case = format!(
                             "{apart:?} apart from {first:?}, held {held:?}, {speed:?}, {draw:?} \
@@ -2632,6 +2656,37 @@ mod tests {
             }
         }
         assert!(most <= 3, "{most} clicks");
+    }
+
+    /// Somebody who clicks a button in a dialog once a second, each frame
+    /// taking 0.4 s, whether or not something else keeps the window drawing,
+    /// gets an answer in: each click that came before the dialog had settled
+    /// around the last put it off by another whole double click, and it was
+    /// deaf for as long as they went on.
+    #[test]
+    fn a_dialog_on_slow_frames_answers_a_click_a_second() {
+        let ms = Duration::from_millis;
+        let state = DialogState::new(ConfirmDialog::new("Delete?"));
+        let (_, delete) = buttons(&state);
+        let t0 = iced::time::Instant::now();
+        // Handled up to two frames late, where the platform does not tell
+        // when a click came.
+        for (timed, most) in [(true, 2), (false, 4)] {
+            for (opened, busy) in [(true, true), (true, false), (false, true), (false, false)] {
+                for first in (0..1000).step_by(25).map(ms) {
+                    let mut window = live(&state, delete, t0, opened);
+                    (window.draw, window.timed, window.busy) = (ms(400), timed, busy);
+                    let clicks = (0..10u32)
+                        .find(|n| !window.click(t0 + first + ms(1000) * *n).is_empty())
+                        .map(|n| n + 1);
+                    assert!(
+                        clicks.is_some_and(|clicks| clicks <= most),
+                        "answered click {clicks:?}, the first {first:?} on, timed: {timed}, \
+                         opened by a click: {opened}, busy: {busy}"
+                    );
+                }
+            }
+        }
     }
 
     /// A click that came too soon asked for the frame at which the dialog
@@ -2855,7 +2910,7 @@ mod tests {
     }
 
     /// A finger's second tap lands further off than a double click's
-    /// second press (up to `DOUBLE_TAP_SLOP`, the app's own double tap's),
+    /// second press (up to `DOUBLE_TAP_SLOP`, as Flutter's double tap's),
     /// and one 30 px from the first was taken.
     #[test]
     fn a_dialog_a_tap_opened_takes_no_tap_where_a_double_taps_second_lands() {
@@ -3002,9 +3057,9 @@ mod tests {
         assert!(hovered(&window), "settled");
     }
 
-    /// A dialog that came up as a click was on its way (50 to 250 ms after
+    /// A dialog that came up as a click was on its way (50 to 200 ms after
     /// it first showed) took it, wherever it came down, before anyone could
-    /// have read it. It takes one from [`READ_TIME`] after the first frame
+    /// have taken it in. It takes one from [`READ_TIME`] after the first frame
     /// that showed it.
     #[test]
     fn a_dialog_takes_no_click_before_it_could_have_been_read() {
@@ -3022,7 +3077,7 @@ mod tests {
         ] {
             last_press::forget();
             let mut window = testing::Steps::new(state.view(), Some(at));
-            for after in [0, 16, 32, 50, 100, 150, 200, 250, 299] {
+            for after in [0, 16, 32, 50, 100, 150, 199] {
                 let _ = window.step(&[frame(t0 + ms(after))]);
                 let _ = window.step(&click);
                 assert_eq!(window.messages, [], "{name}, {after} ms after it showed");
@@ -3542,37 +3597,61 @@ mod tests {
         );
     }
 
+    /// Cut at its end, a title with a long name lost the name's number, its
+    /// closing quote and the "?", and a marker's removal its time.
     #[test]
-    fn a_long_title_wraps_to_two_lines_the_second_ellipsized() {
+    fn a_long_name_is_cut_inside_a_titles_quotes_and_the_question_stays_whole() {
         use iced_test::selector::Candidate;
 
         crate::ui::core::widgets::studio_text::testing::load_fonts();
-        let title = "Delete the take “Verse two, third pass, with the harmony \
-                     line, the ad-libs, the breath before the bridge and the \
-                     long held note at its end” and every clip recorded into it?";
-        let state = DialogState::new(ConfirmDialog::new(title).body("This cannot be undone."));
+        let words = "Verse two, third pass, with the harmony line, the ad-libs, the breath \
+                     before the bridge and the held note, take 12";
+        let word = "Verse".repeat(30);
+        let characters = "\u{60c5}\u{6b4c}".repeat(60);
+        for (before, name, after) in [
+            ("Delete ", words, "?"),
+            ("Remove ", words, " from 0:12 to 1:15?"),
+            ("Delete ", word.as_str(), "?"),
+            ("Delete ", characters.as_str(), "?"),
+        ] {
+            let title = format!("{before}\u{201c}{name}\u{201d}{after}");
+            let state = DialogState::new(ConfirmDialog::new(title.as_str()));
+            let mut ui = iced_test::simulator(state.view());
+            // Found by its full text, as a Flutter finder reads
+            // `Text.data`: two lines (13 px on an 18 px line, a pixel or so
+            // more where a line has another script's font).
+            let full = ui.find(title.as_str()).expect("the title").bounds();
+            assert!((36.0..45.0).contains(&full.height), "{full:?}");
+            let shown = ui
+                .find(|candidate: Candidate<'_>| match candidate {
+                    Candidate::Text { content, .. } if content.contains('\u{2026}') => {
+                        Some(content.to_string())
+                    }
+                    _ => None,
+                })
+                .expect("the cut title");
+            let (head, tail) = shown.split_once('\u{2026}').expect("cut once");
+            let opening = format!(
+                "{before}\u{201c}{}",
+                &name[..name.char_indices().nth(5).unwrap().0]
+            );
+            assert!(head.starts_with(&opening), "{shown}");
+            assert!(tail.ends_with(&format!("\u{201d}{after}")), "{shown}");
+            assert!(title.starts_with(head) && title.ends_with(tail), "{shown}");
+            if name == words {
+                assert!(
+                    tail.ends_with(&format!("take 12\u{201d}{after}")),
+                    "{shown}"
+                );
+            }
+            // Both lines are used: more of the name than one would hold.
+            assert!(shown.len() > title.len() / 3, "{shown}");
+        }
+        // A name that fits shows whole, on one line.
+        let state = DialogState::new(ConfirmDialog::new("Delete \u{201c}Verse\u{201d}?"));
         let mut ui = iced_test::simulator(state.view());
-        // Found by its full text, as a Flutter finder reads `Text.data`...
-        let full = ui.find(title).expect("the title").bounds();
-        // ...it shows two lines (13 px on an 18 px line), the second
-        // ending in "…".
-        assert!((full.height - 2.0 * 18.0).abs() < 0.01, "{full:?}");
-        let shown = ui
-            .find(|candidate: Candidate<'_>| match candidate {
-                Candidate::Text { content, .. } if content.ends_with('\u{2026}') => {
-                    Some(content.to_string())
-                }
-                _ => None,
-            })
-            .expect("the cut title");
-        let lines: Vec<&str> = shown.lines().collect();
-        assert_eq!(lines.len(), 2, "{shown:?}");
-        assert!(title.starts_with(lines[0]));
-        // The short title of the other tests shows whole, on one line.
-        let state = DialogState::new(ConfirmDialog::new("Delete?"));
-        let mut ui = iced_test::simulator(state.view());
-        let short = ui.find("Delete?").expect("the title").bounds();
-        assert!((short.height - 18.0).abs() < 0.01, "{short:?}");
+        let short = ui.find("Delete \u{201c}Verse\u{201d}?").expect("the title");
+        assert!((short.bounds().height - 18.0).abs() < 0.01, "{short:?}");
     }
 
     #[test]

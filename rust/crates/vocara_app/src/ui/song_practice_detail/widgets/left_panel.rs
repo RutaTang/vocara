@@ -770,7 +770,7 @@ pub fn quality_warning(m: &VoiceMetrics) -> Option<String> {
         ))
     } else if m.is_low_snr() {
         Some(format!(
-            "Low SNR ({} dB) — record closer to the mic / quieter.",
+            "Low SNR ({} dB) — record closer to the mic or in a quieter room.",
             minus_sign(round_to_i64(m.snr_db).to_string())
         ))
     } else {
@@ -828,10 +828,11 @@ pub const FOOTER_DB_WIDTH: f32 = 46.0;
 
 /// The inspector: the strip [`PANEL_WIDTH`] wide, or the [`RAIL_WIDTH`]
 /// rail when closed. `fx_panel` builds the shown channel's FX panel (see
-/// the module docs); `on` wraps the inspector's messages in the screen's.
+/// the module docs), told whether its list has the strip's edge to itself
+/// for a scroll bar (a strip that scrolls has its own there); `on` wraps the inspector's messages in the screen's.
 pub fn left_panel<'a, M: Clone + 'a>(
     inspector: Inspector<'a>,
-    fx_panel: impl Fn() -> Element<'a, M> + 'a,
+    fx_panel: impl Fn(bool) -> Element<'a, M> + 'a,
     on: fn(Message) -> M,
 ) -> Element<'a, M> {
     if !inspector.open {
@@ -986,7 +987,7 @@ fn header<'a, M: Clone + 'a>(on: fn(Message) -> M) -> Element<'a, M> {
 fn take_body<'a, M: Clone + 'a>(
     insp: Inspector<'a>,
     track: &'a AudioTrack,
-    fx_panel: impl Fn() -> Element<'a, M> + 'a,
+    fx_panel: impl Fn(bool) -> Element<'a, M> + 'a,
     on: fn(Message) -> M,
 ) -> Element<'a, M> {
     let is_vocal = !track.is_backing() && insp.supports_effects;
@@ -1014,7 +1015,7 @@ fn take_body<'a, M: Clone + 'a>(
         let footer = channel_footer(&strip, on);
         let middle = if is_vocal {
             Middle {
-                content: fx_panel(),
+                content: fx_panel(is_tall(size)),
                 scrolled_height: SCROLLED_FX_HEIGHT,
             }
         } else {
@@ -1034,7 +1035,7 @@ fn take_body<'a, M: Clone + 'a>(
 fn bus_body<'a, M: Clone + 'a>(
     insp: Inspector<'a>,
     bus: &'a FxBus,
-    fx_panel: impl Fn() -> Element<'a, M> + 'a,
+    fx_panel: impl Fn(bool) -> Element<'a, M> + 'a,
     on: fn(Message) -> M,
 ) -> Element<'a, M> {
     let told_apart = BusSubtitles::of(insp.fx_buses, insp.takes);
@@ -1068,7 +1069,7 @@ fn bus_body<'a, M: Clone + 'a>(
         };
         let footer = channel_footer(&strip, on);
         let fx = Middle {
-            content: fx_panel(),
+            content: fx_panel(is_tall(size)),
             scrolled_height: SCROLLED_FX_HEIGHT,
         };
         let routing = routing_rows(insp, &strip, &told_apart, on);
@@ -1084,6 +1085,12 @@ fn bus_body<'a, M: Clone + 'a>(
 struct Middle<'a, M> {
     content: Element<'a, M>,
     scrolled_height: f32,
+}
+
+/// Whether a strip in a body of `size` fits it, its middle taking the room
+/// left: the FX list then scrolls alone.
+fn is_tall(size: Size) -> bool {
+    size.height >= MIN_PINNED_HEIGHT
 }
 
 /// A take's or a bus's strip in a body of `size`: its `identity`, its
@@ -1104,7 +1111,7 @@ fn strip_body<'a, M: 'a>(
     routing: Option<RoutingRows<'a, M>>,
     footer: Element<'a, M>,
 ) -> Element<'a, M> {
-    let tall = size.height >= MIN_PINNED_HEIGHT;
+    let tall = is_tall(size);
     let footer_pinned = size.height >= MIN_FOOTER_PINNED_HEIGHT;
     // The height of all but the middle, in a strip whose footer is pinned.
     let mut around = IDENTITY_HEIGHT + FOOTER_HEIGHT;
@@ -1157,8 +1164,12 @@ fn strip_body<'a, M: 'a>(
     if tall {
         scrolled = scrolled.height(size.height - FOOTER_HEIGHT);
     }
+    // At rest as well: what is pinned cuts the strip wherever it ends, a
+    // send's row in half at 1280 × 800 with the dock open, and nothing said
+    // that there was more under it.
     let scrolled = scrollable(scrolled)
         .fading()
+        .always_shown()
         .width(Length::Fill)
         .height(Length::Fill);
     column![scrolled, pinned]

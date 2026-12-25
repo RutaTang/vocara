@@ -217,6 +217,7 @@ struct Vm {
     session: u64,
     sync_index: i64,
     position_ms: i64,
+    running: bool,
     under_dialog: bool,
     revision: u64,
     track: Option<AudioTrack>,
@@ -250,6 +251,7 @@ impl Vm {
             session: 0,
             sync_index: 0,
             position_ms: 0,
+            running: false,
             under_dialog: false,
             revision: 0,
             track: None,
@@ -317,6 +319,7 @@ impl Vm {
             sync_index: self.sync_index,
             current_lyric_index: self.current_lyric_index(),
             position_ms: self.position_ms,
+            running: self.running,
             selected_track: self.track.as_ref(),
             selected_track_notes: self.track.as_ref().map_or(&[], |t| &t.notes),
             selected_track_techniques: self.track.as_ref().map_or(&[], |t| &t.technique_markers),
@@ -548,6 +551,70 @@ fn an_unsaved_edit_survives_collapsing_the_panel() {
     vm.open = true;
     sync(&mut ui, &mut state, &vm);
     assert_eq!(editor_text(&state), "user typed draft");
+}
+
+// The editor came back with its caret at the start of the text, scrolled to
+// the top, after a look at another tab.
+#[test]
+fn the_editor_comes_back_to_a_tab_where_its_caret_was() {
+    let words: Vec<String> = (0..80).map(|i| format!("line {i}")).collect();
+    let mut vm = Vm::reading(vec![LyricLine::new("la", None)]);
+    vm.text = words.join("\n");
+    vm.set_lyrics_mode(LyricsMode::Edit);
+    let mut state = LyricsPanelState::new();
+    let mut ui = PanelUi::new(Size::new(300.0, 600.0));
+    sync(&mut ui, &mut state, &vm);
+    let cursor = |state: &LyricsPanelState| state.editor.as_ref().expect("open").content.cursor();
+    let put = text_editor::Cursor {
+        position: text_editor::Position {
+            line: 60,
+            column: 7,
+        },
+        selection: Some(text_editor::Position {
+            line: 60,
+            column: 5,
+        }),
+    };
+    let editor = state.editor.as_mut().expect("open");
+    editor.content.move_to(put);
+    sync(&mut ui, &mut state, &vm);
+    // The panel collapsed is the tab gone as well.
+    for away in [
+        |vm: &mut Vm| vm.tab = RightTab::Notes,
+        |vm: &mut Vm| vm.open = false,
+    ] {
+        away(&mut vm);
+        sync(&mut ui, &mut state, &vm);
+        assert!(state.editor_text().is_none());
+        (vm.tab, vm.open) = (RightTab::Lyrics, true);
+        sync(&mut ui, &mut state, &vm);
+        assert_eq!(cursor(&state), put);
+    }
+    // Scrolled to it too: a click at the editor's top is on a line near it.
+    let _ = state.perform(Action::Click(Point::new(2.0, 2.0)));
+    let top = cursor(&state).position.line;
+    assert!((20..=60).contains(&top), "the top line is {top}");
+
+    // Another text under it (another device's lyrics) opens at its start.
+    vm.tab = RightTab::Notes;
+    sync(&mut ui, &mut state, &vm);
+    vm.text = "other words".into();
+    vm.tab = RightTab::Lyrics;
+    sync(&mut ui, &mut state, &vm);
+    assert_eq!(editor_text(&state), "other words");
+    assert_eq!(cursor(&state).position.column, 0);
+
+    // As does the next edit, once this one is over.
+    let _ = state.perform(Action::Move(text_editor::Motion::End));
+    assert_ne!(cursor(&state).position.column, 0);
+    vm.tab = RightTab::Notes;
+    sync(&mut ui, &mut state, &vm);
+    vm.set_lyrics_mode(LyricsMode::Read);
+    sync(&mut ui, &mut state, &vm);
+    vm.set_lyrics_mode(LyricsMode::Edit);
+    vm.tab = RightTab::Lyrics;
+    sync(&mut ui, &mut state, &vm);
+    assert_eq!(cursor(&state).position.column, 0);
 }
 
 #[test]
@@ -991,6 +1058,7 @@ fn escape_leaves_the_focus_view_and_space_plays_or_pauses() {
 #[test]
 fn space_stamps_nothing_hidden_beneath_the_focus_view_and_again_after() {
     let mut vm = Vm::reading(five_lines());
+    vm.running = true;
     vm.set_lyrics_mode(LyricsMode::Sync);
     let mut state = LyricsPanelState::new();
     let mut ui = PanelUi::new(Size::new(1200.0, 800.0));
@@ -1141,7 +1209,7 @@ fn bounds_of(
 fn edit_and_sync_keep_their_actions_on_screen_on_a_short_panel() {
     let actions: [(LyricsMode, &[&str]); 2] = [
         (LyricsMode::Edit, &["Cancel", "Save"]),
-        (LyricsMode::Sync, &["Clear", "Tap (Space)", "Done"]),
+        (LyricsMode::Sync, &["Clear", "Tap", "Done"]),
     ];
     for (mode, labels) in actions {
         // 173: the minimum window with the dock open at its default height.
@@ -1182,7 +1250,7 @@ fn tap_label(ui: &mut PanelUi, state: &LyricsPanelState, vm: &Vm, label: &str) -
 fn at_the_floor_the_actions_still_take_their_taps() {
     let (vm, state, mut ui) = short_panel(LyricsMode::Sync, 120.0);
     assert_eq!(
-        tap_label(&mut ui, &state, &vm, "Tap (Space)"),
+        tap_label(&mut ui, &state, &vm, "Tap"),
         vec![Message::StampNextLyric]
     );
     assert_eq!(
@@ -1805,7 +1873,7 @@ fn with_nothing_selected_the_tabs_say_what_to_do() {
         &mut ui,
         &state,
         &vm,
-        "Select a track and pin notes on the timeline."
+        "Select a take and pin notes on the timeline."
     )
     .is_some());
     vm.tab = RightTab::Techniques;
@@ -1918,7 +1986,7 @@ fn with_no_lyrics_the_tab_offers_paste_and_import() {
         vec![Message::PasteLyrics]
     );
     assert_eq!(
-        tap_label(&mut ui, &state, &vm, "Import lyrics file"),
+        tap_label(&mut ui, &state, &vm, IMPORT_TIP),
         vec![Message::BrowseImport]
     );
 }
@@ -1930,7 +1998,7 @@ fn with_no_lyrics_a_short_panel_still_shows_both_buttons_whole() {
     let vm = Vm::reading(Vec::new());
     let state = LyricsPanelState::new();
     let mut ui = PanelUi::new(Size::new(300.0, 130.0));
-    for label in ["Import lyrics file", "Paste lyrics"] {
+    for label in [IMPORT_TIP, "Paste lyrics"] {
         let label_box = bounds_of(&mut ui, &state, &vm, label).expect(label);
         let shown = label_box.visible_bounds().expect("in view");
         let whole = label_box.bounds();

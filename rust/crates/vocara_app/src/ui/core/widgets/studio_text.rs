@@ -35,6 +35,10 @@
 //!   between them, as Finder cuts a long file name ("Long Reverb … Ellipsis
 //!   copy"): a name and its copy cut at the end read alike. It leaves out
 //!   whole words where they fit so, their numbers last ([`middle_cut`]).
+//! - **Quoted ellipsis** ([`StudioText::ellipsis_quoted`]): a question that
+//!   names something ("Delete “Long … copy”?"), over a few lines, which cuts
+//!   that name in its middle by the same rule: the words around the name
+//!   are the question, and always show whole.
 //! - **Lines**: SkParagraph's, as every text's (the vendored cosmic-text
 //!   lays the buffer out so: [`crate::ui::core::text`]): each a whole
 //!   pixel tall, its baseline a whole pixel below its top, at the style's
@@ -97,8 +101,19 @@ pub struct StudioText<'a> {
     letter_spacing: f32,
     tabular: bool,
     max_lines: Option<usize>,
-    /// Cut in the middle rather than at the end ([`StudioText::ellipsis_middle`]).
-    middle: bool,
+    /// Where it is cut when too long.
+    cut: CutAt,
+}
+
+/// Where a text too long for its lines is cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CutAt {
+    /// At its end ([`StudioText::ellipsis`]).
+    End,
+    /// In its middle ([`StudioText::ellipsis_middle`]).
+    Middle,
+    /// In the middle of the name it quotes ([`StudioText::ellipsis_quoted`]).
+    Quoted,
 }
 
 /// Text with the app's defaults: the renderer's font and size, Flutter's
@@ -121,7 +136,7 @@ pub fn studio_text<'a>(content: impl Into<Cow<'a, str>>) -> StudioText<'a> {
         letter_spacing: 0.0,
         tabular: false,
         max_lines: None,
-        middle: false,
+        cut: CutAt::End,
     }
 }
 
@@ -197,7 +212,7 @@ impl<'a> StudioText<'a> {
     /// for one line, and for an ellipsis with no `maxLines`).
     pub fn ellipsis(mut self, max_lines: usize) -> Self {
         self.max_lines = Some(max_lines.max(1));
-        self.middle = false;
+        self.cut = CutAt::End;
         self
     }
 
@@ -206,7 +221,17 @@ impl<'a> StudioText<'a> {
     /// it from another ("Bus copy").
     pub fn ellipsis_middle(mut self) -> Self {
         self.max_lines = Some(1);
-        self.middle = true;
+        self.cut = CutAt::Middle;
+        self
+    }
+
+    /// At most `max_lines` lines, which, when too long, cut the name the
+    /// text quotes ([`quoted`]) in its middle (see the module docs): for a
+    /// dialog's question, whose end ("”?") a cut at the end took. A text
+    /// that quotes nothing is cut at its end.
+    pub fn ellipsis_quoted(mut self, max_lines: usize) -> Self {
+        self.max_lines = Some(max_lines.max(1));
+        self.cut = CutAt::Quoted;
         self
     }
 }
@@ -678,6 +703,89 @@ pub(crate) fn lay_out_middle(font_system: &mut FontSystem, spec: &Spec<'_>, boun
     }
 }
 
+/// Where the name `text` quotes is in it: between its first “ and its last
+/// ”, so a name with quotes of its own is one name.
+pub(crate) fn quoted(text: &str) -> Option<Range<usize>> {
+    let start = text.find('\u{201c}')? + '\u{201c}'.len_utf8();
+    let end = text.rfind('\u{201d}')?;
+    (start < end).then_some(start..end)
+}
+
+/// [`lay_out`] for a quoted ellipsis: whole when it fits its lines, else
+/// the name it quotes cut in its middle ([`middle_cut`]), to the most of it
+/// that leaves the rest its place. Text that quotes no name, whose name is
+/// in more than one paragraph (see [`lay_out_middle`]), or whose words
+/// around the name alone are too long, is cut at its end.
+pub(crate) fn lay_out_quoted(font_system: &mut FontSystem, spec: &Spec<'_>, bounds: Size) -> Laid {
+    let whole = lay_out(font_system, spec, bounds);
+    let (Some(_), Some(range)) = (&whole.shown, quoted(spec.content)) else {
+        return whole;
+    };
+    let styled = attributes(spec.font, spec.size, spec.letter_spacing, spec.tabular);
+    let solid = attributes(spec.font, spec.size, 0.0, false);
+    let name = &spec.content[range.clone()];
+    let unwrapped = buffer(
+        font_system,
+        spec,
+        Size::INFINITE,
+        Wrap::None,
+        &[(name, styled.clone())],
+    );
+    if unwrapped.lines.len() > 1 {
+        return whole;
+    }
+    let all = clusters(&unwrapped);
+    let max_lines = spec.max_lines.unwrap_or(1);
+    let wrap = if max_lines == 1 {
+        Wrap::None
+    } else {
+        Wrap::WordOrGlyph
+    };
+    // The text with `room` px of its name, if that fits its lines.
+    let mut cut_to = |room: usize| -> Option<(Buffer, String)> {
+        let (head, tail) = middle_cut(name, &all, room as f32);
+        let head = spec.content.get(..range.start + head)?;
+        let tail = spec.content.get(range.start + tail..)?;
+        let shown = buffer(
+            font_system,
+            spec,
+            Size::new(bounds.width, f32::INFINITY),
+            wrap,
+            &[
+                (head, styled.clone()),
+                (ELLIPSIS, solid.clone()),
+                (tail, styled.clone()),
+            ],
+        );
+        let laid = lines(&shown);
+        let fits =
+            laid.len() <= max_lines && laid.iter().all(|line| line.width <= bounds.width + EPSILON);
+        fits.then(|| (shown, format!("{head}{ELLIPSIS}{tail}")))
+    };
+    // How much of the name fits depends on where the lines wrap, so it is
+    // found by trying: halving what is left between a room that fits and
+    // one that does not, down to a pixel.
+    let mut best = None;
+    let (mut fits, mut over) = (0, (bounds.width * max_lines as f32).ceil() as usize + 1);
+    while over - fits > 1 {
+        let room = fits + (over - fits) / 2;
+        match cut_to(room) {
+            Some(shown) => (best, fits) = (Some(shown), room),
+            None => over = room,
+        }
+    }
+    let Some((mut shown, text)) = best.or_else(|| cut_to(0)) else {
+        return whole;
+    };
+    shown.set_size(font_system, Some(bounds.width), Some(bounds.height));
+    let min_bounds = graphics_text::align(&mut shown, font_system, spec.align_x);
+    Laid {
+        buffer: shown,
+        min_bounds,
+        shown: Some(text),
+    }
+}
+
 /// The width of `content` on one line as [`StudioText`] sets it in `font`
 /// at `size`: what a menu measures its rows by. Remembered per text for the
 /// font system's version, as a menu is built with every view. Takes the
@@ -916,7 +1024,7 @@ struct Key {
     letter_spacing: f32,
     tabular: bool,
     max_lines: Option<usize>,
-    middle: bool,
+    cut: CutAt,
     version: Version,
 }
 
@@ -981,16 +1089,16 @@ impl<M> Widget<M, Theme, Renderer> for StudioText<'_> {
                 letter_spacing: spec.letter_spacing,
                 tabular: spec.tabular,
                 max_lines: spec.max_lines,
-                middle: self.middle,
+                cut: self.cut,
                 version: font_system.version(),
             };
             if state.key.as_ref() != Some(&key) {
                 #[cfg(test)]
                 testing::LAID_OUT.with(|n| n.set(n.get() + 1));
-                let laid = if self.middle {
-                    lay_out_middle(font_system.raw(), &spec, bounds)
-                } else {
-                    lay_out(font_system.raw(), &spec, bounds)
+                let laid = match self.cut {
+                    CutAt::End => lay_out(font_system.raw(), &spec, bounds),
+                    CutAt::Middle => lay_out_middle(font_system.raw(), &spec, bounds),
+                    CutAt::Quoted => lay_out_quoted(font_system.raw(), &spec, bounds),
                 };
                 state.buffer = Some(Arc::new(laid.buffer));
                 state.min_bounds = laid.min_bounds;

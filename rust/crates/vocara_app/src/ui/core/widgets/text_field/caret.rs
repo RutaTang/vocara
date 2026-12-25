@@ -7,9 +7,12 @@
 //!   (`cursorHeight` is the line's `preferredLineHeight`), and
 //!   `getLocalRectForCaret` centres it on the line's full height: it
 //!   reaches 1 px above and below the line.
-//! - `cursorOffset` is `Offset(iOSHorizontalOffset / devicePixelRatio, 0)`
-//!   with `iOSHorizontalOffset = -2`: 2 device pixels left of the glyph
-//!   edge. Then the caret's left is clamped to the text: not left of 0, not
+//! - Across, it is not Flutter's. `cursorOffset` put it 2 device pixels left
+//!   of the glyph edge, where at 1x it covered all of a thin last letter
+//!   ("drill" read "dril"), and clamped it to the text, where at any scale
+//!   it covered a thin first one. After a line's last letter it starts at
+//!   that letter's edge, as a macOS text view's does; anywhere else it is
+//!   centred on the edge between the letters (see [`rect`]). It never goes
 //!   right of the wider of the text and the box less the caret margin.
 //! - `_snapToPhysicalPixel` puts its top left on a device pixel.
 //! - `paintCursorAboveText` is true on macOS: it is painted over the text,
@@ -45,26 +48,48 @@ pub const RADIUS: f32 = 2.0;
 /// iOS/macOS `_caretPrototype` adds to the line height).
 pub const OVERHANG: f32 = 1.0;
 
-/// `iOSHorizontalOffset`, in device pixels.
-pub const OFFSET_DEVICE_PIXELS: f32 = -2.0;
-
 /// The room `RenderEditable` keeps for the caret after the text
 /// (`_caretMargin`: `_kCaretGap` 1 + `cursorWidth`).
 pub const MARGIN: f32 = 1.0 + WIDTH;
 
 pub use crate::ui::core::scale_factor::{scale_factor, set_scale_factor};
 
+/// How far left of the text's box a caret before its first letter reaches.
+pub const LEFT_OVERHANG: f32 = WIDTH / 2.0;
+
+/// How far short of its line's width the place after its last letter may
+/// come out: one is summed letter by letter, the other word by word, in
+/// `f32`, and they part by up to 0.0002 px in a line of some words, by more
+/// in a longer one. No letter is this thin.
+const EPSILON: f32 = 0.1;
+
 /// The caret's rectangle, in the text's own coordinates, for a caret at the
-/// glyph edge `x` on the line from `line_top`, `line_height` tall, whose
-/// left edge may reach `max_x` at most (the wider of the text's width and
-/// the text box's less [`MARGIN`]).
-pub fn rect(x: f32, line_top: f32, line_height: f32, max_x: f32) -> Rectangle {
-    let left = (x + OFFSET_DEVICE_PIXELS / scale_factor()).clamp(0.0, max_x.max(0.0));
+/// glyph edge `x` of a line `line_width` wide, from `line_top`,
+/// `line_height` tall, whose left edge may reach `max_x` at most (the wider
+/// of the text's width and the text box's less [`MARGIN`]).
+///
+/// After the line's last letter it starts at the edge. Before another
+/// letter it would cover that one there: an "l" is a pixel's stem a pixel
+/// from its edges, so the caret is centred, filling the two pixels between
+/// the stems of "ll".
+pub fn rect(x: f32, line_width: f32, line_top: f32, line_height: f32, max_x: f32) -> Rectangle {
+    let after_the_last = x > 0.0 && x >= line_width - EPSILON;
+    let left = if after_the_last { x } else { x - WIDTH / 2.0 };
     Rectangle {
-        x: left,
+        x: left.min(max_x.max(0.0)),
         y: line_top - OVERHANG,
         width: WIDTH,
         height: line_height + 2.0 * OVERHANG,
+    }
+}
+
+/// What a caret is clipped to in a text box whose text overflows it: the
+/// box, and the room left of it a caret at its left edge takes.
+pub fn clip(text_bounds: Rectangle) -> Rectangle {
+    Rectangle {
+        x: text_bounds.x - LEFT_OVERHANG,
+        width: text_bounds.width + LEFT_OVERHANG,
+        ..text_bounds
     }
 }
 

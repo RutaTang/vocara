@@ -24,6 +24,7 @@ use crate::ui::song_practice_detail::widgets::live_ui::{
 fn vocal() -> TrackMenu {
     TrackMenu {
         is_vocal: true,
+        can_split: true,
         ..TrackMenu::default()
     }
 }
@@ -242,6 +243,23 @@ fn each_row_reports_its_action() {
         ui.into_messages().collect::<Vec<_>>(),
         vec![TrackAction::Separate]
     );
+}
+
+// At a take's edge "Split at playhead" was offered as any other row, then
+// refused in a toast.
+#[test]
+fn a_row_that_cannot_act_is_greyed_and_takes_no_press() {
+    let menu = TrackMenu {
+        can_split: false,
+        ..vocal()
+    };
+    let mut ui = simulator(track_context_menu(&menu));
+    ui.click("Split at playhead").expect("still listed");
+    assert_eq!(ui.into_messages().count(), 0);
+    let row = MenuRow::new("x", ()).enabled(false);
+    assert_eq!(row.color(), Studio::TEXT_DISABLED);
+    assert_eq!(row.icon_color(), Studio::TEXT_DISABLED);
+    assert_eq!(row.danger(true).color(), Studio::TEXT_DISABLED);
 }
 
 #[test]
@@ -536,7 +554,7 @@ fn the_rename_and_delete_bus_prompts_say_what_dart_said() {
     assert_eq!(d.title, "Delete \u{201c}Verb\u{201d}?");
     assert_eq!(
         d.body.as_deref(),
-        Some("This removes the FX bus and its effects.")
+        Some("This removes the FX bus and its effects. This cannot be undone.")
     );
     assert_eq!(d.confirm_label, "Delete");
     assert!(d.destructive);
@@ -581,7 +599,7 @@ fn the_delete_bus_prompt_says_where_outputs_go_and_that_sends_are_removed() {
             Vec::new()
         ),
         "This removes the FX bus and its effects. 1 take routed to it will go to \
-         Master. 1 send to it will be removed."
+         Master. 1 send to it will be removed. This cannot be undone."
     );
     // Takes and buses routed to it, sends from both, and one that feeds
     // another bus, untouched.
@@ -599,12 +617,13 @@ fn the_delete_bus_prompt_says_where_outputs_go_and_that_sends_are_removed() {
             ]
         ),
         "This removes the FX bus and its effects. 2 takes and 2 buses routed to it \
-         will go to Master. 3 sends to it will be removed."
+         will go to Master. 3 sends to it will be removed. This cannot be undone."
     );
     // Sends alone.
     assert_eq!(
         body(Vec::new(), vec![bus("Hall", None, Some("Verb"))]),
-        "This removes the FX bus and its effects. 1 send to it will be removed."
+        "This removes the FX bus and its effects. 1 send to it will be removed. This cannot \
+         be undone."
     );
 }
 
@@ -986,6 +1005,18 @@ fn a_tap_outside_or_escape_dismisses_and_nothing_beneath_sees_it() {
     // With the menu closed, the target opens it again.
     ui.point_at(Point::new(150.0, 70.0));
     assert_eq!(ui.run(host_view(false), right_click()), vec![Host::Open]);
+}
+
+/// A menu stayed open as another app came to the front, and its rows worked
+/// once back, where a Mac's menu closes.
+#[test]
+fn a_menu_closes_as_the_window_loses_the_focus() {
+    let mut ui = LiveUi::new(Size::new(1000.0, 800.0));
+    ui.point_at(Point::new(150.0, 70.0));
+    assert_eq!(ui.run(host_view(false), right_click()), vec![Host::Open]);
+    let away = || [iced::Event::Window(iced::window::Event::Unfocused)];
+    assert_eq!(ui.run(host_view(true), away()), vec![Host::Dismiss]);
+    assert_eq!(ui.run(host_view(false), away()), vec![]);
 }
 
 // A technique's name cut short in the marker menu's header showed no tip on

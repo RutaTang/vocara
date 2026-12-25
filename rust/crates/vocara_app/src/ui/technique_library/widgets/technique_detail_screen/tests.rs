@@ -33,7 +33,7 @@ use crate::ui::core::widgets::confirm_dialog::{self, Dialog, DialogResult};
 use crate::ui::core::widgets::held_modifiers::track;
 use crate::ui::core::widgets::pan_zoom::testing::handled_at;
 use crate::ui::technique_library::view_model::technique_detail_view_model::tests::support::{
-    example, remote, twang, write_file, FakeMedia, Outcome, Setup, StartMode, ID,
+    example, remote, twang, write_file, write_take, FakeMedia, Outcome, Setup, StartMode, ID,
 };
 use crate::ui::technique_library::view_model::technique_detail_view_model::JobKind;
 use crate::ui::technique_library::widgets::media::example_players;
@@ -483,6 +483,38 @@ fn a_double_click_on_save_does_not_reach_the_trash_that_takes_its_place() {
     );
 }
 
+// Clicks on Save in quick succession, however many, only save: the third,
+// 300 ms or more after the second, asked to delete the technique. Slower
+// ones, 0.4 s apart or more, are clicks on what is there: the second may be
+// a double click's yet, the third is the trash's, which asks.
+#[test]
+fn a_run_of_clicks_on_save_does_not_reach_the_trash_that_takes_its_place() {
+    let ms = Duration::from_millis;
+    // Which of clicks on Save, `apart`, asked to delete.
+    let asked = |apart: Duration| {
+        let mut h = Harness::loaded(Setup::new(twang(ID, vec![])));
+        h.edit();
+        let save = h.find("Save").expect("Save").center();
+        let mut clicks = PressedAt::new(&h, save);
+        (1..=5).find(|n| {
+            let at = apart * (n - 1);
+            if *n > 1 {
+                clicks.drawn(&h, at - apart + ms(40), at);
+            }
+            let sent = clicks.click(&h, at);
+            h.feed(sent);
+            h.settle();
+            h.dialog.is_some()
+        })
+    };
+    for apart in [300, 330, 360].map(ms) {
+        assert_eq!(asked(apart), None, "{apart:?} apart");
+    }
+    for apart in [400, 450, 500].map(ms) {
+        assert_eq!(asked(apart), Some(3), "{apart:?} apart");
+    }
+}
+
 // The hand drifts on a trackpad: a double click on Save whose second click
 // came down 13 to 18 px from the first, still on the trash, asked to delete
 // what it had just saved every time. A click on the button beside, however
@@ -877,6 +909,23 @@ fn an_edit_that_keeps_a_name_but_its_spaces_is_no_rename_and_saves() {
     assert_eq!(h.setup.repo.st().base_saves, 1);
 }
 
+// Why Save refused the name came in under the field and moved every row
+// below it 22 px down.
+#[test]
+fn a_refused_name_moves_no_row_of_the_edit_form() {
+    let mut h = Harness::loaded(Setup::new(twang(ID, vec![])));
+    h.edit();
+    let rows = |h: &Harness| {
+        ["Name", ALIASES_LABEL, TAGS_LABEL, "Summary"]
+            .map(|label| h.ui().find(label).expect(label).bounds().y)
+    };
+    let before = rows(&h);
+    h.send(Message::Field(LineField::Name, " ".into()));
+    let _ = refused_save(&mut h);
+    assert!(name_marked(&h, NAME_REQUIRED));
+    assert_eq!(rows(&h), before);
+}
+
 /// Whether the edit form takes typing (its Name and Summary fields).
 fn fields_enabled(h: &Harness) -> bool {
     let name = !h.typing(LineField::Name.id(), "x").is_empty();
@@ -934,14 +983,15 @@ pub(super) fn faked_page(
 
 // technique_detail_layout_test: 'Save while an example take records keeps
 // Cancel and the form frozen until the take and the edits are committed'.
-// Regression: Save stopped the take and awaited its import with Cancel
-// still live. Cancel → Discard in that window tore the form down, and the
-// resuming Save then dereferenced the disposed controllers (or, with the
-// dialog still open when the import landed, committed anyway).
+// Regression: Save stopped the take and awaited it with Cancel still live.
+// Cancel → Discard in that window tore the form down, and the resuming Save
+// then dereferenced the disposed controllers (or, with the dialog still open
+// when the take landed, committed anyway). It waits now only for a take the
+// disk failed under, which is read first.
 #[test]
 fn save_while_an_example_take_records_keeps_cancel_and_the_form_frozen() {
-    let setup = Setup::new(twang(ID, vec![])).media(FakeMedia::sandbox());
-    setup.recorder.st().mode = StartMode::At("/tmp/vocara_no_such_take_dir/take.wav".into());
+    let setup = Setup::new(twang(ID, vec![])).analysis(Outcome::Fresh);
+    setup.recorder.st().clean = false;
     let mut h = Harness::loaded(setup);
     h.edit();
     h.send(Message::Field(LineField::Name, "Twang, revised".into()));
@@ -949,12 +999,14 @@ fn save_while_an_example_take_records_keeps_cancel_and_the_form_frozen() {
     h.settle();
     assert!(h.vm().is_recording_example());
 
-    // Save: the take stops and its import is held.
-    h.hold(JobKind::Import);
+    let take = h.setup.recorder.st().path.clone().expect("its file");
+
+    // Save: the take stops and its read is held.
+    h.hold(JobKind::ValidateExample);
     h.click("Save");
     h.settle();
     assert!(!h.vm().is_recording_example(), "Save released the mic");
-    assert!(h.vm().saving_example(), "the take is still importing");
+    assert!(h.vm().saving_example(), "the take is still being read");
     assert!(
         h.press("Cancel").is_empty(),
         "a Discard now would tear the form down under the save"
@@ -967,9 +1019,9 @@ fn save_while_an_example_take_records_keeps_cancel_and_the_form_frozen() {
     h.send(Message::Cancel);
     assert!(h.dialog.is_none());
 
-    // The import lands, then the commit: the take AND the typed edit
-    // persist, and the editor closes.
-    h.release(JobKind::Import);
+    // It is staged, then the commit: the take AND the typed edit persist,
+    // and the editor closes.
+    h.release(JobKind::ValidateExample);
     let stored = h.setup.repo.technique();
     assert_eq!(stored.name, "Twang, revised");
     assert_eq!(
@@ -978,9 +1030,97 @@ fn save_while_an_example_take_records_keeps_cancel_and_the_form_frozen() {
             .iter()
             .map(|m| m.path.as_str())
             .collect::<Vec<_>>(),
-        ["/sandbox/take.wav"]
+        [take]
     );
     assert!(!h.shows("Cancel"), "back in the read view");
+}
+
+/// Records and stops an example in the editor: its file.
+fn record_example(h: &mut Harness) -> PathBuf {
+    h.click("Record an example");
+    h.settle();
+    let path = h.setup.recorder.st().path.clone().expect("its file");
+    h.click("Stop");
+    h.settle();
+    path.into()
+}
+
+// A save a full disk stopped said only that it couldn't, and an example
+// recorded in the edit was as good as lost: it says that the recording is
+// safe and where, and tries again from there.
+#[test]
+fn a_save_that_fails_over_a_recorded_example_says_where_it_is_and_tries_again() {
+    let mut h = Harness::loaded(Setup::new(twang(ID, vec![])));
+    h.edit();
+    let path = record_example(&mut h);
+    let fail = |h: &mut Harness| {
+        h.setup.repo.st().fail_next_save = true;
+        h.click("Save");
+        h.settle();
+        let Dialog::Confirm(dialog) = h.dialog() else {
+            panic!("told in a dialog");
+        };
+        assert_eq!(dialog.title, RECORDING_UNSAVED_TITLE);
+        assert_eq!(
+            dialog.body.as_deref(),
+            Some(
+                "Your disk may be full. The example you recorded is safe in Vocara’s library \
+                 folder: free up some space, then try again."
+            )
+        );
+        assert_eq!(dialog.confirm_label, TRY_AGAIN);
+        assert_eq!(dialog.cancel_label, SHOW_IN_FINDER);
+        assert_eq!(h.screen.snack(), None, "not both");
+    };
+    // Escape shows nothing and saves nothing: the editor is as it was.
+    fail(&mut h);
+    h.answer(DialogResult::Closed);
+    assert_eq!(h.setup.repo.st().base_saves, 1);
+    assert!(h.shows("Cancel") && path.exists());
+
+    fail(&mut h);
+    h.answer(DialogResult::Confirmed(true));
+    h.settle();
+    assert!(!h.shows("Cancel"), "saved: back in the read view");
+    let stored = h.setup.repo.technique();
+    assert_eq!(PathBuf::from(&stored.media[0].path), path);
+
+    // With no recording at stake, the toast.
+    h.edit();
+    h.send(Message::Field(LineField::Name, "Belt".into()));
+    h.setup.repo.st().fail_next_save = true;
+    h.click("Save");
+    h.settle();
+    assert_eq!(h.screen.snack(), Some(SAVE_FAILED));
+    assert!(h.dialog.is_none());
+}
+
+// A take the disk failed under, which cannot be read back, was said to be in
+// "a temporary folder": nobody finds that.
+#[test]
+fn a_recording_kept_but_not_staged_is_told_of_with_its_file_to_show() {
+    let setup = Setup::new(twang(ID, vec![]));
+    setup.recorder.st().clean = false;
+    let mut h = Harness::loaded(setup);
+    h.edit();
+    h.click("Record an example");
+    h.settle();
+    let path = h.setup.recorder.st().path.clone().expect("its file");
+    write_take(std::path::Path::new(&path));
+    h.click("Stop");
+    h.settle();
+    let Dialog::Confirm(dialog) = h.dialog() else {
+        panic!("told in a dialog");
+    };
+    assert_eq!(dialog.title, RECORDING_KEPT_TITLE);
+    assert_eq!(dialog.body.as_deref(), Some(RECORDING_KEPT_BODY));
+    assert_eq!(dialog.confirm_label, SHOW_IN_FINDER);
+    assert_eq!(dialog.cancel_label, CLOSE);
+    h.answer(DialogResult::Confirmed(false));
+    assert!(std::path::Path::new(&path).exists());
+    assert!(h.shows("Cancel"), "the editor goes on");
+    h.send(Message::Field(LineField::Name, "Belt".into()));
+    assert!(h.dialog.is_none(), "told once");
 }
 
 // The editor opens with its Name field focused, and the first Escape there

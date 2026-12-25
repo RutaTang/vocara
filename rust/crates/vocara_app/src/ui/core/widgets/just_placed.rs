@@ -71,8 +71,8 @@ use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
 use iced::{mouse, window, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
 
-use super::confirm_dialog::settle;
-use super::last_press::{self, pressed, Pointer, Settle};
+use super::confirm_dialog::{settle, READ_TIME};
+use super::last_press::{self, pressed, Pointer, Settle, Shown};
 
 /// `content`, newly in place: it takes no press that would be the second
 /// click of the double click that put it there (see the module docs).
@@ -91,8 +91,9 @@ pub fn just_placed<'a, M: 'a>(
 
 /// [`just_placed`], for a menu a click opened, `key` which it is of those
 /// that open in its place: where it hangs from the pointer, a click on its
-/// first row is taken as soon as it comes
-/// ([`Settle::holds_in_menu`]).
+/// first row is taken as soon as it comes, and where it took the place of
+/// another of them, one on a row beside the one picked there as soon as it
+/// has shown for [`READ_TIME`] ([`Settle::holds_in_menu`]).
 pub fn menu_just_placed<'a, M: 'a>(
     key: impl Hash,
     content: impl Into<Element<'a, M>>,
@@ -135,6 +136,8 @@ struct State {
     /// double click's second, and went to what was there before: it lets go
     /// over nothing.
     before: Option<Pointer>,
+    /// Whether it is a menu that took the place of another.
+    replaced: bool,
 }
 
 impl State {
@@ -147,6 +150,7 @@ impl State {
             settle: Settle::after(last),
             kept: Vec::new(),
             before: last.and_then(|click| click.held_second(settle)),
+            replaced: false,
         }
     }
 
@@ -157,7 +161,7 @@ impl State {
     fn holds(&self, cursor: mouse::Cursor, bounds: Rectangle, menu: bool) -> bool {
         cursor.position_over(bounds).is_some_and(|at| {
             if menu {
-                self.settle.holds_in_menu(at, bounds)
+                self.settle.holds_in_menu(at, bounds, self.replaced)
             } else {
                 self.settle.holds(Some(at))
             }
@@ -189,7 +193,10 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
     fn diff(&self, tree: &mut Tree) {
         let state = tree.state.downcast_mut::<State>();
         if state.key != self.key {
-            *state = State::new(self.key, self.settle);
+            *state = State {
+                replaced: self.menu,
+                ..State::new(self.key, self.settle)
+            };
         }
         tree.diff_children(std::slice::from_ref(&self.content));
     }
@@ -262,9 +269,14 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
         let mut given = cursor;
         let last = last_press::last_click();
         if let Event::Window(window::Event::RedrawRequested(at)) = event {
+            let read = if state.replaced {
+                READ_TIME
+            } else {
+                Duration::ZERO
+            };
             let next = state
                 .settle
-                .frame(*at, self.settle, Duration::ZERO, last, true);
+                .frame(*at, self.settle, read, last, Shown::Clearly);
             shell.request_redraw_at(next);
         } else if let Some(settles) = state.settle.took_in(last) {
             // The click it settles around let go since it came.

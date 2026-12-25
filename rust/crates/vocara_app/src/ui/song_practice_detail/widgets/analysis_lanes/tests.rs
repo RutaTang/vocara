@@ -521,6 +521,56 @@ fn a_right_to_left_drag_commits_an_ordered_range() {
     assert!(start < end);
 }
 
+// The range began where the first move past the slop took the pointer: pressed
+// at 0:13.4 and moved 12 px at once, a note started at 0:14.1. It begins at
+// the press, on either lane and in either direction, and where the view pages
+// on before the first move as well.
+#[test]
+fn a_dragged_range_starts_where_it_was_pressed() {
+    let t = track(0, 60000);
+    let body_w = f64::from(LANE_W - TRACK_HEADER_W);
+    let ms = |x: f32, view: i64| lane_ms_of(f64::from(x - TRACK_HEADER_W), 10000, view, body_w);
+    let range = |by: f32, moved_view: i64, technique: bool| {
+        let lane = |view| match technique {
+            true => technique_lane(&t, 10000, view, 0),
+            false => notes_view(&t, view),
+        };
+        let mut ui = LiveUi::new(Size::new(LANE_W, 56.0));
+        let mut out = ui.run(lane(0), [move_to(800.0, LANE_CY), press()]);
+        // One long move, as a quick drag begins.
+        out.extend(ui.run(
+            lane(moved_view),
+            [redraw(), move_to(800.0 + by, LANE_CY), release()],
+        ));
+        let ranges: Vec<(i64, i64)> = out
+            .into_iter()
+            .filter_map(|m| match m {
+                Message::AddNote { start_ms, end_ms }
+                | Message::AddTechnique { start_ms, end_ms } => Some((start_ms, end_ms?)),
+                _ => None,
+            })
+            .collect();
+        ranges
+    };
+    for technique in [false, true] {
+        assert_eq!(
+            range(120.0, 0, technique),
+            [(ms(800.0, 0), ms(920.0, 0))],
+            "technique: {technique}"
+        );
+        assert_eq!(
+            range(-120.0, 0, technique),
+            [(ms(680.0, 0), ms(800.0, 0))],
+            "technique: {technique}"
+        );
+        assert_eq!(
+            range(120.0, 7800, technique),
+            [(ms(800.0, 0), ms(920.0, 7800))],
+            "technique: {technique}"
+        );
+    }
+}
+
 #[test]
 fn a_page_flip_while_the_drag_is_held_commits_the_range_that_was_dragged_over() {
     let t = track(0, 60000);

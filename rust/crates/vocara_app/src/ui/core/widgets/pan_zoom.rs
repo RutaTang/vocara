@@ -323,14 +323,23 @@ pub mod testing {
     /// A test's clock for its clicks and taps: 100 ms on from the last tick
     /// on this thread, the first 100 ms after the wall-clock time it was
     /// first asked at. Handed in at successive ticks ([`handled_at`]),
-    /// presses make a double or a triple click (each 40 to 300 ms after
-    /// the last) however long a busy machine took between them.
+    /// presses make a double or a triple click however long a busy machine
+    /// took between them.
     pub fn tick() -> Instant {
         TICKS.with(|ticks| {
             let (t0, n) = ticks.get().unwrap_or((Instant::now(), 0));
             ticks.set(Some((t0, n + 1)));
             t0 + std::time::Duration::from_millis(100) * (n + 1)
         })
+    }
+
+    /// A [`tick`] 400 ms on from the last: a double click's second as late as
+    /// many people's comes, within a Mac's default interval (0.5 s).
+    pub fn unhurried_tick() -> Instant {
+        for _ in 0..3 {
+            tick();
+        }
+        tick()
     }
 
     /// A wheel event and its gesture, as the run loop hands them over.

@@ -442,8 +442,13 @@ impl InterpretationsController {
             return Vec::new();
         }
         // Another's name, refused (the rename dialog refuses it too; another
-        // device may have brought it since).
-        if Self::refused_for_name(host, &trimmed, Some(version_id)) {
+        // device may have brought it since). A name kept is not checked:
+        // two devices can each have made one of it.
+        let kept = host.practice().is_some_and(|p| {
+            let own = p.versions.iter().find(|v| v.id == version_id);
+            own.is_some_and(|v| same_name(&v.name, &trimmed))
+        });
+        if !kept && Self::refused_for_name(host, &trimmed, Some(version_id)) {
             return Vec::new();
         }
         let Some(practice) = host.practice() else {
@@ -571,8 +576,8 @@ impl InterpretationsController {
             paths,
         });
         // Its takes went with it: left as it was, the timeline ran on over
-        // nothing past what is left, where Home's card and the next opening
-        // fitted it to that.
+        // nothing past what is left, where the next opening fitted it to
+        // that.
         vec![
             InterpretationsEffect::FitTimeline,
             InterpretationsEffect::Resync(op),

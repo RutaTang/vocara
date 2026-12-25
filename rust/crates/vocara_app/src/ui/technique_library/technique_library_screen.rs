@@ -12,8 +12,9 @@
 //! the tag filter (a pop-up button) over the grid of cards, or a line
 //! saying nothing matches the search or the filter ([`no_match`]). A card
 //! opens its technique; hovered, it
-//! lifts and shows its trash (delete, after a confirmation); its tags
-//! filter the library.
+//! lifts and shows its trash (delete, after a confirmation); a right click
+//! on it opens its menu (Open, Edit…, Delete…); its tags filter the
+//! library.
 //!
 //! The view model's work runs off the UI thread ([`task`]); what it reports
 //! comes back as [`Message::Landed`]. The Dart screen's own `await`s keep
@@ -77,17 +78,21 @@ use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
 use crate::ui::core::widgets::controls::{icon_button, popup_button};
 use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, scrollable, Fading};
 use crate::ui::core::widgets::just_placed::just_placed;
+use crate::ui::core::widgets::keyed::keyed;
 use crate::ui::core::widgets::line_icon::glyphs;
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
 use crate::ui::core::widgets::on_escape::on_escape_back;
 use crate::ui::core::widgets::studio_button::studio_button;
 use crate::ui::core::widgets::studio_hint::spinner;
-use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::core::widgets::studio_text::{line_width, studio_text};
 use crate::ui::core::widgets::text_field::text_input;
 use crate::ui::core::widgets::toolbar;
-use crate::ui::home::widgets::practice_project_card::{card_look, FILL_HOVERED};
+use crate::ui::home::widgets::practice_project_card::{
+    card_look, with_card_menu, DELETE, FILL_HOVERED,
+};
 use crate::ui::snack::{fixed_bar, SnackEvent, SnackQueue, SnackStyle};
 use crate::ui::song_practice_detail::widgets::mixer_shared::current_row;
+use crate::ui::song_practice_detail::widgets::track_context_menu::StudioMenuItem;
 use crate::ui::{Screen, SnackBar, Update};
 use crate::util::ActionError;
 
@@ -124,8 +129,12 @@ pub const CARD_HEIGHT: f32 = 104.0;
 pub const CARD_SPACING: f32 = 16.0;
 /// At most this many tags show on a card, then a "+N" marker.
 pub const MAX_CHIPS: usize = 3;
-/// The widest a tag on a card gets before it is ellipsized.
-pub const TAG_MAX_WIDTH: f32 = 112.0;
+/// The space between a card's tags, and before their "+N".
+const TAG_SPACING: f32 = 4.0;
+/// A tag's padding, at each side of its text.
+const TAG_PADDING: f32 = 6.0;
+/// The padding at each side of a card's "+N".
+const TAG_COUNT_PADDING: f32 = 2.0;
 
 /// How far a card's name stops short of its padding, for the trash its
 /// hover shows at the top right: 6 px in, a panel button wide, 4 px clear
@@ -135,6 +144,9 @@ pub const TRASH_ROOM: f32 = 6.0 + height::PANEL_BUTTON + 4.0 - 12.0;
 /// The trash button's tooltip, on a card and on the technique's page: the
 /// page's said "Delete", the card's "Delete technique".
 pub const DELETE_TIP: &str = "Delete technique";
+/// The card menu's first two rows (then [`DELETE`], as a practice's).
+pub const OPEN: &str = "Open";
+pub const EDIT: &str = "Edit\u{2026}";
 /// The tag row's height.
 pub const TAG_HEIGHT: f32 = 18.0;
 
@@ -215,8 +227,10 @@ pub enum Message {
     NewTechnique,
     /// The new-technique dialog closed: the name to create, or `None`.
     NewTechniqueNamed(Option<String>),
-    /// A card was tapped: open its technique.
+    /// A card was tapped, or its menu's Open: open its technique.
     Open(String),
+    /// A card menu's Edit…: open its technique on the edit form.
+    Edit(String),
     /// A card's trash: confirm, then delete.
     Delete {
         id: String,
@@ -390,10 +404,8 @@ impl TechniqueLibraryScreen {
             }
             Message::NewTechnique => self.show_new_technique_dialog().into(),
             Message::NewTechniqueNamed(name) => self.create(name),
-            Message::Open(id) => match self.open_detail(id) {
-                Some(navigation) => Update::navigate(navigation).into(),
-                None => Step::none(),
-            },
+            Message::Open(id) => self.open_page(Route::Technique { id }),
+            Message::Edit(id) => self.open_page(Route::TechniqueEdit { id }),
             // The markers on takes that use it counted first, which the
             // question gives.
             Message::Delete { id, name } => {
@@ -490,14 +502,22 @@ impl TechniqueLibraryScreen {
         }
     }
 
-    /// `_openDetail`: pushes the technique's page, unless an open is
-    /// already in flight (a rapid second tap is ignored).
-    fn open_detail(&mut self, id: String) -> Option<Navigation> {
+    /// `_openDetail`: pushes the technique's page, `route`, unless an open
+    /// is already in flight (a rapid second tap is ignored).
+    fn open_detail(&mut self, route: Route) -> Option<Navigation> {
         if self.opening {
             return None;
         }
         self.opening = true;
-        Some(Navigation::Push(Route::Technique { id }))
+        Some(Navigation::Push(route))
+    }
+
+    /// [`Self::open_detail`], as all a message asked for.
+    fn open_page(&mut self, route: Route) -> Step {
+        match self.open_detail(route) {
+            Some(navigation) => Update::navigate(navigation).into(),
+            None => Step::none(),
+        }
     }
 
     /// A view model effect reported: land it, then carry on where the Dart
@@ -516,7 +536,7 @@ impl TechniqueLibraryScreen {
             match self.vm.create_technique().result() {
                 Some(Ok(technique)) => {
                     let id = technique.id.clone();
-                    if let Some(navigation) = self.open_detail(id) {
+                    if let Some(navigation) = self.open_detail(Route::Technique { id }) {
                         step.update = step.update.and_navigate(navigation);
                     }
                 }
@@ -1031,11 +1051,11 @@ fn grid(screen: &TechniqueLibraryScreen) -> Element<'_, Message> {
         for chunk in filtered.chunks(columns) {
             let mut cells = Row::new().spacing(CARD_SPACING);
             for technique in chunk {
-                cells = cells.push(
-                    container(card(technique, vm))
-                        .width(width)
-                        .height(CARD_HEIGHT),
-                );
+                // Its own widgets (its open menu, say) for as long as it is
+                // there: with another card in its place, after a sync, the
+                // menu would have acted on that one.
+                let card = keyed(technique.id.as_str(), card(technique, vm));
+                cells = cells.push(container(card).width(width).height(CARD_HEIGHT));
             }
             rows = rows.push(cells);
         }
@@ -1057,8 +1077,8 @@ fn grid(screen: &TechniqueLibraryScreen) -> Element<'_, Message> {
 
 /// A technique's card (`DESIGN.md`, Cards, as the library's): its name,
 /// its summary and its tags, lifting under the pointer over 120 ms, its
-/// trash at the top right while hovered.
-fn card<'a>(t: &'a Technique, vm: &TechniqueLibraryViewModel) -> Element<'a, Message> {
+/// trash at the top right while hovered, its menu on a right click.
+fn card<'a>(t: &'a Technique, vm: &'a TechniqueLibraryViewModel) -> Element<'a, Message> {
     let tap = button(card_face(t, vm))
         .padding(0)
         .width(Length::Fill)
@@ -1088,13 +1108,28 @@ fn card<'a>(t: &'a Technique, vm: &TechniqueLibraryViewModel) -> Element<'a, Mes
     .padding(6)
     .width(Length::Fill)
     .align_x(Horizontal::Right);
-    hover(card, trash)
+    with_card_menu(
+        hover(card, trash),
+        vec![
+            StudioMenuItem::new(OPEN, Message::Open(t.id.clone())).icon(Icon::Waypoints),
+            StudioMenuItem::new(EDIT, Message::Edit(t.id.clone())).icon(Icon::Pencil),
+            StudioMenuItem::new(
+                DELETE,
+                Message::Delete {
+                    id: t.id.clone(),
+                    name: t.name.clone(),
+                },
+            )
+            .icon(Icon::Trash2)
+            .danger(true),
+        ],
+    )
 }
 
 /// The card's content: the name (13 px semibold), the summary (12 px
 /// `TEXT_SECONDARY`, two lines at most), then the tags and, at the right,
 /// the examples it has (an audio or video glyph and their count).
-fn card_face<'a>(t: &'a Technique, vm: &TechniqueLibraryViewModel) -> Element<'a, Message> {
+fn card_face<'a>(t: &'a Technique, vm: &'a TechniqueLibraryViewModel) -> Element<'a, Message> {
     // Short of the trash the hovered card shows at its top right (6 in,
     // a panel button wide, 4 clear of the name), so a long name keeps its
     // "…": it ran on under the trash, cut through a letter.
@@ -1126,10 +1161,9 @@ fn card_face<'a>(t: &'a Technique, vm: &TechniqueLibraryViewModel) -> Element<'a
     };
     let mut meta = Row::new()
         .push(
-            container(tag_row(&t.tags, vm))
+            responsive(move |room| tag_row(&t.tags, vm, room.width))
                 .width(Length::Fill)
-                .height(TAG_HEIGHT)
-                .clip(true),
+                .height(TAG_HEIGHT),
         )
         .height(TAG_HEIGHT)
         .align_y(Vertical::Center);
@@ -1176,23 +1210,59 @@ fn card_face<'a>(t: &'a Technique, vm: &TechniqueLibraryViewModel) -> Element<'a
     .into()
 }
 
-/// The tags on a card: up to three, then a "+N" overflow marker, on one
-/// line (a tag past the row's end is ellipsized). Tapping one filters the
-/// library to it; tapping the one it is filtered by shows every technique,
-/// which that chip's tooltip says. The tag it is filtered by comes first:
-/// fourth or later, it was hidden in "+N", and the card showed neither why
-/// it matched nor the chip that clears the filter.
-fn tag_row<'a>(tags: &'a [String], vm: &TechniqueLibraryViewModel) -> Element<'a, Message> {
-    let mut row = Row::new().spacing(4).align_y(Vertical::Center);
+/// How many of `tags` a card shows whole in a row `room` wide, at most
+/// [`MAX_CHIPS`]: the first ones, as many as leave a "+N" for the rest its
+/// place.
+fn whole_tags(tags: &[&String], room: f32) -> usize {
+    let mut chips = 0.0;
+    let mut fit = 0;
+    for (i, tag) in tags.iter().take(MAX_CHIPS).enumerate() {
+        let text = line_width(tag, type_scale::LABEL, font::REGULAR);
+        chips += text + 2.0 * TAG_PADDING;
+        let count = count_width(tags.len() - (i + 1));
+        // The row sums its widths in `f32`.
+        if chips + i as f32 * TAG_SPACING + count <= room + 0.01 {
+            fit = i + 1;
+        }
+    }
+    fit
+}
+
+/// The room a card's "+N" for `hidden` tags takes, the space before it
+/// included; none with nothing hidden.
+fn count_width(hidden: usize) -> f32 {
+    if hidden == 0 {
+        return 0.0;
+    }
+    let text = line_width(&format!("+{hidden}"), type_scale::LABEL, font::REGULAR);
+    TAG_SPACING + 2.0 * TAG_COUNT_PADDING + text.ceil()
+}
+
+/// The tags on a card, in a row `room` wide: the first ones that fit whole
+/// ([`whole_tags`]), then a "+N" counting the rest. The first shows even
+/// where it does not fit, cut to the row ([`tag_chip`]). Laid out one after
+/// the other, long tags left the last chip a sliver and the "+N" no room.
+/// Tapping one filters the library to it; tapping the one it is filtered by
+/// shows every technique, which that chip's tooltip says. The tag it is
+/// filtered by comes first: fourth or later, it was hidden in "+N", and the
+/// card showed neither why it matched nor the chip that clears the filter.
+fn tag_row<'a>(
+    tags: &'a [String],
+    vm: &TechniqueLibraryViewModel,
+    room: f32,
+) -> Element<'a, Message> {
+    let mut row = Row::new().spacing(TAG_SPACING).align_y(Vertical::Center);
     let mut tags: Vec<&String> = tags.iter().collect();
     if let Some(at) = tags.iter().position(|tag| vm.is_tag_active(tag)) {
         let active = tags.remove(at);
         tags.insert(0, active);
     }
-    let count = tags.len();
-    for tag in tags.into_iter().take(MAX_CHIPS) {
+    let shown = whole_tags(&tags, room).max(1).min(tags.len());
+    let hidden = tags.len() - shown;
+    let widest = (room - count_width(hidden)).max(0.0);
+    for tag in tags.into_iter().take(shown) {
         let active = vm.is_tag_active(tag);
-        let chip = container(tag_chip(tag, active)).max_width(TAG_MAX_WIDTH);
+        let chip = container(tag_chip(tag, active)).max_width(widest);
         row = row.push(if active {
             // While it cuts its tag, the tip reads the tag whole as well,
             // as every other chip's does: "Show all techniques" alone
@@ -1205,17 +1275,16 @@ fn tag_row<'a>(tags: &'a [String], vm: &TechniqueLibraryViewModel) -> Element<'a
             with_whole_tag(chip, tag)
         });
     }
-    let overflow = count.saturating_sub(MAX_CHIPS);
-    if overflow > 0 {
+    if hidden > 0 {
         row = row.push(
             container(
-                studio_text(format!("+{overflow}"))
+                studio_text(format!("+{hidden}"))
                     .size(type_scale::LABEL)
                     .line_height(iced::Pixels(type_scale::LINE))
-                    .tabular()
+                    .font(font::REGULAR)
                     .color(Studio::TEXT_FAINT),
             )
-            .padding([0, 2]),
+            .padding([0.0, TAG_COUNT_PADDING]),
         );
     }
     row.into()
@@ -1253,12 +1322,13 @@ fn tag_chip(label: &str, active: bool) -> Element<'_, Message> {
             studio_text(label)
                 .size(type_scale::LABEL)
                 .line_height(iced::Pixels(type_scale::LINE))
+                .font(font::REGULAR)
                 .ellipsis_middle(),
         )
         .center_y(Length::Fill),
     )
     .height(TAG_HEIGHT)
-    .padding([0, 6])
+    .padding([0.0, TAG_PADDING])
     .clip(true)
     .style(move |_, status| {
         let hovered = matches!(

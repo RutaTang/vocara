@@ -6,6 +6,10 @@
 //! depends on the user's original file staying put. Mirrors
 //! [`AudioFileService`](crate::audio_file_service::AudioFileService), and
 //! shares its error type and its bounded copy.
+//!
+//! Examples recorded in the app stream into a folder of their own there
+//! ([`TechniqueMediaService::new_recording_path`]), where boot recovery finds
+//! one that no Save took ([`crate::persistence`]).
 
 use std::fs;
 use std::io;
@@ -24,6 +28,8 @@ use crate::local_storage_service::LocalStorageService;
 pub trait TechniqueMediaFiles: Send + Sync {
     /// See [`TechniqueMediaService::import_media`].
     fn import_media(&self, technique_id: &str, source_path: &str) -> Result<String>;
+    /// See [`TechniqueMediaService::new_recording_path`].
+    fn new_recording_path(&self, technique_id: &str) -> Result<String>;
     /// See [`TechniqueMediaService::delete_media`].
     fn delete_media(&self, path: &str) -> Result<()>;
     /// See [`TechniqueMediaService::delete_technique_media`].
@@ -95,7 +101,24 @@ impl TechniqueMediaService {
         Ok(dest)
     }
 
-    /// Deletes a single copied media file. REFUSES content-addressed pool
+    /// A fresh path for a new example recording of [technique_id] (the engine
+    /// writes to it), its folder created. In the library, as a song's takes
+    /// are: recorded into a temporary folder, an example was lost with the
+    /// app when it quit, crashed or lost power before the edit was saved. The
+    /// folder is the technique's, so boot recovery knows whose it is, and
+    /// apart from the imports, whose originals the user still has.
+    pub fn new_recording_path(&self, technique_id: &str) -> Result<String> {
+        let dir = self
+            .media_dir(technique_id)?
+            .join(AssetStore::TECHNIQUE_RECORDINGS);
+        fs::create_dir_all(&dir)?;
+        Ok(dir
+            .join(format!("{}.wav", new_id()))
+            .to_string_lossy()
+            .into_owned())
+    }
+
+    /// Deletes a single copied or recorded media file. REFUSES content-addressed pool
     /// files (under `assets/`, shared by content hash across techniques and
     /// clips) and `asset://` references: those are owned by the
     /// [`AssetStore`] and reclaimed only by its hash-refcount GC. Persisted
@@ -137,6 +160,9 @@ impl TechniqueMediaService {
 impl TechniqueMediaFiles for TechniqueMediaService {
     fn import_media(&self, technique_id: &str, source_path: &str) -> Result<String> {
         TechniqueMediaService::import_media(self, technique_id, source_path)
+    }
+    fn new_recording_path(&self, technique_id: &str) -> Result<String> {
+        TechniqueMediaService::new_recording_path(self, technique_id)
     }
     fn delete_media(&self, path: &str) -> Result<()> {
         TechniqueMediaService::delete_media(self, path)

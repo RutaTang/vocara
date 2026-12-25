@@ -6,10 +6,11 @@
 //! the window; it is laid out within the window less those 8 px all round.
 //! Like the popup route, it is modal with no barrier color: a tap outside
 //! the menu (any button, landing on its release within the tap slop:
-//! `gesture::AnyTap`) or Escape dismisses it (`barrierDismissible`), and
-//! while it is open nothing beneath sees the pointer or the keyboard. The menu is drawn
-//! from the current state on every view, so a reload landing while it is
-//! open updates it (Dart rebuilt it with a `ListenableBuilder` for that).
+//! `gesture::AnyTap`), Escape (`barrierDismissible`) or the window losing
+//! the focus dismisses it, and while it is open nothing beneath sees the
+//! pointer or the keyboard. The menu is drawn from the current state on
+//! every view, so a reload landing while it is open updates it (Dart rebuilt
+//! it with a `ListenableBuilder` for that).
 //! It opens scrolled to its current row (`current_row`), as a macOS pop-up
 //! menu opens at its checked item: it opened at its top, the checked tag
 //! out of sight below.
@@ -18,7 +19,8 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
 use iced::{
-    keyboard, mouse, Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector,
+    keyboard, mouse, window, Element, Event, Length, Point, Rectangle, Renderer, Size, Theme,
+    Vector,
 };
 
 use crate::ui::core::widgets::gesture::{any_tap_event, barrier_holds, AnyTap};
@@ -39,7 +41,7 @@ pub struct Anchored<'a, M> {
 
 impl<'a, M> Anchored<'a, M> {
     /// `trigger`, with `menu` open under it when `Some`; a tap outside the
-    /// menu or Escape reports `on_dismiss`.
+    /// menu, Escape or the window losing the focus reports `on_dismiss`.
     pub fn new(
         trigger: impl Into<Element<'a, M, Theme, Renderer>>,
         menu: Option<Element<'a, M, Theme, Renderer>>,
@@ -370,6 +372,10 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for Menu<'_, '_, M> {
             shell.publish(self.on_dismiss.clone());
             shell.capture_event();
             return;
+        }
+        // As a Mac's menu goes with its app's focus.
+        if let Event::Window(window::Event::Unfocused) = event {
+            shell.publish(self.on_dismiss.clone());
         }
         let bounds = menu.bounds();
         let (tapped, taken) = any_tap_event(

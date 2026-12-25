@@ -268,9 +268,12 @@ pub(super) enum EditStep {
     DuplicateCopied {
         track_id: String,
         clips: Vec<AudioClip>,
+        picks: u64,
     },
     DuplicateSaved {
         copies: Vec<String>,
+        copy_id: String,
+        picks: u64,
     },
     DuplicateDiscarded(Result<(), Failure>),
     SplitCut(Box<Split>),
@@ -432,8 +435,12 @@ impl SongPracticeDetailViewModel {
             EditStep::ImportPrepared(import) => self.import_prepared(*import, output),
             EditStep::Separated(sep) => self.separated(*sep, output),
             EditStep::SeparationImported(sep) => self.separation_imported(*sep, output),
-            EditStep::DuplicateCopied { track_id, clips } => {
-                self.duplicate_copied(&track_id, &clips, output);
+            EditStep::DuplicateCopied {
+                track_id,
+                clips,
+                picks,
+            } => {
+                self.duplicate_copied(&track_id, &clips, picks, output);
             }
             EditStep::SplitCut(split) => self.split_cut(*split, output),
             EditStep::SplitAnalyzed(split) => self.split_analyzed(*split, output),
@@ -501,8 +508,13 @@ impl SongPracticeDetailViewModel {
                 }
                 Err(f) => self.c.finish_gate(Err(f)),
             },
-            EditStep::DuplicateSaved { copies } => match result {
+            EditStep::DuplicateSaved {
+                copies,
+                copy_id,
+                picks,
+            } => match result {
                 Ok(true) => {
+                    self.select_copy(&copy_id, picks);
                     self.c.toast("Take duplicated.");
                     self.c.finish_gate(Ok(()));
                 }
@@ -1922,13 +1934,35 @@ impl SongPracticeDetailViewModel {
             Pending::Edit(Box::new(EditStep::DuplicateCopied {
                 track_id: track_id.to_string(),
                 clips,
+                picks: self.c.user_selections,
             })),
             move || Output::Duplicated(jobs::duplicate_clips(&*edits, &practice_id, &pairs)),
         );
         self.finish()
     }
 
-    fn duplicate_copied(&mut self, track_id: &str, clips: &[AudioClip], output: Output) {
+    /// Selects a take's saved copy, as a bus's is: the source stayed
+    /// selected, so what was done next went to it. Unless the user picked
+    /// something since they asked (at `picks` selections), or shows another
+    /// interpretation now.
+    fn select_copy(&mut self, copy_id: &str, picks: u64) {
+        let listed = self.c.practice.as_deref().is_some_and(|p| {
+            p.active_vocal_tracks()
+                .iter()
+                .any(|t| t.id.as_str() == copy_id)
+        });
+        if listed && self.c.user_selections == picks {
+            self.select_track_inner(copy_id);
+        }
+    }
+
+    fn duplicate_copied(
+        &mut self,
+        track_id: &str,
+        clips: &[AudioClip],
+        picks: u64,
+        output: Output,
+    ) {
         let duplicated = match output {
             Output::Duplicated(d) => d,
             other => {
@@ -2061,6 +2095,7 @@ impl SongPracticeDetailViewModel {
                 .collect(),
             ..(*live).clone()
         };
+        let copy_id = copy.id.clone();
         list.insert(at, Arc::new(copy));
         self.c.set_practice(SongPractice {
             vocal_tracks: list,
@@ -2068,7 +2103,30 @@ impl SongPracticeDetailViewModel {
         });
         self.save(SaveThen::Edit(Box::new(EditStep::DuplicateSaved {
             copies,
+            copy_id,
+            picks,
         })));
+    }
+
+    /// The playhead's time, where it stands far enough inside `clip` to cut
+    /// it in two.
+    fn split_point(&self, clip: &AudioClip) -> Option<i64> {
+        let at_ms = i64::try_from(self.position().as_millis()).unwrap_or(i64::MAX);
+        (at_ms > clip.start_ms + PlaybackController::MIN_LOOP_MS
+            && at_ms < clip.end_ms() - PlaybackController::MIN_LOOP_MS)
+            .then_some(at_ms)
+    }
+
+    /// Whether [`Self::split_track_at_playhead`] is worth offering for
+    /// `track` now: not with the playhead off its audio or at an edge of it,
+    /// nor for an empty take. A take of several clips keeps the offer, whose
+    /// refusal says what to do instead.
+    pub fn offers_split(&self, track: &AudioTrack) -> bool {
+        match track.clips.as_slice() {
+            [] => false,
+            [clip] => self.split_point(clip).is_some(),
+            _ => true,
+        }
     }
 
     /// Splits a vocal take at the playhead into two takes; the second is
@@ -2103,16 +2161,11 @@ impl SongPracticeDetailViewModel {
             self.c.toast("An empty take has no audio to split.");
             return self.finish();
         };
-        let at_ms = i64::try_from(self.position().as_millis()).unwrap_or(i64::MAX);
-        if at_ms <= clip.start_ms + PlaybackController::MIN_LOOP_MS
-            || at_ms >= clip.end_ms() - PlaybackController::MIN_LOOP_MS
-        {
-            self.c.toast(
-                "Move the playhead onto this take to split it. The take spans only its \
-                 highlighted region.",
-            );
+        let Some(at_ms) = self.split_point(&clip) else {
+            self.c
+                .toast("Move the playhead inside the take, away from its ends, to split it.");
             return self.finish();
-        }
+        };
         if !self.c.take_gate() {
             return self.finish();
         }

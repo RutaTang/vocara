@@ -237,16 +237,25 @@ pub fn practice_project_card<'a, M: Clone + 'a>(
     .padding(6)
     .width(Length::Fill)
     .align_x(Horizontal::Right);
-    let menu = studio_menu(
+    with_card_menu(
+        hover(card, trash),
         vec![
             StudioMenuItem::new(RENAME, on_rename).icon(Icon::Pencil),
             StudioMenuItem::new(DELETE, on_delete)
                 .icon(Icon::Trash2)
                 .danger(true),
         ],
-        STUDIO_MENU_WIDTH,
-    );
-    PopupMenu::with_menu(hover(card, trash), menu, |m| m, Opens::AtSecondaryPress).into()
+    )
+}
+
+/// A library card's `face` with its menu of `items`, which a right click
+/// anywhere on the card opens at the click (a practice's, a technique's).
+pub fn with_card_menu<'a, M: Clone + 'a>(
+    face: impl Into<Element<'a, M>>,
+    items: Vec<StudioMenuItem<M>>,
+) -> Element<'a, M> {
+    let menu = studio_menu(items, STUDIO_MENU_WIDTH);
+    PopupMenu::with_menu(face, menu, |m| m, Opens::AtSecondaryPress).into()
 }
 
 /// The waveform band: the practice's waveform and its length, or "No

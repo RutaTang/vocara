@@ -391,7 +391,7 @@ fn the_about_block_shows_the_app_version_and_every_row() {
     )));
     assert!(page.shows("Check for updates"));
     assert!(page.shows("Licenses"));
-    assert!(page.shows("Repair library"));
+    assert!(page.shows("Repair library…"));
     assert!(page.shows("Export diagnostics…"));
 }
 
@@ -742,7 +742,7 @@ fn the_take_offset_row_shows_and_sets_the_recording_offset() {
 /// A double click on the take offset slider puts it back at no offset.
 #[test]
 fn a_double_click_resets_the_take_offset_to_zero() {
-    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick, unhurried_tick};
     let mut page = Setup::new().mount();
     page.send(Message::Choose(Choice::RecordingOffset(40.0)));
     page.send(Message::OffsetReleased);
@@ -753,10 +753,10 @@ fn a_double_click_resets_the_take_offset_to_zero() {
             slider.x + slider.width * 0.8,
             slider.center_y(),
         ));
-        // A tick (100 ms) apart on the clock the slider counts clicks by,
-        // however busy the machine.
-        for _ in 0..2 {
-            let _ = handled_at(tick(), || ui.simulate(iced_test::simulator::click()));
+        // 400 ms apart on the clock the slider counts clicks by, however
+        // busy the machine.
+        for at in [tick(), unhurried_tick()] {
+            let _ = handled_at(at, || ui.simulate(iced_test::simulator::click()));
         }
         ui.into_messages().collect()
     };
@@ -1208,7 +1208,7 @@ fn a_release_vocara_can_install_itself_is_offered_as_an_update() {
 #[test]
 fn repair_library_confirms_runs_the_repair_and_toasts_the_report() {
     let mut page = Setup::new().mount();
-    page.click("Repair library");
+    page.click("Repair library…");
     // A plain-language confirmation.
     let Some(DialogRequest {
         dialog: Dialog::Confirm(confirm),
@@ -1226,7 +1226,7 @@ fn repair_library_confirms_runs_the_repair_and_toasts_the_report() {
     assert!(!confirm.destructive);
     assert!(matches!(confirm.icon, Some(Icon::Wrench)));
     // One confirmation at a time.
-    assert!(page.clicked("Repair library").len() == 1);
+    assert!(page.clicked("Repair library…").len() == 1);
     let again = page.send_held(Message::RepairLibrary);
     assert!(run_task(again).is_empty());
 
@@ -1235,7 +1235,7 @@ fn repair_library_confirms_runs_the_repair_and_toasts_the_report() {
     assert!(page.screen.repairing());
     assert!(page.shows("Repairing…"));
     assert!(
-        page.clicked("Repair library").is_empty(),
+        page.clicked("Repair library…").is_empty(),
         "disabled while it runs"
     );
     page.drive(repair);
@@ -1254,13 +1254,13 @@ fn repair_library_confirms_runs_the_repair_and_toasts_the_report() {
 #[test]
 fn repair_library_cancel_runs_nothing() {
     let mut page = Setup::new().mount();
-    page.click("Repair library");
+    page.click("Repair library…");
     page.answer(DialogResult::Confirmed(false));
     assert!(!page.screen.repairing());
     assert!(page.screen.toast().is_none());
     assert!(!page.shows_containing("Repair finished"));
     // And it can be asked again.
-    page.click("Repair library");
+    page.click("Repair library…");
     assert!(page.dialog.is_some());
 }
 
@@ -1987,7 +1987,7 @@ fn a_cards_rows_show_no_ink_but_take_taps_under_the_click_cursor() {
         group(vec![
             action_row(
                 Icon::Wrench,
-                "Repair library",
+                "Repair library…",
                 "Checks.",
                 Some(Message::RepairLibrary),
                 false,

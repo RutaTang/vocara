@@ -1298,7 +1298,7 @@ impl Screen for SettingsScreen {
 
 /// The settings service as a subscription's identity (the service itself, by
 /// address).
-struct SettingsFeed(Arc<AppSettingsService>);
+pub(crate) struct SettingsFeed(pub(crate) Arc<AppSettingsService>);
 
 impl Hash for SettingsFeed {
     fn hash<H: Hasher>(&self, state: &mut H) {
@@ -1320,7 +1320,7 @@ impl Drop for Listening {
 
 /// One item per notify of the settings, until the stream is dropped (the
 /// page left the stack), which unregisters the listener.
-fn settings_changes(feed: &SettingsFeed) -> impl Stream<Item = ()> {
+pub(crate) fn settings_changes(feed: &SettingsFeed) -> impl Stream<Item = ()> {
     let (sender, receiver) = mpsc::unbounded();
     let id = feed.0.add_listener(Box::new(move || {
         let _ = sender.unbounded_send(());
@@ -1419,7 +1419,7 @@ impl SettingsScreen {
             .push(group(vec![
                 action_row(
                     Icon::Wrench,
-                    "Repair library",
+                    "Repair library…",
                     if self.repairing {
                         "Repairing…"
                     } else {
@@ -2079,9 +2079,8 @@ fn toast_message(event: SnackEvent) -> Message {
 }
 
 /// The result toast: the shared floating snack bar
-/// (`snack::floating_bar`, set 16 in from the page's edges at its bottom
-/// by the queue, `snack::FLOATING_MARGIN`), as Home's. (The app draws it
-/// too, once the page has handed it over.)
+/// (`snack::floating_bar`, centred at the page's bottom by the queue), as
+/// Home's. (The app draws it too, once the page has handed it over.)
 fn toast_bar(message: &str) -> Element<'_, Infallible> {
     crate::ui::snack::floating_bar(message)
 }

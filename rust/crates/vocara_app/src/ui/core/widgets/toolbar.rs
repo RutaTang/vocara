@@ -150,7 +150,7 @@ pub fn renamable_title<'a, M: Clone + 'a>(
     text: impl Into<std::borrow::Cow<'a, str>>,
     on_rename: M,
 ) -> Element<'a, M> {
-    use super::gesture::{DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT, PRECISE_PAN_SLOP};
+    use super::gesture::{is_double, PRECISE_PAN_SLOP};
 
     /// The press on the title in flight (and whether it panned), and the
     /// tap before it that a second press would make a double click of.
@@ -171,10 +171,10 @@ pub fn renamable_title<'a, M: Clone + 'a>(
                     *taps = Taps::default();
                     return;
                 };
-                let double = taps.tap.take().is_some_and(|(p, up)| {
-                    tap_time().saturating_duration_since(up) <= DOUBLE_TAP_TIMEOUT
-                        && p.distance(at) <= DOUBLE_TAP_SLOP
-                });
+                let double = taps
+                    .tap
+                    .take()
+                    .is_some_and(|(p, up)| is_double(p, up, at, tap_time()));
                 if double {
                     taps.down = None;
                     shell.capture_event();
@@ -455,7 +455,7 @@ impl<M> Widget<M, Theme, Renderer> for Backdrop<'_, M> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick, unhurried_tick};
     use iced::widget::{button, column, stack, text};
     use iced::Point;
 
@@ -523,7 +523,7 @@ mod tests {
         // A press alone does not drag.
         let _ = handled_at(tick(), || ui.simulate([press(), release()]));
         // The second tap completes a double tap.
-        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+        let _ = handled_at(unhurried_tick(), || ui.simulate([press(), release()]));
         // A press that moves starts the drag.
         let _ = handled_at(tick(), || {
             ui.simulate([press(), move_to(310.0, 20.0), release()])
@@ -558,7 +558,7 @@ mod tests {
         let at = ui.find("Song").expect("the title").bounds().center();
         ui.point_at(at);
         let _ = handled_at(tick(), || ui.simulate([press(), release()]));
-        let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+        let _ = handled_at(unhurried_tick(), || ui.simulate([press(), release()]));
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             vec![Msg::Pressed],

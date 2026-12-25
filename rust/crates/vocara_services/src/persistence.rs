@@ -1,8 +1,8 @@
 //! The library's boot and lifecycle (port of `lib/data/db/persistence.dart`):
 //! opening the database under the single-instance lock and the safe
 //! migrator, the device node id and the HLC seed, wiring the write
-//! chokepoint, the asset pool and both repositories, recovering takes a hard
-//! kill left in staging, the gated boot sweeps, attaching sync, the
+//! chokepoint, the asset pool and both repositories, recovering takes and
+//! technique examples a hard kill left in staging, the gated boot sweeps, attaching sync, the
 //! user-invoked repair, and close.
 //!
 //! It lives in the services crate, not the store, because it drives services:
@@ -13,23 +13,22 @@
 //! # Boot order ([`Persistence::open`])
 //!
 //! 1. The single-instance guard ([`LibraryLock`]): wait out another
-//!    launch's boot, then try to own the library exclusively.
-//! 2. Owner: finish or roll back a half-done migration. Non-owner: refuse a
-//!    library whose migration is unfinished.
+//!    launch's boot, then own the library exclusively, or refuse it,
+//!    untouched: another Vocara has it open.
+//! 2. Finish or roll back a half-done migration.
 //! 3. Refuse a library written by a newer Vocara, untouched.
-//! 4. Owner: upgrade a stale schema (copy, migrate, validate, swap).
-//!    Non-owner: refuse one that needs it.
+//! 4. Upgrade a stale schema (copy, migrate, validate, swap).
 //! 5. Open the connection: the clock-timed busy wait, the oplog-insert
 //!    notifier, then the store's own open (schema, pragmas, indexes).
 //! 6. The device node id; the HLC clock seeded from every durable stamp.
 //! 7. Wire the writer, the asset pool and the repositories.
-//! 8. Owner: probe the tables the sweeps read, then recover staged takes;
+//! 8. Probe the tables the sweeps read, then recover staged takes;
 //!    both succeeding opens the sweep gate.
-//! 9. Owner: clear waveform scratch.
+//! 9. Clear waveform scratch.
 //! 10. Gate open: drop the pre-migration backup, then, under the write gate
 //!     held exclusively, sweep staging, unreferenced assets, orphan pool
 //!     files and the trash, and compact the oplog.
-//! 11. Owner: hand the lock back to shared.
+//! 11. Hand the lock back to shared.
 //!
 //! Every call blocks its caller (Dart awaited them); the app runs them off
 //! the UI thread.
@@ -46,18 +45,23 @@ use rusqlite::Connection;
 use vocara_model::diagnostics::DiagnosticsLog;
 use vocara_model::models::audio_track::{AudioClip, AudioTrack, AudioTrackKind};
 use vocara_model::models::song_practice::SongPractice;
+use vocara_model::models::technique::Technique;
+use vocara_model::models::technique_media::{
+    next_recording_number, TechniqueMedia, TechniqueMediaKind,
+};
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::id::new_id;
 use vocara_model::util::{dart_path, dart_string};
 use vocara_store::db::durable_fs::{self, DurableFs, SystemDurableFs};
-use vocara_store::db::library_lock::{FixedGuard, LibraryGuard, LibraryLock};
-use vocara_store::db::rows::PracticeRow;
+use vocara_store::db::library_lock::{FixedGuard, HeldBy, LibraryGuard, LibraryLock};
+use vocara_store::db::rows::{PracticeRow, TechniqueRow};
 use vocara_store::db::safe_migrator::SafeMigrator;
 use vocara_store::db::schema::{ALL_TABLES, SCHEMA_V2_SQL};
 use vocara_store::db::write_gate::WriteGate;
 use vocara_store::db::{AppDatabase, AssetStore, CURRENT_SCHEMA_VERSION};
 use vocara_store::repositories::{
-    SongPracticeRepository, SongPracticeRepositoryDrift, TechniqueRepositoryDrift,
+    SongPracticeRepository, SongPracticeRepositoryDrift, TechniqueRepository,
+    TechniqueRepositoryDrift,
 };
 use vocara_store::sync::hlc::{Hlc, HlcClock};
 use vocara_store::sync::integrity_checker::IntegrityChecker;
@@ -76,9 +80,11 @@ use vocara_store::Error;
 
 use crate::audio_edit_service::trim_wav_head_in_place;
 use crate::audio_file_service::{
-    dart_int_try_parse, probe_wav, recording_placement_of, write_aligned_start_to, WavProbe,
+    dart_int_try_parse, probe_wav, recording_placement_of, restamp_lost_header,
+    write_aligned_start_to, WavProbe,
 };
 use crate::local_storage_service::application_support_dir;
+use crate::set_aside::{self, Recorded, SetAside};
 use crate::waveform_service::{self, WaveformError, WaveformResult, DEFAULT_TARGET_BUCKETS};
 
 /// The audio analyzer used to rebuild a recovered take's waveform peaks and
@@ -112,13 +118,15 @@ pub enum OpenError {
         /// The schema version this build understands.
         app_version: i64,
     },
-    /// The library needs a schema upgrade (or the recovery of an unfinished
-    /// one) but another Vocara process holds it ([`LibraryLock`]). The
-    /// upgrade swaps the database file, which must never happen under a
-    /// process that has it open, and the store cannot open the stale file
-    /// without it (Dart's `LibraryInUseException`).
-    #[error("LibraryInUseException: the library needs an upgrade but another Vocara is using it")]
-    LibraryInUse,
+    /// Another Vocara process holds the library ([`LibraryLock`]). Dart's
+    /// `LibraryInUseException`, which only a library in need of an upgrade
+    /// raised: any other opened in both, and each showed, and saved over,
+    /// what it had read before the other's changes.
+    #[error("LibraryInUseException: another Vocara is using the library")]
+    LibraryInUse {
+        /// The process that holds it, when the system says which.
+        holder: Option<u32>,
+    },
     /// The store failed (the migrator, the database).
     #[error(transparent)]
     Store(#[from] Error),
@@ -155,19 +163,32 @@ impl fmt::Display for RepairReport {
     }
 }
 
+/// What a staged recording was made for: the folder it streamed into says
+/// (`audio/<practice>/`, or `technique_media/<technique>/recordings/`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MadeFor {
+    /// A take of the practice with this id.
+    Practice(String),
+    /// An example of the technique with this id.
+    Technique(String),
+}
+
 /// How one staged WAV's boot recovery ended. [`RecoveryOutcome::Junk`] and
 /// [`RecoveryOutcome::Failed`] are both "not recovered", but only junk lets
 /// the staging sweep take the file: nothing may trash the only copy of a take
 /// on the strength of a failure the environment caused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecoveryOutcome {
-    /// Attached to its practice as a new take; the staging copy is a
-    /// leftover.
+    /// Attached to its practice as a new take, or to its technique as a new
+    /// example; the staging copy is a leftover.
     Recovered,
     /// Provably not a recoverable take: not the shape the recorder writes,
     /// bytes that some save already committed, or a practice that no longer
     /// exists.
     Junk,
+    /// An example whose technique is gone, or was never saved: moved out of
+    /// staging for the user to be told of it ([`crate::set_aside`]).
+    SetAside,
     /// The attempt could not complete — an unreadable file, a decoder
     /// failure, a store that reported an error. Held back for the next boot
     /// to retry.
@@ -378,20 +399,19 @@ pub struct Persistence {
     assets: Arc<AssetStore>,
     song_repo: Arc<SongPracticeRepositoryDrift>,
     tech_repo: Arc<TechniqueRepositoryDrift>,
-    owns_library: bool,
     guard: Arc<dyn LibraryGuard>,
     oplog_inserts: Arc<OplogInserts>,
     remote_applied: Arc<RemoteAppliedBroadcast>,
     sync: Mutex<Option<Arc<SyncEngine>>>,
     recovery_retry_paths: Mutex<HashSet<String>>,
     pooled_staging_paths: Mutex<HashSet<String>>,
+    set_aside: Mutex<Vec<SetAside>>,
 }
 
 impl fmt::Debug for Persistence {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Persistence")
             .field("root", &self.assets.root())
-            .field("owns_library", &self.owns_library)
             .finish_non_exhaustive()
     }
 }
@@ -469,16 +489,6 @@ impl Persistence {
         &self.tech_repo
     }
 
-    /// Whether this instance booted as the library's owner: it had the
-    /// single-instance lock ([`LibraryLock`]) exclusively, so no other
-    /// Vocara process had the library open. Only then did
-    /// [`Persistence::open`] run boot recovery and the boot sweeps: in a
-    /// library another process has open, its in-flight recordings and
-    /// imports look exactly like the leftovers those passes reclaim.
-    pub fn owns_library(&self) -> bool {
-        self.owns_library
-    }
-
     /// The app-wide store write gate: saves/imports run under its shared
     /// side, [`Persistence::repair_library`] and the boot sweeps take it
     /// exclusively — see [`WriteGate`].
@@ -526,6 +536,14 @@ impl Persistence {
     /// [`Persistence::recover_staged_recordings`] run.
     pub fn pooled_staging_paths(&self) -> HashSet<String> {
         lock(&self.pooled_staging_paths).clone()
+    }
+
+    /// The recordings this boot's recovery, or an earlier one's whose user
+    /// never heard of it, kept in [`set_aside::RECOVERED_DIR`] because they
+    /// could not go back to where they were made. Handed out once a run: for
+    /// the app to tell the user, then [`set_aside::acknowledge`].
+    pub fn take_set_aside(&self) -> Vec<SetAside> {
+        std::mem::take(&mut lock(&self.set_aside))
     }
 
     // --- Sync -----------------------------------------------------------------
@@ -591,11 +609,10 @@ impl Persistence {
     /// doc for the whole boot order.
     ///
     /// Fails with [`OpenError::NewerLibrary`] when the library was written
-    /// by a newer Vocara, and [`OpenError::LibraryInUse`] when it needs an
-    /// upgrade while another Vocara process holds it; any other failure is
-    /// a fatal open. A library another process holds otherwise opens
-    /// normally, minus boot recovery and the boot sweeps (see
-    /// [`Persistence::owns_library`]).
+    /// by a newer Vocara, and [`OpenError::LibraryInUse`] when another Vocara
+    /// process holds it: nothing in it is touched then, as its in-flight
+    /// recordings and imports look exactly like the leftovers that boot
+    /// recovery and the sweeps reclaim. Any other failure is a fatal open.
     pub fn open(options: OpenOptions<'_>) -> Result<Persistence, OpenError> {
         install_schema_version_reader();
         let OpenOptions {
@@ -606,10 +623,9 @@ impl Persistence {
         } = options;
         // The single-instance guard comes first: a half-finished migration's
         // marker may belong to another process that is migrating right now.
-        // This instance holds the lock from here on (see [`LibraryLock`]); it
-        // boots as the owner only if it took the lock exclusive, which no
-        // process can while any other has the library open, and hands it
-        // back to shared when the boot is done.
+        // This instance holds the lock from here on (see [`LibraryLock`]):
+        // exclusive for its boot, which no process gets while any other has
+        // the library open, then shared.
         let guard: Arc<dyn LibraryGuard> = match library_lock {
             Some(make) => make(&dir),
             None => LibraryLock::for_library_with(
@@ -619,7 +635,9 @@ impl Persistence {
                 on_waiting_for_library,
             ),
         };
-        let owns_library = guard.try_exclusive();
+        if let Err(HeldBy(holder)) = guard.claim_boot() {
+            return Err(OpenError::LibraryInUse { holder });
+        }
         /// Hands the boot's exclusive hold back however the boot ends.
         struct Release(Arc<dyn LibraryGuard>);
         impl Drop for Release {
@@ -627,32 +645,18 @@ impl Persistence {
                 self.0.release_exclusive();
             }
         }
-        let _release = owns_library.then(|| Release(guard.clone()));
-        Self::open_owned(&dir, analyze, guard, owns_library)
+        let _release = Release(guard.clone());
+        Self::open_owned(&dir, analyze, guard)
     }
 
     fn open_owned(
         dir: &Path,
         analyze: Option<WavAnalyzer>,
         guard: Arc<dyn LibraryGuard>,
-        owns_library: bool,
     ) -> Result<Persistence, OpenError> {
         let db_path = dir.join(DB_FILE_NAME);
         let migrator = SafeMigrator::new();
-        if owns_library {
-            migrator.recover_if_needed(&db_path)?;
-        } else {
-            // A migration another process left unfinished (it died mid-swap)
-            // is the owner's to recover; opened as it stands, a missing live
-            // file became an empty library.
-            if migrator.migration_pending(&db_path)? {
-                return Err(OpenError::LibraryInUse);
-            }
-            log(
-                "another Vocara process holds this library; skipping migration recovery, boot \
-                 recovery and every boot sweep",
-            );
-        }
+        migrator.recover_if_needed(&db_path)?;
         // Refuse a library from a NEWER Vocara BEFORE building the store:
         // this build cannot understand (let alone migrate) a higher schema,
         // so nothing may touch it — not the store, not the sweeps. A
@@ -671,14 +675,7 @@ impl Persistence {
         // store refuses an in-place upgrade (the copy/validate/swap protocol
         // owns upgrades). A fresh install (no file) is a no-op here — the
         // store's open builds the current schema directly.
-        if owns_library {
-            migrator.upgrade_if_needed(&db_path, CURRENT_SCHEMA_VERSION, None)?;
-        } else if db_path.is_file() {
-            let on_disk = migrator.read_user_version(&db_path)?;
-            if on_disk != 0 && on_disk < CURRENT_SCHEMA_VERSION {
-                return Err(OpenError::LibraryInUse);
-            }
-        }
+        migrator.upgrade_if_needed(&db_path, CURRENT_SCHEMA_VERSION, None)?;
         let mut conn = Connection::open(&db_path).map_err(Error::from)?;
         wait_out_other_writers(&mut conn).map_err(Error::from)?;
         // The notifier must be installed before the connection becomes the
@@ -709,11 +706,10 @@ impl Persistence {
             dir.to_path_buf(),
             &node,
             Some(clock),
-            owns_library,
             guard,
             inserts,
         );
-        // Recover hard-kill orphaned take recordings BEFORE the staging sweep
+        // Recover hard-kill orphaned recordings BEFORE the staging sweep
         // deletes them: a force quit / crash / kill -9 mid-record skips the
         // graceful stop + save, leaving the streamed WAV in staging as the
         // ONLY copy of the take (the engine keeps its header valid by
@@ -729,34 +725,22 @@ impl Persistence {
         // would be unrecoverable data loss. Skipping every sweep on a sick
         // boot merely leaks disk until a healthy boot; the sweeps themselves
         // remain best-effort and never block launch.
-        //
-        // And only in the process that holds the library (owns_library): in
-        // another one's library, a staged WAV with no row is its take still
-        // recording, not a crashed one.
         let mut sweep_gate_open = false;
-        if owns_library {
-            let analyze = analyze.unwrap_or_else(default_analyzer);
-            match probe_db_readable(&db)
-                .and_then(|()| persistence.recover_staged_recordings(&analyze))
-            {
-                Ok(_) => sweep_gate_open = true,
-                Err(e) => log(&format!(
-                    "boot health probe / staged-recording recovery failed ({}); skipping all \
-                     destructive sweeps this boot",
-                    store_error_kind(&e)
-                )),
-            }
+        let analyze = analyze.unwrap_or_else(default_analyzer);
+        match probe_db_readable(&db).and_then(|()| persistence.recover_staged_recordings(&analyze))
+        {
+            Ok(_) => sweep_gate_open = true,
+            Err(e) => log(&format!(
+                "boot health probe / staged-recording recovery failed ({}); skipping all \
+                 destructive sweeps this boot",
+                store_error_kind(&e)
+            )),
         }
         // Waveform intermediates an analysis left when the app quit or was
         // killed mid-way. Derived scratch, never a copy of anything, so it
         // needs no gate; but only now, once recovery's own analyses (which
         // write there too) are done, and before any screen can start one.
-        // And only as the owner: in a library another instance has open, a
-        // .wave there is its analysis in flight (a take's stop-and-save among
-        // them).
-        if owns_library {
-            waveform_service::sweep_scratch(dir);
-        }
+        waveform_service::sweep_scratch(dir);
         if sweep_gate_open {
             // A migration's rollback copy has served its purpose once the
             // migrated database has answered real reads and recovery ran on
@@ -844,7 +828,6 @@ impl Persistence {
             dir,
             &new_id(),
             None,
-            true,
             Arc::new(FixedGuard::new(true)),
             inserts,
         ))
@@ -855,7 +838,6 @@ impl Persistence {
         root: PathBuf,
         node: &str,
         clock: Option<HlcClock>,
-        owns_library: bool,
         guard: Arc<dyn LibraryGuard>,
         oplog_inserts: Arc<OplogInserts>,
     ) -> Persistence {
@@ -876,13 +858,13 @@ impl Persistence {
             db,
             writer,
             assets,
-            owns_library,
             guard,
             oplog_inserts,
             remote_applied: Arc::default(),
             sync: Mutex::new(None),
             recovery_retry_paths: Mutex::new(HashSet::new()),
             pooled_staging_paths: Mutex::new(HashSet::new()),
+            set_aside: Mutex::new(Vec::new()),
         }
     }
 
@@ -1057,7 +1039,7 @@ impl Persistence {
     /// Puts the pooled copy of [hash] back over the staging file [file] when
     /// it holds more than the file does now and really has those bytes (the
     /// file came back shorter after a power cut; see
-    /// `recover_orphan_take`). Copied beside it, then renamed over it, so a
+    /// `recover_orphan`). Copied beside it, then renamed over it, so a
     /// failure leaves the file as it was. Whether it was restored.
     fn restore_from_pool(&self, file: &Path, hash: &str) -> bool {
         let ext = file
@@ -1102,8 +1084,8 @@ impl Persistence {
         }
     }
 
-    /// Boot-time recovery of hard-kill orphaned take recordings. Returns the
-    /// number of takes recovered.
+    /// Boot-time recovery of hard-kill orphaned recordings: takes, and
+    /// technique examples. Returns the number recovered.
     ///
     /// Recordings stream to `audio/<practiceId>/<id>.wav` (the parent
     /// directory name IS the practice id — see
@@ -1117,6 +1099,16 @@ impl Persistence {
     /// patch — re-attach it to its practice as a new vocal take, mirroring
     /// the normal stop-recording finalize (waveform analysis, clip creation,
     /// save).
+    ///
+    /// A technique's examples stream to
+    /// `technique_media/<techniqueId>/recordings/<id>.wav`
+    /// (`TechniqueMediaService::new_recording_path`) and are pooled by the
+    /// Save of the edit they were made in, so one staged there with nothing
+    /// referencing it was being recorded, or stopped and not saved yet, when
+    /// the app went: it comes back as one more example of its technique
+    /// (`attach_example`), or, its technique gone, is set aside for the user
+    /// ([`Persistence::take_set_aside`]). One the user discarded or deleted
+    /// has no file here any more.
     ///
     /// Must run BEFORE [`AssetStore::sweep_staging`]: whatever this pass
     /// does not recover (already-saved leftovers, empty/unparseable files,
@@ -1145,10 +1137,7 @@ impl Persistence {
     pub fn recover_staged_recordings(&self, analyze: &WavAnalyzer) -> Result<usize, Error> {
         lock(&self.recovery_retry_paths).clear();
         lock(&self.pooled_staging_paths).clear();
-        let staging = self.assets.root().join("audio");
-        if !staging.is_dir() {
-            return Ok(0);
-        }
+        let staged = self.staged_recordings()?;
 
         // Content hashes referenced by any clip / technique-media /
         // separation row, live or tombstoned — see referenced_content_hashes
@@ -1164,35 +1153,7 @@ impl Persistence {
         // boot.
         let mut referenced = self.referenced_content_hashes()?;
 
-        let mut candidates: Vec<(String, PathBuf)> = Vec::new();
-        for dir in fs::read_dir(&staging)? {
-            let dir = dir?.path();
-            if !dir.is_dir() {
-                continue;
-            }
-            let practice_id = dart_path::basename(&dir.to_string_lossy());
-            // Files directly in the practice folder only: imports and edit
-            // outputs stage in subdirectories precisely so this scan never
-            // adopts them.
-            for f in fs::read_dir(&dir)? {
-                let f = f?.path();
-                if !f.is_file()
-                    || dart_path::extension(&f.to_string_lossy()).to_lowercase() != ".wav"
-                {
-                    continue;
-                }
-                candidates.push((practice_id.clone(), f));
-            }
-        }
-        // Oldest first (names start with a ULID, which sorts by time): two
-        // takes that crashed into the same empty lane left it to the
-        // directory's order which filled it, and the later take could take
-        // the earlier's place.
-        candidates.sort_by(|(_, a), (_, b)| {
-            let (a, b) = (file_name(a), file_name(b));
-            a.encode_utf16().cmp(b.encode_utf16())
-        });
-        let files: Vec<PathBuf> = candidates.iter().map(|(_, f)| f.clone()).collect();
+        let files: Vec<PathBuf> = staged.iter().map(|(_, f)| f.clone()).collect();
 
         let mut recovered = 0;
         // Every staged take is hashed before it can be judged, and a
@@ -1203,22 +1164,19 @@ impl Persistence {
         // unchanged.
         std::thread::scope(|scope| {
             let hashes = StagedHashes::start(scope, &files, 4);
-            for (i, (practice_id, f)) in candidates.iter().enumerate() {
-                match self.recover_orphan_take(
-                    f,
-                    practice_id,
-                    &mut referenced,
-                    analyze,
-                    (&hashes, i),
-                ) {
+            for (i, (made_for, f)) in staged.iter().enumerate() {
+                match self.recover_orphan(f, made_for, &mut referenced, analyze, (&hashes, i)) {
                     Ok(RecoveryOutcome::Recovered) => recovered += 1,
                     // Provably not a recoverable take: leave it to the sweep.
                     Ok(RecoveryOutcome::Junk) => {}
+                    // Out of the sweep's reach already.
+                    Ok(RecoveryOutcome::SetAside) => {}
                     Ok(RecoveryOutcome::Failed) => {
-                        self.hold_back_for_retry(f, "the store reported a failure")
+                        self.hold_back_for_retry(f, made_for, "the store reported a failure")
                     }
                     Err(e) => {
-                        self.hold_back_for_retry(f, &format!("the attempt threw ({})", e.kind()))
+                        let why = format!("the attempt threw ({})", e.kind());
+                        self.hold_back_for_retry(f, made_for, &why)
                     }
                 }
             }
@@ -1226,7 +1184,38 @@ impl Persistence {
             // the one it is reading), and the scope joins them.
             hashes.stop();
         });
+        *lock(&self.set_aside) = set_aside::untold(self.assets.root());
         Ok(recovered)
+    }
+
+    /// Every WAV staged where a recorder streams, oldest first, with what it
+    /// was made for.
+    fn staged_recordings(&self) -> io::Result<Vec<(MadeFor, PathBuf)>> {
+        let mut staged = Vec::new();
+        // Files directly in the practice folder only: imports and edit
+        // outputs stage in subdirectories precisely so this scan never
+        // adopts them.
+        for (practice_id, dir) in folders_in(&self.assets.root().join("audio"))? {
+            for f in wavs_in(&dir)? {
+                staged.push((MadeFor::Practice(practice_id.clone()), f));
+            }
+        }
+        // A technique's imports are directly in its folder, its recordings
+        // in one of their own.
+        for (technique_id, dir) in folders_in(&self.assets.root().join("technique_media"))? {
+            for f in wavs_in(&dir.join(AssetStore::TECHNIQUE_RECORDINGS))? {
+                staged.push((MadeFor::Technique(technique_id.clone()), f));
+            }
+        }
+        // Oldest first (names start with a ULID, which sorts by time): two
+        // takes that crashed into the same empty lane left it to the
+        // directory's order which filled it, and the later take could take
+        // the earlier's place.
+        staged.sort_by(|(_, a), (_, b)| {
+            let (a, b) = (file_name(a), file_name(b));
+            a.encode_utf16().cmp(b.encode_utf16())
+        });
+        Ok(staged)
     }
 
     /// Adds [f] to the pooled staging paths when a non-empty pool file of
@@ -1252,8 +1241,8 @@ impl Persistence {
         }
     }
 
-    /// Exempts [f] from this boot's staging sweep so the next boot's
-    /// recovery tries again.
+    /// Exempts [f], [made_for] that, from this boot's staging sweep so the
+    /// next boot's recovery tries again.
     ///
     /// A failed recovery never blocks the other orphans or the launch, but a
     /// failure is an environmental symptom (decode error, disk error, a
@@ -1262,20 +1251,42 @@ impl Persistence {
     /// boot, with staging empty next boot so recovery never retries.
     /// Bounded: a file that has kept failing for over 7 days since its first
     /// failed attempt, and on at least
-    /// [`Persistence::RECOVERY_RETRY_MIN_ATTEMPTS`] boots, goes to the sweep
-    /// after all (the trash then still holds it for 30 days).
-    fn hold_back_for_retry(&self, f: &Path, why: &str) {
-        if still_retrying(f) {
+    /// [`Persistence::RECOVERY_RETRY_MIN_ATTEMPTS`] boots, is given up
+    /// (`give_up`).
+    fn hold_back_for_retry(&self, f: &Path, made_for: &MadeFor, why: &str) {
+        log(&format!("one staged recording failed to recover ({why})"));
+        // One that cannot be moved either is as good where it is.
+        if still_retrying(f) || self.give_up(f, made_for).is_err() {
             lock(&self.recovery_retry_paths).insert(f.to_string_lossy().into_owned());
         }
-        log(&format!(
-            "one staged recording failed to recover ({why}); exempted from this boot's sweep if \
-             it has not kept failing too long"
-        ));
     }
 
-    /// Recovers one staged WAV as a new vocal take of [practice_id].
-    /// [prefetched] is the prefetch and this file's place in it.
+    /// Sets aside for the user ([`Persistence::take_set_aside`]) the
+    /// recording [f], which kept failing to recover: it holds what they sang,
+    /// and another app may read what this one could not. It went to the
+    /// trash, which empties itself, with a line in the log. A take whose
+    /// practice was deleted still does, like every take of it.
+    fn give_up(&self, f: &Path, made_for: &MadeFor) -> Result<(), AttemptError> {
+        let (made_as, title, homeless) = match made_for {
+            MadeFor::Practice(id) => match self.db.find::<PracticeRow>(id)? {
+                Some(row) if row.deleted_at.is_none() => (Recorded::Take, Some(row.title), false),
+                _ => return Ok(()),
+            },
+            MadeFor::Technique(id) => {
+                let row = self.db.find::<TechniqueRow>(id)?;
+                let live = row.as_ref().is_some_and(|t| t.deleted_at.is_none());
+                (Recorded::Example, row.map(|t| t.name), !live)
+            }
+        };
+        let root = self.assets.root();
+        set_aside::set_aside(root, f, made_as, title.as_deref(), homeless)?;
+        log("one staged recording kept failing to recover; set aside for the user");
+        Ok(())
+    }
+
+    /// Recovers one staged WAV as a new vocal take of the practice, or a new
+    /// example of the technique, it was [made_for]. [prefetched] is the
+    /// prefetch and this file's place in it.
     ///
     /// The two non-recovered outcomes are deliberately NOT the same answer:
     /// only [`RecoveryOutcome::Junk`] releases the file to the staging sweep.
@@ -1284,23 +1295,24 @@ impl Persistence {
     /// unreadable-database boot does not look like "this file is not a take"
     /// and trash the only copy of a recording — the very case the retry
     /// hold-back exists for.
-    fn recover_orphan_take(
+    fn recover_orphan(
         &self,
         file: &Path,
-        practice_id: &str,
+        made_for: &MadeFor,
         referenced: &mut HashSet<String>,
         analyze: &WavAnalyzer,
         prefetched: (&StagedHashes<'_>, usize),
     ) -> Result<RecoveryOutcome, AttemptError> {
-        let path = file.to_string_lossy().into_owned();
         // Only what the recording engine writes is a candidate: a
         // canonical-header MONO WAV — 32-bit float today, 16-bit PCM from
         // pre-float versions — with a non-empty payload. Imports and edit
         // outputs can have that shape, so they stage one level down
-        // (`imports/`, `edits/`), which the scan above never enters:
+        // (`imports/`, `edits/`; a technique's, one level up), which the scan
+        // above never enters:
         // misreviving one as a "take" would be worse than sweeping it. An
         // empty payload (killed before the first ~1 s header patch) carries
-        // no audio worth keeping.
+        // no audio worth keeping, unless the audio is there and only the
+        // header does not say so.
         //
         // An UNREADABLE file is not junk. `probe_wav` answers None only for
         // shape (too short / wrong layout / not PCM / gone) and FAILS on any
@@ -1310,6 +1322,7 @@ impl Persistence {
         // happened would sweep the only copy of a crashed take into the
         // trash, where the 30-day prune eventually deletes it — and no later
         // boot rescans the trash.
+        restamp_lost_header(file)?;
         if !is_recorder_shaped(probe_wav(file)?) {
             return Ok(RecoveryOutcome::Junk);
         }
@@ -1347,6 +1360,93 @@ impl Persistence {
             return Ok(RecoveryOutcome::Junk);
         }
 
+        let outcome = match made_for {
+            MadeFor::Practice(id) => self.attach_take(file, id, analyze)?,
+            MadeFor::Technique(id) => self.attach_example(file, id)?,
+        };
+        if outcome != RecoveryOutcome::Recovered {
+            return Ok(outcome);
+        }
+
+        // These bytes are now referenced by a committed row, so the SAME BOOT
+        // must treat a second file carrying them as an already-saved
+        // leftover — the set was read once before the scan and would
+        // otherwise still say "never saved". Two byte-identical staging WAVs
+        // (two silent takes of equal length, or the same file left in two
+        // practice folders) each became their own "(recovered)" take. Only
+        // the next boot's re-read closed it.
+        referenced.insert(hash);
+
+        // The bytes are pooled and the rows are committed: the staging copy
+        // is now an ordinary leftover. Delete it here; if the delete fails
+        // the sweep (this boot) or the referenced-hash skip (next boot)
+        // covers it.
+        if fs::remove_file(file).is_err() {
+            log(
+                "recovered take staging copy not deleted (FileSystemException); the sweep covers \
+                 it",
+            );
+        }
+        Ok(RecoveryOutcome::Recovered)
+    }
+
+    /// Saves the staged example [file] into the technique [technique_id], as
+    /// one more recording at the end of its examples. One whose technique is
+    /// gone, or was never saved, is set aside for the user: unlike a take's
+    /// practice, whose delete says it takes its takes with it, nothing told
+    /// them this recording would go.
+    ///
+    /// Not analyzed first, as a take is for its waveform: an example's is
+    /// read when its page shows it, and a file that got here is one the
+    /// recorder wrote.
+    fn attach_example(
+        &self,
+        file: &Path,
+        technique_id: &str,
+    ) -> Result<RecoveryOutcome, AttemptError> {
+        // Its own query first, for what `attach_take` says of a practice.
+        let row = self.db.find::<TechniqueRow>(technique_id)?;
+        if !row.as_ref().is_some_and(|t| t.deleted_at.is_none()) {
+            let name = row.as_ref().map(|t| t.name.as_str());
+            let root = self.assets.root();
+            set_aside::set_aside(root, file, Recorded::Example, name, true)?;
+            return Ok(RecoveryOutcome::SetAside);
+        }
+        let Ok(loaded) = self.tech_repo.load_technique(technique_id) else {
+            return Ok(RecoveryOutcome::Failed);
+        };
+        let mut media = loaded.aggregate.media.clone();
+        let number = next_recording_number(media.iter().map(|m| &m.label));
+        media.push(TechniqueMedia {
+            id: new_id(),
+            path: file.to_string_lossy().into_owned(),
+            kind: TechniqueMediaKind::Audio,
+            label: format!("Recording {number} (recovered)"),
+            added_at: DateTime::now(),
+        });
+        let saved = self.tech_repo.save_technique_with_base(
+            &Technique {
+                media,
+                ..loaded.aggregate.clone()
+            },
+            &loaded.base_hashes,
+        );
+        Ok(if saved.is_ok() {
+            RecoveryOutcome::Recovered
+        } else {
+            RecoveryOutcome::Failed
+        })
+    }
+
+    /// Saves the staged take [file] into the practice [practice_id], where
+    /// its name says it was recorded.
+    fn attach_take(
+        &self,
+        file: &Path,
+        practice_id: &str,
+        analyze: &WavAnalyzer,
+    ) -> Result<RecoveryOutcome, AttemptError> {
+        let path = file.to_string_lossy().into_owned();
         // The practice must still exist and be live (tombstones filtered);
         // an underivable id lands here too and the file is swept. Asked as
         // its own query first BECAUSE the repository's get collapses "gone"
@@ -1474,30 +1574,11 @@ impl Persistence {
             },
             &loaded.base_hashes,
         );
-        if saved.is_err() {
-            return Ok(RecoveryOutcome::Failed);
-        }
-
-        // These bytes are now referenced by a committed clip row, so the SAME
-        // BOOT must treat a second file carrying them as an already-saved
-        // leftover — the set was read once before the scan and would
-        // otherwise still say "never saved". Two byte-identical staging WAVs
-        // (two silent takes of equal length, or the same file left in two
-        // practice folders) each became their own "(recovered)" take. Only
-        // the next boot's re-read closed it.
-        referenced.insert(hash);
-
-        // The bytes are pooled and the rows are committed: the staging copy
-        // is now an ordinary leftover. Delete it here; if the delete fails
-        // the sweep (this boot) or the referenced-hash skip (next boot)
-        // covers it.
-        if fs::remove_file(file).is_err() {
-            log(
-                "recovered take staging copy not deleted (FileSystemException); the sweep covers \
-                 it",
-            );
-        }
-        Ok(RecoveryOutcome::Recovered)
+        Ok(if saved.is_ok() {
+            RecoveryOutcome::Recovered
+        } else {
+            RecoveryOutcome::Failed
+        })
     }
 
     /// Whether a LIVE (non-tombstoned) practice row with [id] exists. Fails
@@ -1553,13 +1634,38 @@ impl Persistence {
     }
 }
 
+/// The folders directly in [dir], each with its name (an id); none when
+/// there is no [dir].
+fn folders_in(dir: &Path) -> io::Result<Vec<(String, PathBuf)>> {
+    Ok(entries_of(dir)?
+        .into_iter()
+        .filter(|entry| entry.is_dir())
+        .map(|entry| (file_name(&entry), entry))
+        .collect())
+}
+
+/// The WAV files directly in [dir]; none when there is no [dir].
+fn wavs_in(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let is_wav = |f: &PathBuf| {
+        f.is_file() && dart_path::extension(&f.to_string_lossy()).to_lowercase() == ".wav"
+    };
+    Ok(entries_of(dir)?.into_iter().filter(is_wav).collect())
+}
+
+fn entries_of(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    fs::read_dir(dir)?.map(|e| Ok(e?.path())).collect()
+}
+
 /// [path]'s last component, as text.
 fn file_name(path: &Path) -> String {
     dart_path::basename(&path.to_string_lossy())
 }
 
 /// The shape the recording engine writes (see
-/// `Persistence::recover_orphan_take`).
+/// `Persistence::recover_orphan`).
 fn is_recorder_shaped(probe: Option<WavProbe>) -> bool {
     probe.is_some_and(|p| p.is_recorder_shaped())
 }

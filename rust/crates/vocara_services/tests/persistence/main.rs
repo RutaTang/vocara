@@ -5,10 +5,13 @@
 //! `repair_library_saves_test.dart`, the Persistence case of
 //! `database_durability_test.dart`, the compaction half of
 //! `oplog_drain_test.dart`'s query-plan case, and the service-level
-//! assertion of `settings_screen_test.dart`'s Repair-library flow.
+//! assertion of `settings_screen_test.dart`'s Repair-library flow. The
+//! recovery of technique examples (`example_recovery`) has no Dart
+//! counterpart.
 #![cfg(unix)]
 
 mod boot_safety;
+mod example_recovery;
 mod migration_backup;
 mod recording_recovery;
 mod repair;

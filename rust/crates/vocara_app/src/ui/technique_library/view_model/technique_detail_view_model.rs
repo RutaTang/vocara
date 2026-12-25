@@ -8,7 +8,14 @@
 //! in a draft) and only persisted when the form is saved — the same buffered
 //! model as the text fields, so nothing touches the stored technique until
 //! the user explicitly saves. Cancelling discards the draft (and any files
-//! copied for it).
+//! copied or recorded for it).
+//!
+//! An example records straight into the library's folder for its technique,
+//! where boot recovery looks, and stays there until the Save that takes it:
+//! a quit, a crash or a power cut before that Save loses neither the take
+//! being recorded nor one stopped and not saved yet. So an example the user
+//! gives up (Cancel, Remove, a page left) must have its file deleted, or the
+//! next launch brings it back: those deletes hold the quit.
 //!
 //! Implements [`AnalysisSource`] so the same bottom-dock analysis views
 //! (spectrogram / pitch / timbre / vibrato / register / range / dynamics)
@@ -93,7 +100,8 @@
 //!   `is_recording_practice`, `starting_practice`, `can_record_practice`,
 //!   and [`TechniqueDetailViewModel::seek`] for a scrub;
 //! - `recording_notice` is a one-shot toast: shown, then
-//!   `clear_recording_notice`;
+//!   `clear_recording_notice`; `take_kept_recording` is a recording to tell
+//!   of in a dialog, which offers to show its file;
 //! - `delete` (on [`Answer::Deleted`]`(true)` back to the library);
 //! - the recorder's ticks (above) and remote changes;
 //! - when the page goes: [`TechniqueDetailViewModel::end_edit`] (the form's
@@ -117,7 +125,7 @@ use vocara_model::models::audio_track::{AudioTrack, AudioTrackKind};
 use vocara_model::models::spectrogram::{AnalysisFraming, Spectrogram};
 use vocara_model::models::technique::Technique;
 use vocara_model::models::technique_analysis::TechniqueAnalysis;
-use vocara_model::models::technique_media::TechniqueMedia;
+use vocara_model::models::technique_media::{next_recording_number, TechniqueMedia};
 use vocara_model::models::voice_metrics::{Ltas, RegisterMap, VoiceMetrics, VoiceProfile};
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::dart_num::clamp_i64;
@@ -127,20 +135,21 @@ use vocara_model::util::name::same_name;
 use vocara_model::util::{dart_path, dart_string};
 use vocara_services::app_settings_service::AppSettingsService;
 use vocara_services::audio_exporter::{AudioExporter, PickError};
-use vocara_services::audio_file_service::AudioFileError;
+use vocara_services::audio_file_service::{holds_no_recording, AudioFileError};
 use vocara_services::engine::media::MediaError;
 use vocara_services::graph_audio_playback_service::GraphAudioPlaybackService;
 use vocara_services::media_analysis_service::{MediaAnalyses, MediaAnalysisService};
 use vocara_services::mic_permission;
 use vocara_services::mic_recording_controller::{
-    delete_temp_recording_dir, MicEvent, MicRecorder, MicRecordingController, MicRecordingFailure,
-    MicRecordingOptions, MicRecordingStart, MicRecordingStop, QuitFinalize, RecordingPathStrategy,
+    delete_temp_recording_dir, DestinationError, MicEvent, MicRecorder, MicRecordingController,
+    MicRecordingFailure, MicRecordingOptions, MicRecordingStart, MicRecordingStop, QuitFinalize,
+    RecordingPathStrategy,
 };
 use vocara_services::monitor_service::{LiveMonitor, MonitorService};
 use vocara_services::playback_engine::PlaybackEngine;
 use vocara_services::recording_finalizer::{Finalizer, RecordingFinalizer};
 use vocara_services::technique_media_service::TechniqueMediaFiles;
-use vocara_store::db::AssetStore;
+use vocara_store::db::{durable_fs, AssetStore};
 use vocara_store::repositories::TechniqueRepository;
 use vocara_store::sync::sync_engine::RemoteApplied;
 use vocara_store::sync::sync_hashes::Loaded;
@@ -491,8 +500,15 @@ pub struct TechniqueDetailViewModel {
     practice_starting: bool,
 
     // --- Record a persisted example clip --------------------------------------
-    example_temp_path: Option<String>,
+    /// The example recording no draft holds yet: being recorded, or stopped
+    /// on a disk error and being read. Its file goes with the page.
+    example_path: Option<String>,
     saving_example: bool,
+
+    /// A recording kept in the library's folder that could not be staged, for
+    /// the view to tell the user of once
+    /// ([`take_kept_recording`](Self::take_kept_recording)).
+    kept_recording: Option<String>,
 
     // --- AnalysisSource --------------------------------------------------------
     /// The shared playhead (subject-local).
@@ -562,15 +578,15 @@ fn file_exists(path: &str) -> bool {
     Path::new(path).is_file()
 }
 
-/// "Recording N" with a bounded N, so an absurd caption typed by hand can't
-/// overflow the numbering (the same guard "Take N" numbering carries):
-/// `^Recording (\d{1,9})$`.
-fn recording_number(label: &str) -> Option<u64> {
-    let digits = label.strip_prefix("Recording ")?;
-    if digits.is_empty() || digits.len() > 9 || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    digits.parse().ok()
+/// What a dirty stop left of the example it recorded.
+enum Partial {
+    /// It can be read: its analysis.
+    Readable(TechniqueAnalysis),
+    /// It holds a recording that could not be read now. Left where it is, for
+    /// boot recovery to try again.
+    Held,
+    /// No recording at all; the file is deleted.
+    Gone,
 }
 
 /// The message the screen toasts for a failed recording start.
@@ -698,7 +714,8 @@ impl TechniqueDetailViewModel {
             practice_failed: false,
             practice_failed_message: None,
             practice_starting: false,
-            example_temp_path: None,
+            example_path: None,
+            kept_recording: None,
             saving_example: false,
             position: Duration::ZERO,
             analysis_dim: 0,
@@ -873,14 +890,13 @@ impl TechniqueDetailViewModel {
                 return;
             }
             // Stopping only STAGES the clip into the in-memory media draft,
-            // which dies with the exiting process — and the imported file,
-            // referenced by no row, would be swept as an orphan at the next
-            // boot. Commit the captured clip itself so the recording survives
-            // the quit (mirrors the song screen's finalizer, which persists
-            // its take). Held for the quit from the stop on, like `save`'s:
-            // the stop unregisters this finalizer, so a close-button run cut
-            // off mid-stage or mid-commit left the exit request's run nothing
-            // to wait on, and the clip was lost.
+            // which dies with the exiting process, and boot recovery would
+            // bring its file back as a recording the user has to sort out.
+            // Commit the captured clip itself (mirrors the song screen's
+            // finalizer, which persists its take). Held for the quit from the
+            // stop on, like `save`'s: the stop unregisters this finalizer, so
+            // a close-button run cut off mid-stage or mid-commit left the
+            // exit request's run nothing to wait on.
             // Held as `save` holds it, from the stop to the commit's end: the
             // window stays usable while the quit waits, and a Save meanwhile
             // ran a second commit against the same base, while Cancel →
@@ -1334,9 +1350,10 @@ impl TechniqueDetailViewModel {
         self.draft_labels.clear();
     }
 
-    /// Drops the media draft and deletes any files copied for staged
-    /// additions (they were never committed). Called when an edit is
-    /// cancelled. Answers ([`Answer::DraftDiscarded`]) whether it ran: a save
+    /// Drops the media draft and deletes any files copied or recorded for
+    /// staged additions (they were never committed), holding a quit until
+    /// they are gone: boot recovery would bring a recording back. Called when
+    /// an edit is cancelled. Answers ([`Answer::DraftDiscarded`]) whether it ran: a save
     /// in flight holds it off, and the edit must then stay open — closed, the
     /// draft lived on in the read view.
     pub fn discard_media_draft(&mut self) -> Next {
@@ -1363,33 +1380,37 @@ impl TechniqueDetailViewModel {
         // Releasing edit must release the mic: stop and discard any in-flight
         // example recording (otherwise the mic + capture/level timers run on
         // until the route is popped).
+        let keep = Keep::default().with(self.finalizer.begin_hold());
         if self.recorder.is_recording() {
+            let rest_keep = keep.clone();
             self.abort_recorder(
+                keep,
                 &mut next,
                 Box::new(|vm, (), next| {
                     vm.recording_example = false;
-                    vm.example_temp_path = None;
-                    vm.discard_draft_files(next);
+                    vm.example_path = None;
+                    vm.discard_draft_files(rest_keep, next);
                 }),
             );
         } else {
-            self.discard_draft_files(&mut next);
+            self.discard_draft_files(keep, &mut next);
         }
         next
     }
 
-    fn discard_draft_files(&mut self, next: &mut Next) {
+    fn discard_draft_files(&mut self, keep: Keep, next: &mut Next) {
         let reference_before = self.reference_media_id();
         let orphans: VecDeque<TechniqueMedia> = std::mem::take(&mut self.draft_adds).into();
         self.draft_removes.clear();
         self.draft_labels.clear();
-        self.discard_orphans(orphans, reference_before, next);
+        self.discard_orphans(orphans, reference_before, keep, next);
     }
 
     fn discard_orphans(
         &mut self,
         mut orphans: VecDeque<TechniqueMedia>,
         reference_before: Option<String>,
+        keep: Keep,
         next: &mut Next,
     ) {
         let Some(m) = orphans.pop_front() else {
@@ -1403,12 +1424,13 @@ impl TechniqueDetailViewModel {
         // draft already cleared — no notify, the rest of the files left, and
         // Cancel stuck in edit mode behind an unhandled error.
         let work = self.delete_media_logged(m.path);
+        let rest_keep = keep.clone();
         self.spawn(
             next,
             JobKind::DeleteMedia,
-            &Keep::default(),
+            &keep,
             work,
-            move |vm, _, next| vm.discard_orphans(orphans, reference_before, next),
+            move |vm, _, next| vm.discard_orphans(orphans, reference_before, rest_keep, next),
         );
     }
 
@@ -1420,23 +1442,25 @@ impl TechniqueDetailViewModel {
         self.loading_paths.remove(path);
     }
 
-    /// Dart's `await _recorder.abort()`: the take stops at once (the
-    /// controller's abort stops before it awaits anything), its file — the
-    /// take's temp folder, the view model's destination — is discarded on a
-    /// worker, and [then] runs after. A quit waits for the file to go, as
-    /// for a stop's to be kept: left behind, a take thrown away with
-    /// "Discard" read as one the quit had cut short.
-    fn abort_recorder(&mut self, next: &mut Next, then: Then<()>) {
+    /// Dart's `await _recorder.abort()`, for an example: the take stops at
+    /// once (the controller's abort stops before it awaits anything), its
+    /// file is deleted on a worker holding [keep], and [then] runs after. The
+    /// [keep] holds a quit: a take thrown away with "Discard" and left behind
+    /// read as one the quit had cut short.
+    fn abort_recorder(&mut self, keep: Keep, next: &mut Next, then: Then<()>) {
         let stopped = self.recorder.stop();
         match stopped {
             None => then(self, (), next),
-            Some(stopped) => self.spawn(
-                next,
-                JobKind::DeleteTake,
-                &Keep::default().with(self.recorder.begin_stop_finalize()),
-                move || delete_temp_recording_dir(Some(&stopped.path)),
-                move |vm, _, next| then(vm, (), next),
-            ),
+            Some(stopped) => {
+                let work = self.delete_media_logged(stopped.path);
+                self.spawn(
+                    next,
+                    JobKind::DeleteTake,
+                    &keep,
+                    work,
+                    move |vm, _, next| then(vm, (), next),
+                );
+            }
         }
     }
 
@@ -1819,6 +1843,22 @@ impl TechniqueDetailViewModel {
         self.recording_notice = None;
     }
 
+    /// A recording to tell the user of in a dialog, once: kept in the
+    /// library's folder, not staged, because the disk failed under it.
+    pub fn take_kept_recording(&mut self) -> Option<String> {
+        self.kept_recording.take()
+    }
+
+    /// The recordings among the draft's new examples. In the library's folder
+    /// until a Save takes them, so a Save that fails has lost none.
+    pub fn unsaved_recordings(&self) -> Vec<String> {
+        let recorded = |path: &&String| {
+            dart_path::basename(&dart_path::dirname(path)) == AssetStore::TECHNIQUE_RECORDINGS
+        };
+        let added = self.draft_adds.iter().map(|m| &m.path);
+        added.filter(recorded).cloned().collect()
+    }
+
     /// Whether a take (practice or example) is arming or recording: what the
     /// example players must not play into.
     pub fn mic_live(&self) -> bool {
@@ -1855,15 +1895,18 @@ impl TechniqueDetailViewModel {
     /// tap toasted "Couldn't save", a collapsed card armed the take with its
     /// Stop hidden), and a failed start left them looking busy until
     /// something else redrew.
-    fn start_recorder(&mut self, prefix: &str, next: &mut Next, then: Then<MicRecordingStart>) {
+    fn start_recorder(
+        &mut self,
+        destination: RecordingPathStrategy,
+        next: &mut Next,
+        then: Then<MicRecordingStart>,
+    ) {
         // Before the start, not once it resolves: by then capture is running
         // (the start waits for recorded frames), so a clip still playing on
         // speakers was already in the take's opening — longest on a cold
         // engine.
         next.effects.push(Effect::PauseExamples);
-        let pending = self
-            .recorder
-            .begin_start(RecordingPathStrategy::temp_dir(prefix));
+        let pending = self.recorder.begin_start(destination);
         // Listed with the quit registry from the press until the start
         // settles, its landing included. The take lists itself only once it
         // arms, after the permission prompt, the mic's open and its first
@@ -1904,8 +1947,8 @@ impl TechniqueDetailViewModel {
                         type_name: "panic",
                     },
                 };
-                // Thrown rather than answered (the take's temp folder could
-                // not be made, the engine would not open): told nothing, the
+                // Thrown rather than answered (the take's folder could not
+                // be made, the engine would not open): told nothing, the
                 // screen kept showing the start pending, its button disabled.
                 // Said as the failure it is.
                 DiagnosticsLog::instance().log(
@@ -1973,7 +2016,7 @@ impl TechniqueDetailViewModel {
         }
         self.practice_starting = true;
         self.start_recorder(
-            "vocara_practice",
+            RecordingPathStrategy::temp_dir("vocara_practice"),
             &mut next,
             Box::new(|vm, r, next| {
                 vm.practice_starting = false;
@@ -2220,8 +2263,8 @@ impl TechniqueDetailViewModel {
 
     // --- Record a persisted example clip ---------------------------------------------
 
-    /// True while the just-recorded example clip is being imported into the
-    /// draft OR while a recording start is pending (permission/temp-dir
+    /// True while a just-recorded example whose take hit a disk error is
+    /// being read OR while a recording start is pending (permission and file
     /// waits). The screen's save-blocked reads this, so both windows disable
     /// Save: saving during a pending start would close the edit and let the
     /// mic arm in the read view with no stop affordance.
@@ -2253,8 +2296,9 @@ impl TechniqueDetailViewModel {
             next.answers.push(Answer::ExampleStart(None));
             return next;
         }
+        let destination = self.example_destination();
         self.start_recorder(
-            "vocara_example",
+            destination,
             &mut next,
             Box::new(|vm, r, next| {
                 if let Some(failure) = r.failure() {
@@ -2269,7 +2313,7 @@ impl TechniqueDetailViewModel {
                     next.answers.push(Answer::ExampleStart(None));
                     return;
                 };
-                vm.example_temp_path = Some(path.to_string());
+                vm.example_path = Some(path.to_string());
                 vm.recording_example = true;
                 vm.notify();
                 next.answers.push(Answer::ExampleStart(None));
@@ -2278,21 +2322,38 @@ impl TechniqueDetailViewModel {
         next
     }
 
-    /// Stops the example recording and imports it into the sandbox as a
-    /// STAGED example (added to the draft, not persisted until save), then
-    /// deletes the temp. The just-recorded example becomes the selected
-    /// reference so its analysis shows immediately. Answers
-    /// ([`Answer::ExampleStop`]) the staged clip, or `None` when nothing was
-    /// staged (not recording, the take failed, or the draft was abandoned
-    /// mid-import).
+    /// Where an example records: a file of its own in the library's folder
+    /// for the technique, which boot recovery looks through
+    /// (`TechniqueMediaService::new_recording_path`).
+    fn example_destination(&self) -> RecordingPathStrategy {
+        let id = self.technique_id.clone();
+        let media = Arc::clone(&self.media_service);
+        let discard = Arc::clone(&self.media_service);
+        RecordingPathStrategy::new(
+            move || {
+                media.new_recording_path(&id).map_err(|e| match e {
+                    // As itself: `start_recorder` tells a file system failure
+                    // by it.
+                    AudioFileError::Io(e) => Box::new(e) as DestinationError,
+                    e => Box::new(e),
+                })
+            },
+            move |path| discard.delete_media(path).map_err(DestinationError::from),
+        )
+    }
+
+    /// Stops the example recording and STAGES it (added to the draft, not
+    /// persisted until save) where it was recorded. The just-recorded example
+    /// becomes the selected reference so its analysis shows immediately.
+    /// Answers ([`Answer::ExampleStop`]) the staged clip, or `None` when
+    /// nothing was staged (not recording, the take failed, or the draft was
+    /// abandoned while it was read).
     ///
     /// Not quit-guarded past the stop, deliberately: the clip only lands in
-    /// the in-memory draft, so holding the exit for the import would persist
-    /// nothing. The app asks before it quits over the draft, as over any
-    /// unsaved edit, the import still running included (`saving_example`,
-    /// see `ui::Screen::unsaved`). A Save while
-    /// the take records runs this same tail and its commit under the quit
-    /// gate instead (see `save`).
+    /// the in-memory draft, and its file is where boot recovery finds it. The
+    /// app asks before it quits over the draft, as over any unsaved edit (see
+    /// `ui::Screen::unsaved`). A Save while the take records runs this same
+    /// tail and its commit under the quit gate instead (see `save`).
     pub fn stop_example_recording(&mut self) -> Next {
         let mut next = Next::default();
         self.stop_example_recording_into(&mut next, true);
@@ -2323,7 +2384,10 @@ impl TechniqueDetailViewModel {
             stopped,
             Keep::default(),
             next,
-            Box::new(move |_, staged, next| {
+            Box::new(move |vm, staged, next| {
+                if let Some(staged) = &staged {
+                    vm.flush_recording(staged.path.clone(), next);
+                }
                 if answer {
                     next.answers.push(Answer::ExampleStop(staged));
                 }
@@ -2331,9 +2395,24 @@ impl TechniqueDetailViewModel {
         );
     }
 
+    /// Has the drive hold what the recorder wrote to [path], which it never
+    /// flushed: a power cut soon after the stop took the take's last seconds.
+    /// A Save flushes its own copy.
+    fn flush_recording(&mut self, path: String, next: &mut Next) {
+        self.spawn_detached(next, JobKind::FlushRecording, &Keep::default(), move || {
+            let path = Path::new(&path);
+            // Opened, never created: the example may be discarded meanwhile.
+            let file = std::fs::OpenOptions::new().write(true).open(path);
+            let _ = file.and_then(|f| f.sync_all());
+            if let Some(folder) = path.parent() {
+                durable_fs::fsync_dir(folder);
+            }
+        });
+    }
+
     /// The tail of `stop_example_recording` after the hardware [stopped]:
-    /// import the take into the draft (see there). Split out so `save` can
-    /// run it, together with its commit, inside one quit-gate bracket.
+    /// stage the take in the draft (see there). Split out so `save` can run
+    /// it, together with its commit, inside one quit-gate bracket.
     fn stage_stopped_example(
         &mut self,
         stopped: Option<MicRecordingStop>,
@@ -2350,7 +2429,7 @@ impl TechniqueDetailViewModel {
         // present it as clean.
         let dropped_frames = stopped.as_ref().map_or(0, |s| s.dropped_frames);
         self.recording_example = false;
-        let Some(path) = self.example_temp_path.clone() else {
+        let Some(path) = self.example_path.clone() else {
             self.notify();
             then(self, None, next);
             return;
@@ -2361,158 +2440,117 @@ impl TechniqueDetailViewModel {
             // instead.
             self.recording_notice = Some(dropped_frames_message(dropped_frames));
         }
+        if recording_clean && file_exists(&path) {
+            let staged = self.stage_recording(path, None);
+            then(self, Some(staged), next);
+            return;
+        }
         self.saving_example = true;
         // Snapshot the draft generation: a Cancel/discard (or dispose) while
-        // the clip is being copied means it must be deleted, not staged into
+        // the take is being read means it must be deleted, not staged into
         // the cleared draft.
         let generation = self.draft_generation;
         self.notify();
-
-        if recording_clean {
-            self.import_take(path, None, generation, keep, next, then);
-            return;
-        }
         // Dirty stop: stage the clip only if the partial WAV is still present
         // and decodable, so no example points at unusable audio. The partial
-        // analysis seeds the reference cache after the import below.
+        // analysis seeds the reference cache as it is staged.
         let analysis = Arc::clone(&self.analysis);
+        let media = Arc::clone(&self.media_service);
         let checked = path.clone();
-        let import_keep = keep.clone();
         self.spawn(
             next,
             JobKind::ValidateExample,
             &keep,
             move || {
-                let partial = if file_exists(&checked) {
-                    analyze_caught(|| analysis.analyze(&checked, None))
-                        .ok()
-                        .flatten()
-                } else {
-                    None
-                };
-                if partial.is_none() {
-                    delete_temp_recording_dir(Some(&checked));
+                if file_exists(&checked) {
+                    if let Ok(Some(read)) = analyze_caught(|| analysis.analyze(&checked, None)) {
+                        return Partial::Readable(read);
+                    }
                 }
-                partial
+                // Not readable now. Deleted only when it is no recording: a
+                // read can fail for reasons that say nothing of the file, as
+                // the song page's stop has it.
+                if holds_no_recording(Path::new(&checked)) {
+                    let _ = media.delete_media(&checked);
+                    Partial::Gone
+                } else {
+                    Partial::Held
+                }
             },
             move |vm, partial, next| {
-                let Some(partial) = partial.ok().flatten() else {
-                    vm.example_temp_path = None;
-                    vm.recording_notice =
-                        Some("Recording failed. The example couldn\u{2019}t be saved.".to_string());
-                    vm.saving_example = false;
+                vm.example_path = None;
+                vm.saving_example = false;
+                if vm.draft_generation != generation || (vm.disposed && !vm.saving) {
+                    // Draft abandoned (Cancel) or view model disposed
+                    // meanwhile: the take goes with it, rather than being
+                    // staged behind the read view.
+                    vm.delete_media_quietly(path, next);
                     vm.busy_ended(next);
                     then(vm, None, next);
                     return;
+                }
+                let staged = match partial {
+                    Ok(Partial::Readable(read)) => {
+                        vm.recording_notice = Some(
+                            "Recording hit a disk error. The example may be incomplete.".into(),
+                        );
+                        Some(vm.stage_recording(path, Some(read)))
+                    }
+                    Ok(Partial::Gone) => {
+                        vm.recording_notice =
+                            Some("Recording failed. The example couldn\u{2019}t be saved.".into());
+                        None
+                    }
+                    Ok(Partial::Held) | Err(_) => {
+                        vm.kept_recording = Some(path);
+                        None
+                    }
                 };
-                vm.recording_notice =
-                    Some("Recording hit a disk error. The example may be incomplete.".to_string());
-                vm.import_take(path, Some(partial), generation, import_keep, next, then);
+                if staged.is_none() {
+                    vm.busy_ended(next);
+                }
+                then(vm, staged, next);
             },
         );
     }
 
-    /// The import half of `stage_stopped_example`.
-    fn import_take(
-        &mut self,
-        path: String,
-        partial: Option<TechniqueAnalysis>,
-        generation: u64,
-        keep: Keep,
-        next: &mut Next,
-        then: Then<Option<TechniqueMedia>>,
-    ) {
-        let media = Arc::clone(&self.media_service);
-        let id = self.technique_id.clone();
-        let source = path;
-        self.spawn(
-            next,
-            JobKind::Import,
-            &keep,
-            move || {
-                let dest = media.import_media(&id, &source);
-                // Import succeeded: the clip lives in the sandbox now, the
-                // temp is a duplicate. (Import failed: the temp WAV is the
-                // ONLY copy of the take, so it must NOT be deleted.)
-                if dest.is_ok() {
-                    delete_temp_recording_dir(Some(&source));
-                }
-                dest.map_err(|_| ())
-            },
-            move |vm, dest, next| {
-                let Ok(Ok(dest)) = dest else {
-                    // Import failed (copy error, disk full): the temp WAV is
-                    // kept on disk for recovery and the failure surfaced.
-                    // Clearing example_temp_path keeps dispose()'s
-                    // abandoned-recording cleanup away from the kept file.
-                    vm.example_temp_path = None;
-                    vm.recording_notice = Some(
-                        "Couldn\u{2019}t save the example recording. The take was kept in a \
-                         temporary folder."
-                            .to_string(),
-                    );
-                    vm.saving_example = false;
-                    vm.busy_ended(next);
-                    then(vm, None, next);
-                    return;
-                };
-                let added = TechniqueMedia {
-                    id: new_id(),
-                    kind: TechniqueMedia::kind_for_path(&dest),
-                    path: dest,
-                    // Captioned now: the file is named by a generated id here
-                    // and by its content hash once pooled, so the uncaptioned
-                    // fallback (the file's basename) would show the user a
-                    // hash.
-                    label: vm.next_recording_label(),
-                    added_at: DateTime::now(),
-                };
-                // Kept set until the file was actually gone (the job deleted
-                // it), so a dispose mid-save still cleaned it up.
-                vm.example_temp_path = None;
-                if vm.draft_generation != generation || vm.disposed {
-                    // Draft abandoned (Cancel) or view model disposed
-                    // mid-save; the copied clip is an orphan — delete it
-                    // rather than staging it behind the read view.
-                    vm.delete_media_quietly(added.path, next);
-                    vm.saving_example = false;
-                    vm.busy_ended(next);
-                    then(vm, None, next);
-                    return;
-                }
-                // A dirty stop already validated the partial take: reuse its
-                // analysis so the reference view doesn't decode the clip a
-                // second time.
-                if let Some(partial) = partial {
-                    vm.ref_cache.insert(added.path.clone(), partial);
-                }
-                vm.draft_adds.push(added.clone());
-                vm.selected_example_id = Some(added.id.clone());
-                // The just-recorded example becomes the reference; drop a
-                // stale practice take that was compared against the previous
-                // reference (matches select_example).
-                vm.reset_to_reference_subject();
-                // Expand the just-recorded example so its analysis shows
-                // immediately.
-                vm.analysis_collapsed = false;
-                vm.saving_example = false;
-                vm.notify();
-                then(vm, Some(added), next);
-            },
-        );
+    /// Adds the recording at [path] to the draft, where it stays until a Save
+    /// takes it. [read] is its analysis, when the stop already made one.
+    fn stage_recording(&mut self, path: String, read: Option<TechniqueAnalysis>) -> TechniqueMedia {
+        let added = TechniqueMedia {
+            id: new_id(),
+            kind: TechniqueMedia::kind_for_path(&path),
+            path,
+            // Captioned now: the file is named by a generated id here and by
+            // its content hash once pooled, so the uncaptioned fallback (the
+            // file's basename) would show the user a hash.
+            label: self.next_recording_label(),
+            added_at: DateTime::now(),
+        };
+        self.example_path = None;
+        // A dirty stop already validated the partial take: reuse its analysis
+        // so the reference view doesn't decode the clip a second time.
+        if let Some(read) = read {
+            self.ref_cache.insert(added.path.clone(), read);
+        }
+        self.draft_adds.push(added.clone());
+        self.selected_example_id = Some(added.id.clone());
+        // The just-recorded example becomes the reference; drop a stale
+        // practice take that was compared against the previous reference
+        // (matches select_example).
+        self.reset_to_reference_subject();
+        // Expand the just-recorded example so its analysis shows immediately.
+        self.analysis_collapsed = false;
+        self.notify();
+        added
     }
 
     /// The caption a just-recorded example is staged under: "Recording N",
     /// one past the highest such caption the technique already shows, so
     /// takes recorded across edit sessions keep counting up.
     fn next_recording_label(&self) -> String {
-        let highest = self
-            .effective_media()
-            .iter()
-            .filter_map(|m| recording_number(dart_string::trim(&m.label)))
-            .max()
-            .unwrap_or(0);
-        format!("Recording {}", highest + 1)
+        let number = next_recording_number(self.effective_media().iter().map(|m| &m.label));
+        format!("Recording {number}")
     }
 
     /// Quit-time commit of the example [staged] by `stop_example_recording`:
@@ -2550,8 +2588,8 @@ impl TechniqueDetailViewModel {
             next,
             Box::new(move |vm, ok, next| {
                 if !ok {
-                    // The clip stays staged; the finalizer has no UI to retry
-                    // from, so the loss risk is at least recorded.
+                    // The clip stays staged, and its file in the library's
+                    // folder: the next launch recovers it.
                     DiagnosticsLog::instance().log("technique", "quit-time example commit failed");
                     then(vm, (), next);
                     return;
@@ -2646,15 +2684,9 @@ impl TechniqueDetailViewModel {
         // keeps this technique's references resident for the life of the
         // process.
         self.ref_cache.dispose();
-        // Clean up any abandoned recording (Stop never pressed before
+        // Clean up an abandoned practice take (Stop never pressed before
         // leaving).
-        for path in [
-            self.practice_temp_path.clone(),
-            self.example_temp_path.clone(),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        if let Some(path) = self.practice_temp_path.clone() {
             self.spawn_detached(
                 &mut next,
                 JobKind::DeleteTake,
@@ -2662,20 +2694,17 @@ impl TechniqueDetailViewModel {
                 move || delete_temp_recording_dir(Some(&path)),
             );
         }
-        // Delete files copied for staged additions that were never committed
-        // — but NEVER while a save is airborne: the commit is persisting rows
-        // for exactly these files, and deleting them here (the route can pop
-        // during the repository wait) would leave committed rows pointing at
-        // nothing. The save's own completion path clears the draft it owns;
-        // if it fails after this dispose, the files leak as orphans —
-        // strictly better than dangling rows.
+        // Delete an abandoned example recording, and the files copied or
+        // recorded for staged additions that were never committed — but NEVER
+        // while a save is airborne: the commit is persisting rows for exactly
+        // these files, and deleting them here (the route can pop during the
+        // repository wait) would leave committed rows pointing at nothing.
+        // The save's own completion path clears the draft it owns; if it
+        // fails after this dispose, boot recovery brings its recordings back.
         if !self.saving {
-            for path in self
-                .draft_adds
-                .iter()
-                .map(|m| m.path.clone())
-                .collect::<Vec<_>>()
-            {
+            let recording = self.example_path.clone();
+            let staged = self.draft_adds.iter().map(|m| m.path.clone());
+            for path in recording.into_iter().chain(staged).collect::<Vec<_>>() {
                 self.delete_media_quietly(path, &mut next);
             }
         }
@@ -2690,16 +2719,17 @@ impl TechniqueDetailViewModel {
         next
     }
 
-    /// Fire-and-forget deletion of an orphaned media copy (Dart's
-    /// `_deleteMediaQuietly`): nothing waits for it, and an IO failure is
-    /// logged, never escapes.
+    /// Deletion of an example file the user gave up (Dart's
+    /// `_deleteMediaQuietly`): nothing on the page waits for it, and an IO
+    /// failure is logged, never escapes. A quit does wait: a recording it cut
+    /// off would come back at the next launch.
     fn delete_media_quietly(&mut self, path: String, next: &mut Next) {
         let work = self.delete_media_logged(path);
-        self.spawn_detached(next, JobKind::DeleteMedia, &Keep::default(), work);
+        let keep = Keep::default().with(self.finalizer.begin_hold());
+        self.spawn_detached(next, JobKind::DeleteMedia, &keep, work);
     }
 
-    /// Deletes an orphaned media copy, logging an IO failure instead of
-    /// throwing it: the file is only ever left for the boot sweep.
+    /// Deletes an example file, logging an IO failure instead of throwing it.
     fn delete_media_logged(&self, path: String) -> impl FnOnce() + Send + 'static {
         let media = Arc::clone(&self.media_service);
         move || {
@@ -2755,14 +2785,14 @@ impl TechniqueDetailViewModel {
             next.answers.push(Answer::Saved(false));
             return next;
         }
-        // Held across the take's import (when there is one), the commit AND
+        // Held across the take's staging (when there is one), the commit AND
         // its cleanup below, not just the repository write: until the
         // successful commit's draft is cleared, a Cancel →
         // discard_media_draft would delete staged files whose rows just
-        // persisted. Holding it from the import on also keeps Cancel and the
+        // persisted. Holding it from the stop on also keeps Cancel and the
         // form frozen while the take is staged — the screen built [edited]
         // from the form before calling, and a Cancel → Discard landing
-        // mid-import used to tear the form down under a save that then
+        // meanwhile used to tear the form down under a save that then
         // committed anyway.
         self.saving = true;
         let end: Then<bool> = Box::new(|vm, ok, next| {
@@ -2782,10 +2812,10 @@ impl TechniqueDetailViewModel {
             self.commit_edit(edited, keep, &mut next, end);
             return next;
         }
-        // stop() unregisters the armed-window quit finalizer, yet the take is
-        // safe only once the commit below lands: until then it is a temp WAV
-        // no boot recovery scans plus an in-memory draft entry. Hold the quit
-        // gate over the import AND the commit (as the song flow does over its
+        // stop() unregisters the armed-window quit finalizer, yet the edit is
+        // saved only once the commit below lands: until then the take is a
+        // file boot recovery would bring back without the caption and text it
+        // was saved with. Hold the quit gate over the stage AND the commit (as the song flow does over its
         // finalize tail), entered synchronously after the stop so nothing
         // separates the two registrations.
         let stopped = self.recorder.stop();
@@ -2824,6 +2854,7 @@ impl TechniqueDetailViewModel {
             .map(|m| m.path.clone())
             .collect();
         let cleanup_keep = keep.clone();
+        let abort_keep = keep.clone();
         self.commit(
             Technique { media, ..edited },
             &keep,
@@ -2870,10 +2901,11 @@ impl TechniqueDetailViewModel {
                 });
                 if vm.recorder.is_recording() && vm.recording_example {
                     vm.abort_recorder(
+                        abort_keep,
                         next,
                         Box::new(move |vm, (), next| {
                             vm.recording_example = false;
-                            vm.example_temp_path = None;
+                            vm.example_path = None;
                             after_abort(vm, (), next);
                         }),
                     );
@@ -3191,8 +3223,7 @@ impl TechniqueDetailViewModel {
             self.forget_path(&m.path);
             self.fix_selection_after_media_change(reference_before.as_deref());
             self.notify();
-            let work = self.delete_media_logged(m.path);
-            self.spawn_detached(&mut next, JobKind::DeleteMedia, &Keep::default(), work);
+            self.delete_media_quietly(m.path, &mut next);
             return next;
         }
         if self

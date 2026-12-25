@@ -28,7 +28,7 @@ use vocara_model::models::technique::Technique;
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::dart_string;
 use vocara_model::util::id::new_id;
-use vocara_model::util::name::{one_line, same_name, NameOrder};
+use vocara_model::util::name::{name_key, one_line, same_name, NameOrder, Search};
 use vocara_services::audio_file_service::AudioFileError;
 use vocara_services::technique_media_service::TechniqueMediaFiles;
 use vocara_store::repositories::TechniqueRepository;
@@ -409,13 +409,13 @@ impl TechniqueLibraryViewModel {
         self.active_tag = tag;
     }
 
-    /// Whether `tag` is the active filter, compared case-insensitively (tags
-    /// are folded by case, so the active value may differ in casing from a
-    /// card's tag string).
+    /// Whether `tag` is the active filter, compared as names are
+    /// ([`name_key`]): the active value may be spelled otherwise than a
+    /// card's tag (its case, an "é" of one character or two).
     pub fn is_tag_active(&self, tag: &str) -> bool {
         match self.active_tag.as_deref() {
             None | Some(UNTAGGED_FILTER) => false,
-            Some(active) => fold(active) == fold(tag),
+            Some(active) => name_key(active) == name_key(tag),
         }
     }
 
@@ -436,13 +436,13 @@ impl TechniqueLibraryViewModel {
     /// on a tie, so it matches most cards whatever order they came in (the
     /// first-seen spelling made it depend on which technique came first).
     pub fn tag_facets(&self) -> Vec<TagFacet> {
-        // Lowercased tag -> its facet's place, and each spelling's count.
+        // A tag's key -> its facet's place, and each spelling's count.
         let mut index: HashMap<String, usize> = HashMap::new();
         let mut facets: Vec<(Vec<(&str, usize)>, usize)> = Vec::new();
         for t in &self.all {
             let mut seen: Vec<String> = Vec::new();
             for tag in &t.tags {
-                let key = fold(tag);
+                let key = name_key(tag);
                 if seen.contains(&key) {
                     continue; // count each technique once per tag
                 }
@@ -481,21 +481,21 @@ impl TechniqueLibraryViewModel {
         self.all.iter().filter(|t| t.tags.is_empty()).count()
     }
 
-    /// Techniques matching the active tag filter and search query.
+    /// Techniques matching the active tag filter and search query
+    /// ([`Search`]: their name, summary, an alias or a tag).
     pub fn filtered(&self) -> Vec<&Technique> {
-        let q = fold(dart_string::trim(&self.query));
-        let active_lower = self.active_tag.as_deref().map(fold);
+        let search = Search::of(&self.query);
+        let active_key = self.active_tag.as_deref().map(name_key);
         let matches_tag = |t: &Technique| match self.active_tag.as_deref() {
             None => true,
             Some(UNTAGGED_FILTER) => t.tags.is_empty(),
-            Some(_) => t.tags.iter().any(|tag| Some(fold(tag)) == active_lower),
+            Some(_) => t.tags.iter().any(|tag| Some(name_key(tag)) == active_key),
         };
         let matches_query = |t: &Technique| {
-            q.is_empty()
-                || fold(&t.name).contains(&q)
-                || fold(&t.summary).contains(&q)
-                || t.aliases.iter().any(|a| fold(a).contains(&q))
-                || t.tags.iter().any(|tag| fold(tag).contains(&q))
+            search.finds(&t.name)
+                || search.finds(&t.summary)
+                || t.aliases.iter().any(|a| search.finds(a))
+                || t.tags.iter().any(|tag| search.finds(tag))
         };
         self.all
             .iter()
@@ -625,7 +625,7 @@ impl TechniqueLibraryViewModel {
 
     /// Drops an active filter that can no longer match after edits/deletes,
     /// so we never get stuck on an empty grid with the filter gone from the
-    /// list. Covers both a tag that no longer exists (case-insensitive) and
+    /// list. Covers both a tag that no longer exists (in any spelling) and
     /// the "Untagged" filter once every technique has a tag. Both paths that
     /// can shrink the list run it — a delete prunes the list without a
     /// reload, so deleting the last technique a filter matches would
@@ -638,11 +638,11 @@ impl TechniqueLibraryViewModel {
         let stale = if active == UNTAGGED_FILTER {
             self.all.iter().all(|t| !t.tags.is_empty())
         } else {
-            let active_lower = fold(active);
+            let active_key = name_key(active);
             !self
                 .all
                 .iter()
-                .any(|t| t.tags.iter().any(|tag| fold(tag) == active_lower))
+                .any(|t| t.tags.iter().any(|tag| name_key(tag) == active_key))
         };
         if stale {
             self.active_tag = None;
@@ -653,12 +653,6 @@ impl TechniqueLibraryViewModel {
     pub fn dispose(&mut self) {
         self.disposed = true;
     }
-}
-
-/// Dart's `String.toLowerCase()` (the language-independent Unicode
-/// mapping).
-fn fold(s: &str) -> String {
-    s.to_lowercase()
 }
 
 /// Dart's `String.compareTo`: lexicographic over UTF-16 code units.

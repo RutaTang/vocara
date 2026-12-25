@@ -259,12 +259,9 @@ impl<'a, Message: Clone> TextInput<'a, Message> {
                             .is_multiple_of(2);
 
                     let caret = is_caret_visible.then(|| {
-                        let max_x = state
-                            .value
-                            .raw()
-                            .min_width()
-                            .max(text_bounds.width - caret::MARGIN);
-                        caret::rect(x, 0.0, text_bounds.height, max_x)
+                        let width = state.value.raw().min_width();
+                        let max_x = width.max(text_bounds.width - caret::MARGIN);
+                        caret::rect(x, width, 0.0, text_bounds.height, max_x)
                     });
 
                     (caret, None)
@@ -346,7 +343,11 @@ impl<'a, Message: Clone> TextInput<'a, Message> {
                 renderer,
                 rect + Vector::new(text_bounds.x - offset, text_bounds.y),
                 self.caret_color,
-                if overflows { text_bounds } else { *viewport },
+                if overflows {
+                    caret::clip(text_bounds)
+                } else {
+                    *viewport
+                },
             );
         }
     }

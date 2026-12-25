@@ -3,6 +3,10 @@
 //! keeps a line or paragraph break: a U+2029 passes the text fields' paste
 //! (which drops control characters only), a file name may hold any, and
 //! the text layout split such a name in two wherever it showed it.
+//!
+//! How two names compare ([`name_key`]), stand in a list ([`NameOrder`])
+//! and are found by a search ([`Search`]) are here too, one rule each for
+//! the whole app.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -53,13 +57,28 @@ pub fn is_blank(name: &str) -> bool {
 }
 
 /// Whether `c` shows nothing of its own and changes no word: the text and
-/// emoji presentation selectors, the zero-width space and the word joiner,
-/// which come with pasted text. "Take ❤" with a selector after its heart
-/// was a second name that looked like the first. Not U+200C and U+200D,
-/// the zero-width non-joiner and joiner: one changes how a Persian word is
-/// spelled, the other makes one emoji of several.
+/// emoji presentation selectors, the zero-width space, the word joiner, the
+/// soft hyphen (a hyphen only where a line breaks at it) and the marks of a
+/// text's direction (U+200E, U+200F and U+061C, the embeddings and the
+/// isolates), which come with pasted text. "Take ❤" with a selector after its heart was a second name
+/// that looked like the first. Not U+200C and U+200D, the zero-width
+/// non-joiner and joiner: one changes how a Persian word is spelled, the
+/// other makes one emoji of several. Nor the overrides U+202D and U+202E,
+/// which show the letters after them in another order.
 fn is_unseen(c: char) -> bool {
-    matches!(c, '\u{FE0E}' | '\u{FE0F}' | '\u{200B}' | '\u{2060}')
+    matches!(
+        c,
+        '\u{FE0E}'
+            | '\u{FE0F}'
+            | '\u{200B}'
+            | '\u{2060}'
+            | '\u{AD}'
+            | '\u{61C}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{202A}'..='\u{202C}'
+            | '\u{2066}'..='\u{2069}'
+    )
 }
 
 /// `text` with its case folded, by Unicode's full case folding: "Straße"
@@ -168,14 +187,7 @@ impl NameOrder {
             reads.extend(digits.take().map(number));
             match c {
                 ' ' => reads.push(Reads::Space),
-                // The letters no decomposition gives their base for.
-                'ı' => reads.push(Reads::Letter('i')),
-                'ø' => reads.push(Reads::Letter('o')),
-                'ł' => reads.push(Reads::Letter('l')),
-                'đ' => reads.push(Reads::Letter('d')),
-                'æ' => reads.extend(['a', 'e'].map(Reads::Letter)),
-                'œ' => reads.extend(['o', 'e'].map(Reads::Letter)),
-                c if c.is_alphanumeric() => reads.push(Reads::Letter(c)),
+                c if c.is_alphanumeric() => reads.extend(plain_letters(c).map(Reads::Letter)),
                 c => reads.push(Reads::Mark(c)),
             }
         }
@@ -185,6 +197,57 @@ impl NameOrder {
             name: name.to_string(),
         }
     }
+}
+
+/// The plain letters `c`, in lower case, is read as, where no decomposition
+/// gives them: `c` itself for every other character.
+fn plain_letters(c: char) -> impl Iterator<Item = char> {
+    let (first, second) = match c {
+        'ı' => ('i', None),
+        'ø' => ('o', None),
+        'ł' => ('l', None),
+        'đ' => ('d', None),
+        'æ' => ('a', Some('e')),
+        'œ' => ('o', Some('e')),
+        c => (c, None),
+    };
+    std::iter::once(first).chain(second)
+}
+
+/// What the user looks for in a list, as typed in its search field: the one
+/// rule for every search in the app. It finds a text that holds it whatever
+/// the case, the accents and the width of either ("emis" finds "Émission",
+/// and "émis" finds "Emission", as a macOS search does), the spaces between
+/// two words, however many, as one. In lower case alone, "emis" found
+/// nothing for "Émission claire".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Search(String);
+
+impl Search {
+    /// The search `query` asks for; its ends are trimmed.
+    pub fn of(query: &str) -> Search {
+        Search(search_key(query))
+    }
+
+    /// Whether `text` holds it. A search for nothing finds everything.
+    pub fn finds(&self, text: &str) -> bool {
+        self.0.is_empty() || search_key(text).contains(&self.0)
+    }
+}
+
+/// What a [`Search`] compares `text` by: its compatibility decomposition
+/// (NFKD: a full-width "Ａ" is "A") without the accents (a Japanese voicing
+/// mark among them: "は" finds "ば" too, and no text is missed), its case
+/// folded ([`fold_case`]), each run of spaces one space, and the letters no
+/// decomposition gives plain ones for as [`plain_letters`] reads them,
+/// which has "KIR" find the Turkish "kır".
+///
+/// Left decomposed: a Korean syllable is its letters, so one typed halfway
+/// ("하") finds the word it is becoming ("한").
+fn search_key(text: &str) -> String {
+    let plain = text.nfkd().filter(|&c| canonical_combining_class(c) == 0);
+    let folded: String = fold_case(plain).chars().flat_map(plain_letters).collect();
+    spaced(&folded)
 }
 
 /// The name of a copy of what is named `source`, beside the names `taken`:
@@ -299,6 +362,12 @@ mod tests {
             ("Lead\u{200B} vox\u{2060}", "Lead vox"),
             ("Lead \u{200B} vox", "Lead vox"),
             ("Cafe\u{200B}\u{301}", "Caf\u{E9}"),
+            ("War\u{AD}mup", "Warmup"),
+            // A text's direction, marked.
+            ("Lead vox\u{200E}", "Lead vox"),
+            ("\u{200F}שיר\u{61C}", "שיר"),
+            ("\u{202A}Lead\u{202C} vox", "Lead vox"),
+            ("\u{2068}Lead vox\u{2069}", "Lead vox"),
         ] {
             assert!(same_name(a, b), "{a:?} and {b:?}");
             assert!(same_name(b, a), "{b:?} and {a:?}");
@@ -316,6 +385,8 @@ mod tests {
             // A non-joiner spells a Persian word, a joiner makes one emoji.
             ("نامه\u{200C}ای", "نامهای"),
             ("👩\u{200D}🎤", "👩🎤"),
+            // An override shows "xov".
+            ("\u{202E}vox", "vox"),
         ] {
             assert!(!same_name(a, b), "{a:?} and {b:?}");
         }
@@ -329,6 +400,7 @@ mod tests {
             "\u{200B}",
             "\u{FE0E}\u{FE0F}\u{2060}",
             " \u{200B} \u{2060}",
+            "\u{200E}\u{200F}\u{AD} \u{2068}\u{2069}",
         ] {
             assert!(is_blank(blank), "{blank:?}");
             assert_eq!(one_line(blank), "", "{blank:?}");
@@ -373,6 +445,63 @@ mod tests {
         sorted.reverse();
         sorted.sort_by_key(|n| NameOrder::of(n));
         assert_eq!(sorted, listed);
+    }
+
+    #[test]
+    fn a_search_finds_a_text_whatever_its_case_accents_and_width() {
+        for (query, text) in [
+            // Accents, on either side, composed or not.
+            ("emis", "Émission claire"),
+            ("émis", "E\u{301}mission claire"),
+            ("Émis", "emission"),
+            ("cafe\u{301}", "CAF\u{C9}"),
+            ("tieng viet", "Tiếng Việt"),
+            // Letters no decomposition gives plain ones for.
+            ("smorrebrod", "Smørrebrød"),
+            ("oeuvre", "Œuvre"),
+            ("ŒUVRE", "oeuvre"),
+            ("strasse", "Straße"),
+            ("οδοσ", "ΟΔΟΣ"),
+            // Spaces: the query's ends, and any number of any between words.
+            ("  belt mix ", "High belt\u{A0}\u{3000} mixed"),
+            ("belt   mix", "belt mix"),
+            ("belt\u{200B} mix", "belt mix"),
+            // Width.
+            ("aria 2", "Ａｒｉａ\u{3000}２"),
+            ("ガム", "ｶﾞﾑ"),
+            // Turkish, in either case.
+            ("kır", "KIR"),
+            ("KIR", "kır"),
+            ("istanbul", "İSTANBUL"),
+            ("İ", "istanbul"),
+            ("ışık", "Işık"),
+            ("isik", "ışık"),
+            // Chinese and Japanese, and Korean composed, decomposed and
+            // half typed.
+            ("歌", "情歌气声"),
+            ("ば", "は\u{3099}っせい"),
+            ("발성", "흉성 발성 연습"),
+            ("\u{1107}\u{1161}\u{11AF}", "발성"),
+            ("바", "발성"),
+            ("ㅂ", "발성"),
+            // Nothing, or nothing that shows: everything.
+            ("", "Belt"),
+            (" \u{3000}\u{200B}", "Belt"),
+            ("", ""),
+        ] {
+            assert!(Search::of(query).finds(text), "{query:?} in {text:?}");
+        }
+        for (query, text) in [
+            ("emits", "Émission"),
+            ("beltmix", "belt mix"),
+            ("belt mix", "beltmix"),
+            ("歌情", "情歌"),
+            // Another syllable, not one half typed.
+            ("발", "바람"),
+            ("belt", ""),
+        ] {
+            assert!(!Search::of(query).finds(text), "{query:?} in {text:?}");
+        }
     }
 
     #[test]

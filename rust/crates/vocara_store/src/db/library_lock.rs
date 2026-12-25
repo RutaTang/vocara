@@ -24,7 +24,18 @@ pub trait LibraryGuard: Send + Sync {
     /// one in this process hands the library back to shared, so it stays
     /// guarded.
     fn release_exclusive(&self);
+
+    /// [`LibraryGuard::try_exclusive`] for a boot, which goes no further
+    /// without it: a refused one leaves this process holding nothing.
+    fn claim_boot(&self) -> Result<(), HeldBy> {
+        self.try_exclusive().then_some(()).ok_or(HeldBy(None))
+    }
 }
+
+/// The process that holds a library another one was refused, when the system
+/// says which.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldBy(pub Option<u32>);
 
 /// A guard that answers [`LibraryGuard::try_exclusive`] with a fixed value,
 /// always, and holds no lock: for stores no other process can share (in
@@ -82,9 +93,11 @@ impl LibraryGuard for FixedGuard {
 ///    cannot see, and they trashed the take it was recording;
 ///  * Repair library tries the same upgrade and reclaims nothing without it.
 ///
-/// An instance that started second keeps its shared hold, so it still
-/// guards the library after the first one quits: a third launch then cannot
-/// own it either.
+/// A launch that cannot become the owner opens nothing: it lets its hold go
+/// ([`LibraryGuard::claim_boot`]) and tells the user that Vocara is already
+/// open. Releases before that rule opened alongside the first one, without
+/// recovery or sweeps, and one may still run beside this one: it keeps its
+/// shared hold, so it still guards the library after the first one quits.
 ///
 /// The lock is a POSIX record lock (`fcntl` `F_SETLK`, the primitive Dart's
 /// `RandomAccessFile.lock` uses, so a Flutter build and this one exclude
@@ -306,6 +319,38 @@ impl LibraryLock {
         }
     }
 
+    /// [`LibraryGuard::claim_boot`], asking again every [poll] for [wait]:
+    /// the other Vocara may be the one just quit, on its way out. Holds
+    /// nothing in between, or two launches waiting for it would refuse each
+    /// other; and nothing once refused, or the window saying so would keep
+    /// the library from the next launch.
+    pub fn claim_boot_within(&self, wait: Duration, poll: Duration) -> Result<(), HeldBy> {
+        let last = Instant::now() + wait;
+        loop {
+            if self.try_exclusive() {
+                return Ok(());
+            }
+            self.leave();
+            if Instant::now() >= last {
+                return Err(self.holder());
+            }
+            std::thread::sleep(poll);
+        }
+    }
+
+    /// Lets go of the shared hold: this process opened nothing.
+    fn leave(&self) {
+        let mut s = self.state.lock();
+        if s.shared && s.exclusive_holds == 0 {
+            s.shared = !self.lock(&mut s, LockMode::Unlock, LIBRARY_BYTE);
+        }
+    }
+
+    /// The process whose hold keeps this one from taking the library.
+    fn holder(&self) -> HeldBy {
+        HeldBy(self.file.as_ref().and_then(record_lock_holder))
+    }
+
     /// The lock file this guard holds.
     pub fn path(&self) -> &Path {
         &self.path
@@ -421,6 +466,10 @@ impl LibraryGuard for LibraryLock {
         // downgrade cannot conflict with anything.
         s.shared = self.lock(&mut s, LockMode::Shared, LIBRARY_BYTE);
     }
+
+    fn claim_boot(&self) -> Result<(), HeldBy> {
+        self.claim_boot_within(Self::DEFAULT_WAIT, Self::DEFAULT_POLL)
+    }
 }
 
 /// What [`hold_for_move`] found.
@@ -487,8 +536,22 @@ fn log_unsupported(e: &io::Error) {
 #[cfg(unix)]
 fn record_lock(file: &File, mode: LockMode, byte: i64) -> io::Result<()> {
     use std::os::fd::AsRawFd;
+    let fl = lock_request(mode, byte);
+    // SAFETY: `file` owns an open descriptor for the whole call, and `fl` is
+    // a valid, initialized `flock` that outlives it.
+    let r = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &fl) };
+    if r == -1 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// The `flock` that asks for [mode] on the single byte [byte].
+#[cfg(unix)]
+fn lock_request(mode: LockMode, byte: i64) -> libc::flock {
     // SAFETY: `flock` is a plain C struct of integers, for which all-zero is
-    // a valid value; every field the call reads is set below.
+    // a valid value; every field the calls read is set below.
     let mut fl: libc::flock = unsafe { std::mem::zeroed() };
     fl.l_type = match mode {
         LockMode::Shared => libc::F_RDLCK,
@@ -498,14 +561,25 @@ fn record_lock(file: &File, mode: LockMode, byte: i64) -> io::Result<()> {
     fl.l_whence = libc::SEEK_SET as _;
     fl.l_start = byte as libc::off_t;
     fl.l_len = 1;
+    fl
+}
+
+/// A process holding the library byte of [file] in any way (`F_GETLK` asked
+/// for an exclusive lock), or None when none does.
+#[cfg(unix)]
+fn record_lock_holder(file: &File) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    let mut fl = lock_request(LockMode::Exclusive, LIBRARY_BYTE);
     // SAFETY: `file` owns an open descriptor for the whole call, and `fl` is
     // a valid, initialized `flock` that outlives it.
-    let r = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &fl) };
-    if r == -1 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    let r = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut fl) };
+    let held = r != -1 && i64::from(fl.l_type) != i64::from(libc::F_UNLCK);
+    held.then(|| u32::try_from(fl.l_pid).ok())?
+}
+
+#[cfg(not(unix))]
+fn record_lock_holder(_file: &File) -> Option<u32> {
+    None
 }
 
 /// No record locks off Unix: the guard stands down (see

@@ -149,6 +149,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",
     # The sheets' completion handlers (file_panels.rs).
     "block2",
+    # An app by its process id (other_instance.rs).
+    "libc",
     "NSApplication",
     "NSEvent",
     # NSEvent's key-event constructor (the menu's edit target).

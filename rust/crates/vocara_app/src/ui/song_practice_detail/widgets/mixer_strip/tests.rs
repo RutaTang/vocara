@@ -268,6 +268,39 @@ fn the_effects_engine_adds_the_mic_strip_the_buses_and_plus_bus() {
     assert!(text_at(&mut ui, ADD_BUS_LABEL, 0).is_some());
 }
 
+// An empty song's desk had two dividers side by side, the takes' group
+// between them empty.
+#[test]
+fn one_divider_stands_between_two_groups_whichever_are_there() {
+    use crate::ui::song_practice_detail::widgets::live_ui::LiveUi;
+    let takes = takes(1..3);
+    let buses = vec![fx_bus("b1", "Verb"), fx_bus("b2", "Echo")];
+    let size = Size::new(1400.0, 400.0);
+    let rgba = |color: Color| color.into_rgba8();
+    let dividers = |tracks: &[Arc<AudioTrack>], buses: &[Arc<FxBus>]| {
+        let frame = LiveUi::new(size).snapshot(desk(tracks, buses, true).view());
+        // A 1 px line of the divider's colour on the desk, down the strips'
+        // whole height.
+        (1..size.width as usize - 1)
+            .filter(|&x| {
+                [40, 150, 300, 370].iter().all(|&y| {
+                    frame.pixel(x, y) == rgba(Studio::BORDER)
+                        && frame.pixel(x - 1, y) == rgba(DESK)
+                        && frame.pixel(x + 1, y) == rgba(DESK)
+                })
+            })
+            .count()
+    };
+    assert_eq!(
+        dividers(&takes, &buses),
+        3,
+        "input | takes | buses | master"
+    );
+    assert_eq!(dividers(&takes, &[]), 2, "input | takes | master");
+    assert_eq!(dividers(&[], &buses), 2, "input | buses | master");
+    assert_eq!(dividers(&[], &[]), 1, "input | master");
+}
+
 // ------------------------------------------------------------ the faders
 
 fn one_take() -> Vec<Arc<AudioTrack>> {
@@ -467,14 +500,14 @@ fn a_press_on_the_cap_holds_it_where_it_was_grabbed() {
 
 #[test]
 fn a_double_click_resets_a_fader_to_0_db() {
-    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick, unhurried_tick};
     let tracks = take_at(0.5);
     let mut ui = simulator(STRIP, desk(&tracks, &[], false).view());
     let fader = bus_fader(&mut ui, 0, &strip_db(0.5));
     ui.point_at(on_column(fader, vertical_fader_y(0.5, fader.height)));
-    // At successive ticks of the clock the fader times its clicks by.
+    // 400 ms apart on the clock the fader times its clicks by.
     let _ = handled_at(tick(), || ui.simulate([press(), release()]));
-    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+    let _ = handled_at(unhurried_tick(), || ui.simulate([press(), release()]));
     let messages: Vec<_> = ui.into_messages().collect();
     assert_eq!(
         messages,
@@ -1590,7 +1623,7 @@ fn the_monitor_knob_sets_how_loud_you_hear_yourself() {
 // pan knob re-centers and the faders go back to 0 dB.
 #[test]
 fn a_double_click_puts_the_monitor_knob_back_off() {
-    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
+    use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick, unhurried_tick};
     let mic = MicInput {
         monitor_gain: 0.5,
         ..MicInput::default()
@@ -1610,7 +1643,7 @@ fn a_double_click_puts_the_monitor_knob_back_off() {
     let mut ui = simulator(STRIP, view().view());
     ui.point_at(at);
     let _ = handled_at(tick(), || ui.simulate([press(), release()]));
-    let _ = handled_at(tick(), || ui.simulate([press(), release()]));
+    let _ = handled_at(unhurried_tick(), || ui.simulate([press(), release()]));
     let messages: Vec<_> = ui.into_messages().collect();
     assert_eq!(
         messages,
