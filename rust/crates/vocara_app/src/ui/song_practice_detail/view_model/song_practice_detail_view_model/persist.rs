@@ -833,6 +833,10 @@ impl SongPracticeDetailViewModel {
             Some(held) => reloaded.aggregate.sharing(held),
         };
         self.c.set_practice(next);
+        // A lane that goes here was not deleted: it is a new one that was
+        // never stored. With the take beside it selected, a REC still
+        // starting recorded into that take instead of making its own.
+        self.c.beside_the_gone.clear();
         self.c.row_base = self.c.practice.clone();
         self.c.base_hashes = reloaded.base_hashes;
         // This screen's timeline, grown to what the disk holds: the stored

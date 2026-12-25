@@ -132,7 +132,7 @@ fn a_time_off_the_whole_second_is_titled_to_the_tenth() {
     let editor = NoteEditor::new(Some(&whole), ms(0), None, normalize);
     assert_eq!(editor.title(), "Note at 0:23");
     let range = NoteEditor::new(None, ms(12_000), Some(ms(20_450)), normalize);
-    assert_eq!(range.title(), "Note across 0:12 \u{2013} 0:20.4");
+    assert_eq!(range.title(), "Note across 0:12.0 \u{2013} 0:20.4");
 }
 
 #[test]

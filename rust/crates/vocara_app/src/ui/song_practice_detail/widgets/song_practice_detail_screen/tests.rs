@@ -2676,7 +2676,7 @@ fn a_drop_beside_the_original_alone_becomes_the_accompaniment() {
     assert!(h.shows(&filled.display_name) && !h.shows("The song"));
     assert_ne!(
         h.screen.snack(),
-        Some(backing_set_toast("Original").as_str())
+        Some(backing_set_toast("original").as_str())
     );
 
     // Not imported, the lane stays on the Original.
@@ -2694,7 +2694,7 @@ fn a_drop_beside_the_original_alone_becomes_the_accompaniment() {
     assert!(h.vm().mixer().play_reference());
     assert_eq!(
         h.screen.snack(),
-        Some(backing_set_toast("Original").as_str())
+        Some(backing_set_toast("original").as_str())
     );
 }
 
