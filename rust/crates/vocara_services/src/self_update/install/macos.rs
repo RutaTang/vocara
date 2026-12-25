@@ -159,7 +159,8 @@ fn bundle_short_version(app: &Path) -> Result<String, String> {
 /// process exits ([`start_swap`]). Returns as soon as the helper runs; the
 /// app then quits, or calls it off. Blocking.
 pub fn install_dmg(request: &InstallRequest<'_>) -> Result<CallOff, String> {
-    let target = installed_bundle()
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let target = installed_bundle_of(&exe)
         .ok_or("Vocara is not running from an installed app, so it can\u{2019}t update itself")?;
     // Re-checked, not taken from the pre-download answer: an install that
     // cannot complete must fail HERE, while Vocara still runs to say so.
@@ -189,6 +190,7 @@ pub fn install_dmg(request: &InstallRequest<'_>) -> Result<CallOff, String> {
                 staged_app: &staged_app,
                 staging: &staging,
                 target: &target,
+                exe: &exe,
                 updates: request.updates_dir,
                 opener: Path::new(OPENER),
                 copier: Path::new(COPIER),
