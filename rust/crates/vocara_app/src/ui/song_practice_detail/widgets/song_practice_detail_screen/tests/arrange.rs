@@ -3,6 +3,7 @@
 //! colours, and what a lane's menu calls the take.
 
 use super::*;
+use crate::ui::song_practice_detail::view_model::analysis_cache::AnalysisLane;
 use crate::ui::song_practice_detail::widgets::left_panel;
 use crate::ui::song_practice_detail::widgets::track_context_menu::{DELETE_NOTE, EDIT_NOTE};
 
@@ -1921,4 +1922,99 @@ fn the_inspector_shows_a_scroll_bar_at_rest_wherever_it_cuts_its_content() {
     }
     assert_eq!(bars(&mut h, 900.0), (false, true), "the list's alone");
     assert_eq!(bars(&mut h, 1200.0), (false, false), "all of it in sight");
+}
+
+/// A page of a take `secs` long, its `lane` alone folded out under it.
+fn marker_lane_of(secs: i64, lane: AnalysisLane) -> Harness {
+    let mut t1 = take("t1", "Take 1");
+    t1.clips[0].duration_ms = secs * 1000;
+    let mut song = practice(vec![t1]);
+    song.timeline_duration_ms = secs * 1000;
+    let mut h = Harness::open(Setup {
+        practice: song,
+        ..Setup::default()
+    });
+    h.send(Message::Row {
+        track_id: "t1".into(),
+        message: track_row::Message::ToggleExpand,
+    });
+    let shown = h.vm().analysis().lanes_for("t1");
+    let (wanted, others): (Vec<_>, Vec<_>) = shown.iter().copied().partition(|l| *l == lane);
+    for l in wanted.is_empty().then_some(lane).into_iter().chain(others) {
+        h.send(Message::Lanes {
+            track_id: "t1".into(),
+            message: analysis_lanes::Message::ToggleLane {
+                track_id: "t1".into(),
+                lane: l,
+            },
+        });
+    }
+    h.settle();
+    h
+}
+
+/// The middle of `lane`, a marker lane alone under its take, down the page:
+/// under the tab bar, whose tab of its name stands left of the side panel's.
+fn lane_y(h: &Harness, lane: AnalysisLane) -> f32 {
+    use analysis_lanes::{LANE_TOOLBAR_HEIGHT, MARKER_LANE_HEIGHT};
+    let label = analysis_lanes::lane_label(lane);
+    let mut named: Vec<_> = (0..)
+        .map_while(|n| h.ui().find(nth(label, n)).ok())
+        .map(|t| t.bounds())
+        .collect();
+    named.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let tab = named.get(1).expect("the lane's header, then its tab");
+    tab.center_y() + (LANE_TOOLBAR_HEIGHT + MARKER_LANE_HEIGHT) / 2.0
+}
+
+// A range starts where it was pressed, so a click whose release came 2 px
+// further along was already one ("Note across 1:30.0 – 1:30.8" in four
+// minutes): up to some pixels it is still a click, on either lane, however
+// long the song and in however many moves the pointer went.
+#[test]
+fn a_click_that_wobbles_marks_a_point_and_a_drag_a_range() {
+    for (lane, secs) in [
+        (AnalysisLane::Notes, 60),
+        (AnalysisLane::Notes, 240),
+        (AnalysisLane::Technique, 60),
+        (AnalysisLane::Technique, 240),
+    ] {
+        let title = |by: i32, step: usize| {
+            let mut h = marker_lane_of(secs, lane);
+            let y = lane_y(&h, lane);
+            let mut events = vec![live_ui::move_to(700.0, y), live_ui::press()];
+            events.extend(
+                (1..=by.abs())
+                    .step_by(step)
+                    .chain([by.abs()])
+                    .map(|i| live_ui::move_to(700.0 + (i * by.signum()) as f32, y)),
+            );
+            events.push(live_ui::release());
+            let messages = LiveUi::new(h.size).run(h.screen.view(), events);
+            h.feed(messages);
+            match lane {
+                AnalysisLane::Notes => h.screen.note_editor().map(|e| e.title().to_string()),
+                _ => h.screen.technique_picker().map(|p| p.title().to_string()),
+            }
+            .expect("the lane's click asks for what to add")
+        };
+        for by in [2, 3, -2, -3] {
+            for step in [1, 10] {
+                let said = title(by, step);
+                assert!(
+                    said.contains(" at "),
+                    "{lane:?}, {secs} s, {by} px in steps of {step}: {said}"
+                );
+            }
+        }
+        for by in [12, -12] {
+            for step in [1, 20] {
+                let said = title(by, step);
+                assert!(
+                    said.contains(" across "),
+                    "{lane:?}, {secs} s, {by} px in steps of {step}: {said}"
+                );
+            }
+        }
+    }
 }

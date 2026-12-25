@@ -233,8 +233,10 @@ pub enum LyricsMode {
     Sync,
 }
 
-/// A note/technique range drag shorter than this (ms) collapses to a point —
-/// so a stray wobble while tapping doesn't create a tiny range.
+/// A note's or technique's range shorter than this (ms) collapses to a point:
+/// it would be too short to see or to aim at. It does not tell a click from a
+/// drag (on a long song a pixel is more than this): the marker lanes do, by
+/// how far the pointer went.
 pub const MIN_MARKER_RANGE_MS: i64 = 120;
 
 /// Orders `start_ms`/`end_ms` and drops a `None` or too-short span to a point
