@@ -91,7 +91,7 @@ fn heard(track: &AudioTrack, root: &Path) -> Vec<u8> {
     })
     .with_finalizer(Arc::new(RecordingFinalizer::for_testing()));
     let said = exporter.export_lane(&clips, "Heard.wav", "take");
-    assert_eq!(said, Some(format!("Exported to {dest}")));
+    assert_eq!(said, Ok(Some(format!("Exported to {dest}"))));
     std::fs::read(&dest).unwrap()
 }
 

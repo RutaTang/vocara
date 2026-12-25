@@ -231,9 +231,15 @@ impl Page {
 
     /// Whether the page, gone from the stack, is kept until the work it
     /// started lands (the song page's view model outlives it while a take,
-    /// a save or a guarded edit is in flight, as Dart's futures did).
+    /// a save or a guarded edit is in flight, as Dart's futures did; any page
+    /// while it exports).
     pub fn lingers(&self) -> bool {
-        matches!(self, Page::Song(s) if s.lingers())
+        match self {
+            Page::Song(s) => s.lingers(),
+            Page::Technique(s) => s.lingers(),
+            Page::Settings(s) => s.lingers(),
+            _ => false,
+        }
     }
 
     /// The page's snack bars, handed over to the app (see

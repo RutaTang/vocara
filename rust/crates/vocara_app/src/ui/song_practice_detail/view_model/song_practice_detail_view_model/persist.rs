@@ -347,8 +347,11 @@ impl SongPracticeDetailViewModel {
             Pending::Resync(then) => self.resynced(then, synced_of(output)),
             Pending::Edit(step) => self.edit_job_done(*step, output),
             Pending::Export => {
-                if let Output::Exported(Some(said)) = output {
-                    self.c.toast(&said);
+                match output {
+                    Output::Exported(Ok(Some(said))) => self.c.toast(&said),
+                    // A copy to a slow drive can fail once the page is closed.
+                    Output::Exported(Err(why)) => self.c.failed(&why),
+                    _ => {}
                 }
             }
             Pending::Techniques(call) => {

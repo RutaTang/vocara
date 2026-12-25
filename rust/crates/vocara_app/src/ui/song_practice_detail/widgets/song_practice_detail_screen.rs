@@ -1108,11 +1108,11 @@ impl Screen for SongPracticeDetailScreen {
         self.on_returned().into_update()
     }
 
-    /// The lyrics editor's text (kept while another tab shows), and the note
-    /// editor's.
+    /// The lyrics editor's text (kept while another tab shows), the note
+    /// editor's, and a backing still being extracted, minutes of work.
     fn unsaved(&self) -> Vec<Unsaved> {
         let lyrics = self.unsaved_lyrics().then(|| Unsaved {
-            what: "the lyrics",
+            what: Some("the lyrics"),
             question: update::discard_lyrics_dialog(),
         });
         let note = self
@@ -1120,14 +1120,23 @@ impl Screen for SongPracticeDetailScreen {
             .as_ref()
             .filter(|(editor, _)| editor.unsaved())
             .map(|(editor, _)| Unsaved {
-                what: "this note",
+                what: Some("this note"),
                 question: editor.discard_dialog(),
             });
-        lyrics.into_iter().chain(note).collect()
+        let extraction = self.vm.separation_to_lose().then(|| Unsaved {
+            what: None,
+            question: update::stop_extracting_dialog(),
+        });
+        lyrics.into_iter().chain(note).chain(extraction).collect()
     }
 
     fn keep_editing(&mut self, _services: &Services) -> Update<Message> {
         self.show_unsaved().into_update()
+    }
+
+    fn discard_unsaved(&mut self, _services: &Services) -> Update<Message> {
+        self.vm.cancel_separation();
+        Update::none()
     }
 
     fn before_quit(&mut self, _services: &Services) -> Update<Message> {

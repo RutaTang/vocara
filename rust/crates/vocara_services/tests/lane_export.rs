@@ -102,7 +102,7 @@ impl Fixture {
     fn export(&self, clips: &[LaneClip]) -> Vec<u8> {
         let dest = self.path("out.wav");
         let said = self.exporter(&dest).export_lane(clips, "Take.wav", "take");
-        assert_eq!(said, Some(format!("Exported to {dest}")));
+        assert_eq!(said, Ok(Some(format!("Exported to {dest}"))));
         fs::read(&dest).expect("the export")
     }
 }
@@ -289,7 +289,7 @@ fn a_compressed_clip_is_decoded_with_the_quit_held() {
             })
     };
     let said = exporter.export_lane(&clips, "Take.wav", "take");
-    assert_eq!(said, Some(format!("Exported to {dest}")));
+    assert_eq!(said, Ok(Some(format!("Exported to {dest}"))));
     assert!(held.load(Ordering::SeqCst));
     assert!(!finalizer.has_active());
     let mut data = floats(960, 1);
@@ -306,7 +306,7 @@ fn what_cannot_be_exported_says_why_and_leaves_no_file() {
         let clips = [good.clone(), other.clone()];
         let said = f.exporter(&dest).export_lane(&clips, "Take.wav", "take");
         assert!(!Path::new(&dest).exists());
-        said.expect("an answer")
+        said.expect_err("a refusal")
     };
     assert_eq!(
         export(&f.clip("b.mp3", 10, b"not audio")),
@@ -335,7 +335,7 @@ fn what_cannot_be_exported_says_why_and_leaves_no_file() {
     let said = f
         .exporter(&clips[1].path)
         .export_lane(&clips, "Take.wav", "take");
-    assert!(said.is_some_and(|s| s.contains("own audio file")));
+    assert!(said.is_err_and(|s| s.contains("own audio file")));
 }
 
 // "Couldn't export the audio to that location" named the location, not what
@@ -350,13 +350,13 @@ fn a_full_disk_is_said_so() {
         .exporter(&f.path("out.wav"))
         .with_copy(|_, _| Err(io::Error::from_raw_os_error(28)));
     let said = single.export(&clip.path, "Take.wav", "take", "audio");
-    assert_eq!(said.as_deref(), Some(full));
+    assert_eq!(said, Err(full.to_string()));
     // The kernel's always-full disk.
     #[cfg(target_os = "linux")]
     {
         let said = f
             .exporter("/dev/full")
             .export_lane(&[clip.clone(), clip], "Take.wav", "take");
-        assert_eq!(said.as_deref(), Some(full));
+        assert_eq!(said, Err(full.to_string()));
     }
 }

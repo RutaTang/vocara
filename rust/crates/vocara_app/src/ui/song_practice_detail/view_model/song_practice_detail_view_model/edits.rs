@@ -21,7 +21,7 @@ use vocara_model::util::dart_path;
 use vocara_model::util::format::format_clock_ms;
 use vocara_model::util::id::new_id;
 use vocara_model::util::name;
-use vocara_services::audio_exporter::AudioExporter;
+use vocara_services::audio_exporter::{AudioExporter, Exported};
 use vocara_services::engine::media::MAX_PLAYBACK_DURATION;
 use vocara_services::lane_export::LaneClip;
 use vocara_services::source_separation_service::SeparationError;
@@ -1359,9 +1359,9 @@ impl SongPracticeDetailViewModel {
         self.c.separation_cell = None;
         self.c.separation_committing = false;
         self.c.notify();
-        // A toast, not a failure that outlives the page: leaving the page (or
-        // the app) is what stops a separation, and there is nothing to say of
-        // it then.
+        // A toast, not a failure that outlives the page: closing the page (or
+        // the app) is what stops a separation, and was asked about first
+        // (`separation_to_lose`).
         if let Some(f) = self.c.end_gate(outcome) {
             self.c.toast(&f.friendly());
         }
@@ -1461,10 +1461,7 @@ impl SongPracticeDetailViewModel {
 
     /// Runs `export`; a cancelled save panel is silent, every other outcome
     /// is said.
-    fn export_job(
-        &mut self,
-        export: impl FnOnce(&AudioExporter) -> Option<String> + Send + 'static,
-    ) {
+    fn export_job(&mut self, export: impl FnOnce(&AudioExporter) -> Exported + Send + 'static) {
         let exporter = Arc::clone(&self.c.exporter);
         self.c.job(JobKind::Export, Pending::Export, move || {
             Output::Exported(export(&exporter))

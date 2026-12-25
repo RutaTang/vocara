@@ -2595,6 +2595,17 @@ pub(super) fn discard_lyrics_dialog() -> ConfirmDialog {
         .destructive(true)
 }
 
+/// Asked before leaving stops a backing's extraction.
+pub(super) fn stop_extracting_dialog() -> ConfirmDialog {
+    ConfirmDialog::new("Stop extracting the backing?")
+        .body(
+            "The backing is still being extracted from the song. If you go on, that stops and \
+             has to start over.",
+        )
+        .confirm_label("Stop extracting")
+        .cancel_label("Keep extracting")
+}
+
 /// `Duration(milliseconds: ms)`, never before 0.
 fn millis(ms: i64) -> Duration {
     Duration::from_millis(u64::try_from(ms).unwrap_or(0))

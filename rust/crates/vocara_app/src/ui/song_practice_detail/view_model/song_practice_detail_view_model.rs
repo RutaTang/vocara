@@ -2121,6 +2121,13 @@ impl SongPracticeDetailViewModel {
         self.is_separating() && !self.c.separation_committing
     }
 
+    /// Whether closing the page would stop a separation, which is asked about
+    /// first: not one the user has cancelled, nor one whose backing is being
+    /// saved, which the close waits for.
+    pub fn separation_to_lose(&self) -> bool {
+        self.can_cancel_separation() && !self.c.separation_cancelled
+    }
+
     /// True while this screen shows the practice but waits for a save of an
     /// earlier screen on it to land. Takes no edits meanwhile: the screen
     /// dims its workspace, and the busy gate refuses recording, imports and
@@ -3023,9 +3030,7 @@ impl SongPracticeDetailViewModel {
         self.recording.dispose();
         // Cancel an in-flight separation so its subprocess is killed rather
         // than orphaned when the user leaves mid-separation.
-        if self.is_separating() {
-            self.c.separation.cancel();
-        }
+        self.cancel_separation();
         self.analysis.dispose(); // stops the live-capture pump
         self.versions.dispose();
         self.mixer.dispose();
