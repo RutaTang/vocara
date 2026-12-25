@@ -2483,7 +2483,7 @@ impl SongPracticeDetailScreen {
     }
 
     /// Commits a live edit whose control left the screen mid-gesture (`all`:
-    /// the page itself is leaving), as Dart's controls committed from their
+    /// the page itself is leaving, or the app quits), as Dart's controls committed from their
     /// `dispose`; and a clip move-drag whose take is no longer shown.
     pub(super) fn settle_owed(&mut self, all: bool, step: &mut Step) {
         let owed = std::mem::take(&mut self.owed);

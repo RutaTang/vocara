@@ -1112,6 +1112,9 @@ impl QuitHooks for QuitsOver {
     fn cut_off(&self) -> bool {
         self.0.cut_off()
     }
+    fn pending(&self) -> bool {
+        self.0.has_active()
+    }
 }
 
 /// "Song" with its "Take 1" over Home, the store it is saved to, in an app
@@ -1250,4 +1253,110 @@ fn a_quit_whose_saves_land_exits_without_a_question() {
     assert!(exits(last));
     assert_eq!(app.dialogs(), 0);
     assert!(repo.stored().vocal_tracks[0].muted);
+}
+
+// ------------------------------------------- edits as the app quits
+
+/// Drags the fader of "Take 1" to `level`, and does not let go of it.
+fn hold_the_fader_at(app: &mut App, level: f64) {
+    let (id, _) = song(app);
+    let live = app.update(app::Message::Song(
+        id,
+        Message::Row {
+            track_id: "t1".into(),
+            message: track_row::Message::Volume(level),
+        },
+    ));
+    settle(app, live);
+}
+
+/// Runs the quit guard's `task`, the saves it waits for landing meanwhile:
+/// its answer, not handed to the app yet.
+fn guard_answers(app: &mut App, task: Task<app::Message>) -> app::Message {
+    let mut answer = None;
+    for message in spawn_task(task) {
+        if matches!(message, app::Message::QuitGuardDone) {
+            answer = Some(message);
+        } else {
+            let task = app.update(message);
+            settle(app, task);
+        }
+    }
+    answer.expect("the guard runs")
+}
+
+// A fader still held as Cmd+Q was pressed was saved by its release, which
+// came too late, or never.
+#[test]
+fn a_fader_still_held_at_a_quit_is_saved() {
+    let _ours = app::QUIT_REQUESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut app, repo) = song_over_home(RecordingFinalizer::for_testing());
+    hold_the_fader_at(&mut app, 0.25);
+    assert_eq!(repo.stored().vocal_tracks[0].volume, 1.0, "not let go of");
+    let quit = app.update(app::Message::QuitRequested);
+    let answer = guard_answers(&mut app, quit);
+    assert_eq!(repo.stored().vocal_tracks[0].volume, 0.25);
+    // Dragged on while the quit waited.
+    hold_the_fader_at(&mut app, 0.4);
+    let again = app.update(answer);
+    let answer = guard_answers(&mut app, again);
+    assert_eq!(repo.stored().vocal_tracks[0].volume, 0.4);
+    assert!(exits(app.update(answer)));
+    assert_eq!(app.dialogs(), 0);
+}
+
+// The quit waited for the saves under way as it began, and the window takes
+// edits all the while: the app exited under the save of one made meanwhile.
+#[test]
+fn an_edit_made_while_a_quit_waits_is_waited_for_too() {
+    let _ours = app::QUIT_REQUESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut app, repo) = song_over_home(RecordingFinalizer::for_testing());
+    let quit = app.update(app::Message::QuitRequested);
+    let answer = guard_answers(&mut app, quit);
+    let save = mute(&mut app);
+    let again = app.update(answer);
+    let answer = guard_answers(&mut app, Task::batch([save, again]));
+    assert!(repo.stored().vocal_tracks[0].muted);
+    assert!(exits(app.update(answer)));
+    assert_eq!(app.dialogs(), 0);
+}
+
+// A recording start waiting at the microphone prompt answers each run of the
+// guard at once, and stays registered: it keeps nobody in the app.
+#[test]
+fn a_quit_goes_though_something_is_always_pending() {
+    use vocara_services::recording_finalizer::Finalizer;
+    let _ours = app::QUIT_REQUESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let finalizer = RecordingFinalizer::for_testing();
+    finalizer.register(&Finalizer::new(|| {}), true);
+    let (mut app, _repo) = song_over_home(finalizer);
+    let mut task = app.update(app::Message::QuitRequested);
+    for _ in 1..app::GUARD_RUNS {
+        let answer = guard_answers(&mut app, task);
+        task = app.update(answer);
+    }
+    let answer = guard_answers(&mut app, task);
+    assert!(exits(app.update(answer)));
+    assert_eq!(app.dialogs(), 0);
+}
+
+// Lyrics typed while the quit waited went with the app, unasked: it had
+// asked about unsaved text as it began, when there was none.
+#[test]
+fn text_typed_while_a_quit_waits_is_asked_about() {
+    let _ours = app::QUIT_REQUESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut app, _repo) = song_over_home(RecordingFinalizer::for_testing());
+    let quit = app.update(app::Message::QuitRequested);
+    let answer = guard_answers(&mut app, quit);
+    type_lyrics(&mut app, "First line");
+    let asked = app.update(answer);
+    settle(&mut app, asked);
+    assert_eq!(app.dialogs(), 1);
+    assert!(shows(&app, LYRICS_BODY));
+    assert!(!app.quitting(), "not before the answer");
+    // Agreed to lose, it is not asked about again.
+    app.on_screen();
+    let quit = app.update(app::Message::Dialog(confirm_dialog::Message::Confirm));
+    let answer = guard_answers(&mut app, quit);
+    assert!(exits(app.update(answer)));
 }

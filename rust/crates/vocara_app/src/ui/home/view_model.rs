@@ -21,7 +21,7 @@ use std::sync::Arc;
 use vocara_model::models::practice_summary::PracticeSummary;
 use vocara_model::models::song_practice::SongPractice;
 use vocara_model::util::dart_date_time::DateTime;
-use vocara_services::recording_finalizer::RecordingFinalizer;
+use vocara_services::recording_finalizer::{Hold, RecordingFinalizer};
 use vocara_store::repositories::SongPracticeRepository;
 use vocara_store::sync::sync_engine::RemoteApplied;
 
@@ -107,6 +107,10 @@ struct Retitle {
     next: Option<String>,
     before: Option<String>,
     holds: bool,
+    /// The quit waits for it, its wait for the practice's landings included:
+    /// a rename, then Cmd+Q, showed the new title on the card and the old one
+    /// at the next launch.
+    _quit: Hold,
 }
 
 impl Retitle {
@@ -133,6 +137,9 @@ pub struct HomeViewModel {
 
     /// Retitles a practice, once what is landing on it has landed.
     retitle: Arc<RetitleWork>,
+
+    /// What a quit waits on for the retitles under way.
+    finalizer: Arc<RecordingFinalizer>,
 
     /// Each practice's retitle under way, run on its own. One retitle ran
     /// at a time: one asked for while another waited on a long landing (a
@@ -211,6 +218,7 @@ impl HomeViewModel {
         let create = Arc::clone(&repository);
         let delete = Arc::clone(&repository);
         let rename = repository;
+        let landings = Arc::clone(&finalizer);
         let mut vm = HomeViewModel {
             load: Command0::new(move || list.list_practice_summaries().map_err(|e| e.to_string())),
             create_project: Command1::new(move |title: String| {
@@ -232,11 +240,12 @@ impl HomeViewModel {
                 // it. Nothing waits on it meanwhile: the card shows the
                 // title, and other practices' retitles run on their own
                 // (`execute_rename`).
-                finalizer.settled(id);
-                finalizer
+                landings.settled(id);
+                landings
                     .landing(id, || rename_practice(rename.as_ref(), id, title))
                     .map_err(|e| e.to_string())
             }),
+            finalizer,
             renames: HashMap::new(),
             rename_failed: false,
             projects: Vec::new(),
@@ -338,6 +347,7 @@ impl HomeViewModel {
                 next: None,
                 before,
                 holds,
+                _quit: self.finalizer.begin_hold(),
             },
         );
         Some(self.retitle_effect(id, title))
@@ -525,6 +535,7 @@ impl HomeViewModel {
                             next: None,
                             before: saved,
                             holds,
+                            _quit: self.finalizer.begin_hold(),
                         },
                     );
                     effects.push(self.retitle_effect(id, next));

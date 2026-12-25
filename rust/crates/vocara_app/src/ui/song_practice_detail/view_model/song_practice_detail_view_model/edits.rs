@@ -2663,6 +2663,7 @@ impl SongPracticeDetailViewModel {
             vocal_tracks: list,
             ..(*cur).clone()
         });
+        self.c.moved_takes.insert(bottom_id, top_id);
         // The selection follows the audio into the merged lane: a selected
         // bottom lane (the take armed to record into, say) is the top one
         // now. Left on the absorbed lane, it fell back to the first lane, the
@@ -2730,6 +2731,7 @@ impl SongPracticeDetailViewModel {
                 for key in &merge.moved_keys {
                     self.c.moved_marks.remove(key);
                 }
+                self.c.moved_takes.remove(&merge.bottom_id);
                 self.merge_discard(merge, Ok(()));
             }
         }
@@ -2845,7 +2847,8 @@ impl SongPracticeDetailViewModel {
             created_at: now,
             updated_at: now,
         };
-        self.c.update_track(track_id, &|t| {
+        let track_id = self.take_now(track_id);
+        self.c.update_track(&track_id, &|t| {
             let mut notes = t.notes.clone();
             notes.push(note.clone());
             notes.sort_by_key(|n| n.position_ms);
@@ -2853,7 +2856,7 @@ impl SongPracticeDetailViewModel {
         });
         // It belongs to the clip heard where it starts, from now on.
         self.c.settle_clip_owners();
-        self.save_note((track_id.to_string(), note.id))
+        self.save_note((track_id, note.id))
     }
 
     pub fn add_note_at_playhead(&mut self, track_id: &str, content: &str) -> Started {
@@ -2976,12 +2979,13 @@ impl SongPracticeDetailViewModel {
         start_ms: i64,
         end_ms: Option<i64>,
     ) -> Vec<Effect> {
+        let track_id = self.take_now(track_id);
         let now = DateTime::now();
         let (s, e) = normalize_marker_range(start_ms, end_ms);
         // The same technique twice at the same time stacked two markers
         // that drew as one and listed twice: the second is not added (the
         // picker shows it as added).
-        let marked = self.c.track_by_id(track_id).is_some_and(|t| {
+        let marked = self.c.track_by_id(&track_id).is_some_and(|t| {
             techniques_marked_at(&t.technique_markers, s, e)
                 .iter()
                 .any(|id| id == technique_id)
@@ -2998,7 +3002,7 @@ impl SongPracticeDetailViewModel {
             created_at: now,
             updated_at: now,
         };
-        self.c.update_track(track_id, &|t| {
+        self.c.update_track(&track_id, &|t| {
             let mut markers = t.technique_markers.clone();
             markers.push(marker.clone());
             markers.sort_by_key(|m| m.position_ms);
@@ -3029,6 +3033,20 @@ impl SongPracticeDetailViewModel {
         self.fit_timeline_after_mark_delete(reach);
         self.save(SaveThen::Nothing);
         self.finish()
+    }
+
+    /// The take to add a note or marker to: the one given while it is still
+    /// there, else the one it was merged into. Added to one that was gone,
+    /// the note went nowhere, without a word.
+    fn take_now(&self, track_id: &str) -> String {
+        let mut at = track_id;
+        while self.c.track_by_id(at).is_none() {
+            match self.c.moved_takes.get(at) {
+                Some(next) => at = next,
+                None => break,
+            }
+        }
+        at.to_string()
     }
 
     /// The (take, id) of a note or marker as the model holds it now: the pair

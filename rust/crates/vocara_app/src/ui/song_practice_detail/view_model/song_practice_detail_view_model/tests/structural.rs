@@ -559,6 +559,54 @@ fn an_editor_still_edits_and_deletes_the_moved_note_after_a_merge() {
     assert!(merged.technique_markers.is_empty());
 }
 
+// The note editor or the technique picker opened on the lower take, which was
+// then merged into the one above: what they added went to a take that was
+// gone, and so nowhere, without a word.
+#[test]
+fn what_an_editor_adds_after_a_merge_goes_to_the_merged_take() {
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(mergeable_takes())),
+        ..Setup::default()
+    });
+    s.act(|vm| vm.merge_track_down("top"));
+    s.settle();
+    s.call(|vm| vm.add_note("bottom", 1200, None, "breathe"));
+    s.act(|vm| vm.add_technique("bottom", "tq1", "Vibrato", 1300, None));
+    s.settle();
+    let stored = f.repo.stored();
+    assert_eq!(stored.vocal_tracks.len(), 1);
+    let top = &stored.vocal_tracks[0];
+    assert_eq!(top.id, "top");
+    let notes: Vec<_> = top
+        .notes
+        .iter()
+        .map(|n| (n.position_ms, n.content.as_str()))
+        .collect();
+    assert_eq!(notes, [(1200, "breathe")]);
+    assert_eq!(top.technique_markers.len(), 1);
+    assert_eq!(top.technique_markers[0].position_ms, 1300);
+}
+
+// A merge whose save failed gives the lower take back: what is added to it
+// stays with it.
+#[test]
+fn what_an_editor_adds_after_a_failed_merge_stays_on_its_take() {
+    let (f, mut s) = Fixture::open(Setup {
+        practice: seed_practice(Some(mergeable_takes())),
+        ..Setup::default()
+    });
+    f.repo.s().fail_saves = true;
+    s.act(|vm| vm.merge_track_down("top"));
+    s.settle();
+    f.repo.s().fail_saves = false;
+    s.call(|vm| vm.add_note("bottom", 1200, None, "breathe"));
+    s.settle();
+    let stored = f.repo.stored();
+    assert_eq!(stored.vocal_tracks.len(), 2);
+    assert!(stored.vocal_tracks[0].notes.is_empty());
+    assert_eq!(stored.vocal_tracks[1].notes[0].content, "breathe");
+}
+
 #[test]
 fn an_editor_still_edits_the_moved_note_after_a_split() {
     let mut single = take("single", "Take 1", "/pool/take1.wav");

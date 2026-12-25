@@ -36,6 +36,8 @@ struct Home {
     navigations: Vec<Navigation>,
     /// The dialog it asked for, while open.
     dialog: Option<DialogRequest<Message>>,
+    /// What it said was lost, for a quit to say.
+    failed: Vec<String>,
 }
 
 impl Home {
@@ -47,6 +49,7 @@ impl Home {
             services,
             navigations: Vec::new(),
             dialog: None,
+            failed: Vec::new(),
         };
         home.drive(first);
         home
@@ -83,6 +86,7 @@ impl Home {
             assert!(self.dialog.is_none(), "one dialog at a time");
             self.dialog = Some(dialog);
         }
+        self.failed.extend(update.failed);
         update.task
     }
 
@@ -265,6 +269,7 @@ fn the_list_shows_a_spinner_while_it_loads_then_the_cards() {
         services,
         navigations: Vec::new(),
         dialog: None,
+        failed: Vec::new(),
     };
     home.drive(first);
     assert!(home.shows("Bohemian Rhapsody"));
@@ -466,14 +471,16 @@ fn a_rename_runs_while_anothers_waits_on_its_landing_and_a_failed_one_says_so() 
     home.send(landed);
     assert_eq!(repo.get_practice(&a.id).expect("kept").title, "First");
     assert_eq!(home.screen.snack(), None);
+    assert!(home.failed.is_empty());
     // A practice deleted meanwhile (on another device) is not renamed: a
-    // toast says so.
+    // toast says so, and the app, if it is quitting.
     repo.delete_practice(&b.id).expect("delete");
     home.send(Message::Renamed {
         id: b.id.clone(),
         title: Some("Third".into()),
     });
     assert_eq!(home.screen.snack(), Some(RENAME_FAILED));
+    assert_eq!(home.failed, [RENAME_FAILED]);
 }
 
 // ------------------------------------------------------------- create

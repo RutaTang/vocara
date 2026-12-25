@@ -1095,6 +1095,9 @@ pub(super) struct Core {
     /// names the old pair, and its edit found nothing there and was lost
     /// without a word. An edit whose save fails drops its entries again.
     moved_marks: HashMap<(String, String), (String, String)>,
+    /// The take each take a merge took in went to, by its old id: a note or a
+    /// technique added from an editor opened before the merge goes there.
+    moved_takes: HashMap<String, String>,
 
     save_queue: VecDeque<QueuedSave>,
     running_save: Option<RunningSave>,
@@ -1830,6 +1833,7 @@ impl SongPracticeDetailViewModel {
             clip_riders: None,
             clip_owners: ClipOwners::default(),
             moved_marks: HashMap::new(),
+            moved_takes: HashMap::new(),
             save_queue: VecDeque::new(),
             running_save: None,
             save_kick: false,

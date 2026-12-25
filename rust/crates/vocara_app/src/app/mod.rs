@@ -477,6 +477,12 @@ impl Running {
 /// ([`Message::StillSavingTick`]).
 const STILL_SAVING_PERIOD: Duration = Duration::from_millis(250);
 
+/// How many times one quit runs its guard at most (see [`App::guard_done`]):
+/// a control moved without a pause, or a recording still at the microphone
+/// prompt, gives every run something more to wait for, and the app quits all
+/// the same.
+pub(crate) const GUARD_RUNS: u8 = 3;
+
 /// How long a page takes to come in or go.
 pub use crate::ui::core::widgets::slide::PAGE_TRANSITION as ROUTE_TRANSITION;
 
@@ -538,6 +544,11 @@ pub struct App {
     /// What the pages said was lost since the quit began, for the app to say
     /// before it exits.
     failed: Vec<String>,
+    /// How many times the guard has run for this quit (see
+    /// [`App::guard_done`]).
+    guard_runs: u8,
+    /// Whether the quit began over unsaved text the user agreed to lose.
+    drops_text: bool,
     state: State,
 }
 
@@ -567,6 +578,8 @@ impl App {
             window: None,
             closing: false,
             failed: Vec::new(),
+            guard_runs: 0,
+            drops_text: false,
             state: State::Opening,
         };
         (app, task)
@@ -1051,11 +1064,41 @@ impl App {
         }
         self.closing = true;
         self.failed.clear();
+        self.guard_runs = 0;
+        self.drops_text = self.unsaved_text();
         let hooks = Arc::clone(&self.boot.quit_hooks);
         let _ = crate::util::run_caught::<_, ()>(|| {
             hooks.kill_separation_sidecars();
             Ok(())
         });
+        let held = self.save_what_is_held();
+        Task::batch([held, self.run_guard()])
+    }
+
+    /// Whether any page holds text not saved yet.
+    fn unsaved_text(&self) -> bool {
+        matches!(&self.state, State::Running(r) if !r.unsaved(|_| true).is_empty())
+    }
+
+    /// Has every page save what the user still holds
+    /// ([`crate::ui::Screen::before_quit`]).
+    fn save_what_is_held(&mut self) -> Task<Message> {
+        let State::Running(running) = &self.state else {
+            return Task::none();
+        };
+        let pages: Vec<PageId> = running.router.pages().map(|(id, _)| id).collect();
+        let saves: Vec<_> = pages
+            .into_iter()
+            .map(|id| self.page(id, |page, services| page.before_quit(id, services)))
+            .collect();
+        Task::batch(saves)
+    }
+
+    /// Finalizes the recordings and writes the documents still waiting to be,
+    /// off the UI thread: [`Message::QuitGuardDone`] once that is done.
+    fn run_guard(&mut self) -> Task<Message> {
+        self.guard_runs += 1;
+        let hooks = Arc::clone(&self.boot.quit_hooks);
         let kept = match &self.state {
             State::Running(running) => Some((
                 Arc::clone(&running.services.dock_layout),
@@ -1088,16 +1131,29 @@ impl App {
     /// ([`leaving::unfinished`]): "Quit anyway", or a second quit, exits,
     /// "Don't quit" stays, and work that lands meanwhile lets the app exit by
     /// itself ([`Message::StillSavingTick`]).
+    ///
+    /// The pages take edits while the guard waits, and it waits only for what
+    /// it found: it runs again for one made since, up to [`GUARD_RUNS`] times
+    /// in all. Text typed since is asked about as at any quit.
     fn guard_done(&mut self) -> Task<Message> {
         if !self.closing {
             // The user stayed.
             return Task::none();
         }
+        let held = self.save_what_is_held();
         let cut_off = self.boot.quit_hooks.cut_off();
+        if !cut_off && self.guard_runs < GUARD_RUNS && self.boot.quit_hooks.pending() {
+            return Task::batch([held, self.run_guard()]);
+        }
+        let asks_nothing = self.failed.is_empty() && !cut_off;
+        if asks_nothing && !self.drops_text && self.unsaved_text() {
+            self.closing = false;
+            return Task::batch([held, self.quit()]);
+        }
         let State::Running(running) = &mut self.state else {
             return self.exit();
         };
-        if self.failed.is_empty() && !cut_off {
+        if asks_nothing {
             return self.exit();
         }
         for text in &self.failed {
@@ -1108,12 +1164,13 @@ impl App {
         let page = running.router.top().0;
         let state = DialogState::new(leaving::unfinished(&self.failed, cut_off));
         running.still_saving = cut_off;
-        running.open(
+        let asked = running.open(
             page,
             state,
             Box::new(|_| Message::Done),
             Some(Leaving::Unfinished),
-        )
+        );
+        Task::batch([held, asked])
     }
 
     /// Ends the app.

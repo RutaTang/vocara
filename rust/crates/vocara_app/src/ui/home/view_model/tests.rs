@@ -379,6 +379,36 @@ fn a_rename_past_the_landing_grace_shows_at_once_and_saves_after_the_landing() {
     assert!(!vm.renaming(&p.id) && !vm.rename_failed());
 }
 
+// A rename, then Cmd+Q at once: the card showed the new title, and the next
+// launch the old one. The quit waits for it, and for the one asked for while
+// it ran.
+#[test]
+fn a_quit_waits_for_a_rename() {
+    let library = Library::in_memory();
+    let repo = library.song_repo.clone();
+    let p = repo.create_practice("Frist").expect("create");
+    let finalizer = finalizer();
+    let (mut vm, first) = HomeViewModel::new(repo.clone(), Arc::clone(&finalizer));
+    settle(&mut vm, Some(first));
+    assert!(!finalizer.has_active());
+    let rename = vm
+        .execute_rename(p.id.clone(), "First".into())
+        .expect("a rename");
+    assert!(finalizer.has_active(), "from its start");
+    assert!(vm
+        .execute_rename(p.id.clone(), "The First".into())
+        .is_none());
+    let next = vm.land(rename.run());
+    assert_eq!(repo.get_practice(&p.id).expect("kept").title, "First");
+    assert!(
+        finalizer.has_active(),
+        "the last title asked for is to come"
+    );
+    settle(&mut vm, next);
+    assert_eq!(repo.get_practice(&p.id).expect("kept").title, "The First");
+    assert!(!finalizer.has_active());
+}
+
 #[test]
 fn nothing_more_starts_once_disposed() {
     let repo = FakePractices::with(vec![summary("a", "A")]);

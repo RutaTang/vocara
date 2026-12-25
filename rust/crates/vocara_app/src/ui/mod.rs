@@ -100,6 +100,13 @@ pub trait Screen {
         Update::none()
     }
 
+    /// The app is quitting, and nothing leaves the stack for that: the page
+    /// saves what the user has set and not let go of yet (a fader still held),
+    /// whose release may never come.
+    fn before_quit(&mut self, _services: &Services) -> Update<Self::Message> {
+        Update::none()
+    }
+
     /// The page left the stack (popped, or dropped by a go).
     fn dispose(&mut self, _services: &Services) {}
 

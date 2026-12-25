@@ -34,6 +34,13 @@ pub trait QuitHooks: Send + Sync {
     fn cut_off(&self) -> bool {
         false
     }
+
+    /// Whether [`Self::finalize_recordings`] would have something to wait
+    /// for: after a run, what came up since (or a recording that waits for
+    /// nothing, as one at the microphone prompt, which every run calls again).
+    fn pending(&self) -> bool {
+        false
+    }
 }
 
 /// Hooks with nothing to do (no services yet, or a test).
@@ -60,5 +67,9 @@ impl QuitHooks for ServiceQuitHooks {
 
     fn cut_off(&self) -> bool {
         RecordingFinalizer::instance().cut_off()
+    }
+
+    fn pending(&self) -> bool {
+        RecordingFinalizer::instance().has_active()
     }
 }

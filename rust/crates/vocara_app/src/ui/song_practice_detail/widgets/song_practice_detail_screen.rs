@@ -1130,6 +1130,12 @@ impl Screen for SongPracticeDetailScreen {
         self.show_unsaved().into_update()
     }
 
+    fn before_quit(&mut self, _services: &Services) -> Update<Message> {
+        let mut step = Step::new();
+        self.settle_owed(true, &mut step);
+        step.into_update()
+    }
+
     /// The page left the stack: a drag whose release will never come is
     /// committed, the view model disposed (recording first, an in-flight
     /// separation cancelled, the engine detached and disposed), and the
