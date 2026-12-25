@@ -1953,7 +1953,7 @@ fn notes_view<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
     }
     items = items.push(notes_header("All notes", None, "Add note at playhead"));
     if data.all_notes.is_empty() {
-        items = items.push(hint("Select a track and pin notes on the timeline."));
+        items = items.push(hint("Select a take and pin notes on the timeline."));
     } else {
         for r in data.all_notes {
             items = items.push(note_tile(

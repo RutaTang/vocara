@@ -1873,7 +1873,7 @@ fn with_nothing_selected_the_tabs_say_what_to_do() {
         &mut ui,
         &state,
         &vm,
-        "Select a track and pin notes on the timeline."
+        "Select a take and pin notes on the timeline."
     )
     .is_some());
     vm.tab = RightTab::Techniques;
