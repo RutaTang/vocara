@@ -343,7 +343,7 @@ fn a_split_merges_back_whole_and_takes_merge_where_they_lie() {
     // between them.
     let previews = repo.list_practice_previews().unwrap();
     let card = previews.iter().find(|p| p.id == practice_id).unwrap();
-    assert_eq!(card.length_ms, practice.opening_timeline_ms());
+    assert_eq!(card.length_ms, practice.content_end_ms());
     let at = |ms: i64| {
         let i = ms * i64::try_from(card.peaks.len()).unwrap() / card.length_ms;
         card.peaks[usize::try_from(i).unwrap()]
