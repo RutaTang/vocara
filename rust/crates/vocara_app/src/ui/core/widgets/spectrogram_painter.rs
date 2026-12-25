@@ -461,11 +461,11 @@ fn cached_image(s: &Arc<dyn SpectrogramData>) -> ImageWidths {
 }
 
 /// Lets go of the cache's own image handles when the screen that showed
-/// them closes (the song workspace, the technique page). Their spectrograms
-/// go with that screen's analyses, so no lookup could reach them again, yet
-/// up to four textures (~14 MB each for a 3-minute take) stayed resident
-/// until as many newer takes were rendered. An image still on screen keeps
-/// its own handle; one asked for again renders afresh.
+/// them closes (the song workspace, the technique page). Only the same take
+/// opened again would ask for them, yet up to four textures (~14 MB each for
+/// a 3-minute take) stayed resident until as many newer takes were rendered.
+/// An image still on screen keeps its own handle; one asked for again renders
+/// afresh.
 pub fn release_spectrogram_images() {
     RECENT_IMAGES
         .lock()

@@ -347,6 +347,13 @@ impl VoiceprintState {
         self.shown = None;
     }
 
+    /// Whether there is a take image, for tests pinning that a page gone
+    /// lets it go.
+    #[cfg(test)]
+    pub fn holds_an_image(&self) -> bool {
+        self.shown.is_some()
+    }
+
     /// Whether the image (rendered or rendering) is `spec`'s.
     fn shows(&self, spec: &Arc<Spectrogram>) -> bool {
         self.shown.as_ref().is_some_and(|s| Arc::ptr_eq(s, spec))

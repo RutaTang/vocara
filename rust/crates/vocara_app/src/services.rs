@@ -18,6 +18,7 @@ use std::sync::Arc;
 use crate::app::library::Library;
 use vocara_model::config::environment::AppEnvironment;
 use vocara_model::diagnostics::DiagnosticsLog;
+use vocara_model::util::lru_bytes_cache::analysis_cache_budget;
 use vocara_services::app_settings_service::{AppSettingsService, DeviceQueries};
 use vocara_services::audio_file_service::{AudioFileService, AudioFiles};
 use vocara_services::local_storage_service::LocalStorageService;
@@ -31,6 +32,7 @@ use vocara_services::technique_media_service::{TechniqueMediaFiles, TechniqueMed
 use vocara_services::update_check_service::{FetchError, UpdateCheckService};
 use vocara_store::repositories::{SongPracticeRepository, TechniqueRepository};
 
+use crate::ui::song_practice_detail::view_model::analysis_cache::FinishedAnalyses;
 use crate::ui::song_practice_detail::view_model::dock_layout::DockLayoutStore;
 use crate::ui::song_practice_detail::view_model::note_owners::NoteOwnerStore;
 
@@ -87,6 +89,10 @@ pub struct Services {
     /// The bottom dock's layout as the user left it, one for the app: each
     /// practice opens on it (`settings/dock.json`, read as the app starts).
     pub dock_layout: Arc<DockLayoutStore>,
+
+    /// The analyses every practice's page finished, for as long as the app
+    /// runs.
+    pub finished_analyses: Arc<FinishedAnalyses>,
 
     /// Which clip each note and technique marker belongs to, per practice
     /// opened on this device (`note_owners/<practice>.json`).
@@ -203,6 +209,7 @@ impl Services {
             separation,
             app_settings,
             dock_layout: Arc::new(DockLayoutStore::in_memory()),
+            finished_analyses: Arc::new(FinishedAnalyses::new(analysis_cache_budget())),
             note_owners: Arc::new(NoteOwnerStore::in_memory()),
             library,
             environment,

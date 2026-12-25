@@ -10,6 +10,9 @@ const SIZE: Size = Size::new(1440.0, 900.0);
 
 /// The page with its take's lanes out and `tab` in the dock.
 fn showing(tab: DockTab) -> Harness {
+    // Before the first picture: the transport's time is measured as the page
+    // is viewed, and one measured without them is a pixel wider.
+    crate::ui::core::widgets::studio_text::testing::load_fonts();
     let mut h = Harness::open(Setup {
         practice: one_of_everything(),
         analyses: true,
@@ -41,10 +44,13 @@ fn the_page_slides_out_with_its_analyses_up() {
         h.screen.dispose(&h.services);
         let leaving = Picture::of(inert(h.screen.view()), SIZE, at);
         assert_eq!(before.unlike(&leaving), None, "{tab:?}");
-        assert!(!h.vm().analysis().has_let_go());
 
+        // Its images go as it has slid out; its analyses stay for the next
+        // page of the practice.
+        let pictured = |h: &Harness| h.screen.voiceprint.holds_an_image();
+        assert_eq!(pictured(&h), tab == DockTab::Spectrogram);
         h.screen.let_go();
-        assert!(h.vm().analysis().has_let_go());
-        assert_ne!(before.unlike(&picture(&h)), None, "{tab:?}: not a chart");
+        assert!(!pictured(&h));
+        assert!(h.vm().analysis().budget_bytes() > 0);
     }
 }

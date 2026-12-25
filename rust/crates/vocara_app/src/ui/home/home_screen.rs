@@ -102,6 +102,7 @@ use crate::ui::core::widgets::toolbar;
 use crate::ui::core::widgets::trouble_notice::{repair_ends, trouble_notice};
 use crate::ui::settings::settings_screen::{settings_changes, SettingsFeed};
 use crate::ui::snack::{SnackEvent, SnackQueue, SnackStyle, SnackTimer};
+use crate::ui::song_practice_detail::view_model::analysis_cache::FinishedAnalyses;
 use crate::ui::song_practice_detail::view_model::note_owners::NoteOwnerStore;
 use crate::ui::{Screen, SnackBar, Update};
 use crate::util::finder::{open_folder, open_in_finder, show_in_finder, SHOW_IN_FINDER};
@@ -357,6 +358,8 @@ pub struct HomeScreen {
     /// Which clip each note belongs to, per practice: a deleted practice's
     /// document goes with it.
     note_owners: Arc<NoteOwnerStore>,
+    /// As are its analyses.
+    finished_analyses: Arc<FinishedAnalyses>,
 
     /// Guards the open flow against a double-tap: without it a second tap
     /// shows a second dialog and the stale pop lands on the just-pushed
@@ -458,6 +461,7 @@ impl HomeScreen {
             remote_applied: services.library.remote_applied.clone(),
             finalizer,
             note_owners: Arc::clone(&services.note_owners),
+            finished_analyses: Arc::clone(&services.finished_analyses),
             opening: None,
             opens: 0,
             update_check_pending: true,
@@ -669,6 +673,7 @@ impl HomeScreen {
         } = &landing
         {
             self.note_owners.forget(id);
+            self.finished_analyses.forget_practice(id);
         }
         let mut effects: Vec<Option<Effect>> =
             self.vm.land(landing).into_iter().map(Some).collect();
