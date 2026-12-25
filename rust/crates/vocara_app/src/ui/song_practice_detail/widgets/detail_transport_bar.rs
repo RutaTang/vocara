@@ -341,22 +341,24 @@ pub fn detail_transport_bar<'a>(bar: TransportBar<'a>) -> Element<'a, Message> {
     let practice = bar.practice;
     let takes = practice.active_vocal_tracks().len();
 
-    // Left: back, the title, the counts (and the spinner). The title gives
-    // way first.
+    // Left: back, the title, the counts (and the spinner). The counts give
+    // way first, then the title ([`title_row`]).
     let mut left = vec![
         // The mockup's 6 px past the traffic lights' 14 px gap.
         Space::new().width(8).into(),
         toolbar::back_button(Message::Back).into(),
         Space::new().width(14).into(),
         toolbar::renamable_title(practice.title.clone(), Message::RenamePractice),
-        Space::new().width(8).into(),
-        studio_text(counts_label(takes, bar.visible_note_count))
-            .size(type_scale::BODY)
-            .line_height(iced::Pixels(type_scale::LINE))
-            .tabular()
-            .color(Studio::TEXT_FAINT)
-            .wrapping(Wrapping::None)
-            .into(),
+        container(
+            studio_text(counts_label(takes, bar.visible_note_count))
+                .size(type_scale::BODY)
+                .line_height(iced::Pixels(type_scale::LINE))
+                .tabular()
+                .color(Studio::TEXT_FAINT)
+                .wrapping(Wrapping::None),
+        )
+        .padding(Padding::ZERO.left(8))
+        .into(),
     ];
     if bar.busy {
         left.push(Space::new().width(10).into());
@@ -365,7 +367,7 @@ pub fn detail_transport_bar<'a>(bar: TransportBar<'a>) -> Element<'a, Message> {
             BUSY_LABEL,
         ));
     }
-    let left = flexible_row(left, 3);
+    let left = title_row(left, 3, 4);
 
     // Right: the timeline zoom, a thin slider between zoom out and zoom in.
     // Its tooltip says what it is, as the sliders' do; a double click shows
@@ -600,20 +602,22 @@ impl<'a, M> Arranged<'a, M> {
 }
 
 /// `Row(mainAxisSize: MainAxisSize.min, children: ...)` in which the child
-/// at `flex` is wrapped in a (loose) `Flexible`: it takes what the others
+/// at `title` is wrapped in a (loose) `Flexible`: it takes what the others
 /// leave, never more than its own width; the row shrinks to its children.
 /// (iced's `Row` lays its children out in order, so a long first child
-/// would leave nothing for the ones after it.) The inspector's chips use it
-/// too.
-pub(crate) fn flexible_row<'a, M: 'a>(
+/// would leave nothing for the ones after it.) The child at `spare` goes
+/// where the title has no room to be whole beside it: Dart kept it, and on
+/// a narrow window the title read "Se…ong" beside counts that were whole.
+fn title_row<'a, M: 'a>(
     children: Vec<Element<'a, M>>,
-    flex: usize,
+    title: usize,
+    spare: usize,
 ) -> Element<'a, M> {
     Arranged::new(
         children,
         Size::new(Length::Shrink, Length::Shrink),
         Box::new(move |children, trees, renderer, limits| {
-            loose_flex_row(children, trees, renderer, limits, flex)
+            lay_out_title_row(children, trees, renderer, limits, title, spare)
         }),
     )
     .into()
@@ -645,39 +649,36 @@ fn arrange_bar<M>(
     )
 }
 
-/// `Row(mainAxisSize: min)` whose child `flex` is `Flexible` (loose): the
-/// other children are laid out first at their own widths, the flexible one
-/// gets what is left, then all sit side by side, centred vertically.
-fn loose_flex_row<M>(
+/// [`title_row`]'s layout: the children but the title at their own widths,
+/// the title in what they leave, and again without the `spare` child if that
+/// cut it; then all that is shown side by side, centred vertically.
+fn lay_out_title_row<M>(
     children: &mut [Element<'_, M>],
     trees: &mut [Tree],
     renderer: &Renderer,
     limits: &layout::Limits,
-    flex: usize,
+    title: usize,
+    spare: usize,
 ) -> layout::Node {
     let max = limits.max();
-    let mut nodes: Vec<Option<layout::Node>> = (0..children.len()).map(|_| None).collect();
-    let mut used = 0.0;
-    for (i, (child, tree)) in children.iter_mut().zip(trees.iter_mut()).enumerate() {
-        if i == flex {
-            continue;
-        }
-        let node =
-            child
-                .as_widget_mut()
-                .layout(tree, renderer, &layout::Limits::new(Size::ZERO, max));
-        used += node.size().width;
-        nodes[i] = Some(node);
+    let count = children.len();
+    let mut lay_out = |i: usize, room: Size| -> layout::Node {
+        let limits = layout::Limits::new(Size::ZERO, room);
+        children[i]
+            .as_widget_mut()
+            .layout(&mut trees[i], renderer, &limits)
+    };
+    let mut nodes: Vec<_> = (0..count).map(|i| lay_out(i, max)).collect();
+    let whole = lay_out(title, Size::new(f32::INFINITY, max.height));
+    let width = |nodes: &[layout::Node], but: usize| -> f32 {
+        let others = nodes.iter().enumerate().filter(|(i, _)| *i != but);
+        others.map(|(_, n)| n.size().width).sum()
+    };
+    if width(&nodes, title) + whole.size().width > max.width {
+        nodes[spare] = lay_out(spare, Size::ZERO);
     }
-    if let (Some(child), Some(tree)) = (children.get_mut(flex), trees.get_mut(flex)) {
-        let room = Size::new((max.width - used).max(0.0), max.height);
-        nodes[flex] = Some(child.as_widget_mut().layout(
-            tree,
-            renderer,
-            &layout::Limits::new(Size::ZERO, room),
-        ));
-    }
-    let nodes: Vec<layout::Node> = nodes.into_iter().flatten().collect();
+    let room = (max.width - width(&nodes, title)).max(0.0);
+    nodes[title] = lay_out(title, Size::new(room, max.height));
     let height = nodes.iter().map(|n| n.size().height).fold(0.0, f32::max);
     let mut x = 0.0;
     let placed = nodes
