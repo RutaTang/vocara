@@ -249,7 +249,7 @@ impl AudioExporter {
         // gone, and said "Exported".
         if sources.iter().any(|s| Self::same_file(s, &dest)) {
             return Err(format!(
-                "That is the {noun}'s own {medium} file. Export it somewhere else."
+                "That is the {noun}\u{2019}s own {medium} file. Export it somewhere else."
             ));
         }
         // Into the app's storage: another take's audio, or the library itself.
