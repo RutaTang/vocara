@@ -3,6 +3,10 @@
 //! and `lane_painter_window_test.dart`.
 
 use super::*;
+use crate::ui::core::scale_factor::set_scale_factor;
+use crate::ui::core::widgets::animated::testing::Frames;
+use iced::time::Instant;
+use iced::widget::{container, row};
 use std::sync::Mutex as StdMutex;
 use vocara_model::models::spectrogram::level_code;
 
@@ -168,18 +172,23 @@ fn a_take_longer_than_the_texture_limit_is_capped_to_it() {
 #[test]
 fn an_empty_spectrogram_renders_a_transparent_placeholder() {
     let s = spec(0, 8, |_, _| 0.0);
-    match render_spectrogram_image(&s) {
+    match render_spectrogram_image(&s).full() {
         Handle::Rgba {
             width,
             height,
             pixels,
             ..
         } => {
-            assert_eq!((width, height), (1, 1));
+            assert_eq!((*width, *height), (1, 1));
             assert_eq!(&pixels[..], &[0, 0, 0, 0]);
         }
         other => panic!("unexpected handle {other:?}"),
     }
+}
+
+/// The full image [`spectrogram_image_for`] has for `s`.
+fn image_for(s: &Arc<Spectrogram>) -> Handle {
+    spectrogram_image_for(s).full().clone()
 }
 
 fn size_of(h: &Handle) -> (u32, u32) {
@@ -199,21 +208,21 @@ fn a_take_is_rendered_once_and_its_handles_outlive_eviction() {
         Arc::new(spec(50, 8, |f, b| values[f * 8 + b]))
     };
     let first = take();
-    let a = spectrogram_image_for(&first);
-    let b = spectrogram_image_for(&first);
+    let a = image_for(&first);
+    let b = image_for(&first);
     assert_eq!(a.id(), b.id(), "one render, shared");
     assert_eq!(size_of(&a), (50, 8));
 
     let others: Vec<_> = (0..5).map(|_| take()).collect();
     for s in &others {
-        let h = spectrogram_image_for(s);
+        let h = image_for(s);
         assert_ne!(h.id(), a.id());
     }
     // `first` has been evicted (the cache is smaller than six takes): the
     // handles already out still hold the image...
     assert_eq!(size_of(&a), (50, 8));
     // ...and asking again renders it afresh.
-    let c = spectrogram_image_for(&first);
+    let c = image_for(&first);
     assert_ne!(c.id(), a.id());
 }
 
@@ -229,11 +238,11 @@ fn overlapping_requests_and_evictions_hand_out_whole_images() {
             let mut joins = Vec::new();
             for (i, s) in takes.iter().enumerate() {
                 let s = Arc::clone(s);
-                joins.push(scope.spawn(move || spectrogram_image_for(&s)));
+                joins.push(scope.spawn(move || image_for(&s)));
                 // Re-ask the first take while it is in flight and being evicted.
                 if i % 2 == 1 {
                     let first = Arc::clone(&takes[0]);
-                    joins.push(scope.spawn(move || spectrogram_image_for(&first)));
+                    joins.push(scope.spawn(move || image_for(&first)));
                 }
             }
             joins.into_iter().map(|j| j.join().unwrap()).collect()
@@ -248,10 +257,10 @@ fn overlapping_requests_and_evictions_hand_out_whole_images() {
 fn a_closed_screen_leaves_the_cache_holding_no_image_and_shown_images_intact() {
     let _guard = cache_lock();
     let s = Arc::new(spec(40, 8, |f, b| ((f + b) % 60) as f64));
-    let shown = spectrogram_image_for(&s);
+    let shown = image_for(&s);
     release_spectrogram_images();
     assert_eq!(size_of(&shown), (40, 8), "the shown image stays whole");
-    let again = spectrogram_image_for(&s);
+    let again = image_for(&s);
     assert_ne!(again.id(), shown.id(), "rendered afresh");
 }
 
@@ -263,7 +272,7 @@ fn the_cache_does_not_keep_a_spectrogram_alive() {
     let _guard = cache_lock();
     let s = Arc::new(spec(2000, 64, |f, b| ((f + b) % 60) as f64));
     let weak = Arc::downgrade(&s);
-    drop(spectrogram_image_for(&s)); // the widget is gone
+    drop(image_for(&s)); // the widget is gone
     drop(s);
     assert!(weak.upgrade().is_none());
 }
@@ -518,7 +527,7 @@ fn a_part_of_a_long_take_seen_large_has_a_column_to_each_of_its_frames() {
         height,
         pixels,
         ..
-    }) = &image.parts[0].image
+    }) = image.parts[0].image.as_ref().map(ImageWidths::full)
     else {
         panic!("the part");
     };
@@ -577,6 +586,203 @@ fn a_part_is_dropped_with_its_take_and_a_failed_one_is_not_asked_for_again() {
     let whole = image.show(&short).expect("the whole");
     image.rendered(whole.run());
     assert!(!show_around(&mut image, &short, 8_000, 100));
+}
+
+/// The pixels of `image` and its columns.
+fn pixels_of(image: &(usize, Handle)) -> (&[u8], usize) {
+    match &image.1 {
+        Handle::Rgba { pixels, .. } => (pixels, image.0),
+        other => panic!("unexpected handle {other:?}"),
+    }
+}
+
+#[test]
+fn an_image_is_kept_at_every_width_it_is_drawn_smaller_at() {
+    let mut r = Lcg(17);
+    // Every frame its column; pooled, one and a half and three to a column.
+    for (frames, first_narrower) in [(5_001, 1_250), (24_576, 8_192), (49_152, 8_192)] {
+        let values: Vec<f64> = (0..frames * 3)
+            .map(|_| r.next_f64() * 80.0 - 20.0)
+            .collect();
+        let s = spec(frames, 3, |f, b| values[f * 3 + b]);
+        let image = render_spectrogram_image(&s);
+        let widths: Vec<usize> = image.images.iter().map(|(width, _)| *width).collect();
+        assert_eq!(widths[0], frames.min(MAX_SPECTROGRAM_IMAGE_COLUMNS));
+        assert_eq!(widths[1], first_narrower);
+        assert!(widths[1..].windows(2).all(|w| w[1] == w[0] / 2));
+        assert_eq!(widths.last(), Some(&1));
+        assert!(widths.iter().sum::<usize>() <= 2 * widths[0]);
+        for (i, kept) in image.images.iter().enumerate() {
+            let (pixels, width) = pixels_of(kept);
+            let whole = spectrogram_pixels(&s, 72.0, width).pixels;
+            assert_eq!(pixels.len(), whole.len(), "{width}");
+            // Of two shades of as much red and green the bluer is taken, one
+            // step from the other.
+            let apart = pixels.iter().zip(&whole).map(|(a, b)| a.abs_diff(*b));
+            assert!(apart.max() <= Some(u8::from(i > 0)), "{width}");
+        }
+    }
+}
+
+#[test]
+fn a_take_of_two_frames_to_a_pixel_or_fewer_is_drawn_from_all_its_columns() {
+    let s = spec(3_000, 215, |f, _| (f % 60) as f64);
+    let image = render_spectrogram_image(&s);
+    for (across, columns) in [
+        (90_000.0, 3_000),
+        (3_000.0, 3_000),
+        (1_500.0, 3_000),
+        (1_499.0, 750),
+        (750.0, 750),
+        (749.0, 375),
+        (1.0, 1),
+        (0.2, 1),
+    ] {
+        assert_eq!(
+            image.images[image.fitting(across)].0,
+            columns,
+            "at {across} pixels"
+        );
+    }
+    // A sound may be in one alone of the columns that stand for several.
+    let long = Spectrogram {
+        loudest: s.db.iter().map(|&db| level_code(db)).collect(),
+        ..s
+    };
+    let image = render_spectrogram_image(&long);
+    for (across, columns) in [(3_000.0, 3_000), (2_999.0, 1_500), (1_499.0, 750)] {
+        let fitting = image.fitting(across);
+        assert_eq!(image.images[fitting].0, columns, "at {across} pixels");
+    }
+}
+
+#[test]
+fn an_image_the_renderer_has_later_has_one_under_it_that_it_has_at_once() {
+    let s = spec(70_000, 215, |_, _| 0.0);
+    let image = render_spectrogram_image(&s);
+    let under = |columns: usize| -> Vec<usize> {
+        let at = image.images.iter().position(|(c, _)| *c == columns);
+        let under = image.meanwhile(at.expect("a width"));
+        under.map(|i| image.images[i].0).collect()
+    };
+    assert_eq!(under(16_384), [2_048, 8_192]);
+    assert_eq!(under(8_192), [2_048, 4_096]);
+    assert_eq!(under(4_096), [2_048]);
+    for at_once in [2_048, 1_024, 1] {
+        assert!(under(at_once).is_empty(), "{at_once}");
+    }
+}
+
+/// Fails where a sound of 30 ms does not show in a twelve-minute take drawn
+/// by `frames` whole, at any width of its place, at any part of a pixel its
+/// place begins at, and on a display of one and of two pixels to the point.
+fn short_sounds_show(mut frames: Frames, widths: impl Iterator<Item = u16>) {
+    let _guard = cache_lock();
+    const FRAMES: usize = 67_500;
+    const SOUNDS: [usize; 4] = [22_966, 23_435, 23_903, 50_001];
+    let sounds = |f: usize| SOUNDS.iter().any(|at| (*at..at + 3).contains(&f));
+    // As many bins as a take's, two of them loud.
+    let s = Arc::new(spec(FRAMES, 215, |f, b| {
+        if sounds(f) && (100..102).contains(&b) {
+            60.0
+        } else {
+            -12.0
+        }
+    }));
+    let take_ms = ((FRAMES - 1) as f64 * HOP_MS) as i64;
+    let mut image = SpectrogramImage::new();
+    let whole = image.show(&s).expect("the whole");
+    image.rendered(whole.run());
+    let mut r = Lcg(23);
+    for width in widths {
+        let (width, scale) = (f32::from(width), [1.0, 2.0][r.next_int(2) as usize]);
+        let (left, height) = (r.next_f64() as f32, 215.0 / scale);
+        let size = Size::new(width / scale + 1.0, height);
+        set_scale_factor(scale);
+        frames.resize(size, scale);
+        let place = container(image.view::<()>(take_ms)).width(width / scale);
+        let beside = Space::new().width(left / scale);
+        frames.record(row![beside, place], Instant::now());
+        frames.shoot();
+        let row = frames.pixels().as_chunks::<4>().0;
+        let across = (size.width * scale) as usize;
+        let brightest = |from: f64, to: f64| {
+            let (from, to) = (from.max(1.0) as usize, (to as usize).min(across - 2));
+            let shades = row.chunks_exact(across).flat_map(|row| &row[from..=to]);
+            shades.map(|shade| shade[0]).max().unwrap_or(0)
+        };
+        let dst = spectrogram_image_rect(s.as_ref(), take_ms, Size::new(width, 1.0)).unwrap();
+        let x =
+            |f: usize| f64::from(left + dst.x) + f as f64 / FRAMES as f64 * f64::from(dst.width);
+        for at in SOUNDS {
+            let middle = x(at) + 1.5 / FRAMES as f64 * f64::from(dst.width);
+            let red = brightest(middle - 2.0, middle + 2.0);
+            assert!(red >= 120, "{at} at {width} pixels from {left}: {red}");
+        }
+        let silence = brightest(x(30_000), x(45_000));
+        assert!(silence <= BOTTOM[0] + 1, "{width}: {silence}");
+    }
+    set_scale_factor(1.0);
+}
+
+// Of a take's image sixteen times as wide as its place the renderer read two
+// columns to a pixel, and of three short sounds in a twelve-minute take one
+// showed.
+#[test]
+fn a_short_sound_in_a_long_take_shows_at_every_width() {
+    let frames = Frames::in_software(Size::new(400.0, 215.0));
+    short_sounds_show(frames, (150..3_400).step_by(131));
+}
+
+/// No row is lost as columns were: a steady partial is loud in three bins in
+/// a row (a Hann window's lobe is four wide), and there are two to a pixel in
+/// the lane, and three and a half in the lowest dock, where one that lies
+/// worst is drawn half as bright, on a display of one pixel to the point.
+#[test]
+fn a_thin_partial_shows_in_a_low_lane() {
+    let _guard = cache_lock();
+    // The level of the bin `off` a partial's frequency, below its own.
+    let hann = |off: f64| {
+        let sinc = |x: f64| match x * std::f64::consts::PI {
+            0.0 => 1.0,
+            x => x.sin() / x,
+        };
+        20.0 * (sinc(off) + 0.5 * (sinc(off - 1.0) + sinc(off + 1.0)))
+            .abs()
+            .log10()
+    };
+    let mut frames = Frames::in_software(Size::new(9.0, 105.0));
+    for (height, brightness) in [(105.0, 220), (63.0, 110)] {
+        frames.resize(Size::new(9.0, height), 1.0);
+        for tenth in 0..100 {
+            let at = 60.0 + f64::from(tenth) * 0.37;
+            let level = |_, bin: usize| (60.0 + hann(bin as f64 - at)).max(-60.0);
+            let s = Arc::new(spec(9, 215, level));
+            let mut image = SpectrogramImage::new();
+            let whole = image.show(&s).expect("the whole");
+            image.rendered(whole.run());
+            frames.record(image.view::<()>((9.0 * HOP_MS) as i64), Instant::now());
+            frames.shoot();
+            let shades = frames.pixels().as_chunks::<4>().0;
+            let column = shades.iter().skip(4).step_by(9);
+            let red = column.map(|shade| shade[0]).max().unwrap_or(0);
+            assert!(red >= brightness, "{at} in {height}: {red}");
+        }
+    }
+}
+
+mod gpu {
+    use super::*;
+
+    /// The same by the renderer a Mac draws with, in the first frame, too,
+    /// that has an image it takes a few to load.
+    #[test]
+    fn a_short_sound_in_a_long_take_shows_at_every_width() {
+        let largest = Size::new(5_001.0, 215.0);
+        if let Some(frames) = Frames::on_a_gpu(largest) {
+            short_sounds_show(frames, (150..5_000).step_by(131));
+        }
+    }
 }
 
 fn tracks(frames: usize) -> VoiceMetrics {
