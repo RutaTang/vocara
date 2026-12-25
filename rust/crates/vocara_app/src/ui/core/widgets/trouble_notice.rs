@@ -54,6 +54,15 @@ pub fn trouble_notice(trouble: &LibraryTrouble) -> ConfirmDialog {
              change or record. Quit that program, then quit and reopen Vocara."
                 .to_string(),
         ),
+        LibraryTrouble::Held => (
+            "Your library is on hold",
+            "Vocara found damage in it before, or it was put back from a copy. What was wrong is \
+             not known any more: the file that says so, vocara.held in the library folder, \
+             can\u{2019}t be read. If you miss anything, make a copy of the library folder, then \
+             restore the folder from a backup, such as Time Machine.\n\nVocara deletes none of \
+             the library\u{2019}s audio files until you have run Repair library in Settings."
+                .to_string(),
+        ),
         LibraryTrouble::WasDamaged(mended) => {
             let what = match (mended.may_lack, &mended.copy) {
                 (true, None) => "Something in it is gone that other parts of it need: a song, a \
@@ -138,6 +147,7 @@ mod tests {
             mended(true, copy, &[]),
             mended(false, copy, &["the song \u{201c}A\u{201d}"]),
             mended(true, None, &[]),
+            LibraryTrouble::Held,
         ] {
             let (_, body) = said(&trouble);
             let kept = body
@@ -186,6 +196,14 @@ mod tests {
                         \u{201c}B\u{201d}, the song \u{201c}C\u{201d} and 2 more. Run Repair \
                         library in Settings before you change anything else.";
         assert!(body.starts_with(expected), "{body}");
+    }
+
+    #[test]
+    fn a_library_on_hold_that_nothing_explains_says_what_ends_it() {
+        let (title, body) = said(&LibraryTrouble::Held);
+        assert_eq!(title, "Your library is on hold");
+        assert!(body.contains("Vocara deletes none of the library\u{2019}s audio files until"));
+        assert!(body.ends_with("you have run Repair library in Settings."));
     }
 
     #[test]

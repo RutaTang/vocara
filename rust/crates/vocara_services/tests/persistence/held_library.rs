@@ -1236,6 +1236,29 @@ fn a_copy_put_back_keeps_the_takes_made_since_and_has_the_audio_of_what_was_remo
     }
 }
 
+// It kept the library as it was, and nobody knew why the trash never emptied.
+#[test]
+fn a_hold_whose_file_says_nothing_is_told_of_once_and_ends_with_a_repair() {
+    let library = Library::new();
+    for said in ["", "{\"mayLack\": tr"] {
+        library.replace(&library.healthy);
+        write(&library.root().join(hold::FILE_NAME), said.as_bytes());
+        let p = boot(library.root());
+        assert_eq!(p.take_trouble(), Some(LibraryTrouble::Held));
+        p.trouble_told();
+        drop(p);
+        let p = boot(library.root());
+        assert_eq!(p.take_trouble(), None);
+        assert!(library.is_held() && library.deleted.exists(), "{said:?}");
+        assert_eq!(asked(&p).loose.files, [library.deleted.as_path()]);
+        repair_answered(&p);
+        assert!(!library.is_held() && moved(&library).is_empty());
+        drop(p);
+        assert_eq!(boot(library.root()).take_trouble(), None);
+        library.put_back();
+    }
+}
+
 // Not one that is damaged: neither held, nor copied, nor to be restored from
 // a backup.
 #[test]

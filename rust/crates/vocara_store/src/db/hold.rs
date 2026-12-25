@@ -142,10 +142,20 @@ pub fn untold(folder: &Path) -> Option<Mended> {
     known(folder).and_then(|(known, told)| (!told).then_some(known))
 }
 
-/// The user knows what [`untold`] says of the library in [folder].
+/// Whether the library in [folder] is on hold and nothing tells why: a crash,
+/// or something else, has left the hold's file empty, or one that can't be
+/// read. It says so until the user knows.
+pub fn unexplained(folder: &Path) -> bool {
+    let there = folder.join(FILE_NAME).try_exists();
+    !matches!(there, Ok(false)) && known(folder).is_none()
+}
+
+/// The user knows what [`untold`] says of the library in [folder], or that it
+/// is on hold where that is [`unexplained`].
 pub fn set_told(folder: &Path) -> Result<()> {
     match known(folder) {
         Some((known, false)) => replace(folder, &known, true),
+        None if unexplained(folder) => replace(folder, &Mended::default(), true),
         _ => Ok(()),
     }
 }
@@ -228,6 +238,29 @@ mod tests {
         assert_eq!(after.copy.as_deref(), Some("3"));
         lift(&conn).unwrap();
         assert!(!held(&conn) && !known_to_lack(dir.path()));
+    }
+
+    #[test]
+    fn a_hold_that_says_nothing_is_told_of_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = library(dir.path());
+        assert!(!unexplained(dir.path()));
+        set_told(dir.path()).unwrap();
+        assert!(!held(&conn), "told of none, it makes none");
+        for said in ["", "{\"mayLack\": tr", "[]", "\0\0\0\0"] {
+            fs::write(dir.path().join(FILE_NAME), said).unwrap();
+            assert!(held(&conn) && unexplained(dir.path()), "{said:?}");
+            assert_eq!(untold(dir.path()), None);
+            set_told(dir.path()).unwrap();
+            assert!(held(&conn) && !unexplained(dir.path()), "{said:?}");
+            // What is found out later is told as ever.
+            let mended = Mended {
+                may_lack: true,
+                ..Mended::default()
+            };
+            tell(dir.path(), &mended).unwrap();
+            assert_eq!(untold(dir.path()), Some(mended));
+        }
     }
 
     // The library is not the file that was held any more.
