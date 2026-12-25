@@ -730,7 +730,7 @@ fn magnify_time(magnification: f64) -> Option<Instant> {
     // pinch is timed now).
     let same = event.r#type() == NSEventType::Magnify
         && event.magnification() == magnification;
-    same.then(|| event_time(event.timestamp()))
+    same.then(|| event_time(event.timestamp())).flatten()
 }
 
 /// When the magnify event AppKit is dispatching happened: unknown, off
@@ -798,7 +798,7 @@ pub fn platform(
         momentum_phase: phase(event.momentumPhase()),
         precise,
         delta: Vector::new(x as f32, y as f32),
-        time: event_time(event.timestamp()),
+        time: event_time(event.timestamp()).unwrap_or_else(Instant::now),
     })
 }
 
@@ -843,6 +843,7 @@ pub fn button_time(event: &winit::event::WindowEvent) -> Option<Instant> {
     // Another event's time is not this one's.
     same_button(went, current.buttonNumber(), *state, *button)
         .then(|| event_time(current.timestamp()))
+        .flatten()
 }
 
 /// When the mouse button event AppKit is dispatching happened: unknown,
@@ -876,18 +877,32 @@ fn same_button(
     went == state && made == button
 }
 
-/// An `NSEvent.timestamp` on this process's clock: it is seconds since the
-/// system started, as the uptime is.
+/// An `NSEvent.timestamp` on this process's clock, if it has one
+/// ([`time_at`]).
 #[cfg(target_os = "macos")]
-fn event_time(timestamp: f64) -> Instant {
+fn event_time(timestamp: f64) -> Option<Instant> {
     use objc2_foundation::NSProcessInfo;
 
     let now = Instant::now();
-    let ago = NSProcessInfo::processInfo().systemUptime() - timestamp;
-    Duration::try_from_secs_f64(ago.max(0.0))
+    time_at(
+        timestamp,
+        NSProcessInfo::processInfo().systemUptime(),
+        now,
+    )
+}
+
+/// When an event of `timestamp` happened, where the system has been up for
+/// `uptime` at `now`: both are seconds since it started. None where the
+/// event carries no time: one a program made and posted (an automation
+/// tool) may say 0. Taken for a time, that was the system's start, so every
+/// click it sent came down at one moment, long before what the window
+/// showed. One that says it is still to come happens now.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn time_at(timestamp: f64, uptime: f64, now: Instant) -> Option<Instant> {
+    (timestamp > 0.0)
+        .then(|| Duration::try_from_secs_f64((uptime - timestamp).max(0.0)))?
         .ok()
         .and_then(|ago| now.checked_sub(ago))
-        .unwrap_or(now)
 }
 
 /// A finger landing on the trackpad, as AppKit reported it to a window's
@@ -959,7 +974,7 @@ pub fn accept_touches(window: &winit::window::Window) {
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod touches {
-    use super::{Touch, event_time};
+    use super::{Instant, Touch, event_time};
 
     use std::cell::RefCell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -1095,7 +1110,7 @@ mod touches {
         let at = view.convertPoint_fromView(event.locationInWindow(), None);
         let touch = Touch {
             view: ptr::from_ref(view) as usize,
-            time: event_time(event.timestamp()),
+            time: event_time(event.timestamp()).unwrap_or_else(Instant::now),
             position: LogicalPosition::new(at.x, at.y),
         };
         TOUCHES.with(|touches| touches.borrow_mut().push(touch));
@@ -1285,7 +1300,7 @@ mod tests {
     use super::{
         Arrival, Duration, Embedder, Instant, Magnify, Phase, Platform,
         Pointer, Vector, Wheel, arrival, arrivals, current, cursor, end_event,
-        hold_back, pinch_event, same_button, update_each, update_pass,
+        hold_back, pinch_event, same_button, time_at, update_each, update_pass,
     };
     use crate::core::{Event, Point, input_method, keyboard, mouse, touch};
     use crate::runtime::user_interface;
@@ -2076,5 +2091,18 @@ mod tests {
         }
         assert!(!same_button(down, 0, down, MouseButton::Right));
         assert!(!same_button(down, 1, down, MouseButton::Left));
+    }
+
+    // An event a program made and posted may carry no time: it is timed as
+    // any other the platform does not time, not at the system's start.
+    #[test]
+    fn an_event_that_carries_no_time_has_none() {
+        let now = Instant::now() + 60 * MS;
+        assert_eq!(time_at(1000.0, 1000.5, now), Some(now - 500 * MS));
+        assert_eq!(time_at(1000.0, 1000.0, now), Some(now));
+        assert_eq!(time_at(1000.1, 1000.0, now), Some(now), "to come");
+        for none in [0.0, -0.0, -1.0, f64::NAN] {
+            assert_eq!(time_at(none, 1000.0, now), None, "{none}");
+        }
     }
 }
