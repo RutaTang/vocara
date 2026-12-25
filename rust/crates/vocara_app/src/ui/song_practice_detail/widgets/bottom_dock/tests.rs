@@ -131,14 +131,6 @@ fn the_content_keeps_to_the_room_the_workspace_has() {
     assert_eq!(content_height(300.0, 10.0), 0.0);
 }
 
-// From the height on screen: a drag down from a capped dock moves it at
-// once (from the stored height it first had to make up the excess).
-#[test]
-fn a_resize_moves_the_height_on_screen() {
-    assert_eq!(resized_height(400.0, 200.0, 10.0), 190.0);
-    assert_eq!(resized_height(150.0, 200.0, -10.0), 160.0);
-}
-
 #[test]
 fn the_dock_heals_only_a_take_it_shows() {
     assert!(heals(true, true, false, true));
@@ -148,34 +140,45 @@ fn the_dock_heals_only_a_take_it_shows() {
     assert!(!heals(true, true, false, false), "nothing lacking");
 }
 
-#[test]
-fn a_drag_on_the_grabber_reports_each_move_past_the_slop() {
-    let mut ui = LiveUi::new(Size::new(800.0, 400.0));
-    let messages = ui.run(
-        bottom_dock(dock(true, DockTab::Mixer, false)),
-        [
-            live_ui::move_to(400.0, 6.0),
-            live_ui::press(),
-            // Inside the slop: swallowed.
-            live_ui::move_to(400.0, 6.5),
-            live_ui::move_to(400.0, 4.0),
-            live_ui::move_to(400.0, -6.0),
-            live_ui::move_to(400.0, -1.0),
-            live_ui::release(),
-            live_ui::move_to(400.0, 20.0),
-        ],
-    );
-    let moves: Vec<(f32, f32)> = messages
+/// The heights a drag of the grabber through `ys` takes `dock`'s content to,
+/// all in one batch, built from the same view.
+fn dragged(dock: BottomDock<'_>, ys: &[f32]) -> Vec<f64> {
+    let mut ui = LiveUi::new(Size::new(800.0, 800.0));
+    let moves = ys.iter().map(|y| live_ui::move_to(400.0, *y));
+    let events = [live_ui::move_to(400.0, 6.0), live_ui::press()]
+        .into_iter()
+        .chain(moves)
+        .chain([live_ui::release(), live_ui::move_to(400.0, 20.0)]);
+    ui.run(bottom_dock(dock), events)
         .iter()
         .filter_map(|m| match m {
-            Message::Resize { dy, cap } => Some((*dy, *cap)),
+            Message::Resize(height) => Some(*height),
             _ => None,
         })
-        .collect();
-    assert_eq!(
-        moves,
-        [(-10.0, 600.0 - CHROME_HEIGHT), (5.0, 600.0 - CHROME_HEIGHT)]
-    );
+        .collect()
+}
+
+// The first movement was thrown away, and so was what went past the height's
+// limits: after a quick drag, or one too far and back, the edge was not where
+// the pointer was.
+#[test]
+fn the_docks_edge_stays_under_the_pointer_that_drags_it() {
+    let of = || dock(true, DockTab::Mixer, false);
+    let cap = f64::from(600.0 - CHROME_HEIGHT);
+    assert_eq!(dragged(of(), &[-94.0]), [300.0], "in one move");
+    // Not for a click that wobbles by less than a pixel.
+    assert!(dragged(of(), &[6.5]).is_empty());
+    assert_eq!(dragged(of(), &[6.5, 4.0, -6.0]), [202.0, 212.0]);
+    assert_eq!(dragged(of(), &[-2000.0, -4.0]), [cap, 210.0], "and back");
+    // From the height on screen: a drag down from a capped dock moves it at
+    // once (from the stored height it first had to make up the excess).
+    let capped = BottomDock {
+        dock_height: 400.0,
+        max_height: 200.0,
+        ..of()
+    };
+    let shown = f64::from(200.0 - CHROME_HEIGHT);
+    assert_eq!(dragged(capped, &[16.0]), [shown - 10.0]);
 }
 
 // playhead_repaint_test: 'opening the dock keeps the tab strip where it was

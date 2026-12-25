@@ -182,10 +182,10 @@ fn a_drag_moves_the_thumb_and_a_release_past_halfway_toggles() {
     let t0 = Instant::now();
     w.point_at(at(20.0, 20.0));
     w.frame(view(false), &[press()], t0);
-    // 2 px sideways: the drag wins and swallows them; 12 more: 0.6 along.
+    // 2 px sideways: the drag wins; 10 more: 0.6 along.
     w.point_at(at(22.0, 20.0));
     let (_, none) = w.frame_messages(view(false), &[], t0 + 10 * MS);
-    w.point_at(at(34.0, 20.0));
+    w.point_at(at(32.0, 20.0));
     w.frame(view(false), &[], t0 + 20 * MS);
     assert!(none.is_empty(), "a drag does not tap");
     // The thumb's centre at 20 + 0.6 × 20 = 32 (the pressed thumb, 28 px
@@ -196,6 +196,20 @@ fn a_drag_moves_the_thumb_and_a_release_past_halfway_toggles() {
     assert_eq!(messages, [Toggle], "past halfway: toggles");
 }
 
+// A drag's first movement was thrown away: a quick one across the switch had
+// no other, and the switch did not turn.
+#[test]
+fn a_drag_across_in_one_movement_toggles_too() {
+    let mut w = window();
+    let t0 = Instant::now();
+    w.point_at(at(20.0, 20.0));
+    w.frame(view(false), &[press()], t0);
+    w.point_at(at(36.0, 20.0));
+    w.frame(view(false), &[], t0 + 10 * MS);
+    let (_, messages) = w.frame_messages(view(false), &[release()], t0 + 20 * MS);
+    assert_eq!(messages, [Toggle]);
+}
+
 #[test]
 fn a_drag_let_go_short_of_halfway_slides_back_linearly() {
     let mut w = window();
@@ -204,7 +218,7 @@ fn a_drag_let_go_short_of_halfway_slides_back_linearly() {
     w.frame(view(false), &[press()], t0);
     w.point_at(at(22.0, 20.0));
     w.frame(view(false), &[], t0 + 5 * MS);
-    w.point_at(at(28.0, 20.0));
+    w.point_at(at(26.0, 20.0));
     w.frame(view(false), &[], t0 + 10 * MS);
     let (more, messages) = w.frame_messages(view(false), &[release()], t0 + 20 * MS);
     assert!(messages.is_empty(), "short of halfway: no toggle");

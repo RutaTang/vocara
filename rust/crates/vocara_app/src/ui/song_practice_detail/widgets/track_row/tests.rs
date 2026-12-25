@@ -270,12 +270,71 @@ fn a_mouse_drag_still_moves_and_commits_the_clip() {
     lane.run([press(), lane.by(at, 30.0), lane.by(at, 80.0), release()]);
     assert!(!lane.live_ids.is_empty());
     assert!(lane.start("a") > 4000);
-    // The movement that won the drag is swallowed: 50 px of it moved it.
-    assert_eq!(
-        lane.start("a"),
-        4000 + round_to_i64(50.0 / f64::from(LANE_W) * VIEWPORT_MS as f64)
-    );
+    assert_eq!(lane.start("a"), 4000 + ms_of(80.0));
     assert_eq!(lane.commits, 1);
+}
+
+/// `px` of the lane, in ms.
+fn ms_of(px: f32) -> i64 {
+    round_to_i64(f64::from(px) / f64::from(LANE_W) * VIEWPORT_MS as f64)
+}
+
+// The movement that made the press a drag was thrown away, and a quick
+// drag's first is most of it: 100 px moved the clip 70, or, after one of
+// 1 px, not at all. However the pointer goes, the clip ends under it.
+#[test]
+fn a_dragged_clip_ends_where_the_pointer_does_however_it_went() {
+    for (steps, by) in [
+        (vec![30.0, 100.0], 100.0),
+        (vec![1.0, 100.0], 100.0),
+        (vec![100.0], 100.0),
+        ((1..=100).map(|i| i as f32).collect(), 100.0),
+        (vec![-40.0], -40.0),
+        // Out and back, to nearer than a drag starts at.
+        (vec![-40.0, 2.0], 2.0),
+    ] {
+        let mut lane = ClipLane::new(&[("a", 4000)]);
+        let at = clip_center(4000, 1000);
+        lane.ui.point_at(at);
+        lane.run([press()]);
+        for dx in &steps {
+            lane.run([lane.by(at, *dx)]);
+        }
+        lane.run([release()]);
+        assert_eq!(lane.start("a"), 4000 + ms_of(by), "{steps:?}");
+        assert_eq!(lane.commits, 1, "{steps:?}");
+    }
+    // A click that wobbles is no drag.
+    let mut lane = ClipLane::new(&[("a", 4000)]);
+    let at = clip_center(4000, 1000);
+    lane.ui.point_at(at);
+    lane.run([press(), lane.by(at, 2.0), lane.by(at, 3.0), release()]);
+    assert_eq!(lane.messages, vec![Message::SelectClip("a".into())]);
+}
+
+// The view pages on under a held clip while the song plays: the clip stayed
+// where the pointer had left it on the timeline, out of sight.
+#[test]
+fn a_dragged_clip_stays_under_the_pointer_as_the_timeline_scrolls() {
+    let track = clips_take(&[("a".into(), 4000)]);
+    let at = clip_center(4000, 1000);
+    let mut ui = LiveUi::new(WINDOW);
+    ui.point_at(at);
+    let first = ui.run(row_of(&track), [press(), move_to(at.x + 30.0, at.y)]);
+    let moved = |start_ms| Message::ClipMoveLive {
+        clip_id: "a".into(),
+        start_ms,
+    };
+    assert_eq!(first.last(), Some(&moved(4000 + ms_of(30.0))));
+    let paged = || TrackRow {
+        view_start_ms: 9000,
+        ..row_of(&track)
+    };
+    let there = moved(4000 + 9000 + ms_of(30.0));
+    assert_eq!(ui.run(paged(), [redraw()]), [there]);
+    // Once, not on every frame.
+    assert_eq!(ui.run(paged(), [redraw(), redraw()]), []);
+    assert_eq!(ui.run(paged(), [release()]), [Message::MoveCommit]);
 }
 
 #[test]
@@ -673,13 +732,15 @@ fn the_dragged_clip_parks_just_outside_the_lane() {
 
 #[test]
 fn a_drag_moves_the_clip_by_its_travel_on_the_timeline() {
-    assert_eq!(dragged_start_ms(4000, 59.2, 592.0, 10000), Some(5000));
+    let from = time_at(100.0, 10000, 2000, 592.0).expect("a time");
+    let to = time_at(159.2, 10000, 2000, 592.0).expect("a time");
+    assert_eq!(dragged_start_ms(4000, from, to), 5000);
     // Rounded half away from zero, as Dart's `round()`.
-    assert_eq!(dragged_start_ms(0, 0.25, 500.0, 1000), Some(1));
-    assert_eq!(dragged_start_ms(0, -0.25, 500.0, 1000), Some(-1));
+    assert_eq!(dragged_start_ms(0, 100.0, 100.5), 1);
+    assert_eq!(dragged_start_ms(0, 100.0, 99.5), -1);
     // No timeline or no lane: no move.
-    assert_eq!(dragged_start_ms(4000, 10.0, 592.0, 0), None);
-    assert_eq!(dragged_start_ms(4000, 10.0, 0.0, 10000), None);
+    assert_eq!(time_at(10.0, 0, 0, 592.0), None);
+    assert_eq!(time_at(10.0, 10000, 0, 0.0), None);
 }
 
 #[test]
@@ -1143,7 +1204,7 @@ fn a_clip_held_still_then_dragged_moves_and_reorders_nothing() {
         .iter()
         .filter(|m| matches!(m, Message::ClipMoveLive { clip_id, .. } if clip_id == "a"))
         .count();
-    assert_eq!(moves, 2, "{all:?}");
+    assert_eq!(moves, 3, "{all:?}");
     assert_eq!(all.last(), Some(&Message::MoveCommit), "{all:?}");
 }
 

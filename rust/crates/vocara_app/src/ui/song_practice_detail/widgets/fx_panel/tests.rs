@@ -973,27 +973,17 @@ fn an_eq_band_drag_edits_live_and_commits_on_release() {
     let mut ui = simulator(SIZE, view(track(Some(&fx))));
     let b = eq_box(&mut ui);
     let c = b.center();
-    drive(
-        &mut ui,
-        &drag_steps(
-            c,
-            &[
-                Point::new(c.x + 30.0, c.y - 10.0),
-                Point::new(c.x + 40.0, c.y - 15.0),
-            ],
-        ),
-    );
+    // In one movement, 40 px, as a quick drag is: it moved nothing, and
+    // where there were more, they moved the band the first had got to.
+    let to = Point::new(c.x + 40.0, c.y - 15.0);
+    drive(&mut ui, &drag_steps(c, &[to]));
     let messages: Vec<_> = ui.into_messages().collect();
     let edits = track_edits(&messages);
-    assert_eq!(
-        edits.len(),
-        1,
-        "the pan's start moves nothing; its update does"
-    );
-    // The band nearest where the pan started (x = 147 of 235: the 2 kHz
-    // peak), moved to the pointer: freq from x, gain from y.
-    let local = Point::new(c.x + 40.0 - b.x, c.y - 15.0 - b.y);
-    let band = edits[0].eq[3];
+    assert_eq!(edits.len(), 1);
+    // The band nearest the press (x = 117 of 235: the 700 Hz peak), moved
+    // to the pointer: freq from x, gain from y.
+    let local = Point::new(to.x - b.x, to.y - b.y);
+    let band = edits[0].eq[2];
     assert!(band.enabled);
     assert!((band.freq - x_to_freq(f64::from(local.x), f64::from(b.width))).abs() < 1e-6);
     assert!(

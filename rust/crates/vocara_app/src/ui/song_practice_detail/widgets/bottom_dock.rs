@@ -25,12 +25,11 @@
 //!   the timeline keeps a usable height; the content shows at
 //!   [`content_height`].
 //! - The resize handle's `onVerticalDragUpdate`: a drag (past the mouse's
-//!   1 px hit slop, the movement up to it swallowed) reports each move's
-//!   delta with the cap the dock was built under
-//!   ([`Message::Resize`]); the screen sets the height from the height ON
-//!   SCREEN, read per move (`min(dockHeight, cap) - dy`), so two moves landing
-//!   before a rebuild both count, and a drag down from a capped dock moves it
-//!   at once.
+//!   1 px hit slop) reports the height each move takes the content to
+//!   ([`Message::Resize`]): the height ON SCREEN at the press, less the whole
+//!   travel since. So the edge stays under the pointer from the first move
+//!   and after one past the ends of its range, two moves landing before a
+//!   rebuild both count, and a drag down from a capped dock moves it at once.
 //!
 //! Where iced differs: the tab strip scrolls without a visible scrollbar.
 //!
@@ -158,13 +157,6 @@ pub fn content_height(dock_height: f64, max_height: f32) -> f32 {
         .max(0.0)
 }
 
-/// The height a resize move sets (`setDockHeight(_contentHeight - dy)`):
-/// from the height on screen — the stored height, capped at `cap` (the
-/// content's room) — less the move.
-pub fn resized_height(dock_height: f64, cap: f32, dy: f32) -> f64 {
-    dock_height.min(f64::from(cap)).max(0.0) - f64::from(dy)
-}
-
 /// Whether the dock asks the analysis cache again for what its tab shows,
 /// once the screen has updated (`healSelectedAnalysis` after the frame): the
 /// dock is open on a tab that reads the take, not on the live mic, and the
@@ -180,10 +172,9 @@ pub enum Message {
     ShowDockTab(DockTab),
     /// The panel toggle: `vm.analysis.toggleDock()`.
     ToggleDock,
-    /// A move of the resize grabber's drag, `dy` px (down is positive),
-    /// with the content's room `cap` as the dock was built: set the height
-    /// to [`resized_height`].
-    Resize { dy: f32, cap: f32 },
+    /// A move of the resize grabber's drag: the height it takes the content
+    /// to.
+    Resize(f64),
     /// A voiceprint tab, or the Take/Live toggle (`setLiveMonitor`).
     Voiceprint(voiceprint::Message),
     /// The Analysis Summary tab.
@@ -228,7 +219,7 @@ pub fn bottom_dock(dock: BottomDock<'_>) -> Element<'_, Message> {
     // opens: unkeyed, Dart rebuilt the strip from scratch, its scroll back
     // at the start just as a tab past the window's edge opened the dock.
     let handle: Element<'_, Message> = if open {
-        resize_handle(cap)
+        resize_handle(height, cap)
     } else {
         Space::new().into()
     };
@@ -421,23 +412,25 @@ pub fn mixer_tip(open: bool, tab: DockTab) -> &'static str {
     }
 }
 
-/// A press of the grabber in flight.
+/// The grabber's pointer state.
 #[derive(Debug, Default)]
 struct Grab {
-    /// Where the pointer was at the press, and since its last move.
     press: Option<GrabPress>,
 }
 
+/// A press of the grabber in flight.
 #[derive(Debug, Clone, Copy)]
 struct GrabPress {
+    /// Where it went down, and the content's height then.
     down: f32,
-    last: f32,
+    height: f32,
     dragging: bool,
 }
 
 /// `_ResizeHandle`: a thin grabber along the dock's top edge, a quiet 28 × 2
-/// `GRID_STRONG` grip centred in it; drag it to resize the dock.
-fn resize_handle<'a>(cap: f32) -> Element<'a, Message> {
+/// `GRID_STRONG` grip centred in it; drag it to resize the dock, its content
+/// `height` tall with room for `cap`.
+fn resize_handle<'a>(height: f32, cap: f32) -> Element<'a, Message> {
     let grip = container(
         container(Space::new())
             .width(28)
@@ -458,7 +451,7 @@ fn resize_handle<'a>(cap: f32) -> Element<'a, Message> {
                 if let Some(p) = cursor.position_over(bounds) {
                     state.press = Some(GrabPress {
                         down: p.y,
-                        last: p.y,
+                        height,
                         dragging: false,
                     });
                     shell.capture_event();
@@ -468,19 +461,11 @@ fn resize_handle<'a>(cap: f32) -> Element<'a, Message> {
                 let Some(press) = state.press.as_mut() else {
                     return;
                 };
-                if !press.dragging {
-                    // The movement up to the slop is swallowed
-                    // (`DragStartBehavior.start`).
-                    if (position.y - press.down).abs() > DRAG_SLOP {
-                        press.dragging = true;
-                        press.last = position.y;
-                    }
-                    return;
-                }
-                let dy = position.y - press.last;
-                press.last = position.y;
-                if dy != 0.0 {
-                    shell.publish(Message::Resize { dy, cap });
+                let dy = position.y - press.down;
+                press.dragging |= dy.abs() > DRAG_SLOP;
+                if press.dragging {
+                    let height = (press.height - dy).min(cap);
+                    shell.publish(Message::Resize(height.into()));
                 }
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {

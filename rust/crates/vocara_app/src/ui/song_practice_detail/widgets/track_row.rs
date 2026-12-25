@@ -27,12 +27,15 @@
 //! Flutter's gesture arena settled which recognizer took a pointer; the
 //! row's input handlers reproduce the outcomes a mouse got:
 //!
-//! - A clip's move-drag starts once the pointer has moved more than a pixel
-//!   horizontally (a mouse's hit slop; the movement up to then is
-//!   swallowed, `DragStartBehavior.start`); it selects the clip
-//!   ([`Message::SelectClip`]), each move reports the clip's new start
+//! - A clip's move-drag starts once the pointer has moved some pixels
+//!   horizontally ([`DRAG_SLOP`]); it selects the clip
+//!   ([`Message::SelectClip`]), and the clip then keeps the pointer where it
+//!   was pressed on it, from the first move and as the timeline scrolls
+//!   under it: each reports the clip's new start
 //!   ([`Message::ClipMoveLive`]), and the release commits
-//!   ([`Message::MoveCommit`]). A press that does not drag is a tap (released
+//!   ([`Message::MoveCommit`]). (Dart swallowed the movement that won the
+//!   drag, `DragStartBehavior.start`: a quick drag's first is most of it.)
+//!   A press that does not drag is a tap (released
 //!   within the 18 px tap slop): it selects the clip, opens the note, or
 //!   selects the lane. Only the primary button: a two-finger trackpad swipe
 //!   reaches iced as a wheel scroll, and pans the timeline, never a clip.
@@ -92,7 +95,7 @@ use iced::widget::{
     stack, Space,
 };
 use iced::{
-    mouse, touch, widget, Border, Color, Element, Event, Length, Padding, Point, Rectangle,
+    mouse, touch, widget, window, Border, Color, Element, Event, Length, Padding, Point, Rectangle,
     Renderer, Shadow, Size, Theme, Vector,
 };
 use vocara_model::models::audio_track::{AudioClip, AudioTrack};
@@ -158,9 +161,10 @@ pub const LONG_PRESS_TIMEOUT: Duration = Duration::from_millis(500);
 /// (`kPrecisePointerHitSlop`).
 const LONG_PRESS_SLOP: f32 = 1.0;
 
-/// How far a mouse moves horizontally before a clip's move-drag wins
-/// (`kPrecisePointerHitSlop`).
-const DRAG_SLOP: f32 = 1.0;
+/// How far a mouse moves horizontally before a clip's move-drag wins. Up to
+/// here it is a click that wobbled: the clip follows the whole movement, so
+/// two pixels would already move it (0.2 s, with a minute in view).
+const DRAG_SLOP: f32 = 4.0;
 
 /// `kTouchSlop`: how far a tap may travel before it is no tap.
 const TAP_SLOP: f32 = 18.0;
@@ -175,6 +179,12 @@ fn x_of(ms: i64, dur: i64, view_start: i64, width: f64) -> f64 {
     } else {
         (ms - view_start) as f64 / dur as f64 * width
     }
+}
+
+/// The time at `x` in a lane `width` wide showing `dur` ms from `view_start`,
+/// in ms, past its edges too; `None` on a lane with no timeline or no width.
+fn time_at(x: f64, dur: i64, view_start: i64, width: f64) -> Option<f64> {
+    (dur > 0 && width > 0.0).then(|| view_start as f64 + x / width * dur as f64)
 }
 
 /// The visible box (clamped to the window) of a span on a lane, and the
@@ -295,14 +305,10 @@ pub fn recording_span(
     )
 }
 
-/// Where a clip a move-drag picked up at `base_start_ms` lands after `dx`
-/// px on a lane `lane_width` wide showing `dur` ms; `None` (no move) on a
-/// lane with no timeline or no width.
-pub fn dragged_start_ms(base_start_ms: i64, dx: f64, lane_width: f64, dur: i64) -> Option<i64> {
-    if dur <= 0 || lane_width <= 0.0 {
-        return None;
-    }
-    Some(base_start_ms + round_to_i64(dx / lane_width * dur as f64))
+/// Where a clip that started at `base_start_ms` when a move-drag picked it up
+/// at `from_ms` of the timeline lands with the pointer at `to_ms`.
+pub fn dragged_start_ms(base_start_ms: i64, from_ms: f64, to_ms: f64) -> i64 {
+    base_start_ms + round_to_i64(to_ms - from_ms)
 }
 
 /// How a clip shows the selection.
@@ -1062,6 +1068,11 @@ impl LaneGeometry {
         Hit::Lane
     }
 
+    /// The time at `x` (lane coordinates) in a lane `width` wide.
+    fn time_at(&self, x: f32, width: f32) -> Option<f64> {
+        time_at(f64::from(x), self.dur, self.view_start, f64::from(width))
+    }
+
     fn clip_start(&self, id: &str) -> Option<i64> {
         self.clips
             .iter()
@@ -1080,21 +1091,36 @@ struct LaneState {
 
 #[derive(Debug)]
 struct LanePress {
-    /// Where it landed, in lane coordinates.
+    /// Where it landed, in lane coordinates, and on the timeline.
     at: Point,
+    at_ms: Option<f64>,
     target: Hit,
     /// Still a tap: within the tap slop.
     tap: bool,
 }
 
 /// A clip's move-drag (`_ClipRegionState`): the clip, its start when the
-/// drag began, the accumulated horizontal travel, and the pointer's last x.
+/// drag began and the time it was pressed at, and the start last reported.
 #[derive(Debug)]
 struct ClipDrag {
     clip_id: String,
     base_start_ms: i64,
-    dx: f64,
-    last_x: f32,
+    from_ms: f64,
+    start_ms: i64,
+}
+
+impl ClipDrag {
+    /// Takes the clip to the pointer, at `to_ms` of the timeline.
+    fn follow(&mut self, to_ms: f64, shell: &mut Shell<'_, Message>) {
+        let start_ms = dragged_start_ms(self.base_start_ms, self.from_ms, to_ms);
+        if start_ms != self.start_ms {
+            self.start_ms = start_ms;
+            shell.publish(Message::ClipMoveLive {
+                clip_id: self.clip_id.clone(),
+                start_ms,
+            });
+        }
+    }
 }
 
 impl LaneState {
@@ -1119,6 +1145,7 @@ impl LaneState {
                     let at = local(p);
                     LanePress {
                         at,
+                        at_ms: g.time_at(at.x, bounds.width),
                         target: g.hit(at, bounds.size()),
                         tap: true,
                     }
@@ -1148,23 +1175,22 @@ impl LaneState {
                     Hit::Note(id) => shell.publish(Message::NoteContextMenu(id)),
                 }
             }
+            // The timeline may have scrolled under a pointer that rests.
+            Event::Window(window::Event::RedrawRequested(_)) => {
+                if let (Some(drag), Some(p)) = (&mut self.drag, cursor.position()) {
+                    if let Some(to_ms) = g.time_at(local(p).x, bounds.width) {
+                        drag.follow(to_ms, shell);
+                    }
+                }
+            }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let Some(p) = cursor.position().map(local) else {
                     return;
                 };
+                let to_ms = g.time_at(p.x, bounds.width);
                 if let Some(drag) = &mut self.drag {
-                    drag.dx += f64::from(p.x - drag.last_x);
-                    drag.last_x = p.x;
-                    if let Some(start_ms) = dragged_start_ms(
-                        drag.base_start_ms,
-                        drag.dx,
-                        f64::from(bounds.width),
-                        g.dur,
-                    ) {
-                        shell.publish(Message::ClipMoveLive {
-                            clip_id: drag.clip_id.clone(),
-                            start_ms,
-                        });
+                    if let Some(to_ms) = to_ms {
+                        drag.follow(to_ms, shell);
                     }
                     shell.capture_event();
                     return;
@@ -1174,19 +1200,25 @@ impl LaneState {
                 };
                 if let Hit::Clip(id) = &press.target {
                     if (p.x - press.at.x).abs() > DRAG_SLOP {
-                        // The drag wins: no tap. The movement that won it is
-                        // swallowed (`DragStartBehavior.start`). The clip
+                        // The drag wins: no tap. The clip goes the whole way
+                        // the pointer has gone since the press: swallowed
+                        // (`DragStartBehavior.start`), a quick drag's first
+                        // movement left the clip that much short. The clip
                         // dragged is the one selected, as in a DAW: the
                         // selection stayed where it was, and Delete then
                         // asked about another clip.
-                        if let Some(base_start_ms) = g.clip_start(id) {
+                        if let (Some(base_start_ms), Some(from_ms), Some(to_ms)) =
+                            (g.clip_start(id), press.at_ms, to_ms)
+                        {
                             shell.publish(Message::SelectClip(id.clone()));
-                            self.drag = Some(ClipDrag {
+                            let mut drag = ClipDrag {
                                 clip_id: id.clone(),
                                 base_start_ms,
-                                dx: 0.0,
-                                last_x: p.x,
-                            });
+                                from_ms,
+                                start_ms: base_start_ms,
+                            };
+                            drag.follow(to_ms, shell);
+                            self.drag = Some(drag);
                         }
                         self.press = None;
                         shell.capture_event();

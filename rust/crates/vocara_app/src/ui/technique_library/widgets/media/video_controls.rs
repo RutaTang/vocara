@@ -690,9 +690,6 @@ struct SliderPress {
     dragging: bool,
     /// Horizontal travel before the drag won.
     travel: f32,
-    /// The pointer's offset to the value (a drag that followed a tap-down
-    /// adds its movement to the tapped value).
-    offset: f32,
     last_x: f32,
     /// The value last reported in this interaction.
     reported: Option<f64>,
@@ -1057,7 +1054,6 @@ impl<M> VideoControls<'_, M> {
                     let due = time + PRESS_TIMEOUT;
                     if now >= due {
                         press.active = true;
-                        press.offset = 0.0;
                         tap_down = Some(press.start.x);
                     } else {
                         deadline = Some(deadline.map_or(due, |d| d.min(due)));
@@ -1267,23 +1263,15 @@ impl<M> Widget<M, Theme, Renderer> for VideoControls<'_, M> {
                 if let Some(press) = volume.press.as_mut() {
                     let dx = p.x - press.last_x;
                     press.last_x = p.x;
+                    press.travel += dx;
+                    // The value is where the pointer is, from the movement
+                    // that won the drag on: swallowed after a tap-down
+                    // (`DragStartBehavior.start`), a slow start left the
+                    // value short of the pointer.
+                    press.dragging |= press.travel.abs() > DRAG_SLOP;
                     if press.dragging {
-                        slide_to = Some(p.x + press.offset);
-                    } else {
-                        press.travel += dx;
-                        if press.travel.abs() > DRAG_SLOP {
-                            press.dragging = true;
-                            if press.active {
-                                // After the tap-down: the drag adds its
-                                // movement to the tapped value.
-                                press.offset = press.start.x - p.x;
-                            } else {
-                                // The drag starts it where it was won.
-                                press.active = true;
-                                press.offset = 0.0;
-                                slide_to = Some(p.x);
-                            }
-                        }
+                        press.active = true;
+                        slide_to = Some(p.x);
                     }
                 }
                 if let Some(x) = slide_to {
@@ -1323,7 +1311,6 @@ impl<M> Widget<M, Theme, Renderer> for VideoControls<'_, M> {
                             active: false,
                             dragging: false,
                             travel: 0.0,
-                            offset: 0.0,
                             last_x: p.x,
                             reported: None,
                         });
