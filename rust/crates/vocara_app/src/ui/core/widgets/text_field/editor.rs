@@ -2794,7 +2794,7 @@ pub(super) fn emacs_binding<Message>(
 }
 
 /// Whether ⇧ is held with ⌃, if ⌃ is held and nothing else.
-fn control_held(modifiers: keyboard::Modifiers) -> Option<bool> {
+pub(super) fn control_held(modifiers: keyboard::Modifiers) -> Option<bool> {
     let shift = modifiers & keyboard::Modifiers::SHIFT;
     (modifiers - shift == keyboard::Modifiers::CTRL).then_some(!shift.is_empty())
 }

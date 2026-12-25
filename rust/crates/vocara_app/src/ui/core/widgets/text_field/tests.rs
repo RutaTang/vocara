@@ -3311,6 +3311,49 @@ fn control_a_and_control_e_move_the_caret_on_macos() {
     assert_eq!(input_of(messages), Some(format!("{text}Y")));
 }
 
+/// ⌃P and ⌃N go to the ends of a one-line field as ↑ and ↓ do, ⌃B and ⌃F a
+/// letter back and on, and with ⇧ held each marks the text it passes, as in
+/// a field of several lines: with ⇧ none of them did anything.
+#[cfg(target_os = "macos")]
+#[test]
+fn control_and_a_letter_mark_the_text_with_shift_on_macos() {
+    let mut window = window();
+    let at = Point::new(TEXT_X + width("hel"), MIDDLE);
+    // What a letter typed after each leaves of "hel|lo", ⇧ held or not.
+    for (letter, moved, marked) in [
+        ("a", "Xhello", "Xlo"),
+        ("p", "Xhello", "Xlo"),
+        ("e", "helloX", "helX"),
+        ("n", "helloX", "helX"),
+        ("b", "heXllo", "heXlo"),
+        ("f", "hellXo", "helXo"),
+    ] {
+        for (shift, left) in [(false, moved), (true, marked)] {
+            for _ in 0..9 {
+                tick();
+            }
+            window.run(field("hello"), at, &click(), tick());
+            let mut held = keyboard::Modifiers::CTRL;
+            held.set(keyboard::Modifiers::SHIFT, shift);
+            let character = char::from(letter.as_bytes()[0] - b'a' + 1);
+            let mut pressed = control_typed(letter, &character.to_string());
+            if let Event::Keyboard(keyboard::Event::KeyPressed { modifiers, .. }) = &mut pressed {
+                *modifiers = held;
+            }
+            let hold = |held| Event::Keyboard(keyboard::Event::ModifiersChanged(held));
+            let events = [
+                hold(held),
+                pressed,
+                hold(keyboard::Modifiers::empty()),
+                typed("X"),
+            ];
+            let (messages, _) = window.run(field("hello"), at, &events, tick());
+            let why = format!("⌃{letter}, ⇧ {shift}");
+            assert_eq!(input_of(messages), Some(left.to_string()), "{why}");
+        }
+    }
+}
+
 /// In a field of several lines too, where ⌃A and ⌃E go to the ends of the
 /// paragraph and ⌃P and ⌃N are ↑ and ↓. All but ⌃H did nothing there: iced
 /// took the control character of the press for a letter typed. The field
@@ -3473,9 +3516,31 @@ fn control_and_a_letter_are_the_keys_of_a_macos_text_view() {
             assert_eq!(goes(held), None, "{key} with {held:?}");
         }
     }
+    // In a field of one line, the keys whose work they do.
+    for (key, named, marks) in [
+        ("a", Some(Named::Home), true),
+        ("e", Some(Named::End), true),
+        ("b", Some(Named::ArrowLeft), true),
+        ("f", Some(Named::ArrowRight), true),
+        ("p", Some(Named::ArrowUp), true),
+        ("n", Some(Named::ArrowDown), true),
+        ("h", Some(Named::Backspace), false),
+        ("d", Some(Named::Delete), false),
+        ("z", None, false),
+    ] {
+        let does = |held| input::convert_macos_shortcut(&letter(key), held);
+        let named = named.map(keyboard::Key::Named);
+        assert_eq!(does(control), named, "⌃{key} in one line");
+        let marked = named.filter(|_| marks);
+        assert_eq!(does(control | shift), marked, "⌃⇧{key} in one line");
+        for held in others {
+            assert_eq!(does(held), None, "{key} with {held:?} in one line");
+        }
+    }
     let named = keyboard::Key::Named(Named::ArrowUp);
     assert_eq!(emacs_binding::<Msg>(&named, control, false), None);
     assert_eq!(paragraph_key(&named, control), None);
+    assert_eq!(input::convert_macos_shortcut(&named, control), None);
 }
 
 /// ⌃A and ⌃E go to the ends of the paragraph over the rows it takes, from
