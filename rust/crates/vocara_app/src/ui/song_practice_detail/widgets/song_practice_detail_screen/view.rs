@@ -399,7 +399,7 @@ impl SongPracticeDetailScreen {
             },
         };
         let shown = &self.shown;
-        let fx_panel = move || -> Element<'a, Message> {
+        let fx_panel = move |list_bar: bool| -> Element<'a, Message> {
             let target = match (selected_bus, selected_track) {
                 (Some(bus), _) => FxTarget::Bus {
                     id: &bus.id,
@@ -418,6 +418,7 @@ impl SongPracticeDetailScreen {
                     bin_hz: c.bin_hz(),
                 }),
                 gain_reduction_db: shown.gain_reduction_db,
+                list_bar,
             }
             .view()
             .map(Message::Fx)

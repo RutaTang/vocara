@@ -3,6 +3,7 @@
 //! colours, and what a lane's menu calls the take.
 
 use super::*;
+use crate::ui::song_practice_detail::widgets::left_panel;
 use crate::ui::song_practice_detail::widgets::track_context_menu::{DELETE_NOTE, EDIT_NOTE};
 
 /// The colour of `name`'s header stripe, as drawn.
@@ -1629,4 +1630,52 @@ fn a_double_click_on_a_clusters_marker_picks_nothing_in_its_menu() {
         );
         h.send(Message::DismissMenu);
     }
+}
+
+// ------------------------------------------ the inspector's scroll bars
+
+// At 1280 x 800 with the dock open, Output, pinned, cut the inspector's Send
+// row in half, and at 900 the list of effects ended at the sixth of eight,
+// with nothing at rest to say that either scrolls. The strip's bar is up while
+// the strip scrolls, the list's while it scrolls alone (they share an edge),
+// and Output and the footer stay whole under both.
+#[test]
+fn the_inspector_shows_a_scroll_bar_at_rest_wherever_it_cuts_its_content() {
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.fx_buses = vec![Arc::new(FxBus::new("b1", "Reverb", TrackFx::flat()))];
+    let mut h = Harness::open(Setup {
+        practice: p,
+        graph: true,
+        ..Setup::default()
+    });
+    h.send(Message::Dock(bottom_dock::Message::ToggleDock));
+    assert!(h.vm().analysis().dock_open());
+    // The bars at the top of the strip and of its list: a thumb is lighter
+    // than the panel beside it.
+    let bars = |h: &mut Harness, height: f32| {
+        h.size = Size::new(1280.0, height);
+        let name = h.find("Preset").expect("the FX panel").bounds();
+        let list = h.find("Equalizer").expect("the first effect").bounds();
+        let x = left_panel::PANEL_WIDTH as usize - 8;
+        let up = |frame: &live_ui::Frame, y: f32| {
+            frame.pixel(x, y as usize)[0] > frame.pixel(x - 7, y as usize)[0] + 40
+        };
+        let mut ui = LiveUi::new(h.size);
+        let frame = ui.snapshot(h.screen.view());
+        for label in ["Output", "M"] {
+            let whole = h.find(label).expect(label);
+            assert!(whole.bounds().x < left_panel::PANEL_WIDTH, "{label}");
+            let seen = whole.visible_bounds().expect(label);
+            assert_eq!(seen.height, whole.bounds().height, "{label} at {height}");
+        }
+        (up(&frame, name.y - 30.0), up(&frame, list.center_y()))
+    };
+    // The strip's thumb ends over the list's first row here: no second one is
+    // under it.
+    assert_eq!(bars(&mut h, 680.0), (true, false), "the strip's alone");
+    for height in [740.0, 790.0, 800.0] {
+        assert!(bars(&mut h, height).0, "the strip's, at {height}");
+    }
+    assert_eq!(bars(&mut h, 900.0), (false, true), "the list's alone");
+    assert_eq!(bars(&mut h, 1200.0), (false, false), "all of it in sight");
 }
